@@ -1,13 +1,14 @@
-// WebGL hero — clothing-photo cards that fly together into CLOTHING SILHOUETTES
-// (t-shirt, dress, pants, skirt, hoodie, coat), hold, then re-form on a loop.
+// WebGL hero — clothing-photo cards that fly together and trace a CLOTHING SILHOUETTE outline
+// (t-shirt, dress, pants, skirt, hoodie, coat), hold, then reshape into the next, on a loop.
+// (Alt "fill + clip" approach is archived in docs/hero-cards-fill-clip-solution.md.)
 // OGL (~10KB). Lazy, DPR-capped, pauses offscreen, static frame for reduced-motion.
 import { Renderer, Camera, Transform, Program, Mesh, Plane, Texture } from 'ogl'
 
-const N = 72
+const N = 50
 const ASPECT = 0.72
-const BASE = 2.55 // shape half-extent in world units (before fit-scale)
-const HOLD = 0.55 // seconds a shape rests
-const MORPH = 0.7 // seconds to transition
+const BASE = 2.55
+const HOLD = 0.55 // seconds a garment rests
+const MORPH = 0.7 // seconds to reshape into the next garment
 
 const vertex = /* glsl */ `
   attribute vec2 uv; attribute vec3 position;
@@ -37,18 +38,16 @@ function resample(poly: P[], n: number): P[] {
   const m = poly.length
   const cum = [0]
   for (let i = 1; i <= m; i++) {
-    const a = poly[i - 1]
-    const b = poly[i % m]
+    const a = poly[i - 1], b = poly[i % m]
     cum.push(cum[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]))
   }
-  const total = cum[m]
+  const total = cum[m] || 1
   const out: P[] = []
   for (let k = 0; k < n; k++) {
     const target = (k / n) * total
     let i = 1
     while (i < m && cum[i] < target) i++
-    const a = poly[i - 1]
-    const b = poly[i % m]
+    const a = poly[i - 1], b = poly[i % m]
     const seg = cum[i] - cum[i - 1] || 1
     const f = (target - cum[i - 1]) / seg
     out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
@@ -56,10 +55,11 @@ function resample(poly: P[], n: number): P[] {
   return out
 }
 
-// Trace a clothing silhouette: scale normalized verts, centre the bbox at origin,
-// then resample to N evenly-spaced points so the cards distribute along the outline.
+// Trace a clothing silhouette: scale normalized verts (×BASE/2), centre the bbox, resample to N
+// points along the OUTLINE so the cards distribute around the garment's perimeter.
 function poly(verts: P[], sx: number, sy: number, n: number): P[] {
-  const pts = verts.map(([x, y]) => [x * sx * BASE * 0.5, y * sy * BASE * 0.5] as P)
+  const U = BASE * 0.5
+  const pts = verts.map(([x, y]) => [x * sx * U, y * sy * U] as P)
   let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity
   for (const [x, y] of pts) {
     if (x < minx) minx = x
@@ -67,8 +67,7 @@ function poly(verts: P[], sx: number, sy: number, n: number): P[] {
     if (y < miny) miny = y
     if (y > maxy) maxy = y
   }
-  const cx = (minx + maxx) / 2
-  const cy = (miny + maxy) / 2
+  const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2
   return resample(pts.map(([x, y]) => [x - cx, y - cy] as P), n)
 }
 
@@ -132,7 +131,6 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
 
   const shapes: P[][] = [tshirt(N), dress(N), pants(N), skirt(N), hoodie(N), coat(N)]
 
-  // per-card constants
   const cards = Array.from({ length: N }, (_, i) => {
     const texture = new Texture(gl, { generateMipmaps: false })
     const im = new Image()
@@ -178,15 +176,14 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
     const halfH = Math.tan((40 * Math.PI) / 180 / 2) * 6
     const halfW = halfH * aspect
     const wide = aspect > 1.15
-    // Clothing silhouettes run tall (dress/pants/coat). SW/SH are the widest/tallest half-extents,
-    // EW bakes the swipe-swing overshoot, WM is slack for the (bigger) card-half + pointer parallax.
+    // SW/SH = widest/tallest garment half-extents (t-shirt sleeves / dress-pants-coat length),
+    // EW bakes the swipe-swing overshoot, WM = card-half + parallax slack.
     const SW = 2.42
     const SH = 2.55
     const EW = SW + 0.3
-    const WM = 0.25
+    const WM = 0.32
     if (wide) {
-      // Big cluster locked to a centred content band (matches the CSS wordmark band), pushed to the
-      // right of the wordmark with a clear gap.
+      // Garment locked to a centred content band, pushed right of the wordmark with a gap.
       const bandHalfW = halfH * (Math.min(rect.width, 1440) / rect.height)
       fit = Math.min((bandHalfW * 0.52 - WM) / EW, (halfH * 0.78 - WM) / SH, 0.7)
       offX = bandHalfW * 0.45
@@ -198,7 +195,7 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
       offY = halfH * 0.08
     }
     fit = Math.max(0.18, fit)
-    cardSize = 0.32 * (0.72 + 0.28 * fit) // many small cards → a finer, crisper silhouette
+    cardSize = 0.5 * (0.72 + 0.28 * fit)
   }
   resize()
   const ro = new ResizeObserver(resize)
