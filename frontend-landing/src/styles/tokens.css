@@ -1,0 +1,57 @@
+/* SWAP design tokens — see /DESIGN.md. Strategy: Committed.
+   Бумага — холодная зелёная (тон самого бренда, не «тёплый крем» — крем = AI-дефолт 2026).
+   Тепло несут терракота-акцент + фото-одежда, а не фон. */
+:root {
+  /* — Color (HEX source; OKLCH in DESIGN.md) — */
+  --bg: #ecf0e9;            /* холодная зелёная бумага (хроматизм к бренду, не к теплу) */
+  --surface: #fafdf8;       /* карточки (чистый прохладный белый, приподнят над фоном) */
+  --surface-sunk: #e1e8da; /* утопленные банды/инпуты (зелёно-серый) */
+  --ink: #232722;          /* body — холодный почти-чёрный, AAA на новой бумаге */
+  --muted: #5d635a;        /* вторичный — прохладный нейтрал, ~5.4:1 AA */
+  --primary: #4a6b54;      /* зелёный бренд */
+  --primary-deep: #2f5e4e; /* глубокий зелёный — CTA + drenched */
+  --primary-soft: #5c8a6e; /* sage */
+  --accent: #d17a52;       /* терракота «беру» — FILL ONLY */
+  --accent-deep: #b5613b;  /* терракота для белого текста */
+  --on-accent: #232722;    /* текст на терракоте = ink */
+  --line: #d4ddcd;         /* бордеры/разделители на зелёной бумаге */
+  --on-deep: #f4efe4;      /* текст на глубоком зелёном */
+  --on-deep-muted: #b8ccbf;/* приглушённый текст на зелёном */
+  --on-deep-accent: #f5c6a6;/* персиковый акцент на зелёном — только крупный/bold (≥3:1) */
+
+  /* — Type — */
+  --font-display: 'Unbounded', 'Golos Text', system-ui, sans-serif;
+  --font-body: 'Golos Text', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --step--1: clamp(0.83rem, 0.8rem + 0.15vw, 0.92rem);
+  --step-0: clamp(1rem, 0.96rem + 0.2vw, 1.125rem);
+  --step-1: clamp(1.2rem, 1.12rem + 0.4vw, 1.45rem);
+  --step-2: clamp(1.5rem, 1.36rem + 0.7vw, 2rem);
+  --step-3: clamp(1.95rem, 1.7rem + 1.25vw, 2.85rem);
+  --step-4: clamp(2.6rem, 1.9rem + 3vw, 5rem);   /* display hero, bounded */
+  --step-5: clamp(3.4rem, 2.2rem + 5vw, 7rem);   /* mega statement words */
+
+  /* — Space / radius / shadow — */
+  --gutter: clamp(20px, 5vw, 64px);
+  --section-y: clamp(64px, 10vw, 128px);
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r-lg: 20px;
+  --r-xl: 24px;
+  --r-btn: 13px; /* кнопки — скруглённый прямоугольник, не таблетка */
+  --r-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(44, 42, 38, 0.04), 0 10px 30px -12px rgba(44, 42, 38, 0.18);
+  --shadow-float: 0 2px 6px rgba(44, 42, 38, 0.06), 0 24px 50px -20px rgba(47, 94, 78, 0.3);
+  --shadow-accent: 0 10px 26px -10px rgba(181, 97, 59, 0.5);
+
+  /* — Motion — */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-1: 180ms;
+  --dur-2: 320ms;
+  --dur-3: 520ms;
+
+  /* — z-scale — */
+  --z-sticky: 100;
+  --z-header: 200;
+  --z-modal: 400;
+  --z-toast: 600;
+}

@@ -1,0 +1,35 @@
+# SWAP — Build Map
+
+> Карта архитектуры. Авторитет по контракту/решениям — [CLAUDE.md](../../CLAUDE.md) + [docs/DECISIONS.md](../DECISIONS.md). Этот каталог — место для ADR и диаграмм по мере роста.
+
+## Три независимых проекта
+
+```
+backend/            FastAPI async · SQLAlchemy 2.0 · asyncpg · Alembic · ARQ · Valkey · WebSocket
+mobile/             React Native + Expo · EAS Build (APK off-store) · Expo Updates (OTA)
+frontend-landing/   Vue 3 + Vite (раздача подписанного APK)
+```
+
+Общение только HTTP + WebSocket. No shared package: Pydantic-схемы бэка — источник правды контракта; TS-типы клиента зеркалят их вручную.
+
+## Ядро ликвидности (главная петля)
+
+```
+upload ──► moderate ──► swipe(right) ──► interest+HOLD ──► giver chooses ──► confirm handover ──► settle (CREDIT)
+  │           │             │                │                  │                   │
+ S3        Moderation    rate-limit      points_service     mass-release       points_service
+(EXIF      Provider      (Valkey)        (advisory-lock)    (one txn)          (idempotent)
+ strip)    (stub→LLM/RF)
+```
+
+## Points ledger — инвариант №1
+
+`balance = Σ PointsTransaction.amount`, append-only, никогда не колонка. Каждая мутация — serializable txn + `pg_advisory_xact_lock(user_id)` + пересчёт в локе + reject если < 0 + `idempotency_key ON CONFLICT DO NOTHING`. Подробности и тест-кейсы — [DECISIONS.md](../DECISIONS.md#инварианты-points-журнала-merge-blocker-тесты--test_points_servicepy).
+
+## Машины состояний
+
+Item · Interest · Deal — см. [DECISIONS.md → Машины состояний](../DECISIONS.md#машины-состояний-fr-линза-авторитетно-для-кода).
+
+## ADR
+
+ADR добавляются сюда по мере принятия (формат: `ADR-NNNN-title.md`). Зафиксированные продуктовые/юр/лицензионные решения уже живут в [DECISIONS.md](../DECISIONS.md) (D-01…D-16).

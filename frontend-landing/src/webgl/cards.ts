@@ -1,0 +1,291 @@
+// WebGL hero — clothing-photo cards that fly together into a HEART, hold, then
+// re-form into other figures (ring, wardrobe grid) and swipe across, on a loop.
+// OGL (~10KB). Lazy, DPR-capped, pauses offscreen, static heart for reduced-motion.
+import { Renderer, Camera, Transform, Program, Mesh, Plane, Texture } from 'ogl'
+
+const N = 42
+const ASPECT = 0.72
+const BASE = 2.55 // shape half-extent in world units (before fit-scale)
+const HOLD = 0.55 // seconds a shape rests
+const MORPH = 0.7 // seconds to transition
+
+const vertex = /* glsl */ `
+  attribute vec2 uv; attribute vec3 position;
+  uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix;
+  varying vec2 vUv;
+  void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }
+`
+const fragment = /* glsl */ `
+  precision highp float;
+  uniform sampler2D tMap; uniform vec2 uSize; uniform float uRadius; uniform float uReady;
+  varying vec2 vUv;
+  float rbox(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return min(max(q.x,q.y),0.0)+length(max(q,0.0))-r; }
+  void main(){
+    vec2 p=(vUv-0.5)*uSize; float d=rbox(p,uSize*0.5,uRadius);
+    float a=1.0-smoothstep(0.0,0.006,d); if(a<=0.001) discard;
+    vec3 col=texture2D(tMap,vUv).rgb;
+    float vig=smoothstep(1.0,0.5,length((vUv-0.5)*vec2(1.05,1.3))); col*=mix(0.84,1.0,vig);
+    gl_FragColor=vec4(col, a*uReady);
+  }
+`
+
+type P = [number, number]
+const rnd = (a: number, b: number) => a + Math.random() * (b - a)
+
+// Resample a closed outline to N evenly-spaced points (by arc length).
+function resample(poly: P[], n: number): P[] {
+  const m = poly.length
+  const cum = [0]
+  for (let i = 1; i <= m; i++) {
+    const a = poly[i - 1]
+    const b = poly[i % m]
+    cum.push(cum[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]))
+  }
+  const total = cum[m]
+  const out: P[] = []
+  for (let k = 0; k < n; k++) {
+    const target = (k / n) * total
+    let i = 1
+    while (i < m && cum[i] < target) i++
+    const a = poly[i - 1]
+    const b = poly[i % m]
+    const seg = cum[i] - cum[i - 1] || 1
+    const f = (target - cum[i - 1]) / seg
+    out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
+  }
+  return out
+}
+
+function heart(n: number): P[] {
+  const M = 360
+  const raw: P[] = []
+  for (let i = 0; i < M; i++) {
+    const t = (i / M) * Math.PI * 2
+    const x = 16 * Math.pow(Math.sin(t), 3)
+    const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)
+    raw.push([(x / 17) * BASE * 0.92, ((y + 6) / 17) * BASE * 0.92])
+  }
+  return resample(raw, n)
+}
+
+function tshirt(n: number): P[] {
+  const s = BASE * 0.9
+  const v: P[] = (
+    [
+      [-0.34, 0.86], [-0.52, 1.0], [-1.0, 0.56], [-0.72, 0.2], [-0.5, 0.4],
+      [-0.46, -1.0], [0.46, -1.0], [0.5, 0.4], [0.72, 0.2], [1.0, 0.56],
+      [0.52, 1.0], [0.34, 0.86], [0, 0.68],
+    ] as P[]
+  ).map(([x, y]) => [x * s, y * s * 0.82] as P)
+  return resample(v, n)
+}
+function ring(n: number): P[] {
+  const r = BASE * 0.82
+  return Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2 - Math.PI / 2
+    return [Math.cos(a) * r, Math.sin(a) * r] as P
+  })
+}
+function grid(n: number): P[] {
+  const cols = 7
+  const rows = Math.ceil(n / cols)
+  const gx = BASE * 0.28
+  const gy = BASE * 0.34
+  return Array.from({ length: n }, (_, i) => {
+    const c = i % cols
+    const r = Math.floor(i / cols)
+    return [(c - (cols - 1) / 2) * gx, ((rows - 1) / 2 - r) * gy] as P
+  })
+}
+
+function diamond(n: number): P[] {
+  const r = BASE * 0.82
+  const corners: P[] = [
+    [0, r],
+    [r, 0],
+    [0, -r],
+    [-r, 0],
+  ]
+  return resample(corners, n)
+}
+
+function wave(n: number): P[] {
+  return Array.from({ length: n }, (_, i) => {
+    const f = n === 1 ? 0 : i / (n - 1)
+    return [(f - 0.5) * 2 * BASE * 0.96, Math.sin(f * Math.PI * 3) * BASE * 0.42] as P
+  })
+}
+
+export function createCards(canvas: HTMLCanvasElement, images: string[]) {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const renderer = new Renderer({ canvas, alpha: true, dpr: Math.min(window.devicePixelRatio, 2), antialias: true })
+  const gl = renderer.gl
+  gl.clearColor(0, 0, 0, 0)
+  const camera = new Camera(gl, { fov: 40 })
+  camera.position.z = 6
+  const scene = new Transform()
+  const geometry = new Plane(gl)
+
+  const shapes: P[][] = [heart(N), tshirt(N), ring(N), diamond(N), grid(N), wave(N)]
+
+  // per-card constants
+  const cards = Array.from({ length: N }, (_, i) => {
+    const texture = new Texture(gl, { generateMipmaps: false })
+    const im = new Image()
+    im.crossOrigin = 'anonymous'
+    im.src = images[i % images.length]
+    const program = new Program(gl, {
+      vertex,
+      fragment,
+      transparent: true,
+      depthTest: false,
+      uniforms: { tMap: { value: texture }, uSize: { value: [ASPECT, 1] }, uRadius: { value: 0.1 }, uReady: { value: 0 } },
+    })
+    im.onload = () => {
+      texture.image = im
+      program.uniforms.uReady.value = 1
+    }
+    const mesh = new Mesh(gl, { geometry, program })
+    mesh.setParent(scene)
+    return {
+      mesh,
+      delay: Math.random() * 0.42,
+      swipe: Math.random() < 0.5 ? -1 : 1,
+      idleP: Math.random() * Math.PI * 2,
+      idleA: rnd(0.012, 0.032),
+      z: rnd(-0.35, 0.35),
+      cardScale: rnd(0.92, 1.12),
+    }
+  })
+
+  let fit = 1
+  let cardSize = 0.4
+  let offX = 0
+  let offY = 0
+  const container = canvas.parentElement ?? canvas
+  const resize = () => {
+    const rect = container.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    renderer.setSize(rect.width, rect.height)
+    canvas.style.width = '100%'
+    canvas.style.height = '100%'
+    const aspect = rect.width / rect.height
+    camera.perspective({ aspect })
+    const halfH = Math.tan((40 * Math.PI) / 180 / 2) * 6
+    const halfW = halfH * aspect
+    const wide = aspect > 1.15
+    // Heart is the widest/tallest shape. EW bakes the swipe-swing overshoot (±0.3) into the
+    // half-width, and WM is world-space slack for card-half + pointer parallax — so a card
+    // mid-morph at the pointer extreme still can't cross the frame edge at ANY aspect.
+    const SH = 1.6
+    const EW = 2.3 + 0.3 // heart half-width + swing
+    const WM = 0.26 // card-half (~0.15) + parallax (0.12)
+    if (wide) {
+      // Position the cluster inside a CENTRED content band (matches the CSS wordmark band), so on
+      // ultra-wide monitors the cards stay locked to the wordmark instead of drifting to the edge.
+      const bandHalfW = halfH * (Math.min(rect.width, 1320) / rect.height)
+      fit = Math.min((bandHalfW * 0.46 - WM) / EW, (halfH * 0.6 - WM) / SH, 0.72)
+      offX = bandHalfW * 0.4
+      offY = halfH * 0.22
+    } else {
+      // mobile: upper-centre band, on the wordmark, above the lower-left copy
+      fit = Math.min((halfW * 0.88 - WM) / EW, (halfH * 0.64 - WM) / SH, 0.85)
+      offX = 0
+      offY = halfH * 0.18
+    }
+    fit = Math.max(0.18, fit)
+    cardSize = 0.4 * (0.72 + 0.28 * fit)
+  }
+  resize()
+  const ro = new ResizeObserver(resize)
+  ro.observe(container)
+  window.addEventListener('resize', resize)
+
+  const ptr = { x: 0, y: 0 }
+  const onMove = (e: PointerEvent) => {
+    const r = canvas.getBoundingClientRect()
+    ptr.x = ((e.clientX - r.left) / r.width) * 2 - 1
+    ptr.y = ((e.clientY - r.top) / r.height) * 2 - 1
+  }
+  window.addEventListener('pointermove', onMove, { passive: true })
+
+  const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+  const start = performance.now()
+  let px = 0
+  let py = 0
+
+  const frame = () => {
+    const t = reduce ? 0.0 : (performance.now() - start) / 1000
+    px += (ptr.x - px) * 0.05
+    py += (ptr.y - py) * 0.05
+    const period = HOLD + MORPH
+    const cyc = Math.floor(t / period)
+    const from = shapes[cyc % shapes.length]
+    const to = shapes[(cyc + 1) % shapes.length]
+    const local = t - cyc * period
+    const m = local < HOLD ? 0 : (local - HOLD) / MORPH
+
+    for (let i = 0; i < N; i++) {
+      const c = cards[i]
+      const p = ease(Math.max(0, Math.min(1, (m - c.delay) / (1 - 0.42))))
+      const fx = from[i][0]
+      const fy = from[i][1]
+      const tx = to[i][0]
+      const ty = to[i][1]
+      let x = fx + (tx - fx) * p
+      let y = fy + (ty - fy) * p
+      const swing = Math.sin(p * Math.PI)
+      x += swing * 0.3 * c.swipe // swipe arc across
+      const idle = Math.sin(t * 0.6 + c.idleP) * c.idleA
+      x += idle
+      y += Math.cos(t * 0.5 + c.idleP) * c.idleA
+      c.mesh.position.set(x * fit + offX + px * 0.12, y * fit + offY - py * 0.08, c.z)
+      c.mesh.scale.set(ASPECT * cardSize * c.cardScale, cardSize * c.cardScale, 1)
+      c.mesh.rotation.z = (tx - fx) * 0.06 * swing + idle * 0.3 + px * 0.05
+      c.mesh.rotation.y = px * 0.18
+    }
+    renderer.render({ scene, camera })
+  }
+
+  let raf = 0
+  let running = false
+  const loop = () => {
+    frame()
+    raf = requestAnimationFrame(loop)
+  }
+  const play = () => {
+    if (running || reduce) return
+    running = true
+    loop()
+  }
+  const pause = () => {
+    running = false
+    cancelAnimationFrame(raf)
+  }
+  const io = new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? play() : pause())), { threshold: 0.01 })
+  io.observe(canvas)
+
+  if (reduce) {
+    frame()
+    const settle = [120, 400, 900, 1700].map((ms) => window.setTimeout(frame, ms))
+    return {
+      destroy() {
+        settle.forEach(clearTimeout)
+        io.disconnect()
+        ro.disconnect()
+        window.removeEventListener('resize', resize)
+        window.removeEventListener('pointermove', onMove)
+      },
+    }
+  }
+  return {
+    destroy() {
+      pause()
+      io.disconnect()
+      ro.disconnect()
+      window.removeEventListener('resize', resize)
+      window.removeEventListener('pointermove', onMove)
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+    },
+  }
+}
