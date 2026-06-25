@@ -58,7 +58,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section id="points" class="points section">
-    <div class="container points__grid">
+    <div class="points__grid">
       <div class="points__intro reveal">
         <h2 class="points__h2">Баллы активности — это <span class="points__hot">твоя очередь</span>, а не деньги</h2>
         <p class="points__lead">
@@ -112,11 +112,20 @@ onBeforeUnmount(() => {
 .points :deep(h2) { color: var(--on-deep); }
 .points__hot { color: var(--on-deep-accent); }
 
-.points__grid { display: grid; gap: clamp(2.2rem, 5vw, 4rem); align-items: center; }
-@media (min-width: 880px) { .points__grid { grid-template-columns: 0.92fr 1.08fr; } }
+/* Content spans most of the green slab now (was a narrow 1120 column with big empty sides). */
+.points__grid {
+  display: grid;
+  gap: clamp(2rem, 5vw, 5rem);
+  align-items: center;
+  width: 100%;
+  max-width: 1360px;
+  margin-inline: auto;
+  padding-inline: clamp(1.5rem, 5vw, 4rem);
+}
+@media (min-width: 880px) { .points__grid { grid-template-columns: 1fr 1fr; } }
 
-.points__h2 { font-size: var(--step-3); max-width: 17ch; }
-.points__lead { margin-top: 1rem; color: var(--on-deep-muted); font-size: var(--step-1); max-width: 34ch; }
+.points__h2 { font-size: var(--step-3); max-width: 18ch; }
+.points__lead { margin-top: 1rem; color: var(--on-deep-muted); font-size: var(--step-1); max-width: 40ch; }
 
 /* Rules as a scannable term/body list (was an unreadable green-on-green wall). */
 .points__rules { margin: clamp(1.6rem, 3vw, 2.2rem) 0 0; display: grid; gap: 0; }
@@ -131,8 +140,8 @@ onBeforeUnmount(() => {
   color: var(--ink);
   border-radius: var(--r-xl);
   box-shadow: var(--shadow-float);
-  padding: clamp(1.4rem, 3.2vw, 2rem);
-  max-width: 460px;
+  padding: clamp(1.5rem, 3.2vw, 2.2rem);
+  max-width: 520px;
   justify-self: center;
   width: 100%;
 }
@@ -179,7 +188,7 @@ onBeforeUnmount(() => {
   border-radius: var(--r-pill);
   line-height: 1;
 }
-.amt--give { color: var(--primary-deep); background: color-mix(in srgb, var(--primary) 16%, transparent); }
+.amt--give { color: var(--give-deep); background: color-mix(in srgb, var(--give) 16%, transparent); }
 .amt--take { color: var(--accent-deep); background: color-mix(in srgb, var(--accent) 20%, transparent); }
 
 .wallet__foot { margin-top: clamp(1rem, 2.5vw, 1.4rem); font-size: var(--step--1); color: var(--muted); }

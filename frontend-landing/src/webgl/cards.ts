@@ -1,9 +1,9 @@
-// WebGL hero — clothing-photo cards that fly together into a HEART, hold, then
-// re-form into other figures (ring, wardrobe grid) and swipe across, on a loop.
-// OGL (~10KB). Lazy, DPR-capped, pauses offscreen, static heart for reduced-motion.
+// WebGL hero — clothing-photo cards that fly together into CLOTHING SILHOUETTES
+// (t-shirt, dress, pants, skirt, hoodie, coat), hold, then re-form on a loop.
+// OGL (~10KB). Lazy, DPR-capped, pauses offscreen, static frame for reduced-motion.
 import { Renderer, Camera, Transform, Program, Mesh, Plane, Texture } from 'ogl'
 
-const N = 42
+const N = 72
 const ASPECT = 0.72
 const BASE = 2.55 // shape half-extent in world units (before fit-scale)
 const HOLD = 0.55 // seconds a shape rests
@@ -56,65 +56,69 @@ function resample(poly: P[], n: number): P[] {
   return out
 }
 
-function heart(n: number): P[] {
-  const M = 360
-  const raw: P[] = []
-  for (let i = 0; i < M; i++) {
-    const t = (i / M) * Math.PI * 2
-    const x = 16 * Math.pow(Math.sin(t), 3)
-    const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)
-    raw.push([(x / 17) * BASE * 0.92, ((y + 6) / 17) * BASE * 0.92])
+// Trace a clothing silhouette: scale normalized verts, centre the bbox at origin,
+// then resample to N evenly-spaced points so the cards distribute along the outline.
+function poly(verts: P[], sx: number, sy: number, n: number): P[] {
+  const pts = verts.map(([x, y]) => [x * sx * BASE * 0.5, y * sy * BASE * 0.5] as P)
+  let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity
+  for (const [x, y] of pts) {
+    if (x < minx) minx = x
+    if (x > maxx) maxx = x
+    if (y < miny) miny = y
+    if (y > maxy) maxy = y
   }
-  return resample(raw, n)
+  const cx = (minx + maxx) / 2
+  const cy = (miny + maxy) / 2
+  return resample(pts.map(([x, y]) => [x - cx, y - cy] as P), n)
 }
 
-function tshirt(n: number): P[] {
-  const s = BASE * 0.9
-  const v: P[] = (
+const tshirt = (n: number): P[] =>
+  poly(
     [
       [-0.34, 0.86], [-0.52, 1.0], [-1.0, 0.56], [-0.72, 0.2], [-0.5, 0.4],
       [-0.46, -1.0], [0.46, -1.0], [0.5, 0.4], [0.72, 0.2], [1.0, 0.56],
       [0.52, 1.0], [0.34, 0.86], [0, 0.68],
-    ] as P[]
-  ).map(([x, y]) => [x * s, y * s * 0.82] as P)
-  return resample(v, n)
-}
-function ring(n: number): P[] {
-  const r = BASE * 0.82
-  return Array.from({ length: n }, (_, i) => {
-    const a = (i / n) * Math.PI * 2 - Math.PI / 2
-    return [Math.cos(a) * r, Math.sin(a) * r] as P
-  })
-}
-function grid(n: number): P[] {
-  const cols = 7
-  const rows = Math.ceil(n / cols)
-  const gx = BASE * 0.28
-  const gy = BASE * 0.34
-  return Array.from({ length: n }, (_, i) => {
-    const c = i % cols
-    const r = Math.floor(i / cols)
-    return [(c - (cols - 1) / 2) * gx, ((rows - 1) / 2 - r) * gy] as P
-  })
-}
+    ] as P[],
+    1.9, 1.45, n,
+  )
 
-function diamond(n: number): P[] {
-  const r = BASE * 0.82
-  const corners: P[] = [
-    [0, r],
-    [r, 0],
-    [0, -r],
-    [-r, 0],
-  ]
-  return resample(corners, n)
-}
+const dress = (n: number): P[] =>
+  poly(
+    [
+      [0, 0.86], [-0.28, 1.0], [-0.46, 0.86], [-0.3, 0.54], [-0.22, 0.22],
+      [-0.72, -1.0], [0.72, -1.0], [0.22, 0.22], [0.3, 0.54], [0.46, 0.86], [0.28, 1.0],
+    ] as P[],
+    1.9, 2.0, n,
+  )
 
-function wave(n: number): P[] {
-  return Array.from({ length: n }, (_, i) => {
-    const f = n === 1 ? 0 : i / (n - 1)
-    return [(f - 0.5) * 2 * BASE * 0.96, Math.sin(f * Math.PI * 3) * BASE * 0.42] as P
-  })
-}
+const pants = (n: number): P[] =>
+  poly(
+    [
+      [-0.5, 1.0], [-0.56, -1.0], [-0.18, -1.0], [0, 0.18], [0.18, -1.0], [0.56, -1.0], [0.5, 1.0],
+    ] as P[],
+    1.5, 2.0, n,
+  )
+
+const skirt = (n: number): P[] =>
+  poly([[-0.36, 1.0], [-0.78, -1.0], [0.78, -1.0], [0.36, 1.0]] as P[], 1.7, 1.55, n)
+
+const hoodie = (n: number): P[] =>
+  poly(
+    [
+      [0, 1.0], [-0.34, 0.82], [-0.52, 0.7], [-1.0, 0.38], [-0.72, 0.05], [-0.52, 0.26],
+      [-0.5, -1.0], [0.5, -1.0], [0.52, 0.26], [0.72, 0.05], [1.0, 0.38], [0.52, 0.7], [0.34, 0.82],
+    ] as P[],
+    1.75, 1.7, n,
+  )
+
+const coat = (n: number): P[] =>
+  poly(
+    [
+      [-0.24, 0.82], [-0.5, 1.0], [-1.0, 0.4], [-0.7, 0.04], [-0.56, 0.28],
+      [-0.56, -1.0], [0.56, -1.0], [0.56, 0.28], [0.7, 0.04], [1.0, 0.4], [0.5, 1.0], [0.24, 0.82], [0, 0.64],
+    ] as P[],
+    1.7, 2.0, n,
+  )
 
 export function createCards(canvas: HTMLCanvasElement, images: string[]) {
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -126,7 +130,7 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
   const scene = new Transform()
   const geometry = new Plane(gl)
 
-  const shapes: P[][] = [heart(N), tshirt(N), ring(N), diamond(N), grid(N), wave(N)]
+  const shapes: P[][] = [tshirt(N), dress(N), pants(N), skirt(N), hoodie(N), coat(N)]
 
   // per-card constants
   const cards = Array.from({ length: N }, (_, i) => {
@@ -174,27 +178,27 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
     const halfH = Math.tan((40 * Math.PI) / 180 / 2) * 6
     const halfW = halfH * aspect
     const wide = aspect > 1.15
-    // Heart is the widest/tallest shape. EW bakes the swipe-swing overshoot (±0.3) into the
-    // half-width, and WM is world-space slack for card-half + pointer parallax — so a card
-    // mid-morph at the pointer extreme still can't cross the frame edge at ANY aspect.
-    const SH = 1.6
-    const EW = 2.3 + 0.3 // heart half-width + swing
-    const WM = 0.26 // card-half (~0.15) + parallax (0.12)
+    // Clothing silhouettes run tall (dress/pants/coat). SW/SH are the widest/tallest half-extents,
+    // EW bakes the swipe-swing overshoot, WM is slack for the (bigger) card-half + pointer parallax.
+    const SW = 2.42
+    const SH = 2.55
+    const EW = SW + 0.3
+    const WM = 0.25
     if (wide) {
-      // Position the cluster inside a CENTRED content band (matches the CSS wordmark band), so on
-      // ultra-wide monitors the cards stay locked to the wordmark instead of drifting to the edge.
-      const bandHalfW = halfH * (Math.min(rect.width, 1320) / rect.height)
-      fit = Math.min((bandHalfW * 0.46 - WM) / EW, (halfH * 0.6 - WM) / SH, 0.72)
-      offX = bandHalfW * 0.4
-      offY = halfH * 0.22
+      // Big cluster locked to a centred content band (matches the CSS wordmark band), pushed to the
+      // right of the wordmark with a clear gap.
+      const bandHalfW = halfH * (Math.min(rect.width, 1440) / rect.height)
+      fit = Math.min((bandHalfW * 0.52 - WM) / EW, (halfH * 0.78 - WM) / SH, 0.7)
+      offX = bandHalfW * 0.45
+      offY = halfH * 0.12
     } else {
-      // mobile: upper-centre band, on the wordmark, above the lower-left copy
-      fit = Math.min((halfW * 0.88 - WM) / EW, (halfH * 0.64 - WM) / SH, 0.85)
+      // mobile: centred upper band, on the wordmark, above the lower-left copy
+      fit = Math.min((halfW * 0.92 - WM) / EW, (halfH * 0.7 - WM) / SH, 0.85)
       offX = 0
-      offY = halfH * 0.18
+      offY = halfH * 0.08
     }
     fit = Math.max(0.18, fit)
-    cardSize = 0.4 * (0.72 + 0.28 * fit)
+    cardSize = 0.32 * (0.72 + 0.28 * fit) // many small cards → a finer, crisper silhouette
   }
   resize()
   const ro = new ResizeObserver(resize)

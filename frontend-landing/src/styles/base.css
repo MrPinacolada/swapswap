@@ -86,11 +86,11 @@ section[id] { scroll-margin-top: 84px; } /* clear the fixed header for anchor na
 .btn:hover { transform: translateY(-2px); }
 .btn:active { transform: translateY(0); }
 .btn--primary {
-  background: var(--primary-deep);
+  background: var(--btn-bg);
   color: #fff;
   box-shadow: var(--shadow-float);
 }
-.btn--primary:hover { background: #28503f; }
+.btn--primary:hover { background: var(--btn-bg-hover); }
 .btn--ghost {
   background: transparent;
   color: var(--primary-deep);

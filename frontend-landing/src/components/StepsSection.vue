@@ -126,7 +126,7 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
   border-radius: var(--r-pill);
   white-space: nowrap;
 }
-.tag--give { background: color-mix(in srgb, var(--primary) 15%, transparent); color: var(--primary-deep); }
+.tag--give { background: color-mix(in srgb, var(--give) 15%, transparent); color: var(--give-deep); }
 .tag--take { background: var(--accent); color: var(--on-accent); }
 .tag--skip { background: var(--surface-sunk); color: var(--muted); }
 
