@@ -9,8 +9,19 @@ import '@fontsource/golos-text/400.css'
 import '@fontsource/golos-text/500.css'
 import '@fontsource/golos-text/600.css'
 import '@fontsource/golos-text/700.css'
+// Hard-preload the wordmark face (Unbounded 800, latin = "SWAP") so the splash screen
+// never paints a fallback then jumps. Vite fingerprints this URL at build.
+import unbounded800LatinUrl from '@fontsource/unbounded/files/unbounded-latin-800-normal.woff2?url'
 
 import './styles/tokens.css'
 import './styles/base.css'
+
+const fontPreload = document.createElement('link')
+fontPreload.rel = 'preload'
+fontPreload.as = 'font'
+fontPreload.type = 'font/woff2'
+fontPreload.crossOrigin = 'anonymous' // fonts fetch in CORS-anonymous mode — match it or it double-loads
+fontPreload.href = unbounded800LatinUrl
+document.head.appendChild(fontPreload)
 
 createApp(App).mount('#app')

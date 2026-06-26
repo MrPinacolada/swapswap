@@ -11,11 +11,23 @@ const CUT_MS = 220    // cut line draws, then the split begins
 const EXIT_MS = 560   // halves part, landing revealed
 
 const phase = ref<'swap' | 'cut' | 'exit'>('swap')
+const ready = ref(false) // wordmark stays hidden until Unbounded is loaded — kills the FOUT jump
 const timers: number[] = []
 const html = document.documentElement
 let prevOverflow = ''
 
 onMounted(() => {
+  // Reveal the wordmark only once the display font is really loaded, so it never paints
+  // in a fallback and then swaps (the jump). The preload in main.ts makes this near-instant.
+  if (document.fonts && typeof document.fonts.load === 'function') {
+    let shown = false
+    const show = () => { if (!shown) { shown = true; ready.value = true } }
+    document.fonts.load('800 1em "Unbounded"', 'SWAP').then(show, show)
+    timers.push(window.setTimeout(show, 1200)) // safety — never hide it forever
+  } else {
+    ready.value = true
+  }
+
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   prevOverflow = html.style.overflow
   html.style.overflow = 'hidden' // lock scroll under the splash
@@ -45,7 +57,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="splash" :class="`is-${phase}`" :style="{ '--splash-delay': DELAY_MS + 'ms' }" role="status" aria-label="Загрузка SWAP">
+  <div class="splash" :class="[`is-${phase}`, { 'is-ready': ready }]" :style="{ '--splash-delay': DELAY_MS + 'ms' }" role="status" aria-label="Загрузка SWAP">
     <!-- Two doors carrying the hero field; the seam between them is the cut. -->
     <div class="splash__pane splash__pane--top" aria-hidden="true"></div>
     <div class="splash__pane splash__pane--bottom" aria-hidden="true"></div>
@@ -126,7 +138,10 @@ onBeforeUnmount(() => {
   justify-content: center;
   z-index: 2;
   pointer-events: none;
+  opacity: 0; /* held until the font is loaded (.is-ready) so no fallback glyphs flash */
+  transition: opacity 240ms var(--ease-out);
 }
+.splash.is-ready .splash__mark { opacity: 1; }
 .sw {
   display: block;
   font-family: var(--font-display);

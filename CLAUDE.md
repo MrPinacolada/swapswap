@@ -4,7 +4,7 @@
 > Состав продукта: мобильное приложение (Android → iOS) + рекламный лендинг (раздача APK).
 > Гео MVP: Москва, Санкт-Петербург, Казань (гиперлокально, поэтапно по районам). Аудитория: преимущественно женская, расхламление гардероба и быта.
 > Главная метрика MVP: **% вещей, нашедших нового хозяина за 72 часа** (ликвидность).
-> ТЗ-источник: [SWAP_project_spec.md](SWAP_project_spec.md) · Прогресс: [SPRINTS.md](SPRINTS.md) · Решения: [docs/DECISIONS.md](docs/DECISIONS.md) · Build map: [docs/architecture/](docs/architecture/)
+> ТЗ-источник: [SWAP_project_spec.md](SWAP_project_spec.md) · Прогресс: [SPRINTS.md](SPRINTS.md) · Решения: [docs/DECISIONS.md](docs/DECISIONS.md) · Build map: [docs/architecture/](docs/architecture/) · Дизайн-система: [DESIGN.md](DESIGN.md)
 
 ---
 
