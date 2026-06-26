@@ -1,28 +1,37 @@
+import { NavigationContainer } from '@react-navigation/native';
+import {
+  GolosText_400Regular,
+  GolosText_500Medium,
+  GolosText_600SemiBold,
+  GolosText_700Bold,
+} from '@expo-google-fonts/golos-text';
+import { Unbounded_800ExtraBold, useFonts } from '@expo-google-fonts/unbounded';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import { View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
 
-// Sprint-1 placeholder. The wordmark + swap gag, splash, navigation and screens
-// land in later sprints (see DESIGN.md + SPRINTS.md). This proves the theme wires up.
 export default function App() {
+  const [fontsLoaded] = useFonts({
+    Unbounded_800ExtraBold,
+    GolosText_400Regular,
+    GolosText_500Medium,
+    GolosText_600SemiBold,
+    GolosText_700Bold,
+  });
+
+  if (!fontsLoaded) {
+    return <View style={{ flex: 1, backgroundColor: color.bg }} />;
+  }
+
   return (
-    <View style={styles.root}>
-      <Text style={[styles.word, { color: color.ink }]}>SWAP</Text>
-      <Text style={[styles.word, { color: color.accentDeep }]}>SWAP</Text>
-      <Text style={styles.tag}>Гардеробный своп · скоро</Text>
-      <StatusBar style="dark" />
-    </View>
+    <SafeAreaProvider>
+      <NavigationContainer>
+        <RootNavigator />
+        <StatusBar style="dark" />
+      </NavigationContainer>
+    </SafeAreaProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: color.bg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  word: { fontSize: 64, fontWeight: '800', letterSpacing: -3, lineHeight: 60 },
-  tag: { marginTop: 24, color: color.muted, fontSize: 14, fontWeight: '600' },
-});

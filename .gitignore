@@ -48,3 +48,6 @@ minio-data/
 # --- IDE ---
 .idea/
 *.swp
+
+# Simulator screenshots
+mobile/.shots/

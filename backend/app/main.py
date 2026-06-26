@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth as auth_api
 from app.api import categories as categories_api
+from app.api import items as items_api
 from app.api import points as points_api
 from app.api import users as users_api
 from app.core.config import get_settings
@@ -50,3 +51,4 @@ app.include_router(auth_api.router)
 app.include_router(points_api.router)
 app.include_router(users_api.router)
 app.include_router(categories_api.router)
+app.include_router(items_api.router)

@@ -1,0 +1,184 @@
+"""Items API: create → PENDING + enqueue, upload validation, feed (geo filter, own-exclude,
+no lat/lon), re-submit cap, MyItems."""
+
+from __future__ import annotations
+
+import io
+
+import httpx
+from PIL import Image
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.security import create_access_token
+from app.models.category import Category
+from app.models.enums import ItemCondition, ItemStatus
+from app.models.item import Item
+from app.models.user import User
+from app.services.moderation import StubModerationProvider
+from app.services.moderation_service import process_item_moderation
+
+
+def _jpeg(w: int = 800, h: int = 600) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), (120, 60, 60)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _auth(user_id: int) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+
+
+async def _user(
+    sm: async_sessionmaker[AsyncSession], phone: str, district: str | None = None
+) -> int:
+    async with sm() as s, s.begin():
+        user = User(phone=phone, district=district)
+        s.add(user)
+        await s.flush()
+        return user.id
+
+
+async def _category(
+    sm: async_sessionmaker[AsyncSession], key: str = "TOPS_BOTTOMS", base: int = 6
+) -> int:
+    async with sm() as s, s.begin():
+        category = Category(key=key, name="Верх и низ", base_price_points=base)
+        s.add(category)
+        await s.flush()
+        return category.id
+
+
+async def _active_item(
+    sm: async_sessionmaker[AsyncSession], owner_id: int, category_id: int, district: str
+) -> int:
+    async with sm() as s, s.begin():
+        item = Item(
+            owner_id=owner_id,
+            category_id=category_id,
+            photos=["items/x.jpg"],
+            title="Платье",
+            status=ItemStatus.ACTIVE,
+            condition=ItemCondition.GOOD,
+            price_points=7,
+            district=district,
+        )
+        s.add(item)
+        await s.flush()
+        return item.id
+
+
+async def _set_status(
+    sm: async_sessionmaker[AsyncSession], item_id: int, status: ItemStatus
+) -> None:
+    async with sm() as s, s.begin():
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.status = status
+
+
+async def test_create_item_pending_and_enqueued(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], enqueued: list[int]
+) -> None:
+    uid = await _user(sm, "+79990010001", district="Хамовники")
+    cid = await _category(sm)
+    r = await api.post(
+        "/items",
+        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
+        data={"category_id": str(cid), "title": "Вязаная кофта"},
+        headers=_auth(uid),
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["status"] == "PENDING"
+    assert body["condition"] is None and body["price_points"] is None
+    assert body["district"] == "Хамовники"  # inherited from the user
+    assert body["photos"][0].startswith("memory://")
+    assert enqueued == [body["id"]]  # moderation was enqueued exactly once
+
+    # the loop then turns it ACTIVE with a price (stub → GOOD, base 6 → 7)
+    await process_item_moderation(sm, body["id"], StubModerationProvider())
+    async with sm() as s:
+        item = await s.get(Item, body["id"])
+        assert item is not None and item.status == ItemStatus.ACTIVE and item.price_points == 7
+
+
+async def test_create_rejects_too_many_photos(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79990010002")
+    cid = await _category(sm)
+    files = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(6)]
+    r = await api.post(
+        "/items", files=files, data={"category_id": str(cid), "title": "Х"}, headers=_auth(uid)
+    )
+    assert r.status_code == 422 and r.json()["error"] == "invalid_photos"
+
+
+async def test_create_rejects_non_image(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79990010003")
+    cid = await _category(sm)
+    r = await api.post(
+        "/items",
+        files=[("photos", ("a.jpg", b"definitely not an image", "image/jpeg"))],
+        data={"category_id": str(cid), "title": "Х"},
+        headers=_auth(uid),
+    )
+    assert r.status_code == 422 and r.json()["error"] == "invalid_image"
+
+
+async def test_feed_filters_district_excludes_own_hides_geo(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    viewer = await _user(sm, "+79990010004", district="Хамовники")
+    owner = await _user(sm, "+79990010005", district="Хамовники")
+    cid = await _category(sm)
+    own = await _active_item(sm, owner, cid, "Хамовники")  # own district
+    neighbor = await _active_item(sm, owner, cid, "Тверской")  # neighbor (adjacency)
+    await _active_item(sm, owner, cid, "Казань-Вахитовский")  # far → excluded
+    await _active_item(sm, viewer, cid, "Хамовники")  # viewer's own → excluded
+    pending = await _active_item(sm, owner, cid, "Хамовники")
+    await _set_status(sm, pending, ItemStatus.PENDING)  # not ACTIVE → excluded
+
+    r = await api.get("/items/feed", headers=_auth(viewer))
+    assert r.status_code == 200
+    items = r.json()
+    ids = {it["id"] for it in items}
+    assert ids == {own, neighbor}  # own-district + neighbor only, no far/own/pending
+    buckets = {it["id"]: it["distance_bucket"] for it in items}
+    assert buckets[own] == "own" and buckets[neighbor] == "neighbor"
+    for it in items:  # F-11: no raw coordinates leak
+        assert "lat" not in it and "lon" not in it
+
+
+async def test_resubmit_capped_at_two(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79990010006")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, uid, cid, "Хамовники")
+    await _set_status(sm, item_id, ItemStatus.REJECTED)
+
+    files = [("photos", ("a.jpg", _jpeg(), "image/jpeg"))]
+    r1 = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
+    assert r1.status_code == 200 and r1.json()["status"] == "PENDING"
+
+    await _set_status(sm, item_id, ItemStatus.REJECTED)
+    r2 = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
+    assert r2.status_code == 200
+
+    await _set_status(sm, item_id, ItemStatus.REJECTED)
+    r3 = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
+    assert r3.status_code == 422 and r3.json()["error"] == "resubmit_limit"
+
+
+async def test_mine_lists_own_items(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79990010007")
+    cid = await _category(sm)
+    await _active_item(sm, uid, cid, "Хамовники")
+    await _active_item(sm, uid, cid, "Хамовники")
+    r = await api.get("/items/mine", headers=_auth(uid))
+    assert r.status_code == 200 and len(r.json()) == 2

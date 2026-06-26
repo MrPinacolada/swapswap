@@ -1,0 +1,53 @@
+"""Item — a thing offered (MVP: GIVEAWAY only). Status machine:
+PENDING → ACTIVE → RESERVED → HANDED_OVER / REJECTED.
+
+condition + price_points are NULL until moderation runs, then snapshotted (D-02).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import BigInteger, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, IdCreatedMixin
+from app.models.enums import ItemCondition, ItemStatus, ItemType
+
+
+class Item(Base, IdCreatedMixin):
+    __tablename__ = "items"
+
+    owner_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    type: Mapped[ItemType] = mapped_column(
+        Enum(ItemType, name="item_type"), default=ItemType.GIVEAWAY, nullable=False
+    )
+    category_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("categories.id"), index=True, nullable=False
+    )
+    # condition + price are set by moderation (NULL while PENDING).
+    condition: Mapped[ItemCondition | None] = mapped_column(
+        Enum(ItemCondition, name="item_condition")
+    )
+    price_points: Mapped[int | None] = mapped_column(Integer)
+    photos: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[ItemStatus] = mapped_column(
+        Enum(ItemStatus, name="item_status"),
+        default=ItemStatus.PENDING,
+        index=True,
+        nullable=False,
+    )
+    rejected_reason: Mapped[str | None] = mapped_column(String(300))
+    resubmit_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    # Geo (D-03): feed is filtered by district (current + 1 neighbor).
+    district: Mapped[str | None] = mapped_column(String(120), index=True)
+    lat: Mapped[float | None] = mapped_column(Float)
+    lon: Mapped[float | None] = mapped_column(Float)
+    moderation_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

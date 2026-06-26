@@ -45,6 +45,21 @@ class Settings(BaseSettings):
     # Economy (D-01: signup bonus = 9, ×3 scale)
     signup_bonus_points: int = 9
 
+    # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests)
+    storage_backend: str = "memory"  # "s3" | "memory"
+    s3_endpoint: str = "http://localhost:9000"
+    s3_region: str = "ru-central1"
+    s3_bucket: str = "swap-photos"
+    s3_access_key: str = "minioadmin"
+    s3_secret_key: str = "minioadmin"  # noqa: S105 — MinIO dev default; real creds via env
+    presigned_url_ttl_sec: int = 3600
+    max_photos: int = 5
+    max_photo_bytes: int = 8 * 1024 * 1024
+    image_max_dimension: int = 1200
+
+    # Neuromoderation (Sprint 2 stub; real provider in Sprint 7, D-05)
+    neuro_provider: str = "stub"
+
     # CORS — landing (5173) + Expo dev (8081)
     cors_origins: list[str] = [
         "http://localhost:5173",

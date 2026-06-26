@@ -1,0 +1,54 @@
+/** UX-gate copy + chip styling for item states (docs/ux/sprint-2-give-feed.md §1–§5). */
+import { color } from '../theme';
+import type { ItemCondition, ItemStatus } from '../types/item';
+
+export const conditionLabel: Record<ItemCondition, string> = {
+  NEW: 'почти новое',
+  GOOD: 'хорошее',
+  FAIR: 'поношенное',
+};
+
+export interface ChipStyle {
+  label: string;
+  bg: string;
+  fg: string;
+}
+
+export function statusChip(status: ItemStatus): ChipStyle {
+  switch (status) {
+    case 'PENDING':
+      return { label: 'На проверке', bg: color.surfaceSunk, fg: color.muted };
+    case 'ACTIVE':
+      return { label: 'Активна', bg: color.giveTint, fg: color.giveDeep };
+    case 'RESERVED':
+      return { label: 'Кто-то выбрана', bg: color.surfaceSunk, fg: color.ink };
+    case 'HANDED_OVER':
+      return { label: 'Отдана', bg: color.surfaceSunk, fg: color.muted };
+    case 'REJECTED':
+      return { label: 'Не прошла проверку', bg: color.surfaceSunk, fg: color.ink };
+  }
+}
+
+/** Points-reveal copy — ties points to condition, give-language (never "стоимость"). */
+export function pointsRevealCopy(condition: ItemCondition, points: number): string {
+  switch (condition) {
+    case 'NEW':
+      return `Вещь почти новая, поэтому +${points} баллов. Их ты получишь, как только вещь заберут.`;
+    case 'GOOD':
+      return `Вещь в хорошем состоянии, поэтому +${points} баллов. Их ты получишь, когда вещь заберут.`;
+    case 'FAIR':
+      return `Вещь поношенная, поэтому +${points} баллов. Всё равно отдашь с пользой.`;
+  }
+}
+
+/** Leading clause for the celebratory "+N" reveal block (number rendered separately, big). */
+export const revealLead: Record<ItemCondition, string> = {
+  NEW: 'Почти новая — получишь, когда вещь заберут',
+  GOOD: 'В хорошем состоянии — получишь, когда вещь заберут',
+  FAIR: 'Поношенная, но в дело — получишь, когда заберут',
+};
+
+export const distanceLabel: Record<'own' | 'neighbor', string> = {
+  own: 'свой район',
+  neighbor: 'соседний район',
+};

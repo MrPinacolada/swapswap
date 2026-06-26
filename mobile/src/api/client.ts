@@ -44,3 +44,19 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   return data as T;
 }
+
+/** Multipart POST (file uploads). Lets fetch set the multipart boundary itself. */
+export async function apiForm<T>(path: string, form: FormData): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  const res = await fetch(`${BASE_URL}${path}`, { method: 'POST', body: form, headers });
+  const text = await res.text();
+  const data: unknown = text ? JSON.parse(text) : null;
+  if (!res.ok) {
+    const e = (data ?? {}) as Partial<ApiError>;
+    throw new ApiClientError(e.error ?? 'http_error', e.message ?? res.statusText, res.status);
+  }
+  return data as T;
+}

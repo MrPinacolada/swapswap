@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 import jwt
 from fastapi import Depends, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.security import decode_token
 from app.models.user import User
+from app.services.storage import StorageProvider, make_storage
+from app.workers.enqueue import enqueue_moderation
+
+_storage: StorageProvider = make_storage(get_settings())
+ModerationEnqueuer = Callable[[int], Awaitable[None]]
 
 
 async def get_current_user(
@@ -32,5 +39,15 @@ async def get_current_user(
     return user
 
 
+def get_storage() -> StorageProvider:
+    return _storage
+
+
+def get_moderation_enqueuer() -> ModerationEnqueuer:
+    return enqueue_moderation
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+StorageDep = Annotated[StorageProvider, Depends(get_storage)]
+EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]

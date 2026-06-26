@@ -18,3 +18,29 @@ class PointsTxType(enum.StrEnum):
     RELEASE = "RELEASE"
     CREDIT = "CREDIT"
     DEBIT = "DEBIT"
+
+
+class ItemType(enum.StrEnum):
+    """GIVEAWAY active in MVP; BARTER/SALE reserved (§10 ТЗ, Этап 3)."""
+
+    GIVEAWAY = "GIVEAWAY"
+    BARTER = "BARTER"
+    SALE = "SALE"
+
+
+class ItemStatus(enum.StrEnum):
+    """PENDING (on moderation) → ACTIVE → RESERVED → HANDED_OVER / REJECTED."""
+
+    PENDING = "PENDING"
+    ACTIVE = "ACTIVE"
+    RESERVED = "RESERVED"
+    HANDED_OVER = "HANDED_OVER"
+    REJECTED = "REJECTED"
+
+
+class ItemCondition(enum.StrEnum):
+    """Set by the moderation provider; moves the price (D-02)."""
+
+    NEW = "NEW"
+    GOOD = "GOOD"
+    FAIR = "FAIR"

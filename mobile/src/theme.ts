@@ -39,24 +39,26 @@ export const dur = { d1: 180, d2: 320, d3: 520 } as const;
 /** ease-out-expo (matches landing --ease-out). Use as Reanimated `Easing.bezier(...easeOut)`. */
 export const easeOut = [0.16, 1, 0.3, 1] as const;
 
-/** Font families — load via expo-font before use; until then RN falls back to system. */
-export const font = { display: 'Unbounded', body: 'GolosText' } as const;
+/** Font families (loaded by App via @expo-google-fonts). RN encodes weight in the FILE,
+ * so each weight is its own family — set fontFamily, not fontWeight. */
+export const font = {
+  display: 'Unbounded_800ExtraBold', // wordmark / mega numbers
+  regular: 'GolosText_400Regular',
+  medium: 'GolosText_500Medium',
+  semibold: 'GolosText_600SemiBold',
+  bold: 'GolosText_700Bold',
+} as const;
 
 /** Fixed type scale for mobile (the web clamp() collapses to these). */
 export const type = {
-  display: { fontFamily: font.display, fontWeight: '800', letterSpacing: -1.5 } as TextStyle,
-  h2: {
-    fontFamily: font.body,
-    fontWeight: '700',
-    fontSize: 24,
-    lineHeight: 28,
-    letterSpacing: -0.4,
-    color: color.ink,
-  } as TextStyle,
-  h3: { fontFamily: font.body, fontWeight: '600', fontSize: 18, lineHeight: 24, color: color.ink } as TextStyle,
-  body: { fontFamily: font.body, fontWeight: '400', fontSize: 16, lineHeight: 24, color: color.ink } as TextStyle,
-  label: { fontFamily: font.body, fontWeight: '600', fontSize: 13 } as TextStyle,
-  micro: { fontFamily: font.body, fontWeight: '400', fontSize: 13, color: color.muted } as TextStyle,
+  display: { fontFamily: font.display, letterSpacing: -1 } as TextStyle,
+  // Screen titles in the wide geometric display — the graphic spine of the app (Unbounded ships Cyrillic).
+  screen: { fontFamily: font.display, fontSize: 21, lineHeight: 26, letterSpacing: -0.6, color: color.ink } as TextStyle,
+  h2: { fontFamily: font.bold, fontSize: 24, lineHeight: 28, letterSpacing: -0.4, color: color.ink } as TextStyle,
+  h3: { fontFamily: font.semibold, fontSize: 18, lineHeight: 24, color: color.ink } as TextStyle,
+  body: { fontFamily: font.regular, fontSize: 16, lineHeight: 24, color: color.ink } as TextStyle,
+  label: { fontFamily: font.semibold, fontSize: 13 } as TextStyle,
+  micro: { fontFamily: font.regular, fontSize: 13, color: color.muted } as TextStyle,
 } as const;
 
 /** Soft rose-tinted elevation (DESIGN.md). iOS shadow* + Android elevation. */
