@@ -6,14 +6,16 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
-from sqlalchemy import select
+from sqlalchemy import exists, select
 
 from app.api.deps import CurrentUser, EnqueueDep, SessionDep, StorageDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import ItemStatus
+from app.models.enums import InterestStatus, ItemStatus
+from app.models.interest import Interest
 from app.models.item import Item
+from app.models.swipe_left import SwipeLeft
 from app.schemas.item import FeedItemRead, ItemRead
 from app.services import item_service
 from app.services.geo import distance_bucket, feed_districts
@@ -48,6 +50,15 @@ def _validate_title(title: str) -> str:
     return cleaned
 
 
+def _validate_description(description: str | None) -> str | None:
+    if description is None:
+        return None
+    cleaned = description.strip()
+    if len(cleaned) > 2000:  # storage-DoS guard (Sprint 2 security finding)
+        raise AppError("description_too_long", "Описание: не больше 2000 символов.", 422)
+    return cleaned or None
+
+
 @router.post("", response_model=ItemRead, status_code=201)
 async def create_item(
     user: CurrentUser,
@@ -58,21 +69,20 @@ async def create_item(
     category_id: Annotated[int, Form()],
     title: Annotated[str, Form()],
     description: Annotated[str | None, Form()] = None,
-    district: Annotated[str | None, Form()] = None,
-    lat: Annotated[float | None, Form()] = None,
-    lon: Annotated[float | None, Form()] = None,
 ) -> ItemRead:
+    # Geo is derived from the owner's verified location, never client-supplied (geo-tamper
+    # finding, Sprint 2): pass None → item_service falls back to owner.district / lat / lon.
     raws = await _read_photos(photos)
     item = await item_service.create_item(
         session,
         owner=user,
         category_id=category_id,
         title=_validate_title(title),
-        description=description,
+        description=_validate_description(description),
         photos_raw=raws,
-        district=district,
-        lat=lat,
-        lon=lon,
+        district=None,
+        lat=None,
+        lon=None,
         storage=storage,
         max_dim=_settings.image_max_dimension,
     )
@@ -117,6 +127,13 @@ async def feed(
     districts = feed_districts(user.district)
     if not districts:
         return []
+    # Hide items the user already acted on: left-swiped (permanent skip) or already interested.
+    skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
+    interested = exists().where(
+        (Interest.item_id == Item.id)
+        & (Interest.user_id == user.id)
+        & (Interest.status.in_([InterestStatus.ACTIVE, InterestStatus.CHOSEN]))
+    )
     stmt = (
         select(Item, Category.name)
         .join(Category, Category.id == Item.category_id)
@@ -124,6 +141,8 @@ async def feed(
             Item.status == ItemStatus.ACTIVE,
             Item.owner_id != user.id,
             Item.district.in_(districts),
+            ~skipped,
+            ~interested,
         )
     )
     if cursor is not None:
@@ -153,8 +172,13 @@ async def my_items(user: CurrentUser, session: SessionDep, storage: StorageDep) 
 
 
 @router.get("/{item_id}", response_model=ItemRead)
-async def get_item(item_id: int, session: SessionDep, storage: StorageDep) -> ItemRead:
+async def get_item(
+    item_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> ItemRead:
+    # Visibility scope (IDOR fix, Sprint 2): an ACTIVE item is public; anything else
+    # (PENDING/REJECTED/RESERVED/HANDED_OVER) is visible only to its owner. 404 otherwise
+    # so ids can't be enumerated to confirm a hidden item exists.
     item = await session.get(Item, item_id)
-    if item is None:
+    if item is None or (item.status != ItemStatus.ACTIVE and item.owner_id != user.id):
         raise AppError("not_found", "Вещь не найдена.", 404)
     return _to_read(item, storage)

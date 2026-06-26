@@ -182,3 +182,50 @@ async def test_mine_lists_own_items(
     await _active_item(sm, uid, cid, "Хамовники")
     r = await api.get("/items/mine", headers=_auth(uid))
     assert r.status_code == 200 and len(r.json()) == 2
+
+
+# --- Sprint 2 carry-over security fixes (delivered in Sprint 3) ------------------------
+
+
+async def test_get_item_requires_auth(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79990010008")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, uid, cid, "Хамовники")
+    r = await api.get(f"/items/{item_id}")  # no Authorization
+    assert r.status_code == 401
+
+
+async def test_get_item_scopes_visibility(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    owner = await _user(sm, "+79990010009")
+    other = await _user(sm, "+79990010010")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, owner, cid, "Хамовники")
+    await _set_status(sm, item_id, ItemStatus.PENDING)  # not ACTIVE → owner-only
+
+    r_owner = await api.get(f"/items/{item_id}", headers=_auth(owner))
+    assert r_owner.status_code == 200 and r_owner.json()["status"] == "PENDING"
+    # a non-owner can't read (or even confirm the existence of) a non-ACTIVE item (IDOR)
+    r_other = await api.get(f"/items/{item_id}", headers=_auth(other))
+    assert r_other.status_code == 404
+
+    await _set_status(sm, item_id, ItemStatus.ACTIVE)
+    r_active = await api.get(f"/items/{item_id}", headers=_auth(other))
+    assert r_active.status_code == 200  # ACTIVE is public
+
+
+async def test_create_rejects_long_description(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79990010011", district="Хамовники")
+    cid = await _category(sm)
+    r = await api.post(
+        "/items",
+        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
+        data={"category_id": str(cid), "title": "Кофта", "description": "я" * 2001},
+        headers=_auth(uid),
+    )
+    assert r.status_code == 422 and r.json()["error"] == "description_too_long"

@@ -71,7 +71,7 @@ async def test_hold_rejected_when_insufficient(sm: async_sessionmaker[AsyncSessi
     uid = await _new_user(sm, "+70000000003")
     async with atomic(sm) as s:
         await grant_signup_bonus(s, uid, 9)
-    with pytest.raises(InsufficientPoints):
+    with pytest.raises(InsufficientPoints) as exc:
         async with atomic(sm) as s:
             await apply_ledger_entry(
                 s,
@@ -80,6 +80,7 @@ async def test_hold_rejected_when_insufficient(sm: async_sessionmaker[AsyncSessi
                 amount=-20,
                 idempotency_key="hold:big",
             )
+    assert exc.value.status_code == 422  # D-07: balance-rule violation surfaces as 422
     async with sm() as s:
         assert await get_balance(s, uid) == 9  # untouched on rejection
 

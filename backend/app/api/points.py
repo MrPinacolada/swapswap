@@ -8,14 +8,15 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, SessionDep
 from app.models.points_transaction import PointsTransaction
 from app.schemas.points import BalanceRead, PointsTransactionRead
-from app.services.points_service import get_balance
+from app.services.points_service import get_balance_detail
 
 router = APIRouter(prefix="/points", tags=["points"])
 
 
 @router.get("/balance", response_model=BalanceRead)
 async def balance(user: CurrentUser, session: SessionDep) -> BalanceRead:
-    return BalanceRead(balance=await get_balance(session, user.id))
+    available, held = await get_balance_detail(session, user.id)
+    return BalanceRead(balance=available, available=available, held=held)
 
 
 @router.get("/transactions", response_model=list[PointsTransactionRead])

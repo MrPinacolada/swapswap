@@ -1,138 +1,151 @@
 import * as Haptics from 'expo-haptics';
-import { useState } from 'react';
-import { Animated, Dimensions, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Swiper, type SwiperCardRefType } from 'rn-swiper-list';
 
 import { color, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { SwipeCard } from './SwipeCard';
 
-const SCREEN_W = Dimensions.get('window').width;
-const THRESHOLD = SCREEN_W * 0.28;
+const PREFETCH_AT = 5; // pull the next page when this few cards remain
 
 type Direction = 'take' | 'skip';
 
 interface Props {
   items: FeedItem[];
   onSwipe?: (item: FeedItem, dir: Direction) => void;
+  /** Right-swipe is gated on points: return false to bounce «беру» and surface the sheet. */
+  canTake?: (item: FeedItem) => boolean;
+  onInsufficient?: (item: FeedItem) => void;
+  /** Fired as the deck nears its end so the screen can append the next cursor page. */
+  onNeedMore?: () => void;
 }
 
-export function SwipeDeck({ items, onSwipe }: Props) {
-  const [index, setIndex] = useState(0);
-  const [position] = useState(() => new Animated.ValueXY());
+/**
+ * Tinder-style deck on `rn-swiper-list` (Reanimated + gesture-handler → the whole gesture runs
+ * on the UI thread, so fast swipes don't flicker). The ✕/✓ buttons drive the same ref methods;
+ * an unaffordable «беру» swipes then springs back via `swipeBack()` + surfaces the sheet.
+ */
+export function SwipeDeck({ items, onSwipe, canTake, onInsufficient, onNeedMore }: Props) {
+  const ref = useRef<SwiperCardRefType>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [done, setDone] = useState(false);
+  const [doneAtLength, setDoneAtLength] = useState(0); // items.length when the deck was exhausted
 
-  const rotate = position.x.interpolate({
-    inputRange: [-SCREEN_W, 0, SCREEN_W],
-    outputRange: ['-9deg', '0deg', '9deg'],
-  });
-  const takeOpacity = position.x.interpolate({
-    inputRange: [0, THRESHOLD],
-    outputRange: [0, 1],
-    extrapolate: 'clamp',
-  });
-  const skipOpacity = position.x.interpolate({
-    inputRange: [-THRESHOLD, 0],
-    outputRange: [1, 0],
-    extrapolate: 'clamp',
-  });
+  // The Swiper stays mounted; the end card is an overlay. If a new cursor page lands after we
+  // hit the end (fast swipe outran the prefetch), items.length grows past doneAtLength and the
+  // overlay hides — the deck resumes without remounting.
+  const showEnd = done && items.length <= doneAtLength;
 
-  const commit = (dir: Direction) => {
-    const item = items[index];
-    if (item) onSwipe?.(item, dir);
-    position.setValue({ x: 0, y: 0 });
-    setIndex((i) => i + 1);
-  };
+  const renderCard = useCallback((item: FeedItem) => <SwipeCard item={item} />, []);
 
-  const fling = (dir: Direction, dy = 0) => {
-    if (index >= items.length) return;
-    void Haptics.impactAsync(
-      dir === 'take' ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light,
-    );
-    Animated.timing(position, {
-      toValue: { x: dir === 'take' ? SCREEN_W * 1.4 : -SCREEN_W * 1.4, y: dy },
-      duration: 220,
-      useNativeDriver: false,
-    }).start(() => commit(dir));
-  };
-
-  const pan = PanResponder.create({
-    onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 6,
-    onPanResponderMove: (_, g) => position.setValue({ x: g.dx, y: g.dy }),
-    onPanResponderRelease: (_, g) => {
-      if (g.dx > THRESHOLD) fling('take', g.dy);
-      else if (g.dx < -THRESHOLD) fling('skip', g.dy);
-      else Animated.spring(position, { toValue: { x: 0, y: 0 }, friction: 6, useNativeDriver: false }).start();
+  const onSwipeRight = useCallback(
+    (index: number) => {
+      const item = items[index];
+      if (!item) return;
+      if (canTake && !canTake(item)) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        onInsufficient?.(item);
+        ref.current?.swipeBack();
+        return;
+      }
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      onSwipe?.(item, 'take');
     },
-  });
+    [items, canTake, onInsufficient, onSwipe],
+  );
 
-  if (index >= items.length) {
-    return (
-      <View style={styles.end}>
-        <Text style={styles.endTitle}>Пока всё</Text>
-        <Text style={styles.endBody}>Новые вещи появляются каждый день. Загляни позже.</Text>
+  const onSwipeLeft = useCallback(
+    (index: number) => {
+      const item = items[index];
+      if (!item) return;
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      onSwipe?.(item, 'skip');
+    },
+    [items, onSwipe],
+  );
+
+  const onIndexChange = useCallback(
+    (index: number) => {
+      if (onNeedMore && items.length - index <= PREFETCH_AT) onNeedMore();
+    },
+    [items.length, onNeedMore],
+  );
+
+  const OverlayRight = useCallback(
+    () => (
+      <View style={[styles.overlay, styles.overlayRight]}>
+        <View style={[styles.badge, styles.take]}>
+          <Text style={[styles.badgeText, styles.takeText]}>БЕРУ</Text>
+        </View>
       </View>
-    );
-  }
+    ),
+    [],
+  );
+  const OverlayLeft = useCallback(
+    () => (
+      <View style={[styles.overlay, styles.overlayLeft]}>
+        <View style={[styles.badge, styles.skip]}>
+          <Text style={[styles.badgeText, styles.skipText]}>МИМО</Text>
+        </View>
+      </View>
+    ),
+    [],
+  );
 
-  const top = items[index];
-  if (!top) return null; // unreachable (index < items.length above), but narrows the type
-  const next = items[index + 1];
-  const peek = items[index + 2];
-  // Anti-flicker rules, all load-bearing:
-  //  1. Every card is the SAME element type (Animated.View) keyed by item.id, so a promoted
-  //     card's host view + already-decoded photo are REUSED, not remounted. (A View→Animated.View
-  //     type change on promotion was remounting the image every swipe — that was the flicker.)
-  //  2. SwipeCard stays the FIRST child of each card; the badges come after, so the photo node
-  //     keeps its child slot across promotion and isn't remounted either.
-  //  3. The next card rests at the top card's exact transform (no scale/offset), so promotion
-  //     has nothing to "pop" from.
   return (
     <View style={styles.root}>
-      <View style={styles.deck}>
-        {peek ? (
-          <Animated.View key={peek.id} pointerEvents="none" style={[styles.cardWrap, styles.peek]}>
-            <SwipeCard item={peek} />
-          </Animated.View>
+      <View
+        style={styles.deck}
+        onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
+      >
+        {size.h > 0 ? (
+          <Swiper
+            ref={ref}
+            data={items}
+            keyExtractor={(it) => it.id}
+            renderCard={renderCard}
+            cardStyle={{ width: size.w - 12, height: size.h - 12 }}
+            onSwipeRight={onSwipeRight}
+            onSwipeLeft={onSwipeLeft}
+            onIndexChange={onIndexChange}
+            onSwipedAll={() => {
+              setDoneAtLength(items.length);
+              setDone(true);
+            }}
+            disableTopSwipe
+            disableBottomSwipe
+            OverlayLabelRight={OverlayRight}
+            OverlayLabelLeft={OverlayLeft}
+          />
         ) : null}
-        {next ? (
-          <Animated.View key={next.id} pointerEvents="none" style={styles.cardWrap}>
-            <SwipeCard item={next} />
-          </Animated.View>
+        {showEnd ? (
+          <View style={styles.endOverlay}>
+            <Text style={styles.endTitle}>Пока всё</Text>
+            <Text style={styles.endBody}>Новые вещи появляются каждый день. Загляни позже.</Text>
+          </View>
         ) : null}
-        <Animated.View
-          key={top.id}
-          {...pan.panHandlers}
-          style={[
-            styles.cardWrap,
-            { transform: [{ translateX: position.x }, { translateY: position.y }, { rotate }] },
-          ]}
-        >
-          <SwipeCard item={top} />
-          <Animated.View style={[styles.badge, styles.take, { opacity: takeOpacity }]}>
-            <Text style={[styles.badgeText, styles.takeText]}>БЕРУ</Text>
-          </Animated.View>
-          <Animated.View style={[styles.badge, styles.skip, { opacity: skipOpacity }]}>
-            <Text style={[styles.badgeText, styles.skipText]}>МИМО</Text>
-          </Animated.View>
-        </Animated.View>
       </View>
 
-      <View style={styles.controls}>
-        <Pressable
-          onPress={() => fling('skip')}
-          style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
-          accessibilityLabel="Пропустить вещь"
-        >
-          <CrossGlyph />
-        </Pressable>
-        <Text style={styles.hint}>смахни или нажми</Text>
-        <Pressable
-          onPress={() => fling('take')}
-          style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
-          accessibilityLabel="Беру вещь"
-        >
-          <CheckGlyph />
-        </Pressable>
-      </View>
+      {showEnd ? null : (
+        <View style={styles.controls}>
+          <Pressable
+            onPress={() => ref.current?.swipeLeft()}
+            style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
+            accessibilityLabel="Пропустить вещь"
+          >
+            <CrossGlyph />
+          </Pressable>
+          <Text style={styles.hint}>смахни или нажми</Text>
+          <Pressable
+            onPress={() => ref.current?.swipeRight()}
+            style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
+            accessibilityLabel="Беру вещь"
+          >
+            <CheckGlyph />
+          </Pressable>
+        </View>
+      )}
     </View>
   );
 }
@@ -186,20 +199,18 @@ const glyph = StyleSheet.create({
 const styles = StyleSheet.create({
   root: { flex: 1, paddingTop: 4 },
   deck: { flex: 1, paddingHorizontal: 12 },
-  cardWrap: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, margin: 6 },
-  peek: { transform: [{ scale: 0.95 }, { translateY: 14 }] },
+  overlay: { flex: 1, padding: 30 },
+  overlayRight: { alignItems: 'flex-start' },
+  overlayLeft: { alignItems: 'flex-end' },
   badge: {
-    position: 'absolute',
-    top: 30,
-    zIndex: 2,
     borderWidth: 4,
     borderRadius: radius.md,
     paddingVertical: 7,
     paddingHorizontal: 16,
     transform: [{ rotate: '-11deg' }],
   },
-  take: { right: 22, borderColor: color.accent, backgroundColor: 'rgba(210,113,142,0.16)' },
-  skip: { left: 22, borderColor: color.ink, backgroundColor: 'rgba(39,33,40,0.12)' },
+  take: { borderColor: color.accent, backgroundColor: 'rgba(210,113,142,0.16)' },
+  skip: { borderColor: color.ink, backgroundColor: 'rgba(39,33,40,0.12)' },
   badgeText: { fontSize: 28, fontFamily: font.display, letterSpacing: -0.5 },
   takeText: { color: color.accentDeep },
   skipText: { color: color.ink },
@@ -222,7 +233,25 @@ const styles = StyleSheet.create({
   takeBtn: { backgroundColor: color.accent },
   pressed: { transform: [{ scale: 0.92 }] },
   hint: { fontFamily: font.medium, fontSize: 12, color: color.muted, minWidth: 110, textAlign: 'center' },
-  end: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 8 },
+  endOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+    gap: 8,
+    backgroundColor: color.bg,
+  },
   endTitle: { fontSize: 22, fontFamily: font.display, letterSpacing: -0.5, color: color.ink },
-  endBody: { fontSize: 15, fontFamily: font.regular, color: color.muted, textAlign: 'center', lineHeight: 22, maxWidth: 260 },
+  endBody: {
+    fontSize: 15,
+    fontFamily: font.regular,
+    color: color.muted,
+    textAlign: 'center',
+    lineHeight: 22,
+    maxWidth: 260,
+  },
 });

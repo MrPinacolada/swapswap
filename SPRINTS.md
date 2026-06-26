@@ -20,8 +20,8 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 | #  | Спринт                                                | Статус   | tester | security |
 | -- | ----------------------------------------------------- | -------- | ------ | -------- |
 | 1  | Foundation: repos, auth, points core, CI              | 🟢 closed | ✅     | ✅       |
-| 2  | Items + moderation stub + S3 + feed scaffold          | ⚪ planned | —      | —        |
-| 3  | Swipe → Interest → HOLD (state machine)               | ⚪ planned | —      | —        |
+| 2  | Items + moderation stub + S3 + feed scaffold          | 🟢 closed | ✅     | ✅       |
+| 3  | Swipe → Interest → HOLD (state machine)               | 🟢 closed | ✅     | ✅       |
 | 4  | Giver chooses → Deal → mass-release atomicity         | ⚪ planned | —      | —        |
 | 5  | Deal chat + confirm settlement + ratings              | ⚪ planned | —      | —        |
 | 6  | Expiry workers + cancellation + balance hygiene       | ⚪ planned | —      | —        |
@@ -84,9 +84,28 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 
 **Skills:** `engineering-skills:senior-backend` · `:senior-frontend` · `mobile-design` · `:senior-security`
 
+**✅ Closed 2026-06-26.** Оба обязательных sign-off'а получены (HARD RULE #1):
+- `tester` → **APPROVE** «sprint can be closed»: backend `ruff · mypy strict · pytest 40/40` зелёные против реального Postgres+Valkey; live give→feed смоук (upload EXIF-JPEG → PENDING+enqueue → **stored 1200px, 0 EXIF-тегов** → ACTIVE → виден из чужого района, свою не видит); resubmit #1/#2 → 200, #3 → 422, без лишней строки Item; pricing-матрица D-02 (NEW 1.6 / GOOD 1.15 / FAIR 0.8, целочисленный half-up); Sprint 1 регрессия 15/15; mobile `tsc · eslint` зелёные; dev auto-login harness (`mobile/src/dev.ts` с захардкоженным JWT) **удалён**, дефолт — реальный Phone/Code-флоу. «Already-swiped»-исключение корректно отложено в Sprint 3 (нет Interest-модели до Sprint 3 — by design).
+- `security-reviewer` → **security approve**: 0 CRITICAL · 0 HIGH. Названная exit-поверхность (валидация загрузки, приватные S3 ACL, SSRF/file-type, EXIF-strip) — вся PASS; `url()` http-passthrough — **не** SSRF (сервер не фетчит, prod-ключи всегда UUID). Не блокеры → backlog Sprint 3 (где уже трогаем `/items` + добавляем `CurrentUser`-scoping):
+  - **MEDIUM** IDOR/unauth-read на `GET /items/{id}` (`api/items.py:155`) — нет `CurrentUser`, отдаёт чужие PENDING/REJECTED по перебору id → добавить auth + visibility-scope (ACTIVE или owner).
+  - **MEDIUM** geo self-assertion (`api/items.py:61-63`) — клиент сам задаёт `district`/`lat`/`lon` → выводить из `owner` / валидировать против allowed-set; клампить lat∈[-90,90], lon∈[-180,180].
+  - **LOW** `description` без max-length (storage-DoS) → cap (~2000); upload без throttle → влить в Sprint 3 rate-limiter.
+
+> UX-polish долги (не блокеры, в Sprint 3): feed/MyItems — 3 skeleton-карточки вместо спиннера (F-09/F-12); geo-denied баннер + district-picker (F-07/F-08); client-side copy для >8МБ / неподдерж. формата (U-02/U-03); mobile resubmit-флоу для REJECTED.
+
 ---
 
 ## Sprint 3 — Swipe → Interest → HOLD (state machine)
+
+**🟡 Start gate (HARD RULE #1) — APPROVED to build (2026-06-26).** `product-manager` + `business-analyst` + `ux-researcher` → все `approve_with_changes`. UX-спека: [docs/ux/sprint-3-swipe-interest.md](docs/ux/sprint-3-swipe-interest.md) (acceptance S-/B-/I- + carried F-/U-). **Решения, зафиксированные на гейте:**
+- Отдельная таблица `SwipeLeft (user_id, item_id, created_at)` — НЕ статус Interest (чистое разделение).
+- Отмена интереса: `POST /interests/{id}/cancel` (action-verb, как `/choose`, `/confirm`).
+- Гео при создании Item: `district` всегда из `owner.district`; client `lat`/`lon` опц. + серверный clamp lat∈[-90,90]/lon∈[-180,180].
+- `held` = `ABS(Σ HOLD где related Interest=ACTIVE)` (JOIN-based, `# D-07`); `available` = `Σ amount`. `GET /points/balance` → `{available, held}`.
+- `InsufficientPoints` контракт меняется **400 → 422** (синхронно правим `test_points_service.py`).
+- Rate-limit (D-04) параметры — поля `Settings` (тюнинг без миграции); swipe-rate новый, upload-throttle переиспользует ту же утилиту. Re-interest разрешён сразу — глобальный тормоз = rate-limit, не per-item lockout.
+- Rating-visibility (слой 3 антибота) = placeholder; полная логика в Sprint 5 (никакой rating-работы в Sprint 3).
+- WS `ws/manager.py` + `api/ws.py` создаются с нуля, mount в `main.py`; JWT на handshake, close 4001 при невалидном.
 
 **Goal.** Связать right/left-свайп с атомарным HOLD-on-interest, 4-слойную антибот-защиту и Interest-state-machine с partial unique index, разрешающим повторный интерес после отмены.
 
@@ -97,15 +116,23 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - Антибот (4 слоя): (1) points-as-brake, (2) hold-on-active-interest, (3) rating-видимость (placeholder), (4) Valkey sliding-window — 20 right/user/час + burst 10/5мин + 100/IP/час (D-04). Тюнинг без миграции.
 - WS `/ws`: `interest:created` владельцу («N человек хотят твою вещь»).
 - Mobile: двухстрочный header баланса «[N] доступно / [M] заморожены» + tooltip когда available=0.
+- **Перенос из Sprint 2 (security/UX harden, sign-off-находки):** auth + visibility-scope на `GET /items/{id}` (отдаём только ACTIVE или вещь owner'а — IDOR-фикс); серверная деривация/валидация гео при создании Item (`district` из `owner` / allowed-set, `lat`∈[-90,90] / `lon`∈[-180,180] — geo self-assertion); cap `description` (~2000, storage-DoS); upload-throttle вливается в этот же valkey rate-limiter. UX: feed/MyItems skeleton-загрузка вместо спиннера (F-09/F-12), geo-denied баннер + district-picker (F-07/F-08), client-side copy для >8МБ / неподдерж. формата (U-02/U-03).
 
 **Exit criteria**
 - Right-свайп холдит баллы атомарно; нехватка → 422 с точным copy; header показывает available vs held.
 - Два параллельных right-свайпа при balance=2 → ровно один HOLD.
 - Rate-лимиты через valkey sliding-window; left-свайп навсегда фильтрует вещь.
 - Владелец получает WS `interest:created` в реалтайме.
-- **tester + security-reviewer sign-off** (обход rate-limit, WS-auth на handshake, IDOR на swipe-эндпоинтах).
+- Перенос из Sprint 2 закрыт: `GET /items/{id}` требует auth + не отдаёт чужие PENDING/REJECTED по перебору id; гео при создании Item не задаётся клиентом произвольно; `description` ограничен по длине.
+- **tester + security-reviewer sign-off** (обход rate-limit, WS-auth на handshake, IDOR на swipe- **и** item-эндпоинтах, geo-tamper).
 
 **Skills:** `engineering-skills:senior-backend` · `:senior-frontend` · `:tdd-guide` · `:senior-security`
+
+**✅ Closed 2026-06-26.** Оба обязательных sign-off'а получены (HARD RULE #1):
+- `tester` → **APPROVE** «sprint can be closed»: backend `ruff · mypy strict · pytest 60/60` зелёные против реального Postgres+Valkey; все 5 exit-criteria PASS + независимый ledger-смоук (5-way concurrent right-swipe при balance=одна вещь → ровно 1 HOLD, баланс не уходит в минус; cancel → RELEASE, held→0; re-interest → новый distinct HOLD, не съеден идемпотентностью); Sprint 1+2 регрессия зелёная; mobile `tsc · eslint` зелёные; dev auto-login harness (`mobile/src/dev.ts`) **удалён**, дефолт — реальный Phone/Code; owner-amendment (баланс не на ленте, в Профиле) подтверждён.
+- `security-reviewer` → **security approve**: 0 CRITICAL · 0 HIGH. Ledger race-safe (advisory-lock + recompute-in-lock + dual-axis идемпотентность hold/release), WS-auth на handshake (close 4001), IDOR на cancel/get-item закрыт (404), gen-секреты чисты. **Обе перенесённые Sprint 2 MEDIUM-находки ЗАКРЫТЫ:** IDOR на `GET /items/{id}` + geo self-assertion. 4 LOW (не блокеры) → backlog: (1) uvicorn `--proxy-headers --forwarded-allow-ips` для per-IP rate-limit (Sprint 8 deploy); (2) WS token-in-query → subprotocol/first-frame при чате (Sprint 5); (3) two-phase sliding-window may over-admit (acceptable, ledger-lock независимо блокирует overdraft); (4) `Field(gt=0)` на `item_id` (cosmetic).
+
+> **Перенос в Sprint 4** (mobile-UX долги из UX-спеки, бэк-контракт не нарушают — естественно ложатся на interest/deal-экраны): «Мои заявки» + cancel-UI (эндпоинт `/interests/{id}/cancel` готов + покрыт тестами); WS-пейлоад `item_title` + `interest_count` и поле `interest_count` в `GET /items/mine` (нужно ChooseReceiver, I-01/I-09); rate-limit/stale-422/network тосты на свайпе (S-12/S-14/S-15); InsufficientSheet — копи «Нужно [N] баллов» + D-14 «баллы не деньги» (S-04/S-07/§3.3); geo sticky-banner + pre-prompt и inline file-validation копи (F-07/U-02/U-03).
 
 ---
 
@@ -231,3 +258,12 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 6. **MEDIUM** — зависшие холды/zombie-deals. Митигейт: D-08 expiry-воркеры.
 7. **MEDIUM** — single-channel SMS-фейл. Митигейт: D-11 SLA + видимый countdown + per-carrier инструментация.
 8. **LOW** — false-positive reject убивает вещь. Митигейт: re-submit ×2 + ручная очередь + stub-first.
+
+---
+
+## Tech-debt / scale backlog (не блокеры; всплыло по ходу)
+
+> Эти пункты НЕ требуются для MVP-альфы, но зафиксированы, чтобы не потерять. Триггер — рост ленты/коннектов.
+
+- **Feed «бесконечный дек минус увиденное» на масштабе** (Sprint 3). Сейчас фид-запрос отфильтровывает `swipe_lefts` + активные `interests` через `NOT EXISTS` (индекс-бэкед) + partial index `ix_items_feed_active (district, id DESC) WHERE status='ACTIVE'`. Свайпер O(1) (3 карточки) + курсорная пагинация (prefetch за 5 карт). **Предел:** если юзер просвайпал ~90% района, запрос сканирует много отфильтрованных индекс-строк, прежде чем набрать 20 свежих. Лечится при необходимости: «last-seen позиция» / кандидатный набор / частичная материализация фида. Преждевременно до реального объёма supply.
+- **WS fanout — single-process** (Sprint 3). `ws/manager.py` — in-memory комнаты `user:{id}`, рассчитан на один backend-контейнер альфы. На несколько воркеров/инстансов → вынести в Valkey pub/sub fanout (call-site'ы не меняются). Плановый дом — **Sprint 8** (scale/деплой).

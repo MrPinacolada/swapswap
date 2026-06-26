@@ -13,6 +13,44 @@ _ADJACENCY: dict[str, list[str]] = {
     "Пресненский": ["Тверской"],
 }
 
+# Geo-denied MANUAL fallback is city-level (D-17, owner): the picker offers top-30 RF cities,
+# not districts (a district means nothing to a user who turned geolocation off). The geo
+# TRACKER still yields a district → hyperlocal neighbor-ring feed (D-03) stays intact; a city
+# just has no neighbor ring, so its feed is the whole city. PATCH /users/me validates against
+# this set, so a client can't self-assign an arbitrary geo.
+SUPPORTED_CITIES: list[str] = [
+    "Москва",
+    "Санкт-Петербург",
+    "Новосибирск",
+    "Екатеринбург",
+    "Казань",
+    "Нижний Новгород",
+    "Челябинск",
+    "Красноярск",
+    "Самара",
+    "Уфа",
+    "Ростов-на-Дону",
+    "Краснодар",
+    "Омск",
+    "Воронеж",
+    "Пермь",
+    "Волгоград",
+    "Саратов",
+    "Тюмень",
+    "Тольятти",
+    "Барнаул",
+    "Ижевск",
+    "Ульяновск",
+    "Иркутск",
+    "Хабаровск",
+    "Махачкала",
+    "Ярославль",
+    "Владивосток",
+    "Оренбург",
+    "Томск",
+    "Кемерово",
+]
+
 
 def neighbor_districts(district: str | None) -> list[str]:
     if not district:

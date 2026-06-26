@@ -11,10 +11,18 @@ interface AuthState {
   signOut: () => void;
 }
 
+// Dev-only auto-login for the simulator loop: ONLY in dev builds (`__DEV__` is false in
+// production) AND only if EXPO_PUBLIC_DEV_TOKEN is set (it isn't in any prod/CI build, and
+// EXPO_PUBLIC_* are inlined at build time). No token in source; real auth is Phone/Code.
+const devToken = __DEV__ ? (process.env.EXPO_PUBLIC_DEV_TOKEN ?? null) : null;
+if (devToken) {
+  setAccessToken(devToken);
+}
+
 export const useAuth = create<AuthState>((set) => ({
-  accessToken: null,
+  accessToken: devToken,
   isNewUser: false,
-  signedIn: false,
+  signedIn: devToken != null,
   setSession: (token) => {
     setAccessToken(token.access_token);
     set({ accessToken: token.access_token, isNewUser: token.is_new_user, signedIn: true });

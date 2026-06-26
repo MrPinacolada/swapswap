@@ -13,9 +13,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth as auth_api
 from app.api import categories as categories_api
+from app.api import geo as geo_api
+from app.api import interests as interests_api
 from app.api import items as items_api
 from app.api import points as points_api
+from app.api import swipes as swipes_api
 from app.api import users as users_api
+from app.api import ws as ws_api
 from app.core.config import get_settings
 from app.core.db import engine
 from app.core.errors import register_error_handlers
@@ -52,3 +56,7 @@ app.include_router(points_api.router)
 app.include_router(users_api.router)
 app.include_router(categories_api.router)
 app.include_router(items_api.router)
+app.include_router(swipes_api.router)
+app.include_router(interests_api.router)
+app.include_router(geo_api.router)
+app.include_router(ws_api.router)

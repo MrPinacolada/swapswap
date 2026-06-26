@@ -11,6 +11,10 @@ import { Screen } from '../../components/ui/Screen';
 import { color, font, radius, space } from '../../theme';
 import type { Category } from '../../types/category';
 
+const MAX_PHOTOS = 5; // mirrors backend Settings.max_photos
+const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // mirrors backend Settings.max_photo_bytes
+const OK_PHOTO_TYPES = ['image/jpeg', 'image/png']; // backend decodes via Pillow; fail fast on the client
+
 export function UploadItemScreen() {
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
   const [title, setTitle] = useState('');
@@ -26,16 +30,25 @@ export function UploadItemScreen() {
   }, []);
 
   const pick = async () => {
+    if (photos.length >= MAX_PHOTOS) {
+      Alert.alert('Уже 5 фото', 'Можно прикрепить до 5 фото — этого достаточно.');
+      return;
+    }
     const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
     if (res.canceled) return;
     const asset = res.assets[0];
     if (!asset) return;
-    const photo: PhotoFile = {
-      uri: asset.uri,
-      name: asset.fileName ?? 'photo.jpg',
-      type: asset.mimeType ?? 'image/jpeg',
-    };
-    setPhotos((prev) => [...prev, photo].slice(0, 5));
+    const type = asset.mimeType ?? 'image/jpeg';
+    if (asset.fileSize != null && asset.fileSize > MAX_PHOTO_BYTES) {
+      Alert.alert('Фото слишком большое', 'Каждое фото — до 8 МБ. Выбери другое или сожми.');
+      return;
+    }
+    if (!OK_PHOTO_TYPES.includes(type)) {
+      Alert.alert('Не тот формат', 'Подойдут JPG или PNG.');
+      return;
+    }
+    const photo: PhotoFile = { uri: asset.uri, name: asset.fileName ?? 'photo.jpg', type };
+    setPhotos((prev) => [...prev, photo].slice(0, MAX_PHOTOS));
   };
 
   const submit = async () => {
@@ -183,6 +196,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     fontSize: 16,
     fontFamily: font.regular,
+    letterSpacing: 0, // RN iOS: a custom fontFamily without explicit letterSpacing bloats the placeholder tracking
     color: color.ink,
   },
   label: { fontSize: 14, fontFamily: font.semibold, color: color.ink },

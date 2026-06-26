@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 import pytest_asyncio
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -16,7 +17,13 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from app.api.deps import get_moderation_enqueuer, get_storage
+from app.api.deps import (
+    get_moderation_enqueuer,
+    get_redis,
+    get_session_factory,
+    get_storage,
+)
+from app.core.config import get_settings
 from app.core.db import get_session
 from app.main import app
 from app.models import Base
@@ -35,6 +42,22 @@ async def sm() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         await conn.run_sync(Base.metadata.create_all)
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _clear_swipe_rate_limits() -> None:
+    """Swipe rate-limit lives in Valkey (rl:swipe:* keys). The per-test schema rebuild resets
+    the user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them
+    before EACH test. Sync client: the async singleton can't cross pytest-asyncio's per-test
+    event loops."""
+    import redis as redis_sync
+
+    from app.core.config import get_settings
+
+    client = redis_sync.from_url(get_settings().redis_url)
+    for key in client.scan_iter(match="rl:swipe:*"):
+        client.delete(key)
+    client.close()
 
 
 @pytest.fixture
@@ -62,10 +85,17 @@ async def api(
     async def _enqueue(item_id: int) -> None:
         enqueued.append(item_id)
 
+    # Fresh Valkey client bound to THIS test's event loop (the global async singleton can't be
+    # reused across pytest-asyncio's per-test loops → "Event loop is closed").
+    test_redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+
     app.dependency_overrides[get_session] = _session
+    app.dependency_overrides[get_session_factory] = lambda: sm  # atomic services → test engine
+    app.dependency_overrides[get_redis] = lambda: test_redis
     app.dependency_overrides[get_storage] = lambda: mem_storage
     app.dependency_overrides[get_moderation_enqueuer] = lambda: _enqueue
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+    await test_redis.aclose()
     app.dependency_overrides.clear()

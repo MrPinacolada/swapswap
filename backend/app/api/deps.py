@@ -7,11 +7,13 @@ from typing import Annotated
 
 import jwt
 from fastapi import Depends, Header
-from sqlalchemy.ext.asyncio import AsyncSession
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
-from app.core.db import get_session
+from app.core.db import SessionFactory, get_session
 from app.core.errors import AppError
+from app.core.redis import redis as _redis
 from app.core.security import decode_token
 from app.models.user import User
 from app.services.storage import StorageProvider, make_storage
@@ -39,6 +41,17 @@ async def get_current_user(
     return user
 
 
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """The session FACTORY (not a request session) for services that open their own
+    transaction — the points/interest atomic pattern. Overridable in tests."""
+    return SessionFactory
+
+
+def get_redis() -> Redis:
+    """Valkey client (rate-limit, ephemeral). Overridable in tests with a per-test client."""
+    return _redis
+
+
 def get_storage() -> StorageProvider:
     return _storage
 
@@ -49,5 +62,7 @@ def get_moderation_enqueuer() -> ModerationEnqueuer:
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+SessionmakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
+RedisDep = Annotated[Redis, Depends(get_redis)]
 StorageDep = Annotated[StorageProvider, Depends(get_storage)]
 EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]

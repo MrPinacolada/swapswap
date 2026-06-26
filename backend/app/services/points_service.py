@@ -27,7 +27,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
-from app.models.enums import PointsTxType
+from app.models.enums import InterestStatus, PointsTxType
+from app.models.interest import Interest
 from app.models.points_transaction import PointsTransaction as PT
 
 
@@ -36,7 +37,7 @@ class InsufficientPoints(AppError):
         super().__init__(
             error="insufficient_points",
             message=f"Нужно {needed} баллов, у тебя {have}.",
-            status_code=400,
+            status_code=422,  # D-07: a balance-rule violation is a 422, not a generic 400
         )
 
 
@@ -58,6 +59,24 @@ async def get_balance(session: AsyncSession, user_id: int) -> int:
         select(func.coalesce(func.sum(PT.amount), 0)).where(PT.user_id == user_id)
     )
     return int(total or 0)
+
+
+async def get_balance_detail(session: AsyncSession, user_id: int) -> tuple[int, int]:
+    """Return (available, held). `available` = Σ amount (already spendable — HOLDs are
+    negative and not yet released). `held` = points frozen by ACTIVE interests (D-07):
+    a HOLD whose related interest is still ACTIVE returns to the user if it's released.
+    """
+    available = await get_balance(session, user_id)
+    held = await session.scalar(
+        select(func.coalesce(func.sum(-PT.amount), 0))
+        .join(Interest, Interest.id == PT.related_interest_id)
+        .where(
+            PT.user_id == user_id,
+            PT.type == PointsTxType.HOLD,
+            Interest.status == InterestStatus.ACTIVE,
+        )
+    )
+    return available, int(held or 0)
 
 
 async def apply_ledger_entry(

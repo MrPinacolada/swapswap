@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { useEffect, useRef } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { getBalance } from '../../api/points';
+import { GeoPicker } from '../../components/feed/GeoPicker';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { useAuth } from '../../store/auth';
+import { usePoints } from '../../store/points';
+import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
 
 /** One rule of the points loop. The colored sign teaches the system: green = ты отдаёшь, роза = ты берёшь. */
@@ -24,24 +27,40 @@ function Rule({ sign, tint, ink, title, body }: { sign: string; tint: string; in
 
 export function ProfileScreen() {
   const signOut = useAuth((s) => s.signOut);
-  const [balance, setBalance] = useState<number | null>(null);
+  const available = usePoints((s) => s.available);
+  const held = usePoints((s) => s.held);
+  const refresh = usePoints((s) => s.refresh);
+  const city = useProfile((s) => s.district);
+  const refreshProfile = useProfile((s) => s.refresh);
+  const setDistrict = useProfile((s) => s.setDistrict);
+  const geoRef = useRef<BottomSheetModal>(null);
 
   useEffect(() => {
-    getBalance()
-      .then((b) => setBalance(b.balance))
-      .catch(() => undefined);
-  }, []);
+    void refresh();
+    void refreshProfile();
+  }, [refresh, refreshProfile]);
 
   return (
     <Screen title="Профиль">
       <ScrollView contentContainerStyle={styles.body}>
         <View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>Баллы активности</Text>
-          <Text style={styles.num}>{balance ?? '—'}</Text>
+          <Text style={styles.num}>{available ?? '—'}</Text>
+          {held > 0 ? (
+            <Text style={styles.held}>{held} заморожено в активных заявках</Text>
+          ) : null}
           <Text style={styles.balanceHelp}>
             Внутренняя метрика, не деньги. Растёт, когда твои вещи кто-то забирает.
           </Text>
         </View>
+
+        <Pressable style={styles.cityRow} onPress={() => geoRef.current?.present()}>
+          <View>
+            <Text style={styles.cityLabel}>Город</Text>
+            <Text style={styles.cityValue}>{city ?? 'не выбран'}</Text>
+          </View>
+          <Text style={styles.cityAction}>Сменить</Text>
+        </Pressable>
 
         <Text style={styles.sectionTitle}>Как это работает</Text>
         <View style={styles.rules}>
@@ -70,6 +89,7 @@ export function ProfileScreen() {
 
         <Button label="Выйти" variant="ghost" onPress={signOut} />
       </ScrollView>
+      <GeoPicker ref={geoRef} onPicked={(c) => setDistrict(c)} />
     </Screen>
   );
 }
@@ -79,7 +99,22 @@ const styles = StyleSheet.create({
   balanceCard: { backgroundColor: color.ink, borderRadius: radius.block, padding: 24, gap: 4 },
   balanceLabel: { color: 'rgba(255,255,255,0.62)', fontFamily: font.semibold, fontSize: 13, letterSpacing: 0.3 },
   num: { color: color.white, fontFamily: font.display, fontSize: 52, lineHeight: 58, letterSpacing: -1 },
+  held: { color: color.accent, fontFamily: font.semibold, fontSize: 14, marginTop: 2 },
   balanceHelp: { color: 'rgba(255,255,255,0.7)', fontFamily: font.regular, fontSize: 14, lineHeight: 20, marginTop: 4 },
+  cityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: color.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+  },
+  cityLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  cityValue: { color: color.ink, fontFamily: font.semibold, fontSize: 17, marginTop: 2 },
+  cityAction: { color: color.primaryDeep, fontFamily: font.semibold, fontSize: 15 },
   sectionTitle: { color: color.ink, fontFamily: font.bold, fontSize: 17, marginTop: 4 },
   rules: { gap: 12 },
   rule: { flexDirection: 'row', gap: 14, alignItems: 'flex-start' },

@@ -32,7 +32,11 @@ def _envelope(error: str, message: str, status_code: int) -> JSONResponse:
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:
-        return _envelope(exc.error, exc.message, exc.status_code)
+        response = _envelope(exc.error, exc.message, exc.status_code)
+        retry_after = getattr(exc, "retry_after", None)  # set by RateLimited (429)
+        if retry_after is not None:
+            response.headers["Retry-After"] = str(retry_after)
+        return response
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:

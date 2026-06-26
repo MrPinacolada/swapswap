@@ -49,6 +49,6 @@ export const revealLead: Record<ItemCondition, string> = {
 };
 
 export const distanceLabel: Record<'own' | 'neighbor', string> = {
-  own: 'свой район',
-  neighbor: 'соседний район',
+  own: 'твой город',
+  neighbor: 'рядом',
 };

@@ -10,7 +10,9 @@ from app.models.enums import PointsTxType
 
 
 class BalanceRead(BaseModel):
-    balance: int
+    balance: int  # = available; kept for the Sprint 1 client contract (Profile)
+    available: int  # spendable now (Σ ledger)
+    held: int  # frozen by ACTIVE interests (D-07)
 
 
 class PointsTransactionRead(BaseModel):

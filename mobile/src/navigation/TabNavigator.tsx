@@ -1,19 +1,31 @@
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { View } from 'react-native';
 
+import { InterestToast } from '../components/ui/Toast';
 import { FeedIcon, ItemsIcon, ProfileIcon, UploadIcon } from '../components/ui/icons';
 import { FeedScreen } from '../screens/feed/FeedScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
+import { useNotifications } from '../store/notifications';
 import { color, font } from '../theme';
+import { useRealtime } from '../ws/useRealtime';
 import type { TabParamList } from './types';
 
 const Tab = createBottomTabNavigator<TabParamList>();
 
+// Dev-only initial tab for the simulator loop (prod always starts on Feed).
+const initialTab: keyof TabParamList =
+  (__DEV__ && (process.env.EXPO_PUBLIC_DEV_TAB as keyof TabParamList | undefined)) || 'Feed';
+
 export function TabNavigator() {
+  useRealtime(); // connect WS + route interest:created into the notifications store
+  const unseen = useNotifications((s) => s.unseenInterests);
+
   return (
+    <View style={{ flex: 1 }}>
     <Tab.Navigator
-      initialRouteName="Feed"
+      initialRouteName={initialTab}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: color.primaryDeep,
@@ -35,7 +47,12 @@ export function TabNavigator() {
       <Tab.Screen
         name="MyItems"
         component={MyItemsScreen}
-        options={{ title: 'Мои вещи', tabBarIcon: ({ color: c }) => <ItemsIcon color={c} /> }}
+        options={{
+          title: 'Мои вещи',
+          tabBarIcon: ({ color: c }) => <ItemsIcon color={c} />,
+          tabBarBadge: unseen > 0 ? unseen : undefined,
+          tabBarBadgeStyle: { backgroundColor: color.accent },
+        }}
       />
       <Tab.Screen
         name="Profile"
@@ -43,5 +60,7 @@ export function TabNavigator() {
         options={{ title: 'Профиль', tabBarIcon: ({ color: c }) => <ProfileIcon color={c} /> }}
       />
     </Tab.Navigator>
+      <InterestToast />
+    </View>
   );
 }

@@ -61,6 +61,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     fontSize: 17,
     fontFamily: font.regular,
+    letterSpacing: 0, // RN iOS placeholder-tracking fix (custom font needs explicit letterSpacing)
     color: color.ink,
   },
   error: { color: color.accentDeep, fontFamily: font.medium, fontSize: 14 },

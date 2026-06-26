@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import BigInteger, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Enum, Float, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -51,3 +51,15 @@ class Item(Base, IdCreatedMixin):
     lat: Mapped[float | None] = mapped_column(Float)
     lon: Mapped[float | None] = mapped_column(Float)
     moderation_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+    __table_args__ = (
+        # Feed query: ACTIVE items in a district, newest first. Partial + (district, id desc)
+        # lets Postgres MergeAppend the per-district index scans under LIMIT — scales to many
+        # thousands of active items without a seq scan.
+        Index(
+            "ix_items_feed_active",
+            "district",
+            text("id DESC"),
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+    )

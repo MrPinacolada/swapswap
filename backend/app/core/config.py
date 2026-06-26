@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     # Neuromoderation (Sprint 2 stub; real provider in Sprint 7, D-05)
     neuro_provider: str = "stub"
 
+    # Rate limits (D-04: right-swipe antibot, Valkey sliding-window; tunable w/o migration)
+    swipe_rate_user_per_window: int = 20
+    swipe_rate_user_window_sec: int = 3600
+    swipe_burst_user_per_window: int = 10
+    swipe_burst_user_window_sec: int = 300
+    swipe_rate_ip_per_window: int = 100
+    swipe_rate_ip_window_sec: int = 3600
+
     # CORS — landing (5173) + Expo dev (8081)
     cors_origins: list[str] = [
         "http://localhost:5173",

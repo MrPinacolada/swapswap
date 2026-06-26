@@ -15,3 +15,12 @@ class UserRead(BaseModel):
     rating: float
     city: str | None
     district: str | None
+
+
+class UserUpdate(BaseModel):
+    """Geo-denied fallback: pick a district manually. district is validated server-side
+    against the supported set; lat/lon optional + range-clamped."""
+
+    district: str
+    lat: float | None = None
+    lon: float | None = None

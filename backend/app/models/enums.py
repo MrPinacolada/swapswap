@@ -44,3 +44,19 @@ class ItemCondition(enum.StrEnum):
     NEW = "NEW"
     GOOD = "GOOD"
     FAIR = "FAIR"
+
+
+class InterestStatus(enum.StrEnum):
+    """A right-swipe «беру». ACTIVE holds points; CANCELLED/REJECTED release them.
+
+    ACTIVE   — points held, awaiting the giver's choice.
+    CHOSEN   — giver picked this user (→ Deal, Sprint 4).
+    REJECTED — giver picked someone else (hold released, Sprint 4).
+    CANCELLED — user withdrew (hold released).
+    EXPIRED is reserved for the Sprint 6 expiry worker (D-08); not created yet.
+    """
+
+    ACTIVE = "ACTIVE"
+    CHOSEN = "CHOSEN"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
