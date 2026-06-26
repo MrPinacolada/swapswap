@@ -109,12 +109,12 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
 
 .card__n {
   position: absolute;
-  top: 0.3rem;
-  right: 0.8rem;
+  right: 0.7rem;
+  bottom: 0.15rem;
   z-index: -1;
-  font-size: clamp(3rem, 8vw, 4.6rem);
+  font-size: clamp(2.6rem, 7vw, 3.8rem);
   line-height: 1;
-  color: color-mix(in srgb, var(--primary-soft) 20%, transparent);
+  color: color-mix(in srgb, var(--primary-soft) 18%, transparent);
   pointer-events: none;
 }
 .card__tags { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }

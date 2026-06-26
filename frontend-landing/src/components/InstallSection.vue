@@ -72,23 +72,25 @@ const badges = ['Подписано ключом', 'Данные в России
 
 /* Connected vertical stepper — the line carries the eye down the path. */
 .steps {
+  --step-gap: clamp(1.1rem, 2.5vw, 1.7rem);
   position: relative;
   list-style: none;
   padding: 0;
   margin: 0;
   display: grid;
-  gap: clamp(1.1rem, 2.5vw, 1.7rem);
+  gap: var(--step-gap);
 }
-.steps::before {
+.step { position: relative; display: grid; grid-template-columns: 34px 1fr; gap: 1rem; align-items: start; }
+/* connector from each number to the next — none after the last, so the line stops at «4». */
+.step:not(:last-child)::after {
   content: '';
   position: absolute;
-  left: 17px;
-  top: 20px;
-  bottom: 20px;
+  left: 16px;
+  top: 17px;
+  bottom: calc(-1 * (var(--step-gap) + 17px));
   width: 2px;
   background: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
-.step { display: grid; grid-template-columns: 34px 1fr; gap: 1rem; align-items: start; }
 /* Outline numerals — a quiet "instructions" stepper, not a third peak (keeps Points/Safety as the peaks). */
 .step__n {
   position: relative;

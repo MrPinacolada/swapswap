@@ -4,7 +4,7 @@
 // OGL (~10KB). Lazy, DPR-capped, pauses offscreen, static frame for reduced-motion.
 import { Renderer, Camera, Transform, Program, Mesh, Plane, Texture } from 'ogl'
 
-const N = 50
+const N = 100
 const ASPECT = 0.72
 const BASE = 2.55
 const HOLD = 0.55 // seconds a garment rests
@@ -71,16 +71,39 @@ function poly(verts: P[], sx: number, sy: number, n: number): P[] {
   return resample(pts.map(([x, y]) => [x - cx, y - cy] as P), n)
 }
 
-const tshirt = (n: number): P[] =>
+// Bag — wide body + a tall narrow handle arch on top.
+const bag = (n: number): P[] =>
   poly(
     [
-      [-0.34, 0.86], [-0.52, 1.0], [-1.0, 0.56], [-0.72, 0.2], [-0.5, 0.4],
-      [-0.46, -1.0], [0.46, -1.0], [0.5, 0.4], [0.72, 0.2], [1.0, 0.56],
-      [0.52, 1.0], [0.34, 0.86], [0, 0.68],
+      [-0.92, -0.85], [-1.0, -0.1], [-0.9, 0.12], [-0.34, 0.12], [-0.34, 0.5],
+      [-0.18, 0.82], [0, 0.9], [0.18, 0.82], [0.34, 0.5], [0.34, 0.12],
+      [0.9, 0.12], [1.0, -0.1], [0.92, -0.85],
     ] as P[],
-    1.9, 1.45, n,
+    1.45, 1.75, n,
   )
 
+// Hanger — wide shoulder triangle + a hook curl on top.
+const hanger = (n: number): P[] =>
+  poly(
+    [
+      [-1.0, -0.32], [1.0, -0.32], [0.08, 0.34], [0.06, 0.52], [0.26, 0.66],
+      [0.16, 0.86], [-0.06, 0.82], [-0.12, 0.6], [-0.04, 0.5], [-0.08, 0.34],
+    ] as P[],
+    1.9, 2.3, n,
+  )
+
+// Sweater — body + long angled sleeves + crew-neck dip.
+const sweater = (n: number): P[] =>
+  poly(
+    [
+      [-0.28, 0.84], [-0.5, 1.0], [-1.0, 0.52], [-0.98, 0.12], [-0.6, 0.18],
+      [-0.56, -1.0], [0.56, -1.0], [0.6, 0.18], [0.98, 0.12], [1.0, 0.52],
+      [0.5, 1.0], [0.28, 0.84], [0, 0.7],
+    ] as P[],
+    1.85, 1.6, n,
+  )
+
+// Dress — fitted strappy bodice + flared skirt (hourglass).
 const dress = (n: number): P[] =>
   poly(
     [
@@ -90,33 +113,14 @@ const dress = (n: number): P[] =>
     1.9, 2.0, n,
   )
 
-const pants = (n: number): P[] =>
+// Sneaker — left-facing side profile: toe, vamp, ankle-opening notch, heel, sole.
+const sneaker = (n: number): P[] =>
   poly(
     [
-      [-0.5, 1.0], [-0.56, -1.0], [-0.18, -1.0], [0, 0.18], [0.18, -1.0], [0.56, -1.0], [0.5, 1.0],
+      [-1.0, -0.4], [-0.96, -0.02], [-0.62, 0.1], [-0.2, 0.12], [0.12, 0.42],
+      [0.22, 0.28], [0.42, 0.5], [0.52, 0.08], [0.6, -0.18], [0.66, -0.4],
     ] as P[],
-    1.5, 2.0, n,
-  )
-
-const skirt = (n: number): P[] =>
-  poly([[-0.36, 1.0], [-0.78, -1.0], [0.78, -1.0], [0.36, 1.0]] as P[], 1.7, 1.55, n)
-
-const hoodie = (n: number): P[] =>
-  poly(
-    [
-      [0, 1.0], [-0.34, 0.82], [-0.52, 0.7], [-1.0, 0.38], [-0.72, 0.05], [-0.52, 0.26],
-      [-0.5, -1.0], [0.5, -1.0], [0.52, 0.26], [0.72, 0.05], [1.0, 0.38], [0.52, 0.7], [0.34, 0.82],
-    ] as P[],
-    1.75, 1.7, n,
-  )
-
-const coat = (n: number): P[] =>
-  poly(
-    [
-      [-0.24, 0.82], [-0.5, 1.0], [-1.0, 0.4], [-0.7, 0.04], [-0.56, 0.28],
-      [-0.56, -1.0], [0.56, -1.0], [0.56, 0.28], [0.7, 0.04], [1.0, 0.4], [0.5, 1.0], [0.24, 0.82], [0, 0.64],
-    ] as P[],
-    1.7, 2.0, n,
+    2.1, 2.8, n,
   )
 
 export function createCards(canvas: HTMLCanvasElement, images: string[]) {
@@ -129,7 +133,7 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
   const scene = new Transform()
   const geometry = new Plane(gl)
 
-  const shapes: P[][] = [tshirt(N), dress(N), pants(N), skirt(N), hoodie(N), coat(N)]
+  const shapes: P[][] = [bag(N), hanger(N), sweater(N), dress(N), sneaker(N)]
 
   const cards = Array.from({ length: N }, (_, i) => {
     const texture = new Texture(gl, { generateMipmaps: false })
@@ -181,7 +185,7 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
     const SW = 2.42
     const SH = 2.55
     const EW = SW + 0.3
-    const WM = 0.32
+    const WM = 0.22
     if (wide) {
       // Garment locked to a centred content band, pushed right of the wordmark with a gap.
       const bandHalfW = halfH * (Math.min(rect.width, 1440) / rect.height)
@@ -195,7 +199,7 @@ export function createCards(canvas: HTMLCanvasElement, images: string[]) {
       offY = halfH * 0.08
     }
     fit = Math.max(0.18, fit)
-    cardSize = 0.5 * (0.72 + 0.28 * fit)
+    cardSize = 0.28 * (0.72 + 0.28 * fit) // ×2 cards, smaller → a finer/crisper outline
   }
   resize()
   const ro = new ResizeObserver(resize)
