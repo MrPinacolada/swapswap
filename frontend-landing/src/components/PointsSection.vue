@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 // The rules of the economy (left column). Bold term + plain body — scans, unlike the old wall.
 const rules = [
-  { k: 'Отдала вещь', t: 'получила баллы. Лучше состояние — больше: кофта около 7, пальто почти новое под 20.' },
+  { k: 'Отдала вещь', t: 'получила баллы. Состояние лучше, баллов больше: кофта около 7, пальто почти новое под 20.' },
   { k: 'Берёшь чужое', t: 'списываешь ровно столько, сколько вещь стоит. Никаких комиссий.' },
   { k: 'На нуле', t: 'пора отдавать. Не штраф, а правило игры: никто не сидит неделю только на «беру».' },
   { k: 'Нельзя', t: 'купить, продать или перевести. Это счёт активности, не валюта и не кошелёк.' },
@@ -60,9 +60,9 @@ onBeforeUnmount(() => {
   <section id="points" class="points section">
     <div class="points__grid">
       <div class="points__intro reveal">
-        <h2 class="points__h2">Баллы активности — это <span class="points__hot">твоя очередь</span>, а не деньги</h2>
+        <h2 class="points__h2">Баллы активности: <span class="points__hot">твоя очередь</span>, а не деньги</h2>
         <p class="points__lead">
-          Не можешь только брать. Отдаёшь — копишь, забираешь — тратишь. Так до вещей дотягиваются все, а не самые быстрые.
+          Не можешь только брать. Отдаёшь, копишь. Забираешь, тратишь. Так до вещей дотягиваются все, а не самые быстрые.
         </p>
         <dl class="points__rules">
           <div v-for="(r, i) in rules" :key="i" class="prow">
@@ -79,7 +79,7 @@ onBeforeUnmount(() => {
         class="wallet reveal"
         :class="{ 'is-live': live }"
         role="img"
-        aria-label="Экран баланса в приложении: 20 баллов активности — бонус за старт +9, отдала пальто +18, взяла кофту −7"
+        aria-label="Экран баланса в приложении: 20 баллов активности: бонус за старт +9, отдала пальто +18, взяла кофту −7"
       >
         <div class="wallet__head">
           <span class="wallet__brand">SWAP</span>
@@ -95,7 +95,7 @@ onBeforeUnmount(() => {
             <dd class="amt" :class="`amt--${l.kind}`">{{ l.amount > 0 ? '+' + l.amount : l.amount }}</dd>
           </div>
         </dl>
-        <p class="wallet__foot"><b>9</b> дарим на старте — первую вещь берёшь сразу.</p>
+        <p class="wallet__foot"><b>9</b> дарим на старте, первую вещь берёшь сразу.</p>
       </div>
     </div>
   </section>

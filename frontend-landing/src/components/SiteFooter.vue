@@ -8,7 +8,7 @@
         <a href="/terms">Правила игры</a>
         <a href="/rules">Что нельзя выкладывать</a>
       </nav>
-      <p class="ft__geo">Москва · Питер · Казань — дальше едем</p>
+      <p class="ft__geo">Москва · Питер · Казань · дальше едем</p>
     </div>
     <div class="ft__markwrap" aria-hidden="true">
       <span class="ft__mark">swapswap</span>

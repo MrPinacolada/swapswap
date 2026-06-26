@@ -5,7 +5,7 @@ import BrandMark from './BrandMark.vue'
 <template>
   <header class="hdr">
     <div class="container hdr__row">
-      <a href="#top" class="hdr__brand" aria-label="SWAP — на главную">
+      <a href="#top" class="hdr__brand" aria-label="SWAP, на главную">
         <BrandMark />
       </a>
       <nav class="hdr__nav" aria-label="Основная навигация">
