@@ -5,7 +5,6 @@ import { FeedScreen } from '../screens/feed/FeedScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
-import { DEV } from '../dev';
 import { color, font } from '../theme';
 import type { TabParamList } from './types';
 
@@ -14,7 +13,7 @@ const Tab = createBottomTabNavigator<TabParamList>();
 export function TabNavigator() {
   return (
     <Tab.Navigator
-      initialRouteName={DEV.initialTab}
+      initialRouteName="Feed"
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: color.primaryDeep,

@@ -42,7 +42,8 @@ async def _user(session: AsyncSession, phone: str, district: str) -> User:
         )
     )
     user = await session.scalar(select(User).where(User.phone == phone))
-    assert user is not None
+    if user is None:  # unreachable after the upsert, but keeps ruff/mypy honest (no assert)
+        raise RuntimeError(f"dev seed: user {phone} not found after upsert")
     return user
 
 

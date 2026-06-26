@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 
 import { setAccessToken } from '../api/client';
-import { DEV } from '../dev';
 import type { TokenOut } from '../types/auth';
 
 interface AuthState {
@@ -12,15 +11,10 @@ interface AuthState {
   signOut: () => void;
 }
 
-const devToken = DEV.autoLoginToken; // dev harness — null in production
-if (devToken) {
-  setAccessToken(devToken);
-}
-
 export const useAuth = create<AuthState>((set) => ({
-  accessToken: devToken,
+  accessToken: null,
   isNewUser: false,
-  signedIn: devToken != null,
+  signedIn: false,
   setSession: (token) => {
     setAccessToken(token.access_token);
     set({ accessToken: token.access_token, isNewUser: token.is_new_user, signedIn: true });
