@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import SplashScreen from './components/SplashScreen.vue'
 import SiteHeader from './components/SiteHeader.vue'
 import HeroSection from './components/HeroSection.vue'
 import MarqueeStrip from './components/MarqueeStrip.vue'
@@ -16,6 +17,8 @@ const marquee = [
   'Обувь', 'Адмиралтейский', 'Сумки', 'Приморский', 'Вторая жизнь вещей',
   'Ново-Савиновский', 'Только свойское', 'Тверской',
 ]
+
+const showSplash = ref(true)
 
 let io: IntersectionObserver | null = null
 
@@ -50,6 +53,7 @@ onBeforeUnmount(() => io?.disconnect())
 </script>
 
 <template>
+  <SplashScreen v-if="showSplash" @done="showSplash = false" />
   <a href="#top" class="skip-link">К содержимому</a>
   <SiteHeader />
   <main>
