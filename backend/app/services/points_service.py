@@ -1,0 +1,115 @@
+"""points_service — the ONLY way balances change. Invariant #1: balance = SUM(ledger).
+
+Every mutation runs inside `atomic()` (one DB transaction) and:
+  1. takes pg_advisory_xact_lock(user_id) so concurrent same-user mutations serialize;
+  2. recomputes balance = SUM(amount) AFTER the lock. We deliberately stay at READ
+     COMMITTED (not SERIALIZABLE): each statement re-snapshots, so the post-lock SUM
+     sees every committed prior mutation. A SERIALIZABLE snapshot freezes at the txn's
+     first statement — i.e. before the advisory-lock wait returns — which would let a
+     second mutation read a stale balance and overdraw. Advisory-lock + READ COMMITTED
+     is the provably-correct pairing; `test_concurrent_hold_prevents_negative_balance`
+     pins it.
+  3. rejects overdraft (balance + amount < 0) unless allow_negative;
+  4. appends the ledger row ON CONFLICT(idempotency_key) DO NOTHING (retry-safe).
+
+Related-entity status changes (Interest, Deal) MUST run in the SAME `atomic()` block so
+they commit atomically with the ledger row.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.errors import AppError
+from app.models.enums import PointsTxType
+from app.models.points_transaction import PointsTransaction as PT
+
+
+class InsufficientPoints(AppError):
+    def __init__(self, needed: int, have: int):
+        super().__init__(
+            error="insufficient_points",
+            message=f"Нужно {needed} баллов, у тебя {have}.",
+            status_code=400,
+        )
+
+
+@dataclass(frozen=True)
+class LedgerResult:
+    balance: int
+    applied: bool  # False = idempotent replay (row already existed), nothing changed
+
+
+@asynccontextmanager
+async def atomic(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
+    """Open one transaction for a balance mutation (+ its related-entity status change)."""
+    async with sm() as session, session.begin():
+        yield session
+
+
+async def get_balance(session: AsyncSession, user_id: int) -> int:
+    total = await session.scalar(
+        select(func.coalesce(func.sum(PT.amount), 0)).where(PT.user_id == user_id)
+    )
+    return int(total or 0)
+
+
+async def apply_ledger_entry(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    tx_type: PointsTxType,
+    amount: int,
+    idempotency_key: str,
+    related_item_id: int | None = None,
+    related_interest_id: int | None = None,
+    allow_negative: bool = False,
+) -> LedgerResult:
+    """Append one signed ledger entry atomically. Must be called inside `atomic()`."""
+    # 1. serialize same-user mutations for the rest of this transaction
+    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+
+    # idempotent short-circuit under the lock — replays never re-run the overdraft check
+    existing = await session.scalar(select(PT.id).where(PT.idempotency_key == idempotency_key))
+    if existing is not None:
+        return LedgerResult(balance=await get_balance(session, user_id), applied=False)
+
+    # 2. recompute under the lock; 3. reject overdraft
+    balance = await get_balance(session, user_id)
+    new_balance = balance + amount
+    if new_balance < 0 and not allow_negative:
+        raise InsufficientPoints(needed=-amount, have=balance)
+
+    # 4. append (ON CONFLICT DO NOTHING backstops the unique idempotency_key)
+    inserted = await session.scalar(
+        pg_insert(PT)
+        .values(
+            user_id=user_id,
+            type=tx_type,
+            amount=amount,
+            idempotency_key=idempotency_key,
+            related_item_id=related_item_id,
+            related_interest_id=related_interest_id,
+        )
+        .on_conflict_do_nothing(index_elements=["idempotency_key"])
+        .returning(PT.id)
+    )
+    applied = inserted is not None
+    return LedgerResult(balance=new_balance if applied else balance, applied=applied)
+
+
+async def grant_signup_bonus(session: AsyncSession, user_id: int, amount: int) -> LedgerResult:
+    """SIGNUP_BONUS — exactly once per user (idempotency_key 'signup:{id}'), D-01."""
+    return await apply_ledger_entry(
+        session,
+        user_id=user_id,
+        tx_type=PointsTxType.SIGNUP_BONUS,
+        amount=amount,
+        idempotency_key=f"signup:{user_id}",
+    )

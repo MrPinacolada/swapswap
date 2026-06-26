@@ -19,7 +19,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 
 | #  | Спринт                                                | Статус   | tester | security |
 | -- | ----------------------------------------------------- | -------- | ------ | -------- |
-| 1  | Foundation: repos, auth, points core, CI              | 🟡 в работе | —      | —        |
+| 1  | Foundation: repos, auth, points core, CI              | 🟢 closed | ✅     | ✅       |
 | 2  | Items + moderation stub + S3 + feed scaffold          | ⚪ planned | —      | —        |
 | 3  | Swipe → Interest → HOLD (state machine)               | ⚪ planned | —      | —        |
 | 4  | Giver chooses → Deal → mass-release atomicity         | ⚪ planned | —      | —        |
@@ -55,6 +55,10 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **tester + security-reviewer sign-off** (secrets handling, SMS rate-limit, JWT, корректность advisory-lock).
 
 **Skills:** `engineering-skills:senior-backend` · `:tdd-guide` · `:senior-devops` · `:senior-security`
+
+**✅ Closed 2026-06-26.** Оба обязательных sign-off'а получены (HARD RULE #1):
+- `tester` → **APPROVE** «sprint can be closed»: backend `ruff · mypy strict · pytest 15/15` зелёные против реальных Postgres+Valkey; e2e auth-смоук (request-code → verify → bonus 9 → balance 9, replay → code_expired); mobile `tsc · eslint` зелёные; все exit-criteria выполнены.
+- `security-reviewer` → **security approve**: 0 CRITICAL · 0 HIGH. 3 LOW (не блокеры): negative-`limit` clamp — **применён**; 4→6-значный SMS-код — отложен в Sprint 7 (с реальным шлюзом, D-11); DB pool-ceiling — отложен в Sprint 2.
 
 ---
 

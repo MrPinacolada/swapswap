@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Three independent projects → three independent jobs (no shared package).
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: swap
+          POSTGRES_PASSWORD: swap
+          POSTGRES_DB: swap
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U swap -d swap"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      valkey: # BSD-3, NOT Redis 8+ (SSPL) — D-16
+        image: valkey/valkey:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://swap:swap@localhost:5432/swap
+      TEST_DATABASE_URL: postgresql+asyncpg://swap:swap@localhost:5432/swap_test
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Create test database
+        run: PGPASSWORD=swap psql -h localhost -U swap -d swap -c 'CREATE DATABASE swap_test;'
+      - name: Ruff
+        run: uv run ruff check .
+      - name: Mypy
+        run: uv run mypy app
+      - name: Migration applies cleanly
+        run: uv run alembic upgrade head
+      - name: Pytest
+        run: uv run pytest -q
+
+  mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+
+  landing:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-landing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend-landing/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # `build` = vue-tsc --noEmit && vite build (typecheck + build).
+      # ESLint isn't configured for the landing yet; add a lint step when it is.
+      - name: Build
+        run: pnpm build

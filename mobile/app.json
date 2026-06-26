@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "SWAP",
+    "slug": "swap",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "swap",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "ru.swap.app",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "ru.swap.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#f4ebef",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

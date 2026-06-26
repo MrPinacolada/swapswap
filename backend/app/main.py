@@ -1,0 +1,52 @@
+"""FastAPI app: CORS, unified error handlers, routers, lifespan.
+
+Routers are thin (CLAUDE.md §3); business logic lives in app/services.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api import auth as auth_api
+from app.api import categories as categories_api
+from app.api import points as points_api
+from app.api import users as users_api
+from app.core.config import get_settings
+from app.core.db import engine
+from app.core.errors import register_error_handlers
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    yield
+    await engine.dispose()
+
+
+app = FastAPI(title="SWAP API", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+register_error_handlers(app)
+
+
+@app.get("/health", tags=["meta"])
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+app.include_router(auth_api.router)
+app.include_router(points_api.router)
+app.include_router(users_api.router)
+app.include_router(categories_api.router)
