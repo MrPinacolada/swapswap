@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#8a8590"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="900" fill="#1b181d"/>
+  <text x="60" y="38" font-size="16" font-weight="600" fill="#6f6a77">SWAP — механизм сделки · Favorites → Accept-gate → двухфазное подтверждение</text>
+
+  <!-- ===== main spine ===== -->
+  <!-- 1. start: Лена «Хочу забрать» (gray) -->
+  <rect x="60" y="60" width="380" height="92" rx="14" fill="#2f2c33" stroke="#46424c" stroke-width="1.5"/>
+  <text x="84" y="102" font-size="20" font-weight="700" fill="#e8e3ee">Лена: «Хочу забрать»</text>
+  <text x="84" y="128" font-size="13" fill="#9b95a3">запрос отправлен · вещь скрыта из ленты</text>
+
+  <!-- 2. accept-gate (amber) -->
+  <rect x="60" y="220" width="380" height="92" rx="14" fill="#5a3d12" stroke="#8a5e1e" stroke-width="1.5"/>
+  <text x="84" y="262" font-size="20" font-weight="700" fill="#ffe8c0">Accept-gate — ждём Машу</text>
+  <text x="84" y="288" font-size="13" fill="#d8bd8e">Маша видит профиль/рейтинг Лены · без холда</text>
+
+  <!-- 3. AGREED active (amber) -->
+  <rect x="60" y="380" width="380" height="92" rx="14" fill="#5a3d12" stroke="#8a5e1e" stroke-width="1.5"/>
+  <text x="84" y="422" font-size="20" font-weight="700" fill="#ffe8c0">Сделка активна</text>
+  <text x="84" y="448" font-size="13" fill="#d8bd8e">забронирована · холд баллов Лены · чат открыт</text>
+
+  <!-- 4. GIVER_CONFIRMED (amber) -->
+  <rect x="60" y="540" width="380" height="92" rx="14" fill="#5a3d12" stroke="#8a5e1e" stroke-width="1.5"/>
+  <text x="84" y="582" font-size="20" font-weight="700" fill="#ffe8c0">Маша: «Я отдала»</text>
+  <text x="84" y="608" font-size="13" fill="#d8bd8e">ждём подтверждения Лены</text>
+
+  <!-- 5. COMPLETED (green) -->
+  <rect x="60" y="700" width="380" height="92" rx="14" fill="#1f4a22" stroke="#2f6e2f" stroke-width="1.5"/>
+  <text x="84" y="742" font-size="20" font-weight="700" fill="#bfe6bf">Сделка закрыта</text>
+  <text x="84" y="768" font-size="13" fill="#93c393">баллы Лены сгорают · Маше начисление · рейтинг +</text>
+
+  <!-- ===== spine arrows ===== -->
+  <line x1="250" y1="152" x2="250" y2="216" stroke="#8a8590" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="262" y="190" font-size="13" fill="#b8b2bf">запрос (без холда)</text>
+
+  <line x1="250" y1="312" x2="250" y2="376" stroke="#8a8590" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="262" y="350" font-size="13" fill="#b8b2bf">Маша «Принять» → холд + резерв</text>
+
+  <line x1="250" y1="472" x2="250" y2="536" stroke="#8a8590" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="262" y="510" font-size="13" fill="#b8b2bf">Маша «Я отдала»</text>
+
+  <line x1="250" y1="632" x2="250" y2="696" stroke="#8a8590" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="262" y="676" font-size="13" fill="#b8b2bf">Лена «Я забрала» · или таймаут 72ч</text>
+
+  <!-- ===== right branches ===== -->
+  <!-- decline / 6h timeout (gray) -->
+  <line x1="440" y1="266" x2="716" y2="266" stroke="#8a8590" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="470" y="256" font-size="13" fill="#b8b2bf">Маша «Отклонить» · или таймаут 6ч</text>
+  <rect x="720" y="224" width="420" height="84" rx="14" fill="#2f2c33" stroke="#46424c" stroke-width="1.5"/>
+  <text x="744" y="262" font-size="19" font-weight="700" fill="#e8e3ee">Отклонено</text>
+  <text x="744" y="288" font-size="13" fill="#9b95a3">вещь снова в ленте · без штрафа, холда не было</text>
+
+  <!-- cancel (gray) -->
+  <line x1="440" y1="426" x2="716" y2="426" stroke="#8a8590" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="470" y="416" font-size="13" fill="#b8b2bf">Маша или Лена отменяет</text>
+  <rect x="720" y="384" width="420" height="84" rx="14" fill="#2f2c33" stroke="#46424c" stroke-width="1.5"/>
+  <text x="744" y="422" font-size="19" font-weight="700" fill="#e8e3ee">Отменена</text>
+  <text x="744" y="448" font-size="13" fill="#9b95a3">возврат баллов Лене · вещь снова в ленте</text>
+
+  <!-- dispute (red) -->
+  <line x1="440" y1="586" x2="716" y2="586" stroke="#8a8590" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="470" y="576" font-size="13" fill="#b8b2bf">кнопка «проблема»</text>
+  <rect x="720" y="544" width="420" height="84" rx="14" fill="#5e1f1f" stroke="#8a2e2e" stroke-width="1.5"/>
+  <text x="744" y="582" font-size="19" font-weight="700" fill="#f0c0c0">Спор → ручная модерация</text>
+  <text x="744" y="608" font-size="13" fill="#d79a9a">выход: в пользу Маши (закрыть) / в пользу Лены (возврат)</text>
+
+  <!-- ===== legend ===== -->
+  <rect x="60" y="838" width="20" height="20" rx="5" fill="#5a3d12" stroke="#8a5e1e"/>
+  <text x="90" y="853" font-size="14" fill="#c9c4cf">в процессе</text>
+  <rect x="320" y="838" width="20" height="20" rx="5" fill="#1f4a22" stroke="#2f6e2f"/>
+  <text x="350" y="853" font-size="14" fill="#c9c4cf">успех</text>
+  <rect x="540" y="838" width="20" height="20" rx="5" fill="#5e1f1f" stroke="#8a2e2e"/>
+  <text x="570" y="853" font-size="14" fill="#c9c4cf">спор</text>
+  <rect x="760" y="838" width="20" height="20" rx="5" fill="#2f2c33" stroke="#46424c"/>
+  <text x="790" y="853" font-size="14" fill="#c9c4cf">старт / отмена</text>
+</svg>

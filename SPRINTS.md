@@ -22,7 +22,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 | 1  | Foundation: repos, auth, points core, CI              | 🟢 closed | ✅     | ✅       |
 | 2  | Items + moderation stub + S3 + feed scaffold          | 🟢 closed | ✅     | ✅       |
 | 3  | Swipe → Interest → HOLD (state machine)               | 🟢 closed | ✅     | ✅       |
-| 4  | ~~Giver chooses~~ 🔁 Favorites + Claim → Deal(AGREED) | 🔁 re-scope | —      | —        |
+| 4  | Favorites + Accept-gate → Deal (pivot)                | 🟢 closed | ✅     | ✅       |
 | 5  | 🔁 Двухфазный confirm + спор + ratings                 | 🔁 re-scope | —      | —        |
 | 6  | 🔁 Deal-timeout (72ч×2) + cancellation + hygiene       | 🔁 re-scope | —      | —        |
 | 7  | Real neuro-moderation + legal docs (без push)         | ⚪ planned | —      | —        |
@@ -41,7 +41,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **Сделку инициирует получатель** кнопкой «Хочу забрать» → **запрос** (Deal(REQUESTED), без холда, item→PENDING_ACCEPTANCE). **Accept-gate** (owner-выбор 2026-06-27): Маша видит профиль/рейтинг Лены и **принимает** (→AGREED + HOLD + item→RESERVED + чат) либо **отклоняет без штрафа**. «Отдающий выбирает из N» (ChooseReceiver) удаляется.
 - **Закрытие — двойное последовательное** подтверждение: Маша «Я отдала» → Лена «Я забрала». Защита от no-show: accept-gate (для Маши) + **72ч авто-зачёт в пользу Маши** + **кнопка «проблема» (спор → ручная модерация)** у каждой стороны.
 
-**Статус:** core owner-locked (R1 accept-gate / R2 / R3 / R8 — deal-flow.md §7); **на паузе** до подтверждения тюнинга (R-new таймаут accept-окна ~6ч, R4 штрафы, R5 rate-limit на request, R6 видимость избранного, R7 вкладка). Спринты 4–6 ниже **переписываются** (🔁 у заголовков). До разморозки кодом не трогаем.
+**Статус:** все решения залочены (R1–R8 + R-new — см. «Открытые решения» ниже, все ✅). **Sprint 4 построен и 🟢 закрыт 2026-06-27** (оба sign-off'а); Sprint 5–6 переписаны под пивот и ждут старт-гейта.
 
 **Re-scope (кратко):** Sprint 4 → Favorites + Request/Accept + Deal (удалить ChooseReceiver/choose/mass-release; добавить `/items/{id}/request` + `/deals/{id}/accept` + `/decline` + `PENDING_ACCEPTANCE`; правка Sprint-3: `swipes.py`, `interest_service.py`, mobile-дек, header баланса). Sprint 5 → двухфазный confirm + DISPUTED + очередь модерации + авто-зачёт-воркер. Sprint 6 → `deal_timeout` (accept-окно + 72ч ×2) + заморозка таймеров на DISPUTED.
 
@@ -191,6 +191,12 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 **Tests:** request-race (`SELECT FOR UPDATE` → ≤1 Deal); accept atomic HOLD+RESERVED; accept insufficient → 422+откат; decline no-penalty+re-request; single-slot; swipe→Favorite (no Interest/HOLD); **concurrent-accept одному receiver при balance=P → ровно 1 HOLD** (новый эквивалент D-07-инварианта); held-recompute против Deal; delete-with-live-deal → 423; `item:available` fanout; badge-деривация; **decline→немедленный re-request** (ordering, single-slot).
 
 **Skills:** `engineering-skills:senior-backend` · `:senior-frontend` · `:senior-qa` · `:adversarial-reviewer` · `:senior-security` · `mobile-design` · `impeccable:impeccable`
+
+**✅ Closed 2026-06-27.** Оба обязательных sign-off'а получены (HARD RULE #1):
+- `tester` → **APPROVE** «sprint can be closed»: backend `ruff · mypy (64) · pytest 69/69` зелёные против реального Postgres+Valkey; обе миграции (`d7a3f4b1c2e8` favorites/deals + `e8b4c5d2f1a9` drop-interests) round-trip на scratch-БД; новый flow покрыт (no-hold-at-request, hold-on-accept, single-slot гонка → ровно один, insufficient-at-accept откат, accept идемпотентен + **concurrent → ровно 1 HOLD**, IDOR-404, decline без штрафа + re-request, **DELETE→423 guard**, favorites badge-states, held-on-Deal, rate-limit 429); mobile `tsc · eslint` зелёные; Sprint 1-3 регрессия 46/46. **Interest полностью снесён** (таблица/enum дропнуты).
+- `security-reviewer` → **security approve**: 0 CRITICAL · 0 HIGH. IDOR-safe accept/decline (404 не-гиверу), hold-on-accept atomicity (advisory-lock + recompute-in-lock + idempotency), no-orphan-hold на insufficient-rollback, single-slot `FOR UPDATE` + partial-unique, held→Deal, PD-clean WS trust-profile, item-delete orphan-risk закрыт guard'ом. 1 MEDIUM (`IntegrityError`→409 на узком interleave — **исправлено в gate**) + 2 LOW → backlog.
+
+> **Перенос в Sprint 5** (non-blocking, не гейтят): снести dead Interest-scaffolding на мобиле (`InterestToast` / `useNotifications.unseenInterests` — продюсера больше нет) + 2 cosmetic docstring в `ws.py`/`manager.py`; N4 — выровнять `_LIVE` (excl. COMPLETED) с индексом (`<>CANCELLED`). N3 (pre-existing, НЕ S4) — Sprint-1 initial-миграция downgrade не дропает enum-типы (re-up-after-full-down dev-ergonomics).
 
 ---
 

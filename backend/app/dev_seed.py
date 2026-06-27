@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import SessionFactory
 from app.models.category import Category
+from app.models.deal import Deal
 from app.models.enums import ItemCondition, ItemStatus
-from app.models.interest import Interest
+from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
@@ -88,7 +89,8 @@ async def main() -> None:
 
         # fresh swipe/points state + items each run
         uids = [me.id, neighbour.id]
-        await session.execute(delete(Interest).where(Interest.user_id.in_(uids)))
+        await session.execute(delete(Favorite).where(Favorite.user_id.in_(uids)))
+        await session.execute(delete(Deal).where(Deal.receiver_id.in_(uids)))
         await session.execute(delete(SwipeLeft).where(SwipeLeft.user_id.in_(uids)))
         await session.execute(delete(PointsTransaction).where(PointsTransaction.user_id.in_(uids)))
         await session.execute(delete(Item).where(Item.owner_id.in_(uids)))

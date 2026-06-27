@@ -45,9 +45,9 @@ async def sm() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
 
 
 @pytest.fixture(autouse=True)
-def _clear_swipe_rate_limits() -> None:
-    """Swipe rate-limit lives in Valkey (rl:swipe:* keys). The per-test schema rebuild resets
-    the user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them
+def _clear_rate_limits() -> None:
+    """Rate-limit state lives in Valkey (rl:* keys). The per-test schema rebuild resets the
+    user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them
     before EACH test. Sync client: the async singleton can't cross pytest-asyncio's per-test
     event loops."""
     import redis as redis_sync
@@ -55,7 +55,7 @@ def _clear_swipe_rate_limits() -> None:
     from app.core.config import get_settings
 
     client = redis_sync.from_url(get_settings().redis_url)
-    for key in client.scan_iter(match="rl:swipe:*"):
+    for key in client.scan_iter(match="rl:*"):
         client.delete(key)
     client.close()
 

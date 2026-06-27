@@ -2,14 +2,15 @@
 
 from app.models.base import Base
 from app.models.category import Category
+from app.models.deal import Deal
 from app.models.enums import (
-    InterestStatus,
+    DealStatus,
     ItemCondition,
     ItemStatus,
     ItemType,
     PointsTxType,
 )
-from app.models.interest import Interest
+from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
@@ -18,8 +19,9 @@ from app.models.user import User
 __all__ = [
     "Base",
     "Category",
-    "Interest",
-    "InterestStatus",
+    "Deal",
+    "DealStatus",
+    "Favorite",
     "Item",
     "ItemCondition",
     "ItemStatus",

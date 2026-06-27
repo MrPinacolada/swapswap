@@ -27,8 +27,10 @@ class PointsTransaction(Base, IdCreatedMixin):
     # Signed integer. Sign convention per D-07 (see PointsTxType). Always whole points, never float.
     amount: Mapped[int] = mapped_column(Integer, nullable=False)
     related_item_id: Mapped[int | None] = mapped_column(BigInteger)
+    # related_interest_id retires with Interest (D-18); related_deal_id is its successor.
     related_interest_id: Mapped[int | None] = mapped_column(BigInteger)
-    # Retry-safety: a stable key per logical mutation (e.g. "signup:42", "hold:interest:99").
+    related_deal_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Retry-safety: a stable key per logical mutation (e.g. "signup:42", "hold:deal:99").
     idempotency_key: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
 
     __table_args__ = (Index("ix_points_tx_user_created", "user_id", "created_at"),)

@@ -1,0 +1,146 @@
+"""Sprint 4: Favorites (D-18). Zero-cost add/remove (no ledger row) + the derived
+badge `state` (available / pending / reserved / mine), computed from item.status +
+the user's own live Deal — never stored."""
+
+from __future__ import annotations
+
+import httpx
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.core.security import create_access_token
+from app.models.category import Category
+from app.models.enums import ItemCondition, ItemStatus, PointsTxType
+from app.models.favorite import Favorite
+from app.models.item import Item
+from app.models.points_transaction import PointsTransaction as PT
+from app.models.user import User
+from app.services.points_service import apply_ledger_entry, atomic
+
+
+def _auth(user_id: int) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+
+
+async def _user(sm: async_sessionmaker, phone: str) -> int:
+    async with sm() as s, s.begin():
+        u = User(phone=phone, district="Хамовники")
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+async def _category(sm: async_sessionmaker) -> int:
+    async with sm() as s, s.begin():
+        c = Category(key="DRESSES", name="Платья", base_price_points=9)
+        s.add(c)
+        await s.flush()
+        return c.id
+
+
+async def _item(sm: async_sessionmaker, owner_id: int, category_id: int) -> int:
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner_id,
+            category_id=category_id,
+            photos=["items/x.jpg"],
+            title="Платье",
+            status=ItemStatus.ACTIVE,
+            condition=ItemCondition.GOOD,
+            price_points=7,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        return it.id
+
+
+async def _grant(sm: async_sessionmaker, user_id: int, amount: int) -> None:
+    async with atomic(sm) as s:
+        await apply_ledger_entry(
+            s,
+            user_id=user_id,
+            tx_type=PointsTxType.SIGNUP_BONUS,
+            amount=amount,
+            idempotency_key=f"seed:{user_id}",
+        )
+
+
+async def _fav(api: httpx.AsyncClient, item_id: int, user_id: int) -> httpx.Response:
+    return await api.post(f"/favorites/{item_id}", headers=_auth(user_id))
+
+
+async def test_favorite_add_idempotent_no_hold(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+792000001")
+    taker = await _user(sm, "+792000002")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid)
+
+    assert (await _fav(api, item, taker)).status_code == 204
+    assert (await _fav(api, item, taker)).status_code == 204  # idempotent
+    async with sm() as s:
+        n = await s.scalar(
+            select(func.count()).select_from(Favorite).where(Favorite.user_id == taker)
+        )
+        assert n == 1
+        m = await s.scalar(select(func.count()).select_from(PT).where(PT.user_id == taker))
+        assert m == 0  # zero-cost — no ledger row
+
+
+async def test_favorite_remove_idempotent(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+792000011")
+    taker = await _user(sm, "+792000012")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid)
+    await _fav(api, item, taker)
+
+    assert (await api.delete(f"/favorites/{item}", headers=_auth(taker))).status_code == 204
+    assert (await api.delete(f"/favorites/{item}", headers=_auth(taker))).status_code == 204
+    async with sm() as s:
+        n = await s.scalar(
+            select(func.count()).select_from(Favorite).where(Favorite.user_id == taker)
+        )
+        assert n == 0
+
+
+async def test_favorite_nonexistent_404(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    taker = await _user(sm, "+792000021")
+    assert (await _fav(api, 999999, taker)).status_code == 404
+
+
+async def test_favorite_list_badge_states(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+792000031")
+    taker = await _user(sm, "+792000032")
+    other = await _user(sm, "+792000033")
+    cid = await _category(sm)
+    item_a = await _item(sm, giver, cid)  # stays ACTIVE → available
+    item_b = await _item(sm, giver, cid)  # other requests → pending
+    item_d = await _item(sm, giver, cid)  # other requests + giver accepts → reserved
+    item_c = await _item(sm, giver, cid)  # taker requests + re-favorites → mine
+    await _grant(sm, other, 9)
+
+    for it in (item_a, item_b, item_d, item_c):
+        await _fav(api, it, taker)
+
+    await api.post(f"/items/{item_b}/request", headers=_auth(other))  # → PENDING_ACCEPTANCE
+    deal_d = (await api.post(f"/items/{item_d}/request", headers=_auth(other))).json()["id"]
+    await api.post(f"/deals/{deal_d}/accept", headers=_auth(giver))  # → RESERVED
+    # taker requests item_c (this drops his favorite), then re-favorites it while the deal is live
+    await api.post(f"/items/{item_c}/request", headers=_auth(taker))
+    await _fav(api, item_c, taker)
+
+    r = await api.get("/favorites", headers=_auth(taker))
+    assert r.status_code == 200, r.text
+    states = {row["item_id"]: row["state"] for row in r.json()}
+    assert states.get(item_a) == "available"
+    assert states.get(item_b) == "pending"
+    assert states.get(item_d) == "reserved"
+    assert states.get(item_c) == "mine"

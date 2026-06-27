@@ -47,7 +47,7 @@ export function ProfileScreen() {
           <Text style={styles.balanceLabel}>Баллы активности</Text>
           <Text style={styles.num}>{available ?? '—'}</Text>
           {held > 0 ? (
-            <Text style={styles.held}>{held} заморожено в активных заявках</Text>
+            <Text style={styles.held}>{held} заморожено в активных сделках</Text>
           ) : null}
           <Text style={styles.balanceHelp}>
             Внутренняя метрика, не деньги. Растёт, когда твои вещи кто-то забирает.

@@ -1,4 +1,5 @@
-"""Valkey sliding-window rate limiter (D-04). Antibot brake on right-swipes.
+"""Valkey sliding-window rate limiter (D-04). Antibot brake on «Хочу забрать» — D-18
+moved the throttle off the now-free favorite swipe onto the request (claim) action.
 
 Sliding-window-log per key: a sorted set scored by timestamp. Each enforced action
 runs in two phases — (1) evict entries older than the window and count; reject if any
@@ -26,7 +27,7 @@ class RateLimited(AppError):
     def __init__(self, retry_after: int):
         super().__init__(
             error="rate_limit_exceeded",
-            message="Слишком много откликов. Попробуй чуть позже.",
+            message="Слишком часто. Попробуй чуть позже.",
             status_code=429,
         )
         self.retry_after = retry_after
@@ -39,20 +40,21 @@ class Window:
     window_sec: int
 
 
-def _swipe_windows(settings: Settings, user_id: int, ip: str) -> list[Window]:
+def _request_windows(settings: Settings, user_id: int, ip: str) -> list[Window]:
+    # Settings keys keep the `swipe_*` names (D-04 params); they now govern the request action.
     return [
         Window(
-            f"rl:swipe:user:{user_id}",
+            f"rl:request:user:{user_id}",
             settings.swipe_rate_user_per_window,
             settings.swipe_rate_user_window_sec,
         ),
         Window(
-            f"rl:swipe:burst:{user_id}",
+            f"rl:request:burst:{user_id}",
             settings.swipe_burst_user_per_window,
             settings.swipe_burst_user_window_sec,
         ),
         Window(
-            f"rl:swipe:ip:{ip}",
+            f"rl:request:ip:{ip}",
             settings.swipe_rate_ip_per_window,
             settings.swipe_rate_ip_window_sec,
         ),
@@ -84,5 +86,5 @@ async def enforce(redis: Redis, windows: list[Window]) -> None:
     await pipe.execute()
 
 
-async def enforce_swipe_right(redis: Redis, settings: Settings, *, user_id: int, ip: str) -> None:
-    await enforce(redis, _swipe_windows(settings, user_id, ip))
+async def enforce_request(redis: Redis, settings: Settings, *, user_id: int, ip: str) -> None:
+    await enforce(redis, _request_windows(settings, user_id, ip))

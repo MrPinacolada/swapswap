@@ -14,9 +14,6 @@ type Direction = 'take' | 'skip';
 interface Props {
   items: FeedItem[];
   onSwipe?: (item: FeedItem, dir: Direction) => void;
-  /** Right-swipe is gated on points: return false to bounce «беру» and surface the sheet. */
-  canTake?: (item: FeedItem) => boolean;
-  onInsufficient?: (item: FeedItem) => void;
   /** Fired as the deck nears its end so the screen can append the next cursor page. */
   onNeedMore?: () => void;
 }
@@ -26,7 +23,7 @@ interface Props {
  * on the UI thread, so fast swipes don't flicker). The ✕/✓ buttons drive the same ref methods;
  * an unaffordable «беру» swipes then springs back via `swipeBack()` + surfaces the sheet.
  */
-export function SwipeDeck({ items, onSwipe, canTake, onInsufficient, onNeedMore }: Props) {
+export function SwipeDeck({ items, onSwipe, onNeedMore }: Props) {
   const ref = useRef<SwiperCardRefType>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [done, setDone] = useState(false);
@@ -43,16 +40,10 @@ export function SwipeDeck({ items, onSwipe, canTake, onInsufficient, onNeedMore 
     (index: number) => {
       const item = items[index];
       if (!item) return;
-      if (canTake && !canTake(item)) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        onInsufficient?.(item);
-        ref.current?.swipeBack();
-        return;
-      }
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      onSwipe?.(item, 'take');
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      onSwipe?.(item, 'take'); // «в избранное» — zero-cost (D-18)
     },
-    [items, canTake, onInsufficient, onSwipe],
+    [items, onSwipe],
   );
 
   const onSwipeLeft = useCallback(
@@ -76,7 +67,7 @@ export function SwipeDeck({ items, onSwipe, canTake, onInsufficient, onNeedMore 
     () => (
       <View style={[styles.overlay, styles.overlayRight]}>
         <View style={[styles.badge, styles.take]}>
-          <Text style={[styles.badgeText, styles.takeText]}>БЕРУ</Text>
+          <Text style={[styles.badgeText, styles.takeText, { fontSize: 18 }]}>СОХРАНИТЬ</Text>
         </View>
       </View>
     ),

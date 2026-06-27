@@ -1,38 +1,27 @@
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { useNavigation } from '@react-navigation/native';
-import type { NavigationProp } from '@react-navigation/native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getFeed } from '../../api/items';
 import { swipeLeft, swipeRight } from '../../api/swipes';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
 import { GeoPicker } from '../../components/feed/GeoPicker';
-import { InsufficientSheet } from '../../components/feed/InsufficientSheet';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
-import type { TabParamList } from '../../navigation/types';
-import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
+import { useToast } from '../../store/toast';
 import type { FeedItem } from '../../types/item';
 
 export function FeedScreen() {
-  const nav = useNavigation<NavigationProp<TabParamList>>();
   const [items, setItems] = useState<FeedItem[] | null>(null);
-  const available = usePoints((s) => s.available);
-  const held = usePoints((s) => s.held);
-  const setBalance = usePoints((s) => s.setBalance);
-  const refreshBalance = usePoints((s) => s.refresh);
   const district = useProfile((s) => s.district);
   const profileLoaded = useProfile((s) => s.loaded);
   const refreshProfile = useProfile((s) => s.refresh);
   const setDistrict = useProfile((s) => s.setDistrict);
-  const [shortfall, setShortfall] = useState<FeedItem | null>(null);
+  const showToast = useToast((s) => s.show);
   const geoRef = useRef<BottomSheetModal>(null);
-  const insufficientRef = useRef<BottomSheetModal>(null);
   // Cursor-paginated feed: the deck holds only what's loaded, fetched in pages of 20 as the
-  // user nears the end. The backend caps each page at 50 and pages by `id < cursor`, so the
-  // feed scales to thousands of items without ever shipping them all at once.
+  // user nears the end. Right-swipe = favorite (zero-cost, D-18) — no balance gate.
   const cursor = useRef<number | undefined>(undefined);
   const loadingMore = useRef(false);
   const exhausted = useRef(false);
@@ -48,8 +37,7 @@ export function FeedScreen() {
         setItems(first);
       })
       .catch(() => setItems([]));
-    void refreshBalance();
-  }, [refreshBalance]);
+  }, []);
   useEffect(load, [load]);
   useEffect(() => void refreshProfile(), [refreshProfile]);
 
@@ -72,21 +60,11 @@ export function FeedScreen() {
 
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip') => {
-      if (dir === 'take') {
-        // Right = «беру»: hold points. The response carries the fresh balance.
-        swipeRight(item.id)
-          .then((res) => setBalance(res.balance))
-          .catch(() => void refreshBalance()); // race (item gone / rate-limit): re-sync header
-      } else {
-        swipeLeft(item.id).catch(() => undefined);
-      }
+      // take = «в избранное» (favorite); skip = «мимо». Both are fire-and-forget + idempotent.
+      const call = dir === 'take' ? swipeRight(item.id) : swipeLeft(item.id);
+      call.catch(() => showToast('Нет связи. Попробуй ещё раз.'));
     },
-    [setBalance, refreshBalance],
-  );
-
-  const canTake = useCallback(
-    (item: FeedItem) => available != null && available >= item.price_points,
-    [available],
+    [showToast],
   );
 
   return (
@@ -94,7 +72,6 @@ export function FeedScreen() {
       {items === null ? (
         <FeedSkeleton />
       ) : profileLoaded && district === null ? (
-        // Geo denied / not set → offer a manual city pick (D-17, F-07/F-08).
         <EmptyState
           title="Не вижу твой город"
           body="Включи геолокацию или выбери город вручную — покажем вещи рядом."
@@ -109,29 +86,8 @@ export function FeedScreen() {
           onCta={() => geoRef.current?.present()}
         />
       ) : (
-        // Balance is intentionally NOT shown here (owner decision) — it lives in Profile.
-        // We still track it to gate «беру» and feed the insufficient sheet.
-        <SwipeDeck
-          items={items}
-          onSwipe={onSwipe}
-          canTake={canTake}
-          onInsufficient={(item) => {
-            setShortfall(item);
-            insufficientRef.current?.present();
-          }}
-          onNeedMore={loadMore}
-        />
+        <SwipeDeck items={items} onSwipe={onSwipe} onNeedMore={loadMore} />
       )}
-      <InsufficientSheet
-        ref={insufficientRef}
-        needed={shortfall?.price_points ?? 0}
-        available={available ?? 0}
-        held={held}
-        onGive={() => {
-          insufficientRef.current?.dismiss();
-          nav.navigate('Upload');
-        }}
-      />
       <GeoPicker
         ref={geoRef}
         onPicked={(c) => {

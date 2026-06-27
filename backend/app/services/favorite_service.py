@@ -1,0 +1,102 @@
+"""favorite_service — the right-swipe «в избранное» (D-18). Zero-cost, NO points hold,
+no transaction-atomicity needed (favorites carry no economic weight). The display
+`state` («забрали не тобой» etc.) is derived at read time from item.status + the
+user's own live Deal — never stored.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import AppError
+from app.models.category import Category
+from app.models.deal import Deal
+from app.models.enums import DealStatus, ItemCondition, ItemStatus
+from app.models.favorite import Favorite
+from app.models.item import Item
+
+_LIVE_DEAL = (
+    DealStatus.REQUESTED,
+    DealStatus.AGREED,
+    DealStatus.GIVER_CONFIRMED,
+    DealStatus.DISPUTED,
+)
+
+
+@dataclass(frozen=True)
+class FavoriteItemView:
+    item_id: int
+    title: str
+    photo_keys: list[str]
+    price_points: int
+    condition: ItemCondition | None
+    category_name: str
+    item_district: str | None
+    state: str  # available | pending | reserved | gone | mine
+
+
+async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:
+    """Add to favorites. Idempotent (unique user+item) — re-adding is a no-op."""
+    if await session.scalar(select(Item.id).where(Item.id == item_id)) is None:
+        raise AppError("not_found", "Вещь не найдена.", 404)
+    await session.execute(
+        pg_insert(Favorite)
+        .values(user_id=user_id, item_id=item_id)
+        .on_conflict_do_nothing(constraint="uq_favorite_user_item")
+    )
+
+
+async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:
+    """Remove a favorite. Idempotent (no error if absent)."""
+    await session.execute(
+        delete(Favorite).where(Favorite.user_id == user_id, Favorite.item_id == item_id)
+    )
+
+
+async def list_favorites(session: AsyncSession, *, user_id: int) -> list[FavoriteItemView]:
+    """My favorites with the derived display `state`. `mine` = I have a live deal on it."""
+    my_live = set(
+        await session.scalars(
+            select(Deal.item_id).where(
+                Deal.receiver_id == user_id, Deal.status.in_(_LIVE_DEAL)
+            )
+        )
+    )
+    rows = (
+        await session.execute(
+            select(Item, Category.name)
+            .join(Favorite, Favorite.item_id == Item.id)
+            .join(Category, Category.id == Item.category_id)
+            .where(Favorite.user_id == user_id)
+            .order_by(Favorite.id.desc())
+        )
+    ).all()
+    views: list[FavoriteItemView] = []
+    for item, category_name in rows:
+        if item.id in my_live:
+            state = "mine"
+        elif item.status == ItemStatus.ACTIVE:
+            state = "available"
+        elif item.status == ItemStatus.PENDING_ACCEPTANCE:
+            state = "pending"
+        elif item.status == ItemStatus.RESERVED:
+            state = "reserved"
+        else:  # HANDED_OVER / REJECTED
+            state = "gone"
+        views.append(
+            FavoriteItemView(
+                item_id=item.id,
+                title=item.title,
+                photo_keys=list(item.photos),
+                price_points=item.price_points or 0,
+                condition=item.condition,
+                category_name=category_name,
+                item_district=item.district,
+                state=state,
+            )
+        )
+    return views

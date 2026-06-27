@@ -12,7 +12,7 @@ Every mutation runs inside `atomic()` (one DB transaction) and:
   3. rejects overdraft (balance + amount < 0) unless allow_negative;
   4. appends the ledger row ON CONFLICT(idempotency_key) DO NOTHING (retry-safe).
 
-Related-entity status changes (Interest, Deal) MUST run in the SAME `atomic()` block so
+Related-entity status changes (Deal, Item) MUST run in the SAME `atomic()` block so
 they commit atomically with the ledger row.
 """
 
@@ -27,8 +27,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
-from app.models.enums import InterestStatus, PointsTxType
-from app.models.interest import Interest
+from app.models.deal import Deal
+from app.models.enums import DealStatus, PointsTxType
 from app.models.points_transaction import PointsTransaction as PT
 
 
@@ -63,17 +63,17 @@ async def get_balance(session: AsyncSession, user_id: int) -> int:
 
 async def get_balance_detail(session: AsyncSession, user_id: int) -> tuple[int, int]:
     """Return (available, held). `available` = Σ amount (already spendable — HOLDs are
-    negative and not yet released). `held` = points frozen by ACTIVE interests (D-07):
-    a HOLD whose related interest is still ACTIVE returns to the user if it's released.
+    negative and not yet released). `held` = points frozen by a live Deal (AGREED /
+    GIVER_CONFIRMED, D-18): a HOLD keyed to such a deal returns to the user on release.
     """
     available = await get_balance(session, user_id)
     held = await session.scalar(
         select(func.coalesce(func.sum(-PT.amount), 0))
-        .join(Interest, Interest.id == PT.related_interest_id)
+        .join(Deal, Deal.id == PT.related_deal_id)
         .where(
             PT.user_id == user_id,
             PT.type == PointsTxType.HOLD,
-            Interest.status == InterestStatus.ACTIVE,
+            Deal.status.in_([DealStatus.AGREED, DealStatus.GIVER_CONFIRMED]),
         )
     )
     return available, int(held or 0)
@@ -88,6 +88,7 @@ async def apply_ledger_entry(
     idempotency_key: str,
     related_item_id: int | None = None,
     related_interest_id: int | None = None,
+    related_deal_id: int | None = None,
     allow_negative: bool = False,
 ) -> LedgerResult:
     """Append one signed ledger entry atomically. Must be called inside `atomic()`."""
@@ -115,6 +116,7 @@ async def apply_ledger_entry(
             idempotency_key=idempotency_key,
             related_item_id=related_item_id,
             related_interest_id=related_interest_id,
+            related_deal_id=related_deal_id,
         )
         .on_conflict_do_nothing(index_elements=["idempotency_key"])
         .returning(PT.id)

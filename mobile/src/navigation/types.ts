@@ -6,6 +6,7 @@ export type RootStackParamList = {
 
 export type TabParamList = {
   Feed: undefined;
+  Favorites: undefined;
   Upload: undefined;
   MyItems: undefined;
   Profile: undefined;

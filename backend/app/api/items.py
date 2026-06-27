@@ -5,24 +5,46 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 from sqlalchemy import exists, select
 
-from app.api.deps import CurrentUser, EnqueueDep, SessionDep, StorageDep
+from app.api.deps import (
+    CurrentUser,
+    EnqueueDep,
+    RedisDep,
+    SessionDep,
+    SessionmakerDep,
+    StorageDep,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.ratelimit import enforce_request
 from app.models.category import Category
-from app.models.enums import InterestStatus, ItemStatus
-from app.models.interest import Interest
+from app.models.deal import Deal
+from app.models.enums import DealStatus, ItemStatus
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
+from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemRead
-from app.services import item_service
+from app.services import deal_service, item_service
 from app.services.geo import distance_bucket, feed_districts
 from app.services.storage import StorageProvider
+from app.ws.manager import manager
 
 router = APIRouter(prefix="/items", tags=["items"])
 _settings = get_settings()
+# A deal that locks the item against owner-deletion (D-23 interim guard).
+_LIVE_DEAL = (
+    DealStatus.REQUESTED,
+    DealStatus.AGREED,
+    DealStatus.GIVER_CONFIRMED,
+    DealStatus.DISPUTED,
+)
+
+
+def _client_ip(request: Request) -> str:
+    # Direct peer; behind nginx run uvicorn --proxy-headers so this is the real client.
+    return request.client.host if request.client else "unknown"
 
 
 def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
@@ -115,6 +137,40 @@ async def resubmit_item(
     return _to_read(item, storage)
 
 
+@router.post("/{item_id}/request", response_model=DealRead)
+async def request_item(
+    item_id: int, user: CurrentUser, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> DealRead:
+    """«Хочу забрать» (T1a, D-18): create a REQUESTED deal; the giver accept-gates it.
+    No hold here — points freeze only when the giver accepts. Rate-limited (D-04)."""
+    await enforce_request(redis, _settings, user_id=user.id, ip=_client_ip(request))
+    view = await deal_service.request(sm, user_id=user.id, item_id=item_id)
+    # Realtime nudge to the giver with the requester's trust-profile for the accept-card.
+    await manager.send_to_user(
+        view.giver_id,
+        {
+            "type": "deal:requested",
+            "deal_id": view.deal_id,
+            "item_id": view.item_id,
+            "item_title": view.item_title,
+            "requester": {
+                "id": user.id,
+                "name": user.name,
+                "avatar_url": user.avatar_url,
+                "rating": user.rating,
+            },
+        },
+    )
+    return DealRead(
+        id=view.deal_id,
+        item_id=view.item_id,
+        giver_id=view.giver_id,
+        receiver_id=view.receiver_id,
+        status=DealStatus.REQUESTED,
+        accepted_at=None,
+    )
+
+
 @router.get("/feed", response_model=list[FeedItemRead])
 async def feed(
     user: CurrentUser,
@@ -127,13 +183,9 @@ async def feed(
     districts = feed_districts(user.district)
     if not districts:
         return []
-    # Hide items the user already acted on: left-swiped (permanent skip) or already interested.
+    # Hide left-swiped items (permanent skip). Non-ACTIVE items (PENDING_ACCEPTANCE /
+    # RESERVED) are excluded by the status filter; favorites stay visible by design (D-18).
     skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
-    interested = exists().where(
-        (Interest.item_id == Item.id)
-        & (Interest.user_id == user.id)
-        & (Interest.status.in_([InterestStatus.ACTIVE, InterestStatus.CHOSEN]))
-    )
     stmt = (
         select(Item, Category.name)
         .join(Category, Category.id == Item.category_id)
@@ -142,7 +194,6 @@ async def feed(
             Item.owner_id != user.id,
             Item.district.in_(districts),
             ~skipped,
-            ~interested,
         )
     )
     if cursor is not None:
@@ -182,3 +233,25 @@ async def get_item(
     if item is None or (item.status != ItemStatus.ACTIVE and item.owner_id != user.id):
         raise AppError("not_found", "Вещь не найдена.", 404)
     return _to_read(item, storage)
+
+
+@router.delete("/{item_id}", status_code=204, response_class=Response)
+async def delete_item(item_id: int, user: CurrentUser, session: SessionDep) -> Response:
+    """Owner withdraws their item. Blocked (423) while a live deal exists (D-23 interim guard;
+    the full status-based cascade lands in Sprint 6). CASCADE clears favorites/skips; the
+    append-only ledger rows stay (no FK)."""
+    item = await session.get(Item, item_id, with_for_update=True)
+    if item is None or item.owner_id != user.id:
+        raise AppError("not_found", "Вещь не найдена.", 404)
+    live = await session.scalar(
+        select(Deal.id).where(Deal.item_id == item_id, Deal.status.in_(_LIVE_DEAL))
+    )
+    if live is not None:
+        raise AppError(
+            "item_locked",
+            "Вещь участвует в активной сделке — сначала заверши или отмени её.",
+            423,
+        )
+    await session.delete(item)
+    await session.commit()
+    return Response(status_code=204)

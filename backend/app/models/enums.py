@@ -1,4 +1,4 @@
-"""Domain enums. More land with their models (Item/Interest/Deal in later sprints)."""
+"""Domain enums for the SWAP data model."""
 
 from __future__ import annotations
 
@@ -29,10 +29,15 @@ class ItemType(enum.StrEnum):
 
 
 class ItemStatus(enum.StrEnum):
-    """PENDING (on moderation) → ACTIVE → RESERVED → HANDED_OVER / REJECTED."""
+    """PENDING → ACTIVE → PENDING_ACCEPTANCE → RESERVED → HANDED_OVER / REJECTED (D-18).
+
+    PENDING_ACCEPTANCE — a receiver requested («Хочу забрать»); the item leaves the
+    feed while the giver accept-gates. → RESERVED on accept, → ACTIVE on decline/timeout.
+    """
 
     PENDING = "PENDING"
     ACTIVE = "ACTIVE"
+    PENDING_ACCEPTANCE = "PENDING_ACCEPTANCE"
     RESERVED = "RESERVED"
     HANDED_OVER = "HANDED_OVER"
     REJECTED = "REJECTED"
@@ -46,17 +51,21 @@ class ItemCondition(enum.StrEnum):
     FAIR = "FAIR"
 
 
-class InterestStatus(enum.StrEnum):
-    """A right-swipe «беру». ACTIVE holds points; CANCELLED/REJECTED release them.
+class DealStatus(enum.StrEnum):
+    """Deal lifecycle (D-19/D-20/D-21). Receiver requests → giver accept-gate →
+    two-phase confirm; dispute/timeout branches per deal-flow.md.
 
-    ACTIVE   — points held, awaiting the giver's choice.
-    CHOSEN   — giver picked this user (→ Deal, Sprint 4).
-    REJECTED — giver picked someone else (hold released, Sprint 4).
-    CANCELLED — user withdrew (hold released).
-    EXPIRED is reserved for the Sprint 6 expiry worker (D-08); not created yet.
+    REQUESTED       — receiver tapped «Хочу забрать»; NO hold yet; awaiting giver.
+    AGREED          — giver accepted: HOLD placed, item RESERVED, chat open.
+    GIVER_CONFIRMED — giver tapped «Я отдала»; awaiting receiver «Я забрала».
+    DISPUTED        — «проблема»; timers frozen, manual moderation.
+    COMPLETED       — both confirmed / 72h auto-settle. Terminal (CREDIT to giver).
+    CANCELLED       — decline / cancel / timeout / dispute-for-receiver. Terminal.
     """
 
-    ACTIVE = "ACTIVE"
-    CHOSEN = "CHOSEN"
-    REJECTED = "REJECTED"
+    REQUESTED = "REQUESTED"
+    AGREED = "AGREED"
+    GIVER_CONFIRMED = "GIVER_CONFIRMED"
+    DISPUTED = "DISPUTED"
+    COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"

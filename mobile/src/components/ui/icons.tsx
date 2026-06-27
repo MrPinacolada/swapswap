@@ -18,6 +18,18 @@ export function FeedIcon({ color }: { color: string }) {
   );
 }
 
+/** Favorites («Избранное») — a heart, filled with the active/inactive color.
+ * (Geometry is approximate; fine-tune in the simulator pass.) */
+export function FavoritesIcon({ color }: { color: string }) {
+  return (
+    <View style={styles.box}>
+      <View style={[styles.heartSquare, { backgroundColor: color }]} />
+      <View style={[styles.heartLobe, { backgroundColor: color, left: 3 }]} />
+      <View style={[styles.heartLobe, { backgroundColor: color, right: 3 }]} />
+    </View>
+  );
+}
+
 /** Upload («Загрузить») — a plus in a rounded square. */
 export function UploadIcon({ color }: { color: string }) {
   return (
@@ -61,6 +73,8 @@ const styles = StyleSheet.create({
   bar: { position: 'absolute', borderRadius: 2 },
   grid: { width: 18, height: 18, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignContent: 'space-between' },
   gridCell: { width: 7.5, height: 7.5, borderRadius: 2.5, borderWidth: W },
+  heartSquare: { position: 'absolute', width: 12, height: 12, bottom: 4, transform: [{ rotate: '45deg' }] },
+  heartLobe: { position: 'absolute', top: 4, width: 9.5, height: 9.5, borderRadius: 5 },
   head: { position: 'absolute', top: 2, width: 9, height: 9, borderRadius: 5, borderWidth: W },
   shoulders: { position: 'absolute', bottom: 2, width: 17, height: 10, borderTopLeftRadius: 9, borderTopRightRadius: 9, borderWidth: W, borderBottomWidth: 0 },
 });

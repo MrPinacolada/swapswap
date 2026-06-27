@@ -1,15 +1,13 @@
 import { create } from 'zustand';
 
 import { getBalance } from '../api/points';
-import type { BalanceDetail } from '../types/interest';
 
-/** Points balance the Feed header reads. `available` is spendable; `held` is frozen by
- * ACTIVE interests. Swipe/cancel responses carry the fresh balance, so we set it directly. */
+/** Points balance shown in the Profile (ЛК, not the feed). `available` is spendable; `held`
+ * is frozen by a live deal (AGREED/GIVER_CONFIRMED). Pulled on demand. */
 interface PointsState {
   available: number | null; // null = not loaded yet
   held: number;
   refresh: () => Promise<void>;
-  setBalance: (b: BalanceDetail) => void;
 }
 
 export const usePoints = create<PointsState>((set) => ({
@@ -20,8 +18,7 @@ export const usePoints = create<PointsState>((set) => ({
       const b = await getBalance();
       set({ available: b.available, held: b.held });
     } catch {
-      // leave prior value; the header just shows a dash until a later refresh succeeds
+      // leave prior value; the view shows a dash until a later refresh succeeds
     }
   },
-  setBalance: (b) => set({ available: b.available, held: b.held }),
 }));
