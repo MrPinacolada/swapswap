@@ -213,6 +213,58 @@
 
 ---
 
+## Уточнения Sprint 7 start-gate (D-27 … D-29) — `decided`, 2026-06-27
+
+> Источник: HARD RULE #1 start-gate Sprint 7 (`product-manager` + `business-analyst` + `legal-advisor` + `ux-researcher` + `license-engineer` → все пять `approve_with_changes`, ноль revise, ноль концептуальных блокеров). Самый тяжёлый по гейтам спринт (реальная нейромодерация + 4 юр-документа + consent + trans-border). Owner-вводные 2026-06-27: провайдер = **Gemini Flash-Lite** (D-29), retention-воркеры → Sprint 8 (нота к D-15).
+
+### D-27 · Confidence-routing + `NEEDS_REVIEW` + ручная очередь модерации — `decided` (PM+BA gate, Sprint 7)
+**Решение:** Реальный провайдер возвращает расширенный `ModerationResult`: `confidence_category: float|None`, `confidence_condition: float|None` (состояние — высоко-ставочная ось, двигает цену D-02), `needs_manual_review: bool` (провайдер может потребовать ручную проверку даже при высокой уверенности — borderline-prohibited). Порог — `Settings.moderation_confidence_threshold = 0.80` (тюнинг без миграции, `ge=0.0,le=1.0`). **Роутинг — в `process_item_moderation` (НЕ в провайдере):**
+- `approved & condition!=None & confidence_condition≥порог & confidence_category≥порог & !needs_manual_review` → `PENDING→ACTIVE` (снимок цены D-02, как раньше).
+- `approved & (любая confidence<порог | needs_manual_review)` → `PENDING→NEEDS_REVIEW` (вне ленты, ждёт модератора).
+- `!approved` → `PENDING→REJECTED` (reason обязателен).
+- `StubModerationProvider` ставит обе confidence=1.0, `needs_manual_review=False` → поведение не меняется (регрессия зелёная).
+
+**Новый `ItemStatus.NEEDS_REVIEW`** (миграция S7 — единственная новая enum-добавка). Переходы: `PENDING→NEEDS_REVIEW` (авто, low-confidence) · `NEEDS_REVIEW→ACTIVE` (ручной approve) · `NEEDS_REVIEW→REJECTED` (ручной reject) · `NEEDS_REVIEW→PENDING` (resubmit, тот же max-2 счётчик). NEEDS_REVIEW **не в ленте**, виден владельцу в MyItems как «На проверке».
+
+**Manual-queue эндпоинты (moderator-only, `ModeratorUser`/`is_moderator` как D-24; `/admin/*` под auth → для admin-путей 404 на неизвестный id, 403 не-модератору):**
+- `GET /admin/moderation/queue` — список `status=NEEDS_REVIEW`, FIFO `created_at ASC`, offset-пагинация; возвращает item-контент + confidence + moderation_meta.
+- `POST /admin/moderation/items/{id}/approve` (body: `condition: ItemCondition`, `category_id: int`) — под `SELECT FOR UPDATE` re-check `status==NEEDS_REVIEW` иначе **422** (идемпотентность по статусу, без ledger-записи — нет цены до этого, нет HOLD); цена = `compute_price_points(category.base_price_points, condition)` (тот же call-site, без дублирования) → ACTIVE; moderation_meta += `{manual_approve, moderator_id}`.
+- `POST /admin/moderation/items/{id}/reject` (body: `reason: RejectionReason`) — тот же FOR UPDATE-guard → REJECTED + `rejected_reason`.
+- WS `item:moderated` владельцу после commit (best-effort, мобила реконсилит на focus-refetch — L2 из S6).
+
+**MVP-объём (PM scope-discipline):** custom moderator-UI **НЕ строим** (альфа 20-30 тестеров → ~5-10 ручных кейсов всего); модератор работает через эндпоинты (curl/Postman/простая форма). Полный dashboard + SLA — post-alpha. Latency реального провайдера — **мониторимый config-knob, не hard-SLA** (`neuro_timeout_sec`, timeout→ручная очередь); p99>5min → fallback на stub (kill-switch). Re-submit ×2 (Sprint 2) не меняется; PROHIBITED → без re-submit.
+**Почему:** состояние задаёт цену (D-02), поэтому low-confidence-состояние не должно молча выставлять цену — оно уходит человеку. NEEDS_REVIEW отделяет happy-path (auto-approve) от edge-case без раздувания ops-стека на альфе.
+**Gate:** PM (3-tier scope) + BA (контракты/статус-машина/идемпотентность).
+
+### D-28 · Явный захват согласия (152-ФЗ ст.9) + trans-border purpose — `decided` (legal+BA+UX gate, Sprint 7) · амендит D-14
+**Решение:** Текущий неявный захват consent (timestamp как побочка `/auth/verify`, без действия пользователя) — **юридически ничтожен** под ст.9 152-ФЗ (legal HIGH#2). Заменяется явным:
+- **`POST /auth/verify`** несёт `consent: {version, phone_pd, geo_pd, trans_border, age18, tos}` (все bool + version-строка). Сервер валидирует **до** создания пользователя.
+- **Гейт регистрации (422 если false/mismatch):** `phone_pd && age18 && tos` обязательны (`consent_required`/`age_required`/`tos_required`); `version != settings.consent_version` → `consent_version_mismatch` (re-consent при бампе версии).
+- **`geo_pd` может быть false** → приложение уходит в ручной fallback города (D-17), регистрация НЕ блокируется (ст.9 «свободность»: гео — отделимая цель с фолбэком, форсить нельзя).
+- **`trans_border` может быть false** → юзер регистрируется/свайпает/получает, но `POST /items` (загрузка) → **422 `trans_border_consent_required`** (нейромодерация Gemini обязательна для публикации, фото = ПД → ст.12). Декларируемо разблокируется при выдаче согласия.
+- **Хранение — append-only таблица `user_consents`** (миграция S7): `user_id`, `consent_version`, `phone_pd`/`geo_pd`/`trans_border`/`age18`/`tos` (bool), `given_at` (server-side), `platform`, `doc_hash_pp`/`doc_hash_tos` (SHA-256 текста документа на версии — аудит-доказательство под ст.9). `User.consent_given_at`/`consent_version` остаются денормализованным быстрым снимком (обновляются в той же atomic-txn; существующий юзер при ре-верификации с новой версией → UPDATE). Per-purpose booleans нужны, чтобы доказать Роскомнадзору, на какие цели согласие дано (особенно гео + trans-border).
+- Age-18 — self-attestation (для альфы достаточно, хранится `age18` + timestamp).
+**Почему:** ст.9 требует согласия **до** обработки + однозначного действия пользователя; неявный timestamp не переживёт аудит. Per-purpose + doc-hash = реконструируемое доказательство. Trans-border (ст.12) — отдельная цель, потому что фото уходит зарубежному провайдеру (D-29).
+**Gate:** legal-advisor (ст.9/12 модель) + BA (контракт verify/таблица) + UX (4+2 чекбокс-структура, unchecked-default).
+
+### D-29 · Провайдер нейромодерации (alpha) = Gemini Flash-Lite + trans-border-чеклист — `decided` (owner-directed, Sprint 7) · реализует слот D-05
+**Решение:** Реальный провайдер для альфы — **Google Gemini Flash-Lite** (vision-LLM): классификация категории + состояния (NEW/GOOD/FAIR, двигает цену D-02) + скрининг запрещёнки одним vision-вызовом. Owner-выбор 2026-06-27 (D-05 оставлял выбор за владельцем; owner принимает trans-border legal-риск, «легал за мной»). За интерфейсом `ModerationProvider`: `make_moderation_provider` ветвится на `settings.neuro_provider` (`stub` | `gemini`); **`stub` — kill-switch + dev/test-дефолт** (флип `NEURO_PROVIDER=gemini` + рестарт воркера = включение, обратно = revert, без миграции). Gemini — **зарубежный (US)** → ст.12 trans-border (D-28 `trans_border` consent + раскрытие в Политике).
+**Trans-border технический чеклист (license-engineer, обязателен в коде):**
+- EXIF/GPS снят до вызова (Sprint 2, `images.py`, tested) + **defensive zero-EXIF assert** на провайдер-пути.
+- **Data-minimization:** провайдеру уходят **только байты фото + category-hint**, НИКОГДА `user_id`/`phone`/`name`/`lat`/`lon`/`district` (адаптер не имеет доступа к user-объекту).
+- **No-train флаг** (`neuro_no_train=True`) — адаптер обязан выставлять опцию отказа от обучения на наших фото; prod-guard: `is_prod & gemini & !no_train` → refuse boot.
+- Фото **по значению** (bytes в запросе) либо short-TTL presigned GET (TTL ≤ таймаут вызова), не публичный URL.
+- **Audit:** `Item.moderation_meta += {provider, model, confidence_*, trans_border: true}` — доказуемо, какие фото покинули РФ.
+- Cost-guardrails: `neuro_timeout_sec` (timeout→ручная очередь, без retry-storm), дневной cap через Valkey-счётчик (reuse D-04 infra) → breach→ручная очередь + alert, bounded retries, провайдер-side budget cap out-of-band.
+**Config (env-only, prod-guarded как JWT/SMS, dev-safe дефолты):** `neuro_provider="stub"`, `neuro_endpoint`, `neuro_model_id`, `neuro_api_key` (SECRET, `.env.example` — пустой плейсхолдер), `neuro_timeout_sec=30`, `moderation_confidence_threshold=0.80`, `neuro_no_train=True`, `neuro_trans_border` (audited). Prod-guards в `_forbid_insecure_prod`: prod & не-stub → `neuro_api_key`+`neuro_endpoint` непустые; prod & stub → loud warning (stub auto-approve = дыра запрещёнки); prod & gemini & !no_train → refuse boot.
+**Lic-чистота (если позже self-host):** только MIT/Apache/BSD веса (CLIP MIT, SigLIP/DINOv2 Apache — ALLOW); **DENY** CC-BY-NC / research-only / non-commercial + Llama-community без legal-sign-off (состояние двигает цену → коммерческий критический путь).
+**⚠️ Legal-риск:** trans-border передача фото в Google (US, не в перечне адекватной защиты РКН) — owner принял (D-05). НЕ снимает требование ст.12-согласия (D-28) — это разные правоотношения (риск оператора vs право субъекта).
+**Gate:** owner (выбор Gemini) + license-engineer (trans-border чеклист/config/lic) + legal-advisor (ст.12-связка).
+
+**Нота к D-15 (retention enforcement) — owner-directed 2026-06-27:** ARQ-воркеры авто-удаления по срокам D-15 (фото S3 через 7д после HANDED_OVER/REJECTED; псевдонимизация телефона 30д/хэш 12мес; chat 90д уже в S6) **отложены в Sprint 8** (S7 — самый тяжёлый: реальный провайдер + 4 документа + consent). Политика конфиденциальности публикуется с **честной временной оговоркой**: «Автоматическое удаление данных в указанные сроки вводится до начала публичного тестирования» (legal-advisor подтвердил: honest & defensible для альфы). **Sprint 8 — блокер закрытия:** retention-воркеры обязаны быть до публичного теста; tester/security S8 верифицируют. До тех пор published-обещание = ровно то, что энфорсится.
+
+---
+
 ## Машины состояний (FR-линза, авторитетно для кода)
 
 > ⚠️ **Амендировано пивотом D-18…D-22 (2026-06-27).** Авторитетная версия машины сделки + переходы (T1–T8) — [architecture/deal-flow.md](architecture/deal-flow.md). Ниже — синхронизированная сводка.

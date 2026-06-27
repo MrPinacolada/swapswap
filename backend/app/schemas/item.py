@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
 from app.models.enums import ItemCondition, ItemStatus, ItemType
+from app.services.moderation import RejectionReason
 
 
 class ItemRead(BaseModel):
@@ -37,3 +39,37 @@ class FeedItemRead(BaseModel):
     condition: ItemCondition | None
     distance_bucket: str  # "own" | "neighbor"
     category_name: str
+
+
+# ───────────── manual moderation queue (D-27, moderator-only) ─────────────
+
+
+class ModerationQueueItem(BaseModel):
+    """A NEEDS_REVIEW item shown to a moderator. `condition` is intentionally absent —
+    it is the moderator's call (D-02 price driver)."""
+
+    id: int
+    title: str
+    category_id: int
+    photos: list[str]  # presigned URLs
+    confidence_category: float | None
+    confidence_condition: float | None
+    moderation_meta: dict[str, Any] | None
+    resubmit_count: int
+    created_at: datetime
+
+
+class ManualApproveIn(BaseModel):
+    condition: ItemCondition  # moderator sets it explicitly (drives the price, D-02)
+    category_id: int  # confirm or correct the submitted category
+
+
+class ManualRejectIn(BaseModel):
+    reason: RejectionReason  # one of the 3 enumerated reasons
+
+
+class ItemModerationActionResult(BaseModel):
+    id: int
+    status: ItemStatus
+    price_points: int | None = None
+    rejected_reason: str | None = None

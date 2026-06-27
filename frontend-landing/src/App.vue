@@ -11,6 +11,10 @@ import InstallSection from './components/InstallSection.vue'
 import FaqSection from './components/FaqSection.vue'
 import CtaSection from './components/CtaSection.vue'
 import SiteFooter from './components/SiteFooter.vue'
+import LegalModal from './components/LegalModal.vue'
+import { useLegalModal } from './lib/useLegalModal'
+
+const { activeSlug } = useLegalModal()
 
 const marquee = [
   'Хамовники', 'Петроградка', 'Вахитовский', 'Одежда даром', 'Войковская',
@@ -71,6 +75,8 @@ onBeforeUnmount(() => io?.disconnect())
   <div class="dock">
     <a href="#download" class="btn btn--primary btn--block">Забрать APK · бесплатно</a>
   </div>
+
+  <LegalModal v-model:slug="activeSlug" />
 </template>
 
 <style scoped>

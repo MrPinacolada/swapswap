@@ -75,7 +75,9 @@ async def resubmit_item(
     item = await session.get(Item, item_id, with_for_update=True)
     if item is None or item.owner_id != owner_id:
         raise AppError("not_found", "Вещь не найдена.", 404)
-    if item.status != ItemStatus.REJECTED:
+    # Resubmit from REJECTED or NEEDS_REVIEW (owner re-photographs instead of waiting on the
+    # manual queue, D-27). Same max-2 counter either way.
+    if item.status not in (ItemStatus.REJECTED, ItemStatus.NEEDS_REVIEW):
         raise AppError("not_rejected", "Эту вещь нельзя загрузить заново.", 409)
     if item.resubmit_count >= max_resubmits:
         raise AppError("resubmit_limit", "Эта вещь не подходит для SWAP. Попробуй другую.", 422)

@@ -1,0 +1,34 @@
+"""UserConsent — append-only audit record of 152-ФЗ consent (ст.9, D-28).
+
+One row per consent event (registration, re-consent on version bump). Per-purpose booleans
+prove WHICH purposes the subject accepted (geo + trans-border are separate purposes, ст.9 /
+ст.12). `created_at` (from the mixin, server now()) is the authoritative capture timestamp.
+doc_hash_* pin which document text the subject saw at that version. Never updated/deleted.
+User.consent_given_at / consent_version are the denormalized fast snapshot of the latest row.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import BigInteger, Boolean, ForeignKey, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, IdCreatedMixin
+
+
+class UserConsent(Base, IdCreatedMixin):
+    __tablename__ = "user_consents"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    consent_version: Mapped[str] = mapped_column(String(20), nullable=False)
+    # Per-purpose (ст.9): phone/age/tos gate registration; geo + trans_border are separable.
+    phone_pd: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    geo_pd: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    trans_border: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    age18: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    tos: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Audit: SHA-256 of the Privacy Policy / ToS text at the accepted version.
+    doc_hash_pp: Mapped[str | None] = mapped_column(String(64))
+    doc_hash_tos: Mapped[str | None] = mapped_column(String(64))
+    platform: Mapped[str | None] = mapped_column(String(20))  # 'android' | 'ios' | 'web'

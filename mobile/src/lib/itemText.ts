@@ -17,11 +17,14 @@ export interface ChipStyle {
 export function statusChip(status: ItemStatus): ChipStyle {
   switch (status) {
     case 'PENDING':
+      return { label: 'Проверяем', bg: color.surfaceSunk, fg: color.muted };
+    case 'NEEDS_REVIEW':
+      // Low-signal, NOT a warning: a human is just taking a closer look (surface-sunk + muted).
       return { label: 'На проверке', bg: color.surfaceSunk, fg: color.muted };
     case 'ACTIVE':
       return { label: 'Активна', bg: color.giveTint, fg: color.giveDeep };
     case 'RESERVED':
-      return { label: 'Кто-то выбрана', bg: color.surfaceSunk, fg: color.ink };
+      return { label: 'Зарезервирована', bg: color.surfaceSunk, fg: color.ink };
     case 'HANDED_OVER':
       return { label: 'Отдана', bg: color.surfaceSunk, fg: color.muted };
     case 'REJECTED':

@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import MarkerText from './MarkerText.vue'
+import { useLegalModal } from '../lib/useLegalModal'
+
+const { open } = useLegalModal()
 </script>
 
 <template>
@@ -14,7 +17,9 @@ import MarkerText from './MarkerText.vue'
       <a href="#" class="btn btn--primary cta__btn">Забрать APK</a>
       <p class="cta__micro">
         Android · ~50 МБ · 18+. Устанавливая, ты соглашаешься с
-        <a href="/privacy">Политикой конфиденциальности</a>.
+        <button type="button" class="cta__legal" @click="open('privacy')">Политикой конфиденциальности</button>
+        и
+        <button type="button" class="cta__legal" @click="open('tos')">Пользовательским соглашением</button>.
       </p>
     </div>
   </section>
@@ -42,6 +47,21 @@ import MarkerText from './MarkerText.vue'
 }
 .cta__lead { margin-top: 1.4rem; max-width: 40ch; color: var(--muted); font-size: var(--step-1); }
 .cta__btn { margin-top: 2rem; padding-inline: 2.6rem; }
-.cta__micro { margin-top: 1rem; font-size: var(--step--1); color: var(--muted); }
+.cta__micro { margin-top: 1rem; font-size: var(--step--1); color: var(--muted); max-width: 46ch; line-height: 1.5; }
 .cta__micro a { color: var(--primary-deep); }
+.cta__legal {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--primary-deep);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--primary-deep) 35%, transparent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: text-decoration-color var(--dur-1) var(--ease-out);
+}
+.cta__legal:hover { text-decoration-color: var(--primary-deep); }
 </style>

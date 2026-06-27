@@ -21,9 +21,23 @@ class RequestCodeOut(BaseModel):
     dev_code: str | None = None  # populated ONLY in SMS dev mode (D-11); never in prod
 
 
+class ConsentPayload(BaseModel):
+    """Explicit 152-ФЗ consent captured at verify (D-28). Per-purpose: phone_pd/age18/tos
+    gate registration; geo_pd / trans_border are separable (may be false)."""
+
+    version: str
+    phone_pd: bool
+    geo_pd: bool
+    trans_border: bool
+    age18: bool
+    tos: bool
+    platform: str | None = None  # 'android' | 'ios' | 'web'
+
+
 class VerifyIn(BaseModel):
     phone: str
     code: str
+    consent: ConsentPayload
 
     @field_validator("phone")
     @classmethod

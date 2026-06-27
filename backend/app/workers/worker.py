@@ -9,6 +9,7 @@ from arq.connections import RedisSettings
 
 from app.core.config import get_settings
 from app.services.moderation import make_moderation_provider
+from app.services.storage import make_storage
 from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.moderation import moderate_item
 
@@ -16,7 +17,9 @@ _settings = get_settings()
 
 
 async def _startup(ctx: dict[str, Any]) -> None:
-    ctx["moderation_provider"] = make_moderation_provider(_settings)
+    # The real provider (D-29) reads photo bytes via storage; built once here. Flip
+    # NEURO_PROVIDER=stub + restart to revert to auto-approve (kill-switch).
+    ctx["moderation_provider"] = make_moderation_provider(_settings, make_storage(_settings))
 
 
 class WorkerSettings:

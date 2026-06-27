@@ -39,7 +39,8 @@ class Settings(BaseSettings):
     sms_resend_cooldown_sec: int = 60
     sms_lockout_sec: int = 1800  # 30-min lockout after max failed verify attempts
 
-    # 152-ФЗ consent version captured at first verification
+    # 152-ФЗ consent version captured at first verification (D-28). A MAJOR bump (leading
+    # digit) forces re-consent at next verify; the server validates the per-purpose flags.
     consent_version: str = "1.0"
 
     # Economy (D-01: signup bonus = 9, ×3 scale)
@@ -71,8 +72,17 @@ class Settings(BaseSettings):
     max_photo_bytes: int = 8 * 1024 * 1024
     image_max_dimension: int = 1200
 
-    # Neuromoderation (Sprint 2 stub; real provider in Sprint 7, D-05)
+    # Neuromoderation (D-05/D-29). `neuro_provider` is the kill-switch: "stub" (dev/test
+    # default + revert target) | "gemini" (alpha real provider, Google, FOREIGN/trans-border).
+    # Real-provider creds are env-only + prod-guarded (see _forbid_insecure_prod).
     neuro_provider: str = "stub"
+    neuro_endpoint: str = "https://generativelanguage.googleapis.com"
+    neuro_model_id: str = "gemini-flash-lite-latest"
+    neuro_api_key: str = ""  # SECRET — env only, never committed (.env.example placeholder)
+    neuro_timeout_sec: int = 30  # < p90 budget; timeout → manual queue (D-29 cost-guard)
+    neuro_no_train: bool = True  # foreign provider MUST NOT train on users' photos
+    # D-27: <threshold confidence (per axis) → manual review queue. Tunable, no migration.
+    moderation_confidence_threshold: float = 0.80
 
     # Rate limits (D-04: right-swipe antibot, Valkey sliding-window; tunable w/o migration)
     swipe_rate_user_per_window: int = 20
@@ -93,6 +103,12 @@ class Settings(BaseSettings):
     def is_prod(self) -> bool:
         return self.environment.lower() in {"prod", "production"}
 
+    @property
+    def neuro_is_trans_border(self) -> bool:
+        """True when the active provider sends photos abroad (ст.12 152-ФЗ). Derived from
+        the provider name so it can't desync; audited into Item.moderation_meta (D-29)."""
+        return self.neuro_provider in {"gemini", "openai", "google_vision"}
+
     @model_validator(mode="after")
     def _forbid_insecure_prod(self) -> Settings:
         if self.is_prod:
@@ -102,6 +118,28 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be >= 32 chars in prod (openssl rand -hex 32).")
             if self.sms_dev_mode:
                 raise ValueError("SMS_DEV_MODE must be false in production (it leaks auth codes).")
+            # Neuromoderation prod-guards (D-29, license-engineer checklist).
+            if self.neuro_provider != "stub":
+                if not self.neuro_api_key or not self.neuro_endpoint:
+                    raise ValueError(
+                        "NEURO_API_KEY and NEURO_ENDPOINT must be set in prod for a real "
+                        "moderation provider."
+                    )
+                if self.neuro_is_trans_border and not self.neuro_no_train:
+                    raise ValueError(
+                        "NEURO_NO_TRAIN must be true for a trans-border provider in prod "
+                        "(no training on users' photos)."
+                    )
+            else:
+                # Stub auto-approves everything → a prohibited-content hole in prod. Loud,
+                # non-fatal (allows a pre-provider deploy); wire a real provider before launch.
+                import warnings
+
+                warnings.warn(
+                    "neuro_provider=stub in production: ALL uploads auto-approve, no prohibited "
+                    "screening. Wire a real provider before public testing (D-29).",
+                    stacklevel=2,
+                )
         return self
 
 

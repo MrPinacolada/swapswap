@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useLegalModal } from '../lib/useLegalModal'
+
+const { open } = useLegalModal()
+
 const steps = [
   { n: 1, text: 'Нажми «Забрать APK», файл начнёт грузиться, как любой из интернета.' },
   { n: 2, text: 'Открой его в уведомлениях или в «Загрузках», найдёшь по названию SWAP.' },
@@ -20,6 +24,12 @@ const badges = ['Подписано ключом', 'Данные в России
           </p>
           <a href="#" class="btn btn--primary install__btn">Забрать APK</a>
           <p class="install__micro">Android · ~50 МБ · 18+ · без регистрации в магазине</p>
+          <p class="install__consent">
+            Скачивая приложение, вы соглашаетесь с
+            <button type="button" class="install__legal" @click="open('privacy')">Политикой конфиденциальности</button>
+            и
+            <button type="button" class="install__legal" @click="open('tos')">Пользовательским соглашением</button>.
+          </p>
           <ul class="badges">
             <li v-for="b in badges" :key="b">{{ b }}</li>
           </ul>
@@ -58,6 +68,28 @@ const badges = ['Подписано ключом', 'Данные в России
 .install__pitch .lead { margin-top: 0.9rem; }
 .install__btn { margin-top: 1.6rem; padding-inline: 2rem; }
 .install__micro { margin-top: 0.7rem; font-size: var(--step--1); color: var(--muted); }
+.install__consent {
+  margin-top: 0.55rem;
+  max-width: 44ch;
+  font-size: var(--step--1);
+  line-height: 1.5;
+  color: var(--muted); /* #6b5e64 on --bg = 5.27:1 (AA) */
+}
+.install__legal {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--primary-deep); /* on --bg = 5.73:1 */
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--primary-deep) 35%, transparent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: text-decoration-color var(--dur-1) var(--ease-out);
+}
+.install__legal:hover { text-decoration-color: var(--primary-deep); }
 
 .badges { list-style: none; padding: 0; margin: 1.5rem 0 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .badges li {

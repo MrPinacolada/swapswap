@@ -36,6 +36,12 @@ class User(Base, IdCreatedMixin):
     district: Mapped[str | None] = mapped_column(String(120))
     lat: Mapped[float | None] = mapped_column(Float)
     lon: Mapped[float | None] = mapped_column(Float)
-    # 152-ФЗ consent (geo + phone). Captured at verification.
+    # 152-ФЗ consent denormalized snapshot (D-28); the authoritative per-purpose audit trail
+    # is the append-only user_consents table. consent_given_at/version = latest captured.
     consent_given_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     consent_version: Mapped[str | None] = mapped_column(String(20))
+    # Trans-border (ст.12) consent gates item upload (photos → Gemini, D-29). Fast gate;
+    # the full record lives in user_consents. Default False = upload blocked until granted.
+    trans_border_consent: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )

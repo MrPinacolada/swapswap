@@ -18,6 +18,7 @@ from app.api import deals as deals_api
 from app.api import favorites as favorites_api
 from app.api import geo as geo_api
 from app.api import items as items_api
+from app.api import legal as legal_api
 from app.api import points as points_api
 from app.api import swipes as swipes_api
 from app.api import users as users_api
@@ -63,4 +64,5 @@ app.include_router(favorites_api.router)
 app.include_router(deals_api.router)
 app.include_router(admin_api.router)
 app.include_router(geo_api.router)
+app.include_router(legal_api.router)
 app.include_router(ws_api.router)

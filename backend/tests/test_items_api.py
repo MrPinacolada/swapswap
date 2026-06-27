@@ -29,10 +29,16 @@ def _auth(user_id: int) -> dict[str, str]:
 
 
 async def _user(
-    sm: async_sessionmaker[AsyncSession], phone: str, district: str | None = None
+    sm: async_sessionmaker[AsyncSession],
+    phone: str,
+    district: str | None = None,
+    *,
+    trans_border: bool = True,
 ) -> int:
+    # Uploaders need trans-border consent (photos → Gemini, D-28/D-29); default True so the
+    # existing upload tests pass. The gate itself is exercised with trans_border=False.
     async with sm() as s, s.begin():
-        user = User(phone=phone, district=district)
+        user = User(phone=phone, district=district, trans_border_consent=trans_border)
         s.add(user)
         await s.flush()
         return user.id

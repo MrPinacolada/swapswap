@@ -34,7 +34,11 @@ export function MyItemCard({ item }: { item: Item }) {
       ) : null}
 
       {item.status === 'PENDING' ? (
-        <Text style={styles.pending}>Проверяем фото — обычно меньше минуты.</Text>
+        <Text style={styles.pending}>Проверяем фото, обычно меньше минуты.</Text>
+      ) : null}
+
+      {item.status === 'NEEDS_REVIEW' ? (
+        <Text style={styles.pending}>Модератор смотрит вещь. Обычно в течение дня.</Text>
       ) : null}
 
       {item.status === 'REJECTED' && item.rejected_reason ? (

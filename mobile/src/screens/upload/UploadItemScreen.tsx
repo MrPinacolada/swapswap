@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
+import { ApiClientError } from '../../api/client';
 import { createItem } from '../../api/items';
 import type { PhotoFile } from '../../api/items';
 import { Button } from '../../components/ui/Button';
@@ -58,7 +59,16 @@ export function UploadItemScreen() {
       const item = await createItem({ categoryId: catId, title: title.trim(), photos });
       setDoneTitle(item.title);
     } catch (e) {
-      Alert.alert('Не получилось загрузить', e instanceof Error ? e.message : 'Попробуй ещё раз.');
+      // Backend rejects publishing if the user never agreed to trans-border photo moderation.
+      // Grant is normally given at registration; explain how to fix it if it ever fires here.
+      if (e instanceof ApiClientError && e.code === 'trans_border_consent_required') {
+        Alert.alert(
+          'Нужно согласие на проверку фото',
+          'Фото вещей проверяет автоматический сервис модерации, и данные могут обрабатываться за рубежом. Включи это согласие в настройках профиля, чтобы публиковать вещи.',
+        );
+      } else {
+        Alert.alert('Не получилось загрузить', e instanceof Error ? e.message : 'Попробуй ещё раз.');
+      }
     } finally {
       setBusy(false);
     }
@@ -68,7 +78,7 @@ export function UploadItemScreen() {
     return (
       <Screen title="Готово">
         <View style={styles.confirm}>
-          <Chip label="На проверке" bg={color.surfaceSunk} fg={color.muted} />
+          <Chip label="Проверяем" bg={color.surfaceSunk} fg={color.muted} />
           <Text style={styles.confirmTitle}>{doneTitle}</Text>
           <Text style={styles.framing}>Обычно меньше минуты. Статус обновится в «Мои вещи».</Text>
           <Button

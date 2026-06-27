@@ -33,10 +33,15 @@ class ItemStatus(enum.StrEnum):
 
     PENDING_ACCEPTANCE — a receiver requested («Хочу забрать»); the item leaves the
     feed while the giver accept-gates. → RESERVED on accept, → ACTIVE on decline/timeout.
+
+    NEEDS_REVIEW — moderation was low-confidence (esp. condition, which sets the price,
+    D-02) or the provider flagged it; the item waits in the manual queue (D-27). Not in the
+    feed. → ACTIVE / REJECTED on a moderator decision, → PENDING on owner resubmit.
     """
 
     PENDING = "PENDING"
     ACTIVE = "ACTIVE"
+    NEEDS_REVIEW = "NEEDS_REVIEW"
     PENDING_ACCEPTANCE = "PENDING_ACCEPTANCE"
     RESERVED = "RESERVED"
     HANDED_OVER = "HANDED_OVER"

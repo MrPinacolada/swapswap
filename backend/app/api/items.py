@@ -24,6 +24,7 @@ from app.models.category import Category
 from app.models.enums import DealStatus, ItemStatus
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
+from app.models.user import User
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemRead
 from app.services import deal_service, item_service
@@ -74,6 +75,17 @@ def _validate_description(description: str | None) -> str | None:
     return cleaned or None
 
 
+def _require_trans_border_consent(user: User) -> None:
+    """Upload/resubmit send the photo to a FOREIGN moderation provider (Gemini, ст.12). With-
+    out trans-border consent (D-28/D-29) the photo must not leave РФ → 422 until granted."""
+    if not user.trans_border_consent:
+        raise AppError(
+            "trans_border_consent_required",
+            "Чтобы публиковать вещи, нужно согласие на проверку фото сервисом модерации.",
+            422,
+        )
+
+
 @router.post("", response_model=ItemRead, status_code=201)
 async def create_item(
     user: CurrentUser,
@@ -85,6 +97,7 @@ async def create_item(
     title: Annotated[str, Form()],
     description: Annotated[str | None, Form()] = None,
 ) -> ItemRead:
+    _require_trans_border_consent(user)
     # Geo is derived from the owner's verified location, never client-supplied (geo-tamper
     # finding, Sprint 2): pass None → item_service falls back to owner.district / lat / lon.
     raws = await _read_photos(photos)
@@ -115,6 +128,7 @@ async def resubmit_item(
     enqueue: EnqueueDep,
     photos: Annotated[list[UploadFile], File()],
 ) -> ItemRead:
+    _require_trans_border_consent(user)
     raws = await _read_photos(photos)
     item = await item_service.resubmit_item(
         session,

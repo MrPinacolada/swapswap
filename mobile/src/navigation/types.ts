@@ -1,8 +1,11 @@
 import type { Deal } from '../types/deal';
+import type { LegalSlug } from '../types/legal';
 
 export type RootStackParamList = {
+  Consent: undefined;
   Phone: undefined;
   Code: { phone: string; devCode: string | null };
+  LegalDoc: { slug: LegalSlug };
   Tabs: undefined;
   DealChat: { deal: Deal };
 };

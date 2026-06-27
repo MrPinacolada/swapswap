@@ -5,12 +5,18 @@ import { getFeed } from '../../api/items';
 import { swipeLeft, swipeRight } from '../../api/swipes';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
 import { GeoPicker } from '../../components/feed/GeoPicker';
+import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import type { FeedItem } from '../../types/item';
+
+// Soft-ask the geo rationale once per app session before the OS dialog. Module-scoped so it
+// survives FeedScreen remounts (tab switches) but resets on a cold start. Persisted-once
+// (across launches) waits on a storage layer — not a dependency yet (best-effort, D-03).
+let geoPrePromptShown = false;
 
 export function FeedScreen() {
   const [items, setItems] = useState<FeedItem[] | null>(null);
@@ -20,6 +26,7 @@ export function FeedScreen() {
   const setDistrict = useProfile((s) => s.setDistrict);
   const showToast = useToast((s) => s.show);
   const geoRef = useRef<BottomSheetModal>(null);
+  const prePromptRef = useRef<BottomSheetModal>(null);
   // Cursor-paginated feed: the deck holds only what's loaded, fetched in pages of 20 as the
   // user nears the end. Right-swipe = favorite (zero-cost, D-18) — no balance gate.
   const cursor = useRef<number | undefined>(undefined);
@@ -40,6 +47,26 @@ export function FeedScreen() {
   }, []);
   useEffect(load, [load]);
   useEffect(() => void refreshProfile(), [refreshProfile]);
+
+  // First Feed entry, no district yet → soft-ask the geo rationale once, before any OS dialog.
+  // `present()` is an imperative sheet method (not React state) so it's safe in an effect body.
+  useEffect(() => {
+    if (geoPrePromptShown || !profileLoaded || district !== null) return;
+    geoPrePromptShown = true;
+    prePromptRef.current?.present();
+  }, [profileLoaded, district]);
+
+  // Where expo-location's requestForegroundPermissionsAsync() will go once it's a dependency.
+  // Until then, hand the user the manual district picker so the flow still completes (D-17).
+  const onAllowGeo = useCallback(() => {
+    prePromptRef.current?.dismiss();
+    geoRef.current?.present();
+  }, []);
+
+  const onPickManually = useCallback(() => {
+    prePromptRef.current?.dismiss();
+    geoRef.current?.present();
+  }, []);
 
   const loadMore = useCallback(() => {
     if (loadingMore.current || exhausted.current) return;
@@ -88,6 +115,7 @@ export function FeedScreen() {
       ) : (
         <SwipeDeck items={items} onSwipe={onSwipe} onNeedMore={loadMore} />
       )}
+      <GeoPrePrompt ref={prePromptRef} onAllowGeo={onAllowGeo} onPickManually={onPickManually} />
       <GeoPicker
         ref={geoRef}
         onPicked={(c) => {

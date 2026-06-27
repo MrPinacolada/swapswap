@@ -16,6 +16,7 @@ from app.models.item import Item
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
+from app.models.user_consent import UserConsent
 
 __all__ = [
     "Base",
@@ -32,4 +33,5 @@ __all__ = [
     "PointsTxType",
     "SwipeLeft",
     "User",
+    "UserConsent",
 ]

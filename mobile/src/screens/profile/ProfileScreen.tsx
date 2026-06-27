@@ -5,6 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
+import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import { useAuth } from '../../store/auth';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
@@ -47,11 +48,13 @@ export function ProfileScreen() {
           <Text style={styles.balanceLabel}>Баллы активности</Text>
           <Text style={styles.num}>{available ?? '—'}</Text>
           {held > 0 ? (
-            <Text style={styles.held}>{held} в пути — заморожено по активной сделке</Text>
+            <Text style={styles.held}>{held} зарезервировано по активной сделке</Text>
           ) : null}
           <Text style={styles.balanceHelp}>
-            Внутренняя метрика, не деньги. Растёт, когда твои вещи кто-то забирает.
+            Растут, когда твои вещи кто-то забирает.
           </Text>
+          {/* D-14: mandatory non-monetary framing (ст. 572 ГК / ToS). Never кошелёк/счёт/деньги. */}
+          <Text style={styles.balanceLegal}>{POINTS_NOT_MONEY}</Text>
         </View>
 
         <Pressable style={styles.cityRow} onPress={() => geoRef.current?.present()}>
@@ -101,6 +104,16 @@ const styles = StyleSheet.create({
   num: { color: color.white, fontFamily: font.display, fontSize: 52, lineHeight: 58, letterSpacing: -1 },
   held: { color: color.accent, fontFamily: font.semibold, fontSize: 14, marginTop: 2 },
   balanceHelp: { color: 'rgba(255,255,255,0.7)', fontFamily: font.regular, fontSize: 14, lineHeight: 20, marginTop: 4 },
+  balanceLegal: {
+    color: 'rgba(255,255,255,0.78)',
+    fontFamily: font.medium,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255,255,255,0.18)',
+  },
   cityRow: {
     flexDirection: 'row',
     alignItems: 'center',
