@@ -55,8 +55,9 @@ def _clear_rate_limits() -> None:
     from app.core.config import get_settings
 
     client = redis_sync.from_url(get_settings().redis_url)
-    for key in client.scan_iter(match="rl:*"):
-        client.delete(key)
+    for pattern in ("rl:*", "reminder:*"):  # reminder:* = Sprint 6 dedup markers (D-26 M-1)
+        for key in client.scan_iter(match=pattern):
+            client.delete(key)
     client.close()
 
 

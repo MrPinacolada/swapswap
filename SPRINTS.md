@@ -24,7 +24,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 | 3  | Swipe → Interest → HOLD (state machine)               | 🟢 closed | ✅     | ✅       |
 | 4  | Favorites + Accept-gate → Deal (pivot)                | 🟢 closed | ✅     | ✅       |
 | 5  | Двухфазный confirm + спор + ratings (pivot)           | 🟢 closed | ✅     | ✅       |
-| 6  | 🔁 Deal-timeout (72ч×2) + cancellation + hygiene       | 🔁 re-scope | —      | —        |
+| 6  | Deal-timeout (72ч×2) + cancellation + hygiene (pivot) | 🟢 closed | ✅     | ✅       |
 | 7  | Real neuro-moderation + legal docs (без push)         | ⚪ planned | —      | —        |
 | 8  | Analytics + seed + EAS/OTA + **push (в самый конец)** | ⚪ planned | —      | —        |
 
@@ -41,7 +41,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **Сделку инициирует получатель** кнопкой «Хочу забрать» → **запрос** (Deal(REQUESTED), без холда, item→PENDING_ACCEPTANCE). **Accept-gate** (owner-выбор 2026-06-27): Маша видит профиль/рейтинг Лены и **принимает** (→AGREED + HOLD + item→RESERVED + чат) либо **отклоняет без штрафа**. «Отдающий выбирает из N» (ChooseReceiver) удаляется.
 - **Закрытие — двойное последовательное** подтверждение: Маша «Я отдала» → Лена «Я забрала». Защита от no-show: accept-gate (для Маши) + **72ч авто-зачёт в пользу Маши** + **кнопка «проблема» (спор → ручная модерация)** у каждой стороны.
 
-**Статус:** все решения залочены (R1–R8 + R-new — см. «Открытые решения» ниже, все ✅). **Sprint 4 и Sprint 5 построены и 🟢 закрыты 2026-06-27** (оба sign-off'а у каждого; S5 = двухфазное подтверждение + спор + рейтинги + чат сделки). Sprint 6 переписан под пивот и ждёт старт-гейта.
+**Статус:** все решения залочены (R1–R8 + R-new — см. «Открытые решения» ниже, все ✅). **Sprint 4, 5 и 6 построены и 🟢 закрыты 2026-06-27** (оба sign-off'а у каждого; S5 = двухфазное подтверждение/спор/рейтинги/чат, S6 = таймаут-воркеры/отмены/cascade/reminders). **Пивот-петля сделки реализована end-to-end**; дальше Sprint 7 (реальная нейромодерация + legal).
 
 **Re-scope (кратко):** Sprint 4 → Favorites + Request/Accept + Deal (удалить ChooseReceiver/choose/mass-release; добавить `/items/{id}/request` + `/deals/{id}/accept` + `/decline` + `PENDING_ACCEPTANCE`; правка Sprint-3: `swipes.py`, `interest_service.py`, mobile-дек, header баланса). Sprint 5 → двухфазный confirm + DISPUTED + очередь модерации + авто-зачёт-воркер. Sprint 6 → `deal_timeout` (accept-окно + 72ч ×2) + заморозка таймеров на DISPUTED.
 
@@ -251,18 +251,30 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 
 > Re-scope (D-20/D-22). Interest-expiry удалён. Полная машина — deal-flow.md (T1c/T5/T6).
 
-**Goal.** Воркеры таймаутов под новую машину (accept-окно, AGREED-backstop, GIVER_CONFIRMED авто-зачёт); заморозка на DISPUTED; zero-CREDIT на отменах; полный cascade удаления вещи; reminder-каденс Лене.
+**🟡 Start gate (HARD RULE #1) — APPROVED to build (2026-06-27).** `product-manager` + `business-analyst` + `ux-researcher` → все три `approve_with_changes`, **ноль `revise`, ноль концептуальных блокеров**; залоченные решения (6ч окно, 72ч×2, T6-нейтрально, штраф-матрица D-22) не переоткрыты. «Blocker»-находки = контракты реализации + копи-регистр, **зафиксированы в код-план до старта (D-26):**
+- **TOCTOU (BA B-1):** re-check `disputed_at IS NULL` + статус **под** `SELECT FOR UPDATE` строки Deal, не до — в T5 и T6. **Lock-order (B-2):** deal `FOR UPDATE` → потом advisory-lock (зеркалит `receiver_confirm`).
+- **Distinct release-ключи (B-3/M-2/M-4):** T5 `release:deal:{id}:timeout` (advisory-lock **receiver**) · T8 `:dispute` · cascade `:cascade` · T4a/T4b bare `release:deal:{id}`. T6 CREDIT `credit:deal:{id}` (shared с T3/T8-giver → ON CONFLICT дедуп, advisory-lock giver).
+- **Cancel идемпотентен по статусу (M-4):** при повторе (двойной tap) `cancel` возвращает до `apply_penalty` → нет двойного −0.1/−0.05. actor-guard 404; Маша после giver-confirm → 422.
+- **Reminder dedup (M-1):** Valkey `SET reminder:{deal_id}:{tp} EX 7d NX`; шлём только **highest-passed** timepoint за прогон (не backfill всех сразу).
+- **`LIVE_DEAL_STATUSES` в enums (m-2):** дедуп `_LIVE`/`_LIVE_DEAL`/cascade — один источник.
+- **Cascade — единый исполнитель (PM M-2):** логика в `deal_service` (не раздвоена с `items.py`).
+- **UX → impeccable-фаза (HARD RULE #3, 5 копи/UI-blocker'ов):** «Отменить сделку» = destructive **link** между primary и «Есть проблема» (не co-equal, divider); cancel-confirm-shim (параметризовать `DisputeSheet` → generic `ConfirmSheet`, CTA «Да, отменить» vs «Да, открыть спор»); **нет countdown'а Лене** (только Маше); reminder-баннер занимает слот lead-text (не поверх action-bar). Полный нейтральный микрокопи-регистр (T5/T6/cascade/T4a/T4b/4 reminder'а) — [docs/ux/sprint-6-microcopy.md](docs/ux/sprint-6-microcopy.md), применяется воркерами/экранами.
+- **WS-контракт (PM M-1):** T1c/T5 → `deal:cancelled` сторонам + `item:available` фаворитерам; T6 → `deal:completed` обеим; cascade → `deal:cancelled` получателю.
+
+**Goal.** Воркеры таймаутов под новую машину (accept-окно, AGREED-backstop, GIVER_CONFIRMED авто-зачёт); заморозка на DISPUTED; zero-CREDIT на отменах; user-cancel (T4a/T4b); полный cascade удаления вещи; reminder-каденс Лене.
 
 **Scope**
 - `workers/deal_timeout.py` (ARQ-cron, poll 5мин).
 - **T1c accept-окно = 6ч (owner-locked, C1):** REQUESTED старше `DEAL_REQUEST_TIMEOUT_HOURS` (default **6**; тюнинг — отдельный gate, НЕ 2ч) → CANCELLED, item→ACTIVE, **без штрафа, без points-строки** (холода не было — T1c НЕ несёт release-ключ, C5). WS `deal:declined` + `item:available` fanout.
 - **T5 AGREED-backstop 72ч** от accepted_at → CANCELLED, RELEASE(+P `key=release:deal:{id}:timeout`) Лене, item→ACTIVE, **Лена −0.05 безусловно** (чат-поблажка убрана — BA+PM approve 2026-06-27, D-22).
 - **T6 GIVER_CONFIRMED 72ч** от giver_confirmed_at (no receiver_confirmed, no dispute) → COMPLETED, CREDIT(+P `key=credit:deal:{id}`) Маше, item→HANDED_OVER, **получатель нейтрально** (owner-lock: НЕ −0.5).
-- Заморозка: T5/T6 пропускают если `disputed_at IS NOT NULL` (`SELECT FOR UPDATE` guard).
-- **Cascade удаления (G2/G7):** полный `DELETE /items/{id}` с живыми Deal — auto-cancel в статусах REQUESTED/AGREED/GIVER_CONFIRMED (**исключая DISPUTED и терминальные**; DISPUTED → 423 «спор открыт»), RELEASE всем, item→ACTIVE.
-- zero-CREDIT на всех cancel-путях (T4a/T4b/T5/T8-receiver); distinct release-ключи (`:timeout` vs `:dispute`).
-- ARQ reminder-задачи T+4/24/48/71ч Лене (guard `status==GIVER_CONFIRMED & receiver_confirmed_at IS NULL & disputed_at IS NULL`); idempotent per deal/timepoint; до Sprint 8 (push) — через WS + sticky-banner.
-- Config (Settings, без миграции): `DEAL_REQUEST_TIMEOUT_HOURS=6`, `DEAL_AGREED_TIMEOUT_HOURS=72`, `DEAL_GIVER_CONFIRMED_TIMEOUT_HOURS=72`.
+- Заморозка: T5/T6 re-check `disputed_at IS NULL` + статус **под** `SELECT FOR UPDATE` строки Deal (TOCTOU-guard, D-26 B-1); lock-order deal-row → advisory-lock (B-2).
+- **User-cancel `POST /deals/{id}/cancel` (T4a/T4b, перенос из S5):** T4a (AGREED, любая сторона) / T4b (GIVER_CONFIRMED, **только Лена**; Маша → 422 `giver_cannot_cancel`). RELEASE(+P bare `key=release:deal:{id}`) Лене, item→ACTIVE, штраф D-22 (giver −0.1 / receiver −0.05), zero-CREDIT. actor-guard 404. **Идемпотентен по статусу** — повтор возвращает до `apply_penalty` (нет двойного штрафа, D-26 M-4).
+- **Cascade удаления (G2/G7, единый исполнитель в `deal_service`):** полный `DELETE /items/{id}` с живыми Deal — auto-cancel REQUESTED/AGREED/GIVER_CONFIRMED (**DISPUTED → 423**; терминальные не блокируют), RELEASE(+P `key=release:deal:{id}:cascade`) получателю, **без штрафа** (не его вина), item удаляется (Deal/chat cascade-FK).
+- zero-CREDIT на всех cancel-путях (T4a/T4b/T5/cascade/T8-receiver); **distinct release-ключи:** `:timeout` (T5) · `:dispute` (T8) · `:cascade` (D-23) · bare (T4a/T4b).
+- ARQ reminder-задачи T+4/24/48/71ч Лене (guard `status==GIVER_CONFIRMED & receiver_confirmed_at IS NULL & disputed_at IS NULL`); **Valkey-NX dedup** `reminder:{deal_id}:{tp}` (D-26 M-1), шлём только highest-passed timepoint за прогон (no backfill); до Sprint 8 (push) — через WS + sticky-banner; **нет countdown'а Лене** (UX L-3). Микрокопи — [docs/ux/sprint-6-microcopy.md](docs/ux/sprint-6-microcopy.md).
+- `LIVE_DEAL_STATUSES` вынесен в `models/enums.py` (дедуп `_LIVE`/`_LIVE_DEAL`/cascade, D-26 m-2).
+- Config (Settings, без миграции, `ge=1`): `DEAL_REQUEST_TIMEOUT_HOURS=6`, `DEAL_AGREED_TIMEOUT_HOURS=72`, `DEAL_GIVER_CONFIRMED_TIMEOUT_HOURS=72`, `deal_reminder_hours=[4,24,48,71]`, `giver_cancel_penalty=0.1`, `receiver_cancel_penalty=0.05`, `agreed_timeout_penalty=0.05`.
 
 **Exit criteria**
 - T1c/T5/T6 атомарны, idempotent (ON CONFLICT), guard-by-status под локом; повторный прогон → 0 изменений.
@@ -270,9 +282,15 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - Гонка воркер-vs-user-action детерминирована (один выигрывает txn, второй — no-op).
 - **tester + security-reviewer sign-off** (idempotency воркера, no double-release/credit, time-race, cascade-целостность).
 
-**Tests:** T1c (no journal-строки); T5 (−0.05 безусловно, idempotent, без чат-чека); T6 (CREDIT, **получатель нейтрально**); freeze-on-disputed (статика + гонка dispute-vs-T5 на границе 72ч); concurrent T5/T6 guard; concurrent worker-vs-cancel → 1 RELEASE; cascade (DISPUTED исключён, no dangling Deal); zero-CREDIT × 4 пути; reminder idempotent; config-lever.
+**Tests:** T1c (no journal-строки, item→ACTIVE); T5 (−0.05 безусловно, idempotent повторный прогон → 0); T6 (CREDIT idempotent, **получатель нейтрально**); `worker_t5_dispute_race` / `worker_t6_dispute_race` (T7 завершился до воркера → no-op, TOCTOU под локом); `worker_t6_t3_concurrent` (T3 ∥ T6 → ровно 1 CREDIT, оба 200); freeze-on-disputed (статика); `cancel_t4a` (любая сторона, −0.1/−0.05, RELEASE, zero-CREDIT); `cancel_t4b_receiver` + `giver_cancel_after_giver_confirmed_422`; `cancel_idempotent_single_penalty` (двойной tap → 1 штраф); `cascade_delete_with_requested_deal` (item→ACTIVE, no journal); `cascade_agreed_releases_hold`; `cascade_disputed_blocks_delete_423`; reminder idempotent (Valkey-NX, highest-passed) + no-backfill; zero-CREDIT × 5 путей; config-lever (monkeypatch).
 
 **Skills:** `engineering-skills:senior-backend` · `:tdd-guide` · `:senior-security` · `:senior-devops`
+
+**✅ Closed 2026-06-27.** Оба обязательных sign-off'а получены (HARD RULE #1):
+- `tester` → **APPROVE** «sprint can be closed»: backend `ruff · mypy (69) · pytest 113/113` зелёные против реального Postgres+Valkey; миграция — single head `f1a2b3c4d5e6` (Sprint 6 = Settings-only, без новой миграции); mobile `tsc · eslint` зелёные; Sprint 1-5 регрессия цела (recompute/cancel/cascade не сломали прошлые петли). 17 новых тестов (T1c/T5/T6 idempotent + freeze-on-disputed + T6-after-T3 no-double-credit + cancel T4a/T4b + 422 + idempotent-single-penalty + non-participant 404 + cascade REQUESTED/AGREED/DISPUTED + reminder NX/highest-passed + config-lever). 7 adversarial race-проб защищены (T5∥cancel→1 RELEASE, T6∥dispute→never-both/≤1 CREDIT, double-tap→1 штраф, non-owner delete→404, timeout-on-DISPUTED→no-op, all-4-timepoints→только `[71]`, cascade сохраняет ledger).
+- `security-reviewer` → **security approve**: 0 CRITICAL · 0 HIGH. Все поверхности PASS — IDOR owner/participant→404; double-release **структурно невозможен** (row-lock + status-machine + distinct ключи `:timeout`/`:dispute`/`:cascade`/bare); TOCTOU re-check под локом; cancel idempotent-by-status (return до `apply_penalty`); reminder Valkey-NX без flood; mobile auto-escape (no XSS), no secrets/token-leak. 2 LOW → backlog.
+
+> **Перенос в Sprint 7+** (non-blocking, из closure-gate): **L1** — `apply_penalty` сделать idempotency-keyed per (deal, action) ИЛИ держать комментарий-якорь (страхует cancel-double-penalty при будущем рефакторе; пока закрыто status-guard'ом + комментарием); **L2** — worker→client WS = best-effort в multi-process (надёжная доставка = Valkey pub/sub, **Sprint 8**); мобила реконсилит на focus-refetch. Перенос из S5 ещё открыт: rate-limit на `POST /chat`, `PublicUserRead` без phone.
 
 ---
 

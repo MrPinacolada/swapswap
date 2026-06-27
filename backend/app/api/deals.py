@@ -121,6 +121,17 @@ async def dispute(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
     return _to_read(view)
 
 
+@router.post("/{deal_id}/cancel", response_model=DealRead)
+async def cancel(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+    """«Отменить сделку» (T4a AGREED any side / T4b GIVER_CONFIRMED receiver-only). RELEASE,
+    item back in the feed, D-22 penalty, no CREDIT. Giver can't cancel after «Я отдала» → 422."""
+    view = await deal_service.cancel(sm, user_id=user.id, deal_id=deal_id)
+    await _broadcast(view, "deal:cancelled")
+    for uid in view.favoriter_ids:
+        await manager.send_to_user(uid, {"type": "item:available", "item_id": view.item_id})
+    return _to_read(view)
+
+
 @router.get("/{deal_id}/chat", response_model=list[ChatMessageRead])
 async def chat_history(
     deal_id: int, user: CurrentUser, session: SessionDep, cursor: int | None = None, limit: int = 30

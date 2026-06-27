@@ -18,6 +18,7 @@ export function useRealtime(): void {
   const bumpFavorites = useFavoritesSignal((s) => s.bump);
   const pushMessage = useChatBridge((s) => s.pushMessage);
   const pushStatus = useChatBridge((s) => s.pushStatus);
+  const pushReminder = useChatBridge((s) => s.pushReminder);
   const showToast = useToast((s) => s.show);
   const refreshPoints = usePoints((s) => s.refresh);
 
@@ -60,6 +61,15 @@ export function useRealtime(): void {
           pushStatus(dealId, 'DISPUTED');
           showToast('Открыт спор по сделке. С ним разберётся модератор.');
           break;
+        case 'deal:cancelled':
+          // T4a/T4b/T5/cascade → the deal ended; reflect it + refresh held points
+          pushStatus(dealId, 'CANCELLED');
+          void refreshPoints();
+          break;
+        case 'deal:reminder':
+          // T+4/24/48/71ч nudge to confirm receipt (D-26)
+          pushReminder(dealId, String(msg.text ?? ''));
+          break;
         case 'deal:message':
           pushMessage(dealId, msg.message as ChatMessage);
           break;
@@ -71,5 +81,14 @@ export function useRealtime(): void {
       off();
       disconnectWs();
     };
-  }, [token, onRequested, bumpFavorites, pushMessage, pushStatus, showToast, refreshPoints]);
+  }, [
+    token,
+    onRequested,
+    bumpFavorites,
+    pushMessage,
+    pushStatus,
+    pushReminder,
+    showToast,
+    refreshPoints,
+  ]);
 }

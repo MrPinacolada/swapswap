@@ -24,6 +24,29 @@ export function isChatWritable(status: DealStatus): boolean {
   return status === 'AGREED' || status === 'GIVER_CONFIRMED' || status === 'DISPUTED';
 }
 
+/** Can THIS user cancel now (T4a/T4b)? Any side in AGREED; receiver-only in GIVER_CONFIRMED
+ * (the giver can't cancel after «Я отдала» — sequencing). */
+export function canCancel(deal: Deal, role: DealRole): boolean {
+  if (deal.status === 'AGREED') return true;
+  if (deal.status === 'GIVER_CONFIRMED') return role === 'receiver';
+  return false;
+}
+
+/** Neutral cancel-shim copy (D-14: «показатель надёжности», never «штраф»). The receiver in
+ * GIVER_CONFIRMED gets a hint to open a dispute instead if the item never arrived. */
+export function cancelCopy(deal: Deal, role: DealRole): { title: string; body: string } {
+  if (deal.status === 'GIVER_CONFIRMED' && role === 'receiver') {
+    return {
+      title: 'Отменить получение?',
+      body: 'Вещь вернётся в ленту. Это повлияет на твой показатель надёжности. Если есть проблема — открой спор, а не отменяй.',
+    };
+  }
+  return {
+    title: 'Отменить сделку?',
+    body: 'Вещь вернётся в ленту. Это повлияет на твой показатель надёжности.',
+  };
+}
+
 const AUTO_SETTLE_HOURS = 72; // T6 window (D-20)
 
 /** Hours until the giver-favour auto-settle (T6), or null if not applicable / already past. */

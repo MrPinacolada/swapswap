@@ -9,8 +9,10 @@ import type { ChatMessage, DealStatus } from '../types/deal';
 interface ChatBridge {
   message: { dealId: number; msg: ChatMessage; seq: number } | null;
   status: { dealId: number; status: DealStatus; seq: number } | null;
+  reminder: { dealId: number; text: string; seq: number } | null;
   pushMessage: (dealId: number, msg: ChatMessage) => void;
   pushStatus: (dealId: number, status: DealStatus) => void;
+  pushReminder: (dealId: number, text: string) => void;
 }
 
 let seq = 0;
@@ -18,6 +20,7 @@ let seq = 0;
 export const useChatBridge = create<ChatBridge>((set) => ({
   message: null,
   status: null,
+  reminder: null,
   pushMessage: (dealId, msg) => {
     seq += 1;
     set({ message: { dealId, msg, seq } });
@@ -25,5 +28,9 @@ export const useChatBridge = create<ChatBridge>((set) => ({
   pushStatus: (dealId, status) => {
     seq += 1;
     set({ status: { dealId, status, seq } });
+  },
+  pushReminder: (dealId, text) => {
+    seq += 1;
+    set({ reminder: { dealId, text, seq } });
   },
 }));

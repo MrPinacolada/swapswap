@@ -50,6 +50,15 @@ class Settings(BaseSettings):
     fraud_rating_penalty: float = 1.0
     fraud_ban_days: int = 30
 
+    # Deal timeouts + cancel penalties (D-20/D-22/D-26; Settings-tunable, no migration).
+    deal_request_timeout_hours: int = 6  # T1c accept window (owner-locked 6ч)
+    deal_agreed_timeout_hours: int = 72  # T5 AGREED backstop
+    deal_giver_confirmed_timeout_hours: int = 72  # T6 auto-settle in the giver's favour
+    deal_reminder_hours: list[int] = [4, 24, 48, 71]  # receiver reminder ladder (D-26 M-1)
+    giver_cancel_penalty: float = 0.1  # T4a giver-cancel after accept (D-22)
+    receiver_cancel_penalty: float = 0.05  # T4b receiver-cancel (D-22)
+    agreed_timeout_penalty: float = 0.05  # T5 backstop, receiver unconditional (D-22)
+
     # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests)
     storage_backend: str = "memory"  # "s3" | "memory"
     s3_endpoint: str = "http://localhost:9000"

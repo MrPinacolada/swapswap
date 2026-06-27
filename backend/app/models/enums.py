@@ -69,3 +69,13 @@ class DealStatus(enum.StrEnum):
     DISPUTED = "DISPUTED"
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
+
+
+# A deal that occupies the single-slot and locks the item against owner-deletion (D-26 m-2).
+# Single source for deal_service._LIVE, items._LIVE_DEAL, and the Sprint-6 cascade guard.
+LIVE_DEAL_STATUSES = (
+    DealStatus.REQUESTED,
+    DealStatus.AGREED,
+    DealStatus.GIVER_CONFIRMED,
+    DealStatus.DISPUTED,
+)

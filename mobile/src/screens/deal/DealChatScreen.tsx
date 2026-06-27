@@ -19,11 +19,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { getChat, sendChat } from '../../api/chat';
-import { disputeDeal, giverConfirm, receiverConfirm } from '../../api/deals';
+import { cancelDeal, disputeDeal, giverConfirm, receiverConfirm } from '../../api/deals';
 import { ChatBubble } from '../../components/deals/ChatBubble';
 import { DealActionBar } from '../../components/deals/DealActionBar';
-import { DisputeSheet } from '../../components/deals/DisputeSheet';
-import { dealRole, dealStatusLabel, isChatWritable } from '../../lib/deal';
+import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
+import { cancelCopy, dealRole, dealStatusLabel, isChatWritable } from '../../lib/deal';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { usePoints } from '../../store/points';
@@ -64,11 +64,13 @@ export function DealChatScreen() {
 
   const [deal, setDeal] = useState<Deal>(initialDeal);
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
+  const [reminderText, setReminderText] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [busy, setBusy] = useState(false);
   const loadingMore = useRef(false);
   const disputeRef = useRef<BottomSheetModal>(null);
+  const cancelRef = useRef<BottomSheetModal>(null);
 
   const role = dealRole(deal, userId);
   const writable = isChatWritable(deal.status);
@@ -97,6 +99,10 @@ export function DealChatScreen() {
       if (s && s !== prev.status && s.dealId === deal.id) {
         setDeal((d) => ({ ...d, status: s.status }));
         void refreshPoints();
+      }
+      const r = state.reminder;
+      if (r && r !== prev.reminder && r.dealId === deal.id) {
+        setReminderText(r.text);
       }
     });
   }, [deal.id, refreshPoints]);
@@ -156,7 +162,13 @@ export function DealChatScreen() {
     runAction(disputeDeal);
   }, [runAction]);
 
+  const onCancelConfirm = useCallback(() => {
+    cancelRef.current?.dismiss();
+    runAction(cancelDeal);
+  }, [runAction]);
+
   const chip = statusChip(deal.status);
+  const cc = role ? cancelCopy(deal, role) : { title: '', body: '' };
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -206,8 +218,10 @@ export function DealChatScreen() {
             deal={deal}
             role={role}
             busy={busy}
+            reminderText={reminderText}
             onGiverConfirm={() => runAction(giverConfirm)}
             onReceiverConfirm={() => runAction(receiverConfirm)}
+            onCancel={() => cancelRef.current?.present()}
             onDispute={() => disputeRef.current?.present()}
           />
         ) : null}
@@ -242,7 +256,22 @@ export function DealChatScreen() {
         )}
       </KeyboardAvoidingView>
 
-      <DisputeSheet ref={disputeRef} onConfirm={onDisputeConfirm} busy={busy} />
+      <ConfirmSheet
+        ref={disputeRef}
+        title="Есть проблема с передачей?"
+        body="Спор разбирает модератор. Если это недоразумение, лучше сначала обсудить в чате."
+        primaryLabel="Да, открыть спор"
+        onConfirm={onDisputeConfirm}
+        busy={busy}
+      />
+      <ConfirmSheet
+        ref={cancelRef}
+        title={cc.title}
+        body={cc.body}
+        primaryLabel="Да, отменить"
+        onConfirm={onCancelConfirm}
+        busy={busy}
+      />
     </View>
   );
 }

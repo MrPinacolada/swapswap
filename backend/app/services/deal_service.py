@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from redis.asyncio import Redis
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -22,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.deal import Deal
-from app.models.enums import DealStatus, ItemStatus, PointsTxType
+from app.models.enums import LIVE_DEAL_STATUSES, DealStatus, ItemStatus, PointsTxType
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
@@ -31,12 +32,7 @@ from app.services.points_service import apply_ledger_entry, atomic, get_balance
 
 _settings = get_settings()
 
-_LIVE = (
-    DealStatus.REQUESTED,
-    DealStatus.AGREED,
-    DealStatus.GIVER_CONFIRMED,
-    DealStatus.DISPUTED,
-)
+_LIVE = LIVE_DEAL_STATUSES  # D-26 m-2: single source in models.enums
 # Deal statuses surfaced by GET /deals?status_filter=active (the My Deals tab).
 _ACTIVE_STATUSES = (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED, DealStatus.DISPUTED)
 
@@ -353,3 +349,291 @@ async def list_deals(
     stmt = stmt.order_by(Deal.id.desc())
     rows = (await session.execute(stmt)).all()
     return [(deal, title, photos[0] if photos else None) for deal, title, photos in rows]
+
+
+# --- Sprint 6: user-cancel, cascade-delete, timeout sweeps, reminders -------------------
+# System chat messages (sender_id NULL) — neutral register, docs/ux/sprint-6-microcopy.md.
+_MSG_T5 = "Сделка отменилась автоматически — время на встречу истекло. Вещь снова в ленте."
+_MSG_T6 = (
+    "Вещь засчитана как полученная — Маша подтвердила передачу, время для подтверждения истекло."
+)
+_MSG_CANCEL_GIVER = "Маша отменила сделку. Баллы вернулись."
+_MSG_CANCEL_RECEIVER_AGREED = "Сделка отменена."
+_MSG_CANCEL_RECEIVER_CONFIRMED = "Лена отменила получение. Сделка отменена."
+
+
+@dataclass(frozen=True)
+class ReminderDue:
+    deal_id: int
+    receiver_id: int
+    giver_id: int
+    item_title: str
+    timepoint: int
+
+
+async def cancel(
+    sm: async_sessionmaker[AsyncSession], *, user_id: int, deal_id: int
+) -> DealActionView:
+    """User «Отменить» (T4a AGREED any side / T4b GIVER_CONFIRMED receiver-only): RELEASE the
+    receiver, item→ACTIVE, no CREDIT, D-22 penalty. Idempotent by status — a replay returns
+    BEFORE apply_penalty so a double-tap never double-penalizes (D-26 M-4). bare release key."""
+    async with atomic(sm) as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if deal is None or user_id not in (deal.giver_id, deal.receiver_id):
+            raise AppError("not_found", "Сделка не найдена.", 404)
+        # INVARIANT (D-26 M-4): this CANCELLED short-circuit MUST stay above apply_penalty —
+        # apply_penalty is not idempotency-keyed, so a retry/double-tap that reaches it twice
+        # would double-penalize. The status-guard (under the row-lock) is the single defense.
+        if deal.status == DealStatus.CANCELLED:
+            return _view(deal)  # idempotent — returns before any penalty
+        if deal.status == DealStatus.GIVER_CONFIRMED and user_id == deal.giver_id:
+            raise AppError("giver_cannot_cancel", "После «Я отдала» отменить нельзя.", 422)
+        if deal.status not in (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED):
+            raise AppError("deal_not_cancelable", "Сейчас сделку отменить нельзя.", 409)
+        item = await session.get(Item, deal.item_id, with_for_update=True)
+        if item is None or item.price_points is None:
+            raise AppError("not_found", "Вещь не найдена.", 404)
+        prev = deal.status
+        await apply_ledger_entry(
+            session,
+            user_id=deal.receiver_id,
+            tx_type=PointsTxType.RELEASE,
+            amount=item.price_points,
+            idempotency_key=f"release:deal:{deal.id}",
+            related_item_id=deal.item_id,
+            related_deal_id=deal.id,
+        )
+        deal.status = DealStatus.CANCELLED
+        item.status = ItemStatus.ACTIVE
+        if user_id == deal.giver_id:
+            await rating_service.apply_penalty(
+                session, user_id=deal.giver_id, amount=_settings.giver_cancel_penalty
+            )
+            chat_service.add_system_message(session, deal.id, _MSG_CANCEL_GIVER)
+        else:
+            await rating_service.apply_penalty(
+                session, user_id=deal.receiver_id, amount=_settings.receiver_cancel_penalty
+            )
+            msg = (
+                _MSG_CANCEL_RECEIVER_CONFIRMED
+                if prev == DealStatus.GIVER_CONFIRMED
+                else _MSG_CANCEL_RECEIVER_AGREED
+            )
+            chat_service.add_system_message(session, deal.id, msg)
+        favoriters = tuple(
+            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
+        )
+        await session.flush()
+        return _view(deal, favoriter_ids=favoriters)
+
+
+async def cascade_delete_item(
+    sm: async_sessionmaker[AsyncSession], *, owner_id: int, item_id: int
+) -> tuple[int, ...]:
+    """Owner withdraws their item (D-23 full cascade; single executor — D-26). A DISPUTED live
+    deal blocks (423). Otherwise auto-cancel REQUESTED (no journal) + AGREED/GIVER_CONFIRMED
+    (RELEASE, NO penalty — not the receiver's fault), then delete the item. Deal + chat rows go
+    via cascade-FK; the append-only ledger (no FK) stays. Returns affected receiver ids for the
+    deal:cancelled / item:gone fanout."""
+    async with atomic(sm) as session:
+        item = await session.get(Item, item_id, with_for_update=True)
+        if item is None or item.owner_id != owner_id:
+            raise AppError("not_found", "Вещь не найдена.", 404)
+        live = list(
+            await session.scalars(
+                select(Deal)
+                .where(Deal.item_id == item_id, Deal.status.in_(_LIVE))
+                .with_for_update()
+            )
+        )
+        if any(d.status == DealStatus.DISPUTED for d in live):
+            raise AppError(
+                "item_locked", "Вещь участвует в споре — сначала заверши его.", 423
+            )
+        affected: list[int] = []
+        for d in live:
+            if d.status in (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED) and item.price_points:
+                await apply_ledger_entry(
+                    session,
+                    user_id=d.receiver_id,
+                    tx_type=PointsTxType.RELEASE,
+                    amount=item.price_points,
+                    idempotency_key=f"release:deal:{d.id}:cascade",
+                    related_item_id=item_id,
+                    related_deal_id=d.id,
+                )
+            affected.append(d.receiver_id)
+        await session.delete(item)  # Deal + chat cascade-FK away
+        await session.flush()
+        return tuple(affected)
+
+
+async def _timeout_request(
+    sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
+) -> DealActionView | None:
+    """T1c: REQUESTED past the accept window → CANCELLED, item→ACTIVE. No journal, no penalty."""
+    async with atomic(sm) as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if deal is None or deal.status != DealStatus.REQUESTED or deal.created_at >= cutoff:
+            return None  # raced or not actually expired (TOCTOU re-check under lock)
+        deal.status = DealStatus.CANCELLED
+        item = await session.get(Item, deal.item_id)
+        if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
+            item.status = ItemStatus.ACTIVE
+        favoriters = tuple(
+            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
+        )
+        await session.flush()
+        return _view(deal, favoriter_ids=favoriters)
+
+
+async def _timeout_agreed(
+    sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
+) -> DealActionView | None:
+    """T5 backstop: AGREED idle 72h → CANCELLED + RELEASE + receiver −0.05. Frozen if disputed
+    (re-checked under the row-lock, D-26 B-1). Lock order: deal-row → advisory (B-2)."""
+    async with atomic(sm) as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if deal is None or deal.status != DealStatus.AGREED or deal.disputed_at is not None:
+            return None
+        if deal.accepted_at is None or deal.accepted_at >= cutoff:
+            return None
+        item = await session.get(Item, deal.item_id, with_for_update=True)
+        if item is None or item.price_points is None:
+            return None
+        await apply_ledger_entry(
+            session,
+            user_id=deal.receiver_id,
+            tx_type=PointsTxType.RELEASE,
+            amount=item.price_points,
+            idempotency_key=f"release:deal:{deal.id}:timeout",
+            related_item_id=deal.item_id,
+            related_deal_id=deal.id,
+        )
+        deal.status = DealStatus.CANCELLED
+        item.status = ItemStatus.ACTIVE
+        await rating_service.apply_penalty(
+            session, user_id=deal.receiver_id, amount=_settings.agreed_timeout_penalty
+        )
+        chat_service.add_system_message(session, deal.id, _MSG_T5)
+        favoriters = tuple(
+            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
+        )
+        await session.flush()
+        return _view(deal, favoriter_ids=favoriters)
+
+
+async def _timeout_giver_confirmed(
+    sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
+) -> DealActionView | None:
+    """T6 auto-settle: GIVER_CONFIRMED idle 72h → COMPLETED in the giver's favour (CREDIT, item
+    HANDED_OVER, receiver neutral). Frozen if disputed (re-checked under the row-lock, B-1)."""
+    async with atomic(sm) as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if (
+            deal is None
+            or deal.status != DealStatus.GIVER_CONFIRMED
+            or deal.disputed_at is not None
+        ):
+            return None
+        if deal.giver_confirmed_at is None or deal.giver_confirmed_at >= cutoff:
+            return None
+        item = await session.get(Item, deal.item_id, with_for_update=True)
+        if item is None or item.price_points is None:
+            return None
+        await _settle_to_giver(
+            session, deal, item, item.price_points, mark_receiver_confirmed=True
+        )
+        chat_service.add_system_message(session, deal.id, _MSG_T6)
+        await session.flush()
+        return _view(deal)
+
+
+async def sweep_request_timeouts(
+    sm: async_sessionmaker[AsyncSession], *, hours: int
+) -> list[DealActionView]:
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    async with sm() as session:
+        ids = list(
+            await session.scalars(
+                select(Deal.id).where(
+                    Deal.status == DealStatus.REQUESTED, Deal.created_at < cutoff
+                )
+            )
+        )
+    return [v for did in ids if (v := await _timeout_request(sm, did, cutoff)) is not None]
+
+
+async def sweep_agreed_timeouts(
+    sm: async_sessionmaker[AsyncSession], *, hours: int
+) -> list[DealActionView]:
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    async with sm() as session:
+        ids = list(
+            await session.scalars(
+                select(Deal.id).where(
+                    Deal.status == DealStatus.AGREED,
+                    Deal.disputed_at.is_(None),
+                    Deal.accepted_at < cutoff,
+                )
+            )
+        )
+    return [v for did in ids if (v := await _timeout_agreed(sm, did, cutoff)) is not None]
+
+
+async def sweep_giver_confirmed_timeouts(
+    sm: async_sessionmaker[AsyncSession], *, hours: int
+) -> list[DealActionView]:
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    async with sm() as session:
+        ids = list(
+            await session.scalars(
+                select(Deal.id).where(
+                    Deal.status == DealStatus.GIVER_CONFIRMED,
+                    Deal.disputed_at.is_(None),
+                    Deal.giver_confirmed_at < cutoff,
+                )
+            )
+        )
+    return [v for did in ids if (v := await _timeout_giver_confirmed(sm, did, cutoff)) is not None]
+
+
+async def due_reminders(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    *,
+    timepoints: list[int],
+    ttl_sec: int = 7 * 86_400,
+) -> list[ReminderDue]:
+    """Receiver reminders for GIVER_CONFIRMED deals awaiting «Я забрала». Per (deal, timepoint)
+    Valkey-NX dedup; emits only the HIGHEST passed timepoint per run, marking lower passed ones
+    sent without emitting (no backfill, D-26 M-1)."""
+    now = datetime.now(UTC)
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(
+                    Deal.id, Deal.receiver_id, Deal.giver_id, Deal.giver_confirmed_at, Item.title
+                )
+                .join(Item, Item.id == Deal.item_id)
+                .where(
+                    Deal.status == DealStatus.GIVER_CONFIRMED,
+                    Deal.receiver_confirmed_at.is_(None),
+                    Deal.disputed_at.is_(None),
+                )
+            )
+        ).all()
+    due: list[ReminderDue] = []
+    for deal_id, receiver_id, giver_id, gca, title in rows:
+        if gca is None:
+            continue
+        elapsed_h = (now - gca).total_seconds() / 3600
+        passed = sorted(tp for tp in timepoints if elapsed_h >= tp)
+        if not passed:
+            continue
+        highest = passed[-1]
+        if await redis.set(f"reminder:{deal_id}:{highest}", "1", ex=ttl_sec, nx=True):
+            for tp in passed[:-1]:  # mark earlier-passed as sent, don't backfill
+                await redis.set(f"reminder:{deal_id}:{tp}", "1", ex=ttl_sec, nx=True)
+            due.append(ReminderDue(deal_id, receiver_id, giver_id, title, highest))
+    return due

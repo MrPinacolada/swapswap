@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { autoSettleHoursLeft, type DealRole } from '../../lib/deal';
+import { autoSettleHoursLeft, canCancel, type DealRole } from '../../lib/deal';
 import { color, font, radius, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import { Button } from '../ui/Button';
@@ -9,20 +9,25 @@ interface Props {
   deal: Deal;
   role: DealRole;
   busy: boolean;
+  /** Active receiver reminder (WS deal:reminder) — replaces the default lead text (UX gate L-2). */
+  reminderText?: string | null;
   onGiverConfirm: () => void;
   onReceiverConfirm: () => void;
+  onCancel: () => void;
   onDispute: () => void;
 }
 
 /** The sticky action band, driven by (status, role). Primary actions are full-weight buttons;
- * «Есть проблема» is always a low-weight text link (never co-equal — UX gate, the −1.0 fraud
- * stakes). Copy is neutral, non-accusatory, points framed as activity not money (D-14). */
+ * «Отменить сделку» (destructive) and «Есть проблема» are low-weight links below a divider —
+ * never co-equal with the primary (UX gate). Copy is neutral, points framed as activity (D-14). */
 export function DealActionBar({
   deal,
   role,
   busy,
+  reminderText,
   onGiverConfirm,
   onReceiverConfirm,
+  onCancel,
   onDispute,
 }: Props) {
   const { status } = deal;
@@ -37,14 +42,23 @@ export function DealActionBar({
     return <Band tone="muted" text="Сделка отменена." />;
   }
 
-  const disputeLink = <DisputeLink onPress={onDispute} disabled={busy} />;
+  const showCancel = canCancel(deal, role);
+  const links = (
+    <View style={styles.links}>
+      <View style={styles.divider} />
+      {showCancel ? (
+        <LinkRow label="Отменить сделку" onPress={onCancel} disabled={busy} destructive />
+      ) : null}
+      <LinkRow label="Есть проблема" onPress={onDispute} disabled={busy} />
+    </View>
+  );
 
   if (status === 'AGREED' && role === 'giver') {
     return (
       <View style={styles.bar}>
         <Text style={styles.lead}>Договорились. Когда отдашь вещь, нажми «Я отдала».</Text>
         <Button label="Я отдала" onPress={onGiverConfirm} loading={busy} disabled={busy} />
-        {disputeLink}
+        {links}
       </View>
     );
   }
@@ -54,16 +68,16 @@ export function DealActionBar({
         <Text style={styles.lead}>
           Договорились. Как только вещь отдадут, ты подтвердишь, что забрала.
         </Text>
-        {disputeLink}
+        {links}
       </View>
     );
   }
   if (status === 'GIVER_CONFIRMED' && role === 'receiver') {
     return (
       <View style={styles.bar}>
-        <Text style={styles.lead}>Вещь отдали. Когда заберёшь, подтверди.</Text>
+        <Text style={styles.lead}>{reminderText ?? 'Вещь отдали. Когда заберёшь, подтверди.'}</Text>
         <Button label="Я забрала" onPress={onReceiverConfirm} loading={busy} disabled={busy} />
-        {disputeLink}
+        {links}
       </View>
     );
   }
@@ -80,12 +94,15 @@ export function DealActionBar({
             <Text style={styles.infoMeta}>Автозачёт через ~{hoursLeft} ч.</Text>
           ) : null}
         </View>
-        {disputeLink}
+        {/* No «Отменить» for the giver after «Я отдала» — sequencing (T4b is receiver-only). */}
+        <View style={styles.links}>
+          <View style={styles.divider} />
+          <LinkRow label="Есть проблема" onPress={onDispute} disabled={busy} />
+        </View>
       </View>
     );
   }
 
-  // REQUESTED or any unexpected state — neutral waiting line.
   return <Band tone="muted" text="Ждём подтверждения." />;
 }
 
@@ -97,10 +114,22 @@ function Band({ tone, text }: { tone: 'muted' | 'done'; text: string }) {
   );
 }
 
-function DisputeLink({ onPress, disabled }: { onPress: () => void; disabled: boolean }) {
+function LinkRow({
+  label,
+  onPress,
+  disabled,
+  destructive,
+}: {
+  label: string;
+  onPress: () => void;
+  disabled: boolean;
+  destructive?: boolean;
+}) {
   return (
     <Pressable onPress={onPress} disabled={disabled} hitSlop={8} style={styles.linkWrap}>
-      <Text style={styles.link}>Есть проблема</Text>
+      <Text style={[styles.link, destructive ? styles.linkDestructive : styles.linkDispute]}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -129,6 +158,10 @@ const styles = StyleSheet.create({
   band: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, textAlign: 'center', paddingVertical: 4 },
   bandMuted: { color: color.muted },
   bandDone: { color: color.giveDeep },
-  linkWrap: { alignSelf: 'center', paddingVertical: 4 },
-  link: { fontFamily: font.medium, fontSize: 14, color: color.muted, textDecorationLine: 'underline' },
+  links: { alignItems: 'center', gap: 2 },
+  divider: { height: 1, alignSelf: 'stretch', backgroundColor: color.line, marginBottom: 4 },
+  linkWrap: { paddingVertical: 5 },
+  link: { fontFamily: font.medium, fontSize: 14 },
+  linkDestructive: { color: color.accentDeep },
+  linkDispute: { color: color.muted, textDecorationLine: 'underline' },
 });

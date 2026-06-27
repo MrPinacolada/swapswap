@@ -192,6 +192,27 @@
 
 ---
 
+## Уточнения Sprint 6 start-gate (D-26) — `decided`, 2026-06-27
+
+> Источник: HARD RULE #1 start-gate Sprint 6 (`product-manager` + `business-analyst` + `ux-researcher` → все `approve_with_changes`, ноль revise). Контракты реализации воркеров/отмен/cascade под залоченные D-20/D-22/D-23 — не новая экономика. Микрокопи — [ux/sprint-6-microcopy.md](ux/sprint-6-microcopy.md).
+
+### D-26 · Контракты таймаут-воркеров, отмены и cascade — `decided` (BA+PM+UX gate, Sprint 6)
+**Решение (атомарность/идемпотентность, обязательно при коде):**
+- **B-1 TOCTOU:** воркеры T5/T6 берут `SELECT deal FOR UPDATE`, затем **под локом** re-check `status` + `disputed_at IS NULL` + порог времени. Кандидаты выбираются без лока, авторитетная проверка — под локом (гонка dispute-vs-таймаут на границе 72ч → проигравший no-op).
+- **B-2 lock-order:** `deal FOR UPDATE` → потом `pg_advisory_xact_lock(user)` (через `apply_ledger_entry`), как в `receiver_confirm`. Обратный порядок = deadlock с параллельным T3.
+- **B-3 / ключи (distinct):** T5 RELEASE `release:deal:{id}:timeout` (advisory-lock **receiver_id**); T6 CREDIT `credit:deal:{id}` (shared с T3/T8-giver → ON CONFLICT дедуп, advisory-lock **giver_id**); cascade RELEASE `release:deal:{id}:cascade`; T4a/T4b RELEASE bare `release:deal:{id}`. Все мутации баланса — через `apply_ledger_entry` + `atomic()` (инвариант №2).
+- **M-4 cancel идемпотентность:** `cancel()` (T4a/T4b) — guard по статусу под `FOR UPDATE`: если уже `CANCELLED` → return **до** `apply_penalty` (двойной tap не задваивает −0.1/−0.05). actor-guard: `current_user ∈ {giver,receiver}` иначе 404; Маша после giver-confirm (GIVER_CONFIRMED) → **422** (sequencing, T4b только Лена).
+- **M-1 reminder dedup:** Valkey `SET reminder:{deal_id}:{tp} EX 7d NX`; за один прогон шлём только **highest-passed** timepoint (нижние passed помечаем sent без отправки — no backfill). WS best-effort (offline-клиент дроп — до push S8).
+- **m-2 single source:** `LIVE_DEAL_STATUSES = (REQUESTED, AGREED, GIVER_CONFIRMED, DISPUTED)` в `models/enums.py` — дедуп `deal_service._LIVE` / `items._LIVE_DEAL` / cascade-guard.
+- **Cascade единый исполнитель** (PM M-2): логика `DELETE /items/{id}` (по статусу D-23) живёт в `deal_service`, не раздвоена с `items.py`. Удаление item → Deal/chat cascade-FK; ledger (no FK) сохраняется.
+- **UX (HARD RULE #3, impeccable):** «Отменить сделку» = destructive text-link (не co-equal с primary, divider, между primary и «Есть проблема»); cancel-confirm-shim (generic `ConfirmSheet`, копи «показатель надёжности» не «штраф», CTA «Да, отменить» vs «Да, открыть спор»); **нет countdown'а Лене** (только Маше ≤24ч); reminder-баннер в слоте lead-text, не поверх.
+- **Config (Settings, `ge=1`):** `DEAL_REQUEST_TIMEOUT_HOURS=6` / `DEAL_AGREED_TIMEOUT_HOURS=72` / `DEAL_GIVER_CONFIRMED_TIMEOUT_HOURS=72`; `deal_reminder_hours=[4,24,48,71]`; `giver_cancel_penalty=0.1` / `receiver_cancel_penalty=0.05` / `agreed_timeout_penalty=0.05`.
+**Почему:** воркер на ARQ-cron (5мин) + параллельные user-action'ы создают гонки на границе таймаута; TOCTOU-под-локом + idempotency-ключи + status-guard делают исход детерминированным без double-credit/release. Cancel-by-status защищает от двойного штрафа на ретрае. Reminder-NX держит каденс без спама.
+**Gate:** BA (B-1..B-3/M-1..M-4) + PM (scope/границы/каденс) + UX (копи-регистр/иерархия).
+**Note (carry из S5 closure, амендит D-22):** temp-ban (`banned_until`) гейтит `request` + `accept` (новые engagement'ы), но **НЕ** in-flight `confirm`/`dispute` — сознательно, чтобы бан фродера не застрял контрагента в живой сделке.
+
+---
+
 ## Машины состояний (FR-линза, авторитетно для кода)
 
 > ⚠️ **Амендировано пивотом D-18…D-22 (2026-06-27).** Авторитетная версия машины сделки + переходы (T1–T8) — [architecture/deal-flow.md](architecture/deal-flow.md). Ниже — синхронизированная сводка.

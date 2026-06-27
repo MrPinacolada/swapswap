@@ -21,7 +21,6 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import enforce_request
 from app.models.category import Category
-from app.models.deal import Deal
 from app.models.enums import DealStatus, ItemStatus
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
@@ -34,13 +33,6 @@ from app.ws.manager import manager
 
 router = APIRouter(prefix="/items", tags=["items"])
 _settings = get_settings()
-# A deal that locks the item against owner-deletion (D-23 interim guard).
-_LIVE_DEAL = (
-    DealStatus.REQUESTED,
-    DealStatus.AGREED,
-    DealStatus.GIVER_CONFIRMED,
-    DealStatus.DISPUTED,
-)
 
 
 def _client_ip(request: Request) -> str:
@@ -238,22 +230,11 @@ async def get_item(
 
 
 @router.delete("/{item_id}", status_code=204, response_class=Response)
-async def delete_item(item_id: int, user: CurrentUser, session: SessionDep) -> Response:
-    """Owner withdraws their item. Blocked (423) while a live deal exists (D-23 interim guard;
-    the full status-based cascade lands in Sprint 6). CASCADE clears favorites/skips; the
-    append-only ledger rows stay (no FK)."""
-    item = await session.get(Item, item_id, with_for_update=True)
-    if item is None or item.owner_id != user.id:
-        raise AppError("not_found", "Вещь не найдена.", 404)
-    live = await session.scalar(
-        select(Deal.id).where(Deal.item_id == item_id, Deal.status.in_(_LIVE_DEAL))
-    )
-    if live is not None:
-        raise AppError(
-            "item_locked",
-            "Вещь участвует в активной сделке — сначала заверши или отмени её.",
-            423,
-        )
-    await session.delete(item)
-    await session.commit()
+async def delete_item(item_id: int, user: CurrentUser, sm: SessionmakerDep) -> Response:
+    """Owner withdraws their item (D-23 full cascade, Sprint 6). A DISPUTED live deal blocks
+    (423); otherwise live REQUESTED/AGREED/GIVER_CONFIRMED deals auto-cancel (RELEASE, no
+    penalty) and the item is deleted. Affected receivers get a deal:cancelled nudge."""
+    affected = await deal_service.cascade_delete_item(sm, owner_id=user.id, item_id=item_id)
+    for uid in affected:
+        await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
     return Response(status_code=204)

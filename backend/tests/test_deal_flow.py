@@ -317,10 +317,12 @@ async def test_concurrent_accept_single_hold(
     assert await _holds(sm, taker) == [-7]  # exactly one hold despite two accepts
 
 
-# --- item withdrawal (D-23 interim delete-guard) --------------------------------------
+# --- item withdrawal (D-23: Sprint-6 cascade replaced the interim 423-on-any-deal guard) ---
+# Full by-status cascade behaviour is covered in test_deal_timeout.py; here we just pin that a
+# REQUESTED deal no longer BLOCKS deletion (it auto-declines + cascades → 204).
 
 
-async def test_delete_item_blocked_by_live_deal_423(
+async def test_delete_item_with_requested_deal_cascades(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
     giver = await _user(sm, "+791000241")
@@ -328,11 +330,11 @@ async def test_delete_item_blocked_by_live_deal_423(
     cid = await _category(sm)
     item = await _item(sm, giver, cid)
     await _grant(sm, taker, 9)
-    await _request(api, item, taker)  # live REQUESTED deal locks the item
+    await _request(api, item, taker)  # live REQUESTED deal — no longer blocks (D-23)
     r = await api.delete(f"/items/{item}", headers=_auth(giver))
-    assert r.status_code == 423 and r.json()["error"] == "item_locked"
+    assert r.status_code == 204
     async with sm() as s:
-        assert await s.get(Item, item) is not None  # not deleted
+        assert await s.get(Item, item) is None  # cascaded away
 
 
 async def test_delete_item_ok_when_no_deal(

@@ -32,6 +32,12 @@ export function disputeDeal(dealId: number): Promise<Deal> {
   return api<Deal>(`/deals/${dealId}/dispute`, { method: 'POST' });
 }
 
+/** «Отменить сделку» (T4a/T4b) → CANCELLED + RELEASE, item back in the feed. 422 if the giver
+ * tries to cancel after «Я отдала» (giver_cannot_cancel). */
+export function cancelDeal(dealId: number): Promise<Deal> {
+  return api<Deal>(`/deals/${dealId}/cancel`, { method: 'POST' });
+}
+
 /** My deals as giver or receiver. `active` (default) → live deals; `all` → full history. */
 export function getMyDeals(filter: 'active' | 'all' = 'active'): Promise<Deal[]> {
   return api<Deal[]>(`/deals?status_filter=${filter}`);
