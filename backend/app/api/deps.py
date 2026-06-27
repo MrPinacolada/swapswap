@@ -39,6 +39,8 @@ async def get_current_user(
     user = await session.get(User, user_id)
     if user is None:
         raise AppError("unauthorized", "Профиль не найден.", 401)
+    if user.deleted_at is not None:  # account deleted (D-33) → block auth everywhere
+        raise AppError("account_deleted", "Аккаунт удалён.", 403)
     return user
 
 

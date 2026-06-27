@@ -25,6 +25,7 @@ from app.core.errors import AppError
 from app.models.category import Category
 from app.models.enums import ItemCondition, ItemStatus
 from app.models.item import Item
+from app.services import analytics
 from app.services.moderation import (
     REASON_TEXT,
     ModerationProvider,
@@ -99,6 +100,7 @@ async def process_item_moderation(
                     category.base_price_points, result.condition
                 )
                 item.status = ItemStatus.ACTIVE
+        analytics.emit(session, f"item_moderated:{item.status.value}", item_id=item.id)
         payload = _moderated_payload(item)
 
     # Best-effort WS to the owner (worker is a separate process — single-process dev reaches

@@ -92,6 +92,28 @@ class Settings(BaseSettings):
     swipe_rate_ip_per_window: int = 100
     swipe_rate_ip_window_sec: int = 3600
 
+    # Retention workers (D-32, Sprint 8). Tunable, no migration.
+    photo_purge_days: int = 7  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)
+    chat_purge_days: int = 90  # delete chat N days after deal terminal (COMPLETED/CANCELLED)
+    phone_pseudonymize_days: int = 30  # pseudonymize phone N days after account deletion
+    phone_hash_ttl_days: int = 365  # keep the salted hash 12 months for anti-fraud, then purge
+    phone_hash_salt: str = ""  # SECRET — HMAC salt for phone pseudonymization (prod-guarded)
+    retention_batch_size: int = 500
+    photo_purge_batch_size: int = 200
+    swipe_left_retention_days: int = 7  # physical cleanup of old left-swipes
+
+    # Left-swipe recovery (D-31, Sprint 8). Tunable, no migration.
+    swipe_missed_window_hours: int = 72
+    swipe_missed_max: int = 10
+
+    # Push (D-10/D-30, Sprint 8). Kill-switch: "noop" (dev/test default, no delivery) |
+    # "rustore" (RuStore Universal SDK primary + FCM data-only fallback). Creds env-only,
+    # prod-guarded. Payload is event_type + entity_id ONLY (no PD).
+    push_provider: str = "noop"
+    push_rustore_project_id: str = ""  # SECRET
+    push_rustore_service_token: str = ""  # SECRET
+    push_fcm_server_key: str = ""  # SECRET — FCM data-only fallback
+
     # CORS — landing (5173) + Expo dev (8081)
     cors_origins: list[str] = [
         "http://localhost:5173",
@@ -105,9 +127,10 @@ class Settings(BaseSettings):
 
     @property
     def neuro_is_trans_border(self) -> bool:
-        """True when the active provider sends photos abroad (ст.12 152-ФЗ). Derived from
-        the provider name so it can't desync; audited into Item.moderation_meta (D-29)."""
-        return self.neuro_provider in {"gemini", "openai", "google_vision"}
+        """True unless the provider is on the explicit RF-resident allowlist (ст.12 152-ФЗ).
+        FAIL-CLOSED (D-34, L3): a new/unknown provider is assumed trans-border so the ст.12
+        gate fires by default; adding an RF-resident provider is a reviewable code change."""
+        return self.neuro_provider not in {"stub", "yandex_vision"}
 
     @model_validator(mode="after")
     def _forbid_insecure_prod(self) -> Settings:
@@ -139,6 +162,20 @@ class Settings(BaseSettings):
                     "neuro_provider=stub in production: ALL uploads auto-approve, no prohibited "
                     "screening. Wire a real provider before public testing (D-29).",
                     stacklevel=2,
+                )
+            # Push prod-guard (D-30): a real provider must be fully configured.
+            if self.push_provider == "rustore" and not (
+                self.push_rustore_project_id and self.push_rustore_service_token
+            ):
+                raise ValueError(
+                    "PUSH_RUSTORE_PROJECT_ID and PUSH_RUSTORE_SERVICE_TOKEN must be set in prod "
+                    "when push_provider=rustore."
+                )
+            # Phone-pseudonymization needs a real HMAC salt (D-32) — without it the retention
+            # worker can't honor the published Privacy Policy. Refuse to boot.
+            if not self.phone_hash_salt:
+                raise ValueError(
+                    "PHONE_HASH_SALT must be set in production (retention pseudonymization, D-32)."
                 )
         return self
 

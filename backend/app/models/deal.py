@@ -41,6 +41,8 @@ class Deal(Base, IdCreatedMixin):
     giver_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     receiver_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     disputed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Terminal anchor for the chat-purge clock (D-32), auto-stamped on → CANCELLED.
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         # Single-slot: one non-cancelled deal per item; re-request allowed after CANCELLED.

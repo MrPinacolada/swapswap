@@ -1,12 +1,13 @@
-"""User self endpoints: read profile + set district (geo-denied fallback)."""
+"""User self endpoints: read profile + set district (geo-denied fallback) + delete account."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import CurrentUser, SessionDep, SessionmakerDep
 from app.core.errors import AppError
 from app.schemas.user import UserRead, UserUpdate
+from app.services import account_service
 from app.services.geo import SUPPORTED_CITIES
 
 router = APIRouter(tags=["users"])
@@ -35,3 +36,11 @@ async def update_me(body: UserUpdate, user: CurrentUser, session: SessionDep) ->
         user.lon = body.lon
     await session.commit()  # `user` shares the request session (FastAPI dependency cache)
     return UserRead.model_validate(user)
+
+
+@router.delete("/users/me", status_code=204, response_class=Response)
+async def delete_me(user: CurrentUser, sm: SessionmakerDep) -> Response:
+    """Delete the account (ст.21, D-33). Soft-delete + immediate PD minimization; the phone is
+    pseudonymized by the 30d worker. 409 if the user is party to a live deal."""
+    await account_service.delete_account(sm, user_id=user.id)
+    return Response(status_code=204)

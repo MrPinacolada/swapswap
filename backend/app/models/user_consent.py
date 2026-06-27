@@ -18,8 +18,11 @@ from app.models.base import Base, IdCreatedMixin
 class UserConsent(Base, IdCreatedMixin):
     __tablename__ = "user_consents"
 
-    user_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    # SET NULL (not CASCADE): the consent audit must SURVIVE account deletion as proof of
+    # lawful processing (ст.9, D-33). When the user row is physically purged (12mo, D-32),
+    # user_id → NULL but the per-purpose flags + doc-hash + timestamp remain as evidence.
+    user_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
     )
     consent_version: Mapped[str] = mapped_column(String(20), nullable=False)
     # Per-purpose (ст.9): phone/age/tos gate registration; geo + trans_border are separable.

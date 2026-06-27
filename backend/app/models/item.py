@@ -6,9 +6,21 @@ condition + price_points are NULL until moderation runs, then snapshotted (D-02)
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Enum, Float, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -46,6 +58,11 @@ class Item(Base, IdCreatedMixin):
     resubmit_count: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    # Retention/analytics anchors (D-32/D-34), auto-stamped by the lifecycle listener:
+    # activated_at = first ACTIVE (72h-liquidity clock); terminal_at = HANDED_OVER/REJECTED
+    # (photo-purge clock, cleared on resubmit back to a non-terminal status).
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Geo (D-03): feed is filtered by district (current + 1 neighbor).
     district: Mapped[str | None] = mapped_column(String(120), index=True)
     lat: Mapped[float | None] = mapped_column(Float)

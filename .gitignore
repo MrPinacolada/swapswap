@@ -2,10 +2,17 @@
 .env
 .env.*
 !.env.example
+# Signing keys / certs — losing or leaking these = can't update the app (CLAUDE.md §3, D-16)
 *.keystore
 *.jks
+*.p12
+*.mobileprovision
+credentials.json
+# Push / Google services (FCM, google-services Gradle plugin) — keep off RF-resident concern + git
 google-services.json
 GoogleService-Info.plist
+mobile/google-services.json
+mobile/GoogleService-Info.plist
 
 # --- Python / backend ---
 __pycache__/

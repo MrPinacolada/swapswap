@@ -261,6 +261,52 @@
 **⚠️ Legal-риск:** trans-border передача фото в Google (US, не в перечне адекватной защиты РКН) — owner принял (D-05). НЕ снимает требование ст.12-согласия (D-28) — это разные правоотношения (риск оператора vs право субъекта).
 **Gate:** owner (выбор Gemini) + license-engineer (trans-border чеклист/config/lic) + legal-advisor (ст.12-связка).
 
+---
+
+## Уточнения Sprint 8 start-gate (D-30 … D-34) — `decided`, 2026-06-27 (финальный спринт MVP)
+
+> Источник: HARD RULE #1 start-gate Sprint 8 (`product-manager` + `business-analyst` + `legal-advisor` + `license-engineer` + `ux-researcher` → все пять `approve_with_changes`, ноль концептуальных блокеров). Финальный спринт — много кода + много **owner/infra-действий** (EAS, keystore, RF-OTA-деплой, реальная доставка RuStore/FCM, seed, dashboard-tool). Каждый scope-item разделён на buildable-code vs owner-action.
+
+### D-30 · Push-события (перемап на deal-модель) + push-абстракция — `decided` (PM+BA+license gate, S8)
+**Решение:** Push-события из старого скоупа (`interest:created`/`interest:chosen`) — **Interest-era, ретайрнуты** (D-18). Перемап на текущую deal-машину (D-18..D-26), payload = `{event_type, entity_id}` ТОЛЬКО (no PD; контент мобила тянет с RF-бэка по entity_id):
+| event_type | trigger | получатель |
+| --- | --- | --- |
+| `deal:requested` | T1a | giver |
+| `deal:accepted` | T1b | receiver |
+| `deal:giver_confirmed` | T2 | receiver |
+| `deal:completed` | T3/T6 | обе стороны |
+| `deal:cancelled` | T4a/T4b/T5/cascade | обе стороны |
+| `item:moderated` | модерация→ACTIVE/REJECTED/NEEDS_REVIEW | owner |
+**Абстракция (BA Contract 5):** `PushProvider` Protocol (`send(device_token, platform, payload)`), `NoopPushProvider` — dev/test-дефолт + kill-switch (реальная доставка = owner, как `DevSmsProvider`); `make_push_provider` ветвится на `push_provider` (`noop`|`rustore`). **Push — additive к WS** (best-effort, не блокирует txn; шлётся всегда, не «только offline» — простота альфы). Типизированный payload с no-PD-инвариантом (тест: PD-поле не сериализуется). `device_tokens` (user_id FK CASCADE, token, platform, UNIQUE(user_id,platform)) + `POST /push/register` (upsert idempotent). Токены чистятся при account-deletion. Config: `push_provider="noop"`, `push_rustore_*`/`push_fcm_*` — env-only secrets, prod-guarded (rustore+empty-cred → refuse boot).
+**License (license-engineer):** RuStore **Universal** Push SDK (multi-transport RuStore+FCM, RF-resident primary) + FCM data-only fallback (Apache-2.0 client; data-only = no PD → trans-border-clean, подтверждено legal); RN-wrapper `react-native-rustore-push` MIT (pin version, single-maintainer). Expo Go не тянет native push → custom dev-client + `expo prebuild` + локальный config-plugin. **Owner-action:** RuStore Console app + Project ID, Firebase project + `google-services.json`, реальная доставка на устройстве.
+**Privacy Policy update (legal, до go-live push):** добавить Цель-7 (push-доставка), процессоры RuStore (RF) + Google FCM (US, data-only), retention device-token = 7д после account-deletion. Отдельный consent-чекбокс НЕ нужен (Google уже раскрыт по D-29; OS-permission = affirmative act).
+**Gate:** PM (event-remap) + BA (контракты) + license-engineer (SDK/lic/trans-border) + legal (push-PD-граница).
+
+### D-31 · Left-swipe recovery (без balance-check) — `decided` (PM+BA+UX gate, S8)
+**Решение:** «one-tap reclaim с balance-check» из скоупа — **Interest-era формулировка**; D-18 убрал HOLD на свайпе, reclaim бесплатен. `GET /swipes/missed` (последние 10 left-свайпов за 72ч, только `Item.status=ACTIVE`, newest-first, `swiped_left_at` для countdown); `POST /swipes/missed/{item_id}/reclaim` (удаляет `SwipeLeft` → вещь возвращается в фид органически через `NOT EXISTS`; 404 если нет свежего left-свайпа, 409 если вещь уже не ACTIVE; идемпотентно). Без points-cost. Старые `SwipeLeft` >7д чистит retention-batch. Mobile: **3-й сегмент «Пропущенные» в FavoritesScreen** (НЕ новая таба — таб-бар уже на 5 слотах, максимум). Config `swipe_missed_window_hours=72`, `swipe_missed_max=10` (no migration).
+**Gate:** PM (поведение) + BA (контракты) + UX (placement/копи).
+
+### D-32 · Retention-воркеры (ст.21 152-ФЗ) — `decided` (legal+BA gate, S8) · **блокер закрытия S8**
+**Решение:** Воркеры авто-удаления, делающие published-Политику честной (HIGH#3 из S7). ARQ-cron, daily, идемпотентны (re-run = 0 мутаций), tunable-windows (Settings, no migration), log-counts:
+- **photo-S3-purge:** `Item.status IN (HANDED_OVER, REJECTED)` & `terminal_at < now()-7d` → `storage.delete(key)` + `Item.photos=[]` (идемпотентность по пустому массиву). Нужна колонка **`Item.terminal_at`** (set атомарно при переходе в HANDED_OVER/REJECTED) + **`StorageProvider.delete(key)`**. batch 200.
+- **chat-purge:** `Deal.status IN (COMPLETED, CANCELLED)` & `COALESCE(receiver_confirmed_at, cancelled_at) < now()-90d` → `DELETE chat_messages WHERE deal_id IN batch`. Нужна колонка **`Deal.cancelled_at`** (set при любом переходе в CANCELLED). batch 500.
+- **phone-pseudonymize:** `User.deleted_at < now()-30d` & `phone NOT LIKE 'pseudo:%'` → phone = `pseudo:{hmac_sha256(phone, PHONE_HASH_SALT)}` + null `name/avatar/lat/lon/city/district` (purpose-limitation, legal); хэш хранится 12мес → потом phone=`purged`. Нужны: account-deletion-якорь (D-33), secret **`phone_hash_salt`** (prod-guarded), колонка `User.phone` → **String(80)**.
+- **ledger 36мес** (ст.196 ГК) — no purge на альфе (комментарий-якорь). **`moderation_meta`** — no purge (audit, no image-bytes — tester verify).
+**После go-live воркеров:** убрать temporal-qualifier (§6.8) из Политики (он был переходным). **S8 не закрыт, пока воркеры не задеплоены + verified** (tester time-mocked).
+**Gate:** legal (windows/ст.21) + BA (guard-предикаты/идемпотентность/колонки).
+
+### D-33 · Account-deletion (Path A) + UserConsent переживает удаление (L2) — `decided` (legal+BA gate, S8)
+**Решение:** ст.21 «право на удаление» требует deletion-триггер (он же якорь для D-32 phone-pseudonymize). **Path A (legal+BA recommend):** `DELETE /users/me` (auth, идемпотентно) → `User.deleted_at=now()` + null `name/avatar/city/district/lat/lon` (immediate PD-минимизация; phone — позже воркером 30д); деактивация: `get_current_user` при `deleted_at IS NOT NULL` → **403 `account_deleted`**; если есть живой Deal (`LIVE_DEAL_STATUSES`, giver|receiver) → **409 `active_deal_exists`** (защита HOLD/чата контрагента); чистит device_tokens. НЕ hard-delete (иначе каскад убьёт consent-аудит). Колонка `User.deleted_at` (nullable, index).
+**L2 (legal §3 + BA Contract 2):** `UserConsent.user_id` FK `ondelete=CASCADE` → **`SET NULL`** (+ `user_id` nullable): consent-аудит **переживает** удаление юзера как доказательство законной обработки (ст.9), 3 года (ст.196 ГК); orphan-чистка >3г — позже. Миграция.
+**Gate:** legal (ст.21/ст.9 survival) + BA (контракт/каскад).
+
+### D-34 · Analytics (анонимны) + L3 trans-border-allowlist инверсия — `decided` (BA+legal+security gate, S8)
+**Решение (analytics):** Воронки ликвидности — **first-party RF-бэк** (НЕ foreign SaaS — license DENY на GA4/Amplitude/Mixpanel/Firebase-Analytics). Таблица `analytics_events` (event_type, **session-псевдоним** не raw user_id, entity-refs item_id/deal_id, props JSONB, created_at; **no FK** — события переживают удаление юзера). **No-PD-инвариант (legal §5):** props НЕ содержат `phone/name/lat/lon/avatar_url/text/email` (guard-проверка в `emit()` → ValueError); city-level гео допустим; **session_id = sha256(token)[:16]** (не сам токен). Так published-Политика «обезличенном виде» (Цель-6) остаётся честной без апдейта. 5 воронок (sms_sent→verified; feed_loaded→swipe_right(favorite); deal_requested→accepted; giver_confirmed→completed; item_uploaded→active/rejected/needs_review). **72ч-cohort = SQL поверх prod-таблиц** (users.city + `Item.activated_at`/`terminal_at`), не dashboard-tool (альфа 20-30). Нужна колонка **`Item.activated_at`** (set при первом переходе в ACTIVE).
+**Решение (L3, security S7-LOW):** `Settings.neuro_is_trans_border` — инвертировать в **RF-резидент-allowlist** `_RF_RESIDENT = {stub, yandex_vision}`; `return neuro_provider not in _RF_RESIDENT` → новый foreign-провайдер **fail-closed** (ст.12-гейт срабатывает по умолчанию). One-line, no migration.
+**Gate:** BA (схема/emit) + legal (privacy-граница) + security (no-PD/fail-closed).
+
+**Owner-action checklist (S8, не код — pre-launch блокеры онбординга):** заполнить плейсхолдеры оператора в 4 доках; Privacy Policy — добавить Цель-7 push + retention профиль-полей при удалении; Роскомнадзор ст.22-filing (Google как trans-border процессор — покрывает и FCM); EAS keystore-gen + out-of-band backup; RF-OTA-деплой (expo-open-ota на Timeweb S3 + RF CDN + code-signing); RuStore Console + Firebase creds; подписанный APK на лендинге; prod `docker-compose.yml` с `valkey/valkey:8-alpine` (D-16, no Redis 8+ SSPL); seed 50-100 вещей + 20-30 тестеров.
+
 **Нота к D-15 (retention enforcement) — owner-directed 2026-06-27:** ARQ-воркеры авто-удаления по срокам D-15 (фото S3 через 7д после HANDED_OVER/REJECTED; псевдонимизация телефона 30д/хэш 12мес; chat 90д уже в S6) **отложены в Sprint 8** (S7 — самый тяжёлый: реальный провайдер + 4 документа + consent). Политика конфиденциальности публикуется с **честной временной оговоркой**: «Автоматическое удаление данных в указанные сроки вводится до начала публичного тестирования» (legal-advisor подтвердил: honest & defensible для альфы). **Sprint 8 — блокер закрытия:** retention-воркеры обязаны быть до публичного теста; tester/security S8 верифицируют. До тех пор published-обещание = ровно то, что энфорсится.
 
 ---

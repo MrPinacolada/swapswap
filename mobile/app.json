@@ -7,12 +7,24 @@
     "icon": "./assets/icon.png",
     "scheme": "swap",
     "userInterfaceStyle": "light",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "enabled": true,
+      "url": "https://ota.swap.example/manifest",
+      "fallbackToCacheTimeout": 0,
+      "checkAutomatically": "ON_LOAD"
+    },
     "ios": {
       "bundleIdentifier": "ru.swap.app",
       "supportsTablet": false
     },
     "android": {
       "package": "ru.swap.app",
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#f4ebef",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -26,6 +38,14 @@
     },
     "plugins": [
       "expo-font"
-    ]
+    ],
+    "extra": {
+      "_otaNotes": {
+        "url": "Self-hosted OTA manifest (expo-open-ota), RF-hosted per 152-ФЗ. The host above is a PLACEHOLDER — point it at the production endpoint (e.g. https://ota.swap.ru/manifest) before any release. Self-hosting (not Expo's EAS Update CDN) keeps update payloads on RF infrastructure (D-16/D-30).",
+        "runtimeVersion": "policy=appVersion: OTA bundles only apply to clients whose native app version matches. Bump version (and ship a new APK) whenever native code / a native dep changes; JS-only changes ship over OTA on the same runtime.",
+        "codeSigning": "TODO(D-16): enable expo-updates code signing before production OTA. Generate a key pair (npx expo-updates codesigning:generate), add codeSigningCertificate + codeSigningMetadata here, and serve signed manifests from the OTA host. Keep the private key as a secret, NOT in git. Without it, a compromised OTA host could push arbitrary JS.",
+        "pushPlugin": "RuStore push native wiring lives in plugins/withRustorePush.js (scaffold, NOT wired here). Add it to `plugins` only after the RuStore SDK is a dependency and `npx expo config` stays green (D-10)."
+      }
+    }
   }
 }

@@ -41,6 +41,12 @@ class FeedItemRead(BaseModel):
     category_name: str
 
 
+class MissedItemRead(FeedItemRead):
+    """A recently left-swiped item shown in «Пропущенные» (D-31) + when it was skipped."""
+
+    swiped_left_at: datetime
+
+
 # ───────────── manual moderation queue (D-27, moderator-only) ─────────────
 
 

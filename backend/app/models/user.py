@@ -14,7 +14,8 @@ from app.models.base import Base, IdCreatedMixin
 class User(Base, IdCreatedMixin):
     __tablename__ = "users"
 
-    phone: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    # 80 chars to hold the pseudonymized form `pseudo:{hmac_sha256_hex}` after deletion (D-32).
+    phone: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     name: Mapped[str | None] = mapped_column(String(120))
     avatar_url: Mapped[str | None] = mapped_column(String(500))
     # Reliability shown to a giver at the accept-gate (D-13). MVP composition:
@@ -45,3 +46,6 @@ class User(Base, IdCreatedMixin):
     trans_border_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Account deletion (ст.21, D-33): soft-delete marker. Set by DELETE /users/me; the
+    # phone-pseudonymization worker anchors its 30d clock here. Auth is blocked while set.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)

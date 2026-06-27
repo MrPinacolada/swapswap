@@ -11,6 +11,7 @@ from app.models.category import Category
 from app.models.enums import ItemStatus
 from app.models.item import Item
 from app.models.user import User
+from app.services import analytics
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
 
@@ -59,6 +60,7 @@ async def create_item(
     )
     session.add(item)
     await session.flush()
+    analytics.emit(session, "item_uploaded", item_id=item.id, props={"category_id": category_id})
     return item
 
 

@@ -1,9 +1,12 @@
 """Import all models so Base.metadata is fully populated (Alembic autogenerate, tests)."""
 
+from app.models import lifecycle  # noqa: F401 — registers the before_flush anchor listener
+from app.models.analytics_event import AnalyticsEvent
 from app.models.base import Base
 from app.models.category import Category
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
+from app.models.device_token import DeviceToken
 from app.models.enums import (
     DealStatus,
     ItemCondition,
@@ -19,11 +22,13 @@ from app.models.user import User
 from app.models.user_consent import UserConsent
 
 __all__ = [
+    "AnalyticsEvent",
     "Base",
     "Category",
     "ChatMessage",
     "Deal",
     "DealStatus",
+    "DeviceToken",
     "Favorite",
     "Item",
     "ItemCondition",

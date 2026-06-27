@@ -6,6 +6,7 @@ export type RootStackParamList = {
   Phone: undefined;
   Code: { phone: string; devCode: string | null };
   LegalDoc: { slug: LegalSlug };
+  Onboarding: undefined;
   Tabs: undefined;
   DealChat: { deal: Deal };
 };

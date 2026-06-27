@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import MarkerText from './MarkerText.vue'
 import { useLegalModal } from '../lib/useLegalModal'
+import { APK_URL } from '../lib/apk'
 
 const { open } = useLegalModal()
 </script>
@@ -14,7 +15,7 @@ const { open } = useLegalModal()
         Вещи вернутся в жизнь, соседи будут рады, ты получишь баллы активности. Это не маркетплейс,
         это гардероб. Наш гардероб.
       </p>
-      <a href="#" class="btn btn--primary cta__btn">Забрать APK</a>
+      <a :href="APK_URL" class="btn btn--primary cta__btn">Скачать APK</a>
       <p class="cta__micro">
         Android · ~50 МБ · 18+. Устанавливая, ты соглашаешься с
         <button type="button" class="cta__legal" @click="open('privacy')">Политикой конфиденциальности</button>

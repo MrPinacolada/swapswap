@@ -172,6 +172,7 @@ def _prod(**over: object) -> dict[str, object]:
         "environment": "prod",
         "jwt_secret": "x" * 40,
         "sms_dev_mode": False,
+        "phone_hash_salt": "prod-salt",  # required in prod (D-32); set so neuro guards are tested
     }
     base.update(over)
     return base

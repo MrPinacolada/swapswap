@@ -1,14 +1,18 @@
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { ApiClientError } from '../../api/client';
+import { deleteAccount } from '../../api/users';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { Button } from '../../components/ui/Button';
+import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Screen } from '../../components/ui/Screen';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import { useAuth } from '../../store/auth';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
+import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 
 /** One rule of the points loop. The colored sign teaches the system: green = ты отдаёшь, роза = ты берёшь. */
@@ -34,12 +38,33 @@ export function ProfileScreen() {
   const city = useProfile((s) => s.district);
   const refreshProfile = useProfile((s) => s.refresh);
   const setDistrict = useProfile((s) => s.setDistrict);
+  const showToast = useToast((s) => s.show);
   const geoRef = useRef<BottomSheetModal>(null);
+  const deleteRef = useRef<BottomSheetModal>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     void refresh();
     void refreshProfile();
   }, [refresh, refreshProfile]);
+
+  const onConfirmDelete = useCallback(() => {
+    setDeleting(true);
+    deleteAccount()
+      .then(() => {
+        deleteRef.current?.dismiss();
+        signOut(); // RootNavigator drops back to the consent / phone flow
+      })
+      .catch((e: unknown) => {
+        deleteRef.current?.dismiss();
+        if (e instanceof ApiClientError && e.status === 409) {
+          showToast('Сначала заверши активные сделки.');
+        } else {
+          showToast('Не получилось удалить аккаунт. Попробуй позже.');
+        }
+      })
+      .finally(() => setDeleting(false));
+  }, [signOut, showToast]);
 
   return (
     <Screen title="Профиль">
@@ -91,8 +116,30 @@ export function ProfileScreen() {
         </View>
 
         <Button label="Выйти" variant="ghost" onPress={signOut} />
+
+        {/* Destructive, so it sits last and quiet (muted text-link, away from thumb-reach).
+            The confirm sheet carries the warning; the irreversibility is spelled out there. */}
+        <Pressable
+          style={styles.deleteRow}
+          onPress={() => deleteRef.current?.present()}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Удалить аккаунт"
+        >
+          <Text style={styles.deleteText}>Удалить аккаунт</Text>
+        </Pressable>
       </ScrollView>
+
       <GeoPicker ref={geoRef} onPicked={(c) => setDistrict(c)} />
+      <ConfirmSheet
+        ref={deleteRef}
+        title="Удалить аккаунт?"
+        body="История и баллы пропадут. Это необратимо."
+        primaryLabel="Да, удалить аккаунт"
+        cancelLabel="Не удалять"
+        onConfirm={onConfirmDelete}
+        busy={deleting}
+      />
     </Screen>
   );
 }
@@ -136,4 +183,6 @@ const styles = StyleSheet.create({
   ruleText: { flex: 1, gap: 2, paddingTop: 1 },
   ruleTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 15 },
   ruleBody: { color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
+  deleteRow: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
+  deleteText: { color: color.muted, fontFamily: font.medium, fontSize: 14 },
 });

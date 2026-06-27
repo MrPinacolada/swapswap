@@ -26,7 +26,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 | 5  | Двухфазный confirm + спор + ratings (pivot)           | 🟢 closed | ✅     | ✅       |
 | 6  | Deal-timeout (72ч×2) + cancellation + hygiene (pivot) | 🟢 closed | ✅     | ✅       |
 | 7  | Real neuro-moderation + legal docs (без push)         | 🟢 closed | ✅     | ✅       |
-| 8  | Analytics + seed + EAS/OTA + **push (в самый конец)** | ⚪ planned | —      | —        |
+| 8  | Analytics + seed + EAS/OTA + **push (в самый конец)** | 🟢 closed | ✅     | ✅       |
 
 Легенда: 🟡 в работе · ⚪ planned · 🟢 closed (оба sign-off'а получены).
 
@@ -334,6 +334,16 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 
 ## Sprint 8 — Analytics funnel + seed supply + EAS/OTA + push (финал)
 
+**🟡 Start gate (HARD RULE #1) — APPROVED to build (2026-06-27).** Финальный спринт MVP. `product-manager` + `business-analyst` + `legal-advisor` + `license-engineer` + `ux-researcher` → все пять `approve_with_changes`, **ноль концептуальных блокеров**. Каждый scope-item разделён buildable-code / owner-action. Контракты залочены как **D-30…D-34**:
+- **D-30 (PM+BA+license):** push-события перемаплены на deal-машину (Interest-era ретайрнуты): `deal:requested`/`deal:accepted`/`deal:giver_confirmed`/`deal:completed`/`deal:cancelled`/`item:moderated`, payload `{event_type, entity_id}` **только** (no PD). `PushProvider`-абстракция + `NoopPushProvider` (kill-switch, реальная доставка = owner) + `device_tokens` + `POST /push/register` + no-PD-инвариант. RuStore Universal SDK + FCM data-only (license-clean; trans-border-safe).
+- **D-31 (PM+BA+UX):** left-swipe recovery — `GET /swipes/missed` (10/72ч/ACTIVE) + `POST /swipes/missed/{id}/reclaim` (no balance-check, D-18); mobile **3-й сегмент «Пропущенные»** (не таба).
+- **D-32 (legal+BA) — БЛОКЕР ЗАКРЫТИЯ S8:** retention-воркеры (photo-S3 7д / chat 90д / phone-pseudonymize 30д+12мес hash) — делают published-Политику честной (закрывает HIGH#3). Колонки `Item.terminal_at`/`activated_at`, `Deal.cancelled_at`, `StorageProvider.delete`, secret `phone_hash_salt`. Idempotent, daily-cron.
+- **D-33 (legal+BA):** account-deletion Path A (`DELETE /users/me` → `deleted_at`, null профиль, 409 при живом Deal, 403 после) — якорь для phone-pseudonymize; **UserConsent FK CASCADE→SET NULL** (consent-аудит переживает удаление, ст.9).
+- **D-34 (BA+legal+security):** analytics `analytics_events` **анонимны** (session-псевдоним, no raw user_id/PD, forbidden-key guard) → Политика «обезличенно» честна; 72ч-cohort = SQL поверх prod-таблиц; **L3** `neuro_is_trans_border` → RF-allowlist (fail-closed).
+- **License (license-engineer):** OTA = `expo-open-ota` (MIT, Timeweb S3 D-06, code-signing); все deps MIT/Apache/BSD; Valkey-8 BSD-3 (no Redis SSPL); keystore `.gitignore` уже чист. Trans-border = ровно {Gemini, FCM-data-only}.
+- **UX (impeccable, HARD RULE #3):** онбординг 2 экрана (post-auth/pre-feed/one-time, SIGNUP_BONUS-teaser); «Пропущенные»-сегмент; push pre-prompt (на первом `deal:requested`) + per-event копи; лендинг-download (install-инструкции + версия + privacy-links + update-баннер). Микрокопи — `docs/ux/sprint-8-microcopy.md`.
+- **Owner-action (не код, pre-launch):** плейсхолдеры оператора; Политика +Цель-7 push; РКН ст.22-filing; EAS keystore + backup; RF-OTA-деплой; RuStore/Firebase creds; подписанный APK; prod-compose Valkey-8; seed + тестеры.
+
 **Goal.** Инструментировать 5 воронок ликвидности, построить cold-start seed-план, захардить дистрибуцию APK (EAS Build + self-hosted OTA на RF-облаке) и **последним шагом — подключить push** (D-10, «в самый конец»).
 
 **Scope**
@@ -354,6 +364,15 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **tester + security-reviewer + license-engineer sign-off** (OTA RF-резидент, keystore handling, push без trans-border ПД, MIT-лицензии чисты).
 
 **Skills:** `engineering-skills:senior-data-scientist` · `:senior-devops` · `:senior-frontend` · `:senior-security`
+
+**✅ Closed 2026-06-27.** Все **три** обязательных sign-off'а получены (Sprint 8 exit-criteria — tester + security-reviewer + **license-engineer**):
+- `tester` → **APPROVE** «sprint can be closed»: backend `ruff · mypy (81) · pytest 169/169` зелёные против реального Postgres+Valkey; миграция `b2c3d4e5f6a7` (retention-anchors + deleted_at + phone→80 + UserConsent SET NULL + analytics_events + device_tokens) round-trip на scratch-БД, single head; mobile `tsc · eslint` зелёные; landing `pnpm build` зелёный; **регрессия Sprints 1-7 цела** (59/59 deal-flow зелёные с analytics.emit + push_service.notify; ledger merge-blockers 4/4). 22 новых теста + **35/35 adversarial-проб** (double-delete→403, retention re-run→0-мутаций, reclaim-replay→404, token-upsert→1-строка, E2E-settle с analytics+push→ровно 1 CREDIT+1 HOLD, PushPayload отвергает PD, lifecycle-listener не мисфайрит). lifecycle `before_flush` верифицирован (нормальный create не стампит anchors).
+- `security-reviewer` → **security approve**: 0 CRITICAL · 0 HIGH. **(a) FCM-push payload PD-free / trans-border-clean** (`PushPayload` extra=forbid, только event_type+entity_id — структурно); **(b) phone-pseudonymize необратима + salt-protected** (keyed HMAC-SHA256, `phone_hash_salt` prod-guarded refuse-boot, нуллит весь профиль, никогда не логируется); **(c) account-deletion не обойти** (403 в shared `get_current_user` на всех authed-роутах, self-only no-IDOR, live-deal 409) **+ consent переживает** (SET NULL, ст.9). L3 fail-closed inversion корректна. 2 LOW (forward-looking: push-provider singleton при реальном провайдере, orphan-cleanup `purged:` >3г).
+- `license-engineer` → **license approve**: все deps MIT/Apache/BSD, **no SSPL/copyleft**, **no analytics SaaS** (first-party), no native push-dep (абстракция-only). Keystore `.gitignore` чист (0 tracked secret-артефактов); push/neuro/salt creds env-only + prod-guarded. EAS/OTA config (app.json `updates`+runtimeVersion, eas.json channels+remote). **Trans-border = ровно {Gemini, FCM-data-only}**, третьего нет (шрифты self-hosted, не Google CDN). Valkey-8 BSD-3 (dev).
+
+> **🏁 MVP feature-complete (код).** Все 8 спринтов 🟢. Полная петля: onboard→consent→upload→neuro-moderate→swipe→favorite→request→accept-gate→two-phase-confirm→settle→rating, + dispute/timeout/cancel/cascade, + retention/account-deletion/push/analytics/left-swipe-recovery. **Перенос в Sprint 9+** (non-blocking): push-provider construction-after-settings + orphan-consent-cleanup >3г + `analytics.session_id` wiring; перенос из S5/S6: rate-limit на `POST /chat`, `PublicUserRead` без phone, `apply_penalty` idempotency-key, worker→client WS = Valkey pub/sub; N3 (pre-existing): Sprint-1 initial-миграция enum-downgrade.
+
+> **🔑 Owner-action checklist (pre-launch, НЕ код-блокеры):** (1) заполнить плейсхолдеры оператора в 4 юр-доках + Политика +Цель-7 push + retention профиль-полей; (2) Роскомнадзор ст.22-filing (Google как trans-border процессор — покрывает Gemini+FCM); (3) EAS keystore-gen + **out-of-band backup** (потеря = нельзя обновлять/выйти в стор); (4) RF-OTA-деплой (expo-open-ota на Timeweb S3 + RF CDN) + expo-updates code-signing; (5) RuStore Console + Firebase creds → wire `withRustorePush.js`; (6) подписанный APK на лендинге (`VITE_APK_URL`); (7) prod `docker-compose.yml` с `valkey/valkey:8-alpine` (D-16); (8) prod-secrets `NEURO_API_KEY` + `PHONE_HASH_SALT`; (9) seed 50-100 вещей + 20-30 тестеров (женщины 25-45, локальные).
 
 ---
 

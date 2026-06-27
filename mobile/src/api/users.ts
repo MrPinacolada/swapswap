@@ -9,3 +9,9 @@ export function getMe(): Promise<User> {
 export function updateDistrict(district: string): Promise<User> {
   return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify({ district }) });
 }
+
+/** Soft-delete the account (204). 409 active_deal_exists if a live deal blocks it; after this
+ * every authed call returns 403 account_deleted, which the client maps to a forced sign-out. */
+export function deleteAccount(): Promise<void> {
+  return api<void>('/users/me', { method: 'DELETE' });
+}

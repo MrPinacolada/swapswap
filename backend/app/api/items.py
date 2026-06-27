@@ -27,7 +27,7 @@ from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemRead
-from app.services import deal_service, item_service
+from app.services import deal_service, item_service, push_service
 from app.services.geo import distance_bucket, feed_districts
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
@@ -168,6 +168,10 @@ async def request_item(
                 "rating": user.rating,
             },
         },
+    )
+    # Additive offline push (no-PD: event + deal id only, D-30).
+    await push_service.notify(
+        sm, user_ids=[view.giver_id], event_type="deal:requested", entity_id=view.deal_id
     )
     return DealRead(
         id=view.deal_id,

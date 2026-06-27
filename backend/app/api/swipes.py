@@ -1,16 +1,20 @@
 """Swipe endpoints (D-18 pivot). Right «в избранное» → Favorite (zero-cost, no hold,
-no rate-limit); left «мимо» → permanent skip. Thin router; logic in favorite_service /
-swipe_service. The points brake moved to «Хочу забрать» (POST /items/{id}/request)."""
+no rate-limit); left «мимо» → permanent skip; «Пропущенные» recovery un-skips (D-31).
+Thin router; logic in favorite_service / swipe_service. The points brake moved to «Хочу
+забрать» (POST /items/{id}/request)."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Response
 
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import CurrentUser, SessionDep, StorageDep
+from app.core.config import get_settings
+from app.schemas.item import MissedItemRead
 from app.schemas.swipe import SwipeLeftIn, SwipeRightIn
 from app.services import favorite_service, swipe_service
 
 router = APIRouter(prefix="/swipes", tags=["swipes"])
+_settings = get_settings()
 
 
 @router.post("/right", status_code=204, response_class=Response)
@@ -24,5 +28,44 @@ async def swipe_right(body: SwipeRightIn, user: CurrentUser, session: SessionDep
 @router.post("/left", status_code=204, response_class=Response)
 async def swipe_left(body: SwipeLeftIn, user: CurrentUser, session: SessionDep) -> Response:
     await swipe_service.skip(session, user_id=user.id, item_id=body.item_id)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.get("/missed", response_model=list[MissedItemRead])
+async def missed(
+    user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> list[MissedItemRead]:
+    """«Пропущенные» (D-31): recent left-swipes on still-ACTIVE items, newest first."""
+    rows = await swipe_service.list_missed(
+        session,
+        user_id=user.id,
+        within_hours=_settings.swipe_missed_window_hours,
+        limit=_settings.swipe_missed_max,
+    )
+    return [
+        MissedItemRead(
+            id=item.id,
+            title=item.title,
+            photos=[storage.url(item.photos[0])] if item.photos else [],
+            price_points=item.price_points or 0,
+            condition=item.condition,
+            distance_bucket="neighbor",
+            category_name=category_name,
+            swiped_left_at=swiped_left_at,
+        )
+        for item, category_name, swiped_left_at in rows
+    ]
+
+
+@router.post("/missed/{item_id}/reclaim", status_code=204, response_class=Response)
+async def reclaim(item_id: int, user: CurrentUser, session: SessionDep) -> Response:
+    """Un-skip a recent left-swipe → the item returns to the feed (D-31). No points cost."""
+    await swipe_service.reclaim(
+        session,
+        user_id=user.id,
+        item_id=item_id,
+        within_hours=_settings.swipe_missed_window_hours,
+    )
     await session.commit()
     return Response(status_code=204)

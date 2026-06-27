@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from app.api.deps import ActiveUser, CurrentUser, SessionDep, SessionmakerDep, StorageDep
 from app.core.errors import AppError
 from app.schemas.deal import ChatMessageCreate, ChatMessageRead, DealRead
-from app.services import chat_service, deal_service
+from app.services import chat_service, deal_service, push_service
 from app.services.deal_service import DealActionView
 from app.ws.manager import manager
 
@@ -32,13 +32,22 @@ def _to_read(view: DealActionView) -> DealRead:
     )
 
 
-async def _broadcast(view: DealActionView, event: str, extra: dict[str, Any] | None = None) -> None:
-    """Fan a deal event out to both participants (in-process; single-slot per deal)."""
+async def _broadcast(
+    view: DealActionView,
+    event: str,
+    sm: SessionmakerDep,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Fan a deal event out to both participants — WS (realtime) + push (offline, additive,
+    no-PD, D-30). In-process; single-slot per deal."""
     payload: dict[str, Any] = {"type": event, "deal_id": view.deal_id, "item_id": view.item_id}
     if extra:
         payload.update(extra)
     await manager.send_to_user(view.giver_id, payload)
     await manager.send_to_user(view.receiver_id, payload)
+    await push_service.notify(
+        sm, user_ids=[view.giver_id, view.receiver_id], event_type=event, entity_id=view.deal_id
+    )
 
 
 @router.get("", response_model=list[DealRead])
@@ -81,6 +90,9 @@ async def accept(deal_id: int, user: ActiveUser, sm: SessionmakerDep) -> DealRea
         view.receiver_id,
         {"type": "deal:accepted", "deal_id": view.deal_id, "item_id": view.item_id},
     )
+    await push_service.notify(
+        sm, user_ids=[view.receiver_id], event_type="deal:accepted", entity_id=view.deal_id
+    )
     return _to_read(view)
 
 
@@ -101,7 +113,7 @@ async def decline(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
 async def giver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
     """Giver «Я отдала» (T2). Arms the receiver's «Я забрала»; no points move yet."""
     view = await deal_service.giver_confirm(sm, giver_id=user.id, deal_id=deal_id)
-    await _broadcast(view, "deal:giver_confirmed")
+    await _broadcast(view, "deal:giver_confirmed", sm)
     return _to_read(view)
 
 
@@ -109,7 +121,7 @@ async def giver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) ->
 async def receiver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
     """Receiver «Я забрала» (T3). Settles: CREDIT to the giver, item handed over."""
     view = await deal_service.receiver_confirm(sm, receiver_id=user.id, deal_id=deal_id)
-    await _broadcast(view, "deal:completed")
+    await _broadcast(view, "deal:completed", sm)
     return _to_read(view)
 
 
@@ -117,7 +129,7 @@ async def receiver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep)
 async def dispute(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
     """«Есть проблема» (T7). Either participant; freezes timers; routes to moderation."""
     view = await deal_service.dispute(sm, user_id=user.id, deal_id=deal_id)
-    await _broadcast(view, "deal:disputed")
+    await _broadcast(view, "deal:disputed", sm)
     return _to_read(view)
 
 
@@ -126,7 +138,7 @@ async def cancel(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRe
     """«Отменить сделку» (T4a AGREED any side / T4b GIVER_CONFIRMED receiver-only). RELEASE,
     item back in the feed, D-22 penalty, no CREDIT. Giver can't cancel after «Я отдала» → 422."""
     view = await deal_service.cancel(sm, user_id=user.id, deal_id=deal_id)
-    await _broadcast(view, "deal:cancelled")
+    await _broadcast(view, "deal:cancelled", sm)
     for uid in view.favoriter_ids:
         await manager.send_to_user(uid, {"type": "item:available", "item_id": view.item_id})
     return _to_read(view)

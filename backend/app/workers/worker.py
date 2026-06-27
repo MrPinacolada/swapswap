@@ -12,19 +12,27 @@ from app.services.moderation import make_moderation_provider
 from app.services.storage import make_storage
 from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.moderation import moderate_item
+from app.workers.retention import run_retention
 
 _settings = get_settings()
 
 
 async def _startup(ctx: dict[str, Any]) -> None:
-    # The real provider (D-29) reads photo bytes via storage; built once here. Flip
-    # NEURO_PROVIDER=stub + restart to revert to auto-approve (kill-switch).
-    ctx["moderation_provider"] = make_moderation_provider(_settings, make_storage(_settings))
+    # Storage is shared by the moderation provider (D-29, reads photo bytes) and the
+    # retention worker (D-32, deletes purged photos). Built once here.
+    storage = make_storage(_settings)
+    ctx["storage"] = storage
+    # Flip NEURO_PROVIDER=stub + restart to revert to auto-approve (kill-switch).
+    ctx["moderation_provider"] = make_moderation_provider(_settings, storage)
 
 
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
     functions = [moderate_item]
-    # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
-    cron_jobs = [cron(run_deal_timeouts, minute=set(range(0, 60, 5)))]
+    cron_jobs = [
+        # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
+        cron(run_deal_timeouts, minute=set(range(0, 60, 5))),
+        # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
+        cron(run_retention, hour=3, minute=0),
+    ]
     on_startup = _startup

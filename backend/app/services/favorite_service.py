@@ -18,6 +18,7 @@ from app.models.deal import Deal
 from app.models.enums import DealStatus, ItemCondition, ItemStatus
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.services import analytics
 
 _LIVE_DEAL = (
     DealStatus.REQUESTED,
@@ -48,6 +49,7 @@ async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> 
         .values(user_id=user_id, item_id=item_id)
         .on_conflict_do_nothing(constraint="uq_favorite_user_item")
     )
+    analytics.emit(session, "swipe_right", item_id=item_id)
 
 
 async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:

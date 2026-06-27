@@ -27,7 +27,7 @@ from app.models.enums import LIVE_DEAL_STATUSES, DealStatus, ItemStatus, PointsT
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
-from app.services import chat_service, rating_service
+from app.services import analytics, chat_service, rating_service
 from app.services.points_service import apply_ledger_entry, atomic, get_balance
 
 _settings = get_settings()
@@ -119,6 +119,7 @@ async def request(
         await session.execute(
             delete(Favorite).where(Favorite.user_id == user_id, Favorite.item_id == item_id)
         )
+        analytics.emit(session, "deal_requested", item_id=item_id, deal_id=deal.id)
         return DealRequestView(
             deal_id=deal.id,
             item_id=item_id,
@@ -165,6 +166,7 @@ async def accept(
         deal.status = DealStatus.AGREED
         deal.accepted_at = datetime.now(UTC)
         item.status = ItemStatus.RESERVED
+        analytics.emit(session, "deal_accepted", item_id=deal.item_id, deal_id=deal.id)
         # Open the chat with an actionable platform seed (D-25 / UX start-gate).
         chat_service.add_system_message(session, deal.id, chat_service.SEED_AGREED_TEXT)
         # Reaching AGREED is a denominator event for both parties (D-13) → refresh ratings.
@@ -263,6 +265,7 @@ async def receiver_confirm(
             raise AppError("not_found", "Вещь не найдена.", 404)
         price = item.price_points
         await _settle_to_giver(session, deal, item, price, mark_receiver_confirmed=True)
+        analytics.emit(session, "deal_completed", item_id=deal.item_id, deal_id=deal.id)
         await session.flush()
         return _view(deal)
 

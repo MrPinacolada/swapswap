@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import AppError
 from app.models.user import User
 from app.models.user_consent import UserConsent
+from app.services import analytics
 from app.services.points_service import atomic, grant_signup_bonus
 
 
@@ -88,4 +89,5 @@ async def get_or_create_user(
             )
         )
         bonus = await grant_signup_bonus(session, user_id, signup_bonus)
+        analytics.emit(session, "sms_verified", props={"is_new_user": bonus.applied})
         return user_id, bonus.applied

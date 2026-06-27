@@ -25,6 +25,25 @@ export function setAccessToken(token: string | null): void {
   accessToken = token;
 }
 
+/** A 403 `account_deleted` means this session belongs to a soft-deleted account: every authed
+ * call will keep failing, so we force a sign-out. The auth store registers the handler here at
+ * module load (avoids a client → store import cycle). */
+let onAccountDeleted: (() => void) | null = null;
+
+export function setAccountDeletedHandler(handler: (() => void) | null): void {
+  onAccountDeleted = handler;
+}
+
+function handleResponseError(data: unknown, status: number, statusText: string): never {
+  const e = (data ?? {}) as Partial<ApiError>;
+  const code = e.error ?? 'http_error';
+  // A deleted account can never recover its session — log out before surfacing the error.
+  if (status === 403 && code === 'account_deleted') {
+    onAccountDeleted?.();
+  }
+  throw new ApiClientError(code, e.message ?? statusText, status);
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -39,8 +58,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const data: unknown = text ? JSON.parse(text) : null;
 
   if (!res.ok) {
-    const e = (data ?? {}) as Partial<ApiError>;
-    throw new ApiClientError(e.error ?? 'http_error', e.message ?? res.statusText, res.status);
+    handleResponseError(data, res.status, res.statusText);
   }
   return data as T;
 }
@@ -55,8 +73,7 @@ export async function apiForm<T>(path: string, form: FormData): Promise<T> {
   const text = await res.text();
   const data: unknown = text ? JSON.parse(text) : null;
   if (!res.ok) {
-    const e = (data ?? {}) as Partial<ApiError>;
-    throw new ApiClientError(e.error ?? 'http_error', e.message ?? res.statusText, res.status);
+    handleResponseError(data, res.status, res.statusText);
   }
   return data as T;
 }

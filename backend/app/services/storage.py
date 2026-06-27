@@ -13,6 +13,7 @@ from app.core.config import Settings
 class StorageProvider(Protocol):
     async def put(self, key: str, data: bytes, content_type: str) -> None: ...
     async def get(self, key: str) -> bytes: ...
+    async def delete(self, key: str) -> None: ...
     def url(self, key: str) -> str: ...
 
 
@@ -27,6 +28,9 @@ class MemoryStorageProvider:
 
     async def get(self, key: str) -> bytes:
         return self.store[key]
+
+    async def delete(self, key: str) -> None:
+        self.store.pop(key, None)
 
     def url(self, key: str) -> str:
         return key if key.startswith("http") else f"memory://{key}"
@@ -65,6 +69,9 @@ class S3StorageProvider:
             return bytes(obj["Body"].read())
 
         return await asyncio.to_thread(_read)
+
+    async def delete(self, key: str) -> None:
+        await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)
 
     def url(self, key: str) -> str:
         if key.startswith("http"):  # already a full URL (e.g. dev-seeded) — pass through

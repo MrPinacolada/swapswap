@@ -1,14 +1,19 @@
-"""swipe_service — the left-swipe «мимо» (permanent skip). Right-swipe is now a
-zero-cost Favorite (D-18, see favorite_service); skip stays a separate, points-free
-signal that drives feed exclusion."""
+"""swipe_service — the left-swipe «мимо» (permanent skip) + recovery (D-31). Right-swipe is
+now a zero-cost Favorite (D-18, see favorite_service); skip stays a separate, points-free
+signal that drives feed exclusion. Recovery («Пропущенные») un-skips a recent left-swipe so
+the item reappears in the feed — zero-cost, no balance check (D-18)."""
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import Row, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.models.category import Category
+from app.models.enums import ItemStatus
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 
@@ -22,3 +27,44 @@ async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> None:
         .values(user_id=user_id, item_id=item_id)
         .on_conflict_do_nothing(constraint="uq_swipe_left_user_item")
     )
+
+
+async def list_missed(
+    session: AsyncSession, *, user_id: int, within_hours: int, limit: int
+) -> list[Row[tuple[Item, str, datetime]]]:
+    """Recent left-swipes (within the recovery window) on still-ACTIVE items, newest first."""
+    cutoff = datetime.now(UTC) - timedelta(hours=within_hours)
+    stmt = (
+        select(Item, Category.name, SwipeLeft.created_at)
+        .join(Category, Category.id == Item.category_id)
+        .join(SwipeLeft, SwipeLeft.item_id == Item.id)
+        .where(
+            SwipeLeft.user_id == user_id,
+            SwipeLeft.created_at > cutoff,
+            Item.status == ItemStatus.ACTIVE,
+        )
+        .order_by(SwipeLeft.created_at.desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).all())
+
+
+async def reclaim(
+    session: AsyncSession, *, user_id: int, item_id: int, within_hours: int
+) -> None:
+    """Un-skip a recent left-swipe → the item reappears in the feed. 404 if no fresh skip,
+    409 if the item is no longer ACTIVE. No points cost (D-18)."""
+    cutoff = datetime.now(UTC) - timedelta(hours=within_hours)
+    row = await session.scalar(
+        select(SwipeLeft).where(
+            SwipeLeft.user_id == user_id,
+            SwipeLeft.item_id == item_id,
+            SwipeLeft.created_at > cutoff,
+        )
+    )
+    if row is None:
+        raise AppError("missed_swipe_not_found", "Свежий пропуск для этой вещи не найден.", 404)
+    item = await session.get(Item, item_id)
+    if item is None or item.status != ItemStatus.ACTIVE:
+        raise AppError("item_not_available", "Вещь уже недоступна.", 409)
+    await session.delete(row)

@@ -1,0 +1,168 @@
+"""Retention workers (D-32/D-33, ст.21 152-ФЗ) — make the published Privacy Policy honest.
+
+Daily ARQ cron. Each pass is idempotent (re-run = no-op) and batched. Windows are tunable
+via Settings (no migration). The anchors (Item.terminal_at, Deal.cancelled_at, User.deleted_at)
+are stamped by the lifecycle listener / account-deletion, so the clocks are precise.
+
+- purge_item_photos: delete S3 objects 7d after item terminal, then clear Item.photos (idem).
+- purge_chats: delete ChatMessage 90d after the deal reached COMPLETED/CANCELLED.
+- pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
+  12mo later → purge the hash. Also drops device tokens for deleted accounts.
+- cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.core.db import SessionFactory
+from app.models.chat_message import ChatMessage
+from app.models.deal import Deal
+from app.models.device_token import DeviceToken
+from app.models.enums import DealStatus, ItemStatus
+from app.models.item import Item
+from app.models.swipe_left import SwipeLeft
+from app.models.user import User
+from app.services.storage import StorageProvider, make_storage
+
+_log = logging.getLogger("swap.retention")
+
+_ITEM_TERMINAL = (ItemStatus.HANDED_OVER, ItemStatus.REJECTED)
+_DEAL_TERMINAL = (DealStatus.COMPLETED, DealStatus.CANCELLED)
+
+
+async def purge_item_photos(
+    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, *, days: int, batch: int
+) -> int:
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(Item.id, Item.photos)
+                .where(
+                    Item.status.in_(_ITEM_TERMINAL),
+                    Item.terminal_at.is_not(None),
+                    Item.terminal_at < cutoff,
+                    func.coalesce(func.array_length(Item.photos, 1), 0) > 0,
+                )
+                .limit(batch)
+            )
+        ).all()
+    purged = 0
+    for item_id, photos in rows:
+        for key in photos:  # storage.delete is idempotent (gone key → no-op)
+            await storage.delete(key)
+        async with sm() as session, session.begin():
+            item = await session.get(Item, item_id, with_for_update=True)
+            if item is not None and item.photos:
+                item.photos = []
+                purged += 1
+    return purged
+
+
+async def purge_chats(sm: async_sessionmaker[AsyncSession], *, days: int, batch: int) -> int:
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        deal_ids = (
+            await session.scalars(
+                select(Deal.id)
+                .where(
+                    Deal.status.in_(_DEAL_TERMINAL),
+                    func.coalesce(Deal.receiver_confirmed_at, Deal.cancelled_at) < cutoff,
+                    Deal.id.in_(select(ChatMessage.deal_id.distinct())),  # still has messages
+                )
+                .limit(batch)
+            )
+        ).all()
+        if not deal_ids:
+            return 0
+        result = await session.execute(
+            delete(ChatMessage).where(ChatMessage.deal_id.in_(deal_ids))
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
+async def pseudonymize_phones(sm: async_sessionmaker[AsyncSession], *, settings: Settings) -> int:
+    now = datetime.now(UTC)
+    pseudo_cut = now - timedelta(days=settings.phone_pseudonymize_days)
+    purge_cut = now - timedelta(days=settings.phone_hash_ttl_days)
+    salt = settings.phone_hash_salt.encode()
+    count = 0
+    async with sm() as session, session.begin():
+        # 30d: deleted account, phone not yet pseudonymized → HMAC + null profile fields.
+        fresh = (
+            await session.scalars(
+                select(User).where(
+                    User.deleted_at.is_not(None),
+                    User.deleted_at < pseudo_cut,
+                    User.phone.not_like("pseudo:%"),
+                    User.phone.not_like("purged:%"),
+                )
+            )
+        ).all()
+        for user in fresh:
+            digest = hmac.new(salt, user.phone.encode(), hashlib.sha256).hexdigest()
+            user.phone = f"pseudo:{digest}"
+            user.name = None
+            user.avatar_url = None
+            user.city = None
+            user.district = None
+            user.lat = None
+            user.lon = None
+            count += 1
+        # 12mo: drop the anti-fraud hash entirely (unique per user to avoid collision).
+        old = (
+            await session.scalars(
+                select(User).where(
+                    User.phone.like("pseudo:%"),
+                    User.deleted_at.is_not(None),
+                    User.deleted_at < purge_cut,
+                )
+            )
+        ).all()
+        for user in old:
+            user.phone = f"purged:{user.id}"
+            count += 1
+        # Deleted accounts keep no push targets.
+        await session.execute(
+            delete(DeviceToken).where(
+                DeviceToken.user_id.in_(select(User.id).where(User.deleted_at.is_not(None)))
+            )
+        )
+    return count
+
+
+async def cleanup_swipe_lefts(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        result = await session.execute(
+            delete(SwipeLeft).where(SwipeLeft.created_at < cutoff)
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
+async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
+    """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts."""
+    _ = ctx
+    settings = get_settings()
+    storage: StorageProvider = ctx.get("storage") or make_storage(settings)
+    photos = await purge_item_photos(
+        SessionFactory, storage, days=settings.photo_purge_days,
+        batch=settings.photo_purge_batch_size,
+    )
+    chats = await purge_chats(
+        SessionFactory, days=settings.chat_purge_days, batch=settings.retention_batch_size
+    )
+    phones = await pseudonymize_phones(SessionFactory, settings=settings)
+    swipes = await cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days)
+    result = {"photos": photos, "chats": chats, "phones": phones, "swipe_lefts": swipes}
+    _log.info("retention pass: %s", result)
+    return result

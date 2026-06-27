@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { setAccessToken } from '../api/client';
+import { setAccessToken, setAccountDeletedHandler } from '../api/client';
 import type { TokenOut } from '../types/auth';
 
 interface AuthState {
@@ -32,3 +32,8 @@ export const useAuth = create<AuthState>((set) => ({
     set({ accessToken: null, signedIn: false });
   },
 }));
+
+// A 403 `account_deleted` from any authed call → force the session down. The deleted account
+// can't recover, so we drop straight back to the consent/phone flow (RootNavigator switches on
+// `signedIn`). Registered once at module load to avoid a client ↔ store import cycle.
+setAccountDeletedHandler(() => useAuth.getState().signOut());
