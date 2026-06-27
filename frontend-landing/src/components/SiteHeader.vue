@@ -34,6 +34,10 @@ import BrandMark from './BrandMark.vue'
   align-items: center;
   gap: 1.5rem;
   min-height: 68px;
+  /* Align header content with the hero band (HeroSection --bandX = 1320),
+     not the default 1120 .container — otherwise the logo/CTA sit ~100px
+     inset from the big SWAP wordmark above the fold. */
+  max-width: 1320px;
 }
 .hdr__brand { display: inline-flex; margin-right: auto; }
 .hdr__nav { display: none; gap: 1.6rem; }

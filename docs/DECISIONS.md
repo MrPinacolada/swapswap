@@ -61,17 +61,17 @@
 **Почему:** владелец выбрал Timeweb как хранилку (и вероятный compute-хост). РФ-резидент, S3-API, 152-ФЗ-совместим. Один провайдер на compute + storage упрощает DPA и убирает движение данных между облаками.
 **Gate:** owner (product) — изначально `voltagent-biz:license-engineer` дефолтил Yandex Object Storage.
 
-### D-07 · Знаковая конвенция журнала + удаление DEBIT — `decided`
+### D-07 · Знаковая конвенция журнала + удаление DEBIT — `decided` (+ burn/mint framing D-19, 2026-06-27)
 **Решение:** Signed-integer журнал: `SIGNUP_BONUS/RELEASE/CREDIT` положительные, `HOLD` отрицательный (`−price_points`). **DEBIT исключён из success-path MVP** — HOLD, записанный при свайпе, ЕСТЬ постоянный дебет получателя; при confirm записывается только CREDIT (`+price_points`) отдающему. `balance = Σ(amount)`. Тип DEBIT зарезервирован под будущие админ/штрафные корректировки. Каждая строка несёт `idempotency_key` с `INSERT … ON CONFLICT DO NOTHING`.
 **Почему:** убирает запутанную семантику HOLD-then-DEBIT из исходного ТЗ. Завершённая сделка = ровно 1 строка получателю (HOLD) + 1 отдающему (CREDIT) — чисто, аудируемо, минимально, и снимает класс double-write багов. Idempotency-ключ делает ретраи воркера безопасными.
 **Gate:** `voltagent-biz:business-analyst`
 
-### D-08 · Таймаут истечения холда / интереса — `decided`
+### D-08 · Таймаут истечения холда / интереса — `decided` · ⚠️ амендировано D-20 (2026-06-27, таймаут переехал на Deal)
 **Решение:** HOLD авто-release через **72h** после перехода Item в ACTIVE, если отдающий не выбрал → Interest→CANCELLED + RELEASE + WS `interest:expired`. Interest помечается EXPIRED через 7 дней. Удаление вещи при активном интересе → авто-reject всех + RELEASE всех холдов.
 **Почему:** 72h зеркалит главную метрику ликвидности и создаёт forcing-функцию на отдающих; не даёт баллам зависать навечно (дыра доверия, полностью отсутствовавшая в ТЗ). 7-дневное истечение интереса держит мёртвые вещи вне активного фильтра.
 **Gate:** `voltagent-biz:business-analyst`
 
-### D-09 · Правила баллов/рейтинга при отмене сделки — `decided`
+### D-09 · Правила баллов/рейтинга при отмене сделки — `superseded` by D-22 (2026-06-27)
 **Решение:** Giver отменяет → receiver RELEASE, giver no CREDIT, giver рейтинг −0.1. Receiver отменяет → receiver RELEASE, no CREDIT, receiver −0.05. Авто-отмена на 7-дневном таймауте → RELEASE обоим, без штрафа если был чат за 48h. **ZERO CREDIT на каждом пути отмены.** При отмене: Item→ACTIVE с восстановлением прежних ACTIVE-интересов (холды сохранены).
 **Почему:** асимметрия штрафа отражает бóльшую ответственность отдающего. Zero CREDIT на любой отмене — жёсткое правило против cancel-farming (отдал→отменил→перевыставил, чтобы собрать второй CREDIT). RESERVED→ACTIVE восстановление защищает 72h-метрику.
 **Gate:** `voltagent-biz:business-analyst`
@@ -88,13 +88,15 @@
 **⚠️ Dev-only:** показ кода в UI/ответе — строго dev-режим (флаг `SMS_DEV_MODE`), в prod выключается; иначе это дыра обхода аутентификации.
 **Gate:** owner (HOLD по стоимости) — SLA/провайдеры от `voltagent-biz:legal-advisor` сохраняются как целевые.
 
-### D-12 · Паттерн подтверждения сделки — `decided`
+### D-12 · Паттерн подтверждения сделки — `superseded` by D-19 (2026-06-27, single-party → двухфазное)
 **Решение:** Single-party: отдающий тапает «Я отдал» = единственный триггер `CREDIT(giver)` + HANDED_OVER. Получатель опционально подтверждает за 48h (разблокирует рейтинговый сигнал). Нет подтверждения за 48h → авто-закрытие HANDED_OVER, рейтинг получателя нейтральный. Спор получателя за 48h → ручная очередь. Confirm идемпотентен (`SELECT FOR UPDATE` + status-check + idempotency_key).
 **Почему:** двустороннее подтверждение — машина координационных провалов, прямо бьёт по 72h-метрике (получатель забыл тапнуть → отдающий не получил CREDIT → вещь застряла RESERVED). Отдающий держит вещь и мотивирован подтвердить; опциональное подтверждение получателя всё ещё собирает рейтинговый сигнал, не блокируя расчёт.
 **Gate:** `voltagent-biz:ux-researcher`
 
 ### D-13 · Формула рейтинга надёжности — `decided`
-**Решение:** `rating = (completed_deals / total_chosen) × 5.0`, floor 4.0 для <3 сделок, штраф no-show −0.5 за подтверждённый no-show (floor 1.0). Показ «X.X (N сделок)», никогда голое число. Полный polish рейтинга → post-validation; MVP — формула + bio + deal-count на экране выбора.
+**Решение:** `rating = (completed_deals / total_chosen) × 5.0`, floor 4.0 для <3 сделок, штраф no-show −0.5 за подтверждённый no-show (floor 1.0). Показ «X.X (N сделок)», никогда голое число.
+**⚠️ Амендировано D-18-пивотом (2026-06-27, owner):** знаменатель `total_chosen` (Interest-эра «отдающий выбрал») → **`deals_reaching_agreed`** (сделки, дошедшие до AGREED с участием юзера). Отдельного −0.5 no-show в новой модели **нет** — штрафы за срыв заданы матрицей D-22 (−0.05/−0.1); T6-молчание получателя = нейтрально (owner-lock).
+Полный polish рейтинга → post-validation; MVP — формула + bio + deal-count на экране выбора.
 **Почему:** completion-rate прозрачна и объяснима простыми словами. Floor 4.0 для новичков предотвращает cold-start-стигму (все одинаковы на 0); число сделок даёт контекст («4.8 (1 сделка)» взвешивается адекватно). Уходит от недоверия к непрозрачному числу.
 **Gate:** `voltagent-biz:ux-researcher`
 
@@ -122,16 +124,72 @@
 
 ---
 
+## Пивот «Избранное + сделка с защитой» (D-18 … D-22) — `owner-locked`, 2026-06-27
+
+> Источник: owner-вводные 2026-06-27. Прогон HARD RULE #1 gate (`product-manager` + `business-analyst` + `ux-researcher`) → все три `approve_with_changes`. Полная блок-схема + переходы — [architecture/deal-flow.md](architecture/deal-flow.md). Эти решения **амендят/заменяют** D-07 (framing), D-08, D-09, D-12. Разработка **на паузе** до подтверждения остаточных мелочей (R4–R7 в deal-flow.md §7).
+
+### D-18 · Свайп = избранное + Request/Accept-модель (accept-gate) — `decided` (owner-pivot)
+**Решение:** Свайп вправо = добавление в приватное **Избранное** (`Favorite`), **без холда**, вещь остаётся в ленте у всех (можно удалить). Сделку инициирует **получатель**, нажимая «Хочу забрать» → **запрос** (`Deal(REQUESTED)`, **без холда**, `Item→PENDING_ACCEPTANCE`, вещь уходит из ленты для других, first-come на слот). **Отдающая видит профиль/рейтинг получателя и принимает/отклоняет** (accept-gate, R1): «Принять» → `REQUESTED→AGREED` + HOLD(−price) + `Item→RESERVED` + чат; «Отклонить»/таймаут окна (~6ч) → `Item→ACTIVE`, **без штрафа, без холда**. Старая «отдающий выбирает из N» (ChooseReceiver) и `Interest` **удаляются**. «Забрали (не тобой)» — деривация, не статус. Single-slot — partial unique `(item_id) WHERE status NOT IN ('CANCELLED')`.
+**Почему:** нулевые стейки на свайпе = лента-discovery; accept-gate решает конфликт «отмена = штраф за безопасность» — Маша вет́ит, к кому поедет, **до** привязки баллов и встречи, а отказ небезопасному ничего не стоит (женская аудитория, встреча вживую).
+**⚠️ Owner-amendment:** ранняя формулировка «на момент клика вещь уходит И морозятся баллы» **заменена** — резерв+холд переехали на «Принять». Сознательно принят более медленный путь к 72ч-ликвидности ради защиты отдающей.
+**Gate:** owner-pivot + owner-выбор accept-gate (AskUserQuestion 2026-06-27); PM+BA+UX `approve_with_changes` (UX называла accept-gate safety-must-have №1).
+
+### D-19 · Двухфазное подтверждение передачи — `decided` (owner-pivot) · **заменяет D-12**
+**Решение:** Закрытие — **только двойное последовательное** подтверждение: Маша «Я отдала» (`AGREED→GIVER_CONFIRMED`) → затем Лене открывается «Я забрала» (`→COMPLETED`). Пока обе не нажали — сделка висит. Расчёт (CREDIT Маше) — в COMPLETED. **Списание Лены (burn) и награда Маши (mint) — независимые ветки журнала** (D-07 сохранён; обе суммы = price_points для MVP, но развязаны для будущего тюнинга «награды за отдачу»). Лена не может «забрала» раньше Маши → 422.
+**Почему:** single-party D-12 не защищал получателя; sequencing + двухфазность закрывают это, anti-deadlock (всегда «ходит» одна сторона). Независимость веток → отмена/спор разносятся тривиально.
+**Gate:** owner-pivot; UX-линза.
+
+### D-20 · Таймауты сделки (авто-разрешение) — `decided` (owner-pivot) · **амендирует D-08**
+**Решение:** Два предохранителя-таймаута, оба **72ч**, в воркере:
+- `AGREED` backstop: оба молчат 72ч от создания → авто-отмена (RELEASE Лене, item→ACTIVE) — закрывает обоюдное молчание *до* передачи.
+- `GIVER_CONFIRMED` авто-зачёт: Маша подтвердила, Лена 72ч **не подтвердила И не оспорила** → **авто-завершение в пользу Маши** (CREDIT Маше). Молчание трактуем «забыла нажать» → честно закрыть в пользу публично-подтвердившей Маши.
+Таймеры **замораживаются** при открытом споре (D-21).
+**Почему:** баллы/вещь не зависают навсегда; авто-зачёт защищает Машу от «получила вещь → молчу → верну».
+**Gate:** owner-locked (явно решил в пользу Маши).
+
+### D-21 · Спор (DISPUTED) + кнопка «проблема» — `decided` (owner-pivot)
+**Решение:** Кнопка **«проблема»** у каждой стороны в `AGREED`/`GIVER_CONFIRMED` → `DISPUTED` → **ручная модерация** (в MVP, не отложено). Спор замораживает таймеры и HOLD, item остаётся RESERVED, CREDIT не пишется. Два выхода модератора: **в пользу Маши** (передача была → COMPLETED, CREDIT Маше) / **в пользу Лены** (Маша соврала → CANCELLED, RELEASE Лене, **Маше штраф рейтинга** за фрод). Это «out» Лены, если Маша соврала про «Я отдала» (вместо «забрала» жмёт «проблема»).
+**Почему:** второй предохранитель рядом с таймаутом; исход делится по линии «промолчал (в пользу Маши) / возразил (спор → в пользу Лены)». Защищает Лену без авто-наказания.
+**⚠️ MVP:** ручная очередь, без авто-арбитража (объём низкий на альфе); SLA модерации — Sprint 7+.
+**Gate:** owner-override (рекомендация gate была отложить — owner включил в MVP).
+
+### D-22 · Штраф-матрица отмены/no-show (accept-gate) — `decided` · **заменяет D-09**
+**Решение:** (на стадии `REQUESTED` холда ещё нет — отказ ничего не стоит обеим)
+
+| Триггер | Маша | Лена | Item | HOLD |
+| --- | --- | --- | --- | --- |
+| Маша отклоняет на REQUESTED / таймаут окна | — | — | →ACTIVE | холда не было |
+| Маша отменяет после accept (AGREED) | −0.1 | — | →ACTIVE | RELEASE Лене |
+| Лена отменяет (AGREED / GIVER_CONFIRMED) | — | −0.05 | →ACTIVE | RELEASE Лене |
+| backstop 72ч (оба молчат) | — | **−0.05 безусловно** | →ACTIVE | RELEASE Лене |
+| авто-зачёт 72ч (Лена молчит) | + (completed) | нейтрально | →HANDED_OVER | burn (постоянный дебет) |
+| спор в пользу Лены | **−1.0 / врем. бан** (фрод, owner 2026-06-27) | — | →ACTIVE | RELEASE Лене |
+
+**Zero CREDIT на любой отмене** (anti-cancel-farming). **Отказ Маши на REQUESTED — без штрафа** (safety-вет не наказывается). Маша после «Я отдала» отменить не может (только Лена / таймаут / спор). Асимметрия −0.1/−0.05 = бóльшая ответственность инициатора передачи; receiver-no-confirm = 0 (HOLD уже уплачен). Фрод (спор в пользу Лены) — **−1.0 / временный бан** (owner 2026-06-27): подтверждённый обман тяжелее простого срыва. **T5 backstop = −0.05 безусловно** (чат-поблажка убрана; BA+PM approve 2026-06-27 — геймится «приветом», симметрия с T4b); PM-гардрейл: WS-копи нейтральная, не-обвинительная (D-14).
+**Gate:** owner-pivot; BA+PM (T5-sign-off 2026-06-27).
+
+### D-23 · Удаление вещи с живым Deal — `decided` (owner, 2026-06-27) · заменяет Interest-clause D-08
+**Решение:** `DELETE /items/{id}` при живом Deal — **по статусу**: `REQUESTED` → авто-decline (как T1c, без штрафа/холда); `AGREED`/`GIVER_CONFIRMED` → cascade-cancel + RELEASE получателю (zero CREDIT, D-22); `DISPUTED` → **блок 423** «спор открыт» (аудит-трейл сохраняется); терминальные (COMPLETED/CANCELLED) → удаление без эффекта на Deal. Sprint 4 — interim-guard (423 на любой живой Deal, закрывает orphaned-HOLD дыру сразу), Sprint 6 — полный cascade.
+**Почему:** старый D-08 («удаление при активном интересе → авто-reject всех + RELEASE») — Interest-эра, ретайрнут. Гибкая политика держит orphaned-HOLD закрытой и защищает контекст спора от потери.
+**Gate:** owner (2026-06-27); BA (атомарность cascade).
+
+---
+
 ## Машины состояний (FR-линза, авторитетно для кода)
 
+> ⚠️ **Амендировано пивотом D-18…D-22 (2026-06-27).** Авторитетная версия машины сделки + переходы (T1–T8) — [architecture/deal-flow.md](architecture/deal-flow.md). Ниже — синхронизированная сводка.
+
 ### Item
-`PENDING` → `ACTIVE` (модерация прошла) · `PENDING` → `REJECTED` (модерация не прошла, `rejected_reason`) · `ACTIVE` → `RESERVED` (giver выбрал, атомарно с Interest→CHOSEN + Deal) · `ACTIVE` → `REJECTED` (админ) · `RESERVED` → `HANDED_OVER` (confirm, атомарно с CREDIT) · `RESERVED` → `ACTIVE` (сделка отменена — вещь в ленту, прочие ACTIVE-интересы восстановлены, холды сохранены) · `REJECTED` → `PENDING` (re-submit владельцем, max 2). Поля: `rejected_reason` (text, nullable), `resubmit_count` (int, default 0). Любой непредусмотренный переход → 422.
+`PENDING` → `ACTIVE` (модерация) · `PENDING` → `REJECTED` (не прошла, `rejected_reason`) · `ACTIVE` → `PENDING_ACCEPTANCE` (**получатель запросил «Хочу забрать»**, без холда, вещь out-of-feed, D-18) · `PENDING_ACCEPTANCE` → `RESERVED` (**Маша «Принять»**, атомарно с HOLD + Deal→AGREED) · `PENDING_ACCEPTANCE` → `ACTIVE` (Маша «Отклонить» / таймаут окна — без холда, назад в ленту) · `ACTIVE` → `REJECTED` (админ) · `RESERVED` → `HANDED_OVER` (двойное подтверждение / авто-зачёт / спор-за-Машу, атомарно с CREDIT) · `RESERVED` → `ACTIVE` (отмена/таймаут/спор-за-Лену — назад в ленту; чужие избранные сами «доступно» по деривации) · `REJECTED` → `PENDING` (re-submit, max 2). Поля: `+PENDING_ACCEPTANCE`, `rejected_reason`, `resubmit_count`. Непредусмотренный переход → 422.
 
-### Interest
-`ACTIVE` (холд поставлен) · `CHOSEN` (giver выбрал, Deal создан) · `REJECTED` (giver выбрал другого — RELEASE атомарно) · `CANCELLED` (юзер отозвал / холд истёк — RELEASE атомарно). Переходы: created→ACTIVE (на свайпе, с HOLD, под balance-check + advisory-lock) · ACTIVE→CHOSEN (giver выбрал — атомарно с массовым переводом прочих ACTIVE→REJECTED + их RELEASE) · ACTIVE→CANCELLED (юзер отменил или воркер на 72h-истечении) · CHOSEN→CANCELLED (сделка отменена — RELEASE, вещь RESERVED→ACTIVE). **Partial unique index** `(item_id, user_id) WHERE status IN ('ACTIVE','CHOSEN')` — разрешает re-interest после CANCELLED/REJECTED.
+### Favorite (новая, D-18)
+Не машина состояний — append-only множество пар `(user_id, item_id)`. `UNIQUE(user_id,item_id)` (повтор → `ON CONFLICT DO NOTHING`), `INDEX(item_id)`, **без холда**. Отображение «Забрали (не тобой)» — вычисляется на лету из `item.status` + наличия своего Deal (не колонка). При claim'е своя Favorite-строка удаляется.
 
-### Deal
-`AGREED` (создан при выборе, чат открыт) · `HANDED_OVER` (терминальный — giver подтвердил) · `CANCELLED` (терминальный — любая сторона или 7-дневный no-action). Переходы: created→AGREED (атомарно с Item→RESERVED, Interest→CHOSEN, прочие→REJECTED+RELEASE) · AGREED→HANDED_OVER (confirm — SELECT FOR UPDATE Deal, check AGREED, CREDIT giver +price_points, Item→HANDED_OVER, рейтинги — одна serializable txn + idempotency_key) · AGREED→CANCELLED (явная отмена или 7d-таймаут — RELEASE receiver, no CREDIT, Item→ACTIVE с восстановлением интересов, штраф по D-09). Из HANDED_OVER/CANCELLED переходов нет. Unique `[item_id]` на Deal.
+### Interest — `retired` (D-18)
+Удаляется. Свайп вправо → `Favorite` (без холда); инициация сделки → claim-на-Deal (HOLD ставится здесь). Паттерн HOLD/RELEASE/advisory-lock переезжает на claim-pathway.
+
+### Deal (D-19/D-20/D-21/D-22; greenfield — ещё не построен)
+`REQUESTED` (Лена запросила, **без холда**, ждём Машу) · `AGREED` (Маша приняла → HOLD, чат) · `GIVER_CONFIRMED` (Маша «Я отдала», таймер 72ч) · `DISPUTED` (кнопка «проблема», таймеры/HOLD заморожены) · `COMPLETED` (терминал) · `CANCELLED` (терминал). Переходы (T1a–T8 в deal-flow.md): request→REQUESTED (Item→PENDING_ACCEPTANCE, без журнала, удалить Favorite) · REQUESTED→AGREED (Маша «Принять» — атомарно HOLD(−P) + Item→RESERVED) · REQUESTED→CANCELLED (Маша «Отклонить»/таймаут окна — без холда, Item→ACTIVE, без штрафа) · AGREED→GIVER_CONFIRMED (Маша «отдала», **без журнала**) · GIVER_CONFIRMED→COMPLETED (Лена «забрала» или 72ч авто-зачёт — CREDIT(+P) Маше, Item→HANDED_OVER, рейтинги) · AGREED/GIVER_CONFIRMED→CANCELLED (отмена/backstop — RELEASE Лене, no CREDIT, Item→ACTIVE, штраф D-22) · AGREED/GIVER_CONFIRMED→DISPUTED→{COMPLETED | CANCELLED} (модератор). Маша после «отдала» отменить не может. **Списание Лены (burn) и награда Маши (mint) — независимые idempotency-keyed ветки** (D-07/D-19). **Partial unique** `(item_id) WHERE status NOT IN ('CANCELLED')` — single-slot, но re-request после отказа.
 
 ---
 

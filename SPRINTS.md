@@ -22,13 +22,28 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 | 1  | Foundation: repos, auth, points core, CI              | 🟢 closed | ✅     | ✅       |
 | 2  | Items + moderation stub + S3 + feed scaffold          | 🟢 closed | ✅     | ✅       |
 | 3  | Swipe → Interest → HOLD (state machine)               | 🟢 closed | ✅     | ✅       |
-| 4  | Giver chooses → Deal → mass-release atomicity         | ⚪ planned | —      | —        |
-| 5  | Deal chat + confirm settlement + ratings              | ⚪ planned | —      | —        |
-| 6  | Expiry workers + cancellation + balance hygiene       | ⚪ planned | —      | —        |
+| 4  | ~~Giver chooses~~ 🔁 Favorites + Claim → Deal(AGREED) | 🔁 re-scope | —      | —        |
+| 5  | 🔁 Двухфазный confirm + спор + ratings                 | 🔁 re-scope | —      | —        |
+| 6  | 🔁 Deal-timeout (72ч×2) + cancellation + hygiene       | 🔁 re-scope | —      | —        |
 | 7  | Real neuro-moderation + legal docs (без push)         | ⚪ planned | —      | —        |
 | 8  | Analytics + seed + EAS/OTA + **push (в самый конец)** | ⚪ planned | —      | —        |
 
 Легенда: 🟡 в работе · ⚪ planned · 🟢 closed (оба sign-off'а получены).
+
+---
+
+## ⏸️ PIVOT 2026-06-27 — «Избранное + сделка с защитой» (разработка на паузе)
+
+> Owner-вводные 2026-06-27 переписали заднюю половину петли. Прогон HARD RULE #1 gate (`product-manager` + `business-analyst` + `ux-researcher` → все `approve_with_changes`). Полная блок-схема + переходы — [docs/architecture/deal-flow.md](docs/architecture/deal-flow.md); решения — D-18…D-22 (амендят/заменяют D-07/D-08/D-09/D-12).
+
+**Суть пивота:**
+- **Свайп вправо = Избранное** (`Favorite`), без холда, вещь остаётся в ленте у всех. (`Interest` + HOLD-на-свайпе из Sprint 3 **переключаются** на favorite.)
+- **Сделку инициирует получатель** кнопкой «Хочу забрать» → **запрос** (Deal(REQUESTED), без холда, item→PENDING_ACCEPTANCE). **Accept-gate** (owner-выбор 2026-06-27): Маша видит профиль/рейтинг Лены и **принимает** (→AGREED + HOLD + item→RESERVED + чат) либо **отклоняет без штрафа**. «Отдающий выбирает из N» (ChooseReceiver) удаляется.
+- **Закрытие — двойное последовательное** подтверждение: Маша «Я отдала» → Лена «Я забрала». Защита от no-show: accept-gate (для Маши) + **72ч авто-зачёт в пользу Маши** + **кнопка «проблема» (спор → ручная модерация)** у каждой стороны.
+
+**Статус:** core owner-locked (R1 accept-gate / R2 / R3 / R8 — deal-flow.md §7); **на паузе** до подтверждения тюнинга (R-new таймаут accept-окна ~6ч, R4 штрафы, R5 rate-limit на request, R6 видимость избранного, R7 вкладка). Спринты 4–6 ниже **переписываются** (🔁 у заголовков). До разморозки кодом не трогаем.
+
+**Re-scope (кратко):** Sprint 4 → Favorites + Request/Accept + Deal (удалить ChooseReceiver/choose/mass-release; добавить `/items/{id}/request` + `/deals/{id}/accept` + `/decline` + `PENDING_ACCEPTANCE`; правка Sprint-3: `swipes.py`, `interest_service.py`, mobile-дек, header баланса). Sprint 5 → двухфазный confirm + DISPUTED + очередь модерации + авто-зачёт-воркер. Sprint 6 → `deal_timeout` (accept-окно + 72ч ×2) + заморозка таймеров на DISPUTED.
 
 ---
 
@@ -136,68 +151,106 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 
 ---
 
-## Sprint 4 — Giver chooses → Deal → mass-release atomicity
+## ⚠️ Открытые решения перед кодом Sprint 4–6 (gate, HARD RULE #1) — adversarial-review 2026-06-27
 
-**Goal.** Реализовать самую сложную атомарную операцию — отдающий выбирает одного получателя, все прочие холды освобождаются в одной транзакции, создаётся Deal и открывается чат.
+> Пивот прошёл PM+BA+UX gate, но пере-сборка + adversarial-проверка плана вскрыли решения, **блокирующие код** (экономика/рейтинг → owner + профильный sign-off). До их закрытия — планирование, не код.
 
-**Scope**
-- `GET /items/{id}/interests`: список заинтересованных с мини-профилем (avatar, name, bio-однострочник, completion-count, distance).
-- `POST /interests/{id}/choose`: `SELECT FOR UPDATE` на Item, re-check status==ACTIVE (иначе 409), атомарно: выбранный Interest→CHOSEN, все прочие ACTIVE→REJECTED + RELEASE каждому, Item→RESERVED, create Deal (AGREED), open chat. Unique[item_id] на Deal как финальная сетка.
-- `Deal`: item_id, giver_id, receiver_id, status (AGREED→HANDED_OVER/CANCELLED), chat_id, confirmed_at, created_at.
-- Bio-поле в онбординге: опциональное «О себе в одной строке» (max 60) → `User.bio`.
-- WS: `interest:chosen` / `interest:rejected` соответствующим юзерам.
-- Mobile: `ChooseReceiverScreen` (avatar + name + bio + «X сделок» + distance).
+1. ✅ **Штраф-фрод Маше** (T8) — **−1.0 / временный бан** (owner 2026-06-27). Записано в D-22.
+2. ✅ **Знаменатель рейтинга D-13** — `rating = completed / (сделки достигшие AGREED с участием юзера) × 5.0`, floor 4.0 <3 (owner). Отдельного −0.5 no-show нет (см. D-13 amend). Записано.
+3. ✅ **Удаление вещи с живым Deal** (D-23) — по статусу: REQUESTED → auto-decline; AGREED/GIVER_CONFIRMED → cascade-cancel+RELEASE; DISPUTED → блок (423). S4 interim-guard, S6 cascade (owner).
+4. ✅ **T5 безусловный −0.05** (убрать чат-поблажку) — **BA+PM approve 2026-06-27** (геймится «приветом»; симметрия с T4b). D-22 / deal-flow.md §T5 обновлены. PM-гардрейл: WS-копи нейтральная (D-14).
 
-**Exit criteria**
-- Отдающий выбирает одного; все прочие интересы REJECTED, холды RELEASED атомарно; Deal создан; вещь RESERVED.
-- Два параллельных choose → ровно один Deal, второй чисто 409 (не 500).
-- Экран выбора показывает гуманизирующие trust-сигналы (avatar/name/bio/deal-count), не голое число рейтинга.
-- **tester + security-reviewer sign-off** (только владелец может выбирать, атомарный mass-release проверен, обработка гонок).
-
-**Skills:** `engineering-skills:senior-backend` · `:adversarial-reviewer` · `:senior-frontend` · `:senior-security`
+**Owner-locks (подтверждены, при коде НЕ трогать):** accept-окно **6ч** (НЕ 2ч); T6 авто-зачёт — получатель **нейтрально** (НЕ −0.5). Оба черновик-агента пытались их нарушить — отклонено adversarial-проверкой.
 
 ---
 
-## Sprint 5 — Deal chat + confirm settlement + ratings
+## Sprint 4 — 🔁 Favorites + Request/Accept-gate + Deal(REQUESTED→AGREED)
 
-**Goal.** Single-party giver-confirms расчёт (CREDIT отдающему, HOLD — постоянный дебет получателя), идемпотентный confirm, чат сделки и прозрачный completion-rate рейтинг.
+> Re-scope под пивот (D-18). Старый scope (giver-chooses / ChooseReceiver / mass-release) **удалён**. Полная машина переходов — [docs/architecture/deal-flow.md](docs/architecture/deal-flow.md).
+
+**Goal.** Перевести свайп-вправо на zero-hold Favorite; ввести Request → Accept-gate (получатель запрашивает, отдающая вет́ит и принимает/отклоняет); atomic HOLD-на-accept; single-slot Deal. Полностью снести Interest. Фундамент для двухфазного закрытия (Sprint 5).
 
 **Scope**
-- `ChatMessage` + WS chat-события; `GET` сообщений сделки; чат открывается на Deal AGREED.
-- `POST /deals/{id}/confirm`: `SELECT FOR UPDATE` Deal, check status==AGREED, append CREDIT (+price_points) отдающему с idempotency_key `deal:{id}:credit`, set Item→HANDED_OVER, Deal→HANDED_OVER, update ratings — в одной serializable txn. Второй вызов — идемпотентный 200 no-op. HOLD получателя остаётся постоянным дебетом (без отдельной DEBIT-строки) (D-07, D-12).
-- UX confirm: отдающий тапает «Я отдал» = единственный триггер расчёта. Получатель опционально подтверждает за 48h (разблокирует рейтинг). Нет подтверждения за 48h → авто-закрытие HANDED_OVER, рейтинг получателя нейтральный.
-- Рейтинг (D-13): `(completed_deals / total_chosen) × 5.0`, floor 4.0 для <3 сделок, no-show −0.5 (floor 1.0). Показ «X.X (N сделок)».
-- `GET /deals` (мои как giver и receiver).
+- Модели: `Favorite (user_id,item_id,created_at; UNIQUE(user_id,item_id); INDEX(item_id))` — без холда; `Deal (item_id, giver_id, receiver_id, status, accepted_at?, giver_confirmed_at?, receiver_confirmed_at?, disputed_at?, created_at)` + **partial unique `(item_id) WHERE status NOT IN ('CANCELLED')`**; `ItemStatus.PENDING_ACCEPTANCE`; `PointsTransaction.related_deal_id`.
+- **Снос Interest (G5):** Alembic дропает таблицу `interests`, эндпоинты `/interests/*`, swipe-путь `interest_service`, partial-unique индекс Interest. HOLD-on-swipe удаляется целиком (никакого deprecated-хвоста).
+- Эндпоинты: `POST/DELETE /favorites/{item_id}` (idempotent), `GET /favorites` (+ деривация badge из item.status); `POST /items/{id}/request` (T1a: `SELECT item FOR UPDATE` → Deal(REQUESTED), item→PENDING_ACCEPTANCE, удалить Favorite, WS `deal:requested` с trust-профилем Лены); `POST /deals/{id}/accept` (T1b: advisory-lock(receiver)+balance-check+HOLD(−P)+item→RESERVED+accepted_at; баланс<P → 422 + откат в ACTIVE); `POST /deals/{id}/decline` (T1c: item→ACTIVE, без штрафа/холда, **без points-строки** — у REQUESTED холода не было, C5).
+- Правка Sprint-3: `POST /swipes/right` → Favorite (no HOLD); header баланса упрощается (held вернётся на AGREED в Sprint 5).
+- **held-баланс переезжает на Deal (G3):** `held = ABS(Σ HOLD where related Deal.status IN (AGREED, GIVER_CONFIRMED))` вместо старого Interest-JOIN (в Sprint 4 held=0, появляется с первым accept).
+- **Удаление вещи с живым Deal — interim guard (G2):** `DELETE /items/{id}` → 423 при наличии Deal в REQUESTED/AGREED (полный cascade — Sprint 6). Закрывает дыру orphaned-HOLD.
+- **WS fanout (G6):** при возврате item→ACTIVE (T1c) — `item:available` всем, у кого вещь в избранном (по INDEX(item_id)). Чистит stale-badge.
+- Mobile: FavoritesScreen (badge «На рассмотрении»/«Забронировано»/«Отдано», disabled-кнопка, toast «снова доступна» на T1c); accept-карточка (модаль на WS `deal:requested`) с профилем Лены (avatar/name/bio/rating/N сделок D-13) + countdown 6ч + «Принять»/«Отклонить»; `User.bio` (max 60) в онбординге; снос ChooseReceiverScreen.
+- Survives-долги (Phase 1): geo-denied banner + district-picker (F-07/08), skeleton-загрузка (F-09/12), upload inline-валидация (U-02/03), resubmit-флоу REJECTED; rate-limit/network-тосты переезжают со свайпа на `/items/{id}/request` (D-04 → request-путь).
 
 **Exit criteria**
-- Отдающий подтверждает один раз → CREDIT, вещь HANDED_OVER; двойной confirm → ровно одна CREDIT-строка.
-- Чат сделки в реалтайме; рейтинг вычислен и показан с числом сделок.
-- E2E-петля закрывается: upload→moderate(stub)→swipe→hold→choose→confirm→баллы рассчитаны корректно, журнал нетит в ноль.
-- **tester + security-reviewer sign-off** (идемпотентность под retry, авторизация чата scoped к участникам сделки, защита рейтинга от подделки).
+- Свайп-вправо = Favorite (no HOLD); request (T1a) атомарно, дабл-request → 409; accept (T1b) атомарно HOLD+RESERVED, баланс<P → 422 + откат; decline (T1c) → ACTIVE без штрафа, re-request разрешён.
+- single-slot partial-unique держит ≤1 живой Deal; таблица `interests` и эндпоинты снесены; HOLD-on-swipe удалён.
+- DELETE item с живым Deal → 423 (no orphaned HOLD); `item:available` fanout чистит чужие badge.
+- **Регрессия Sprint 1–3 ledger зелёная** (advisory-lock путь теперь через accept, не свайп — проверить, что не «мёртв»).
+- **tester + security-reviewer sign-off** (гонки request/accept, IDOR на deal-эндпоинтах, balance-under-lock, no orphaned HOLD).
 
-**Skills:** `engineering-skills:senior-backend` · `:tdd-guide` · `:senior-frontend` · `:senior-security`
+**Tests:** request-race (`SELECT FOR UPDATE` → ≤1 Deal); accept atomic HOLD+RESERVED; accept insufficient → 422+откат; decline no-penalty+re-request; single-slot; swipe→Favorite (no Interest/HOLD); **concurrent-accept одному receiver при balance=P → ровно 1 HOLD** (новый эквивалент D-07-инварианта); held-recompute против Deal; delete-with-live-deal → 423; `item:available` fanout; badge-деривация; **decline→немедленный re-request** (ordering, single-slot).
+
+**Skills:** `engineering-skills:senior-backend` · `:senior-frontend` · `:senior-qa` · `:adversarial-reviewer` · `:senior-security` · `mobile-design` · `impeccable:impeccable`
 
 ---
 
-## Sprint 6 — Expiry workers + cancellation + balance hygiene
+## Sprint 5 — 🔁 Двухфазное подтверждение + спор + рейтинги
 
-**Goal.** Закрыть пробелы гигиены баланса — истечение холда/интереса, отмена сделки с возвратом вещи в ACTIVE, правила баллов/рейтинга при отмене.
+> Re-scope (D-19/D-21/D-13). Заменяет single-party D-12. Полная машина — deal-flow.md (T2/T3/T7/T8).
+
+**Goal.** Двойное последовательное подтверждение (Маша «отдала» → Лена «забрала»); DISPUTED + ручная модерация с **именованным** выходом; рейтинги под новую семантику; чат сделки; возврат held на UI.
 
 **Scope**
-- `workers/expiry.py` ARQ-cron: HOLD авто-release через 72h после ACTIVE если нет choose → Interest→CANCELLED + RELEASE + WS `interest:expired`. Interest EXPIRED через 7 дней (D-08).
-- Deal no-action timeout: авто-отмена через 7 дней после создания; push-предупреждение на 5-й день.
-- Правила отмены (D-09): giver отменяет → receiver RELEASE, no CREDIT, giver −0.1; receiver отменяет → RELEASE, no CREDIT, receiver −0.05; авто-отмена (нет активности чата 48h) → RELEASE обоим, без штрафа если был чат. **Zero CREDIT** на любой отмене (анти cancel-farming).
-- RESERVED→ACTIVE откат при отмене: вещь возвращается в ленту, прежние ACTIVE-интересы восстановлены с сохранёнными холдами — защищает 72h-метрику.
-- Удаление вещи при активном интересе → авто-reject всех + RELEASE всех холдов.
-- Giver-nudge push: через 24h после появления интересов без choose.
+- `ChatMessage` + WS чат (открывается на AGREED); `GET /deals/{id}/chat` (cursor); `GET /deals` (мои giver/receiver).
+- `POST /deals/{id}/giver-confirm` (T2: AGREED→GIVER_CONFIRMED, **журнал: ничего**, idempotent `SELECT FOR UPDATE`).
+- `POST /deals/{id}/receiver-confirm` (T3: GIVER_CONFIRMED→COMPLETED, CREDIT(+P) Маше `key=credit:deal:{id}`, item→HANDED_OVER, рейтинги; 422 если до giver-confirm; idempotent).
+- `POST /deals/{id}/dispute` (T7: AGREED/GIVER_CONFIRMED→DISPUTED, заморозка таймеров).
+- **`POST /admin/deals/{id}/resolve?outcome=giver|receiver` (T8, G1) — именованный auth-scoped эндпоинт модератора:** giver → CREDIT `key=credit:deal:{id}`, COMPLETED; receiver → RELEASE `key=release:deal:{id}:dispute`, CANCELLED, **Маше штраф-фрод** (величина — открытое решение #1).
+- Рейтинг D-13 под новую модель (G4): числитель = COMPLETED-сделки, **знаменатель = сделки достигшие AGREED с участием юзера** (замена Interest-эры «chosen» — открытое решение #2); floor 4.0 <3; показ «X.X (N сделок)».
+- held снова показывается на UI (появляется на AGREED).
+- Mobile: DealChatScreen (sticky action-bar, кнопки по статусу); GIVER_CONFIRMED — «Я забрала» + **co-equal** «Есть проблема» + countdown; My Deals вкладка (Активные сделки giver/receiver); T+0 immediate banner Лене (T+4/24/48/71ч — ARQ в Sprint 6).
+
+**⚠️ Owner-lock:** T6 авто-зачёт оставляет получателя **нейтральным** (D-22), НЕ штраф −0.5 (adversarial поймал ошибочный −0.5 в черновике).
 
 **Exit criteria**
-- Expiry-воркер освобождает холды на 72h и восстанавливает ликвидность ленты; баллы не зависают навсегда.
-- Отменённая сделка возвращает вещь в ACTIVE с восстановленными интересами; правила рейтинга/баллов применены по матрице.
-- Zero CREDIT подтверждён на каждом пути отмены (cancel-farming заблокирован).
-- **tester + security-reviewer sign-off** (идемпотентность воркера, no double-release, time-based race safety).
+- T2 без журнала; T3 атомарно CREDIT+HANDED_OVER+рейтинги, дабл → 1 CREDIT; 422 если Лена раньше Маши; Маша после T2 отменить не может (422).
+- DISPUTED замораживает T5/T6; модератор-resolve — именованный эндпоинт, два idempotent-выхода.
+- Рейтинг по новому знаменателю; held виден.
+- E2E: upload→accept→giver-confirm→receiver-confirm → CREDIT/HANDED_OVER/рейтинги, журнал нетит в ноль.
+- **tester + security-reviewer sign-off** (idempotency T3 vs T6 same-key; per-transition actor-guard; dispute-выход auth; T2-zero-journal).
 
-**Skills:** `engineering-skills:senior-backend` · `:tdd-guide` · `:senior-security`
+**Tests:** T2 zero-journal; T3 idempotent/concurrent → 1 CREDIT; receiver-before-giver 422; giver-cant-cancel-after-confirm; dispute freezes timers; T8 оба выхода idempotent (+ cross-path CREDIT-дедуп T6↔T8); per-transition actor-guard (receiver≠`/accept`, giver≠`/receiver-confirm`); held-recompute; рейтинг floor/denominator; чат idempotent/cursor.
+
+**Skills:** `engineering-skills:senior-backend` · `:tdd-guide` · `:senior-frontend` · `mobile-design` · `impeccable:impeccable` · `:senior-security` · `:code-reviewer`
+
+---
+
+## Sprint 6 — 🔁 Deal-timeout воркеры + cancellation + гигиена
+
+> Re-scope (D-20/D-22). Interest-expiry удалён. Полная машина — deal-flow.md (T1c/T5/T6).
+
+**Goal.** Воркеры таймаутов под новую машину (accept-окно, AGREED-backstop, GIVER_CONFIRMED авто-зачёт); заморозка на DISPUTED; zero-CREDIT на отменах; полный cascade удаления вещи; reminder-каденс Лене.
+
+**Scope**
+- `workers/deal_timeout.py` (ARQ-cron, poll 5мин).
+- **T1c accept-окно = 6ч (owner-locked, C1):** REQUESTED старше `DEAL_REQUEST_TIMEOUT_HOURS` (default **6**; тюнинг — отдельный gate, НЕ 2ч) → CANCELLED, item→ACTIVE, **без штрафа, без points-строки** (холода не было — T1c НЕ несёт release-ключ, C5). WS `deal:declined` + `item:available` fanout.
+- **T5 AGREED-backstop 72ч** от accepted_at → CANCELLED, RELEASE(+P `key=release:deal:{id}:timeout`) Лене, item→ACTIVE, **Лена −0.05 безусловно** (чат-поблажка убрана — BA+PM approve 2026-06-27, D-22).
+- **T6 GIVER_CONFIRMED 72ч** от giver_confirmed_at (no receiver_confirmed, no dispute) → COMPLETED, CREDIT(+P `key=credit:deal:{id}`) Маше, item→HANDED_OVER, **получатель нейтрально** (owner-lock: НЕ −0.5).
+- Заморозка: T5/T6 пропускают если `disputed_at IS NOT NULL` (`SELECT FOR UPDATE` guard).
+- **Cascade удаления (G2/G7):** полный `DELETE /items/{id}` с живыми Deal — auto-cancel в статусах REQUESTED/AGREED/GIVER_CONFIRMED (**исключая DISPUTED и терминальные**; DISPUTED → 423 «спор открыт»), RELEASE всем, item→ACTIVE.
+- zero-CREDIT на всех cancel-путях (T4a/T4b/T5/T8-receiver); distinct release-ключи (`:timeout` vs `:dispute`).
+- ARQ reminder-задачи T+4/24/48/71ч Лене (guard `status==GIVER_CONFIRMED & receiver_confirmed_at IS NULL & disputed_at IS NULL`); idempotent per deal/timepoint; до Sprint 8 (push) — через WS + sticky-banner.
+- Config (Settings, без миграции): `DEAL_REQUEST_TIMEOUT_HOURS=6`, `DEAL_AGREED_TIMEOUT_HOURS=72`, `DEAL_GIVER_CONFIRMED_TIMEOUT_HOURS=72`.
+
+**Exit criteria**
+- T1c/T5/T6 атомарны, idempotent (ON CONFLICT), guard-by-status под локом; повторный прогон → 0 изменений.
+- Заморозка на DISPUTED работает; cascade исключает DISPUTED (423); zero-CREDIT на отменах подтверждён.
+- Гонка воркер-vs-user-action детерминирована (один выигрывает txn, второй — no-op).
+- **tester + security-reviewer sign-off** (idempotency воркера, no double-release/credit, time-race, cascade-целостность).
+
+**Tests:** T1c (no journal-строки); T5 (−0.05 безусловно, idempotent, без чат-чека); T6 (CREDIT, **получатель нейтрально**); freeze-on-disputed (статика + гонка dispute-vs-T5 на границе 72ч); concurrent T5/T6 guard; concurrent worker-vs-cancel → 1 RELEASE; cascade (DISPUTED исключён, no dangling Deal); zero-CREDIT × 4 пути; reminder idempotent; config-lever.
+
+**Skills:** `engineering-skills:senior-backend` · `:tdd-guide` · `:senior-security` · `:senior-devops`
 
 ---
 
