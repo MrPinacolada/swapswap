@@ -2,6 +2,7 @@
 
 from app.models.base import Base
 from app.models.category import Category
+from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.enums import (
     DealStatus,
@@ -19,6 +20,7 @@ from app.models.user import User
 __all__ = [
     "Base",
     "Category",
+    "ChatMessage",
     "Deal",
     "DealStatus",
     "Favorite",

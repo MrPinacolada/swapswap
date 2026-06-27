@@ -9,14 +9,12 @@ import { MyItemSkeleton } from '../../components/items/MyItemSkeleton';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import type { TabParamList } from '../../navigation/types';
-import { useNotifications } from '../../store/notifications';
 import { space } from '../../theme';
 import type { Item } from '../../types/item';
 
 export function MyItemsScreen() {
   const nav = useNavigation<NavigationProp<TabParamList>>();
   const [items, setItems] = useState<Item[] | null>(null);
-  const markInterestsSeen = useNotifications((s) => s.markInterestsSeen);
 
   const load = useCallback(() => {
     getMyItems()
@@ -25,13 +23,8 @@ export function MyItemsScreen() {
   }, []);
   useEffect(load, [load]);
 
-  // Opening this tab clears the interest badge + refreshes (interests land here in Sprint 4).
-  useFocusEffect(
-    useCallback(() => {
-      markInterestsSeen();
-      load();
-    }, [markInterestsSeen, load]),
-  );
+  // Refresh on focus (statuses change as deals progress).
+  useFocusEffect(load);
 
   return (
     <Screen title="Мои вещи">

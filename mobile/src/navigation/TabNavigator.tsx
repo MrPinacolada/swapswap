@@ -1,16 +1,16 @@
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { useEffect } from 'react';
 import { View } from 'react-native';
 
 import { AcceptCard } from '../components/deals/AcceptCard';
 import { AppToast } from '../components/ui/AppToast';
-import { InterestToast } from '../components/ui/Toast';
 import { FavoritesIcon, FeedIcon, ItemsIcon, ProfileIcon, UploadIcon } from '../components/ui/icons';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
 import { FeedScreen } from '../screens/feed/FeedScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
-import { useNotifications } from '../store/notifications';
+import { useProfile } from '../store/profile';
 import { color, font } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
 import type { TabParamList } from './types';
@@ -22,8 +22,11 @@ const initialTab: keyof TabParamList =
   (__DEV__ && (process.env.EXPO_PUBLIC_DEV_TAB as keyof TabParamList | undefined)) || 'Feed';
 
 export function TabNavigator() {
-  useRealtime(); // connect WS + route deal:requested into the accept-card queue
-  const unseen = useNotifications((s) => s.unseenInterests);
+  useRealtime(); // connect WS + route deal events into the stores
+  // Load the profile once so `userId` (giver/receiver role) is available app-wide.
+  useEffect(() => {
+    void useProfile.getState().refresh();
+  }, []);
 
   return (
     <View style={{ flex: 1 }}>
@@ -55,12 +58,7 @@ export function TabNavigator() {
         <Tab.Screen
           name="MyItems"
           component={MyItemsScreen}
-          options={{
-            title: 'Мои вещи',
-            tabBarIcon: ({ color: c }) => <ItemsIcon color={c} />,
-            tabBarBadge: unseen > 0 ? unseen : undefined,
-            tabBarBadgeStyle: { backgroundColor: color.accent },
-          }}
+          options={{ title: 'Мои вещи', tabBarIcon: ({ color: c }) => <ItemsIcon color={c} /> }}
         />
         <Tab.Screen
           name="Profile"
@@ -68,7 +66,6 @@ export function TabNavigator() {
           options={{ title: 'Профиль', tabBarIcon: ({ color: c }) => <ProfileIcon color={c} /> }}
         />
       </Tab.Navigator>
-      <InterestToast />
       <AppToast />
       <AcceptCard />
     </View>

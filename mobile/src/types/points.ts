@@ -4,7 +4,7 @@ export type PointsTxType = 'SIGNUP_BONUS' | 'HOLD' | 'RELEASE' | 'CREDIT' | 'DEB
 export interface Balance {
   balance: number; // = available (Sprint 1 contract, used by Profile)
   available: number; // spendable now
-  held: number; // frozen by ACTIVE interests (D-07)
+  held: number; // frozen by a live deal — AGREED/GIVER_CONFIRMED (D-18)
 }
 
 export interface PointsTransaction {

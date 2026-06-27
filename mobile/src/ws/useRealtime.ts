@@ -1,10 +1,13 @@
 import { useEffect } from 'react';
 
 import { useAuth } from '../store/auth';
+import { useChatBridge } from '../store/chat';
 import { useDeals } from '../store/deals';
 import { useFavoritesSignal } from '../store/favorites';
+import { usePoints } from '../store/points';
 import { useToast } from '../store/toast';
-import type { TrustProfile } from '../types/deal';
+import type { ChatMessage, TrustProfile } from '../types/deal';
+
 import { connectWs, disconnectWs, onWsMessage } from './socket';
 
 /** Connect the WS while signed in and route server events into the stores.
@@ -13,17 +16,21 @@ export function useRealtime(): void {
   const token = useAuth((s) => s.accessToken);
   const onRequested = useDeals((s) => s.onRequested);
   const bumpFavorites = useFavoritesSignal((s) => s.bump);
+  const pushMessage = useChatBridge((s) => s.pushMessage);
+  const pushStatus = useChatBridge((s) => s.pushStatus);
   const showToast = useToast((s) => s.show);
+  const refreshPoints = usePoints((s) => s.refresh);
 
   useEffect(() => {
     if (!token) return;
     connectWs(token);
     const off = onWsMessage((msg) => {
+      const dealId = Number(msg.deal_id);
       switch (msg.type) {
         case 'deal:requested':
           // someone tapped «Хочу забрать» on my item → surface the accept-card (D-18)
           onRequested({
-            deal_id: Number(msg.deal_id),
+            deal_id: dealId,
             item_id: Number(msg.item_id),
             item_title: String(msg.item_title ?? ''),
             requester: msg.requester as TrustProfile,
@@ -40,6 +47,22 @@ export function useRealtime(): void {
         case 'deal:declined':
           showToast('Эту вещь пока не отдают. Загляни в ленту за другими.');
           break;
+        case 'deal:giver_confirmed':
+          // Маша подтвердила «Я отдала» → arm the receiver's «Я забрала»
+          pushStatus(dealId, 'GIVER_CONFIRMED');
+          break;
+        case 'deal:completed':
+          pushStatus(dealId, 'COMPLETED');
+          void refreshPoints();
+          showToast('Сделка завершена.');
+          break;
+        case 'deal:disputed':
+          pushStatus(dealId, 'DISPUTED');
+          showToast('Открыт спор по сделке. С ним разберётся модератор.');
+          break;
+        case 'deal:message':
+          pushMessage(dealId, msg.message as ChatMessage);
+          break;
         default:
           break;
       }
@@ -48,5 +71,5 @@ export function useRealtime(): void {
       off();
       disconnectWs();
     };
-  }, [token, onRequested, bumpFavorites, showToast]);
+  }, [token, onRequested, bumpFavorites, pushMessage, pushStatus, showToast, refreshPoints]);
 }

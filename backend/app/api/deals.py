@@ -1,14 +1,17 @@
-"""Deal endpoints: the giver accept-gate (accept / decline). «Хочу забрать» (request)
-lives on /items/{id}/request. Thin router; atomicity + state machine in deal_service."""
+"""Deal endpoints: accept-gate (accept/decline), two-phase confirm (giver/receiver),
+dispute, deal chat, and the My Deals list. «Хочу забрать» (request) lives on
+/items/{id}/request. Thin router; atomicity + state machine in deal_service / chat_service."""
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter
 
-from app.api.deps import CurrentUser, SessionmakerDep
+from app.api.deps import ActiveUser, CurrentUser, SessionDep, SessionmakerDep, StorageDep
 from app.core.errors import AppError
-from app.schemas.deal import DealRead
-from app.services import deal_service
+from app.schemas.deal import ChatMessageCreate, ChatMessageRead, DealRead
+from app.services import chat_service, deal_service
 from app.services.deal_service import DealActionView
 from app.ws.manager import manager
 
@@ -23,11 +26,50 @@ def _to_read(view: DealActionView) -> DealRead:
         receiver_id=view.receiver_id,
         status=view.status,
         accepted_at=view.accepted_at,
+        giver_confirmed_at=view.giver_confirmed_at,
+        receiver_confirmed_at=view.receiver_confirmed_at,
+        disputed_at=view.disputed_at,
     )
 
 
+async def _broadcast(view: DealActionView, event: str, extra: dict[str, Any] | None = None) -> None:
+    """Fan a deal event out to both participants (in-process; single-slot per deal)."""
+    payload: dict[str, Any] = {"type": event, "deal_id": view.deal_id, "item_id": view.item_id}
+    if extra:
+        payload.update(extra)
+    await manager.send_to_user(view.giver_id, payload)
+    await manager.send_to_user(view.receiver_id, payload)
+
+
+@router.get("", response_model=list[DealRead])
+async def my_deals(
+    user: CurrentUser, session: SessionDep, storage: StorageDep, status_filter: str = "active"
+) -> list[DealRead]:
+    """My deals as giver or receiver. `status_filter=active` (default) → live deals only;
+    `all` → full history (D-25 / BA start-gate)."""
+    rows = await deal_service.list_deals(
+        session, user_id=user.id, active_only=status_filter != "all"
+    )
+    return [
+        DealRead(
+            id=deal.id,
+            item_id=deal.item_id,
+            giver_id=deal.giver_id,
+            receiver_id=deal.receiver_id,
+            status=deal.status,
+            accepted_at=deal.accepted_at,
+            giver_confirmed_at=deal.giver_confirmed_at,
+            receiver_confirmed_at=deal.receiver_confirmed_at,
+            disputed_at=deal.disputed_at,
+            item_title=title,
+            item_photo_url=storage.url(photo) if photo else None,
+        )
+        for deal, title, photo in rows
+    ]
+
+
 @router.post("/{deal_id}/accept", response_model=DealRead)
-async def accept(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+async def accept(deal_id: int, user: ActiveUser, sm: SessionmakerDep) -> DealRead:
     view = await deal_service.accept(sm, giver_id=user.id, deal_id=deal_id)
     if view.insufficient:
         raise AppError(
@@ -53,3 +95,59 @@ async def decline(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
     for uid in view.favoriter_ids:
         await manager.send_to_user(uid, {"type": "item:available", "item_id": view.item_id})
     return _to_read(view)
+
+
+@router.post("/{deal_id}/giver-confirm", response_model=DealRead)
+async def giver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+    """Giver «Я отдала» (T2). Arms the receiver's «Я забрала»; no points move yet."""
+    view = await deal_service.giver_confirm(sm, giver_id=user.id, deal_id=deal_id)
+    await _broadcast(view, "deal:giver_confirmed")
+    return _to_read(view)
+
+
+@router.post("/{deal_id}/receiver-confirm", response_model=DealRead)
+async def receiver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+    """Receiver «Я забрала» (T3). Settles: CREDIT to the giver, item handed over."""
+    view = await deal_service.receiver_confirm(sm, receiver_id=user.id, deal_id=deal_id)
+    await _broadcast(view, "deal:completed")
+    return _to_read(view)
+
+
+@router.post("/{deal_id}/dispute", response_model=DealRead)
+async def dispute(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+    """«Есть проблема» (T7). Either participant; freezes timers; routes to moderation."""
+    view = await deal_service.dispute(sm, user_id=user.id, deal_id=deal_id)
+    await _broadcast(view, "deal:disputed")
+    return _to_read(view)
+
+
+@router.get("/{deal_id}/chat", response_model=list[ChatMessageRead])
+async def chat_history(
+    deal_id: int, user: CurrentUser, session: SessionDep, cursor: int | None = None, limit: int = 30
+) -> list[ChatMessageRead]:
+    """Newest-first cursor page. Participants only (404 otherwise); readable in any status."""
+    msgs = await chat_service.list_messages(
+        session, user_id=user.id, deal_id=deal_id, cursor=cursor, limit=limit
+    )
+    return [ChatMessageRead.model_validate(m) for m in msgs]
+
+
+@router.post("/{deal_id}/chat", response_model=ChatMessageRead, status_code=201)
+async def chat_send(
+    deal_id: int, body: ChatMessageCreate, user: CurrentUser, sm: SessionmakerDep
+) -> ChatMessageRead:
+    """Send a message. Participants only; writable while the deal is live (D-25)."""
+    posted = await chat_service.post_message(
+        sm, user_id=user.id, deal_id=deal_id, text=body.text
+    )
+    message = ChatMessageRead(
+        id=posted.id, sender_id=posted.sender_id, text=posted.text, created_at=posted.created_at
+    )
+    event = {
+        "type": "deal:message",
+        "deal_id": posted.deal_id,
+        "message": message.model_dump(mode="json"),
+    }
+    await manager.send_to_user(posted.giver_id, event)
+    await manager.send_to_user(posted.receiver_id, event)
+    return message

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Annotated
 
 import jwt
@@ -41,6 +42,22 @@ async def get_current_user(
     return user
 
 
+async def get_active_user(user: User = Depends(get_current_user)) -> User:
+    """A signed-in user who is NOT under a temp-ban (D-22). Gate for actions a banned
+    fraudster must not take: «Хочу забрать» (request) and accept."""
+    if user.banned_until is not None and user.banned_until > datetime.now(UTC):
+        raise AppError("account_banned", "Аккаунт временно ограничен из-за нарушения.", 403)
+    return user
+
+
+async def get_moderator(user: User = Depends(get_current_user)) -> User:
+    """A signed-in moderator (D-24). Role lives in the DB (User.is_moderator), read per
+    request — not encoded in the JWT — so revocation is immediate. 403 otherwise."""
+    if not user.is_moderator:
+        raise AppError("forbidden", "Недостаточно прав.", 403)
+    return user
+
+
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     """The session FACTORY (not a request session) for services that open their own
     transaction — the points/interest atomic pattern. Overridable in tests."""
@@ -61,6 +78,8 @@ def get_moderation_enqueuer() -> ModerationEnqueuer:
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+ActiveUser = Annotated[User, Depends(get_active_user)]
+ModeratorUser = Annotated[User, Depends(get_moderator)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 SessionmakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 RedisDep = Annotated[Redis, Depends(get_redis)]

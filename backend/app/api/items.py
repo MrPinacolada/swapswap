@@ -9,6 +9,7 @@ from fastapi import APIRouter, File, Form, Request, Response, UploadFile
 from sqlalchemy import exists, select
 
 from app.api.deps import (
+    ActiveUser,
     CurrentUser,
     EnqueueDep,
     RedisDep,
@@ -139,10 +140,11 @@ async def resubmit_item(
 
 @router.post("/{item_id}/request", response_model=DealRead)
 async def request_item(
-    item_id: int, user: CurrentUser, request: Request, sm: SessionmakerDep, redis: RedisDep
+    item_id: int, user: ActiveUser, request: Request, sm: SessionmakerDep, redis: RedisDep
 ) -> DealRead:
     """«Хочу забрать» (T1a, D-18): create a REQUESTED deal; the giver accept-gates it.
-    No hold here — points freeze only when the giver accepts. Rate-limited (D-04)."""
+    No hold here — points freeze only when the giver accepts. Rate-limited (D-04).
+    Temp-banned users are blocked (ActiveUser, D-22)."""
     await enforce_request(redis, _settings, user_id=user.id, ip=_client_ip(request))
     view = await deal_service.request(sm, user_id=user.id, item_id=item_id)
     # Realtime nudge to the giver with the requester's trust-profile for the accept-card.

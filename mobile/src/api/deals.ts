@@ -16,3 +16,23 @@ export function acceptDeal(dealId: number): Promise<Deal> {
 export function declineDeal(dealId: number): Promise<Deal> {
   return api<Deal>(`/deals/${dealId}/decline`, { method: 'POST' });
 }
+
+/** Giver «Я отдала» (T2) → AGREED → GIVER_CONFIRMED. No points move yet. */
+export function giverConfirm(dealId: number): Promise<Deal> {
+  return api<Deal>(`/deals/${dealId}/giver-confirm`, { method: 'POST' });
+}
+
+/** Receiver «Я забрала» (T3) → GIVER_CONFIRMED → COMPLETED (422 if before the giver confirms). */
+export function receiverConfirm(dealId: number): Promise<Deal> {
+  return api<Deal>(`/deals/${dealId}/receiver-confirm`, { method: 'POST' });
+}
+
+/** «Есть проблема» (T7) → DISPUTED. Either participant; freezes timers; routes to moderation. */
+export function disputeDeal(dealId: number): Promise<Deal> {
+  return api<Deal>(`/deals/${dealId}/dispute`, { method: 'POST' });
+}
+
+/** My deals as giver or receiver. `active` (default) → live deals; `all` → full history. */
+export function getMyDeals(filter: 'active' | 'all' = 'active'): Promise<Deal[]> {
+  return api<Deal[]>(`/deals?status_filter=${filter}`);
+}

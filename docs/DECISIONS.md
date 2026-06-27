@@ -96,6 +96,7 @@
 ### D-13 · Формула рейтинга надёжности — `decided`
 **Решение:** `rating = (completed_deals / total_chosen) × 5.0`, floor 4.0 для <3 сделок, штраф no-show −0.5 за подтверждённый no-show (floor 1.0). Показ «X.X (N сделок)», никогда голое число.
 **⚠️ Амендировано D-18-пивотом (2026-06-27, owner):** знаменатель `total_chosen` (Interest-эра «отдающий выбрал») → **`deals_reaching_agreed`** (сделки, дошедшие до AGREED с участием юзера). Отдельного −0.5 no-show в новой модели **нет** — штрафы за срыв заданы матрицей D-22 (−0.05/−0.1); T6-молчание получателя = нейтрально (owner-lock).
+**⚠️ Уточнено (BA start-gate Sprint 5, 2026-06-27):** знаменатель = число `Deal`-строк, где `accepted_at IS NOT NULL` (когда-либо дошли до AGREED), для юзера как `giver` ИЛИ `receiver` (включает CANCELLED-после-AGREED и спор-за-Лену — штрафует no-show, это намеренно inclusive). Числитель = `Deal` в `COMPLETED` с участием юзера. **floor 4.0 когда знаменатель < 3.** `User.rating` (`Float`) — денормализованный снимок: пересчёт в T3/T8/T6 одним `UPDATE … SET rating = (подзапрос)` в той же txn — **без второго advisory-lock** (одно атомарное statement; лок T3 держится на `giver_id`).
 Полный polish рейтинга → post-validation; MVP — формула + bio + deal-count на экране выбора.
 **Почему:** completion-rate прозрачна и объяснима простыми словами. Floor 4.0 для новичков предотвращает cold-start-стигму (все одинаковы на 0); число сделок даёт контекст («4.8 (1 сделка)» взвешивается адекватно). Уходит от недоверия к непрозрачному числу.
 **Gate:** `voltagent-biz:ux-researcher`
@@ -172,6 +173,22 @@
 **Решение:** `DELETE /items/{id}` при живом Deal — **по статусу**: `REQUESTED` → авто-decline (как T1c, без штрафа/холда); `AGREED`/`GIVER_CONFIRMED` → cascade-cancel + RELEASE получателю (zero CREDIT, D-22); `DISPUTED` → **блок 423** «спор открыт» (аудит-трейл сохраняется); терминальные (COMPLETED/CANCELLED) → удаление без эффекта на Deal. Sprint 4 — interim-guard (423 на любой живой Deal, закрывает orphaned-HOLD дыру сразу), Sprint 6 — полный cascade.
 **Почему:** старый D-08 («удаление при активном интересе → авто-reject всех + RELEASE») — Interest-эра, ретайрнут. Гибкая политика держит orphaned-HOLD закрытой и защищает контекст спора от потери.
 **Gate:** owner (2026-06-27); BA (атомарность cascade).
+
+---
+
+## Уточнения Sprint 5 start-gate (D-24 … D-25) — `decided`, 2026-06-27
+
+> Источник: HARD RULE #1 start-gate Sprint 5 (`product-manager` + `business-analyst` + `ux-researcher` → все `approve_with_changes`, ноль revise). Это уточнения контракта/гард-предикатов под D-19/D-21, не новая экономика. Полная машина — [architecture/deal-flow.md](architecture/deal-flow.md).
+
+### D-24 · Модератор-роль для admin-resolve (T8) — `decided` (BA-gate, Sprint 5)
+**Решение:** MVP-гард модератора — колонка `User.is_moderator` boolean (`default False`, NOT NULL), выставляется через DB-seed / admin-CLI вручную (нет self-promotion-эндпоинта). JWT роль **не кодирует** — guard читает `is_moderator` из БД на каждом запросе (отзыв роли мгновенен, не ждёт ротации токена). `POST /admin/deals/{id}/resolve` доступен только при `is_moderator=True`, иначе **403** (это не enumeration-вектор — путь и так под auth). Колонка добавляется миграцией Sprint 5.
+**Почему:** именованный auth-scope (D-21) требует, чтобы «модератор» был представлен в данных. DB-флаг — минимальная честная реализация для альфы; JWT-claim добавил бы revocation-лаг. UI-очередь модерации + SLA — Sprint 7 (D-21 «ручная очередь»); Sprint 5 = только backend-эндпоинт + логика двух исходов.
+**Gate:** BA (start-gate Sprint 5).
+
+### D-25 · Чат сделки — доступ и жизненный цикл — `decided` (BA+PM+UX gate, Sprint 5)
+**Решение:** `GET /deals/{id}/chat` (cursor) + `POST /deals/{id}/chat` — guard: `current_user.id ∈ {giver_id, receiver_id}`, иначе **404** (анти-enumeration: deal-id последователен). **Write** разрешён в `AGREED` / `GIVER_CONFIRMED` / `DISPUTED` (чат = аудит-трейл спора), **422** в терминальных (`COMPLETED` / `CANCELLED`). **Read** — во всех статусах (история до purge). `ChatMessageRead` = `{id, sender_id, text, created_at}` — **без edit/delete API** (immutable, evidence-grade). **Persist-before-broadcast** (сообщение в БД → потом WS-fanout). Системные сообщения платформы (seed на AGREED «договоритесь о встрече», статус-переходы) — отдельный признак отправителя (`sender_id = NULL` → system). Purge по D-15 (90 дней после терминала) — воркер Sprint 6+.
+**Почему:** deal-id-enumeration + leak истории чужой сделки = IDOR (зеркалит Sprint-2/3 item-IDOR-фикс). 404-вместо-403 не подтверждает существование сделки. Immutable-чат держит спор-evidence чистым (D-21). Write-в-DISPUTED нужен, чтобы стороны догрузили контекст для модератора.
+**Gate:** BA + PM + UX (start-gate Sprint 5).
 
 ---
 

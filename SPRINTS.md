@@ -23,7 +23,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 | 2  | Items + moderation stub + S3 + feed scaffold          | 🟢 closed | ✅     | ✅       |
 | 3  | Swipe → Interest → HOLD (state machine)               | 🟢 closed | ✅     | ✅       |
 | 4  | Favorites + Accept-gate → Deal (pivot)                | 🟢 closed | ✅     | ✅       |
-| 5  | 🔁 Двухфазный confirm + спор + ratings                 | 🔁 re-scope | —      | —        |
+| 5  | Двухфазный confirm + спор + ratings (pivot)           | 🟢 closed | ✅     | ✅       |
 | 6  | 🔁 Deal-timeout (72ч×2) + cancellation + hygiene       | 🔁 re-scope | —      | —        |
 | 7  | Real neuro-moderation + legal docs (без push)         | ⚪ planned | —      | —        |
 | 8  | Analytics + seed + EAS/OTA + **push (в самый конец)** | ⚪ planned | —      | —        |
@@ -41,7 +41,7 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - **Сделку инициирует получатель** кнопкой «Хочу забрать» → **запрос** (Deal(REQUESTED), без холда, item→PENDING_ACCEPTANCE). **Accept-gate** (owner-выбор 2026-06-27): Маша видит профиль/рейтинг Лены и **принимает** (→AGREED + HOLD + item→RESERVED + чат) либо **отклоняет без штрафа**. «Отдающий выбирает из N» (ChooseReceiver) удаляется.
 - **Закрытие — двойное последовательное** подтверждение: Маша «Я отдала» → Лена «Я забрала». Защита от no-show: accept-gate (для Маши) + **72ч авто-зачёт в пользу Маши** + **кнопка «проблема» (спор → ручная модерация)** у каждой стороны.
 
-**Статус:** все решения залочены (R1–R8 + R-new — см. «Открытые решения» ниже, все ✅). **Sprint 4 построен и 🟢 закрыт 2026-06-27** (оба sign-off'а); Sprint 5–6 переписаны под пивот и ждут старт-гейта.
+**Статус:** все решения залочены (R1–R8 + R-new — см. «Открытые решения» ниже, все ✅). **Sprint 4 и Sprint 5 построены и 🟢 закрыты 2026-06-27** (оба sign-off'а у каждого; S5 = двухфазное подтверждение + спор + рейтинги + чат сделки). Sprint 6 переписан под пивот и ждёт старт-гейта.
 
 **Re-scope (кратко):** Sprint 4 → Favorites + Request/Accept + Deal (удалить ChooseReceiver/choose/mass-release; добавить `/items/{id}/request` + `/deals/{id}/accept` + `/decline` + `PENDING_ACCEPTANCE`; правка Sprint-3: `swipes.py`, `interest_service.py`, mobile-дек, header баланса). Sprint 5 → двухфазный confirm + DISPUTED + очередь модерации + авто-зачёт-воркер. Sprint 6 → `deal_timeout` (accept-окно + 72ч ×2) + заморозка таймеров на DISPUTED.
 
@@ -204,6 +204,16 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 
 > Re-scope (D-19/D-21/D-13). Заменяет single-party D-12. Полная машина — deal-flow.md (T2/T3/T7/T8).
 
+**🟡 Start gate (HARD RULE #1) — APPROVED to build (2026-06-27).** `product-manager` + `business-analyst` + `ux-researcher` → все три `approve_with_changes`, **ноль `revise`, ноль концептуальных блокеров**; ни одно залоченное решение (accept-окно 6ч, T6-нейтрально, T5 −0.05, штраф-фрод −1.0) не переоткрыто. «Major»-находки = уточнения контракта/гард-предикатов, **зафиксированы в код-план до старта:**
+- **Чат-доступ (D-25):** `GET/POST /deals/{id}/chat` guard `current_user ∈ {giver,receiver}` иначе **404**; write в AGREED/GIVER_CONFIRMED/DISPUTED, **422** в COMPLETED/CANCELLED; read во всех статусах; `ChatMessageRead`={id,sender_id,text,created_at}, immutable (no edit/delete); persist-before-broadcast; системное seed-сообщение на AGREED.
+- **T3 атомарность (BA-major):** advisory-lock на **`giver_id`** (CREDIT Маше, зеркалит accept); рейтинг Лены — одиночный `UPDATE…SET rating=(подзапрос)`, без второго лока (D-13 уточнён).
+- **Dispute actor-guard (BA-major):** `current_user ∈ {giver,receiver}` иначе **404**; именованные тесты `third_party_dispute_404`, `giver_cancel_after_giver_confirmed_422`.
+- **Рейтинг D-13 (BA-major):** знаменатель = `Deal` с `accepted_at IS NOT NULL` (giver|receiver); числитель = COMPLETED; floor 4.0 при <3.
+- **Модератор-роль (D-24):** `User.is_moderator` bool (миграция S5); guard `/admin/deals/{id}/resolve` → 403; тест `non_moderator_resolve_403`.
+- **GET /deals (BA-minor):** DealRead расширить (`giver_confirmed_at, disputed_at, item_title, item_photo_url`) + `?status_filter=active|all` (default active).
+- **Cross-path дедуп без S6-воркера (BA-major):** тест предвставляет `credit:deal:{id}` (симуляция committed T6) → T8-giver → **0 новых CREDIT** + COMPLETED.
+- **UX → impeccable-фаза (HARD RULE #3, 4 major):** GIVER_CONFIRMED info-banner Маше + спокойный таймер (timer только <24ч); dispute-confirmation shim перед T7 (ставка −1.0, «Есть проблема» = ghost, не co-equal); чат empty/DISPUTED/COMPLETED/CANCELLED states + системные сообщения; My Deals как сегмент внутри «Избранного» с чипом «Твой ход»; held-tooltip под Deal-семантику (старые Interest-«если не выберут» удалить). UX-спека: `docs/ux/sprint-5-deal-confirm.md` (создаётся в impeccable-фазе). T5/T6 microcopy register фиксируется здесь, применяется воркерами в Sprint 6.
+
 **Goal.** Двойное последовательное подтверждение (Маша «отдала» → Лена «забрала»); DISPUTED + ручная модерация с **именованным** выходом; рейтинги под новую семантику; чат сделки; возврат held на UI.
 
 **Scope**
@@ -225,9 +235,15 @@ Sprint 1 — лазерный фокус на **ядре ликвидности*
 - E2E: upload→accept→giver-confirm→receiver-confirm → CREDIT/HANDED_OVER/рейтинги, журнал нетит в ноль.
 - **tester + security-reviewer sign-off** (idempotency T3 vs T6 same-key; per-transition actor-guard; dispute-выход auth; T2-zero-journal).
 
-**Tests:** T2 zero-journal; T3 idempotent/concurrent → 1 CREDIT; receiver-before-giver 422; giver-cant-cancel-after-confirm; dispute freezes timers; T8 оба выхода idempotent (+ cross-path CREDIT-дедуп T6↔T8); per-transition actor-guard (receiver≠`/accept`, giver≠`/receiver-confirm`); held-recompute; рейтинг floor/denominator; чат idempotent/cursor.
+**Tests:** T2 zero-journal; T2 `giver_confirm_no_revert` (idempotent, stays GIVER_CONFIRMED — нет giver-cancel-пути в S5, явный `giver_cancel_after_giver_confirmed_422` едет в Sprint 6 вместе с cancel-эндпоинтом); T3 idempotent/concurrent → 1 CREDIT; receiver-before-giver 422; dispute freezes timers; T8 оба выхода idempotent + **cross-path CREDIT-дедуп через предвставленный `credit:deal:{id}`** (симуляция committed T6 без S6-воркера → 0 новых CREDIT + COMPLETED); per-transition actor-guard (receiver≠`/accept`, giver≠`/receiver-confirm`); `third_party_dispute_404`; `third_party_chat_read_404`; `non_moderator_resolve_403`; fraud→ban→`request 403`; held-recompute (accept→{available,held}, complete→held=0); рейтинг floor(<3)/denominator(`accepted_at IS NOT NULL`); чат seed/cursor/immutable/terminal-422.
 
 **Skills:** `engineering-skills:senior-backend` · `:tdd-guide` · `:senior-frontend` · `mobile-design` · `impeccable:impeccable` · `:senior-security` · `:code-reviewer`
+
+**✅ Closed 2026-06-27.** Оба обязательных sign-off'а получены (HARD RULE #1):
+- `tester` → **APPROVE** «sprint can be closed»: backend `ruff · mypy (68) · pytest 96/96` зелёные против реального Postgres+Valkey; миграция `f1a2b3c4d5e6` (chat_messages + user is_moderator/rating_penalty/banned_until) round-trip на scratch-БД; mobile `tsc · eslint (65)` зелёные; Sprint 1-4 регрессия зелёная (recompute-on-accept и `ActiveUser` на `/request` не сломали прошлые петли). 27 новых тестов покрывают T2 zero-journal, T3 single-CREDIT/idempotent/concurrent, receiver-before-giver 422, dispute actor-guard, T8 оба исхода + non-moderator 403 + invalid-outcome 422, cross-path CREDIT-дедуп, fraud→ban→request 403, chat seed/third-party-404/terminal-422, рейтинг floor + ratio-at-3 (3.33), held. 6 adversarial-проб (third-party chat write→404, stranger giver-confirm→404, penalty persists, resolve-replay→1 RELEASE, conflicting-resolve→409 no-mint, banned giver заблокирован и на accept) — все защищены.
+- `security-reviewer` → **security approve**: 0 CRITICAL · 0 HIGH. Все 9 поверхностей PASS — per-transition IDOR-guard'ы (404 не-участнику, 403 не-модератору), модератор DB-read без self-promotion, чат-scoping (404/422/immutable), ledger-идемпотентность (shared `credit:deal:{id}` → no double-credit, distinct `release:…:dispute`, no mint-without-hold, no cross-outcome flip), fraud-ban энфорсится на request+accept, рейтинг race-safe (row-lock + READ COMMITTED), PD-изоляция (per-user WS fanout, no PD logging), no secrets, mobile clean (URLSearchParams, no token leak). 2 LOW (не блокеры) → backlog Sprint 6.
+
+> **Перенос в Sprint 6** (non-blocking, из closure-gate): **L1** — rate-limit на `POST /deals/{id}/chat` (Valkey sliding-window `enforce_chat`, анти-spam/DoS; `/request` уже лимитирован, chat-send нет); **L2** — отдельный `PublicUserRead` без `phone` когда появится counterparty-profile-эндпоинт (сейчас `UserRead.phone` отдаётся только себе на `/users/me`, не утечка); **док-нота** — задокументировать в D-22, что temp-ban гейтит request/accept, но НЕ in-flight confirm/dispute (сознательно, чтобы не застрять контрагент). Карты-долг: tab-badge «Твой ход» на «Избранное» (живой счётчик) — отложен, не блокер.
 
 ---
 

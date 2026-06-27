@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, String
+from sqlalchemy import Boolean, DateTime, Float, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -17,8 +17,21 @@ class User(Base, IdCreatedMixin):
     phone: Mapped[str] = mapped_column(String(20), unique=True, index=True)
     name: Mapped[str | None] = mapped_column(String(120))
     avatar_url: Mapped[str | None] = mapped_column(String(500))
-    # Reliability rating (D-13). MVP starts neutral-high; updated on deal completion.
+    # Reliability shown to a giver at the accept-gate (D-13). MVP composition:
+    #   rating = clamp(base_ratio − rating_penalty, 1.0, 5.0)
+    # base_ratio = completed/denominator×5 (denominator = deals reaching AGREED), floor 4.0
+    # for <3 such deals. rating_penalty is the running sum of D-22 discrete penalties
+    # (fraud −1.0, cancel −0.1/−0.05) so a recompute on completion never erases a penalty.
     rating: Mapped[float] = mapped_column(Float, default=5.0, server_default="5.0", nullable=False)
+    rating_penalty: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=False
+    )
+    # Temp-ban from request/accept after a confirmed-fraud dispute (D-22). NULL = not banned.
+    banned_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Moderator flag for /admin/* (D-24). Set out-of-band (seed/CLI); never self-served.
+    is_moderator: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     city: Mapped[str | None] = mapped_column(String(80))
     district: Mapped[str | None] = mapped_column(String(120))
     lat: Mapped[float | None] = mapped_column(Float)

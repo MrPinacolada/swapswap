@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     # Economy (D-01: signup bonus = 9, ×3 scale)
     signup_bonus_points: int = 9
 
+    # Deal disputes (D-22: confirmed fraud → rating penalty + temp-ban; magnitudes owner-locked,
+    # ban window tunable). The penalty feeds User.rating_penalty; rating recomputes around it.
+    fraud_rating_penalty: float = 1.0
+    fraud_ban_days: int = 30
+
     # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests)
     storage_backend: str = "memory"  # "s3" | "memory"
     s3_endpoint: str = "http://localhost:9000"
