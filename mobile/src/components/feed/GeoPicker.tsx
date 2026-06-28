@@ -2,10 +2,11 @@ import {
   BottomSheetBackdrop,
   BottomSheetModal,
   BottomSheetScrollView,
+  TouchableOpacity,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getCities } from '../../api/geo';
@@ -72,10 +73,18 @@ export const GeoPicker = forwardRef<BottomSheetModal, Props>(function GeoPicker(
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.lg }]}
       >
         {cities.map((c) => (
-          <Pressable key={c} style={styles.row} onPress={() => pick(c)} disabled={busy != null}>
+          // gorhom touchable (not RN Pressable): taps inside BottomSheetScrollView are
+          // otherwise swallowed by the sheet's gesture handler on Android → "не реагирует".
+          <TouchableOpacity
+            key={c}
+            style={styles.row}
+            onPress={() => pick(c)}
+            disabled={busy != null}
+            accessibilityRole="button"
+          >
             <Text style={styles.rowText}>{c}</Text>
             {busy === c ? <ActivityIndicator color={color.primary} /> : null}
-          </Pressable>
+          </TouchableOpacity>
         ))}
       </BottomSheetScrollView>
     </BottomSheetModal>

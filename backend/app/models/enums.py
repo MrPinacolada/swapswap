@@ -49,11 +49,23 @@ class ItemStatus(enum.StrEnum):
 
 
 class ItemCondition(enum.StrEnum):
-    """Set by the moderation provider; moves the price (D-02)."""
+    """Freshness axis; moves the price (D-02). User-declares at upload, the neuro-sanitizer
+    verifies (B-05). Order best→worst: NEW > LIKE_NEW > GOOD > FAIR (see CONDITION_RANK)."""
 
     NEW = "NEW"
+    LIKE_NEW = "LIKE_NEW"  # B-05: надевали пару раз, износа нет
     GOOD = "GOOD"
     FAIR = "FAIR"
+
+
+# B-05: freshness rank (higher = better) for the user-declared vs neuro-assessed gap check.
+# Overstatement = declared rank − neuro rank; ≥2 → material conflict → downgrade (D-02 amendment).
+CONDITION_RANK: dict[ItemCondition, int] = {
+    ItemCondition.NEW: 3,
+    ItemCondition.LIKE_NEW: 2,
+    ItemCondition.GOOD: 1,
+    ItemCondition.FAIR: 0,
+}
 
 
 class DealStatus(enum.StrEnum):

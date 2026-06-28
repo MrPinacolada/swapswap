@@ -66,6 +66,7 @@ async def moderation_queue(
             title=v.title,
             category_id=v.category_id,
             photos=[storage.url(k) for k in v.photos],
+            declared_condition=v.declared_condition,
             confidence_category=v.confidence_category,
             confidence_condition=v.confidence_condition,
             moderation_meta=v.moderation_meta,

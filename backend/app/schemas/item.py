@@ -18,11 +18,14 @@ class ItemRead(BaseModel):
     owner_id: int
     type: ItemType
     category_id: int
-    condition: ItemCondition | None
+    condition: ItemCondition | None  # B-05: effective (priced) condition
     price_points: int | None
     photos: list[str]  # presigned URLs in API responses (keys in the DB)
     title: str
     description: str | None
+    # B-05: neuro defect tags + optional user note (shown to the receiver, descriptive only).
+    defect_flags: list[str] | None = None
+    condition_note: str | None = None
     status: ItemStatus
     rejected_reason: str | None
     district: str | None
@@ -37,6 +40,9 @@ class FeedItemRead(BaseModel):
     photos: list[str]  # presigned URLs (card uses photos[0])
     price_points: int
     condition: ItemCondition | None
+    # B-05: defect tags + note help the receiver decide before a personal pickup (UX-4).
+    defect_flags: list[str] = []
+    condition_note: str | None = None
     distance_bucket: str  # "own" | "neighbor"
     category_name: str
 
@@ -58,6 +64,7 @@ class ModerationQueueItem(BaseModel):
     title: str
     category_id: int
     photos: list[str]  # presigned URLs
+    declared_condition: ItemCondition | None  # B-05: what the user claimed (moderator context)
     confidence_category: float | None
     confidence_condition: float | None
     moderation_meta: dict[str, Any] | None

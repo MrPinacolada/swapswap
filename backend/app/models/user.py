@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, String
+from sqlalchemy import Boolean, DateTime, Float, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -18,6 +18,9 @@ class User(Base, IdCreatedMixin):
     phone: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     name: Mapped[str | None] = mapped_column(String(120))
     avatar_url: Mapped[str | None] = mapped_column(String(500))
+    # B-04: free-text «о себе», public to deal participants. Capped 120 (UX + 152-ФЗ minimization,
+    # ст.5 ч.1 п.5); column headroom 160. Cleared immediately on account deletion (legal req).
+    bio: Mapped[str | None] = mapped_column(String(160))
     # Reliability shown to a giver at the accept-gate (D-13). MVP composition:
     #   rating = clamp(base_ratio − rating_penalty, 1.0, 5.0)
     # base_ratio = completed/denominator×5 (denominator = deals reaching AGREED), floor 4.0
@@ -46,6 +49,16 @@ class User(Base, IdCreatedMixin):
     trans_border_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Geo (ст.9) consent gates writing precise GPS (lat/lon) to the profile (B-08). Manual
+    # district (D-17 geo-denied fallback) is allowed without it — it's the alternative to GPS.
+    geo_consent: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     # Account deletion (ст.21, D-33): soft-delete marker. Set by DELETE /users/me; the
     # phone-pseudonymization worker anchors its 30d clock here. Auth is blocked while set.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    # Refresh-token family version (B-07). Bumped on detected refresh-token reuse (theft) → every
+    # outstanding refresh for this user fails its `tv` check → forced re-login. Stateless revoke.
+    token_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )

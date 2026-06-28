@@ -21,7 +21,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import enforce_request
 from app.models.category import Category
-from app.models.enums import DealStatus, ItemStatus
+from app.models.enums import DealStatus, ItemCondition, ItemStatus
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
@@ -75,6 +75,16 @@ def _validate_description(description: str | None) -> str | None:
     return cleaned or None
 
 
+def _validate_condition_note(note: str | None) -> str | None:
+    """B-05: optional «что стоит знать» about the condition. ≤80 (UX + minimization)."""
+    if note is None:
+        return None
+    cleaned = note.strip()
+    if len(cleaned) > 80:
+        raise AppError("condition_note_too_long", "Заметка о состоянии: до 80 символов.", 422)
+    return cleaned or None
+
+
 def _require_trans_border_consent(user: User) -> None:
     """Upload/resubmit send the photo to a FOREIGN moderation provider (Gemini, ст.12). With-
     out trans-border consent (D-28/D-29) the photo must not leave РФ → 422 until granted."""
@@ -95,7 +105,9 @@ async def create_item(
     photos: Annotated[list[UploadFile], File()],
     category_id: Annotated[int, Form()],
     title: Annotated[str, Form()],
+    declared_condition: Annotated[ItemCondition, Form()],
     description: Annotated[str | None, Form()] = None,
+    condition_note: Annotated[str | None, Form()] = None,
 ) -> ItemRead:
     _require_trans_border_consent(user)
     # Geo is derived from the owner's verified location, never client-supplied (geo-tamper
@@ -107,6 +119,8 @@ async def create_item(
         category_id=category_id,
         title=_validate_title(title),
         description=_validate_description(description),
+        declared_condition=declared_condition,  # B-05: user-declared, neuro verifies
+        condition_note=_validate_condition_note(condition_note),
         photos_raw=raws,
         district=None,
         lat=None,
@@ -219,6 +233,8 @@ async def feed(
             photos=[storage.url(item.photos[0])] if item.photos else [],
             price_points=item.price_points or 0,
             condition=item.condition,
+            defect_flags=item.defect_flags or [],
+            condition_note=item.condition_note,
             distance_bucket=distance_bucket(user.district, item.district),
             category_name=category_name,
         )

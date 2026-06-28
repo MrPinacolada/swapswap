@@ -90,7 +90,7 @@ async def test_create_item_pending_and_enqueued(
     r = await api.post(
         "/items",
         files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Вязаная кофта"},
+        data={"category_id": str(cid), "title": "Вязаная кофта", "declared_condition": "GOOD"},
         headers=_auth(uid),
     )
     assert r.status_code == 201, r.text
@@ -115,7 +115,10 @@ async def test_create_rejects_too_many_photos(
     cid = await _category(sm)
     files = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(6)]
     r = await api.post(
-        "/items", files=files, data={"category_id": str(cid), "title": "Х"}, headers=_auth(uid)
+        "/items",
+        files=files,
+        data={"category_id": str(cid), "title": "Х", "declared_condition": "GOOD"},
+        headers=_auth(uid),
     )
     assert r.status_code == 422 and r.json()["error"] == "invalid_photos"
 
@@ -128,7 +131,7 @@ async def test_create_rejects_non_image(
     r = await api.post(
         "/items",
         files=[("photos", ("a.jpg", b"definitely not an image", "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Х"},
+        data={"category_id": str(cid), "title": "Х", "declared_condition": "GOOD"},
         headers=_auth(uid),
     )
     assert r.status_code == 422 and r.json()["error"] == "invalid_image"
@@ -231,7 +234,12 @@ async def test_create_rejects_long_description(
     r = await api.post(
         "/items",
         files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Кофта", "description": "я" * 2001},
+        data={
+            "category_id": str(cid),
+            "title": "Кофта",
+            "description": "я" * 2001,
+            "declared_condition": "GOOD",
+        },
         headers=_auth(uid),
     )
     assert r.status_code == 422 and r.json()["error"] == "description_too_long"

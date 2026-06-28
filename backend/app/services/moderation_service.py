@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import ItemCondition, ItemStatus
+from app.models.enums import CONDITION_RANK, ItemCondition, ItemStatus
 from app.models.item import Item
 from app.services import analytics
 from app.services.moderation import (
@@ -34,6 +34,24 @@ from app.services.moderation import (
 )
 from app.services.pricing import compute_price_points
 from app.ws.manager import manager
+
+# B-05: a user-declared condition more than one rank above the neuro assessment is a material
+# overstatement → price at the neuro level (tolerant policy, owner-locked). ≤1 rank → honor the
+# declaration (photo lighting reads a level worse; we don't punish plausible estimation error).
+_MATERIAL_GAP = 2
+
+
+def _resolve_effective_condition(
+    declared: ItemCondition | None, neuro: ItemCondition
+) -> tuple[ItemCondition, str | None]:
+    """(effective_condition, conflict). `effective` prices the item (D-02). conflict is None /
+    "minor" (1-rank over, declared kept) / "downgraded" (≥2-rank over → neuro priced)."""
+    if declared is None:  # legacy / no declaration → neuro is authoritative
+        return neuro, None
+    gap = CONDITION_RANK[declared] - CONDITION_RANK[neuro]
+    if gap >= _MATERIAL_GAP:
+        return neuro, "downgraded"
+    return declared, ("minor" if gap == 1 else None)
 
 
 def _needs_review(result: ModerationResult, threshold: float) -> bool:
@@ -69,10 +87,16 @@ async def process_item_moderation(
         item = await session.get(Item, item_id)
         if item is None or item.status != ItemStatus.PENDING:
             return
-        category_id, photo_keys, owner_id = item.category_id, list(item.photos), item.owner_id
+        category_id = item.category_id
+        photo_keys = list(item.photos)
+        owner_id = item.owner_id
+        declared = item.declared_condition
 
     result = await provider.moderate(
-        item_id=item_id, category_id=category_id, photo_keys=photo_keys
+        item_id=item_id,
+        category_id=category_id,
+        declared_condition=declared,
+        photo_keys=photo_keys,
     )
 
     payload: dict[str, Any] | None = None
@@ -81,12 +105,14 @@ async def process_item_moderation(
         if item is None or item.status != ItemStatus.PENDING:
             return  # raced / already processed
         item.moderation_meta = _audit_meta(result)
+        item.defect_flags = result.flags or None  # B-05: descriptive defect tags for the card
         if not result.approved:
             item.status = ItemStatus.REJECTED
             reason = REASON_TEXT.get(result.reason) if result.reason else None
             item.rejected_reason = reason or "Не прошла проверку."
         elif result.condition is None or _needs_review(result, threshold):
             # Low confidence (esp. condition → price, D-02) or provider-flagged → manual queue.
+            # A material conflict at low neuro confidence lands here too (no shaky auto-downgrade).
             item.status = ItemStatus.NEEDS_REVIEW
         else:
             category = await session.get(Category, result.category_id or item.category_id)
@@ -94,11 +120,23 @@ async def process_item_moderation(
                 item.status = ItemStatus.REJECTED
                 item.rejected_reason = "Не прошла проверку."
             else:
-                item.category_id = category.id
-                item.condition = result.condition
-                item.price_points = compute_price_points(
-                    category.base_price_points, result.condition
+                # B-05: effective condition = user-declared, unless the neuro-sanitizer caught a
+                # material (≥2-rank) overstatement → downgrade to neuro. Snapshot price from it.
+                effective, conflict = _resolve_effective_condition(
+                    item.declared_condition, result.condition
                 )
+                item.category_id = category.id
+                item.condition = effective
+                item.price_points = compute_price_points(category.base_price_points, effective)
+                item.moderation_meta = {
+                    **(item.moderation_meta or {}),
+                    "declared_condition": (
+                        item.declared_condition.value if item.declared_condition else None
+                    ),
+                    "neuro_condition": result.condition.value,
+                    "effective_condition": effective.value,
+                    "condition_conflict": conflict,
+                }
                 item.status = ItemStatus.ACTIVE
         analytics.emit(session, f"item_moderated:{item.status.value}", item_id=item.id)
         payload = _moderated_payload(item)
@@ -133,6 +171,7 @@ class QueueItemView:
     title: str
     category_id: int
     photos: list[str]  # S3 keys; the router maps to presigned URLs
+    declared_condition: ItemCondition | None  # B-05: what the user claimed (moderator context)
     confidence_category: float | None
     confidence_condition: float | None
     moderation_meta: dict[str, Any] | None
@@ -162,6 +201,7 @@ async def list_review_queue(
                 title=it.title,
                 category_id=it.category_id,
                 photos=list(it.photos),
+                declared_condition=it.declared_condition,
                 confidence_category=_meta_float(meta, "confidence_category"),
                 confidence_condition=_meta_float(meta, "confidence_condition"),
                 moderation_meta=it.moderation_meta,

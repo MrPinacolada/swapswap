@@ -3,9 +3,29 @@ import { color } from '../theme';
 import type { ItemCondition, ItemStatus } from '../types/item';
 
 export const conditionLabel: Record<ItemCondition, string> = {
-  NEW: 'почти новое',
+  NEW: 'новое',
+  LIKE_NEW: 'почти новое',
   GOOD: 'хорошее',
   FAIR: 'поношенное',
+};
+
+/** B-05: the upload-screen condition picker — title + always-visible criterion (UX-1). */
+export const conditionOptions: readonly { value: ItemCondition; title: string; hint: string }[] = [
+  { value: 'NEW', title: 'Новое', hint: 'Не надевали, с бирками или без' },
+  { value: 'LIKE_NEW', title: 'Почти новое', hint: 'Надевали пару раз, без следов носки' },
+  { value: 'GOOD', title: 'Хорошее', hint: 'Ношеное, опрятное, без дефектов' },
+  { value: 'FAIR', title: 'Поношенное', hint: 'Есть следы: катышки, потёртости, выцветание' },
+];
+
+/** B-05: neuro defect tags → receiver-facing labels (factual, no judgement). */
+export const defectLabel: Record<string, string> = {
+  stain: 'есть пятно',
+  pilling: 'катышки',
+  tear: 'есть дырка',
+  zipper_button: 'молния / пуговицы',
+  stretched: 'растянуто',
+  pet_smell: 'след питомца',
+  discoloration: 'выцвело',
 };
 
 export interface ChipStyle {
@@ -36,7 +56,9 @@ export function statusChip(status: ItemStatus): ChipStyle {
 export function pointsRevealCopy(condition: ItemCondition, points: number): string {
   switch (condition) {
     case 'NEW':
-      return `Вещь почти новая, поэтому +${points} баллов. Их ты получишь, как только вещь заберут.`;
+      return `Вещь новая, поэтому +${points} баллов. Их ты получишь, как только вещь заберут.`;
+    case 'LIKE_NEW':
+      return `Вещь почти новая, поэтому +${points} баллов. Их ты получишь, когда вещь заберут.`;
     case 'GOOD':
       return `Вещь в хорошем состоянии, поэтому +${points} баллов. Их ты получишь, когда вещь заберут.`;
     case 'FAIR':
@@ -46,7 +68,8 @@ export function pointsRevealCopy(condition: ItemCondition, points: number): stri
 
 /** Leading clause for the celebratory "+N" reveal block (number rendered separately, big). */
 export const revealLead: Record<ItemCondition, string> = {
-  NEW: 'Почти новая — получишь, когда вещь заберут',
+  NEW: 'Новая — получишь, когда вещь заберут',
+  LIKE_NEW: 'Почти новая — получишь, когда вещь заберут',
   GOOD: 'В хорошем состоянии — получишь, когда вещь заберут',
   FAIR: 'Поношенная, но в дело — получишь, когда заберут',
 };

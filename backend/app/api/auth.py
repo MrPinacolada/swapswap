@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
-from app.api.deps import SessionmakerDep
+from app.api.deps import RedisDep, SessionmakerDep
 from app.core.config import get_settings
-from app.core.errors import AppError
+from app.core.ratelimit import Window, enforce
 from app.core.redis import redis
 from app.core.security import create_access_token, create_refresh_token
-from app.schemas.auth import ConsentPayload, RequestCodeIn, RequestCodeOut, TokenOut, VerifyIn
-from app.services import auth_service, legal_service
-from app.services.auth_service import ConsentCapture
+from app.schemas.auth import (
+    RefreshIn,
+    RefreshOut,
+    RequestCodeIn,
+    RequestCodeOut,
+    TokenOut,
+    VerifyIn,
+)
+from app.services import auth_service
 from app.services.sms_service import DevSmsProvider, SmsProvider, SmsService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -33,47 +39,41 @@ async def request_code(body: RequestCodeIn) -> RequestCodeOut:
     return RequestCodeOut(resend_in=resend_in, dev_code=code if _settings.sms_dev_mode else None)
 
 
-def _enforce_consent(consent: ConsentPayload) -> ConsentCapture:
-    """Validate the 152-ФЗ consent (D-28). Required-to-register: phone_pd + age18 + tos.
-    geo_pd / trans_border are separable (may be false). Version must match (re-consent on
-    bump). 422 with a specific error code on each failure."""
-    if consent.version != _settings.consent_version:
-        raise AppError(
-            "consent_version_mismatch",
-            "Обновите приложение, чтобы принять актуальные условия.",
-            422,
-        )
-    if not consent.phone_pd:
-        raise AppError("consent_required", "Нужно согласие на обработку персональных данных.", 422)
-    if not consent.age18:
-        raise AppError("age_required", "Приложение доступно с 18 лет.", 422)
-    if not consent.tos:
-        raise AppError("tos_required", "Нужно принять условия использования.", 422)
-    return ConsentCapture(
-        version=consent.version,
-        phone_pd=consent.phone_pd,
-        geo_pd=consent.geo_pd,
-        trans_border=consent.trans_border,
-        age18=consent.age18,
-        tos=consent.tos,
-        platform=consent.platform,
-        doc_hash_pp=legal_service.document_hash("privacy"),
-        doc_hash_tos=legal_service.document_hash("tos"),
-    )
-
-
 @router.post("/verify", response_model=TokenOut)
 async def verify(body: VerifyIn, sm: SessionmakerDep) -> TokenOut:
-    capture = _enforce_consent(body.consent)
+    # Authenticate first; 152-ФЗ consent is captured post-login (B-08) via POST /users/me/consent.
     await _sms.verify_code(body.phone, body.code)
-    user_id, is_new = await auth_service.get_or_create_user(
+    user_id, is_new, consent_required = await auth_service.get_or_create_user(
         sm,
         body.phone,
         signup_bonus=_settings.signup_bonus_points,
-        consent=capture,
+        consent_version=_settings.consent_version,
     )
+    token_version = await auth_service.get_token_version(sm, user_id)
     return TokenOut(
         access_token=create_access_token(user_id),
-        refresh_token=create_refresh_token(user_id),
+        refresh_token=create_refresh_token(user_id, token_version=token_version),
         is_new_user=is_new,
+        consent_required=consent_required,
     )
+
+
+@router.post("/refresh", response_model=RefreshOut)
+async def refresh(
+    body: RefreshIn, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> RefreshOut:
+    """B-07: redeem a refresh token for a new access (+ rotated refresh). Per-IP rate-limited
+    (DoS / secret brute-force). Reuse of a rotated token revokes the family (401 token_reuse)."""
+    ip = request.client.host if request.client else "unknown"
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:refresh:ip:{ip}",
+                _settings.auth_refresh_ip_per_window,
+                _settings.auth_refresh_ip_window_sec,
+            )
+        ],
+    )
+    access, new_refresh = await auth_service.rotate_refresh(sm, redis, body.refresh_token)
+    return RefreshOut(access_token=access, refresh_token=new_refresh)

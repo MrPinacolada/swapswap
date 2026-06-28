@@ -40,10 +40,19 @@ class Item(Base, IdCreatedMixin):
     category_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("categories.id"), index=True, nullable=False
     )
-    # condition + price are set by moderation (NULL while PENDING).
+    # condition + price are the EFFECTIVE (priced) values, set by moderation (NULL while PENDING).
     condition: Mapped[ItemCondition | None] = mapped_column(
         Enum(ItemCondition, name="item_condition")
     )
+    # B-05: what the user claimed at upload (immutable). The neuro-sanitizer verifies it; on a
+    # material overstatement (rank gap ≥2) the effective `condition` is downgraded to neuro's.
+    declared_condition: Mapped[ItemCondition | None] = mapped_column(
+        Enum(ItemCondition, name="item_condition")
+    )
+    # B-05: optional free-text «что стоит знать» about the condition (≤80), shown to the receiver.
+    condition_note: Mapped[str | None] = mapped_column(String(80))
+    # B-05: neuro-detected defect tags (stains/pilling/...), a descriptive axis (NOT a price input).
+    defect_flags: Mapped[list[str] | None] = mapped_column(ARRAY(String))
     price_points: Mapped[int | None] = mapped_column(Integer)
     photos: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False)
     title: Mapped[str] = mapped_column(String(120), nullable=False)

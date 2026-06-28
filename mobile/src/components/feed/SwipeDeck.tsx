@@ -1,7 +1,18 @@
+/* eslint-disable react-hooks/immutability -- Reanimated shared values (tx/ty) are mutated inside
+   worklets by design; the React-Compiler immutability rule can't model the UI-thread mutation. */
 import * as Haptics from 'expo-haptics';
-import { useCallback, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Swiper, type SwiperCardRefType } from 'rn-swiper-list';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  interpolate,
+  ReduceMotion,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { color, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -18,125 +29,171 @@ interface Props {
   onNeedMore?: () => void;
 }
 
+const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
+const FLING_MS = 230;
+
+interface CardHandle {
+  fling: (dir: Direction) => void;
+}
+
 /**
- * Tinder-style deck on `rn-swiper-list` (Reanimated + gesture-handler → the whole gesture runs
- * on the UI thread, so fast swipes don't flicker). The ✕/✓ buttons drive the same ref methods;
- * an unaffordable «беру» swipes then springs back via `swipeBack()` + surfaces the sheet.
+ * One card. Rendered for BOTH the active (top, swipable) and the next (behind, peeking) slot —
+ * keyed by `item.id` in the parent, so when a card moves from behind to active React reuses the
+ * SAME instance: no remount, no <Image> reload, no flicker. Reanimated + gesture-handler drive
+ * the drag on the UI thread; the parent advances the cursor on `onSwiped`.
  */
+const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped: (d: Direction) => void }>(
+  function Card({ item, active, onSwiped }, ref) {
+    const { width } = useWindowDimensions();
+    const tx = useSharedValue(0);
+    const ty = useSharedValue(0);
+    const offX = width * 1.4; // how far off-screen a committed card flies
+    const threshold = width * 0.25;
+
+    // Button path (✕/✓): set from JS, commit when the fling finishes.
+    const fling = useCallback(
+      (dir: Direction) => {
+        tx.value = withTiming(
+          dir === 'take' ? offX : -offX,
+          { duration: FLING_MS, reduceMotion: ReduceMotion.System },
+          (finished) => {
+            if (finished) runOnJS(onSwiped)(dir);
+          },
+        );
+      },
+      [tx, offX, onSwiped],
+    );
+    useImperativeHandle(ref, () => ({ fling }), [fling]);
+
+    const pan = Gesture.Pan()
+      .enabled(active)
+      .onUpdate((e) => {
+        tx.value = e.translationX;
+        ty.value = e.translationY;
+      })
+      .onEnd((e) => {
+        const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
+        if (past) {
+          const dir: Direction = e.translationX > 0 ? 'take' : 'skip';
+          tx.value = withTiming(
+            dir === 'take' ? offX : -offX,
+            { duration: FLING_MS, reduceMotion: ReduceMotion.System },
+            (finished) => {
+              if (finished) runOnJS(onSwiped)(dir);
+            },
+          );
+        } else {
+          tx.value = withSpring(0, SPRING);
+          ty.value = withSpring(0, SPRING);
+        }
+      });
+
+    const cardStyle = useAnimatedStyle(
+      () => ({
+        transform: [
+          { translateX: tx.value },
+          { translateY: ty.value },
+          { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
+          { scale: withSpring(active ? 1 : 0.96, SPRING) }, // peek → grow when it becomes active
+        ],
+      }),
+      [active, width],
+    );
+    const takeOpacity = useAnimatedStyle(() => ({
+      opacity: active ? interpolate(tx.value, [0, threshold], [0, 1], 'clamp') : 0,
+    }));
+    const skipOpacity = useAnimatedStyle(() => ({
+      opacity: active ? interpolate(tx.value, [-threshold, 0], [1, 0], 'clamp') : 0,
+    }));
+
+    return (
+      <GestureDetector gesture={pan}>
+        <Animated.View
+          style={[styles.cardSlot, cardStyle]}
+          pointerEvents={active ? 'auto' : 'none'}
+        >
+          <SwipeCard item={item} />
+          <Animated.View style={[styles.overlay, styles.overlayLeft, takeOpacity]} pointerEvents="none">
+            <View style={[styles.badge, styles.take]}>
+              <Text style={[styles.badgeText, styles.takeText]}>СОХРАНИТЬ</Text>
+            </View>
+          </Animated.View>
+          <Animated.View style={[styles.overlay, styles.overlayRight, skipOpacity]} pointerEvents="none">
+            <View style={[styles.badge, styles.skip]}>
+              <Text style={[styles.badgeText, styles.skipText]}>МИМО</Text>
+            </View>
+          </Animated.View>
+        </Animated.View>
+      </GestureDetector>
+    );
+  },
+);
+
+/** Tinder-style deck: active card on top, next card statically behind (same component, id-keyed). */
 export function SwipeDeck({ items, onSwipe, onNeedMore }: Props) {
-  const ref = useRef<SwiperCardRefType>(null);
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  const [done, setDone] = useState(false);
-  const [doneAtLength, setDoneAtLength] = useState(0); // items.length when the deck was exhausted
+  const [cursor, setCursor] = useState(0);
+  const activeRef = useRef<CardHandle>(null);
+  const current = items[cursor];
+  const next = items[cursor + 1];
 
-  // The Swiper stays mounted; the end card is an overlay. If a new cursor page lands after we
-  // hit the end (fast swipe outran the prefetch), items.length grows past doneAtLength and the
-  // overlay hides — the deck resumes without remounting.
-  const showEnd = done && items.length <= doneAtLength;
+  // Pull the next page as the deck nears its end (cursor-paginated, D-18).
+  useEffect(() => {
+    if (onNeedMore && items.length - cursor <= PREFETCH_AT) onNeedMore();
+  }, [cursor, items.length, onNeedMore]);
 
-  const renderCard = useCallback((item: FeedItem) => <SwipeCard item={item} />, []);
-
-  const onSwipeRight = useCallback(
-    (index: number) => {
-      const item = items[index];
-      if (!item) return;
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      onSwipe?.(item, 'take'); // «в избранное» — zero-cost (D-18)
+  const onSwiped = useCallback(
+    (dir: Direction) => {
+      const item = items[cursor];
+      if (item) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        onSwipe?.(item, dir); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
+      }
+      setCursor((c) => c + 1);
     },
-    [items, onSwipe],
+    [items, cursor, onSwipe],
   );
 
-  const onSwipeLeft = useCallback(
-    (index: number) => {
-      const item = items[index];
-      if (!item) return;
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      onSwipe?.(item, 'skip');
-    },
-    [items, onSwipe],
-  );
-
-  const onIndexChange = useCallback(
-    (index: number) => {
-      if (onNeedMore && items.length - index <= PREFETCH_AT) onNeedMore();
-    },
-    [items.length, onNeedMore],
-  );
-
-  const OverlayRight = useCallback(
-    () => (
-      <View style={[styles.overlay, styles.overlayRight]}>
-        <View style={[styles.badge, styles.take]}>
-          <Text style={[styles.badgeText, styles.takeText, { fontSize: 18 }]}>СОХРАНИТЬ</Text>
-        </View>
-      </View>
-    ),
-    [],
-  );
-  const OverlayLeft = useCallback(
-    () => (
-      <View style={[styles.overlay, styles.overlayLeft]}>
-        <View style={[styles.badge, styles.skip]}>
-          <Text style={[styles.badgeText, styles.skipText]}>МИМО</Text>
-        </View>
-      </View>
-    ),
-    [],
-  );
-
-  return (
-    <View style={styles.root}>
-      <View
-        style={styles.deck}
-        onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
-      >
-        {size.h > 0 ? (
-          <Swiper
-            ref={ref}
-            data={items}
-            keyExtractor={(it) => it.id}
-            renderCard={renderCard}
-            cardStyle={{ width: size.w - 12, height: size.h - 12 }}
-            onSwipeRight={onSwipeRight}
-            onSwipeLeft={onSwipeLeft}
-            onIndexChange={onIndexChange}
-            onSwipedAll={() => {
-              setDoneAtLength(items.length);
-              setDone(true);
-            }}
-            disableTopSwipe
-            disableBottomSwipe
-            OverlayLabelRight={OverlayRight}
-            OverlayLabelLeft={OverlayLeft}
-          />
-        ) : null}
-        {showEnd ? (
+  if (!current) {
+    return (
+      <View style={styles.root}>
+        <View style={styles.deck}>
           <View style={styles.endOverlay}>
             <Text style={styles.endTitle}>Пока всё</Text>
             <Text style={styles.endBody}>Новые вещи появляются каждый день. Загляни позже.</Text>
           </View>
-        ) : null}
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.root}>
+      <View style={styles.deck}>
+        <View style={styles.cardArea}>
+          {/* `next` is rendered first (behind). When the cursor advances it keeps its id-key and
+              becomes `current` → same instance, no remount, no flicker. */}
+          {next ? <Card key={next.id} item={next} active={false} onSwiped={onSwiped} /> : null}
+          <Card key={current.id} ref={activeRef} item={current} active onSwiped={onSwiped} />
+        </View>
       </View>
 
-      {showEnd ? null : (
-        <View style={styles.controls}>
-          <Pressable
-            onPress={() => ref.current?.swipeLeft()}
-            style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
-            accessibilityLabel="Пропустить вещь"
-          >
-            <CrossGlyph />
-          </Pressable>
-          <Text style={styles.hint}>смахни или нажми</Text>
-          <Pressable
-            onPress={() => ref.current?.swipeRight()}
-            style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
-            accessibilityLabel="Беру вещь"
-          >
-            <CheckGlyph />
-          </Pressable>
-        </View>
-      )}
+      <View style={styles.controls}>
+        <Pressable
+          onPress={() => activeRef.current?.fling('skip')}
+          style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
+          accessibilityLabel="Пропустить вещь"
+        >
+          <CrossGlyph />
+        </Pressable>
+        <Text style={styles.hint}>смахни или нажми</Text>
+        <Pressable
+          onPress={() => activeRef.current?.fling('take')}
+          style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
+          accessibilityLabel="Беру вещь"
+        >
+          <CheckGlyph />
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -190,9 +247,11 @@ const glyph = StyleSheet.create({
 const styles = StyleSheet.create({
   root: { flex: 1, paddingTop: 4 },
   deck: { flex: 1, paddingHorizontal: 12 },
-  overlay: { flex: 1, padding: 30 },
-  overlayRight: { alignItems: 'flex-start' },
-  overlayLeft: { alignItems: 'flex-end' },
+  cardArea: { flex: 1 },
+  cardSlot: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  overlay: { position: 'absolute', top: 30 },
+  overlayLeft: { left: 30 },
+  overlayRight: { right: 30 },
   badge: {
     borderWidth: 4,
     borderRadius: radius.md,
@@ -202,7 +261,7 @@ const styles = StyleSheet.create({
   },
   take: { borderColor: color.accent, backgroundColor: 'rgba(210,113,142,0.16)' },
   skip: { borderColor: color.ink, backgroundColor: 'rgba(39,33,40,0.12)' },
-  badgeText: { fontSize: 28, fontFamily: font.display, letterSpacing: -0.5 },
+  badgeText: { fontFamily: font.display, letterSpacing: -0.5, fontSize: 26 },
   takeText: { color: color.accentDeep },
   skipText: { color: color.ink },
   controls: {
@@ -234,7 +293,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 32,
     gap: 8,
-    backgroundColor: color.bg,
   },
   endTitle: { fontSize: 22, fontFamily: font.display, letterSpacing: -0.5, color: color.ink },
   endBody: {

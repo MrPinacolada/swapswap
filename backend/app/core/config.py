@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     max_photos: int = 5
     max_photo_bytes: int = 8 * 1024 * 1024
     image_max_dimension: int = 1200
+    # Avatar (B-04): capped below item photos; square-ish 512px long side. Stays RF-resident,
+    # never sent to the foreign moderation provider (legal: avatar = ordinary PD, not biometric).
+    avatar_max_bytes: int = 5 * 1024 * 1024
+    avatar_max_dimension: int = 512
 
     # Neuromoderation (D-05/D-29). `neuro_provider` is the kill-switch: "stub" (dev/test
     # default + revert target) | "gemini" (alpha real provider, Google, FOREIGN/trans-border).
@@ -91,6 +95,11 @@ class Settings(BaseSettings):
     swipe_burst_user_window_sec: int = 300
     swipe_rate_ip_per_window: int = 100
     swipe_rate_ip_window_sec: int = 3600
+
+    # /auth/refresh throttle (B-07): per-IP, blocks DoS + brute-forcing the JWT secret. Generous
+    # for legit clients (one refresh per ~access-TTL), tight enough to choke a guesser.
+    auth_refresh_ip_per_window: int = 30
+    auth_refresh_ip_window_sec: int = 300
 
     # Retention workers (D-32, Sprint 8). Tunable, no migration.
     photo_purge_days: int = 7  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)

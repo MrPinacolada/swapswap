@@ -1,7 +1,7 @@
 import { Image, StyleSheet, Text, View } from 'react-native';
 
 import { pointsLabel } from '../../lib/format';
-import { conditionLabel, distanceLabel } from '../../lib/itemText';
+import { conditionLabel, defectLabel, distanceLabel } from '../../lib/itemText';
 import { color, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
 
@@ -38,6 +38,21 @@ export function SwipeCard({ item }: { item: FeedItem }) {
             <Text style={styles.chipText}>{distanceLabel[item.distance_bucket]}</Text>
           </View>
         </View>
+        {/* B-05: neuro defect tags + optional note — factual context before a personal pickup. */}
+        {item.defect_flags.length > 0 ? (
+          <View style={styles.row}>
+            {item.defect_flags.map((f) => (
+              <View key={f} style={styles.defectChip}>
+                <Text style={styles.defectText}>{defectLabel[f] ?? f}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        {item.condition_note ? (
+          <Text style={styles.note} numberOfLines={1}>
+            {item.condition_note}
+          </Text>
+        ) : null}
       </View>
     </View>
   );
@@ -77,4 +92,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 8 },
   chip: { backgroundColor: 'rgba(255,255,255,0.22)', borderRadius: radius.pill, paddingVertical: 5, paddingHorizontal: 12 },
   chipText: { color: color.white, fontSize: 13, fontFamily: font.semibold },
+  defectChip: { backgroundColor: 'rgba(0,0,0,0.32)', borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 11 },
+  defectText: { color: 'rgba(255,255,255,0.92)', fontSize: 12, fontFamily: font.medium },
+  note: { color: 'rgba(255,255,255,0.86)', fontSize: 13, fontFamily: font.regular },
 });

@@ -18,9 +18,14 @@ interface Props {
   onRemove: (itemId: number) => void;
 }
 
-/** A favorited item: photo + meta + a state-driven action (request, or a badge). */
+/**
+ * A favorited item (B-11 redesign): photo + a truncating meta block + ONE primary action
+ * («Хочу забрать» when available, else a status badge), vertically centered. «Убрать» moved to
+ * an unobtrusive corner ✕ so it no longer stacks under the button and crowds the text.
+ */
 export function FavoriteCard({ item, onRequest, onRemove }: Props) {
   const badge = BADGE[item.state];
+  const available = item.state === 'available';
   return (
     <View style={[styles.card, item.state === 'gone' && styles.dimmed]}>
       {item.photos[0] ? (
@@ -28,35 +33,45 @@ export function FavoriteCard({ item, onRequest, onRemove }: Props) {
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />
       )}
+
       <View style={styles.body}>
         <Text style={styles.title} numberOfLines={1}>
           {item.title}
         </Text>
-        <View style={styles.meta}>
+        <Text style={styles.meta} numberOfLines={1}>
           <Text style={styles.price}>{pointsLabel(item.price_points)}</Text>
-          {item.condition ? <Text style={styles.metaText}> · {conditionLabel[item.condition]}</Text> : null}
+          {item.condition ? `  ·  ${conditionLabel[item.condition]}` : ''}
+        </Text>
+        <Text style={styles.distance} numberOfLines={1}>
+          {distanceLabel[item.distance_bucket]}
+        </Text>
+      </View>
+
+      {available ? (
+        <Pressable
+          style={({ pressed }) => [styles.take, pressed && styles.pressed]}
+          onPress={() => onRequest(item.item_id)}
+        >
+          <Text style={styles.takeText}>Хочу забрать</Text>
+        </Pressable>
+      ) : badge ? (
+        <View style={[styles.badge, { backgroundColor: badge.bg }]}>
+          <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
         </View>
-        <Text style={styles.distance}>{distanceLabel[item.distance_bucket]}</Text>
-      </View>
-      <View style={styles.action}>
-        {item.state === 'available' ? (
-          <>
-            <Pressable
-              style={({ pressed }) => [styles.take, pressed && styles.pressed]}
-              onPress={() => onRequest(item.item_id)}
-            >
-              <Text style={styles.takeText}>Хочу забрать</Text>
-            </Pressable>
-            <Pressable hitSlop={8} onPress={() => onRemove(item.item_id)}>
-              <Text style={styles.remove}>Убрать</Text>
-            </Pressable>
-          </>
-        ) : badge ? (
-          <View style={[styles.badge, { backgroundColor: badge.bg }]}>
-            <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
-          </View>
-        ) : null}
-      </View>
+      ) : null}
+
+      {available ? (
+        <Pressable
+          style={styles.removeCorner}
+          hitSlop={10}
+          onPress={() => onRemove(item.item_id)}
+          accessibilityRole="button"
+          accessibilityLabel="Убрать из избранного"
+        >
+          <View style={[styles.removeBar, { transform: [{ rotate: '45deg' }] }]} />
+          <View style={[styles.removeBar, { transform: [{ rotate: '-45deg' }] }]} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -64,27 +79,35 @@ export function FavoriteCard({ item, onRequest, onRemove }: Props) {
 const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: color.surface,
     borderRadius: radius.lg,
-    padding: 10,
+    padding: 12,
     gap: 12,
-    alignItems: 'center',
     ...shadow.card,
   },
   dimmed: { opacity: 0.55 },
-  photo: { width: 64, height: 64, borderRadius: radius.md },
+  photo: { width: 72, height: 72, borderRadius: radius.md },
   photoEmpty: { backgroundColor: color.surfaceSunk },
-  body: { flex: 1, gap: 3 },
+  body: { flex: 1, gap: 4 },
   title: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
-  meta: { flexDirection: 'row', alignItems: 'center' },
+  meta: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   price: { fontFamily: font.bold, fontSize: 14, color: color.accentDeep },
-  metaText: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   distance: { fontFamily: font.regular, fontSize: 12, color: color.muted },
-  action: { alignItems: 'flex-end', gap: 6 },
-  take: { backgroundColor: color.accent, borderRadius: radius.btn, paddingVertical: 9, paddingHorizontal: 14 },
+  take: { backgroundColor: color.accent, borderRadius: radius.btn, paddingVertical: 10, paddingHorizontal: 16 },
   takeText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 14 },
   pressed: { transform: [{ scale: 0.96 }] },
-  remove: { color: color.muted, fontFamily: font.medium, fontSize: 12 },
-  badge: { borderRadius: radius.pill, paddingVertical: 6, paddingHorizontal: 12 },
+  badge: { borderRadius: radius.pill, paddingVertical: 7, paddingHorizontal: 12 },
   badgeText: { fontFamily: font.semibold, fontSize: 13 },
+  // «Убрать» — unobtrusive ✕ in the corner, off the primary-action column.
+  removeCorner: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  removeBar: { position: 'absolute', width: 12, height: 1.6, borderRadius: 1, backgroundColor: color.muted },
 });

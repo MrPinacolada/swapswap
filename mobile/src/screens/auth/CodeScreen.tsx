@@ -1,6 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useState } from 'react';
-import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
@@ -8,40 +8,13 @@ import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
-import { useConsent } from '../../store/consent';
 import { color, font, radius, space } from '../../theme';
-import type { ConsentIn } from '../../types/legal';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Code'>;
 
-/** Map the backend's consent 422 codes onto plain copy that points back to the gate. */
-function consentErrorMessage(code: string): string | null {
-  switch (code) {
-    case 'consent_required':
-      return 'Чтобы создать аккаунт, нужно согласие на обработку телефона. Вернись на шаг назад и поставь галочку.';
-    case 'age_required':
-      return 'Приложение для тех, кому есть 18. Отметь это на шаге согласий.';
-    case 'tos_required':
-      return 'Прими Пользовательское соглашение и Правила сообщества, чтобы продолжить.';
-    case 'consent_version_mismatch':
-      return 'Условия обновились. Вернись на шаг назад и подтверди их заново.';
-    default:
-      return null;
-  }
-}
-
-/** RN Platform.OS is broader than the API enum; only these three are valid consent platforms. */
-function consentPlatform(): ConsentIn['platform'] {
-  if (Platform.OS === 'android') return 'android';
-  if (Platform.OS === 'ios') return 'ios';
-  return 'web';
-}
-
-export function CodeScreen({ route, navigation }: Props) {
+export function CodeScreen({ route }: Props) {
   const { phone, devCode } = route.params;
   const setSession = useAuth((s) => s.setSession);
-  const flags = useConsent((s) => s.flags);
-  const version = useConsent((s) => s.version);
   const [code, setCode] = useState(devCode ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,31 +23,12 @@ export function CodeScreen({ route, navigation }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const consent: ConsentIn = {
-        version,
-        phone_pd: flags.phone_pd,
-        geo_pd: flags.geo_pd,
-        trans_border: flags.trans_border,
-        age18: flags.age18,
-        tos: flags.tos,
-        platform: consentPlatform(),
-      };
-      const token = await verify({ phone, code, consent });
-      setSession(token); // RootNavigator switches to the tabs
+      // B-08: verify carries only phone+code. Consent is captured after login on the ConsentGate;
+      // RootNavigator routes there when the token reports consent_required.
+      const token = await verify({ phone, code });
+      setSession(token);
     } catch (e) {
-      if (e instanceof ApiClientError) {
-        const consentMsg = consentErrorMessage(e.code);
-        if (consentMsg) {
-          // A consent problem can only be fixed back on the gate — send the user there.
-          setError(consentMsg);
-          setBusy(false);
-          navigation.navigate('Consent');
-          return;
-        }
-        setError(e.message || 'Неверный код.');
-      } else {
-        setError('Неверный код.');
-      }
+      setError(e instanceof ApiClientError ? e.message || 'Неверный код.' : 'Неверный код.');
     } finally {
       setBusy(false);
     }

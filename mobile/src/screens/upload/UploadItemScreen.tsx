@@ -1,3 +1,5 @@
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -9,20 +11,38 @@ import type { PhotoFile } from '../../api/items';
 import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
 import { Screen } from '../../components/ui/Screen';
+import { conditionOptions } from '../../lib/itemText';
+import type { RootStackParamList } from '../../navigation/types';
 import { color, font, radius, space } from '../../theme';
 import type { Category } from '../../types/category';
+import type { ItemCondition } from '../../types/item';
 
 const MAX_PHOTOS = 5; // mirrors backend Settings.max_photos
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // mirrors backend Settings.max_photo_bytes
 const OK_PHOTO_TYPES = ['image/jpeg', 'image/png']; // backend decodes via Pillow; fail fast on the client
 
 export function UploadItemScreen() {
+  const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
   const [title, setTitle] = useState('');
   const [cats, setCats] = useState<Category[]>([]);
   const [catId, setCatId] = useState<number | null>(null);
+  // B-05: user-declared condition (no default — forces a deliberate choice, UX-1) + optional note.
+  const [condition, setCondition] = useState<ItemCondition | null>(null);
+  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [doneTitle, setDoneTitle] = useState<string | null>(null);
+
+  // Reset to a blank form — supports batch decluttering («Добавить ещё вещь»), the core upload
+  // journey the UX gate flagged (people empty a wardrobe in one sitting, not one item per session).
+  const resetForm = () => {
+    setDoneTitle(null);
+    setPhotos([]);
+    setTitle('');
+    setCatId(null);
+    setCondition(null);
+    setNote('');
+  };
 
   useEffect(() => {
     getCategories()
@@ -53,10 +73,16 @@ export function UploadItemScreen() {
   };
 
   const submit = async () => {
-    if (catId == null) return;
+    if (catId == null || condition == null) return;
     setBusy(true);
     try {
-      const item = await createItem({ categoryId: catId, title: title.trim(), photos });
+      const item = await createItem({
+        categoryId: catId,
+        title: title.trim(),
+        declaredCondition: condition,
+        conditionNote: note.trim() || undefined,
+        photos,
+      });
       setDoneTitle(item.title);
     } catch (e) {
       // Backend rejects publishing if the user never agreed to trans-border photo moderation.
@@ -81,24 +107,29 @@ export function UploadItemScreen() {
           <Chip label="Проверяем" bg={color.surfaceSunk} fg={color.muted} />
           <Text style={styles.confirmTitle}>{doneTitle}</Text>
           <Text style={styles.framing}>Обычно меньше минуты. Статус обновится в «Мои вещи».</Text>
-          <Button
-            label="Добавить ещё"
-            variant="ghost"
-            onPress={() => {
-              setDoneTitle(null);
-              setPhotos([]);
-              setTitle('');
-              setCatId(null);
-            }}
-          />
+          <View style={styles.confirmActions}>
+            {/* Primary = keep going: batch-upload momentum. «Мои вещи» drills in (push, ‹ back),
+                and the tab resets underneath so coming back shows a fresh form, not stale «Готово». */}
+            <Button label="Добавить ещё вещь" onPress={resetForm} style={styles.confirmBtn} />
+            <Button
+              label="Мои вещи"
+              variant="ghost"
+              onPress={() => {
+                nav.navigate('MyItems');
+                resetForm();
+              }}
+              style={styles.confirmBtn}
+            />
+          </View>
         </View>
       </Screen>
     );
   }
 
-  const ready = photos.length > 0 && title.trim().length > 0 && catId != null;
+  const ready =
+    photos.length > 0 && title.trim().length > 0 && catId != null && condition != null;
   return (
-    <Screen title="Загрузить">
+    <Screen title="Отдать вещь">
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {photos.length === 0 ? (
           <Pressable onPress={pick} style={styles.drop}>
@@ -126,6 +157,42 @@ export function UploadItemScreen() {
           </>
         )}
 
+        {/* B-05: condition right after the photo — easiest to judge while the image is fresh
+            (UX-2 temporal contiguity). Always-visible criteria, no default selection. */}
+        <Text style={styles.label}>Состояние</Text>
+        <View style={styles.conditions}>
+          {conditionOptions.map((opt) => {
+            const selected = condition === opt.value;
+            return (
+              <Pressable
+                key={opt.value}
+                onPress={() => setCondition(opt.value)}
+                style={[styles.condRow, selected ? styles.condRowOn : null]}
+                accessibilityRole="radio"
+                accessibilityState={{ selected }}
+              >
+                <View style={[styles.radio, selected ? styles.radioOn : null]}>
+                  {selected ? <View style={styles.radioDot} /> : null}
+                </View>
+                <View style={styles.condTextWrap}>
+                  <Text style={[styles.condTitle, selected ? styles.condTitleOn : null]}>
+                    {opt.title}
+                  </Text>
+                  <Text style={styles.condHint}>{opt.hint}</Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+        <TextInput
+          style={styles.noteInput}
+          placeholder="Что стоит знать о состоянии? (необязательно)"
+          placeholderTextColor={color.muted}
+          value={note}
+          onChangeText={setNote}
+          maxLength={80}
+        />
+
         <TextInput
           style={styles.input}
           placeholder="Например: джинсы Zara, тёмно-синие"
@@ -149,7 +216,8 @@ export function UploadItemScreen() {
         </View>
 
         <Text style={styles.framing}>
-          Категорию и баллы определит приложение по фото. Обычно занимает меньше минуты.
+          Категорию и баллы посчитает приложение по фото — оно же перепроверит состояние. Обычно
+          меньше минуты.
         </Text>
         <Button label="Отдать даром" onPress={submit} disabled={!ready} loading={busy} />
       </ScrollView>
@@ -210,8 +278,51 @@ const styles = StyleSheet.create({
     color: color.ink,
   },
   label: { fontSize: 14, fontFamily: font.semibold, color: color.ink },
+  conditions: { gap: 8 },
+  condRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 56,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: color.line,
+    backgroundColor: color.surface,
+  },
+  condRowOn: { borderColor: color.accentDeep, backgroundColor: color.accentTint },
+  radio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: color.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioOn: { borderColor: color.accentDeep },
+  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: color.accentDeep },
+  condTextWrap: { flex: 1 },
+  condTitle: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
+  condTitleOn: { color: color.accentDeep },
+  condHint: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1, lineHeight: 17 },
+  noteInput: {
+    backgroundColor: color.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    fontSize: 15,
+    fontFamily: font.regular,
+    letterSpacing: 0,
+    color: color.ink,
+  },
   cats: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   framing: { fontSize: 14, fontFamily: font.regular, color: color.muted, lineHeight: 20 },
   confirm: { padding: space.gutter, gap: 12, alignItems: 'flex-start' },
   confirmTitle: { fontSize: 20, fontFamily: font.bold, color: color.ink },
+  confirmActions: { alignSelf: 'stretch', gap: 10, marginTop: 8 },
+  confirmBtn: { alignSelf: 'stretch' },
 });

@@ -8,14 +8,18 @@ audit row + denormalized snapshot are written, all inside one atomic transaction
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+import jwt
+from redis.asyncio import Redis
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
+from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services import analytics
@@ -43,51 +47,123 @@ async def get_or_create_user(
     phone: str,
     *,
     signup_bonus: int,
-    consent: ConsentCapture,
-) -> tuple[int, bool]:
-    """Return (user_id, is_new_user). is_new_user is True only on the phone's first-ever
-    verification (the only time the SIGNUP_BONUS is actually credited). Writes the consent
-    audit row (append-only) and refreshes the denormalized snapshot for new AND existing
-    users (re-consent on version bump updates it)."""
-    now = datetime.now(UTC)
+    consent_version: str,
+) -> tuple[int, bool, bool]:
+    """Return (user_id, is_new_user, consent_required). No consent is captured here (B-08):
+    the user authenticates first (phone = contract basis, ст.6 ч.1 п.5); 152-ФЗ consent is
+    submitted post-login via submit_consent. is_new_user is True only on the phone's first-ever
+    verification (the one time SIGNUP_BONUS is credited). consent_required = no consent on file
+    OR a stale version (→ the mobile ConsentGate fires)."""
     async with atomic(sm) as session:
         await session.execute(
             pg_insert(User)
-            .values(
-                phone=phone,
-                consent_given_at=now,
-                consent_version=consent.version,
-                trans_border_consent=consent.trans_border,
-            )
+            .values(phone=phone)
             .on_conflict_do_nothing(index_elements=["phone"])
         )
-        user_id = await session.scalar(select(User.id).where(User.phone == phone))
-        if user_id is None:  # unreachable after the upsert; keeps types honest
+        row = (
+            await session.execute(
+                select(User.id, User.consent_given_at, User.consent_version).where(
+                    User.phone == phone
+                )
+            )
+        ).one_or_none()
+        if row is None:  # unreachable after the upsert; keeps types honest
             raise AppError("user_create_failed", "Не удалось создать профиль.", 500)
-        # Refresh the snapshot for an existing user (re-consent / version bump, D-28).
+        bonus = await grant_signup_bonus(session, row.id, signup_bonus)
+        analytics.emit(session, "sms_verified", props={"is_new_user": bonus.applied})
+        consent_required = row.consent_given_at is None or row.consent_version != consent_version
+        return row.id, bonus.applied, consent_required
+
+
+async def get_token_version(sm: async_sessionmaker[AsyncSession], user_id: int) -> int:
+    """Current refresh-token family version (B-07) — embedded as `tv` in a new refresh."""
+    async with sm() as session:
+        return await session.scalar(select(User.token_version).where(User.id == user_id)) or 0
+
+
+async def bump_token_version(sm: async_sessionmaker[AsyncSession], user_id: int) -> None:
+    """Revoke the whole refresh-token family (detected reuse/theft, logout-all): bumping `tv` makes
+    every outstanding refresh fail its version check (B-07)."""
+    async with sm() as session, session.begin():
+        await session.execute(
+            update(User).where(User.id == user_id).values(token_version=User.token_version + 1)
+        )
+
+
+async def rotate_refresh(
+    sm: async_sessionmaker[AsyncSession], redis: Redis, refresh_token: str
+) -> tuple[str, str]:
+    """Validate a refresh token, detect reuse, rotate (B-07). Returns (access, new_refresh) or
+    raises AppError (401/403). Single-use: the old `jti` is spent in a Valkey set; a replay of a
+    spent jti is treated as theft → the whole family is revoked via token_version."""
+    try:
+        claims = decode_refresh_token(refresh_token)
+    except jwt.InvalidTokenError as e:
+        raise AppError("unauthorized", "Сессия истекла, войди заново.", 401) from e
+
+    spent_key = f"rt:spent:{claims.jti}"
+    if await redis.exists(spent_key):
+        await bump_token_version(sm, claims.user_id)  # replay of a rotated-away token → revoke all
+        raise AppError(
+            "token_reuse", "Сессия отозвана из соображений безопасности. Войди заново.", 401
+        )
+
+    async with sm() as session:
+        user = await session.get(User, claims.user_id)
+        if user is None or user.deleted_at is not None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        if claims.token_version != user.token_version:
+            raise AppError("unauthorized", "Сессия истекла, войди заново.", 401)
+        tv = user.token_version
+
+    ttl = max(1, claims.exp - int(time.time()))  # spend the old jti for its remaining life
+    await redis.set(spent_key, "1", ex=ttl)
+    return (
+        create_access_token(claims.user_id),
+        create_refresh_token(claims.user_id, token_version=tv),
+    )
+
+
+async def submit_consent(
+    sm: async_sessionmaker[AsyncSession], *, user_id: int, capture: ConsentCapture
+) -> None:
+    """Persist post-login 152-ФЗ consent (B-08, D-28): append the audit row + refresh the User
+    snapshot (denormalized consent_given_at/version + trans_border/geo gates), atomically. The
+    handler has already enforced required flags + version. Re-submitting (e.g. granting geo
+    later) just appends another audit row and re-stamps the snapshot — gate reads the snapshot."""
+    now = datetime.now(UTC)
+    async with atomic(sm) as session:
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=capture.version,
+                phone_pd=capture.phone_pd,
+                geo_pd=capture.geo_pd,
+                trans_border=capture.trans_border,
+                age18=capture.age18,
+                tos=capture.tos,
+                doc_hash_pp=capture.doc_hash_pp,
+                doc_hash_tos=capture.doc_hash_tos,
+                platform=capture.platform,
+            )
+        )
         await session.execute(
             update(User)
             .where(User.id == user_id)
             .values(
                 consent_given_at=now,
-                consent_version=consent.version,
-                trans_border_consent=consent.trans_border,
+                consent_version=capture.version,
+                trans_border_consent=capture.trans_border,
+                geo_consent=capture.geo_pd,
             )
         )
-        session.add(
-            UserConsent(
-                user_id=user_id,
-                consent_version=consent.version,
-                phone_pd=consent.phone_pd,
-                geo_pd=consent.geo_pd,
-                trans_border=consent.trans_border,
-                age18=consent.age18,
-                tos=consent.tos,
-                doc_hash_pp=consent.doc_hash_pp,
-                doc_hash_tos=consent.doc_hash_tos,
-                platform=consent.platform,
-            )
+        analytics.emit(
+            session,
+            "consent_granted",
+            props={
+                "version": capture.version,
+                "geo_pd": capture.geo_pd,
+                "trans_border": capture.trans_border,
+                "platform": capture.platform,
+            },
         )
-        bonus = await grant_signup_bonus(session, user_id, signup_bonus)
-        analytics.emit(session, "sms_verified", props={"is_new_user": bonus.applied})
-        return user_id, bonus.applied

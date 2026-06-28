@@ -37,7 +37,7 @@ let pushPrePromptShown = false;
 
 const SEGMENTS = [
   { key: 'saved' as const, label: 'Сохранённые' },
-  { key: 'deals' as const, label: 'Активные сделки' },
+  { key: 'deals' as const, label: 'Сделки' }, // B-06: «Активные сделки» переносилось на 2 строки
   { key: 'missed' as const, label: 'Пропущенные' },
 ];
 

@@ -17,11 +17,11 @@ export interface LegalDocument {
 }
 
 /**
- * Consent payload sent inside POST /auth/verify (mirrors the backend `consent` object).
- * `version` must equal the current legal version or the server returns
- * `consent_version_mismatch`. `phone_pd`, `age18`, `tos` are required-to-register; the server
- * rejects with `consent_required` / `age_required` / `tos_required` if any is false.
- * `geo_pd` / `trans_border` may be false (limited functionality, not a hard block).
+ * Consent payload POSTed to /users/me/consent AFTER login (B-08; mirrors backend schemas/user.py
+ * ConsentIn). `version` must equal the current legal version or the server returns
+ * `consent_version_mismatch`. `age18` + `tos` are required-to-proceed (422 `age_required` /
+ * `tos_required` if false); `phone_pd` is audit-only now (phone runs on contract basis, not
+ * consent); `geo_pd` / `trans_border` may be false (limited functionality, not a hard block).
  */
 export interface ConsentIn {
   version: string;

@@ -54,6 +54,19 @@ async def recompute(session: AsyncSession, *, user_id: int) -> None:
     )
 
 
+async def count_completed_deals(session: AsyncSession, *, user_id: int) -> int:
+    """B-04: number of COMPLETED deals the user took part in (giver or receiver) — the «N сделок»
+    shown next to their rating on the profile. Distinct from the rating denominator (which counts
+    AGREED-reaching deals)."""
+    n = await session.scalar(
+        select(func.count()).where(
+            or_(Deal.giver_id == user_id, Deal.receiver_id == user_id),
+            Deal.status == DealStatus.COMPLETED,
+        )
+    )
+    return n or 0
+
+
 async def apply_penalty(session: AsyncSession, *, user_id: int, amount: float) -> None:
     """Accrue a D-22 discrete penalty, then recompute (penalty persists across completions)."""
     await session.execute(

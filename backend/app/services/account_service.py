@@ -6,6 +6,7 @@ NULL) and orphan live deals. After deletion, auth is blocked (403) everywhere.""
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, or_, select
@@ -16,9 +17,13 @@ from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import LIVE_DEAL_STATUSES
 from app.models.user import User
+from app.services.storage import StorageProvider
 
 
-async def delete_account(sm: async_sessionmaker[AsyncSession], *, user_id: int) -> None:
+async def delete_account(
+    sm: async_sessionmaker[AsyncSession], *, user_id: int, storage: StorageProvider
+) -> None:
+    old_avatar: str | None = None
     async with sm() as session, session.begin():
         user = await session.get(User, user_id, with_for_update=True)
         if user is None or user.deleted_at is not None:
@@ -37,10 +42,17 @@ async def delete_account(sm: async_sessionmaker[AsyncSession], *, user_id: int) 
             )
         user.deleted_at = datetime.now(UTC)
         # Immediate PD minimization (phone is pseudonymized later by the 30d worker, D-32).
+        old_avatar = user.avatar_url
         user.name = None
         user.avatar_url = None
+        user.bio = None  # B-04: drop «о себе» immediately (legal req 11)
         user.city = None
         user.district = None
         user.lat = None
         user.lon = None
         await session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
+    # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
+    # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.
+    if old_avatar and not old_avatar.startswith("http"):
+        with contextlib.suppress(Exception):
+            await storage.delete(old_avatar)

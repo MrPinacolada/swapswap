@@ -1,8 +1,43 @@
+import type { ConsentIn } from '../types/legal';
 import type { User } from '../types/user';
-import { api } from './client';
+import { api, apiForm } from './client';
 
 export function getMe(): Promise<User> {
   return api<User>('/users/me');
+}
+
+/** B-04: partial profile update. Only the keys sent change server-side (model_fields_set); an
+ * empty string clears the field. Used for «о себе» (bio) and name. */
+export interface ProfilePatch {
+  name?: string | null;
+  bio?: string | null;
+}
+export function updateProfile(patch: ProfilePatch): Promise<User> {
+  return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export interface AvatarFile {
+  uri: string;
+  name: string;
+  type: string;
+}
+/** B-04: upload the profile photo (multipart). Backend strips EXIF/GPS, resizes, stores in РФ;
+ * returns the user with a presigned avatar_url. */
+export function uploadAvatar(file: AvatarFile): Promise<User> {
+  const form = new FormData();
+  // RN FormData accepts a {uri,name,type} file object; TS only knows Blob.
+  form.append('file', { uri: file.uri, name: file.name, type: file.type } as unknown as Blob);
+  return apiForm<User>('/users/me/avatar', form);
+}
+/** B-04: remove the profile photo → back to the initials fallback. */
+export function removeAvatar(): Promise<User> {
+  return api<User>('/users/me/avatar', { method: 'DELETE' });
+}
+
+/** B-08: submit 152-ФЗ consent AFTER login. On 200 the returned User has consent_required=false,
+ * which clears the ConsentGate. 422 on age_required / tos_required / consent_version_mismatch. */
+export function submitConsent(body: ConsentIn): Promise<User> {
+  return api<User>('/users/me/consent', { method: 'POST', body: JSON.stringify(body) });
 }
 
 /** Geo-denied fallback: set the district manually (server-validated). */

@@ -1,5 +1,7 @@
 /**
- * Thin fetch wrapper: base URL, JWT bearer, unified error mapping.
+ * Thin fetch wrapper: base URL, JWT bearer, unified error mapping, and a transparent
+ * access-token refresh (B-07): a 401 on an authed call triggers a single-flight refresh + one
+ * replay before the session is given up.
  * Backend Pydantic schemas are the source of truth; the generic <T> is the caller's job.
  */
 import type { ApiError } from '../types/api';
@@ -34,6 +36,21 @@ export function setAccountDeletedHandler(handler: (() => void) | null): void {
   onAccountDeleted = handler;
 }
 
+/** A 401 that survives a refresh attempt means the session is truly dead → force a re-login. */
+let onAuthExpired: (() => void) | null = null;
+
+export function setAuthExpiredHandler(handler: (() => void) | null): void {
+  onAuthExpired = handler;
+}
+
+/** B-07: single-flight access refresh, registered by the auth store. Returns a fresh access token
+ * (and persists the rotated refresh) or null when the session can't be revived. */
+let refreshHandler: (() => Promise<string | null>) | null = null;
+
+export function setRefreshHandler(handler: (() => Promise<string | null>) | null): void {
+  refreshHandler = handler;
+}
+
 function handleResponseError(data: unknown, status: number, statusText: string): never {
   const e = (data ?? {}) as Partial<ApiError>;
   const code = e.error ?? 'http_error';
@@ -44,7 +61,12 @@ function handleResponseError(data: unknown, status: number, statusText: string):
   throw new ApiClientError(code, e.message ?? statusText, status);
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function parseBody(res: Response): Promise<unknown> {
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+export async function api<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((init.headers as Record<string, string> | undefined) ?? {}),
@@ -54,24 +76,47 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const res = await fetch(`${BASE_URL}${path}`, { ...init, headers });
-  const text = await res.text();
-  const data: unknown = text ? JSON.parse(text) : null;
-
+  const data = await parseBody(res);
   if (!res.ok) {
+    // B-07: an expired access token → refresh once (single-flight) and replay before giving up.
+    if (res.status === 401 && accessToken && !retried && refreshHandler) {
+      const fresh = await refreshHandler();
+      if (fresh) return api<T>(path, init, true);
+    }
+    if (res.status === 401 && accessToken) onAuthExpired?.(); // no/failed refresh → session dead
     handleResponseError(data, res.status, res.statusText);
   }
   return data as T;
 }
 
 /** Multipart POST (file uploads). Lets fetch set the multipart boundary itself. */
-export async function apiForm<T>(path: string, form: FormData): Promise<T> {
+export async function apiForm<T>(path: string, form: FormData, retried = false): Promise<T> {
   const headers: Record<string, string> = {};
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
   const res = await fetch(`${BASE_URL}${path}`, { method: 'POST', body: form, headers });
-  const text = await res.text();
-  const data: unknown = text ? JSON.parse(text) : null;
+  const data = await parseBody(res);
+  if (!res.ok) {
+    if (res.status === 401 && accessToken && !retried && refreshHandler) {
+      const fresh = await refreshHandler();
+      if (fresh) return apiForm<T>(path, form, true);
+    }
+    if (res.status === 401 && accessToken) onAuthExpired?.();
+    handleResponseError(data, res.status, res.statusText);
+  }
+  return data as T;
+}
+
+/** POST without the Authorization header and WITHOUT the refresh-retry — for /auth/refresh itself
+ * (B-07), so a 401 there can't recurse into another refresh. */
+export async function postNoAuth<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await parseBody(res);
   if (!res.ok) {
     handleResponseError(data, res.status, res.statusText);
   }

@@ -1,5 +1,18 @@
-import type { RequestCodeIn, RequestCodeOut, TokenOut, VerifyIn } from '../types/auth';
-import { api } from './client';
+import type {
+  RefreshIn,
+  RefreshOut,
+  RequestCodeIn,
+  RequestCodeOut,
+  TokenOut,
+  VerifyIn,
+} from '../types/auth';
+import { api, postNoAuth } from './client';
+
+/** B-07: redeem the refresh token for a rotated pair. No-auth POST (the expired access must not
+ * gate it) and no refresh-retry (it IS the refresh). Throws ApiClientError on a dead refresh. */
+export function refreshTokens(body: RefreshIn): Promise<RefreshOut> {
+  return postNoAuth<RefreshOut>('/auth/refresh', body);
+}
 
 export function requestCode(body: RequestCodeIn): Promise<RequestCodeOut> {
   return api<RequestCodeOut>('/auth/request-code', {

@@ -1,14 +1,45 @@
+import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 
-import { setAccessToken, setAccountDeletedHandler } from '../api/client';
+import { refreshTokens } from '../api/auth';
+import {
+  setAccessToken,
+  setAccountDeletedHandler,
+  setAuthExpiredHandler,
+  setRefreshHandler,
+} from '../api/client';
 import type { TokenOut } from '../types/auth';
+
+const RT_KEY = 'swap.refresh_token';
+// License gate (B-07): THIS_DEVICE_ONLY disables iCloud Keychain sync, so a РФ user's session
+// credential never replicates to Apple's servers (no trans-border leak); Android equivalent is
+// excluded from auto-backup by the library default.
+const RT_OPTS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+};
+
+function saveRefresh(rt: string): Promise<void> {
+  return SecureStore.setItemAsync(RT_KEY, rt, RT_OPTS);
+}
+function clearRefresh(): Promise<void> {
+  return SecureStore.deleteItemAsync(RT_KEY);
+}
+function loadRefresh(): Promise<string | null> {
+  return SecureStore.getItemAsync(RT_KEY);
+}
 
 interface AuthState {
   accessToken: string | null;
+  refreshToken: string | null; // in-memory mirror; SecureStore (Keychain/Keystore) is durable
   isNewUser: boolean;
   signedIn: boolean;
+  hydrated: boolean; // false until the cold-start session-restore attempt finishes (B-07)
+  // B-08: post-login consent gate. Set from TokenOut on login, re-synced from /users/me on every
+  // start/reconnect (store/profile), cleared by the ConsentGate on a successful submit.
+  consentRequired: boolean;
   setSession: (token: TokenOut) => void;
   signOut: () => void;
+  setConsentRequired: (v: boolean) => void;
 }
 
 // Dev-only auto-login for the simulator loop: ONLY in dev builds (`__DEV__` is false in
@@ -21,19 +52,90 @@ if (devToken) {
 
 export const useAuth = create<AuthState>((set) => ({
   accessToken: devToken,
+  refreshToken: null,
   isNewUser: false,
   signedIn: devToken != null,
+  hydrated: devToken != null, // dev auto-login is already a live session; nothing to restore
+  consentRequired: false, // dev auto-login bypasses consent; real value comes from TokenOut/users/me
   setSession: (token) => {
     setAccessToken(token.access_token);
-    set({ accessToken: token.access_token, isNewUser: token.is_new_user, signedIn: true });
+    void saveRefresh(token.refresh_token);
+    set({
+      accessToken: token.access_token,
+      refreshToken: token.refresh_token,
+      isNewUser: token.is_new_user,
+      signedIn: true,
+      hydrated: true,
+      consentRequired: token.consent_required,
+    });
   },
   signOut: () => {
     setAccessToken(null);
-    set({ accessToken: null, signedIn: false });
+    void clearRefresh(); // a dead refresh must not survive logout (license + security gate)
+    set({
+      accessToken: null,
+      refreshToken: null,
+      signedIn: false,
+      hydrated: true,
+      consentRequired: false, // reset so a stale `true` can't trap the next account on the gate
+    });
   },
+  setConsentRequired: (v) => set({ consentRequired: v }),
 }));
 
-// A 403 `account_deleted` from any authed call → force the session down. The deleted account
-// can't recover, so we drop straight back to the consent/phone flow (RootNavigator switches on
-// `signedIn`). Registered once at module load to avoid a client ↔ store import cycle.
+// A 403 `account_deleted` from any authed call → force the session down (the deleted account can't
+// recover). Registered once at module load to avoid a client ↔ store import cycle.
 setAccountDeletedHandler(() => useAuth.getState().signOut());
+
+// A 401 that even a refresh can't fix → the session is truly dead → drop to the phone flow, and
+// useRealtime tears the WebSocket down (token → null), stopping the reconnect storm.
+setAuthExpiredHandler(() => useAuth.getState().signOut());
+
+// B-07: single-flight access refresh. Concurrent 401s share ONE /auth/refresh call; on success the
+// rotated refresh is persisted and the new access returned (callers replay once). null → give up.
+let inflight: Promise<string | null> | null = null;
+setRefreshHandler(() => {
+  inflight ??= (async (): Promise<string | null> => {
+    const rt = useAuth.getState().refreshToken ?? (await loadRefresh());
+    if (!rt) return null;
+    try {
+      const out = await refreshTokens({ refresh_token: rt });
+      setAccessToken(out.access_token);
+      await saveRefresh(out.refresh_token);
+      useAuth.setState({ accessToken: out.access_token, refreshToken: out.refresh_token });
+      return out.access_token;
+    } catch {
+      await clearRefresh();
+      return null;
+    }
+  })().finally(() => {
+    inflight = null;
+  });
+  return inflight;
+});
+
+// Cold-start session restore (B-07): not a dev build → if a refresh token is stored, revive the
+// session so a returning user lands straight in the app instead of the phone screen.
+if (!devToken) {
+  void (async () => {
+    const rt = await loadRefresh();
+    if (!rt) {
+      useAuth.setState({ hydrated: true });
+      return;
+    }
+    try {
+      const out = await refreshTokens({ refresh_token: rt });
+      setAccessToken(out.access_token);
+      await saveRefresh(out.refresh_token);
+      useAuth.setState({
+        accessToken: out.access_token,
+        refreshToken: out.refresh_token,
+        signedIn: true,
+        hydrated: true,
+      });
+    } catch {
+      await clearRefresh();
+      useAuth.setState({ hydrated: true });
+    }
+  })();
+}

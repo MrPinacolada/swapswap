@@ -5,6 +5,8 @@ Access (short) + refresh (long), HS256 by default. `sub` carries the user id.
 
 from __future__ import annotations
 
+import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -32,8 +34,20 @@ def create_access_token(user_id: int) -> str:
     return _create_token(user_id, "access", timedelta(minutes=settings.access_token_ttl_min))
 
 
-def create_refresh_token(user_id: int) -> str:
-    return _create_token(user_id, "refresh", timedelta(days=settings.refresh_token_ttl_days))
+def create_refresh_token(user_id: int, *, token_version: int) -> str:
+    """Refresh token (B-07): carries a random `jti` (single-use, reuse-detected via a Valkey
+    spent-set) and `tv` (User.token_version — bumping it server-side revokes the whole family).
+    PII-free: only sub/type/jti/tv/iat/exp. Rotated on every /auth/refresh."""
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "type": "refresh",
+        "jti": uuid.uuid4().hex,
+        "tv": token_version,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(days=settings.refresh_token_ttl_days)).timestamp()),
+    }
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
 def decode_token(token: str, expected_type: TokenType) -> int:
@@ -48,3 +62,22 @@ def decode_token(token: str, expected_type: TokenType) -> int:
     if not isinstance(sub, str) or not sub.isdigit():
         raise jwt.InvalidTokenError("invalid subject")
     return int(sub)
+
+
+@dataclass(frozen=True)
+class RefreshClaims:
+    user_id: int
+    jti: str
+    token_version: int
+    exp: int  # unix seconds — used to TTL the spent-set entry to the token's remaining life
+
+
+def decode_refresh_token(token: str) -> RefreshClaims:
+    """Decode + validate a refresh token. Raises jwt.InvalidTokenError on any problem."""
+    payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    if payload.get("type") != "refresh":
+        raise jwt.InvalidTokenError("expected refresh token")
+    sub, jti = payload.get("sub"), payload.get("jti")
+    if not isinstance(sub, str) or not sub.isdigit() or not isinstance(jti, str):
+        raise jwt.InvalidTokenError("invalid refresh claims")
+    return RefreshClaims(int(sub), jti, int(payload.get("tv", 0)), int(payload["exp"]))

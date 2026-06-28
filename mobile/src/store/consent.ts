@@ -6,11 +6,12 @@ import { getLegalDocuments } from '../api/legal';
  * stale value with `consent_version_mismatch`; we prefer the live version (see `loadVersion`). */
 const FALLBACK_VERSION = '1.0'; // TODO: drop once the legal API is reliably reachable pre-login.
 
-/** The five consent flags the user toggled on the gate, mirrored into the verify() body.
- * `phone_pd` / `age18` / `tos` are required-to-register; `geo_pd` / `trans_border` are
- * separable-but-recommended (D-28). ALL five start unchecked — ст.9 152-ФЗ requires an
- * explicit, affirmative action for every purpose (legal sign-off, D-28); the «по желанию»
- * tag marks the two optional ones, and the CTA only gates on the three required. */
+/** The five consent flags the user toggled on the gate, submitted to POST /users/me/consent
+ * after login (B-08). `age18` / `tos` are required-to-proceed; `geo_pd` / `trans_border` are
+ * optional (D-28); `phone_pd` stays visible for transparency but is audit-only (phone = contract
+ * basis ст.6 ч.1 п.5). ALL five start unchecked — ст.9 152-ФЗ requires an explicit affirmative
+ * action for every consent purpose; the «по желанию» tag marks the two optional ones, and the
+ * CTA gates only on age18 + tos. */
 export interface ConsentFlags {
   phone_pd: boolean;
   geo_pd: boolean;

@@ -29,7 +29,9 @@ export function Segmented<T extends string>({
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
           >
-            <Text style={[styles.label, active ? styles.labelActive : null]}>{opt.label}</Text>
+            <Text numberOfLines={1} style={[styles.label, active ? styles.labelActive : null]}>
+              {opt.label}
+            </Text>
           </Pressable>
         );
       })}

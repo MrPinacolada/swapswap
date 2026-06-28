@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import ItemStatus
+from app.models.enums import ItemCondition, ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.services import analytics
@@ -35,6 +35,8 @@ async def create_item(
     category_id: int,
     title: str,
     description: str | None,
+    declared_condition: ItemCondition,
+    condition_note: str | None,
     photos_raw: list[bytes],
     district: str | None,
     lat: float | None,
@@ -53,6 +55,9 @@ async def create_item(
         photos=keys,
         title=title.strip(),
         description=description.strip() if description else None,
+        # B-05: user-declared condition (immutable); moderation sets the effective one + price.
+        declared_condition=declared_condition,
+        condition_note=condition_note,
         district=district or owner.district,
         lat=lat if lat is not None else owner.lat,
         lon=lon if lon is not None else owner.lon,

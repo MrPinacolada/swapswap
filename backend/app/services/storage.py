@@ -85,9 +85,10 @@ class S3StorageProvider:
         )
 
 
-def storage_key(ext: str) -> str:
-    """Server-generated opaque key — client filename is never trusted (no path traversal)."""
-    return f"items/{uuid4().hex}.{ext}"
+def storage_key(ext: str, prefix: str = "items") -> str:
+    """Server-generated opaque key — client filename is never trusted (no path traversal).
+    `prefix` segments the bucket: "items" (default) or "avatars" (B-04)."""
+    return f"{prefix}/{uuid4().hex}.{ext}"
 
 
 def make_storage(settings: Settings) -> StorageProvider:

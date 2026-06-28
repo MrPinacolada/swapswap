@@ -15,16 +15,33 @@ type Listener = (msg: WsMessage) => void;
 
 let socket: WebSocket | null = null;
 let reconnect: ReturnType<typeof setTimeout> | null = null;
+let attempts = 0; // consecutive failed connects → exponential backoff
 const listeners = new Set<Listener>();
 
 function url(token: string): string {
   return `${BASE_URL.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(token)}`;
 }
 
+/** Close the live socket without resetting backoff (used both on reconnect and teardown). */
+function closeSocket(): void {
+  if (socket) {
+    socket.onclose = null; // suppress reconnect on an intentional close
+    socket.close();
+    socket = null;
+  }
+}
+
 export function connectWs(token: string): void {
-  disconnectWs();
+  if (reconnect) {
+    clearTimeout(reconnect);
+    reconnect = null;
+  }
+  closeSocket();
   const ws = new WebSocket(url(token));
   socket = ws;
+  ws.onopen = () => {
+    attempts = 0; // a real connection resets the backoff
+  };
   ws.onmessage = (e: WebSocketMessageEvent) => {
     try {
       const msg = JSON.parse(String(e.data)) as WsMessage;
@@ -35,7 +52,12 @@ export function connectWs(token: string): void {
   };
   ws.onclose = () => {
     socket = null;
-    reconnect = setTimeout(() => connectWs(token), 3000); // best-effort reconnect
+    // Exponential backoff (3s → 6s → … → 30s cap). A dead/expired token is rejected at the
+    // handshake and closes instantly; without backoff this hammered the server every 3s. The
+    // real session-death signal comes from REST: a 401 → signOut → token=null → disconnectWs.
+    const delay = Math.min(30_000, 3000 * 2 ** attempts);
+    attempts += 1;
+    reconnect = setTimeout(() => connectWs(token), delay);
   };
   ws.onerror = () => ws.close(); // onclose handles the reconnect
 }
@@ -45,11 +67,8 @@ export function disconnectWs(): void {
     clearTimeout(reconnect);
     reconnect = null;
   }
-  if (socket) {
-    socket.onclose = null; // suppress reconnect on an intentional close
-    socket.close();
-    socket = null;
-  }
+  closeSocket();
+  attempts = 0; // intentional disconnect → fresh backoff next session
 }
 
 export function onWsMessage(listener: Listener): () => void {

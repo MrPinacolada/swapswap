@@ -21,23 +21,11 @@ class RequestCodeOut(BaseModel):
     dev_code: str | None = None  # populated ONLY in SMS dev mode (D-11); never in prod
 
 
-class ConsentPayload(BaseModel):
-    """Explicit 152-ФЗ consent captured at verify (D-28). Per-purpose: phone_pd/age18/tos
-    gate registration; geo_pd / trans_border are separable (may be false)."""
-
-    version: str
-    phone_pd: bool
-    geo_pd: bool
-    trans_border: bool
-    age18: bool
-    tos: bool
-    platform: str | None = None  # 'android' | 'ios' | 'web'
-
-
 class VerifyIn(BaseModel):
+    # No consent here (B-08): we authenticate first (phone = ст.6 ч.1 п.5 contract basis), then
+    # capture 152-ФЗ consent post-login via POST /users/me/consent. See schemas/user.ConsentIn.
     phone: str
     code: str
-    consent: ConsentPayload
 
     @field_validator("phone")
     @classmethod
@@ -58,3 +46,18 @@ class TokenOut(BaseModel):
     refresh_token: str
     token_type: str = "bearer"  # noqa: S105 — not a secret, the OAuth token_type label
     is_new_user: bool
+    # Fast post-login signal: true → mobile shows the ConsentGate. /users/me is the authoritative
+    # source on every later start/reconnect (B-08). True for a new user or a stale consent version.
+    consent_required: bool
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str
+
+
+class RefreshOut(BaseModel):
+    # B-07: rotation issues a NEW refresh each call. No is_new_user/consent_required here — those
+    # are login-time facts; /users/me is authoritative.
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"  # noqa: S105 — OAuth token_type label, not a secret

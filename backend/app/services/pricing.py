@@ -9,9 +9,12 @@ from __future__ import annotations
 
 from app.models.enums import ItemCondition
 
-# D-02: NEW 1.6 · GOOD 1.15 · FAIR 0.8, as (numerator, denominator).
+# D-02: NEW 1.6 · LIKE_NEW 1.35 · GOOD 1.15 · FAIR 0.8, as (numerator, denominator).
+# LIKE_NEW=27/20 chosen so every category base yields a distinct integer from NEW and GOOD
+# (no collisions across the 7 bases — business-analyst verification, B-05).
 _CONDITION_FACTOR: dict[ItemCondition, tuple[int, int]] = {
     ItemCondition.NEW: (8, 5),
+    ItemCondition.LIKE_NEW: (27, 20),
     ItemCondition.GOOD: (23, 20),
     ItemCondition.FAIR: (4, 5),
 }

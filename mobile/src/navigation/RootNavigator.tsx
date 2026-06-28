@@ -2,10 +2,12 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 import { CodeScreen } from '../screens/auth/CodeScreen';
 import { PhoneScreen } from '../screens/auth/PhoneScreen';
-import { ConsentScreen } from '../screens/consent/ConsentScreen';
+import { ConsentGate } from '../screens/consent/ConsentScreen';
 import { DealChatScreen } from '../screens/deal/DealChatScreen';
+import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
+import { SplashScreen } from '../screens/SplashScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
 import { TabNavigator } from './TabNavigator';
@@ -15,29 +17,46 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export function RootNavigator() {
   const signedIn = useAuth((s) => s.signedIn);
+  const authHydrated = useAuth((s) => s.hydrated);
+  const consentRequired = useAuth((s) => s.consentRequired);
   const onboardingSeen = useOnboarding((s) => s.seen);
+  const onboardingHydrated = useOnboarding((s) => s.hydrated);
+  // B-10: show onboarding only once the persisted flag is read AND it's unseen — a returning user
+  // (seen persisted) goes straight to Tabs with no interstitial flash on cold start.
+  const showOnboarding = onboardingHydrated && !onboardingSeen;
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
-      {signedIn ? (
-        // First sign-in of the session lands on the once-per-install onboarding interstitial,
-        // then Tabs. The interstitial disables the back gesture so it can't bounce to the auth
-        // flow; once seen, the stack starts straight on Tabs.
+      {!authHydrated ? (
+        // B-07: hold on the splash while the persisted refresh token revives the session, so we
+        // don't flash the phone screen before a returning user is restored into the app.
+        <Stack.Screen name="Splash" component={SplashScreen} />
+      ) : signedIn ? (
+        // B-08: authenticated. The 152-ФЗ ConsentGate comes FIRST while consent_required (it
+        // survives reloads via /users/me until consent is recorded), then the once-per-install
+        // onboarding interstitial, then Tabs. Both gates disable the back gesture.
         <>
-          {onboardingSeen ? null : (
+          {consentRequired ? (
+            <Stack.Screen
+              name="ConsentGate"
+              component={ConsentGate}
+              options={{ gestureEnabled: false }}
+            />
+          ) : showOnboarding ? (
             <Stack.Screen
               name="Onboarding"
               component={OnboardingScreen}
               options={{ gestureEnabled: false }}
             />
-          )}
+          ) : null}
           <Stack.Screen name="Tabs" component={TabNavigator} />
           <Stack.Screen name="DealChat" component={DealChatScreen} />
+          {/* B-12: «Загрузить» merged into the «Отдать» tab; «Мои вещи» is a drill-in pushed from
+              Профиль (and from the upload done-state) with a ‹ back. */}
+          <Stack.Screen name="MyItems" component={MyItemsScreen} />
         </>
       ) : (
-        // Onboarding → Consent (152-ФЗ gate) → Phone → Code → Feed. LegalDoc is reachable from
-        // the consent links before login (public docs, no auth).
+        // Phone → Code → Tabs. Consent moved post-login (B-08). LegalDoc stays public (no auth).
         <>
-          <Stack.Screen name="Consent" component={ConsentScreen} />
           <Stack.Screen name="Phone" component={PhoneScreen} />
           <Stack.Screen name="Code" component={CodeScreen} />
           <Stack.Screen name="LegalDoc" component={LegalDocScreen} />

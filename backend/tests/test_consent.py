@@ -1,5 +1,6 @@
-"""Explicit 152-ФЗ consent capture (D-28): verify gates + trans-border upload gate +
-legal-document API + neuro prod-guards (D-29)."""
+"""Post-login 152-ФЗ consent (B-08 / D-28a): verify carries no consent + emits consent_required;
+POST /users/me/consent gates (age18+tos, version); geo guard; trans-border upload gate; legal
+document API; neuro prod-guards (D-29)."""
 
 from __future__ import annotations
 
@@ -40,59 +41,114 @@ def _consent_body(**over: object) -> dict[str, object]:
     return base
 
 
-# ───────────────────────────── verify consent gates (D-28) ─────────────────────────────
+async def _bare_user(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
+    """A just-verified user with no consent yet (consent_required == True)."""
+    async with sm() as s, s.begin():
+        u = User(phone=phone)
+        s.add(u)
+        await s.flush()
+        return u.id
 
 
-async def test_verify_without_consent_422(api: httpx.AsyncClient) -> None:
-    # No `consent` field at all → Pydantic validation envelope (422).
-    r = await api.post("/auth/verify", json={"phone": "+79992220001", "code": "1234"})
-    assert r.status_code == 422
+# ───────────────────────────── verify carries no consent (B-08) ─────────────────────────────
 
 
-async def test_verify_consent_phone_pd_false_422(api: httpx.AsyncClient) -> None:
-    r = await api.post(
-        "/auth/verify",
-        json={"phone": "+79992220002", "code": "1234", "consent": _consent_body(phone_pd=False)},
-    )
-    assert r.status_code == 422 and r.json()["error"] == "consent_required"
+async def test_verify_takes_no_consent_and_signals_required(api: httpx.AsyncClient) -> None:
+    # Full SMS dance: request-code → verify with ONLY phone+code (no consent field).
+    phone = "+79992220006"
+    rc = await api.post("/auth/request-code", json={"phone": phone})
+    code = rc.json()["dev_code"]
+    assert code is not None
+    r = await api.post("/auth/verify", json={"phone": phone, "code": code})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["is_new_user"] is True
+    assert body["consent_required"] is True  # new user → ConsentGate fires
 
 
-async def test_verify_consent_age_false_422(api: httpx.AsyncClient) -> None:
-    r = await api.post(
-        "/auth/verify",
-        json={"phone": "+79992220003", "code": "1234", "consent": _consent_body(age18=False)},
-    )
+# ───────────────────────────── post-login consent gate (B-08) ─────────────────────────────
+
+
+async def test_consent_requires_auth_401(api: httpx.AsyncClient) -> None:
+    r = await api.post("/users/me/consent", json=_consent_body())
+    assert r.status_code == 401
+
+
+async def test_consent_round_trip_clears_required(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _bare_user(sm, "+79992220020")
+    assert (await api.get("/users/me", headers=_auth(uid))).json()["consent_required"] is True
+    r = await api.post("/users/me/consent", json=_consent_body(), headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    assert r.json()["consent_required"] is False
+    assert (await api.get("/users/me", headers=_auth(uid))).json()["consent_required"] is False
+
+
+async def test_consent_age_false_422(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _bare_user(sm, "+79992220021")
+    r = await api.post("/users/me/consent", json=_consent_body(age18=False), headers=_auth(uid))
     assert r.status_code == 422 and r.json()["error"] == "age_required"
 
 
-async def test_verify_consent_tos_false_422(api: httpx.AsyncClient) -> None:
-    r = await api.post(
-        "/auth/verify",
-        json={"phone": "+79992220004", "code": "1234", "consent": _consent_body(tos=False)},
-    )
+async def test_consent_tos_false_422(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _bare_user(sm, "+79992220022")
+    r = await api.post("/users/me/consent", json=_consent_body(tos=False), headers=_auth(uid))
     assert r.status_code == 422 and r.json()["error"] == "tos_required"
 
 
-async def test_verify_consent_version_mismatch_422(api: httpx.AsyncClient) -> None:
-    r = await api.post(
-        "/auth/verify",
-        json={"phone": "+79992220005", "code": "1234", "consent": _consent_body(version="0.9")},
-    )
+async def test_consent_version_mismatch_422(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _bare_user(sm, "+79992220023")
+    r = await api.post("/users/me/consent", json=_consent_body(version="0.9"), headers=_auth(uid))
     assert r.status_code == 422 and r.json()["error"] == "consent_version_mismatch"
 
 
-async def test_verify_valid_consent_succeeds(api: httpx.AsyncClient) -> None:
-    # Full SMS dance: request-code (dev returns it) → verify with code + valid consent.
-    phone = "+79992220006"
-    rc = await api.post("/auth/request-code", json={"phone": phone})
-    assert rc.status_code == 200
-    code = rc.json()["dev_code"]
-    assert code is not None
-    r = await api.post(
-        "/auth/verify", json={"phone": phone, "code": code, "consent": _consent_body()}
+async def test_consent_phone_pd_false_no_longer_blocks(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    # phone_pd is audit-only now (phone runs on contract basis ст.6 ч.1 п.5) → consent succeeds.
+    uid = await _bare_user(sm, "+79992220024")
+    r = await api.post("/users/me/consent", json=_consent_body(phone_pd=False), headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["consent_required"] is False
+
+
+# ───────────────────────────── geo consent guard (B-08) ─────────────────────────────
+
+
+async def test_patch_lat_lon_blocked_without_geo_consent(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _bare_user(sm, "+79992220030")
+    r = await api.patch(
+        "/users/me", json={"district": "Москва", "lat": 55.7, "lon": 37.6}, headers=_auth(uid)
+    )
+    assert r.status_code == 422 and r.json()["error"] == "geo_consent_required"
+
+
+async def test_patch_district_only_allowed_without_geo_consent(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    # Manual district (D-17) is the geo-denied fallback — allowed without geo consent.
+    uid = await _bare_user(sm, "+79992220031")
+    r = await api.patch("/users/me", json={"district": "Москва"}, headers=_auth(uid))
+    assert r.status_code == 200, r.text
+
+
+async def test_patch_lat_lon_allowed_after_geo_consent(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _bare_user(sm, "+79992220032")
+    await api.post("/users/me/consent", json=_consent_body(geo_pd=True), headers=_auth(uid))
+    r = await api.patch(
+        "/users/me", json={"district": "Москва", "lat": 55.7, "lon": 37.6}, headers=_auth(uid)
     )
     assert r.status_code == 200, r.text
-    assert r.json()["is_new_user"] is True
 
 
 # ───────────────────────────── trans-border upload gate (D-28/D-29) ─────────────────────
@@ -122,7 +178,7 @@ async def test_upload_blocked_without_trans_border_consent(
     r = await api.post(
         "/items",
         files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Кофта"},
+        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
         headers=_auth(uid),
     )
     assert r.status_code == 422 and r.json()["error"] == "trans_border_consent_required"
@@ -136,7 +192,7 @@ async def test_upload_allowed_with_trans_border_consent(
     r = await api.post(
         "/items",
         files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
-        data={"category_id": str(cid), "title": "Кофта"},
+        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
         headers=_auth(uid),
     )
     assert r.status_code == 201, r.text

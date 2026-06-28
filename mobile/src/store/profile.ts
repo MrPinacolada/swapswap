@@ -1,29 +1,58 @@
 import { create } from 'zustand';
 
 import { getMe } from '../api/users';
+import type { User } from '../types/user';
+import { useAuth } from './auth';
 
-/** The signed-in user's profile bits the app needs: `district` (geo-fallback) and `userId`
- * (to tell whether the current user is the giver or receiver of a deal). `loaded` gates the
- * geo-denied banner so it doesn't flash before the profile arrives. */
+/** The signed-in user's profile. `district` drives the geo-fallback; `userId` tells whether the
+ * current user is the giver or receiver of a deal. B-04 adds the public profile bits (name,
+ * avatar, bio, rating, deals_done) the ProfileScreen renders + edits. `loaded` gates first paint
+ * so nothing flashes before /users/me arrives. */
 interface ProfileState {
   userId: number | null;
+  name: string | null;
+  avatarUrl: string | null;
+  bio: string | null;
+  rating: number | null;
+  dealsDone: number | null;
   district: string | null;
   loaded: boolean;
   refresh: () => Promise<void>;
   setDistrict: (district: string) => void;
+  /** Apply a fresh User after /users/me, a profile edit, or an avatar upload. */
+  applyUser: (me: User) => void;
 }
 
-export const useProfile = create<ProfileState>((set) => ({
+export const useProfile = create<ProfileState>((set, get) => ({
   userId: null,
+  name: null,
+  avatarUrl: null,
+  bio: null,
+  rating: null,
+  dealsDone: null,
   district: null,
   loaded: false,
   refresh: async () => {
     try {
-      const me = await getMe();
-      set({ userId: me.id, district: me.district, loaded: true });
+      get().applyUser(await getMe());
     } catch {
       set({ loaded: true });
     }
   },
   setDistrict: (district) => set({ district }),
+  applyUser: (me) => {
+    set({
+      userId: me.id,
+      name: me.name,
+      avatarUrl: me.avatar_url,
+      bio: me.bio,
+      rating: me.rating,
+      dealsDone: me.deals_done,
+      district: me.district,
+      loaded: true,
+    });
+    // B-08: /users/me is the authoritative consent-gate source on every start/reconnect, so a
+    // consent-version bump (or a returning session) re-shows or clears the gate reactively.
+    useAuth.getState().setConsentRequired(me.consent_required);
+  },
 }));

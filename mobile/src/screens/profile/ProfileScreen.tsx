@@ -1,19 +1,61 @@
+import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
-import { deleteAccount } from '../../api/users';
+import { getMyItems } from '../../api/items';
+import { deleteAccount, removeAvatar, uploadAvatar } from '../../api/users';
 import { GeoPicker } from '../../components/feed/GeoPicker';
+import { AvatarCropper } from '../../components/profile/AvatarCropper';
+import { AvatarPickerSheet } from '../../components/profile/AvatarPickerSheet';
+import { EditFieldSheet } from '../../components/profile/EditFieldSheet';
+import type { EditFieldHandle } from '../../components/profile/EditFieldSheet';
 import { Button } from '../../components/ui/Button';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
+import { ItemsIcon } from '../../components/ui/icons';
 import { Screen } from '../../components/ui/Screen';
+import { Skeleton } from '../../components/ui/Skeleton';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
+import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
+
+/** «1 вещь / 2 вещи / 5 вещей» — RU plural for the «Мои вещи» row subtitle. */
+function pluralItems(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'вещь';
+  if (d >= 2 && d <= 4 && (dd < 10 || dd >= 20)) return 'вещи';
+  return 'вещей';
+}
+
+/** «1 сделка / 2 сделки / 5 сделок» — RU plural for the rating «N сделок». */
+function pluralDeals(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'сделка';
+  if (d >= 2 && d <= 4 && (dd < 10 || dd >= 20)) return 'сделки';
+  return 'сделок';
+}
+
+/** Privacy marker heading a profile zone (B-04, UX R-4): an eye = visible to deal partners, an
+ * eye-off = private to you. The icon carries the meaning, so the line reads as info, not body text —
+ * and the two zones stay visually consistent (both left-aligned headers above their card). */
+function ZoneLabel({ icon, text }: { icon: 'eye-outline' | 'eye-off-outline'; text: string }) {
+  return (
+    <View style={styles.zoneRow}>
+      <Ionicons name={icon} size={15} color={color.muted} />
+      <Text style={styles.zoneText}>{text}</Text>
+    </View>
+  );
+}
 
 /** One rule of the points loop. The colored sign teaches the system: green = ты отдаёшь, роза = ты берёшь. */
 function Rule({ sign, tint, ink, title, body }: { sign: string; tint: string; ink: string; title: string; body: string }) {
@@ -31,22 +73,120 @@ function Rule({ sign, tint, ink, title, body }: { sign: string; tint: string; in
 }
 
 export function ProfileScreen() {
+  const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const signOut = useAuth((s) => s.signOut);
   const available = usePoints((s) => s.available);
   const held = usePoints((s) => s.held);
   const refresh = usePoints((s) => s.refresh);
+  // B-04 public profile fields (+ B-03 city). All come from /users/me via the profile store.
+  const name = useProfile((s) => s.name);
+  const avatarUrl = useProfile((s) => s.avatarUrl);
+  const bio = useProfile((s) => s.bio);
+  const rating = useProfile((s) => s.rating);
+  const dealsDone = useProfile((s) => s.dealsDone);
   const city = useProfile((s) => s.district);
   const refreshProfile = useProfile((s) => s.refresh);
+  const applyUser = useProfile((s) => s.applyUser);
   const setDistrict = useProfile((s) => s.setDistrict);
   const showToast = useToast((s) => s.show);
   const geoRef = useRef<BottomSheetModal>(null);
   const deleteRef = useRef<BottomSheetModal>(null);
+  const avatarRef = useRef<BottomSheetModal>(null);
+  const editRef = useRef<EditFieldHandle>(null);
   const [deleting, setDeleting] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  // B-04: picked image awaiting the circular cropper (uri + natural pixel size).
+  const [cropSrc, setCropSrc] = useState<{ uri: string; w: number; h: number } | null>(null);
+  // B-12: «Мои вещи» moved off the tab bar to this entry; count refreshes on focus.
+  const [itemCount, setItemCount] = useState<number | null>(null);
 
   useEffect(() => {
     void refresh();
     void refreshProfile();
   }, [refresh, refreshProfile]);
+
+  useFocusEffect(
+    useCallback(() => {
+      getMyItems()
+        .then((its) => setItemCount(its.length))
+        .catch(() => undefined);
+    }, []),
+  );
+
+  const pickFrom = useCallback(
+    async (source: 'gallery' | 'camera') => {
+      avatarRef.current?.dismiss();
+      try {
+        if (source === 'camera') {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (!perm.granted) {
+            showToast('Нужен доступ к камере');
+            return;
+          }
+        }
+        // Pick the raw image (quality 1 for crop fidelity), then frame it in our circular cropper —
+        // expo-image-picker's own editor is square-only, not round.
+        const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 1 };
+        const res =
+          source === 'camera'
+            ? await ImagePicker.launchCameraAsync(opts)
+            : await ImagePicker.launchImageLibraryAsync(opts);
+        if (res.canceled) return;
+        const asset = res.assets[0];
+        if (!asset?.width || !asset.height) return;
+        setCropSrc({ uri: asset.uri, w: asset.width, h: asset.height });
+      } catch (e) {
+        showToast(e instanceof ApiClientError ? e.message : 'Не получилось открыть фото');
+      }
+    },
+    [showToast],
+  );
+
+  const onCropped = useCallback(
+    async (croppedUri: string) => {
+      setCropSrc(null);
+      setAvatarBusy(true);
+      try {
+        const me = await uploadAvatar({ uri: croppedUri, name: 'avatar.jpg', type: 'image/jpeg' });
+        applyUser(me);
+        showToast('Фото обновлено');
+      } catch (e) {
+        showToast(e instanceof ApiClientError ? e.message : 'Не получилось загрузить фото');
+      } finally {
+        setAvatarBusy(false);
+      }
+    },
+    [applyUser, showToast],
+  );
+
+  const onRemoveAvatar = useCallback(async () => {
+    avatarRef.current?.dismiss();
+    try {
+      applyUser(await removeAvatar());
+      showToast('Фото удалено');
+    } catch (e) {
+      showToast(e instanceof ApiClientError ? e.message : 'Не получилось');
+    }
+  }, [applyUser, showToast]);
+
+  const openNameEdit = () =>
+    editRef.current?.open({
+      field: 'name',
+      title: 'Как тебя зовут',
+      placeholder: 'Имя',
+      value: name ?? '',
+      maxLength: 40,
+    });
+  const openBioEdit = () =>
+    editRef.current?.open({
+      field: 'bio',
+      title: 'О себе',
+      placeholder: 'Как тебя зовут, откуда ты, в каком районе удобно встречаться',
+      value: bio ?? '',
+      maxLength: 120,
+      multiline: true,
+      hint: 'Пара слов, чтобы проще договориться о встрече.',
+    });
 
   const onConfirmDelete = useCallback(() => {
     setDeleting(true);
@@ -66,28 +206,122 @@ export function ProfileScreen() {
       .finally(() => setDeleting(false));
   }, [signOut, showToast]);
 
+  const initial = (name?.trim()?.charAt(0) ?? '').toUpperCase();
+  const itemsSub =
+    itemCount === null
+      ? 'Статусы и история'
+      : itemCount === 0
+        ? 'Пока пусто — отдай первую'
+        : `${itemCount} ${pluralItems(itemCount)}`;
+
   return (
     <Screen title="Профиль">
       <ScrollView contentContainerStyle={styles.body}>
-        <View style={styles.balanceCard}>
-          <Text style={styles.balanceLabel}>Баллы активности</Text>
-          <Text style={styles.num}>{available ?? '—'}</Text>
-          {held > 0 ? (
-            <Text style={styles.held}>{held} зарезервировано по активной сделке</Text>
-          ) : null}
-          <Text style={styles.balanceHelp}>
-            Растут, когда твои вещи кто-то забирает.
-          </Text>
-          {/* D-14: mandatory non-monetary framing (ст. 572 ГК / ToS). Never кошелёк/счёт/деньги. */}
-          <Text style={styles.balanceLegal}>{POINTS_NOT_MONEY}</Text>
+        {/* B-04 public zone: avatar + name + reliability + «о себе». Shown to deal participants. */}
+        <View style={styles.zone}>
+          <ZoneLabel icon="eye-outline" text="Видят участники сделки" />
+          <View style={styles.publicCard}>
+          <Pressable
+            style={styles.avatarWrap}
+            onPress={() => avatarRef.current?.present()}
+            disabled={avatarBusy}
+            accessibilityRole="button"
+            accessibilityLabel="Изменить фото профиля"
+          >
+            {avatarUrl ? (
+              <Image source={{ uri: avatarUrl }} style={styles.avatar} />
+            ) : (
+              <View style={[styles.avatar, styles.avatarEmpty]}>
+                {initial ? <Text style={styles.avatarInitial}>{initial}</Text> : null}
+              </View>
+            )}
+            {avatarBusy ? (
+              <View style={styles.avatarBusy}>
+                <ActivityIndicator color={color.white} />
+              </View>
+            ) : null}
+            <View style={styles.avatarBadge}>
+              <View style={styles.badgePlusH} />
+              <View style={styles.badgePlusV} />
+            </View>
+          </Pressable>
+
+          <Pressable style={styles.nameRow} onPress={openNameEdit} hitSlop={6}>
+            <Text style={[styles.name, !name?.trim() ? styles.namePlaceholder : null]} numberOfLines={1}>
+              {name?.trim() || 'Добавить имя'}
+            </Text>
+            <View style={styles.chevron} />
+          </Pressable>
+
+          <View style={styles.ratingBlock}>
+            <Text style={styles.ratingLabel}>Надёжность</Text>
+            {rating == null || dealsDone == null ? (
+              <Skeleton width={150} height={18} style={styles.ratingSkeleton} />
+            ) : dealsDone < 3 ? (
+              <Text style={styles.ratingNew}>Новый участник · сделок пока мало</Text>
+            ) : (
+              <Text style={styles.ratingValue}>
+                {rating.toFixed(1)} · {dealsDone} {pluralDeals(dealsDone)}
+              </Text>
+            )}
+          </View>
+
+          <Pressable style={styles.bioBox} onPress={openBioEdit}>
+            <Text style={[styles.bio, !bio?.trim() ? styles.bioPlaceholder : null]} numberOfLines={3}>
+              {bio?.trim() || 'Расскажи о себе — пара слов помогут договориться о встрече.'}
+            </Text>
+          </Pressable>
+          </View>
         </View>
 
-        <Pressable style={styles.cityRow} onPress={() => geoRef.current?.present()}>
-          <View>
-            <Text style={styles.cityLabel}>Город</Text>
-            <Text style={styles.cityValue}>{city ?? 'не выбран'}</Text>
+        <View style={styles.zone}>
+          <ZoneLabel icon="eye-off-outline" text="Только ты" />
+          <View style={styles.balanceCard}>
+          <Text style={styles.balanceLabel}>Баллы активности</Text>
+          {/* B-02: skeleton while loading (null), then the real number — never a stray «—». */}
+          {available === null ? (
+            <Skeleton width={96} height={46} style={styles.numSkeleton} />
+          ) : (
+            <Text style={styles.num}>{available}</Text>
+          )}
+          {held > 0 ? <Text style={styles.held}>{held} зарезервировано по активной сделке</Text> : null}
+          <Text style={styles.balanceHelp}>Растут, когда твои вещи кто-то забирает.</Text>
+          {/* D-14: mandatory non-monetary framing (ст. 572 ГК / ToS). Never кошелёк/счёт/деньги. */}
+          <Text style={styles.balanceLegal}>{POINTS_NOT_MONEY}</Text>
           </View>
-          <Text style={styles.cityAction}>Сменить</Text>
+        </View>
+
+        {/* B-12: «Мои вещи» entry. */}
+        <Pressable
+          style={styles.navRow}
+          onPress={() => nav.navigate('MyItems')}
+          accessibilityRole="button"
+          accessibilityLabel="Мои вещи"
+        >
+          <View style={styles.navIcon}>
+            <ItemsIcon color={color.primaryDeep} />
+          </View>
+          <View style={styles.navInfo}>
+            <Text style={styles.navTitle}>Мои вещи</Text>
+            <Text style={styles.navSub} numberOfLines={1}>
+              {itemsSub}
+            </Text>
+          </View>
+          <View style={styles.chevron} />
+        </Pressable>
+
+        <Pressable style={styles.cityRow} onPress={() => geoRef.current?.present()}>
+          <View style={styles.cityInfo}>
+            <Text style={styles.cityLabel}>Город</Text>
+            <Text style={styles.cityValue} numberOfLines={1}>
+              {city ?? 'не выбран'}
+            </Text>
+          </View>
+          {/* B-03: action chevron → reads as «tap to change», no dead gap. */}
+          <View style={styles.cityAction}>
+            <Text style={styles.cityActionText}>Сменить</Text>
+            <View style={styles.chevron} />
+          </View>
         </Pressable>
 
         <Text style={styles.sectionTitle}>Как это работает</Text>
@@ -117,8 +351,7 @@ export function ProfileScreen() {
 
         <Button label="Выйти" variant="ghost" onPress={signOut} />
 
-        {/* Destructive, so it sits last and quiet (muted text-link, away from thumb-reach).
-            The confirm sheet carries the warning; the irreversibility is spelled out there. */}
+        {/* Destructive, so it sits last and quiet (muted text-link, away from thumb-reach). */}
         <Pressable
           style={styles.deleteRow}
           onPress={() => deleteRef.current?.present()}
@@ -130,6 +363,23 @@ export function ProfileScreen() {
         </Pressable>
       </ScrollView>
 
+      <AvatarPickerSheet
+        ref={avatarRef}
+        hasAvatar={avatarUrl != null}
+        onGallery={() => void pickFrom('gallery')}
+        onCamera={() => void pickFrom('camera')}
+        onRemove={() => void onRemoveAvatar()}
+      />
+      <EditFieldSheet ref={editRef} />
+      {cropSrc ? (
+        <AvatarCropper
+          uri={cropSrc.uri}
+          imageW={cropSrc.w}
+          imageH={cropSrc.h}
+          onCancel={() => setCropSrc(null)}
+          onDone={(u) => void onCropped(u)}
+        />
+      ) : null}
       <GeoPicker ref={geoRef} onPicked={(c) => setDistrict(c)} />
       <ConfirmSheet
         ref={deleteRef}
@@ -146,9 +396,75 @@ export function ProfileScreen() {
 
 const styles = StyleSheet.create({
   body: { padding: space.gutter, gap: 16 },
+
+  // ── B-04 public profile card ──
+  publicCard: {
+    backgroundColor: color.surface,
+    borderRadius: radius.block,
+    borderWidth: 1,
+    borderColor: color.line,
+    padding: 22,
+    alignItems: 'center',
+    gap: 10,
+  },
+  avatarWrap: { width: 92, height: 92 },
+  avatar: { width: 92, height: 92, borderRadius: 46 },
+  avatarEmpty: { backgroundColor: color.primarySoft, alignItems: 'center', justifyContent: 'center' },
+  avatarInitial: { fontFamily: font.display, fontSize: 34, color: color.white, letterSpacing: -1 },
+  avatarBusy: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 46,
+    backgroundColor: 'rgba(39,33,40,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: color.primaryDeep,
+    borderWidth: 3,
+    borderColor: color.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgePlusH: { position: 'absolute', width: 11, height: 2, borderRadius: 1, backgroundColor: color.white },
+  badgePlusV: { position: 'absolute', width: 2, height: 11, borderRadius: 1, backgroundColor: color.white },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, maxWidth: '100%' },
+  name: { fontFamily: font.bold, fontSize: 20, color: color.ink, letterSpacing: -0.3 },
+  namePlaceholder: { color: color.muted, fontFamily: font.medium },
+  ratingBlock: { alignItems: 'center', gap: 3 },
+  ratingLabel: { fontFamily: font.medium, fontSize: 12, color: color.muted, letterSpacing: 0.3 },
+  ratingSkeleton: { marginTop: 2 },
+  ratingValue: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  ratingNew: { fontFamily: font.medium, fontSize: 15, color: color.muted },
+  bioBox: {
+    alignSelf: 'stretch',
+    backgroundColor: color.surfaceSunk,
+    borderRadius: radius.md,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    marginTop: 4,
+  },
+  bio: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.ink, textAlign: 'center' },
+  bioPlaceholder: { color: color.muted },
+  // Zone = a privacy label header + its card, kept tight (gap 8); the body's gap 16 separates zones.
+  zone: { gap: 8 },
+  zoneRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 2 },
+  zoneText: { fontFamily: font.medium, fontSize: 12.5, color: color.muted, letterSpacing: 0.2 },
+
+  // ── balance (private) ──
   balanceCard: { backgroundColor: color.ink, borderRadius: radius.block, padding: 24, gap: 4 },
   balanceLabel: { color: 'rgba(255,255,255,0.62)', fontFamily: font.semibold, fontSize: 13, letterSpacing: 0.3 },
   num: { color: color.white, fontFamily: font.display, fontSize: 52, lineHeight: 58, letterSpacing: -1 },
+  numSkeleton: { backgroundColor: 'rgba(255,255,255,0.16)', marginTop: 6, marginBottom: 6 },
   held: { color: color.accent, fontFamily: font.semibold, fontSize: 14, marginTop: 2 },
   balanceHelp: { color: 'rgba(255,255,255,0.7)', fontFamily: font.regular, fontSize: 14, lineHeight: 20, marginTop: 4 },
   balanceLegal: {
@@ -161,6 +477,30 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: 'rgba(255,255,255,0.18)',
   },
+
+  // ── nav rows ──
+  navRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: color.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+  },
+  navIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: color.surfaceSunk,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navInfo: { flex: 1 },
+  navTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 17 },
+  navSub: { color: color.muted, fontFamily: font.medium, fontSize: 13, marginTop: 2 },
   cityRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -172,9 +512,19 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     paddingHorizontal: 18,
   },
+  cityInfo: { flex: 1 },
   cityLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   cityValue: { color: color.ink, fontFamily: font.semibold, fontSize: 17, marginTop: 2 },
-  cityAction: { color: color.primaryDeep, fontFamily: font.semibold, fontSize: 15 },
+  cityAction: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 12 },
+  cityActionText: { color: color.primaryDeep, fontFamily: font.semibold, fontSize: 15 },
+  chevron: {
+    width: 7,
+    height: 7,
+    borderTopWidth: 2,
+    borderRightWidth: 2,
+    borderColor: color.primaryDeep,
+    transform: [{ rotate: '45deg' }],
+  },
   sectionTitle: { color: color.ink, fontFamily: font.bold, fontSize: 17, marginTop: 4 },
   rules: { gap: 12 },
   rule: { flexDirection: 'row', gap: 14, alignItems: 'flex-start' },

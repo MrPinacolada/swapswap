@@ -61,7 +61,8 @@ export function OnboardingScreen({ navigation }: Props) {
 
   const finish = () => {
     markSeen(); // RootNavigator drops the Onboarding screen and lands on the Tabs
-    navigation.replace('Tabs');
+    // B-12: Tabs now carries nested params, so name the landing tab explicitly (Feed = the home).
+    navigation.replace('Tabs', { screen: 'Feed' });
   };
 
   return (

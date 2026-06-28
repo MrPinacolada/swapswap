@@ -1,20 +1,29 @@
+import type { NavigatorScreenParams } from '@react-navigation/native';
+
 import type { Deal } from '../types/deal';
 import type { LegalSlug } from '../types/legal';
 
 export type RootStackParamList = {
-  Consent: undefined;
+  // B-07: shown while the session is restored from the persisted refresh token on cold start.
+  Splash: undefined;
   Phone: undefined;
   Code: { phone: string; devCode: string | null };
   LegalDoc: { slug: LegalSlug };
+  // B-08: consent is a post-login gate now (shown only while consent_required), not pre-login.
+  ConsentGate: undefined;
   Onboarding: undefined;
-  Tabs: undefined;
+  // B-12: nested params so a pushed screen (e.g. «Мои вещи» empty-state) can pop back and select a tab.
+  Tabs: NavigatorScreenParams<TabParamList>;
   DealChat: { deal: Deal };
+  // B-12: «Мои вещи» is a drill-in pushed from Профиль (with a ‹ back); «Загрузить» merged into the
+  // «Отдать» tab itself (a normal tab, not a pushed screen), so it isn't a root route.
+  MyItems: undefined;
 };
 
 export type TabParamList = {
   Feed: undefined;
   Favorites: undefined;
-  Upload: undefined;
-  MyItems: undefined;
+  // B-12: «Отдать» — a normal tab whose content is the upload screen, painted give-green.
+  Give: undefined;
   Profile: undefined;
 };

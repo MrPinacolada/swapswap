@@ -1,4 +1,4 @@
-import type { FeedItem, Item } from '../types/item';
+import type { FeedItem, Item, ItemCondition } from '../types/item';
 import { api, apiForm } from './client';
 
 export interface PhotoFile {
@@ -26,6 +26,8 @@ export interface CreateItemInput {
   title: string;
   description?: string;
   district?: string;
+  declaredCondition: ItemCondition; // B-05: user-declared, neuro verifies
+  conditionNote?: string; // B-05: optional «что стоит знать» (≤80)
   photos: PhotoFile[];
 }
 
@@ -40,7 +42,9 @@ export function createItem(input: CreateItemInput): Promise<Item> {
   const form = new FormData();
   form.append('category_id', String(input.categoryId));
   form.append('title', input.title);
+  form.append('declared_condition', input.declaredCondition);
   if (input.description) form.append('description', input.description);
+  if (input.conditionNote) form.append('condition_note', input.conditionNote);
   if (input.district) form.append('district', input.district);
   appendPhotos(form, input.photos);
   return apiForm<Item>('/items', form);

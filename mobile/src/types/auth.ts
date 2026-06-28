@@ -1,5 +1,4 @@
 /** Mirrors backend schemas/auth.py. */
-import type { ConsentIn } from './legal';
 
 export interface RequestCodeIn {
   phone: string;
@@ -11,10 +10,10 @@ export interface RequestCodeOut {
 }
 
 export interface VerifyIn {
+  // No consent here (B-08): we authenticate first, then capture consent post-login via
+  // POST /users/me/consent. The server returns `consent_required` so the gate knows to show.
   phone: string;
   code: string;
-  /** 152-ФЗ consent gate — server rejects 422 if required flags / version don't pass. */
-  consent: ConsentIn;
 }
 
 export interface TokenOut {
@@ -22,4 +21,17 @@ export interface TokenOut {
   refresh_token: string;
   token_type: string;
   is_new_user: boolean;
+  /** B-08: true → show the post-login ConsentGate. GET /users/me is authoritative thereafter. */
+  consent_required: boolean;
+}
+
+export interface RefreshIn {
+  refresh_token: string;
+}
+
+/** B-07: POST /auth/refresh — rotated tokens. No is_new_user/consent_required (login-only facts). */
+export interface RefreshOut {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
 }
