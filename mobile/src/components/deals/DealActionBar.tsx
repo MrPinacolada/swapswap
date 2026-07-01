@@ -43,13 +43,20 @@ export function DealActionBar({
   }
 
   const showCancel = canCancel(deal, role);
+  // Secondary actions on ONE row (were stacked → ate vertical space, B-20). Low-weight links, never
+  // co-equal with the primary button (UX gate).
   const links = (
     <View style={styles.links}>
       <View style={styles.divider} />
-      {showCancel ? (
-        <LinkRow label="Отменить сделку" onPress={onCancel} disabled={busy} destructive />
-      ) : null}
-      <LinkRow label="Есть проблема" onPress={onDispute} disabled={busy} />
+      <View style={styles.linkRow}>
+        {showCancel ? (
+          <>
+            <LinkRow label="Отменить сделку" onPress={onCancel} disabled={busy} destructive />
+            <Text style={styles.linkSep}>·</Text>
+          </>
+        ) : null}
+        <LinkRow label="Есть проблема" onPress={onDispute} disabled={busy} />
+      </View>
     </View>
   );
 
@@ -140,11 +147,11 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: color.line,
     paddingHorizontal: space.gutter,
-    paddingTop: 12,
-    paddingBottom: 8,
-    gap: 10,
+    paddingTop: 10,
+    paddingBottom: 6,
+    gap: 8,
   },
-  lead: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.ink },
+  lead: { fontFamily: font.medium, fontSize: 14, lineHeight: 19, color: color.ink },
   info: {
     backgroundColor: color.surface,
     borderWidth: 1,
@@ -159,8 +166,10 @@ const styles = StyleSheet.create({
   bandMuted: { color: color.muted },
   bandDone: { color: color.giveDeep },
   links: { alignItems: 'center', gap: 2 },
-  divider: { height: 1, alignSelf: 'stretch', backgroundColor: color.line, marginBottom: 4 },
-  linkWrap: { paddingVertical: 5 },
+  divider: { height: 1, alignSelf: 'stretch', backgroundColor: color.line, marginBottom: 2 },
+  linkRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  linkSep: { fontFamily: font.regular, fontSize: 14, color: color.line },
+  linkWrap: { paddingVertical: 4 },
   link: { fontFamily: font.medium, fontSize: 14 },
   linkDestructive: { color: color.accentDeep },
   linkDispute: { color: color.muted, textDecorationLine: 'underline' },

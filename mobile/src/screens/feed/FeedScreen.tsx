@@ -1,18 +1,26 @@
+import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { getCategories } from '../../api/categories';
 import { removeFavorite } from '../../api/favorites';
 import { getFeed } from '../../api/items';
 import { reclaimMissed, swipeLeft, swipeRight } from '../../api/swipes';
+import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
+import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
+import { conditionLabel } from '../../lib/itemText';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
-import type { FeedItem } from '../../types/item';
+import { color, font, radius, space } from '../../theme';
+import type { Category } from '../../types/category';
+import type { FeedItem, ItemCondition } from '../../types/item';
 
 // Soft-ask the geo rationale once per app session before the OS dialog. Module-scoped so it
 // survives FeedScreen remounts (tab switches) but resets on a cold start. Persisted-once
@@ -28,6 +36,13 @@ export function FeedScreen() {
   const showToast = useToast((s) => s.show);
   const geoRef = useRef<BottomSheetModal>(null);
   const prePromptRef = useRef<BottomSheetModal>(null);
+  const filterRef = useRef<FeedFilterHandle>(null);
+  // D-42 feed filters (single-select). A filter change reloads via `load` (which resets the
+  // cursor) — reusing the exact reset path district-change uses (BA FR-2, mandatory).
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [filterCategory, setFilterCategory] = useState<number | null>(null);
+  const [filterCondition, setFilterCondition] = useState<ItemCondition | null>(null);
+  const filtered = filterCategory != null || filterCondition != null;
   // Cursor-paginated feed: the deck holds only what's loaded, fetched in pages of 20 as the
   // user nears the end. Right-swipe = favorite (zero-cost, D-18) — no balance gate.
   const cursor = useRef<number | undefined>(undefined);
@@ -38,16 +53,38 @@ export function FeedScreen() {
     loadingMore.current = false;
     exhausted.current = false;
     cursor.current = undefined;
-    getFeed()
+    getFeed({ categoryId: filterCategory, condition: filterCondition })
       .then((first) => {
         exhausted.current = first.length === 0;
         cursor.current = first.at(-1)?.id;
         setItems(first);
       })
       .catch(() => setItems([]));
-  }, []);
-  useEffect(load, [load]);
+  }, [filterCategory, filterCondition]);
+  useEffect(load, [load]); // re-runs on filter change → cursor reset + refetch
   useEffect(() => void refreshProfile(), [refreshProfile]);
+  useEffect(() => {
+    getCategories()
+      .then(setCategories)
+      .catch(() => undefined);
+  }, []);
+
+  const applyFilter = useCallback((c: number | null, cond: ItemCondition | null) => {
+    setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
+    setFilterCategory(c);
+    setFilterCondition(cond); // `load` re-runs via its deps → cursor reset inside
+  }, []);
+  const clearFilter = useCallback(() => {
+    setItems(null);
+    setFilterCategory(null);
+    setFilterCondition(null);
+  }, []);
+  const filterSummary = [
+    filterCategory != null ? categories.find((c) => c.id === filterCategory)?.name : null,
+    filterCondition != null ? conditionLabel[filterCondition] : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   // First Feed entry, no district yet → soft-ask the geo rationale once, before any OS dialog.
   // `present()` is an imperative sheet method (not React state) so it's safe in an effect body.
@@ -72,7 +109,7 @@ export function FeedScreen() {
   const loadMore = useCallback(() => {
     if (loadingMore.current || exhausted.current) return;
     loadingMore.current = true;
-    getFeed(cursor.current)
+    getFeed({ cursor: cursor.current, categoryId: filterCategory, condition: filterCondition })
       .then((more) => {
         exhausted.current = more.length === 0;
         if (more.length > 0) {
@@ -84,7 +121,7 @@ export function FeedScreen() {
       .finally(() => {
         loadingMore.current = false;
       });
-  }, []);
+  }, [filterCategory, filterCondition]);
 
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip') => {
@@ -103,7 +140,33 @@ export function FeedScreen() {
   }, []);
 
   return (
-    <Screen title="Рядом">
+    <Screen
+      title="Рядом"
+      headerRight={
+        <Pressable
+          onPress={() => filterRef.current?.open()}
+          hitSlop={10}
+          style={styles.trigger}
+          accessibilityRole="button"
+          accessibilityLabel="Фильтры"
+        >
+          <Ionicons name="options-outline" size={22} color={color.ink} />
+          {filtered ? <View style={styles.triggerDot} /> : null}
+        </Pressable>
+      }
+    >
+      {/* Active-filter strip — only when filtered. Tap ✕ (whole strip) resets to the full feed. */}
+      {filtered ? (
+        <Pressable style={styles.activeStrip} onPress={clearFilter} accessibilityRole="button">
+          <Text style={styles.activeText} numberOfLines={1}>
+            {filterSummary}
+          </Text>
+          <View style={styles.activeClear}>
+            <Ionicons name="close" size={14} color={color.accentDeep} />
+          </View>
+        </Pressable>
+      ) : null}
+
       {items === null ? (
         <FeedSkeleton />
       ) : profileLoaded && district === null ? (
@@ -114,12 +177,21 @@ export function FeedScreen() {
           onCta={() => geoRef.current?.present()}
         />
       ) : items.length === 0 ? (
-        <EmptyState
-          title="В твоём городе пока тихо"
-          body="Можешь первой добавить вещь — или выбрать другой город."
-          cta="Сменить город"
-          onCta={() => geoRef.current?.present()}
-        />
+        filtered ? (
+          <EmptyState
+            title="Пока пусто с такими фильтрами"
+            body="В твоём районе сейчас нет подходящих вещей. Сбрось фильтры или загляни позже — вещи добавляются каждый день."
+            cta="Сбросить фильтры"
+            onCta={clearFilter}
+          />
+        ) : (
+          <EmptyState
+            title="В твоём городе пока тихо"
+            body="Можешь первой добавить вещь — или выбрать другой город."
+            cta="Сменить город"
+            onCta={() => geoRef.current?.present()}
+          />
+        )
       ) : (
         <SwipeDeck items={items} onSwipe={onSwipe} onUndo={onUndo} onNeedMore={loadMore} />
       )}
@@ -131,6 +203,43 @@ export function FeedScreen() {
           load(); // refresh the feed for the chosen city
         }}
       />
+      <FeedFilterSheet
+        ref={filterRef}
+        categories={categories}
+        categoryId={filterCategory}
+        condition={filterCondition}
+        onApply={applyFilter}
+      />
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  trigger: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  triggerDot: {
+    position: 'absolute',
+    top: 7,
+    right: 7,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: color.accent,
+    borderWidth: 1.5,
+    borderColor: color.bg,
+  },
+  activeStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    marginHorizontal: space.gutter,
+    marginBottom: 8,
+    paddingVertical: 6,
+    paddingLeft: 12,
+    paddingRight: 8,
+    borderRadius: radius.pill,
+    backgroundColor: color.accentTint,
+  },
+  activeText: { fontFamily: font.semibold, fontSize: 13, color: color.accentDeep, maxWidth: 260 },
+  activeClear: { alignItems: 'center', justifyContent: 'center' },
+});

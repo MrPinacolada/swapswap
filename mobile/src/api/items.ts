@@ -7,10 +7,20 @@ export interface PhotoFile {
   type: string;
 }
 
-export function getFeed(cursor?: number, limit = 20): Promise<FeedItem[]> {
-  let path = `/items/feed?limit=${limit}`;
-  if (cursor != null) path += `&cursor=${cursor}`;
-  return api<FeedItem[]>(path);
+/** D-42 feed filters. The UI is single-select, but the endpoint takes repeated params
+ * (category_ids / conditions) — we send a one-element list, keeping the multi-select contract. */
+export function getFeed(opts?: {
+  cursor?: number;
+  limit?: number;
+  categoryId?: number | null;
+  condition?: ItemCondition | null;
+}): Promise<FeedItem[]> {
+  const p = new URLSearchParams();
+  p.set('limit', String(opts?.limit ?? 20));
+  if (opts?.cursor != null) p.set('cursor', String(opts.cursor));
+  if (opts?.categoryId != null) p.append('category_ids', String(opts.categoryId));
+  if (opts?.condition != null) p.append('conditions', opts.condition);
+  return api<FeedItem[]>(`/items/feed?${p.toString()}`);
 }
 
 export function getMyItems(): Promise<Item[]> {

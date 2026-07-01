@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { items } from '../data/items'
+import HeroRibbon from './HeroRibbon.vue'
 import MarqueeStrip from './MarqueeStrip.vue'
 
 const marquee = [
@@ -8,28 +8,11 @@ const marquee = [
   'Обувь', 'Адмиралтейский', 'Сумки', 'Приморский', 'Вторая жизнь вещей',
   'Ново-Савиновский', 'Только свойское', 'Тверской',
 ]
-
-const canvas = ref<HTMLCanvasElement | null>(null)
-let scene: { destroy: () => void } | null = null
-
-onMounted(async () => {
-  if (!canvas.value) return
-  try {
-    const { createCards } = await import('../webgl/cards') // lazy: off the critical path
-    scene = createCards(
-      canvas.value,
-      items.map((i) => i.photo),
-    )
-  } catch {
-    /* no WebGL → wordmark + copy still carry the hero */
-  }
-})
-onBeforeUnmount(() => scene?.destroy())
 </script>
 
 <template>
   <section id="top" class="hero">
-    <canvas ref="canvas" class="hero__canvas" aria-hidden="true"></canvas>
+    <div class="hero__ribbon"><HeroRibbon :items="items" /></div>
     <div class="hero__scrim" aria-hidden="true"></div>
 
     <!-- eyebrow + giant wordmark + copy grouped as one vertically-centred block (no top/bottom split). -->
@@ -72,8 +55,18 @@ onBeforeUnmount(() => scene?.destroy())
     var(--bg);
 }
 
-/* Cards are the field BEHIND the wordmark; the word stays fully readable in front. */
-.hero__canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+/* Ambient card ribbon — a peek into the feed. RIGHT band, mid-height strip, behind the wordmark
+   (z1); the word stays fully readable in front (z2). Its own mask fades the left edge toward the
+   wordmark so it recedes rather than butting a hard edge. */
+.hero__ribbon {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  right: 0;
+  left: 42%;
+  height: min(58vh, 560px);
+  transform: translateY(-50%);
+}
 .hero__scrim {
   position: absolute;
   inset: 0;
@@ -145,6 +138,17 @@ onBeforeUnmount(() => scene?.destroy())
 @media (max-width: 880px) {
   .mark__w { font-size: clamp(2.7rem, 13vw, 5rem); }
   .hero__copy { max-width: 100%; }
+  /* Stack instead of layer: content anchored near the top, ribbon a short full-width strip below
+     the CTA and above the word-marquee — never overlapping the primary button (gate §5). */
+  .hero__content { top: clamp(80px, 13vh, 128px); transform: none; }
+  .hero__ribbon {
+    top: auto;
+    bottom: clamp(56px, 11vh, 96px);
+    left: 0;
+    right: 0;
+    height: clamp(178px, 30vh, 240px);
+    transform: none;
+  }
 }
 
 /* Short viewports: compact the block so the centred group never collides with the marquee. */

@@ -188,58 +188,61 @@ export function DealChatScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
-      {/* Two-band header (ux-gate, D-40): WHO you're meeting on top (tap → profile), the item +
-          status beneath it as context. Identity band only renders once the partner is loaded. */}
+      {/* Header (ux-gate, D-40 / B-20): a clean messenger identity row — WHO you're meeting +
+          status. The item is a distinct context strip below, so the round avatar and the item
+          photo never stack into the «two crooked circles» of the old two-band header. */}
       <View style={styles.header}>
         <Pressable onPress={() => nav.goBack()} hitSlop={10} style={styles.back}>
           <Text style={styles.backGlyph}>‹</Text>
         </Pressable>
-        <View style={styles.bands}>
-          {partner ? (
-            <Pressable
-              style={styles.identity}
-              onPress={() => partnerRef.current?.open()}
-              accessibilityRole="button"
-              accessibilityLabel="Профиль участника"
-            >
-              {partner.avatar_url && !partner.is_deleted ? (
-                <Img uri={partner.avatar_url} style={styles.avatar} recyclingKey={String(partner.id)} />
-              ) : (
-                <View style={[styles.avatar, styles.avatarEmpty]}>
-                  <Text style={styles.avatarText}>
-                    {(partner.is_deleted ? '?' : (partner.name ?? '?')).slice(0, 1).toUpperCase()}
-                  </Text>
-                </View>
-              )}
-              <View style={styles.identityText}>
-                <Text style={styles.name} numberOfLines={1}>
-                  {partner.is_deleted ? 'Участник удалён' : (partner.name ?? 'Без имени')}
-                </Text>
-                {!partner.is_deleted ? (
-                  <Text style={styles.trust} numberOfLines={1}>
-                    {trustLine(partner.rating, partner.deal_count)}
-                  </Text>
-                ) : null}
-              </View>
-            </Pressable>
-          ) : null}
-
-          <View style={styles.itemStrip}>
-            {deal.item_photo_url ? (
-              <Img uri={deal.item_photo_url} style={styles.thumb} />
+        {partner ? (
+          <Pressable
+            style={styles.identity}
+            onPress={() => partnerRef.current?.open()}
+            accessibilityRole="button"
+            accessibilityLabel="Профиль участника"
+          >
+            {partner.avatar_url && !partner.is_deleted ? (
+              <Img uri={partner.avatar_url} style={styles.avatar} recyclingKey={String(partner.id)} />
             ) : (
-              <View style={[styles.thumb, styles.thumbEmpty]} />
+              <View style={[styles.avatar, styles.avatarEmpty]}>
+                <Text style={styles.avatarText}>
+                  {(partner.is_deleted ? '?' : (partner.name ?? '?')).slice(0, 1).toUpperCase()}
+                </Text>
+              </View>
             )}
-            <Text style={styles.title} numberOfLines={1}>
-              {deal.item_title ?? 'Сделка'}
-            </Text>
-            <View style={[styles.chip, { backgroundColor: chip.bg }]}>
-              <Text style={[styles.chipText, { color: chip.fg }]}>
-                {dealStatusLabel(deal.status)}
+            <View style={styles.identityText}>
+              <Text style={styles.name} numberOfLines={1}>
+                {partner.is_deleted ? 'Участник удалён' : (partner.name ?? 'Без имени')}
               </Text>
+              {!partner.is_deleted ? (
+                <Text style={styles.trust} numberOfLines={1}>
+                  {trustLine(partner.rating, partner.deal_count)}
+                </Text>
+              ) : null}
             </View>
-          </View>
+          </Pressable>
+        ) : (
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            Сделка
+          </Text>
+        )}
+        <View style={[styles.chip, { backgroundColor: chip.bg }]}>
+          <Text style={[styles.chipText, { color: chip.fg }]}>{dealStatusLabel(deal.status)}</Text>
         </View>
+      </View>
+
+      {/* Item context strip — «about this item», demoted below the identity. Rounded-rect thumb
+          (not a circle) in its own sunk band, visually separate from the avatar above. */}
+      <View style={styles.itemBar}>
+        {deal.item_photo_url ? (
+          <Img uri={deal.item_photo_url} style={styles.thumb} />
+        ) : (
+          <View style={[styles.thumb, styles.thumbEmpty]} />
+        )}
+        <Text style={styles.itemTitle} numberOfLines={1}>
+          {deal.item_title ?? 'Вещь'}
+        </Text>
       </View>
 
       <KeyboardAvoidingView
@@ -337,30 +340,37 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 10,
     paddingHorizontal: space.md,
     paddingVertical: 8,
+  },
+  back: { width: 24, height: 28, alignItems: 'center', justifyContent: 'center' },
+  backGlyph: { fontFamily: font.regular, fontSize: 30, lineHeight: 32, color: color.ink },
+  // Identity row — who you're meeting (tap → profile sheet). Contact-row affordance, no chevron.
+  identity: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.surfaceSunk },
+  avatarEmpty: { backgroundColor: color.accentTint, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontFamily: font.bold, fontSize: 17, color: color.accentDeep },
+  identityText: { flex: 1 },
+  name: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  trust: { fontFamily: font.medium, fontSize: 13, color: color.muted, marginTop: 1 },
+  headerTitle: { flex: 1, fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  chip: { borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 10 },
+  chipText: { fontFamily: font.semibold, fontSize: 12 },
+  // Item context strip — «about this item», demoted below the identity, in its own sunk band.
+  itemBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: space.md,
+    paddingVertical: 7,
+    backgroundColor: color.surfaceSunk,
     borderBottomWidth: 1,
     borderBottomColor: color.line,
   },
-  back: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
-  backGlyph: { fontFamily: font.regular, fontSize: 30, lineHeight: 32, color: color.ink },
-  bands: { flex: 1, gap: 6 },
-  // Identity band — who you're meeting (tap → profile sheet). Contact-row affordance, no chevron.
-  identity: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  avatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.surfaceSunk },
-  avatarEmpty: { backgroundColor: color.accentTint, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontFamily: font.bold, fontSize: 16, color: color.accentDeep },
-  identityText: { flex: 1 },
-  name: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
-  trust: { fontFamily: font.medium, fontSize: 13, color: color.muted, marginTop: 1 },
-  // Item context strip — demoted beneath the identity.
-  itemStrip: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  thumb: { width: 28, height: 28, borderRadius: radius.sm, backgroundColor: color.surfaceSunk },
+  thumb: { width: 26, height: 26, borderRadius: radius.sm, backgroundColor: color.surface },
   thumbEmpty: { borderWidth: 1, borderColor: color.line },
-  title: { flex: 1, fontFamily: font.medium, fontSize: 14, color: color.ink },
-  chip: { borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 10 },
-  chipText: { fontFamily: font.semibold, fontSize: 12 },
+  itemTitle: { flex: 1, fontFamily: font.medium, fontSize: 13, color: color.muted },
   list: { paddingHorizontal: space.md, paddingVertical: 12, gap: 1 },
   inputRow: {
     flexDirection: 'row',

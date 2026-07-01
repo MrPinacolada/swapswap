@@ -190,15 +190,20 @@ export function UploadItemScreen() {
             );
           })}
         </View>
+        {/* Optional note — a sub-field of «Состояние» (its placeholder says so); sits directly under
+            the criteria while the image is fresh. B-21: was an unlabeled twin of «Название». */}
         <TextInput
-          style={styles.noteInput}
-          placeholder="Что стоит знать о состоянии? (необязательно)"
+          style={styles.input}
+          placeholder="Добавить заметку о состоянии (необязательно)"
           placeholderTextColor={color.muted}
           value={note}
           onChangeText={setNote}
           maxLength={80}
         />
 
+        {/* B-21: «Название» was an unlabeled input adjacent to the condition note → unclear role.
+            Own labelled section now, same input style, so the two fields read as distinct. */}
+        <Text style={styles.label}>Название</Text>
         <TextInput
           style={styles.input}
           placeholder="Например: джинсы Zara, тёмно-синие"
@@ -313,20 +318,8 @@ const styles = StyleSheet.create({
   condTitle: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
   condTitleOn: { color: color.accentDeep },
   condHint: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1, lineHeight: 17 },
-  noteInput: {
-    backgroundColor: color.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: color.line,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 15,
-    fontFamily: font.regular,
-    letterSpacing: 0,
-    color: color.ink,
-  },
   cats: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  framing: { fontSize: 14, fontFamily: font.regular, color: color.muted, lineHeight: 20 },
+  framing: { fontSize: 14, fontFamily: font.regular, color: color.muted, lineHeight: 20, marginTop: 2 },
   confirm: { padding: space.gutter, gap: 12, alignItems: 'flex-start' },
   confirmTitle: { fontSize: 20, fontFamily: font.bold, color: color.ink },
   confirmActions: { alignSelf: 'stretch', gap: 10, marginTop: 8 },

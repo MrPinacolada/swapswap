@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 from sqlalchemy import exists, select
 
 from app.api.deps import (
@@ -213,7 +213,13 @@ async def feed(
     storage: StorageDep,
     cursor: int | None = None,
     limit: int = 20,
+    category_ids: Annotated[list[int] | None, Query()] = None,
+    conditions: Annotated[list[ItemCondition] | None, Query()] = None,
 ) -> list[FeedItemRead]:
+    """Swipe feed (D-03). Optional filters (D-42): `category_ids` / `conditions` (repeated query
+    params, e.g. ?category_ids=3&conditions=NEW). Both are ADDITIVE AND-clauses on top of the
+    geo/status/owner/skip scope — never a replacement (a filter can't surface a cross-district or
+    non-ACTIVE item). Invalid enum → 422 (Pydantic); a valid-but-unknown category id → empty."""
     limit = min(max(limit, 1), 50)
     districts = feed_districts(user.district)
     if not districts:
@@ -229,6 +235,10 @@ async def feed(
             Item.owner_id != user.id,
             Item.district.in_(districts),
             ~skipped,
+            # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
+            # unchanged. `.in_()` supports the multi-select contract even though the UI sends one.
+            *([Item.category_id.in_(category_ids)] if category_ids else []),
+            *([Item.condition.in_(conditions)] if conditions else []),
         )
     )
     if cursor is not None:

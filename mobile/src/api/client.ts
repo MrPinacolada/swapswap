@@ -74,6 +74,8 @@ export async function api<T>(path: string, init: RequestInit = {}, retried = fal
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
+  // Dev tunnel: skip ngrok-free's browser-interstitial for our JSON requests (harmless otherwise).
+  if (BASE_URL.includes('ngrok')) headers['ngrok-skip-browser-warning'] = '1';
 
   const res = await fetch(`${BASE_URL}${path}`, { ...init, headers });
   const data = await parseBody(res);
@@ -115,6 +117,7 @@ export function apiForm<T>(path: string, form: FormData, retried = false): Promi
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${BASE_URL}${path}`);
     if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+    if (BASE_URL.includes('ngrok')) xhr.setRequestHeader('ngrok-skip-browser-warning', '1');
     xhr.onload = () => {
       let data: unknown = null;
       try {
@@ -156,7 +159,10 @@ export function apiForm<T>(path: string, form: FormData, retried = false): Promi
 export async function postNoAuth<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(BASE_URL.includes('ngrok') ? { 'ngrok-skip-browser-warning': '1' } : {}),
+    },
     body: JSON.stringify(body),
   });
   const data = await parseBody(res);

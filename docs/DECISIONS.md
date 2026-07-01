@@ -421,6 +421,22 @@
 **Legal safeguards:** must-have доки (`deal_count` + контекст в privacy.md/pd-consent.md) — сделано. Owner-action (не блокер): подсказка под полем «имя», реквизиты оператора. Риск принимает владелец (альфа <1000).
 **Gate:** `product-manager` + `business-analyst` + `ux-researcher` + `legal-advisor` — все APPROVE. `impeccable` — инлайн.
 
+### D-41 · Расширение каталога типов вещей на 4 (wardrobe-only), «быт» отложен — `decided` (PM+BA, B-22, 2026-06-29)
+**Решение:** +4 гардеробных типа к каталогу (было 7): SPORTSWEAR «Спортивная одежда» (6), NIGHTWEAR «Бельё и ночная одежда» (3), SWIMWEAR «Купальники и пляжная одежда» (6), FORMAL_ACCESSORIES «Аксессуары для праздников» (6). Все base_price_points на ×3-сетке {3,6,9,12} (D-02).
+**Почему именно эти:** закрывают реальные женские сезонные расхламления (спорт, бельё, пляж, праздничные аксессуары), улучшают/не роняют ликвидность 72ч (PM). Cold-start: минимальный NEW-анлок = NIGHTWEAR 3×1.6=5 ≤ 9 бонус (D-01) → новичок всегда может что-то забрать.
+**FORMAL_ACCESSORIES = 6, не 5:** PM предлагал 5 ради cold-start, но 5 вне ×3-сетки (BA-флаг). 6 — на сетке, выше повседневных ACCESSORIES (3), та же cold-start-постура, что у SPORTSWEAR/SWIMWEAR (6). ×3-грид сохранён.
+**Механизм (BA):** НЕ Alembic data-migration — сид через `CATEGORY_SEED` в `category_service.py` + idempotent `seed_categories()` (on_conflict по уникальному `key`), деплой = `python -m app.seed`. Мобила не меняется (тянет `GET /categories`). Existing items не трогаются (только INSERT). Soft-гард `base_price_points % 3 == 0` (raise). **`_TAXONOMY` в moderation.py синхронизирован** — иначе wardrobe-gate отсеет новые типы как «не одежда».
+**«Быт» (household) — НЕ добавлено, отложено:** позиционирование включает «гардероб и быт», но household ломает главную метрику (ликвидность 72ч), взрывает модерацию и unit-экономику (PM); в коде D-02/WRONG_CATEGORY/Gemini-промпт hard-locked на wardrobe-only. Household = отдельный **амендмент D-02** (product-manager gate + переписать rejection-копию + Gemini-промпт + community-rules). Ждёт явного решения владельца.
+**Gate:** `product-manager` (wardrobe-only +4, быт-defer) + `business-analyst` (FR, механизм, ×3-гард, taxonomy-синк) — оба APPROVE. `impeccable` — не требуется (мобила без изменений, чипы рендерятся из API).
+
+### D-42 · Фильтры ленты по типу вещи и состоянию — `decided` (PM+BA+ux, B-24, 2026-06-29)
+**Решение:** в свайп-ленте «Рядом» — фильтры по **типу вещи** (category) и **состоянию/новизне** (ItemCondition). Триггер-иконка в строке заголовка (справа, бейдж при активном фильтре) → bottom-sheet с чипами (single-select) → лента перезапрашивается. Активный фильтр — плашка «Платья · Новое ✕» под шапкой + сброс.
+**Контракт (BA):** `GET /items/feed` += опц. `category_ids: list[int]` + `conditions: list[ItemCondition]` (repeated query-params, `?category_ids=3&conditions=NEW`). **Multi-select в контракте, single-select в UI** (UI шлёт список из 1 значения — будущий multi без смены контракта). Фильтры — **additive AND** к гео/статус/owner/skip-скоупу, НИКОГДА не замена (фильтр не может достать вещь из чужого района). Невалидный enum → 422 (Pydantic), валидный-но-несуществующий category_id → пустой результат (без existence-check на hot-path). Клиент ОБЯЗАН сбрасывать cursor при смене фильтра (иначе `id < staleCursor` теряет верх нового набора) — реюз существующего `load()`-reset.
+**Индекс — отложен:** текущий partial `ix_items_feed_active (district, id DESC) WHERE status=ACTIVE` покрывает hot-path; category/condition фильтруются в памяти на малом наборе. Составной индекс — премавзероптимизация, ревизия по p95 после запуска (BA FR-5).
+**UX (ux-researcher):** триггер+шторка (НЕ инлайн-пилюли/персистентная лента чипов — свайп-лента = serendipity, не каталог); single-select (declutter-аудитория, меньше усталости выбора); empty-state «Пока пусто с такими фильтрами» + «Сбросить» (не пугать, не автосбрасывать). Живой счётчик «N вещей» — отброшен (нужен доп. count-запрос, scope).
+**⚠️ Timing-caveat (PM):** на альфе (малый пул ~100 вещей) фильтр сузит выдачу → чаще пусто; PM советовал отложить до беты / feature-flag. Владелец запросил сейчас → строим сейчас + дружелюбный empty-state как страховка. Метрика для наблюдения: % юзеров с фильтром + не проседает ли ликвидность 72ч на отфильтрованных сессиях.
+**Gate:** `product-manager` (product-fit + timing-caveat) + `business-analyst` (контракт/FR) + `ux-researcher` (паттерн/копия) — все APPROVE. `impeccable`/`mobile-design` — инлайн (шторка по паттерну PartnerSheet, императивный present B-18).
+
 ---
 
 ## Остаётся открытым (владелец продукта)
@@ -429,3 +445,4 @@
 - **Legal по зарубежному AI (D-05/D-37)** — полностью за владельцем («legal история полностью на мне»); RF-резидент-харденинг — не блокер старта. **Owner-actions для try-on (D-37):** R-08 подписанный DPA с fashn.ai (+ Google CDPA через Vertex), R-09 РКН ст.22-amendment до ~1000 юзеров, re-acceptance body-photo trans-border. Альфа стартует с принятым риском R-08/R-09.
 - **Точные тексты юр-документов** — за владельцем/юристом; формулировки баллов-не-валюта (D-14) обязательны при появлении реальных пользователей.
 - Подтверждение значений D-01/D-02/D-04 после первых ~1k юзеров (тюнинг по телеметрии — стартовые, не финальные).
+- **«Быт» (household) как тип вещей (D-41)** — позиционирование включает «гардероб и быт», но household отложен (ломает ликвидность 72ч / модерацию, PM). Добавление = амендмент D-02 (product-manager gate + rejection-копия + Gemini-промпт). Ждёт явного решения владельца.

@@ -55,7 +55,12 @@ async def _category(
 
 
 async def _active_item(
-    sm: async_sessionmaker[AsyncSession], owner_id: int, category_id: int, district: str
+    sm: async_sessionmaker[AsyncSession],
+    owner_id: int,
+    category_id: int,
+    district: str,
+    *,
+    condition: ItemCondition = ItemCondition.GOOD,
 ) -> int:
     async with sm() as s, s.begin():
         item = Item(
@@ -64,7 +69,7 @@ async def _active_item(
             photos=["items/x.jpg"],
             title="Платье",
             status=ItemStatus.ACTIVE,
-            condition=ItemCondition.GOOD,
+            condition=condition,
             price_points=7,
             district=district,
         )
@@ -243,3 +248,95 @@ async def test_create_rejects_long_description(
         headers=_auth(uid),
     )
     assert r.status_code == 422 and r.json()["error"] == "description_too_long"
+
+
+# --- feed filters: category + condition (D-42) ----------------------------------------
+
+
+async def _two_categories(sm: async_sessionmaker[AsyncSession]) -> tuple[int, int]:
+    a = await _category(sm, key="DRESSES", base=9)
+    b = await _category(sm, key="FOOTWEAR", base=9)
+    return a, b
+
+
+async def test_feed_filter_by_category(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    viewer = await _user(sm, "+79990020001", district="Хамовники")
+    owner = await _user(sm, "+79990020002", district="Хамовники")
+    dresses, shoes = await _two_categories(sm)
+    d_item = await _active_item(sm, owner, dresses, "Хамовники")
+    await _active_item(sm, owner, shoes, "Хамовники")
+
+    r = await api.get("/items/feed", params={"category_ids": [dresses]}, headers=_auth(viewer))
+    assert r.status_code == 200
+    ids = [it["id"] for it in r.json()]
+    assert ids == [d_item]  # only the dress; the shoe is filtered out
+
+
+async def test_feed_filter_by_condition(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    viewer = await _user(sm, "+79990020011", district="Хамовники")
+    owner = await _user(sm, "+79990020012", district="Хамовники")
+    cid = await _category(sm)
+    new_item = await _active_item(sm, owner, cid, "Хамовники", condition=ItemCondition.NEW)
+    await _active_item(sm, owner, cid, "Хамовники", condition=ItemCondition.FAIR)
+
+    r = await api.get("/items/feed", params={"conditions": ["NEW"]}, headers=_auth(viewer))
+    assert r.status_code == 200
+    assert [it["id"] for it in r.json()] == [new_item]
+
+
+async def test_feed_filter_multi_select(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    viewer = await _user(sm, "+79990020021", district="Хамовники")
+    owner = await _user(sm, "+79990020022", district="Хамовники")
+    dresses, shoes = await _two_categories(sm)
+    a = await _active_item(sm, owner, dresses, "Хамовники", condition=ItemCondition.NEW)
+    b = await _active_item(sm, owner, shoes, "Хамовники", condition=ItemCondition.LIKE_NEW)
+    await _active_item(sm, owner, dresses, "Хамовники", condition=ItemCondition.FAIR)  # excluded
+
+    r = await api.get(
+        "/items/feed",
+        params={"category_ids": [dresses, shoes], "conditions": ["NEW", "LIKE_NEW"]},
+        headers=_auth(viewer),
+    )
+    assert r.status_code == 200
+    assert sorted(it["id"] for it in r.json()) == sorted([a, b])
+
+
+async def test_feed_filter_invalid_condition_422(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    viewer = await _user(sm, "+79990020031", district="Хамовники")
+    r = await api.get("/items/feed", params={"conditions": ["BOGUS"]}, headers=_auth(viewer))
+    assert r.status_code == 422  # Pydantic enum coercion, no custom code
+
+
+async def test_feed_filter_unknown_category_is_empty(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    viewer = await _user(sm, "+79990020041", district="Хамовники")
+    owner = await _user(sm, "+79990020042", district="Хамовники")
+    cid = await _category(sm)
+    await _active_item(sm, owner, cid, "Хамовники")
+    # A valid-but-unknown category id → empty result, not 422 (no existence check on the hot path).
+    r = await api.get("/items/feed", params={"category_ids": [999999]}, headers=_auth(viewer))
+    assert r.status_code == 200
+    assert r.json() == []
+
+
+async def test_feed_filter_never_crosses_district(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """FR-4 invariant: a filter is an additive AND — it can never surface a cross-district item."""
+    viewer = await _user(sm, "+79990020051", district="Хамовники")
+    owner = await _user(sm, "+79990020052", district="Хамовники")
+    dresses, _ = await _two_categories(sm)
+    here = await _active_item(sm, owner, dresses, "Хамовники", condition=ItemCondition.NEW)
+    # Same category + condition, far district → stays hidden even though it matches the filter.
+    await _active_item(sm, owner, dresses, "Казань-Вахитовский", condition=ItemCondition.NEW)
+
+    r = await api.get(
+        "/items/feed",
+        params={"category_ids": [dresses], "conditions": ["NEW"]},
+        headers=_auth(viewer),
+    )
+    assert r.status_code == 200
+    assert [it["id"] for it in r.json()] == [here]

@@ -39,15 +39,40 @@
     "plugins": [
       "expo-font",
       "expo-secure-store",
-      "expo-image"
+      "expo-image",
+      [
+        "expo-navigation-bar",
+        {
+          "hidden": true
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
     ],
     "extra": {
+      "_buildNotes": {
+        "cleartext": "SECURITY (senior-security): `usesCleartextTraffic: true` allows plain http:// so the LAN dev/test APK can reach the local backend (http://<LAN-IP>:8000). This ships in EVERY build from this app.json — MUST be removed (or scoped to the LAN IP via a networkSecurityConfig) before the prod/landing APK, which points at HTTPS. Tracked in docs/BUGFIXES.md (B-25).",
+        "navBar": "B-23: `expo-navigation-bar { hidden: true }` hides the Android system nav bar natively via an app-theme style. Applies ONLY in real builds — Expo Go ignores the custom theme, so dev stays clean (no white strip). Edge-to-edge is mandatory in SDK 56, so the freed area is painted by the app (no strip) in builds."
+      },
       "_otaNotes": {
         "url": "Self-hosted OTA manifest (expo-open-ota), RF-hosted per 152-ФЗ. The host above is a PLACEHOLDER — point it at the production endpoint (e.g. https://ota.swap.ru/manifest) before any release. Self-hosting (not Expo's EAS Update CDN) keeps update payloads on RF infrastructure (D-16/D-30).",
         "runtimeVersion": "policy=appVersion: OTA bundles only apply to clients whose native app version matches. Bump version (and ship a new APK) whenever native code / a native dep changes; JS-only changes ship over OTA on the same runtime.",
         "codeSigning": "TODO(D-16): enable expo-updates code signing before production OTA. Generate a key pair (npx expo-updates codesigning:generate), add codeSigningCertificate + codeSigningMetadata here, and serve signed manifests from the OTA host. Keep the private key as a secret, NOT in git. Without it, a compromised OTA host could push arbitrary JS.",
         "pushPlugin": "RuStore push native wiring lives in plugins/withRustorePush.js (scaffold, NOT wired here). Add it to `plugins` only after the RuStore SDK is a dependency and `npx expo config` stays green (D-10)."
+      },
+      "expo-navigation-bar": {
+        "hidden": true
+      },
+      "eas": {
+        "projectId": "6fad9bac-1b7b-434e-bc8b-7fbad842d2cd"
       }
-    }
+    },
+    "owner": "vasiasko112"
   }
 }

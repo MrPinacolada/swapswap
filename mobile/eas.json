@@ -4,6 +4,13 @@
     "appVersionSource": "remote"
   },
   "build": {
+    "local": {
+      "extends": "preview",
+      "credentialsSource": "local",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "http://100.97.7.156:8000"
+      }
+    },
     "preview": {
       "distribution": "internal",
       "channel": "preview",

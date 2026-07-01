@@ -1,4 +1,4 @@
-import { NavigationContainer } from '@react-navigation/native';
+import { DefaultTheme, NavigationContainer } from '@react-navigation/native';
 import {
   GolosText_400Regular,
   GolosText_500Medium,
@@ -15,6 +15,17 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
 
+// React Navigation's DefaultTheme background is near-white (rgb 242,242,242); our bg is pink. Theme
+// the container to our bg so nothing white peeks through where a screen doesn't cover.
+const navTheme = {
+  ...DefaultTheme,
+  colors: { ...DefaultTheme.colors, background: color.bg },
+};
+
+// NOTE (B-23): the Android system nav bar is hidden via the `expo-navigation-bar` config plugin
+// (`{ hidden: true }` in app.json), NOT at runtime. That sets an app-theme style applied only in a
+// real build — Expo Go ignores it, so dev keeps its normal bar with no white strip. Edge-to-edge is
+// mandatory in SDK 56, so the freed area is painted by the app (no strip) once built.
 export default function App() {
   const [fontsLoaded] = useFonts({
     Unbounded_800ExtraBold,
@@ -32,7 +43,7 @@ export default function App() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <BottomSheetModalProvider>
-          <NavigationContainer>
+          <NavigationContainer theme={navTheme}>
             <RootNavigator />
             <StatusBar style="dark" />
           </NavigationContainer>

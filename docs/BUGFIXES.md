@@ -263,6 +263,91 @@
 
 ---
 
+## B-20 ✅ 🎨 — редизайн чата сделки (кривая шапка с двумя кружками + футер жрёт пол-экрана)
+
+**✅ Реализовано. HARD RULE #3 `impeccable` (инлайн).**
+
+- **Симптом (владелец, скрин):** шапка [DealChatScreen](../mobile/src/screens/deal/DealChatScreen.tsx) с two-band выглядела «кривой» — аватар (круг) и фото вещи (кружок) стопкой у левого края + статус-чип вразнобой; футер (DealActionBar + инпут) съедал ~пол-чата.
+- **Шапка:** two-band → **одна чистая identity-строка** (back · аватар · имя+репутация · статус-чип), а вещь вынесена в **отдельную slim-полосу-контекст** под шапкой (rounded-**rect** thumb в sunk-band) — круглый аватар и прямоугольный thumb больше не читаются как «два кривых кружка».
+- **Футер:** [DealActionBar](../mobile/src/components/deals/DealActionBar.tsx) — вторичные ссылки «Отменить сделку» / «Есть проблема» в **одну строку** (были стопкой) + ужаты паддинги → перестал жрать вертикаль. Первичная кнопка не тронута (иерархия по UX-гейту сохранена).
+- **Класс:** 🎨 визуал (полировка экрана, поведение не менялось).
+
+## B-21 ✅ 🎨 — форма загрузки: два инпута без ролей (скрин)
+
+**✅ Реализовано. HARD RULE #3 `impeccable` (инлайн).**
+
+- **Симптом (владелец):** в [UploadItemScreen](../mobile/src/screens/upload/UploadItemScreen.tsx) два инпута рядом, разные по дизайну, непонятно кто есть кто. По факту: заметка о состоянии (сабфилд «Состояние») + «Название» вещи **без лейбла** → читался как второй мистический филд.
+- **Фикс:** заметка привязана к «Состояние» (плейсхолдер «Добавить заметку о состоянии (необязательно)»), «Название» получил **свой лейбл-секцию**, оба инпута приведены к **одному стилю** → роли явные, поля разнесены.
+- **Класс:** 🎨 визуал.
+
+## B-22 ✅ ✨ — мало типов вещей (категорий-шмоток)
+
+**✅ Реализовано. Гейт HARD RULE #1 (экономика, категория→баллы D-02): `product-manager` + `business-analyst` — оба APPROVE. См. D-41.**
+
+- **Симптом (владелец):** «категорий не хватает» — уточнил: **типы шмоток** (не «Состояние», не «быт»). Было 7 гардеробных типов.
+- **Гейт:** PM — wardrobe-only +4, «быт» осознанно отложен (ликвидность 72ч, модерация, cold-start). BA — pure catalogue extension (не D-02 scope-amendment), сид через `CATEGORY_SEED` (не Alembic), `key` уникален, idempotent upsert; **обязательно синк `_TAXONOMY`** в модерации.
+- **+4 типа** ([category_service.py](../backend/app/services/category_service.py)): Спортивная одежда (6), Бельё и ночная одежда (3), Купальники и пляжная одежда (6), Аксессуары для праздников (6). **FORMAL_ACCESSORIES = 6, а не 5** (PM предлагал 5, но 5 ломает ×3-сетку — BA флаг) — на грид, cold-start-постура как у SPORTSWEAR/SWIMWEAR.
+- **Реализация:** +4 в `CATEGORY_SEED`; soft-гард `base_price_points % 3 == 0` (raise, не assert — ruff S101); `_TAXONOMY` в [moderation.py](../backend/app/services/moderation.py) синхронизирован (иначе новые типы отсеются как «не одежда»); ре-сид dev (11 категорий). Мобила без изменений — тянет `GET /categories` динамически. **214 тестов зелёные**, ruff/mypy 0.
+- **⚠️ «Быт» — открытый вопрос владельца:** позиционирование включает «быт», но household ломает главную метрику (PM). Если нужен — это амендмент D-02 (product-manager gate + переписать WRONG_CATEGORY-копию + Gemini-промпт). Отложено, ждёт решения владельца.
+- **Класс:** ✨ фича (расширение каталога, экономика).
+
+---
+
+## B-23 ✅ ✨ — спрятать системный нав-бар (immersive)
+
+**✅ Реализовано (Android). HARD RULE #3 `mobile-design` (инлайн).**
+
+- **Запрос (владелец):** прятать стандартный телефонный нав-бар, если можно.
+- **Платформенная правда:** **Android — да** (приложение Android-first, APK), **iOS — нельзя** (Apple не даёт убрать home-indicator; макс. авто-затемнение, возвращается при касании) → на iOS осознанный no-op.
+- **Итоговая реализация (пересмотр).** Сначала пробовали runtime-хук `useHideNavigationBar` (`expo-navigation-bar.setVisibilityAsync`) в App.tsx — в **Expo Go** бар прятался, но оставлял **белую полосу** у нижнего края: Expo Go не включает edge-to-edge (это build-time натив), заполнить освобождённую зону нечем. Откатили хук, `immersive.ts` удалён. **Финал:** config-plugin `["expo-navigation-bar", { "hidden": true }]` в [app.json](../mobile/app.json) — прячет бар нативно через app-theme стиль. Применяется **только в реальном билде** (Expo Go игнорирует кастомную тему → dev-режим чистый, полосы нет). Edge-to-edge в SDK 56 **обязателен** (Android 16 форсит, `edgeToEdgeEnabled` больше не настраивается) → освобождённую зону рисует само приложение, полосы нет. iOS — no-op (Apple не даёт убрать home-indicator).
+- **Проверка:** tsc/eslint 0; `expo config` резолвит плагин. **Эффект виден только в EAS-сборке (см. B-25), НЕ в Expo Go** — это by design. iOS без изменений.
+- **Класс:** ✨ фича (платформенный chrome).
+
+---
+
+## B-24 ✅ ✨ — фильтры ленты по типу вещи и новизне
+
+**✅ Реализовано. Гейт HARD RULE #1 (лента свайпов + новые параметры контракта): `product-manager` + `business-analyst` + `ux-researcher` — все APPROVE. HARD RULE #3 `impeccable`/`mobile-design` (инлайн). См. D-42.**
+
+- **Запрос (владелец):** на экран «Рядом» — фильтры по типу вещи (категория) и по её новизне (состояние), «в один row со словом Рядом».
+- **Гейты (конфликты разведены):** BA — свайп-вправо zero-cost (D-18) → это discovery-фича, НЕ экономика; контракт **multi-select** (`category_ids`/`conditions`, repeated query-params, additive AND, cursor-reset обязателен, невалидный enum→422, unknown category→пусто, индекс отложен). ux — **триггер-иконка в строке + шторка** (НЕ инлайн-пилюли/лента чипов: свайп-лента = поток, не каталог), **single-select** в UI, плашка активного фильтра + дружелюбный empty-state. PM — approve + timing-caveat (на альфе малый пул → чаще пусто; советовал бету/флаг, владелец просит сейчас → строим + empty-state-страховка).
+- **Бэкенд:** [GET /items/feed](../backend/app/api/items.py) += опц. `category_ids: list[int]` + `conditions: list[ItemCondition]` (additive AND к гео/статус/owner/skip). +6 тестов ([test_items_api.py](../backend/tests/test_items_api.py): category/condition/multi/invalid-422/unknown-empty/**гео-инвариант не обходится фильтром**). **220 зелёных**, ruff/mypy 0.
+- **Мобила:** [getFeed](../mobile/src/api/items.ts) opts+repeated-params (single-select UI шлёт список из 1); [Screen](../mobile/src/components/ui/Screen.tsx) += `headerRight`-слот; новый [FeedFilterSheet](../mobile/src/components/feed/FeedFilterSheet.tsx) (паттерн PartnerSheet, императивный present B-18, чипы «Что ищешь?»+«Состояние»+«Показать вещи»/«Сбросить»); [FeedScreen](../mobile/src/screens/feed/FeedScreen.tsx) — триггер-иконка `options-outline` с бейджем, плашка «Платья · Новое ✕» (тап=сброс), фильтр-aware empty-state, cursor-reset через `load()`. tsc/eslint 0.
+- **Класс:** ✨ фича (discovery/UX; не экономика). См. D-42.
+
+---
+
+## B-25 ✅ 🔧 — EAS Android build (раздача APK с лендинга)
+
+**✅ Пайплайн настроен. Инфра/DevOps (`senior-devops`, инлайн) — не фича/экономика/ПД → HARD RULE #1 не триггерится. Уведомление `license-engineer`: добавлен `expo-build-properties` (first-party Expo, MIT, build-time, без runtime/данных/trans-border).**
+
+- **Контекст:** модель раздачи SWAP — APK с лендинга (Android-first). iOS вне MVP-альфы: у iOS нет сайдлоада, «скачать с сайта» = либо enterprise-cert (серый, отзыв Apple), либо PWA (др. продукт), либо TestFlight ($99 Apple + ревью). Первый шаг — рабочий Android-билд.
+- **Профили ([eas.json](../mobile/eas.json)):** `preview` (internal APK, для лендинга — прод-URL позже) / `production` (app-bundle) уже были; добавлен **`local`** (`extends: preview`, `credentialsSource: local`, `env.EXPO_PUBLIC_API_URL=http://<LAN-IP>:8000`) — тестовый APK на свой телефон против локального бэка.
+- **Backend URL:** standalone-APK не умеет `localhost`; `.env` в EAS не попадает (gitignore + git-архив) → адрес вшит в `local.env`, НЕ в `.env`.
+- **Cleartext (SECURITY, `senior-security` инлайн):** `["expo-build-properties", { android: { usesCleartextTraffic: true } }]` в [app.json](../mobile/app.json) — иначе release-APK блокирует `http://` к LAN-бэку. ⚠️ **Убрать или заscope'ить под LAN-IP (networkSecurityConfig) перед prod/landing-APK** (там HTTPS). Трекается здесь + в `app.json extra._buildNotes`.
+- **Nav-bar:** см. B-23 — `expo-navigation-bar { hidden: true }` даёт чистый скрытый бар именно в билде.
+- **Keystore:** EAS не генерит keystore в `--non-interactive` → сгенерён локальный (`keytool`, `mobile/credentials/swap-local.keystore` + `credentials.json`, оба **gitignored**). ⚠️ **Бэкапить** (потеря = не обновить этот APK-трек). Прод-ключ позже — EAS-managed (RF-req #3).
+- **Проект:** `@vasiasko112/swap` (`eas init --force`), `extra.eas.projectId` в app.json.
+- **Запуск (owner-prereq):** LAN-бэк на `0.0.0.0:8000` + `SMS_DEV_MODE=true` (dev-код виден в release-APK — приходит из ответа бэка `dev_code`, не гейтится мобильным `__DEV__`). Авто-логин `EXPO_PUBLIC_DEV_TOKEN` в release выключен → вход по телефону+SMS.
+- **OTA:** `expo-updates` не установлен → APK крутит вшитый JS. Для landing-обновлений позже: `expo-updates` + EAS Update / self-hosted OTA (D-16/D-30) + баннер «новая версия APK» (D-10).
+- **Класс:** 🔧 инфра/DevOps.
+
+---
+
+## B-26 ✅ 🎨 — hero лендинга: WebGL-поле → бесконечная лента крупных карточек
+
+**✅ Реализовано. Гейт HARD RULE #1 `voltagent-biz:ux-researcher` — APPROVE with binding revisions. HARD RULE #3 `impeccable` + HARD RULE #2 `senior-frontend` (инлайн).**
+
+- **Запрос (владелец):** заменить hero-анимацию — вместо WebGL-силуэтов сделать **бесконечную ленту крупных карточек справа→налево**, **края размыты через прозрачность**, время от времени **лента останавливается → центральная карточка чуть увеличивается → возвращается → лента продолжает**.
+- **UX-гейт (binding revisions):** композиция **(B)-адаптированная** — вордмарк+копи+CTA доминанта (z2), лента амбиентный **правый бэнд** (десктоп) / короткая полоса **под CTA** (мобайл), не перекрывая кнопку; **реальные фото** (не эмодзи) + points-pill + подпись `title · geo · dist`; отдельный лёгкий компонент (не переиспользовать SwipeCard); пороги: loop 38-45s, zoom ≤1.10×, pulse 8-14s рандом, одна карточка, ease-out (no bounce), reduced-motion → статика, cross-fade фото 200ms; CSS/DOM (не WebGL).
+- **2 owner-override поверх гейта (инструкция владельца приоритетна):** (1) гейт советовал ленту НЕ останавливать (перф) — владелец явно просил стоп → реализован **плавный ease-стоп** (v→0), не резкий, чтобы снять джанк-риск; (2) скорость — владелец просил быстрее, `LOOP_S=10s` (гейт-дефолт был 38-45s).
+- **Реализация:** новый [HeroRibbon.vue](../frontend-landing/src/components/HeroRibbon.vue) — rAF-лента дублированного трека (translate3d, wrap по singleWidth), state-machine пульса (decel→zoomIn→hold→zoomOut→accel), `centreCard()` через getBoundingClientRect **только на паузе** (не каждый кадр), `mask-image` (+`-webkit-`) fade краёв, IntersectionObserver пауза оффскрина, ResizeObserver, cleanup (cancelAF + disconnect + clearZoom). Карточка: фото (object-fit cover, opacity 0→1 на @load), `.pill--points`, подпись (скрыта на мобиле). [HeroSection.vue](../frontend-landing/src/components/HeroSection.vue) — canvas заменён на `<HeroRibbon>`, позиционирование бэнда (десктоп right / мобайл bottom strip, контент top-anchored чтоб не перекрыть CTA).
+- **Выпилено:** `src/webgl/cards.ts` + зависимость `ogl` (были только под старый hero) → bundle-win (WebGL-чанк ушёл).
+- **Проверка:** `vue-tsc --noEmit` + `vite build` зелёные (JS 103 kB / gzip 40 kB). eslint в лендинге не установлен (пре-existing). Визуальная приёмка владельцем на dev-сервере (HMR) — OK. Глубокий adversarial-review (5 измерений) не гонялся — владелец подтвердил визуально; **остаточный риск к проверке на реальном телефоне: overlap ленты с CTA на коротких экранах** (мобайл-мат заложен, но не тестирован на девайсе).
+- **Класс:** 🎨 визуал/анимация (hero).
+
+---
+
 ### Сводка по гейтам
 
 | #    | Класс    | Можно править сразу? | Гейты перед кодом                                  |
@@ -286,3 +371,10 @@
 | B-17 | ✨ фича  | ✅ готово            | `product-manager` + `business-analyst` (экономика) |
 | B-18 | ✨ фича  | ✅ готово            | `ux-researcher` (D-39, 3 must-have) + `impeccable` |
 | B-19 | ✨ фича  | ✅ готово            | PM + BA + ux + legal (D-40) + `impeccable`         |
+| B-20 | 🎨 визуал| ✅ готово            | `impeccable`                                       |
+| B-21 | 🎨 визуал| ✅ готово            | `impeccable`                                       |
+| B-22 | ✨ фича  | ✅ готово            | PM + BA (D-41, экономика D-02)                     |
+| B-23 | ✨ фича  | ✅ готово (Android)  | `mobile-design` (iOS — нельзя)                     |
+| B-24 | ✨ фича  | ✅ готово            | PM + BA + ux (D-42) + `impeccable`/`mobile-design` |
+| B-25 | 🔧 инфра | ✅ пайплайн готов    | `senior-devops` + `license-engineer` (notify)      |
+| B-26 | 🎨 визуал| ✅ готово            | `ux-researcher` (approve+revise) + `impeccable` + `senior-frontend` |

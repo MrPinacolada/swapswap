@@ -10,10 +10,12 @@ interface Props {
   onBack?: () => void;
   /** Trailing close affordance (drawn ✕). Pass on modally-presented screens, e.g. «Отдать». */
   onClose?: () => void;
+  /** Trailing control in the title row (no onBack/onClose), e.g. the feed filter trigger (D-42). */
+  headerRight?: ReactNode;
   children: ReactNode;
 }
 
-export function Screen({ title, onBack, onClose, children }: Props) {
+export function Screen({ title, onBack, onClose, headerRight, children }: Props) {
   const insets = useSafeAreaInsets();
   const hasNav = onBack != null || onClose != null;
   return (
@@ -52,7 +54,16 @@ export function Screen({ title, onBack, onClose, children }: Props) {
           ) : null}
         </View>
       ) : title != null ? (
-        <Text style={styles.title}>{title}</Text>
+        headerRight != null ? (
+          <View style={styles.titleRow}>
+            <Text style={[styles.title, styles.titleInRow]} numberOfLines={1}>
+              {title}
+            </Text>
+            {headerRight}
+          </View>
+        ) : (
+          <Text style={styles.title}>{title}</Text>
+        )
       ) : null}
       {children}
     </View>
@@ -74,6 +85,16 @@ const styles = StyleSheet.create({
     paddingTop: space.md,
     paddingBottom: space.md,
     gap: 8,
+  },
+  // Title + a trailing control (e.g. the feed filter trigger). The gutter comes from the row.
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: space.gutter,
+    paddingTop: space.md,
+    paddingBottom: space.md,
+    gap: 12,
   },
   // The gutter comes from `header`, so the title drops its own padding inside the row.
   titleInRow: { flex: 1, paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 },

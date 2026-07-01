@@ -121,7 +121,10 @@ class StubModerationProvider:
 
 # The fixed D-02 wardrobe taxonomy the model classifies against (no DB coupling in the
 # provider — keeps it user-data-free).
-_TAXONOMY = "ACCESSORIES, TOPS_BOTTOMS, KIDSWEAR, DRESSES, FOOTWEAR, BAGS, OUTERWEAR"
+_TAXONOMY = (
+    "ACCESSORIES, TOPS_BOTTOMS, KIDSWEAR, DRESSES, FOOTWEAR, BAGS, OUTERWEAR, "
+    "SPORTSWEAR, NIGHTWEAR, SWIMWEAR, FORMAL_ACCESSORIES"  # D-41: keep in sync with CATEGORY_SEED
+)
 
 _GEMINI_PROMPT = (
     "Ты — модератор площадки, где люди бесплатно отдают б/у одежду, обувь и аксессуары. "
