@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { getIncomingRequests } from '../api/deals';
 import { useAuth } from '../store/auth';
 import { useChatBridge } from '../store/chat';
 import { useDeals } from '../store/deals';
@@ -15,6 +16,7 @@ import { connectWs, disconnectWs, onWsMessage } from './socket';
 export function useRealtime(): void {
   const token = useAuth((s) => s.accessToken);
   const onRequested = useDeals((s) => s.onRequested);
+  const reconcile = useDeals((s) => s.reconcile);
   const bumpFavorites = useFavoritesSignal((s) => s.bump);
   const pushMessage = useChatBridge((s) => s.pushMessage);
   const pushStatus = useChatBridge((s) => s.pushStatus);
@@ -25,15 +27,21 @@ export function useRealtime(): void {
   useEffect(() => {
     if (!token) return;
     connectWs(token);
+    // A: pull requests that arrived while I was offline (deal:requested WS is live-only) so the
+    // accept-card surfaces them on (re)connect. RECONCILE (not append) so requests that were
+    // accepted/declined/removed server-side also drop off → no stuck phantom card.
+    void getIncomingRequests().then(reconcile).catch(() => undefined);
     const off = onWsMessage((msg) => {
       const dealId = Number(msg.deal_id);
       switch (msg.type) {
         case 'deal:requested':
-          // someone tapped «Хочу забрать» on my item → surface the accept-card (D-18)
+          // someone tapped «Хочу забрать» on my item → surface the accept-card (D-18). created_at
+          // + requester.deal_count come on the event so it matches the /deals/incoming fetch (D-39).
           onRequested({
             deal_id: dealId,
             item_id: Number(msg.item_id),
             item_title: String(msg.item_title ?? ''),
+            created_at: String(msg.created_at ?? ''),
             requester: msg.requester as TrustProfile,
           });
           break;
@@ -84,6 +92,7 @@ export function useRealtime(): void {
   }, [
     token,
     onRequested,
+    reconcile,
     bumpFavorites,
     pushMessage,
     pushStatus,

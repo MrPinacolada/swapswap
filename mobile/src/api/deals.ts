@@ -1,4 +1,4 @@
-import type { Deal } from '../types/deal';
+import type { CounterpartyProfile, Deal, IncomingRequest } from '../types/deal';
 import { api } from './client';
 
 /** «Хочу забрать» → create a REQUESTED deal; the giver accept-gates it.
@@ -41,4 +41,16 @@ export function cancelDeal(dealId: number): Promise<Deal> {
 /** My deals as giver or receiver. `active` (default) → live deals; `all` → full history. */
 export function getMyDeals(filter: 'active' | 'all' = 'active'): Promise<Deal[]> {
   return api<Deal[]>(`/deals?status_filter=${filter}`);
+}
+
+/** A: pending «Хочу забрать» on MY items — fetched on (re)connect so the accept-card surfaces
+ * requests that arrived while offline (the deal:requested WS event is live-only; push is D-10). */
+export function getIncomingRequests(): Promise<IncomingRequest[]> {
+  return api<IncomingRequest[]>('/deals/incoming');
+}
+
+/** D-40: the OTHER participant's public profile for a deal I'm in (name, avatar, rating, N сделок).
+ * 404 if I'm not a participant or the status doesn't expose it (REQUESTED/CANCELLED). */
+export function getDealPartner(dealId: number): Promise<CounterpartyProfile> {
+  return api<CounterpartyProfile>(`/deals/${dealId}/partner`);
 }

@@ -88,3 +88,46 @@ async def enforce(redis: Redis, windows: list[Window]) -> None:
 
 async def enforce_request(redis: Redis, settings: Settings, *, user_id: int, ip: str) -> None:
     await enforce(redis, _request_windows(settings, user_id, ip))
+
+
+# --- Try-on cost-guard (B-13/D-37) ----------------------------------------------------------
+# A per-user DAILY counter (not a sliding window): the cost is real money per SUCCESSFUL fashn
+# call (~$0.075), so we check the count BEFORE the call and increment only AFTER success. A UTC
+# day bucket keeps it migration-free and self-expiring (no zombie keys).
+
+
+class TryOnQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="tryon_quota_exceeded",
+            message="На сегодня примерки закончились. Возвращайся завтра.",
+            status_code=429,
+        )
+
+
+def _tryon_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"tryon:quota:{user_id}:{day}"
+
+
+async def tryon_used_today(redis: Redis, *, user_id: int) -> int:
+    raw = await redis.get(_tryon_quota_key(user_id))
+    return int(raw) if raw is not None else 0
+
+
+async def check_tryon_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """Raise TryOnQuotaExceeded if the user has hit today's cap. Read-only — call BEFORE the
+    paid provider call so a rejected request never costs a fashn credit."""
+    if await tryon_used_today(redis, user_id=user_id) >= settings.tryon_max_per_user_per_day:
+        raise TryOnQuotaExceeded()
+
+
+async def record_tryon(redis: Redis, *, user_id: int) -> int:
+    """Count one successful try-on against today's budget. Returns the new count. EXPIRE is set
+    on every increment so the key self-cleans ~2 days out regardless of when it was created."""
+    key = _tryon_quota_key(user_id)
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    count, _ = await pipe.execute()
+    return int(count)

@@ -10,7 +10,14 @@ from fastapi import APIRouter
 
 from app.api.deps import ActiveUser, CurrentUser, SessionDep, SessionmakerDep, StorageDep
 from app.core.errors import AppError
-from app.schemas.deal import ChatMessageCreate, ChatMessageRead, DealRead
+from app.schemas.deal import (
+    ChatMessageCreate,
+    ChatMessageRead,
+    CounterpartyProfile,
+    DealRead,
+    IncomingRequester,
+    IncomingRequestRead,
+)
 from app.services import chat_service, deal_service, push_service
 from app.services.deal_service import DealActionView
 from app.ws.manager import manager
@@ -72,9 +79,54 @@ async def my_deals(
             disputed_at=deal.disputed_at,
             item_title=title,
             item_photo_url=storage.url(photo) if photo else None,
+            created_at=deal.created_at,  # D-39: drives the REQUESTED-row «осталось ~Xч» countdown
         )
         for deal, title, photo in rows
     ]
+
+
+@router.get("/incoming", response_model=list[IncomingRequestRead])
+async def incoming_requests(
+    user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> list[IncomingRequestRead]:
+    """Pending «Хочу забрать» on my items (A). The mobile fetches this on (re)connect so the
+    accept-card surfaces requests that arrived while I was offline (deal:requested WS is live-only;
+    push is deferred, D-10). Giver-only by construction (filters on giver_id = me)."""
+    rows = await deal_service.list_incoming_requests(session, giver_id=user.id)
+    return [
+        IncomingRequestRead(
+            deal_id=r.deal_id,
+            item_id=r.item_id,
+            item_title=r.item_title,
+            created_at=r.created_at,
+            requester=IncomingRequester(
+                id=r.requester_id,
+                name=r.requester_name,
+                avatar_url=storage.url(r.requester_avatar) if r.requester_avatar else None,
+                rating=r.requester_rating,
+                deal_count=r.requester_deal_count,
+            ),
+        )
+        for r in rows
+    ]
+
+
+@router.get("/{deal_id}/partner", response_model=CounterpartyProfile)
+async def deal_partner(
+    deal_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> CounterpartyProfile:
+    """The other participant's public profile (D-40) — name, avatar, rating, N сделок — so both
+    sides know who they're meeting before the handover. Participants only (404 otherwise); exposed
+    on AGREED/GIVER_CONFIRMED/DISPUTED/COMPLETED. Strict whitelist; no bio/phone/geo."""
+    p = await deal_service.get_partner(session, user_id=user.id, deal_id=deal_id)
+    return CounterpartyProfile(
+        id=p.id,
+        name=p.name,
+        avatar_url=storage.url(p.avatar_key) if p.avatar_key else None,
+        rating=p.rating,
+        deal_count=p.deal_count,
+        is_deleted=p.is_deleted,
+    )
 
 
 @router.post("/{deal_id}/accept", response_model=DealRead)

@@ -15,4 +15,7 @@ export interface User {
   /** B-08 post-login consent gate: true → no consent on file or a stale version. */
   consent_required: boolean;
   consent_version: string | null;
+  /** B-13/D-37 (Цель 5): true once the user granted the try-on body-photo trans-border consent
+   * (point-of-use). The try-on flow shows the consent step first when this is false. */
+  tryon_consent: boolean;
 }

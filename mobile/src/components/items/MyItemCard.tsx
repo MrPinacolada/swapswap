@@ -1,9 +1,10 @@
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { revealLead, statusChip } from '../../lib/itemText';
 import { color, font, radius, shadow } from '../../theme';
 import type { Item } from '../../types/item';
 import { Chip } from '../ui/Chip';
+import { Img } from '../ui/Img';
 
 export function MyItemCard({ item }: { item: Item }) {
   const chip = statusChip(item.status);
@@ -14,7 +15,7 @@ export function MyItemCard({ item }: { item: Item }) {
     <View style={[styles.card, dimmed ? styles.dimmed : null]}>
       <View style={styles.head}>
         {item.photos[0] ? (
-          <Image source={{ uri: item.photos[0] }} style={styles.thumb} />
+          <Img uri={item.photos[0]} style={styles.thumb} recyclingKey={String(item.id)} />
         ) : (
           <View style={[styles.thumb, styles.thumbEmpty]} />
         )}

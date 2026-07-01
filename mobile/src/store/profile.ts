@@ -16,6 +16,9 @@ interface ProfileState {
   rating: number | null;
   dealsDone: number | null;
   district: string | null;
+  /** B-13/D-37 (Цель 5): try-on body-photo consent on file. The try-on flow shows the consent
+   * step first when this is false; the grant endpoint returns a fresh User that flips it. */
+  tryonConsent: boolean;
   loaded: boolean;
   refresh: () => Promise<void>;
   setDistrict: (district: string) => void;
@@ -31,6 +34,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   rating: null,
   dealsDone: null,
   district: null,
+  tryonConsent: false,
   loaded: false,
   refresh: async () => {
     try {
@@ -49,6 +53,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
       rating: me.rating,
       dealsDone: me.deals_done,
       district: me.district,
+      tryonConsent: me.tryon_consent,
       loaded: true,
     });
     // B-08: /users/me is the authoritative consent-gate source on every start/reconnect, so a

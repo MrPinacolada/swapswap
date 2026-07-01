@@ -22,6 +22,7 @@ from app.api import legal as legal_api
 from app.api import points as points_api
 from app.api import push as push_api
 from app.api import swipes as swipes_api
+from app.api import tryon as tryon_api
 from app.api import users as users_api
 from app.api import ws as ws_api
 from app.core.config import get_settings
@@ -62,6 +63,7 @@ app.include_router(categories_api.router)
 app.include_router(items_api.router)
 app.include_router(swipes_api.router)
 app.include_router(favorites_api.router)
+app.include_router(tryon_api.router)
 app.include_router(deals_api.router)
 app.include_router(admin_api.router)
 app.include_router(geo_api.router)

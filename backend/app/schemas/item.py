@@ -37,7 +37,7 @@ class FeedItemRead(BaseModel):
 
     id: int
     title: str
-    photos: list[str]  # presigned URLs (card uses photos[0])
+    photos: list[str]  # all presigned URLs (B-14: card does tap-nav across them)
     price_points: int
     condition: ItemCondition | None
     # B-05: defect tags + note help the receiver decide before a personal pickup (UX-4).

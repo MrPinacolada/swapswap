@@ -28,13 +28,25 @@ from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
 from app.services import analytics, chat_service, rating_service
-from app.services.points_service import apply_ledger_entry, atomic, get_balance
+from app.services.points_service import (
+    InsufficientPoints,
+    apply_ledger_entry,
+    atomic,
+    get_balance,
+)
 
 _settings = get_settings()
 
 _LIVE = LIVE_DEAL_STATUSES  # D-26 m-2: single source in models.enums
 # Deal statuses surfaced by GET /deals?status_filter=active (the My Deals tab).
-_ACTIVE_STATUSES = (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED, DealStatus.DISPUTED)
+# B-16: REQUESTED included too, so a pending request shows for BOTH sides — receiver «ждём ответа»,
+# giver «хотят забрать» (accepted via the accept-card, not the row).
+_ACTIVE_STATUSES = (
+    DealStatus.REQUESTED,
+    DealStatus.AGREED,
+    DealStatus.GIVER_CONFIRMED,
+    DealStatus.DISPUTED,
+)
 
 DisputeOutcome = Literal["giver", "receiver"]
 
@@ -46,6 +58,8 @@ class DealRequestView:
     item_title: str
     giver_id: int
     receiver_id: int
+    created_at: datetime  # drives the accept-card / DealRow «осталось ~Xч» countdown (D-39)
+    requester_deal_count: int  # COMPLETED deals of the requester → «★ x.x (N сделок)» (D-13)
 
 
 @dataclass(frozen=True)
@@ -96,6 +110,7 @@ async def request(
             raise AppError("not_found", "Вещь не найдена.", 404)
         if item.status != ItemStatus.ACTIVE or item.price_points is None:
             raise AppError("item_not_available", "Вещь уже недоступна — кто-то опередил.", 409)
+        price = item.price_points  # int — narrowed by the guard; snapshot before any await
         if item.owner_id == user_id:
             raise AppError("self_request", "Нельзя забрать свою вещь.", 422)
         live = await session.scalar(
@@ -103,6 +118,13 @@ async def request(
         )
         if live is not None:
             raise AppError("already_requested", "Эту вещь уже кто-то попросил.", 409)
+        # B-17 (gate: PM + business-analyst): «баллы как тормоз» on the request itself, restoring
+        # spec §5.3.1 — no balls, no grab. Read-only snapshot (no advisory lock here → no deadlock
+        # risk); the accept-time check stays as the hard financial backstop for the request→accept
+        # race (taker requested a 2nd item in between). Read-only → invariant #1 untouched.
+        balance = await get_balance(session, user_id)
+        if balance < price:
+            raise InsufficientPoints(needed=price, have=balance)
         deal = Deal(
             item_id=item_id,
             giver_id=item.owner_id,
@@ -120,12 +142,19 @@ async def request(
             delete(Favorite).where(Favorite.user_id == user_id, Favorite.item_id == item_id)
         )
         analytics.emit(session, "deal_requested", item_id=item_id, deal_id=deal.id)
+        # Trust-profile + countdown data for the giver's accept-card, carried on the WS event so it
+        # matches the /deals/incoming fetch (D-13 / D-39). deal_count = the requester's own history.
+        # created_at is a server_default → expired after flush; refresh it (async can't lazy-load).
+        await session.refresh(deal, ["created_at"])
+        deal_count = await rating_service.count_completed_deals(session, user_id=user_id)
         return DealRequestView(
             deal_id=deal.id,
             item_id=item_id,
             item_title=item.title,
             giver_id=item.owner_id,
             receiver_id=user_id,
+            created_at=deal.created_at,
+            requester_deal_count=deal_count,
         )
 
 
@@ -352,6 +381,118 @@ async def list_deals(
     stmt = stmt.order_by(Deal.id.desc())
     rows = (await session.execute(stmt)).all()
     return [(deal, title, photos[0] if photos else None) for deal, title, photos in rows]
+
+
+@dataclass(frozen=True)
+class IncomingRequestRow:
+    """One pending request on my item, with the requester's trust-profile + the accept-window
+    countdown source. Named fields (not a positional tuple) since the row now carries 8 values."""
+
+    deal_id: int
+    item_id: int
+    item_title: str
+    created_at: datetime
+    requester_id: int
+    requester_name: str | None
+    requester_avatar: str | None
+    requester_rating: float
+    requester_deal_count: int
+
+
+# Deal statuses where the counterparty profile is exposed (D-40): post-accept, where a real
+# meetup is being coordinated or happened. NOT REQUESTED (pre-accept; giver uses IncomingRequester)
+# and NOT CANCELLED (no meetup occurred → legal-minimization: close the profile).
+_PARTNER_VISIBLE_STATUSES = (
+    DealStatus.AGREED,
+    DealStatus.GIVER_CONFIRMED,
+    DealStatus.DISPUTED,
+    DealStatus.COMPLETED,
+)
+
+
+@dataclass(frozen=True)
+class PartnerView:
+    """The other participant's public profile fields (avatar still a storage key — presigned in the
+    router). Mirrors schemas.deal.CounterpartyProfile; strict whitelist, never the raw User."""
+
+    id: int
+    name: str | None
+    avatar_key: str | None
+    rating: float
+    deal_count: int
+    is_deleted: bool
+
+
+async def get_partner(
+    session: AsyncSession, *, user_id: int, deal_id: int
+) -> PartnerView:
+    """The counterparty's public profile for a deal I'm in (D-40). 404 if the deal doesn't exist,
+    I'm not a participant (anti-enumeration), or the status doesn't expose it (REQUESTED/CANCELLED).
+    Soft-deleted partner → name/avatar null + is_deleted (D-33). Strict field whitelist."""
+    deal = await session.get(Deal, deal_id)
+    if deal is None or user_id not in (deal.giver_id, deal.receiver_id):
+        raise AppError("not_found", "Сделка не найдена.", 404)
+    if deal.status not in _PARTNER_VISIBLE_STATUSES:
+        raise AppError("partner_unavailable", "Профиль участника пока недоступен.", 404)
+    other_id = deal.receiver_id if user_id == deal.giver_id else deal.giver_id
+    other = await session.get(User, other_id)
+    if other is None:
+        raise AppError("not_found", "Участник не найден.", 404)
+    deleted = other.deleted_at is not None
+    deal_count = await rating_service.count_completed_deals(session, user_id=other_id)
+    return PartnerView(
+        id=other.id,
+        # Defensive: a soft-deleted account already nulls name/avatar (D-33); never surface them.
+        name=None if deleted else other.name,
+        avatar_key=None if deleted else other.avatar_url,
+        rating=other.rating,
+        deal_count=deal_count,
+        is_deleted=deleted,
+    )
+
+
+async def list_incoming_requests(
+    session: AsyncSession, *, giver_id: int
+) -> list[IncomingRequestRow]:
+    """Pending «Хочу забрать» on MY items (A, B-16): REQUESTED deals where I'm the giver, with the
+    item title, the deal's created_at (accept-window countdown, D-39) and the requester's
+    trust-profile incl. their COMPLETED-deal count (D-13), newest-first. Lets the giver pick up
+    requests that arrived while offline — the deal:requested WS event is live-only (push, D-10)."""
+    stmt = (
+        select(
+            Deal.id.label("deal_id"),
+            Deal.item_id.label("item_id"),
+            Deal.created_at.label("created_at"),
+            Item.title.label("title"),
+            User.id.label("req_id"),
+            User.name.label("req_name"),
+            User.avatar_url.label("req_avatar"),
+            User.rating.label("req_rating"),
+        )
+        .join(Item, Item.id == Deal.item_id)
+        .join(User, User.id == Deal.receiver_id)
+        .where(Deal.giver_id == giver_id, Deal.status == DealStatus.REQUESTED)
+        .order_by(Deal.id.desc())
+    )
+    rows = (await session.execute(stmt)).all()
+    # Per-row count: a tiny extra query each, but the incoming list is small (my open requests).
+    out: list[IncomingRequestRow] = []
+    for r in rows:
+        n = await rating_service.count_completed_deals(session, user_id=r.req_id)
+        out.append(
+            IncomingRequestRow(
+                deal_id=r.deal_id,
+                item_id=r.item_id,
+                item_title=r.title,
+                created_at=r.created_at,
+                requester_id=r.req_id,
+                requester_name=r.req_name,
+                requester_avatar=r.req_avatar,
+                requester_rating=r.req_rating,
+                requester_deal_count=n,
+            )
+        )
+    return out
 
 
 # --- Sprint 6: user-cancel, cascade-delete, timeout sweeps, reminders -------------------

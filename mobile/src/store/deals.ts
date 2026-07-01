@@ -1,19 +1,19 @@
 import { create } from 'zustand';
 
-import type { DealRequest, TrustProfile } from '../types/deal';
+import type { DealRequest, IncomingRequest } from '../types/deal';
 
-interface IncomingRequest {
-  deal_id: number;
-  item_id: number;
-  item_title: string;
-  requester: TrustProfile;
-}
-
-/** Giver-side queue of incoming «Хочу забрать» requests (from the deal:requested WS event).
- * The accept-card surfaces the head; accept/decline removes it. */
+/** Giver-side queue of incoming «Хочу забрать» requests (deal:requested WS event + /deals/incoming).
+ * Drives the «N» badge on «Сделки» and is the source the accept-card reads when the giver taps a
+ * «Хотят забрать» row. Presentation is imperative (the row tap calls AcceptCard.open) — NOT driven
+ * from here — because `present()` fired outside a gesture frame is dropped on this stack (B-18). */
 interface DealsState {
   pending: DealRequest[];
+  /** Add ONE incoming request (live deal:requested WS event) → bumps the badge. */
   onRequested: (r: IncomingRequest) => void;
+  /** Replace the queue with the server's current set (GET /deals/incoming). Drops requests no longer
+   * pending server-side (accepted/declined/deleted). Reuses existing objects (stable refs). */
+  reconcile: (reqs: IncomingRequest[]) => void;
+  /** Remove one request (after accept/decline, or when it's gone server-side). */
   dismiss: (dealId: number) => void;
 }
 
@@ -23,9 +23,22 @@ export const useDeals = create<DealsState>((set) => ({
   pending: [],
   onRequested: (r) =>
     set((s) => {
-      if (s.pending.some((p) => p.deal_id === r.deal_id)) return s; // de-dup
+      if (s.pending.some((p) => p.deal_id === r.deal_id)) return s; // already queued
       seq += 1;
       return { pending: [...s.pending, { ...r, key: seq }] };
+    }),
+  reconcile: (reqs) =>
+    set((s) => {
+      const byId = new Map(s.pending.map((p) => [p.deal_id, p]));
+      let changed = reqs.length !== s.pending.length;
+      const pending = reqs.map((r) => {
+        const existing = byId.get(r.deal_id);
+        if (existing) return existing; // reuse the SAME object → stable ref
+        changed = true;
+        seq += 1;
+        return { ...r, key: seq };
+      });
+      return changed ? { pending } : s;
     }),
   dismiss: (dealId) => set((s) => ({ pending: s.pending.filter((p) => p.deal_id !== dealId) })),
 }));

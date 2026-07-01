@@ -163,6 +163,104 @@
 - **Бэкенд:** не затронут (чистая mobile-навигация, миграций нет). tsc strict 0 / eslint 0.
 - **Класс:** ✨ фича (изменение навигации/IA).
 
+## B-13 🔧 ✨ — виртуальная примерка (try-on, fashn.ai) + редизайн карточки «Сохранённых» в шторку-деталь
+
+> **Owner-директива «делаем все» (2026-06-28):** try-on **разморожен** (был отложен в B-05/D-36); **оба** зарубежных AI (Gemini-модерация + fashn-примерка) **включены на альфе**; legal/152-ФЗ **полностью на владельце**; риск R-08/R-09 принят (РКН < ~1000 юзеров). Зафиксировано **[D-37](DECISIONS.md)**.
+
+**Скоуп (одна фича, два узла):**
+1. **Редизайн «Сохранённых» (B-11 продолжение):** тап по карточке открывает **шторку-деталь** (bottom-sheet) — большое фото, инфо, действия «Хочу забрать» / «Убрать» (нормального размера, чинит непопадаемый ✕ из B-11) + вход **«Примерить»**. Гейт HARD RULE #3 `impeccable` (+ `mobile-design`).
+2. **Try-on:** захват фото тела (Цель 5 согласия, first-run) → `POST /tryon` → fashn image-to-image → результат в шторке.
+
+**Условия (строятся независимо от risk-appetite — см. D-37):**
+- **Цель 5 согласия** — body-photo = чувствительная категория ПД, отдельная trans-border цель (НЕ piggyback на Цель 4). Захват **point-of-use** (`User.tryon_consent` + `POST /users/me/tryon-consent` при первом «Примерить») — специфичное информированное согласие; текст Политики дополняется Целью 5; глобальный version-bump отложен.
+- **Storage-first в РФ** (ст.18 ч.5): body-photo → Timeweb-S3 (РФ) до вызова fashn, EXIF-strip.
+- **`FashnTryOnProvider`** за `TryOnProvider`-интерфейсом: kill-switch `tryon_provider` (`disabled`|`fashn`), no-train, delete-after-fetch, cost-guard (cap/user/day, ~$0.075/успешный вызов).
+
+**Owner-actions (НЕ код, параллельно, приняты как открытые на альфе):** R-08 DPA с fashn.ai + Google CDPA (Vertex); R-09 РКН ст.22-amendment до ~1000 юзеров; re-acceptance body-photo trans-border.
+
+- **Гейты:** HARD RULE #1 — `product-manager`+`ux-researcher` (размещение, D-36-сессия ✅) + `legal-advisor`+`license-engineer` (data/provider, D-36-сессия ✅, условия → owner-actions). HARD RULE #3 `impeccable` (шторка-деталь). HARD RULE #2 `senior-frontend`/`senior-backend`.
+- **Класс:** ✨ фича (новый зарубежный SaaS + чувствительные ПД + редизайн UI).
+
+## B-14 ✅ ✨ — навигация по нескольким фото в карточке (Tinder-стиль) + icon-кнопки экшена
+
+**✅ Реализовано (owner-директива «делаем как у тиндера»). Гейт HARD RULE #1 `ux-researcher` — APPROVE с R-1..R-8 (конкретный спек). HARD RULE #3 impeccable-craft. HARD RULE #2 `senior-frontend`.**
+
+- **Проблема:** вещь имеет до 5 фото, но карточка ленты показывала только `photo[0]`; в шторке «Сохранённых» был горизонтальный swipe-пейджер, конфликтующий со свайпом шторки.
+- **Паттерн (Tinder, владелец принёс):** навигация по фото = **тап-зоны** (левая половина → пред., правая → след., без циклирования), горизонтальный свайп остаётся ТОЛЬКО под решение «беру/мимо» (тап ≠ свайп). **Сегмент-индикатор** сверху (по полоске на фото, активная — заполнена).
+- **Лента** ([SwipeDeck.tsx](../mobile/src/components/feed/SwipeDeck.tsx)): тап-нав через `Gesture.Tap`, скомпонованный с pan через `Gesture.Race` (RNGH-нативно, без RN-Responder-конфликта); `photoIndex`-стейт в Card, render `photos[photoIndex]`. [SwipeCard.tsx](../mobile/src/components/feed/SwipeCard.tsx) — [SegmentBar](../mobile/src/components/feed/SegmentBar.tsx) + one-time fade-хинт (chevrons, раз на cold-start, R-7).
+- **Шторка «Сохранённых»** ([FavoriteDetailSheet.tsx](../mobile/src/components/favorites/FavoriteDetailSheet.tsx)): FlatList-пейджер+точки → тот же тап-зоны (Pressable) + SegmentBar. Бонус: убран axis-конфликт горизонтального свайпа со шторкой. Слайд примерки остаётся первым.
+- **Кнопки экшена → Ionicons** (R-5, либа уже в проекте): **Skip** `close` (62) · **Undo** `arrow-undo` (52, secondary) · **Take** `heart` белый (68, accent). Гейт предлагал `bookmark` (избегая дейтинг-коннотации), но **owner-override на белое сердце** — оно совпадает с иконкой таба «Избранное» (take = в избранное), консистентно. Текст-хинт «смахни или нажми» убран. Рисованные View-глифы выпилены.
+- **Undo** (R-6): кнопка возвращает курсор на 1 (карточка переремаунтится по центру для пере-решения) + `onUndo` в [FeedScreen](../mobile/src/screens/feed/FeedScreen.tsx) реверсит серверный эффект (take → `removeFavorite`, skip → `reclaimMissed`); disabled когда нечего отменять.
+- **Edge-cases:** 1 фото → нет сегментов/тап-зон/хинта (R-4); последнее/первое фото → тап без wrap (no-op). a11y-лейблы на зонах + кнопках (R-8). tsc strict 0 / eslint 0.
+- **Перф (тиндер-моментальность):** (1) бэкенд-фид [items.py](../backend/app/api/items.py) теперь отдаёт **ВСЕ фото** вещи (а не `[0]`) — иначе сегментов/тап-нав не было; (2) **`expo-image`** (memory+disk-кэш переживает релонч, быстрый нативный декод, recycling, fade) через обёртку [Img](../mobile/src/components/ui/Img.tsx) на фид/saved/профиль/сделки; (3) **prefetch** ([SwipeDeck](../mobile/src/components/feed/SwipeDeck.tsx) + шторка): грею все фото текущей+следующей карточки + первое фото следующих 3 → свайп вперёд и тап по фото почти моментальны. Expo Go — перебилд не нужен. blurhash-плейсхолдер — Phase 2 (нужен бэкенд-препроцессинг; даёт мало поверх prefetch).
+- **Класс:** ✨ фича (изменение ядрового UX-узла «лента свайпов»).
+
+## B-15 ✅ 🐞 — «Unsupported FormDataPart implementation» при загрузке фото (аватар + вещь + примерка)
+
+**✅ Фикс. HARD RULE #2 `senior-frontend`. Гейтов нет (транспортный багфикс, контракт не меняется).**
+
+- **Корень (диагностировано по node_modules):** Expo SDK 56 ставит **глобальный WinterCG-`fetch`** (`expo/src/winter/fetch/convertFormData.ts`) — он web-стандартный и **НЕ умеет RN-овские `{uri,name,type}`-файловые части** (в их коде прямо: «`uri` is not supported for React Native's FormData») → бросает «Unsupported FormDataPart implementation». Все аплоады шли через `apiForm`→`fetch`, поэтому падали **все** (аватар, загрузка вещи, try-on).
+- **Фикс:** [client.ts](../mobile/src/api/client.ts) `apiForm` переведён с `fetch` на нативный **`XMLHttpRequest`** — RN НЕ оверрайдит XHR (только `fetch`), и его `send(formData)` корректно шлёт `{uri,name,type}` через RCTNetworking. Сохранён `{uri,name,type}`-шейп (а не сырой Blob) — иначе FastAPI не распознал бы часть как файл (нужен filename). 401→refresh-retry + envelope-обработка сохранены.
+- **Заодно** ([UploadItemScreen](../mobile/src/screens/upload/UploadItemScreen.tsx)): фото вещи теперь нормализуется через `ImageManipulator` → чистый JPEG `file://` (как аватар) — чинит **HEIC с айфона** (Pillow на бэке его не декодит) + гарантирует реальную файловую часть.
+- Новых нативных зависимостей нет → **перебилд dev-клиента не нужен**, Metro подхватывает. tsc strict 0 / eslint 0.
+- **Класс:** 🐞 баг (транспорт аплоада под Expo-winter-fetch).
+
+## B-16 ✅ 🐞 — краш «Мои вещи» + «Хочу забрать» уходило в никуда (заявку не видно/не принять)
+
+**✅ Фикс. HARD RULE #2 `senior-backend`/`senior-frontend`. Гейт не нужен — дореализация заявленного D-18-флоу + контракт-фикс (по аналогии с B-07).**
+
+- **Краш `Мои вещи`** ([itemText.ts](../mobile/src/lib/itemText.ts) `statusChip`): мобильный тип `ItemStatus` **не содержал `PENDING_ACCEPTANCE`** (бэк присваивает его при «Хочу забрать», D-18) → `statusChip` проваливался мимо всех `case` → `undefined` → `chip.label` падал. Добавил статус в [types/item.ts](../mobile/src/types/item.ts) + кейс «Хотят забрать» + **защитный `default`** (дрейф статусов больше не роняет карточку).
+- **Заявка уходила в никуда:** по БД заявка реально создавалась (`Deal REQUESTED`, `Item PENDING_ACCEPTANCE`, favorite списан), но (1) не было тоста у получателя, (2) `REQUESTED` не входил в active-фильтр сделок, (3) хозяин видел заявку **только через live-WS** (`AcceptCard`), а на логине входящие не подгружались → оффлайн-хозяин её не видел (push отложен, D-10).
+  - **Тост** на «Хочу забрать» ([FavoritesScreen](../mobile/src/screens/favorites/FavoritesScreen.tsx)): «Заявка отправлена. Когда хозяин подтвердит — появится сделка с чатом».
+  - **A — хозяин подгружает входящие на (ре)коннекте:** новый `GET /deals/incoming` ([deals.py](../backend/app/api/deals.py) + `list_incoming_requests`) → `getIncomingRequests()` в [useRealtime](../mobile/src/ws/useRealtime.ts) на каждом connect → `onRequested` → `AcceptCard` всплывает (даже если заявка пришла, пока хозяин был оффлайн). Тап по «Хотят забрать»-строке пере-открывает `AcceptCard`.
+  - **B — `REQUESTED` виден в «Сделках»:** добавил `REQUESTED` в `_ACTIVE_STATUSES` ([deal_service.py](../backend/app/services/deal_service.py)); [DealRow](../mobile/src/components/deals/DealRow.tsx) рисует role-aware: получатель «Ждём ответа хозяина» (без чата — он откроется на AGREED), хозяин «Хотят забрать».
+- **Dev:** `SMS_MAX_REQUESTS_PER_DAY=100` в dev-env бэка (прод-дефолт `3` не тронут); счётчик `sms:*` в Valkey очищен.
+- Проверено вживую: `/deals/incoming` отдаёт заявку хозяину, `REQUESTED` виден получателю в active. Бэк: ruff/mypy 0, **51 deal/items-тест зелёный**. Мобила: tsc/eslint 0.
+- **Класс:** 🐞 баг (контракт-дрейф `ItemStatus` + незавершённая петля заявки).
+
+## B-17 ✅ ✨ — «Хочу забрать» уходило без проверки баллов → теперь «баллы как тормоз» на самой заявке
+
+**✅ Реализовано. Гейт HARD RULE #1 (экономика): `product-manager` (APPROVE: Option A + accept-backstop) + `business-analyst` (APPROVE с FR). HARD RULE #2 `senior-backend`.**
+
+- **Было (по спеке §5.3 после D-18):** баланс проверялся ТОЛЬКО на accept (хозяин жмёт «Принять» → 422 `receiver_insufficient` если у получателя не хватает). Заявку можно было создать без баллов.
+- **Проблема (PM):** single-slot — нищий получатель занимает единственный слот вещи; хозяин верифицирует, жмёт «Принять» → 422 → вещь зря погуляла из ленты. Бьёт по главной метрике (ликвидность 72ч) + непрозрачно для получателя. Восстанавливаем исходную §5.3.1 «нет баллов → нет заявки».
+- **Реализация (BA-FR):** в [deal_service.py](../backend/app/services/deal_service.py) `request()` добавлена read-only проверка `get_balance(receiver) ≥ item.price_points` — после `already_requested`-проверки, до `Deal(...)`. **БЕЗ advisory-lock** (snapshot; лок на request при незафиксированном порядке = риск deadlock). Переиспользован `InsufficientPoints` → 422 `insufficient_points` «Нужно N баллов, у тебя M». Read-only → инвариант №1 не затронут.
+- **Accept-backstop СОХРАНЁН** (два независимых guard): между request и accept получатель мог параллельно запросить другую вещь и уронить баланс → accept-проверка под advisory-lock остаётся жёсткой финансовой гарантией. Регресс-тест `test_accept_backstop_independent_of_request_check` фиксирует это намерение.
+- **Мобила:** изменений не нужно — [FavoritesScreen](../mobile/src/screens/favorites/FavoritesScreen.tsx) `onRequest` уже ловит 422 и показывает `e.message` тостом, вещь остаётся в «Сохранённых». (Опц. follow-up — проактивно дизейблить «Хочу забрать» с подсказкой, HARD RULE #3 `impeccable`.)
+- **Тесты:** +4 в [test_deal_flow.py](../backend/tests/test_deal_flow.py) (insufficient/zero/exact-balance на request + backstop) + дофинансированы 5 существующих request-тестов (раньше не давали баллов). **207 тестов зелёные**, ruff/mypy 0.
+- **Класс:** ✨ фича (изменение экономики — где тормозят по балансу).
+
+---
+
+## B-18 ✅ ✨ — шторка «Хотят забрать» незакрываемая + не видно профиля + тапы по «Сделкам» мертвы
+
+**✅ Реализовано. Гейт HARD RULE #1 (UX-узел «выбор получателя»): `ux-researcher` (APPROVE + 3 must-have). HARD RULE #3 `impeccable` (применён инлайн). HARD RULE #2 `senior-backend`/`senior-frontend`.**
+
+- **Симптом (владелец):** (1) accept-шторка отдающего жёсткий трап — закрыть нельзя, только «Принять»/«Отклонить»; (2) в ней не виден профиль забирающего; (3) тапы по строкам списка «Сделки» ничего не делают.
+- **Симптомы №1/№3 (трап + мёртвые тапы) — одно решение:** [AcceptCard](../mobile/src/components/deals/AcceptCard.tsx) был hard-gate (`enablePanDownToClose={false}` + backdrop `pressBehavior="none"`). Тот же backdrop рисуется поверх всего экрана «Сделки» → **перехватывал тапы по списку под собой**. Сделали закрываемой (свайп вниз + `pressBehavior="close"`) → трап снят, тапы по списку освобождены.
+- **Симптом №2 («не открывается / профиль не вижу») — ИСТИННЫЙ корень (не sizing):** шторка управлялась из store через `useEffect`→`setTimeout`→`present()`. На этом стеке (RN New Arch + reanimated + gorhom 5.2.14) **`present()`, вызванный вне gesture-фрейма (из эффекта/таймера), дропается** — модалка не открывается вообще (ни backdrop). Сначала грешил на `enableDynamicSizing` (race высоты) — снёс в пользу фикс-`snapPoints`, НЕ помогло. Диагностировал инструментацией: fire-and-forget `GET /__dbg/<tag>` пинги в access-лог uvicorn (читаемый) на tap→open→present показали, что `present()` зовётся, но шторки нет. **Фикс:** показ императивно из обработчика тапа (как рабочая `FavoriteDetailSheet`) — AcceptCard → `forwardRef` с `open(req)`, смонтирован в [FavoritesScreen](../mobile/src/screens/favorites/FavoritesScreen.tsx), `present()` зовётся синхронно в gesture-фрейме row-тапа. Store [deals.ts](../mobile/src/store/deals.ts) упрощён (убраны `presentSeq`/`forcePresent`, остался `pending`/`reconcile`/`dismiss` для бейджа).
+- **UX-вердикт (ux-researcher, APPROVE):** safety-gate — это сам accept (хозяйка видит профиль перед HOLD и встречей), а не принудительный немедленный ответ. Закрываемая шторка для женской аудитории = доверие. **3 must-have** против «забытой заявки» без пушей (D-10): бейдж «N» на «Сделки», таймер «осталось ~Xч» в строке и шторке, рейтинг по D-13 «★ x.x (N сделок)».
+- **Re-entry / страховки:** заявка остаётся строкой «Хотят забрать» в «Сделках», тап → `acceptRef.open()`. [DealRow](../mobile/src/components/deals/DealRow.tsx) — субтайтл «осталось ~Xч»; [Segmented](../mobile/src/components/ui/Segmented.tsx) — опц. `badge` = `pending.length`; [lib/deal.ts](../mobile/src/lib/deal.ts) `requestCountdownLabel` (зеркалит `deal_request_timeout_hours=6`), [format.ts](../mobile/src/lib/format.ts) `dealsLabel`. Профиль — реальный аватар (если есть) + «★ x.x · N сделок / пока без сделок».
+- **⚠️ Паттерн на будущее (важно):** в этом стеке `BottomSheetModal.present()` НАДЁЖНО работает только из обработчика жеста (onPress), а НЕ из `useEffect`/таймера/WS-колбэка. Авто-показ шторок по событию — императивно через ref из ближайшего пользовательского действия. То же касается [PushPrePrompt](../mobile/src/components/push/PushPrePrompt.tsx) (latent: presents из эффекта на смену таба — вероятно тоже не всплывает; чинить тем же приёмом при необходимости).
+- **Бэкенд (контракт-правки, источник правды):** `DealRead +created_at` (для таймера в строке), `IncomingRequester +deal_count` (D-13), `IncomingRequestRead +created_at`; WS-событие `deal:requested` дополнено `created_at` + `requester.deal_count` + presign аватара → **паритет** live-WS и `/deals/incoming`-refetch. `created_at` берётся через `session.refresh` (server_default expired после flush, async не lazy-load'ит).
+- **Тесты:** +2 в [test_deal_flow.py](../backend/tests/test_deal_flow.py) (countdown+trust на `/deals/incoming`, `created_at` на `/deals`). **209 зелёные**, ruff/mypy 0; mobile tsc/eslint 0.
+- **Класс:** ✨ фича (поведенческое изменение UX-узла + контракт). См. D-39.
+
+---
+
+## B-19 ✅ ✨ — в сделке не виден человек (ни профиля, ни репутации) у обеих сторон
+
+**✅ Реализовано. Гейт HARD RULE #1 (новая фича/эндпоинт + раскрытие ПД): `product-manager` + `business-analyst` + `ux-researcher` + `legal-advisor` — все APPROVE. HARD RULE #3 `impeccable` (инлайн). HARD RULE #2 `senior-backend`/`senior-frontend`.**
+
+- **Симптом (владелец):** «я не вижу человека которому отдаю, так же как забирающая не видит меня — ни профиля, ни отзывов». Шапка экрана сделки/чата показывала только вещь. `Deal` не нёс данных об участниках; публичного профиля чужого юзера не было вообще.
+- **Scope (подтверждён владельцем):** «Профиль + репутация». Текстовых отзывов в системе нет и не делаем — репутация = рейтинг надёжности ★ (D-13) + число завершённых сделок.
+- **Свод гейтов (конфликты разведены):** механизм — отдельный `GET /deals/{id}/partner` (ux) вместо встраивания в DealRead (PM/BA) → чище: нет «counterparty=None» на action-ответах, строгая whitelist-схема (legal). **bio НЕ показываем** (3:1, legal-минимизация). Cold-start <3 сделок → «Новый участник» без числа (ux, чтобы не клеймить). Статусы — `AGREED/GIVER_CONFIRMED/DISPUTED/COMPLETED`; `CANCELLED/REQUESTED` → 404 (legal закрывает после отмены + BA-история на COMPLETED). SMS-✓-бейдж (PM) пропущен — 100% юзеров verified, не различает.
+- **Бэкенд:** строгая `CounterpartyProfile {id, name, avatar_url, rating, deal_count, is_deleted}` (whitelist, НЕ «User минус телефон» — legal must-have); [deal_service.get_partner](../backend/app/services/deal_service.py) (участник + status-gate + soft-delete masking, D-33); [GET /deals/{id}/partner](../backend/app/api/deals.py) (presign аватара). Counterparty вычисляется относительно вызывающего (giver↔receiver). Анти-энумерация: отдельного публичного `/users/{id}` нет.
+- **Мобила:** [DealChatScreen](../mobile/src/screens/deal/DealChatScreen.tsx) — two-band шапка (личность сверху: аватар+имя+репутация, тап → [PartnerSheet](../mobile/src/components/deals/PartnerSheet.tsx); вещь+статус снизу как контекст). Профиль тянется на mount параллельно чату; 404 → без identity-band. PartnerSheet — императивный показ через ref (урок B-18). Cold-start едино через `trustLine` ([format.ts](../mobile/src/lib/format.ts)): <3 сделок → «Новый участник», иначе «★ x.x · N сделок»; применён и в AcceptCard. runAction мёржит display-поля, чтобы шапка не пустела после «Я отдала».
+- **Legal (must-have доки):** `deal_count` + контекст раскрытия (активная/завершённая сделка, без bio, не после отмены) в [privacy.md](../backend/app/legal/privacy.md) (3.3, 7.2) и [pd-consent.md](../backend/app/legal/pd-consent.md) (Цель 1, 5.2). Owner-action (не блокер): подсказка под полем «имя» «видно участникам сделок», реквизиты оператора в доках.
+- **Тесты:** +5 в [test_deal_flow.py](../backend/tests/test_deal_flow.py) (видимость обеими сторонами на AGREED, 404 не-участнику, 404 на REQUESTED, 404 после CANCELLED, masking soft-deleted). **214 зелёные**, ruff/mypy 0; mobile tsc/eslint 0.
+- **Класс:** ✨ фича (новый эндпоинт + раскрытие ПД). См. D-40.
+
 ---
 
 ### Сводка по гейтам
@@ -181,3 +279,10 @@
 | B-10 | 🐞 баг   | ✅ готово            | лёгкий `license-engineer` (storage-dep)            |
 | B-11 | 🎨 визуал| ✅ готово            | `impeccable`                                       |
 | B-12 | ✨ фича  | ✅ готово                  | `ux-researcher` + `impeccable`                     |
+| B-13 | ✨ фича  | 🔧 в работе          | PM + ux + legal + license (D-37) + `impeccable`    |
+| B-14 | ✨ фича  | ✅ готово            | `ux-researcher` (R-1..R-8) + `impeccable`          |
+| B-15 | 🐞 баг   | ✅ готово            | —  (транспортный фикс)                             |
+| B-16 | 🐞 баг   | ✅ готово            | — (контракт-дрейф + дореализация D-18)             |
+| B-17 | ✨ фича  | ✅ готово            | `product-manager` + `business-analyst` (экономика) |
+| B-18 | ✨ фича  | ✅ готово            | `ux-researcher` (D-39, 3 must-have) + `impeccable` |
+| B-19 | ✨ фича  | ✅ готово            | PM + BA + ux + legal (D-40) + `impeccable`         |

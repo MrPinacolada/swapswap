@@ -12,7 +12,7 @@ from app.api.deps import CurrentUser, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.user import User
-from app.schemas.user import ConsentIn, UserRead, UserUpdate
+from app.schemas.user import ConsentIn, TryOnConsentIn, UserRead, UserUpdate
 from app.services import account_service, auth_service, legal_service, rating_service
 from app.services.auth_service import ConsentCapture
 from app.services.geo import SUPPORTED_CITIES
@@ -41,6 +41,7 @@ def _user_read(user: User, *, storage: StorageProvider, deals_done: int) -> User
             user.consent_given_at is None or user.consent_version != _settings.consent_version
         ),
         consent_version=user.consent_version,
+        tryon_consent=user.tryon_consent,
     )
 
 
@@ -172,6 +173,27 @@ async def submit_consent(
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:  # authed user vanished mid-request → treat as gone
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
+        return _user_read(refreshed, storage=storage, deals_done=deals_done)
+
+
+@router.post("/users/me/tryon-consent", response_model=UserRead)
+async def submit_tryon_consent(
+    body: TryOnConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+) -> UserRead:
+    """Point-of-use Цель 5 consent for virtual try-on (B-13/D-37). The user grants it when they
+    first tap «Примерить» (body photo → foreign provider = sensitive trans-border). Appends an
+    audit row + flips User.tryon_consent; afterwards POST /tryon is allowed."""
+    await auth_service.grant_tryon_consent(
+        sm,
+        user_id=user.id,
+        platform=body.platform,
+        doc_hash_pp=legal_service.document_hash("privacy"),
+    )
+    async with sm() as session:
+        refreshed = await session.get(User, user.id)
+        if refreshed is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
         deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
         return _user_read(refreshed, storage=storage, deals_done=deals_done)

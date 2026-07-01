@@ -31,6 +31,11 @@ class UserConsent(Base, IdCreatedMixin):
     trans_border: Mapped[bool] = mapped_column(Boolean, nullable=False)
     age18: Mapped[bool] = mapped_column(Boolean, nullable=False)
     tos: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Цель 5 (B-13/D-37): separable trans-border purpose for the try-on body photo (fashn.ai).
+    # server_default false → pre-B-13 audit rows read as "no try-on consent" without a backfill.
+    tryon: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
     # Audit: SHA-256 of the Privacy Policy / ToS text at the accepted version.
     doc_hash_pp: Mapped[str | None] = mapped_column(String(64))
     doc_hash_tos: Mapped[str | None] = mapped_column(String(64))

@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -19,18 +18,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { getChat, sendChat } from '../../api/chat';
-import { cancelDeal, disputeDeal, giverConfirm, receiverConfirm } from '../../api/deals';
+import { cancelDeal, disputeDeal, getDealPartner, giverConfirm, receiverConfirm } from '../../api/deals';
 import { ChatBubble } from '../../components/deals/ChatBubble';
 import { DealActionBar } from '../../components/deals/DealActionBar';
+import { PartnerSheet } from '../../components/deals/PartnerSheet';
+import type { PartnerSheetHandle } from '../../components/deals/PartnerSheet';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
+import { Img } from '../../components/ui/Img';
 import { cancelCopy, dealRole, dealStatusLabel, isChatWritable } from '../../lib/deal';
+import { trustLine } from '../../lib/format';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { ChatMessage, Deal, DealStatus } from '../../types/deal';
+import type { ChatMessage, CounterpartyProfile, Deal, DealStatus } from '../../types/deal';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'DealChat'>;
 
@@ -63,6 +66,7 @@ export function DealChatScreen() {
   const refreshPoints = usePoints((s) => s.refresh);
 
   const [deal, setDeal] = useState<Deal>(initialDeal);
+  const [partner, setPartner] = useState<CounterpartyProfile | null>(null);
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
   const [reminderText, setReminderText] = useState<string | null>(null);
   const [text, setText] = useState('');
@@ -71,16 +75,21 @@ export function DealChatScreen() {
   const loadingMore = useRef(false);
   const disputeRef = useRef<BottomSheetModal>(null);
   const cancelRef = useRef<BottomSheetModal>(null);
+  const partnerRef = useRef<PartnerSheetHandle>(null);
 
   const role = dealRole(deal, userId);
   const writable = isChatWritable(deal.status);
 
-  // Initial chat page.
+  // Initial chat page + counterparty profile (D-40) — fetched in parallel on mount so the header
+  // can show who you're meeting. 404 (not a participant / status doesn't expose it) → no partner band.
   useEffect(() => {
     let alive = true;
     getChat(deal.id)
       .then((page) => alive && setMessages(page))
       .catch(() => alive && setMessages([]));
+    getDealPartner(deal.id)
+      .then((p) => alive && setPartner(p))
+      .catch(() => alive && setPartner(null));
     return () => {
       alive = false;
     };
@@ -146,7 +155,14 @@ export function DealChatScreen() {
       setBusy(true);
       fn(deal.id)
         .then((updated) => {
-          setDeal(updated);
+          // Action responses omit item_title/photo/created_at (the client holds them) — keep the
+          // existing display fields so the now-prominent header strip doesn't blank out.
+          setDeal((d) => ({
+            ...updated,
+            item_title: updated.item_title ?? d.item_title,
+            item_photo_url: updated.item_photo_url ?? d.item_photo_url,
+            created_at: updated.created_at ?? d.created_at,
+          }));
           void refreshPoints();
         })
         .catch((e: unknown) => {
@@ -172,20 +188,57 @@ export function DealChatScreen() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      {/* Two-band header (ux-gate, D-40): WHO you're meeting on top (tap → profile), the item +
+          status beneath it as context. Identity band only renders once the partner is loaded. */}
       <View style={styles.header}>
         <Pressable onPress={() => nav.goBack()} hitSlop={10} style={styles.back}>
           <Text style={styles.backGlyph}>‹</Text>
         </Pressable>
-        {deal.item_photo_url ? (
-          <Image source={{ uri: deal.item_photo_url }} style={styles.thumb} />
-        ) : (
-          <View style={[styles.thumb, styles.thumbEmpty]} />
-        )}
-        <Text style={styles.title} numberOfLines={1}>
-          {deal.item_title ?? 'Сделка'}
-        </Text>
-        <View style={[styles.chip, { backgroundColor: chip.bg }]}>
-          <Text style={[styles.chipText, { color: chip.fg }]}>{dealStatusLabel(deal.status)}</Text>
+        <View style={styles.bands}>
+          {partner ? (
+            <Pressable
+              style={styles.identity}
+              onPress={() => partnerRef.current?.open()}
+              accessibilityRole="button"
+              accessibilityLabel="Профиль участника"
+            >
+              {partner.avatar_url && !partner.is_deleted ? (
+                <Img uri={partner.avatar_url} style={styles.avatar} recyclingKey={String(partner.id)} />
+              ) : (
+                <View style={[styles.avatar, styles.avatarEmpty]}>
+                  <Text style={styles.avatarText}>
+                    {(partner.is_deleted ? '?' : (partner.name ?? '?')).slice(0, 1).toUpperCase()}
+                  </Text>
+                </View>
+              )}
+              <View style={styles.identityText}>
+                <Text style={styles.name} numberOfLines={1}>
+                  {partner.is_deleted ? 'Участник удалён' : (partner.name ?? 'Без имени')}
+                </Text>
+                {!partner.is_deleted ? (
+                  <Text style={styles.trust} numberOfLines={1}>
+                    {trustLine(partner.rating, partner.deal_count)}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+          ) : null}
+
+          <View style={styles.itemStrip}>
+            {deal.item_photo_url ? (
+              <Img uri={deal.item_photo_url} style={styles.thumb} />
+            ) : (
+              <View style={[styles.thumb, styles.thumbEmpty]} />
+            )}
+            <Text style={styles.title} numberOfLines={1}>
+              {deal.item_title ?? 'Сделка'}
+            </Text>
+            <View style={[styles.chip, { backgroundColor: chip.bg }]}>
+              <Text style={[styles.chipText, { color: chip.fg }]}>
+                {dealStatusLabel(deal.status)}
+              </Text>
+            </View>
+          </View>
         </View>
       </View>
 
@@ -272,6 +325,7 @@ export function DealChatScreen() {
         onConfirm={onCancelConfirm}
         busy={busy}
       />
+      <PartnerSheet ref={partnerRef} partner={partner} />
     </View>
   );
 }
@@ -283,17 +337,28 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 6,
     paddingHorizontal: space.md,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: color.line,
   },
   back: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   backGlyph: { fontFamily: font.regular, fontSize: 30, lineHeight: 32, color: color.ink },
-  thumb: { width: 34, height: 34, borderRadius: radius.sm, backgroundColor: color.surfaceSunk },
+  bands: { flex: 1, gap: 6 },
+  // Identity band — who you're meeting (tap → profile sheet). Contact-row affordance, no chevron.
+  identity: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.surfaceSunk },
+  avatarEmpty: { backgroundColor: color.accentTint, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontFamily: font.bold, fontSize: 16, color: color.accentDeep },
+  identityText: { flex: 1 },
+  name: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
+  trust: { fontFamily: font.medium, fontSize: 13, color: color.muted, marginTop: 1 },
+  // Item context strip — demoted beneath the identity.
+  itemStrip: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  thumb: { width: 28, height: 28, borderRadius: radius.sm, backgroundColor: color.surfaceSunk },
   thumbEmpty: { borderWidth: 1, borderColor: color.line },
-  title: { flex: 1, fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  title: { flex: 1, fontFamily: font.medium, fontSize: 14, color: color.ink },
   chip: { borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 10 },
   chipText: { fontFamily: font.semibold, fontSize: 12 },
   list: { paddingHorizontal: space.md, paddingVertical: 12, gap: 1 },

@@ -88,6 +88,21 @@ class Settings(BaseSettings):
     # D-27: <threshold confidence (per axis) → manual review queue. Tunable, no migration.
     moderation_confidence_threshold: float = 0.80
 
+    # Virtual try-on (B-13/D-37). `tryon_provider` is the kill-switch: "disabled" (dev/test
+    # default + revert target, no foreign call) | "fashn" (alpha real provider, fashn.ai —
+    # FOREIGN/trans-border, reached via a KZ pass-through proxy; see memory ai-providers-kz-vps).
+    # The body photo = sensitive PD: stored RF-first (Timeweb, ст.18 ч.5), EXIF-stripped, then
+    # DELETED right after the result is fetched (delete-after-fetch). Цель 5 consent
+    # (User.tryon_consent) gates every call; creds env-only + prod-guarded.
+    tryon_provider: str = "disabled"  # "disabled" | "fashn"
+    tryon_endpoint: str = "https://api.fashn.ai"  # base URL (or the KZ pass-through proxy)
+    tryon_api_key: str = ""  # SECRET — env only, never committed
+    tryon_model_id: str = "tryon-v1.6"  # fashn model name
+    tryon_timeout_sec: int = 60  # run+poll budget; timeout → user-facing retry (no charge kept)
+    tryon_no_train: bool = True  # foreign provider MUST NOT train on body photos
+    tryon_max_per_user_per_day: int = 5  # cost-guard (~$0.075/successful call, D-37); Valkey daily
+    tryon_poll_interval_sec: float = 1.5  # fashn status poll cadence
+
     # Rate limits (D-04: right-swipe antibot, Valkey sliding-window; tunable w/o migration)
     swipe_rate_user_per_window: int = 20
     swipe_rate_user_window_sec: int = 3600
@@ -172,6 +187,19 @@ class Settings(BaseSettings):
                     "screening. Wire a real provider before public testing (D-29).",
                     stacklevel=2,
                 )
+            # Try-on prod-guards (B-13/D-37, mirrors the neuro checklist). A live foreign provider
+            # needs creds + endpoint; no-train is mandatory for a sensitive-PD trans-border call.
+            if self.tryon_provider != "disabled":
+                if not self.tryon_api_key or not self.tryon_endpoint:
+                    raise ValueError(
+                        "TRYON_API_KEY and TRYON_ENDPOINT must be set in prod when "
+                        "tryon_provider is enabled (B-13)."
+                    )
+                if not self.tryon_no_train:
+                    raise ValueError(
+                        "TRYON_NO_TRAIN must be true for the foreign try-on provider in prod "
+                        "(no training on users' body photos, D-37)."
+                    )
             # Push prod-guard (D-30): a real provider must be fully configured.
             if self.push_provider == "rustore" and not (
                 self.push_rustore_project_id and self.push_rustore_service_token

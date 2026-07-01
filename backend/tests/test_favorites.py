@@ -126,6 +126,7 @@ async def test_favorite_list_badge_states(
     item_d = await _item(sm, giver, cid)  # other requests + giver accepts → reserved
     item_c = await _item(sm, giver, cid)  # taker requests + re-favorites → mine
     await _grant(sm, other, 9)
+    await _grant(sm, taker, 9)  # B-17: «Хочу забрать» now needs balance ≥ price (taker requests item_c)
 
     for it in (item_a, item_b, item_d, item_c):
         await _fav(api, it, taker)

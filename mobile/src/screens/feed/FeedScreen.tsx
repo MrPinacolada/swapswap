@@ -1,8 +1,9 @@
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { removeFavorite } from '../../api/favorites';
 import { getFeed } from '../../api/items';
-import { swipeLeft, swipeRight } from '../../api/swipes';
+import { reclaimMissed, swipeLeft, swipeRight } from '../../api/swipes';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
@@ -94,6 +95,13 @@ export function FeedScreen() {
     [showToast],
   );
 
+  // Undo (ux gate R-6): reverse the last swipe's server effect. take → un-favorite; skip →
+  // reclaim from the missed window. Best-effort: the card already returned client-side.
+  const onUndo = useCallback((item: FeedItem, dir: 'take' | 'skip') => {
+    const call = dir === 'take' ? removeFavorite(item.id) : reclaimMissed(item.id);
+    call.catch(() => undefined);
+  }, []);
+
   return (
     <Screen title="Рядом">
       {items === null ? (
@@ -113,7 +121,7 @@ export function FeedScreen() {
           onCta={() => geoRef.current?.present()}
         />
       ) : (
-        <SwipeDeck items={items} onSwipe={onSwipe} onNeedMore={loadMore} />
+        <SwipeDeck items={items} onSwipe={onSwipe} onUndo={onUndo} onNeedMore={loadMore} />
       )}
       <GeoPrePrompt ref={prePromptRef} onAllowGeo={onAllowGeo} onPickManually={onPickManually} />
       <GeoPicker

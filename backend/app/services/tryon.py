@@ -1,0 +1,179 @@
+"""Virtual try-on behind a swappable interface (B-13/D-37).
+
+Providers:
+- `StubTryOnProvider` — dev/test default + revert target: echoes the garment image back (no
+  foreign call, no spend) so the whole flow is exercisable offline.
+- `FashnTryOnProvider` — alpha real provider: fashn.ai image-to-image (POST /v1/run → poll
+  /v1/status/{id} → fetch output). FOREIGN (US) → trans-border (ст.12). Reached via a KZ
+  pass-through proxy (set `tryon_endpoint`; see memory ai-providers-kz-vps). Sends ONLY the two
+  image byte-strings (garment + the user's body photo) + a category hint — no user id/name/geo.
+
+The body photo is the caller's responsibility to store RF-first + delete-after-fetch (ст.18 ч.5);
+this module only does the foreign call. `make_tryon_provider(settings)` is the single swap point;
+`tryon_provider` (disabled | fashn) is the kill-switch.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+from typing import Protocol
+
+import httpx
+
+from app.core.config import Settings
+from app.core.errors import AppError
+
+_log = logging.getLogger("swap.tryon")
+
+# fashn garment categories. We map the wardrobe taxonomy (D-02) → fashn's coarse buckets; "auto"
+# lets the model infer when we're unsure (accessories/bags aren't wearable garments → also auto).
+_FASHN_CATEGORY = {
+    "TOPS_BOTTOMS": "auto",
+    "DRESSES": "one-pieces",
+    "OUTERWEAR": "tops",
+    "KIDSWEAR": "auto",
+    "FOOTWEAR": "auto",
+    "ACCESSORIES": "auto",
+    "BAGS": "auto",
+}
+
+
+def fashn_category(category_name: str | None) -> str:
+    return _FASHN_CATEGORY.get((category_name or "").upper(), "auto")
+
+
+class TryOnError(AppError):
+    """A try-on call failed (provider error / timeout / unusable result). 502 — distinct from the
+    consent gate (403) and the cost-guard (429) so the mobile can show the right retry copy."""
+
+    def __init__(self, message: str = "Не получилось примерить. Попробуй ещё раз.") -> None:
+        super().__init__("tryon_failed", message, 502)
+
+
+class TryOnProvider(Protocol):
+    async def run(
+        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+    ) -> bytes: ...
+
+
+class StubTryOnProvider:
+    """Echo the garment image (dev/test default + prod kill-switch). No foreign call, no spend —
+    the mobile flow renders SOMETHING so the loop is testable without fashn credits."""
+
+    async def run(
+        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+    ) -> bytes:
+        return garment
+
+
+class FashnTryOnProvider:
+    """fashn.ai image-to-image adapter. Submits the job, polls until it settles, fetches the
+    output bytes. Any non-completed terminal state / timeout / transport error → TryOnError (the
+    caller keeps no charge and tells the user to retry)."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        endpoint: str,
+        model_id: str,
+        timeout_sec: int,
+        poll_interval_sec: float,
+        no_train: bool,
+    ) -> None:
+        self._api_key = api_key
+        self._endpoint = endpoint.rstrip("/")
+        self._model_id = model_id
+        self._timeout = timeout_sec
+        self._poll = poll_interval_sec
+        self._no_train = no_train
+
+    @staticmethod
+    def _data_url(data: bytes, mime: str) -> str:
+        return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
+        if self._no_train:
+            # Best-effort no-train signal; the binding control is the account-level DPA (R-08).
+            headers["X-Fashn-No-Train"] = "true"
+        return headers
+
+    async def run(
+        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+    ) -> bytes:
+        body = {
+            "model_name": self._model_id,
+            "inputs": {
+                "model_image": self._data_url(model, model_mime),
+                "garment_image": self._data_url(garment, garment_mime),
+                "category": category,
+            },
+        }
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            try:
+                resp = await client.post(
+                    f"{self._endpoint}/v1/run", headers=self._headers(), json=body
+                )
+                resp.raise_for_status()
+                job_id = resp.json().get("id")
+            except Exception as exc:  # noqa: BLE001 — transport/shape → user-facing retry
+                _log.warning("tryon: fashn submit failed: %s", exc)
+                raise TryOnError() from exc
+            if not job_id:
+                raise TryOnError()
+            output_url = await self._poll_until_done(client, str(job_id))
+            try:
+                img = await client.get(output_url)
+                img.raise_for_status()
+                return img.content
+            except Exception as exc:  # noqa: BLE001 — couldn't fetch the result image
+                _log.warning("tryon: fashn output fetch failed: %s", exc)
+                raise TryOnError() from exc
+
+    async def _poll_until_done(self, client: httpx.AsyncClient, job_id: str) -> str:
+        """Poll /v1/status/{id} until completed (return the first output URL) or a terminal
+        failure / our own deadline (raise). The httpx client timeout bounds each request; this
+        loop bounds the total wait at ~tryon_timeout_sec."""
+        loops = max(1, int(self._timeout / max(self._poll, 0.1)))
+        for _ in range(loops):
+            try:
+                resp = await client.get(
+                    f"{self._endpoint}/v1/status/{job_id}", headers=self._headers()
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:  # noqa: BLE001 — transient poll error → keep trying within budget
+                _log.warning("tryon: fashn poll error: %s", exc)
+                await asyncio.sleep(self._poll)
+                continue
+            status = data.get("status")
+            if status == "completed":
+                output = data.get("output") or []
+                if output:
+                    return str(output[0])
+                raise TryOnError()
+            if status in {"failed", "canceled"}:
+                _log.warning("tryon: fashn job %s ended as %s", job_id, status)
+                raise TryOnError()
+            await asyncio.sleep(self._poll)
+        raise TryOnError("Примерка заняла слишком долго. Попробуй ещё раз.")
+
+
+def make_tryon_provider(settings: Settings) -> TryOnProvider:
+    """Pick the provider by `tryon_provider` (the kill-switch). Falls back to the stub if fashn is
+    selected but mis-configured (missing key/endpoint) so a request never 500s on bad config."""
+    if settings.tryon_provider == "fashn":
+        if settings.tryon_api_key and settings.tryon_endpoint:
+            return FashnTryOnProvider(
+                api_key=settings.tryon_api_key,
+                endpoint=settings.tryon_endpoint,
+                model_id=settings.tryon_model_id or "tryon-v1.6",
+                timeout_sec=settings.tryon_timeout_sec,
+                poll_interval_sec=settings.tryon_poll_interval_sec,
+                no_train=settings.tryon_no_train,
+            )
+        _log.warning("tryon_provider=fashn but mis-configured → falling back to stub")
+    return StubTryOnProvider()

@@ -1,0 +1,179 @@
+"""B-13/D-37 virtual try-on: Цель 5 point-of-use consent gate, cost-guard, delete-after-fetch,
+the /tryon happy path on the stub provider, plus pure provider helpers."""
+
+from __future__ import annotations
+
+import io
+
+import httpx
+import pytest
+from PIL import Image
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import get_settings
+from app.core.security import create_access_token
+from app.models.category import Category
+from app.models.enums import ItemStatus
+from app.models.item import Item
+from app.models.user import User
+from app.models.user_consent import UserConsent
+from app.services.storage import MemoryStorageProvider
+from app.services.tryon import StubTryOnProvider, fashn_category
+
+_GARMENT_KEY = "items/garment.jpg"
+
+
+def _jpeg(color: tuple[int, int, int] = (120, 60, 60)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 80), color).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _auth(user_id: int) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+
+
+async def _user(sm: async_sessionmaker[AsyncSession], phone: str, **kw: object) -> int:
+    async with sm() as s, s.begin():
+        u = User(phone=phone, **kw)
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+async def _active_item(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    owner_id: int,
+    *,
+    status: ItemStatus = ItemStatus.ACTIVE,
+) -> int:
+    async with sm() as s, s.begin():
+        category = Category(key="DRESSES", name="Платья", base_price_points=9)
+        s.add(category)
+        await s.flush()
+        item = Item(
+            owner_id=owner_id,
+            category_id=category.id,
+            photos=[_GARMENT_KEY],
+            title="Платье",
+            status=status,
+            price_points=9,
+            district="Москва",
+        )
+        s.add(item)
+        await s.flush()
+        item_id = item.id
+    mem_storage.store[_GARMENT_KEY] = _jpeg()  # the garment the provider reads
+    return item_id
+
+
+def _post_tryon(api: httpx.AsyncClient, uid: int, item_id: int) -> object:
+    return api.post(
+        "/tryon",
+        data={"item_id": str(item_id)},
+        files={"file": ("me.jpg", _jpeg((200, 180, 160)), "image/jpeg")},
+        headers=_auth(uid),
+    )
+
+
+# --- consent gate (Цель 5) -------------------------------------------------------------------
+
+
+async def test_tryon_blocked_without_consent_403(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    uid = await _user(sm, "+79995550001")  # tryon_consent defaults False
+    item_id = await _active_item(sm, mem_storage, uid)
+    r = await _post_tryon(api, uid, item_id)
+    assert r.status_code == 403
+    assert r.json()["error"] == "tryon_consent_required"
+
+
+async def test_me_exposes_tryon_consent_default_false(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79995550002")
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["tryon_consent"] is False
+
+
+async def test_grant_tryon_consent_flips_gate_and_writes_audit(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79995550003", trans_border_consent=True, geo_consent=True)
+    r = await api.post("/users/me/tryon-consent", json={"platform": "android"}, headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["tryon_consent"] is True
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.tryon_consent is True
+        rows = (
+            await s.execute(select(UserConsent).where(UserConsent.user_id == uid))
+        ).scalars().all()
+        assert len(rows) == 1
+        # The grant carries the user's current flags forward + records the new tryon purpose.
+        assert rows[0].tryon is True
+        assert rows[0].trans_border is True and rows[0].geo_pd is True
+
+
+# --- happy path + minimization --------------------------------------------------------------
+
+
+async def test_tryon_succeeds_and_deletes_body_photo(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    uid = await _user(sm, "+79995550004", tryon_consent=True)
+    item_id = await _active_item(sm, mem_storage, uid)
+    r = await _post_tryon(api, uid, item_id)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["result_url"].startswith(("memory://tryon/", "tryon/"))
+    assert body["remaining_today"] == get_settings().tryon_max_per_user_per_day - 1
+    # delete-after-fetch: the raw body shot is gone; only the generated result is retained (D-37).
+    assert not any(k.startswith("tryon-src/") for k in mem_storage.store)
+    assert any(k.startswith("tryon/") for k in mem_storage.store)
+
+
+async def test_tryon_item_must_be_active_404(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    uid = await _user(sm, "+79995550005", tryon_consent=True)
+    item_id = await _active_item(sm, mem_storage, uid, status=ItemStatus.RESERVED)
+    r = await _post_tryon(api, uid, item_id)
+    assert r.status_code == 404 and r.json()["error"] == "item_unavailable"
+
+
+async def test_tryon_quota_exhausts_then_429(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "tryon_max_per_user_per_day", 2)
+    uid = await _user(sm, "+79995550006", tryon_consent=True)
+    item_id = await _active_item(sm, mem_storage, uid)
+    assert (await _post_tryon(api, uid, item_id)).status_code == 200
+    second = await _post_tryon(api, uid, item_id)
+    assert second.status_code == 200 and second.json()["remaining_today"] == 0
+    third = await _post_tryon(api, uid, item_id)
+    assert third.status_code == 429 and third.json()["error"] == "tryon_quota_exceeded"
+
+
+# --- pure provider helpers (no network) -----------------------------------------------------
+
+
+async def test_stub_provider_echoes_garment() -> None:
+    garment, model = b"GARMENT", b"MODEL"
+    out = await StubTryOnProvider().run(
+        garment=garment, model=model, category="auto",
+        garment_mime="image/jpeg", model_mime="image/jpeg",
+    )
+    assert out == garment  # dev/test echo — no foreign call, no spend
+
+
+def test_fashn_category_maps_wardrobe_to_buckets() -> None:
+    assert fashn_category("DRESSES") == "one-pieces"
+    assert fashn_category("OUTERWEAR") == "tops"
+    assert fashn_category("ACCESSORIES") == "auto"
+    assert fashn_category(None) == "auto"  # unknown → let the model infer

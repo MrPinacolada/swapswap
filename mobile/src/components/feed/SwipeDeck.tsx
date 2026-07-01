@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/immutability -- Reanimated shared values (tx/ty) are mutated inside
    worklets by design; the React-Compiler immutability rule can't model the UI-thread mutation. */
+import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -16,15 +17,19 @@ import Animated, {
 
 import { color, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
+import { prefetchImages } from '../ui/Img';
 import { SwipeCard } from './SwipeCard';
 
 const PREFETCH_AT = 5; // pull the next page when this few cards remain
+const PREFETCH_CARDS = 3; // warm the first photo of this many upcoming cards
 
 type Direction = 'take' | 'skip';
 
 interface Props {
   items: FeedItem[];
   onSwipe?: (item: FeedItem, dir: Direction) => void;
+  /** Reverse the most recent swipe (undo button) — the parent cancels the server-side effect. */
+  onUndo?: (item: FeedItem, dir: Direction) => void;
   /** Fired as the deck nears its end so the screen can append the next cursor page. */
   onNeedMore?: () => void;
 }
@@ -41,14 +46,27 @@ interface CardHandle {
  * keyed by `item.id` in the parent, so when a card moves from behind to active React reuses the
  * SAME instance: no remount, no <Image> reload, no flicker. Reanimated + gesture-handler drive
  * the drag on the UI thread; the parent advances the cursor on `onSwiped`.
+ *
+ * B-13: photo navigation is a TAP (left half = prev, right half = next), composed with the pan
+ * via Gesture.Race — tap ≠ swipe, so it never competes with the «беру/мимо» decision drag.
  */
 const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped: (d: Direction) => void }>(
   function Card({ item, active, onSwiped }, ref) {
     const { width } = useWindowDimensions();
     const tx = useSharedValue(0);
     const ty = useSharedValue(0);
+    const cardW = useSharedValue(width);
+    const [photoIndex, setPhotoIndex] = useState(0);
     const offX = width * 1.4; // how far off-screen a committed card flies
     const threshold = width * 0.25;
+    const photoCount = item.photos.length;
+
+    const stepPhoto = useCallback(
+      (delta: number) => {
+        setPhotoIndex((i) => Math.min(Math.max(i + delta, 0), Math.max(photoCount - 1, 0)));
+      },
+      [photoCount],
+    );
 
     // Button path (✕/✓): set from JS, commit when the fling finishes.
     const fling = useCallback(
@@ -88,6 +106,17 @@ const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped:
         }
       });
 
+    // Tap-nav: left half → previous photo, right half → next (no wrap). Disabled for a single
+    // photo so a one-photo card behaves exactly as before. Race(pan, tap): a drag activates pan,
+    // a stationary tap activates tap — they never both win.
+    const tap = Gesture.Tap()
+      .enabled(active && photoCount > 1)
+      .maxDuration(250)
+      .onEnd((e, success) => {
+        if (!success) return;
+        runOnJS(stepPhoto)(e.x < cardW.value / 2 ? -1 : 1);
+      });
+
     const cardStyle = useAnimatedStyle(
       () => ({
         transform: [
@@ -107,12 +136,15 @@ const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped:
     }));
 
     return (
-      <GestureDetector gesture={pan}>
+      <GestureDetector gesture={Gesture.Race(pan, tap)}>
         <Animated.View
           style={[styles.cardSlot, cardStyle]}
           pointerEvents={active ? 'auto' : 'none'}
+          onLayout={(e) => {
+            cardW.value = e.nativeEvent.layout.width;
+          }}
         >
-          <SwipeCard item={item} />
+          <SwipeCard item={item} photoIndex={photoIndex} active={active} />
           <Animated.View style={[styles.overlay, styles.overlayLeft, takeOpacity]} pointerEvents="none">
             <View style={[styles.badge, styles.take]}>
               <Text style={[styles.badgeText, styles.takeText]}>СОХРАНИТЬ</Text>
@@ -130,8 +162,10 @@ const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped:
 );
 
 /** Tinder-style deck: active card on top, next card statically behind (same component, id-keyed). */
-export function SwipeDeck({ items, onSwipe, onNeedMore }: Props) {
+export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore }: Props) {
   const [cursor, setCursor] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const lastSwiped = useRef<{ item: FeedItem; dir: Direction } | null>(null);
   const activeRef = useRef<CardHandle>(null);
   const current = items[cursor];
   const next = items[cursor + 1];
@@ -141,17 +175,46 @@ export function SwipeDeck({ items, onSwipe, onNeedMore }: Props) {
     if (onNeedMore && items.length - cursor <= PREFETCH_AT) onNeedMore();
   }, [cursor, items.length, onNeedMore]);
 
+  // B-14: image prefetch — Tinder-style instant loads (Image.prefetch warms the RN cache, no deps).
+  // Within-card: ALL photos of the current + next card → tapping through photos is instant.
+  // Look-ahead: the FIRST photo of the next few cards → a forward swipe never waits on the network.
+  useEffect(() => {
+    const warm = new Set<string>();
+    for (const it of [items[cursor], items[cursor + 1]]) {
+      it?.photos.forEach((u) => warm.add(u));
+    }
+    for (let i = cursor + 1; i <= cursor + PREFETCH_CARDS && i < items.length; i++) {
+      const first = items[i]?.photos[0];
+      if (first) warm.add(first);
+    }
+    prefetchImages([...warm]);
+  }, [cursor, items]);
+
   const onSwiped = useCallback(
     (dir: Direction) => {
       const item = items[cursor];
       if (item) {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         onSwipe?.(item, dir); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
+        lastSwiped.current = { item, dir };
+        setCanUndo(true);
       }
       setCursor((c) => c + 1);
     },
     [items, cursor, onSwipe],
   );
+
+  // Undo (ux gate R-6): step the cursor back so the just-swiped card returns for a re-decision,
+  // and ask the parent to reverse the server effect (un-favorite / reclaim). One level deep.
+  const onUndoPress = useCallback(() => {
+    const last = lastSwiped.current;
+    if (!last) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    onUndo?.(last.item, last.dir);
+    lastSwiped.current = null;
+    setCanUndo(false);
+    setCursor((c) => Math.max(0, c - 1));
+  }, [onUndo]);
 
   if (!current) {
     return (
@@ -181,68 +244,39 @@ export function SwipeDeck({ items, onSwipe, onNeedMore }: Props) {
         <Pressable
           onPress={() => activeRef.current?.fling('skip')}
           style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
-          accessibilityLabel="Пропустить вещь"
+          accessibilityRole="button"
+          accessibilityLabel="Пропустить"
         >
-          <CrossGlyph />
+          <Ionicons name="close" size={28} color={color.ink} />
         </Pressable>
-        <Text style={styles.hint}>смахни или нажми</Text>
+        <Pressable
+          onPress={onUndoPress}
+          disabled={!canUndo}
+          style={({ pressed }) => [
+            styles.actionSm,
+            styles.undoBtn,
+            !canUndo && styles.actionDisabled,
+            pressed && styles.pressed,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Вернуть"
+        >
+          <Ionicons name="arrow-undo" size={22} color={color.muted} />
+        </Pressable>
         <Pressable
           onPress={() => activeRef.current?.fling('take')}
           style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
-          accessibilityLabel="Беру вещь"
+          accessibilityRole="button"
+          accessibilityLabel="Беру"
         >
-          <CheckGlyph />
+          {/* Owner-override: white heart (gate suggested bookmark, but heart matches the
+              «Избранное» tab — take = в избранное). White, like the original ✓ glyph. */}
+          <Ionicons name="heart" size={30} color={color.white} />
         </Pressable>
       </View>
     </View>
   );
 }
-
-/** ✕ drawn with two bars — crisp at any size, never an emoji glyph. */
-function CrossGlyph() {
-  return (
-    <View style={glyph.box}>
-      <View style={[glyph.bar, { backgroundColor: color.ink, transform: [{ rotate: '45deg' }] }]} />
-      <View style={[glyph.bar, { backgroundColor: color.ink, transform: [{ rotate: '-45deg' }] }]} />
-    </View>
-  );
-}
-
-/** ✓ drawn with two bars on the rose action — "беру". */
-function CheckGlyph() {
-  return (
-    <View style={glyph.checkBox}>
-      <View style={glyph.checkShort} />
-      <View style={glyph.checkLong} />
-    </View>
-  );
-}
-
-const glyph = StyleSheet.create({
-  box: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
-  bar: { position: 'absolute', width: 24, height: 3, borderRadius: 2 },
-  checkBox: { width: 28, height: 28 },
-  checkShort: {
-    position: 'absolute',
-    left: 4,
-    top: 14,
-    width: 11,
-    height: 3.4,
-    borderRadius: 2,
-    backgroundColor: color.white,
-    transform: [{ rotate: '52deg' }],
-  },
-  checkLong: {
-    position: 'absolute',
-    left: 9,
-    top: 11,
-    width: 18,
-    height: 3.4,
-    borderRadius: 2,
-    backgroundColor: color.white,
-    transform: [{ rotate: '-50deg' }],
-  },
-});
 
 const styles = StyleSheet.create({
   root: { flex: 1, paddingTop: 4 },
@@ -268,7 +302,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 22,
+    gap: 24,
     paddingVertical: 16,
   },
   action: {
@@ -279,10 +313,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...shadow.card,
   },
+  actionSm: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadow.card,
+  },
   skipBtn: { backgroundColor: color.surface, borderWidth: 1.5, borderColor: color.line },
-  takeBtn: { backgroundColor: color.accent },
+  undoBtn: { backgroundColor: color.surface, borderWidth: 1.5, borderColor: color.line },
+  takeBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: color.accent },
+  actionDisabled: { opacity: 0.35 },
   pressed: { transform: [{ scale: 0.92 }] },
-  hint: { fontFamily: font.medium, fontSize: 12, color: color.muted, minWidth: 110, textAlign: 'center' },
   endOverlay: {
     position: 'absolute',
     top: 0,

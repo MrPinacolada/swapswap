@@ -1,15 +1,19 @@
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
-import { getMyDeals, requestItem } from '../../api/deals';
+import { getIncomingRequests, getMyDeals, requestItem } from '../../api/deals';
 import { getFavorites, removeFavorite } from '../../api/favorites';
 import { getMissed, reclaimMissed } from '../../api/swipes';
+import { AcceptCard } from '../../components/deals/AcceptCard';
+import type { AcceptCardHandle } from '../../components/deals/AcceptCard';
 import { DealRow } from '../../components/deals/DealRow';
 import { FavoriteCard } from '../../components/favorites/FavoriteCard';
+import { FavoriteDetailSheet } from '../../components/favorites/FavoriteDetailSheet';
+import type { FavoriteDetailHandle } from '../../components/favorites/FavoriteDetailSheet';
 import { MissedRow } from '../../components/favorites/MissedRow';
 import { PushPrePrompt } from '../../components/push/PushPrePrompt';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -18,6 +22,7 @@ import { Segmented } from '../../components/ui/Segmented';
 import { registerForPush } from '../../lib/registerForPush';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
+import { useDeals } from '../../store/deals';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
@@ -35,11 +40,6 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 // dependency yet (best-effort, D-10).
 let pushPrePromptShown = false;
 
-const SEGMENTS = [
-  { key: 'saved' as const, label: 'Сохранённые' },
-  { key: 'deals' as const, label: 'Сделки' }, // B-06: «Активные сделки» переносилось на 2 строки
-  { key: 'missed' as const, label: 'Пропущенные' },
-];
 
 export function FavoritesScreen() {
   const nav = useNavigation<Nav>();
@@ -48,7 +48,21 @@ export function FavoritesScreen() {
   const userId = useProfile((s) => s.userId);
   const refreshAt = useFavoritesSignal((s) => s.refreshAt);
   const wsStatus = useChatBridge((s) => s.status);
+  const reconcile = useDeals((s) => s.reconcile);
+  const pendingCount = useDeals((s) => s.pending.length);
+  const acceptRef = useRef<AcceptCardHandle>(null);
+  // Push-less reminder (D-39): a count pill on «Сделки» so a postponed «Хотят забрать» request
+  // (the accept-card is dismissable) stays visible on return — see B-06 note on the short label.
+  const segments = useMemo(
+    () => [
+      { key: 'saved' as const, label: 'Сохранённые' },
+      { key: 'deals' as const, label: 'Сделки', badge: pendingCount },
+      { key: 'missed' as const, label: 'Пропущенные' },
+    ],
+    [pendingCount],
+  );
   const pushPromptRef = useRef<BottomSheetModal>(null);
+  const detailRef = useRef<FavoriteDetailHandle>(null);
 
   // --- Saved (favorites) ---------------------------------------------------------------
   const [items, setItems] = useState<FavoriteItem[] | null>(null);
@@ -119,6 +133,9 @@ export function FavoritesScreen() {
     (itemId: number) => {
       requestItem(itemId)
         .then(() => {
+          // Feedback so «Хочу забрать» never feels like a no-op: the request is sent, the item
+          // leaves «Сохранённые», and we wait on the owner to accept (then a deal + chat appear).
+          showToast('Заявка отправлена. Когда хозяин подтвердит — появится сделка с чатом.');
           loadFavorites();
           loadDeals();
         })
@@ -170,13 +187,31 @@ export function FavoritesScreen() {
     pushPromptRef.current?.dismiss();
   }, []);
 
-  const openDeal = useCallback((deal: Deal) => nav.navigate('DealChat', { deal }), [nav]);
+  const openDeal = useCallback(
+    (deal: Deal) => {
+      // B-16/B-18: a pending request has no chat yet. The giver tapping the «Хотят забрать» row
+      // re-fetches the live request and opens the accept-card IMPERATIVELY (present() must run in
+      // this gesture frame — fired from an effect it's dropped on this stack).
+      if (deal.status === 'REQUESTED') {
+        void getIncomingRequests()
+          .then((reqs) => {
+            reconcile(reqs); // keep the badge honest (drops it if gone server-side)
+            const match = reqs.find((r) => r.deal_id === deal.id);
+            if (match) acceptRef.current?.open(match);
+          })
+          .catch(() => undefined);
+        return;
+      }
+      nav.navigate('DealChat', { deal });
+    },
+    [nav, reconcile],
+  );
 
   const renderFavorite = useCallback(
     ({ item }: { item: FavoriteItem }) => (
-      <FavoriteCard item={item} onRequest={onRequest} onRemove={onRemove} />
+      <FavoriteCard item={item} onPress={(it) => detailRef.current?.open(it)} />
     ),
-    [onRequest, onRemove],
+    [],
   );
 
   const renderDeal = useCallback(
@@ -196,7 +231,7 @@ export function FavoritesScreen() {
   return (
     <Screen title="Избранное">
       <View style={styles.segmentWrap}>
-        <Segmented options={SEGMENTS} value={tab} onChange={setTab} />
+        <Segmented options={segments} value={tab} onChange={setTab} />
       </View>
 
       {tab === 'saved' ? (
@@ -251,6 +286,8 @@ export function FavoritesScreen() {
       )}
 
       <PushPrePrompt ref={pushPromptRef} onAllow={onAllowPush} onNotNow={onNotNowPush} />
+      <FavoriteDetailSheet ref={detailRef} onRequest={onRequest} onRemove={onRemove} />
+      <AcceptCard ref={acceptRef} onResolved={loadDeals} />
     </Screen>
   );
 }

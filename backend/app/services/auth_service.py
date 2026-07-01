@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
 from app.models.user import User
@@ -167,3 +168,36 @@ async def submit_consent(
                 "platform": capture.platform,
             },
         )
+
+
+async def grant_tryon_consent(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    platform: str | None = None,
+    doc_hash_pp: str | None = None,
+) -> None:
+    """Capture the point-of-use Цель 5 consent for try-on (B-13/D-37): flip the User.tryon_consent
+    fast gate + append a UserConsent audit row (tryon=True) carrying the user's CURRENT other flags
+    forward. This is specific, informed consent at the moment the body photo is first sent abroad —
+    legally stronger than a global re-consent bump. Re-granting just appends another audit row."""
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id)
+        if user is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=user.consent_version or get_settings().consent_version,
+                phone_pd=True,  # contract basis (ст.6 ч.1 п.5) — always logged true
+                geo_pd=user.geo_consent,
+                trans_border=user.trans_border_consent,
+                age18=True,  # gated at registration; a using account has accepted it
+                tos=True,
+                tryon=True,
+                doc_hash_pp=doc_hash_pp,
+                platform=platform,
+            )
+        )
+        user.tryon_consent = True
+        analytics.emit(session, "tryon_consent_granted", props={"platform": platform})

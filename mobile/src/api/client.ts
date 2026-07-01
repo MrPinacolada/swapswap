@@ -89,23 +89,66 @@ export async function api<T>(path: string, init: RequestInit = {}, retried = fal
   return data as T;
 }
 
-/** Multipart POST (file uploads). Lets fetch set the multipart boundary itself. */
-export async function apiForm<T>(path: string, form: FormData, retried = false): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (accessToken) {
-    headers.Authorization = `Bearer ${accessToken}`;
+function rejectWithError(
+  data: unknown,
+  status: number,
+  statusText: string,
+  reject: (e: unknown) => void,
+): void {
+  // handleResponseError throws (+ fires onAccountDeleted on 403) — convert that into a reject.
+  try {
+    handleResponseError(data, status, statusText);
+  } catch (e) {
+    reject(e);
   }
-  const res = await fetch(`${BASE_URL}${path}`, { method: 'POST', body: form, headers });
-  const data = await parseBody(res);
-  if (!res.ok) {
-    if (res.status === 401 && accessToken && !retried && refreshHandler) {
-      const fresh = await refreshHandler();
-      if (fresh) return apiForm<T>(path, form, true);
-    }
-    if (res.status === 401 && accessToken) onAuthExpired?.();
-    handleResponseError(data, res.status, res.statusText);
-  }
-  return data as T;
+}
+
+/**
+ * Multipart POST via XMLHttpRequest (file uploads). RN's `fetch` mishandles FormData file parts
+ * under the New Architecture (RN 0.85) → native «Unsupported FormDataPart implementation»; XHR
+ * sends the same `{uri,name,type}` parts by a different path that works. We keep that shape (not a
+ * raw Blob) so FastAPI still sees a real file (filename in the part = treated as UploadFile).
+ * Content-Type is left unset on purpose so XHR derives the multipart boundary from the body.
+ */
+export function apiForm<T>(path: string, form: FormData, retried = false): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${BASE_URL}${path}`);
+    if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+    xhr.onload = () => {
+      let data: unknown = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+      const status = xhr.status;
+      if (status >= 200 && status < 300) {
+        resolve(data as T);
+        return;
+      }
+      // B-07: a 401 → single-flight refresh + one replay before giving up.
+      if (status === 401 && accessToken && !retried && refreshHandler) {
+        refreshHandler().then(
+          (fresh) => {
+            if (fresh) {
+              apiForm<T>(path, form, true).then(resolve, reject);
+            } else {
+              onAuthExpired?.();
+              rejectWithError(data, status, xhr.statusText, reject);
+            }
+          },
+          () => rejectWithError(data, status, xhr.statusText, reject),
+        );
+        return;
+      }
+      if (status === 401 && accessToken) onAuthExpired?.();
+      rejectWithError(data, status, xhr.statusText, reject);
+    };
+    xhr.onerror = () =>
+      reject(new ApiClientError('network_error', 'Нет связи. Попробуй ещё раз.', 0));
+    xhr.send(form);
+  });
 }
 
 /** POST without the Authorization header and WITHOUT the refresh-retry — for /auth/refresh itself

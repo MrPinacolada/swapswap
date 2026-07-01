@@ -47,6 +47,20 @@ export function cancelCopy(deal: Deal, role: DealRole): { title: string; body: s
   };
 }
 
+// Accept window for a «Хочу забрать» request — mirrors backend `deal_request_timeout_hours` (D-39).
+// Past it, the expiry worker cancels the request and returns the item to the feed (T1c).
+export const DEAL_REQUEST_TIMEOUT_HOURS = 6;
+
+/** Short urgency label for the accept window, off the deal's `created_at`:
+ * «осталось ~4 ч» · «меньше часа» · «время истекло». Drives the badge-less, push-less reminder
+ * the ux-gate asked for (D-39) — visible in the DealRow «Хотят забрать» row and the accept-card. */
+export function requestCountdownLabel(createdAt: string): string {
+  const ms = new Date(createdAt).getTime() + DEAL_REQUEST_TIMEOUT_HOURS * 3_600_000 - Date.now();
+  if (ms <= 0) return 'время истекло';
+  if (ms < 3_600_000) return 'меньше часа';
+  return `осталось ~${Math.ceil(ms / 3_600_000)} ч`;
+}
+
 const AUTO_SETTLE_HOURS = 72; // T6 window (D-20)
 
 /** Hours until the giver-favour auto-settle (T6), or null if not applicable / already past. */

@@ -1,19 +1,64 @@
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useEffect } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, defectLabel, distanceLabel } from '../../lib/itemText';
-import { color, font, radius, shadow } from '../../theme';
+import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
+import { Img } from '../ui/Img';
+import { SegmentBar } from './SegmentBar';
+
+// One-time per cold start (ux gate R-7): the first multi-photo card shows a faint left/right
+// chevron hint that fades on its own. Module-scoped so it survives remounts but resets on relaunch.
+let hintShown = false;
+
+interface Props {
+  item: FeedItem;
+  /** Active photo (Tinder tap-nav, driven by the deck's tap gesture). Defaults to the first. */
+  photoIndex?: number;
+  /** True for the top card — gates the one-time tap hint. */
+  active?: boolean;
+}
 
 /** Big photo-dominant card for the swipe deck. Info sits on a dark bar at the bottom. */
-export function SwipeCard({ item }: { item: FeedItem }) {
+export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
+  const count = item.photos.length;
+  const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
+  const photo = item.photos[idx];
+
+  // First-session hint: fade two chevrons in the tap zones, then out (R-7). No persistence.
+  const hint = useSharedValue(0);
+  useEffect(() => {
+    if (active && count > 1 && !hintShown) {
+      hintShown = true;
+      hint.value = 0.72;
+      hint.value = withDelay(
+        700,
+        withTiming(0, {
+          duration: dur.d3,
+          easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
+        }),
+      );
+    }
+  }, [active, count, hint]);
+  const hintStyle = useAnimatedStyle(() => ({ opacity: hint.value }));
+
   return (
     <View style={styles.card}>
-      {item.photos[0] ? (
-        <Image source={{ uri: item.photos[0] }} style={styles.photo} />
+      {photo ? (
+        <Img uri={photo} style={styles.photo} recyclingKey={`${item.id}-${idx}`} />
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />
       )}
+      <SegmentBar count={count} index={idx} />
       {/* Soft scrim: stacked alphas approximate a gradient (no linear-gradient dep). */}
       <View pointerEvents="none" style={styles.scrim}>
         <View style={[styles.scrimLayer, { height: 190, opacity: 0.1 }]} />
@@ -21,7 +66,13 @@ export function SwipeCard({ item }: { item: FeedItem }) {
         <View style={[styles.scrimLayer, { height: 84, opacity: 0.22 }]} />
         <View style={[styles.scrimLayer, { height: 44, opacity: 0.3 }]} />
       </View>
-      <View style={styles.pointsPill}>
+      {count > 1 ? (
+        <Animated.View pointerEvents="none" style={[styles.hint, hintStyle]}>
+          <Ionicons name="chevron-back" size={30} color="rgba(255,255,255,0.82)" />
+          <Ionicons name="chevron-forward" size={30} color="rgba(255,255,255,0.82)" />
+        </Animated.View>
+      ) : null}
+      <View style={styles.pointsPill} pointerEvents="none">
         <Text style={styles.pointsText}>{pointsLabel(item.price_points)}</Text>
       </View>
       <View style={styles.info}>
@@ -70,14 +121,26 @@ const styles = StyleSheet.create({
   photoEmpty: { backgroundColor: color.surfaceSunk },
   scrim: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   scrimLayer: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#1f191e' },
+  hint: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+  },
   pointsPill: {
     position: 'absolute',
-    top: 14,
+    top: 22,
     left: 14,
     backgroundColor: color.accent,
     borderRadius: radius.pill,
     paddingVertical: 7,
     paddingHorizontal: 14,
+    zIndex: 3,
   },
   pointsText: { color: color.onAccent, fontFamily: font.bold, fontSize: 14 },
   info: {

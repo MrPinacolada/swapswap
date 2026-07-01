@@ -130,6 +130,54 @@ async def test_request_creates_requested_deal_no_hold(
         assert deal.receiver_id == taker and deal.giver_id == giver
 
 
+async def test_request_insufficient_422(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    # B-17 (gate PM+BA): «баллы как тормоз» on the request itself — no balls, no grab (§5.3.1).
+    giver = await _user(sm, "+791000201")
+    taker = await _user(sm, "+791000202")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 3)  # < 7
+
+    r = await _request(api, item, taker)
+    assert r.status_code == 422 and r.json()["error"] == "insufficient_points"
+    assert "7" in r.json()["message"] and "3" in r.json()["message"]  # «Нужно 7…, у тебя 3»
+    async with sm() as s:
+        it = await s.get(Item, item)
+        assert it is not None and it.status == ItemStatus.ACTIVE  # untouched, still in the feed
+        n = await s.scalar(select(func.count()).select_from(Deal).where(Deal.item_id == item))
+        assert n == 0  # no deal created
+
+
+async def test_request_zero_balance_422(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+791000211")
+    taker = await _user(sm, "+791000212")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)  # taker has 0 balls
+
+    r = await _request(api, item, taker)
+    assert r.status_code == 422 and r.json()["error"] == "insufficient_points"
+
+
+async def test_request_exact_balance_ok(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+791000221")
+    taker = await _user(sm, "+791000222")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 7)  # exactly enough
+
+    r = await _request(api, item, taker)
+    assert r.status_code == 200 and r.json()["status"] == "REQUESTED"
+    assert await _holds(sm, taker) == []  # read-only check → no hold at request
+    async with sm() as s:
+        assert await get_balance(s, taker) == 7  # balance unchanged
+
+
 async def test_request_self_422(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     owner = await _user(sm, "+791000011")
     cid = await _category(sm)
@@ -144,6 +192,8 @@ async def test_request_twice_409(api: httpx.AsyncClient, sm: async_sessionmaker)
     b = await _user(sm, "+791000023")
     cid = await _category(sm)
     item = await _item(sm, giver, cid)
+    await _grant(sm, a, 9)
+    await _grant(sm, b, 9)
     assert (await _request(api, item, a)).status_code == 200
     r = await _request(api, item, b)
     assert r.status_code == 409
@@ -158,6 +208,8 @@ async def test_request_race_single_slot(
     b = await _user(sm, "+791000033")
     cid = await _category(sm)
     item = await _item(sm, giver, cid)
+    await _grant(sm, a, 9)
+    await _grant(sm, b, 9)
 
     rs = await asyncio.gather(_request(api, item, a), _request(api, item, b))
     assert sorted(r.status_code for r in rs) == [200, 409]  # exactly one wins
@@ -197,25 +249,31 @@ async def test_accept_holds_and_reserves(
         assert (available, held) == (2, 7)  # 9 − 7 held by the Deal
 
 
-async def test_accept_insufficient_returns_item(
+async def test_accept_backstop_independent_of_request_check(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
+    # B-17 backstop (BA): the request-time check passes (9 ≥ 7 for EACH item), but after accepting
+    # the first the balance drops to 2 → the accept-time check is the hard guard that fires on the
+    # second. Regression: do NOT remove the accept check just because request now guards too.
     giver = await _user(sm, "+791000051")
     taker = await _user(sm, "+791000052")
     cid = await _category(sm)
-    item = await _item(sm, giver, cid, price=7)
-    await _grant(sm, taker, 3)  # < 7
-    deal_id = (await _request(api, item, taker)).json()["id"]
+    item_x = await _item(sm, giver, cid, price=7)
+    item_y = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)  # enough for ONE 7-item, not two
+    deal_x = (await _request(api, item_x, taker)).json()["id"]
+    deal_y = (await _request(api, item_y, taker)).json()["id"]  # both requests OK (no hold yet)
 
-    r = await _accept(api, deal_id, giver)
+    assert (await _accept(api, deal_x, giver)).status_code == 200  # HOLD -7 → balance 2
+    r = await _accept(api, deal_y, giver)
     assert r.status_code == 422 and r.json()["error"] == "receiver_insufficient"
-    assert await _holds(sm, taker) == []  # nothing held
+    assert await _holds(sm, taker) == [-7]  # only the first item's hold
     async with sm() as s:
-        it = await s.get(Item, item)
-        assert it is not None and it.status == ItemStatus.ACTIVE  # back in the feed
-        deal = await s.get(Deal, deal_id)
+        it = await s.get(Item, item_y)
+        assert it is not None and it.status == ItemStatus.ACTIVE  # Y back in the feed
+        deal = await s.get(Deal, deal_y)
         assert deal is not None and deal.status == DealStatus.CANCELLED
-        assert await get_balance(s, taker) == 3  # untouched
+        assert await get_balance(s, taker) == 2  # 9 − 7 hold; untouched by the failed accept
 
 
 async def test_accept_not_giver_404(
@@ -278,6 +336,8 @@ async def test_decline_then_rerequest(
     b = await _user(sm, "+791000093")
     cid = await _category(sm)
     item = await _item(sm, giver, cid)
+    await _grant(sm, a, 9)
+    await _grant(sm, b, 9)
     deal_id = (await _request(api, item, a)).json()["id"]
     await _decline(api, deal_id, giver)
     r = await _request(api, item, b)  # single-slot freed after CANCELLED
@@ -294,6 +354,7 @@ async def test_request_rate_limit_429(
     giver = await _user(sm, "+791000101")
     taker = await _user(sm, "+791000102")
     cid = await _category(sm)
+    await _grant(sm, taker, 9)  # requests don't deduct → one grant covers all 3
     items = [await _item(sm, giver, cid) for _ in range(3)]
     codes = [(await _request(api, it, taker)).status_code for it in items]
     assert codes == [200, 200, 429]  # 3rd trips the burst window
@@ -361,3 +422,137 @@ async def test_delete_item_not_owner_404(
     async with sm() as s:
         assert await s.get(Item, item) is not None
 
+
+
+# --- incoming requests: countdown + trust contract (A / D-39 / D-13) -------------------
+
+
+async def test_incoming_requests_exposes_countdown_and_trust(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """GET /deals/incoming surfaces my pending requests with the deal's created_at (accept-window
+    countdown, D-39) and the requester's COMPLETED-deal count for the «★ x.x (N сделок)» trust
+    line (D-13). These feed the giver's accept-card whether it's surfaced live (WS) or refetched."""
+    giver = await _user(sm, "+791000401")
+    taker = await _user(sm, "+791000402")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+
+    r = await _request(api, item, taker)
+    assert r.status_code == 200
+    deal_id = r.json()["id"]
+
+    resp = await api.get("/deals/incoming", headers=_auth(giver))
+    assert resp.status_code == 200
+    rows = resp.json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["deal_id"] == deal_id
+    assert row["created_at"]  # ISO timestamp present → drives the «осталось ~Xч» countdown
+    assert row["requester"]["id"] == taker
+    assert row["requester"]["deal_count"] == 0  # a first-time taker → «пока без сделок»
+
+
+async def test_my_deals_requested_row_carries_created_at(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """GET /deals exposes created_at on the REQUESTED row so the giver's DealRow can show the
+    «осталось ~Xч» countdown without opening the accept-card (D-39)."""
+    giver = await _user(sm, "+791000411")
+    taker = await _user(sm, "+791000412")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+    await _request(api, item, taker)
+
+    resp = await api.get("/deals", headers=_auth(giver))
+    assert resp.status_code == 200
+    deals = resp.json()
+    assert len(deals) == 1
+    assert deals[0]["status"] == "REQUESTED"
+    assert deals[0]["created_at"]  # populated on the list endpoint
+
+
+# --- counterparty profile in a deal (D-40) --------------------------------------------
+
+
+async def _agreed_deal(api: httpx.AsyncClient, sm: async_sessionmaker, g: int, t: int) -> int:
+    """Helper: take an item from REQUESTED → AGREED (giver g, taker t funded). Returns deal id."""
+    cid = await _category(sm)
+    item = await _item(sm, g, cid, price=7)
+    await _grant(sm, t, 9)
+    deal_id = (await _request(api, item, t)).json()["id"]
+    await _accept(api, deal_id, g)
+    return deal_id
+
+
+async def test_partner_visible_both_sides_on_agreed(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+791000501")
+    taker = await _user(sm, "+791000502")
+    deal_id = await _agreed_deal(api, sm, giver, taker)
+    # giver sees taker
+    g = await api.get(f"/deals/{deal_id}/partner", headers=_auth(giver))
+    assert g.status_code == 200
+    assert g.json()["id"] == taker
+    assert g.json()["deal_count"] == 0 and g.json()["is_deleted"] is False
+    # taker sees giver (symmetric)
+    t = await api.get(f"/deals/{deal_id}/partner", headers=_auth(taker))
+    assert t.status_code == 200 and t.json()["id"] == giver
+
+
+async def test_partner_404_for_non_participant(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+791000511")
+    taker = await _user(sm, "+791000512")
+    other = await _user(sm, "+791000513")
+    deal_id = await _agreed_deal(api, sm, giver, taker)
+    r = await api.get(f"/deals/{deal_id}/partner", headers=_auth(other))
+    assert r.status_code == 404
+
+
+async def test_partner_404_on_requested(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    giver = await _user(sm, "+791000521")
+    taker = await _user(sm, "+791000522")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+    deal_id = (await _request(api, item, taker)).json()["id"]  # REQUESTED, not accepted
+    r = await api.get(f"/deals/{deal_id}/partner", headers=_auth(taker))
+    assert r.status_code == 404
+
+
+async def test_partner_404_after_cancelled(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+791000531")
+    taker = await _user(sm, "+791000532")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+    deal_id = (await _request(api, item, taker)).json()["id"]
+    await _decline(api, deal_id, giver)  # → CANCELLED
+    r = await api.get(f"/deals/{deal_id}/partner", headers=_auth(taker))
+    assert r.status_code == 404
+
+
+async def test_partner_soft_deleted_is_masked(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    from datetime import UTC, datetime
+
+    giver = await _user(sm, "+791000541")
+    taker = await _user(sm, "+791000542")
+    deal_id = await _agreed_deal(api, sm, giver, taker)
+    async with sm() as s, s.begin():
+        u = await s.get(User, taker)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC)
+        u.name = None
+        u.avatar_url = None
+    r = await api.get(f"/deals/{deal_id}/partner", headers=_auth(giver))
+    assert r.status_code == 200
+    assert r.json()["is_deleted"] is True and r.json()["name"] is None

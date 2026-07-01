@@ -23,6 +23,9 @@ class UserRead(BaseModel):
     # version. The mobile ConsentGate keys off this; it's re-read on every /users/me.
     consent_required: bool
     consent_version: str | None
+    # Цель 5 (B-13): true once the user granted the try-on body-photo trans-border consent
+    # (point-of-use). The mobile try-on flow keys off this — false → show the consent sheet first.
+    tryon_consent: bool
 
 
 class UserUpdate(BaseModel):
@@ -37,6 +40,13 @@ class UserUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     # 120 cap mirrors User.bio headroom (160) minus margin (UX + 152-ФЗ minimization).
     bio: str | None = Field(default=None, max_length=120)
+
+
+class TryOnConsentIn(BaseModel):
+    """Point-of-use Цель 5 consent (B-13/D-37), submitted when the user first taps «Примерить».
+    No per-purpose flags — granting this endpoint IS the affirmative act; platform is audit-only."""
+
+    platform: str | None = None  # 'android' | 'ios' | 'web'
 
 
 class ConsentIn(BaseModel):

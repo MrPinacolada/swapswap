@@ -1,9 +1,8 @@
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useEffect } from 'react';
-import { Easing, View } from 'react-native';
+import { Easing, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
-import { AcceptCard } from '../components/deals/AcceptCard';
 import { AppToast } from '../components/ui/AppToast';
 import { FavoritesIcon, FeedIcon, ProfileIcon, UploadIcon } from '../components/ui/icons';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
@@ -66,17 +65,18 @@ export function TabNavigator() {
           options={{ title: 'Избранное', tabBarIcon: ({ color: c }) => <FavoritesIcon color={c} /> }}
         />
         {/* B-12: «Отдать» — a normal tab (consistent with its siblings: instant switch, no slide,
-            no back, the tab bar stays). Its content is the upload screen, and it's painted in the
-            brand's give-green (DESIGN.md: green = «отдаю», both tints pinned) so it reads as the
-            loop's primary action without breaking tab uniformity. */}
+            no back, the tab bar stays). Its content is the upload screen, and it's PERMANENTLY
+            painted in the brand's give-green (DESIGN.md: green = «отдаю») so it reads as the loop's
+            primary action. The green is pinned directly on this tab's icon + label — NOT via
+            tabBarActiveTintColor/InactiveTintColor, because RN reads those from the *focused*
+            screen and applies them to the WHOLE bar, which turned every tab green while on «Отдать». */}
         <Tab.Screen
           name="Give"
           component={UploadItemScreen}
           options={{
             title: 'Отдать',
-            tabBarIcon: ({ color: c }) => <UploadIcon color={c} />,
-            tabBarActiveTintColor: color.give,
-            tabBarInactiveTintColor: color.give,
+            tabBarIcon: () => <UploadIcon color={color.give} />,
+            tabBarLabel: ({ children }) => <Text style={styles.giveLabel}>{children}</Text>,
           }}
         />
         <Tab.Screen
@@ -86,7 +86,11 @@ export function TabNavigator() {
         />
       </Tab.Navigator>
       <AppToast />
-      <AcceptCard />
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  // «Отдать» label — pinned give-green, matching the global tabBarLabelStyle metrics.
+  giveLabel: { fontFamily: font.medium, fontSize: 11, color: color.give, textAlign: 'center' },
+});

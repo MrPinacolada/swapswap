@@ -54,6 +54,12 @@ class User(Base, IdCreatedMixin):
     geo_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Try-on (Цель 5, B-13/D-37): a SEPARATE trans-border purpose — the body photo is sensitive
+    # PD, distinct from item-photo moderation (Цель 4 = trans_border_consent). Captured point-of-use
+    # (POST /users/me/tryon-consent on the first «Примерить»); gates POST /tryon. Default False.
+    tryon_consent: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     # Account deletion (ст.21, D-33): soft-delete marker. Set by DELETE /users/me; the
     # phone-pseudonymization worker anchors its 30d clock here. Auth is blocked while set.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)

@@ -43,12 +43,18 @@ export function statusChip(status: ItemStatus): ChipStyle {
       return { label: 'На проверке', bg: color.surfaceSunk, fg: color.muted };
     case 'ACTIVE':
       return { label: 'Активна', bg: color.giveTint, fg: color.giveDeep };
+    case 'PENDING_ACCEPTANCE':
+      // D-18: a receiver requested it — the owner needs to accept. Accent (the «беру» side).
+      return { label: 'Хотят забрать', bg: color.accentTint, fg: color.accentDeep };
     case 'RESERVED':
       return { label: 'Зарезервирована', bg: color.surfaceSunk, fg: color.ink };
     case 'HANDED_OVER':
       return { label: 'Отдана', bg: color.surfaceSunk, fg: color.muted };
     case 'REJECTED':
       return { label: 'Не прошла проверку', bg: color.surfaceSunk, fg: color.ink };
+    default:
+      // Defensive: never crash the card on a future/unknown backend status (contract drift).
+      return { label: '—', bg: color.surfaceSunk, fg: color.muted };
   }
 }
 

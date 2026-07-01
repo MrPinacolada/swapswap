@@ -1,9 +1,11 @@
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { color, font, radius, shadow } from '../../theme';
 import type { FavoriteItem, FavoriteState } from '../../types/favorite';
+import { Img } from '../ui/Img';
 
 const BADGE: Partial<Record<FavoriteState, { label: string; bg: string; fg: string }>> = {
   pending: { label: 'На рассмотрении', bg: color.surfaceSunk, fg: color.muted },
@@ -14,22 +16,27 @@ const BADGE: Partial<Record<FavoriteState, { label: string; bg: string; fg: stri
 
 interface Props {
   item: FavoriteItem;
-  onRequest: (itemId: number) => void;
-  onRemove: (itemId: number) => void;
+  onPress: (item: FavoriteItem) => void;
 }
 
 /**
- * A favorited item (B-11 redesign): photo + a truncating meta block + ONE primary action
- * («Хочу забрать» when available, else a status badge), vertically centered. «Убрать» moved to
- * an unobtrusive corner ✕ so it no longer stacks under the button and crowds the text.
+ * B-13 redesign: the whole card is now a tap target that opens the detail shutter
+ * (FavoriteDetailSheet) where «Хочу забрать», «Убрать» and «Примерить» live with room to breathe.
+ * That fixes the B-11 crowding + the un-tappable corner ✕ in one move. The row stays a clean
+ * photo + facts + a chevron affordance; non-available items keep their status badge at a glance.
  */
-export function FavoriteCard({ item, onRequest, onRemove }: Props) {
+export function FavoriteCard({ item, onPress }: Props) {
   const badge = BADGE[item.state];
   const available = item.state === 'available';
   return (
-    <View style={[styles.card, item.state === 'gone' && styles.dimmed]}>
+    <Pressable
+      style={({ pressed }) => [styles.card, item.state === 'gone' && styles.dimmed, pressed && styles.pressed]}
+      onPress={() => onPress(item)}
+      accessibilityRole="button"
+      accessibilityLabel={`Открыть «${item.title}»`}
+    >
       {item.photos[0] ? (
-        <Image source={{ uri: item.photos[0] }} style={styles.photo} />
+        <Img uri={item.photos[0]} style={styles.photo} recyclingKey={String(item.item_id)} />
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />
       )}
@@ -42,37 +49,19 @@ export function FavoriteCard({ item, onRequest, onRemove }: Props) {
           <Text style={styles.price}>{pointsLabel(item.price_points)}</Text>
           {item.condition ? `  ·  ${conditionLabel[item.condition]}` : ''}
         </Text>
-        <Text style={styles.distance} numberOfLines={1}>
-          {distanceLabel[item.distance_bucket]}
-        </Text>
+        {available ? (
+          <Text style={styles.distance} numberOfLines={1}>
+            {distanceLabel[item.distance_bucket]}
+          </Text>
+        ) : badge ? (
+          <View style={[styles.badge, { backgroundColor: badge.bg }]}>
+            <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
+          </View>
+        ) : null}
       </View>
 
-      {available ? (
-        <Pressable
-          style={({ pressed }) => [styles.take, pressed && styles.pressed]}
-          onPress={() => onRequest(item.item_id)}
-        >
-          <Text style={styles.takeText}>Хочу забрать</Text>
-        </Pressable>
-      ) : badge ? (
-        <View style={[styles.badge, { backgroundColor: badge.bg }]}>
-          <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
-        </View>
-      ) : null}
-
-      {available ? (
-        <Pressable
-          style={styles.removeCorner}
-          hitSlop={10}
-          onPress={() => onRemove(item.item_id)}
-          accessibilityRole="button"
-          accessibilityLabel="Убрать из избранного"
-        >
-          <View style={[styles.removeBar, { transform: [{ rotate: '45deg' }] }]} />
-          <View style={[styles.removeBar, { transform: [{ rotate: '-45deg' }] }]} />
-        </Pressable>
-      ) : null}
-    </View>
+      <Ionicons name="chevron-forward" size={20} color={color.muted} />
+    </Pressable>
   );
 }
 
@@ -87,6 +76,7 @@ const styles = StyleSheet.create({
     ...shadow.card,
   },
   dimmed: { opacity: 0.55 },
+  pressed: { opacity: 0.9 },
   photo: { width: 72, height: 72, borderRadius: radius.md },
   photoEmpty: { backgroundColor: color.surfaceSunk },
   body: { flex: 1, gap: 4 },
@@ -94,20 +84,6 @@ const styles = StyleSheet.create({
   meta: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   price: { fontFamily: font.bold, fontSize: 14, color: color.accentDeep },
   distance: { fontFamily: font.regular, fontSize: 12, color: color.muted },
-  take: { backgroundColor: color.accent, borderRadius: radius.btn, paddingVertical: 10, paddingHorizontal: 16 },
-  takeText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 14 },
-  pressed: { transform: [{ scale: 0.96 }] },
-  badge: { borderRadius: radius.pill, paddingVertical: 7, paddingHorizontal: 12 },
-  badgeText: { fontFamily: font.semibold, fontSize: 13 },
-  // «Убрать» — unobtrusive ✕ in the corner, off the primary-action column.
-  removeCorner: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    width: 22,
-    height: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  removeBar: { position: 'absolute', width: 12, height: 1.6, borderRadius: 1, backgroundColor: color.muted },
+  badge: { alignSelf: 'flex-start', borderRadius: radius.pill, paddingVertical: 5, paddingHorizontal: 10 },
+  badgeText: { fontFamily: font.semibold, fontSize: 12 },
 });

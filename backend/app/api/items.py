@@ -160,7 +160,12 @@ async def resubmit_item(
 
 @router.post("/{item_id}/request", response_model=DealRead)
 async def request_item(
-    item_id: int, user: ActiveUser, request: Request, sm: SessionmakerDep, redis: RedisDep
+    item_id: int,
+    user: ActiveUser,
+    request: Request,
+    sm: SessionmakerDep,
+    redis: RedisDep,
+    storage: StorageDep,
 ) -> DealRead:
     """«Хочу забрать» (T1a, D-18): create a REQUESTED deal; the giver accept-gates it.
     No hold here — points freeze only when the giver accepts. Rate-limited (D-04).
@@ -175,11 +180,15 @@ async def request_item(
             "deal_id": view.deal_id,
             "item_id": view.item_id,
             "item_title": view.item_title,
+            # ISO created_at → the accept-card / DealRow «осталось ~Xч» countdown (D-39), matching
+            # the /deals/incoming fetch so a WS-surfaced and a refetched request render identically.
+            "created_at": view.created_at.isoformat(),
             "requester": {
                 "id": user.id,
                 "name": user.name,
-                "avatar_url": user.avatar_url,
+                "avatar_url": storage.url(user.avatar_url) if user.avatar_url else None,
                 "rating": user.rating,
+                "deal_count": view.requester_deal_count,  # D-13: «★ x.x (N сделок)»
             },
         },
     )
@@ -230,7 +239,8 @@ async def feed(
         FeedItemRead(
             id=item.id,
             title=item.title,
-            photos=[storage.url(item.photos[0])] if item.photos else [],
+            # B-14: all photos (presigned) so the card can do Tinder-style tap-nav + segments.
+            photos=[storage.url(k) for k in item.photos],
             price_points=item.price_points or 0,
             condition=item.condition,
             defect_flags=item.defect_flags or [],

@@ -4,6 +4,7 @@ export type ItemStatus =
   | 'PENDING'
   | 'NEEDS_REVIEW' // low-confidence moderation → human queue; owner-only, not in the feed
   | 'ACTIVE'
+  | 'PENDING_ACCEPTANCE' // D-18: a receiver tapped «Хочу забрать»; item left the feed, awaiting the owner
   | 'RESERVED'
   | 'HANDED_OVER'
   | 'REJECTED';

@@ -4,7 +4,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
 import { getMyItems } from '../../api/items';
@@ -17,6 +17,7 @@ import type { EditFieldHandle } from '../../components/profile/EditFieldSheet';
 import { Button } from '../../components/ui/Button';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { ItemsIcon } from '../../components/ui/icons';
+import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
@@ -229,7 +230,7 @@ export function ProfileScreen() {
             accessibilityLabel="Изменить фото профиля"
           >
             {avatarUrl ? (
-              <Image source={{ uri: avatarUrl }} style={styles.avatar} />
+              <Img uri={avatarUrl} style={styles.avatar} />
             ) : (
               <View style={[styles.avatar, styles.avatarEmpty]}>
                 {initial ? <Text style={styles.avatarInitial}>{initial}</Text> : null}

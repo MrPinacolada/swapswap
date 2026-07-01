@@ -18,10 +18,12 @@ export const color = {
   give: '#4a6b54', // зелёный — ТОЛЬКО «отдаю»
   giveDeep: '#2f5e4e',
   giveTint: '#e3e9e3', // ≈ color-mix(give 15%) — precomputed
-  accent: '#d2718e', // роза «беру»
-  accentDeep: '#a8425f',
+  // «беру»-роза (owner-test): исходная #d2718e (медиум-роза) — пилюля баллов, ✓, take-элементы.
+  // Заливка медиум → текст поверх ink (≥4.5:1), ✓-глиф белый. Совпадает с лендингом.
+  accent: '#d2718e', // роза «беру» (исходная)
+  accentDeep: '#a8425f', // глубокая роза для accent-ТЕКСТА
   accentTint: '#f3dde4', // ≈ accent 20% — precomputed
-  onAccent: '#272128',
+  onAccent: '#272128', // ink-текст на медиум-розе (≥4.5:1)
   line: '#e6d6dc',
   onDeep: '#f4efe4',
   onDeepMuted: '#d6b9c4',

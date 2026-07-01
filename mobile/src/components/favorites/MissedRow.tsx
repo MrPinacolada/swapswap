@@ -1,9 +1,10 @@
 import { memo } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { hoursLeftInWindow, hoursLeftLabel, MISSED_URGENT_HOURS } from '../../lib/missedWindow';
 import { color, font, radius, shadow } from '../../theme';
 import type { MissedItem } from '../../types/missed';
+import { Img } from '../ui/Img';
 
 interface Props {
   item: MissedItem;
@@ -20,7 +21,7 @@ function MissedRowBase({ item, onReclaim }: Props) {
   return (
     <View style={styles.card}>
       {item.photos[0] ? (
-        <Image source={{ uri: item.photos[0] }} style={styles.photo} />
+        <Img uri={item.photos[0]} style={styles.photo} recyclingKey={String(item.id)} />
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />
       )}

@@ -1,5 +1,6 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -19,7 +20,7 @@ import type { ItemCondition } from '../../types/item';
 
 const MAX_PHOTOS = 5; // mirrors backend Settings.max_photos
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // mirrors backend Settings.max_photo_bytes
-const OK_PHOTO_TYPES = ['image/jpeg', 'image/png']; // backend decodes via Pillow; fail fast on the client
+const RESIZE_OVER = 1600; // re-encode resizes only if wider than this (backend re-caps to 1200)
 
 export function UploadItemScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -55,21 +56,26 @@ export function UploadItemScreen() {
       Alert.alert('Уже 5 фото', 'Можно прикрепить до 5 фото — этого достаточно.');
       return;
     }
-    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1 });
     if (res.canceled) return;
     const asset = res.assets[0];
     if (!asset) return;
-    const type = asset.mimeType ?? 'image/jpeg';
     if (asset.fileSize != null && asset.fileSize > MAX_PHOTO_BYTES) {
       Alert.alert('Фото слишком большое', 'Каждое фото — до 8 МБ. Выбери другое или сожми.');
       return;
     }
-    if (!OK_PHOTO_TYPES.includes(type)) {
-      Alert.alert('Не тот формат', 'Подойдут JPG или PNG.');
-      return;
+    try {
+      // Re-encode to a clean JPEG file:// (same path as the avatar): handles iOS HEIC → JPEG and
+      // guarantees a real file part for the upload. Resize down only if very large.
+      const ctx = ImageManipulator.manipulate(asset.uri);
+      if (asset.width && asset.width > RESIZE_OVER) ctx.resize({ width: RESIZE_OVER });
+      const rendered = await ctx.renderAsync();
+      const saved = await rendered.saveAsync({ compress: 0.85, format: SaveFormat.JPEG });
+      const photo: PhotoFile = { uri: saved.uri, name: 'photo.jpg', type: 'image/jpeg' };
+      setPhotos((prev) => [...prev, photo].slice(0, MAX_PHOTOS));
+    } catch {
+      Alert.alert('Не получилось открыть фото', 'Попробуй другое фото.');
     }
-    const photo: PhotoFile = { uri: asset.uri, name: asset.fileName ?? 'photo.jpg', type };
-    setPhotos((prev) => [...prev, photo].slice(0, MAX_PHOTOS));
   };
 
   const submit = async () => {
