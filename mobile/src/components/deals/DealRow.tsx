@@ -1,6 +1,13 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { dealRole, dealStatusLabel, isMyTurn, requestCountdownLabel } from '../../lib/deal';
+import {
+  dealRole,
+  dealStatusLabel,
+  isMyTurn,
+  isTerminalDeal,
+  requestCountdownLabel,
+  statusChip,
+} from '../../lib/deal';
 import { color, font, radius } from '../../theme';
 import type { Deal } from '../../types/deal';
 import { Img } from '../ui/Img';
@@ -20,6 +27,10 @@ export function DealRow({
   const myTurn = isMyTurn(deal, userId);
   const requested = deal.status === 'REQUESTED';
   const giverRequested = requested && dealRole(deal, userId) === 'giver';
+  // B-37: a finished deal (COMPLETED/CANCELLED) stays in the list, dimmed, with a colour chip;
+  // still tappable → its read-only chat (the «receipt»).
+  const terminal = isTerminalDeal(deal.status);
+  const chip = terminal ? statusChip(deal.status) : null;
   // REQUESTED has no chat yet (opens at AGREED). Giver can tap to re-surface the accept-card;
   // the receiver's row is informational (just waiting).
   const navigable = !requested || giverRequested;
@@ -30,12 +41,16 @@ export function DealRow({
       style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
     >
       {deal.item_photo_url ? (
-        <Img uri={deal.item_photo_url} style={styles.thumb} recyclingKey={String(deal.id)} />
+        <Img
+          uri={deal.item_photo_url}
+          style={[styles.thumb, terminal && styles.dim]}
+          recyclingKey={String(deal.id)}
+        />
       ) : (
-        <View style={[styles.thumb, styles.thumbEmpty]} />
+        <View style={[styles.thumb, styles.thumbEmpty, terminal && styles.dim]} />
       )}
       <View style={styles.body}>
-        <Text style={styles.title} numberOfLines={1}>
+        <Text style={[styles.title, terminal && styles.titleDim]} numberOfLines={1}>
           {deal.item_title ?? 'Вещь'}
         </Text>
         {giverRequested ? (
@@ -50,6 +65,12 @@ export function DealRow({
         ) : myTurn ? (
           <View style={styles.turnChip}>
             <Text style={styles.turnText}>Твой ход</Text>
+          </View>
+        ) : chip ? (
+          <View style={[styles.statusChip, { backgroundColor: chip.bg }]}>
+            <Text style={[styles.statusChipText, { color: chip.fg }]}>
+              {dealStatusLabel(deal.status)}
+            </Text>
           </View>
         ) : (
           <Text style={styles.status}>
@@ -89,5 +110,10 @@ const styles = StyleSheet.create({
   },
   turnText: { fontFamily: font.semibold, fontSize: 12, color: color.onAccent },
   countdown: { fontFamily: font.medium, fontSize: 12, color: color.muted },
+  // B-37: terminal-deal treatment — dimmed thumb/title + a colour status chip (statusChip palette).
+  dim: { opacity: 0.55 },
+  titleDim: { color: color.muted },
+  statusChip: { alignSelf: 'flex-start', borderRadius: radius.pill, paddingVertical: 3, paddingHorizontal: 10 },
+  statusChipText: { fontFamily: font.semibold, fontSize: 12 },
   chevron: { fontFamily: font.regular, fontSize: 24, color: color.muted, marginLeft: 2 },
 });

@@ -77,8 +77,11 @@ class Settings(BaseSettings):
     avatar_max_dimension: int = 512
 
     # Neuromoderation (D-05/D-29). `neuro_provider` is the kill-switch: "stub" (dev/test
-    # default + revert target) | "gemini" (alpha real provider, Google, FOREIGN/trans-border).
-    # Real-provider creds are env-only + prod-guarded (see _forbid_insecure_prod).
+    # default + revert target) | "gemini" (Google, FOREIGN/trans-border) | "anthropic" (Claude
+    # vision, FOREIGN/trans-border). For anthropic, leave neuro_endpoint/neuro_model_id at the
+    # Gemini defaults and they auto-resolve to https://api.anthropic.com + claude-sonnet-5; override
+    # to point at a proxy (e.g. KZ) or pick claude-haiku-4-5-20251001. NEURO_API_KEY = the active
+    # provider's key. Real-provider creds are env-only + prod-guarded (see _forbid_insecure_prod).
     neuro_provider: str = "stub"
     neuro_endpoint: str = "https://generativelanguage.googleapis.com"
     neuro_model_id: str = "gemini-flash-lite-latest"

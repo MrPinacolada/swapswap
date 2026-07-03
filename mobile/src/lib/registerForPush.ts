@@ -7,10 +7,29 @@
  * not dependencies yet (no native push deps, per the Sprint 8 scope). This module owns only the
  * cross-cutting glue: once a real token is fetched, hand it to `registerPushToken`.
  */
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
 
 import { registerPushToken } from '../api/push';
 import type { PushPlatform } from '../api/push';
+
+/**
+ * B-30: warm up the OS notification permission when the user taps «Разрешить» on the primer.
+ * Android 13+ shows the POST_NOTIFICATIONS dialog (RN core — no native push dep pulled in); on
+ * older Android it's auto-granted. iOS permission needs expo-notifications and lands together with
+ * the push SDK (D-10, Sprint 8). Delivery still waits on the push backend — this only pre-grants so
+ * Sprint 8 is friction-free. Best-effort: a permission hiccup never surfaces to the user.
+ */
+export async function requestPushPermission(): Promise<void> {
+  try {
+    const perm = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+    if (Platform.OS === 'android' && perm) {
+      await PermissionsAndroid.request(perm);
+    }
+    // iOS: no-op until expo-notifications ships with the push SDK (D-10, Sprint 8).
+  } catch {
+    // swallow — a notification-permission failure must never block a flow
+  }
+}
 
 /** Pick the registration channel from the runtime platform. Android registers as `rustore`
  * (primary RF-resident transport); the FCM data-only fallback flips this to `fcm` once that

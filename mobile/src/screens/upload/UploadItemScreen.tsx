@@ -1,7 +1,5 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -13,14 +11,11 @@ import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
 import { Screen } from '../../components/ui/Screen';
 import { conditionOptions } from '../../lib/itemText';
+import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { color, font, radius, space } from '../../theme';
 import type { Category } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
-
-const MAX_PHOTOS = 5; // mirrors backend Settings.max_photos
-const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // mirrors backend Settings.max_photo_bytes
-const RESIZE_OVER = 1600; // re-encode resizes only if wider than this (backend re-caps to 1200)
 
 export function UploadItemScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -52,29 +47,19 @@ export function UploadItemScreen() {
   }, []);
 
   const pick = async () => {
-    if (photos.length >= MAX_PHOTOS) {
+    const remaining = MAX_PHOTOS - photos.length;
+    if (remaining <= 0) {
       Alert.alert('Уже 5 фото', 'Можно прикрепить до 5 фото — этого достаточно.');
       return;
     }
-    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1 });
-    if (res.canceled) return;
-    const asset = res.assets[0];
-    if (!asset) return;
-    if (asset.fileSize != null && asset.fileSize > MAX_PHOTO_BYTES) {
-      Alert.alert('Фото слишком большое', 'Каждое фото — до 8 МБ. Выбери другое или сожми.');
-      return;
-    }
-    try {
-      // Re-encode to a clean JPEG file:// (same path as the avatar): handles iOS HEIC → JPEG and
-      // guarantees a real file part for the upload. Resize down only if very large.
-      const ctx = ImageManipulator.manipulate(asset.uri);
-      if (asset.width && asset.width > RESIZE_OVER) ctx.resize({ width: RESIZE_OVER });
-      const rendered = await ctx.renderAsync();
-      const saved = await rendered.saveAsync({ compress: 0.85, format: SaveFormat.JPEG });
-      const photo: PhotoFile = { uri: saved.uri, name: 'photo.jpg', type: 'image/jpeg' };
-      setPhotos((prev) => [...prev, photo].slice(0, MAX_PHOTOS));
-    } catch {
-      Alert.alert('Не получилось открыть фото', 'Попробуй другое фото.');
+    // B-29 multi-select + HEIC→JPEG encode live in the shared helper (reused by B-39 resubmit).
+    const { photos: added, skippedBig, canceled } = await pickItemPhotos(remaining);
+    if (canceled) return;
+    if (added.length) setPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS));
+    if (skippedBig) {
+      Alert.alert('Некоторые фото слишком большие', 'Каждое фото — до 8 МБ, крупные пропущены.');
+    } else if (!added.length) {
+      Alert.alert('Не получилось открыть фото', 'Попробуй другие фото.');
     }
   };
 
@@ -163,8 +148,21 @@ export function UploadItemScreen() {
           </>
         )}
 
-        {/* B-05: condition right after the photo — easiest to judge while the image is fresh
-            (UX-2 temporal contiguity). Always-visible criteria, no default selection. */}
+        {/* B-34: «Название» first — «назови → опиши» (ux gate). Own labelled section, kept distinct
+            from the condition note below (B-21: they used to read as unlabeled twins). */}
+        <Text style={styles.label}>Название</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Например: джинсы Zara, тёмно-синие"
+          placeholderTextColor={color.muted}
+          value={title}
+          onChangeText={setTitle}
+          maxLength={60}
+        />
+
+        {/* B-05/B-34: condition after the title; the note stays glued directly under it. Photos
+            remain visible above (ScrollView), so condition is still judged while the image is fresh
+            (UX-2). Always-visible criteria, no default selection. */}
         <Text style={styles.label}>Состояние</Text>
         <View style={styles.conditions}>
           {conditionOptions.map((opt) => {
@@ -190,27 +188,15 @@ export function UploadItemScreen() {
             );
           })}
         </View>
-        {/* Optional note — a sub-field of «Состояние» (its placeholder says so); sits directly under
-            the criteria while the image is fresh. B-21: was an unlabeled twin of «Название». */}
+        {/* Optional note — a sub-field of «Состояние», directly under the criteria (kept glued).
+            B-28: dropped the «(необязательно)» suffix — it overflowed the input + ellipsised. */}
         <TextInput
           style={styles.input}
-          placeholder="Добавить заметку о состоянии (необязательно)"
+          placeholder="Добавить заметку о состоянии"
           placeholderTextColor={color.muted}
           value={note}
           onChangeText={setNote}
           maxLength={80}
-        />
-
-        {/* B-21: «Название» was an unlabeled input adjacent to the condition note → unclear role.
-            Own labelled section now, same input style, so the two fields read as distinct. */}
-        <Text style={styles.label}>Название</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Например: джинсы Zara, тёмно-синие"
-          placeholderTextColor={color.muted}
-          value={title}
-          onChangeText={setTitle}
-          maxLength={60}
         />
 
         <Text style={styles.label}>Категория</Text>

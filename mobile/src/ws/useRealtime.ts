@@ -1,6 +1,10 @@
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as Haptics from 'expo-haptics';
 import { useEffect } from 'react';
 
 import { getIncomingRequests } from '../api/deals';
+import type { RootStackParamList } from '../navigation/types';
 import { useAuth } from '../store/auth';
 import { useChatBridge } from '../store/chat';
 import { useDeals } from '../store/deals';
@@ -23,6 +27,7 @@ export function useRealtime(): void {
   const pushReminder = useChatBridge((s) => s.pushReminder);
   const showToast = useToast((s) => s.show);
   const refreshPoints = usePoints((s) => s.refresh);
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
   useEffect(() => {
     if (!token) return;
@@ -34,17 +39,34 @@ export function useRealtime(): void {
     const off = onWsMessage((msg) => {
       const dealId = Number(msg.deal_id);
       switch (msg.type) {
-        case 'deal:requested':
-          // someone tapped «Хочу забрать» on my item → surface the accept-card (D-18). created_at
+        case 'deal:requested': {
+          // someone tapped «Хочу забрать» on my item → queue it for the accept-card (D-18). created_at
           // + requester.deal_count come on the event so it matches the /deals/incoming fetch (D-39).
+          const itemTitle = String(msg.item_title ?? '');
           onRequested({
             deal_id: dealId,
             item_id: Number(msg.item_id),
-            item_title: String(msg.item_title ?? ''),
+            item_title: itemTitle,
             created_at: String(msg.created_at ?? ''),
             requester: msg.requester as TrustProfile,
           });
+          // B-35: high-salience actionable toast on top of the persistent «Сделки» badge. Copy from
+          // the LIVE pending count post-update — single names it, a burst just points at «Сделки» (no
+          // raw count: Russian numeral agreement; the badge carries the number). No requester PII in
+          // the ambient toast; tap NAVIGATES only (B-18: never present() the card from a WS frame).
+          const pendingCount = useDeals.getState().pending.length;
+          const copy =
+            pendingCount > 1 ? 'Есть новые заявки, глянь в «Сделках»' : `Хотят забрать «${itemTitle}»`;
+          showToast(copy, {
+            variant: 'action',
+            onPress: () => {
+              useDeals.getState().setFavTab('deals'); // jump the «Избранное» segment to «Сделки»
+              navigation.navigate('Tabs', { screen: 'Favorites' });
+            },
+          });
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           break;
+        }
         case 'item:available':
           // a deal I wasn't part of fell through → the item is back; refresh my favorites
           bumpFavorites();
@@ -99,5 +121,6 @@ export function useRealtime(): void {
     pushReminder,
     showToast,
     refreshPoints,
+    navigation,
   ]);
 }

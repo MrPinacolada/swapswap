@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import type { FavSegment } from '../navigation/types';
 import type { DealRequest, IncomingRequest } from '../types/deal';
 
 /** Giver-side queue of incoming «Хочу забрать» requests (deal:requested WS event + /deals/incoming).
@@ -15,6 +16,11 @@ interface DealsState {
   reconcile: (reqs: IncomingRequest[]) => void;
   /** Remove one request (after accept/decline, or when it's gone server-side). */
   dismiss: (dealId: number) => void;
+  /** B-35: which «Избранное» segment is selected. Held here (not local screen state) so the
+   * incoming-request toast can jump straight to «Сделки» from a tap handler — no setState-in-effect,
+   * no nav params. FavoritesScreen reads it; the Segmented control + the toast both write it. */
+  favTab: FavSegment;
+  setFavTab: (t: FavSegment) => void;
 }
 
 let seq = 0;
@@ -41,4 +47,6 @@ export const useDeals = create<DealsState>((set) => ({
       return changed ? { pending } : s;
     }),
   dismiss: (dealId) => set((s) => ({ pending: s.pending.filter((p) => p.deal_id !== dealId) })),
+  favTab: 'saved',
+  setFavTab: (t) => set({ favTab: t }),
 }));

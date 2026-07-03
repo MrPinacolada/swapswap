@@ -51,12 +51,14 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 12,
     left: 12,
-    backgroundColor: color.accent,
+    // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA), vs ~3.2:1
+    // for white on the medium accent.
+    backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 6,
     paddingHorizontal: 12,
   },
-  pointsText: { color: color.onAccent, fontWeight: '700', fontSize: 13 },
+  pointsText: { color: color.white, fontWeight: '700', fontSize: 13 },
   meta: { padding: 14, gap: 8 },
   title: { color: color.ink, fontWeight: '600', fontSize: 16, lineHeight: 21 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },

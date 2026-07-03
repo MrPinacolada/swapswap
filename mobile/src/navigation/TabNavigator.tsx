@@ -1,10 +1,11 @@
+import { Ionicons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useEffect } from 'react';
 import { Easing, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppToast } from '../components/ui/AppToast';
-import { FavoritesIcon, FeedIcon, ProfileIcon, UploadIcon } from '../components/ui/icons';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
 import { FeedScreen } from '../screens/feed/FeedScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
@@ -27,6 +28,11 @@ export function TabNavigator() {
   useRealtime(); // connect WS + route deal events into the stores
   // Respect the OS "reduce motion" setting: a gentle cross-fade instead of the lateral shift.
   const reduceMotion = useReducedMotion();
+  // B-27: lift the tab bar off the physical bottom edge. Under Android edge-to-edge (B-23, hidden
+  // system nav bar) `insets.bottom` is ~0, so a floor keeps the bar from gluing to the screen edge;
+  // on iOS/gesture-nav the floor yields to the real home-indicator inset.
+  const insets = useSafeAreaInsets();
+  const tabBottomPad = Math.max(insets.bottom, 12);
   // Load the profile once so `userId` (giver/receiver role) is available app-wide.
   useEffect(() => {
     void useProfile.getState().refresh();
@@ -40,7 +46,13 @@ export function TabNavigator() {
           headerShown: false,
           tabBarActiveTintColor: color.primaryDeep,
           tabBarInactiveTintColor: color.muted,
-          tabBarStyle: { backgroundColor: color.surface, borderTopColor: color.line },
+          tabBarStyle: {
+            backgroundColor: color.surface,
+            borderTopColor: color.line,
+            height: 54 + tabBottomPad,
+            paddingBottom: tabBottomPad,
+            paddingTop: 6,
+          },
           tabBarLabelStyle: { fontFamily: font.medium, fontSize: 11 },
           // Tab switches animate so a screen doesn't just pop in: a small lateral shift + cross-fade
           // (directional, matches tab order), on our ease-out-expo curve. Reduced-motion → plain fade.
@@ -57,12 +69,22 @@ export function TabNavigator() {
         <Tab.Screen
           name="Feed"
           component={FeedScreen}
-          options={{ title: 'Рядом', tabBarIcon: ({ color: c }) => <FeedIcon color={c} /> }}
+          options={{
+            title: 'Рядом',
+            tabBarIcon: ({ color: c, focused }) => (
+              <Ionicons name={focused ? 'albums' : 'albums-outline'} size={24} color={c} />
+            ),
+          }}
         />
         <Tab.Screen
           name="Favorites"
           component={FavoritesScreen}
-          options={{ title: 'Избранное', tabBarIcon: ({ color: c }) => <FavoritesIcon color={c} /> }}
+          options={{
+            title: 'Избранное',
+            tabBarIcon: ({ color: c, focused }) => (
+              <Ionicons name={focused ? 'heart' : 'heart-outline'} size={24} color={c} />
+            ),
+          }}
         />
         {/* B-12: «Отдать» — a normal tab (consistent with its siblings: instant switch, no slide,
             no back, the tab bar stays). Its content is the upload screen, and it's PERMANENTLY
@@ -75,14 +97,20 @@ export function TabNavigator() {
           component={UploadItemScreen}
           options={{
             title: 'Отдать',
-            tabBarIcon: () => <UploadIcon color={color.give} />,
+            // Always give-green + a touch larger (primary action of the loop), NOT toggled by focus.
+            tabBarIcon: () => <Ionicons name="add-circle" size={27} color={color.give} />,
             tabBarLabel: ({ children }) => <Text style={styles.giveLabel}>{children}</Text>,
           }}
         />
         <Tab.Screen
           name="Profile"
           component={ProfileScreen}
-          options={{ title: 'Профиль', tabBarIcon: ({ color: c }) => <ProfileIcon color={c} /> }}
+          options={{
+            title: 'Профиль',
+            tabBarIcon: ({ color: c, focused }) => (
+              <Ionicons name={focused ? 'person-circle' : 'person-circle-outline'} size={26} color={c} />
+            ),
+          }}
         />
       </Tab.Navigator>
       <AppToast />

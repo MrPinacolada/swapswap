@@ -31,6 +31,7 @@ from app.services.moderation import (
     ModerationProvider,
     ModerationResult,
     RejectionReason,
+    moderate_item_text,
 )
 from app.services.pricing import compute_price_points
 from app.ws.manager import manager
@@ -88,13 +89,37 @@ async def process_item_moderation(
         if item is None or item.status != ItemStatus.PENDING:
             return
         category_id = item.category_id
+        # B-38: pass the category KEY (taxonomy name, e.g. TOPS_BOTTOMS) as the moderation hint —
+        # a bare numeric FK meant nothing to the model. Provider stays DB-free; we resolve here.
+        category = await session.get(Category, category_id)
+        category_key = category.key if category else str(category_id)
         photo_keys = list(item.photos)
         owner_id = item.owner_id
         declared = item.declared_condition
+        title = item.title
+        description = item.description
+
+    # B-40: cheap Haiku text screen FIRST — prohibited text (banned goods, contacts-to-bypass,
+    # selling-for-money, toxic) → REJECT before the pricier vision call. Fail-open in the helper.
+    text_result = await moderate_item_text(get_settings(), title=title, description=description)
+    if not text_result.approved:
+        async with sm() as session, session.begin():
+            item = await session.get(Item, item_id, with_for_update=True)
+            if item is None or item.status != ItemStatus.PENDING:
+                return  # raced / already processed
+            item.status = ItemStatus.REJECTED
+            reason_text = REASON_TEXT.get(RejectionReason.PROHIBITED)
+            item.rejected_reason = reason_text or "Не прошла проверку."
+            item.moderation_meta = {**(item.moderation_meta or {}), "text": text_result.meta}
+            analytics.emit(session, f"item_moderated:{item.status.value}", item_id=item.id)
+            reject_payload = _moderated_payload(item)
+        await manager.send_to_user(owner_id, reject_payload)
+        return
 
     result = await provider.moderate(
         item_id=item_id,
         category_id=category_id,
+        category_key=category_key,
         declared_condition=declared,
         photo_keys=photo_keys,
     )

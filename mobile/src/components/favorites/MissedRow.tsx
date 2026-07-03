@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { memo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -11,9 +12,13 @@ interface Props {
   onReclaim: (itemId: number) => void;
 }
 
-/** A left-swiped item still inside its 72h reclaim window. Photo + title + category pill + a
- * calm countdown, with a small «Вернуть» that un-skips it back into the feed. No points copy
- * here (reclaim is zero-cost). Memoized: the FlatList re-renders only the rows that change. */
+/**
+ * A left-swiped item still inside its 72h reclaim window. B-31 redesign: pulled up to FavoriteCard's
+ * calm rhythm — 72px photo, roomy padding, and a single TEXT meta line «category · ⏱ countdown»
+ * instead of two competing chunky pills; the reclaim action is now a soft accent-tint «Вернуть» pill
+ * (with an undo glyph) rather than a loud solid button bolted to the edge. Countdown warms to the
+ * accent under 12h — a nudge, never red. Reclaim is zero-cost, so no points copy. Memoized.
+ */
 function MissedRowBase({ item, onReclaim }: Props) {
   const hoursLeft = hoursLeftInWindow(item.swiped_left_at);
   const urgent = hoursLeft <= MISSED_URGENT_HOURS;
@@ -31,16 +36,14 @@ function MissedRowBase({ item, onReclaim }: Props) {
           {item.title}
         </Text>
         <View style={styles.metaRow}>
-          <View style={styles.categoryPill}>
-            <Text style={styles.categoryText} numberOfLines={1}>
-              {item.category_name}
-            </Text>
-          </View>
-          <View style={[styles.timePill, urgent && styles.timePillUrgent]}>
-            <Text style={[styles.timeText, urgent && styles.timeTextUrgent]}>
-              {hoursLeftLabel(hoursLeft)}
-            </Text>
-          </View>
+          <Text style={styles.category} numberOfLines={1}>
+            {item.category_name}
+          </Text>
+          <Text style={styles.sep}>·</Text>
+          <Ionicons name="time-outline" size={13} color={urgent ? color.accentDeep : color.muted} />
+          <Text style={[styles.time, urgent && styles.timeUrgent]} numberOfLines={1}>
+            {hoursLeftLabel(hoursLeft)}
+          </Text>
         </View>
       </View>
 
@@ -51,6 +54,7 @@ function MissedRowBase({ item, onReclaim }: Props) {
         accessibilityRole="button"
         accessibilityLabel={`Вернуть «${item.title}» в ленту`}
       >
+        <Ionicons name="arrow-undo-outline" size={15} color={color.accentDeep} />
         <Text style={styles.reclaimText}>Вернуть</Text>
       </Pressable>
     </View>
@@ -62,43 +66,33 @@ export const MissedRow = memo(MissedRowBase);
 const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: color.surface,
     borderRadius: radius.lg,
-    padding: 10,
+    padding: 12,
     gap: 12,
-    alignItems: 'center',
     ...shadow.card,
   },
-  photo: { width: 64, height: 64, borderRadius: radius.md },
+  photo: { width: 72, height: 72, borderRadius: radius.md },
   photoEmpty: { backgroundColor: color.surfaceSunk },
-  body: { flex: 1, gap: 6 },
+  body: { flex: 1, gap: 5 },
   title: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
-  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-  categoryPill: {
-    backgroundColor: color.surfaceSunk,
-    borderRadius: radius.pill,
-    paddingVertical: 3,
-    paddingHorizontal: 9,
-    maxWidth: 130,
-  },
-  categoryText: { fontFamily: font.medium, fontSize: 12, color: color.muted },
-  // Calm by default (sunk track, muted). Under 12h it warms to the accent tint — a nudge, never red.
-  timePill: {
-    backgroundColor: color.surfaceSunk,
-    borderRadius: radius.pill,
-    paddingVertical: 3,
-    paddingHorizontal: 9,
-  },
-  timePillUrgent: { backgroundColor: color.accentTint },
-  timeText: { fontFamily: font.semibold, fontSize: 12, color: color.muted },
-  timeTextUrgent: { color: color.accentDeep },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  category: { fontFamily: font.regular, fontSize: 13, color: color.muted, flexShrink: 1 },
+  sep: { fontFamily: font.regular, fontSize: 13, color: color.line },
+  time: { fontFamily: font.medium, fontSize: 13, color: color.muted },
+  timeUrgent: { fontFamily: font.semibold, color: color.accentDeep },
+  // Soft «bring it back» affordance — accent-tint pill, not a loud solid CTA (reclaim is low-stakes
+  // and reversible). Keeps the ≥44 touch target.
   reclaim: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     minHeight: 44,
-    justifyContent: 'center',
-    backgroundColor: color.accent,
+    paddingHorizontal: 14,
+    backgroundColor: color.accentTint,
     borderRadius: radius.btn,
-    paddingHorizontal: 16,
   },
-  reclaimText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 14 },
-  pressed: { transform: [{ scale: 0.96 }] },
+  reclaimText: { color: color.accentDeep, fontFamily: font.semibold, fontSize: 14 },
+  pressed: { opacity: 0.85 },
 });

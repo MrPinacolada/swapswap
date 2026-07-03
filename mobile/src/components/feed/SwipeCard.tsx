@@ -136,13 +136,15 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 22,
     left: 14,
-    backgroundColor: color.accent,
+    // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA/AAA); white on
+    // the medium accent was only ~3.2:1 (fails AA for this size).
+    backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 7,
     paddingHorizontal: 14,
     zIndex: 3,
   },
-  pointsText: { color: color.onAccent, fontFamily: font.bold, fontSize: 14 },
+  pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
   info: {
     position: 'absolute',
     left: 0,

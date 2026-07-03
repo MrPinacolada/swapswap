@@ -1,28 +1,42 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useToast } from '../../store/toast';
 import { color, font, radius, shadow, space } from '../../theme';
 
-/** Single transient error/confirmation toast (network, rate-limit, claim races). Mounted
- * once at the tabs root; reads the toast store. Tap or auto-dismiss after ~3s. */
+/** Single transient toast, mounted once at the tabs root. 'default' = error/confirmation (tap or
+ * auto-dismiss). B-35 'action' variant = a distinct brand-rose nudge with a chevron; tapping runs
+ * the stored `onPress` (navigate to «Сделки») instead of just dismissing, so the trained
+ * tap-to-dismiss reflex doesn't swallow the one toast we want acted on. */
 export function AppToast() {
   const insets = useSafeAreaInsets();
   const message = useToast((s) => s.message);
   const tkey = useToast((s) => s.key);
+  const variant = useToast((s) => s.variant);
+  const onPress = useToast((s) => s.onPress);
   const clear = useToast((s) => s.clear);
   const [anim] = useState(() => new Animated.Value(0));
+
+  const isAction = variant === 'action' && onPress != null;
 
   useEffect(() => {
     if (message == null) return;
     anim.setValue(0);
     Animated.timing(anim, { toValue: 1, duration: 200, useNativeDriver: true }).start();
-    const t = setTimeout(() => clear(), 3200);
+    // Action toasts linger a touch longer so there's a beat to tap; the badge persists regardless.
+    const t = setTimeout(() => clear(), isAction ? 4500 : 3200);
     return () => clearTimeout(t);
-  }, [message, tkey, clear, anim]);
+  }, [message, tkey, isAction, clear, anim]);
 
   if (message == null) return null;
+
+  const handlePress = () => {
+    if (isAction) onPress?.();
+    clear();
+  };
+
   return (
     <Animated.View
       pointerEvents="box-none"
@@ -35,8 +49,17 @@ export function AppToast() {
         },
       ]}
     >
-      <Pressable style={styles.toast} onPress={clear}>
-        <Text style={styles.text}>{message}</Text>
+      <Pressable style={[styles.toast, isAction && styles.toastAction]} onPress={handlePress}>
+        {isAction ? (
+          <View style={styles.actionRow}>
+            <Text style={styles.text} numberOfLines={2}>
+              {message}
+            </Text>
+            <Ionicons name="chevron-forward" size={18} color={color.white} />
+          </View>
+        ) : (
+          <Text style={styles.text}>{message}</Text>
+        )}
       </Pressable>
     </Animated.View>
   );
@@ -52,5 +75,8 @@ const styles = StyleSheet.create({
     maxWidth: 460,
     ...shadow.float,
   },
-  text: { color: color.white, fontFamily: font.medium, fontSize: 14, textAlign: 'center' },
+  // B-35: brand-rose so the actionable request nudge reads distinctly from neutral ink toasts.
+  toastAction: { backgroundColor: color.primaryDeep, paddingRight: 14 },
+  actionRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  text: { color: color.white, fontFamily: font.medium, fontSize: 14, textAlign: 'center', flexShrink: 1 },
 });

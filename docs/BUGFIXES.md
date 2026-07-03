@@ -348,6 +348,138 @@
 
 ---
 
+## B-27 ✅ 🐞 — Android: наш таб-бар слишком прижат к низу
+
+- **Запрос (владелец):** на Android наш нижний нав-бар вплотную к краю экрана — добавить паддинг снизу.
+- **✅ Реализовано** (`mobile-design` инлайн): [TabNavigator.tsx](../mobile/src/navigation/TabNavigator.tsx) — `useSafeAreaInsets()` + `tabBottomPad = max(insets.bottom, 12)` → `tabBarStyle.paddingBottom` + `height = 54 + pad`. Floor 12 нужен, т.к. в Android edge-to-edge (B-23, скрытый нав-бар) `insets.bottom≈0` → без пола бар прилипает к краю; на iOS/gesture-nav пол уступает реальному home-indicator-инсету. tsc/eslint 0. **Эффект Android-edge-to-edge подтверждается в APK-билде** (не в Expo Go).
+- **Класс:** 🐞 (chrome/layout).
+
+---
+
+## B-28 ✅ 🐞 — плейсхолдер «Добавить заметку о состоянии» обрезался на слове
+
+- **Запрос (владелец):** инпут с плейсхолдером режется на «состоянии» — укоротить до «Добавить заметку о состоянии».
+- **✅ Реализовано:** [UploadItemScreen](../mobile/src/screens/upload/UploadItemScreen.tsx#L197) — было `"Добавить заметку о состоянии (необязательно)"`, суффикс `(необязательно)` переполнял инпут и эллипсился mid-word → убран. Стало ровно «Добавить заметку о состоянии».
+- **Класс:** 🐞 (copy/layout).
+
+---
+
+## B-29 ✅ 🐞 — добавление фото по одному (нет мультивыбора)
+
+- **Запрос (владелец):** фото приходится добавлять по одному — нужен мультивыбор.
+- **✅ Реализовано** (`mobile-design` инлайн): [UploadItemScreen.pick()](../mobile/src/screens/upload/UploadItemScreen.tsx#L54) — `allowsMultipleSelection: true` + `selectionLimit = MAX_PHOTOS − выбрано`; обрабатываю ВСЕ выбранные ассеты (было `assets[0]`), крупные (>8МБ)/битые пропускаются без обрыва батча, HEIC→JPEG re-encode сохранён, финальный `slice(0,5)`. tsc/eslint 0.
+- **Класс:** 🐞 (flow-friction).
+
+---
+
+## B-30 ✅ 🐞 — шторка «Не пропусти ответ» вылезала постоянно и не просила OS-разрешение
+
+- **Запрос (владелец):** шторка появляется на любое действие; ощущение, что не запрашивает у устройства разрешение на пуши.
+- **Корень:** флаг `pushPrePromptShown` был **module-scoped** → сбрасывался на каждом reload → шторка ре-появлялась; «Разрешить» — no-op (push SDK не подключён, D-10).
+- **Гейт `product-manager` (полный):** рекомендовал **убрать** праймер до Sprint 8 (broken promise — разрешение на недоставляющую фичу). **Владелец override:** не убирать, а **починить**.
+- **✅ Реализовано (owner-decision, D-10a):** persist «показали» в **secure-store** ([FavoritesScreen](../mobile/src/screens/favorites/FavoritesScreen.tsx), ключ `push_primer_shown`) → показ строго один раз навсегда, больше не лезет; «Разрешить» → **`requestPushPermission()`** ([registerForPush.ts](../mobile/src/lib/registerForPush.ts)) реально дёргает Android `POST_NOTIFICATIONS` через `PermissionsAndroid` (RN-core, без нового нативного dep). ⚠️ **Доставка пушей всё равно ждёт backend (Sprint 8, D-10)** — это «прогрев» разрешения. iOS-permission приедет с expo-notifications в Sprint 8. tsc/eslint 0.
+- **Класс:** 🐞 (behavior). См. **D-10a** в DECISIONS.md.
+
+---
+
+## B-31 ✅ 🎨 — редизайн карточек в табе «Пропущенные» (Избранное)
+
+- **Запрос (владелец):** карточки в табе «пропущенные» выглядят убого — редизайн.
+- **Диагноз (vs FavoriteCard-референс):** мелкое 64px фото, **две конкурирующие чанки-пилюли** (категория + время), громкая solid-кнопка справа → дёшево и шумно.
+- **✅ Реализовано** (`impeccable` + `mobile-design` инлайн): [MissedRow.tsx](../mobile/src/components/favorites/MissedRow.tsx) подтянут к ритму FavoriteCard — 72px фото, padding 12, **одна текстовая meta-строка** «категория · ⏱ отсчёт» (Ionicons time-outline; акцент только <12ч, «nudge, не красный»), «Вернуть» стал **мягкой accent-tint пилюлей с undo-глифом** (не громкий solid CTA; ≥44 touch). tsc/eslint 0.
+- **Класс:** 🎨 (визуал).
+
+---
+
+## B-32 ✅ 🎨 — текст чипа с баллами перекрасить в белый
+
+- **Запрос (владелец):** чип баллов на карточке — текст сделать белым.
+- **Контраст (impeccable):** было `onAccent` (ink) на `accent` #d2718e. Белый на #d2718e = **~3.2:1** → проваливает AA для 13-14px. Решение: белый текст, как просили, но фон чипа → **`primaryDeep` #9b3a57** (брендовый цвет «Баллы», лого) → белый ≈ **6:1** (AA/AAA), читаемо + на-бренд.
+- **✅ Реализовано:** [SwipeCard](../mobile/src/components/feed/SwipeCard.tsx) + [FeedCard](../mobile/src/components/feed/FeedCard.tsx) `pointsPill` bg `accent→primaryDeep`, `pointsText` `onAccent→white`. НЕ тронут `MyItemCard.revealPlus` (это `+N` зелёным `giveDeep`/`giveTint` = семантика «отдаю», не розовый чип «беру»). tsc/eslint 0.
+- **Класс:** 🎨 (цвет).
+
+---
+
+## B-33 ✅ 🎨 — иконки таб-бара заменены на нормальные (не самодельные View-иконки)
+
+- **Запрос (владелец):** иконки в нав-баре — на нормальные, а не рисованные вручную.
+- **✅ Реализовано** (`impeccable` + `mobile-design` инлайн): [TabNavigator](../mobile/src/navigation/TabNavigator.tsx) — 4 нав-иконки с View-геометрии → **Ionicons** (`@expo/vector-icons`, уже в deps): Рядом `albums`, Избранное `heart`, Профиль `person-circle` — **outline↔filled по фокусу**; «Отдать» `add-circle` — всегда give-green + чуть крупнее (primary action, B-12). [icons.tsx](../mobile/src/components/ui/icons.tsx) подчищен (убраны 4 неиспользуемые компонента; `ItemsIcon` оставлен — он в ProfileScreen, не нав-бар). tsc/eslint 0.
+- **Класс:** 🎨 (визуал).
+
+---
+
+## B-34 ✅ 🎨 — поднять инпут названия вещи выше выбора состояния
+
+- **Запрос (владелец):** инпут названия — ПЕРЕД выбором состояния.
+- **Гейт `ux-researcher` (полный): APPROVE** — «назови → опиши», чистый JSX-reorder без логики; must: связку Состояние+Заметка НЕ разрывать (B-21 был этот баг наоборот), фото остаются видны выше (ScrollView) → freshness-of-judgment сохранён; лейбл «Состояние» уже есть.
+- **✅ Реализовано:** [UploadItemScreen](../mobile/src/screens/upload/UploadItemScreen.tsx) — блок «Название» перенесён ПЕРЕД «Состояние»; порядок: Фото → Название → Состояние → Заметка → Категория → submit. `ready`/`submit`/`resetForm` не тронуты. Устаревший B-05-коммент обновлён. tsc/eslint 0.
+- **Follow-up (не блокер, из гейта):** у инпута «Заметка о состоянии» нет `accessibilityLabel` (только placeholder) — мелкий a11y-гап, отдельным тикетом позже.
+- **Класс:** 🎨/UX (порядок формы).
+
+---
+
+## B-35 ✅ 🐞 — заметный сигнал «хотят забрать» на устройстве дарителя
+
+- **Запрос (владелец):** нет заметной всплывашки, когда кто-то запросил вещь дарителя (был только бейдж на «Сделки»).
+- **Гейты (оба полные):** `product-manager` — APPROVE, **приоритет CRITICAL** (бьёт по 72ч-ликвидности); скоуп = транзиентный actionable-тост поверх бейджа. `ux-researcher` — APPROVE (conditional): **гибрид** (персистентный бейдж уже есть = «не потеряешь» + транзиентный тост «на флеш»); тап → **только навигация** (не `present()` из WS — B-18); копия без числа (рус. согласование) и без ПД заявителя; отдельный визуал actionable-тоста; haptic; НЕ тостить на `reconcile()`.
+- **✅ Реализовано:** тост-стор ([toast.ts](../mobile/src/store/toast.ts)) расширен `variant:'action'`+`onPress`; [AppToast](../mobile/src/components/ui/AppToast.tsx) рисует action-вариант (роза-бренд `primaryDeep` + chevron, отличается от dismiss-тостов, живёт 4.5с); [useRealtime](../mobile/src/ws/useRealtime.ts) на `deal:requested` → `showToast` (1 заявка «Хотят забрать «X»», burst «Есть новые заявки, глянь в «Сделках»» — копия из ЖИВОГО `pending.length`) + `Haptics.notificationAsync(Success)` + тап-onPress. Тап → `setFavTab('deals')` (сегмент в deals-сторе, [deals.ts](../mobile/src/store/deals.ts)) + навигация → лендит на «Сделки», строка → accept-card (B-18-safe). Бейдж-фолбэк нетронут. Store-based `favTab` вместо nav-params/эффекта → **без set-state-in-effect** (правило проекта). tsc/eslint 0.
+- **Fast-follow (не в этом тикете, из ux-гейта):** single-tap-to-open требует подъёма AcceptCard в root-mount (архитектурная правка). WS-флап телефона ([socket.ts](../mobile/src/ws/socket.ts) reconnect/keepalive) — отдельно.
+- **Класс:** 🐞/✨ (UX-нотификация).
+
+---
+
+## B-36 ✅ 🐞 — iOS: инпут чата раздут по высоте (пустой multiline на maxHeight)
+
+- **Запрос (владелец):** на айфоне инпут сообщения непонятно как вырос до больших размеров.
+- **Диагноз:** `multiline` TextInput с `minHeight:44/maxHeight:120` без контролируемой высоты → iOS рендерит пустой multiline на **maxHeight (120)** вместо однострочной 44. Android не воспроизводит.
+- **✅ Реализовано** (`mobile-design` инлайн): [DealChatScreen](../mobile/src/screens/deal/DealChatScreen.tsx) — контролируемая высота `inputHeight` (state=44), `onContentSizeChange` → `Math.min(120, Math.max(44, contentSize.height))`, `style={[input, {height}]}`; min/maxHeight убраны из статичного стиля. Пустой → однострочный, авто-рост при вводе до 120. tsc/eslint 0.
+- **Класс:** 🐞 (iOS layout).
+
+---
+
+## B-37 ✅ ✨ — завершённые сделки остаются в табе «Сделки»
+
+- **Запрос (владелец):** завершённая сделка исчезает из табы — оставлять с пометкой «завершено», опускать вниз.
+- **Гейты (оба полных):** `product-manager` — APPROVE (одна таба, не отдельная «История»; **COMPLETED + CANCELLED**; без пагинации). `ux-researcher` — approve_with_changes: плоская лента `[активные, divider «Завершённые», терминальные]`; активные **zero-change**; терминальные dimmed + **цветной чип** (переиспользовать палитру statusChip); **DISPUTED остаётся активным**; тап остаётся рабочим → read-only чат; без punitive-копии.
+- **✅ Реализовано (мобайл-only, бэкенд не тронут):** `getMyDeals('active')→'all'` в [FavoritesScreen](../mobile/src/screens/favorites/FavoritesScreen.tsx) (уже был на бэке `status_filter=all`→`active_only=false`); клиентский сплит active/terminal (`isTerminalDeal`) + `dealRows` с divider-сентинелом; [DealRow](../mobile/src/components/deals/DealRow.tsx) — dimmed thumb/title + чип статуса для терминальных, тап сохранён; `statusChip` вынесен из DealChatScreen в [lib/deal.ts](../mobile/src/lib/deal.ts) (общий, не дублируется) + `isTerminalDeal`. COMPLETED→зелёный «Передано», CANCELLED→серый «Отменена». tsc/eslint 0.
+- **Backlog (из гейтов, не в тикете):** мягкий cap/окно 90 дней при росте истории; микро-мостик «Активных нет — вот история» когда активных 0.
+- **Класс:** ✨ (UX + список сделок).
+
+---
+
+## B-38 ✅ 🐞 — модерация: хинт категории = числовой ID, а не имя
+
+- **Наблюдение (при подключении Claude):** промпт «заявлена в категорию '{hint}'», но `{hint}` = `str(category_id)` (числовой FK) → модель не мапит `2` на `TOPS_BOTTOMS`, `category_consistent` не работает.
+- **✅ Реализовано** (`senior-backend` инлайн): интерфейс `ModerationProvider.moderate` получил параметр **`category_key: str`**; Gemini/Anthropic `_build_request(images, category_key)` (было `str(category_id)`); [moderation_service.process_item_moderation](../backend/app/services/moderation_service.py) резолвит `category_id → Category.key` в read-блоке и прокидывает (провайдер остаётся DB-free). Категория-имя — не ПД. Тесты `_build_request` уже слали «DRESSES» (ключ) — подтверждают контракт; +2 прямых вызова обновлены. ruff/mypy/pytest (27) 0.
+- **⚠️ Живой эффект — после рестарта worker'а** (ARQ не hot-reload'ит).
+- **Класс:** 🐞 (качество модерации).
+
+---
+
+## B-39 ✅ ✨ — «Мои вещи»: действия на карточке (resubmit/delete) — Phase 1
+
+- **Запрос (владелец):** с карточкой в «Моих вещах» ничего нельзя сделать (ни с REJECTED, ни с ACTIVE) — дать редактировать не-сделочные.
+- **Гейты (оба полных):** `product-manager` + `ux-researcher` — APPROVE со **split**: **Phase 1** (показать существующие resubmit + delete + навигация, 0 нового бэка) закрывает тупик; **полный edit = Phase 2** (новый PATCH, свой гейт — правка фото ре-модерирует → уход из ленты → риск 72ч-ликвидности; text-edit ре-модерации не требует, т.к. модератор читает только фото). **Владелец выбрал Phase 1.**
+- **✅ Реализовано (Phase 1, мобайл-only, бэкенд не тронут):** [MyItemCard](../mobile/src/components/items/MyItemCard.tsx) — «•••»→delete (не-сделочные статусы), «Исправить и отправить снова» (REJECTED, prominent) / мягкое «Пересними» (NEEDS_REVIEW) → resubmit (пересъёмка), линк «смотреть в «Сделках»» (PENDING_ACCEPTANCE/RESERVED — без destructive, воронка в deal-cancel), HANDED_OVER dimmed. [MyItemsScreen](../mobile/src/screens/items/MyItemsScreen.tsx) — ConfirmSheet + handlers; новый `deleteItem` в [api/items.ts](../mobile/src/api/items.ts). Пикер фото вынесен в общий [lib/pickItemPhotos.ts](../mobile/src/lib/pickItemPhotos.ts) (де-дуп B-29, реюз в resubmit); UploadItemScreen отрефакторен на него. Не редактируемы price/category/condition (D-02). tsc/eslint 0.
+- **Phase 2 (отложено, свой гейт PM+BA):** `PATCH /items/{id}` — edit title/description (мгновенно, без ре-модерации сегодня) + фото (ре-модерация, warning на ACTIVE). Консолидировать с resubmit в один эндпоинт. См. также B-40 (после текст-модерации text-edit тоже пойдёт через проверку).
+- **Класс:** ✨ (recovery-флоу).
+
+---
+
+## B-40 ✅ ✨ — модерация текста (title/description), не только фото
+
+- **Запрос (владелец):** модератор должен проверять не только фото, но и текст — чтобы в название/описание не попала запрещёнка или что-то плохое; можно отдельным дешёвым Haiku-запросом.
+- **Диагноз:** `moderate(category_id, photo_keys)` слал провайдеру **только фото** — `title`/`description` не проверялись. Дыра: запрещённый/оскорбительный текст проходил.
+- **Фикс (owner «без гейтов»):**
+  - **`moderate_item_text(settings, *, title, description)`** в [moderation.py](../backend/app/services/moderation.py) — отдельный дешёвый проход на **claude-haiku-4-5** (`_TEXT_MODEL`), structured output через forced tool-use (`report_text_moderation` → `{prohibited, reason}`). Anthropic-only (owner'ский Claude-ключ); stub/gemini → skip (approve). **Fail-open** на любой transport-ошибке — фото остаются главным гейтом, аплоад не должен падать из-за икоты text-check'а.
+  - **`process_item_moderation`** ([moderation_service.py](../backend/app/services/moderation_service.py)) запускает text-screen **ПЕРВЫМ** — prohibited текст → `REJECTED` (`REASON_TEXT[PROHIBITED]`, `moderation_meta.text`) до более дорогого vision-вызова. Идемпотентность сохранена (FOR UPDATE + PENDING-recheck).
+  - **Data-min / trans-border (D-05):** за границу уходят **только** `title` + `description` (без user_id/phone/geo); промпт помечает `trans_border=True` в meta, как фото-путь.
+  - **Тесты:** 5 новых в [test_moderation.py](../backend/tests/test_moderation.py) (skip-non-anthropic / approve-clean+data-min / reject-prohibited / fail-open / prompt-data-min). Autouse-фикстура `_stub_neuro_provider` в conftest форсит `neuro_provider=stub` (через `setattr` синглтона, НЕ `cache_clear`) → в тестах никаких живых Anthropic-вызовов.
+- **Верификация:** `ruff check .` ✅ · `mypy app` ✅ (84 files) · `pytest` ✅ 229 passed.
+- **Класс:** ✨ (новая способность модерации). Гейт: `product-manager` + `license-engineer` (нейромодерация; owner «без гейтов»).
+
+---
+
 ### Сводка по гейтам
 
 | #    | Класс    | Можно править сразу? | Гейты перед кодом                                  |
@@ -377,4 +509,18 @@
 | B-23 | ✨ фича  | ✅ готово (Android)  | `mobile-design` (iOS — нельзя)                     |
 | B-24 | ✨ фича  | ✅ готово            | PM + BA + ux (D-42) + `impeccable`/`mobile-design` |
 | B-25 | 🔧 инфра | ✅ пайплайн готов    | `senior-devops` + `license-engineer` (notify)      |
-| B-26 | 🎨 визуал| ✅ готово            | `ux-researcher` (approve+revise) + `impeccable` + `senior-frontend` |
+| B-26 | 🎨 визуал| ✅ готово            | `ux-researcher` + `impeccable` + `senior-frontend` |
+| B-27 | 🐞 баг   | ✅ готово            | `mobile-design` (safe-area, следствие B-23)        |
+| B-28 | 🐞 баг   | ✅ готово            | — (правка текста плейсхолдера)                      |
+| B-29 | 🐞 баг   | ✅ готово            | `mobile-design` (мультивыбор фото)                 |
+| B-30 | 🐞 баг   | ✅ готово            | `product-manager` (полный, owner override → D-10a) |
+| B-31 | 🎨 визуал| ✅ готово            | `impeccable` + `mobile-design`                     |
+| B-32 | 🎨 визуал| ✅ готово            | `impeccable` (контраст: bg→primaryDeep+white)      |
+| B-33 | 🎨 визуал| ✅ готово            | `impeccable` + `mobile-design` (Ionicons)          |
+| B-34 | 🎨 визуал| ✅ готово            | `ux-researcher` (APPROVE) + `impeccable`           |
+| B-35 | 🐞 баг   | ✅ готово            | `ux-researcher` + `product-manager` (APPROVE) + `impeccable` |
+| B-36 | 🐞 баг   | ✅ готово            | `mobile-design` (iOS multiline auto-grow)          |
+| B-37 | ✨ фича  | ✅ готово            | `ux-researcher` + `product-manager` (APPROVE)      |
+| B-38 | 🐞 баг   | ✅ готово            | лёгкий (нейромодерация, owner «без гейтов»)        |
+| B-39 | ✨ фича  | ✅ Phase 1 (P2 defer)| `ux-researcher` + `product-manager` (APPROVE split) |
+| B-40 | ✨ фича  | ✅ готово            | `product-manager` + `license-engineer` (owner «без гейтов») |

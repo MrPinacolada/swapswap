@@ -8,12 +8,15 @@
       "extends": "preview",
       "credentialsSource": "local",
       "env": {
-        "EXPO_PUBLIC_API_URL": "http://100.97.7.156:8000"
+        "EXPO_PUBLIC_API_URL": "https://api.baliconnect.xyz"
       }
     },
     "preview": {
       "distribution": "internal",
       "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api.baliconnect.xyz"
+      },
       "android": { "buildType": "apk" }
     },
     "production": {

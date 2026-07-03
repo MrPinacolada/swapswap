@@ -12,18 +12,18 @@ import { color, font, space } from '../../theme';
 import { Button } from '../ui/Button';
 
 interface Props {
-  /** Primary — explains, then hands off to the OS notification dialog (wired when the push SDK lands). */
+  /** Primary — explains, then fires the OS notification-permission dialog (Android; B-30). */
   onAllow: () => void;
   /** Ghost — skip for now; nothing changes, the app keeps using in-app WS. */
   onNotNow: () => void;
 }
 
 /**
- * Pre-prompt shown once before the OS notification dialog, the first time the user would
+ * Pre-prompt shown ONCE EVER before the OS notification dialog, the first time the user would
  * benefit from a push (first entry to «Активные сделки»). Mirrors GeoPrePrompt: a soft, honest
- * «why» the OS sheet can't give, which lifts grant rates. Until the push SDK is wired, «Разрешить»
- * just records the intent; the real OS prompt fires from `registerForPush()` once a token
- * provider exists (D-10).
+ * «why» the OS sheet can't give, which lifts grant rates. B-30: «Разрешить» now fires the real
+ * Android OS permission (`requestPushPermission`) — a warm-up; actual push DELIVERY still lands in
+ * Sprint 8 with the push SDK + backend token registration (D-10).
  */
 export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPrePrompt(
   { onAllow, onNotNow },

@@ -1,0 +1,44 @@
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
+import * as ImagePicker from 'expo-image-picker';
+
+import type { PhotoFile } from '../api/items';
+
+export const MAX_PHOTOS = 5; // mirrors backend Settings.max_photos
+export const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // mirrors backend Settings.max_photo_bytes
+const RESIZE_OVER = 1600; // re-encode resizes only if wider than this (backend re-caps to 1200)
+
+/**
+ * Pick up to `remaining` library photos, each re-encoded to a clean JPEG `file://` (handles iOS
+ * HEIC → JPEG, resizes only if very large, guarantees a real file part for the multipart upload).
+ * Over-8-МБ assets are skipped (flagged), a single unreadable asset never aborts the batch. Shared
+ * by the upload flow (B-29) and B-39 resubmit so the encode logic lives in one place.
+ */
+export async function pickItemPhotos(
+  remaining: number,
+): Promise<{ photos: PhotoFile[]; skippedBig: boolean; canceled: boolean }> {
+  const res = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    quality: 1,
+    allowsMultipleSelection: true,
+    selectionLimit: remaining,
+  });
+  if (res.canceled) return { photos: [], skippedBig: false, canceled: true };
+  const photos: PhotoFile[] = [];
+  let skippedBig = false;
+  for (const asset of res.assets.slice(0, remaining)) {
+    if (asset.fileSize != null && asset.fileSize > MAX_PHOTO_BYTES) {
+      skippedBig = true; // over 8 МБ → skip this one, keep the rest of the batch
+      continue;
+    }
+    try {
+      const ctx = ImageManipulator.manipulate(asset.uri);
+      if (asset.width && asset.width > RESIZE_OVER) ctx.resize({ width: RESIZE_OVER });
+      const rendered = await ctx.renderAsync();
+      const saved = await rendered.saveAsync({ compress: 0.85, format: SaveFormat.JPEG });
+      photos.push({ uri: saved.uri, name: 'photo.jpg', type: 'image/jpeg' });
+    } catch {
+      // skip one unreadable asset without aborting the whole selection
+    }
+  }
+  return { photos, skippedBig, canceled: false };
+}

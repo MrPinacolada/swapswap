@@ -45,19 +45,11 @@
         {
           "hidden": true
         }
-      ],
-      [
-        "expo-build-properties",
-        {
-          "android": {
-            "usesCleartextTraffic": true
-          }
-        }
       ]
     ],
     "extra": {
       "_buildNotes": {
-        "cleartext": "SECURITY (senior-security): `usesCleartextTraffic: true` allows plain http:// so the LAN dev/test APK can reach the local backend (http://<LAN-IP>:8000). This ships in EVERY build from this app.json — MUST be removed (or scoped to the LAN IP via a networkSecurityConfig) before the prod/landing APK, which points at HTTPS. Tracked in docs/BUGFIXES.md (B-25).",
+        "cleartext": "REMOVED (B-25): the APK now targets a stable HTTPS origin (https://api.baliconnect.xyz — a named Cloudflare tunnel to the local backend), so `expo-build-properties usesCleartextTraffic` is gone and Android's default (block cleartext) applies. If a future build must hit a plain-http LAN backend again, re-add the plugin, scoped to that host.",
         "navBar": "B-23: `expo-navigation-bar { hidden: true }` hides the Android system nav bar natively via an app-theme style. Applies ONLY in real builds — Expo Go ignores the custom theme, so dev stays clean (no white strip). Edge-to-edge is mandatory in SDK 56, so the freed area is painted by the app (no strip) in builds."
       },
       "_otaNotes": {

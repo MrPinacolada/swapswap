@@ -45,6 +45,18 @@ async def sm() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
 
 
 @pytest.fixture(autouse=True)
+def _stub_neuro_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B-40: keep the neuro kill-switch OFF in tests. get_settings() reads backend/.env
+    (NEURO_PROVIDER=anthropic + a real key), and moderate_item_text would otherwise fire LIVE
+    Anthropic calls during every moderation test. Force the cached Settings to stub via a setattr on
+    the singleton — NOT cache_clear(), which would wipe other tests' settings overrides (e.g. the
+    tryon cap on line 153)."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "neuro_provider", "stub")
+
+
+@pytest.fixture(autouse=True)
 def _clear_rate_limits() -> None:
     """Rate-limit state lives in Valkey (rl:* keys). The per-test schema rebuild resets the
     user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them

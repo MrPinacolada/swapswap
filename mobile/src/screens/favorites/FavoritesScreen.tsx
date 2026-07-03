@@ -1,8 +1,9 @@
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
 import { getIncomingRequests, getMyDeals, requestItem } from '../../api/deals';
@@ -19,31 +20,33 @@ import { PushPrePrompt } from '../../components/push/PushPrePrompt';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { Segmented } from '../../components/ui/Segmented';
-import { registerForPush } from '../../lib/registerForPush';
+import { isTerminalDeal } from '../../lib/deal';
+import { requestPushPermission } from '../../lib/registerForPush';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { useDeals } from '../../store/deals';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
-import { color, space } from '../../theme';
+import { color, font, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import type { FavoriteItem } from '../../types/favorite';
 import type { MissedItem } from '../../types/missed';
 
-type Tab = 'saved' | 'deals' | 'missed';
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
-// Soft-ask the push rationale once per app session, the first time the user opens «Активные
-// сделки» (where a push actually helps). Module-scoped so it survives screen remounts but
-// resets on a cold start. Persisted-once across launches waits on a storage layer, not a
-// dependency yet (best-effort, D-10).
-let pushPrePromptShown = false;
+// B-30: soft-ask the push rationale ONCE EVER, the first time the user opens «Активные сделки»
+// (where a push actually helps). Persisted in secure-store so it survives reloads/cold starts
+// (the old module flag reset on every reload → the sheet re-popped, the owner's complaint).
+const PUSH_PRIMER_KEY = 'push_primer_shown';
 
 
 export function FavoritesScreen() {
   const nav = useNavigation<Nav>();
-  const [tab, setTab] = useState<Tab>('saved');
+  // B-35: the selected segment lives in the deals store so the incoming-request toast can jump
+  // straight to «Сделки» from its tap handler (no setState-in-effect, no nav params).
+  const tab = useDeals((s) => s.favTab);
+  const setTab = useDeals((s) => s.setFavTab);
   const showToast = useToast((s) => s.show);
   const userId = useProfile((s) => s.userId);
   const refreshAt = useFavoritesSignal((s) => s.refreshAt);
@@ -62,6 +65,8 @@ export function FavoritesScreen() {
     [pendingCount],
   );
   const pushPromptRef = useRef<BottomSheetModal>(null);
+  const [pushPrimerShown, setPushPrimerShown] = useState<boolean | null>(null); // null = still loading
+  const pushPrimerPresented = useRef(false); // session guard: present at most once per mount
   const detailRef = useRef<FavoriteDetailHandle>(null);
 
   // --- Saved (favorites) ---------------------------------------------------------------
@@ -78,7 +83,8 @@ export function FavoritesScreen() {
   const [deals, setDeals] = useState<Deal[] | null>(null);
 
   const loadDeals = useCallback(() => {
-    getMyDeals('active')
+    // B-37: «all» keeps finished deals (COMPLETED/CANCELLED) in the list; they sink below a divider.
+    getMyDeals('all')
       .then(setDeals)
       .catch(() => setDeals([]));
   }, []);
@@ -109,20 +115,29 @@ export function FavoritesScreen() {
     if (wsStatus) loadDeals();
   }, [wsStatus, loadDeals]);
 
-  // First time the user opens «Активные сделки» (where a push is genuinely useful) → soft-ask
-  // the push rationale once. `present()` is an imperative sheet method (not React state), so
-  // it's safe in an effect body — same pattern as FeedScreen's geo pre-prompt.
+  // B-30: load the once-ever «shown» flag from secure-store (survives reloads/cold starts, unlike
+  // the old module variable that reset on every reload → the sheet re-popped).
   useEffect(() => {
-    if (pushPrePromptShown || tab !== 'deals') return;
-    pushPrePromptShown = true;
+    SecureStore.getItemAsync(PUSH_PRIMER_KEY)
+      .then((v) => setPushPrimerShown(v === '1'))
+      .catch(() => setPushPrimerShown(false));
+  }, []);
+
+  // First time the user opens «Активные сделки» (where a push is genuinely useful) → soft-ask the
+  // push rationale ONCE EVER. present() runs synchronously here (no await gap) so it isn't dropped
+  // on this stack (B-18). The ref guards re-present within a mount; secure-store persists it.
+  useEffect(() => {
+    if (tab !== 'deals' || pushPrimerShown !== false || pushPrimerPresented.current) return;
+    pushPrimerPresented.current = true;
+    void SecureStore.setItemAsync(PUSH_PRIMER_KEY, '1');
     pushPromptRef.current?.present();
-  }, [tab]);
+  }, [tab, pushPrimerShown]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     Promise.all([
       getFavorites().then(setItems),
-      getMyDeals('active').then(setDeals),
+      getMyDeals('all').then(setDeals),
       getMissed().then(setMissed),
     ])
       .catch(() => undefined)
@@ -178,9 +193,9 @@ export function FavoritesScreen() {
 
   const onAllowPush = useCallback(() => {
     pushPromptRef.current?.dismiss();
-    // Best-effort registration. The real OS dialog + native token fetch fire inside
-    // registerForPush() once the push SDK is wired (D-10); until then this is a no-op.
-    void registerForPush();
+    // B-30: fire the real OS notification-permission dialog now (warm-up). Delivery still waits on
+    // the push backend (D-10, Sprint 8), but the grant is banked so Sprint 8 is friction-free.
+    void requestPushPermission();
   }, []);
 
   const onNotNowPush = useCallback(() => {
@@ -214,8 +229,22 @@ export function FavoritesScreen() {
     [],
   );
 
-  const renderDeal = useCallback(
-    ({ item }: { item: Deal }) => <DealRow deal={item} userId={userId} onPress={openDeal} />,
+  // B-37: active deals on top, then a «Завершённые» divider, then dimmed terminal ones (same list,
+  // no separate «История» tab — ux gate). Terminal kept in the backend's newest-first order.
+  const dealRows = useMemo<(Deal | { divider: true })[]>(() => {
+    const all = deals ?? [];
+    const active = all.filter((d) => !isTerminalDeal(d.status));
+    const terminal = all.filter((d) => isTerminalDeal(d.status));
+    return terminal.length ? [...active, { divider: true }, ...terminal] : active;
+  }, [deals]);
+
+  const renderDealRow = useCallback(
+    ({ item }: { item: Deal | { divider: true } }) =>
+      'divider' in item ? (
+        <Text style={styles.dealDivider}>Завершённые</Text>
+      ) : (
+        <DealRow deal={item} userId={userId} onPress={openDeal} />
+      ),
     [userId, openDeal],
   );
 
@@ -261,9 +290,9 @@ export function FavoritesScreen() {
           />
         ) : (
           <FlatList
-            data={deals}
-            keyExtractor={(d) => String(d.id)}
-            renderItem={renderDeal}
+            data={dealRows}
+            keyExtractor={(item) => ('divider' in item ? 'divider' : String(item.id))}
+            renderItem={renderDealRow}
             contentContainerStyle={styles.list}
             refreshControl={refreshControl}
           />
@@ -303,5 +332,7 @@ function Loading() {
 const styles = StyleSheet.create({
   segmentWrap: { paddingHorizontal: space.gutter, paddingBottom: 12 },
   list: { padding: space.gutter, paddingTop: 4, gap: 12 },
+  // B-37: thin sentence-case label between active and finished deals (not a full section header).
+  dealDivider: { fontFamily: font.medium, fontSize: 13, color: color.muted, paddingTop: 6, paddingBottom: 2 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

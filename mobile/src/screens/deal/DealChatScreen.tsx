@@ -25,7 +25,7 @@ import { PartnerSheet } from '../../components/deals/PartnerSheet';
 import type { PartnerSheetHandle } from '../../components/deals/PartnerSheet';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Img } from '../../components/ui/Img';
-import { cancelCopy, dealRole, dealStatusLabel, isChatWritable } from '../../lib/deal';
+import { cancelCopy, dealRole, dealStatusLabel, isChatWritable, statusChip } from '../../lib/deal';
 import { trustLine } from '../../lib/format';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
@@ -33,23 +33,9 @@ import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { ChatMessage, CounterpartyProfile, Deal, DealStatus } from '../../types/deal';
+import type { ChatMessage, CounterpartyProfile, Deal } from '../../types/deal';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'DealChat'>;
-
-function statusChip(status: DealStatus): { bg: string; fg: string } {
-  switch (status) {
-    case 'GIVER_CONFIRMED':
-    case 'COMPLETED':
-      return { bg: color.giveTint, fg: color.giveDeep };
-    case 'DISPUTED':
-      return { bg: color.surfaceSunk, fg: color.ink };
-    case 'CANCELLED':
-      return { bg: color.surfaceSunk, fg: color.muted };
-    default:
-      return { bg: color.accentTint, fg: color.accentDeep };
-  }
-}
 
 /** Merge a message newest-first, de-duplicated by id (WS echo + POST response converge). */
 function mergeNewest(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
@@ -70,6 +56,10 @@ export function DealChatScreen() {
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
   const [reminderText, setReminderText] = useState<string | null>(null);
   const [text, setText] = useState('');
+  // B-36: controlled composer height. iOS renders an empty `multiline` TextInput at its maxHeight
+  // when height is left to min/max only; driving it from onContentSizeChange (clamped) fixes that
+  // and gives proper auto-grow. 44 = one line (matches the send button).
+  const [inputHeight, setInputHeight] = useState(44);
   const [sending, setSending] = useState(false);
   const [busy, setBusy] = useState(false);
   const loadingMore = useRef(false);
@@ -285,9 +275,12 @@ export function DealChatScreen() {
         {writable ? (
           <View style={[styles.inputRow, { paddingBottom: insets.bottom + 8 }]}>
             <TextInput
-              style={styles.input}
+              style={[styles.input, { height: inputHeight }]}
               value={text}
               onChangeText={setText}
+              onContentSizeChange={(e) =>
+                setInputHeight(Math.min(120, Math.max(44, e.nativeEvent.contentSize.height)))
+              }
               placeholder="Сообщение…"
               placeholderTextColor={color.muted}
               multiline
@@ -384,8 +377,8 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    minHeight: 44,
-    maxHeight: 120,
+    // B-36: height is controlled via `inputHeight` state (onContentSizeChange, clamped 44–120) — no
+    // min/maxHeight here, which on iOS made an empty multiline input render at the max.
     backgroundColor: color.surface,
     borderWidth: 1,
     borderColor: color.line,

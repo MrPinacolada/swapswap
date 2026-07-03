@@ -20,6 +20,10 @@ export type RootStackParamList = {
   MyItems: undefined;
 };
 
+/** Segments of the «Избранное» screen. B-35: the selected segment lives in the deals store so the
+ * incoming-request toast can jump to «Сделки»; this is the shared type for it. */
+export type FavSegment = 'saved' | 'deals' | 'missed';
+
 export type TabParamList = {
   Feed: undefined;
   Favorites: undefined;

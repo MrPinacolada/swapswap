@@ -1,3 +1,4 @@
+import { color } from '../theme';
 import type { Deal, DealStatus } from '../types/deal';
 
 export type DealRole = 'giver' | 'receiver';
@@ -87,4 +88,26 @@ export function dealStatusLabel(status: DealStatus): string {
     default:
       return 'Запрос';
   }
+}
+
+/** B-37: colour convention for a deal-status chip (shared by DealRow's terminal rows + the DealChat
+ * header, so the two never drift). COMPLETED/GIVER_CONFIRMED = give-green «отдано» (the only green
+ * semantic in the system, DESIGN.md); CANCELLED = muted neutral; DISPUTED = neutral-ink. */
+export function statusChip(status: DealStatus): { bg: string; fg: string } {
+  switch (status) {
+    case 'GIVER_CONFIRMED':
+    case 'COMPLETED':
+      return { bg: color.giveTint, fg: color.giveDeep };
+    case 'DISPUTED':
+      return { bg: color.surfaceSunk, fg: color.ink };
+    case 'CANCELLED':
+      return { bg: color.surfaceSunk, fg: color.muted };
+    default:
+      return { bg: color.accentTint, fg: color.accentDeep };
+  }
+}
+
+/** B-37: terminal deals (COMPLETED / CANCELLED) sink below the active ones in «Сделки». */
+export function isTerminalDeal(status: DealStatus): boolean {
+  return status === 'COMPLETED' || status === 'CANCELLED';
 }

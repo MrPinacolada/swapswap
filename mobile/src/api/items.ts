@@ -65,3 +65,9 @@ export function resubmitItem(id: number, photos: PhotoFile[]): Promise<Item> {
   appendPhotos(form, photos);
   return apiForm<Item>(`/items/${id}/resubmit`, form);
 }
+
+/** B-39: delete one of my items. Backend cascade-releases any live request/deal (no penalty) and
+ * 423-blocks only on DISPUTED. Returns 204 → void. */
+export function deleteItem(id: number): Promise<void> {
+  return api<void>(`/items/${id}`, { method: 'DELETE' });
+}
