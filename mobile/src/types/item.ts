@@ -26,6 +26,12 @@ export interface Item {
   condition_note: string | null;
   status: ItemStatus;
   rejected_reason: string | null;
+  // B-53: machine-readable reject reason — the card branches on 'ambiguous_multiple'.
+  rejected_reason_code: 'photo_unclear' | 'wrong_category' | 'prohibited' | 'ambiguous_multiple' | null;
+  // B-53: sanitized tap-chip labels for «какую вещь отдаёшь?» (AMBIGUOUS_MULTIPLE), else [].
+  clarify_options: string[];
+  // B-53: resubmit attempts the owner still has.
+  resubmits_left: number | null;
   district: string | null;
   created_at: string;
 }

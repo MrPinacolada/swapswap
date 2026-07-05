@@ -1,10 +1,14 @@
 """Apply a moderation result to an Item, and the manual-review queue (D-27).
 
-Auto path (`process_item_moderation`): PENDING → ACTIVE (condition + price snapshot, D-02)
-/ NEEDS_REVIEW (low confidence or provider-flagged) / REJECTED (reason). Idempotent — acts
-only on a PENDING item; the provider call runs OUTSIDE any DB transaction (a real LLM call
-must not hold a row lock). EXIF/GPS is stripped upstream (Sprint 2) — this asserts photos
-exist but never re-sends anything user-identifying (D-29).
+Auto path (`process_item_moderation`) — B-53 «лестница эскалации», minimizing the human:
+PENDING → ACTIVE / NEEDS_REVIEW / REJECTED. Tier 0 = main photo-only vision reading; Tier 1 =
+transient retries (typed provider errors); Tier 2 = ONE focused re-reading (same model) when the
+neuro is unsure (low confidence, unpriceable, disputed item count); Tier 3 = human, ONLY when the
+ladder is exhausted (owner: «лучше больше тратить на модератора, чем отдавать человеку»).
+Multi-item (B-53): confident ≥2 distinct items + text doesn't name one → REJECTED
+(AMBIGUOUS_MULTIPLE) with tap-chip labels — recoverable in one tap, no human involved.
+Safety axes are MONOTONIC: prohibited / provider-flagged needs_review are never laundered by a
+later tier. Idempotent — acts only on a PENDING item; LLM calls run OUTSIDE any DB transaction.
 
 Manual path (`list_review_queue` / `manual_approve` / `manual_reject`): moderator-only
 (D-24), idempotent by status under SELECT FOR UPDATE; manual-approve prices via the SAME
@@ -13,8 +17,10 @@ Manual path (`list_review_queue` / `manual_approve` / `manual_reject`): moderato
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
+import logging
+import time
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -30,11 +36,30 @@ from app.services.moderation import (
     REASON_TEXT,
     ModerationProvider,
     ModerationResult,
+    PermanentModerationError,
     RejectionReason,
+    TransientModerationError,
+    UnreadablePhotosError,
+    call_with_retries,
+    match_item_in_text,
     moderate_item_text,
 )
 from app.services.pricing import compute_price_points
 from app.ws.manager import manager
+
+_log = logging.getLogger("swap.moderation")
+
+# ── B-53 ladder budget (cost/latency gate) ───────────────────────────────────────────────────
+# Hard per-pass caps: the ladder must terminate WELL inside the ARQ job_timeout, and the spend
+# per pass must be bounded (worst case ≈ main 1+2 retries + focus 1+1 retry = 5 calls ≤ cap 6).
+_MAIN_RETRIES = 2
+_FOCUS_RETRIES = 1
+MAX_VISION_CALLS_PER_PASS = 6
+_LADDER_DEADLINE_SEC = 150.0  # wall-clock guard; hitting it → human, never a stuck job
+
+
+class _BudgetExceeded(Exception):
+    """Per-pass vision-call cap hit — fail-to-human (never fail-open)."""
 
 # B-05: a user-declared condition more than one rank above the neuro assessment is a material
 # overstatement → price at the neuro level (tolerant policy, owner-locked). ≤1 rank → honor the
@@ -65,6 +90,94 @@ def _needs_review(result: ModerationResult, threshold: float) -> bool:
     return (cat is not None and cat < threshold) or (cond is not None and cond < threshold)
 
 
+# ── B-53: multi-item resolution (pure, D-29 «не голый LLM-вывод») ────────────────────────────
+
+
+def _resolve_multiple_items(
+    result: ModerationResult, *, threshold: float, has_selected: bool
+) -> str:
+    """'single' — no multi-item problem; 'ambiguous' — CONFIDENT ≥2 distinct items, the text must
+    name one; 'uncertain' — the count itself can't be trusted (needs a second reading, then a
+    human — NEVER a silent pass: that's how junk would auto-price)."""
+    if has_selected:
+        return "single"  # the owner already told us which item (clarify pass)
+    if result.same_type_lot or result.multi_piece_set:
+        return "single"  # one lot by convention: kids-clothes bundle, swimsuit set, shoe pair
+    count = result.visible_item_count
+    if count is None or count <= 1:
+        return "single"  # stub / legacy shape / genuinely one item
+    if result.items_matching_declared == 1:
+        # Exactly one visible item fits the declared category — the category names the item
+        # (dress + shoes in frame, declared DRESSES → it's the dress). No reject needed.
+        return "single"
+    conf = result.confidence_item_count
+    if conf is not None and conf >= threshold:
+        return "ambiguous"
+    return "uncertain"
+
+
+@dataclass(frozen=True)
+class _Combined:
+    result: ModerationResult
+    to_human: str | None  # non-None → NEEDS_REVIEW with this audit tag
+
+
+def _combine_tier_verdicts(
+    main: ModerationResult, focus: ModerationResult, threshold: float
+) -> _Combined:
+    """Q1 combination rule (adversarial gate): the focus pass is authoritative ONLY on axes the
+    main pass failed (that's why it ran); a MATERIAL disagreement (≥2 condition ranks) between two
+    confident readings of the same lot = «нейро не уверено» → human; safety axes are monotonic —
+    a reject/flag from either reading survives, a later tier never launders it. The focus pass
+    never re-rolls an axis that already passed (blocks the price re-roll abuse)."""
+    if not focus.approved:
+        return _Combined(focus, None)  # stricter verdict wins (monotonic)
+    if main.needs_manual_review or focus.needs_manual_review:
+        return _Combined(focus, "provider_flagged")
+
+    main_cond = main.condition
+    focus_cond = focus.condition
+    main_ok = main_cond is not None and (main.confidence_condition or 0.0) >= threshold
+    focus_ok = focus_cond is not None and (focus.confidence_condition or 0.0) >= threshold
+    if main_ok:
+        chosen = main  # condition axis already passed — focus ran for another axis
+    elif focus_ok and focus_cond is not None:
+        if (
+            main_cond is not None
+            and abs(CONDITION_RANK[main_cond] - CONDITION_RANK[focus_cond]) >= 2
+        ):
+            return _Combined(focus, "tier_disagreement")
+        chosen = focus
+    else:
+        return _Combined(focus, "low_confidence")
+
+    # Category axis: confident in EITHER reading is enough (second opinion resolved it).
+    cats = [c for c in (main.confidence_category, focus.confidence_category) if c is not None]
+    if cats and max(cats) < threshold:
+        return _Combined(chosen, "low_confidence")
+    best_cat = max(cats) if cats else chosen.confidence_category
+    return _Combined(replace(chosen, confidence_category=best_cat), None)
+
+
+def _merge_labels(*results: ModerationResult) -> list[str]:
+    """Union of sanitized labels across readings (dedup, keep order, ≤4) — the tap-chip set."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for r in results:
+        for label in r.item_labels:
+            if label.casefold() not in seen:
+                seen.add(label.casefold())
+                out.append(label)
+    return out[:4]
+
+
+def _review_result(provider_meta: dict[str, Any], fallback: str, **extra: Any) -> ModerationResult:
+    """A synthetic «needs a human» verdict for ladder-exhaustion paths — flows through the same
+    final application block as a real provider verdict (one write path)."""
+    meta = {**provider_meta, "fallback": fallback, **extra}
+    return ModerationResult(approved=True, condition=None, needs_manual_review=True, meta=meta)
+
+
 def _audit_meta(result: ModerationResult) -> dict[str, Any]:
     """Provider verdict + confidences for the audit trail (D-29). `trans_border` is carried
     by the provider's own meta so an audit can prove which photos left РФ."""
@@ -74,6 +187,14 @@ def _audit_meta(result: ModerationResult) -> dict[str, Any]:
     return meta
 
 
+async def _still_pending(sm: async_sessionmaker[AsyncSession], item_id: int) -> bool:
+    """Cheap PENDING re-check BETWEEN ladder tiers — aborts a raced/duplicate job before it
+    spends more vision calls (the authoritative check stays FOR UPDATE in the final txn)."""
+    async with sm() as session:
+        status = await session.scalar(select(Item.status).where(Item.id == item_id))
+    return status == ItemStatus.PENDING
+
+
 async def process_item_moderation(
     sm: async_sessionmaker[AsyncSession],
     item_id: int,
@@ -81,8 +202,9 @@ async def process_item_moderation(
     *,
     threshold: float | None = None,
 ) -> None:
+    settings = get_settings()
     if threshold is None:
-        threshold = get_settings().moderation_confidence_threshold
+        threshold = settings.moderation_confidence_threshold
 
     async with sm() as session:
         item = await session.get(Item, item_id)
@@ -98,52 +220,198 @@ async def process_item_moderation(
         declared = item.declared_condition
         title = item.title
         description = item.description
+        prev_meta = dict(item.moderation_meta or {})
+        # B-53 clarify pass: the owner already picked which item (validated at resubmit) —
+        # the main reading runs FOCUSED on it and the multi-item axis is closed by code.
+        selected = (prev_meta.get("multiple_items") or {}).get("user_selected_item")
+        hint: str | None = selected if isinstance(selected, str) else None
 
     # B-40: cheap Haiku text screen FIRST — prohibited text (banned goods, contacts-to-bypass,
     # selling-for-money, toxic) → REJECT before the pricier vision call. Fail-open in the helper.
-    text_result = await moderate_item_text(get_settings(), title=title, description=description)
+    text_result = await moderate_item_text(settings, title=title, description=description)
     if not text_result.approved:
-        async with sm() as session, session.begin():
-            item = await session.get(Item, item_id, with_for_update=True)
-            if item is None or item.status != ItemStatus.PENDING:
-                return  # raced / already processed
-            item.status = ItemStatus.REJECTED
-            reason_text = REASON_TEXT.get(RejectionReason.PROHIBITED)
-            item.rejected_reason = reason_text or "Не прошла проверку."
-            item.moderation_meta = {**(item.moderation_meta or {}), "text": text_result.meta}
-            analytics.emit(session, f"item_moderated:{item.status.value}", item_id=item.id)
-            reject_payload = _moderated_payload(item)
-        await manager.send_to_user(owner_id, reject_payload)
+        reject = ModerationResult(
+            approved=False, reason=RejectionReason.PROHIBITED, meta={"text": text_result.meta}
+        )
+        await _apply_verdict(sm, item_id, owner_id, reject, threshold, text_result.meta, 0)
         return
 
-    result = await provider.moderate(
-        item_id=item_id,
-        category_id=category_id,
-        category_key=category_key,
-        declared_condition=declared,
-        photo_keys=photo_keys,
-    )
+    # ── the ladder (B-53): Tier 0 main → Tier 1 retries → Tier 2 one focused re-reading ──
+    started = time.monotonic()
+    calls = 0
+    base_meta = {"item_id": item_id}
 
+    async def _reading(label_hint: str | None, retries: int) -> ModerationResult:
+        async def one() -> ModerationResult:
+            nonlocal calls
+            if calls >= MAX_VISION_CALLS_PER_PASS:
+                raise _BudgetExceeded()
+            calls += 1
+            return await provider.moderate(
+                item_id=item_id,
+                category_id=category_id,
+                category_key=category_key,
+                declared_condition=declared,
+                photo_keys=photo_keys,
+                hint_label=label_hint,
+            )
+
+        return await call_with_retries(one, retries=retries)
+
+    result: ModerationResult | None = None
+    main: ModerationResult | None = None
+    try:
+        main = await _reading(hint, _MAIN_RETRIES)
+    except UnreadablePhotosError:
+        # Storage reads were already retried (free). A human can't see the photos either —
+        # but auto-reject would mass-burn resubmit_count on a storage outage → human backstop.
+        result = _review_result(base_meta, "unreadable_photos")
+    except PermanentModerationError as exc:
+        result = _review_result(base_meta, "provider_error", error=str(exc)[:200])
+    except TransientModerationError as exc:
+        result = _review_result(base_meta, "transient_exhausted", error=str(exc)[:200])
+
+    async def _ladder_tail(main_r: ModerationResult) -> ModerationResult | None:
+        """Tiers after the main reading. Returns the effective verdict, or None when the item
+        stopped being PENDING mid-ladder (raced/duplicate job — stop spending)."""
+        label_hint = hint
+        if not main_r.approved:
+            return main_r  # prohibited / not-clothing — photo-only verdict, short-circuit
+        if main_r.needs_manual_review:
+            # SAFETY: the model demanded a human at high confidence (borderline-prohibited) —
+            # Tier-3-direct, no tier may launder it (adversarial gate).
+            return main_r
+        if not await _still_pending(sm, item_id):
+            return None
+
+        # ── multi-item axis (photo-only signals resolved by code) ──
+        matched: str | None = None
+        focus: ModerationResult | None = None
+        multi = _resolve_multiple_items(
+            main_r, threshold=threshold, has_selected=label_hint is not None
+        )
+        if multi == "uncertain":
+            # One focused re-reading of the count (same model). Still murky after it → human.
+            try:
+                focus = await _reading(label_hint, _FOCUS_RETRIES)
+            except _BudgetExceeded:
+                return _review_result(base_meta, "budget_exhausted")
+            except UnreadablePhotosError:
+                return _review_result(base_meta, "unreadable_photos")
+            except (PermanentModerationError, TransientModerationError) as exc:
+                return _review_result(base_meta, "provider_error", error=str(exc)[:200])
+            if not focus.approved:
+                return focus
+            if focus.needs_manual_review:
+                return _review_result(_audit_meta(focus), "provider_flagged")
+            multi = _resolve_multiple_items(
+                focus, threshold=threshold, has_selected=label_hint is not None
+            )
+            if multi == "uncertain":
+                return _review_result(_audit_meta(focus), "count_uncertain")
+        if multi == "ambiguous":
+            best = focus if focus is not None else main_r
+            labels = _merge_labels(main_r, *([focus] if focus else []))
+            # Does the listing text already name exactly one visible item? (Haiku, fenced —
+            # worst case an injection only suppresses the user's own multi-item reject.)
+            matched = await match_item_in_text(
+                settings, labels=labels, title=title, description=description
+            )
+            if matched is None:
+                return replace(
+                    best,
+                    approved=False,
+                    reason=RejectionReason.AMBIGUOUS_MULTIPLE,
+                    item_labels=labels,
+                )
+            label_hint = matched  # named item → focused re-assess below
+
+        # ── assessment axis: do we trust condition/category? ──
+        base = main_r if focus is None else focus
+        need_reassess = matched is not None  # prior readings assessed an ambiguous lot
+        low_axes = base.condition is None or base.unpriceable or _needs_review(base, threshold)
+        if not (need_reassess or low_axes):
+            return base
+        if time.monotonic() - started > _LADDER_DEADLINE_SEC:
+            return _review_result(_audit_meta(base), "deadline")
+        if not await _still_pending(sm, item_id):
+            return None
+        try:
+            second = await _reading(label_hint, _FOCUS_RETRIES)
+        except _BudgetExceeded:
+            return _review_result(_audit_meta(base), "budget_exhausted")
+        except UnreadablePhotosError:
+            return _review_result(base_meta, "unreadable_photos")
+        except (PermanentModerationError, TransientModerationError) as exc:
+            return _review_result(base_meta, "provider_error", error=str(exc)[:200])
+        if need_reassess and not _needs_review(second, threshold) and second.condition is not None:
+            # Fresh focused reading of the NAMED item — authoritative when confident
+            # (a reject from it also stands: safety axes only ever tighten).
+            return second
+        combined = _combine_tier_verdicts(base, second, threshold)
+        if combined.to_human is not None:
+            return _review_result(_audit_meta(combined.result), combined.to_human)
+        return combined.result
+
+    if result is None:
+        if main is None:  # pragma: no cover — every failure path above set `result`
+            result = _review_result(base_meta, "provider_error", error="no reading")
+        else:
+            tail = await _ladder_tail(main)
+            if tail is None:
+                return  # raced / duplicate job — another writer owns this item now
+            result = tail
+
+    await _apply_verdict(sm, item_id, owner_id, result, threshold, text_result.meta, calls)
+
+
+async def _apply_verdict(
+    sm: async_sessionmaker[AsyncSession],
+    item_id: int,
+    owner_id: int,
+    result: ModerationResult,
+    threshold: float,
+    text_meta: dict[str, Any],
+    vision_calls: int,
+) -> None:
+    """The single write path for every ladder outcome. MERGES moderation_meta (never overwrite —
+    the append-only `attempts` history and the clarify block must survive re-passes, B-53 gate)
+    and stamps `reason_code` so the mobile card can branch (tap-chips on AMBIGUOUS_MULTIPLE)."""
     payload: dict[str, Any] | None = None
     async with sm() as session, session.begin():
         item = await session.get(Item, item_id, with_for_update=True)
         if item is None or item.status != ItemStatus.PENDING:
             return  # raced / already processed
-        item.moderation_meta = _audit_meta(result)
+        prev = dict(item.moderation_meta or {})
+        meta: dict[str, Any] = {**prev, **_audit_meta(result)}
+        meta["text"] = text_meta
+        meta["vision_calls"] = vision_calls
+        # B-53: the multi-item audit block. `user_selected_item` (clarify) is carried over.
+        multi_block = dict(prev.get("multiple_items") or {})
+        if result.item_labels:
+            multi_block["labels"] = result.item_labels
+        if result.visible_item_count is not None:
+            multi_block["visible_item_count"] = result.visible_item_count
+        if result.confidence_item_count is not None:
+            multi_block["confidence_item_count"] = result.confidence_item_count
+        if multi_block:
+            meta["multiple_items"] = multi_block
+
         item.defect_flags = result.flags or None  # B-05: descriptive defect tags for the card
         if not result.approved:
             item.status = ItemStatus.REJECTED
             reason = REASON_TEXT.get(result.reason) if result.reason else None
             item.rejected_reason = reason or "Не прошла проверку."
+            meta["reason_code"] = result.reason.value if result.reason else None
         elif result.condition is None or _needs_review(result, threshold):
-            # Low confidence (esp. condition → price, D-02) or provider-flagged → manual queue.
-            # A material conflict at low neuro confidence lands here too (no shaky auto-downgrade).
+            # Ladder exhausted / provider-flagged → the human backstop (Tier 3).
             item.status = ItemStatus.NEEDS_REVIEW
         else:
             category = await session.get(Category, result.category_id or item.category_id)
             if category is None:
                 item.status = ItemStatus.REJECTED
                 item.rejected_reason = "Не прошла проверку."
+                meta["reason_code"] = None
             else:
                 # B-05: effective condition = user-declared, unless the neuro-sanitizer caught a
                 # material (≥2-rank) overstatement → downgrade to neuro. Snapshot price from it.
@@ -153,16 +421,29 @@ async def process_item_moderation(
                 item.category_id = category.id
                 item.condition = effective
                 item.price_points = compute_price_points(category.base_price_points, effective)
-                item.moderation_meta = {
-                    **(item.moderation_meta or {}),
-                    "declared_condition": (
-                        item.declared_condition.value if item.declared_condition else None
-                    ),
-                    "neuro_condition": result.condition.value,
-                    "effective_condition": effective.value,
-                    "condition_conflict": conflict,
-                }
+                meta.update(
+                    {
+                        "declared_condition": (
+                            item.declared_condition.value if item.declared_condition else None
+                        ),
+                        "neuro_condition": result.condition.value,
+                        "effective_condition": effective.value,
+                        "condition_conflict": conflict,
+                    }
+                )
                 item.status = ItemStatus.ACTIVE
+        # Append-only pass history (audit: which text/verdict each attempt had, B-53 gate).
+        attempts = list(prev.get("attempts") or [])
+        attempts.append(
+            {
+                "n": item.resubmit_count,
+                "status": item.status.value,
+                "reason_code": meta.get("reason_code"),
+                "at": datetime.now(UTC).isoformat(timespec="seconds"),
+            }
+        )
+        meta["attempts"] = attempts
+        item.moderation_meta = meta
         analytics.emit(session, f"item_moderated:{item.status.value}", item_id=item.id)
         payload = _moderated_payload(item)
 
@@ -184,6 +465,10 @@ def _moderated_payload(item: Item) -> dict[str, Any]:
         payload["condition"] = item.condition.value if item.condition else None
     elif item.status == ItemStatus.REJECTED:
         payload["rejected_reason"] = item.rejected_reason
+        # B-53: machine-readable reason + tap-chip labels so the client can branch without refetch.
+        meta = item.moderation_meta or {}
+        payload["reason_code"] = meta.get("reason_code")
+        payload["clarify_options"] = (meta.get("multiple_items") or {}).get("labels") or []
     return payload
 
 

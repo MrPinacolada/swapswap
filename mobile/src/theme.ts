@@ -18,12 +18,13 @@ export const color = {
   give: '#4a6b54', // зелёный — ТОЛЬКО «отдаю»
   giveDeep: '#2f5e4e',
   giveTint: '#e3e9e3', // ≈ color-mix(give 15%) — precomputed
-  // «беру»-роза (owner-test): исходная #d2718e (медиум-роза) — пилюля баллов, ✓, take-элементы.
-  // Заливка медиум → текст поверх ink (≥4.5:1), ✓-глиф белый. Совпадает с лендингом.
+  // «беру»-роза: медиум #d2718e — take-элементы, границы, точки. B-44 (owner): текст в ЗАЛИТЫХ
+  // роз-чипах — белый; чтобы держать контраст, такие чипы заливаются primaryDeep (#9b3a57, ≥6.5:1),
+  // не медиум-accent. accentTint (светлая) остаётся с accentDeep-текстом.
   accent: '#d2718e', // роза «беру» (исходная)
-  accentDeep: '#a8425f', // глубокая роза для accent-ТЕКСТА
+  accentDeep: '#a8425f', // глубокая роза для accent-ТЕКСТА (на светлом/accentTint)
   accentTint: '#f3dde4', // ≈ accent 20% — precomputed
-  onAccent: '#272128', // ink-текст на медиум-розе (≥4.5:1)
+  onAccent: '#ffffff', // B-44: белый текст на залитых роз-чипах (фон primaryDeep)
   line: '#e6d6dc',
   onDeep: '#f4efe4',
   onDeepMuted: '#d6b9c4',

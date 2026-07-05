@@ -255,7 +255,6 @@ export function ProfileScreen() {
           </Pressable>
 
           <View style={styles.ratingBlock}>
-            <Text style={styles.ratingLabel}>Надёжность</Text>
             {rating == null || dealsDone == null ? (
               <Skeleton width={150} height={18} style={styles.ratingSkeleton} />
             ) : dealsDone < 3 ? (
@@ -321,7 +320,7 @@ export function ProfileScreen() {
           {/* B-03: action chevron → reads as «tap to change», no dead gap. */}
           <View style={styles.cityAction}>
             <Text style={styles.cityActionText}>Сменить</Text>
-            <View style={styles.chevron} />
+            <Ionicons name="chevron-forward" size={14} color={color.primaryDeep} />
           </View>
         </Pressable>
 
@@ -442,7 +441,6 @@ const styles = StyleSheet.create({
   name: { fontFamily: font.bold, fontSize: 20, color: color.ink, letterSpacing: -0.3 },
   namePlaceholder: { color: color.muted, fontFamily: font.medium },
   ratingBlock: { alignItems: 'center', gap: 3 },
-  ratingLabel: { fontFamily: font.medium, fontSize: 12, color: color.muted, letterSpacing: 0.3 },
   ratingSkeleton: { marginTop: 2 },
   ratingValue: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   ratingNew: { fontFamily: font.medium, fontSize: 15, color: color.muted },

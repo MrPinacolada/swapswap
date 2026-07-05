@@ -90,6 +90,13 @@ class Settings(BaseSettings):
     neuro_no_train: bool = True  # foreign provider MUST NOT train on users' photos
     # D-27: <threshold confidence (per axis) → manual review queue. Tunable, no migration.
     moderation_confidence_threshold: float = 0.80
+    # B-53: resubmit attempts per item (was a route literal). The clarify-tap resubmit CONSUMES
+    # this too — the counter doubles as an anti-injection/anti-spend rate limit (security gate).
+    item_max_resubmits: int = 2
+    # B-53 cost-guard: the escalation ladder multiplies vision calls (≤6/pass, ≤$0.75/item), so
+    # per-USER spend must be bounded — daily create+resubmit cap (Valkey day-bucket, like try-on).
+    # Generous: a decluttering session of 25 uploads in an afternoon is a TARGET persona, not abuse.
+    items_max_uploads_per_day: int = 30
 
     # Virtual try-on (B-13/D-37). `tryon_provider` is the kill-switch: "disabled" (dev/test
     # default + revert target, no foreign call) | "fashn" (alpha real provider, fashn.ai —

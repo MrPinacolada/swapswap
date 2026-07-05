@@ -28,6 +28,12 @@ class ItemRead(BaseModel):
     condition_note: str | None = None
     status: ItemStatus
     rejected_reason: str | None
+    # B-53: machine-readable reject reason (RejectionReason value) — the card branches on it.
+    rejected_reason_code: str | None = None
+    # B-53: sanitized tap-chip labels for AMBIGUOUS_MULTIPLE («какую вещь отдаёшь?»), else [].
+    clarify_options: list[str] = []
+    # B-53: attempts the owner still has (item_max_resubmits − resubmit_count).
+    resubmits_left: int | None = None
     district: str | None
     created_at: datetime
 
@@ -78,7 +84,7 @@ class ManualApproveIn(BaseModel):
 
 
 class ManualRejectIn(BaseModel):
-    reason: RejectionReason  # one of the 3 enumerated reasons
+    reason: RejectionReason  # one of the 4 enumerated reasons (B-53 added AMBIGUOUS_MULTIPLE)
 
 
 class ItemModerationActionResult(BaseModel):

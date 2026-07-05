@@ -21,13 +21,24 @@ from app.services.moderation import (
     AnthropicModerationProvider,
     GeminiModerationProvider,
     ModerationResult,
+    PermanentModerationError,
     RejectionReason,
     StubModerationProvider,
+    TransientModerationError,
+    UnreadablePhotosError,
+    _clean_item_labels,
     _extract_tool_input,
     _parse_gemini_payload,
+    call_with_retries,
     moderate_item_text,
+    sanitize_item_label,
 )
-from app.services.moderation_service import _resolve_effective_condition, process_item_moderation
+from app.services.moderation_service import (
+    _combine_tier_verdicts,
+    _resolve_effective_condition,
+    _resolve_multiple_items,
+    process_item_moderation,
+)
 from app.services.pricing import compute_price_points
 from app.services.storage import MemoryStorageProvider
 
@@ -207,9 +218,11 @@ def test_gemini_parse_good_with_confidence() -> None:
     assert r.confidence_category == 0.92 and r.confidence_condition == 0.81
 
 
-def test_gemini_parse_unknown_condition_needs_review() -> None:
+def test_gemini_parse_unknown_condition_is_unpriceable() -> None:
+    # B-53: unparseable condition → `unpriceable` (focus-recheck-eligible), NOT a direct human.
     r = _parse_gemini_payload("m", {"is_clothing": True, "condition": "???"})
-    assert r.approved is True and r.condition is None and r.needs_manual_review is True
+    assert r.approved is True and r.condition is None
+    assert r.unpriceable is True and r.needs_manual_review is False
 
 
 def test_gemini_request_is_data_minimized() -> None:
@@ -228,8 +241,9 @@ def test_gemini_request_is_data_minimized() -> None:
         assert leaked not in blob
 
 
-async def test_gemini_unreadable_photo_routes_to_review() -> None:
-    """Storage read failure → manual queue, never auto-approve (D-29 fallback)."""
+async def test_gemini_unreadable_photo_raises_typed_error() -> None:
+    """B-53: storage failure → UnreadablePhotosError (typed; the service ladder decides —
+    never a silent auto-approve)."""
 
     class _BrokenStorage(MemoryStorageProvider):
         async def get(self, key: str) -> bytes:
@@ -239,14 +253,14 @@ async def test_gemini_unreadable_photo_routes_to_review() -> None:
         api_key="k", endpoint="https://x", model_id="m",
         timeout_sec=5, no_train=True, storage=_BrokenStorage(),
     )
-    r = await provider.moderate(
-        item_id=1,
-        category_id=2,
-        category_key="TOPS_BOTTOMS",
-        declared_condition=None,
-        photo_keys=["items/x.jpg"],
-    )
-    assert r.approved is True and r.condition is None and r.needs_manual_review is True
+    with pytest.raises(UnreadablePhotosError):
+        await provider.moderate(
+            item_id=1,
+            category_id=2,
+            category_key="TOPS_BOTTOMS",
+            declared_condition=None,
+            photo_keys=["items/x.jpg"],
+        )
 
 
 def test_anthropic_request_is_data_minimized_and_forces_the_tool() -> None:
@@ -292,8 +306,8 @@ def test_anthropic_extract_tool_input() -> None:
     assert _extract_tool_input({"content": [{"type": "text", "text": "no tool"}]}) is None
 
 
-async def test_anthropic_unreadable_photo_routes_to_review() -> None:
-    """Storage read failure → manual queue, never auto-approve (parity with Gemini)."""
+async def test_anthropic_unreadable_photo_raises_typed_error() -> None:
+    """B-53: parity with Gemini — a typed error, the ladder owns the fallback."""
 
     class _BrokenStorage(MemoryStorageProvider):
         async def get(self, key: str) -> bytes:
@@ -303,15 +317,14 @@ async def test_anthropic_unreadable_photo_routes_to_review() -> None:
         api_key="k", endpoint="https://api.anthropic.com", model_id="m",
         timeout_sec=5, no_train=True, storage=_BrokenStorage(),
     )
-    r = await provider.moderate(
-        item_id=1,
-        category_id=2,
-        category_key="TOPS_BOTTOMS",
-        declared_condition=None,
-        photo_keys=["items/x.jpg"],
-    )
-    assert r.approved is True and r.condition is None and r.needs_manual_review is True
-    assert r.meta["provider"] == "anthropic"
+    with pytest.raises(UnreadablePhotosError):
+        await provider.moderate(
+            item_id=1,
+            category_id=2,
+            category_key="TOPS_BOTTOMS",
+            declared_condition=None,
+            photo_keys=["items/x.jpg"],
+        )
 
 
 # ───────────────────────────── B-05: condition scale + sanitizer ─────────────────────────────
@@ -434,9 +447,11 @@ def test_gemini_parse_like_new_and_flags() -> None:
     assert r.meta["best_tryon_photo_index"] == 2 and r.meta["tryon_available"] is True
 
 
-def test_gemini_parse_unusable_to_review() -> None:
+def test_gemini_parse_unusable_is_unpriceable() -> None:
+    # B-53: UNUSABLE often means a bad photo — the ladder re-reads once before any human.
     r = _parse_gemini_payload("m", {"is_clothing": True, "condition": "UNUSABLE"})
-    assert r.approved is True and r.condition is None and r.needs_manual_review is True
+    assert r.approved is True and r.condition is None
+    assert r.unpriceable is True and r.needs_manual_review is False
 
 
 # ─────────────────────────── B-40: text moderation (Haiku) ────────────────────────────
@@ -550,3 +565,320 @@ def test_text_prompt_is_data_minimized() -> None:
         assert leaked not in body
     assert _TEXT_TOOL["name"] == "report_text_moderation"
     assert _TEXT_TOOL["input_schema"]["required"] == ["prohibited"]
+
+
+# ─────────────────────────── B-53: label sanitizer (trust boundary) ───────────────────────────
+
+
+def test_sanitize_label_strips_bidi_and_rejects_junk() -> None:
+    # zero-width/bidi controls are stripped BEFORE the charset check (unicode tricks).
+    assert sanitize_item_label("Блу​зка") == "Блузка"
+    assert sanitize_item_label("‮блузка‬") == "Блузка"
+    # contact/URL/messenger words → drop (anti-phishing: a chip must never carry a CTA).
+    assert sanitize_item_label("напиши в тг") is None
+    assert sanitize_item_label("http://x.ru") is None
+    assert sanitize_item_label("+79990000000") is None
+    # length + charset caps; sentence-case normalization.
+    assert sanitize_item_label("х" * 50) is None
+    assert sanitize_item_label("ДЖИНСЫ Levis") == "Джинсы levis"
+    assert sanitize_item_label("x") is None  # < 2 chars
+
+
+def test_clean_item_labels_dedup_and_cap() -> None:
+    labels = _clean_item_labels(["блузка", "БЛУЗКА", "джинсы", 42, "юбка", "платье", "шарф"])
+    assert labels == ["Блузка", "Джинсы", "Юбка", "Платье"]  # dedup + cap 4, order kept
+    assert _clean_item_labels("not-a-list") == []
+
+
+# ─────────────────────────── B-53: multi-item resolution (pure) ───────────────────────────
+
+
+def _multi_result(
+    count: int | None = 2,
+    conf: float | None = 0.95,
+    labels: tuple[str, ...] = ("Блузка", "Джинсы"),
+    **kw: Any,
+) -> ModerationResult:
+    return ModerationResult(
+        approved=True, condition=ItemCondition.GOOD,
+        confidence_category=0.95, confidence_condition=0.9,
+        visible_item_count=count, confidence_item_count=conf, item_labels=list(labels), **kw,
+    )
+
+
+def test_resolve_multi_selected_closes_axis() -> None:
+    r = _multi_result()
+    assert _resolve_multiple_items(r, threshold=0.8, has_selected=True) == "single"
+
+
+def test_resolve_multi_suppressions() -> None:
+    # Same-type lot (kids-clothes bundle) and standard sets are ONE lot by convention.
+    r = _multi_result(same_type_lot=True)
+    assert _resolve_multiple_items(r, threshold=0.8, has_selected=False) == "single"
+    r = _multi_result(multi_piece_set=True)
+    assert _resolve_multiple_items(r, threshold=0.8, has_selected=False) == "single"
+    # Exactly one visible item fits the declared category → the category names the item.
+    r = _multi_result(items_matching_declared=1)
+    assert _resolve_multiple_items(r, threshold=0.8, has_selected=False) == "single"
+    # No count signal (stub/legacy) or a single item → no multi problem.
+    for r in (_multi_result(count=None), _multi_result(count=1)):
+        assert _resolve_multiple_items(r, threshold=0.8, has_selected=False) == "single"
+
+
+def test_resolve_multi_confident_vs_uncertain() -> None:
+    def verdict(r: ModerationResult) -> str:
+        return _resolve_multiple_items(r, threshold=0.8, has_selected=False)
+
+    assert verdict(_multi_result(conf=0.95)) == "ambiguous"
+    # Low count confidence must NOT silently pass (junk would auto-price) — second reading.
+    assert verdict(_multi_result(conf=0.5)) == "uncertain"
+    assert verdict(_multi_result(conf=None)) == "uncertain"
+
+
+# ─────────────────────────── B-53: tier combination (Q1 rule) ───────────────────────────
+
+
+def _reading(
+    cond: ItemCondition | None, cond_conf: float | None, cat_conf: float = 0.9, **kw: Any
+) -> ModerationResult:
+    return ModerationResult(
+        approved=True, condition=cond, confidence_condition=cond_conf,
+        confidence_category=cat_conf, **kw,
+    )
+
+
+def test_combine_main_passed_keeps_main() -> None:
+    main = _reading(ItemCondition.GOOD, 0.9)
+    focus = _reading(ItemCondition.NEW, 0.99)  # focus never re-rolls a passed axis
+    c = _combine_tier_verdicts(main, focus, 0.8)
+    assert c.to_human is None and c.result.condition == ItemCondition.GOOD
+
+
+def test_combine_focus_authoritative_on_low_axis() -> None:
+    main = _reading(ItemCondition.GOOD, 0.5)
+    focus = _reading(ItemCondition.FAIR, 0.9)  # 1 rank apart — not material
+    c = _combine_tier_verdicts(main, focus, 0.8)
+    assert c.to_human is None and c.result.condition == ItemCondition.FAIR
+
+
+def test_combine_material_disagreement_goes_to_human() -> None:
+    main = _reading(ItemCondition.NEW, 0.5)
+    focus = _reading(ItemCondition.FAIR, 0.95)  # ≥2 ranks apart → «нейро не уверено»
+    c = _combine_tier_verdicts(main, focus, 0.8)
+    assert c.to_human == "tier_disagreement"
+
+
+def test_combine_both_low_goes_to_human() -> None:
+    c = _combine_tier_verdicts(
+        _reading(ItemCondition.GOOD, 0.5), _reading(ItemCondition.GOOD, 0.6), 0.8
+    )
+    assert c.to_human == "low_confidence"
+
+
+def test_combine_safety_axes_are_monotonic() -> None:
+    # A reject from the focus reading survives; a needs_review flag is never laundered.
+    main = _reading(ItemCondition.GOOD, 0.5)
+    reject = ModerationResult(approved=False, reason=RejectionReason.PROHIBITED)
+    c = _combine_tier_verdicts(main, reject, 0.8)
+    assert c.result.approved is False and c.to_human is None
+    flagged = _reading(ItemCondition.GOOD, 0.95, needs_manual_review=True)
+    c = _combine_tier_verdicts(main, flagged, 0.8)
+    assert c.to_human == "provider_flagged"
+
+
+# ─────────────────────────── B-53: Tier 1 retries ───────────────────────────
+
+
+async def test_retries_transient_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod_module.asyncio, "sleep", _no_sleep)
+    ok = ModerationResult(approved=True, condition=ItemCondition.GOOD)
+    script: list[Any] = [TransientModerationError("t"), TransientModerationError("t"), ok]
+
+    async def fn() -> ModerationResult:
+        step = script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    assert await call_with_retries(fn, retries=2) is ok
+
+
+async def test_permanent_error_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod_module.asyncio, "sleep", _no_sleep)
+    calls = 0
+
+    async def fn() -> ModerationResult:
+        nonlocal calls
+        calls += 1
+        raise PermanentModerationError("bad key")
+
+    with pytest.raises(PermanentModerationError):
+        await call_with_retries(fn, retries=2)
+    assert calls == 1  # retrying a deterministic failure only burns money
+
+
+async def test_transient_exhaustion_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod_module.asyncio, "sleep", _no_sleep)
+    calls = 0
+
+    async def fn() -> ModerationResult:
+        nonlocal calls
+        calls += 1
+        raise TransientModerationError("down")
+
+    with pytest.raises(TransientModerationError):
+        await call_with_retries(fn, retries=2)
+    assert calls == 3  # 1 + 2 retries
+
+
+async def _no_sleep(_s: float) -> None:
+    return None
+
+
+# ────────────────────────── B-53: ladder end-to-end (scripted provider) ──────────────────────────
+
+
+class _ScriptProvider:
+    """Plays back a script of results/exceptions; records the hint_label of every call."""
+
+    def __init__(self, *script: Any) -> None:
+        self._script = list(script)
+        self.hints: list[str | None] = []
+
+    async def moderate(self, *, hint_label: str | None = None, **_: Any) -> ModerationResult:
+        self.hints.append(hint_label)
+        step = self._script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step  # type: ignore[no-any-return]
+
+
+async def test_ambiguous_multi_rejects_with_chip_labels(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Confident ≥2 distinct items + text doesn't name one → REJECTED(AMBIGUOUS_MULTIPLE)
+    with sanitized labels in meta (the mobile tap-chips) — no human involved."""
+    import app.services.moderation_service as msvc
+
+    async def no_match(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(msvc, "match_item_in_text", no_match)
+    item_id = await _pending_item(sm)
+    provider = _ScriptProvider(_multi_result(conf=0.95))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.REJECTED
+        assert item.rejected_reason is not None and "несколько вещей" in item.rejected_reason
+        meta = item.moderation_meta or {}
+        assert meta.get("reason_code") == "ambiguous_multiple"
+        assert (meta.get("multiple_items") or {}).get("labels") == ["Блузка", "Джинсы"]
+
+
+async def test_title_match_leads_to_focused_approve(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Confident multi BUT the title names one item → one focused re-assess → ACTIVE."""
+    import app.services.moderation_service as msvc
+
+    async def match(*_a: Any, **_kw: Any) -> str:
+        return "Блузка"
+
+    monkeypatch.setattr(msvc, "match_item_in_text", match)
+    item_id = await _pending_item(sm)
+    focused = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD,
+        confidence_category=0.95, confidence_condition=0.9, visible_item_count=2,
+        confidence_item_count=0.95,
+    )
+    provider = _ScriptProvider(_multi_result(conf=0.95), focused)
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert provider.hints == [None, "Блузка"]  # 2nd call ran focused on the named item
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+async def test_clarify_pass_runs_focused_and_approves(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """After the owner tapped a chip (resubmit stored user_selected_item) the main reading runs
+    FOCUSED and the multi axis is closed by code — no reject loop."""
+    item_id = await _pending_item(sm)
+    async with sm() as s, s.begin():
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.moderation_meta = {"multiple_items": {"user_selected_item": "Блузка"}}
+    provider = _ScriptProvider(_multi_result(conf=0.95))  # model still SEES two items — fine
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert provider.hints == ["Блузка"]
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+async def test_uncertain_count_gets_second_reading_then_human(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Low count-confidence → one focused re-reading; still murky → human (NEVER a silent pass)."""
+    item_id = await _pending_item(sm)
+    provider = _ScriptProvider(_multi_result(conf=0.5), _multi_result(conf=0.5))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert len(provider.hints) == 2
+    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+
+
+async def test_uncertain_count_resolved_by_second_reading(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    item_id = await _pending_item(sm)
+    single = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD,
+        confidence_category=0.95, confidence_condition=0.9,
+        visible_item_count=1, confidence_item_count=0.95,
+    )
+    provider = _ScriptProvider(_multi_result(conf=0.5), single)
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.ACTIVE  # second reading confident single → priced
+
+
+async def test_transient_exhaustion_falls_to_human(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mod_module.asyncio, "sleep", _no_sleep)
+    item_id = await _pending_item(sm)
+    provider = _ScriptProvider(
+        TransientModerationError("t"), TransientModerationError("t"), TransientModerationError("t")
+    )
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.NEEDS_REVIEW
+        assert (item.moderation_meta or {}).get("fallback") == "transient_exhausted"
+
+
+async def test_meta_history_survives_re_pass(sm: async_sessionmaker[AsyncSession]) -> None:
+    """The append-only attempts history + clarify block survive a re-moderation pass
+    (meta is MERGED, never overwritten — B-53 gate)."""
+    item_id = await _pending_item(sm)
+    reject = ModerationResult(approved=False, reason=RejectionReason.PHOTO_UNCLEAR)
+    await process_item_moderation(sm, item_id, _FixedProvider(reject), threshold=0.8)
+    async with sm() as s, s.begin():  # simulate a resubmit: back to PENDING, meta preserved
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert len((item.moderation_meta or {}).get("attempts", [])) == 1
+        item.status = ItemStatus.PENDING
+    ok = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD,
+        confidence_category=0.95, confidence_condition=0.9,
+    )
+    await process_item_moderation(sm, item_id, _FixedProvider(ok), threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.ACTIVE
+        attempts = (item.moderation_meta or {}).get("attempts", [])
+        assert len(attempts) == 2  # both passes recorded
+        assert attempts[0]["reason_code"] == "photo_unclear"

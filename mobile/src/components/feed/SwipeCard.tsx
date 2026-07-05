@@ -85,9 +85,13 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
               <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>
             </View>
           ) : null}
-          <View style={styles.chip}>
-            <Text style={styles.chipText}>{distanceLabel[item.distance_bucket]}</Text>
-          </View>
+          {/* B-45: «твой город» (own) избыточен — лента всегда в городе смотрящего; показываем чип
+              только когда вещь в СОСЕДНЕМ районе («рядом»), это единственный полезный сигнал. */}
+          {item.distance_bucket === 'neighbor' ? (
+            <View style={styles.chip}>
+              <Text style={styles.chipText}>{distanceLabel[item.distance_bucket]}</Text>
+            </View>
+          ) : null}
         </View>
         {/* B-05: neuro defect tags + optional note — factual context before a personal pickup. */}
         {item.defect_flags.length > 0 ? (

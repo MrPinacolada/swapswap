@@ -5,22 +5,50 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { requestCode } from '../../api/auth';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
+import { SwapLogo } from '../../components/ui/SwapLogo';
 import type { RootStackParamList } from '../../navigation/types';
 import { color, font, radius, space } from '../../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Phone'>;
 
+// B-41: RU phone mask. «+7» is fixed chrome the user can't erase; they only edit the 10 local
+// digits, sent to the backend as E.164 «+7XXXXXXXXXX».
+const LOCAL_LEN = 10;
+
+function localDigits(text: string): string {
+  // Drop the mask-owned "+7" prefix, keep digits only, cap at 10.
+  // Tolerates pastes of «+7…», «8…» and 11-digit forms.
+  let d = text.replace(/^\s*\+?7?/, '').replace(/\D/g, '');
+  if (d.length === 11 && d.startsWith('8')) d = d.slice(1);
+  return d.slice(0, LOCAL_LEN);
+}
+
+function formatPhone(d: string): string {
+  const parts = ['+7'];
+  if (d.length > 0) {
+    parts.push(' (', d.slice(0, 3));
+    if (d.length >= 3) parts.push(')');
+    if (d.length > 3) parts.push(' ', d.slice(3, 6));
+    if (d.length > 6) parts.push('-', d.slice(6, 8));
+    if (d.length > 8) parts.push('-', d.slice(8, 10));
+  }
+  return parts.join('');
+}
+
 export function PhoneScreen({ navigation }: Props) {
-  const [phone, setPhone] = useState('+7');
+  const [digits, setDigits] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const valid = digits.length === LOCAL_LEN;
 
   const submit = async () => {
+    if (!valid) return;
     setBusy(true);
     setError(null);
     try {
+      const phone = `+7${digits}`; // E.164, backend contract
       const r = await requestCode({ phone });
-      navigation.navigate('Code', { phone, devCode: r.dev_code });
+      navigation.navigate('Code', { phone, devCode: r.dev_code, resendIn: r.resend_in });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не получилось. Попробуй ещё раз.');
     } finally {
@@ -31,18 +59,21 @@ export function PhoneScreen({ navigation }: Props) {
   return (
     <Screen>
       <View style={styles.body}>
+        <View style={styles.logo}>
+          <SwapLogo />
+        </View>
         <Text style={styles.h1}>Вход по телефону</Text>
         <Text style={styles.sub}>Пришлём короткий код. Паролей нет.</Text>
         <TextInput
           style={styles.input}
-          value={phone}
-          onChangeText={setPhone}
+          value={formatPhone(digits)}
+          onChangeText={(t) => setDigits(localDigits(t))}
           keyboardType="phone-pad"
-          placeholder="+7 999 123 45 67"
-          placeholderTextColor={color.muted}
+          textContentType="telephoneNumber"
+          maxLength={18}
         />
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <Button label="Получить код" onPress={submit} loading={busy} />
+        <Button label="Получить код" onPress={submit} loading={busy} disabled={!valid} />
       </View>
     </Screen>
   );
@@ -50,6 +81,7 @@ export function PhoneScreen({ navigation }: Props) {
 
 const styles = StyleSheet.create({
   body: { flex: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
+  logo: { alignItems: 'center', marginBottom: 12 },
   h1: { fontSize: 26, fontFamily: font.bold, color: color.ink },
   sub: { fontSize: 15, fontFamily: font.regular, color: color.muted, marginBottom: 8 },
   input: {

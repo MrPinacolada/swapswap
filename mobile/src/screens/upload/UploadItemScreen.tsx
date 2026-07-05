@@ -205,7 +205,7 @@ export function UploadItemScreen() {
             <Pressable key={c.id} onPress={() => setCatId(c.id)}>
               <Chip
                 label={c.name}
-                bg={catId === c.id ? color.accent : color.surfaceSunk}
+                bg={catId === c.id ? color.primaryDeep : color.surfaceSunk}
                 fg={catId === c.id ? color.onAccent : color.muted}
               />
             </Pressable>

@@ -69,7 +69,6 @@ export const PartnerSheet = forwardRef<PartnerSheetHandle, { partner: Counterpar
                 <Text style={styles.note}>Этот участник удалил аккаунт.</Text>
               ) : (
                 <>
-                  <Text style={styles.relLabel}>Надёжность</Text>
                   {newcomer ? (
                     <Text style={styles.relNew}>Новый участник — пока мало сделок</Text>
                   ) : (
@@ -100,16 +99,8 @@ const styles = StyleSheet.create({
   avatarFallback: { backgroundColor: color.accentTint, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: font.bold, fontSize: 34, color: color.accentDeep },
   name: { fontFamily: font.display, fontSize: 24, letterSpacing: -0.6, color: color.ink, marginTop: 4 },
-  relLabel: {
-    fontFamily: font.semibold,
-    fontSize: 12,
-    color: color.muted,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    marginTop: 6,
-  },
-  relValue: { fontFamily: font.semibold, fontSize: 18, color: color.ink },
-  relNew: { fontFamily: font.semibold, fontSize: 16, color: color.accentDeep },
+  relValue: { fontFamily: font.semibold, fontSize: 18, color: color.ink, marginTop: 6 },
+  relNew: { fontFamily: font.semibold, fontSize: 16, color: color.accentDeep, marginTop: 6 },
   note: {
     fontFamily: font.regular,
     fontSize: 14,

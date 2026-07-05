@@ -4,6 +4,8 @@ by the caller."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -14,6 +16,15 @@ from app.models.user import User
 from app.services import analytics
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
+
+
+def _stamp_pending(item: Item) -> None:
+    """B-53: mark when this PENDING run started — the stuck-PENDING sweeper keys off it (an old
+    item resubmitted today must not be swept by its ancient created_at)."""
+    item.moderation_meta = {
+        **(item.moderation_meta or {}),
+        "pending_since": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
 
 
 async def _store_photos(
@@ -63,6 +74,7 @@ async def create_item(
         lon=lon if lon is not None else owner.lon,
         status=ItemStatus.PENDING,
     )
+    _stamp_pending(item)
     session.add(item)
     await session.flush()
     analytics.emit(session, "item_uploaded", item_id=item.id, props={"category_id": category_id})
@@ -74,26 +86,57 @@ async def resubmit_item(
     *,
     item_id: int,
     owner_id: int,
-    photos_raw: list[bytes],
+    photos_raw: list[bytes] | None,
     storage: StorageProvider,
     max_dim: int,
     max_resubmits: int,
+    title: str | None = None,
+    description: str | None = None,
+    clarify_label: str | None = None,
 ) -> Item:
+    """B-53: photos are now OPTIONAL (the clarify flow fixes TEXT, not photos), and the owner may
+    update title/description (validated by the router with the same rules as create). The item is
+    REJECTED/NEEDS_REVIEW — out of the feed — so text edits here don't reopen the deferred B-39
+    Phase-2 debate about editing ACTIVE items. `clarify_label` (sanitized at the API) closes the
+    multi-item axis structurally: the ladder's next pass runs focused on it."""
     item = await session.get(Item, item_id, with_for_update=True)
     if item is None or item.owner_id != owner_id:
         raise AppError("not_found", "Вещь не найдена.", 404)
     # Resubmit from REJECTED or NEEDS_REVIEW (owner re-photographs instead of waiting on the
-    # manual queue, D-27). Same max-2 counter either way.
+    # manual queue, D-27). Same shared counter either way — the clarify tap consumes it too
+    # (bounded injection/spend, B-53 security gate).
     if item.status not in (ItemStatus.REJECTED, ItemStatus.NEEDS_REVIEW):
         raise AppError("not_rejected", "Эту вещь нельзя загрузить заново.", 409)
     if item.resubmit_count >= max_resubmits:
-        raise AppError("resubmit_limit", "Эта вещь не подходит для SWAP. Попробуй другую.", 422)
+        raise AppError(
+            "resubmit_limit",
+            "Попытки для этой вещи закончились. Загрузи её заново отдельным фото — "
+            "так проверка пройдёт легче.",
+            422,
+        )
 
-    item.photos = await _store_photos(storage, photos_raw, max_dim)
+    if photos_raw:
+        item.photos = await _store_photos(storage, photos_raw, max_dim)
+    if title is not None:
+        item.title = title
+    if description is not None:
+        item.description = description
+    if clarify_label is not None:
+        # Structural clarify (B-53): recorded for the ladder AND appended to the description so
+        # the choice is user-visible and re-screened by the B-40 text check.
+        meta = dict(item.moderation_meta or {})
+        multi = dict(meta.get("multiple_items") or {})
+        multi["user_selected_item"] = clarify_label
+        meta["multiple_items"] = multi
+        item.moderation_meta = meta
+        suffix = f"Отдаю: {clarify_label}"
+        if suffix.casefold() not in (item.description or "").casefold():
+            item.description = f"{item.description}\n{suffix}" if item.description else suffix
     item.resubmit_count += 1
     item.status = ItemStatus.PENDING
     item.rejected_reason = None
     item.condition = None
     item.price_points = None
+    _stamp_pending(item)
     await session.flush()
     return item

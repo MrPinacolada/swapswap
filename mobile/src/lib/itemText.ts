@@ -6,15 +6,15 @@ export const conditionLabel: Record<ItemCondition, string> = {
   NEW: 'новое',
   LIKE_NEW: 'почти новое',
   GOOD: 'хорошее',
-  FAIR: 'поношенное',
+  FAIR: 'с историей',
 };
 
 /** B-05: the upload-screen condition picker — title + always-visible criterion (UX-1). */
 export const conditionOptions: readonly { value: ItemCondition; title: string; hint: string }[] = [
   { value: 'NEW', title: 'Новое', hint: 'Не надевали, с бирками или без' },
   { value: 'LIKE_NEW', title: 'Почти новое', hint: 'Надевали пару раз, без следов носки' },
-  { value: 'GOOD', title: 'Хорошее', hint: 'Ношеное, опрятное, без дефектов' },
-  { value: 'FAIR', title: 'Поношенное', hint: 'Есть следы: катышки, потёртости, выцветание' },
+  { value: 'GOOD', title: 'Хорошее', hint: 'Носили аккуратно, дефектов нет' },
+  { value: 'FAIR', title: 'С историей', hint: 'Есть лёгкие следы: катышки, потёртости, выцветание' },
 ];
 
 /** B-05: neuro defect tags → receiver-facing labels (factual, no judgement). */
@@ -68,7 +68,7 @@ export function pointsRevealCopy(condition: ItemCondition, points: number): stri
     case 'GOOD':
       return `Вещь в хорошем состоянии, поэтому +${points} баллов. Их ты получишь, когда вещь заберут.`;
     case 'FAIR':
-      return `Вещь поношенная, поэтому +${points} баллов. Всё равно отдашь с пользой.`;
+      return `Вещь с историей, поэтому +${points} баллов. Всё равно отдашь с пользой.`;
   }
 }
 
@@ -77,7 +77,7 @@ export const revealLead: Record<ItemCondition, string> = {
   NEW: 'Новая — получишь, когда вещь заберут',
   LIKE_NEW: 'Почти новая — получишь, когда вещь заберут',
   GOOD: 'В хорошем состоянии — получишь, когда вещь заберут',
-  FAIR: 'Поношенная, но в дело — получишь, когда заберут',
+  FAIR: 'С историей — получишь, когда вещь заберут',
 };
 
 export const distanceLabel: Record<'own' | 'neighbor', string> = {

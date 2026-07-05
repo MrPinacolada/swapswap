@@ -60,9 +60,18 @@ export function createItem(input: CreateItemInput): Promise<Item> {
   return apiForm<Item>('/items', form);
 }
 
-export function resubmitItem(id: number, photos: PhotoFile[]): Promise<Item> {
+/** B-53: photos are optional now — the AMBIGUOUS_MULTIPLE clarify flow fixes TEXT, not photos.
+ * `clarifyLabel` (a tapped chip or the «Другая вещь…» input) is validated server-side; the
+ * backend appends «Отдаю: …» to the description itself and re-runs moderation focused on it. */
+export function resubmitItem(
+  id: number,
+  opts: { photos?: PhotoFile[]; title?: string; description?: string; clarifyLabel?: string },
+): Promise<Item> {
   const form = new FormData();
-  appendPhotos(form, photos);
+  if (opts.photos?.length) appendPhotos(form, opts.photos);
+  if (opts.title != null) form.append('title', opts.title);
+  if (opts.description != null) form.append('description', opts.description);
+  if (opts.clarifyLabel != null) form.append('clarify_label', opts.clarifyLabel);
   return apiForm<Item>(`/items/${id}/resubmit`, form);
 }
 

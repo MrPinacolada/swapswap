@@ -9,9 +9,10 @@ from arq.connections import RedisSettings
 
 from app.core.config import get_settings
 from app.services.moderation import make_moderation_provider
+from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.storage import make_storage
 from app.workers.deal_timeout import run_deal_timeouts
-from app.workers.moderation import moderate_item
+from app.workers.moderation import moderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
 
 _settings = get_settings()
@@ -34,5 +35,12 @@ class WorkerSettings:
         cron(run_deal_timeouts, minute=set(range(0, 60, 5))),
         # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
         cron(run_retention, hour=3, minute=0),
+        # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
+        cron(sweep_stuck_pending, minute={0, 30}),
     ]
+    # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
+    # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns
+    # transient retries itself; ARQ keeps one crash-class replay (idempotent by PENDING-check).
+    job_timeout = 2 * (1 + MAX_VISION_CALLS_PER_PASS) * _settings.neuro_timeout_sec
+    max_tries = 2
     on_startup = _startup

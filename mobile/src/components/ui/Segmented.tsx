@@ -64,6 +64,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingVertical: 9,
+    // B-47: inset the label inside each cell so a long inactive tab («Пропущенные») doesn't hug
+    // the track's rounded edge — evens the perceived side padding vs the framed active pill.
+    paddingHorizontal: 6,
     borderRadius: radius.sm,
   },
   segActive: { backgroundColor: color.surface },
@@ -74,7 +77,7 @@ const styles = StyleSheet.create({
     height: 18,
     borderRadius: 9,
     paddingHorizontal: 5,
-    backgroundColor: color.accent,
+    backgroundColor: color.primaryDeep,
     alignItems: 'center',
     justifyContent: 'center',
   },

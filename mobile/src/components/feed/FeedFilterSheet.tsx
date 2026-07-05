@@ -156,7 +156,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: color.line,
   },
-  chipOn: { backgroundColor: color.accent, borderColor: color.accent },
+  chipOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
   chipText: { fontFamily: font.medium, fontSize: 14, color: color.muted },
   chipTextOn: { color: color.onAccent, fontFamily: font.semibold },
   cta: { marginTop: 8 },

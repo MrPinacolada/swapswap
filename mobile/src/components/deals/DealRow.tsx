@@ -103,7 +103,7 @@ const styles = StyleSheet.create({
   requestedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   turnChip: {
     alignSelf: 'flex-start',
-    backgroundColor: color.accent,
+    backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 3,
     paddingHorizontal: 10,

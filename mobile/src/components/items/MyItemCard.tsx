@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { revealLead, statusChip } from '../../lib/itemText';
 import { color, font, radius, shadow } from '../../theme';
@@ -10,7 +11,9 @@ import { Img } from '../ui/Img';
 
 interface Props {
   item: Item;
+  busy?: boolean; // B-53: per-card busy while a resubmit/clarify request is in flight
   onResubmit: (item: Item) => void;
+  onClarify: (item: Item, label: string) => void;
   onDelete: (item: Item) => void;
   onOpenDeals: () => void;
 }
@@ -19,10 +22,13 @@ interface Props {
  * B-39 (Phase 1): the card is no longer a dead end. A «•••» → delete (with confirm in the parent)
  * on any non-deal status; a prominent «Исправить и отправить снова» on REJECTED (soft nudge on
  * NEEDS_REVIEW) that re-photographs via the existing resubmit; a «смотреть в «Сделках»» link for
- * items already in a deal (no destructive action here — the deal-cancel flow owns that). Full
- * title/description edit is Phase 2 (its own gate).
+ * items already in a deal (no destructive action here — the deal-cancel flow owns that).
+ *
+ * B-53: AMBIGUOUS_MULTIPLE reject gets its own recovery — «какую вещь отдаёшь?» tap-chips
+ * (select-then-commit: a resubmit attempt is non-refundable, so no instant-send on tap) + a
+ * «Другая вещь…» inline input fallback; photos stay untouched. Re-shoot remains a ghost link.
  */
-export function MyItemCard({ item, onResubmit, onDelete, onOpenDeals }: Props) {
+export function MyItemCard({ item, busy, onResubmit, onClarify, onDelete, onOpenDeals }: Props) {
   const chip = statusChip(item.status);
   const dimmed = item.status === 'HANDED_OVER';
   const showReveal = item.status === 'ACTIVE' && item.condition && item.price_points != null;
@@ -32,6 +38,16 @@ export function MyItemCard({ item, onResubmit, onDelete, onOpenDeals }: Props) {
     item.status === 'ACTIVE' ||
     item.status === 'NEEDS_REVIEW' ||
     item.status === 'REJECTED';
+
+  // B-53 clarify state (select-then-commit — the CTA commits, a chip tap only selects).
+  const [selected, setSelected] = useState<string | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualText, setManualText] = useState('');
+  const ambiguous =
+    item.status === 'REJECTED' && item.rejected_reason_code === 'ambiguous_multiple';
+  const chips = ambiguous ? item.clarify_options.slice(0, 3) : [];
+  const outOfAttempts = (item.resubmits_left ?? 1) <= 0;
+  const clarifyValue = manualOpen ? manualText.trim() : selected;
 
   return (
     <View style={[styles.card, dimmed ? styles.dimmed : null]}>
@@ -81,11 +97,91 @@ export function MyItemCard({ item, onResubmit, onDelete, onOpenDeals }: Props) {
         </View>
       ) : null}
 
-      {/* Recovery: REJECTED gets a prominent CTA, NEEDS_REVIEW a soft nudge — both re-photograph. */}
-      {item.status === 'REJECTED' ? (
-        <Button label="Исправить и отправить снова" onPress={() => onResubmit(item)} />
+      {/* B-53: clarify flow — pick the item you're giving, photos stay as they are. */}
+      {ambiguous && !outOfAttempts ? (
+        <View style={styles.clarify}>
+          <Text style={styles.clarifyLabel}>Какую вещь отдаёшь?</Text>
+          <View style={styles.chipRow}>
+            {chips.map((label) => {
+              const on = !manualOpen && selected === label;
+              return (
+                <Pressable
+                  key={label}
+                  onPress={() => {
+                    setSelected(label);
+                    setManualOpen(false);
+                  }}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: on }}
+                  style={[styles.clarifyChip, on ? styles.clarifyChipOn : null]}
+                >
+                  <Text style={on ? styles.clarifyChipTextOn : styles.clarifyChipText}>
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            <Pressable
+              onPress={() => {
+                setManualOpen(true);
+                setSelected(null);
+              }}
+              disabled={busy}
+              accessibilityRole="button"
+              style={[styles.clarifyChip, styles.clarifyChipGhost]}
+            >
+              <Text style={styles.clarifyChipText}>Другая вещь…</Text>
+            </Pressable>
+          </View>
+          {manualOpen ? (
+            <TextInput
+              style={styles.manualInput}
+              value={manualText}
+              onChangeText={setManualText}
+              placeholder="Например: синяя блузка"
+              placeholderTextColor={color.muted}
+              maxLength={40}
+              autoFocus
+              returnKeyType="send"
+              onSubmitEditing={() => {
+                if (clarifyValue) onClarify(item, clarifyValue);
+              }}
+            />
+          ) : null}
+          <Button
+            label="Уточнить и отправить"
+            onPress={() => {
+              if (clarifyValue) onClarify(item, clarifyValue);
+            }}
+            disabled={!clarifyValue}
+            loading={busy}
+          />
+          <Text style={styles.reassure}>
+            Фото переснимать не нужно — мы просто проверим его ещё раз с твоим уточнением.
+          </Text>
+          {item.resubmits_left === 1 ? (
+            <Text style={styles.lastAttempt}>
+              Осталась одна попытка — проверь выбор перед отправкой.
+            </Text>
+          ) : null}
+          <Pressable onPress={() => onResubmit(item)} hitSlop={6} disabled={busy}>
+            <Text style={styles.ghost}>Или пересними фото</Text>
+          </Pressable>
+        </View>
+      ) : item.status === 'REJECTED' && outOfAttempts ? (
+        <Text style={styles.pending}>
+          Попытки для этой вещи закончились. Загрузи её заново отдельным фото — так проверка
+          пройдёт легче.
+        </Text>
+      ) : item.status === 'REJECTED' ? (
+        <Button
+          label="Исправить и отправить снова"
+          onPress={() => onResubmit(item)}
+          loading={busy}
+        />
       ) : item.status === 'NEEDS_REVIEW' ? (
-        <Pressable onPress={() => onResubmit(item)} hitSlop={6}>
+        <Pressable onPress={() => onResubmit(item)} hitSlop={6} disabled={busy}>
           <Text style={styles.ghost}>Фото неудачное? Пересними</Text>
         </Pressable>
       ) : null}
@@ -130,4 +226,35 @@ const styles = StyleSheet.create({
   ghost: { color: color.primaryDeep, fontFamily: font.medium, fontSize: 14, paddingVertical: 2 },
   dealLink: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   dealLinkText: { flex: 1, color: color.primaryDeep, fontFamily: font.medium, fontSize: 14 },
+  // ── B-53 clarify block ──
+  clarify: { gap: 10 },
+  clarifyLabel: { color: color.ink, fontFamily: font.semibold, fontSize: 15 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  clarifyChip: {
+    minHeight: 44, // touch target (mobile-design)
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderRadius: radius.pill,
+    backgroundColor: color.surfaceSunk,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  clarifyChipOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
+  clarifyChipGhost: { backgroundColor: color.surface },
+  clarifyChipText: { color: color.ink, fontFamily: font.medium, fontSize: 14 },
+  clarifyChipTextOn: { color: color.white, fontFamily: font.semibold, fontSize: 14 },
+  manualInput: {
+    backgroundColor: color.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 15,
+    fontFamily: font.regular,
+    letterSpacing: 0,
+    color: color.ink,
+  },
+  reassure: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
+  lastAttempt: { color: color.accentDeep, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
 });

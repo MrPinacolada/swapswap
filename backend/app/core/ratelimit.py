@@ -131,3 +131,37 @@ async def record_tryon(redis: Redis, *, user_id: int) -> int:
     pipe.expire(key, 2 * 86_400)
     count, _ = await pipe.execute()
     return int(count)
+
+
+# --- Upload cost-guard (B-53) ---------------------------------------------------------------
+# The moderation escalation ladder spends up to ~6 vision calls per pass, so per-user spend must
+# be bounded: a daily create+resubmit counter (same UTC-day-bucket pattern as try-on). The cap is
+# deliberately generous (Settings.items_max_uploads_per_day) — a decluttering afternoon of 25
+# uploads is a target-persona session, not abuse; this only stops wallet-DoS loops.
+
+
+class UploadQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="upload_quota_exceeded",
+            message="На сегодня загрузки закончились. Продолжишь завтра — вещи никуда не денутся.",
+            status_code=429,
+        )
+
+
+def _upload_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"upload:quota:{user_id}:{day}"
+
+
+async def enforce_upload_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """Check-and-count one upload/resubmit against today's budget (counted only when admitted,
+    like `enforce` — a rejected attempt costs nothing)."""
+    key = _upload_quota_key(user_id)
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.items_max_uploads_per_day:
+        raise UploadQuotaExceeded()
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()

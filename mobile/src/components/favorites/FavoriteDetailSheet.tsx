@@ -372,7 +372,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: color.accent,
+    backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 5,
     paddingHorizontal: 11,
@@ -381,7 +381,7 @@ const styles = StyleSheet.create({
   headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   title: { flex: 1, fontFamily: font.display, fontSize: 22, letterSpacing: -0.5, color: color.ink },
   pricePill: {
-    backgroundColor: color.accent,
+    backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 7,
     paddingHorizontal: 14,

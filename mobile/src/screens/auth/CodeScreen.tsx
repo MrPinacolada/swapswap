@@ -1,23 +1,37 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { verify } from '../../api/auth';
+import { requestCode, verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
+import { SwapLogo } from '../../components/ui/SwapLogo';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { color, font, radius, space } from '../../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Code'>;
 
+function mmss(s: number): string {
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 export function CodeScreen({ route }: Props) {
-  const { phone, devCode } = route.params;
+  const { phone, devCode, resendIn } = route.params;
   const setSession = useAuth((s) => s.setSession);
   const [code, setCode] = useState(devCode ?? '');
+  const [dev, setDev] = useState(devCode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // B-42: cooldown (seconds) until «отправить код снова» unlocks; seeded from the server's resend_in.
+  const [seconds, setSeconds] = useState(resendIn ?? 60);
+  const [resending, setResending] = useState(false);
+
+  useEffect(() => {
+    const id = setInterval(() => setSeconds((s) => (s <= 1 ? 0 : s - 1)), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   const submit = async () => {
     setBusy(true);
@@ -34,12 +48,33 @@ export function CodeScreen({ route }: Props) {
     }
   };
 
+  // B-42: re-request the code once the cooldown elapses. The old code is invalidated server-side, so
+  // we clear the input (and re-seed the dev code in SMS dev mode), then restart the timer.
+  const resend = async () => {
+    if (seconds > 0 || resending) return;
+    setResending(true);
+    setError(null);
+    try {
+      const r = await requestCode({ phone });
+      setDev(r.dev_code);
+      setCode(r.dev_code ?? '');
+      setSeconds(r.resend_in || 60);
+    } catch {
+      setError('Не удалось отправить код. Попробуй ещё раз.');
+    } finally {
+      setResending(false);
+    }
+  };
+
   return (
     <Screen>
       <View style={styles.body}>
+        <View style={styles.logo}>
+          <SwapLogo />
+        </View>
         <Text style={styles.h1}>Код из SMS</Text>
         <Text style={styles.sub}>Отправили на {phone}.</Text>
-        {devCode ? <Text style={styles.dev}>dev-код: {devCode}</Text> : null}
+        {dev ? <Text style={styles.dev}>dev-код: {dev}</Text> : null}
         <TextInput
           style={styles.input}
           value={code}
@@ -50,6 +85,21 @@ export function CodeScreen({ route }: Props) {
         />
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <Button label="Войти" onPress={submit} loading={busy} />
+        <Pressable
+          onPress={resend}
+          disabled={seconds > 0 || resending}
+          hitSlop={8}
+          accessibilityRole="button"
+          style={styles.resendRow}
+        >
+          <Text style={seconds > 0 ? styles.resendWait : styles.resendActive}>
+            {resending
+              ? 'Отправляем…'
+              : seconds > 0
+                ? `Отправить код снова через ${mmss(seconds)}`
+                : 'Отправить код снова'}
+          </Text>
+        </Pressable>
       </View>
     </Screen>
   );
@@ -57,6 +107,7 @@ export function CodeScreen({ route }: Props) {
 
 const styles = StyleSheet.create({
   body: { flex: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
+  logo: { alignItems: 'center', marginBottom: 12 },
   h1: { fontSize: 26, fontFamily: font.bold, color: color.ink },
   sub: { fontSize: 15, fontFamily: font.regular, color: color.muted },
   dev: { fontSize: 14, color: color.accentDeep, fontFamily: font.semibold },
@@ -73,4 +124,7 @@ const styles = StyleSheet.create({
     color: color.ink,
   },
   error: { color: color.accentDeep, fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
+  resendRow: { alignSelf: 'center', paddingVertical: 4, marginTop: 2 },
+  resendWait: { fontSize: 14, fontFamily: font.medium, color: color.muted },
+  resendActive: { fontSize: 14, fontFamily: font.semibold, color: color.primaryDeep },
 });

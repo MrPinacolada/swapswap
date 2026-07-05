@@ -19,7 +19,7 @@ from app.api.deps import (
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.ratelimit import enforce_request
+from app.core.ratelimit import enforce_request, enforce_upload_quota
 from app.models.category import Category
 from app.models.enums import DealStatus, ItemCondition, ItemStatus
 from app.models.item import Item
@@ -29,6 +29,7 @@ from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemRead
 from app.services import deal_service, item_service, push_service
 from app.services.geo import distance_bucket, feed_districts
+from app.services.moderation import sanitize_item_label
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
 
@@ -42,8 +43,21 @@ def _client_ip(request: Request) -> str:
 
 
 def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
+    # B-53: surface the machine-readable reject reason + tap-chip labels + attempts-left so the
+    # owner's card can branch (clarify chips on AMBIGUOUS_MULTIPLE) — clients never see raw meta.
+    meta = item.moderation_meta or {}
+    clarify: list[str] = []
+    if item.status == ItemStatus.REJECTED:
+        labels = (meta.get("multiple_items") or {}).get("labels")
+        if isinstance(labels, list):
+            clarify = [label for label in labels if isinstance(label, str)]
     return ItemRead.model_validate(item).model_copy(
-        update={"photos": [storage.url(k) for k in item.photos]}
+        update={
+            "photos": [storage.url(k) for k in item.photos],
+            "rejected_reason_code": meta.get("reason_code"),
+            "clarify_options": clarify,
+            "resubmits_left": max(0, _settings.item_max_resubmits - item.resubmit_count),
+        }
     )
 
 
@@ -102,6 +116,7 @@ async def create_item(
     session: SessionDep,
     storage: StorageDep,
     enqueue: EnqueueDep,
+    redis: RedisDep,
     photos: Annotated[list[UploadFile], File()],
     category_id: Annotated[int, Form()],
     title: Annotated[str, Form()],
@@ -110,6 +125,9 @@ async def create_item(
     condition_note: Annotated[str | None, Form()] = None,
 ) -> ItemRead:
     _require_trans_border_consent(user)
+    # B-53 cost-guard: the moderation ladder spends up to ~6 vision calls per pass — cap the
+    # per-user daily create+resubmit volume (wallet-DoS brake, generous for real declutterers).
+    await enforce_upload_quota(redis, _settings, user_id=user.id)
     # Geo is derived from the owner's verified location, never client-supplied (geo-tamper
     # finding, Sprint 2): pass None → item_service falls back to owner.district / lat / lon.
     raws = await _read_photos(photos)
@@ -140,10 +158,27 @@ async def resubmit_item(
     session: SessionDep,
     storage: StorageDep,
     enqueue: EnqueueDep,
-    photos: Annotated[list[UploadFile], File()],
+    redis: RedisDep,
+    photos: Annotated[list[UploadFile], File()] = [],  # noqa: B006 — FastAPI Form default
+    title: Annotated[str | None, Form()] = None,
+    description: Annotated[str | None, Form()] = None,
+    clarify_label: Annotated[str | None, Form()] = None,
 ) -> ItemRead:
+    """B-53: photos are optional (the AMBIGUOUS_MULTIPLE clarify flow fixes TEXT, not photos).
+    `clarify_label` — the tapped chip or the manual «Другая вещь…» input; sanitized here (same
+    trust boundary as model labels) before it can reach a prompt."""
     _require_trans_border_consent(user)
-    raws = await _read_photos(photos)
+    await enforce_upload_quota(redis, _settings, user_id=user.id)
+    raws = await _read_photos(photos) if photos else None
+    clean_label: str | None = None
+    if clarify_label is not None:
+        clean_label = sanitize_item_label(clarify_label)
+        if clean_label is None:
+            raise AppError(
+                "invalid_clarify_label",
+                "Попробуй назвать вещь проще — например «синяя блузка».",
+                422,
+            )
     item = await item_service.resubmit_item(
         session,
         item_id=item_id,
@@ -151,7 +186,10 @@ async def resubmit_item(
         photos_raw=raws,
         storage=storage,
         max_dim=_settings.image_max_dimension,
-        max_resubmits=2,
+        max_resubmits=_settings.item_max_resubmits,
+        title=_validate_title(title) if title is not None else None,
+        description=_validate_description(description) if description is not None else None,
+        clarify_label=clean_label,
     )
     await session.commit()
     await enqueue(item.id)
