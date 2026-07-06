@@ -18,3 +18,9 @@ class FavoriteItemRead(BaseModel):
     # available → «Хочу забрать»; pending → «На рассмотрении»; reserved → «Забронировано»;
     # gone → «Отдано»; mine → у тебя активная сделка (показывается в «Активные сделки»).
     state: str
+    # B-55: obfuscated pickup zone («примерно здесь»), shown in the detail sheet. The true point is
+    # NEVER sent — only the circle (approx_* set iff has_precise_location; centre shifted off it).
+    has_precise_location: bool = False
+    approx_lat: float | None = None
+    approx_lon: float | None = None
+    approx_radius_m: int | None = None

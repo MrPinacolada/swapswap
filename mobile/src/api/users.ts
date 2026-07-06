@@ -45,6 +45,13 @@ export function updateDistrict(district: string): Promise<User> {
   return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify({ district }) });
 }
 
+/** B-46: send the granted GPS point; the backend resolves the feed city (no external geocoder)
+ * and returns the User with `district` set to that city (or unchanged/null if the point is outside
+ * our launch geography → caller falls back to the manual picker). Requires geo_consent (422 else). */
+export function updateLocation(lat: number, lon: number): Promise<User> {
+  return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify({ lat, lon }) });
+}
+
 /** Soft-delete the account (204). 409 active_deal_exists if a live deal blocks it; after this
  * every authed call returns 403 account_deleted, which the client maps to a forced sign-out. */
 export function deleteAccount(): Promise<void> {

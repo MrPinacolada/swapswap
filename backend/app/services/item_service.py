@@ -54,6 +54,7 @@ async def create_item(
     lon: float | None,
     storage: StorageProvider,
     max_dim: int,
+    geo_pinned: bool = False,
 ) -> Item:
     category = await session.get(Category, category_id)
     if category is None:
@@ -70,8 +71,11 @@ async def create_item(
         declared_condition=declared_condition,
         condition_note=condition_note,
         district=district or owner.district,
+        # B-55: a validated precise pin (geo_pinned) is stored as-is; otherwise coords are the
+        # coarse owner-inherited fallback. lat/lon are PRIVATE — never serialized (see model note).
         lat=lat if lat is not None else owner.lat,
         lon=lon if lon is not None else owner.lon,
+        geo_pinned=geo_pinned,
         status=ItemStatus.PENDING,
     )
     _stamp_pending(item)

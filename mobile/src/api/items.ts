@@ -39,6 +39,10 @@ export interface CreateItemInput {
   declaredCondition: ItemCondition; // B-05: user-declared, neuro verifies
   conditionNote?: string; // B-05: optional «что стоит знать» (≤80)
   photos: PhotoFile[];
+  // B-55: optional precise pickup point (both or neither). Stored privately; others see only the
+  // obfuscated circle. Backend 422s if the user lacks geo consent or the point is outside their city.
+  pinLat?: number;
+  pinLon?: number;
 }
 
 function appendPhotos(form: FormData, photos: PhotoFile[]): void {
@@ -56,6 +60,11 @@ export function createItem(input: CreateItemInput): Promise<Item> {
   if (input.description) form.append('description', input.description);
   if (input.conditionNote) form.append('condition_note', input.conditionNote);
   if (input.district) form.append('district', input.district);
+  // B-55: send the pickup pin only when both coords are present (backend requires both-or-neither).
+  if (input.pinLat != null && input.pinLon != null) {
+    form.append('pin_lat', String(input.pinLat));
+    form.append('pin_lon', String(input.pinLon));
+  }
   appendPhotos(form, input.photos);
   return apiForm<Item>('/items', form);
 }

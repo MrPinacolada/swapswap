@@ -8,6 +8,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.enums import ItemCondition, ItemStatus, PointsTxType
@@ -15,6 +16,7 @@ from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction as PT
 from app.models.user import User
+from app.services.geo import obfuscate_point
 from app.services.points_service import apply_ledger_entry, atomic
 
 
@@ -146,3 +148,57 @@ async def test_favorite_list_badge_states(
     assert states.get(item_b) == "pending"
     assert states.get(item_d) == "reserved"
     assert states.get(item_c) == "mine"
+
+
+async def _pinned_item(
+    sm: async_sessionmaker, owner_id: int, category_id: int, lat: float, lon: float
+) -> int:
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner_id,
+            category_id=category_id,
+            photos=["items/x.jpg"],
+            title="Пальто",
+            status=ItemStatus.ACTIVE,
+            condition=ItemCondition.GOOD,
+            price_points=7,
+            district="Хамовники",
+            lat=lat,
+            lon=lon,
+            geo_pinned=True,
+        )
+        s.add(it)
+        await s.flush()
+        return it.id
+
+
+async def test_favorite_list_exposes_circle_never_true_point(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """B-55: the detail sheet gets the obfuscated «примерно здесь» circle, never the real point."""
+    giver = await _user(sm, "+792000041")
+    taker = await _user(sm, "+792000042")
+    cid = await _category(sm)
+    pinned = await _pinned_item(sm, giver, cid, 55.7601, 37.6210)
+    plain = await _item(sm, giver, cid)  # no pin
+    await _fav(api, pinned, taker)
+    await _fav(api, plain, taker)
+
+    r = await api.get("/favorites", headers=_auth(taker))
+    assert r.status_code == 200, r.text
+    rows = {row["item_id"]: row for row in r.json()}
+
+    pin_row = rows[pinned]
+    assert "lat" not in pin_row and "lon" not in pin_row  # true point never crosses the wire
+    assert pin_row["has_precise_location"] is True
+    secret = get_settings().item_geo_secret
+    exp_lat, exp_lon, exp_r = obfuscate_point(secret, pinned, 55.7601, 37.6210)
+    assert pin_row["approx_lat"] == exp_lat
+    assert pin_row["approx_lon"] == exp_lon
+    assert pin_row["approx_radius_m"] == exp_r
+    # the obfuscated centre is genuinely shifted off the true point
+    assert (pin_row["approx_lat"], pin_row["approx_lon"]) != (55.7601, 37.6210)
+
+    plain_row = rows[plain]
+    assert plain_row["has_precise_location"] is False
+    assert plain_row["approx_lat"] is None and plain_row["approx_radius_m"] is None

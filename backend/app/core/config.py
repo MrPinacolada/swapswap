@@ -13,6 +13,7 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
+_DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev default, prod-guarded (B-55)
 
 
 class Settings(BaseSettings):
@@ -97,6 +98,10 @@ class Settings(BaseSettings):
     # per-USER spend must be bounded — daily create+resubmit cap (Valkey day-bucket, like try-on).
     # Generous: a decluttering session of 25 uploads in an afternoon is a TARGET persona, not abuse.
     items_max_uploads_per_day: int = 30
+    # B-55: secret keying the per-item location-obfuscation shift (SECRET — env only, ротируемый,
+    # НЕ jwt_secret). Without it the public «примерно здесь» circle could be reversed to the true
+    # pickup point. Dev default is non-secret; prod MUST override (validated below).
+    item_geo_secret: str = _DEFAULT_ITEM_GEO_SECRET
 
     # Virtual try-on (B-13/D-37). `tryon_provider` is the kill-switch: "disabled" (dev/test
     # default + revert target, no foreign call) | "fashn" (alpha real provider, fashn.ai —
@@ -175,6 +180,15 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be >= 32 chars in prod (openssl rand -hex 32).")
             if self.sms_dev_mode:
                 raise ValueError("SMS_DEV_MODE must be false in production (it leaks auth codes).")
+            # B-55: the geo-obfuscation secret guards users' real pickup points — a leaked/default
+            # secret lets the public circle be reversed to the home address (physical-safety risk).
+            if (
+                self.item_geo_secret == _DEFAULT_ITEM_GEO_SECRET
+                or len(self.item_geo_secret) < 32
+            ):
+                raise ValueError(
+                    "ITEM_GEO_SECRET must be set in prod (>= 32 chars, not the dev default)."
+                )
             # Neuromoderation prod-guards (D-29, license-engineer checklist).
             if self.neuro_provider != "stub":
                 if not self.neuro_api_key or not self.neuro_endpoint:

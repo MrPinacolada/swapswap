@@ -33,6 +33,12 @@ export interface Item {
   // B-53: resubmit attempts the owner still has.
   resubmits_left: number | null;
   district: string | null;
+  // B-55: Airbnb-style location. The true lat/lon is NEVER sent by the backend — only the
+  // obfuscated circle (approx_* filled iff has_precise_location; center is shifted off the truth).
+  has_precise_location: boolean;
+  approx_lat: number | null;
+  approx_lon: number | null;
+  approx_radius_m: number | null;
   created_at: string;
 }
 

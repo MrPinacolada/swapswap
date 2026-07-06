@@ -22,6 +22,7 @@ import { ApiClientError } from '../../api/client';
 import { grantTryOnConsent, runTryOn } from '../../api/tryon';
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
+import { MAPS_ENABLED } from '../../lib/maps';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -29,6 +30,13 @@ import type { FavoriteItem } from '../../types/favorite';
 import { SegmentBar } from '../feed/SegmentBar';
 import { Button } from '../ui/Button';
 import { Img, prefetchImages } from '../ui/Img';
+
+// B-55: lazy — PickupZoneMap statically imports react-native-yamap-plus, whose barrel crashes Expo
+// Go on import. Require it only when maps are enabled (dev-client + key); null in Expo Go.
+const PickupZoneMap: typeof import('./PickupZoneMap').PickupZoneMap | null = MAPS_ENABLED
+  ? // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('./PickupZoneMap').PickupZoneMap
+  : null;
 
 export interface FavoriteDetailHandle {
   open: (item: FavoriteItem) => void;
@@ -243,6 +251,20 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                   <Text style={styles.chipText}>{item.category_name}</Text>
                 </View>
               </View>
+
+              {/* B-55: obfuscated pickup zone («примерно здесь»). Only when the giver dropped a pin
+                  AND the native map is available (a dev-client/EAS build with the MapKit key). The
+                  circle centre is the server-shifted point — never the true address. */}
+              {PickupZoneMap &&
+              item.has_precise_location &&
+              item.approx_lat != null &&
+              item.approx_lon != null ? (
+                <PickupZoneMap
+                  approxLat={item.approx_lat}
+                  approxLon={item.approx_lon}
+                  radiusM={item.approx_radius_m ?? 400}
+                />
+              ) : null}
 
               {/* Try-on (available items only — it supports the decision to claim) */}
               {available ? <TryOnRegion

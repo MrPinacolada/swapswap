@@ -19,7 +19,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -149,6 +149,25 @@ async def cleanup_swipe_lefts(sm: async_sessionmaker[AsyncSession], *, days: int
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_precise_geo(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    """B-55: null the private pickup point (and clear geo_pinned) N days after an item goes
+    terminal — the true home address must not linger past its purpose (legal gate, same clock as
+    photo-purge D-32). A cheap column update, no batching needed."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        result = await session.execute(
+            update(Item)
+            .where(
+                Item.geo_pinned.is_(True),
+                Item.status.in_(_ITEM_TERMINAL),
+                Item.terminal_at.is_not(None),
+                Item.terminal_at < cutoff,
+            )
+            .values(lat=None, lon=None, geo_pinned=False)
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
 async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
     """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts."""
     _ = ctx
@@ -158,11 +177,14 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         SessionFactory, storage, days=settings.photo_purge_days,
         batch=settings.photo_purge_batch_size,
     )
+    geo = await purge_precise_geo(SessionFactory, days=settings.photo_purge_days)
     chats = await purge_chats(
         SessionFactory, days=settings.chat_purge_days, batch=settings.retention_batch_size
     )
     phones = await pseudonymize_phones(SessionFactory, settings=settings)
     swipes = await cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days)
-    result = {"photos": photos, "chats": chats, "phones": phones, "swipe_lefts": swipes}
+    result = {
+        "photos": photos, "geo": geo, "chats": chats, "phones": phones, "swipe_lefts": swipes
+    }
     _log.info("retention pass: %s", result)
     return result

@@ -37,6 +37,11 @@ class FavoriteItemView:
     condition: ItemCondition | None
     category_name: str
     item_district: str | None
+    # B-55: raw pin, kept in-process ONLY so the router can compute the obfuscated circle. Never
+    # serialized (the router turns geo_pinned + lat/lon into approx_* and drops the truth).
+    geo_pinned: bool
+    lat: float | None
+    lon: float | None
     state: str  # available | pending | reserved | gone | mine
 
 
@@ -98,6 +103,9 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 condition=item.condition,
                 category_name=category_name,
                 item_district=item.district,
+                geo_pinned=item.geo_pinned,
+                lat=item.lat,
+                lon=item.lon,
                 state=state,
             )
         )

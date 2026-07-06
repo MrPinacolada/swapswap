@@ -4,6 +4,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
 import { ApiClientError } from '../../api/client';
 import { getIncomingRequests, getMyDeals, requestItem } from '../../api/deals';
@@ -257,13 +258,36 @@ export function FavoritesScreen() {
     <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={color.primary} />
   );
 
+  // B-48: horizontal swipe anywhere on the screen switches segments (in addition to tapping the
+  // tab). activeOffsetX → only a clearly-HORIZONTAL drag claims the gesture; failOffsetY → a
+  // vertical drag yields to the list scroll / pull-to-refresh, so it never fights the FlatList.
+  // runOnJS lets onEnd call the store setter directly. A switch needs a real fling (distance OR
+  // speed); no-op past the edges. Depends on `tab` (recreates on change — only onEnd is used).
+  const swipeTabs = useMemo(() => {
+    const order = ['saved', 'deals', 'missed'] as const;
+    const step = (dir: 1 | -1) => {
+      const next = order[order.indexOf(tab) + dir];
+      if (next) setTab(next);
+    };
+    return Gesture.Pan()
+      .activeOffsetX([-20, 20])
+      .failOffsetY([-15, 15])
+      .runOnJS(true)
+      .onEnd((e) => {
+        if (e.translationX <= -40 || e.velocityX <= -500) step(1); // left → next
+        else if (e.translationX >= 40 || e.velocityX >= 500) step(-1); // right → prev
+      });
+  }, [tab, setTab]);
+
   return (
     <Screen title="Избранное">
-      <View style={styles.segmentWrap}>
-        <Segmented options={segments} value={tab} onChange={setTab} />
-      </View>
+      <GestureDetector gesture={swipeTabs}>
+        <View style={styles.body}>
+          <View style={styles.segmentWrap}>
+            <Segmented options={segments} value={tab} onChange={setTab} />
+          </View>
 
-      {tab === 'saved' ? (
+          {tab === 'saved' ? (
         items === null ? (
           <Loading />
         ) : items.length === 0 ? (
@@ -313,6 +337,8 @@ export function FavoritesScreen() {
           refreshControl={refreshControl}
         />
       )}
+        </View>
+      </GestureDetector>
 
       <PushPrePrompt ref={pushPromptRef} onAllow={onAllowPush} onNotNow={onNotNowPush} />
       <FavoriteDetailSheet ref={detailRef} onRequest={onRequest} onRemove={onRemove} />
@@ -330,6 +356,9 @@ function Loading() {
 }
 
 const styles = StyleSheet.create({
+  // B-48: fills the Screen content area so the swipe gesture covers the whole screen and the
+  // FlatList still gets its bounded height (same flex context it had directly under Screen).
+  body: { flex: 1 },
   segmentWrap: { paddingHorizontal: space.gutter, paddingBottom: 12 },
   list: { padding: space.gutter, paddingTop: 4, gap: 12 },
   // B-37: thin sentence-case label between active and finished deals (not a full section header).

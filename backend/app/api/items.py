@@ -28,7 +28,7 @@ from app.models.user import User
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemRead
 from app.services import deal_service, item_service, push_service
-from app.services.geo import distance_bucket, feed_districts
+from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.moderation import sanitize_item_label
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
@@ -51,12 +51,24 @@ def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
         labels = (meta.get("multiple_items") or {}).get("labels")
         if isinstance(labels, list):
             clarify = [label for label in labels if isinstance(label, str)]
+    # B-55: precise lat/lon NEVER serialized — only the obfuscated circle, and only for a real
+    # pin. (ItemRead has no lat/lon fields at all; this is the single place a circle is exposed.)
+    approx_lat = approx_lon = None
+    approx_radius = None
+    if item.geo_pinned and item.lat is not None and item.lon is not None:
+        approx_lat, approx_lon, approx_radius = obfuscate_point(
+            _settings.item_geo_secret, item.id, item.lat, item.lon
+        )
     return ItemRead.model_validate(item).model_copy(
         update={
             "photos": [storage.url(k) for k in item.photos],
             "rejected_reason_code": meta.get("reason_code"),
             "clarify_options": clarify,
             "resubmits_left": max(0, _settings.item_max_resubmits - item.resubmit_count),
+            "has_precise_location": item.geo_pinned,
+            "approx_lat": approx_lat,
+            "approx_lon": approx_lon,
+            "approx_radius_m": approx_radius,
         }
     )
 
@@ -110,6 +122,34 @@ def _require_trans_border_consent(user: User) -> None:
         )
 
 
+def _validate_pin(
+    user: User, pin_lat: float | None, pin_lon: float | None
+) -> tuple[float, float] | None:
+    """B-55: an optional precise pickup pin. None → no pin (coords inherit from owner). Rules:
+    both coords or neither; the point is PD (Цель 2б) → needs geo consent; and — reopening the
+    Sprint-2 geo-tamper finding as a NARROW validated slit — the pin must resolve to the user's OWN
+    city (no seeding another city's feed). The true point is stored privately; only its obfuscated
+    circle is ever exposed."""
+    if pin_lat is None and pin_lon is None:
+        return None
+    if pin_lat is None or pin_lon is None:
+        raise AppError("geo_pin_incomplete", "Нужны обе координаты точки.", 422)
+    if not (-90 <= pin_lat <= 90 and -180 <= pin_lon <= 180):
+        raise AppError("invalid_geo", "Некорректные координаты.", 422)
+    if not user.geo_consent:
+        raise AppError(
+            "geo_consent_required",
+            "Чтобы отметить место на карте, нужно согласие на обработку геолокации.",
+            422,
+        )
+    home = user.district or user.city
+    if home is None or resolve_city(pin_lat, pin_lon) != home:
+        raise AppError(
+            "geo_pin_out_of_city", "Точку можно поставить только в своём городе.", 422
+        )
+    return pin_lat, pin_lon
+
+
 @router.post("", response_model=ItemRead, status_code=201)
 async def create_item(
     user: CurrentUser,
@@ -123,13 +163,16 @@ async def create_item(
     declared_condition: Annotated[ItemCondition, Form()],
     description: Annotated[str | None, Form()] = None,
     condition_note: Annotated[str | None, Form()] = None,
+    pin_lat: Annotated[float | None, Form()] = None,
+    pin_lon: Annotated[float | None, Form()] = None,
 ) -> ItemRead:
     _require_trans_border_consent(user)
     # B-53 cost-guard: the moderation ladder spends up to ~6 vision calls per pass — cap the
     # per-user daily create+resubmit volume (wallet-DoS brake, generous for real declutterers).
     await enforce_upload_quota(redis, _settings, user_id=user.id)
-    # Geo is derived from the owner's verified location, never client-supplied (geo-tamper
-    # finding, Sprint 2): pass None → item_service falls back to owner.district / lat / lon.
+    # B-55: an OPTIONAL precise pickup pin (validated in-city, consent-gated). Without it, geo is
+    # derived from the owner's verified location, never client-supplied (Sprint-2 geo-tamper).
+    pin = _validate_pin(user, pin_lat, pin_lon)
     raws = await _read_photos(photos)
     item = await item_service.create_item(
         session,
@@ -141,8 +184,9 @@ async def create_item(
         condition_note=_validate_condition_note(condition_note),
         photos_raw=raws,
         district=None,
-        lat=None,
-        lon=None,
+        lat=pin[0] if pin else None,
+        lon=pin[1] if pin else None,
+        geo_pinned=pin is not None,
         storage=storage,
         max_dim=_settings.image_max_dimension,
     )

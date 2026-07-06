@@ -1,24 +1,47 @@
+import { Ionicons } from '@expo/vector-icons';
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { createItem } from '../../api/items';
 import type { PhotoFile } from '../../api/items';
+import { updateDistrict } from '../../api/users';
+import { GeoPicker } from '../../components/feed/GeoPicker';
+// Type-only import (erased at runtime → does NOT load the map module). The component itself is
+// required lazily below so Expo Go never imports react-native-yamap-plus (which crashes on import).
+import type { PickupPoint } from '../../components/upload/PickupLocationPicker';
 import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
 import { Screen } from '../../components/ui/Screen';
+import { cityCenter, resolveCity } from '../../lib/cityCenters';
 import { conditionOptions } from '../../lib/itemText';
+import { MAPS_ENABLED } from '../../lib/maps';
 import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
+import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
 import type { Category } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
 
+// B-55: lazy — PickupLocationPicker statically imports react-native-yamap-plus, whose barrel
+// crashes Expo Go on import. Require it only when maps are enabled (dev-client + key); null in Expo
+// Go, where the «Место передачи» row is hidden anyway.
+const PickupLocationPicker: typeof import('../../components/upload/PickupLocationPicker').PickupLocationPicker | null =
+  MAPS_ENABLED
+    ? // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('../../components/upload/PickupLocationPicker').PickupLocationPicker
+    : null;
+
 export function UploadItemScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  // B-55: anchor the pickup map on the user's own city (not a hardcoded Moscow) when no pin is set.
+  const district = useProfile((s) => s.district);
+  const setDistrict = useProfile((s) => s.setDistrict);
+  const geoRef = useRef<BottomSheetModal>(null);
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
   const [title, setTitle] = useState('');
   const [cats, setCats] = useState<Category[]>([]);
@@ -26,6 +49,9 @@ export function UploadItemScreen() {
   // B-05: user-declared condition (no default — forces a deliberate choice, UX-1) + optional note.
   const [condition, setCondition] = useState<ItemCondition | null>(null);
   const [note, setNote] = useState('');
+  // B-55: optional precise pickup point + the full-screen map picker's visibility.
+  const [pin, setPin] = useState<PickupPoint | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [doneTitle, setDoneTitle] = useState<string | null>(null);
 
@@ -38,6 +64,7 @@ export function UploadItemScreen() {
     setCatId(null);
     setCondition(null);
     setNote('');
+    setPin(null);
   };
 
   useEffect(() => {
@@ -63,7 +90,9 @@ export function UploadItemScreen() {
     }
   };
 
-  const submit = async () => {
+  // The actual publish. Callable straight from «Отдать даром» (user already has a city) or right
+  // after the city sheet resolves one. The form is validated by `ready` before either path fires.
+  const publish = async () => {
     if (catId == null || condition == null) return;
     setBusy(true);
     try {
@@ -73,6 +102,8 @@ export function UploadItemScreen() {
         declaredCondition: condition,
         conditionNote: note.trim() || undefined,
         photos,
+        pinLat: pin?.lat,
+        pinLon: pin?.lon,
       });
       setDoneTitle(item.title);
     } catch (e) {
@@ -83,12 +114,42 @@ export function UploadItemScreen() {
           'Нужно согласие на проверку фото',
           'Фото вещей проверяет автоматический сервис модерации, и данные могут обрабатываться за рубежом. Включи это согласие в настройках профиля, чтобы публиковать вещи.',
         );
+      } else if (e instanceof ApiClientError && e.code === 'geo_consent_required') {
+        // The pin is optional — drop it and let the user publish with a city-level location instead.
+        setPin(null);
+        Alert.alert(
+          'Нужно согласие на геолокацию',
+          'Чтобы отметить место на карте, включи согласие на геолокацию в настройках. Пока опубликуем вещь без точки — она привяжется к твоему городу.',
+        );
       } else {
         Alert.alert('Не получилось загрузить', e instanceof Error ? e.message : 'Попробуй ещё раз.');
       }
     } finally {
       setBusy(false);
     }
+  };
+
+  // B-55 (owner-directed): giving needs a city — the item inherits it, and without one it lands in
+  // no feed. If the user has no city yet: derive it from the map pin they dropped (its city becomes
+  // theirs), else open the city sheet and publish once they pick. The feed gates on a city too.
+  const submit = async () => {
+    if (catId == null || condition == null) return;
+    if (district == null) {
+      const derived = pin ? resolveCity(pin.lat, pin.lon) : null;
+      if (derived != null) {
+        try {
+          await updateDistrict(derived);
+          setDistrict(derived);
+        } catch {
+          geoRef.current?.present();
+          return;
+        }
+      } else {
+        geoRef.current?.present(); // no city + no usable pin → pick one, then publish
+        return;
+      }
+    }
+    await publish();
   };
 
   if (doneTitle) {
@@ -212,12 +273,73 @@ export function UploadItemScreen() {
           ))}
         </View>
 
+        {/* B-55: optional pickup point. Hidden until the Yandex MapKit key is configured (Expo Go
+            has no native map). Label is «Место передачи», never «адрес» — we never show an address. */}
+        {MAPS_ENABLED ? (
+          <>
+            <Text style={styles.label}>Место передачи</Text>
+            <Pressable
+              style={styles.geoRow}
+              onPress={() => setPickerOpen(true)}
+              accessibilityRole="button"
+            >
+              <View style={styles.geoIcon}>
+                <Ionicons
+                  name={pin ? 'location' : 'location-outline'}
+                  size={20}
+                  color={color.giveDeep}
+                />
+              </View>
+              <View style={styles.geoLabel}>
+                <Text style={styles.geoTitle}>{pin ? 'Место отмечено' : 'Указать на карте'}</Text>
+                <Text style={styles.geoSub}>
+                  {pin
+                    ? 'Другие увидят примерную зону, не адрес'
+                    : 'По желанию · покажем район, не точку'}
+                </Text>
+              </View>
+              {pin ? (
+                <Pressable
+                  onPress={() => setPin(null)}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Убрать место передачи"
+                >
+                  <Ionicons name="close-circle" size={24} color={color.muted} />
+                </Pressable>
+              ) : (
+                <Ionicons name="chevron-forward" size={20} color={color.muted} />
+              )}
+            </Pressable>
+          </>
+        ) : null}
+
         <Text style={styles.framing}>
           Категорию и баллы посчитает приложение по фото — оно же перепроверит состояние. Обычно
           меньше минуты.
         </Text>
         <Button label="Отдать даром" onPress={submit} disabled={!ready} loading={busy} />
       </ScrollView>
+      {PickupLocationPicker ? (
+        <PickupLocationPicker
+          visible={pickerOpen}
+          initial={pin ?? cityCenter(district)}
+          onCancel={() => setPickerOpen(false)}
+          onConfirm={(p) => {
+            setPin(p);
+            setPickerOpen(false);
+          }}
+        />
+      ) : null}
+      {/* B-55: shown only when a city-less user hits «Отдать даром» without a pin. GeoPicker persists
+          the choice (updateDistrict) itself; we mirror it locally and publish immediately after. */}
+      <GeoPicker
+        ref={geoRef}
+        onPicked={(c) => {
+          setDistrict(c);
+          void publish();
+        }}
+      />
     </Screen>
   );
 }
@@ -305,6 +427,28 @@ const styles = StyleSheet.create({
   condTitleOn: { color: color.accentDeep },
   condHint: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1, lineHeight: 17 },
   cats: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  // B-55 pickup row — give-green side (part of the «отдаю» flow), mirrors the tap-through row idiom.
+  geoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 56,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    backgroundColor: color.giveTint,
+  },
+  geoIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.surface,
+  },
+  geoLabel: { flex: 1, gap: 2 },
+  geoTitle: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
+  geoSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   framing: { fontSize: 14, fontFamily: font.regular, color: color.muted, lineHeight: 20, marginTop: 2 },
   confirm: { padding: space.gutter, gap: 12, alignItems: 'flex-start' },
   confirmTitle: { fontSize: 20, fontFamily: font.bold, color: color.ink },

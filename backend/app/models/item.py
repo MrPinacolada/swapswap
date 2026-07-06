@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Enum,
     Float,
@@ -72,10 +73,19 @@ class Item(Base, IdCreatedMixin):
     # (photo-purge clock, cleared on resubmit back to a non-terminal status).
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     terminal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Geo (D-03): feed is filtered by district (current + 1 neighbor).
+    # Geo (D-03): feed is filtered by district (current + 1 neighbor / city, B-46).
     district: Mapped[str | None] = mapped_column(String(120), index=True)
+    # ⚠️ PRIVATE — the true pickup point. NEVER serialize lat/lon into any Read schema or
+    # public response (B-55 gate): others only see the obfuscated circle (geo.obfuscate_point).
+    # geo_pinned=false → coarse owner-inherited coords (legacy); true → a precise map pin
+    # (152-ФЗ Цель 2б), purged N days after terminal (D-32).
     lat: Mapped[float | None] = mapped_column(Float)
     lon: Mapped[float | None] = mapped_column(Float)
+    # B-55: true when lat/lon is a user-set precise pin (vs coarse inherited) → the obfuscated
+    # circle is shown for this item; also the audit flag for security review of geo submissions.
+    geo_pinned: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     moderation_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     __table_args__ = (

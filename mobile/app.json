@@ -23,7 +23,9 @@
     "android": {
       "package": "ru.swap.app",
       "permissions": [
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#f4ebef",
@@ -45,7 +47,29 @@
         {
           "hidden": true
         }
-      ]
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "SWAP по геолокации покажет вещи в твоём городе. Точный адрес мы не храним и не показываем."
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
+      [
+        "react-native-yamap-plus",
+        {
+          "android_useYandexMapKitLite": false,
+          "ios_useYandexMapKitLite": false
+        }
+      ],
+      "./plugins/withDisableMainThreadChecker.js"
     ],
     "extra": {
       "_buildNotes": {

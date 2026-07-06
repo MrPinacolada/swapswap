@@ -12,4 +12,10 @@ export interface FavoriteItem {
   category_name: string;
   distance_bucket: 'own' | 'neighbor';
   state: FavoriteState;
+  // B-55: obfuscated pickup zone («примерно здесь»). Filled iff has_precise_location; the true
+  // point is never sent — the circle's centre is shifted off it server-side.
+  has_precise_location: boolean;
+  approx_lat: number | null;
+  approx_lon: number | null;
+  approx_radius_m: number | null;
 }

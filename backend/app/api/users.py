@@ -15,7 +15,7 @@ from app.models.user import User
 from app.schemas.user import ConsentIn, TryOnConsentIn, UserRead, UserUpdate
 from app.services import account_service, auth_service, legal_service, rating_service
 from app.services.auth_service import ConsentCapture
-from app.services.geo import SUPPORTED_CITIES
+from app.services.geo import SUPPORTED_CITIES, resolve_city
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
 
@@ -108,6 +108,14 @@ async def update_me(
             user.lat = body.lat
         if "lon" in fields:
             user.lon = body.lon
+        # B-46: a granted GPS point auto-resolves the feed city (no external geocoder). If the
+        # point is outside our launch geography, `district` is left untouched — the client sees an
+        # unchanged (or null) city and falls back to the manual picker (D-17).
+        if user.lat is not None and user.lon is not None:
+            resolved = resolve_city(user.lat, user.lon)
+            if resolved is not None:
+                user.city = resolved
+                user.district = resolved
 
     if "name" in fields:
         cleaned_name = (body.name or "").strip()

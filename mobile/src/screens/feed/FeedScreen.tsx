@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -7,6 +8,7 @@ import { getCategories } from '../../api/categories';
 import { removeFavorite } from '../../api/favorites';
 import { getFeed } from '../../api/items';
 import { reclaimMissed, swipeLeft, swipeRight } from '../../api/swipes';
+import { updateLocation } from '../../api/users';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
 import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
@@ -94,12 +96,28 @@ export function FeedScreen() {
     prePromptRef.current?.present();
   }, [profileLoaded, district]);
 
-  // Where expo-location's requestForegroundPermissionsAsync() will go once it's a dependency.
-  // Until then, hand the user the manual district picker so the flow still completes (D-17).
-  const onAllowGeo = useCallback(() => {
+  // B-46: OS geolocation → coordinates → backend resolves the feed city (no external geocoder).
+  // Any failure (permission denied, no 152-ФЗ geo consent → 422, point outside our cities, network)
+  // falls back to the manual city picker so the flow always completes (D-17).
+  const onAllowGeo = useCallback(async () => {
     prePromptRef.current?.dismiss();
-    geoRef.current?.present();
-  }, []);
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        geoRef.current?.present();
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const user = await updateLocation(pos.coords.latitude, pos.coords.longitude);
+      if (user.district) {
+        setDistrict(user.district); // resolved city → feed reloads off the district change
+      } else {
+        geoRef.current?.present(); // GPS outside launch geography → pick a city by hand
+      }
+    } catch {
+      geoRef.current?.present();
+    }
+  }, [setDistrict]);
 
   const onPickManually = useCallback(() => {
     prePromptRef.current?.dismiss();

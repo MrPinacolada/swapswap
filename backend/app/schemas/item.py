@@ -34,6 +34,12 @@ class ItemRead(BaseModel):
     clarify_options: list[str] = []
     # B-53: attempts the owner still has (item_max_resubmits − resubmit_count).
     resubmits_left: int | None = None
+    # B-55: Airbnb-style location. The true lat/lon is NEVER serialized — only the obfuscated
+    # circle (approx_* filled iff has_precise_location). Stable per item (not per request).
+    has_precise_location: bool = False
+    approx_lat: float | None = None
+    approx_lon: float | None = None
+    approx_radius_m: int | None = None
     district: str | None
     created_at: datetime
 
