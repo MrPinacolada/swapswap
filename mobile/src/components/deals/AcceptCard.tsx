@@ -5,7 +5,7 @@ import {
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -31,6 +31,8 @@ interface Props {
   /** Called after accept/decline resolves so the host can refresh the deals list (the giver's
    * row flips REQUESTED → AGREED / disappears; no WS event reaches the giver for their own action). */
   onResolved?: () => void;
+  /** #41: tap the requester's profile row → open their public profile («что ещё отдаёт»). */
+  onOpenProfile?: (userId: number) => void;
 }
 
 /** Accept-gate sheet (D-18 / D-39). Presented IMPERATIVELY from the «Хотят забрать» row tap —
@@ -39,7 +41,7 @@ interface Props {
  * trust-profile and accepts (HOLD + reserve) or declines; dismissable (swipe / tap-out) = postpone
  * (the request stays in «Сделки» as a re-openable row, D-39). */
 export const AcceptCard = forwardRef<AcceptCardHandle, Props>(function AcceptCard(
-  { onResolved },
+  { onResolved, onOpenProfile },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -118,7 +120,17 @@ export const AcceptCard = forwardRef<AcceptCardHandle, Props>(function AcceptCar
             <Text style={styles.title} numberOfLines={2}>
               {req.item_title}
             </Text>
-            <View style={styles.profile}>
+            <Pressable
+              style={styles.profile}
+              onPress={() => {
+                if (r && onOpenProfile) {
+                  sheet.current?.dismiss();
+                  onOpenProfile(r.id);
+                }
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Открыть профиль — что ещё отдаёт"
+            >
               {r?.avatar_url ? (
                 <Img uri={r.avatar_url} style={styles.avatar} recyclingKey={String(r.id)} />
               ) : (
@@ -130,7 +142,8 @@ export const AcceptCard = forwardRef<AcceptCardHandle, Props>(function AcceptCar
                 <Text style={styles.name}>{r?.name ?? 'Без имени'}</Text>
                 <Text style={styles.rating}>{trust}</Text>
               </View>
-            </View>
+              {onOpenProfile ? <Text style={styles.chevron}>›</Text> : null}
+            </Pressable>
             <Text style={styles.hint}>
               Прими, пока вещь ждёт — {requestCountdownLabel(req.created_at)}. Если что-то не так,
               можно отклонить без последствий или закрыть и решить позже.
@@ -167,6 +180,7 @@ const styles = StyleSheet.create({
   profileText: { flex: 1, gap: 2 },
   name: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   rating: { fontFamily: font.medium, fontSize: 14, color: color.muted },
+  chevron: { fontFamily: font.regular, fontSize: 26, lineHeight: 28, color: color.muted },
   hint: { fontFamily: font.regular, fontSize: 14, lineHeight: 21, color: color.muted },
   cta: { marginTop: 4 },
 });

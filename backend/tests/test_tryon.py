@@ -84,11 +84,11 @@ def _post_tryon(api: httpx.AsyncClient, uid: int, item_id: int) -> object:
 async def test_tryon_blocked_without_consent_403(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
 ) -> None:
-    uid = await _user(sm, "+79995550001")  # tryon_consent defaults False
+    uid = await _user(sm, "+79995550001")  # trans_border_consent defaults False (D-46 gate)
     item_id = await _active_item(sm, mem_storage, uid)
     r = await _post_tryon(api, uid, item_id)
     assert r.status_code == 403
-    assert r.json()["error"] == "tryon_consent_required"
+    assert r.json()["error"] == "trans_border_consent_required"
 
 
 async def test_me_exposes_tryon_consent_default_false(
@@ -123,7 +123,7 @@ async def test_grant_tryon_consent_flips_gate_and_writes_audit(
 async def test_tryon_succeeds_and_deletes_body_photo(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
 ) -> None:
-    uid = await _user(sm, "+79995550004", tryon_consent=True)
+    uid = await _user(sm, "+79995550004", trans_border_consent=True)
     item_id = await _active_item(sm, mem_storage, uid)
     r = await _post_tryon(api, uid, item_id)
     assert r.status_code == 200
@@ -138,7 +138,7 @@ async def test_tryon_succeeds_and_deletes_body_photo(
 async def test_tryon_item_must_be_active_404(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
 ) -> None:
-    uid = await _user(sm, "+79995550005", tryon_consent=True)
+    uid = await _user(sm, "+79995550005", trans_border_consent=True)
     item_id = await _active_item(sm, mem_storage, uid, status=ItemStatus.RESERVED)
     r = await _post_tryon(api, uid, item_id)
     assert r.status_code == 404 and r.json()["error"] == "item_unavailable"
@@ -151,7 +151,7 @@ async def test_tryon_quota_exhausts_then_429(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(get_settings(), "tryon_max_per_user_per_day", 2)
-    uid = await _user(sm, "+79995550006", tryon_consent=True)
+    uid = await _user(sm, "+79995550006", trans_border_consent=True)
     item_id = await _active_item(sm, mem_storage, uid)
     assert (await _post_tryon(api, uid, item_id)).status_code == 200
     second = await _post_tryon(api, uid, item_id)

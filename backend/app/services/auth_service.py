@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
+from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services import analytics
@@ -158,6 +159,15 @@ async def submit_consent(
                 geo_consent=capture.geo_pd,
             )
         )
+        if not capture.geo_pd:
+            # M1 (security-audit / D-43 promise «при отзыве геосогласия точка удаляется»): a geo
+            # consent withdrawal purges the private pickup point on the user's still-pinned items,
+            # so the obfuscated circle stops being emitted at once (retention covers terminal ones).
+            await session.execute(
+                update(Item)
+                .where(Item.owner_id == user_id, Item.geo_pinned.is_(True))
+                .values(lat=None, lon=None, geo_pinned=False)
+            )
         analytics.emit(
             session,
             "consent_granted",

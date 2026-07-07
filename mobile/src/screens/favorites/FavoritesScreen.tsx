@@ -342,7 +342,11 @@ export function FavoritesScreen() {
 
       <PushPrePrompt ref={pushPromptRef} onAllow={onAllowPush} onNotNow={onNotNowPush} />
       <FavoriteDetailSheet ref={detailRef} onRequest={onRequest} onRemove={onRemove} />
-      <AcceptCard ref={acceptRef} onResolved={loadDeals} />
+      <AcceptCard
+        ref={acceptRef}
+        onResolved={loadDeals}
+        onOpenProfile={(userId) => nav.navigate('PublicProfile', { userId })}
+      />
     </Screen>
   );
 }

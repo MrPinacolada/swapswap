@@ -2,10 +2,12 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FlatList, StyleSheet, View } from 'react-native';
+import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 
+import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { deleteItem, getMyItems, resubmitItem } from '../../api/items';
+import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { MyItemCard } from '../../components/items/MyItemCard';
 import { MyItemSkeleton } from '../../components/items/MyItemSkeleton';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
@@ -15,7 +17,8 @@ import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { useDeals } from '../../store/deals';
 import { useToast } from '../../store/toast';
-import { space } from '../../theme';
+import { color, space } from '../../theme';
+import type { Category, CategoryCatalog } from '../../types/category';
 import type { Item } from '../../types/item';
 
 export function MyItemsScreen() {
@@ -29,6 +32,13 @@ export function MyItemsScreen() {
   const showToast = useToast((s) => s.show);
   const confirmRef = useRef<BottomSheetModal>(null);
   const pendingDelete = useRef<Item | null>(null);
+  // D-44: category catalog (for the picker + resolving the suggested-group label), the open picker
+  // target, and the per-item pending pick (select-then-commit — the CTA on the card sends it).
+  const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
+  const [catPicker, setCatPicker] = useState<{ item: Item; group: string | null } | null>(null);
+  const [pickedCat, setPickedCat] = useState<Record<number, Category>>({});
+
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(() => {
     getMyItems()
@@ -36,6 +46,24 @@ export function MyItemsScreen() {
       .catch(() => setItems([]));
   }, []);
   useEffect(load, [load]);
+
+  // #25: pull-to-refresh — statuses change out-of-band (moderation verdict, a deal progressing),
+  // so a manual pull is the expected reassurance gesture. Keeps the prior list on a transient fail.
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      setItems(await getMyItems());
+    } catch {
+      // keep the current list — a failed refresh shouldn't blank the screen
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+  useEffect(() => {
+    getCategories()
+      .then(setCatalog)
+      .catch(() => undefined);
+  }, []);
   // Refresh on focus (statuses change as deals progress).
   useFocusEffect(load);
 
@@ -83,6 +111,42 @@ export function MyItemsScreen() {
     [showToast, load],
   );
 
+  // D-44: category-mismatch recovery. «Сменить категорию» opens the shared picker (pre-scrolled to
+  // the moderator-suggested group); a pick stages a pending category; the card's CTA commits it.
+  const onOpenCategoryPicker = useCallback((item: Item) => {
+    setCatPicker({ item, group: item.suggested_group });
+  }, []);
+
+  const onCommitCategory = useCallback(
+    async (item: Item) => {
+      const cat = pickedCat[item.id];
+      if (!cat) return;
+      setBusyItemId(item.id);
+      try {
+        await resubmitItem(item.id, { categoryId: cat.id });
+        setPickedCat((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        showToast('Отправили на проверку. Обычно меньше минуты.');
+        load();
+      } catch (e) {
+        showToast(
+          e instanceof ApiClientError && e.message ? e.message : 'Не получилось. Попробуй ещё раз.',
+        );
+      } finally {
+        setBusyItemId(null);
+      }
+    },
+    [pickedCat, showToast, load],
+  );
+
+  const groupName = useCallback(
+    (key: string | null) => catalog?.groups.find((g) => g.key === key)?.name ?? null,
+    [catalog],
+  );
+
   // B-39: kebab «Удалить» → confirm sheet → delete (backend cascade-releases any live request).
   const onDelete = useCallback((item: Item) => {
     pendingDelete.current = item;
@@ -119,9 +183,23 @@ export function MyItemsScreen() {
         onClarify={onClarify}
         onDelete={onDelete}
         onOpenDeals={onOpenDeals}
+        onOpenCategoryPicker={onOpenCategoryPicker}
+        onCommitCategory={onCommitCategory}
+        pickedCategoryName={pickedCat[item.id]?.name ?? null}
+        suggestedGroupName={groupName(item.suggested_group)}
       />
     ),
-    [busyItemId, onResubmit, onClarify, onDelete, onOpenDeals],
+    [
+      busyItemId,
+      onResubmit,
+      onClarify,
+      onDelete,
+      onOpenDeals,
+      onOpenCategoryPicker,
+      onCommitCategory,
+      pickedCat,
+      groupName,
+    ],
   );
 
   return (
@@ -146,6 +224,9 @@ export function MyItemsScreen() {
           keyExtractor={(it) => String(it.id)}
           renderItem={renderItem}
           contentContainerStyle={styles.list}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={color.primary} />
+          }
         />
       )}
 
@@ -157,6 +238,17 @@ export function MyItemsScreen() {
         cancelLabel="Отмена"
         onConfirm={confirmDelete}
         busy={busy}
+      />
+
+      <CategoryPicker
+        visible={catPicker != null}
+        catalog={catalog}
+        selectedId={catPicker ? (pickedCat[catPicker.item.id]?.id ?? null) : null}
+        scrollToGroup={catPicker?.group ?? null}
+        onSelect={(c) => {
+          if (catPicker) setPickedCat((prev) => ({ ...prev, [catPicker.item.id]: c }));
+        }}
+        onClose={() => setCatPicker(null)}
       />
     </Screen>
   );

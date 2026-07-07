@@ -18,6 +18,8 @@ export type RootStackParamList = {
   // B-12: «Мои вещи» is a drill-in pushed from Профиль (with a ‹ back); «Загрузить» merged into the
   // «Отдать» tab itself (a normal tab, not a pushed screen), so it isn't a root route.
   MyItems: undefined;
+  // #41: another participant's public profile (opened from the accept-card / deal partner sheet).
+  PublicProfile: { userId: number };
 };
 
 /** Segments of the «Избранное» screen. B-35: the selected segment lives in the deals store so the

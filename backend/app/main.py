@@ -5,6 +5,8 @@ Routers are thin (CLAUDE.md §3); business logic lives in app/services.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -28,14 +30,27 @@ from app.api import ws as ws_api
 from app.core.config import get_settings
 from app.core.db import engine
 from app.core.errors import register_error_handlers
+from app.core.redis import redis
+from app.ws.manager import manager
 
 settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-    yield
-    await engine.dispose()
+    # Route WS delivery through the Valkey fanout so worker-originated events (item:moderated, deal
+    # timeouts) reach the socket held by THIS web process. run_fanout() subscribes for the lifetime
+    # of the app. (Tests use httpx.ASGITransport, which skips lifespan → send_to_user stays in
+    # process there, so the WS tests need no Valkey.)
+    manager.set_publisher(redis)
+    fanout = asyncio.create_task(manager.run_fanout(redis))
+    try:
+        yield
+    finally:
+        fanout.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await fanout
+        await engine.dispose()
 
 
 app = FastAPI(title="SWAP API", version="0.1.0", lifespan=lifespan)

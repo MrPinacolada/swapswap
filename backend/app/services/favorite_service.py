@@ -31,6 +31,7 @@ _LIVE_DEAL = (
 @dataclass(frozen=True)
 class FavoriteItemView:
     item_id: int
+    owner_id: int  # for the geo obfuscation key (owner+location, not item — anti-triangulation)
     title: str
     photo_keys: list[str]
     price_points: int
@@ -46,9 +47,24 @@ class FavoriteItemView:
 
 
 async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:
-    """Add to favorites. Idempotent (unique user+item) — re-adding is a no-op."""
-    if await session.scalar(select(Item.id).where(Item.id == item_id)) is None:
+    """Add to favorites. Idempotent (unique user+item) — re-adding is a no-op. VISIBILITY-GATED
+    (IDOR fix): only an item the user can ALREADY see may be favorited — ACTIVE (feed-public), their
+    own, or one they're a live-deal party to (receiver re-favouriting after requesting). Otherwise
+    sequential BigInteger ids could be enumerated to `POST /favorites/{id}` a stranger's PENDING/
+    REJECTED/cross-city item and read its content + pickup circle via GET /favorites."""
+    item = await session.get(Item, item_id)
+    if item is None:
         raise AppError("not_found", "Вещь не найдена.", 404)
+    if item.status != ItemStatus.ACTIVE and item.owner_id != user_id:
+        party = await session.scalar(
+            select(Deal.id).where(
+                Deal.item_id == item_id,
+                (Deal.receiver_id == user_id) | (Deal.giver_id == user_id),
+                Deal.status.in_(_LIVE_DEAL),
+            )
+        )
+        if party is None:
+            raise AppError("not_found", "Вещь не найдена.", 404)
     await session.execute(
         pg_insert(Favorite)
         .values(user_id=user_id, item_id=item_id)
@@ -97,6 +113,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
         views.append(
             FavoriteItemView(
                 item_id=item.id,
+                owner_id=item.owner_id,
                 title=item.title,
                 photo_keys=list(item.photos),
                 price_points=item.price_points or 0,

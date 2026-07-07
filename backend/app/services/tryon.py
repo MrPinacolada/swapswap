@@ -27,21 +27,25 @@ from app.core.errors import AppError
 
 _log = logging.getLogger("swap.tryon")
 
-# fashn garment categories. We map the wardrobe taxonomy (D-02) → fashn's coarse buckets; "auto"
-# lets the model infer when we're unsure (accessories/bags aren't wearable garments → also auto).
+# fashn garment categories. We map the D-44 type-GROUP → fashn's coarse buckets; "auto" lets the
+# model infer when we're unsure (footwear/accessories/bags aren't wearable garments → also auto).
 _FASHN_CATEGORY = {
-    "TOPS_BOTTOMS": "auto",
+    "TOPS": "tops",
+    "BOTTOMS": "bottoms",
     "DRESSES": "one-pieces",
     "OUTERWEAR": "tops",
-    "KIDSWEAR": "auto",
+    "SWIMWEAR": "auto",
+    "UNDERWEAR_HOME": "auto",
+    "KIDS": "auto",
     "FOOTWEAR": "auto",
     "ACCESSORIES": "auto",
     "BAGS": "auto",
 }
 
 
-def fashn_category(category_name: str | None) -> str:
-    return _FASHN_CATEGORY.get((category_name or "").upper(), "auto")
+def fashn_category(group_key: str | None) -> str:
+    """D-44: keyed on the item's type-GROUP (Category.group_key), not the atomic category."""
+    return _FASHN_CATEGORY.get((group_key or "").upper(), "auto")
 
 
 class TryOnError(AppError):

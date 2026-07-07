@@ -16,6 +16,11 @@ interface Props {
   onClarify: (item: Item, label: string) => void;
   onDelete: (item: Item) => void;
   onOpenDeals: () => void;
+  // D-44 category-mismatch recovery (select-then-commit: pick in the picker, then the CTA sends).
+  onOpenCategoryPicker?: (item: Item) => void;
+  onCommitCategory?: (item: Item) => void;
+  pickedCategoryName?: string | null; // parent's pending pick for this item
+  suggestedGroupName?: string | null; // RU label of the moderator-detected group
 }
 
 /**
@@ -28,7 +33,18 @@ interface Props {
  * (select-then-commit: a resubmit attempt is non-refundable, so no instant-send on tap) + a
  * «Другая вещь…» inline input fallback; photos stay untouched. Re-shoot remains a ghost link.
  */
-export function MyItemCard({ item, busy, onResubmit, onClarify, onDelete, onOpenDeals }: Props) {
+export function MyItemCard({
+  item,
+  busy,
+  onResubmit,
+  onClarify,
+  onDelete,
+  onOpenDeals,
+  onOpenCategoryPicker,
+  onCommitCategory,
+  pickedCategoryName,
+  suggestedGroupName,
+}: Props) {
   const chip = statusChip(item.status);
   const dimmed = item.status === 'HANDED_OVER';
   const showReveal = item.status === 'ACTIVE' && item.condition && item.price_points != null;
@@ -45,6 +61,9 @@ export function MyItemCard({ item, busy, onResubmit, onClarify, onDelete, onOpen
   const [manualText, setManualText] = useState('');
   const ambiguous =
     item.status === 'REJECTED' && item.rejected_reason_code === 'ambiguous_multiple';
+  // D-44: category-mismatch recovery — pick a new category (select-then-commit), photos untouched.
+  const mismatch =
+    item.status === 'REJECTED' && item.rejected_reason_code === 'category_mismatch';
   const chips = ambiguous ? item.clarify_options.slice(0, 3) : [];
   const outOfAttempts = (item.resubmits_left ?? 1) <= 0;
   const clarifyValue = manualOpen ? manualText.trim() : selected;
@@ -97,8 +116,45 @@ export function MyItemCard({ item, busy, onResubmit, onClarify, onDelete, onOpen
         </View>
       ) : null}
 
-      {/* B-53: clarify flow — pick the item you're giving, photos stay as they are. */}
-      {ambiguous && !outOfAttempts ? (
+      {/* D-44: category-mismatch recovery — pick a new category, photos stay as they are. */}
+      {mismatch && !outOfAttempts ? (
+        <View style={styles.clarify}>
+          <Text style={styles.clarifyLabel}>На что поменять?</Text>
+          {suggestedGroupName ? (
+            <Text style={styles.reassure}>Скорее всего это раздел «{suggestedGroupName}».</Text>
+          ) : null}
+          <Pressable
+            style={styles.catRow}
+            onPress={() => onOpenCategoryPicker?.(item)}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel="Выбрать категорию"
+          >
+            <Text
+              style={[styles.catRowText, !pickedCategoryName ? styles.catRowPlaceholder : null]}
+              numberOfLines={1}
+            >
+              {pickedCategoryName ?? 'Выбрать категорию'}
+            </Text>
+            <Ionicons name="chevron-forward" size={18} color={color.muted} />
+          </Pressable>
+          <Button
+            label="Сменить категорию и отправить"
+            onPress={() => onCommitCategory?.(item)}
+            disabled={!pickedCategoryName}
+            loading={busy}
+          />
+          {item.resubmits_left === 1 ? (
+            <Text style={styles.lastAttempt}>
+              Осталась одна попытка — проверь категорию перед отправкой.
+            </Text>
+          ) : null}
+          <Pressable onPress={() => onResubmit(item)} hitSlop={6} disabled={busy}>
+            <Text style={styles.ghost}>Или пересними фото</Text>
+          </Pressable>
+        </View>
+      ) : /* B-53: clarify flow — pick the item you're giving, photos stay as they are. */
+      ambiguous && !outOfAttempts ? (
         <View style={styles.clarify}>
           <Text style={styles.clarifyLabel}>Какую вещь отдаёшь?</Text>
           <View style={styles.chipRow}>
@@ -257,4 +313,18 @@ const styles = StyleSheet.create({
   },
   reassure: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   lastAttempt: { color: color.accentDeep, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
+  // D-44 category-mismatch field-row (opens the shared picker).
+  catRow: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  catRowText: { flex: 1, color: color.ink, fontFamily: font.medium, fontSize: 15 },
+  catRowPlaceholder: { color: color.muted, fontFamily: font.regular },
 });

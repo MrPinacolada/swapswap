@@ -1,7 +1,7 @@
-import * as Haptics from 'expo-haptics';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { haptics } from '../../lib/haptics';
 import { color, font, radius } from '../../theme';
 
 interface Props {
@@ -33,7 +33,7 @@ function Check() {
  */
 export function ConsentCheckbox({ checked, onToggle, label, sublabel, links, optional }: Props) {
   const toggle = () => {
-    void Haptics.selectionAsync();
+    haptics.tick();
     onToggle(!checked);
   };
 

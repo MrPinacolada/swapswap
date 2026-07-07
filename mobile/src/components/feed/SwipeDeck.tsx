@@ -1,7 +1,6 @@
 /* eslint-disable react-hooks/immutability -- Reanimated shared values (tx/ty) are mutated inside
    worklets by design; the React-Compiler immutability rule can't model the UI-thread mutation. */
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -9,14 +8,18 @@ import Animated, {
   interpolate,
   ReduceMotion,
   runOnJS,
+  type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
 
+import { haptics } from '../../lib/haptics';
+import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
+import { Button } from '../ui/Button';
 import { prefetchImages } from '../ui/Img';
 import { SwipeCard } from './SwipeCard';
 
@@ -32,10 +35,15 @@ interface Props {
   onUndo?: (item: FeedItem, dir: Direction) => void;
   /** Fired as the deck nears its end so the screen can append the next cursor page. */
   onNeedMore?: () => void;
+  /** #23: turns the end-of-deck dead-end into a demand→supply bridge — jumps to «Отдать». */
+  onGive?: () => void;
+  /** D-46: open try-on for a card's item (top-right corner tap on fit-groups). */
+  onTryOn?: (item: FeedItem) => void;
 }
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
+const TRYON_HIT = 62; // top-right corner (px) that opens try-on instead of stepping the photo (D-46)
 
 interface CardHandle {
   fling: (dir: Direction) => void;
@@ -50,15 +58,29 @@ interface CardHandle {
  * B-13: photo navigation is a TAP (left half = prev, right half = next), composed with the pan
  * via Gesture.Race — tap ≠ swipe, so it never competes with the «беру/мимо» decision drag.
  */
-const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped: (d: Direction) => void }>(
-  function Card({ item, active, onSwiped }, ref) {
+const Card = forwardRef<
+  CardHandle,
+  {
+    item: FeedItem;
+    active: boolean;
+    onSwiped: (d: Direction) => void;
+    /** Shared 0→1 drag intensity of the ACTIVE card — the back card reads it to breathe (#2). */
+    dragProgress: SharedValue<number>;
+    /** Set when this card is re-entering after an undo: it mounts off-screen and springs in (#3). */
+    returning?: Direction | null;
+    /** D-46: open try-on for this item (tap the card's top-right corner). Fit-groups only. */
+    onTryOn?: (item: FeedItem) => void;
+  }
+>(function Card({ item, active, onSwiped, dragProgress, returning, onTryOn }, ref) {
     const { width } = useWindowDimensions();
-    const tx = useSharedValue(0);
-    const ty = useSharedValue(0);
-    const cardW = useSharedValue(width);
-    const [photoIndex, setPhotoIndex] = useState(0);
     const offX = width * 1.4; // how far off-screen a committed card flies
     const threshold = width * 0.25;
+    // #3: an undone card mounts at the edge it flew to, then springs home — no teleport.
+    const tx = useSharedValue(returning ? (returning === 'take' ? offX : -offX) : 0);
+    const ty = useSharedValue(0);
+    const cardW = useSharedValue(width);
+    const crossed = useSharedValue(false); // #1 detent hysteresis: are we currently past the line?
+    const [photoIndex, setPhotoIndex] = useState(0);
     const photoCount = item.photos.length;
 
     const stepPhoto = useCallback(
@@ -68,9 +90,19 @@ const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped:
       [photoCount],
     );
 
+    // #1: the detent «ЩЁЛК» — a light notch the moment the drag enters the commit zone. The
+    // heavier «беру vs мимо» weight lands on release (onSwiped), not here.
+    const detent = useCallback(() => haptics.tick(), []);
+
+    // D-46: try-on offered only on fit-relevant groups; the tap lands in the card's top-right
+    // corner (handled in the tap gesture below) and opens the sheet over the deck.
+    const canTryOn = canTryOnGroup(item.group_key);
+    const openTryOn = useCallback(() => onTryOn?.(item), [onTryOn, item]);
+
     // Button path (✕/✓): set from JS, commit when the fling finishes.
     const fling = useCallback(
       (dir: Direction) => {
+        dragProgress.value = withTiming(1, { duration: FLING_MS, reduceMotion: ReduceMotion.System });
         tx.value = withTiming(
           dir === 'take' ? offX : -offX,
           { duration: FLING_MS, reduceMotion: ReduceMotion.System },
@@ -79,20 +111,43 @@ const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped:
           },
         );
       },
-      [tx, offX, onSwiped],
+      [tx, offX, onSwiped, dragProgress],
     );
     useImperativeHandle(ref, () => ({ fling }), [fling]);
 
+    // #3: replay the fly-in for a card handed back by undo — it was initialised off-screen above.
+    const didEnter = useRef(false);
+    useEffect(() => {
+      if (didEnter.current || !returning) return;
+      didEnter.current = true;
+      tx.value = withSpring(0, SPRING);
+    }, [returning, tx]);
+
     const pan = Gesture.Pan()
       .enabled(active)
+      .onBegin(() => {
+        crossed.value = false;
+      })
       .onUpdate((e) => {
         tx.value = e.translationX;
         ty.value = e.translationY;
+        // #2: feed the drag intensity to the deck so the card behind breathes up toward «its turn».
+        dragProgress.value = Math.min(Math.abs(e.translationX) / threshold, 1);
+        // #1: one detent the instant the drag crosses into the commit zone; hysteresis re-arms it
+        // only once you pull well back inside, so hovering on the line never machine-guns.
+        const past = Math.abs(e.translationX) > threshold;
+        if (past && !crossed.value) {
+          crossed.value = true;
+          runOnJS(detent)();
+        } else if (!past && crossed.value && Math.abs(e.translationX) < threshold * 0.72) {
+          crossed.value = false;
+        }
       })
       .onEnd((e) => {
         const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
         if (past) {
           const dir: Direction = e.translationX > 0 ? 'take' : 'skip';
+          dragProgress.value = withTiming(1, { duration: FLING_MS, reduceMotion: ReduceMotion.System });
           tx.value = withTiming(
             dir === 'take' ? offX : -offX,
             { duration: FLING_MS, reduceMotion: ReduceMotion.System },
@@ -101,33 +156,50 @@ const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped:
             },
           );
         } else {
+          crossed.value = false;
+          dragProgress.value = withSpring(0, SPRING);
           tx.value = withSpring(0, SPRING);
           ty.value = withSpring(0, SPRING);
         }
       });
 
-    // Tap-nav: left half → previous photo, right half → next (no wrap). Disabled for a single
-    // photo so a one-photo card behaves exactly as before. Race(pan, tap): a drag activates pan,
-    // a stationary tap activates tap — they never both win.
+    // Tap-nav: left half → previous photo, right half → next (no wrap). D-46: the top-right corner
+    // is a THIRD zone (checked first) that opens try-on — one tap handler, no second recognizer, so
+    // it never fights the pan or the photo-nav (per the ux gate). Race(pan, tap): a drag activates
+    // pan, a stationary tap activates tap — they never both win.
     const tap = Gesture.Tap()
-      .enabled(active && photoCount > 1)
+      .enabled(active && (photoCount > 1 || canTryOn))
       .maxDuration(250)
       .onEnd((e, success) => {
         if (!success) return;
-        runOnJS(stepPhoto)(e.x < cardW.value / 2 ? -1 : 1);
+        if (canTryOn && e.y < TRYON_HIT && e.x > cardW.value - TRYON_HIT) {
+          runOnJS(openTryOn)();
+          return;
+        }
+        if (photoCount > 1) runOnJS(stepPhoto)(e.x < cardW.value / 2 ? -1 : 1);
       });
 
-    const cardStyle = useAnimatedStyle(
-      () => ({
+    const cardStyle = useAnimatedStyle(() => {
+      // Back card (#2): rests slightly lower & smaller, then breathes UP as the top card is dragged
+      // toward commit — the physical «манок» that pulls you into the next decision. Sprung so the
+      // rest⇄active handoff (and every undo) stays smooth, never a pop.
+      if (!active) {
+        return {
+          transform: [
+            { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [8, 2]), SPRING) },
+            { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.96, 0.99]), SPRING) },
+          ],
+        };
+      }
+      return {
         transform: [
           { translateX: tx.value },
           { translateY: ty.value },
           { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
-          { scale: withSpring(active ? 1 : 0.96, SPRING) }, // peek → grow when it becomes active
+          { scale: withSpring(1, SPRING) }, // peek → grow when it becomes active
         ],
-      }),
-      [active, width],
-    );
+      };
+    }, [active, width]);
     const takeOpacity = useAnimatedStyle(() => ({
       opacity: active ? interpolate(tx.value, [0, threshold], [0, 1], 'clamp') : 0,
     }));
@@ -162,9 +234,11 @@ const Card = forwardRef<CardHandle, { item: FeedItem; active: boolean; onSwiped:
 );
 
 /** Tinder-style deck: active card on top, next card statically behind (same component, id-keyed). */
-export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore }: Props) {
+export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore, onGive, onTryOn }: Props) {
   const [cursor, setCursor] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
+  const [returning, setReturning] = useState<Direction | null>(null); // #3: a card mid-undo-return
+  const dragProgress = useSharedValue(0); // #2: active card's 0→1 drag, drives the back card's breath
   const lastSwiped = useRef<{ item: FeedItem; dir: Direction } | null>(null);
   const activeRef = useRef<CardHandle>(null);
   const current = items[cursor];
@@ -194,14 +268,19 @@ export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore }: Props) {
     (dir: Direction) => {
       const item = items[cursor];
       if (item) {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        // #1 directional release weight: «беру» lands with body (you just froze points), «мимо» is
+        // a frictionless dismiss — so the frequent skip never fatigues but every take feels chosen.
+        if (dir === 'take') haptics.commit();
+        else haptics.tick();
         onSwipe?.(item, dir); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
         lastSwiped.current = { item, dir };
         setCanUndo(true);
       }
+      setReturning(null); // a fresh decision cancels any pending undo-entrance
+      dragProgress.value = 0; // the next stack starts at rest (#2)
       setCursor((c) => c + 1);
     },
-    [items, cursor, onSwipe],
+    [items, cursor, onSwipe, dragProgress],
   );
 
   // Undo (ux gate R-6): step the cursor back so the just-swiped card returns for a re-decision,
@@ -209,20 +288,28 @@ export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore }: Props) {
   const onUndoPress = useCallback(() => {
     const last = lastSwiped.current;
     if (!last) return;
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    haptics.oops(); // gentle reversal — «мы это откатили»
     onUndo?.(last.item, last.dir);
     lastSwiped.current = null;
     setCanUndo(false);
+    setReturning(last.dir); // #3: the card flies back in from the edge it left, not a teleport
+    dragProgress.value = 0;
     setCursor((c) => Math.max(0, c - 1));
-  }, [onUndo]);
+  }, [onUndo, dragProgress]);
 
   if (!current) {
     return (
       <View style={styles.root}>
         <View style={styles.deck}>
           <View style={styles.endOverlay}>
-            <Text style={styles.endTitle}>Пока всё</Text>
-            <Text style={styles.endBody}>Новые вещи появляются каждый день. Загляни позже.</Text>
+            <Text style={styles.endTitle}>Ты пересмотрела всё рядом</Text>
+            <Text style={styles.endBody}>
+              Новое появляется каждый день. А пока — может, дома есть вещь, которая ищет новую
+              хозяйку?
+            </Text>
+            {onGive ? (
+              <Button label="Отдать вещь" variant="give" onPress={onGive} style={styles.endCta} />
+            ) : null}
           </View>
         </View>
       </View>
@@ -235,8 +322,19 @@ export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore }: Props) {
         <View style={styles.cardArea}>
           {/* `next` is rendered first (behind). When the cursor advances it keeps its id-key and
               becomes `current` → same instance, no remount, no flicker. */}
-          {next ? <Card key={next.id} item={next} active={false} onSwiped={onSwiped} /> : null}
-          <Card key={current.id} ref={activeRef} item={current} active onSwiped={onSwiped} />
+          {next ? (
+            <Card key={next.id} item={next} active={false} onSwiped={onSwiped} dragProgress={dragProgress} />
+          ) : null}
+          <Card
+            key={current.id}
+            ref={activeRef}
+            item={current}
+            active
+            onSwiped={onSwiped}
+            dragProgress={dragProgress}
+            returning={returning}
+            onTryOn={onTryOn}
+          />
         </View>
       </View>
 
@@ -344,6 +442,7 @@ const styles = StyleSheet.create({
     color: color.muted,
     textAlign: 'center',
     lineHeight: 22,
-    maxWidth: 260,
+    maxWidth: 280,
   },
+  endCta: { marginTop: 24, alignSelf: 'stretch', maxWidth: 320 },
 });

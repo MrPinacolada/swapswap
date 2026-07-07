@@ -1,6 +1,7 @@
-import type { Category } from '../types/category';
+import type { CategoryCatalog } from '../types/category';
 import { api } from './client';
 
-export function getCategories(): Promise<Category[]> {
-  return api<Category[]>('/categories');
+/** D-44: returns the grouped catalog ({ groups, categories }) for the picker. */
+export function getCategories(): Promise<CategoryCatalog> {
+  return api<CategoryCatalog>('/categories');
 }

@@ -19,6 +19,8 @@ interface ProfileState {
   /** B-13/D-37 (Цель 5): try-on body-photo consent on file. The try-on flow shows the consent
    * step first when this is false; the grant endpoint returns a fresh User that flips it. */
   tryonConsent: boolean;
+  /** #41: opted out of the public profile → the settings toggle reflects it. */
+  publicHidden: boolean;
   loaded: boolean;
   refresh: () => Promise<void>;
   setDistrict: (district: string) => void;
@@ -35,6 +37,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   dealsDone: null,
   district: null,
   tryonConsent: false,
+  publicHidden: false,
   loaded: false,
   refresh: async () => {
     try {
@@ -54,6 +57,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
       dealsDone: me.deals_done,
       district: me.district,
       tryonConsent: me.tryon_consent,
+      publicHidden: me.public_hidden,
       loaded: true,
     });
     // B-08: /users/me is the authoritative consent-gate source on every start/reconnect, so a

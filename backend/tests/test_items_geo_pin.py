@@ -42,7 +42,7 @@ def _meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 # ─────────────────────────── obfuscate_point (pure) ───────────────────────────
 
 
-def test_obfuscate_is_stable_per_item() -> None:
+def test_obfuscate_is_deterministic() -> None:
     assert obfuscate_point(_SECRET, 42, _LAT, _LON) == obfuscate_point(_SECRET, 42, _LAT, _LON)
 
 
@@ -58,11 +58,15 @@ def test_obfuscate_true_point_inside_circle_never_centred() -> None:
         assert d >= 139.0  # never on the centre (offset min 140, minus rounding slack)
 
 
-def test_obfuscate_shift_is_per_item_not_per_user() -> None:
-    """Keyed on item_id ONLY: two items at the SAME address get DIFFERENT circles, so learning
-    one item's true spot (e.g. by picking it up) reveals nothing about the owner's other items."""
-    circles = {obfuscate_point(_SECRET, i, _LAT, _LON)[:2] for i in range(1, 100)}
-    assert len(circles) == 99  # all distinct
+def test_obfuscate_same_owner_location_shares_offset_anti_triangulation() -> None:
+    """Security fix: keyed on (owner + snapped location), ALL of one owner's items at the SAME true
+    point share ONE circle — so averaging their centres can't cancel the offset back to the truth
+    (the triangulation attack that per-item keying enabled). A different owner, or a true point
+    >~111 m away, still gets a distinct circle."""
+    o5 = obfuscate_point(_SECRET, 5, _LAT, _LON)[:2]
+    assert obfuscate_point(_SECRET, 5, _LAT, _LON)[:2] == o5  # coincident items → identical circle
+    assert obfuscate_point(_SECRET, 6, _LAT, _LON)[:2] != o5  # a different owner differs
+    assert obfuscate_point(_SECRET, 5, _LAT + 0.01, _LON)[:2] != o5  # a distant true point differs
 
 
 def test_obfuscate_is_secret_dependent() -> None:
@@ -230,7 +234,8 @@ async def test_get_item_exposes_only_the_obfuscated_circle(
     assert "lat" not in body and "lon" not in body  # the true point never crosses the wire
     assert body["has_precise_location"] is True
     # the served circle matches the server's own deterministic obfuscation (stable across requests)
-    exp_lat, exp_lon, exp_r = obfuscate_point(get_settings().item_geo_secret, iid, 55.7601, 37.6210)
+    secret = get_settings().item_geo_secret
+    exp_lat, exp_lon, exp_r = obfuscate_point(secret, owner, 55.7601, 37.6210)
     assert body["approx_lat"] == exp_lat
     assert body["approx_lon"] == exp_lon
     assert body["approx_radius_m"] == exp_r

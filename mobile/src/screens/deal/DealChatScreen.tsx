@@ -27,6 +27,7 @@ import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Img } from '../../components/ui/Img';
 import { cancelCopy, dealRole, dealStatusLabel, isChatWritable, statusChip } from '../../lib/deal';
 import { trustLine } from '../../lib/format';
+import { haptics } from '../../lib/haptics';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { usePoints } from '../../store/points';
@@ -265,8 +266,17 @@ export function DealChatScreen() {
             role={role}
             busy={busy}
             reminderText={reminderText}
-            onGiverConfirm={() => runAction(giverConfirm)}
-            onReceiverConfirm={() => runAction(receiverConfirm)}
+            partnerName={partner?.name}
+            // #32: «Я отдала»/«Я забрала» is the 72h-metric target action — give the tap a weighty
+            // land instead of a mute bar swap. (The full-screen «вещь дома» moment #13 is owner-owned.)
+            onGiverConfirm={() => {
+              haptics.commit();
+              runAction(giverConfirm);
+            }}
+            onReceiverConfirm={() => {
+              haptics.commit();
+              runAction(receiverConfirm);
+            }}
             onCancel={() => cancelRef.current?.present()}
             onDispute={() => disputeRef.current?.present()}
           />
@@ -321,7 +331,13 @@ export function DealChatScreen() {
         onConfirm={onCancelConfirm}
         busy={busy}
       />
-      <PartnerSheet ref={partnerRef} partner={partner} />
+      <PartnerSheet
+        ref={partnerRef}
+        partner={partner}
+        onOpenProfile={() => {
+          if (partner) nav.navigate('PublicProfile', { userId: partner.id });
+        }}
+      />
     </View>
   );
 }

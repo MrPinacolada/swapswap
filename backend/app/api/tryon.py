@@ -58,11 +58,14 @@ async def run_tryon(
 ) -> TryOnOut:
     """Composite the item's garment onto the user's body photo. Synchronous (submit + poll the
     provider) — fine at alpha volume; an ARQ + WS variant is the follow-up if latency bites."""
-    # Цель 5 gate (B-13/D-37): no body photo goes abroad without point-of-use consent.
-    if not user.tryon_consent:
+    # D-46 (owner override): try-on rides the SAME trans-border consent taken at entry (Цель 4 /
+    # neuro-moderation), not a separate point-of-use grant — «не плодить запросы consent». The body
+    # photo is still EXIF-stripped, RF-first, delete-after-fetch below; this 403 stays the source of
+    # truth. (`tryon_consent`/grant_tryon_consent are retained but no longer the gate.)
+    if not user.trans_border_consent:
         raise AppError(
-            "tryon_consent_required",
-            "Чтобы примерить вещь, нужно разрешить обработку твоего фото.",
+            "trans_border_consent_required",
+            "Чтобы примерить вещь, включи согласие на обработку фото за рубежом.",
             403,
         )
     # Cost-guard BEFORE the paid call — a rejected request never spends a fashn credit (D-37).
@@ -92,7 +95,7 @@ async def run_tryon(
         result = await provider.run(
             garment=garment_bytes,
             model=body_data,
-            category=tryon_service.fashn_category(category.name if category else None),
+            category=tryon_service.fashn_category(category.group_key if category else None),
             garment_mime=garment_mime,
             model_mime=body_ct,
         )

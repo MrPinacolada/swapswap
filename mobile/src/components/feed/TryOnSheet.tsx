@@ -1,0 +1,177 @@
+import { Ionicons } from '@expo/vector-icons';
+import {
+  BottomSheetBackdrop,
+  BottomSheetModal,
+  BottomSheetView,
+} from '@gorhom/bottom-sheet';
+import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
+import * as ImagePicker from 'expo-image-picker';
+import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { ApiClientError } from '../../api/client';
+import { runTryOn } from '../../api/tryon';
+import { useToast } from '../../store/toast';
+import { color, font, radius, space } from '../../theme';
+import type { FeedItem } from '../../types/item';
+import { Button } from '../ui/Button';
+import { Img } from '../ui/Img';
+
+export interface TryOnSheetHandle {
+  open: (item: FeedItem) => void;
+}
+
+type Stage = 'idle' | 'busy' | 'done';
+
+/**
+ * D-46: virtual try-on straight from a swipe card. NO consent step — try-on rides the entry
+ * trans-border consent (owner override); a missing grant surfaces the backend's 403 as a toast,
+ * not an inline consent sheet («не плодить запросы consent»). The body photo is picked, sent, and
+ * deleted server-side after the single call. Presented over the deck; the deck never advances.
+ */
+export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnSheet(_props, ref) {
+  const insets = useSafeAreaInsets();
+  const sheet = useRef<BottomSheetModal>(null);
+  const showToast = useToast((s) => s.show);
+  const [item, setItem] = useState<FeedItem | null>(null);
+  const [stage, setStage] = useState<Stage>('idle');
+  const [resultUri, setResultUri] = useState<string | null>(null);
+  const [remaining, setRemaining] = useState<number | null>(null);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      open: (next) => {
+        setItem(next);
+        setStage('idle');
+        setResultUri(null);
+        setRemaining(null);
+        sheet.current?.present();
+      },
+    }),
+    [],
+  );
+
+  const renderBackdrop = useCallback(
+    (props: BottomSheetBackdropProps) => (
+      <BottomSheetBackdrop {...props} appearsOnIndex={0} disappearsOnIndex={-1} pressBehavior="close" />
+    ),
+    [],
+  );
+
+  const runWithPhoto = useCallback(async () => {
+    if (item == null) return;
+    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+    if (res.canceled || !res.assets[0]) {
+      setStage(resultUri ? 'done' : 'idle');
+      return;
+    }
+    setStage('busy');
+    try {
+      const out = await runTryOn(item.id, {
+        uri: res.assets[0].uri,
+        name: 'body.jpg',
+        type: 'image/jpeg',
+      });
+      setResultUri(out.result_url);
+      setRemaining(out.remaining_today);
+      setStage('done');
+    } catch (e) {
+      // 403 trans_border_consent_required / 429 tryon_quota_exceeded → friendly backend copy.
+      showToast(e instanceof ApiClientError ? e.message : 'Не получилось примерить. Попробуй ещё раз.');
+      setStage(resultUri ? 'done' : 'idle');
+    }
+  }, [item, resultUri, showToast]);
+
+  const hero = resultUri ?? item?.photos[0] ?? null;
+
+  return (
+    <BottomSheetModal
+      ref={sheet}
+      snapPoints={['86%']}
+      enablePanDownToClose
+      backdropComponent={renderBackdrop}
+      handleIndicatorStyle={styles.indicator}
+      backgroundStyle={styles.bg}
+    >
+      <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.lg }]}>
+        {item == null ? null : (
+          <>
+            <Text style={styles.title} numberOfLines={1}>
+              {resultUri ? 'Вот как это на тебе' : 'Примерить эту вещь'}
+            </Text>
+            <View style={styles.heroWrap}>
+              {hero ? (
+                <Img uri={hero} style={styles.hero} recyclingKey={`tryon-${item.id}`} />
+              ) : (
+                <View style={[styles.hero, styles.heroEmpty]} />
+              )}
+              {resultUri ? (
+                <View style={styles.chip} pointerEvents="none">
+                  <Ionicons name="sparkles" size={13} color={color.onAccent} />
+                  <Text style={styles.chipText}>Примерка</Text>
+                </View>
+              ) : null}
+              {stage === 'busy' ? (
+                <View style={styles.busy} pointerEvents="none">
+                  <ActivityIndicator color={color.white} />
+                  <Text style={styles.busyText}>Накладываем вещь…</Text>
+                </View>
+              ) : null}
+            </View>
+
+            <Button
+              label={stage === 'done' ? 'Другое фото' : 'Примерить на себе'}
+              onPress={() => void runWithPhoto()}
+              loading={stage === 'busy'}
+              disabled={stage === 'busy'}
+            />
+            <Text style={styles.note}>
+              {remaining != null
+                ? `Осталось примерок сегодня: ${remaining}. `
+                : ''}
+              Твоё фото обрабатывается и сразу удаляется — не хранится.
+            </Text>
+          </>
+        )}
+      </BottomSheetView>
+    </BottomSheetModal>
+  );
+});
+
+const styles = StyleSheet.create({
+  bg: { backgroundColor: color.bg },
+  indicator: { backgroundColor: color.line, width: 40 },
+  content: { paddingHorizontal: space.gutter, paddingTop: 4, gap: 14 },
+  title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.6, color: color.ink },
+  heroWrap: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: color.surfaceSunk },
+  hero: { width: '100%', aspectRatio: 3 / 4 },
+  heroEmpty: { backgroundColor: color.surfaceSunk },
+  chip: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: color.accentDeep,
+    borderRadius: radius.pill,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+  },
+  chipText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 12 },
+  busy: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: 'rgba(31,25,30,0.55)',
+  },
+  busyText: { color: color.white, fontFamily: font.semibold, fontSize: 15 },
+  note: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
+});

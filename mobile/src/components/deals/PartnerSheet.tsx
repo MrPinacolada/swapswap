@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { dealsLabel } from '../../lib/format';
 import { color, font, space } from '../../theme';
 import type { CounterpartyProfile } from '../../types/deal';
+import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
 
 export interface PartnerSheetHandle {
@@ -24,8 +25,10 @@ const SNAP_POINTS = ['46%'];
 /** The deal counterparty's public profile, expanded (D-40). Avatar + name + reliability — so each
  * side knows who they meet before the in-person handover. No bio/phone/geo (legal minimization).
  * Cold-start (< 3 completed deals) is framed warmly, never as a low numeric score (ux-gate). */
-export const PartnerSheet = forwardRef<PartnerSheetHandle, { partner: CounterpartyProfile | null }>(
-  function PartnerSheet({ partner }, ref) {
+export const PartnerSheet = forwardRef<
+  PartnerSheetHandle,
+  { partner: CounterpartyProfile | null; onOpenProfile?: () => void }
+>(function PartnerSheet({ partner, onOpenProfile }, ref) {
     const insets = useSafeAreaInsets();
     const sheet = useRef<BottomSheetModal>(null);
 
@@ -83,6 +86,18 @@ export const PartnerSheet = forwardRef<PartnerSheetHandle, { partner: Counterpar
                   ) : null}
                 </>
               )}
+              {/* #41: browse the counterparty's other giveaways — «одна встреча, две передачи». */}
+              {!deleted ? (
+                <Button
+                  label="Что ещё отдаёт"
+                  variant="ghost"
+                  onPress={() => {
+                    sheet.current?.dismiss();
+                    onOpenProfile?.();
+                  }}
+                  style={styles.profileBtn}
+                />
+              ) : null}
             </>
           ) : null}
         </BottomSheetView>
@@ -101,6 +116,7 @@ const styles = StyleSheet.create({
   name: { fontFamily: font.display, fontSize: 24, letterSpacing: -0.6, color: color.ink, marginTop: 4 },
   relValue: { fontFamily: font.semibold, fontSize: 18, color: color.ink, marginTop: 6 },
   relNew: { fontFamily: font.semibold, fontSize: 16, color: color.accentDeep, marginTop: 6 },
+  profileBtn: { alignSelf: 'stretch', marginTop: 14 },
   note: {
     fontFamily: font.regular,
     fontSize: 14,

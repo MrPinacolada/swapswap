@@ -5,12 +5,18 @@ import { color, font, radius, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import { Button } from '../ui/Button';
 
+/** #38/#39: first name only — warmer in a lead and keeps the line short. */
+const firstName = (name?: string | null): string | null => name?.trim().split(/\s+/)[0] || null;
+
 interface Props {
   deal: Deal;
   role: DealRole;
   busy: boolean;
   /** Active receiver reminder (WS deal:reminder) — replaces the default lead text (UX gate L-2). */
   reminderText?: string | null;
+  /** #38/#39: the counterparty's name (D-40), woven in as the SUBJECT of each lead («Лена уже
+   * ждёт») so no Russian case inflection is needed. null → the neutral fallback copy. */
+  partnerName?: string | null;
   onGiverConfirm: () => void;
   onReceiverConfirm: () => void;
   onCancel: () => void;
@@ -25,18 +31,29 @@ export function DealActionBar({
   role,
   busy,
   reminderText,
+  partnerName,
   onGiverConfirm,
   onReceiverConfirm,
   onCancel,
   onDispute,
 }: Props) {
   const { status } = deal;
+  const who = firstName(partnerName); // the counterparty, always the sentence's subject (#38/#39)
 
   if (status === 'DISPUTED') {
     return <Band tone="muted" text="Спор на рассмотрении. Чат сохранён как история." />;
   }
   if (status === 'COMPLETED') {
-    return <Band tone="done" text="Вещь передана. Спасибо!" />;
+    // #38: the warm named milestone instead of a bare «Передано» — the peak of the whole flow.
+    const done =
+      role === 'giver'
+        ? who
+          ? `${who} забрала вещь. Спасибо, что отдала!`
+          : 'Вещь передана. Спасибо, что отдала!'
+        : who
+          ? `${who} отдала тебе вещь. Спасибо!`
+          : 'Вещь у тебя. Спасибо!';
+    return <Band tone="done" text={done} />;
   }
   if (status === 'CANCELLED') {
     return <Band tone="muted" text="Сделка отменена." />;
@@ -63,7 +80,11 @@ export function DealActionBar({
   if (status === 'AGREED' && role === 'giver') {
     return (
       <View style={styles.bar}>
-        <Text style={styles.lead}>Договорились. Когда отдашь вещь, нажми «Я отдала».</Text>
+        <Text style={styles.lead}>
+          {who
+            ? `${who} уже ждёт. Когда отдашь вещь, нажми «Я отдала».`
+            : 'Договорились. Когда отдашь вещь, нажми «Я отдала».'}
+        </Text>
         <Button label="Я отдала" onPress={onGiverConfirm} loading={busy} disabled={busy} />
         {links}
       </View>
@@ -73,16 +94,21 @@ export function DealActionBar({
     return (
       <View style={styles.bar}>
         <Text style={styles.lead}>
-          Договорились. Как только вещь отдадут, ты подтвердишь, что забрала.
+          {who
+            ? `Договорились. Как только ${who} отдаст — подтвердишь, что забрала.`
+            : 'Договорились. Как только вещь отдадут, ты подтвердишь, что забрала.'}
         </Text>
         {links}
       </View>
     );
   }
   if (status === 'GIVER_CONFIRMED' && role === 'receiver') {
+    const lead =
+      reminderText ??
+      (who ? `${who} отметила, что отдала. Когда заберёшь — подтверди.` : 'Вещь отдали. Когда заберёшь, подтверди.');
     return (
       <View style={styles.bar}>
-        <Text style={styles.lead}>{reminderText ?? 'Вещь отдали. Когда заберёшь, подтверди.'}</Text>
+        <Text style={styles.lead}>{lead}</Text>
         <Button label="Я забрала" onPress={onReceiverConfirm} loading={busy} disabled={busy} />
         {links}
       </View>
@@ -94,8 +120,9 @@ export function DealActionBar({
       <View style={styles.bar}>
         <View style={styles.info}>
           <Text style={styles.infoText}>
-            Готово. Осталось дождаться, пока получатель подтвердит. Если не ответит за 72 часа,
-            баллы придут тебе автоматически.
+            {who
+              ? `Готово. Ждём, пока ${who} подтвердит. Если не ответит за 72 часа, баллы придут тебе автоматически.`
+              : 'Готово. Осталось дождаться, пока получатель подтвердит. Если не ответит за 72 часа, баллы придут тебе автоматически.'}
           </Text>
           {hoursLeft != null && hoursLeft <= 24 ? (
             <Text style={styles.infoMeta}>Автозачёт через ~{hoursLeft} ч.</Text>

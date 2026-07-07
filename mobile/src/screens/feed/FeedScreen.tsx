@@ -1,5 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { useNavigation } from '@react-navigation/native';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -15,13 +17,16 @@ import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
+import { TryOnSheet } from '../../components/feed/TryOnSheet';
+import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { conditionLabel } from '../../lib/itemText';
+import type { TabParamList } from '../../navigation/types';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { Category } from '../../types/category';
+import type { CategoryGroup } from '../../types/category';
 import type { FeedItem, ItemCondition } from '../../types/item';
 
 // Soft-ask the geo rationale once per app session before the OS dialog. Module-scoped so it
@@ -36,15 +41,17 @@ export function FeedScreen() {
   const refreshProfile = useProfile((s) => s.refresh);
   const setDistrict = useProfile((s) => s.setDistrict);
   const showToast = useToast((s) => s.show);
+  const navigation = useNavigation<BottomTabNavigationProp<TabParamList>>();
   const geoRef = useRef<BottomSheetModal>(null);
   const prePromptRef = useRef<BottomSheetModal>(null);
   const filterRef = useRef<FeedFilterHandle>(null);
+  const tryOnRef = useRef<TryOnSheetHandle>(null);
   // D-42 feed filters (single-select). A filter change reloads via `load` (which resets the
   // cursor) — reusing the exact reset path district-change uses (BA FR-2, mandatory).
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [filterCategory, setFilterCategory] = useState<number | null>(null);
+  const [groups, setGroups] = useState<CategoryGroup[]>([]);
+  const [filterGroup, setFilterGroup] = useState<string | null>(null);
   const [filterCondition, setFilterCondition] = useState<ItemCondition | null>(null);
-  const filtered = filterCategory != null || filterCondition != null;
+  const filtered = filterGroup != null || filterCondition != null;
   // Cursor-paginated feed: the deck holds only what's loaded, fetched in pages of 20 as the
   // user nears the end. Right-swipe = favorite (zero-cost, D-18) — no balance gate.
   const cursor = useRef<number | undefined>(undefined);
@@ -55,34 +62,34 @@ export function FeedScreen() {
     loadingMore.current = false;
     exhausted.current = false;
     cursor.current = undefined;
-    getFeed({ categoryId: filterCategory, condition: filterCondition })
+    getFeed({ group: filterGroup, condition: filterCondition })
       .then((first) => {
         exhausted.current = first.length === 0;
         cursor.current = first.at(-1)?.id;
         setItems(first);
       })
       .catch(() => setItems([]));
-  }, [filterCategory, filterCondition]);
+  }, [filterGroup, filterCondition]);
   useEffect(load, [load]); // re-runs on filter change → cursor reset + refetch
   useEffect(() => void refreshProfile(), [refreshProfile]);
   useEffect(() => {
     getCategories()
-      .then(setCategories)
+      .then((cat) => setGroups(cat.groups))
       .catch(() => undefined);
   }, []);
 
-  const applyFilter = useCallback((c: number | null, cond: ItemCondition | null) => {
+  const applyFilter = useCallback((g: string | null, cond: ItemCondition | null) => {
     setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
-    setFilterCategory(c);
+    setFilterGroup(g);
     setFilterCondition(cond); // `load` re-runs via its deps → cursor reset inside
   }, []);
   const clearFilter = useCallback(() => {
     setItems(null);
-    setFilterCategory(null);
+    setFilterGroup(null);
     setFilterCondition(null);
   }, []);
   const filterSummary = [
-    filterCategory != null ? categories.find((c) => c.id === filterCategory)?.name : null,
+    filterGroup != null ? groups.find((g) => g.key === filterGroup)?.name : null,
     filterCondition != null ? conditionLabel[filterCondition] : null,
   ]
     .filter(Boolean)
@@ -127,7 +134,7 @@ export function FeedScreen() {
   const loadMore = useCallback(() => {
     if (loadingMore.current || exhausted.current) return;
     loadingMore.current = true;
-    getFeed({ cursor: cursor.current, categoryId: filterCategory, condition: filterCondition })
+    getFeed({ cursor: cursor.current, group: filterGroup, condition: filterCondition })
       .then((more) => {
         exhausted.current = more.length === 0;
         if (more.length > 0) {
@@ -139,7 +146,7 @@ export function FeedScreen() {
       .finally(() => {
         loadingMore.current = false;
       });
-  }, [filterCategory, filterCondition]);
+  }, [filterGroup, filterCondition]);
 
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip') => {
@@ -156,6 +163,9 @@ export function FeedScreen() {
     const call = dir === 'take' ? removeFavorite(item.id) : reclaimMissed(item.id);
     call.catch(() => undefined);
   }, []);
+
+  // #23: from the end-of-deck «ты всё пересмотрела» → jump to the «Отдать» tab (demand→supply).
+  const onGive = useCallback(() => navigation.navigate('Give'), [navigation]);
 
   return (
     <Screen
@@ -211,7 +221,14 @@ export function FeedScreen() {
           />
         )
       ) : (
-        <SwipeDeck items={items} onSwipe={onSwipe} onUndo={onUndo} onNeedMore={loadMore} />
+        <SwipeDeck
+          items={items}
+          onSwipe={onSwipe}
+          onUndo={onUndo}
+          onNeedMore={loadMore}
+          onGive={onGive}
+          onTryOn={(item) => tryOnRef.current?.open(item)}
+        />
       )}
       <GeoPrePrompt ref={prePromptRef} onAllowGeo={onAllowGeo} onPickManually={onPickManually} />
       <GeoPicker
@@ -223,11 +240,12 @@ export function FeedScreen() {
       />
       <FeedFilterSheet
         ref={filterRef}
-        categories={categories}
-        categoryId={filterCategory}
+        groups={groups}
+        groupKey={filterGroup}
         condition={filterCondition}
         onApply={applyFilter}
       />
+      <TryOnSheet ref={tryOnRef} />
     </Screen>
   );
 }

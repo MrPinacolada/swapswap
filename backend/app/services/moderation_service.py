@@ -80,6 +80,21 @@ def _resolve_effective_condition(
     return declared, ("minor" if gap == 1 else None)
 
 
+def _conservative_condition(
+    declared: ItemCondition | None, neuro: ItemCondition
+) -> tuple[ItemCondition, str | None]:
+    """D-44: when the neuro condition is UNCERTAIN (below threshold), price at the WORSE of
+    {declared, neuro} so the doubt can never inflate the price (anti-farm) — instead of routing to a
+    human. declared None → the neuro guess is all we have. A worn-selfie where wear can't be read is
+    the motivating case: honest owners aren't sent to a queue; a blurry «declare NEW» can't win the
+    NEW price because the lower guess caps it."""
+    if declared is None:
+        return neuro, "neuro_uncertain"
+    if CONDITION_RANK[neuro] < CONDITION_RANK[declared]:
+        return neuro, "downgraded_uncertain"  # model leans worse → use it (conservative)
+    return declared, None  # declared is the same or already worse → honor it
+
+
 def _needs_review(result: ModerationResult, threshold: float) -> bool:
     """Route to a human when the provider asked, or either axis is below the confidence
     threshold. A None confidence = no signal on that axis (stub-like) → not a trigger."""
@@ -116,6 +131,25 @@ def _resolve_multiple_items(
     return "uncertain"
 
 
+def _category_mismatch(
+    result: ModerationResult, declared_group: str, threshold: float
+) -> str | None:
+    """D-44: the CONFIDENTLY-detected type-group differs from the declared one → return the
+    suggested group (a recoverable CATEGORY_MISMATCH reject: «похоже, это X, смени категорию»).
+    None = consistent, or too unsure to suggest (falls through to the normal low-confidence → human
+    path — we never send a suggestion we're not confident in). Judged at GROUP granularity, so an
+    atomic re-label within the same group (Брюки↔Джинсы) is never a mismatch."""
+    if not declared_group or not result.approved:
+        return None
+    detected = result.detected_group
+    if detected is None or detected == declared_group:
+        return None
+    conf = result.confidence_category
+    if conf is None or conf < threshold:
+        return None
+    return detected
+
+
 @dataclass(frozen=True)
 class _Combined:
     result: ModerationResult
@@ -149,12 +183,14 @@ def _combine_tier_verdicts(
             return _Combined(focus, "tier_disagreement")
         chosen = focus
     else:
-        return _Combined(focus, "low_confidence")
+        # D-44: neither reading is condition-confident → NO longer a human hand-off. The focus
+        # reading flows on and _apply_verdict prices it CONSERVATIVELY (the doubt can't inflate the
+        # price). Only tier_disagreement / a provider flag / an unreadable condition still → human.
+        chosen = focus
 
-    # Category axis: confident in EITHER reading is enough (second opinion resolved it).
+    # D-44: low CATEGORY confidence is not a human trigger either — the category is the user's own
+    # choice (price base); a CONFIDENT mismatch was already caught upstream (CATEGORY_MISMATCH).
     cats = [c for c in (main.confidence_category, focus.confidence_category) if c is not None]
-    if cats and max(cats) < threshold:
-        return _Combined(chosen, "low_confidence")
     best_cat = max(cats) if cats else chosen.confidence_category
     return _Combined(replace(chosen, confidence_category=best_cat), None)
 
@@ -184,6 +220,9 @@ def _audit_meta(result: ModerationResult) -> dict[str, Any]:
     meta = dict(result.meta)
     meta.setdefault("confidence_category", result.confidence_category)
     meta.setdefault("confidence_condition", result.confidence_condition)
+    # D-44: record the group axis so an audit / debug can see that the declared group matched.
+    meta.setdefault("detected_group", result.detected_group)
+    meta.setdefault("category_consistent", result.category_consistent)
     return meta
 
 
@@ -211,10 +250,12 @@ async def process_item_moderation(
         if item is None or item.status != ItemStatus.PENDING:
             return
         category_id = item.category_id
-        # B-38: pass the category KEY (taxonomy name, e.g. TOPS_BOTTOMS) as the moderation hint —
-        # a bare numeric FK meant nothing to the model. Provider stays DB-free; we resolve here.
+        # D-44: the moderation hint is the item's type-GROUP (e.g. BOTTOMS), not the atomic category
+        # (Джинсы) — the model classifies to a group and mismatch is judged at group granularity.
+        # Provider stays DB-free; we resolve here.
         category = await session.get(Category, category_id)
-        category_key = category.key if category else str(category_id)
+        declared_group = category.group_key if category else ""
+        category_key = declared_group or str(category_id)
         photo_keys = list(item.photos)
         owner_id = item.owner_id
         declared = item.declared_condition
@@ -326,8 +367,21 @@ async def process_item_moderation(
                 )
             label_hint = matched  # named item → focused re-assess below
 
-        # ── assessment axis: do we trust condition/category? ──
+        # ── category axis (D-44): a confident GROUP mismatch is recoverable — reject with the
+        # detected group so the card offers a one-tap re-pick (no human). Runs AFTER the multi-item
+        # axis (FR-2 order) and only when we're confident enough to name the right group; an unsure
+        # mismatch falls through to the assessment axis (→ low-confidence → human). ──
         base = main_r if focus is None else focus
+        suggested_group = _category_mismatch(base, declared_group, threshold)
+        if suggested_group is not None:
+            return replace(
+                base,
+                approved=False,
+                reason=RejectionReason.CATEGORY_MISMATCH,
+                meta={**base.meta, "suggested_group": suggested_group},
+            )
+
+        # ── assessment axis: do we trust condition/category? ──
         need_reassess = matched is not None  # prior readings assessed an ambiguous lot
         low_axes = base.condition is None or base.unpriceable or _needs_review(base, threshold)
         if not (need_reassess or low_axes):
@@ -398,26 +452,46 @@ async def _apply_verdict(
             meta["multiple_items"] = multi_block
 
         item.defect_flags = result.flags or None  # B-05: descriptive defect tags for the card
+        # BUG-1 (D-44): reason_code + suggested_group must reflect THIS verdict, not the merged
+        # prior pass. `meta` inherits `prev`; after a CATEGORY_MISMATCH reject (which stamps those
+        # fields), a later resubmit→approve would otherwise leak them into ItemRead AND stamp a
+        # false reason on
+        # the approve attempt in the append-only audit trail.
+        reason_code = result.reason.value if (not result.approved and result.reason) else None
+        meta["reason_code"] = reason_code
+        if result.reason != RejectionReason.CATEGORY_MISMATCH:
+            meta.pop("suggested_group", None)
         if not result.approved:
             item.status = ItemStatus.REJECTED
             reason = REASON_TEXT.get(result.reason) if result.reason else None
             item.rejected_reason = reason or "Не прошла проверку."
-            meta["reason_code"] = result.reason.value if result.reason else None
-        elif result.condition is None or _needs_review(result, threshold):
-            # Ladder exhausted / provider-flagged → the human backstop (Tier 3).
+        elif result.needs_manual_review or result.condition is None:
+            # D-44: human backstop ONLY for a provider safety flag (borderline-prohibited) or an
+            # unreadable/unpriceable condition (UNUSABLE) — or a ladder-exhaustion _review_result
+            # (both set one of these). Low CATEGORY/CONDITION confidence NO longer sits in a human
+            # queue: the category is the user's own choice (a confident mismatch is a CATEGORY_
+            # MISMATCH reject above), an uncertain condition prices conservatively below. Owner
+            # directive: less manual review («убирать ручную проверку там, где возможно»).
             item.status = ItemStatus.NEEDS_REVIEW
         else:
             category = await session.get(Category, result.category_id or item.category_id)
             if category is None:
                 item.status = ItemStatus.REJECTED
                 item.rejected_reason = "Не прошла проверку."
-                meta["reason_code"] = None
             else:
-                # B-05: effective condition = user-declared, unless the neuro-sanitizer caught a
-                # material (≥2-rank) overstatement → downgrade to neuro. Snapshot price from it.
-                effective, conflict = _resolve_effective_condition(
-                    item.declared_condition, result.condition
-                )
+                # Condition → price. CONFIDENT: tolerant policy (honor declared unless a material
+                # ≥2-rank overstatement → neuro). UNCERTAIN (< threshold): CONSERVATIVE — the worse
+                # of {declared, neuro}, so the doubt can't inflate the price AND an honest owner
+                # isn't sent to a human queue (D-44, e.g. a worn mirror-selfie: wear can't be read).
+                cond_conf = result.confidence_condition
+                if cond_conf is not None and cond_conf < threshold:
+                    effective, conflict = _conservative_condition(
+                        item.declared_condition, result.condition
+                    )
+                else:
+                    effective, conflict = _resolve_effective_condition(
+                        item.declared_condition, result.condition
+                    )
                 item.category_id = category.id
                 item.condition = effective
                 item.price_points = compute_price_points(category.base_price_points, effective)
@@ -438,7 +512,7 @@ async def _apply_verdict(
             {
                 "n": item.resubmit_count,
                 "status": item.status.value,
-                "reason_code": meta.get("reason_code"),
+                "reason_code": reason_code,
                 "at": datetime.now(UTC).isoformat(timespec="seconds"),
             }
         )
@@ -469,6 +543,8 @@ def _moderated_payload(item: Item) -> dict[str, Any]:
         meta = item.moderation_meta or {}
         payload["reason_code"] = meta.get("reason_code")
         payload["clarify_options"] = (meta.get("multiple_items") or {}).get("labels") or []
+        # D-44: the detected type-group for the CATEGORY_MISMATCH recovery card («похоже, это X»).
+        payload["suggested_group"] = meta.get("suggested_group")
     return payload
 
 

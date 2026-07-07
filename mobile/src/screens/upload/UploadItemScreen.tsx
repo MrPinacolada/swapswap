@@ -4,12 +4,14 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import Animated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { createItem } from '../../api/items';
 import type { PhotoFile } from '../../api/items';
 import { updateDistrict } from '../../api/users';
+import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 // Type-only import (erased at runtime → does NOT load the map module). The component itself is
 // required lazily below so Expo Go never imports react-native-yamap-plus (which crashes on import).
@@ -18,14 +20,17 @@ import { Button } from '../../components/ui/Button';
 import { Chip } from '../../components/ui/Chip';
 import { Screen } from '../../components/ui/Screen';
 import { cityCenter, resolveCity } from '../../lib/cityCenters';
-import { conditionOptions } from '../../lib/itemText';
+import { pointsLabel } from '../../lib/format';
+import { haptics } from '../../lib/haptics';
+import { conditionOptions, revealLead } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
-import type { Category } from '../../types/category';
+import type { CategoryCatalog } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
+import { onWsMessage } from '../../ws/socket';
 
 // B-55: lazy — PickupLocationPicker statically imports react-native-yamap-plus, whose barrel
 // crashes Expo Go on import. Require it only when maps are enabled (dev-client + key); null in Expo
@@ -36,6 +41,11 @@ const PickupLocationPicker: typeof import('../../components/upload/PickupLocatio
       require('../../components/upload/PickupLocationPicker').PickupLocationPicker
     : null;
 
+/** #12: the live moderation outcome for the just-uploaded item, pushed over WS (`item:moderated`). */
+type Verdict =
+  | { kind: 'active'; points: number | null; condition: ItemCondition | null }
+  | { kind: 'rejected'; reason: string | null; suggestedGroup: string | null };
+
 export function UploadItemScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   // B-55: anchor the pickup map on the user's own city (not a hardcoded Moscow) when no pin is set.
@@ -44,8 +54,9 @@ export function UploadItemScreen() {
   const geoRef = useRef<BottomSheetModal>(null);
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
   const [title, setTitle] = useState('');
-  const [cats, setCats] = useState<Category[]>([]);
+  const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
   const [catId, setCatId] = useState<number | null>(null);
+  const [catOpen, setCatOpen] = useState(false);
   // B-05: user-declared condition (no default — forces a deliberate choice, UX-1) + optional note.
   const [condition, setCondition] = useState<ItemCondition | null>(null);
   const [note, setNote] = useState('');
@@ -53,12 +64,15 @@ export function UploadItemScreen() {
   const [pin, setPin] = useState<PickupPoint | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [doneTitle, setDoneTitle] = useState<string | null>(null);
+  const [done, setDone] = useState<{ id: number; title: string } | null>(null);
+  // #12: moderation is usually < a minute — reveal the verdict in place instead of a static «Проверяем».
+  const [verdict, setVerdict] = useState<Verdict | null>(null);
 
   // Reset to a blank form — supports batch decluttering («Добавить ещё вещь»), the core upload
   // journey the UX gate flagged (people empty a wardrobe in one sitting, not one item per session).
   const resetForm = () => {
-    setDoneTitle(null);
+    setDone(null);
+    setVerdict(null);
     setPhotos([]);
     setTitle('');
     setCatId(null);
@@ -69,9 +83,36 @@ export function UploadItemScreen() {
 
   useEffect(() => {
     getCategories()
-      .then(setCats)
+      .then(setCatalog)
       .catch(() => undefined);
   }, []);
+
+  // #12: while the «Готово» card is up, listen for THIS item's moderation verdict and reveal it in
+  // place. Best-effort: if the WS frame is missed (multi-process worker, S8), the fallback is «Мои
+  // вещи» — where the same verdict + recovery card already live (B-53/D-44).
+  useEffect(() => {
+    if (!done) return;
+    const off = onWsMessage((msg) => {
+      if (msg.type !== 'item:moderated' || Number(msg.item_id) !== done.id) return;
+      if (msg.status === 'ACTIVE') {
+        setVerdict({
+          kind: 'active',
+          points: typeof msg.price_points === 'number' ? msg.price_points : null,
+          condition: (msg.condition as ItemCondition | null) ?? null,
+        });
+        haptics.commit(); // a satisfying «landed» — the peak `moment` stays reserved for people
+      } else if (msg.status === 'REJECTED') {
+        setVerdict({
+          kind: 'rejected',
+          reason: typeof msg.rejected_reason === 'string' ? msg.rejected_reason : null,
+          suggestedGroup: typeof msg.suggested_group === 'string' ? msg.suggested_group : null,
+        });
+        haptics.oops();
+      }
+      // any other status (still pending / manual review) → keep «Проверяем»
+    });
+    return off;
+  }, [done]);
 
   const pick = async () => {
     const remaining = MAX_PHOTOS - photos.length;
@@ -105,7 +146,7 @@ export function UploadItemScreen() {
         pinLat: pin?.lat,
         pinLon: pin?.lon,
       });
-      setDoneTitle(item.title);
+      setDone({ id: item.id, title: item.title });
     } catch (e) {
       // Backend rejects publishing if the user never agreed to trans-border photo moderation.
       // Grant is normally given at registration; explain how to fix it if it ever fires here.
@@ -152,13 +193,47 @@ export function UploadItemScreen() {
     await publish();
   };
 
-  if (doneTitle) {
+  if (done) {
     return (
       <Screen title="Готово">
         <View style={styles.confirm}>
-          <Chip label="Проверяем" bg={color.surfaceSunk} fg={color.muted} />
-          <Text style={styles.confirmTitle}>{doneTitle}</Text>
-          <Text style={styles.framing}>Обычно меньше минуты. Статус обновится в «Мои вещи».</Text>
+          {verdict === null ? (
+            <>
+              <Chip label="Проверяем" bg={color.surfaceSunk} fg={color.muted} />
+              <Text style={styles.confirmTitle}>{done.title}</Text>
+              <Text style={styles.framing}>Обычно меньше минуты — покажем результат прямо здесь.</Text>
+            </>
+          ) : verdict.kind === 'active' ? (
+            <Animated.View
+              entering={FadeIn.duration(320).reduceMotion(ReduceMotion.System)}
+              style={styles.verdict}
+            >
+              <Chip label="В ленте" bg={color.giveTint} fg={color.giveDeep} />
+              <Text style={styles.confirmTitle}>{done.title}</Text>
+              {verdict.points != null ? (
+                <Text style={styles.revealNum}>+{pointsLabel(verdict.points)}</Text>
+              ) : null}
+              <Text style={styles.framing}>
+                {verdict.condition && revealLead[verdict.condition]
+                  ? revealLead[verdict.condition]
+                  : 'Вещь в ленте — её уже видят рядом.'}
+              </Text>
+            </Animated.View>
+          ) : (
+            <Animated.View
+              entering={FadeIn.duration(320).reduceMotion(ReduceMotion.System)}
+              style={styles.verdict}
+            >
+              <Chip label="Не прошло" bg={color.surfaceSunk} fg={color.ink} />
+              <Text style={styles.confirmTitle}>{done.title}</Text>
+              <Text style={styles.framing}>
+                {verdict.suggestedGroup
+                  ? 'Похоже, это другая категория. Поменяй её в «Мои вещи» — и вещь попадёт к тем, кто её ищет.'
+                  : (verdict.reason ??
+                    'Не получилось опубликовать. Открой «Мои вещи», чтобы поправить.')}
+              </Text>
+            </Animated.View>
+          )}
           <View style={styles.confirmActions}>
             {/* Primary = keep going: batch-upload momentum. «Мои вещи» drills in (push, ‹ back),
                 and the tab resets underneath so coming back shows a fresh form, not stale «Готово». */}
@@ -261,17 +336,20 @@ export function UploadItemScreen() {
         />
 
         <Text style={styles.label}>Категория</Text>
-        <View style={styles.cats}>
-          {cats.map((c) => (
-            <Pressable key={c.id} onPress={() => setCatId(c.id)}>
-              <Chip
-                label={c.name}
-                bg={catId === c.id ? color.primaryDeep : color.surfaceSunk}
-                fg={catId === c.id ? color.onAccent : color.muted}
-              />
-            </Pressable>
-          ))}
-        </View>
+        <Pressable
+          style={styles.catField}
+          onPress={() => setCatOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Выбрать категорию"
+        >
+          <Text
+            style={[styles.catFieldText, catId == null && styles.catFieldPlaceholder]}
+            numberOfLines={1}
+          >
+            {catalog?.categories.find((c) => c.id === catId)?.name ?? 'Выбери категорию'}
+          </Text>
+          <Ionicons name="chevron-forward" size={20} color={color.muted} />
+        </Pressable>
 
         {/* B-55: optional pickup point. Hidden until the Yandex MapKit key is configured (Expo Go
             has no native map). Label is «Место передачи», never «адрес» — we never show an address. */}
@@ -320,6 +398,13 @@ export function UploadItemScreen() {
         </Text>
         <Button label="Отдать даром" onPress={submit} disabled={!ready} loading={busy} />
       </ScrollView>
+      <CategoryPicker
+        visible={catOpen}
+        catalog={catalog}
+        selectedId={catId}
+        onSelect={(c) => setCatId(c.id)}
+        onClose={() => setCatOpen(false)}
+      />
       {PickupLocationPicker ? (
         <PickupLocationPicker
           visible={pickerOpen}
@@ -426,7 +511,20 @@ const styles = StyleSheet.create({
   condTitle: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
   condTitleOn: { color: color.accentDeep },
   condHint: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1, lineHeight: 17 },
-  cats: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  // D-44: category field-row → opens the full-screen searchable picker (chips didn't scale to ~40).
+  catField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 52,
+    paddingHorizontal: 16,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  catFieldText: { flex: 1, fontFamily: font.medium, fontSize: 16, color: color.ink },
+  catFieldPlaceholder: { fontFamily: font.regular, color: color.muted },
   // B-55 pickup row — give-green side (part of the «отдаю» flow), mirrors the tap-through row idiom.
   geoRow: {
     flexDirection: 'row',
@@ -451,6 +549,9 @@ const styles = StyleSheet.create({
   geoSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   framing: { fontSize: 14, fontFamily: font.regular, color: color.muted, lineHeight: 20, marginTop: 2 },
   confirm: { padding: space.gutter, gap: 12, alignItems: 'flex-start' },
+  verdict: { alignItems: 'flex-start', gap: 12 },
+  // #12: the give-green «+N баллов» reveal — big Unbounded number, the moment the item's worth lands.
+  revealNum: { fontFamily: font.display, fontSize: 44, letterSpacing: -1, color: color.giveDeep, marginVertical: 2 },
   confirmTitle: { fontSize: 20, fontFamily: font.bold, color: color.ink },
   confirmActions: { alignSelf: 'stretch', gap: 10, marginTop: 8 },
   confirmBtn: { alignSelf: 'stretch' },

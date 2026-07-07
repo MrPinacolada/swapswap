@@ -12,13 +12,13 @@ export interface PhotoFile {
 export function getFeed(opts?: {
   cursor?: number;
   limit?: number;
-  categoryId?: number | null;
+  group?: string | null; // D-44: filter by type-group (replaces the 41-atomic category filter)
   condition?: ItemCondition | null;
 }): Promise<FeedItem[]> {
   const p = new URLSearchParams();
   p.set('limit', String(opts?.limit ?? 20));
   if (opts?.cursor != null) p.set('cursor', String(opts.cursor));
-  if (opts?.categoryId != null) p.append('category_ids', String(opts.categoryId));
+  if (opts?.group != null) p.append('groups', opts.group);
   if (opts?.condition != null) p.append('conditions', opts.condition);
   return api<FeedItem[]>(`/items/feed?${p.toString()}`);
 }
@@ -74,13 +74,20 @@ export function createItem(input: CreateItemInput): Promise<Item> {
  * backend appends «Отдаю: …» to the description itself and re-runs moderation focused on it. */
 export function resubmitItem(
   id: number,
-  opts: { photos?: PhotoFile[]; title?: string; description?: string; clarifyLabel?: string },
+  opts: {
+    photos?: PhotoFile[];
+    title?: string;
+    description?: string;
+    clarifyLabel?: string;
+    categoryId?: number; // D-44: category-mismatch recovery
+  },
 ): Promise<Item> {
   const form = new FormData();
   if (opts.photos?.length) appendPhotos(form, opts.photos);
   if (opts.title != null) form.append('title', opts.title);
   if (opts.description != null) form.append('description', opts.description);
   if (opts.clarifyLabel != null) form.append('clarify_label', opts.clarifyLabel);
+  if (opts.categoryId != null) form.append('category_id', String(opts.categoryId));
   return apiForm<Item>(`/items/${id}/resubmit`, form);
 }
 

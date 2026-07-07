@@ -1,22 +1,39 @@
-"""In-process WebSocket connection manager: per-user rooms `user:{id}`.
+"""WebSocket connection manager: per-user rooms `user:{id}`, with a Valkey pub/sub fanout.
 
-Server → client events (Sprint 3): `interest:created` to a giver. Persisted nothing;
-WS is the realtime transport, REST is the source of truth (clients reconcile on connect).
+Connections live in the memory of ONE process. A worker-originated event (item:moderated from the
+ARQ worker, deal timeouts from cron) would be delivered into an EMPTY room in the worker process
+and never reach the socket, which is held by the web process. So `send_to_user` PUBLISHES to a
+Valkey channel; every web process runs `run_fanout()`, receives, and delivers to its own live
+sockets. Call sites are unchanged — they still just call `send_to_user`.
 
-Single-process fanout only — fine for the alpha's single backend container. Multi-worker
-scaling moves this to a Valkey pub/sub fanout (Sprint 8); the call sites won't change.
+No publisher configured (tests use httpx.ASGITransport, which skips lifespan; single-process dev
+without Valkey) → `send_to_user` delivers in-process directly, exactly as before. Nothing needs
+Valkey to pass. (This is the Sprint-8 fanout the original docstring promised, pulled forward.)
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
 from typing import Any
 
+from redis.asyncio import Redis
 from starlette.websockets import WebSocket
+
+_FANOUT_CHANNEL = "ws:fanout"
 
 
 class ConnectionManager:
     def __init__(self) -> None:
         self._rooms: dict[int, set[WebSocket]] = {}
+        self._publisher: Redis | None = None
+
+    def set_publisher(self, redis: Redis) -> None:
+        """Enable cross-process fanout: `send_to_user` publishes to Valkey instead of touching
+        only this process's sockets. Set once at process startup — the web lifespan AND the worker
+        `on_startup`. The web process additionally runs `run_fanout()` to receive; the worker only
+        publishes (it holds no sockets)."""
+        self._publisher = redis
 
     async def connect(self, user_id: int, ws: WebSocket) -> None:
         await ws.accept()
@@ -30,7 +47,18 @@ class ConnectionManager:
                 self._rooms.pop(user_id, None)
 
     async def send_to_user(self, user_id: int, message: dict[str, Any]) -> None:
-        """Best-effort fanout to all of a user's live sockets. Drops dead ones."""
+        """Deliver a server→client event. With a publisher configured the message is fanned out
+        through Valkey (so it reaches the socket wherever it lives, incl. from the worker);
+        otherwise it is delivered to this process's sockets directly (tests / single-process)."""
+        if self._publisher is not None:
+            await self._publisher.publish(
+                _FANOUT_CHANNEL, json.dumps({"u": user_id, "m": message})
+            )
+        else:
+            await self._deliver_local(user_id, message)
+
+    async def _deliver_local(self, user_id: int, message: dict[str, Any]) -> None:
+        """Best-effort fanout to all of a user's live sockets IN THIS PROCESS. Drops dead ones."""
         dead: list[WebSocket] = []
         for ws in list(self._rooms.get(user_id, ())):
             try:
@@ -39,6 +67,26 @@ class ConnectionManager:
                 dead.append(ws)
         for ws in dead:
             self.disconnect(user_id, ws)
+
+    async def run_fanout(self, redis: Redis) -> None:
+        """Web-process loop: subscribe to the fanout channel and hand each published event to the
+        matching local socket. Started as a background task in the app lifespan; cancelling it
+        (on shutdown) breaks `listen()` and the subscription is cleaned up in the finally."""
+        pubsub = redis.pubsub()
+        await pubsub.subscribe(_FANOUT_CHANNEL)
+        try:
+            async for frame in pubsub.listen():
+                if frame.get("type") != "message":
+                    continue  # skip the subscribe/unsubscribe acks
+                try:
+                    data = json.loads(frame["data"])
+                    user_id, message = int(data["u"]), data["m"]
+                except (ValueError, TypeError, KeyError):
+                    continue  # ignore malformed frames — never let one kill the loop
+                await self._deliver_local(user_id, message)
+        finally:
+            with contextlib.suppress(Exception):
+                await pubsub.aclose()  # type: ignore[no-untyped-call]  # redis-py stub gap
 
 
 manager = ConnectionManager()

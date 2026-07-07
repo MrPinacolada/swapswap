@@ -41,7 +41,7 @@ async def list_favorites(
         approx_radius = None
         if v.geo_pinned and v.lat is not None and v.lon is not None:
             approx_lat, approx_lon, approx_radius = obfuscate_point(
-                _settings.item_geo_secret, v.item_id, v.lat, v.lon
+                _settings.item_geo_secret, v.owner_id, v.lat, v.lon
             )
         out.append(
             FavoriteItemRead(

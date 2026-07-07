@@ -1,9 +1,9 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import * as Haptics from 'expo-haptics';
 import { useEffect } from 'react';
 
 import { getIncomingRequests } from '../api/deals';
+import { haptics } from '../lib/haptics';
 import type { RootStackParamList } from '../navigation/types';
 import { useAuth } from '../store/auth';
 import { useChatBridge } from '../store/chat';
@@ -64,7 +64,7 @@ export function useRealtime(): void {
               navigation.navigate('Tabs', { screen: 'Favorites' });
             },
           });
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          haptics.arrive(); // ambient «кто-то хочет твою вещь» — soft, NOT the peak (#30)
           break;
         }
         case 'item:available':
@@ -73,6 +73,9 @@ export function useRealtime(): void {
           showToast('Вещь снова доступна — успей забрать.');
           break;
         case 'deal:accepted':
+          // #30: the dopamine peak of the whole funnel — this is the one that gets `moment`.
+          // (The full-screen «Тебя выбрали» ceremony #37 will build on top of this signal.)
+          haptics.moment();
           showToast('Тебя выбрали! Договоритесь о встрече.');
           break;
         case 'deal:declined':

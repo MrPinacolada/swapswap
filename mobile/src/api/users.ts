@@ -1,16 +1,29 @@
+import type { FeedItem } from '../types/item';
 import type { ConsentIn } from '../types/legal';
-import type { User } from '../types/user';
+import type { PublicProfile, User } from '../types/user';
 import { api, apiForm } from './client';
 
 export function getMe(): Promise<User> {
   return api<User>('/users/me');
 }
 
+/** #41: another participant's public profile. Rejects (not_found) if the profile is hidden
+ * (opt-out) or the id doesn't exist — same 404 for both (anti-enumeration). */
+export function getPublicProfile(userId: number): Promise<PublicProfile> {
+  return api<PublicProfile>(`/users/${userId}/public`);
+}
+
+/** #41: that user's ACTIVE items for their public profile (offset-paginated catalogue). */
+export function getPublicProfileItems(userId: number, page = 1): Promise<FeedItem[]> {
+  return api<FeedItem[]>(`/users/${userId}/items?page=${page}&limit=20`);
+}
+
 /** B-04: partial profile update. Only the keys sent change server-side (model_fields_set); an
- * empty string clears the field. Used for «о себе» (bio) and name. */
+ * empty string clears the field. Used for «о себе» (bio), name, and the #41 profile opt-out. */
 export interface ProfilePatch {
   name?: string | null;
   bio?: string | null;
+  public_hidden?: boolean;
 }
 export function updateProfile(patch: ProfilePatch): Promise<User> {
   return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify(patch) });

@@ -57,13 +57,14 @@ def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
     approx_radius = None
     if item.geo_pinned and item.lat is not None and item.lon is not None:
         approx_lat, approx_lon, approx_radius = obfuscate_point(
-            _settings.item_geo_secret, item.id, item.lat, item.lon
+            _settings.item_geo_secret, item.owner_id, item.lat, item.lon
         )
     return ItemRead.model_validate(item).model_copy(
         update={
             "photos": [storage.url(k) for k in item.photos],
             "rejected_reason_code": meta.get("reason_code"),
             "clarify_options": clarify,
+            "suggested_group": meta.get("suggested_group"),  # D-44: category-mismatch recovery
             "resubmits_left": max(0, _settings.item_max_resubmits - item.resubmit_count),
             "has_precise_location": item.geo_pinned,
             "approx_lat": approx_lat,
@@ -207,10 +208,12 @@ async def resubmit_item(
     title: Annotated[str | None, Form()] = None,
     description: Annotated[str | None, Form()] = None,
     clarify_label: Annotated[str | None, Form()] = None,
+    category_id: Annotated[int | None, Form()] = None,
 ) -> ItemRead:
     """B-53: photos are optional (the AMBIGUOUS_MULTIPLE clarify flow fixes TEXT, not photos).
     `clarify_label` — the tapped chip or the manual «Другая вещь…» input; sanitized here (same
-    trust boundary as model labels) before it can reach a prompt."""
+    trust boundary as model labels) before it can reach a prompt. D-44: `category_id` — the
+    CATEGORY_MISMATCH recovery (owner re-picks the right category)."""
     _require_trans_border_consent(user)
     await enforce_upload_quota(redis, _settings, user_id=user.id)
     raws = await _read_photos(photos) if photos else None
@@ -234,6 +237,7 @@ async def resubmit_item(
         title=_validate_title(title) if title is not None else None,
         description=_validate_description(description) if description is not None else None,
         clarify_label=clean_label,
+        category_id=category_id,
     )
     await session.commit()
     await enqueue(item.id)
@@ -296,6 +300,7 @@ async def feed(
     cursor: int | None = None,
     limit: int = 20,
     category_ids: Annotated[list[int] | None, Query()] = None,
+    groups: Annotated[list[str] | None, Query()] = None,  # D-44: filter by type-group
     conditions: Annotated[list[ItemCondition] | None, Query()] = None,
 ) -> list[FeedItemRead]:
     """Swipe feed (D-03). Optional filters (D-42): `category_ids` / `conditions` (repeated query
@@ -310,7 +315,7 @@ async def feed(
     # RESERVED) are excluded by the status filter; favorites stay visible by design (D-18).
     skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
     stmt = (
-        select(Item, Category.name)
+        select(Item, Category.name, Category.group_key)
         .join(Category, Category.id == Item.category_id)
         .where(
             Item.status == ItemStatus.ACTIVE,
@@ -320,6 +325,8 @@ async def feed(
             # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
             # unchanged. `.in_()` supports the multi-select contract even though the UI sends one.
             *([Item.category_id.in_(category_ids)] if category_ids else []),
+            # D-44: filter by type-group (the D-42 UI now sends a group, not a 41-atomic id).
+            *([Category.group_key.in_(groups)] if groups else []),
             *([Item.condition.in_(conditions)] if conditions else []),
         )
     )
@@ -339,8 +346,9 @@ async def feed(
             condition_note=item.condition_note,
             distance_bucket=distance_bucket(user.district, item.district),
             category_name=category_name,
+            group_key=group_key or None,
         )
-        for item, category_name in rows
+        for item, category_name, group_key in rows
     ]
 
 

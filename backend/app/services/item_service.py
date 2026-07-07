@@ -97,6 +97,7 @@ async def resubmit_item(
     title: str | None = None,
     description: str | None = None,
     clarify_label: str | None = None,
+    category_id: int | None = None,
 ) -> Item:
     """B-53: photos are now OPTIONAL (the clarify flow fixes TEXT, not photos), and the owner may
     update title/description (validated by the router with the same rules as create). The item is
@@ -119,6 +120,13 @@ async def resubmit_item(
             422,
         )
 
+    if category_id is not None and category_id != item.category_id:
+        # D-44: category-mismatch recovery — the owner re-picks the right category and resubmits.
+        # Validated like create_item; the next moderation pass re-checks the new group.
+        category = await session.get(Category, category_id)
+        if category is None:
+            raise AppError("category_not_found", "Категория не найдена.", 422)
+        item.category_id = category.id
     if photos_raw:
         item.photos = await _store_photos(storage, photos_raw, max_dim)
     if title is not None:

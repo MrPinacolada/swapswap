@@ -60,6 +60,11 @@ class User(Base, IdCreatedMixin):
     tryon_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
+    # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
+    public_hidden: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     # Account deletion (ст.21, D-33): soft-delete marker. Set by DELETE /users/me; the
     # phone-pseudonymization worker anchors its 30d clock here. Auth is blocked while set.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)

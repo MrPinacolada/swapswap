@@ -118,28 +118,37 @@ async def test_moderation_is_idempotent(sm: async_sessionmaker[AsyncSession]) ->
 # ───────────────────────────── confidence routing (D-27) ─────────────────────────────
 
 
-async def test_low_condition_confidence_routes_to_review(
+async def test_low_condition_confidence_prices_conservatively(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
-    item_id = await _pending_item(sm)
+    """D-44: low CONDITION confidence no longer goes to a human — it publishes at a CONSERVATIVE
+    condition (worse of declared/neuro) so the doubt can't inflate the price. No declared condition
+    here → the neuro guess is used. (Owner: «убирать ручную проверку, где возможно».)"""
+    item_id = await _pending_item(sm, base_price=6)
     result = ModerationResult(
         approved=True, condition=ItemCondition.GOOD,
         confidence_category=0.95, confidence_condition=0.60,  # condition below 0.80
     )
     await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
-    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.ACTIVE
+        assert item.price_points == 7  # 6 × GOOD(1.15) → 7
 
 
-async def test_low_category_confidence_routes_to_review(
+async def test_low_category_confidence_trusts_user_category(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
-    item_id = await _pending_item(sm)
+    """D-44: the category is the USER's choice (price base) — low model category confidence is NOT a
+    human trigger (a CONFIDENT mismatch would be CATEGORY_MISMATCH instead). → ACTIVE."""
+    item_id = await _pending_item(sm, base_price=6)
     result = ModerationResult(
         approved=True, condition=ItemCondition.GOOD,
         confidence_category=0.50, confidence_condition=0.95,
     )
     await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
-    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
 
 
 async def test_needs_manual_review_flag_routes_to_review(
@@ -418,16 +427,23 @@ async def test_declared_modest_is_kept(sm: async_sessionmaker[AsyncSession]) -> 
         assert item is not None and item.condition == _C.FAIR  # honesty not punished
 
 
-async def test_material_conflict_low_confidence_to_review(
+async def test_material_conflict_low_confidence_prices_conservatively(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
+    """D-44: declared NEW but the model UNCERTAINLY (0.4) leans FAIR → price at the WORSE (FAIR),
+    not a human queue. The doubt can't inflate the price (anti-farm) and an honest owner isn't
+    blocked — the whole point of «less manual review»."""
     item_id = await _pending_declared(sm, _C.NEW, base_price=6)
     neuro = ModerationResult(
         approved=True, condition=_C.FAIR, confidence_category=1.0, confidence_condition=0.4
     )
     await process_item_moderation(sm, item_id, _FixedProvider(neuro))
-    # Low neuro confidence → human, never a shaky auto-downgrade.
-    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None and item.status == ItemStatus.ACTIVE
+        assert item.condition == _C.FAIR  # uncertain worse guess wins → no NEW-price inflation
+        assert item.price_points == compute_price_points(6, _C.FAIR)
+        assert (item.moderation_meta or {}).get("condition_conflict") == "downgraded_uncertain"
 
 
 def test_gemini_parse_like_new_and_flags() -> None:
@@ -559,8 +575,15 @@ async def test_text_moderation_fails_open_on_error(monkeypatch: pytest.MonkeyPat
 
 def test_text_prompt_is_data_minimized() -> None:
     """Only the listing title + description feed the prompt — no user identifier."""
-    body = _TEXT_PROMPT.format(title="Куртка Zara", description="звоните +79990001122")
+    body = _TEXT_PROMPT.format(
+        open="<<<U>>>",
+        close="<<<E>>>",
+        title="Куртка Zara",
+        description="звоните +79990001122",
+    )
     assert "Куртка Zara" in body and "звоните" in body
+    # B-56: user text is fenced as DATA between per-request nonce markers (injection-hardening).
+    assert "<<<U>>>" in body and "<<<E>>>" in body
     for leaked in ("user_id", "phone_hash", "district", "avatar", "owner_id"):
         assert leaked not in body
     assert _TEXT_TOOL["name"] == "report_text_moderation"
@@ -668,11 +691,13 @@ def test_combine_material_disagreement_goes_to_human() -> None:
     assert c.to_human == "tier_disagreement"
 
 
-def test_combine_both_low_goes_to_human() -> None:
+def test_combine_both_low_prices_conservatively() -> None:
+    # D-44: neither reading condition-confident → NO human hand-off (to_human None); the result
+    # flows on and _apply_verdict prices it conservatively (uncertainty can't inflate the price).
     c = _combine_tier_verdicts(
         _reading(ItemCondition.GOOD, 0.5), _reading(ItemCondition.GOOD, 0.6), 0.8
     )
-    assert c.to_human == "low_confidence"
+    assert c.to_human is None and c.result.condition == ItemCondition.GOOD
 
 
 def test_combine_safety_axes_are_monotonic() -> None:
@@ -882,3 +907,166 @@ async def test_meta_history_survives_re_pass(sm: async_sessionmaker[AsyncSession
         attempts = (item.moderation_meta or {}).get("attempts", [])
         assert len(attempts) == 2  # both passes recorded
         assert attempts[0]["reason_code"] == "photo_unclear"
+
+
+# ─────────────────────── D-44: group-level category-mismatch recovery ───────────────────────
+
+
+async def _pending_item_in_group(
+    sm: async_sessionmaker[AsyncSession], group_key: str, *, base_price: int = 6
+) -> int:
+    async with sm() as s, s.begin():
+        user = User(phone="+79990004444")
+        category = Category(
+            key=f"{group_key}_X", name="X", group_key=group_key, base_price_points=base_price
+        )
+        s.add_all([user, category])
+        await s.flush()
+        item = Item(
+            owner_id=user.id, category_id=category.id, photos=["items/x.jpg"],
+            title="Вещь", status=ItemStatus.PENDING,
+        )
+        s.add(item)
+        await s.flush()
+        return item.id
+
+
+def _grouped_result(detected: str, *, cat_conf: float, consistent: bool) -> ModerationResult:
+    return ModerationResult(
+        approved=True, condition=ItemCondition.GOOD, detected_group=detected,
+        category_consistent=consistent, confidence_category=cat_conf, confidence_condition=0.95,
+        visible_item_count=1,
+    )
+
+
+def test_category_mismatch_helper() -> None:
+    from app.services.moderation_service import _category_mismatch
+
+    r = _grouped_result("OUTERWEAR", cat_conf=0.9, consistent=False)
+    assert _category_mismatch(r, "BOTTOMS", 0.8) == "OUTERWEAR"  # confident mismatch → suggest
+    assert _category_mismatch(r, "OUTERWEAR", 0.8) is None  # same group → not a mismatch
+    unsure = _grouped_result("OUTERWEAR", cat_conf=0.5, consistent=False)
+    assert _category_mismatch(unsure, "BOTTOMS", 0.8) is None  # low conf → no suggestion
+    assert _category_mismatch(r, "", 0.8) is None  # no declared group
+
+
+def test_parse_reads_group_signals() -> None:
+    r = _parse_gemini_payload(
+        "m",
+        {
+            "is_clothing": True, "condition": "GOOD", "category_confidence": 0.9,
+            "condition_confidence": 0.9, "prohibited": False, "needs_review": False,
+            "defect_flags": [], "detected_group": "OUTERWEAR", "category_consistent": False,
+        },
+    )
+    assert r.detected_group == "OUTERWEAR" and r.category_consistent is False
+    # an out-of-taxonomy group is dropped (can't smuggle an unknown group past the parser)
+    r2 = _parse_gemini_payload(
+        "m",
+        {
+            "is_clothing": True, "condition": "GOOD", "category_confidence": 0.9,
+            "condition_confidence": 0.9, "prohibited": False, "needs_review": False,
+            "defect_flags": [], "detected_group": "WEAPONS",
+        },
+    )
+    assert r2.detected_group is None
+
+
+async def test_confident_group_mismatch_rejects_recoverable(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """is_clothing but a confidently DIFFERENT group than declared → REJECTED(category_mismatch)
+    with the suggested group in meta — recoverable, no human, never priced under the wrong group."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    provider = _FixedProvider(_grouped_result("OUTERWEAR", cat_conf=0.92, consistent=False))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.REJECTED
+        meta = item.moderation_meta or {}
+        assert meta.get("reason_code") == "category_mismatch"
+        assert meta.get("suggested_group") == "OUTERWEAR"
+        assert item.price_points is None
+
+
+async def test_low_confidence_group_mismatch_trusts_user_category(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Possible mismatch but the model is NOT confident about the group → no CATEGORY_MISMATCH
+    suggestion, and D-44 no longer sends it to a human either: we trust the user's declared category
+    (price base) and publish. A CONFIDENT mismatch would be a recoverable reject instead."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    provider = _FixedProvider(_grouped_result("OUTERWEAR", cat_conf=0.5, consistent=False))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+async def test_same_group_atomic_relabel_approves(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Declared group == detected group (atomic differs, e.g. Брюки vs Джинсы) → ACTIVE, priced
+    under the user's atomic category (no mismatch)."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS", base_price=6)
+    provider = _FixedProvider(_grouped_result("BOTTOMS", cat_conf=0.95, consistent=True))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None and item.status == ItemStatus.ACTIVE
+        assert item.price_points == 7  # 6 × GOOD(1.15) → 7
+
+
+async def test_resubmit_changes_category(sm: async_sessionmaker[AsyncSession]) -> None:
+    """D-44: resubmit with a new category_id repoints the item + re-pends it (mismatch recovery)."""
+    from app.services.item_service import resubmit_item
+
+    async with sm() as s, s.begin():
+        user = User(phone="+79990005555")
+        c1 = Category(key="A_X", name="A", group_key="BOTTOMS", base_price_points=6)
+        c2 = Category(key="B_X", name="B", group_key="OUTERWEAR", base_price_points=12)
+        s.add_all([user, c1, c2])
+        await s.flush()
+        item = Item(
+            owner_id=user.id, category_id=c1.id, photos=["items/x.jpg"],
+            title="Куртка", status=ItemStatus.REJECTED, rejected_reason="x",
+        )
+        s.add(item)
+        await s.flush()
+        item_id, uid, new_cat = item.id, user.id, c2.id
+    async with sm() as s, s.begin():
+        it = await resubmit_item(
+            s, item_id=item_id, owner_id=uid, photos_raw=None,
+            storage=MemoryStorageProvider(), max_dim=1200, max_resubmits=2, category_id=new_cat,
+        )
+        assert it.category_id == new_cat and it.status == ItemStatus.PENDING
+        assert it.resubmit_count == 1
+
+
+async def test_recovery_approve_clears_stale_reason_and_audit(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """BUG-1 (D-44): after CATEGORY_MISMATCH reject → resubmit → approve, the merged meta must NOT
+    carry the stale reason_code/suggested_group (they'd leak into ItemRead), and the append-only
+    `attempts` entry for the APPROVE pass must be stamped from the current verdict (None), not the
+    prior reject."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS", base_price=6)
+    async with sm() as s, s.begin():  # simulate the meta a prior mismatch-reject left behind
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.moderation_meta = {
+            "reason_code": "category_mismatch",
+            "suggested_group": "OUTERWEAR",
+            "attempts": [
+                {"n": 0, "status": "REJECTED", "reason_code": "category_mismatch", "at": "t0"}
+            ],
+        }
+    provider = _FixedProvider(_grouped_result("BOTTOMS", cat_conf=0.95, consistent=True))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None and item.status == ItemStatus.ACTIVE
+        meta = item.moderation_meta or {}
+        assert meta.get("reason_code") is None  # not the stale "category_mismatch"
+        assert "suggested_group" not in meta  # dropped on a non-mismatch verdict
+        attempts = meta.get("attempts") or []
+        assert attempts[-1]["status"] == "ACTIVE" and attempts[-1]["reason_code"] is None

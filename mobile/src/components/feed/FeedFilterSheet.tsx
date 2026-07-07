@@ -10,7 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { conditionOptions } from '../../lib/itemText';
 import { color, font, radius, space } from '../../theme';
-import type { Category } from '../../types/category';
+import type { CategoryGroup } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
 import { Button } from '../ui/Button';
 
@@ -21,22 +21,22 @@ export interface FeedFilterHandle {
 const SNAP_POINTS = ['82%'];
 
 interface Props {
-  categories: Category[];
-  categoryId: number | null;
+  groups: CategoryGroup[];
+  groupKey: string | null;
   condition: ItemCondition | null;
-  onApply: (categoryId: number | null, condition: ItemCondition | null) => void;
+  onApply: (groupKey: string | null, condition: ItemCondition | null) => void;
 }
 
 /** Feed filter sheet (D-42). Single-select «Что ищешь?» (type) + «Состояние» — the endpoint takes
  * lists, we send one value. Presented imperatively from the header trigger (B-18: present() must
  * run in the gesture frame). «Показать вещи» applies + closes; «Сбросить» clears the draft. */
 export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function FeedFilterSheet(
-  { categories, categoryId, condition, onApply },
+  { groups, groupKey, condition, onApply },
   ref,
 ) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
-  const [cat, setCat] = useState<number | null>(categoryId);
+  const [group, setGroup] = useState<string | null>(groupKey);
   const [cond, setCond] = useState<ItemCondition | null>(condition);
 
   useImperativeHandle(
@@ -44,12 +44,12 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
     () => ({
       open: () => {
         // Seed the draft from the currently applied filter each time it opens.
-        setCat(categoryId);
+        setGroup(groupKey);
         setCond(condition);
         sheet.current?.present();
       },
     }),
-    [categoryId, condition],
+    [groupKey, condition],
   );
 
   const renderBackdrop = useCallback(
@@ -60,7 +60,7 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
   );
 
   const apply = (): void => {
-    onApply(cat, cond);
+    onApply(group, cond);
     sheet.current?.dismiss();
   };
 
@@ -79,8 +79,8 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
       >
         <View style={styles.head}>
           <Text style={styles.title}>Фильтры</Text>
-          {cat != null || cond != null ? (
-            <Pressable onPress={() => { setCat(null); setCond(null); }} hitSlop={8}>
+          {group != null || cond != null ? (
+            <Pressable onPress={() => { setGroup(null); setCond(null); }} hitSlop={8}>
               <Text style={styles.reset}>Сбросить</Text>
             </Pressable>
           ) : null}
@@ -88,13 +88,13 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
 
         <Text style={styles.section}>Что ищешь?</Text>
         <View style={styles.chips}>
-          <FilterChip label="Всё" active={cat == null} onPress={() => setCat(null)} />
-          {categories.map((c) => (
+          <FilterChip label="Всё" active={group == null} onPress={() => setGroup(null)} />
+          {groups.map((g) => (
             <FilterChip
-              key={c.id}
-              label={c.name}
-              active={cat === c.id}
-              onPress={() => setCat((cur) => (cur === c.id ? null : c.id))}
+              key={g.key}
+              label={g.name}
+              active={group === g.key}
+              onPress={() => setGroup((cur) => (cur === g.key ? null : g.key))}
             />
           ))}
         </View>

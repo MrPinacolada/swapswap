@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.security import create_access_token
 from app.models.category import Category
+from app.models.enums import ItemStatus
+from app.models.item import Item
 from app.models.user import User
 
 
@@ -149,6 +151,32 @@ async def test_patch_lat_lon_allowed_after_geo_consent(
         "/users/me", json={"district": "Москва", "lat": 55.7, "lon": 37.6}, headers=_auth(uid)
     )
     assert r.status_code == 200, r.text
+
+
+async def test_geo_consent_withdrawal_purges_item_geo(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """M1 (security-audit / D-43 «при отзыве геосогласия точка удаляется»): re-submitting consent
+    with geo_pd=False purges the private pickup point on the user's still-pinned items."""
+    async with sm() as s, s.begin():
+        u = User(phone="+79992220099", geo_consent=True)
+        c = Category(key="TOPS_TSHIRTS", name="Футболки", base_price_points=6, group_key="TOPS")
+        s.add_all([u, c])
+        await s.flush()
+        item = Item(
+            owner_id=u.id, category_id=c.id, photos=["a.jpg"], title="x",
+            status=ItemStatus.ACTIVE, geo_pinned=True, lat=55.76, lon=37.62,
+        )
+        s.add(item)
+        await s.flush()
+        uid, iid = u.id, item.id
+    r = await api.post("/users/me/consent", json=_consent_body(geo_pd=False), headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    async with sm() as s:
+        it = await s.get(Item, iid)
+        assert it is not None and it.geo_pinned is False and it.lat is None and it.lon is None
+        u2 = await s.get(User, uid)
+        assert u2 is not None and u2.geo_consent is False
 
 
 # ───────────────────────────── trans-border upload gate (D-28/D-29) ─────────────────────

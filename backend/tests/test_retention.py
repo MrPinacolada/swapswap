@@ -215,6 +215,26 @@ async def test_delete_account_blocks_auth_and_idempotent(
         assert u is not None and u.deleted_at is not None and u.name is None
 
 
+async def test_delete_account_purges_item_geo(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """M2 (security-audit / D-43): deleting an account nulls the private pickup point on the user's
+    still-live pinned items — deletion never moves them to a terminal status, so the retention
+    purge (purge_precise_geo) would otherwise never fire and the true coordinate would linger."""
+    uid = await _user(sm, "+79993330070")
+    cid = await _category(sm)
+    async with sm() as s, s.begin():
+        item = Item(owner_id=uid, category_id=cid, photos=["a.jpg"], title="x",
+                    status=ItemStatus.ACTIVE, geo_pinned=True, lat=55.76, lon=37.62)
+        s.add(item)
+        await s.flush()
+        iid = item.id
+    assert (await api.delete("/users/me", headers=_auth(uid))).status_code == 204
+    async with sm() as s:
+        it = await s.get(Item, iid)
+        assert it is not None and it.geo_pinned is False and it.lat is None and it.lon is None
+
+
 async def test_delete_account_blocked_by_live_deal(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:

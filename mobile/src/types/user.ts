@@ -18,4 +18,19 @@ export interface User {
   /** B-13/D-37 (Цель 5): true once the user granted the try-on body-photo trans-border consent
    * (point-of-use). The try-on flow shows the consent step first when this is false. */
   tryon_consent: boolean;
+  /** #41: the user's own opt-out state for the public profile — the settings toggle reflects it. */
+  public_hidden: boolean;
+}
+
+/** #41: another participant's public profile (GET /users/{id}/public) — mirrors backend
+ * PublicProfileRead. Strict whitelist: NO phone/bio/city/geo/consent. A deleted account surfaces
+ * name/avatar = null with is_deleted true; rating/deal_count survive (past reputation). */
+export interface PublicProfile {
+  id: number;
+  name: string | null;
+  avatar_url: string | null;
+  rating: number;
+  deal_count: number;
+  is_deleted: boolean;
+  items_count: number;
 }

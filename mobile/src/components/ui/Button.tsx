@@ -6,30 +6,33 @@ import { color, font, radius } from '../../theme';
 interface Props {
   label: string;
   onPress: () => void;
-  variant?: 'primary' | 'ghost';
+  // 'give' = green filled (giveDeep) — reserved for the «отдаю» action, mirrors the «Отдать» tab
+  // and the app's colour law (rose = беру, зелёный = отдаю). Filled → white label for contrast.
+  variant?: 'primary' | 'ghost' | 'give';
   disabled?: boolean;
   loading?: boolean;
   style?: StyleProp<ViewStyle>;
 }
 
 export function Button({ label, onPress, variant = 'primary', disabled, loading, style }: Props) {
-  const primary = variant === 'primary';
+  const filled = variant !== 'ghost'; // primary + give both carry a white label
+  const fill = variant === 'give' ? styles.give : variant === 'primary' ? styles.primary : styles.ghost;
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled || loading}
       style={({ pressed }) => [
         styles.base,
-        primary ? styles.primary : styles.ghost,
+        fill,
         pressed && !disabled ? styles.pressed : null,
         disabled ? styles.disabled : null,
         style,
       ]}
     >
       {loading ? (
-        <ActivityIndicator color={primary ? color.white : color.primaryDeep} />
+        <ActivityIndicator color={filled ? color.white : color.primaryDeep} />
       ) : (
-        <Text style={[styles.label, { color: primary ? color.white : color.primaryDeep }]}>
+        <Text style={[styles.label, { color: filled ? color.white : color.primaryDeep }]}>
           {label}
         </Text>
       )}
@@ -46,6 +49,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   primary: { backgroundColor: color.btnBg },
+  give: { backgroundColor: color.giveDeep }, // green «отдаю» CTA — white label ≥6:1
   ghost: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: color.primaryDeep },
   pressed: { opacity: 0.85 },
   disabled: { opacity: 0.4 },

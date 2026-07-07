@@ -4,12 +4,13 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
 import { getMyItems } from '../../api/items';
-import { deleteAccount, removeAvatar, uploadAvatar } from '../../api/users';
+import { deleteAccount, removeAvatar, updateProfile, uploadAvatar } from '../../api/users';
 import { GeoPicker } from '../../components/feed/GeoPicker';
+import { AnimatedNumber } from '../../components/points/AnimatedNumber';
 import { AvatarCropper } from '../../components/profile/AvatarCropper';
 import { AvatarPickerSheet } from '../../components/profile/AvatarPickerSheet';
 import { EditFieldSheet } from '../../components/profile/EditFieldSheet';
@@ -20,6 +21,7 @@ import { ItemsIcon } from '../../components/ui/icons';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
+import { pointsLabel } from '../../lib/format';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
@@ -86,6 +88,7 @@ export function ProfileScreen() {
   const rating = useProfile((s) => s.rating);
   const dealsDone = useProfile((s) => s.dealsDone);
   const city = useProfile((s) => s.district);
+  const publicHidden = useProfile((s) => s.publicHidden);
   const refreshProfile = useProfile((s) => s.refresh);
   const applyUser = useProfile((s) => s.applyUser);
   const setDistrict = useProfile((s) => s.setDistrict);
@@ -112,6 +115,17 @@ export function ProfileScreen() {
         .then((its) => setItemCount(its.length))
         .catch(() => undefined);
     }, []),
+  );
+
+  // #41 opt-out: the switch shows «профиль виден»; public_hidden is the inverse. Persist + apply the
+  // fresh User so the toggle reflects the server state (and other screens see it).
+  const onTogglePublicVisible = useCallback(
+    (visible: boolean) => {
+      updateProfile({ public_hidden: !visible })
+        .then(applyUser)
+        .catch(() => showToast('Не удалось сохранить. Попробуй ещё раз.'));
+    },
+    [applyUser, showToast],
   );
 
   const pickFrom = useCallback(
@@ -282,12 +296,21 @@ export function ProfileScreen() {
           {available === null ? (
             <Skeleton width={96} height={46} style={styles.numSkeleton} />
           ) : (
-            <Text style={styles.num}>{available}</Text>
+            <AnimatedNumber value={available} style={styles.num} />
           )}
-          {held > 0 ? <Text style={styles.held}>{held} зарезервировано по активной сделке</Text> : null}
           <Text style={styles.balanceHelp}>Растут, когда твои вещи кто-то забирает.</Text>
           {/* D-14: mandatory non-monetary framing (ст. 572 ГК / ToS). Never кошелёк/счёт/деньги. */}
           <Text style={styles.balanceLegal}>{POINTS_NOT_MONEY}</Text>
+          {/* #16: the reserve read as a second, quieter number with a lock — «холд вернётся». */}
+          {available !== null && held > 0 ? (
+            <View
+              style={styles.heldPill}
+              accessibilityLabel={`${pointsLabel(held)} в резерве — вернётся после сделки`}
+            >
+              <Ionicons name="lock-closed" size={12} color="rgba(255,255,255,0.55)" />
+              <Text style={styles.heldNum}>{held}</Text>
+            </View>
+          ) : null}
           </View>
         </View>
 
@@ -323,6 +346,20 @@ export function ProfileScreen() {
             <Ionicons name="chevron-forward" size={14} color={color.primaryDeep} />
           </View>
         </Pressable>
+
+        {/* #41: opt-out of the public profile — «скрыть, что ещё отдаёшь». Default visible. */}
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleInfo}>
+            <Text style={styles.toggleLabel}>Показывать мой профиль</Text>
+            <Text style={styles.toggleSub}>Другие увидят, что ты ещё отдаёшь</Text>
+          </View>
+          <Switch
+            value={!publicHidden}
+            onValueChange={onTogglePublicVisible}
+            trackColor={{ true: color.primary, false: color.line }}
+            thumbColor={color.white}
+          />
+        </View>
 
         <Text style={styles.sectionTitle}>Как это работает</Text>
         <View style={styles.rules}>
@@ -464,7 +501,25 @@ const styles = StyleSheet.create({
   balanceLabel: { color: 'rgba(255,255,255,0.62)', fontFamily: font.semibold, fontSize: 13, letterSpacing: 0.3 },
   num: { color: color.white, fontFamily: font.display, fontSize: 52, lineHeight: 58, letterSpacing: -1 },
   numSkeleton: { backgroundColor: 'rgba(255,255,255,0.16)', marginTop: 6, marginBottom: 6 },
-  held: { color: color.accent, fontFamily: font.semibold, fontSize: 14, marginTop: 2 },
+  // #16: the frozen reserve — a quieter second number with a lock, top-right of the drenched block.
+  heldPill: {
+    position: 'absolute',
+    top: 20,
+    right: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  heldNum: { color: 'rgba(255,255,255,0.72)', fontFamily: font.semibold, fontSize: 14 },
+  // #41 opt-out toggle row.
+  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
+  toggleInfo: { flex: 1 },
+  toggleLabel: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
+  toggleSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1 },
   balanceHelp: { color: 'rgba(255,255,255,0.7)', fontFamily: font.regular, fontSize: 14, lineHeight: 20, marginTop: 4 },
   balanceLegal: {
     color: 'rgba(255,255,255,0.78)',

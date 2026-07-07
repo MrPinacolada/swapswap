@@ -26,6 +26,24 @@ class UserRead(BaseModel):
     # Цель 5 (B-13): true once the user granted the try-on body-photo trans-border consent
     # (point-of-use). The mobile try-on flow keys off this — false → show the consent sheet first.
     tryon_consent: bool
+    # #41: the user's own opt-out state for the public profile (so the settings toggle reflects it).
+    public_hidden: bool
+
+
+class PublicProfileRead(BaseModel):
+    """#41: another participant's public profile — a STRICT whitelist. The audience is wider than
+    the D-40 CounterpartyProfile (any authed user by id, not only the current deal partner), so
+    152-ФЗ minimisation (ст.5 ч.5) is enforced by OMISSION: no phone, bio, city/district, lat/lon,
+    consent flags, ban, or moderator status ever cross this contract. A soft-deleted user surfaces
+    name/avatar = null (is_deleted True); rating/deal_count survive (past reputation, not PD)."""
+
+    id: int
+    name: str | None
+    avatar_url: str | None  # presigned in the endpoint; null when deleted / no photo
+    rating: float
+    deal_count: int  # COMPLETED deals — same source as CounterpartyProfile
+    is_deleted: bool
+    items_count: int  # ACTIVE items → drives the profile's empty/non-empty state
 
 
 class UserUpdate(BaseModel):
@@ -40,6 +58,8 @@ class UserUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     # 120 cap mirrors User.bio headroom (160) minus margin (UX + 152-ФЗ minimization).
     bio: str | None = Field(default=None, max_length=120)
+    # #41: opt out of / back into the public profile (the privacy safeguard toggle).
+    public_hidden: bool | None = None
 
 
 class TryOnConsentIn(BaseModel):

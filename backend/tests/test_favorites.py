@@ -57,6 +57,26 @@ async def _item(sm: async_sessionmaker, owner_id: int, category_id: int) -> int:
         return it.id
 
 
+async def _hidden_item(
+    sm: async_sessionmaker, owner_id: int, category_id: int, status: ItemStatus
+) -> int:
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner_id,
+            category_id=category_id,
+            photos=["items/x.jpg"],
+            title="Скрытая вещь",
+            status=status,
+            district="Казань-Вахитовский",
+            geo_pinned=True,
+            lat=55.7601,
+            lon=37.6210,
+        )
+        s.add(it)
+        await s.flush()
+        return it.id
+
+
 async def _grant(sm: async_sessionmaker, user_id: int, amount: int) -> None:
     async with atomic(sm) as s:
         await apply_ledger_entry(
@@ -192,7 +212,8 @@ async def test_favorite_list_exposes_circle_never_true_point(
     assert "lat" not in pin_row and "lon" not in pin_row  # true point never crosses the wire
     assert pin_row["has_precise_location"] is True
     secret = get_settings().item_geo_secret
-    exp_lat, exp_lon, exp_r = obfuscate_point(secret, pinned, 55.7601, 37.6210)
+    # D-44: obfuscation is keyed on the OWNER (anti-triangulation), not the item.
+    exp_lat, exp_lon, exp_r = obfuscate_point(secret, giver, 55.7601, 37.6210)
     assert pin_row["approx_lat"] == exp_lat
     assert pin_row["approx_lon"] == exp_lon
     assert pin_row["approx_radius_m"] == exp_r
@@ -202,3 +223,27 @@ async def test_favorite_list_exposes_circle_never_true_point(
     plain_row = rows[plain]
     assert plain_row["has_precise_location"] is False
     assert plain_row["approx_lat"] is None and plain_row["approx_radius_m"] is None
+
+
+async def test_favorite_hidden_item_is_404_idor(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Security (BOLA/IDOR, HIGH): a non-owner with no deal cannot favorite a NON-visible item
+    (PENDING / REJECTED / cross-city) — otherwise sequential BigInteger ids could be enumerated to
+    `POST /favorites/{id}` and then leak a stranger's title/photo/price + obfuscated pickup circle
+    via GET /favorites, bypassing the get_item ACTIVE-or-owner guard."""
+    attacker = await _user(sm, "+79990030001")
+    owner = await _user(sm, "+79990030002")
+    cid = await _category(sm)
+    pending = await _hidden_item(sm, owner, cid, ItemStatus.PENDING)
+    rejected = await _hidden_item(sm, owner, cid, ItemStatus.REJECTED)
+
+    for iid in (pending, rejected):
+        r = await _fav(api, iid, attacker)
+        assert r.status_code == 404, f"item {iid} status {r.status_code}"
+    # nothing leaked into the attacker's favorites list
+    r = await api.get("/favorites", headers=_auth(attacker))
+    assert r.status_code == 200 and r.json() == []
+
+    # the OWNER may still favorite their own non-active item (no leak — it's theirs)
+    assert (await _fav(api, pending, owner)).status_code == 204

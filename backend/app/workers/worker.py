@@ -8,12 +8,14 @@ from arq import cron
 from arq.connections import RedisSettings
 
 from app.core.config import get_settings
+from app.core.redis import redis
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.storage import make_storage
 from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.moderation import moderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
+from app.ws.manager import manager
 
 _settings = get_settings()
 
@@ -25,6 +27,9 @@ async def _startup(ctx: dict[str, Any]) -> None:
     ctx["storage"] = storage
     # Flip NEURO_PROVIDER=stub + restart to revert to auto-approve (kill-switch).
     ctx["moderation_provider"] = make_moderation_provider(_settings, storage)
+    # Publish worker-originated WS events (item:moderated, deal timeouts) to the Valkey fanout so
+    # they reach the socket living in the web process — the worker holds no sockets of its own.
+    manager.set_publisher(redis)
 
 
 class WorkerSettings:

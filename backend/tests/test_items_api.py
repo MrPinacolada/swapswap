@@ -45,10 +45,13 @@ async def _user(
 
 
 async def _category(
-    sm: async_sessionmaker[AsyncSession], key: str = "TOPS_BOTTOMS", base: int = 6
+    sm: async_sessionmaker[AsyncSession],
+    key: str = "TOPS_BOTTOMS",
+    base: int = 6,
+    group_key: str = "",
 ) -> int:
     async with sm() as s, s.begin():
-        category = Category(key=key, name="Верх и низ", base_price_points=base)
+        category = Category(key=key, name="Верх и низ", base_price_points=base, group_key=group_key)
         s.add(category)
         await s.flush()
         return category.id
@@ -340,3 +343,21 @@ async def test_feed_filter_never_crosses_district(
     )
     assert r.status_code == 200
     assert [it["id"] for it in r.json()] == [here]
+
+
+async def test_feed_filter_by_group(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    """D-44: ?groups=<group_key> filters the feed by the item's category type-group (the atomic
+    picker sends a group, not a 41-atomic id); additive to geo/status; unknown group → empty."""
+    viewer = await _user(sm, "+79990020061", district="Хамовники")
+    owner = await _user(sm, "+79990020062", district="Хамовники")
+    tops = await _category(sm, key="TOPS_TSHIRTS", base=6, group_key="TOPS")
+    bottoms = await _category(sm, key="BOTTOMS_JEANS", base=6, group_key="BOTTOMS")
+    top_item = await _active_item(sm, owner, tops, "Хамовники")
+    await _active_item(sm, owner, bottoms, "Хамовники")  # different group → excluded
+
+    r = await api.get("/items/feed", params={"groups": ["TOPS"]}, headers=_auth(viewer))
+    assert r.status_code == 200
+    assert [it["id"] for it in r.json()] == [top_item]
+
+    r2 = await api.get("/items/feed", params={"groups": ["NOPE_GROUP"]}, headers=_auth(viewer))
+    assert r2.status_code == 200 and r2.json() == []

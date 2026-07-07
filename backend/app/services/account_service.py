@@ -9,13 +9,14 @@ from __future__ import annotations
 import contextlib
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import AppError
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import LIVE_DEAL_STATUSES
+from app.models.item import Item
 from app.models.user import User
 from app.services.storage import StorageProvider
 
@@ -50,6 +51,14 @@ async def delete_account(
         user.district = None
         user.lat = None
         user.lon = None
+        # M2 (security-audit / D-43): null the private pickup point on this user's items too —
+        # deletion doesn't move live items to a terminal status, so the retention purge
+        # (purge_precise_geo) would otherwise never fire and the true home-area coordinate lingers.
+        await session.execute(
+            update(Item)
+            .where(Item.owner_id == user_id, Item.geo_pinned.is_(True))
+            .values(lat=None, lon=None, geo_pinned=False)
+        )
         await session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
     # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
     # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.

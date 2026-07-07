@@ -19,9 +19,16 @@ async def test_categories_public(
     r = await api.get("/categories")
     assert r.status_code == 200
     data = r.json()
-    assert {"ACCESSORIES", "DRESSES", "OUTERWEAR"} <= {c["key"] for c in data}
-    outer = next(c for c in data if c["key"] == "OUTERWEAR")
-    assert outer["base_price_points"] == 12  # D-02
+    # D-44: grouped catalog — 10 type-groups + atomic categories, each carrying its group_key.
+    group_keys = {g["key"] for g in data["groups"]}
+    assert {"TOPS", "BOTTOMS", "OUTERWEAR"} <= group_keys
+    cats = data["categories"]
+    jeans = next(c for c in cats if c["key"] == "BOTTOMS_JEANS")
+    assert jeans["group_key"] == "BOTTOMS" and jeans["base_price_points"] == 6  # D-02/D-44
+    coat = next(c for c in cats if c["key"] == "OUTERWEAR_COATS")
+    assert coat["base_price_points"] == 12
+    # every atomic category maps to a declared group
+    assert all(c["group_key"] in group_keys for c in cats)
 
 
 async def test_me_balance_transactions_authed(

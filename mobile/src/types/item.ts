@@ -26,10 +26,19 @@ export interface Item {
   condition_note: string | null;
   status: ItemStatus;
   rejected_reason: string | null;
-  // B-53: machine-readable reject reason — the card branches on 'ambiguous_multiple'.
-  rejected_reason_code: 'photo_unclear' | 'wrong_category' | 'prohibited' | 'ambiguous_multiple' | null;
+  // B-53/D-44: machine-readable reject reason — the card branches on it.
+  rejected_reason_code:
+    | 'photo_unclear'
+    | 'wrong_category'
+    | 'prohibited'
+    | 'ambiguous_multiple'
+    | 'category_mismatch'
+    | null;
   // B-53: sanitized tap-chip labels for «какую вещь отдаёшь?» (AMBIGUOUS_MULTIPLE), else [].
   clarify_options: string[];
+  // D-44: for 'category_mismatch' — the type-group the moderator detected (e.g. 'OUTERWEAR');
+  // the card shows «похоже, это X» + pre-scrolls the picker. null otherwise.
+  suggested_group: string | null;
   // B-53: resubmit attempts the owner still has.
   resubmits_left: number | null;
   district: string | null;
@@ -53,4 +62,6 @@ export interface FeedItem {
   condition_note: string | null;
   distance_bucket: 'own' | 'neighbor';
   category_name: string;
+  /** D-44 type-group — the swipe card gates the try-on icon to fit-relevant groups (D-46). */
+  group_key: string | null;
 }

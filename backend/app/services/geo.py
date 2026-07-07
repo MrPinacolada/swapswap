@@ -113,24 +113,31 @@ def distance_bucket(viewer_district: str | None, item_district: str | None) -> s
 
 # ── B-55: Airbnb-style location obfuscation ──────────────────────────────────────────────────
 # The true pickup point is PRIVATE (never leaves the server). Others see a circle whose centre is
-# shifted a STABLE, per-item amount from the truth — so the true point is always inside the circle
-# but never at its centre. Determinism keys off `item_id` ONLY (not owner_id — else several items
-# of one owner average to the true home address, the triangulation attack the legal gate flagged),
-# through an HMAC with a server secret (item_id is public → without the secret the shift is
-# unguessable). The obfuscated point is computed ON THE FLY (nothing stored, no drift).
+# shifted a STABLE amount from the truth — true point always inside the circle, never at its centre.
+# Determinism keys off (owner_id + SNAPPED true location), NOT item_id (security-audit fix): keying
+# per-item gave each of an owner's items an INDEPENDENT offset, whose directions AVERAGE OUT to the
+# true point across items at the same home — the exact triangulation the legal gate flagged. Keying
+# on the snapped location makes all items at one true point share ONE offset (mean of coincident
+# circles = point+offset, never the point), while distinct points still differ. HMAC with a server
+# secret keeps the shift unguessable. Computed ON THE FLY (nothing stored, no drift).
 # `_DISPLAY_RADIUS_M > _OFFSET_MAX_M` guarantees the true point stays inside with margin.
 _DISPLAY_RADIUS_M = 400
 _OFFSET_MIN_M = 140  # centre never sits ON the true point (not «almost exact»)
 _OFFSET_MAX_M = 260  # ... and never so far the true point escapes the circle
 _M_PER_DEG_LAT = 111_320.0
+# ~111 m grid: coincident «same home» pins bucket together (one shared offset), so an owner's items
+# can't be averaged back to the true point; distinct homes fall in distinct buckets.
+_SNAP_DECIMALS = 3
 
 
 def obfuscate_point(
-    secret: str, item_id: int, true_lat: float, true_lon: float
+    secret: str, owner_id: int, true_lat: float, true_lon: float
 ) -> tuple[float, float, int]:
-    """(approx_lat, approx_lon, radius_m) for the public «примерно здесь» circle. Stable per item,
-    not reversible without `secret`, true point always strictly inside the circle, never centred."""
-    digest = hmac.new(secret.encode(), str(item_id).encode(), hashlib.sha256).digest()
+    """(approx_lat, approx_lon, radius_m) for the public «примерно здесь» circle. Stable per
+    (owner, snapped location) so an owner's coincident items can't be triangulated by averaging; not
+    reversible without `secret`; true point always strictly inside the circle, never centred."""
+    key = f"{owner_id}:{round(true_lat, _SNAP_DECIMALS)}:{round(true_lon, _SNAP_DECIMALS)}"
+    digest = hmac.new(secret.encode(), key.encode(), hashlib.sha256).digest()
     theta = (int.from_bytes(digest[0:8], "big") / 2**64) * 2 * math.pi
     span = _OFFSET_MAX_M - _OFFSET_MIN_M
     d = _OFFSET_MIN_M + (int.from_bytes(digest[8:16], "big") / 2**64) * span

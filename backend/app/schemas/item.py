@@ -32,6 +32,9 @@ class ItemRead(BaseModel):
     rejected_reason_code: str | None = None
     # B-53: sanitized tap-chip labels for AMBIGUOUS_MULTIPLE («какую вещь отдаёшь?»), else [].
     clarify_options: list[str] = []
+    # D-44: for CATEGORY_MISMATCH — the type-group the moderator detected (e.g. "OUTERWEAR"), so
+    # the card can say «похоже, это X» + pre-scroll the picker. None otherwise.
+    suggested_group: str | None = None
     # B-53: attempts the owner still has (item_max_resubmits − resubmit_count).
     resubmits_left: int | None = None
     # B-55: Airbnb-style location. The true lat/lon is NEVER serialized — only the obfuscated
@@ -57,6 +60,9 @@ class FeedItemRead(BaseModel):
     condition_note: str | None = None
     distance_bucket: str  # "own" | "neighbor"
     category_name: str
+    # D-44 type-group of the item — the card uses it to gate the try-on icon to fit-relevant
+    # groups (TOPS/BOTTOMS/DRESSES/OUTERWEAR/SWIMWEAR), hidden for FOOTWEAR/BAGS/ACCESSORIES (D-46).
+    group_key: str | None = None
 
 
 class MissedItemRead(FeedItemRead):

@@ -11,6 +11,7 @@ import Animated, {
 
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, defectLabel, distanceLabel } from '../../lib/itemText';
+import { canTryOnGroup } from '../../lib/tryon';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Img } from '../ui/Img';
@@ -75,6 +76,13 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
       <View style={styles.pointsPill} pointerEvents="none">
         <Text style={styles.pointsText}>{pointsLabel(item.price_points)}</Text>
       </View>
+      {/* D-46: try-on affordance on fit-relevant groups. Visual only — the tap is caught by the
+          deck's tap gesture (top-right hit-zone), so it never fights the swipe / photo-nav. */}
+      {canTryOnGroup(item.group_key) ? (
+        <View style={styles.tryOnPill} pointerEvents="none">
+          <Ionicons name="shirt-outline" size={20} color={color.white} />
+        </View>
+      ) : null}
       <View style={styles.info}>
         <Text style={styles.title} numberOfLines={1}>
           {item.title}
@@ -149,6 +157,19 @@ const styles = StyleSheet.create({
     zIndex: 3,
   },
   pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
+  // D-46 try-on affordance — dark glass (matches the card scrim) so a white glyph reads on any photo.
+  tryOnPill: {
+    position: 'absolute',
+    top: 22,
+    right: 14,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(31,25,30,0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 3,
+  },
   info: {
     position: 'absolute',
     left: 0,

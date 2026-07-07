@@ -7,6 +7,7 @@ import { DealChatScreen } from '../screens/deal/DealChatScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
+import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { SplashScreen } from '../screens/SplashScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
@@ -53,6 +54,8 @@ export function RootNavigator() {
           {/* B-12: «Загрузить» merged into the «Отдать» tab; «Мои вещи» is a drill-in pushed from
               Профиль (and from the upload done-state) with a ‹ back. */}
           <Stack.Screen name="MyItems" component={MyItemsScreen} />
+          {/* #41: another participant's public profile — pushed from the accept-card / partner sheet. */}
+          <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
         </>
       ) : (
         // Phone → Code → Tabs. Consent moved post-login (B-08). LegalDoc stays public (no auth).

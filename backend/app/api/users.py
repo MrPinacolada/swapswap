@@ -7,15 +7,20 @@ import contextlib
 from typing import Annotated
 
 from fastapi import APIRouter, File, Response, UploadFile
+from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.models.category import Category
+from app.models.enums import ItemStatus
+from app.models.item import Item
 from app.models.user import User
-from app.schemas.user import ConsentIn, TryOnConsentIn, UserRead, UserUpdate
+from app.schemas.item import FeedItemRead
+from app.schemas.user import ConsentIn, PublicProfileRead, TryOnConsentIn, UserRead, UserUpdate
 from app.services import account_service, auth_service, legal_service, rating_service
 from app.services.auth_service import ConsentCapture
-from app.services.geo import SUPPORTED_CITIES, resolve_city
+from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
 
@@ -42,6 +47,7 @@ def _user_read(user: User, *, storage: StorageProvider, deals_done: int) -> User
         ),
         consent_version=user.consent_version,
         tryon_consent=user.tryon_consent,
+        public_hidden=user.public_hidden,
     )
 
 
@@ -76,6 +82,80 @@ def _validate_consent(body: ConsentIn) -> ConsentCapture:
 async def me(user: CurrentUser, session: SessionDep, storage: StorageDep) -> UserRead:
     deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
     return _user_read(user, storage=storage, deals_done=deals_done)
+
+
+@router.get("/users/{user_id}/public", response_model=PublicProfileRead)
+async def public_profile(
+    user_id: int, viewer: CurrentUser, session: SessionDep, storage: StorageDep
+) -> PublicProfileRead:
+    """#41: another participant's public profile. A hidden (opt-out) or non-existent id returns the
+    SAME 404 body, so ids can't be enumerated to confirm a profile exists (anti-enumeration, like
+    get_item). Strict whitelist (PublicProfileRead) — phone/bio/geo/consent never cross the wire."""
+    target = await session.get(User, user_id)
+    if target is None or target.public_hidden:
+        raise AppError("not_found", "Профиль не найден.", 404)
+    deleted = target.deleted_at is not None
+    deal_count = await rating_service.count_completed_deals(session, user_id=user_id)
+    items_count = await session.scalar(
+        select(func.count()).select_from(Item).where(
+            Item.owner_id == user_id, Item.status == ItemStatus.ACTIVE
+        )
+    )
+    return PublicProfileRead(
+        id=target.id,
+        # A soft-deleted account already nulled name/avatar in the DB (D-33); mirror that.
+        name=None if deleted else target.name,
+        avatar_url=(None if deleted or not target.avatar_url else storage.url(target.avatar_url)),
+        rating=target.rating,
+        deal_count=deal_count,
+        is_deleted=deleted,
+        items_count=int(items_count or 0),
+    )
+
+
+@router.get("/users/{user_id}/items", response_model=list[FeedItemRead])
+async def public_user_items(
+    user_id: int,
+    viewer: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    page: int = 1,
+    limit: int = 20,
+) -> list[FeedItemRead]:
+    """#41: a user's ACTIVE items for their public profile — offset-paginated catalogue browsing
+    (rule 13), NOT the cursor swipe feed. No geo filter (the viewer opened this person on purpose,
+    D-13). Reuses the public-safe FeedItemRead shape (no rejected_reason/moderation_meta). A hidden
+    profile 404s here too, so the opt-out can't be bypassed by hitting the items list directly."""
+    target = await session.get(User, user_id)
+    if target is None or target.public_hidden:
+        raise AppError("not_found", "Профиль не найден.", 404)
+    limit = min(max(limit, 1), 50)
+    offset = max(page - 1, 0) * limit
+    rows = (
+        await session.execute(
+            select(Item, Category.name, Category.group_key)
+            .join(Category, Category.id == Item.category_id)
+            .where(Item.owner_id == user_id, Item.status == ItemStatus.ACTIVE)
+            .order_by(Item.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        FeedItemRead(
+            id=item.id,
+            title=item.title,
+            photos=[storage.url(k) for k in item.photos],
+            price_points=item.price_points or 0,
+            condition=item.condition,
+            defect_flags=item.defect_flags or [],
+            condition_note=item.condition_note,
+            distance_bucket=distance_bucket(viewer.district, item.district),
+            category_name=category_name,
+            group_key=group_key or None,
+        )
+        for item, category_name, group_key in rows
+    ]
 
 
 @router.patch("/users/me", response_model=UserRead)
@@ -123,6 +203,8 @@ async def update_me(
     if "bio" in fields:
         cleaned_bio = (body.bio or "").strip()
         user.bio = cleaned_bio or None
+    if "public_hidden" in fields:
+        user.public_hidden = bool(body.public_hidden)  # #41 opt-out toggle
 
     await session.commit()  # `user` shares the request session (FastAPI dependency cache)
     deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
