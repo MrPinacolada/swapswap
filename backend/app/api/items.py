@@ -6,7 +6,8 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
-from sqlalchemy import exists, select
+from redis.asyncio import Redis
+from sqlalchemy import exists, select, tuple_
 
 from app.api.deps import (
     ActiveUser,
@@ -27,7 +28,7 @@ from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemRead
-from app.services import deal_service, item_service, push_service
+from app.services import deal_service, feed_ranking, item_service, push_service
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.moderation import sanitize_item_label
 from app.services.storage import StorageProvider
@@ -145,9 +146,7 @@ def _validate_pin(
         )
     home = user.district or user.city
     if home is None or resolve_city(pin_lat, pin_lon) != home:
-        raise AppError(
-            "geo_pin_out_of_city", "Точку можно поставить только в своём городе.", 422
-        )
+        raise AppError("geo_pin_out_of_city", "Точку можно поставить только в своём городе.", 422)
     return pin_lat, pin_lon
 
 
@@ -292,11 +291,24 @@ async def request_item(
     )
 
 
+async def _buffer_impressions(redis: Redis, item_ids: list[int]) -> None:
+    """Best-effort bump of the pending impression counts (drained by the feed_ranking worker). Never
+    fail the feed if Valkey is down — impressions are a non-critical signal (like the WS fanout)."""
+    try:
+        pipe = redis.pipeline(transaction=False)
+        for iid in item_ids:
+            pipe.hincrby(feed_ranking.IMPRESSIONS_PENDING, str(iid), 1)
+        await pipe.execute()
+    except Exception:  # noqa: BLE001 — impressions never block the feed
+        return
+
+
 @router.get("/feed", response_model=list[FeedItemRead])
 async def feed(
     user: CurrentUser,
     session: SessionDep,
     storage: StorageDep,
+    redis: RedisDep,
     cursor: int | None = None,
     limit: int = 20,
     category_ids: Annotated[list[int] | None, Query()] = None,
@@ -330,10 +342,23 @@ async def feed(
             *([Item.condition.in_(conditions)] if conditions else []),
         )
     )
-    if cursor is not None:
-        stmt = stmt.where(Item.id < cursor)
-    stmt = stmt.order_by(Item.id.desc()).limit(limit)
+    if _settings.feed_ranking_enabled:
+        # Ranked (feed-algorithm.md): keyset on (feed_score, id). The client still sends the
+        # last item's id (contract unchanged); its score is resolved server-side so feed_score never
+        # leaves the server (ux hard-rule). A vanished cursor item → end of feed.
+        if cursor is not None:
+            cursor_score = await session.scalar(select(Item.feed_score).where(Item.id == cursor))
+            if cursor_score is None:
+                return []
+            stmt = stmt.where(tuple_(Item.feed_score, Item.id) < (cursor_score, cursor))
+        stmt = stmt.order_by(Item.feed_score.desc(), Item.id.desc()).limit(limit)
+    else:
+        if cursor is not None:
+            stmt = stmt.where(Item.id < cursor)
+        stmt = stmt.order_by(Item.id.desc()).limit(limit)
     rows = (await session.execute(stmt)).all()
+    if _settings.feed_ranking_enabled and rows:
+        await _buffer_impressions(redis, [item.id for item, _n, _g in rows])
     return [
         FeedItemRead(
             id=item.id,

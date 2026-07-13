@@ -75,6 +75,10 @@ class DealActionView:
     disputed_at: datetime | None = None
     insufficient: bool = False
     favoriter_ids: tuple[int, ...] = ()
+    # #13: the giver's CREDIT (= item.price_points) on a settled deal, surfaced on the
+    # deal:completed WS payload so the client shows the +N «Вещь дома» ceremony deterministically
+    # (role + amount from the frame) instead of a race-prone balance diff. 0 for non-settle events.
+    credit: int = 0
 
 
 async def _lock_user(session: AsyncSession, user_id: int) -> None:
@@ -82,7 +86,11 @@ async def _lock_user(session: AsyncSession, user_id: int) -> None:
 
 
 def _view(
-    deal: Deal, *, insufficient: bool = False, favoriter_ids: tuple[int, ...] = ()
+    deal: Deal,
+    *,
+    insufficient: bool = False,
+    favoriter_ids: tuple[int, ...] = (),
+    credit: int = 0,
 ) -> DealActionView:
     return DealActionView(
         deal_id=deal.id,
@@ -96,6 +104,7 @@ def _view(
         disputed_at=deal.disputed_at,
         insufficient=insufficient,
         favoriter_ids=favoriter_ids,
+        credit=credit,
     )
 
 
@@ -138,9 +147,16 @@ async def request(
             # uq_deal_live_item fired on a narrow interleave → surface 409, not a 500.
             raise AppError("already_requested", "Эту вещь уже кто-то попросил.", 409) from exc
         item.status = ItemStatus.PENDING_ACCEPTANCE
-        await session.execute(
-            delete(Favorite).where(Favorite.user_id == user_id, Favorite.item_id == item_id)
+        # Feed ranking: a request is the STRONG (with-hold) demand signal; and since the request
+        # drops the favorite, keep favorite_count in step. item is locked → atomic with the txn.
+        item.request_count += 1
+        fav_deleted = await session.scalar(
+            delete(Favorite)
+            .where(Favorite.user_id == user_id, Favorite.item_id == item_id)
+            .returning(Favorite.id)
         )
+        if fav_deleted is not None:
+            item.favorite_count = max(item.favorite_count - 1, 0)
         analytics.emit(session, "deal_requested", item_id=item_id, deal_id=deal.id)
         # Trust-profile + countdown data for the giver's accept-card, carried on the WS event so it
         # matches the /deals/incoming fetch (D-13 / D-39). deal_count = the requester's own history.
@@ -296,7 +312,7 @@ async def receiver_confirm(
         await _settle_to_giver(session, deal, item, price, mark_receiver_confirmed=True)
         analytics.emit(session, "deal_completed", item_id=deal.item_id, deal_id=deal.id)
         await session.flush()
-        return _view(deal)
+        return _view(deal, credit=price)  # #13: surface the giver's +N on the WS payload
 
 
 async def dispute(
@@ -363,7 +379,9 @@ async def admin_resolve(
             )
             await rating_service.recompute(session, user_id=deal.receiver_id)
         await session.flush()
-        return _view(deal)
+        # #13: giver-outcome resolve is a settled handover → carry the +N; receiver-outcome refund
+        # emits deal:resolved (no ceremony), so credit stays 0.
+        return _view(deal, credit=price if outcome == "giver" else 0)
 
 
 async def list_deals(
@@ -417,6 +435,7 @@ class PartnerView:
 
     id: int
     name: str | None
+    name_cases: dict[str, str] | None  # D-48: {dative, genitive, instrumental} or None
     avatar_key: str | None
     rating: float
     deal_count: int
@@ -444,6 +463,7 @@ async def get_partner(
         id=other.id,
         # Defensive: a soft-deleted account already nulls name/avatar (D-33); never surface them.
         name=None if deleted else other.name,
+        name_cases=None if deleted else other.name_cases,  # D-48
         avatar_key=None if deleted else other.avatar_url,
         rating=other.rating,
         deal_count=deal_count,
@@ -690,7 +710,7 @@ async def _timeout_giver_confirmed(
         )
         chat_service.add_system_message(session, deal.id, _MSG_T6)
         await session.flush()
-        return _view(deal)
+        return _view(deal, credit=item.price_points)  # #13: +N on the T6 auto-settle payload
 
 
 async def sweep_request_timeouts(

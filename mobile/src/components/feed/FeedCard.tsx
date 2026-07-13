@@ -1,13 +1,22 @@
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { color, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
 
-export function FeedCard({ item }: { item: FeedItem }) {
+/** Compact 2-column catalog card (public profile grid, #41). `flex:1` + a 2-line title reserve keep
+ * cards in a row the same height; the chips wrap instead of clipping. `onPress` opens the photo
+ * preview sheet. */
+export function FeedCard({ item, onPress }: { item: FeedItem; onPress?: () => void }) {
   return (
-    <View style={styles.card}>
+    <Pressable
+      style={styles.card}
+      onPress={onPress}
+      disabled={!onPress}
+      accessibilityRole="button"
+      accessibilityLabel={item.title}
+    >
       <View style={styles.photoWrap}>
         {item.photos[0] ? (
           <Image source={{ uri: item.photos[0] }} style={styles.photo} />
@@ -24,21 +33,26 @@ export function FeedCard({ item }: { item: FeedItem }) {
         </Text>
         <View style={styles.row}>
           {item.condition ? (
-            <View style={styles.condition}>
-              <Text style={styles.conditionText}>{conditionLabel[item.condition]}</Text>
+            <View style={styles.chip}>
+              <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>
             </View>
           ) : null}
-          <View style={styles.distance}>
-            <Text style={styles.distanceText}>{distanceLabel[item.distance_bucket]}</Text>
-          </View>
+          {/* B-45: «твой город» (own) is redundant — the feed is always the viewer's own city; show
+              the distance chip only for a neighbouring area. */}
+          {item.distance_bucket === 'neighbor' ? (
+            <View style={styles.chip}>
+              <Text style={styles.chipText}>{distanceLabel[item.distance_bucket]}</Text>
+            </View>
+          ) : null}
         </View>
       </View>
-    </View>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
+    flex: 1, // fill the (row-stretched) grid cell → cards in a row share the same height
     backgroundColor: color.surface,
     borderRadius: radius.xl,
     overflow: 'hidden',
@@ -51,8 +65,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 12,
     left: 12,
-    // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA), vs ~3.2:1
-    // for white on the medium accent.
+    // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA).
     backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 6,
@@ -60,10 +73,10 @@ const styles = StyleSheet.create({
   },
   pointsText: { color: color.white, fontWeight: '700', fontSize: 13 },
   meta: { padding: 14, gap: 8 },
-  title: { color: color.ink, fontWeight: '600', fontSize: 16, lineHeight: 21 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  condition: { backgroundColor: color.surfaceSunk, borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 10 },
-  conditionText: { color: color.muted, fontSize: 12, fontWeight: '600' },
-  distance: { backgroundColor: color.surfaceSunk, borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 10 },
-  distanceText: { color: color.muted, fontSize: 12, fontWeight: '600' },
+  // Reserve 2 lines so a 1-line and a 2-line title leave the chips at the same y (row alignment).
+  title: { color: color.ink, fontWeight: '600', fontSize: 16, lineHeight: 21, minHeight: 42 },
+  // wrap defensively so a chip never clips past the card edge (distance is neighbour-only, B-45).
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  chip: { backgroundColor: color.surfaceSunk, borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 10 },
+  chipText: { color: color.muted, fontSize: 12, fontWeight: '600' },
 });

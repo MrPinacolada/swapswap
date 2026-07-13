@@ -50,9 +50,12 @@ export function FavoriteCard({ item, onPress }: Props) {
           {item.condition ? `  ·  ${conditionLabel[item.condition]}` : ''}
         </Text>
         {available ? (
-          <Text style={styles.distance} numberOfLines={1}>
-            {distanceLabel[item.distance_bucket]}
-          </Text>
+          // B-45: distance only for a neighbouring area — «твой город» (own) is redundant.
+          item.distance_bucket === 'neighbor' ? (
+            <Text style={styles.distance} numberOfLines={1}>
+              {distanceLabel[item.distance_bucket]}
+            </Text>
+          ) : null
         ) : badge ? (
           <View style={[styles.badge, { backgroundColor: badge.bg }]}>
             <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>

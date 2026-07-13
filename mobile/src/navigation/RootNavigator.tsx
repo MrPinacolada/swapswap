@@ -4,6 +4,7 @@ import { CodeScreen } from '../screens/auth/CodeScreen';
 import { PhoneScreen } from '../screens/auth/PhoneScreen';
 import { ConsentGate } from '../screens/consent/ConsentScreen';
 import { DealChatScreen } from '../screens/deal/DealChatScreen';
+import { EventDetailScreen } from '../screens/events/EventDetailScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
@@ -56,6 +57,8 @@ export function RootNavigator() {
           <Stack.Screen name="MyItems" component={MyItemsScreen} />
           {/* #41: another participant's public profile — pushed from the accept-card / partner sheet. */}
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
+          {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}
+          <Stack.Screen name="EventDetail" component={EventDetailScreen} />
         </>
       ) : (
         // Phone → Code → Tabs. Consent moved post-login (B-08). LegalDoc stays public (no auth).

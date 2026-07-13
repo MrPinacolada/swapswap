@@ -9,7 +9,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -19,11 +18,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import { grantTryOnConsent, runTryOn } from '../../api/tryon';
+import { runTryOn } from '../../api/tryon';
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
-import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
@@ -47,8 +45,9 @@ interface Props {
   onRemove: (itemId: number) => void;
 }
 
-/** Try-on stage: idle CTA → (consent step if Цель 5 missing) → busy → done (result + retry). */
-type Stage = 'idle' | 'consent' | 'busy' | 'done';
+/** Try-on stage: idle CTA → busy → done (result + retry). Consent isn't a stage anymore — D-46
+ * folds it into the entry trans-border consent (no per-use step). */
+type Stage = 'idle' | 'busy' | 'done';
 
 interface Slide {
   uri: string;
@@ -66,8 +65,6 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
     const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
     const sheet = useRef<BottomSheetModal>(null);
-    const tryonConsent = useProfile((s) => s.tryonConsent);
-    const applyUser = useProfile((s) => s.applyUser);
     const showToast = useToast((s) => s.show);
 
     const [item, setItem] = useState<FavoriteItem | null>(null);
@@ -138,23 +135,9 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
       }
     }, [item, resultUri, showToast]);
 
-    const onTryOnPress = useCallback(() => {
-      if (!tryonConsent) {
-        setStage('consent');
-        return;
-      }
-      void runWithPhoto();
-    }, [tryonConsent, runWithPhoto]);
-
-    const onConsentAllow = useCallback(async () => {
-      try {
-        applyUser(await grantTryOnConsent(Platform.OS));
-        await runWithPhoto();
-      } catch (e) {
-        showToast(e instanceof ApiClientError ? e.message : 'Не получилось. Попробуй ещё раз.');
-        setStage('idle');
-      }
-    }, [applyUser, runWithPhoto, showToast]);
+    // D-46: no separate try-on consent step — it rides the entry trans-border consent (owner
+    // override). A missing grant surfaces as the backend's 403 toast inside runWithPhoto.
+    const onTryOnPress = useCallback(() => void runWithPhoto(), [runWithPhoto]);
 
     const onClaim = useCallback(() => {
       if (item == null) return;
@@ -244,9 +227,12 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                     <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>
                   </View>
                 ) : null}
-                <View style={styles.chip}>
-                  <Text style={styles.chipText}>{distanceLabel[item.distance_bucket]}</Text>
-                </View>
+                {/* B-45: distance only for a neighbouring area — «твой город» (own) is redundant. */}
+                {item.distance_bucket === 'neighbor' ? (
+                  <View style={styles.chip}>
+                    <Text style={styles.chipText}>{distanceLabel[item.distance_bucket]}</Text>
+                  </View>
+                ) : null}
                 <View style={styles.chip}>
                   <Text style={styles.chipText}>{item.category_name}</Text>
                 </View>
@@ -267,13 +253,9 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
               ) : null}
 
               {/* Try-on (available items only — it supports the decision to claim) */}
-              {available ? <TryOnRegion
-                stage={stage}
-                remaining={remaining}
-                onPress={onTryOnPress}
-                onConsentAllow={() => void onConsentAllow()}
-                onConsentDismiss={() => setStage('idle')}
-              /> : null}
+              {available ? (
+                <TryOnRegion stage={stage} remaining={remaining} onPress={onTryOnPress} />
+              ) : null}
 
               {/* Primary actions */}
               {available ? (
@@ -315,29 +297,11 @@ function TryOnRegion({
   stage,
   remaining,
   onPress,
-  onConsentAllow,
-  onConsentDismiss,
 }: {
   stage: Stage;
   remaining: number | null;
   onPress: () => void;
-  onConsentAllow: () => void;
-  onConsentDismiss: () => void;
 }) {
-  if (stage === 'consent') {
-    return (
-      <View style={styles.consent}>
-        <Text style={styles.consentTitle}>Примерка через ИИ</Text>
-        <Text style={styles.consentBody}>
-          Чтобы показать вещь на тебе, твоё фото отправится сервису fashn.ai (США). Перед отправкой
-          удаляются твои данные (имя, телефон, геолокация), а само фото удаляется сразу после
-          примерки.
-        </Text>
-        <Button label="Разрешить и выбрать фото" onPress={onConsentAllow} style={styles.consentCta} />
-        <Button label="Не сейчас" variant="ghost" onPress={onConsentDismiss} />
-      </View>
-    );
-  }
   if (stage === 'busy') {
     return (
       <View style={[styles.tryonRow, styles.tryonBusy]}>
@@ -433,15 +397,6 @@ const styles = StyleSheet.create({
   tryonLabel: { flex: 1, gap: 2 },
   tryonTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   tryonSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
-  consent: {
-    backgroundColor: color.accentTint,
-    borderRadius: radius.lg,
-    padding: 16,
-    gap: 8,
-  },
-  consentTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
-  consentBody: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
-  consentCta: { marginTop: 4 },
   actions: { gap: 12, marginTop: 2 },
   statusNote: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted },
 });

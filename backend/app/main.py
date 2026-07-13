@@ -17,6 +17,7 @@ from app.api import admin as admin_api
 from app.api import auth as auth_api
 from app.api import categories as categories_api
 from app.api import deals as deals_api
+from app.api import events as events_api
 from app.api import favorites as favorites_api
 from app.api import geo as geo_api
 from app.api import items as items_api
@@ -80,6 +81,8 @@ app.include_router(swipes_api.router)
 app.include_router(favorites_api.router)
 app.include_router(tryon_api.router)
 app.include_router(deals_api.router)
+app.include_router(events_api.router)
+app.include_router(events_api.admin_router)
 app.include_router(admin_api.router)
 app.include_router(geo_api.router)
 app.include_router(legal_api.router)

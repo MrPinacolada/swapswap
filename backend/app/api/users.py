@@ -20,6 +20,7 @@ from app.schemas.item import FeedItemRead
 from app.schemas.user import ConsentIn, PublicProfileRead, TryOnConsentIn, UserRead, UserUpdate
 from app.services import account_service, auth_service, legal_service, rating_service
 from app.services.auth_service import ConsentCapture
+from app.services.declension import decline_name
 from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
@@ -170,6 +171,10 @@ async def update_me(
         if body.district not in SUPPORTED_CITIES:
             raise AppError("invalid_city", "Этот город пока не поддерживается.", 422)
         user.district = body.district
+        # D-49: keep `city` in lock-step (the GPS path already sets both, line ~198). Without this a
+        # geo-DENIED user who picks their city manually has city=NULL and never receives the
+        # city-targeted event announcements.
+        user.city = body.district
 
     if "lat" in fields or "lon" in fields:
         if body.lat is not None and not -90 <= body.lat <= 90:
@@ -200,6 +205,8 @@ async def update_me(
     if "name" in fields:
         cleaned_name = (body.name or "").strip()
         user.name = cleaned_name or None
+        # D-48: precompute падежи once at save so the client renders «Написать Ане» / «у Лены».
+        user.name_cases = decline_name(user.name)
     if "bio" in fields:
         cleaned_bio = (body.bio or "").strip()
         user.bio = cleaned_bio or None

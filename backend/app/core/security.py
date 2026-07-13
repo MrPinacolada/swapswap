@@ -34,6 +34,13 @@ def create_access_token(user_id: int) -> str:
     return _create_token(user_id, "access", timedelta(minutes=settings.access_token_ttl_min))
 
 
+def create_admin_access_token(user_id: int) -> str:
+    """Longer-lived access token for the shared-password admin CRM session (D-49). Same `access`
+    type/shape as a normal token (so ModeratorUser validates it), just a longer TTL — an internal
+    tool doesn't re-enter the password every 30 minutes."""
+    return _create_token(user_id, "access", timedelta(minutes=settings.admin_session_ttl_min))
+
+
 def create_refresh_token(user_id: int, *, token_version: int) -> str:
     """Refresh token (B-07): carries a random `jti` (single-use, reuse-detected via a Valkey
     spent-set) and `tv` (User.token_version — bumping it server-side revokes the whole family).

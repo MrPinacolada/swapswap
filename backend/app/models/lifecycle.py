@@ -20,9 +20,11 @@ from typing import Any
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.deal import Deal
 from app.models.enums import DealStatus, ItemStatus
 from app.models.item import Item
+from app.services.feed_ranking import freshness_seed
 
 _ITEM_TERMINAL = (ItemStatus.HANDED_OVER, ItemStatus.REJECTED)
 
@@ -37,6 +39,12 @@ def _stamp_lifecycle(session: Session, flush_context: Any, instances: Any) -> No
             if obj.status == ItemStatus.ACTIVE:
                 if obj.activated_at is None:
                     obj.activated_at = now  # first activation only
+                    # Feed ranking (Layer 1): seed a fresh score so a new item ranks high
+                    # right away, before the worker's first recompute (freshness = top weight).
+                    # presentation_quality (Layer 2) is already set by the neuro pass at this point.
+                    obj.feed_score = freshness_seed(
+                        get_settings(), obj.condition, obj.presentation_quality
+                    )
                 obj.terminal_at = None
             elif obj.status in _ITEM_TERMINAL:
                 obj.terminal_at = now

@@ -44,9 +44,11 @@ async def _fanout_cancelled(v: DealActionView) -> None:
 
 
 async def _fanout_completed(v: DealActionView) -> None:
-    payload = {"type": "deal:completed", "deal_id": v.deal_id, "item_id": v.item_id}
-    await manager.send_to_user(v.giver_id, payload)
-    await manager.send_to_user(v.receiver_id, payload)
+    # #13: per-recipient role + the giver's +N credit (mirrors deals._broadcast) so the T6
+    # auto-settle drives the giver's «Вещь дома» ceremony deterministically.
+    base = {"type": "deal:completed", "deal_id": v.deal_id, "item_id": v.item_id}
+    await manager.send_to_user(v.giver_id, {**base, "role": "giver", "credit": v.credit})
+    await manager.send_to_user(v.receiver_id, {**base, "role": "receiver"})
 
 
 async def run_deal_timeouts(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:

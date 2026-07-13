@@ -131,6 +131,45 @@ class Settings(BaseSettings):
     auth_refresh_ip_per_window: int = 30
     auth_refresh_ip_window_sec: int = 300
 
+    # ── Feed ranking (docs/architecture/feed-algorithm.md, Layer 1) ─────────────────────────
+    # Kill-switch: true → ranked by the precomputed `Item.feed_score` (worker, 5-min cron); false
+    # → chronological `ORDER BY id DESC` fallback (owner directive «делай сразу с алгоритмом» → the
+    # algorithm is the standing behavior, the flag stays only as a rollback lever).
+    # All weights/priors/thresholds below are the gate's STARTING values (senior-data-scientist);
+    # tuned by telemetry once impressions accrue — no migration needed to change any of them.
+    feed_ranking_enabled: bool = True
+    feed_w_fresh: float = 35.0
+    feed_fresh_halflife_h: float = 30.0  # freshness = 2^(-age_h / halflife)
+    feed_cond_new: float = 15.0  # condition offsets; GOOD = 0 baseline
+    feed_cond_like_new: float = 10.0
+    feed_cond_fair: float = -30.0
+    # Presentation (Layer 2, §3 C): 0..1 photo-quality from the neuro pass (how well the best
+    # shot showcases the item), orthogonal to condition. NULL (pre-Layer-2 items) → contributes 0.
+    feed_w_photo: float = 15.0
+    feed_w_fav: float = 10.0  # favorite demand (free swipe → dampened prior)
+    feed_w_req: float = 15.0  # request demand (with-hold → stronger)
+    feed_w_rej: float = 40.0  # rejection (left-swipe), gated + Wilson-LB
+    feed_w_rep: float = 10.0  # giver reputation, newcomer-floored
+    feed_w_stale: float = 30.0  # staleness ramp after the liquidity window
+    feed_fraud_penalty: float = 15.0  # confirmed-fraud giver (D-21/D-22 ban window)
+    # Beta shrinkage priors (unknown item → «average», not 0). fav μ0.15 s20; req μ0.04 s15.
+    feed_fav_prior_alpha: float = 3.0
+    feed_fav_prior_beta: float = 17.0
+    feed_fav_saturation: float = 0.35
+    feed_req_prior_alpha: float = 0.6
+    feed_req_prior_beta: float = 14.4
+    feed_req_saturation: float = 0.08
+    # Rejection: hard impressions gate (Wilson bites at n=5, so a floor is required) + saturation.
+    feed_rej_min_impressions: int = 20
+    feed_rej_saturation: float = 0.50
+    # Staleness linear ramp (hours from activation): 0 at T0=72h (liquidity window) → 1 at T1=168h
+    # (the 7-day prune horizon, D-08), flat after.
+    feed_stale_start_h: float = 72.0
+    feed_stale_full_h: float = 168.0
+    # Reputation gate: <this many deals reaching AGREED (D-13 denominator) → rep contributes 0
+    # (newcomer neutral — User.rating defaults to 5.0, so gate on deal COUNT, not the rating).
+    feed_rep_min_deals: int = 3
+
     # Retention workers (D-32, Sprint 8). Tunable, no migration.
     photo_purge_days: int = 7  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)
     chat_purge_days: int = 90  # delete chat N days after deal terminal (COMPLETED/CANCELLED)
@@ -153,9 +192,21 @@ class Settings(BaseSettings):
     push_rustore_service_token: str = ""  # SECRET
     push_fcm_server_key: str = ""  # SECRET — FCM data-only fallback
 
-    # CORS — landing (5173) + Expo dev (8081)
+    # Admin CRM (frontend-admin, D-49 follow-up). A shared password mints a longer-lived access
+    # token for `admin_user_id` (a seeded is_moderator user); all /admin/* stay gated by
+    # is_moderator. SECRET — env only. Empty → /admin/login is disabled (401 for any attempt).
+    # Trade-off (owner-chosen): one shared credential → no per-moderator audit (all actions map to
+    # admin_user_id). Prod-guarded for length when set.
+    admin_password: str = ""  # noqa: S105 — empty default = login disabled
+    admin_user_id: int = 0
+    admin_session_ttl_min: int = 720  # 12h — internal tool, longer than the app's 30-min access
+    admin_login_ip_per_window: int = 10  # brute-force guard on the shared password
+    admin_login_ip_window_sec: int = 300
+
+    # CORS — landing (5173) + admin CRM (5174) + Expo dev (8081)
     cors_origins: list[str] = [
         "http://localhost:5173",
+        "http://localhost:5174",
         "http://localhost:8081",
         "http://localhost:19006",
     ]
@@ -180,12 +231,15 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be >= 32 chars in prod (openssl rand -hex 32).")
             if self.sms_dev_mode:
                 raise ValueError("SMS_DEV_MODE must be false in production (it leaks auth codes).")
+            # Admin CRM shared password (D-49): if the panel is deployed, the credential must be
+            # strong (it mints a moderator session). Empty = panel disabled, allowed.
+            if self.admin_password and len(self.admin_password) < 16:
+                raise ValueError(
+                    "ADMIN_PASSWORD must be >= 16 chars in prod (or unset to disable)."
+                )
             # B-55: the geo-obfuscation secret guards users' real pickup points — a leaked/default
             # secret lets the public circle be reversed to the home address (physical-safety risk).
-            if (
-                self.item_geo_secret == _DEFAULT_ITEM_GEO_SECRET
-                or len(self.item_geo_secret) < 32
-            ):
+            if self.item_geo_secret == _DEFAULT_ITEM_GEO_SECRET or len(self.item_geo_secret) < 32:
                 raise ValueError(
                     "ITEM_GEO_SECRET must be set in prod (>= 32 chars, not the dev default)."
                 )

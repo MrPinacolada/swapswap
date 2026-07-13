@@ -13,6 +13,8 @@ from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.storage import make_storage
 from app.workers.deal_timeout import run_deal_timeouts
+from app.workers.events_expiry import run_event_sweep
+from app.workers.feed_ranking import recompute_feed_scores
 from app.workers.moderation import moderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
 from app.ws.manager import manager
@@ -38,6 +40,10 @@ class WorkerSettings:
     cron_jobs = [
         # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
         cron(run_deal_timeouts, minute=set(range(0, 60, 5))),
+        # D-49: auto-end published events past ends_at, every 5 minutes.
+        cron(run_event_sweep, minute=set(range(0, 60, 5))),
+        # Feed ranking: flush impressions + recompute feed_score for ACTIVE items, every 5 minutes.
+        cron(recompute_feed_scores, minute=set(range(0, 60, 5))),
         # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
         cron(run_retention, hour=3, minute=0),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.

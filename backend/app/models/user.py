@@ -4,8 +4,10 @@ running sum of PointsTransaction (invariant #1)."""
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import Boolean, DateTime, Float, Integer, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -17,6 +19,10 @@ class User(Base, IdCreatedMixin):
     # 80 chars to hold the pseudonymized form `pseudo:{hmac_sha256_hex}` after deletion (D-32).
     phone: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     name: Mapped[str | None] = mapped_column(String(120))
+    # Pre-computed падежи of the FIRST name (pytrovich, D-48): {dative, genitive, instrumental},
+    # for warm grammatical copy («Написать Ане», «у Лены»). NULL when absent or not confidently
+    # declinable (ambiguous/foreign → nominative fallback). Derived PD → cleared on deletion.
+    name_cases: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     avatar_url: Mapped[str | None] = mapped_column(String(500))
     # B-04: free-text «о себе», public to deal participants. Capped 120 (UX + 152-ФЗ minimization,
     # ст.5 ч.1 п.5); column headroom 160. Cleared immediately on account deletion (legal req).

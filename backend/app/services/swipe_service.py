@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Row, select
+from sqlalchemy import Row, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,11 +22,17 @@ async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> None:
     """Left-swipe «мимо»: permanent skip. Idempotent (unique user+item)."""
     if await session.scalar(select(Item.id).where(Item.id == item_id)) is None:
         raise AppError("not_found", "Вещь не найдена.", 404)
-    await session.execute(
+    # Count only a REAL insert (None = idempotent re-skip) → left_count feeds the score.
+    inserted = await session.scalar(
         pg_insert(SwipeLeft)
         .values(user_id=user_id, item_id=item_id)
         .on_conflict_do_nothing(constraint="uq_swipe_left_user_item")
+        .returning(SwipeLeft.id)
     )
+    if inserted is not None:
+        await session.execute(
+            update(Item).where(Item.id == item_id).values(left_count=Item.left_count + 1)
+        )
 
 
 async def list_missed(
@@ -49,9 +55,7 @@ async def list_missed(
     return list((await session.execute(stmt)).all())
 
 
-async def reclaim(
-    session: AsyncSession, *, user_id: int, item_id: int, within_hours: int
-) -> None:
+async def reclaim(session: AsyncSession, *, user_id: int, item_id: int, within_hours: int) -> None:
     """Un-skip a recent left-swipe → the item reappears in the feed. 404 if no fresh skip,
     409 if the item is no longer ACTIVE. No points cost (D-18)."""
     cutoff = datetime.now(UTC) - timedelta(hours=within_hours)
@@ -68,3 +72,8 @@ async def reclaim(
     if item is None or item.status != ItemStatus.ACTIVE:
         raise AppError("item_not_available", "Вещь уже недоступна.", 409)
     await session.delete(row)
+    await session.execute(
+        update(Item)
+        .where(Item.id == item_id)
+        .values(left_count=func.greatest(Item.left_count - 1, 0))
+    )

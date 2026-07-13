@@ -1,0 +1,42 @@
+/* SWAP design tokens — mirror of frontend-landing/src/styles/tokens.css (+ /DESIGN.md).
+   No shared package: keep in sync in the same PR when the landing tokens change. */
+:root {
+  --bg: #f4ebef;
+  --surface: #fdf7f9;
+  --surface-sunk: #ece0e5;
+  --ink: #272128;
+  --muted: #6b5e64;
+  --primary: #a84563;
+  --primary-deep: #9b3a57;
+  --primary-soft: #d29bab;
+  --give: #4a6b54;
+  --give-deep: #2f5e4e;
+  --accent: #d2718e;
+  --accent-deep: #a8425f;
+  --on-accent: #272128;
+  --line: #e6d6dc;
+  --on-deep: #f4efe4;
+  --on-deep-muted: #d6b9c4;
+  --btn-bg: #232323;
+  --btn-bg-hover: #383838;
+  --danger: #b23a48;
+  --danger-tint: #f5dee1;
+
+  --font-display: 'Unbounded', 'Golos Text', system-ui, sans-serif;
+  --font-body: 'Golos Text', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 18px;
+  --r-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(44, 42, 38, 0.04), 0 10px 30px -12px rgba(44, 42, 38, 0.16);
+  --shadow-float: 0 2px 6px rgba(44, 42, 38, 0.06), 0 24px 50px -20px rgba(124, 51, 80, 0.24);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-1: 160ms;
+  --dur-2: 280ms;
+
+  --z-sticky: 100;
+  --z-modal: 400;
+  --z-toast: 600;
+}

@@ -452,6 +452,11 @@ async def _apply_verdict(
             meta["multiple_items"] = multi_block
 
         item.defect_flags = result.flags or None  # B-05: descriptive defect tags for the card
+        # Feed ranking Layer 2 (§3 C): stash the photo-presentation score from this vision pass so
+        # the lifecycle seed + rescore can use it. Only overwrite when the pass produced one (a
+        # text-only/stub pass leaves it None → keep any prior value).
+        if result.presentation_quality is not None:
+            item.presentation_quality = result.presentation_quality
         # BUG-1 (D-44): reason_code + suggested_group must reflect THIS verdict, not the merged
         # prior pass. `meta` inherits `prev`; after a CATEGORY_MISMATCH reject (which stamps those
         # fields), a later resubmit→approve would otherwise leak them into ItemRead AND stamp a

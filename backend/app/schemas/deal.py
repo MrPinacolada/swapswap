@@ -66,6 +66,11 @@ class CounterpartyProfile(BaseModel):
 
     id: int
     name: str | None
+    # D-48: pre-declined FIRST name (падежи) for warm copy — «Написать {dative}» / «у {genitive}» /
+    # «с {instrumental}». NULL when the name can't be declined confidently → client uses `name`.
+    name_dative: str | None = None
+    name_genitive: str | None = None
+    name_instrumental: str | None = None
     avatar_url: str | None  # presigned in the endpoint
     rating: float
     deal_count: int

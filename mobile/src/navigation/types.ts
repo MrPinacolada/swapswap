@@ -20,6 +20,8 @@ export type RootStackParamList = {
   MyItems: undefined;
   // #41: another participant's public profile (opened from the accept-card / deal partner sheet).
   PublicProfile: { userId: number };
+  // D-49: an admin-published offline-swap announcement (opened from the overlay / Feed banner).
+  EventDetail: { eventId: number };
 };
 
 /** Segments of the «Избранное» screen. B-35: the selected segment lives in the deals store so the

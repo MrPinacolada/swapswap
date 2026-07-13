@@ -141,6 +141,9 @@ class ModerationResult:
     multi_piece_set: bool = False  # swimsuit top+bottom, suit, shoe pair — one lot by convention
     confidence_item_count: float | None = None
     item_labels: list[str] = field(default_factory=list)  # sanitized RU labels, ≤4
+    # Feed ranking Layer 2 (§3 C): 0..1 photo-presentation quality (only set on an approved verdict;
+    # None for text-only/stub passes → the feed photo term contributes 0).
+    presentation_quality: float | None = None
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -247,6 +250,16 @@ _GEMINI_PROMPT = (
     "needs_review=true, если случай пограничный и нужен человек.\n"
     "6) best_tryon_photo_index — индекс кадра, где вещь видна целиком спереди, ровно, на "
     "нейтральном фоне (лучший для виртуальной примерки); null, если такого нет.\n"
+    "7) Качество показа. presentation_quality (0..1) — насколько ХОРОШО лучший из кадров "
+    "показывает саму вещь тому, кто листает ленту. Оценивай ТОЛЬКО подачу на фото, а НЕ состояние "
+    "и НЕ ценность вещи: опрятно снятая потёртая вещь может получить высокий балл, а новая вещь на "
+    "тёмном захламлённом фото — низкий. Ориентиры: ~0.8–1.0 — вещь целиком и в фокусе, ровный "
+    "свет, чистый/нейтральный фон, разложена или на вешалке/на модели, сразу понятно, что это; "
+    "~0.5 — обычное нормальное фото со смартфона: вещь видно, но фон бытовой либо свет/ракурс "
+    "средние (это НОРМА — если сомневаешься, ставь около 0.5); ~0.1–0.3 — вещь мелкая в кадре, "
+    "размыто, темно, "
+    "сильный беспорядок, трудно разглядеть. Будь снисходителен: это обычные люди со смартфонами, а "
+    "не съёмка для магазина — низкий балл только за реально плохо читаемый кадр.\n"
     "Верни СТРОГО JSON по заданной схеме."
 )
 
@@ -296,6 +309,8 @@ _GEMINI_SCHEMA: dict[str, Any] = {
             "nullable": True,
         },
         "tryon_available": {"type": "boolean"},
+        # Feed ranking Layer 2 (§3 C): 0..1 photo-presentation quality (orthogonal to condition).
+        "presentation_quality": {"type": "number"},
     },
     "required": [
         "is_clothing",
@@ -311,6 +326,7 @@ _GEMINI_SCHEMA: dict[str, Any] = {
         "is_standard_multi_piece_set",
         "item_count_confidence",
         "tryon_available",
+        "presentation_quality",
     ],
 }
 
@@ -328,6 +344,12 @@ def _as_float(value: Any) -> float | None:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _clamp01(value: float | None) -> float | None:
+    """Clamp a model-emitted 0..1 score into range (a hallucinated 1.3 / -0.2 can't distort the
+    feed). None (field absent / unparseable) stays None → no photo contribution."""
+    return None if value is None else max(0.0, min(value, 1.0))
 
 
 def _clean_flags(value: Any) -> list[str]:
@@ -422,6 +444,7 @@ def _parse_gemini_payload(
         meta["visible_summary"] = summary.strip()[:300]
     cat_conf = _as_float(payload.get("category_confidence"))
     cond_conf = _as_float(payload.get("condition_confidence"))
+    pq = _clamp01(_as_float(payload.get("presentation_quality")))  # feed Layer-2 photo signal
     flags = _clean_flags(payload.get("defect_flags"))
     multi: dict[str, Any] = {
         "visible_item_count": _as_int(payload.get("visible_item_count")),
@@ -470,6 +493,7 @@ def _parse_gemini_payload(
             unpriceable=True,
             confidence_category=cat_conf,
             confidence_condition=cond_conf,
+            presentation_quality=pq,
             flags=flags,
             meta=meta,
             **multi,
@@ -480,6 +504,7 @@ def _parse_gemini_payload(
         condition=condition,
         confidence_category=cat_conf,
         confidence_condition=cond_conf,
+        presentation_quality=pq,
         needs_manual_review=bool(payload.get("needs_review", False)),
         flags=flags,
         meta=meta,

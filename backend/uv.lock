@@ -940,6 +940,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pytrovich"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/05/05/8230874b9c95ba68586757721508d51844399ee357fe7da0655c6088cf86/pytrovich-0.2.0.tar.gz", hash = "sha256:4501b8b467127b6bbe2583a56631fdc7cdd7dbac15058319321c147e94614ee0", size = 49345, upload-time = "2026-06-13T20:25:45.905Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3c/a5/f029c2f0f78555b6471a2103ee614e902e7a2e03b47437da7b782d8ce1b9/pytrovich-0.2.0-py3-none-any.whl", hash = "sha256:cb5fbdaed2a33738896d70156ffde5f74ff5a60375f47ced697b8ae76507ed6a", size = 31872, upload-time = "2026-06-13T20:25:44.353Z" },
+]
+
+[[package]]
 name = "pyyaml"
 version = "6.0.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1141,6 +1150,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyjwt" },
     { name = "python-multipart" },
+    { name = "pytrovich" },
     { name = "redis" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn", extra = ["standard"] },
@@ -1169,6 +1179,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "pyjwt", specifier = ">=2.10" },
     { name = "python-multipart", specifier = ">=0.0.12" },
+    { name = "pytrovich", specifier = ">=0.2.0" },
     { name = "redis", specifier = ">=5.2" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },

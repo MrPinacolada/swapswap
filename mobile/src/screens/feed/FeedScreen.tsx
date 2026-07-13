@@ -14,6 +14,7 @@ import { updateLocation } from '../../api/users';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
 import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
+import { EventBanner } from '../../components/events/EventBanner';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
@@ -194,6 +195,10 @@ export function FeedScreen() {
           </View>
         </Pressable>
       ) : null}
+
+      {/* D-49: offline-swap announcement banner — its own Feed slot (never AppToast's band). Also
+          self-syncs /events/active + enqueues the first-time overlay on Feed mount / foreground. */}
+      <EventBanner />
 
       {items === null ? (
         <FeedSkeleton />

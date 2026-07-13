@@ -1,0 +1,24 @@
+import { createRouter, createWebHistory } from 'vue-router'
+
+import { auth } from './stores/auth'
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/', redirect: '/events' },
+    { path: '/login', component: () => import('./pages/LoginPage.vue') },
+    { path: '/events', component: () => import('./pages/EventsPage.vue') },
+    { path: '/events/new', component: () => import('./pages/EventFormPage.vue') },
+    { path: '/events/:id', component: () => import('./pages/EventFormPage.vue') },
+    { path: '/moderation', component: () => import('./pages/ModerationPage.vue') },
+    { path: '/deals', component: () => import('./pages/DealsPage.vue') },
+    { path: '/deals/:id', component: () => import('./pages/DealDetailPage.vue') },
+  ],
+})
+
+router.beforeEach((to) => {
+  const isLogin = to.path === '/login'
+  if (!isLogin && !auth.isAuthed) return { path: '/login' }
+  if (isLogin && auth.isAuthed) return { path: '/events' }
+  return true
+})

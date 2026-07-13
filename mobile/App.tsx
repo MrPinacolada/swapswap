@@ -12,6 +12,9 @@ import { View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
+import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
+import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
 import { initYandexMaps } from './src/lib/maps';
@@ -49,8 +52,14 @@ export default function App() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <BottomSheetModalProvider>
-          <NavigationContainer theme={navTheme}>
+          <NavigationContainer ref={navigationRef} theme={navTheme}>
             <RootNavigator />
+            {/* #37/#13 signature ceremony — sibling of the navigator so its native <Modal> floats
+                above the tab bar and any bottom sheet; navigates via navigationRef. */}
+            <SignatureMomentHost />
+            {/* D-49: first-time offline-swap announcement overlay — separate from the ceremony host
+                (ux-gate), same sibling mount so its <Modal> floats above the tabs. */}
+            <EventAnnouncementHost />
             <StatusBar style="dark" />
           </NavigationContainer>
         </BottomSheetModalProvider>

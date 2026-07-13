@@ -245,5 +245,7 @@ async def test_favorite_hidden_item_is_404_idor(
     r = await api.get("/favorites", headers=_auth(attacker))
     assert r.status_code == 200 and r.json() == []
 
-    # the OWNER may still favorite their own non-active item (no leak — it's theirs)
-    assert (await _fav(api, pending, owner)).status_code == 204
+    # the OWNER can no longer favorite their own item at all — a self-favorite would inflate
+    # favorite_count → self-boost the feed score (feed-ranking gate). Clean 422, not the IDOR 404.
+    self_fav = await _fav(api, pending, owner)
+    assert self_fav.status_code == 422 and self_fav.json()["error"] == "self_favorite"

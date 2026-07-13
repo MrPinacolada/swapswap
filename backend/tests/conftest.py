@@ -70,7 +70,7 @@ def _clear_rate_limits() -> None:
     # rl:* rate-limit · reminder:* Sprint-6 dedup (D-26 M-1) · sms:* SMS cooldown/daily-count
     # (the consent happy-path test drives the real /auth/request-code path — clear so a fast
     # local re-run doesn't trip the 60s cooldown / 3-per-day cap).
-    for pattern in ("rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*"):
+    for pattern in ("rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*", "feed:impressions:*"):
         for key in client.scan_iter(match=pattern):
             client.delete(key)
     client.close()

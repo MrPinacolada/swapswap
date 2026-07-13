@@ -1,0 +1,36 @@
+/** Event date/time formatting (D-49). ISO strings are UTC on the wire; Date() renders them in the
+ * device's local zone, which is what the attendee needs to see. Manual RU month names — no reliance
+ * on Intl locale data being present in Hermes. */
+
+const MONTHS = [
+  'января',
+  'февраля',
+  'марта',
+  'апреля',
+  'мая',
+  'июня',
+  'июля',
+  'августа',
+  'сентября',
+  'октября',
+  'ноября',
+  'декабря',
+] as const;
+
+function hhmm(d: Date): string {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** Banner: «12 июля» — day + month, no time. */
+export function formatEventShort(startsAt: string): string {
+  const s = new Date(startsAt);
+  return `${s.getDate()} ${MONTHS[s.getMonth()]}`;
+}
+
+/** Detail: «12 июля, 14:00–17:00» — start date + the full window (end time removes the «how long am
+ * I committing» anxiety, ux-gate). */
+export function formatEventWhen(startsAt: string, endsAt: string): string {
+  const s = new Date(startsAt);
+  const e = new Date(endsAt);
+  return `${s.getDate()} ${MONTHS[s.getMonth()]}, ${hhmm(s)}–${hhmm(e)}`;
+}

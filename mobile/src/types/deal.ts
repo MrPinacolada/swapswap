@@ -63,6 +63,11 @@ export type DealRequest = IncomingRequest & { key: number };
 export interface CounterpartyProfile {
   id: number;
   name: string | null;
+  /** D-48: pre-declined FIRST name (падежи) for warm copy — «Написать {dative}» / «у {genitive}» /
+   * «с {instrumental}». null when the backend couldn't decline confidently → fall back to `name`. */
+  name_dative: string | null;
+  name_genitive: string | null;
+  name_instrumental: string | null;
   avatar_url: string | null;
   rating: number;
   deal_count: number;

@@ -96,3 +96,21 @@ LIVE_DEAL_STATUSES = (
     DealStatus.GIVER_CONFIRMED,
     DealStatus.DISPUTED,
 )
+
+
+class EventStatus(enum.StrEnum):
+    """Admin-published offline-swap announcement lifecycle (D-49). No user-generated events.
+
+    DRAFT     — created in the CRM, invisible to users.
+    PUBLISHED — visible to users of the event's city until ends_at.
+    ENDED     — auto-transition by the worker after ends_at. Terminal.
+    CANCELLED — admin withdrew before ends_at. Terminal.
+
+    No reverse transitions — a needed re-run is a fresh DRAFT, not a resurrection (keeps
+    EventSeen + the already-sent event:ended WS history coherent).
+    """
+
+    DRAFT = "DRAFT"
+    PUBLISHED = "PUBLISHED"
+    ENDED = "ENDED"
+    CANCELLED = "CANCELLED"

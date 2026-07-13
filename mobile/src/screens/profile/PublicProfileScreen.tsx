@@ -1,11 +1,13 @@
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 
 import { getPublicProfile, getPublicProfileItems } from '../../api/users';
 import { FeedCard } from '../../components/feed/FeedCard';
+import { ItemPreviewSheet } from '../../components/items/ItemPreviewSheet';
+import type { ItemPreviewHandle } from '../../components/items/ItemPreviewSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
@@ -26,6 +28,7 @@ export function PublicProfileScreen() {
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [items, setItems] = useState<FeedItem[] | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const previewRef = useRef<ItemPreviewHandle>(null);
 
   useEffect(() => {
     let alive = true;
@@ -85,7 +88,7 @@ export function PublicProfileScreen() {
           keyExtractor={(it) => String(it.id)}
           renderItem={({ item }) => (
             <View style={styles.cell}>
-              <FeedCard item={item} />
+              <FeedCard item={item} onPress={() => previewRef.current?.open(item)} />
             </View>
           )}
           numColumns={2}
@@ -97,6 +100,7 @@ export function PublicProfileScreen() {
           }
         />
       )}
+      <ItemPreviewSheet ref={previewRef} />
     </Screen>
   );
 }

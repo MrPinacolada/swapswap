@@ -16,6 +16,7 @@ import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Img } from '../ui/Img';
 import { SegmentBar } from './SegmentBar';
+import { TryOnBadge } from './TryOnBadge';
 
 // One-time per cold start (ux gate R-7): the first multi-photo card shows a faint left/right
 // chevron hint that fades on its own. Module-scoped so it survives remounts but resets on relaunch.
@@ -62,10 +63,10 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
       <SegmentBar count={count} index={idx} />
       {/* Soft scrim: stacked alphas approximate a gradient (no linear-gradient dep). */}
       <View pointerEvents="none" style={styles.scrim}>
-        <View style={[styles.scrimLayer, { height: 190, opacity: 0.1 }]} />
-        <View style={[styles.scrimLayer, { height: 130, opacity: 0.16 }]} />
-        <View style={[styles.scrimLayer, { height: 84, opacity: 0.22 }]} />
-        <View style={[styles.scrimLayer, { height: 44, opacity: 0.3 }]} />
+        <View style={[styles.scrimLayer, { height: 205, opacity: 0.1 }]} />
+        <View style={[styles.scrimLayer, { height: 145, opacity: 0.17 }]} />
+        <View style={[styles.scrimLayer, { height: 92, opacity: 0.23 }]} />
+        <View style={[styles.scrimLayer, { height: 48, opacity: 0.3 }]} />
       </View>
       {count > 1 ? (
         <Animated.View pointerEvents="none" style={[styles.hint, hintStyle]}>
@@ -78,11 +79,7 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
       </View>
       {/* D-46: try-on affordance on fit-relevant groups. Visual only — the tap is caught by the
           deck's tap gesture (top-right hit-zone), so it never fights the swipe / photo-nav. */}
-      {canTryOnGroup(item.group_key) ? (
-        <View style={styles.tryOnPill} pointerEvents="none">
-          <Ionicons name="shirt-outline" size={20} color={color.white} />
-        </View>
-      ) : null}
+      {canTryOnGroup(item.group_key) ? <TryOnBadge /> : null}
       <View style={styles.info}>
         <Text style={styles.title} numberOfLines={1}>
           {item.title}
@@ -157,25 +154,14 @@ const styles = StyleSheet.create({
     zIndex: 3,
   },
   pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
-  // D-46 try-on affordance — dark glass (matches the card scrim) so a white glyph reads on any photo.
-  tryOnPill: {
-    position: 'absolute',
-    top: 22,
-    right: 14,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(31,25,30,0.5)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 3,
-  },
+  // D-46 try-on affordance now lives in the animated <TryOnBadge /> (premium sparkle shimmer).
   info: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 0,
-    padding: 18,
+    // Sits just above the ~34px the straddling buttons overlap onto the card's bottom edge.
+    bottom: 46,
+    paddingHorizontal: 18,
     gap: 10,
   },
   title: { color: color.white, fontFamily: font.bold, fontSize: 22 },

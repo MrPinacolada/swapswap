@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,7 +55,11 @@ async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> 
     item = await session.get(Item, item_id)
     if item is None:
         raise AppError("not_found", "Вещь не найдена.", 404)
-    if item.status != ItemStatus.ACTIVE and item.owner_id != user_id:
+    # Feed ranking: a self-favorite would inflate favorite_count → self-boost the score (BA gate).
+    # Favoriting your own item was harmless when it was cosmetic; now it's blocked outright.
+    if item.owner_id == user_id:
+        raise AppError("self_favorite", "Нельзя добавить свою вещь в избранное.", 422)
+    if item.status != ItemStatus.ACTIVE:
         party = await session.scalar(
             select(Deal.id).where(
                 Deal.item_id == item_id,
@@ -65,28 +69,41 @@ async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> 
         )
         if party is None:
             raise AppError("not_found", "Вещь не найдена.", 404)
-    await session.execute(
+    # Count only a REAL insert (returning None = idempotent re-add) so a double POST can't inflate.
+    inserted = await session.scalar(
         pg_insert(Favorite)
         .values(user_id=user_id, item_id=item_id)
         .on_conflict_do_nothing(constraint="uq_favorite_user_item")
+        .returning(Favorite.id)
     )
+    if inserted is not None:
+        await session.execute(
+            update(Item).where(Item.id == item_id).values(favorite_count=Item.favorite_count + 1)
+        )
     analytics.emit(session, "swipe_right", item_id=item_id)
 
 
 async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:
-    """Remove a favorite. Idempotent (no error if absent)."""
-    await session.execute(
-        delete(Favorite).where(Favorite.user_id == user_id, Favorite.item_id == item_id)
+    """Remove a favorite. Idempotent (no error if absent). Decrement the count only if a row was
+    actually removed (floored at 0)."""
+    deleted = await session.scalar(
+        delete(Favorite)
+        .where(Favorite.user_id == user_id, Favorite.item_id == item_id)
+        .returning(Favorite.id)
     )
+    if deleted is not None:
+        await session.execute(
+            update(Item)
+            .where(Item.id == item_id)
+            .values(favorite_count=func.greatest(Item.favorite_count - 1, 0))
+        )
 
 
 async def list_favorites(session: AsyncSession, *, user_id: int) -> list[FavoriteItemView]:
     """My favorites with the derived display `state`. `mine` = I have a live deal on it."""
     my_live = set(
         await session.scalars(
-            select(Deal.item_id).where(
-                Deal.receiver_id == user_id, Deal.status.in_(_LIVE_DEAL)
-            )
+            select(Deal.item_id).where(Deal.receiver_id == user_id, Deal.status.in_(_LIVE_DEAL))
         )
     )
     rows = (

@@ -87,6 +87,25 @@ class Item(Base, IdCreatedMixin):
         Boolean, default=False, server_default="false", nullable=False
     )
     moderation_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Feed ranking Layer 2 (§3 C): 0..1 photo-presentation quality from the neuro pass — how well
+    # the best shot showcases the item to a swiper (frame/focus/light/background), NOT the item's
+    # condition (orthogonal axis). NULL until a Layer-2 vision pass sets it (old items → 0 term).
+    presentation_quality: Mapped[float | None] = mapped_column(Float)
+    # Feed ranking (docs/architecture/feed-algorithm.md, Layer 1). Denormalized signal counters
+    # (source of truth = favorites/swipe_lefts/deals; incremented on the event, healed nightly) +
+    # the materialized `feed_score` the worker recomputes (5-min cron). `feed_score` is a FLOAT
+    # ranking heuristic, NOT money — the integer-only rule (#5) is about the ledger, not this.
+    favorite_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    left_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    request_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    impressions: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    feed_score: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0", nullable=False
+    )
 
     __table_args__ = (
         # Feed query: ACTIVE items in a district, newest first. Partial + (district, id desc)
@@ -95,6 +114,15 @@ class Item(Base, IdCreatedMixin):
         Index(
             "ix_items_feed_active",
             "district",
+            text("id DESC"),
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+        # Ranked feed (D-feed Layer 1): ACTIVE items by score in a district. Kept ALONGSIDE the
+        # chronological index (safe rollout behind the flag); drop the old one post-bake.
+        Index(
+            "ix_items_feed_score_active",
+            "district",
+            text("feed_score DESC"),
             text("id DESC"),
             postgresql_where=text("status = 'ACTIVE'"),
         ),

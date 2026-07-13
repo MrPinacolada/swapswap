@@ -3,13 +3,16 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect } from 'react';
 
 import { getIncomingRequests } from '../api/deals';
+import { pointsLabel } from '../lib/format';
 import { haptics } from '../lib/haptics';
 import type { RootStackParamList } from '../navigation/types';
 import { useAuth } from '../store/auth';
 import { useChatBridge } from '../store/chat';
 import { useDeals } from '../store/deals';
+import { useEvents } from '../store/events';
 import { useFavoritesSignal } from '../store/favorites';
 import { usePoints } from '../store/points';
+import { useSignatureMoment } from '../store/signatureMoment';
 import { useToast } from '../store/toast';
 import type { ChatMessage, TrustProfile } from '../types/deal';
 
@@ -73,10 +76,11 @@ export function useRealtime(): void {
           showToast('Вещь снова доступна — успей забрать.');
           break;
         case 'deal:accepted':
-          // #30: the dopamine peak of the whole funnel — this is the one that gets `moment`.
-          // (The full-screen «Тебя выбрали» ceremony #37 will build on top of this signal.)
-          haptics.moment();
-          showToast('Тебя выбрали! Договоритесь о встрече.');
+          // #37 «Тебя выбрали» — the receiver's dopamine peak → full-screen ceremony (replaces the
+          // old toast). haptics.moment() fires in the HOST on present (synced to the reveal, and
+          // deferred until the app is foregrounded / the moment is off the queue), NOT here.
+          // deal:accepted is receiver-only, so no role check is needed.
+          useSignatureMoment.getState().enqueue({ kind: 'chosen', dealId });
           break;
         case 'deal:declined':
           showToast('Эту вещь пока не отдают. Загляни в ленту за другими.');
@@ -85,11 +89,22 @@ export function useRealtime(): void {
           // Маша подтвердила «Я отдала» → arm the receiver's «Я забрала»
           pushStatus(dealId, 'GIVER_CONFIRMED');
           break;
-        case 'deal:completed':
+        case 'deal:completed': {
           pushStatus(dealId, 'COMPLETED');
-          void refreshPoints();
-          showToast('Сделка завершена.');
+          void refreshPoints(); // keep the displayed balance in sync (never derive the peak from it)
+          // #13 «Вещь дома, +N» — the GIVER's reward peak. The backend now stamps `role` (per
+          // recipient) and, for the giver, the `credit` amount on the frame, so role + N are
+          // authoritative — no race-prone balance diff. Only the giver celebrates; the receiver
+          // (who just tapped «Я забрала») gets a light ack.
+          if (msg.role === 'giver') {
+            const credit = typeof msg.credit === 'number' ? msg.credit : 0;
+            const res = useSignatureMoment.getState().enqueue({ kind: 'itemHome', dealId, credit });
+            if (res === 'downgraded') showToast(`Вещь дома! +${pointsLabel(credit)}`); // capped repeat
+          } else {
+            showToast('Сделка завершена.');
+          }
           break;
+        }
         case 'deal:disputed':
           pushStatus(dealId, 'DISPUTED');
           showToast('Открыт спор по сделке. С ним разберётся модератор.');
@@ -105,6 +120,18 @@ export function useRealtime(): void {
           break;
         case 'deal:message':
           pushMessage(dealId, msg.message as ChatMessage);
+          break;
+        case 'event:published':
+        case 'event:updated':
+          // D-49: a new/updated announcement for my city → refresh the banner only. The first-time
+          // full-screen enqueues on Feed mount/foreground (EventBanner), never from a WS push, so a
+          // background nudge can't pop a takeover over another flow (ux-gate).
+          void useEvents.getState().refresh(false);
+          break;
+        case 'event:cancelled':
+        case 'event:ended':
+          // Drop it from the banner + overlay queue immediately (no poll wait).
+          useEvents.getState().removeEvent(Number(msg.event_id));
           break;
         default:
           break;

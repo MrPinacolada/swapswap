@@ -47,11 +47,17 @@ async def _broadcast(
 ) -> None:
     """Fan a deal event out to both participants — WS (realtime) + push (offline, additive,
     no-PD, D-30). In-process; single-slot per deal."""
-    payload: dict[str, Any] = {"type": event, "deal_id": view.deal_id, "item_id": view.item_id}
+    base: dict[str, Any] = {"type": event, "deal_id": view.deal_id, "item_id": view.item_id}
     if extra:
-        payload.update(extra)
-    await manager.send_to_user(view.giver_id, payload)
-    await manager.send_to_user(view.receiver_id, payload)
+        base.update(extra)
+    # Per-recipient `role` so the client never infers giver/receiver from a global balance diff
+    # (that misattributes role + amount under concurrent settlements). On deal:completed the giver
+    # also carries `credit` (the +N), driving the #13 «Вещь дома» ceremony deterministically.
+    giver_payload = {**base, "role": "giver"}
+    if event == "deal:completed":
+        giver_payload["credit"] = view.credit
+    await manager.send_to_user(view.giver_id, giver_payload)
+    await manager.send_to_user(view.receiver_id, {**base, "role": "receiver"})
     await push_service.notify(
         sm, user_ids=[view.giver_id, view.receiver_id], event_type=event, entity_id=view.deal_id
     )
@@ -119,9 +125,13 @@ async def deal_partner(
     sides know who they're meeting before the handover. Participants only (404 otherwise); exposed
     on AGREED/GIVER_CONFIRMED/DISPUTED/COMPLETED. Strict whitelist; no bio/phone/geo."""
     p = await deal_service.get_partner(session, user_id=user.id, deal_id=deal_id)
+    cases = p.name_cases or {}  # D-48
     return CounterpartyProfile(
         id=p.id,
         name=p.name,
+        name_dative=cases.get("dative"),
+        name_genitive=cases.get("genitive"),
+        name_instrumental=cases.get("instrumental"),
         avatar_url=storage.url(p.avatar_key) if p.avatar_key else None,
         rating=p.rating,
         deal_count=p.deal_count,

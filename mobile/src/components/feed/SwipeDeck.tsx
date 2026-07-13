@@ -43,7 +43,8 @@ interface Props {
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
-const TRYON_HIT = 62; // top-right corner (px) that opens try-on instead of stepping the photo (D-46)
+const TRYON_HIT_H = 62; // top strip height of the try-on tap-zone (D-46)
+const TRYON_HIT_W = 148; // wide enough to cover the labelled «Примерить» pill in the top-right
 
 interface CardHandle {
   fling: (dir: Direction) => void;
@@ -172,7 +173,7 @@ const Card = forwardRef<
       .maxDuration(250)
       .onEnd((e, success) => {
         if (!success) return;
-        if (canTryOn && e.y < TRYON_HIT && e.x > cardW.value - TRYON_HIT) {
+        if (canTryOn && e.y < TRYON_HIT_H && e.x > cardW.value - TRYON_HIT_W) {
           runOnJS(openTryOn)();
           return;
         }
@@ -377,8 +378,10 @@ export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore, onGive, onTryOn 
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingTop: 4 },
-  deck: { flex: 1, paddingHorizontal: 12 },
+  root: { flex: 1, paddingTop: 4, paddingBottom: 8 },
+  // paddingBottom leaves a strip below the card so the controls can STRADDLE its bottom edge
+  // (Tinder: buttons half-on the card, half hanging below) instead of sitting fully over the photo.
+  deck: { flex: 1, paddingHorizontal: 12, paddingBottom: 38 },
   cardArea: { flex: 1 },
   cardSlot: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   overlay: { position: 'absolute', top: 30 },
@@ -396,12 +399,18 @@ const styles = StyleSheet.create({
   badgeText: { fontFamily: font.display, letterSpacing: -0.5, fontSize: 26 },
   takeText: { color: color.accentDeep },
   skipText: { color: color.ink },
+  // Straddle the card's bottom edge (Tinder): centred on the card border via the deck's
+  // paddingBottom (38) ≈ half the ~68px button, so buttons are half-on the card, half below.
   controls: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 24,
-    paddingVertical: 16,
+    gap: 22,
+    zIndex: 5,
   },
   action: {
     width: 62,

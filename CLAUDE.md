@@ -98,7 +98,7 @@
 | Валидация | Pydantic v2 (backend) / zod (mobile + landing) | Backend — источник правды контракта |
 | Деплой | Docker Compose на Timeweb Cloud (РФ); compute + storage у одного провайдера | 152-ФЗ, no trans-border |
 
-**No monorepo shared package.** `backend/`, `mobile/`, `frontend-landing/` — независимые проекты, каждый со своим менеджером зависимостей и Dockerfile (где применимо). Общение только по HTTP + WebSocket, без compile-time шаринга типов. Контракт API дублируется вручную (Pydantic на бэке = источник правды, TS-типы на мобиле/лендинге зеркалят его).
+**No monorepo shared package.** `backend/`, `mobile/`, `frontend-landing/`, `frontend-admin/` — независимые проекты, каждый со своим менеджером зависимостей и Dockerfile (где применимо). Общение только по HTTP + WebSocket, без compile-time шаринга типов. Контракт API дублируется вручную (Pydantic на бэке = источник правды, TS-типы на мобиле/лендинге/админке зеркалят его). **`frontend-admin/`** — внутренняя Vue-3 CRM (D-49/D-50): публикация офлайн-эвентов + модерация вещей/сделок; вход по shared-password (`ADMIN_PASSWORD`), все `/admin/*` за `ModeratorUser`.
 
 **Дистрибуция:** APK с лендинга на этапе проверки гипотезы. После валидации — RuStore / Google Play / App Store.
 
@@ -229,7 +229,7 @@ swapswap/
 │   │   └── lib/                            # форматтеры, гео, permissions
 │   └── assets/                             # иконки, splash
 │
-└── frontend-landing/                    # ============== Vue 3 SPA (Vite) ==============
+├── frontend-landing/                    # ============== Vue 3 SPA (Vite) ==============
     ├── package.json
     ├── vite.config.ts
     ├── tsconfig.json
@@ -245,6 +245,15 @@ swapswap/
         │   └── PrivacyPage.vue            # политика ПД (152-ФЗ)
         ├── components/
         └── assets/
+│
+└── frontend-admin/                    # ===== Vue 3 SPA (Vite) — внутренняя CRM (D-49/D-50) =====
+    ├── package.json · vite.config.ts (:5174) · tsconfig.json · index.html
+    └── src/
+        ├── main.ts · App.vue · router.ts     # shared-password гейт (JWT в localStorage)
+        ├── api/                               # client (bearer) + events / moderation / deals / auth
+        ├── stores/                            # auth (login/logout) + toast (reactive)
+        ├── styles/                            # tokens.css / base.css (зеркало лендинга)
+        └── pages/                             # Login · Events(+Form) · Moderation · Deals(+Detail)
 ```
 
 ---
@@ -261,6 +270,7 @@ swapswap/
 - `InterestStatus`: `ACTIVE`, `CHOSEN`, `REJECTED`, `CANCELLED`
 - `DealStatus`: `AGREED` → `HANDED_OVER` / `CANCELLED`
 - `PointsTxType`: `SIGNUP_BONUS`, `HOLD`, `RELEASE`, `CREDIT` (+ `DEBIT` зарезервирован под админ/штрафы — **не в success-path MVP**, D-07). Знаки: SIGNUP_BONUS/RELEASE/CREDIT > 0, HOLD < 0.
+- `EventStatus` (D-49): `DRAFT` (в CRM, невидим) → `PUBLISHED` (виден юзерам своего города до `ends_at`) → `ENDED` (авто-переход воркером) / `CANCELLED` (админ). Terminal без обратных переходов.
 
 ### Модели
 
@@ -271,6 +281,8 @@ swapswap/
 - `Deal` — `id`, `item_id`, `giver_id`, `receiver_id`, `status` (DealStatus), `created_at`. Подтверждение передачи триггерит `CREDIT` отдающему (HOLD получателя = его дебет) + апдейт рейтингов (D-07). Unique: `[item_id]` (одна сделка на вещь).
 - `PointsTransaction` — `id`, `user_id` → User, `type` (PointsTxType), `amount` (+/–, integer), `related_item_id?`, `related_interest_id?`, `created_at`. **Append-only журнал, единственный источник баланса.**
 - `ChatMessage` — `id`, `deal_id` → Deal, `sender_id` → User, `text`, `created_at`.
+- `Event` (D-49, **admin-only** анонс офлайн-свопа) — `id`, `title`, `description?`, `city` (таргет по городу), `address` + `lat`/`lon` (**точные — публичная площадка, БЕЗ D-43-обфускации**, в отличие от Item), `starts_at`/`ends_at`, `cover_image?` (S3), `status` (EventStatus), `published_at?`/`cancelled_at?`, `created_by` → User (модератор, CRM-аудит), `updated_at`. Создаёт только модератор (CRM); юзер видит как анонс, не создаёт.
+- `EventSeen` (D-49) — `(user_id, event_id)` PK, `seen_at`. **Server-side per-user seen-state** — источник правды overlay-vs-плашка (первый показ полноэкранный `EventAnnouncementHost`, потом плашка на ленте). Переживает переустановку/смену устройства (лучше AsyncStorage).
 
 ---
 
@@ -336,6 +348,7 @@ swapswap/
 | `backend`   | `./backend`          | `backend/Dockerfile` (python:3.12)  | 8000 (expose)         |
 | `worker`    | `./backend`          | тот же образ, команда ARQ           | n/a                   |
 | `landing`   | `./frontend-landing` | `frontend-landing/Dockerfile`+nginx | 80 (expose)           |
+| `admin`     | `./frontend-admin`   | `frontend-admin/Dockerfile`+nginx (D-50, опц.) | 80 (internal, за VPN/basic-auth) |
 | `postgres`  | —                    | `postgres:16-alpine`                | 5432 (internal)       |
 | `valkey`    | —                    | `valkey/valkey:8-alpine` (BSD-3)    | 6379 (internal)       |
 | `minio`     | —                    | `minio/minio`                       | 9000 (internal, dev)  |
@@ -346,7 +359,7 @@ swapswap/
 
 ## Notes for Claude Code
 
-1. **No shared package, no shared types.** `backend/`, `mobile/`, `frontend-landing/` независимы. Pydantic-схемы на бэке — источник правды контракта; TS-типы на мобиле/лендинге зеркалят их вручную; при смене контракта правим обе стороны в одном PR.
+1. **No shared package, no shared types.** `backend/`, `mobile/`, `frontend-landing/`, `frontend-admin/` независимы. Pydantic-схемы на бэке — источник правды контракта; TS-типы на мобиле/лендинге/админке зеркалят их вручную; при смене контракта правим обе стороны в одном PR.
 2. **Backend-валидация авторитетна.** Pydantic v2 в `backend/app/schemas/` — источник правды. zod на клиенте — только для UX-валидации форм до отправки.
 3. **NestJS-наследия нет** — это FastAPI. Контроллеры (роутеры) тонкие, вся бизнес-логика в `services/`.
 4. **Баланс баллов НИКОГДА не хранится полем.** Всегда `Σ PointsTransaction`. Любая мутация — append-only транзакция внутри БД-транзакции вместе со сменой статуса сущности. Это инвариант №1, покрывается тестами `test_points_service.py`.

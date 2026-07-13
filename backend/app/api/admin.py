@@ -5,22 +5,43 @@ the DB per request). Surfaces: dispute resolution (Sprint 5) + the manual modera
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import hmac
 
-from app.api.deps import ModeratorUser, SessionmakerDep, StorageDep
+from fastapi import APIRouter, Request
+
+from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep, StorageDep
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.core.ratelimit import Window, enforce
+from app.core.security import create_admin_access_token
 from app.models.enums import DealStatus
-from app.schemas.deal import DealRead
+from app.models.user import User
+from app.schemas.admin import (
+    AdminDealDetail,
+    AdminDealListItem,
+    AdminDealParticipant,
+    AdminLoginIn,
+    AdminTokenOut,
+)
+from app.schemas.deal import ChatMessageRead, DealRead
 from app.schemas.item import (
     ItemModerationActionResult,
     ManualApproveIn,
     ManualRejectIn,
     ModerationQueueItem,
 )
-from app.services import deal_service, moderation_service
+from app.services import admin_service, deal_service, moderation_service
+from app.services.admin_service import AdminDealRow
 from app.services.deal_service import DealActionView, DisputeOutcome
+from app.services.storage import StorageProvider
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+_settings = get_settings()
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 def _to_read(view: DealActionView) -> DealRead:
@@ -46,9 +67,14 @@ async def resolve_deal(
     Invalid `outcome` → 422 (validation envelope)."""
     view = await deal_service.admin_resolve(sm, deal_id=deal_id, outcome=outcome)
     event = "deal:completed" if view.status == DealStatus.COMPLETED else "deal:resolved"
-    payload = {"type": event, "deal_id": view.deal_id, "item_id": view.item_id}
-    await manager.send_to_user(view.giver_id, payload)
-    await manager.send_to_user(view.receiver_id, payload)
+    base = {"type": event, "deal_id": view.deal_id, "item_id": view.item_id}
+    if event == "deal:completed":
+        # #13: giver-outcome resolve is a settled handover → role + the +N credit for the ceremony.
+        await manager.send_to_user(view.giver_id, {**base, "role": "giver", "credit": view.credit})
+        await manager.send_to_user(view.receiver_id, {**base, "role": "receiver"})
+    else:
+        await manager.send_to_user(view.giver_id, base)
+        await manager.send_to_user(view.receiver_id, base)
     return _to_read(view)
 
 
@@ -84,7 +110,10 @@ async def moderation_approve(
     """Moderator approves a NEEDS_REVIEW item → ACTIVE with condition + price (D-02, D-27).
     Idempotent by status (already-resolved → 422). Notifies the owner over WS."""
     owner_id, payload = await moderation_service.manual_approve(
-        sm, item_id=item_id, moderator_id=mod.id, condition=body.condition,
+        sm,
+        item_id=item_id,
+        moderator_id=mod.id,
+        condition=body.condition,
         category_id=body.category_id,
     )
     await manager.send_to_user(owner_id, payload)
@@ -105,4 +134,81 @@ async def moderation_reject(
     await manager.send_to_user(owner_id, payload)
     return ItemModerationActionResult(
         id=item_id, status=payload["status"], rejected_reason=payload.get("rejected_reason")
+    )
+
+
+# ---- Admin CRM (D-49 follow-up): shared-password login + dispute triage --------------------
+
+
+@router.post("/login", response_model=AdminTokenOut)
+async def admin_login(
+    body: AdminLoginIn, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> AdminTokenOut:
+    """Shared-password → a moderator access token for the CRM (D-49). Per-IP rate-limited
+    (brute-force guard), constant-time compare. Empty ADMIN_PASSWORD → 403 (panel disabled)."""
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:adminlogin:ip:{_client_ip(request)}",
+                _settings.admin_login_ip_per_window,
+                _settings.admin_login_ip_window_sec,
+            )
+        ],
+    )
+    if not _settings.admin_password:
+        raise AppError("admin_login_disabled", "Вход в админку не настроен.", 403)
+    if not hmac.compare_digest(body.password, _settings.admin_password):
+        raise AppError("invalid_password", "Неверный пароль.", 401)
+    async with sm() as session:
+        user = await session.get(User, _settings.admin_user_id)
+    if user is None or not user.is_moderator:
+        # A real password but a missing/non-moderator admin_user_id is a config error, not the
+        # caller's fault — but never mint a token that wouldn't pass the is_moderator gate anyway.
+        raise AppError("admin_misconfigured", "Админ-пользователь не настроен.", 403)
+    return AdminTokenOut(access_token=create_admin_access_token(_settings.admin_user_id))
+
+
+def _deal_item(row: AdminDealRow, storage: StorageProvider) -> AdminDealListItem:
+    return AdminDealListItem(
+        deal_id=row.deal_id,
+        item_id=row.item_id,
+        item_title=row.item_title,
+        item_photo_url=storage.url(row.item_photo) if row.item_photo else None,
+        giver=AdminDealParticipant(id=row.giver_id, name=row.giver_name),
+        receiver=AdminDealParticipant(id=row.receiver_id, name=row.receiver_name),
+        status=row.status,
+        disputed_at=row.disputed_at,
+        created_at=row.created_at,
+    )
+
+
+@router.get("/deals", response_model=list[AdminDealListItem])
+async def list_deals(
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    status: DealStatus = DealStatus.DISPUTED,
+    page: int = 1,
+    limit: int = 20,
+) -> list[AdminDealListItem]:
+    """The moderation queue — DISPUTED deals by default (the ones needing a decision), any status
+    on request. Presigned item photo, both participants' names for triage."""
+    limit = min(max(limit, 1), 50)
+    offset = max(page - 1, 0) * limit
+    rows = await admin_service.list_deals(sm, status=status, limit=limit, offset=offset)
+    return [_deal_item(row, storage) for row in rows]
+
+
+@router.get("/deals/{deal_id}", response_model=AdminDealDetail)
+async def get_deal(
+    deal_id: int, _mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+) -> AdminDealDetail:
+    """One deal + the full chat transcript, so the moderator resolves on evidence (D-21) before
+    POST /admin/deals/{id}/resolve."""
+    row, messages = await admin_service.get_deal_detail(sm, deal_id=deal_id)
+    base = _deal_item(row, storage)
+    return AdminDealDetail(
+        **base.model_dump(),
+        messages=[ChatMessageRead.model_validate(m) for m in messages],
     )

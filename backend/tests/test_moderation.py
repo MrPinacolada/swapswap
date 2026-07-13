@@ -303,6 +303,23 @@ def test_anthropic_parser_tags_provider() -> None:
     assert r.meta["provider"] == "anthropic" and r.meta["trans_border"] is True
 
 
+def test_parser_carries_presentation_quality_clamped() -> None:
+    """Feed Layer 2: the 0..1 photo-presentation score survives into the verdict, clamped to range
+    (an out-of-band model value can't distort the feed); absent → None (no photo contribution)."""
+    base = {
+        "is_clothing": True, "condition": "GOOD", "category_confidence": 0.9,
+        "condition_confidence": 0.8, "prohibited": False, "needs_review": False, "defect_flags": [],
+    }
+
+    def _pq(value: object) -> float | None:
+        r = _parse_gemini_payload("m", {**base, "presentation_quality": value})
+        return r.presentation_quality
+
+    assert _pq(0.82) == 0.82
+    assert _pq(1.5) == 1.0  # clamped
+    assert _parse_gemini_payload("m", base).presentation_quality is None  # field absent
+
+
 def test_anthropic_extract_tool_input() -> None:
     """The forced tool_use input is pulled out; a response with no tool block → None (→ manual)."""
     data = {

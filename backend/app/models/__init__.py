@@ -9,11 +9,13 @@ from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import (
     DealStatus,
+    EventStatus,
     ItemCondition,
     ItemStatus,
     ItemType,
     PointsTxType,
 )
+from app.models.event import Event, EventSeen
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction
@@ -29,6 +31,9 @@ __all__ = [
     "Deal",
     "DealStatus",
     "DeviceToken",
+    "Event",
+    "EventSeen",
+    "EventStatus",
     "Favorite",
     "Item",
     "ItemCondition",

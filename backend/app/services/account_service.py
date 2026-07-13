@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import AppError
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import LIVE_DEAL_STATUSES
+from app.models.enums import LIVE_DEAL_STATUSES, ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.services.storage import StorageProvider
@@ -45,15 +45,27 @@ async def delete_account(
         # Immediate PD minimization (phone is pseudonymized later by the 30d worker, D-32).
         old_avatar = user.avatar_url
         user.name = None
+        user.name_cases = None  # D-48: derived PD — drop the declensions with the name
         user.avatar_url = None
         user.bio = None  # B-04: drop «о себе» immediately (legal req 11)
         user.city = None
         user.district = None
         user.lat = None
         user.lon = None
-        # M2 (security-audit / D-43): null the private pickup point on this user's items too —
-        # deletion doesn't move live items to a terminal status, so the retention purge
-        # (purge_precise_geo) would otherwise never fire and the true home-area coordinate lingers.
+        # BA-gap fix: retire the user's still-open items so a deleted account's giveaways leave the
+        # feed and can't spawn a deal with an absent giver. Live-deal items can't exist here (the
+        # 409 above blocks deletion) → every non-terminal item is safe to close → REJECTED (out of
+        # feed + terminal_at stamped by the lifecycle listener → retention purges photos, D-32).
+        await session.execute(
+            update(Item)
+            .where(
+                Item.owner_id == user_id,
+                Item.status.not_in([ItemStatus.HANDED_OVER, ItemStatus.REJECTED]),
+            )
+            .values(status=ItemStatus.REJECTED, rejected_reason="Владелец удалил аккаунт.")
+        )
+        # M2 (security-audit / D-43): null the private pickup point on this user's items too — so
+        # the true home-area coordinate is gone at once (not only after the retention purge fires).
         await session.execute(
             update(Item)
             .where(Item.owner_id == user_id, Item.geo_pinned.is_(True))

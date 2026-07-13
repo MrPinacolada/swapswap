@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -213,6 +214,53 @@ async def test_receiver_confirm_not_receiver_404(
     await _giver_confirm(api, deal_id, giver)
     r = await _receiver_confirm(api, deal_id, giver)  # giver can't receiver-confirm
     assert r.status_code == 404
+
+
+async def test_completed_ws_payload_role_and_credit(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#13: deal:completed is self-describing PER RECIPIENT — the giver's frame carries
+    role='giver' + the +N `credit` (drives «Вещь дома»), the receiver's carries role='receiver'
+    and NO credit (a light ack). This is what lets the client stop inferring role/amount from a
+    race-prone global balance diff (which misattributed both under concurrent settlements)."""
+    from app.ws.manager import manager
+
+    sent: list[tuple[int, dict[str, object]]] = []
+
+    async def _record(user_id: int, payload: dict[str, object]) -> None:
+        sent.append((user_id, payload))
+
+    monkeypatch.setattr(manager, "send_to_user", _record)
+    giver, taker, item, deal_id = await _setup_agreed(api, sm, "+792000_ws1", price=7, grant=9)
+    await _giver_confirm(api, deal_id, giver)
+    sent.clear()  # capture only the completion fan-out (ignore accept/giver-confirm)
+    assert (await _receiver_confirm(api, deal_id, taker)).status_code == 200
+    completed = {u: p for (u, p) in sent if p.get("type") == "deal:completed"}
+    assert completed[giver]["role"] == "giver" and completed[giver]["credit"] == 7
+    assert completed[giver]["deal_id"] == deal_id and completed[giver]["item_id"] == item
+    assert completed[taker]["role"] == "receiver" and "credit" not in completed[taker]
+
+
+async def test_resolve_giver_ws_payload_role_and_credit(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T8 moderator giver-resolve is a settled handover → same enriched deal:completed frame."""
+    from app.ws.manager import manager
+
+    sent: list[tuple[int, dict[str, object]]] = []
+
+    async def _record(user_id: int, payload: dict[str, object]) -> None:
+        sent.append((user_id, payload))
+
+    giver, taker, item, deal_id = await _setup_agreed(api, sm, "+792000_ws2", price=7)
+    await _giver_confirm(api, deal_id, giver)
+    await _dispute(api, deal_id, taker)
+    mod = await _user(sm, "+792000_ws2m", moderator=True)
+    monkeypatch.setattr(manager, "send_to_user", _record)
+    assert (await _resolve(api, deal_id, mod, "giver")).status_code == 200
+    completed = {u: p for (u, p) in sent if p.get("type") == "deal:completed"}
+    assert completed[giver]["role"] == "giver" and completed[giver]["credit"] == 7
+    assert completed[taker]["role"] == "receiver" and "credit" not in completed[taker]
 
 
 # --- T7 · dispute -----------------------------------------------------------------------
@@ -458,6 +506,28 @@ async def test_rating_ratio_at_three_deals(
         t = await s.get(User, taker)
         assert t is not None
         assert round(t.rating, 2) == 3.33  # 5 × 2/3, denominator = deals reaching AGREED
+
+
+async def test_partner_profile_carries_declensions(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """D-48: GET /deals/{id}/partner exposes the partner's pre-declined first name so the client
+    renders «Написать Ане» / «теперь у Лены». Null when the name can't be declined confidently."""
+    from app.services.declension import decline_name
+
+    giver, taker, item, deal_id = await _setup_agreed(api, sm, "+792000_decl")
+    async with sm() as s, s.begin():
+        g = await s.get(User, giver)
+        assert g is not None
+        g.name = "Аня"
+        g.name_cases = decline_name("Аня")
+    r = await api.get(f"/deals/{deal_id}/partner", headers=_auth(taker))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["name"] == "Аня"
+    assert body["name_dative"] == "Ане"
+    assert body["name_genitive"] == "Ани"
+    assert body["name_instrumental"] == "Аней"
 
 
 async def test_my_deals_active_filter(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:

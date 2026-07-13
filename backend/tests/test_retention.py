@@ -219,8 +219,8 @@ async def test_delete_account_purges_item_geo(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
     """M2 (security-audit / D-43): deleting an account nulls the private pickup point on the user's
-    still-live pinned items — deletion never moves them to a terminal status, so the retention
-    purge (purge_precise_geo) would otherwise never fire and the true coordinate would linger."""
+    pinned items immediately (not only whenever the retention purge_precise_geo eventually fires),
+    so the true home-area coordinate never lingers."""
     uid = await _user(sm, "+79993330070")
     cid = await _category(sm)
     async with sm() as s, s.begin():
@@ -233,6 +233,30 @@ async def test_delete_account_purges_item_geo(
     async with sm() as s:
         it = await s.get(Item, iid)
         assert it is not None and it.geo_pinned is False and it.lat is None and it.lon is None
+
+
+async def test_delete_account_closes_open_items(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """BA-gap fix: deleting an account retires its still-open items (→ REJECTED) so a deleted
+    account's giveaways leave the feed and can't spawn a deal with an absent giver. An already
+    terminal item (HANDED_OVER) is left untouched."""
+    uid = await _user(sm, "+79993330080")
+    cid = await _category(sm)
+    async with sm() as s, s.begin():
+        active = Item(owner_id=uid, category_id=cid, photos=["a.jpg"], title="x",
+                      status=ItemStatus.ACTIVE)
+        done = Item(owner_id=uid, category_id=cid, photos=["b.jpg"], title="y",
+                    status=ItemStatus.HANDED_OVER)
+        s.add_all([active, done])
+        await s.flush()
+        aid, did = active.id, done.id
+    assert (await api.delete("/users/me", headers=_auth(uid))).status_code == 204
+    async with sm() as s:
+        a = await s.get(Item, aid)
+        d = await s.get(Item, did)
+        assert a is not None and a.status == ItemStatus.REJECTED  # open item retired
+        assert d is not None and d.status == ItemStatus.HANDED_OVER  # terminal stays as-is
 
 
 async def test_delete_account_blocked_by_live_deal(
