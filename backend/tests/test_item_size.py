@@ -169,3 +169,54 @@ async def test_categories_exposes_size_scales(
     by_key = {c["key"]: c for c in body["categories"]}
     assert by_key["TOPS_TSHIRTS"]["size_scale"] == "APPAREL"
     assert by_key["BAGS_BAGS"]["size_scale"] is None  # one-size category
+
+
+async def test_resubmit_revalidates_size(sm: async_sessionmaker[AsyncSession]) -> None:
+    """QS-M12 (B-65): resubmit re-validates size against the (possibly changed) category —
+    (a) explicit wrong-scale size → 422; (b) APPAREL→SHOE switch with no size arg clears a stale
+    incompatible size; (c) same-scale resubmit leaves a still-valid size untouched."""
+    from app.services.item_service import resubmit_item
+    from app.services.storage import MemoryStorageProvider
+
+    uid = await _user(sm, "+79990006001")
+    apparel = await _category(sm, "TOPS_TSHIRTS", SizeScale.APPAREL, group="TOPS")
+    shoe = await _category(sm, "FOOTWEAR_SNEAKERS", SizeScale.SHOE, group="FOOTWEAR")
+    store = MemoryStorageProvider()
+
+    async def _rejected(cid: int, size: ItemSize | None) -> int:
+        async with sm() as s, s.begin():
+            it = Item(
+                owner_id=uid, category_id=cid, photos=["items/x.jpg"], title="x",
+                status=ItemStatus.REJECTED, rejected_reason="x", size=size,
+            )
+            s.add(it)
+            await s.flush()
+            return it.id
+
+    # (a) explicit wrong-scale size on resubmit → 422
+    a = await _rejected(shoe, None)
+    async with sm() as s, s.begin():
+        with pytest.raises(AppError) as exc:
+            await resubmit_item(
+                s, item_id=a, owner_id=uid, photos_raw=None, storage=store,
+                max_dim=1200, max_resubmits=2, size=ItemSize.APPAREL_44,
+            )
+        assert exc.value.error == "size_invalid_for_category"
+
+    # (b) APPAREL→SHOE category switch, no size arg → stale APPAREL size cleared
+    b = await _rejected(apparel, ItemSize.APPAREL_44)
+    async with sm() as s, s.begin():
+        it = await resubmit_item(
+            s, item_id=b, owner_id=uid, photos_raw=None, storage=store,
+            max_dim=1200, max_resubmits=2, category_id=shoe,
+        )
+        assert it.category_id == shoe and it.size is None  # cleared on scale switch
+
+    # (c) same-scale resubmit keeps a still-valid size
+    c = await _rejected(apparel, ItemSize.APPAREL_44)
+    async with sm() as s, s.begin():
+        it = await resubmit_item(
+            s, item_id=c, owner_id=uid, photos_raw=None, storage=store,
+            max_dim=1200, max_resubmits=2,
+        )
+        assert it.size == ItemSize.APPAREL_44  # untouched

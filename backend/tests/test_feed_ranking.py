@@ -589,3 +589,28 @@ async def test_feed_chronological_when_flag_off(
     second = await _active_item(sm, owner=owner, cid=cid, feed_score=1.0)  # low score, newer id
     r = await api.get("/items/feed", headers=_auth(viewer))
     assert [it["id"] for it in r.json()] == [second, first]  # newest-first, not by score
+
+
+async def test_feed_explore_not_duplicated_across_pages(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QS-H2 (B-65): a page-1 explore item (feed_score below the page tail) must NOT reappear on the
+    next keyset page. The shown-explore Valkey set excludes it from every subsequent feed query."""
+    monkeypatch.setattr(get_settings(), "feed_explore_epsilon", 0.5)  # limit 2 → 1 explore slot
+    owner = await _user(sm, "+79995000410")
+    viewer = await _user(sm, "+79995000411")
+    cid = await _category(sm)
+    hi1 = await _active_item(sm, owner=owner, cid=cid, feed_score=90.0)
+    hi2 = await _active_item(sm, owner=owner, cid=cid, feed_score=80.0)
+    explore = await _active_item(sm, owner=owner, cid=cid, feed_score=5.0)  # low score, 0 impr
+    await _set_signals(sm, hi1, impressions=10, left_count=0)  # ≥ ceiling → not explore-able
+    await _set_signals(sm, hi2, impressions=10, left_count=0)
+
+    page1 = await api.get("/items/feed?limit=2", headers=_auth(viewer))
+    ids1 = [it["id"] for it in page1.json()]
+    assert explore in ids1  # blended onto page 1
+    cursor = ids1[-1]  # the guaranteed-ranked tail (hi1)
+    page2 = await api.get(f"/items/feed?limit=2&cursor={cursor}", headers=_auth(viewer))
+    ids2 = [it["id"] for it in page2.json()]
+    assert explore not in ids2  # QS-H2: not re-served on the next page
+    assert set(ids1).isdisjoint(ids2)  # no cross-page duplicate at all

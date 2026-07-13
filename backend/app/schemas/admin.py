@@ -5,14 +5,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models.enums import DealStatus
 from app.schemas.deal import ChatMessageRead
 
 
 class AdminLoginIn(BaseModel):
-    password: str
+    # QS-L4 (B-65): bound the login field so a multi-MB body can't be parsed before the
+    # (rate-limited) compare. A real ADMIN_PASSWORD is a few dozen chars.
+    password: str = Field(max_length=256)
 
 
 class AdminTokenOut(BaseModel):

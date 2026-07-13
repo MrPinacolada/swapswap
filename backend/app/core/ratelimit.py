@@ -18,9 +18,25 @@ import time
 from dataclasses import dataclass
 
 from redis.asyncio import Redis
+from starlette.requests import Request
 
 from app.core.config import Settings
 from app.core.errors import AppError
+
+
+def client_ip(request: Request, settings: Settings) -> str:
+    """Best-effort client IP for per-IP rate-limit keys. QS-M1 (B-65): behind the reverse proxy
+    `request.client.host` is the proxy loopback → every per-IP bucket collapses into ONE (an abusive
+    client throttles the whole userbase = self-DoS). When `trust_proxy_headers` is on (prod, with
+    `uvicorn --proxy-headers --forwarded-allow-ips=<proxy>`), read the FIRST X-Forwarded-For hop
+    (the original client). XFF is spoofable → trust it ONLY when explicitly enabled (never dev)."""
+    if settings.trust_proxy_headers:
+        xff = request.headers.get("x-forwarded-for")
+        if xff:
+            first = xff.split(",", 1)[0].strip()
+            if first:
+                return first
+    return request.client.host if request.client else "unknown"
 
 
 class RateLimited(AppError):

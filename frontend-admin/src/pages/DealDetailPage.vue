@@ -98,6 +98,8 @@ function author(senderId: number | null): string {
       Сделка в статусе «{{ DEAL_STATUS[deal.status] }}» — действий не требуется.
     </p>
   </template>
+  <!-- QS-L23 (B-65): fetch failed (not loading, no deal) → show a recover card, not a blank body. -->
+  <div v-else class="card empty">Не удалось загрузить сделку. Попробуй обновить страницу.</div>
 </template>
 
 <style scoped>

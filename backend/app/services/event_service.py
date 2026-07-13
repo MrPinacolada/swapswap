@@ -91,6 +91,19 @@ async def update_event(
             "event_locked", "Событие завершено или отменено — редактировать нельзя.", 422
         )
     provided = {k: v for k, v in fields.items() if v is not None}
+    # QS-L15 (B-65): city targets the audience (list_active_for_user filters Event.city==user.city).
+    # Changing it on a PUBLISHED event silently drops it from the old city's feed + re-homes it with
+    # no reconciliation for seen-holders. Lock it once published — move = cancel + recreate.
+    if (
+        event.status == EventStatus.PUBLISHED
+        and "city" in provided
+        and provided["city"] != event.city
+    ):
+        raise AppError(
+            "event_city_locked",
+            "Город опубликованного события менять нельзя — отмени и создай заново.",
+            422,
+        )
     new_starts = provided.get("starts_at", event.starts_at)
     new_ends = provided.get("ends_at", event.ends_at)
     _validate_dates(new_starts, new_ends)

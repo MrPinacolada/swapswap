@@ -82,11 +82,12 @@ class SmsService:
         if not await self._redis.set(cd_key, "1", ex=s.sms_resend_cooldown_sec, nx=True):
             raise SmsRateLimited("Слишком часто. Подожди немного.", await self._ttl(cd_key))
 
-        # daily cap
+        # daily cap. QS-L16 (B-65): establish the bucket WITH its TTL atomically (SET NX EX) before
+        # counting — the old INCR-then-EXPIRE left a crash window that could strand the key with no
+        # TTL, permanently capping that number. SET NX only creates on first use; INCR then counts.
         req_key = self._k("req", phone)
+        await self._redis.set(req_key, 0, ex=_DAY_SEC, nx=True)
         count = await self._redis.incr(req_key)
-        if count == 1:
-            await self._redis.expire(req_key, _DAY_SEC)
         if count > s.sms_max_requests_per_day:
             raise SmsRateLimited("Слишком много запросов за сутки.", await self._ttl(req_key))
 

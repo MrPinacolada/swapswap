@@ -76,7 +76,16 @@ async def purge_chats(sm: async_sessionmaker[AsyncSession], *, days: int, batch:
                 select(Deal.id)
                 .where(
                     Deal.status.in_(_DEAL_TERMINAL),
-                    func.coalesce(Deal.receiver_confirmed_at, Deal.cancelled_at) < cutoff,
+                    # QS-H3 (B-65): a dispute resolved for the GIVER (admin_resolve outcome=giver)
+                    # → COMPLETED with BOTH receiver_confirmed_at AND cancelled_at NULL, so the old
+                    # 2-arg coalesce never matched → the (moderator-read, most sensitive) dispute
+                    # chat was NEVER purged (152-ФЗ hole). disputed_at is always set on that path
+                    # (the deal was DISPUTED first) → the final fallback makes every terminal deal
+                    # have a non-null purge anchor.
+                    func.coalesce(
+                        Deal.receiver_confirmed_at, Deal.cancelled_at, Deal.disputed_at
+                    )
+                    < cutoff,
                     Deal.id.in_(select(ChatMessage.deal_id.distinct())),  # still has messages
                 )
                 .limit(batch)

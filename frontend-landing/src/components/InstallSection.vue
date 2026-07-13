@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import InstallSteps from './InstallSteps.vue'
 import { useLegalModal } from '../lib/useLegalModal'
-import { APK_URL, APK_VERSION, APK_BUILD_DATE, isUpdateVisit } from '../lib/apk'
+import { APK_URL, APK_VERSION, APK_BUILD_DATE, APK_SHA256, APK_READY, isUpdateVisit } from '../lib/apk'
 
 const { open } = useLegalModal()
 
@@ -43,10 +43,23 @@ const badges = ['Подписано ключом', 'Данные в России
             </p>
           </div>
 
-          <a :href="APK_URL" class="btn btn--primary install__btn">Скачать APK</a>
+          <a
+            v-if="APK_READY"
+            :href="APK_URL"
+            class="btn btn--primary install__btn"
+          >Скачать APK</a>
+          <span
+            v-else
+            class="btn btn--primary install__btn install__btn--soon"
+            aria-disabled="true"
+          >Скоро будет доступно</span>
 
           <p class="install__version">
             Версия {{ APK_VERSION }} · сборка от {{ APK_BUILD_DATE }}
+          </p>
+          <!-- QS-M11: integrity fingerprint — a user can verify the sideloaded APK before installing. -->
+          <p v-if="APK_SHA256" class="install__hash">
+            SHA-256: <code>{{ APK_SHA256 }}</code>
           </p>
           <p class="install__micro">Android · ~50 МБ · 18+ · без регистрации в магазине</p>
 
@@ -135,6 +148,18 @@ const badges = ['Подписано ключом', 'Данные в России
   padding: 0.3em 0.8em;
   border-radius: var(--r-pill);
 }
+/* QS-L25: no APK configured → the CTA reads as a disabled «soon» chip, never an inert link. */
+.install__btn--soon { opacity: 0.55; pointer-events: none; }
+/* QS-M11: the integrity fingerprint — monospace, wraps, quiet. */
+.install__hash {
+  margin-top: 0.6rem;
+  max-width: 44ch;
+  font-size: var(--step--2, 0.78rem);
+  color: var(--muted);
+  word-break: break-all;
+}
+.install__hash code { font-family: monospace; }
+
 .install__micro { margin-top: 0.7rem; font-size: var(--step--1); color: var(--muted); }
 .install__consent {
   margin-top: 0.55rem;

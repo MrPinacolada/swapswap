@@ -86,7 +86,15 @@ async def sweep_stuck_pending(ctx: dict[str, Any], *_args: Any, **_kwargs: Any) 
     cutoff = datetime.now(UTC) - timedelta(hours=_STUCK_PENDING_HOURS)
     swept = 0
     async with SessionFactory() as session, session.begin():
-        rows = await session.scalars(select(Item).where(Item.status == ItemStatus.PENDING))
+        # QS-L17 (B-65): FOR UPDATE (skip_locked) — without a row lock the sweep could overwrite a
+        # verdict that flipped PENDING→ACTIVE between this SELECT and the UPDATE (lost update). With
+        # the lock, a row a concurrent _apply_verdict committed is excluded by the WHERE, and one
+        # it's mid-flight on is skipped (retried next run) rather than clobbered.
+        rows = await session.scalars(
+            select(Item)
+            .where(Item.status == ItemStatus.PENDING)
+            .with_for_update(skip_locked=True)
+        )
         for item in rows:
             meta = dict(item.moderation_meta or {})
             since_raw = meta.get("pending_since")

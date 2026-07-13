@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 
 from app.api.deps import RedisDep, SessionmakerDep
 from app.core.config import get_settings
-from app.core.ratelimit import Window, enforce
+from app.core.ratelimit import Window, client_ip, enforce
 from app.core.redis import redis
 from app.core.security import create_access_token, create_refresh_token
 from app.schemas.auth import (
@@ -33,7 +33,20 @@ _sms = SmsService(redis, _build_sms_provider(), _settings)
 
 
 @router.post("/request-code", response_model=RequestCodeOut)
-async def request_code(body: RequestCodeIn) -> RequestCodeOut:
+async def request_code(body: RequestCodeIn, request: Request, redis: RedisDep) -> RequestCodeOut:
+    # QS-M2 (B-65): per-IP cap — the per-phone cooldown/daily-cap can't stop one host walking many
+    # victims' numbers (SMS-pumping). Sits ahead of the per-phone guards in sms_service.
+    ip = client_ip(request, _settings)
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:reqcode:ip:{ip}",
+                _settings.auth_reqcode_ip_per_window,
+                _settings.auth_reqcode_ip_window_sec,
+            )
+        ],
+    )
     code, resend_in = await _sms.request_code(body.phone)
     # D-11: surface the code only in dev mode (config prod-guard forbids dev mode in prod).
     return RequestCodeOut(resend_in=resend_in, dev_code=code if _settings.sms_dev_mode else None)
@@ -64,7 +77,7 @@ async def refresh(
 ) -> RefreshOut:
     """B-07: redeem a refresh token for a new access (+ rotated refresh). Per-IP rate-limited
     (DoS / secret brute-force). Reuse of a rotated token revokes the family (401 token_reuse)."""
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request, _settings)  # QS-M1: proxy-aware
     await enforce(
         redis,
         [

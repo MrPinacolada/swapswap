@@ -73,8 +73,13 @@ export function FeedScreen() {
   const cursor = useRef<number | undefined>(undefined);
   const loadingMore = useRef(false);
   const exhausted = useRef(false);
+  // QS-M16 (B-65): a generation counter so a stale in-flight fetch (e.g. a loadMore from the previous
+  // filter, or a racing reload) can't append/overwrite the cursor after a newer load started. Every
+  // load() bumps it; each fetch captures the value at kick-off and discards its result if it changed.
+  const loadSeq = useRef(0);
 
   const load = useCallback(() => {
+    const seq = ++loadSeq.current;
     loadingMore.current = false;
     exhausted.current = false;
     cursor.current = undefined;
@@ -85,11 +90,14 @@ export function FeedScreen() {
       sizes: filterSizes,
     })
       .then((first) => {
+        if (seq !== loadSeq.current) return; // a newer load superseded this one
         exhausted.current = first.length === 0;
         cursor.current = first.at(-1)?.id;
         setItems(first);
       })
-      .catch(() => setItems([]));
+      .catch(() => {
+        if (seq === loadSeq.current) setItems([]);
+      });
   }, [filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
   useEffect(load, [load]); // re-runs on filter change → cursor reset + refetch
   useEffect(() => void refreshProfile(), [refreshProfile]);
@@ -147,14 +155,16 @@ export function FeedScreen() {
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       const user = await updateLocation(pos.coords.latitude, pos.coords.longitude);
       if (user.district) {
-        setDistrict(user.district); // resolved city → feed reloads off the district change
+        setDistrict(user.district);
+        load(); // QS-H1 (B-65): district isn't a `load` dep, so setDistrict alone never refetches —
+        // without this the first-run happy path shows «в городе тихо» even when the city has items.
       } else {
         geoRef.current?.present(); // GPS outside launch geography → pick a city by hand
       }
     } catch {
       geoRef.current?.present();
     }
-  }, [setDistrict]);
+  }, [setDistrict, load]);
 
   const onPickManually = useCallback(() => {
     prePromptRef.current?.dismiss();
@@ -164,6 +174,7 @@ export function FeedScreen() {
   const loadMore = useCallback(() => {
     if (loadingMore.current || exhausted.current) return;
     loadingMore.current = true;
+    const seq = loadSeq.current; // QS-M16: pin the generation; a filter change/reload invalidates it
     getFeed({
       cursor: cursor.current,
       group: filterGroup,
@@ -172,6 +183,7 @@ export function FeedScreen() {
       sizes: filterSizes,
     })
       .then((more) => {
+        if (seq !== loadSeq.current) return; // a newer load ran → this page belongs to a stale filter
         exhausted.current = more.length === 0;
         if (more.length > 0) {
           cursor.current = more.at(-1)?.id;
@@ -180,7 +192,7 @@ export function FeedScreen() {
       })
       .catch(() => undefined)
       .finally(() => {
-        loadingMore.current = false;
+        if (seq === loadSeq.current) loadingMore.current = false;
       });
   }, [filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
 

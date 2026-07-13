@@ -14,6 +14,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
+import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
@@ -50,20 +51,23 @@ export default function App() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <SafeAreaProvider>
-        <BottomSheetModalProvider>
-          <NavigationContainer ref={navigationRef} theme={navTheme}>
-            <RootNavigator />
-            {/* #37/#13 signature ceremony — sibling of the navigator so its native <Modal> floats
-                above the tab bar and any bottom sheet; navigates via navigationRef. */}
-            <SignatureMomentHost />
-            {/* D-49: first-time offline-swap announcement overlay — separate from the ceremony host
-                (ux-gate), same sibling mount so its <Modal> floats above the tabs. */}
-            <EventAnnouncementHost />
-            <StatusBar style="dark" />
-          </NavigationContainer>
-        </BottomSheetModalProvider>
-      </SafeAreaProvider>
+      {/* QS-L18 (B-65): catch any uncaught render throw so it can't blank the whole app. */}
+      <ErrorBoundary>
+        <SafeAreaProvider>
+          <BottomSheetModalProvider>
+            <NavigationContainer ref={navigationRef} theme={navTheme}>
+              <RootNavigator />
+              {/* #37/#13 signature ceremony — sibling of the navigator so its native <Modal> floats
+                  above the tab bar and any bottom sheet; navigates via navigationRef. */}
+              <SignatureMomentHost />
+              {/* D-49: first-time offline-swap announcement overlay — separate from the ceremony host
+                  (ux-gate), same sibling mount so its <Modal> floats above the tabs. */}
+              <EventAnnouncementHost />
+              <StatusBar style="dark" />
+            </NavigationContainer>
+          </BottomSheetModalProvider>
+        </SafeAreaProvider>
+      </ErrorBoundary>
     </GestureHandlerRootView>
   );
 }

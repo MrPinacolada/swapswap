@@ -72,7 +72,8 @@ def _clear_rate_limits() -> None:
     # (the consent happy-path test drives the real /auth/request-code path — clear so a fast
     # local re-run doesn't trip the 60s cooldown / 3-per-day cap).
     for pattern in (
-        "rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*", "feed:*", "report:*", "watched:*"
+        "rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*", "feed:*", "report:*", "watched:*",
+        "admin:*",  # QS-M10: admin-token revocation denylist
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

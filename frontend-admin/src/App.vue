@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
 import { auth } from './stores/auth'
@@ -8,6 +8,16 @@ import { toastState } from './stores/toast'
 const route = useRoute()
 const router = useRouter()
 const showShell = computed(() => auth.isAuthed && route.path !== '/login')
+
+// QS-M17 (B-65): a mid-session 401 (12h token expiry) calls auth.logout() from the api client, which
+// nulls the token but triggers no navigation — router.beforeEach only fires on a route change, so the
+// shell just unmounts and leaves the moderator on a chrome-less dead-end. Drive the redirect here.
+watch(
+  () => auth.isAuthed,
+  (authed) => {
+    if (!authed && route.path !== '/login') void router.push('/login')
+  },
+)
 
 function logout(): void {
   auth.logout()

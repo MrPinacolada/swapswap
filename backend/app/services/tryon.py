@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import logging
 from typing import Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -26,6 +28,24 @@ from app.core.config import Settings
 from app.core.errors import AppError
 
 _log = logging.getLogger("swap.tryon")
+
+
+def _assert_safe_output_url(url: str) -> None:
+    """QS-M6 (B-65): SSRF guard on the provider-returned result URL. `run()` fetches whatever URL
+    fashn puts in status.output[0] and hands the bytes back to the user — a malicious/compromised
+    provider response (or an on-path attacker if the endpoint is a plaintext KZ proxy) could point
+    it at http://169.254.169.254/… or http://localhost:… to read internal resources. Require HTTPS
+    and reject IP-literal hosts in private/loopback/link-local/reserved ranges (the metadata + LAN
+    vectors). httpx runs with follow_redirects=False so this check isn't bypassed by a 3xx."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise TryOnError()
+    try:
+        ip = ipaddress.ip_address(parts.hostname)
+    except ValueError:
+        return  # a DNS name (not an IP literal) — allowed over HTTPS
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        raise TryOnError()
 
 # fashn garment categories. We map the D-44 type-GROUP → fashn's coarse buckets; "auto" lets the
 # model infer when we're unsure (footwear/accessories/bags aren't wearable garments → also auto).
@@ -116,7 +136,8 @@ class FashnTryOnProvider:
                 "category": category,
             },
         }
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        # QS-M6: follow_redirects=False so the SSRF check on output_url can't be bypassed by a 3xx.
+        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
             try:
                 resp = await client.post(
                     f"{self._endpoint}/v1/run", headers=self._headers(), json=body
@@ -129,6 +150,7 @@ class FashnTryOnProvider:
             if not job_id:
                 raise TryOnError()
             output_url = await self._poll_until_done(client, str(job_id))
+            _assert_safe_output_url(output_url)  # QS-M6: SSRF guard on the provider-returned URL
             try:
                 img = await client.get(output_url)
                 img.raise_for_status()

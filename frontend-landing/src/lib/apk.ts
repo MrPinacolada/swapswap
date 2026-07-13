@@ -15,6 +15,16 @@ export const APK_VERSION: string =
 export const APK_BUILD_DATE: string =
   (import.meta.env.VITE_APK_BUILD_DATE as string | undefined)?.trim() || '—'
 
+/** QS-M11 (B-65): SHA-256 of the signed APK (hex), shown so a user can verify a sideloaded download
+ *  wasn't tampered with in transit (Android only enforces signature continuity on later updates, not
+ *  a pinned identity on the first install). Empty until the owner sets VITE_APK_SHA256 → block hides. */
+export const APK_SHA256: string =
+  (import.meta.env.VITE_APK_SHA256 as string | undefined)?.trim() || ''
+
+/** QS-L25 (B-65): a real APK URL is configured. When false the download CTAs render disabled with an
+ *  explanation instead of silently scrolling to top on the '#' fallback (a deploy-config misfire). */
+export const APK_READY: boolean = APK_URL !== '#'
+
 /** True when the page was opened from an in-app "new version" prompt
  *  (`?from=update`). Read once from the URL, no router needed. */
 export function isUpdateVisit(): boolean {

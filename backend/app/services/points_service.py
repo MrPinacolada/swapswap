@@ -9,7 +9,7 @@ Every mutation runs inside `atomic()` (one DB transaction) and:
      second mutation read a stale balance and overdraw. Advisory-lock + READ COMMITTED
      is the provably-correct pairing; `test_concurrent_hold_prevents_negative_balance`
      pins it.
-  3. rejects overdraft (balance + amount < 0) unless allow_negative;
+  3. rejects overdraft (balance + amount < 0) — no bypass (QS-L11);
   4. appends the ledger row ON CONFLICT(idempotency_key) DO NOTHING (retry-safe).
 
 Related-entity status changes (Deal, Item) MUST run in the SAME `atomic()` block so
@@ -30,6 +30,10 @@ from app.core.errors import AppError
 from app.models.deal import Deal
 from app.models.enums import DealStatus, PointsTxType
 from app.models.points_transaction import PointsTransaction as PT
+
+# QS-M13 (B-65): deal statuses in which a HOLD is still frozen (shown as «заморожено»). DISPUTED
+# included — the receiver's points stay held until admin_resolve. REQUESTED has no HOLD yet (D-18).
+_HELD_DEAL_STATUSES = (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED, DealStatus.DISPUTED)
 
 
 class InsufficientPoints(AppError):
@@ -63,8 +67,10 @@ async def get_balance(session: AsyncSession, user_id: int) -> int:
 
 async def get_balance_detail(session: AsyncSession, user_id: int) -> tuple[int, int]:
     """Return (available, held). `available` = Σ amount (already spendable — HOLDs are
-    negative and not yet released). `held` = points frozen by a live Deal (AGREED /
-    GIVER_CONFIRMED, D-18): a HOLD keyed to such a deal returns to the user on release.
+    negative and not yet released). `held` = points frozen by a live Deal: a HOLD keyed to such a
+    deal returns to the user on release. QS-M13 (B-65): DISPUTED belongs here — the receiver's HOLD
+    stays frozen until admin_resolve (release or burn), so it must show as «заморожено», not vanish
+    from the balance display. Mirrors _HELD_DEAL_STATUSES (AGREED/GIVER_CONFIRMED/DISPUTED).
     """
     available = await get_balance(session, user_id)
     held = await session.scalar(
@@ -73,7 +79,7 @@ async def get_balance_detail(session: AsyncSession, user_id: int) -> tuple[int, 
         .where(
             PT.user_id == user_id,
             PT.type == PointsTxType.HOLD,
-            Deal.status.in_([DealStatus.AGREED, DealStatus.GIVER_CONFIRMED]),
+            Deal.status.in_(_HELD_DEAL_STATUSES),
         )
     )
     return available, int(held or 0)
@@ -89,7 +95,6 @@ async def apply_ledger_entry(
     related_item_id: int | None = None,
     related_interest_id: int | None = None,
     related_deal_id: int | None = None,
-    allow_negative: bool = False,
 ) -> LedgerResult:
     """Append one signed ledger entry atomically. Must be called inside `atomic()`."""
     # 1. serialize same-user mutations for the rest of this transaction
@@ -100,10 +105,11 @@ async def apply_ledger_entry(
     if existing is not None:
         return LedgerResult(balance=await get_balance(session, user_id), applied=False)
 
-    # 2. recompute under the lock; 3. reject overdraft
+    # 2. recompute under the lock; 3. reject overdraft (QS-L11: the dead `allow_negative` escape
+    # hatch was removed — invariant #1 has no bypass until a gated DEBIT path lands, D-07).
     balance = await get_balance(session, user_id)
     new_balance = balance + amount
-    if new_balance < 0 and not allow_negative:
+    if new_balance < 0:
         raise InsufficientPoints(needed=-amount, have=balance)
 
     # 4. append (ON CONFLICT DO NOTHING backstops the unique idempotency_key)

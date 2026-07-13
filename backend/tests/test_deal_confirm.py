@@ -541,3 +541,17 @@ async def test_my_deals_active_filter(api: httpx.AsyncClient, sm: async_sessionm
     assert body["item_title"] == "Платье" and body["item_photo_url"]
     r_taker = await api.get("/deals", headers=_auth(taker))
     assert deal_id in [d["id"] for d in r_taker.json()]
+
+
+async def test_resolve_opposite_outcome_after_resolved_409(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """QS-L12 (B-65): once a dispute is resolved, resolving the OPPOSITE outcome must 409
+    (deal_not_disputed) — a settled deal can't flip (no double-credit / refund-after-settle)."""
+    giver, taker, item, deal_id = await _setup_agreed(api, sm, "+792000_l12")
+    await _giver_confirm(api, deal_id, giver)
+    await _dispute(api, deal_id, taker)
+    mod = await _user(sm, "+792000_l12m", moderator=True)
+    assert (await _resolve(api, deal_id, mod, "giver")).status_code == 200  # → COMPLETED
+    r = await _resolve(api, deal_id, mod, "receiver")  # opposite outcome on a settled deal
+    assert r.status_code == 409 and r.json()["error"] == "deal_not_disputed"

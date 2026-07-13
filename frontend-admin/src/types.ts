@@ -43,6 +43,23 @@ export interface ItemModerationActionResult {
   rejected_reason?: string | null
 }
 
+// D-44 category catalog (subset the CRM needs — the approve-time category corrector, QS-L22).
+export interface CategoryGroup {
+  key: string
+  name: string
+}
+
+export interface CategoryOption {
+  id: number
+  name: string
+  group_key: string
+}
+
+export interface CategoryCatalog {
+  groups: CategoryGroup[]
+  categories: CategoryOption[]
+}
+
 export type RejectionReason = 'prohibited' | 'photo_unclear' | 'wrong_category'
 
 export type DealStatus =

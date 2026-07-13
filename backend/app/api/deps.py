@@ -15,13 +15,30 @@ from app.core.config import get_settings
 from app.core.db import SessionFactory, get_session
 from app.core.errors import AppError
 from app.core.redis import redis as _redis
-from app.core.security import decode_token
+from app.core.security import decode_access_payload, decode_token
 from app.models.user import User
 from app.services.storage import StorageProvider, make_storage
 from app.workers.enqueue import enqueue_moderation, enqueue_remoderation
 
 _storage: StorageProvider = make_storage(get_settings())
 ModerationEnqueuer = Callable[[int], Awaitable[None]]
+
+
+def admin_revoked_key(jti: str) -> str:
+    """QS-M10: Valkey denylist entry for a revoked (logged-out) admin token jti."""
+    return f"admin:revoked:{jti}"
+
+
+def _bearer_jti(authorization: str | None) -> str | None:
+    """Best-effort jti from a bearer access token (None if absent/invalid — the token was already
+    validated by get_current_user, so this only reads the claim)."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    try:
+        jti = decode_access_payload(authorization[7:].strip()).get("jti")
+    except jwt.InvalidTokenError:
+        return None
+    return jti if isinstance(jti, str) else None
 
 
 async def get_current_user(
@@ -52,11 +69,25 @@ async def get_active_user(user: User = Depends(get_current_user)) -> User:
     return user
 
 
-async def get_moderator(user: User = Depends(get_current_user)) -> User:
+def get_redis() -> Redis:
+    """Valkey client (rate-limit, ephemeral). Overridable in tests with a per-test client."""
+    return _redis
+
+
+async def get_moderator(
+    authorization: Annotated[str | None, Header()] = None,
+    user: User = Depends(get_current_user),
+    redis: Redis = Depends(get_redis),
+) -> User:
     """A signed-in moderator (D-24). Role lives in the DB (User.is_moderator), read per
     request — not encoded in the JWT — so revocation is immediate. 403 otherwise."""
     if not user.is_moderator:
         raise AppError("forbidden", "Недостаточно прав.", 403)
+    # QS-M10 (B-65): honour a server-side revocation — a /admin/logout denylists the token's jti, so
+    # a leaked/stolen admin token stops working at once instead of surviving up to 12h.
+    jti = _bearer_jti(authorization)
+    if jti is not None and await redis.exists(admin_revoked_key(jti)):
+        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
     return user
 
 
@@ -64,11 +95,6 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     """The session FACTORY (not a request session) for services that open their own
     transaction — the points/interest atomic pattern. Overridable in tests."""
     return SessionFactory
-
-
-def get_redis() -> Redis:
-    """Valkey client (rate-limit, ephemeral). Overridable in tests with a per-test client."""
-    return _redis
 
 
 def get_storage() -> StorageProvider:

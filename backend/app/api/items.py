@@ -24,7 +24,12 @@ from app.api.deps import (
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.ratelimit import enforce_report_quota, enforce_request, enforce_upload_quota
+from app.core.ratelimit import (
+    client_ip,
+    enforce_report_quota,
+    enforce_request,
+    enforce_upload_quota,
+)
 from app.models.category import Category
 from app.models.deal import Deal
 from app.models.enums import DealStatus, ItemCondition, ItemSize, ItemStatus
@@ -44,10 +49,18 @@ from app.ws.manager import manager
 router = APIRouter(prefix="/items", tags=["items"])
 _settings = get_settings()
 
+# QS-L10 (B-65): hard ceiling on repeated feed-filter query values (category_ids/groups/…).
+_MAX_FILTER_VALUES = 50
+
+
+def _explore_shown_key(user_id: int) -> str:
+    # QS-H2 (B-65): per-user set of page-1 explore ids already served this session.
+    return f"feed:shown_explore:{user_id}"
+
 
 def _client_ip(request: Request) -> str:
-    # Direct peer; behind nginx run uvicorn --proxy-headers so this is the real client.
-    return request.client.host if request.client else "unknown"
+    # QS-M1: proxy-aware — reads a trusted X-Forwarded-For when trust_proxy_headers is set.
+    return client_ip(request, _settings)
 
 
 def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
@@ -377,9 +390,22 @@ async def feed(
     §4: FAIR («вещи с историей») is held out of the default deck so it can't occupy hot slots; it
     returns on `include_worn`, on an explicit FAIR filter, or auto-blend when inventory is thin."""
     limit = min(max(limit, 1), 50)
+    # QS-L10 (B-65): cap attacker-controlled repeated filter arrays before they become SQL IN(...)
+    # clauses — an unbounded ?category_ids=…×N is query-cost with no server-side ceiling.
+    category_ids = (category_ids or [])[:_MAX_FILTER_VALUES] or None
+    groups = (groups or [])[:_MAX_FILTER_VALUES] or None
+    conditions = (conditions or [])[:_MAX_FILTER_VALUES] or None
+    sizes = (sizes or [])[:_MAX_FILTER_VALUES] or None
     districts = feed_districts(user.district)
     if not districts:
         return []
+    # QS-H2 (B-65): ids already served as page-1 explore this session (short-TTL per-user set). They
+    # sit below the keyset tail, so without this they'd be re-selected on the next page → dupes.
+    # Excluded from EVERY feed query below (ranked + explore) so a shown explore card never returns.
+    shown_explore_ids: set[int] = set()
+    if _settings.feed_ranking_enabled:
+        raw_shown = await redis.smembers(_explore_shown_key(user.id))  # type: ignore[misc]
+        shown_explore_ids = {int(x) for x in raw_shown}
     # Hide left-swiped items (permanent skip). Non-ACTIVE items (PENDING_ACCEPTANCE /
     # RESERVED) are excluded by the status filter; favorites stay visible by design (D-18).
     skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
@@ -388,6 +414,8 @@ async def feed(
         Item.owner_id != user.id,
         Item.district.in_(districts),
         ~skipped,
+        # QS-H2: exclude already-shown page-1 explore ids (see above).
+        *([Item.id.notin_(shown_explore_ids)] if shown_explore_ids else []),
         # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
         # unchanged. `.in_()` supports the multi-select contract even though the UI sends one.
         *([Item.category_id.in_(category_ids)] if category_ids else []),
@@ -455,6 +483,15 @@ async def feed(
                     )
                 ).all()
             )
+            if explore_rows:
+                # QS-H2: remember these ids so the next page's keyset can't re-serve them.
+                await redis.sadd(  # type: ignore[misc]
+                    _explore_shown_key(user.id),
+                    *[str(item.id) for item, _n, _g in explore_rows],
+                )
+                await redis.expire(
+                    _explore_shown_key(user.id), _settings.feed_explore_shown_ttl_sec
+                )
             rows = feed_ranking.mix_explore(rows, explore_rows, limit)
     # Slой 4 personalization (every page): float the viewer's affine groups up WITHIN the page.
     # Runs after mix_explore so the tail it preserves is still a valid keyset cursor. Best-effort.
@@ -540,8 +577,19 @@ async def get_item(
     # M1 (security gate): `needs_handoff` is an OWNER-only signal (an unclaimed item about to be
     # offered off-ramp). Never expose it to a non-owner viewing the public ACTIVE detail — it'd leak
     # «эту вещь никто не хочет». `/items/mine` (owner-scoped) is the only place it stays truthful.
+    # QS-L9 (B-65): the moderation-workflow fields are owner-only for the same reason —
+    # resubmits_left/suggested_group/rejected_reason_code/clarify_options reveal a stranger's
+    # private rejection/resubmit history (e.g. `resubmits_left:0` ⇒ «дважды реджектили до аппрува»).
     if item.owner_id != user.id:
-        read = read.model_copy(update={"needs_handoff": False})
+        read = read.model_copy(
+            update={
+                "needs_handoff": False,
+                "resubmits_left": None,
+                "suggested_group": None,
+                "rejected_reason_code": None,
+                "clarify_options": [],
+            }
+        )
     return read
 
 
@@ -579,6 +627,11 @@ async def respond_handoff(
             item.charity_intent_at = datetime.now(UTC)  # the recorded intent (future partner epic)
         elif body.choice == HandoffChoice.remove:
             do_remove = True  # withdraw via the D-23 executor, after this txn
+            # QS-L13 (B-65): keep the offer LIVE until the cascade actually deletes the item. The
+            # cascade runs in its own txn after this one commits; if it fails, the owner can just
+            # retry «убрать» (no stuck 409, no wait for the nightly re-offer). The cascade removes
+            # the flag together with the row, so there's nothing to clean up on success.
+            item.needs_handoff = True
         # keep → nothing else; handoff_offered_at stays so the re-offer cooldown measures from it
     if responded:
         raise AppError("someone_responded", "Кажется, кто-то откликнулся!", 409)

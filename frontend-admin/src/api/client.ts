@@ -50,6 +50,16 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T
 }
 
+/** QS-M10 (B-65): fire-and-forget POST with an EXPLICIT bearer, bypassing the shared 401 handler
+ * (used by logout to revoke the token server-side — the store clears the token right after, and we
+ * must not re-enter onUnauthorized). Failures are swallowed: logout proceeds regardless. */
+export function postBeacon(path: string, bearer: string): void {
+  void fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bearer}` },
+  }).catch(() => undefined)
+}
+
 /** Multipart (event create/patch with an optional cover File). No Content-Type → the browser sets
  * the multipart boundary itself, so FastAPI sees real Form fields + an UploadFile. */
 export async function apiForm<T>(path: string, method: 'POST' | 'PATCH', form: FormData): Promise<T> {

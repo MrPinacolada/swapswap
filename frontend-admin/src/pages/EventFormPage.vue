@@ -14,6 +14,7 @@ const isEdit = computed(() => editId.value !== null)
 
 const cities = ref<string[]>([])
 const busy = ref(false)
+const loadError = ref(false) // QS-L23: edit-mode fetch failed → show a recover card, not a blank form
 const currentCover = ref<string | null>(null)
 
 const form = ref({
@@ -50,6 +51,7 @@ onMounted(async () => {
       }
       currentCover.value = ev.cover_image_url
     } catch (e) {
+      loadError.value = true // QS-L23: don't leave a blank «Редактировать» form on a fetch failure
       toast.err(e)
     }
   }
@@ -66,14 +68,27 @@ async function save(): Promise<void> {
     toast.warn('Заполни название, город, адрес и даты.')
     return
   }
-  const lat = Number(f.lat)
-  const lon = Number(f.lon)
-  if (Number.isNaN(lat) || Number.isNaN(lon)) {
-    toast.warn('Широта и долгота — числа (скопируй из Яндекс.Карт).')
+  // QS-M18 (B-65): Number('') === 0 (NOT NaN), so blank coordinates used to submit as 0,0 — a pin in
+  // the Gulf of Guinea. Require non-empty inputs + plausible ranges before building the payload.
+  const latStr = f.lat.trim()
+  const lonStr = f.lon.trim()
+  if (latStr === '' || lonStr === '') {
+    toast.warn('Укажи широту и долготу (скопируй из Яндекс.Карт).')
+    return
+  }
+  const lat = Number(latStr)
+  const lon = Number(lonStr)
+  if (Number.isNaN(lat) || Number.isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    toast.warn('Широта −90…90, долгота −180…180 (скопируй из Яндекс.Карт).')
     return
   }
   if (new Date(f.starts_at) >= new Date(f.ends_at)) {
     toast.warn('Начало должно быть раньше конца.')
+    return
+  }
+  // QS-L24 (B-65): a past end means the event is already over (publish would immediately auto-END it).
+  if (new Date(f.ends_at).getTime() <= Date.now()) {
+    toast.warn('Событие уже прошло — проверь дату окончания.')
     return
   }
   busy.value = true
@@ -108,7 +123,12 @@ async function save(): Promise<void> {
     <RouterLink class="btn ghost" to="/events">← К списку</RouterLink>
   </div>
 
-  <form class="card form" @submit.prevent="save">
+  <div v-if="loadError" class="card form">
+    <p>Не удалось загрузить эвент. Попробуй ещё раз.</p>
+    <div class="row"><RouterLink class="btn ghost" to="/events">← К списку</RouterLink></div>
+  </div>
+
+  <form v-else class="card form" @submit.prevent="save">
     <div class="field">
       <label for="title">Название *</label>
       <input id="title" v-model="form.title" maxlength="120" placeholder="Своп-встреча в Хамовниках" />

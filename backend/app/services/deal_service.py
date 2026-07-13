@@ -215,8 +215,7 @@ async def accept(
         # Open the chat with an actionable platform seed (D-25 / UX start-gate).
         chat_service.add_system_message(session, deal.id, chat_service.SEED_AGREED_TEXT)
         # Reaching AGREED is a denominator event for both parties (D-13) → refresh ratings.
-        await rating_service.recompute(session, user_id=deal.giver_id)
-        await rating_service.recompute(session, user_id=deal.receiver_id)
+        await _recompute_ratings(session, deal.giver_id, deal.receiver_id)
         await session.flush()
         return _view(deal)
 
@@ -247,6 +246,15 @@ async def decline(
         return _view(deal, favoriter_ids=favoriters)
 
 
+async def _recompute_ratings(session: AsyncSession, user_a: int, user_b: int) -> None:
+    """Recompute two counterparties' ratings in a STABLE id order (QS-L14, B-65). Each recompute
+    does UPDATE users; without a fixed order, two mutually-reciprocal settlements (deal A giver=U1/
+    receiver=U2, deal B giver=U2/receiver=U1) could grab the users rows in opposite order → a
+    Postgres-detected deadlock aborts one txn. Low→high id makes the lock order deterministic."""
+    for uid in sorted({user_a, user_b}):
+        await rating_service.recompute(session, user_id=uid)
+
+
 async def _settle_to_giver(
     session: AsyncSession, deal: Deal, item: Item, price: int, *, mark_receiver_confirmed: bool
 ) -> None:
@@ -267,8 +275,7 @@ async def _settle_to_giver(
         deal.receiver_confirmed_at = datetime.now(UTC)
     deal.status = DealStatus.COMPLETED
     item.status = ItemStatus.HANDED_OVER
-    await rating_service.recompute(session, user_id=deal.giver_id)
-    await rating_service.recompute(session, user_id=deal.receiver_id)
+    await _recompute_ratings(session, deal.giver_id, deal.receiver_id)
 
 
 async def giver_confirm(
@@ -542,21 +549,29 @@ async def cancel(
     receiver, item→ACTIVE, no CREDIT, D-22 penalty. Idempotent by status — a replay returns
     BEFORE apply_penalty so a double-tap never double-penalizes (D-26 M-4). bare release key."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
+        # QS-L8 (B-65): acquire locks Item-first (matching request/accept/cascade) to remove the
+        # lone lock-order inversion — cancel was Deal→Item while cascade_delete_item is Item→Deal, a
+        # rare mutual deadlock. CANCELLED is terminal/monotonic, so the idempotent replay is safe to
+        # short-circuit off an UNLOCKED read before touching the item; the live path locks Item then
+        # Deal and re-checks status under the deal row lock.
+        deal = await session.get(Deal, deal_id)
         if deal is None or user_id not in (deal.giver_id, deal.receiver_id):
             raise AppError("not_found", "Сделка не найдена.", 404)
+        if deal.status == DealStatus.CANCELLED:
+            return _view(deal)  # idempotent — terminal, safe without the lock
+        item = await session.get(Item, deal.item_id, with_for_update=True)
+        if item is None or item.price_points is None:
+            raise AppError("not_found", "Вещь не найдена.", 404)
+        await session.refresh(deal, with_for_update=True)  # now lock the deal row + re-read
         # INVARIANT (D-26 M-4): this CANCELLED short-circuit MUST stay above apply_penalty —
         # apply_penalty is not idempotency-keyed, so a retry/double-tap that reaches it twice
         # would double-penalize. The status-guard (under the row-lock) is the single defense.
-        if deal.status == DealStatus.CANCELLED:
-            return _view(deal)  # idempotent — returns before any penalty
+        if deal.status == DealStatus.CANCELLED:  # type: ignore[comparison-overlap]  # refresh() reloaded it
+            return _view(deal)  # a concurrent cancel won the race → idempotent, before any penalty
         if deal.status == DealStatus.GIVER_CONFIRMED and user_id == deal.giver_id:
             raise AppError("giver_cannot_cancel", "После «Я отдала» отменить нельзя.", 422)
         if deal.status not in (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED):
             raise AppError("deal_not_cancelable", "Сейчас сделку отменить нельзя.", 409)
-        item = await session.get(Item, deal.item_id, with_for_update=True)
-        if item is None or item.price_points is None:
-            raise AppError("not_found", "Вещь не найдена.", 404)
         prev = deal.status
         await apply_ledger_entry(
             session,

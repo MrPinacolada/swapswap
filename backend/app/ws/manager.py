@@ -35,8 +35,10 @@ class ConnectionManager:
         publishes (it holds no sockets)."""
         self._publisher = redis
 
-    async def connect(self, user_id: int, ws: WebSocket) -> None:
-        await ws.accept()
+    async def connect(self, user_id: int, ws: WebSocket, *, subprotocol: str | None = None) -> None:
+        # QS-M9 (B-65): echo the negotiated subprotocol ('bearer') when the token arrived that way,
+        # so the handshake completes; None (query-token / tests) accepts exactly as before.
+        await ws.accept(subprotocol=subprotocol)
         self._rooms.setdefault(user_id, set()).add(ws)
 
     def disconnect(self, user_id: int, ws: WebSocket) -> None:

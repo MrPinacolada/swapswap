@@ -1,7 +1,8 @@
 /**
  * WebSocket client for realtime server→client events (Sprint 3: `interest:created`).
- * JWT goes in the handshake query (`/ws?token=`). Auto-reconnects with a fixed backoff.
- * REST stays the source of truth; the socket is a best-effort nudge.
+ * QS-M9 (B-65): the JWT rides in the Sec-WebSocket-Protocol subprotocol (`['bearer', <jwt>]`), NOT
+ * the URL query — a `?token=` lands in proxy/uvicorn access logs. The server echoes `bearer`.
+ * Auto-reconnects with a fixed backoff. REST stays the source of truth; the socket is a nudge.
  */
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
@@ -18,8 +19,8 @@ let reconnect: ReturnType<typeof setTimeout> | null = null;
 let attempts = 0; // consecutive failed connects → exponential backoff
 const listeners = new Set<Listener>();
 
-function url(token: string): string {
-  return `${BASE_URL.replace(/^http/, 'ws')}/ws?token=${encodeURIComponent(token)}`;
+function url(): string {
+  return `${BASE_URL.replace(/^http/, 'ws')}/ws`;
 }
 
 /** Close the live socket without resetting backoff (used both on reconnect and teardown). */
@@ -37,7 +38,8 @@ export function connectWs(token: string): void {
     reconnect = null;
   }
   closeSocket();
-  const ws = new WebSocket(url(token));
+  // QS-M9: the token travels as a WS subprotocol (kept out of the URL/logs); server echoes 'bearer'.
+  const ws = new WebSocket(url(), ['bearer', token]);
   socket = ws;
   ws.onopen = () => {
     attempts = 0; // a real connection resets the backoff

@@ -289,3 +289,25 @@ async def test_consent_survives_physical_user_deletion(
         row = await s.scalar(text("SELECT user_id FROM user_consents WHERE consent_version='1.0'"))
         cnt = await s.scalar(text("SELECT count(*) FROM user_consents"))
         assert cnt == 1 and row is None  # survives, user_id nulled
+
+
+async def test_chat_purge_admin_giver_dispute(sm: async_sessionmaker[AsyncSession]) -> None:
+    """QS-H3 (B-65): a dispute resolved for the GIVER (admin_resolve outcome=giver) → COMPLETED with
+    BOTH receiver_confirmed_at AND cancelled_at NULL. purge_chats must still delete its (mod-
+    read, most sensitive) transcript — anchored on disputed_at. Previously it was never purged."""
+    g = await _user(sm, "+79993330090")
+    r = await _user(sm, "+79993330091")
+    cid = await _category(sm)
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        item = Item(owner_id=g, category_id=cid, photos=["a.jpg"], title="x")
+        s.add(item)
+        await s.flush()
+        deal = Deal(item_id=item.id, giver_id=g, receiver_id=r, status=DealStatus.COMPLETED)
+        s.add(deal)
+        await s.flush()
+        deal.disputed_at = now - timedelta(days=91)  # disputed + resolved long ago
+        assert deal.receiver_confirmed_at is None and deal.cancelled_at is None  # the H3 shape
+        s.add(ChatMessage(deal_id=deal.id, sender_id=g, text="спор о передаче"))
+    n = await retention.purge_chats(sm, days=90, batch=100)
+    assert n == 1  # purged via the disputed_at fallback anchor (was 0 before the fix)

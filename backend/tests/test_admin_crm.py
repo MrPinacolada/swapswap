@@ -180,3 +180,18 @@ async def test_deal_detail_unknown_404(
 ) -> None:
     mod = await _moderator(sm, "+79993330050")
     assert (await api.get("/admin/deals/999999", headers=_auth(mod))).status_code == 404
+
+
+async def test_admin_logout_revokes_token(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """QS-M10 (B-65): POST /admin/logout denylists the token jti — the token stops working at once,
+    not only at its 12h TTL (mitigates a leaked/localStorage-stolen moderator token)."""
+    from app.core.security import create_admin_access_token
+
+    mod = await _moderator(sm, "+79993339000")
+    hdr = {"Authorization": f"Bearer {create_admin_access_token(mod)}"}
+    assert (await api.get("/admin/moderation/queue", headers=hdr)).status_code == 200  # works
+    assert (await api.post("/admin/logout", headers=hdr)).status_code == 204  # revoke
+    after = await api.get("/admin/moderation/queue", headers=hdr)  # same token now refused
+    assert after.status_code == 401 and after.json()["error"] == "unauthorized"

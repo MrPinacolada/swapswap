@@ -19,7 +19,9 @@ settings = get_settings()
 TokenType = Literal["access", "refresh"]
 
 
-def _create_token(user_id: int, token_type: TokenType, ttl: timedelta) -> str:
+def _create_token(
+    user_id: int, token_type: TokenType, ttl: timedelta, *, jti: str | None = None
+) -> str:
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "sub": str(user_id),
@@ -27,6 +29,8 @@ def _create_token(user_id: int, token_type: TokenType, ttl: timedelta) -> str:
         "iat": int(now.timestamp()),
         "exp": int((now + ttl).timestamp()),
     }
+    if jti is not None:
+        payload["jti"] = jti  # QS-M10: id for server-side revocation (admin logout)
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -37,8 +41,19 @@ def create_access_token(user_id: int) -> str:
 def create_admin_access_token(user_id: int) -> str:
     """Longer-lived access token for the shared-password admin CRM session (D-49). Same `access`
     type/shape as a normal token (so ModeratorUser validates it), just a longer TTL — an internal
-    tool doesn't re-enter the password every 30 minutes."""
-    return _create_token(user_id, "access", timedelta(minutes=settings.admin_session_ttl_min))
+    tool doesn't re-enter the password every 30 minutes. QS-M10: carries a random `jti` so
+    POST /admin/logout can revoke it server-side before the 12h TTL lapses."""
+    return _create_token(
+        user_id, "access", timedelta(minutes=settings.admin_session_ttl_min), jti=uuid.uuid4().hex
+    )
+
+
+def decode_access_payload(token: str) -> dict[str, Any]:
+    """Full validated access-token payload (for admin jti/exp). Raises jwt.InvalidTokenError."""
+    payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+    if payload.get("type") != "access":
+        raise jwt.InvalidTokenError("expected access token")
+    return payload
 
 
 def create_refresh_token(user_id: int, *, token_version: int) -> str:

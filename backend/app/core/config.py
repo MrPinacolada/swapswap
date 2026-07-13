@@ -33,7 +33,9 @@ class Settings(BaseSettings):
 
     # SMS auth (D-11: SMS on HOLD — dev mode returns the code to the client)
     sms_dev_mode: bool = True
-    sms_code_length: int = 4
+    # QS-M4 (B-65): 6 digits — the OTP is the SOLE auth factor (passwordless). 4 digits (10⁴) gave a
+    # non-trivial cumulative guess probability over the daily/verify caps. Prod-guarded to stay ≥6.
+    sms_code_length: int = 6
     sms_code_ttl_sec: int = 600
     sms_max_requests_per_day: int = 3
     sms_max_verify_attempts: int = 5
@@ -130,6 +132,10 @@ class Settings(BaseSettings):
     # for legit clients (one refresh per ~access-TTL), tight enough to choke a guesser.
     auth_refresh_ip_per_window: int = 30
     auth_refresh_ip_window_sec: int = 300
+    # QS-M2 (B-65): per-IP cap on /auth/request-code — the per-phone cooldown+daily-cap can't stop
+    # one host walking many victims' numbers (SMS-pumping / provider cost once a gateway lands).
+    auth_reqcode_ip_per_window: int = 15
+    auth_reqcode_ip_window_sec: int = 3600
 
     # ── Feed ranking (docs/architecture/feed-algorithm.md, Layer 1) ─────────────────────────
     # Kill-switch: true → ranked by the precomputed `Item.feed_score` (worker, 5-min cron); false
@@ -201,6 +207,11 @@ class Settings(BaseSettings):
     # keyset ORDER BY, §9.4); the last page slot stays a ranked item so pagination isn't disturbed.
     feed_explore_epsilon: float = 0.15
     feed_explore_impr_ceiling: int = 5
+    # QS-H2 (B-65): explore rows sit BELOW the page tail's feed_score, so the keyset (feed_score,id)
+    # of the next page would re-select them → the same card twice. Remember shown-explore ids in a
+    # short-TTL per-user Valkey set and exclude them from every feed query for the session.
+    # TTL ~ one browsing session; after it lapses a stale explore item may resurface (acceptable).
+    feed_explore_shown_ttl_sec: int = 3600
     # Slой 4 — персонализация (per-viewer, read-time). A WITHIN-PAGE re-rank: items in the groups a
     # viewer engages with (favorites + requests) float up inside each page, but page membership and
     # the cursor tail stay feed_score-driven — so it never mutates the keyset ORDER BY (§9.4) and
@@ -255,6 +266,15 @@ class Settings(BaseSettings):
         "http://localhost:8081",
         "http://localhost:19006",
     ]
+    # QS-L2 (B-65): Host allowlist (TrustedHostMiddleware). ["*"] = allow any (dev). Set the real
+    # prod hosts to defend against Host-header spoofing / cache-poisoning (prod-guarded to be set).
+    trusted_hosts: list[str] = ["*"]
+
+    # QS-M1 (B-65): rate-limit keys derive from the client IP. Behind the reverse proxy this must be
+    # the real client, not the proxy loopback — set to True in prod so the app reads a trusted
+    # X-Forwarded-For (with uvicorn --proxy-headers --forwarded-allow-ips=<proxy>). Off in dev
+    # (direct peer). Only trust XFF when the request actually comes through the known proxy.
+    trust_proxy_headers: bool = False
 
     @property
     def is_prod(self) -> bool:
@@ -276,6 +296,19 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be >= 32 chars in prod (openssl rand -hex 32).")
             if self.sms_dev_mode:
                 raise ValueError("SMS_DEV_MODE must be false in production (it leaks auth codes).")
+            # QS-M4: the OTP is the sole auth factor — never ship a <6-digit code to a live gateway.
+            if self.sms_code_length < 6:
+                raise ValueError("SMS_CODE_LENGTH must be >= 6 in prod (OTP is the sole factor).")
+            # QS-L2: a wildcard Host allowlist in prod leaves Host-header spoofing open. Loud, not
+            # fatal (some deploys terminate host-matching at the proxy) — set TRUSTED_HOSTS in prod.
+            if self.trusted_hosts == ["*"]:
+                import warnings
+
+                warnings.warn(
+                    "TRUSTED_HOSTS is ['*'] in production: set the real host allowlist "
+                    "(TrustedHostMiddleware) to defend against Host-header spoofing (QS-L2).",
+                    stacklevel=2,
+                )
             # Admin CRM shared password (D-49): if the panel is deployed, the credential must be
             # strong (it mints a moderator session). Empty = panel disabled, allowed.
             if self.admin_password and len(self.admin_password) < 16:

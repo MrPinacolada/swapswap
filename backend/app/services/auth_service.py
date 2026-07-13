@@ -103,8 +103,14 @@ async def rotate_refresh(
     except jwt.InvalidTokenError as e:
         raise AppError("unauthorized", "Сессия истекла, войди заново.", 401) from e
 
+    # QS-M3 (B-65): claim the jti ATOMICALLY (SET NX EX) as the single-use spend, BEFORE minting.
+    # The old exists()→…→set() was a TOCTOU: two concurrent redemptions of the same token both saw
+    # the jti un-spent and both minted a family, defeating theft-detection. Now the first redemption
+    # wins the claim; any concurrent/replayed redemption of the same jti fails to claim → reuse.
     spent_key = f"rt:spent:{claims.jti}"
-    if await redis.exists(spent_key):
+    ttl = max(1, claims.exp - int(time.time()))  # spend the old jti for its remaining life
+    claimed = await redis.set(spent_key, "1", nx=True, ex=ttl)
+    if not claimed:
         await bump_token_version(sm, claims.user_id)  # replay of a rotated-away token → revoke all
         raise AppError(
             "token_reuse", "Сессия отозвана из соображений безопасности. Войди заново.", 401
@@ -118,8 +124,6 @@ async def rotate_refresh(
             raise AppError("unauthorized", "Сессия истекла, войди заново.", 401)
         tv = user.token_version
 
-    ttl = max(1, claims.exp - int(time.time()))  # spend the old jti for its remaining life
-    await redis.set(spent_key, "1", ex=ttl)
     return (
         create_access_token(claims.user_id),
         create_refresh_token(claims.user_id, token_version=tv),

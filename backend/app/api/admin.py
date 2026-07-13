@@ -6,14 +6,17 @@ the DB per request). Surfaces: dispute resolution (Sprint 5) + the manual modera
 from __future__ import annotations
 
 import hmac
+import time
+from typing import Annotated
 
-from fastapi import APIRouter, Request
+import jwt
+from fastapi import APIRouter, Header, Request, Response
 
-from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep, StorageDep
+from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep, StorageDep, admin_revoked_key
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.ratelimit import Window, enforce
-from app.core.security import create_admin_access_token
+from app.core.ratelimit import Window, client_ip, enforce
+from app.core.security import create_admin_access_token, decode_access_payload
 from app.models.enums import DealStatus
 from app.models.user import User
 from app.schemas.admin import (
@@ -41,7 +44,7 @@ _settings = get_settings()
 
 
 def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    return client_ip(request, _settings)  # QS-M1: proxy-aware behind the reverse proxy
 
 
 def _to_read(view: DealActionView) -> DealRead:
@@ -158,7 +161,11 @@ async def admin_login(
     )
     if not _settings.admin_password:
         raise AppError("admin_login_disabled", "Вход в админку не настроен.", 403)
-    if not hmac.compare_digest(body.password, _settings.admin_password):
+    # QS-M5 (B-65): compare BYTES — hmac.compare_digest raises TypeError on non-ASCII str inputs
+    # (an unhandled 500, and a hard lock-out if ADMIN_PASSWORD ever contains Cyrillic/emoji).
+    if not hmac.compare_digest(
+        body.password.encode("utf-8"), _settings.admin_password.encode("utf-8")
+    ):
         raise AppError("invalid_password", "Неверный пароль.", 401)
     async with sm() as session:
         user = await session.get(User, _settings.admin_user_id)
@@ -167,6 +174,26 @@ async def admin_login(
         # caller's fault — but never mint a token that wouldn't pass the is_moderator gate anyway.
         raise AppError("admin_misconfigured", "Админ-пользователь не настроен.", 403)
     return AdminTokenOut(access_token=create_admin_access_token(_settings.admin_user_id))
+
+
+@router.post("/logout", status_code=204, response_class=Response)
+async def admin_logout(
+    _user: ModeratorUser,
+    redis: RedisDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> Response:
+    """QS-M10 (B-65): revoke the current admin token server-side — denylist its jti until it would
+    have expired — so «Выйти» (or a leaked/stolen token) stops working at once, not only at the 12h
+    TTL. Best-effort: a token without a jti (legacy) just clears client-side."""
+    if authorization and authorization.lower().startswith("bearer "):
+        try:
+            payload = decode_access_payload(authorization[7:].strip())
+        except jwt.InvalidTokenError:
+            payload = {}
+        jti, exp = payload.get("jti"), payload.get("exp")
+        if isinstance(jti, str) and isinstance(exp, int):
+            await redis.set(admin_revoked_key(jti), "1", ex=max(1, exp - int(time.time())))
+    return Response(status_code=204)
 
 
 def _deal_item(row: AdminDealRow, storage: StorageProvider) -> AdminDealListItem:

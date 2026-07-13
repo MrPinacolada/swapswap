@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import admin as admin_api
 from app.api import auth as auth_api
@@ -55,6 +56,10 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
 
 
 app = FastAPI(title="SWAP API", version="0.1.0", lifespan=lifespan)
+
+# QS-L2 (B-65): Host-header allowlist. ["*"] (dev default) is a no-op; prod sets real hosts.
+if settings.trusted_hosts != ["*"]:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 
 app.add_middleware(
     CORSMiddleware,

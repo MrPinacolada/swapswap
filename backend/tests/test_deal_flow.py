@@ -556,3 +556,23 @@ async def test_partner_soft_deleted_is_masked(
     r = await api.get(f"/deals/{deal_id}/partner", headers=_auth(giver))
     assert r.status_code == 200
     assert r.json()["is_deleted"] is True and r.json()["name"] is None
+
+
+async def test_request_unique_backstop_on_stale_completed_deal(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """QS-M14 (B-65): uq_deal_live_item covers status<>CANCELLED (incl. COMPLETED); request()'s
+    pre-check only scans _LIVE (excludes COMPLETED). A non-CANCELLED deal the pre-check misses must
+    surface as a clean 409, not a 500 — this deterministically forces the flush() IntegrityError."""
+    g = await _user(sm, "+79990009001")
+    r1 = await _user(sm, "+79990009002")
+    r2 = await _user(sm, "+79990009003")
+    cid = await _category(sm)
+    item = await _item(sm, g, cid, price=7)  # ACTIVE
+    await _grant(sm, r2, 9)
+    # A stale COMPLETED deal on the still-ACTIVE item: NOT in _LIVE (pre-check misses it) but IN the
+    # partial unique index (status<>CANCELLED). r2's request will trip the index at flush().
+    async with sm() as s, s.begin():
+        s.add(Deal(item_id=item, giver_id=g, receiver_id=r1, status=DealStatus.COMPLETED))
+    resp = await _request(api, item, r2)
+    assert resp.status_code == 409 and resp.json()["error"] == "already_requested"

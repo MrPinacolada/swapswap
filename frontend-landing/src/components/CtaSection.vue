@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import MarkerText from './MarkerText.vue'
 import { useLegalModal } from '../lib/useLegalModal'
-import { APK_URL } from '../lib/apk'
+import { APK_URL, APK_READY } from '../lib/apk'
 
 const { open } = useLegalModal()
 </script>
@@ -15,7 +15,8 @@ const { open } = useLegalModal()
         Вещи вернутся в жизнь, соседи будут рады, ты получишь баллы активности. Это не маркетплейс,
         это гардероб. Наш гардероб.
       </p>
-      <a :href="APK_URL" class="btn btn--primary cta__btn">Скачать APK</a>
+      <a v-if="APK_READY" :href="APK_URL" class="btn btn--primary cta__btn">Скачать APK</a>
+      <span v-else class="btn btn--primary cta__btn cta__btn--soon" aria-disabled="true">Скоро будет доступно</span>
       <p class="cta__micro">
         Android · ~50 МБ · 18+. Устанавливая, ты соглашаешься с
         <button type="button" class="cta__legal" @click="open('privacy')">Политикой конфиденциальности</button>
@@ -48,6 +49,8 @@ const { open } = useLegalModal()
 }
 .cta__lead { margin-top: 1.4rem; max-width: 40ch; color: var(--muted); font-size: var(--step-1); }
 .cta__btn { margin-top: 2rem; padding-inline: 2.6rem; }
+/* QS-L25: no APK configured → disabled «soon» state, never an inert '#' link. */
+.cta__btn--soon { opacity: 0.55; pointer-events: none; }
 .cta__micro { margin-top: 1rem; font-size: var(--step--1); color: var(--muted); max-width: 46ch; line-height: 1.5; }
 .cta__micro a { color: var(--primary-deep); }
 .cta__legal {

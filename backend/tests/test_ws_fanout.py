@@ -25,7 +25,7 @@ class _FakeWS:
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
 
-    async def accept(self) -> None:  # noqa: D401 — manager.connect calls this
+    async def accept(self, subprotocol: str | None = None) -> None:  # manager.connect calls this
         return None
 
     async def send_json(self, message: dict[str, Any]) -> None:

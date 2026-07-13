@@ -12,7 +12,9 @@ export type MomentKind = 'chosen' | 'itemHome';
 export interface Moment {
   kind: MomentKind;
   dealId: number;
-  /** itemHome only — the giver's +N CREDIT, derived from the points-balance delta (D-07). */
+  /** itemHome only — the giver's +N CREDIT, taken straight from the `deal:completed` WS payload
+   * (per-recipient, D-47/B-61). NEVER derive this from a points-balance delta — that races with
+   * concurrent settlements; refreshPoints() syncs the balance separately (D-07). */
   credit?: number;
   /** Monotonic id so the host re-fires the haptic + entrance once per distinct moment. */
   key: number;

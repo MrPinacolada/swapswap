@@ -14,6 +14,7 @@ from app.models.category import Category
 from app.models.enums import ItemCondition, ItemStatus
 from app.models.item import Item
 from app.models.user import User
+from app.services.storage import MemoryStorageProvider
 from app.workers import feed_ranking as feed_worker
 
 
@@ -205,3 +206,36 @@ async def test_handoff_flag_hidden_from_non_owner(
     assert (await api.get(f"/items/{item}", headers=_auth(owner))).json()["needs_handoff"] is True
     other = await api.get(f"/items/{item}", headers=_auth(stranger))
     assert other.status_code == 200 and other.json()["needs_handoff"] is False
+
+
+# ── retention: CHARITY_PENDING is retained, not purged (QS-M15) ───────────────────────────────
+
+
+async def test_charity_pending_photos_and_geo_retained(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """QS-M15 (B-65): CHARITY_PENDING is deliberately OUTSIDE retention's _ITEM_TERMINAL — photos
+    + precise geo are retained for the future partner epic. Guards against a regression that adds it
+    to the terminal set (the D-51 promise would break with zero other test failure)."""
+    from app.workers import retention
+
+    owner = await _user(sm, "+79994000201")
+    cid = await _category(sm)
+    await mem_storage.put("items/charity.jpg", b"x", "image/jpeg")
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner, category_id=cid, photos=["items/charity.jpg"], title="x",
+            status=ItemStatus.CHARITY_PENDING, geo_pinned=True, lat=55.7, lon=37.6,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        it.terminal_at = datetime.now(UTC) - timedelta(days=999)  # even ancient → still retained
+        iid = it.id
+    assert await retention.purge_item_photos(sm, mem_storage, days=7, batch=50) == 0
+    assert await retention.purge_precise_geo(sm, days=7) == 0
+    async with sm() as s:
+        it = await s.get(Item, iid)
+        assert it is not None
+        assert it.photos == ["items/charity.jpg"]  # kept
+        assert it.geo_pinned is True and it.lat is not None  # kept

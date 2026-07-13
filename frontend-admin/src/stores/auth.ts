@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 
-import { api, setToken, setUnauthorizedHandler } from '../api/client'
+import { api, postBeacon, setToken, setUnauthorizedHandler } from '../api/client'
 
 // Shared-password admin session (D-49). The password mints a moderator access token (12h); we keep
 // it in localStorage and inject it into the api client. All /admin/* stay is_moderator-gated
@@ -25,6 +25,10 @@ export const auth = {
     localStorage.setItem(KEY, access_token)
   },
   logout(): void {
+    // QS-M10 (B-65): revoke the token server-side BEFORE clearing it (postBeacon captures the bearer
+    // now, bypassing the 401 handler), so the 12h token dies immediately rather than at expiry.
+    const bearer = state.token
+    if (bearer) postBeacon('/admin/logout', bearer)
     state.token = null
     setToken(null)
     localStorage.removeItem(KEY)

@@ -757,3 +757,99 @@
 | B-62 | ✨ фича + 🔧 контракт | ✅ готово (license-gate + owner, D-48) | склонение имён в моментах/сделке (падежи): `pytrovich` (MIT, **не** petrovich-js/не `pip petrovich`) на бэке, склоняем при сохранении имени, `users.name_cases` JSONB {dat/gen/ins} + backfill-миграция `f7eb991d27cd`; пол — автоопределение, неоднозначные→именительный; `CounterpartyProfile += name_dative/genitive/instrumental`; `SignatureMomentHost` «Написать Ане»/«Договоритесь с Аней»/«у Лены» с фолбэком; **производные ПД → обнуляются при удалении аккаунта**. Полировка оверлея: высота Lottie 200 (убран зазор над фото) + `flex:1`-колонка (подпись не липнет к CTA). Бэк 295 тестов + mobile tsc/eslint зелёные; вживую на iOS-симе |
 | B-63 | ✨ эпик  | ✅ готово (гейт PM+BA+ux, D-49) | **Анонсы офлайн-свопов** (admin-only — пивот от UGC-версии, снял ОРИ/149-ФЗ + UGC-модерацию + female-safety-риск): бэк `Event`+`EventSeen` (миграция `b8d3f0a91c47`, lifecycle DRAFT→PUBLISHED→ENDED(ARQ-воркер)/CANCELLED, `/events/active`(по городу, per-user `seen`)/`{id}`/`{id}/seen` + admin CRUD/publish/cancel + best-effort WS `event:*`); мобилка **ОТДЕЛЬНЫЙ** `EventAnnouncementHost` (НЕ механика signature-moment — `haptics.arrive()`, фото-first нейтральная подача, показ **1 раз/эвент** по server-`seen`, не AsyncStorage) + `EventBanner` (только лента, свой слот) + `EventDetailScreen` (маршрут-диплинк Яндекс.Карт через `Linking` + «в календарь»). Адрес точный (публичная площадка, БЕЗ D-43-обфускации). **Побочно починены 2 реальных бага:** (1) ручной city-picker (гео-денай D-17) ставил `district`, но НЕ `city` → city-таргет эвентов молча не доходил бы до этого кохорта → `PATCH /users/me` теперь ставит и `city`; (2) миграция enum double-create → `create_type=False`. 16 тестов (311 всего), вживую на iOS-симе |
 | B-64 | ✨ эпик  | 🚧 бэк готов + каркас (страницы TODO), D-50 | **Admin CRM** `frontend-admin/` (Vue 3, отдельный проект): бэк `POST /admin/login` (shared-password, `hmac.compare_digest`, per-IP rate-limit, 12h-JWT для `ADMIN_USER_ID`) + `GET /admin/deals?status=DISPUTED` (список споров) + `GET /admin/deals/{id}` (детали+чат для resolve на evidence) — **8 тестов (319 всего)**, ruff/mypy зелёные. Фронт: каркас (Vite/TS/tokens/base) + data-слой (api-client bearer, auth/toast-стор, типы, events+moderation api) готовы; **страницы Login/Events(+Form)/Moderation/Deals(+Detail) + router/App.vue — доделать** (продолжение). Реюз `/admin/events*`+`/admin/moderation/*`+`/geo/cities`. Owner-choice: shared-password (не phone+SMS) + ручной lat/lon. Трейд-офф: нет пер-модераторного аудита (все действия = `ADMIN_USER_ID`) |
+
+## B-65 🔒 Полный аудит QA + Security (2026-07-13) — 8 гейт-агентов, каждый файл
+
+> Прогон по запросу владельца: «полное тестирование гейтами КУА и секьюрити, каждый файл, предметный список багов».
+> 8 фоновых агентов (4× `security-reviewer` STRIDE/OWASP + 4× `tester` `senior-qa`), покрытие ~26k LOC файл-за-файлом.
+> **Security gate: 0 CRITICAL / 0 HIGH → APPROVE.** Ядро экономики баллов чистое (advisory-lock + recompute-in-lock + idempotency-key; нет double-credit/double-release; poison-поля и точная гео не сериализуются).
+> **QA gate: suite 374🟢 · ruff/mypy чисто · mobile tsc+eslint чисто · admin+landing build зелёные** — но всплыли **3 HIGH** (2 функц. + 1 retention/152-ФЗ), которые тесты не ловили.
+> Итог: **3 HIGH · 19 MEDIUM · 26 LOW** (после дедупа: refresh-TOCTOU нашли SEC-1 и QA-2 → одна запись M3).
+> Статус: ⬜ записано · ✅ исправлено (2026-07-13) · 🔧 owner/deploy-action (код-часть сделана, действие за владельцем) · ⏸ осознанно отложено (обоснование в «Итоге» ниже).
+>
+> **ИТОГ ФИКСОВ 2026-07-13:** все **3 HIGH ✅**; **17/19 MEDIUM ✅** (M7/M8 = owner-action 🔧); **21/26 LOW ✅** (L1/L3 ⏸ отложены, L6/L7/L26 🔧 owner/deploy). Backend **381 тест зелёный** (+7 новых регресс/coverage), ruff+mypy чисто · mobile tsc+eslint чисто · admin+landing build зелёные. Детали и остаток — в блоке «Итог» после таблиц.
+
+### HIGH
+| ID | Файл | Суть | Фикс | Статус |
+|----|------|------|------|--------|
+| QS-H1 | `mobile/.../feed/FeedScreen.tsx:139-157` | Разрешение гео на 1-м запуске резолвит город, но не рефетчит ленту (`district` не в deps `load`) → новый юзер видит «в городе тихо» при непустом городе (главный activation-путь) | `load()` после `setDistrict` в `onAllowGeo` | ✅ |
+| QS-H2 | `services/feed_ranking.py:35-65` + `api/items.py:439-458` | Explore-карточки имеют `feed_score < cursor` → keyset следующей страницы выбирает их снова → дубль в свайп-деке | нести shown-explore id в курсоре (Valkey-сет на сессию) + регресс-тест на пустое пересечение | ✅ |
+| QS-H3 | `services/deal_service.py:358` vs `workers/retention.py:79` | Спор, решённый в пользу отдающего: deal COMPLETED с `receiver_confirmed_at=NULL` И `cancelled_at=NULL` → `purge_chats` не матчит → чат-транскрипт спора не удаляется (152-ФЗ) | проставить purge-якорь в admin-giver ветке + тест | ✅ |
+
+### MEDIUM
+| ID | Файл | Суть | Статус |
+|----|------|------|--------|
+| QS-M1 | `api/*.py` + `main.py:57-65` | per-IP лимиты доверяют `request.client.host` без trusted-proxy → за прокси все бакеты схлопываются (self-DoS) | ✅ |
+| QS-M2 | `api/auth.py:36-39` | `/auth/request-code` без per-IP лимита → SMS-pumping чужих номеров | ✅ |
+| QS-M3 | `services/auth_service.py:107-122` | Ротация refresh — TOCTOU (`exists`+`set` не атомарны) → гонка обходит theft-детект *(дедуп SEC-1+QA-2)* | ✅ |
+| QS-M4 | `core/config.py:36` | SMS-код 4 цифры — единственный фактор; переезжает в прод молча | ✅ |
+| QS-M5 | `api/admin.py:161` | `hmac.compare_digest(str,str)` бросает `TypeError` на не-ASCII → 500 / лок-аут при кириллице в пароле | ✅ |
+| QS-M6 | `services/tryon.py:131-135` | Фетч `output_url` от провайдера без allowlist → SSRF-sink | ✅ |
+| QS-M7 | `mobile/eas.json:19` | MapKit-ключ захардкожен в git-tracked файле | 🔧 |
+| QS-M8 | `mobile/app.json:13-18,82` | OTA включён без code signing → компрометация хоста = произвольный JS | 🔧 |
+| QS-M9 | `mobile/.../ws/socket.ts:22` | WS access-токен в query string → в логах прокси/uvicorn | ✅ |
+| QS-M10 | `frontend-admin/.../stores/auth.ts:8-31` | Admin-JWT в localStorage, `logout()` не ревокает на сервере (жив 12ч) | ✅ |
+| QS-M11 | `frontend-landing/.../lib/apk.ts:7` | APK-раздача без checksum/fingerprint | ✅ |
+| QS-M12 | `services/item_service.py:147-159` | Ре-валидация размера в `resubmit_item` не покрыта тестом (3 ветки мертвы) | ✅ |
+| QS-M13 | `services/points_service.py:64-79` | `get_balance_detail` показывает `held=0` во время DISPUTED, хотя HOLD заморожен | ✅ |
+| QS-M14 | `services/deal_service.py:144-148` | DB-backstop гонки `request()` (`uq_deal_live_item`) недостижим в тестах | ✅ |
+| QS-M15 | `workers/retention.py:38` | Исключение CHARITY_PENDING из чистки корректно, но не покрыто тестом | ✅ |
+| QS-M16 | `mobile/.../feed/FeedScreen.tsx:77-94,164-185` | `load`/`loadMore` без generation-guard → устаревший `loadMore` портит курсор | ✅ |
+| QS-M17 | `frontend-admin/.../stores/auth.ts:35` + `App.vue` | 401 в середине сессии → CRM без хрома и без редиректа (тупик) | ✅ |
+| QS-M18 | `frontend-admin/.../EventFormPage.vue:65,69-74` | Пустые lat/lon уходят как 0,0 (`Number('')===0`) → пин в океане | ✅ |
+| QS-M19 | `frontend-admin/.../ModerationPage.vue:26-41` | Достижимы только первые 30 в очереди, потом ложное «пусто» | ✅ |
+
+### LOW
+| ID | Файл | Суть | Статус |
+|----|------|------|--------|
+| QS-L1 | `core/security.py:22-34` | access-токены неревокабельны до expiry (принятый трейд-офф) | ⏸ |
+| QS-L2 | `main.py:57-65` | нет `TrustedHostMiddleware` | ✅ |
+| QS-L3 | `services/auth_service.py:59-77` | `/auth/verify` выдаёт токены soft-deleted аккаунту | ⏸ |
+| QS-L4 | `schemas/admin.py:14` | admin-login `password` без `max_length` | ✅ |
+| QS-L5 | `api/ws.py:24-35` | WS-handshake не перепроверяет `deleted_at`/`banned_until` | ✅ |
+| QS-L6 | `mobile/eas.json:12` | RF-ПД через US-CDN Cloudflare (owner-accepted alpha risk) | 🔧 |
+| QS-L7 | `*/api/client.ts` | дефолт `http://localhost:8000` при пустом env | 🔧 |
+| QS-L8 | `services/deal_service.py:557,603-611` | lock-order inversion `cancel` vs `cascade_delete_item` → редкий deadlock | ✅ |
+| QS-L9 | `api/items.py:70-82` | `resubmits_left`/`suggested_group`/`rejected_reason_code` утекают не-владельцу на `GET /items/{id}` | ✅ |
+| QS-L10 | `api/items.py:367-370` | нет cap на длину repeated query-массивов фильтра ленты | ✅ |
+| QS-L11 | `services/points_service.py:92` | `allow_negative` — мёртвый непокрытый escape-hatch | ✅ |
+| QS-L12 | `services/deal_service.py:337-384` | cross-outcome replay `admin_resolve` не тестируется | ✅ |
+| QS-L13 | `api/items.py:574-588` | `respond_handoff(remove)` чистит флаг и cascade в разных транзакциях | ✅ |
+| QS-L14 | `services/deal_service.py:270-271` | cross-deal rating recompute — теор. deadlock на users-строках | ✅ |
+| QS-L15 | `services/event_service.py:98-105` | `update_event` меняет `city` у PUBLISHED без re-scope/нотификации | ✅ |
+| QS-L16 | `services/sms_service.py:87-89` | SMS daily-cap теряет TTL при краше между INCR/EXPIRE | ✅ |
+| QS-L17 | `workers/moderation.py:88-104` | `sweep_stuck_pending` без status-recheck под локом → редкий lost-update | ✅ |
+| QS-L18 | `mobile/App.tsx:51-68` | нет top-level ErrorBoundary → render-throw роняет весь app | ✅ |
+| QS-L19 | `mobile/.../feed/InsufficientSheet.tsx` | мёртвый компонент (после D-18 свайп бесплатный) | ✅ |
+| QS-L20 | `mobile/.../store/signatureMoment.ts:15` | устаревший комментарий противоречит верной реализации (credit из WS-payload) | ✅ |
+| QS-L21 | `frontend-landing/.../SwipeCard.vue` | мёртвый компонент с несовпадающими пропсами | ✅ |
+| QS-L22 | `frontend-admin/.../ModerationPage.vue:50` | approve не даёт сменить категорию (бэк `ManualApproveIn.category_id` умеет) | ✅ |
+| QS-L23 | `frontend-admin/.../DealDetailPage.vue:60-101` + `EventFormPage.vue:37-55` | пустое тело при ошибке фетча | ✅ |
+| QS-L24 | `frontend-admin/.../EventFormPage.vue:75,83` | пускает прошлый `starts_at`; нельзя очистить description/cover | ✅ |
+| QS-L25 | `*/lib/api.ts`,`apk.ts` | deploy-env фолбэки (`APK_URL='#'` делает кнопку инертной без сигнала) | ✅ |
+| QS-L26 | `frontend-landing/.../data/items.ts:14-15` + `SafetySection.vue:4-5` | hero/safety-картинки с внешнего Unsplash CDN (RF-надёжность + 152-ФЗ) | 🔧 |
+
+**Подтверждено чистым (не баг):** атомарность/идемпотентность баллов · poison-поля не сериализуются · точная `lat/lon` Item обфусцируется · `/admin/*` за `ModeratorUser` (кроме `/login`) · EXIF/GPS-strip + pixel-bomb guard · moderation демоут-only + идемпотентен · event-геймашина без обратных переходов + anti-enum 404 · `CHARITY_PENDING` исключён из purge-терминалов · markdown без `v-html`/`dangerouslySetInnerHTML` · dev-бэкдоры `__DEV__`-гейтед, в prod-бандле отсутствуют · refresh в SecureStore, access — in-memory.
+
+### Итог фиксов B-65 (2026-07-13)
+
+**Что сделано в коде (44/48):**
+- **HIGH (3/3):** H1 — гео-грант рефетчит ленту (`load()` после `setDistrict`); H2 — explore-дедуп через short-TTL Valkey-сет `feed:shown_explore:{uid}` + регресс-тест; H3 — `purge_chats` coalesce'ит `disputed_at` (admin-giver COMPLETED больше не «бессмертный» чат) + тест.
+- **MEDIUM:** M1 (proxy-aware `client_ip` + `trust_proxy_headers`), M2 (`/auth/request-code` per-IP), M3 (refresh TOCTOU → атомарный `SET NX`), M4 (SMS-код 6 цифр + prod-guard), M5 (`hmac.compare_digest` на bytes), M6 (tryon SSRF-allowlist), M9 (WS-токен в `Sec-WebSocket-Protocol`), M10 (admin-logout ревокация jti + тест), M11 (SHA-256 fingerprint на лендинге), M12/M14/M15 (тесты), M13 (`held` учитывает DISPUTED), M16 (feed generation-guard), M17 (401-редирект в CRM), M18 (lat/lon 0,0 → валидация), M19 (рефетч очереди модерации).
+- **LOW:** L2 (TrustedHost), L4 (admin-pwd max_length), L5 (WS revalidate deleted/banned), L8 (cancel Item-first lock-order), L9 (owner-workflow поля скрыты от чужих), L10 (cap фильтр-массивов), L11 (мёртвый `allow_negative` удалён), L12 (admin_resolve cross-outcome тест), L13 (`respond_handoff` держит оффер до cascade), L14 (rating recompute стабильный порядок), L15 (`update_event` блок смены city у PUBLISHED), L16 (SMS TTL atomic), L17 (`sweep_stuck_pending` FOR UPDATE), L18 (mobile ErrorBoundary), L19/L21 (мёртвый код удалён), L20 (комментарий), L22 (approve-смена категории в CRM), L23 (error-стейты CRM), L24 (past-date guard), L25 (инертная кнопка → disabled).
+
+**Остаток — действие за владельцем/деплоем (не код):**
+| ID | Что нужно сделать | Триггер |
+|----|-------------------|---------|
+| M7 🔧 | Ротировать MapKit-ключ, вынести из `eas.json` в EAS secret (ключ уже в git-истории) | до публичной сборки |
+| M8 🔧 | Сгенерировать `expo-updates` code-signing серт + подписывать OTA-манифесты | до перевода OTA-URL на живой хост |
+| M1 (deploy) | В prod выставить `TRUST_PROXY_HEADERS=true` + прокси должен слать `X-Forwarded-For` (Caddy/nginx — по умолчанию) | prod-деплой |
+| M9 (smoke) | Дымовой тест WS-хендшейка на реальном устройстве (subprotocol-путь; query остаётся compat-фолбэком в бэке — откат = 1 строка `socket.ts`) | перед релизом мобилы |
+| M11 / L25 | Выставить `VITE_APK_URL` (включает кнопку) + `VITE_APK_SHA256` (показывает fingerprint) на деплое лендинга | публикация APK |
+| L6 🔧 | Терминировать RF-ПД на RF-резидент-ingress (Timeweb) вместо US-CDN Cloudflare | до масштаба (owner-accepted alpha risk) |
+| L7 🔧 | Fail-fast сборки при пустом `EXPO_PUBLIC_API_URL`/`VITE_API_BASE` в prod | deploy-чеклист |
+| L26 🔧 | Self-host hero/safety-картинки лендинга (сейчас Unsplash CDN) | owner-решение (надёжность + 152-ФЗ) |
+
+**Осознанно отложено (⏸, с обоснованием):**
+- **L1 — access-токены неревокабельны до expiry.** Реализация (embed `tv` в access + проверка в `get_current_user`) инвалидировала бы все выданные access-токены и добавила бы риск в auth-hot-path ради LOW, где 30-мин TTL уже ограничивает окно. Admin-токены теперь ревокабельны (M10). Оставлено как принятый трейд-офф.
+- **L3 — `/auth/verify` выдаёт токены soft-deleted аккаунту.** Не эксплойт (`get_current_user` 403'ит удалённых, бонус идемпотентен). «Правильный» фикс требует **продуктово-юридического решения** (реактивация при повторной верификации vs отказ на 30 дней vs свежий аккаунт) → **gate `legal-advisor` + `product-manager`** до кодирования (HARD RULE #1, «модель удаления»).
