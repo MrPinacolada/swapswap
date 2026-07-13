@@ -169,6 +169,51 @@ class Settings(BaseSettings):
     # Reputation gate: <this many deals reaching AGREED (D-13 denominator) → rep contributes 0
     # (newcomer neutral — User.rating defaults to 5.0, so gate on deal COUNT, not the rating).
     feed_rep_min_deals: int = 3
+    # §4 FAIR gating: worn (FAIR) items are held out of the DEFAULT deck (don't occupy hot slots).
+    # Auto-blended back in when a viewer's non-FAIR ACTIVE inventory drops below this floor (thin-
+    # inventory soft-degradation, e.g. alpha districts) — otherwise the viewer opts in via the
+    # «Показывать и вещи с историей» toggle (include_worn). 0 disables FAIR gating (always show).
+    feed_fair_blend_min: int = 12
+    # §5 auto-hide: the crowd self-moderates junk. An ACTIVE item flips → NEEDS_REVIEW (out of the
+    # deck, into the moderator queue) on: impressions ≥ feed_rej_min_impressions (20) AND a high
+    # Wilson-LB left-rate AND unique left-swipers ≥ floor. `left_count` is deduped 1/user by the
+    # SwipeLeft PK, so it IS the unique count — a 5-bot brigade can't reach the floor.
+    feed_autohide_wlb: float = 0.60
+    feed_autohide_min_unique: int = 8
+    # §8 nightly counter-healing (cron): recompute favorite/left/request counters from the source
+    # tables (favorites/swipe_lefts/deals) so fast-path-increment drift is bounded to a day.
+    # §5 anti-fake-farm dampener: a favorite from a brand-new AND unproven account (younger than
+    # feed_heal_young_hours AND no accepted deal) counts feed_favorite_young_damp instead of 1.
+    feed_heal_young_hours: float = 72.0
+    feed_favorite_young_damp: float = 0.5
+    # §6 report → automatic re-moderation (no human «смотритель»). Distinct reporters are counted in
+    # a Valkey set; at the threshold a one-pass re-check is enqueued (fires once per window). A lone
+    # troll can't yank an item — need ≥ threshold DISTINCT reporters, and a clean re-check keeps it.
+    # Threshold 3 (security-gate M2): a 2-account collusion can't trigger a paid re-check alone.
+    report_remoderate_threshold: int = 3
+    report_dedup_ttl_sec: int = 604_800  # 7d: reporter-set + fired-guard window
+    # security-gate M2: per-user daily report cap (a report fans into a paid vision re-check) —
+    # generous for real users, stops the catalog-wide amplification loop.
+    report_max_per_user_per_day: int = 20
+    # §7 exploration (ε-greedy, page-1 only): reserve ~ε of the first page for low-impression items
+    # so a card posted into a quiet hour still gets discovered (the freshness-seed alone only lifts
+    # brand-new items). Eligible = impressions < ceiling; a SEPARATE random query (never mutates the
+    # keyset ORDER BY, §9.4); the last page slot stays a ranked item so pagination isn't disturbed.
+    feed_explore_epsilon: float = 0.15
+    feed_explore_impr_ceiling: int = 5
+    # Slой 4 — персонализация (per-viewer, read-time). A WITHIN-PAGE re-rank: items in the groups a
+    # viewer engages with (favorites + requests) float up inside each page, but page membership and
+    # the cursor tail stay feed_score-driven — so it never mutates the keyset ORDER BY (§9.4) and
+    # can't create a filter bubble beyond one page (exploration + freshness keep discovery alive).
+    # Boost = feed_w_pers × normalized-affinity[group] (top group = 1.0). 0 disables. Affinity is
+    # cached per viewer in Valkey for feed_pers_cache_ttl s (staleness bounded, cheap).
+    feed_w_pers: float = 12.0
+    feed_pers_cache_ttl: int = 120
+    # §6 off-ramp (D-51). Offer only AFTER the score-side staleness penalty has fully ramped
+    # (handoff_offer_days == feed_stale_full_h/24 = 7d), so it never reads as «giving up» before the
+    # deck itself did. Cap re-asking at 2 (repeated re-offers forever ARE a verdict by attrition).
+    handoff_offer_days: int = 7
+    handoff_offer_max_count: int = 2
 
     # Retention workers (D-32, Sprint 8). Tunable, no migration.
     photo_purge_days: int = 7  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)

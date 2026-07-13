@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { revealLead, statusChip } from '../../lib/itemText';
 import { color, font, radius, shadow } from '../../theme';
-import type { Item } from '../../types/item';
+import type { HandoffChoice, Item } from '../../types/item';
 import { Button } from '../ui/Button';
 import { Chip } from '../ui/Chip';
 import { Img } from '../ui/Img';
@@ -16,6 +16,8 @@ interface Props {
   onClarify: (item: Item, label: string) => void;
   onDelete: (item: Item) => void;
   onOpenDeals: () => void;
+  // D-51 §6 off-ramp: owner's reply to the charity/keep/remove offer on an unclaimed item.
+  onHandoff: (item: Item, choice: HandoffChoice) => void;
   // D-44 category-mismatch recovery (select-then-commit: pick in the picker, then the CTA sends).
   onOpenCategoryPicker?: (item: Item) => void;
   onCommitCategory?: (item: Item) => void;
@@ -40,6 +42,7 @@ export function MyItemCard({
   onClarify,
   onDelete,
   onOpenDeals,
+  onHandoff,
   onOpenCategoryPicker,
   onCommitCategory,
   pickedCategoryName,
@@ -99,6 +102,42 @@ export function MyItemCard({
         <View style={styles.reveal}>
           <Text style={styles.revealPlus}>+{item.price_points}</Text>
           <Text style={styles.revealCopy}>{revealLead[item.condition]}</Text>
+        </View>
+      ) : null}
+
+      {/* D-51 §6 off-ramp: gentle offer on an unclaimed item. Three EQUAL-weight options (ux-gate),
+          offer/reversible framing, no charity named yet (legal). Owner still owns it — nothing has
+          happened. Only an explicit tap acts; the worker never removes anything itself. */}
+      {item.status === 'ACTIVE' && item.needs_handoff ? (
+        <View style={styles.handoff}>
+          <Text style={styles.handoffTitle}>
+            Этой вещи пока не встретился свой человек рядом
+          </Text>
+          <Text style={styles.reassure}>Но она ещё может кому-то пригодиться. Как поступим?</Text>
+          <Pressable
+            style={styles.handoffOption}
+            onPress={() => onHandoff(item, 'charity')}
+            disabled={busy}
+            accessibilityRole="button"
+          >
+            <Text style={styles.handoffOptionText}>Передать в благотворительность</Text>
+          </Pressable>
+          <Pressable
+            style={styles.handoffOption}
+            onPress={() => onHandoff(item, 'keep')}
+            disabled={busy}
+            accessibilityRole="button"
+          >
+            <Text style={styles.handoffOptionText}>Оставить ещё</Text>
+          </Pressable>
+          <Pressable
+            style={styles.handoffOption}
+            onPress={() => onHandoff(item, 'remove')}
+            disabled={busy}
+            accessibilityRole="button"
+          >
+            <Text style={styles.handoffOptionRemove}>Убрать</Text>
+          </Pressable>
         </View>
       ) : null}
 
@@ -313,6 +352,21 @@ const styles = StyleSheet.create({
   },
   reassure: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   lastAttempt: { color: color.accentDeep, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
+  // ── D-51 §6 off-ramp offer (three equal-weight options) ──
+  handoff: { gap: 10 },
+  handoffTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 15, lineHeight: 20 },
+  handoffOption: {
+    minHeight: 48, // touch target
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  handoffOptionText: { color: color.ink, fontFamily: font.semibold, fontSize: 15 },
+  handoffOptionRemove: { color: color.muted, fontFamily: font.medium, fontSize: 15 },
   // D-44 category-mismatch field-row (opens the shared picker).
   catRow: {
     minHeight: 48,

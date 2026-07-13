@@ -7,9 +7,13 @@ export type ItemStatus =
   | 'PENDING_ACCEPTANCE' // D-18: a receiver tapped «Хочу забрать»; item left the feed, awaiting the owner
   | 'RESERVED'
   | 'HANDED_OVER'
-  | 'REJECTED';
+  | 'REJECTED'
+  | 'CHARITY_PENDING'; // D-51 §6: owner chose «передать в благотворительность» (intent only, no transfer yet)
 // B-05: 4-level freshness scale (NEW > LIKE_NEW > GOOD > FAIR), user-declared + neuro-verified.
 export type ItemCondition = 'NEW' | 'LIKE_NEW' | 'GOOD' | 'FAIR';
+// D-52: scale-namespaced size code (e.g. 'APPAREL_44', 'SHOE_40'). The catalog's size_scales maps
+// each to a display label; we treat it as an opaque string (server owns the taxonomy).
+export type ItemSize = string;
 
 export interface Item {
   id: number;
@@ -24,6 +28,7 @@ export interface Item {
   // B-05: neuro defect tags + optional user note (shown to the receiver, descriptive only).
   defect_flags: string[] | null;
   condition_note: string | null;
+  size: ItemSize | null; // D-52: user-declared size (null = one-size / skipped)
   status: ItemStatus;
   rejected_reason: string | null;
   // B-53/D-44: machine-readable reject reason — the card branches on it.
@@ -49,7 +54,13 @@ export interface Item {
   approx_lon: number | null;
   approx_radius_m: number | null;
   created_at: string;
+  // D-51 §6 off-ramp: a live charity/keep/remove offer on this unclaimed item → the card shows the
+  // prompt. Reflected on the item so it works even if the WS push was missed.
+  needs_handoff: boolean;
 }
+
+/** D-51 §6: the owner's reply to the off-ramp offer. */
+export type HandoffChoice = 'keep' | 'remove' | 'charity';
 
 /** Feed card — NO raw lat/lon (privacy, D-03). */
 export interface FeedItem {
@@ -58,6 +69,7 @@ export interface FeedItem {
   photos: string[];
   price_points: number;
   condition: ItemCondition | null;
+  size: ItemSize | null; // D-52: shown as a badge on the swipe card
   defect_flags: string[]; // B-05: neuro defect tags shown to the receiver before pickup
   condition_note: string | null;
   distance_bucket: 'own' | 'neighbor';

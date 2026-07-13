@@ -75,6 +75,23 @@ export function useRealtime(): void {
           bumpFavorites();
           showToast('Вещь снова доступна — успей забрать.');
           break;
+        case 'item:watched':
+          // §7 newcomer signal: my item got its FIRST favorite → break the «выложила и молчок»
+          // silence with a gentle, one-shot nudge (server fires it once). haptics.arrive() (soft
+          // social), never the moment() peak — that's reserved for #37/#13 (haptic grammar).
+          showToast('Кто-то присматривается к твоей вещи 👀');
+          haptics.arrive();
+          break;
+        case 'item:handoff_offer':
+          // §6 off-ramp (D-51): an unclaimed item has waited a while → gentle, actionable nudge to
+          // «Мои вещи», where the card offers the charity/keep/remove choice. The offer is durable
+          // server-side, so MyItems reflects it even if this push is missed.
+          showToast('Некоторые твои вещи давно ждут — есть варианты в «Мои вещи».', {
+            variant: 'action',
+            onPress: () => navigation.navigate('MyItems'),
+          });
+          haptics.arrive();
+          break;
         case 'deal:accepted':
           // #37 «Тебя выбрали» — the receiver's dopamine peak → full-screen ceremony (replaces the
           // old toast). haptics.moment() fires in the HOST on present (synced to the reveal, and

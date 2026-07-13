@@ -9,10 +9,11 @@ can nudge (домашняя обувь < кроссовки)."""
 
 from __future__ import annotations
 
-from sqlalchemy import Integer, String
+from sqlalchemy import Enum, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
+from app.models.enums import SizeScale
 
 
 class Category(Base, IdCreatedMixin):
@@ -27,3 +28,6 @@ class Category(Base, IdCreatedMixin):
     # backfill before the data step repoints it.
     group_key: Mapped[str] = mapped_column(String(40), index=True, server_default="")
     sort_order: Mapped[int] = mapped_column(Integer, server_default="0")  # picker order
+    # D-52: the size axis this atomic uses (APPAREL/SHOE/KIDS_*), or NULL = no size (one-size). The
+    # upload picker + feed filter render the right chips off this; server validates Item.size vs it.
+    size_scale: Mapped[SizeScale | None] = mapped_column(Enum(SizeScale, name="size_scale"))

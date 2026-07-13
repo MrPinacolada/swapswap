@@ -10,7 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { conditionOptions } from '../../lib/itemText';
 import { color, font, radius, space } from '../../theme';
-import type { CategoryGroup } from '../../types/category';
+import type { CategoryGroup, SizeOption } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
 import { Button } from '../ui/Button';
 
@@ -24,20 +24,31 @@ interface Props {
   groups: CategoryGroup[];
   groupKey: string | null;
   condition: ItemCondition | null;
-  onApply: (groupKey: string | null, condition: ItemCondition | null) => void;
+  includeWorn: boolean;
+  sizes: string[]; // D-52: selected size codes (multi-select)
+  sizeScales: Record<string, SizeOption[]>; // scale → chips (from the catalog)
+  groupScales: Record<string, string[]>; // group_key → the size scales present in it
+  onApply: (
+    groupKey: string | null,
+    condition: ItemCondition | null,
+    includeWorn: boolean,
+    sizes: string[],
+  ) => void;
 }
 
 /** Feed filter sheet (D-42). Single-select «Что ищешь?» (type) + «Состояние» — the endpoint takes
  * lists, we send one value. Presented imperatively from the header trigger (B-18: present() must
  * run in the gesture frame). «Показать вещи» applies + closes; «Сбросить» clears the draft. */
 export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function FeedFilterSheet(
-  { groups, groupKey, condition, onApply },
+  { groups, groupKey, condition, includeWorn, sizes, sizeScales, groupScales, onApply },
   ref,
 ) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
   const [group, setGroup] = useState<string | null>(groupKey);
   const [cond, setCond] = useState<ItemCondition | null>(condition);
+  const [worn, setWorn] = useState<boolean>(includeWorn);
+  const [sizeSel, setSizeSel] = useState<string[]>(sizes);
 
   useImperativeHandle(
     ref,
@@ -46,11 +57,24 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
         // Seed the draft from the currently applied filter each time it opens.
         setGroup(groupKey);
         setCond(condition);
+        setWorn(includeWorn);
+        setSizeSel(sizes);
         sheet.current?.present();
       },
     }),
-    [groupKey, condition],
+    [groupKey, condition, includeWorn, sizes],
   );
+
+  // D-52: the size chips available for the drafted group (KIDS spans height+shoe; one-size groups →
+  // none). Section reveals only when a group is picked and it has a size axis (ux gate).
+  const sizeOptions: SizeOption[] =
+    group != null ? (groupScales[group] ?? []).flatMap((s) => sizeScales[s] ?? []) : [];
+  const pickGroup = (next: string | null): void => {
+    setGroup(next);
+    setSizeSel([]); // sizes are scale-specific → clearing on a group change avoids stale picks
+  };
+  const toggleSize = (code: string): void =>
+    setSizeSel((cur) => (cur.includes(code) ? cur.filter((c) => c !== code) : [...cur, code]));
 
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
@@ -60,7 +84,7 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
   );
 
   const apply = (): void => {
-    onApply(group, cond);
+    onApply(group, cond, worn, sizeSel);
     sheet.current?.dismiss();
   };
 
@@ -79,8 +103,11 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
       >
         <View style={styles.head}>
           <Text style={styles.title}>Фильтры</Text>
-          {group != null || cond != null ? (
-            <Pressable onPress={() => { setGroup(null); setCond(null); }} hitSlop={8}>
+          {group != null || cond != null || worn || sizeSel.length > 0 ? (
+            <Pressable
+              onPress={() => { pickGroup(null); setCond(null); setWorn(false); }}
+              hitSlop={8}
+            >
               <Text style={styles.reset}>Сбросить</Text>
             </Pressable>
           ) : null}
@@ -88,29 +115,69 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
 
         <Text style={styles.section}>Что ищешь?</Text>
         <View style={styles.chips}>
-          <FilterChip label="Всё" active={group == null} onPress={() => setGroup(null)} />
+          <FilterChip label="Всё" active={group == null} onPress={() => pickGroup(null)} />
           {groups.map((g) => (
             <FilterChip
               key={g.key}
               label={g.name}
               active={group === g.key}
-              onPress={() => setGroup((cur) => (cur === g.key ? null : g.key))}
+              onPress={() => pickGroup(group === g.key ? null : g.key)}
             />
           ))}
         </View>
 
+        {/* D-52: «Мой размер» — reveals only after a group with a size axis is picked (chips match
+            that group's scale). Multi-select (women span adjacent sizes — ux gate). Item-centric. */}
+        {sizeOptions.length > 0 ? (
+          <>
+            <Text style={styles.section}>Мой размер</Text>
+            <View style={styles.chips}>
+              {sizeOptions.map((o) => (
+                <FilterChip
+                  key={o.code}
+                  label={o.label}
+                  active={sizeSel.includes(o.code)}
+                  onPress={() => toggleSize(o.code)}
+                />
+              ))}
+            </View>
+          </>
+        ) : null}
+
         <Text style={styles.section}>Состояние</Text>
         <View style={styles.chips}>
           <FilterChip label="Любое" active={cond == null} onPress={() => setCond(null)} />
-          {conditionOptions.map((o) => (
-            <FilterChip
-              key={o.value}
-              label={o.title}
-              active={cond === o.value}
-              onPress={() => setCond((cur) => (cur === o.value ? null : o.value))}
-            />
-          ))}
+          {/* §4: FAIR («С историей») is NOT a condition chip here — it's held out of the deck by
+              default and controlled by the toggle below (no redundant «show only worn» filter). */}
+          {conditionOptions
+            .filter((o) => o.value !== 'FAIR')
+            .map((o) => (
+              <FilterChip
+                key={o.value}
+                label={o.title}
+                active={cond === o.value}
+                onPress={() => setCond((cur) => (cur === o.value ? null : o.value))}
+              />
+            ))}
         </View>
+
+        {/* §4: FAIR is held out of the deck by default; this opt-in pulls it in. No «осторожно»
+            framing — worn is never tied to visibility in the copy (feed-algorithm.md §4). */}
+        <Pressable
+          onPress={() => setWorn((v) => !v)}
+          style={[styles.wornRow, worn ? styles.wornRowOn : null]}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: worn }}
+          accessibilityLabel="Показывать и вещи с историей"
+        >
+          <View style={styles.wornText}>
+            <Text style={styles.wornLabel}>Показывать и вещи с историей</Text>
+            <Text style={styles.wornHint}>Увидишь чуть больше вариантов рядом</Text>
+          </View>
+          <View style={[styles.track, worn ? styles.trackOn : null]}>
+            <View style={[styles.knob, worn ? styles.knobOn : null]} />
+          </View>
+        </Pressable>
 
         <Button label="Показать вещи" onPress={apply} style={styles.cta} />
       </BottomSheetScrollView>
@@ -159,5 +226,32 @@ const styles = StyleSheet.create({
   chipOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
   chipText: { fontFamily: font.medium, fontSize: 14, color: color.muted },
   chipTextOn: { color: color.onAccent, fontFamily: font.semibold },
+  wornRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 4,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: radius.lg,
+    backgroundColor: color.surfaceSunk,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  wornRowOn: { borderColor: color.primaryDeep },
+  wornText: { flex: 1, gap: 2 },
+  wornLabel: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
+  wornHint: { fontFamily: font.regular, fontSize: 13, color: color.muted },
+  track: {
+    width: 46,
+    height: 28,
+    borderRadius: radius.pill,
+    backgroundColor: color.line,
+    padding: 3,
+    justifyContent: 'center',
+  },
+  trackOn: { backgroundColor: color.primaryDeep },
+  knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: color.bg, alignSelf: 'flex-start' },
+  knobOn: { alignSelf: 'flex-end' },
   cta: { marginTop: 8 },
 });

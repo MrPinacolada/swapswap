@@ -3,34 +3,41 @@ fields). Static paths (/feed, /mine) are declared before /{item_id}."""
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 from redis.asyncio import Redis
-from sqlalchemy import exists, select, tuple_
+from sqlalchemy import exists, func, select, tuple_, union_all
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     ActiveUser,
     CurrentUser,
     EnqueueDep,
     RedisDep,
+    RemoderateDep,
     SessionDep,
     SessionmakerDep,
     StorageDep,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.ratelimit import enforce_request, enforce_upload_quota
+from app.core.ratelimit import enforce_report_quota, enforce_request, enforce_upload_quota
 from app.models.category import Category
-from app.models.enums import DealStatus, ItemCondition, ItemStatus
+from app.models.deal import Deal
+from app.models.enums import DealStatus, ItemCondition, ItemSize, ItemStatus
+from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.schemas.deal import DealRead
-from app.schemas.item import FeedItemRead, ItemRead
+from app.schemas.item import FeedItemRead, HandoffChoice, HandoffResponse, ItemRead
 from app.services import deal_service, feed_ranking, item_service, push_service
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.moderation import sanitize_item_label
+from app.services.points_service import atomic
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
 
@@ -163,6 +170,7 @@ async def create_item(
     declared_condition: Annotated[ItemCondition, Form()],
     description: Annotated[str | None, Form()] = None,
     condition_note: Annotated[str | None, Form()] = None,
+    size: Annotated[ItemSize | None, Form()] = None,  # D-52: optional, validated vs category scale
     pin_lat: Annotated[float | None, Form()] = None,
     pin_lon: Annotated[float | None, Form()] = None,
 ) -> ItemRead:
@@ -182,6 +190,7 @@ async def create_item(
         description=_validate_description(description),
         declared_condition=declared_condition,  # B-05: user-declared, neuro verifies
         condition_note=_validate_condition_note(condition_note),
+        size=size,  # D-52
         photos_raw=raws,
         district=None,
         lat=pin[0] if pin else None,
@@ -208,6 +217,7 @@ async def resubmit_item(
     description: Annotated[str | None, Form()] = None,
     clarify_label: Annotated[str | None, Form()] = None,
     category_id: Annotated[int | None, Form()] = None,
+    size: Annotated[ItemSize | None, Form()] = None,  # D-52: re-declare on a category-recovery
 ) -> ItemRead:
     """B-53: photos are optional (the AMBIGUOUS_MULTIPLE clarify flow fixes TEXT, not photos).
     `clarify_label` — the tapped chip or the manual «Другая вещь…» input; sanitized here (same
@@ -237,6 +247,7 @@ async def resubmit_item(
         description=_validate_description(description) if description is not None else None,
         clarify_label=clean_label,
         category_id=category_id,
+        size=size,  # D-52
     )
     await session.commit()
     await enqueue(item.id)
@@ -303,6 +314,48 @@ async def _buffer_impressions(redis: Redis, item_ids: list[int]) -> None:
         return
 
 
+async def _affinity_by_group(session: AsyncSession, user_id: int) -> dict[str, float]:
+    """Slой 4: the viewer's category-group affinity from their own engagement (favorites +
+    requests), normalized so the most-engaged group = 1.0. Empty until they've interacted (a
+    cold-start viewer just gets the un-personalized ranked feed)."""
+    engaged = union_all(
+        select(Favorite.item_id.label("item_id")).where(Favorite.user_id == user_id),
+        select(Deal.item_id.label("item_id")).where(Deal.receiver_id == user_id),
+    ).subquery()
+    rows = (
+        await session.execute(
+            select(Category.group_key, func.count())
+            .select_from(engaged)
+            .join(Item, Item.id == engaged.c.item_id)
+            .join(Category, Category.id == Item.category_id)
+            .group_by(Category.group_key)
+        )
+    ).all()
+    counts = {group: count for group, count in rows if group}
+    if not counts:
+        return {}
+    peak = max(counts.values())
+    return {group: count / peak for group, count in counts.items()}
+
+
+async def _affinity_cached(session: AsyncSession, redis: Redis, user_id: int) -> dict[str, float]:
+    """Best-effort Valkey cache of the affinity map (recompute on miss). Never blocks the feed — a
+    cache/query hiccup just skips personalization for this request."""
+    key = f"feed:affinity:{user_id}"
+    try:
+        cached = await redis.get(key)
+        if cached is not None:
+            return {str(k): float(v) for k, v in json.loads(cached).items()}
+    except Exception:  # noqa: BLE001, S110 — cache is best-effort; fall through to recompute
+        pass
+    affinity = await _affinity_by_group(session, user_id)
+    try:
+        await redis.set(key, json.dumps(affinity), ex=_settings.feed_pers_cache_ttl)
+    except Exception:  # noqa: BLE001, S110 — cache write is best-effort; never blocks the feed
+        pass
+    return affinity
+
+
 @router.get("/feed", response_model=list[FeedItemRead])
 async def feed(
     user: CurrentUser,
@@ -314,11 +367,15 @@ async def feed(
     category_ids: Annotated[list[int] | None, Query()] = None,
     groups: Annotated[list[str] | None, Query()] = None,  # D-44: filter by type-group
     conditions: Annotated[list[ItemCondition] | None, Query()] = None,
+    sizes: Annotated[list[ItemSize] | None, Query()] = None,  # D-52: multi-select size filter (OR)
+    include_worn: bool = False,  # §4: «Показывать и вещи с историей» toggle → include FAIR
 ) -> list[FeedItemRead]:
     """Swipe feed (D-03). Optional filters (D-42): `category_ids` / `conditions` (repeated query
     params, e.g. ?category_ids=3&conditions=NEW). Both are ADDITIVE AND-clauses on top of the
     geo/status/owner/skip scope — never a replacement (a filter can't surface a cross-district or
-    non-ACTIVE item). Invalid enum → 422 (Pydantic); a valid-but-unknown category id → empty."""
+    non-ACTIVE item). Invalid enum → 422 (Pydantic); a valid-but-unknown category id → empty.
+    §4: FAIR («вещи с историей») is held out of the default deck so it can't occupy hot slots; it
+    returns on `include_worn`, on an explicit FAIR filter, or auto-blend when inventory is thin."""
     limit = min(max(limit, 1), 50)
     districts = feed_districts(user.district)
     if not districts:
@@ -326,21 +383,40 @@ async def feed(
     # Hide left-swiped items (permanent skip). Non-ACTIVE items (PENDING_ACCEPTANCE /
     # RESERVED) are excluded by the status filter; favorites stay visible by design (D-18).
     skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
+    base_where = [
+        Item.status == ItemStatus.ACTIVE,
+        Item.owner_id != user.id,
+        Item.district.in_(districts),
+        ~skipped,
+        # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
+        # unchanged. `.in_()` supports the multi-select contract even though the UI sends one.
+        *([Item.category_id.in_(category_ids)] if category_ids else []),
+        # D-44: filter by type-group (the D-42 UI now sends a group, not a 41-atomic id).
+        *([Category.group_key.in_(groups)] if groups else []),
+        *([Item.condition.in_(conditions)] if conditions else []),
+        # D-52: multi-select size filter (OR within, AND with the rest). Namespaced codes never
+        # collide across scales, so this is unambiguous even without a group selected.
+        *([Item.size.in_(sizes)] if sizes else []),
+    ]
+    # §4 FAIR gate: exclude worn items unless the viewer opts in / explicitly filters for FAIR, or
+    # the fresh (non-FAIR) inventory in scope is thin → auto-blend (soft-degradation before empty).
+    fair_requested = conditions is not None and ItemCondition.FAIR in conditions
+    if _settings.feed_fair_blend_min > 0 and not include_worn and not fair_requested:
+        not_fair = Item.condition != ItemCondition.FAIR
+        fresh_count = await session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .join(Category, Category.id == Item.category_id)
+            .where(*base_where, not_fair)
+        )
+        # Thin fresh inventory → keep FAIR in the deck (soft-degradation). fresh_count only shrinks
+        # as the viewer swipes (skips grow), so once blended it stays blended — no mid-scroll flip.
+        if (fresh_count or 0) >= _settings.feed_fair_blend_min:
+            base_where.append(not_fair)  # thick inventory → hold worn items out of hot slots
     stmt = (
         select(Item, Category.name, Category.group_key)
         .join(Category, Category.id == Item.category_id)
-        .where(
-            Item.status == ItemStatus.ACTIVE,
-            Item.owner_id != user.id,
-            Item.district.in_(districts),
-            ~skipped,
-            # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
-            # unchanged. `.in_()` supports the multi-select contract even though the UI sends one.
-            *([Item.category_id.in_(category_ids)] if category_ids else []),
-            # D-44: filter by type-group (the D-42 UI now sends a group, not a 41-atomic id).
-            *([Category.group_key.in_(groups)] if groups else []),
-            *([Item.condition.in_(conditions)] if conditions else []),
-        )
+        .where(*base_where)
     )
     if _settings.feed_ranking_enabled:
         # Ranked (feed-algorithm.md): keyset on (feed_score, id). The client still sends the
@@ -356,7 +432,39 @@ async def feed(
         if cursor is not None:
             stmt = stmt.where(Item.id < cursor)
         stmt = stmt.order_by(Item.id.desc()).limit(limit)
-    rows = (await session.execute(stmt)).all()
+    rows = list((await session.execute(stmt)).all())
+    # §7 ε-greedy exploration (page-1 only): blend in a few low-impression items so cards that
+    # posted into a quiet hour still get discovered. Separate random query (never touches the keyset
+    # ORDER BY); `mix_explore` keeps the last slot a ranked item so the next cursor stays valid.
+    if _settings.feed_ranking_enabled and cursor is None and _settings.feed_explore_epsilon > 0:
+        explore_slots = round(_settings.feed_explore_epsilon * limit)
+        seen_ids = {item.id for item, _n, _g in rows}
+        if explore_slots > 0:
+            explore_rows = list(
+                (
+                    await session.execute(
+                        select(Item, Category.name, Category.group_key)
+                        .join(Category, Category.id == Item.category_id)
+                        .where(
+                            *base_where,
+                            Item.impressions < _settings.feed_explore_impr_ceiling,
+                            Item.id.notin_(seen_ids),
+                        )
+                        .order_by(func.random())
+                        .limit(explore_slots)
+                    )
+                ).all()
+            )
+            rows = feed_ranking.mix_explore(rows, explore_rows, limit)
+    # Slой 4 personalization (every page): float the viewer's affine groups up WITHIN the page.
+    # Runs after mix_explore so the tail it preserves is still a valid keyset cursor. Best-effort.
+    if _settings.feed_ranking_enabled and rows and _settings.feed_w_pers > 0:
+        affinity = await _affinity_cached(session, redis, user.id)
+        if affinity:
+            w_pers = _settings.feed_w_pers
+            rows = feed_ranking.personalize(
+                rows, lambda r: r[0].feed_score + w_pers * affinity.get(r[2] or "", 0.0)
+            )
     if _settings.feed_ranking_enabled and rows:
         await _buffer_impressions(redis, [item.id for item, _n, _g in rows])
     return [
@@ -367,6 +475,7 @@ async def feed(
             photos=[storage.url(k) for k in item.photos],
             price_points=item.price_points or 0,
             condition=item.condition,
+            size=item.size,  # D-52: size badge on the swipe card
             defect_flags=item.defect_flags or [],
             condition_note=item.condition_note,
             distance_bucket=distance_bucket(user.district, item.district),
@@ -375,6 +484,38 @@ async def feed(
         )
         for item, category_name, group_key in rows
     ]
+
+
+@router.post("/{item_id}/report", status_code=204)
+async def report_item(
+    item_id: int,
+    user: ActiveUser,  # security-gate: a temp-banned user (D-22) can't drive paid re-checks
+    session: SessionDep,
+    redis: RedisDep,
+    remoderate: RemoderateDep,
+) -> Response:
+    """§6: flag an ACTIVE item for automatic re-moderation (no human «смотритель»). Distinct
+    reporters accrue in a Valkey set; at the threshold a one-pass re-check is enqueued exactly once
+    per window (the fired-guard). IDOR-safe: reporting your own or a non-ACTIVE item → 404 (no
+    existence leak, mirrors the favorites guard); a clean re-check leaves the item ACTIVE."""
+    item = await session.get(Item, item_id)
+    if item is None or item.status != ItemStatus.ACTIVE or item.owner_id == user.id:
+        raise AppError("not_found", "Вещь не найдена.", 404)
+    # M2 (security gate): a report can fan into a paid vision re-check — cap per-user daily volume
+    # (counted only for a valid target, so a 404-enumeration can't be used to probe the cap).
+    await enforce_report_quota(redis, _settings, user_id=user.id)
+    reporters_key = f"report:reporters:{item_id}"
+    await redis.sadd(reporters_key, str(user.id))  # type: ignore[misc]  # SADD dedups repeats
+    await redis.expire(reporters_key, _settings.report_dedup_ttl_sec)
+    distinct: int = await redis.scard(reporters_key)  # type: ignore[misc]
+    if distinct >= _settings.report_remoderate_threshold:
+        # nx=True → the re-check enqueues once per window even as more reports pile in.
+        fired = await redis.set(
+            f"report:fired:{item_id}", "1", ex=_settings.report_dedup_ttl_sec, nx=True
+        )
+        if fired:
+            await remoderate(item_id)
+    return Response(status_code=204)
 
 
 @router.get("/mine", response_model=list[ItemRead])
@@ -395,7 +536,13 @@ async def get_item(
     item = await session.get(Item, item_id)
     if item is None or (item.status != ItemStatus.ACTIVE and item.owner_id != user.id):
         raise AppError("not_found", "Вещь не найдена.", 404)
-    return _to_read(item, storage)
+    read = _to_read(item, storage)
+    # M1 (security gate): `needs_handoff` is an OWNER-only signal (an unclaimed item about to be
+    # offered off-ramp). Never expose it to a non-owner viewing the public ACTIVE detail — it'd leak
+    # «эту вещь никто не хочет». `/items/mine` (owner-scoped) is the only place it stays truthful.
+    if item.owner_id != user.id:
+        read = read.model_copy(update={"needs_handoff": False})
+    return read
 
 
 @router.delete("/{item_id}", status_code=204, response_class=Response)
@@ -406,4 +553,37 @@ async def delete_item(item_id: int, user: CurrentUser, sm: SessionmakerDep) -> R
     affected = await deal_service.cascade_delete_item(sm, owner_id=user.id, item_id=item_id)
     for uid in affected:
         await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
+    return Response(status_code=204)
+
+
+@router.post("/{item_id}/handoff", status_code=204, response_class=Response)
+async def respond_handoff(
+    item_id: int, body: HandoffResponse, user: CurrentUser, sm: SessionmakerDep
+) -> Response:
+    """§6 off-ramp reply (D-51). Race-guarded: a favorite/request landing AFTER the offer clears the
+    flag and 409s («кто-то откликнулся»), never applying a stale choice. keep → back to normal
+    ACTIVE (cooldown holds); charity → CHARITY_PENDING + intent stamp (no real transfer yet, D-51);
+    remove → the D-23 cascade delete. Idempotent — replaying a resolved offer 409s (no re-apply)."""
+    responded = do_remove = False
+    async with atomic(sm) as session:
+        item = await session.get(Item, item_id, with_for_update=True)
+        if item is None or item.owner_id != user.id:
+            raise AppError("not_found", "Вещь не найдена.", 404)
+        if not item.needs_handoff:
+            raise AppError("no_offer", "Это предложение уже обработано.", 409)  # replay / resolved
+        item.needs_handoff = False  # consume the live offer (commit on txn exit)
+        if item.status != ItemStatus.ACTIVE or item.favorite_count > 0 or item.request_count > 0:
+            responded = True  # a response arrived after the offer → re-surface, ignore the choice
+        elif body.choice == HandoffChoice.charity:
+            item.status = ItemStatus.CHARITY_PENDING
+            item.charity_intent_at = datetime.now(UTC)  # the recorded intent (future partner epic)
+        elif body.choice == HandoffChoice.remove:
+            do_remove = True  # withdraw via the D-23 executor, after this txn
+        # keep → nothing else; handoff_offered_at stays so the re-offer cooldown measures from it
+    if responded:
+        raise AppError("someone_responded", "Кажется, кто-то откликнулся!", 409)
+    if do_remove:
+        affected = await deal_service.cascade_delete_item(sm, owner_id=user.id, item_id=item_id)
+        for uid in affected:
+            await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
     return Response(status_code=204)

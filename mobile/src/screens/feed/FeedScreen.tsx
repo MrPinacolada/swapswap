@@ -3,7 +3,7 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useNavigation } from '@react-navigation/native';
 import * as Location from 'expo-location';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
@@ -27,7 +27,7 @@ import type { TabParamList } from '../../navigation/types';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { CategoryGroup } from '../../types/category';
+import type { CategoryCatalog } from '../../types/category';
 import type { FeedItem, ItemCondition } from '../../types/item';
 
 // Soft-ask the geo rationale once per app session before the OS dialog. Module-scoped so it
@@ -49,10 +49,25 @@ export function FeedScreen() {
   const tryOnRef = useRef<TryOnSheetHandle>(null);
   // D-42 feed filters (single-select). A filter change reloads via `load` (which resets the
   // cursor) — reusing the exact reset path district-change uses (BA FR-2, mandatory).
-  const [groups, setGroups] = useState<CategoryGroup[]>([]);
+  const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
   const [filterGroup, setFilterGroup] = useState<string | null>(null);
   const [filterCondition, setFilterCondition] = useState<ItemCondition | null>(null);
-  const filtered = filterGroup != null || filterCondition != null;
+  const [filterIncludeWorn, setFilterIncludeWorn] = useState(false); // §4: «вещи с историей»
+  const [filterSizes, setFilterSizes] = useState<string[]>([]); // D-52: multi-select size filter
+  const filtered =
+    filterGroup != null || filterCondition != null || filterIncludeWorn || filterSizes.length > 0;
+  const groups = catalog?.groups ?? [];
+  // D-52: which size scales appear in each type-group (KIDS spans height + shoe; FOOTWEAR = shoe;
+  // bags/accessories = none) → the sheet reveals the right chips once a group is picked.
+  const groupScales = useMemo<Record<string, string[]>>(() => {
+    const map: Record<string, string[]> = {};
+    for (const c of catalog?.categories ?? []) {
+      if (c.size_scale == null) continue;
+      const list = (map[c.group_key] ??= []);
+      if (!list.includes(c.size_scale)) list.push(c.size_scale);
+    }
+    return map;
+  }, [catalog]);
   // Cursor-paginated feed: the deck holds only what's loaded, fetched in pages of 20 as the
   // user nears the end. Right-swipe = favorite (zero-cost, D-18) — no balance gate.
   const cursor = useRef<number | undefined>(undefined);
@@ -63,35 +78,49 @@ export function FeedScreen() {
     loadingMore.current = false;
     exhausted.current = false;
     cursor.current = undefined;
-    getFeed({ group: filterGroup, condition: filterCondition })
+    getFeed({
+      group: filterGroup,
+      condition: filterCondition,
+      includeWorn: filterIncludeWorn,
+      sizes: filterSizes,
+    })
       .then((first) => {
         exhausted.current = first.length === 0;
         cursor.current = first.at(-1)?.id;
         setItems(first);
       })
       .catch(() => setItems([]));
-  }, [filterGroup, filterCondition]);
+  }, [filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
   useEffect(load, [load]); // re-runs on filter change → cursor reset + refetch
   useEffect(() => void refreshProfile(), [refreshProfile]);
   useEffect(() => {
     getCategories()
-      .then((cat) => setGroups(cat.groups))
+      .then(setCatalog)
       .catch(() => undefined);
   }, []);
 
-  const applyFilter = useCallback((g: string | null, cond: ItemCondition | null) => {
-    setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
-    setFilterGroup(g);
-    setFilterCondition(cond); // `load` re-runs via its deps → cursor reset inside
-  }, []);
+  const applyFilter = useCallback(
+    (g: string | null, cond: ItemCondition | null, worn: boolean, sizes: string[]) => {
+      setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
+      setFilterGroup(g);
+      setFilterCondition(cond);
+      setFilterIncludeWorn(worn);
+      setFilterSizes(sizes); // `load` re-runs via its deps → cursor reset inside
+    },
+    [],
+  );
   const clearFilter = useCallback(() => {
     setItems(null);
     setFilterGroup(null);
     setFilterCondition(null);
+    setFilterIncludeWorn(false);
+    setFilterSizes([]);
   }, []);
   const filterSummary = [
     filterGroup != null ? groups.find((g) => g.key === filterGroup)?.name : null,
     filterCondition != null ? conditionLabel[filterCondition] : null,
+    filterIncludeWorn ? 'с историей' : null,
+    filterSizes.length > 0 ? `размер · ${filterSizes.length}` : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -135,7 +164,13 @@ export function FeedScreen() {
   const loadMore = useCallback(() => {
     if (loadingMore.current || exhausted.current) return;
     loadingMore.current = true;
-    getFeed({ cursor: cursor.current, group: filterGroup, condition: filterCondition })
+    getFeed({
+      cursor: cursor.current,
+      group: filterGroup,
+      condition: filterCondition,
+      includeWorn: filterIncludeWorn,
+      sizes: filterSizes,
+    })
       .then((more) => {
         exhausted.current = more.length === 0;
         if (more.length > 0) {
@@ -147,7 +182,7 @@ export function FeedScreen() {
       .finally(() => {
         loadingMore.current = false;
       });
-  }, [filterGroup, filterCondition]);
+  }, [filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
 
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip') => {
@@ -248,6 +283,10 @@ export function FeedScreen() {
         groups={groups}
         groupKey={filterGroup}
         condition={filterCondition}
+        includeWorn={filterIncludeWorn}
+        sizes={filterSizes}
+        sizeScales={catalog?.size_scales ?? {}}
+        groupScales={groupScales}
         onApply={applyFilter}
       />
       <TryOnSheet ref={tryOnRef} />

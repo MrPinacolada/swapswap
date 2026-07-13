@@ -1,7 +1,7 @@
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { pointsLabel } from '../../lib/format';
-import { conditionLabel, distanceLabel } from '../../lib/itemText';
+import { conditionLabel, distanceLabel, sizeBadge } from '../../lib/itemText';
 import { color, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
 
@@ -32,6 +32,11 @@ export function FeedCard({ item, onPress }: { item: FeedItem; onPress?: () => vo
           {item.title}
         </Text>
         <View style={styles.row}>
+          {item.size ? (
+            <View style={styles.chip}>
+              <Text style={styles.chipText}>{sizeBadge(item.size)}</Text>
+            </View>
+          ) : null}
           {item.condition ? (
             <View style={styles.chip}>
               <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>

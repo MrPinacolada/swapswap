@@ -14,8 +14,12 @@ from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.storage import make_storage
 from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.events_expiry import run_event_sweep
-from app.workers.feed_ranking import recompute_feed_scores
-from app.workers.moderation import moderate_item, sweep_stuck_pending
+from app.workers.feed_ranking import (
+    heal_feed_counters_cron,
+    offer_handoff_cron,
+    recompute_feed_scores,
+)
+from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
 from app.ws.manager import manager
 
@@ -36,7 +40,7 @@ async def _startup(ctx: dict[str, Any]) -> None:
 
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
-    functions = [moderate_item]
+    functions = [moderate_item, remoderate_item]
     cron_jobs = [
         # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
         cron(run_deal_timeouts, minute=set(range(0, 60, 5))),
@@ -46,6 +50,10 @@ class WorkerSettings:
         cron(recompute_feed_scores, minute=set(range(0, 60, 5))),
         # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
         cron(run_retention, hour=3, minute=0),
+        # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
+        cron(heal_feed_counters_cron, hour=3, minute=15),
+        # §6 off-ramp (D-51): offer the charity/keep/remove choice on unclaimed items, daily 03:30.
+        cron(offer_handoff_cron, hour=3, minute=30),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
         cron(sweep_stuck_pending, minute={0, 30}),
     ]

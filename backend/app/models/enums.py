@@ -37,6 +37,12 @@ class ItemStatus(enum.StrEnum):
     NEEDS_REVIEW — moderation was low-confidence (esp. condition, which sets the price,
     D-02) or the provider flagged it; the item waits in the manual queue (D-27). Not in the
     feed. → ACTIVE / REJECTED on a moderator decision, → PENDING on owner resubmit.
+
+    CHARITY_PENDING (D-51, feed-algorithm.md §6 off-ramp) — the owner tapped «Передать в
+    благотворительность» on an unclaimed item. Out of the feed (not ACTIVE). Kept structurally
+    ISOLATED from HANDED_OVER (which feeds the 72h-liquidity metric — no peer match happened here)
+    and from REJECTED (the resubmit path). NOT a photo-purge terminal (the future partner epic still
+    needs the photos/pickup point to execute a real handoff). No real transfer yet — intent only.
     """
 
     PENDING = "PENDING"
@@ -46,6 +52,7 @@ class ItemStatus(enum.StrEnum):
     RESERVED = "RESERVED"
     HANDED_OVER = "HANDED_OVER"
     REJECTED = "REJECTED"
+    CHARITY_PENDING = "CHARITY_PENDING"
 
 
 class ItemCondition(enum.StrEnum):
@@ -86,6 +93,99 @@ class DealStatus(enum.StrEnum):
     DISPUTED = "DISPUTED"
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
+
+
+class SizeScale(enum.StrEnum):
+    """D-52: the size axis an atomic Category uses (hung off Category, like base_price_points). None
+    = no size (bags/accessories/socks/one-size). User-declared, NEVER neuro-inferred."""
+
+    APPAREL = "APPAREL"  # RU numeric + letter (40..56)
+    SHOE = "SHOE"  # RU adult shoe (36..46)
+    KIDS_HEIGHT = "KIDS_HEIGHT"  # рост, cm (56..158)
+    KIDS_SHOE = "KIDS_SHOE"  # RU kids shoe (16..35)
+
+
+class ItemSize(enum.StrEnum):
+    """D-52: scale-namespaced size codes — the prefix carries the scale, so «44» is never ambiguous
+    (`APPAREL_44` vs a shoe). MVP: whole sizes only, no half-sizes. Purely descriptive/filterable —
+    does NOT touch price (D-02). Display labels live in category_service.SIZE_SCALE_OPTIONS."""
+
+    # APPAREL — RU numeric (letter shown in the label)
+    APPAREL_40 = "APPAREL_40"
+    APPAREL_42 = "APPAREL_42"
+    APPAREL_44 = "APPAREL_44"
+    APPAREL_46 = "APPAREL_46"
+    APPAREL_48 = "APPAREL_48"
+    APPAREL_50 = "APPAREL_50"
+    APPAREL_52 = "APPAREL_52"
+    APPAREL_54 = "APPAREL_54"
+    APPAREL_56 = "APPAREL_56"
+    # SHOE — RU adult 36..46
+    SHOE_36 = "SHOE_36"
+    SHOE_37 = "SHOE_37"
+    SHOE_38 = "SHOE_38"
+    SHOE_39 = "SHOE_39"
+    SHOE_40 = "SHOE_40"
+    SHOE_41 = "SHOE_41"
+    SHOE_42 = "SHOE_42"
+    SHOE_43 = "SHOE_43"
+    SHOE_44 = "SHOE_44"
+    SHOE_45 = "SHOE_45"
+    SHOE_46 = "SHOE_46"
+    # KIDS_HEIGHT — рост, cm (standard RU/EU grid, 6cm steps)
+    KIDS_H_56 = "KIDS_H_56"
+    KIDS_H_62 = "KIDS_H_62"
+    KIDS_H_68 = "KIDS_H_68"
+    KIDS_H_74 = "KIDS_H_74"
+    KIDS_H_80 = "KIDS_H_80"
+    KIDS_H_86 = "KIDS_H_86"
+    KIDS_H_92 = "KIDS_H_92"
+    KIDS_H_98 = "KIDS_H_98"
+    KIDS_H_104 = "KIDS_H_104"
+    KIDS_H_110 = "KIDS_H_110"
+    KIDS_H_116 = "KIDS_H_116"
+    KIDS_H_122 = "KIDS_H_122"
+    KIDS_H_128 = "KIDS_H_128"
+    KIDS_H_134 = "KIDS_H_134"
+    KIDS_H_140 = "KIDS_H_140"
+    KIDS_H_146 = "KIDS_H_146"
+    KIDS_H_152 = "KIDS_H_152"
+    KIDS_H_158 = "KIDS_H_158"
+    # KIDS_SHOE — RU kids 16..35
+    KIDS_S_16 = "KIDS_S_16"
+    KIDS_S_17 = "KIDS_S_17"
+    KIDS_S_18 = "KIDS_S_18"
+    KIDS_S_19 = "KIDS_S_19"
+    KIDS_S_20 = "KIDS_S_20"
+    KIDS_S_21 = "KIDS_S_21"
+    KIDS_S_22 = "KIDS_S_22"
+    KIDS_S_23 = "KIDS_S_23"
+    KIDS_S_24 = "KIDS_S_24"
+    KIDS_S_25 = "KIDS_S_25"
+    KIDS_S_26 = "KIDS_S_26"
+    KIDS_S_27 = "KIDS_S_27"
+    KIDS_S_28 = "KIDS_S_28"
+    KIDS_S_29 = "KIDS_S_29"
+    KIDS_S_30 = "KIDS_S_30"
+    KIDS_S_31 = "KIDS_S_31"
+    KIDS_S_32 = "KIDS_S_32"
+    KIDS_S_33 = "KIDS_S_33"
+    KIDS_S_34 = "KIDS_S_34"
+    KIDS_S_35 = "KIDS_S_35"
+
+
+# D-52: which ItemSize members belong to each scale (derived from the name prefix — the single
+# source of truth for validation + the catalog's per-scale chip list).
+_SIZE_PREFIX: dict[SizeScale, str] = {
+    SizeScale.APPAREL: "APPAREL_",
+    SizeScale.SHOE: "SHOE_",
+    SizeScale.KIDS_HEIGHT: "KIDS_H_",
+    SizeScale.KIDS_SHOE: "KIDS_S_",
+}
+SIZE_SCALE_MEMBERS: dict[SizeScale, tuple[ItemSize, ...]] = {
+    scale: tuple(s for s in ItemSize if s.name.startswith(prefix))
+    for scale, prefix in _SIZE_PREFIX.items()
+}
 
 
 # A deal that occupies the single-slot and locks the item against owner-deletion (D-26 m-2).

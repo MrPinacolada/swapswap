@@ -6,7 +6,7 @@ import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
-import { deleteItem, getMyItems, resubmitItem } from '../../api/items';
+import { deleteItem, getMyItems, resubmitItem, respondHandoff } from '../../api/items';
 import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { MyItemCard } from '../../components/items/MyItemCard';
 import { MyItemSkeleton } from '../../components/items/MyItemSkeleton';
@@ -19,7 +19,7 @@ import { useDeals } from '../../store/deals';
 import { useToast } from '../../store/toast';
 import { color, space } from '../../theme';
 import type { Category, CategoryCatalog } from '../../types/category';
-import type { Item } from '../../types/item';
+import type { HandoffChoice, Item } from '../../types/item';
 
 export function MyItemsScreen() {
   // B-12: a pushed root screen (from Профиль / the upload done-state), not a tab.
@@ -174,6 +174,35 @@ export function MyItemsScreen() {
     nav.navigate('Tabs', { screen: 'Favorites' });
   }, [nav]);
 
+  // D-51 §6 off-ramp: owner replies to the charity/keep/remove offer. Backend 409s if a favorite/
+  // request landed after the offer → re-surface. Charity copy is truthful (no transfer happened yet).
+  const onHandoff = useCallback(
+    (item: Item, choice: HandoffChoice) => {
+      setBusyItemId(item.id);
+      respondHandoff(item.id, choice)
+        .then(() => {
+          if (choice === 'charity') showToast('Записали. Свяжемся, когда заработает передача.');
+          else if (choice === 'remove') {
+            setItems((cur) => (cur ?? []).filter((it) => it.id !== item.id));
+            showToast('Убрали из ленты.');
+            return;
+          }
+          load(); // keep / charity → reflect the new state
+        })
+        .catch((e: unknown) => {
+          const code = (e as { code?: string } | null)?.code;
+          showToast(
+            code === 'someone_responded'
+              ? 'Кажется, кто-то откликнулся! Вещь снова в ленте.'
+              : 'Не получилось. Попробуй ещё раз.',
+          );
+          load(); // resync — the offer may have been consumed
+        })
+        .finally(() => setBusyItemId(null));
+    },
+    [showToast, load],
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: Item }) => (
       <MyItemCard
@@ -183,6 +212,7 @@ export function MyItemsScreen() {
         onClarify={onClarify}
         onDelete={onDelete}
         onOpenDeals={onOpenDeals}
+        onHandoff={onHandoff}
         onOpenCategoryPicker={onOpenCategoryPicker}
         onCommitCategory={onCommitCategory}
         pickedCategoryName={pickedCat[item.id]?.name ?? null}
@@ -195,6 +225,7 @@ export function MyItemsScreen() {
       onClarify,
       onDelete,
       onOpenDeals,
+      onHandoff,
       onOpenCategoryPicker,
       onCommitCategory,
       pickedCat,

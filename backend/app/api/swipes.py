@@ -50,6 +50,7 @@ async def missed(
             photos=[storage.url(item.photos[0])] if item.photos else [],
             price_points=item.price_points or 0,
             condition=item.condition,
+            size=item.size,  # D-52
             distance_bucket="neighbor",
             category_name=category_name,
             swiped_left_at=swiped_left_at,

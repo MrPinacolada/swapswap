@@ -60,6 +60,7 @@ export function UploadItemScreen() {
   // B-05: user-declared condition (no default — forces a deliberate choice, UX-1) + optional note.
   const [condition, setCondition] = useState<ItemCondition | null>(null);
   const [note, setNote] = useState('');
+  const [size, setSize] = useState<string | null>(null); // D-52: optional, category-conditional
   // B-55: optional precise pickup point + the full-screen map picker's visibility.
   const [pin, setPin] = useState<PickupPoint | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -78,6 +79,7 @@ export function UploadItemScreen() {
     setCatId(null);
     setCondition(null);
     setNote('');
+    setSize(null);
     setPin(null);
   };
 
@@ -142,6 +144,7 @@ export function UploadItemScreen() {
         title: title.trim(),
         declaredCondition: condition,
         conditionNote: note.trim() || undefined,
+        size: size ?? undefined, // D-52: optional
         photos,
         pinLat: pin?.lat,
         pinLon: pin?.lon,
@@ -255,6 +258,10 @@ export function UploadItemScreen() {
 
   const ready =
     photos.length > 0 && title.trim().length > 0 && catId != null && condition != null;
+  // D-52: the chosen category's size axis (null = one-size → no step). `size` stays OUT of `ready`
+  // — it's optional (ux: forcing it kills upload conversion); «Не важно» is a valid end state.
+  const sizeScale = catalog?.categories.find((c) => c.id === catId)?.size_scale ?? null;
+  const sizeOptions = sizeScale ? (catalog?.size_scales[sizeScale] ?? []) : [];
   return (
     <Screen title="Отдать вещь">
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
@@ -351,6 +358,46 @@ export function UploadItemScreen() {
           <Ionicons name="chevron-forward" size={20} color={color.muted} />
         </Pressable>
 
+        {/* D-52: size — appears only when the chosen category has a size axis (one-size categories
+            show nothing). Optional & item-centric copy («размер вещи», never «твой»): the leading
+            «Не важно» chip is a valid one-tap end state (ux: don't force it → don't kill supply). */}
+        {sizeScale ? (
+          <>
+            <Text style={styles.label}>Размер</Text>
+            <View style={styles.sizeChips}>
+              <Pressable
+                onPress={() => setSize(null)}
+                style={[styles.sizeChip, size == null ? styles.sizeChipOn : null]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: size == null }}
+              >
+                <Text style={[styles.sizeChipText, size == null ? styles.sizeChipTextOn : null]}>
+                  Не важно
+                </Text>
+              </Pressable>
+              {sizeOptions.map((o) => {
+                const on = size === o.code;
+                return (
+                  <Pressable
+                    key={o.code}
+                    onPress={() => setSize(on ? null : o.code)}
+                    style={[styles.sizeChip, on ? styles.sizeChipOn : null]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: on }}
+                  >
+                    <Text style={[styles.sizeChipText, on ? styles.sizeChipTextOn : null]}>
+                      {o.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.sizeHint}>
+              Если знаешь размер вещи — так она быстрее найдёт своего человека.
+            </Text>
+          </>
+        ) : null}
+
         {/* B-55: optional pickup point. Hidden until the Yandex MapKit key is configured (Expo Go
             has no native map). Label is «Место передачи», never «адрес» — we never show an address. */}
         {MAPS_ENABLED ? (
@@ -402,7 +449,10 @@ export function UploadItemScreen() {
         visible={catOpen}
         catalog={catalog}
         selectedId={catId}
-        onSelect={(c) => setCatId(c.id)}
+        onSelect={(c) => {
+          setCatId(c.id);
+          setSize(null); // D-52: the size scale changes with the category → clear the pick
+        }}
         onClose={() => setCatOpen(false)}
       />
       {PickupLocationPicker ? (
@@ -482,6 +532,22 @@ const styles = StyleSheet.create({
     color: color.ink,
   },
   label: { fontSize: 14, fontFamily: font.semibold, color: color.ink },
+  // D-52 size chips (single-select pill row + escape chip)
+  sizeChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sizeChip: {
+    minHeight: 44, // touch target
+    justifyContent: 'center',
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    borderRadius: radius.pill,
+    backgroundColor: color.surfaceSunk,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  sizeChipOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
+  sizeChipText: { fontFamily: font.medium, fontSize: 14, color: color.ink },
+  sizeChipTextOn: { fontFamily: font.semibold, color: color.onAccent },
+  sizeHint: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 2 },
   conditions: { gap: 8 },
   condRow: {
     flexDirection: 'row',

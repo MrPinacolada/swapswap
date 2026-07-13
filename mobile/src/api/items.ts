@@ -1,4 +1,4 @@
-import type { FeedItem, Item, ItemCondition } from '../types/item';
+import type { FeedItem, HandoffChoice, Item, ItemCondition } from '../types/item';
 import { api, apiForm } from './client';
 
 export interface PhotoFile {
@@ -14,12 +14,16 @@ export function getFeed(opts?: {
   limit?: number;
   group?: string | null; // D-44: filter by type-group (replaces the 41-atomic category filter)
   condition?: ItemCondition | null;
+  sizes?: string[]; // D-52: multi-select size filter (OR-matched)
+  includeWorn?: boolean; // §4: «Показывать и вещи с историей» — pull FAIR items into the deck
 }): Promise<FeedItem[]> {
   const p = new URLSearchParams();
   p.set('limit', String(opts?.limit ?? 20));
   if (opts?.cursor != null) p.set('cursor', String(opts.cursor));
   if (opts?.group != null) p.append('groups', opts.group);
   if (opts?.condition != null) p.append('conditions', opts.condition);
+  for (const s of opts?.sizes ?? []) p.append('sizes', s);
+  if (opts?.includeWorn) p.set('include_worn', 'true');
   return api<FeedItem[]>(`/items/feed?${p.toString()}`);
 }
 
@@ -38,6 +42,7 @@ export interface CreateItemInput {
   district?: string;
   declaredCondition: ItemCondition; // B-05: user-declared, neuro verifies
   conditionNote?: string; // B-05: optional «что стоит знать» (≤80)
+  size?: string; // D-52: optional ItemSize code (server validates vs the category scale)
   photos: PhotoFile[];
   // B-55: optional precise pickup point (both or neither). Stored privately; others see only the
   // obfuscated circle. Backend 422s if the user lacks geo consent or the point is outside their city.
@@ -59,6 +64,7 @@ export function createItem(input: CreateItemInput): Promise<Item> {
   form.append('declared_condition', input.declaredCondition);
   if (input.description) form.append('description', input.description);
   if (input.conditionNote) form.append('condition_note', input.conditionNote);
+  if (input.size) form.append('size', input.size); // D-52
   if (input.district) form.append('district', input.district);
   // B-55: send the pickup pin only when both coords are present (backend requires both-or-neither).
   if (input.pinLat != null && input.pinLon != null) {
@@ -80,6 +86,7 @@ export function resubmitItem(
     description?: string;
     clarifyLabel?: string;
     categoryId?: number; // D-44: category-mismatch recovery
+    size?: string; // D-52: re-declare size on a category-recovery (scale may change)
   },
 ): Promise<Item> {
   const form = new FormData();
@@ -88,6 +95,7 @@ export function resubmitItem(
   if (opts.description != null) form.append('description', opts.description);
   if (opts.clarifyLabel != null) form.append('clarify_label', opts.clarifyLabel);
   if (opts.categoryId != null) form.append('category_id', String(opts.categoryId));
+  if (opts.size != null) form.append('size', opts.size);
   return apiForm<Item>(`/items/${id}/resubmit`, form);
 }
 
@@ -95,4 +103,13 @@ export function resubmitItem(
  * 423-blocks only on DISPUTED. Returns 204 → void. */
 export function deleteItem(id: number): Promise<void> {
   return api<void>(`/items/${id}`, { method: 'DELETE' });
+}
+
+/** D-51 §6 off-ramp: reply to the charity/keep/remove offer on an unclaimed item. 409 if a favorite/
+ * request arrived after the offer (`someone_responded`) or the offer was already handled. */
+export function respondHandoff(id: number, choice: HandoffChoice): Promise<void> {
+  return api<void>(`/items/${id}/handoff`, {
+    method: 'POST',
+    body: JSON.stringify({ choice }),
+  });
 }

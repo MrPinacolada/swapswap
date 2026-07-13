@@ -10,12 +10,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import ItemCondition, ItemStatus
+from app.models.enums import SIZE_SCALE_MEMBERS, ItemCondition, ItemSize, ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.services import analytics
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
+
+
+def validate_size(category: Category, size: ItemSize | None) -> None:
+    """D-52 server-authoritative check. Size is OPTIONAL everywhere (PM/ux: «Не важно» / one-size
+    skip must be a valid end state — forcing it kills upload conversion / supply). So: None is
+    always OK; a size on a scale-less category (bag/accessory) → 422; a size that doesn't belong to
+    category's scale → 422 (the scale-namespaced code can't be smuggled cross-scale)."""
+    if size is None:
+        return
+    if category.size_scale is None:
+        raise AppError("size_not_applicable", "У этой категории нет размера.", 422)
+    if size not in SIZE_SCALE_MEMBERS[category.size_scale]:
+        raise AppError("size_invalid_for_category", "Этот размер не подходит категории.", 422)
 
 
 def _stamp_pending(item: Item) -> None:
@@ -48,6 +61,7 @@ async def create_item(
     description: str | None,
     declared_condition: ItemCondition,
     condition_note: str | None,
+    size: ItemSize | None,
     photos_raw: list[bytes],
     district: str | None,
     lat: float | None,
@@ -59,6 +73,7 @@ async def create_item(
     category = await session.get(Category, category_id)
     if category is None:
         raise AppError("category_not_found", "Категория не найдена.", 422)
+    validate_size(category, size)  # D-52: size must fit the category's scale (or be absent)
 
     keys = await _store_photos(storage, photos_raw, max_dim)
     item = Item(
@@ -70,6 +85,7 @@ async def create_item(
         # B-05: user-declared condition (immutable); moderation sets the effective one + price.
         declared_condition=declared_condition,
         condition_note=condition_note,
+        size=size,  # D-52: user-declared size (validated above)
         district=district or owner.district,
         # B-55: a validated precise pin (geo_pinned) is stored as-is; otherwise coords are the
         # coarse owner-inherited fallback. lat/lon are PRIVATE — never serialized (see model note).
@@ -98,6 +114,7 @@ async def resubmit_item(
     description: str | None = None,
     clarify_label: str | None = None,
     category_id: int | None = None,
+    size: ItemSize | None = None,
 ) -> Item:
     """B-53: photos are now OPTIONAL (the clarify flow fixes TEXT, not photos), and the owner may
     update title/description (validated by the router with the same rules as create). The item is
@@ -127,6 +144,19 @@ async def resubmit_item(
         if category is None:
             raise AppError("category_not_found", "Категория не найдена.", 422)
         item.category_id = category.id
+    # D-52: re-validate size against the (possibly just-changed) category. An explicit size wins;
+    # else keep the current one only if it still fits the new scale, otherwise clear it (a category
+    # recovery can switch scales, e.g. Брюки→Кроссовки, leaving an APPAREL size on a SHOE category).
+    final_category = await session.get(Category, item.category_id)
+    if final_category is not None:
+        if size is not None:
+            validate_size(final_category, size)
+            item.size = size
+        elif item.size is not None and (
+            final_category.size_scale is None
+            or item.size not in SIZE_SCALE_MEMBERS[final_category.size_scale]
+        ):
+            item.size = None
     if photos_raw:
         item.photos = await _store_photos(storage, photos_raw, max_dim)
     if title is not None:

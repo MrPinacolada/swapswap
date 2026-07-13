@@ -15,9 +15,12 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.enums import ItemCondition, ItemStatus, PointsTxType
+from app.models.deal import Deal
+from app.models.enums import DealStatus, ItemCondition, ItemStatus, PointsTxType
+from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction
+from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.services import deal_service, favorite_service, feed_ranking, swipe_service
 from app.services.feed_ranking import compute_feed_score, freshness_seed
@@ -120,6 +123,39 @@ def test_presentation_quality_lifts_and_clamps() -> None:
     assert over == pytest.approx(good_pq)
 
 
+# ── §7 exploration: pure mix_explore ────────────────────────────────────────────────────────
+
+
+def test_mix_explore_blends_and_keeps_ranked_tail() -> None:
+    ranked = [f"r{i}" for i in range(20)]
+    explore = ["e0", "e1", "e2"]
+    out = feed_ranking.mix_explore(ranked, explore, 20)
+    assert len(out) == 20
+    assert set(explore) <= set(out)  # every explore row blended in
+    assert out[-1].startswith("r")  # last slot is a ranked row → next cursor stays valid
+    assert len(set(out)) == 20  # no duplicates
+
+
+def test_mix_explore_noop_on_empty_or_tiny() -> None:
+    ranked = ["r0", "r1", "r2"]
+    assert feed_ranking.mix_explore(ranked, [], 20) == ranked  # nothing to explore
+    assert feed_ranking.mix_explore(["r0"], ["e0"], 20) == ["r0"]  # <2 ranked → no blend
+
+
+def test_personalize_reranks_body_keeps_tail() -> None:
+    # rows as (name, feed_score, group); affinity boosts TOPS so it overtakes a higher-score row.
+    rows = [("a", 55.0, "BOTTOMS"), ("b", 50.0, "TOPS"), ("c", 10.0, "BOTTOMS")]
+    aff = {"TOPS": 1.0}
+    out = feed_ranking.personalize(rows, lambda r: r[1] + 12.0 * aff.get(r[2], 0.0))
+    assert out[-1] == ("c", 10.0, "BOTTOMS")  # cursor tail untouched
+    assert [r[0] for r in out] == ["b", "a", "c"]  # b (50+12=62) floats above a (55)
+
+
+def test_personalize_noop_when_tiny() -> None:
+    rows = [("a", 10.0, "X"), ("b", 5.0, "Y")]
+    assert feed_ranking.personalize(rows, lambda r: r[1]) == rows  # <3 rows → unchanged
+
+
 # ── DB helpers ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -196,6 +232,41 @@ async def test_favorite_counter_idempotent(sm: async_sessionmaker[AsyncSession])
         await favorite_service.remove_favorite(s, user_id=viewer, item_id=item_id)  # absent → no-op
     async with sm() as s:
         assert (await s.get(Item, item_id)).favorite_count == 0  # floored, never negative
+
+
+async def test_first_favorite_signals_owner(sm: async_sessionmaker[AsyncSession]) -> None:
+    """§7: the item's FIRST favorite returns the owner id (→ «присматривается» WS); a later favorite
+    on an already-noticed item returns None (the signal is one-shot, never a repeat)."""
+    owner = await _user(sm, "+79995000500")
+    u1 = await _user(sm, "+79995000501")
+    u2 = await _user(sm, "+79995000502")
+    cid = await _category(sm)
+    item = await _active_item(sm, owner=owner, cid=cid)
+
+    async with sm() as s, s.begin():
+        first = await favorite_service.add_favorite(s, user_id=u1, item_id=item)
+    assert first == owner  # first interest → notify the owner
+    async with sm() as s, s.begin():
+        second = await favorite_service.add_favorite(s, user_id=u2, item_id=item)
+    assert second is None  # already noticed → no repeat
+
+
+async def test_favorite_after_a_request_is_not_first_interest(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """§7: a request already fires deal:requested, so a favorite landing on an item that already has
+    a request is NOT a first interest — no duplicate «присматривается»."""
+    owner = await _user(sm, "+79995000510")
+    u1 = await _user(sm, "+79995000511")
+    cid = await _category(sm)
+    item = await _active_item(sm, owner=owner, cid=cid)
+    async with sm() as s, s.begin():
+        it = await s.get(Item, item)
+        assert it is not None
+        it.request_count = 1  # a request already notified the owner
+    async with sm() as s, s.begin():
+        r = await favorite_service.add_favorite(s, user_id=u1, item_id=item)
+    assert r is None
 
 
 async def test_self_favorite_blocked(sm: async_sessionmaker[AsyncSession]) -> None:
@@ -315,6 +386,111 @@ async def test_impressions_buffer_flush(sm: async_sessionmaker[AsyncSession]) ->
     await r.aclose()
 
 
+async def _set_signals(
+    sm: async_sessionmaker[AsyncSession], item_id: int, *, impressions: int, left_count: int
+) -> None:
+    async with sm() as s, s.begin():
+        it = await s.get(Item, item_id)
+        assert it is not None
+        it.impressions = impressions
+        it.left_count = left_count
+
+
+async def test_autohide_crowd_rejected(sm: async_sessionmaker[AsyncSession]) -> None:
+    """§5: auto-hide flips only items that clear ALL three gates — impressions ≥ 20, Wilson-LB of
+    the left-rate ≥ 0.60, unique left-swipers ≥ 8 — to NEEDS_REVIEW. The other two stay ACTIVE."""
+    owner = await _user(sm, "+79995000200")
+    cid = await _category(sm)
+    hide = await _active_item(sm, owner=owner, cid=cid)  # 24/30 → WLB≈0.64 → hidden
+    keep_lowrate = await _active_item(sm, owner=owner, cid=cid)  # 15/20 → WLB≈0.53 → kept
+    keep_fewimpr = await _active_item(sm, owner=owner, cid=cid)  # 4/5 high rate but <20 impr → kept
+    await _set_signals(sm, hide, impressions=30, left_count=24)
+    await _set_signals(sm, keep_lowrate, impressions=20, left_count=15)
+    await _set_signals(sm, keep_fewimpr, impressions=5, left_count=4)
+
+    async with sm() as s, s.begin():
+        n = await feed_worker.autohide_rejected(s)
+    assert n == 1
+    async with sm() as s:
+        assert (await s.get(Item, hide)).status == ItemStatus.NEEDS_REVIEW  # out of the deck
+        assert (await s.get(Item, keep_lowrate)).status == ItemStatus.ACTIVE  # WLB below threshold
+        assert (await s.get(Item, keep_fewimpr)).status == ItemStatus.ACTIVE  # impressions gate
+
+
+# ── §8 counter healing + §5 young-account dampener ──────────────────────────────────────────────
+
+
+async def test_heal_recomputes_counters_from_source(sm: async_sessionmaker[AsyncSession]) -> None:
+    """§8: the nightly heal recomputes favorite/left/request counters from the source tables, so
+    any drift in the fast-path increments is corrected (bounded to a day)."""
+    owner = await _user(sm, "+79995000300")
+    viewer = await _user(sm, "+79995000301")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, owner=owner, cid=cid)
+    async with sm() as s, s.begin():
+        s.add(SwipeLeft(user_id=viewer, item_id=item_id))  # 1 real left-swipe
+        s.add(
+            Deal(item_id=item_id, giver_id=owner, receiver_id=viewer, status=DealStatus.REQUESTED)
+        )
+        it = await s.get(Item, item_id)
+        assert it is not None
+        it.left_count = it.request_count = it.favorite_count = 50  # inject drift
+
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    async with sm() as s:
+        it = await s.get(Item, item_id)
+        assert it is not None
+        assert it.left_count == 1  # from swipe_lefts
+        assert it.request_count == 1  # from deals
+        assert it.favorite_count == 0  # no favorites → 0
+
+
+async def test_heal_young_favorite_dampener(sm: async_sessionmaker[AsyncSession]) -> None:
+    """§5: a favorite from a young (< cutoff) OR never-completed-a-deal account counts ½ (fake-farm
+    guard); an aged account or one with an accepted deal counts full. Recomputed in the §8 heal."""
+    owner = await _user(sm, "+79995000310")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, owner=owner, cid=cid)
+    host = await _active_item(sm, owner=owner, cid=cid)  # host for the "accepted deal" trust path
+    uids: list[int] = []
+    async with sm() as s, s.begin():
+        for i in range(4):  # 4 fresh, no deal → all young → ×0.5
+            u = User(phone=f"+7999541{i:04d}", district="Москва", city="Москва")
+            s.add(u)
+            await s.flush()
+            uids.append(u.id)
+            s.add(Favorite(user_id=u.id, item_id=item_id))
+
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    async with sm() as s:
+        it = await s.get(Item, item_id)
+        assert it is not None and it.favorite_count == 2  # 4 × 0.5 = 2.0 (dampened, not 4)
+
+    # Backdate 2 accounts past the young window (full weight) + give a 3rd an accepted deal (trust).
+    async with sm() as s, s.begin():
+        for uid in uids[:2]:
+            u = await s.get(User, uid)
+            assert u is not None
+            u.created_at = datetime.now(UTC) - timedelta(days=10)
+        s.add(
+            Deal(
+                item_id=host,
+                giver_id=owner,
+                receiver_id=uids[2],
+                status=DealStatus.AGREED,
+                accepted_at=datetime.now(UTC),
+            )
+        )
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    async with sm() as s:
+        it = await s.get(Item, item_id)
+        # 2 aged (×1.0) + 1 accepted-deal (×1.0) + 1 still-young (×0.5) = 3.5 → round 4
+        assert it is not None and it.favorite_count == 4
+
+
 # ── Ranked read-path (behind the flag) ──────────────────────────────────────────────────────
 
 
@@ -348,6 +524,56 @@ async def test_feed_ranked_keyset_cursor(
     # cursor = last item's id (contract unchanged); server resolves its score for the keyset.
     page2 = await api.get(f"/items/feed?limit=2&cursor={b}", headers=_auth(viewer))
     assert [it["id"] for it in page2.json()] == [c]
+
+
+async def test_feed_explore_surfaces_low_impression_item(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§7: a low-impression item that ranks below the page cut is still pulled onto page 1 by the
+    ε-greedy explore query — while the last slot stays the top-ranked item (cursor-safe)."""
+    monkeypatch.setattr(get_settings(), "feed_explore_epsilon", 0.5)  # limit 2 → 1 explore slot
+    owner = await _user(sm, "+79995000400")
+    viewer = await _user(sm, "+79995000401")
+    cid = await _category(sm)
+    hi1 = await _active_item(sm, owner=owner, cid=cid, feed_score=90.0)
+    hi2 = await _active_item(sm, owner=owner, cid=cid, feed_score=80.0)
+    explore = await _active_item(sm, owner=owner, cid=cid, feed_score=5.0)  # low score, 0 impr
+    await _set_signals(sm, hi1, impressions=10, left_count=0)  # impr ≥ ceiling → not explore-able
+    await _set_signals(sm, hi2, impressions=10, left_count=0)
+
+    r = await api.get("/items/feed?limit=2", headers=_auth(viewer))
+    ids = [it["id"] for it in r.json()]
+    assert explore in ids  # low-impression item surfaced by exploration
+    assert ids[-1] == hi1  # top-ranked stays the tail → next cursor is a valid keyset position
+    assert len(ids) == 2
+
+
+async def test_feed_personalizes_by_group_affinity(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Slой 4: a viewer who engages with TOPS sees a TOPS card float ABOVE a higher-feed_score
+    BOTTOMS card WITHIN the page — while the last item stays the feed_score-min (valid cursor)."""
+    owner = await _user(sm, "+79995000600")
+    viewer = await _user(sm, "+79995000601")
+    async with sm() as s, s.begin():
+        tops = Category(key="TOPS_TSHIRTS", name="Топы", base_price_points=6, group_key="TOPS")
+        bottoms = Category(key="BOTTOMS", name="Низ", base_price_points=6, group_key="BOTTOMS")
+        s.add_all([tops, bottoms])
+        await s.flush()
+        tops_id, bottoms_id = tops.id, bottoms.id
+    bottoms_a = await _active_item(sm, owner=owner, cid=bottoms_id, feed_score=55.0)
+    tops_b = await _active_item(sm, owner=owner, cid=tops_id, feed_score=50.0)
+    bottoms_c = await _active_item(sm, owner=owner, cid=bottoms_id, feed_score=10.0)  # cursor tail
+    # Build the viewer's TOPS affinity via a favorite on a FAR-district TOPS item (not in the feed).
+    tops_far = await _active_item(
+        sm, owner=owner, cid=tops_id, district="Казань-Вахитовский", feed_score=1.0
+    )
+    async with sm() as s, s.begin():
+        s.add(Favorite(user_id=viewer, item_id=tops_far))
+
+    r = await api.get("/items/feed", headers=_auth(viewer))
+    ids = [it["id"] for it in r.json()]
+    assert ids == [tops_b, bottoms_a, bottoms_c]  # TOPS lifted over the pricier BOTTOMS; tail held
 
 
 async def test_feed_chronological_when_flag_off(

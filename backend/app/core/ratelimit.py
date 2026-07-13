@@ -165,3 +165,35 @@ async def enforce_upload_quota(redis: Redis, settings: Settings, *, user_id: int
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
     await pipe.execute()
+
+
+# --- Report cost-guard (§6, security-gate M2) -----------------------------------------------
+# A report can fan out into a PAID vision re-check (remoderate_item → provider.moderate). Without
+# a cap, a couple of accounts could script /report across the whole catalog and amplify into
+# catalog-sized weekly LLM spend. Same per-user UTC-day-bucket pattern as upload/try-on.
+
+
+class ReportQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="report_quota_exceeded",
+            message="На сегодня жалоб достаточно. Продолжишь завтра.",
+            status_code=429,
+        )
+
+
+def _report_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"report:quota:{user_id}:{day}"
+
+
+async def enforce_report_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """Check-and-count one report against today's budget (counted only when admitted)."""
+    key = _report_quota_key(user_id)
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.report_max_per_user_per_day:
+        raise ReportQuotaExceeded()
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()

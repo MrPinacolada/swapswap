@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { pointsLabel } from '../../lib/format';
-import { conditionLabel, defectLabel, distanceLabel } from '../../lib/itemText';
+import { conditionLabel, defectLabel, distanceLabel, sizeBadge } from '../../lib/itemText';
 import { canTryOnGroup } from '../../lib/tryon';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -85,6 +85,11 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
           {item.title}
         </Text>
         <View style={styles.row}>
+          {item.size ? (
+            <View style={styles.chip}>
+              <Text style={styles.chipText}>{sizeBadge(item.size)}</Text>
+            </View>
+          ) : null}
           {item.condition ? (
             <View style={styles.chip}>
               <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>

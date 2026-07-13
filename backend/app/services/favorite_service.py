@@ -46,12 +46,17 @@ class FavoriteItemView:
     state: str  # available | pending | reserved | gone | mine
 
 
-async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:
+async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> int | None:
     """Add to favorites. Idempotent (unique user+item) — re-adding is a no-op. VISIBILITY-GATED
     (IDOR fix): only an item the user can ALREADY see may be favorited — ACTIVE (feed-public), their
     own, or one they're a live-deal party to (receiver re-favouriting after requesting). Otherwise
     sequential BigInteger ids could be enumerated to `POST /favorites/{id}` a stranger's PENDING/
-    REJECTED/cross-city item and read its content + pickup circle via GET /favorites."""
+    REJECTED/cross-city item and read its content + pickup circle via GET /favorites.
+
+    §7 newcomer signal: returns the OWNER id when this is the item's FIRST sign of interest (a real
+    insert while it had zero favorites AND zero requests) so the router can send the gentle
+    «кто-то присматривается» — otherwise None. A request already fires deal:requested, so we only
+    break the silence on the (previously unnotified) first favorite."""
     item = await session.get(Item, item_id)
     if item is None:
         raise AppError("not_found", "Вещь не найдена.", 404)
@@ -76,11 +81,15 @@ async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> 
         .on_conflict_do_nothing(constraint="uq_favorite_user_item")
         .returning(Favorite.id)
     )
+    # First interest iff a real insert AND the item had NO prior interest (item was loaded before
+    # the insert, so its counters are pre-insert values). Drives the §7 «присматривается» signal.
+    first_interest = inserted is not None and item.favorite_count == 0 and item.request_count == 0
     if inserted is not None:
         await session.execute(
             update(Item).where(Item.id == item_id).values(favorite_count=Item.favorite_count + 1)
         )
     analytics.emit(session, "swipe_right", item_id=item_id)
+    return item.owner_id if first_interest else None
 
 
 async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:

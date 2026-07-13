@@ -18,7 +18,7 @@ from app.core.redis import redis as _redis
 from app.core.security import decode_token
 from app.models.user import User
 from app.services.storage import StorageProvider, make_storage
-from app.workers.enqueue import enqueue_moderation
+from app.workers.enqueue import enqueue_moderation, enqueue_remoderation
 
 _storage: StorageProvider = make_storage(get_settings())
 ModerationEnqueuer = Callable[[int], Awaitable[None]]
@@ -79,6 +79,10 @@ def get_moderation_enqueuer() -> ModerationEnqueuer:
     return enqueue_moderation
 
 
+def get_remoderation_enqueuer() -> ModerationEnqueuer:
+    return enqueue_remoderation
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
@@ -87,3 +91,4 @@ SessionmakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_sessio
 RedisDep = Annotated[Redis, Depends(get_redis)]
 StorageDep = Annotated[StorageProvider, Depends(get_storage)]
 EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]
+RemoderateDep = Annotated[ModerationEnqueuer, Depends(get_remoderation_enqueuer)]

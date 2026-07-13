@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import enum
 from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from app.models.enums import ItemCondition, ItemStatus, ItemType
+from app.models.enums import ItemCondition, ItemSize, ItemStatus, ItemType
 from app.services.moderation import RejectionReason
+
+
+class HandoffChoice(enum.StrEnum):
+    """§6 off-ramp owner reply. keep = leave it up; remove = withdraw (D-23 cascade);
+    charity = record the «benefit intent» (no real transfer yet — D-51)."""
+
+    keep = "keep"
+    remove = "remove"
+    charity = "charity"
+
+
+class HandoffResponse(BaseModel):
+    choice: HandoffChoice
 
 
 class ItemRead(BaseModel):
@@ -26,6 +40,7 @@ class ItemRead(BaseModel):
     # B-05: neuro defect tags + optional user note (shown to the receiver, descriptive only).
     defect_flags: list[str] | None = None
     condition_note: str | None = None
+    size: ItemSize | None = None  # D-52: user-declared size (null = one-size/skipped)
     status: ItemStatus
     rejected_reason: str | None
     # B-53: machine-readable reject reason (RejectionReason value) — the card branches on it.
@@ -45,6 +60,10 @@ class ItemRead(BaseModel):
     approx_radius_m: int | None = None
     district: str | None
     created_at: datetime
+    # §6 off-ramp (D-51): a live, unanswered charity/keep/remove offer on this item → the MyItems
+    # card renders the prompt. Surfaced on the item itself so the card works even if the WS push was
+    # missed (BA: MyItems must reflect needs_handoff independently of delivery).
+    needs_handoff: bool = False
 
 
 class FeedItemRead(BaseModel):
@@ -55,6 +74,7 @@ class FeedItemRead(BaseModel):
     photos: list[str]  # all presigned URLs (B-14: card does tap-nav across them)
     price_points: int
     condition: ItemCondition | None
+    size: ItemSize | None = None  # D-52: shown as a badge on the swipe card (usually the #1 factor)
     # B-05: defect tags + note help the receiver decide before a personal pickup (UX-4).
     defect_flags: list[str] = []
     condition_note: str | None = None

@@ -9,6 +9,13 @@ export const conditionLabel: Record<ItemCondition, string> = {
   FAIR: 'с историей',
 };
 
+/** D-52: a compact size badge for a card, derived from the namespaced code (no catalog lookup):
+ * APPAREL_44/SHOE_40/KIDS_S_22 → «р. 44»; KIDS_H_92 → «92 см» (height, self-describing). */
+export function sizeBadge(code: string): string {
+  const num = code.split('_').pop() ?? code;
+  return code.startsWith('KIDS_H_') ? `${num} см` : `р. ${num}`;
+}
+
 /** B-05: the upload-screen condition picker — title + always-visible criterion (UX-1). */
 export const conditionOptions: readonly { value: ItemCondition; title: string; hint: string }[] = [
   { value: 'NEW', title: 'Новое', hint: 'Не надевали, с бирками или без' },
@@ -50,6 +57,9 @@ export function statusChip(status: ItemStatus): ChipStyle {
       return { label: 'Зарезервирована', bg: color.surfaceSunk, fg: color.ink };
     case 'HANDED_OVER':
       return { label: 'Отдана', bg: color.surfaceSunk, fg: color.muted };
+    case 'CHARITY_PENDING':
+      // D-51 §6: owner earmarked it for charity. State label, not a claim of completed transfer.
+      return { label: 'В благотворительность', bg: color.giveTint, fg: color.giveDeep };
     case 'REJECTED':
       return { label: 'Не прошла проверку', bg: color.surfaceSunk, fg: color.ink };
     default:

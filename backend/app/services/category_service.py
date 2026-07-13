@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.category import Category
+from app.models.enums import SIZE_SCALE_MEMBERS, ItemSize, SizeScale
 
 # Type-groups, in picker order. `key` is the group slug the moderator classifies to (mismatch is
 # compared at THIS level, not the atomic one); `name` is the RU section header in the picker.
@@ -28,70 +29,104 @@ CATEGORY_GROUPS: list[dict[str, str]] = [
     {"key": "KIDS", "name": "Детское"},
 ]
 
-# Atomic categories per group: (atomic key, RU name, base_price_points on the ×3 grid).
+# Atomic categories per group: (atomic key, RU name, base_price_points ×3, size_scale | None).
 # Names use concrete garment nouns (ux gate: «Верх»/«Верхняя одежда» were confusable homonyms).
-_ATOMICS: dict[str, list[tuple[str, str, int]]] = {
+# size_scale (D-52) hangs off the atomic (kids clothing→рост, kids footwear→shoe — same group,
+# different scale). None = no size axis (bags/accessories/socks/домашняя обувь — one-size).
+_A = SizeScale.APPAREL
+_S = SizeScale.SHOE
+_KH = SizeScale.KIDS_HEIGHT
+_KS = SizeScale.KIDS_SHOE
+_ATOMICS: dict[str, list[tuple[str, str, int, SizeScale | None]]] = {
     "TOPS": [
-        ("TOPS_TSHIRTS", "Футболки и майки", 6),
-        ("TOPS_SHIRTS", "Рубашки и блузки", 6),
-        ("TOPS_SWEATERS", "Свитеры и кофты", 6),
-        ("TOPS_HOODIES", "Худи и свитшоты", 6),
-        ("TOPS_TOPS", "Топы", 6),
+        ("TOPS_TSHIRTS", "Футболки и майки", 6, _A),
+        ("TOPS_SHIRTS", "Рубашки и блузки", 6, _A),
+        ("TOPS_SWEATERS", "Свитеры и кофты", 6, _A),
+        ("TOPS_HOODIES", "Худи и свитшоты", 6, _A),
+        ("TOPS_TOPS", "Топы", 6, _A),
     ],
     "BOTTOMS": [
-        ("BOTTOMS_JEANS", "Джинсы", 6),
-        ("BOTTOMS_PANTS", "Брюки", 6),
-        ("BOTTOMS_SKIRTS", "Юбки", 6),
-        ("BOTTOMS_SHORTS", "Шорты", 6),
-        ("BOTTOMS_LEGGINGS", "Легинсы", 6),
+        ("BOTTOMS_JEANS", "Джинсы", 6, _A),
+        ("BOTTOMS_PANTS", "Брюки", 6, _A),
+        ("BOTTOMS_SKIRTS", "Юбки", 6, _A),
+        ("BOTTOMS_SHORTS", "Шорты", 6, _A),
+        ("BOTTOMS_LEGGINGS", "Легинсы", 6, _A),
     ],
     "DRESSES": [
-        ("DRESSES_DRESSES", "Платья", 9),
-        ("DRESSES_JUMPSUITS", "Комбинезоны", 9),
-        ("DRESSES_SUNDRESSES", "Сарафаны", 9),
+        ("DRESSES_DRESSES", "Платья", 9, _A),
+        ("DRESSES_JUMPSUITS", "Комбинезоны", 9, _A),
+        ("DRESSES_SUNDRESSES", "Сарафаны", 9, _A),
     ],
     "OUTERWEAR": [
-        ("OUTERWEAR_JACKETS", "Куртки", 12),
-        ("OUTERWEAR_COATS", "Пальто", 12),
-        ("OUTERWEAR_PUFFERS", "Пуховики и парки", 12),
-        ("OUTERWEAR_RAINCOATS", "Плащи и ветровки", 12),
-        ("OUTERWEAR_VESTS", "Жилеты", 9),
+        ("OUTERWEAR_JACKETS", "Куртки", 12, _A),
+        ("OUTERWEAR_COATS", "Пальто", 12, _A),
+        ("OUTERWEAR_PUFFERS", "Пуховики и парки", 12, _A),
+        ("OUTERWEAR_RAINCOATS", "Плащи и ветровки", 12, _A),
+        ("OUTERWEAR_VESTS", "Жилеты", 9, _A),
     ],
     "FOOTWEAR": [
-        ("FOOTWEAR_SNEAKERS", "Кроссовки и кеды", 9),
-        ("FOOTWEAR_BOOTS", "Ботинки и сапоги", 9),
-        ("FOOTWEAR_SHOES", "Туфли", 9),
-        ("FOOTWEAR_SANDALS", "Босоножки", 9),
-        ("FOOTWEAR_HOME", "Домашняя обувь", 3),
+        ("FOOTWEAR_SNEAKERS", "Кроссовки и кеды", 9, _S),
+        ("FOOTWEAR_BOOTS", "Ботинки и сапоги", 9, _S),
+        ("FOOTWEAR_SHOES", "Туфли", 9, _S),
+        ("FOOTWEAR_SANDALS", "Босоножки", 9, _S),
+        ("FOOTWEAR_HOME", "Домашняя обувь", 3, None),  # тапочки обычно one-size (BA call)
     ],
     "BAGS": [
-        ("BAGS_BAGS", "Сумки", 9),
-        ("BAGS_BACKPACKS", "Рюкзаки", 9),
-        ("BAGS_CLUTCHES", "Клатчи и кошельки", 6),
+        ("BAGS_BAGS", "Сумки", 9, None),
+        ("BAGS_BACKPACKS", "Рюкзаки", 9, None),
+        ("BAGS_CLUTCHES", "Клатчи и кошельки", 6, None),
     ],
     "ACCESSORIES": [
-        ("ACC_HATS", "Шапки", 3),
-        ("ACC_SCARVES", "Шарфы и платки", 3),
-        ("ACC_GLOVES", "Перчатки", 3),
-        ("ACC_BELTS", "Ремни", 3),
-        ("ACC_GLASSES", "Очки", 3),
-        ("ACC_JEWELRY", "Украшения", 3),
+        ("ACC_HATS", "Шапки", 3, None),
+        ("ACC_SCARVES", "Шарфы и платки", 3, None),
+        ("ACC_GLOVES", "Перчатки", 3, None),
+        ("ACC_BELTS", "Ремни", 3, None),
+        ("ACC_GLASSES", "Очки", 3, None),
+        ("ACC_JEWELRY", "Украшения", 3, None),
     ],
     "UNDERWEAR_HOME": [
-        ("UNDER_UNDERWEAR", "Бельё", 3),
-        ("UNDER_SLEEPWEAR", "Пижамы и халаты", 3),
-        ("UNDER_SOCKS", "Носки и колготки", 3),
+        ("UNDER_UNDERWEAR", "Бельё", 3, _A),
+        ("UNDER_SLEEPWEAR", "Пижамы и халаты", 3, _A),
+        ("UNDER_SOCKS", "Носки и колготки", 3, None),  # one-size / нестандарт (BA call)
     ],
     "SWIMWEAR": [
-        ("SWIM_SWIMSUITS", "Купальники", 6),
-        ("SWIM_BEACHWEAR", "Пляжная одежда", 6),
+        ("SWIM_SWIMSUITS", "Купальники", 6, _A),
+        ("SWIM_BEACHWEAR", "Пляжная одежда", 6, _A),
     ],
     "KIDS": [
-        ("KIDS_CLOTHING", "Детская одежда", 6),
-        ("KIDS_OUTERWEAR", "Детская верхняя одежда", 6),
-        ("KIDS_FOOTWEAR", "Детская обувь", 6),
-        ("KIDS_ACCESSORIES", "Детские аксессуары", 3),
+        ("KIDS_CLOTHING", "Детская одежда", 6, _KH),
+        ("KIDS_OUTERWEAR", "Детская верхняя одежда", 6, _KH),
+        ("KIDS_FOOTWEAR", "Детская обувь", 6, _KS),
+        ("KIDS_ACCESSORIES", "Детские аксессуары", 3, None),
     ],
+}
+
+# D-52: RU display labels for size chips (mobile does NOT hardcode these — served via
+# GET /categories). APPAREL leads with the RU number + letter suffix (ux gate: number-first); shoes/
+# kids-shoe = plain number; kids height = «N см». Order follows SIZE_SCALE_MEMBERS (ascending).
+_APPAREL_LETTER: dict[str, str] = {
+    "40": "XXS", "42": "XS", "44": "S", "46": "M", "48": "L",
+    "50": "XL", "52": "XXL", "54": "3XL", "56": "4XL",
+}
+
+
+def _size_num(size: ItemSize) -> str:
+    return size.value.rsplit("_", 1)[1]  # "APPAREL_44" → "44"
+
+
+def _size_label(scale: SizeScale, size: ItemSize) -> str:
+    num = _size_num(size)
+    if scale is SizeScale.APPAREL:
+        return f"{num} / {_APPAREL_LETTER[num]}"
+    if scale is SizeScale.KIDS_HEIGHT:
+        return f"{num} см"
+    return num  # SHOE / KIDS_SHOE — plain RU number
+
+
+# {scale: [(code, label)]} — the picker/filter chip source of truth (mirrored to mobile).
+SIZE_SCALE_OPTIONS: dict[SizeScale, list[tuple[str, str]]] = {
+    scale: [(s.value, _size_label(scale, s)) for s in members]
+    for scale, members in SIZE_SCALE_MEMBERS.items()
 }
 
 
@@ -100,7 +135,7 @@ def _build_seed() -> list[dict[str, object]]:
     seed: list[dict[str, object]] = []
     order = 0
     for group in CATEGORY_GROUPS:
-        for key, name, base in _ATOMICS[group["key"]]:
+        for key, name, base, size_scale in _ATOMICS[group["key"]]:
             seed.append(
                 {
                     "key": key,
@@ -108,6 +143,7 @@ def _build_seed() -> list[dict[str, object]]:
                     "group_key": group["key"],
                     "base_price_points": base,
                     "sort_order": order,
+                    "size_scale": size_scale,
                 }
             )
             order += 1
@@ -140,6 +176,7 @@ async def seed_categories(session: AsyncSession) -> int:
             "base_price_points": stmt.excluded.base_price_points,
             "group_key": stmt.excluded.group_key,
             "sort_order": stmt.excluded.sort_order,
+            "size_scale": stmt.excluded.size_scale,
         },
     )
     await session.execute(stmt)

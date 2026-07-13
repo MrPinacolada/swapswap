@@ -26,7 +26,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
-from app.models.enums import ItemCondition, ItemStatus, ItemType
+from app.models.enums import ItemCondition, ItemSize, ItemStatus, ItemType
 
 
 class Item(Base, IdCreatedMixin):
@@ -55,6 +55,9 @@ class Item(Base, IdCreatedMixin):
     # B-05: neuro-detected defect tags (stains/pilling/...), a descriptive axis (NOT a price input).
     defect_flags: Mapped[list[str] | None] = mapped_column(ARRAY(String))
     price_points: Mapped[int | None] = mapped_column(Integer)
+    # D-52: user-declared size (scale-namespaced, e.g. APPAREL_44), NULL for one-size categories or
+    # when skipped. Purely descriptive/filterable — never neuro-inferred, does NOT touch price.
+    size: Mapped[ItemSize | None] = mapped_column(Enum(ItemSize, name="item_size"))
     photos: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False)
     title: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
@@ -87,6 +90,21 @@ class Item(Base, IdCreatedMixin):
         Boolean, default=False, server_default="false", nullable=False
     )
     moderation_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # §6 off-ramp (D-51, feed-algorithm.md §6). Durable (NOT Valkey) so the days-long human decision
+    # survives restarts. `needs_handoff` = a live, unanswered offer (single idempotency gate — the
+    # worker only flags rows where it's still false). `handoff_offered_at` anchors the re-offer
+    # cooldown; `handoff_offer_count` caps re-asking (never a verdict-by-attrition); `handoff_offer_
+    # version` records WHICH copy the owner saw at tap-time (legal: prove informed intent).
+    # `charity_intent_at` is the recorded «benefit intent» the future partner epic will query.
+    needs_handoff: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    handoff_offered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handoff_offer_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    handoff_offer_version: Mapped[str | None] = mapped_column(String(16))
+    charity_intent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Feed ranking Layer 2 (§3 C): 0..1 photo-presentation quality from the neuro pass — how well
     # the best shot showcases the item to a swiper (frame/focus/light/background), NOT the item's
     # condition (orthogonal axis). NULL until a Layer-2 vision pass sets it (old items → 0 term).

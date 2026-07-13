@@ -5,20 +5,31 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Response
 
-from app.api.deps import CurrentUser, SessionDep, StorageDep
+from app.api.deps import CurrentUser, RedisDep, SessionDep, StorageDep
 from app.core.config import get_settings
 from app.schemas.favorite import FavoriteItemRead
 from app.services import favorite_service
 from app.services.geo import distance_bucket, obfuscate_point
+from app.ws.manager import manager
 
 router = APIRouter(prefix="/favorites", tags=["favorites"])
 _settings = get_settings()
 
+_WATCHED_GUARD_TTL = 604_800  # 7d: «присматривается» fires once per item (the liquidity window)
+
 
 @router.post("/{item_id}", status_code=204, response_class=Response)
-async def add_favorite(item_id: int, user: CurrentUser, session: SessionDep) -> Response:
-    await favorite_service.add_favorite(session, user_id=user.id, item_id=item_id)
+async def add_favorite(
+    item_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    owner_id = await favorite_service.add_favorite(session, user_id=user.id, item_id=item_id)
     await session.commit()
+    # §7: on the item's FIRST interest, break the «выложила и молчок» silence with a gentle one-shot
+    # nudge to the owner. Valkey nx-guard → «разовый» (never a stuck-looking counter).
+    if owner_id is not None:
+        fired = await redis.set(f"watched:{item_id}", "1", ex=_WATCHED_GUARD_TTL, nx=True)
+        if fired:
+            await manager.send_to_user(owner_id, {"type": "item:watched", "item_id": item_id})
     return Response(status_code=204)
 
 

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import (
 from app.api.deps import (
     get_moderation_enqueuer,
     get_redis,
+    get_remoderation_enqueuer,
     get_session_factory,
     get_storage,
 )
@@ -70,7 +71,9 @@ def _clear_rate_limits() -> None:
     # rl:* rate-limit · reminder:* Sprint-6 dedup (D-26 M-1) · sms:* SMS cooldown/daily-count
     # (the consent happy-path test drives the real /auth/request-code path — clear so a fast
     # local re-run doesn't trip the 60s cooldown / 3-per-day cap).
-    for pattern in ("rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*", "feed:impressions:*"):
+    for pattern in (
+        "rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*", "feed:*", "report:*", "watched:*"
+    ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)
     client.close()
@@ -86,13 +89,19 @@ def enqueued() -> list[int]:
     return []
 
 
+@pytest.fixture
+def remoderated() -> list[int]:
+    return []
+
+
 @pytest_asyncio.fixture
 async def api(
     sm: async_sessionmaker[AsyncSession],
     mem_storage: MemoryStorageProvider,
     enqueued: list[int],
+    remoderated: list[int],
 ) -> AsyncIterator[httpx.AsyncClient]:
-    """ASGI client with DB session, storage (memory) and the moderation enqueuer overridden."""
+    """ASGI client with DB session, storage (memory) and the moderation enqueuers overridden."""
 
     async def _session() -> AsyncIterator[AsyncSession]:
         async with sm() as session:
@@ -100,6 +109,9 @@ async def api(
 
     async def _enqueue(item_id: int) -> None:
         enqueued.append(item_id)
+
+    async def _remoderate(item_id: int) -> None:
+        remoderated.append(item_id)
 
     # Fresh Valkey client bound to THIS test's event loop (the global async singleton can't be
     # reused across pytest-asyncio's per-test loops → "Event loop is closed").
@@ -110,6 +122,7 @@ async def api(
     app.dependency_overrides[get_redis] = lambda: test_redis
     app.dependency_overrides[get_storage] = lambda: mem_storage
     app.dependency_overrides[get_moderation_enqueuer] = lambda: _enqueue
+    app.dependency_overrides[get_remoderation_enqueuer] = lambda: _remoderate
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client

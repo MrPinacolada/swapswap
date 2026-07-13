@@ -11,12 +11,58 @@ parameter lives in Settings; there is no magic number here.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import datetime
 
 from app.core.config import Settings
 from app.models.enums import ItemCondition
 
 _Z = 1.96  # 95% Wilson lower bound
+
+
+def personalize[T](rows: list[T], weight_of: Callable[[T], float]) -> list[T]:
+    """Slой 4 (§3 per-viewer): re-rank a fetched page so items in the viewer's affine groups float
+    up, WITHOUT touching page membership. INVARIANT (by construction): the LAST row is left in place
+    — it's the raw-fetch tail (feed_score-min) / mix_explore's ranked tail, i.e. the valid keyset
+    cursor. Only rows[:-1] are reordered (by `weight_of` desc), so the next cursor stays correct and
+    personalization can't drop or duplicate items across pages. No-op below 3 rows."""
+    if len(rows) < 3:
+        return rows
+    body = sorted(rows[:-1], key=weight_of, reverse=True)
+    return [*body, rows[-1]]
+
+
+def mix_explore[T](ranked: list[T], explore: list[T], limit: int) -> list[T]:
+    """§7 ε-greedy: blend low-impression `explore` rows into the ranked page for discovery (page-1
+    only, caller-enforced). Interleaves at even spacing. INVARIANT (by construction): the LAST item
+    is always a ranked row, so the client's next cursor (= last item id) stays a valid keyset
+    position — an explore row (any feed_score) never becomes the cursor and can't corrupt paging."""
+    ranked = ranked[:limit]
+    if not explore or len(ranked) < 2 or limit < 2:
+        return ranked
+    k = min(len(explore), limit - 1, len(ranked) - 1)  # reserve ≥1 ranked tail, stay on the page
+    if k <= 0:
+        return ranked
+    picks = list(explore[:k])
+    body = list(ranked[: len(ranked) - k])
+    tail = body.pop()  # the guaranteed-ranked last item (cursor anchor); body may now be empty
+    merged: list[T] = []
+    total = len(body) + len(picks)
+    step = max(total // len(picks), 1)
+    bi = ei = 0
+    for pos in range(total):
+        if ((pos % step == step - 1) and ei < len(picks)) or bi >= len(body):
+            if ei < len(picks):
+                merged.append(picks[ei])
+                ei += 1
+            elif bi < len(body):
+                merged.append(body[bi])
+                bi += 1
+        else:
+            merged.append(body[bi])
+            bi += 1
+    merged.append(tail)
+    return merged[:limit]
 
 # Valkey buffer keys for impression counts: feed() HINCRBYs `pending`; the worker atomically
 # RENAMEs it to `flushing`, drains it into Item.impressions, then deletes it (new impressions keep

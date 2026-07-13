@@ -6,9 +6,11 @@ from __future__ import annotations
 import io
 
 import httpx
+import pytest
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.enums import ItemCondition, ItemStatus
@@ -361,3 +363,41 @@ async def test_feed_filter_by_group(api: httpx.AsyncClient, sm: async_sessionmak
 
     r2 = await api.get("/items/feed", params={"groups": ["NOPE_GROUP"]}, headers=_auth(viewer))
     assert r2.status_code == 200 and r2.json() == []
+
+
+async def test_feed_holds_fair_out_when_inventory_thick(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4: FAIR («вещи с историей») is held out of the default deck when fresh inventory is
+    healthy; the `include_worn` toggle or an explicit FAIR filter brings it back."""
+    monkeypatch.setattr(get_settings(), "feed_fair_blend_min", 1)  # 1 fresh item already «thick»
+    viewer = await _user(sm, "+79990020071", district="Хамовники")
+    owner = await _user(sm, "+79990020072", district="Хамовники")
+    cid = await _category(sm)
+    good = await _active_item(sm, owner, cid, "Хамовники", condition=ItemCondition.GOOD)
+    fair = await _active_item(sm, owner, cid, "Хамовники", condition=ItemCondition.FAIR)
+
+    default = await api.get("/items/feed", headers=_auth(viewer))
+    assert [it["id"] for it in default.json()] == [good]  # worn held out
+
+    toggled = await api.get("/items/feed", params={"include_worn": "true"}, headers=_auth(viewer))
+    assert sorted(it["id"] for it in toggled.json()) == sorted([good, fair])  # opt-in returns FAIR
+
+    explicit = await api.get("/items/feed", params={"conditions": ["FAIR"]}, headers=_auth(viewer))
+    assert [it["id"] for it in explicit.json()] == [fair]  # explicit filter is authoritative
+
+
+async def test_feed_blends_fair_when_inventory_thin(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§4: thin fresh inventory (alpha districts) auto-blends FAIR back in — soft-degradation
+    before the viewer hits an empty deck, no toggle needed."""
+    monkeypatch.setattr(get_settings(), "feed_fair_blend_min", 5)  # need 5 fresh to hold FAIR out
+    viewer = await _user(sm, "+79990020081", district="Хамовники")
+    owner = await _user(sm, "+79990020082", district="Хамовники")
+    cid = await _category(sm)
+    good = await _active_item(sm, owner, cid, "Хамовники", condition=ItemCondition.GOOD)
+    fair = await _active_item(sm, owner, cid, "Хамовники", condition=ItemCondition.FAIR)
+
+    r = await api.get("/items/feed", headers=_auth(viewer))  # only 1 fresh < 5 → thin → blend
+    assert sorted(it["id"] for it in r.json()) == sorted([good, fair])
