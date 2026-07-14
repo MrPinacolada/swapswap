@@ -41,7 +41,7 @@ from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, HandoffChoice, HandoffResponse, ItemRead
 from app.services import deal_service, feed_ranking, item_service, push_service
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
-from app.services.moderation import sanitize_item_label
+from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
 from app.services.points_service import atomic
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
@@ -73,10 +73,12 @@ def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
         labels = (meta.get("multiple_items") or {}).get("labels")
         if isinstance(labels, list):
             clarify = [label for label in labels if isinstance(label, str)]
-        # PR-4 (§4.7): per-tag shot hints for the PHOTO_UNCLEAR card (whitelisted at parse time).
+        # PR-4 (§4.7): per-tag shot hints for the PHOTO_UNCLEAR card. L-3 (security-gate):
+        # re-filter against the PHOTO_ISSUES whitelist, not just str — meta is a merged dict
+        # (a future CRM/moderator write must not reach the client raw).
         raw_issues = meta.get("photo_issues")
         if isinstance(raw_issues, list):
-            issues = [i for i in raw_issues if isinstance(i, str)]
+            issues = [i for i in raw_issues if isinstance(i, str) and i in PHOTO_ISSUES]
     # B-55: precise lat/lon NEVER serialized — only the obfuscated circle, and only for a real
     # pin. (ItemRead has no lat/lon fields at all; this is the single place a circle is exposed.)
     approx_lat = approx_lon = None

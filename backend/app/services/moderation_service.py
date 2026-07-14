@@ -39,6 +39,7 @@ from app.services.category_service import (
     DISTINCT_ATOMIC_PAIRS,
 )
 from app.services.moderation import (
+    PHOTO_ISSUES,
     REASON_TEXT,
     ModerationProvider,
     ModerationResult,
@@ -194,6 +195,8 @@ def _atomic_mismatch(
     Три предохранителя (red-team): судим ТОЛЬКО первый (самый заметный) лейбл; no-op, если ЛЮБОЙ
     лейбл маппится в заявленный атомик (юбка+джинсы в кадре, отдаётся юбка); skip на clarify/named-
     пассе (вещь уже названа — не судим соседей). Модель групп не покидает — сверка чисто кодовая."""
+    if not result.approved:  # L-4 (security-gate): паритет с _category_mismatch, от регрессий
+        return None
     if label_hint is not None or not enabled:
         return None
     if not result.item_labels:
@@ -567,11 +570,14 @@ async def process_item_moderation(
         base = main_r if focus is None else focus
         suggested_group = _category_mismatch(base, declared_group, threshold)
         if suggested_group is not None:
+            # M-1 (security-gate): KIDS-гард и на этой оси — РЕДЖЕКТ остаётся, ЧИП гасится
+            # (платформа не подталкивает к взрослой цене; unclear-вердикт обходит M0 с его гардом).
+            chip = None if "KIDS" in (declared_group, suggested_group) else suggested_group
             return replace(
                 base,
                 approved=False,
                 reason=RejectionReason.CATEGORY_MISMATCH,
-                meta={**base.meta, "suggested_group": suggested_group},
+                meta={**base.meta, "suggested_group": chip},
             )
 
         # ── атомарная ось (PR-3, spec §4.6): кейс А — заявлено «Юбки», на фото шорты (та же
@@ -649,11 +655,13 @@ async def process_item_moderation(
             # recoverable-реджект, не аппрув (снятые human-backstop'ы count-путей компенсированы).
             named_group = _category_mismatch(second, declared_group, threshold)
             if named_group is not None:
+                # M-1 (security-gate): KIDS-гард симметрично named-пассу.
+                chip = None if "KIDS" in (declared_group, named_group) else named_group
                 return replace(
                     second,
                     approved=False,
                     reason=RejectionReason.CATEGORY_MISMATCH,
-                    meta={**second.meta, "suggested_group": named_group},
+                    meta={**second.meta, "suggested_group": chip},
                 )
             named_atomic = _atomic_mismatch(
                 second,
@@ -840,11 +848,14 @@ def _moderated_payload(item: Item) -> dict[str, Any]:
         # PR-3: готовый атомик для one-tap accept («Похоже, это шорты») — пикер пре-скоупится и
         # пре-селектится им; suggested_group при этом может быть null (карточка null-safe).
         payload["suggested_category_key"] = meta.get("suggested_category_key")
-        # PR-4 (§4.7): пер-тегные подсказки съёмки для PHOTO_UNCLEAR-карточки (copy-map на мобиле:
-        # too_dark → «темновато — попробуй ближе к окну»). Whitelist-валидировано парсером.
+        # PR-4 (§4.7): пер-тегные подсказки съёмки для PHOTO_UNCLEAR-карточки (copy-map на мобиле).
+        # L-3 (security-gate, defense-in-depth): ре-фильтр против PHOTO_ISSUES, не только str —
+        # meta merged-словарь, в будущем в него может писать CRM/модератор.
         raw_issues = meta.get("photo_issues")
         payload["photo_issues"] = (
-            [i for i in raw_issues if isinstance(i, str)] if isinstance(raw_issues, list) else []
+            [i for i in raw_issues if isinstance(i, str) and i in PHOTO_ISSUES]
+            if isinstance(raw_issues, list)
+            else []
         )
     return payload
 

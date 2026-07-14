@@ -587,6 +587,10 @@ def _parse_gemini_payload(
             approved=True,
             condition=None,
             unpriceable=True,
+            # M-2 (security-gate): модельный needs_review НЕ теряется на unpriceable-ветке —
+            # раньше его повторно ловило гарантированное второе чтение, но PHOTO_UNCLEAR (PR-4)
+            # может вернуть recoverable-реджект ДО него; флаг должен доехать до safety-гарда.
+            needs_manual_review=bool(payload.get("needs_review", False)),
             confidence_category=cat_conf,
             confidence_condition=cond_conf,
             presentation_quality=pq,

@@ -1304,6 +1304,13 @@ async def test_zero_match_kids_never_suggests_across_boundary(
     assert meta.get("reason_code") == "category_mismatch"
     assert meta.get("suggested_group") is None  # чипа нет — но реджект recoverable остался
     assert meta.get("mismatch_kind") == "zero_match"
+    # P3 QA-gate: реверс — взрослая заявка, detected=KIDS → чип тоже подавлен (оба направления).
+    item2 = await _pending_item_zm(sm, "OUTERWEAR")
+    result2 = _zero_match_result(detected="KIDS", cat_conf=0.9)
+    await process_item_moderation(sm, item2, _FixedProvider(result2), threshold=0.8)
+    meta2 = await _meta_of(sm, item2)
+    assert meta2.get("reason_code") == "category_mismatch"
+    assert meta2.get("suggested_group") is None
 
 
 async def test_zero_match_text_corroboration_branches(
@@ -1437,6 +1444,7 @@ async def test_suggestions_never_stale_across_passes(
     assert await _status(sm, item_id) == ItemStatus.ACTIVE
     meta2 = await _meta_of(sm, item_id)
     assert "mismatch_kind" not in meta2 and "suggested_group" not in meta2
+    assert "suggested_category_key" not in meta2  # P3 QA-gate: двойная подсказка тоже не stale
     assert "zero_match_category_id" in meta2  # анти-петля переживает (сравнение по category_id)
 
 
@@ -1688,3 +1696,140 @@ async def test_model_flagged_fallback_tag(sm: async_sessionmaker[AsyncSession]) 
     assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
     meta = await _meta_of(sm, item_id)
     assert meta.get("fallback") == "model_flagged"
+
+
+# ─────────────── QA-gate follow-ups (P1–P3): payload-контракт, капы, границы ───────────────
+
+
+def test_moderated_payload_carries_recovery_contract() -> None:
+    """P1 (QA-gate): WS-контракт рекавери-карточки — 4 новых ключа доезжают в payload REJECTED
+    и отсутствуют у ACTIVE (мобилка ветвит копию по mismatch_kind — регресс ловится здесь)."""
+    from app.services.moderation_service import _moderated_payload
+
+    rejected = Item(
+        owner_id=1, category_id=1, photos=["items/x.jpg"], title="Вещь",
+        status=ItemStatus.REJECTED, rejected_reason="Похоже, категория не подходит.",
+    )
+    rejected.id = 42
+    rejected.moderation_meta = {
+        "reason_code": "category_mismatch",
+        "mismatch_kind": "zero_match",
+        "suggested_group": "BOTTOMS",
+        "suggested_category_key": "BOTTOMS_SHORTS",
+        "photo_issues": ["too_dark", 7],  # не-строка отфильтровывается
+        "multiple_items": {"labels": ["Шорты"]},
+    }
+    p = _moderated_payload(rejected)
+    assert p["reason_code"] == "category_mismatch"
+    assert p["mismatch_kind"] == "zero_match"
+    assert p["suggested_group"] == "BOTTOMS"
+    assert p["suggested_category_key"] == "BOTTOMS_SHORTS"
+    assert p["photo_issues"] == ["too_dark"]
+
+    active = Item(
+        owner_id=1, category_id=1, photos=["items/x.jpg"], title="Вещь",
+        status=ItemStatus.ACTIVE, condition=ItemCondition.GOOD, price_points=7,
+    )
+    active.id = 43
+    pa = _moderated_payload(active)
+    assert "mismatch_kind" not in pa and "photo_issues" not in pa
+    assert pa["price_points"] == 7
+
+
+async def test_text_calls_cap_enforced_skips_not_hangs(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1 (QA-gate): исчерпанный кап текст-вызовов ПРОПУСКАЕТ Haiku (реджект без подсказки/матча),
+    не виснет и не зовёт человека — cost-guard спека §5 энфорсится."""
+    import app.services.moderation_service as msvc
+
+    calls = {"n": 0}
+
+    async def _counting(*_a: Any, **_kw: Any) -> str | None:
+        calls["n"] += 1
+        return None
+
+    monkeypatch.setattr(msvc, "match_item_in_text", _counting)
+    monkeypatch.setattr(msvc, "detect_group_in_text", _counting)
+    monkeypatch.setattr(msvc, "_MAX_TEXT_CALLS_PER_PASS", 0)
+    item_id = await _pending_item(sm)
+    await process_item_moderation(sm, item_id, _FixedProvider(_multi_result(conf=0.95)))
+    assert calls["n"] == 0  # кап 0 → ни одного текст-вызова
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "ambiguous_multiple"  # чипы, не человек и не зависание
+
+
+async def test_deadline_skips_haiku_not_hangs(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2 (QA-gate): просроченный дедлайн пропускает M0-haiku — generic-реджект без чипа,
+    НЕ NEEDS_REVIEW и не зависание."""
+    import app.services.moderation_service as msvc
+
+    calls = {"n": 0}
+
+    async def _counting(*_a: Any, **_kw: Any) -> str | None:
+        calls["n"] += 1
+        return "BOTTOMS"
+
+    monkeypatch.setattr(msvc, "detect_group_in_text", _counting)
+    monkeypatch.setattr(msvc, "_LADDER_DEADLINE_SEC", -1.0)
+    item_id = await _pending_item_zm(sm, "BAGS")
+    result = _zero_match_result(cat_conf=0.6)  # < 0.75 → без дедлайна пошёл бы в haiku
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.8)
+    assert calls["n"] == 0
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "category_mismatch"
+    assert meta.get("suggested_group") is None  # generic, без чипа
+
+
+async def test_report_recheck_ignores_mismatch_signals(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """P2 (QA-gate): report-recheck идёт МИМО лестницы — ложный no_match по жалобе не может
+    снять ACTIVE-вещь (пин границы: рефактор не должен пересадить recheck на лестницу)."""
+    from app.workers.moderation import process_report_recheck
+
+    item_id = await _pending_item_zm(sm, "BAGS")
+    async with sm() as s, s.begin():
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.status = ItemStatus.ACTIVE
+    outcome = await process_report_recheck(
+        sm, item_id, _FixedProvider(_zero_match_result(cat_conf=0.95))
+    )
+    assert outcome == "kept"
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+# ─────────────── Security-gate fixes (M-1 / M-2) ───────────────
+
+
+async def test_kids_chip_suppressed_on_group_axis_too(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """M-1 (security-gate): unclear-вердикт обходит M0 (и его KIDS-гард) → group-ось на 0.80.
+    Чип KIDS↔взрослая гасится и здесь: реджект остаётся, подсказки взрослой цены нет."""
+    item_id = await _pending_item_zm(sm, "KIDS")
+    result = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD, detected_group="OUTERWEAR",
+        category_consistent=False, confidence_category=0.9, confidence_condition=0.9,
+        visible_item_count=1, declared_match="unclear", confidence_declared_match=0.9,
+    )
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.8)
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "category_mismatch"  # реджект состоялся
+    assert meta.get("suggested_group") is None  # но чип взрослой группы подавлен
+
+
+def test_parser_keeps_needs_review_on_unpriceable() -> None:
+    """M-2 (security-gate): модельный needs_review НЕ теряется на UNUSABLE/unpriceable-ветке —
+    PHOTO_UNCLEAR (PR-4) может реджектнуть до второго чтения, флаг обязан дойти до safety-гарда."""
+    r = _parse_gemini_payload(
+        "m", {"is_clothing": True, "condition": "UNUSABLE", "needs_review": True}
+    )
+    assert r.unpriceable is True and r.needs_manual_review is True
+    r2 = _parse_gemini_payload(
+        "m", {"is_clothing": True, "condition": "UNUSABLE", "needs_review": False}
+    )
+    assert r2.needs_manual_review is False

@@ -401,3 +401,36 @@ async def test_feed_blends_fair_when_inventory_thin(
 
     r = await api.get("/items/feed", headers=_auth(viewer))  # only 1 fresh < 5 → thin → blend
     assert sorted(it["id"] for it in r.json()) == sorted([good, fair])
+
+
+async def test_stranger_view_scrubs_recovery_meta(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """P3 (QA-gate, QS-L9): рекавери-поля модерации — owner-only. Чужой просмотр ACTIVE-вещи
+    с реджект-историей в meta получает нули (история попыток/подсказки — приватность владельца)."""
+    owner = await _user(sm, "+79990010777")
+    stranger = await _user(sm, "+79990010778")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, owner, cid, "Хамовники")
+    async with sm() as s, s.begin():  # leftover meta от прошлого mismatch-реджекта
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.moderation_meta = {
+            "reason_code": None,
+            "mismatch_kind": "zero_match",
+            "suggested_group": "BOTTOMS",
+            "suggested_category_key": "BOTTOMS_SHORTS",
+            "photo_issues": ["too_dark"],
+        }
+    own = await api.get(f"/items/{item_id}", headers=_auth(owner))
+    assert own.status_code == 200
+    assert own.json()["suggested_category_key"] == "BOTTOMS_SHORTS"  # владелец видит
+
+    other = await api.get(f"/items/{item_id}", headers=_auth(stranger))
+    assert other.status_code == 200
+    body = other.json()
+    assert body["suggested_group"] is None
+    assert body["suggested_category_key"] is None
+    assert body["mismatch_kind"] is None
+    assert body["photo_issues"] == []
+    assert body["resubmits_left"] is None
