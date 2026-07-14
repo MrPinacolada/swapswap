@@ -52,6 +52,12 @@ async def delete_account(
         user.district = None
         user.lat = None
         user.lon = None
+        # QS-L3 (B-65, legal non-negotiable): clear the consent SNAPSHOT so a later reactivation
+        # (D-33 gate) forces FRESH, specific, informed re-consent — reusing a pre-deletion consent
+        # after the subject affirmatively deleted is not lawful consent (ст.9). The append-only
+        # UserConsent audit rows stay (evidence of the prior lawful processing).
+        user.consent_given_at = None
+        user.consent_version = None
         # BA-gap fix: retire the user's still-open items so a deleted account's giveaways leave the
         # feed and can't spawn a deal with an absent giver. Live-deal items can't exist here (the
         # 409 above blocks deletion) → every non-terminal item is safe to close → REJECTED (out of

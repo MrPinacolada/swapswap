@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.config import Settings
+from app.core.egress import foreign_client
 from app.core.errors import AppError
 
 _log = logging.getLogger("swap.tryon")
@@ -137,7 +138,9 @@ class FashnTryOnProvider:
             },
         }
         # QS-M6: follow_redirects=False so the SSRF check on output_url can't be bypassed by a 3xx.
-        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
+        # foreign_client routes through the KZ egress proxy when configured (D-37) — the SAME client
+        # tunnels both the API call AND the dynamically-returned output-image fetch below.
+        async with foreign_client(self._timeout, follow_redirects=False) as client:
             try:
                 resp = await client.post(
                     f"{self._endpoint}/v1/run", headers=self._headers(), json=body

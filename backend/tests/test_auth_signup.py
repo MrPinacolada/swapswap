@@ -3,6 +3,8 @@ post-login consent capture writes the audit row + denormalized snapshot (D-28a).
 
 from __future__ import annotations
 
+import httpx
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -10,6 +12,7 @@ from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services.auth_service import ConsentCapture, get_or_create_user, submit_consent
 from app.services.points_service import get_balance
+from app.services.storage import MemoryStorageProvider
 
 
 def _capture(
@@ -96,3 +99,59 @@ async def test_submit_consent_appends_and_updates_snapshot(
             select(func.count()).select_from(UserConsent).where(UserConsent.user_id == uid)
         )
         assert count == 2
+
+
+async def test_reactivation_flow(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QS-L3 (B-65, D-33 gate): a soft-deleted account → /auth/verify returns a reactivation prompt
+    (NO tokens, still deleted) → /auth/reactivate restores it with FORCED re-consent. Ticket is
+    single-use; the signup bonus is NOT re-granted; deletion is honored until the user confirms."""
+    import app.api.auth as auth_api
+    from app.services import account_service
+
+    # Bypass the SMS check — SmsService holds the module-level redis singleton (not the injected
+    # client), so /auth/request-code would bind it to this test's loop and break later files. The
+    # reactivation ticket itself flows through the injected RedisDep, which we DO exercise.
+    async def _skip_sms(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(auth_api._sms, "verify_code", _skip_sms)
+
+    phone = "+79990009100"
+    uid, is_new, _ = await get_or_create_user(sm, phone, signup_bonus=9, consent_version="1.0")
+    assert is_new
+    await submit_consent(sm, user_id=uid, capture=_capture())
+    async with sm() as s:
+        assert (await s.get(User, uid)).consent_given_at is not None
+
+    await account_service.delete_account(sm, user_id=uid, storage=mem_storage)
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.deleted_at is not None
+        assert u.consent_given_at is None and u.consent_version is None  # snapshot cleared (legal)
+
+    # re-verify → reactivation prompt (no tokens; NOT silently reactivated)
+    vb = (await api.post("/auth/verify", json={"phone": phone, "code": "000000"})).json()
+    assert vb["reactivation_required"] is True and vb["reactivation_ticket"]
+    assert vb["access_token"] == "" and vb["refresh_token"] == ""
+    async with sm() as s:
+        assert (await s.get(User, uid)).deleted_at is not None  # still deleted until confirmed
+
+    # confirm → reactivate: tokens + forced re-consent
+    rb = (await api.post("/auth/reactivate", json={"ticket": vb["reactivation_ticket"]})).json()
+    assert rb["access_token"] and rb["is_new_user"] is False and rb["consent_required"] is True
+    async with sm() as s:
+        assert (await s.get(User, uid)).deleted_at is None  # restored
+        assert await get_balance(s, uid) == 9  # bonus NOT re-granted
+
+    # ticket is single-use
+    again = await api.post("/auth/reactivate", json={"ticket": vb["reactivation_ticket"]})
+    assert again.status_code == 401 and again.json()["error"] == "reactivation_expired"
+
+    # the minted token authenticates (account active again)
+    me = await api.get("/users/me", headers={"Authorization": f"Bearer {rb['access_token']}"})
+    assert me.status_code == 200

@@ -1,8 +1,8 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { requestCode, verify } from '../../api/auth';
+import { reactivate, requestCode, verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
@@ -40,6 +40,28 @@ export function CodeScreen({ route }: Props) {
       // B-08: verify carries only phone+code. Consent is captured after login on the ConsentGate;
       // RootNavigator routes there when the token reports consent_required.
       const token = await verify({ phone, code });
+      // QS-L3 (D-33 gate): this number belongs to a soft-deleted account — no tokens were issued.
+      // Legal requires an EXPLICIT «Восстановить аккаунт?» confirmation (no silent reactivation); on
+      // confirm we redeem the one-shot ticket, which restores the account with forced re-consent.
+      if (token.reactivation_required && token.reactivation_ticket) {
+        const ticket = token.reactivation_ticket;
+        Alert.alert(
+          'Восстановить аккаунт?',
+          'Этот номер был привязан к удалённому аккаунту. Восстановим историю сделок и баллы — нужно будет заново принять условия.',
+          [
+            { text: 'Отмена', style: 'cancel' },
+            {
+              text: 'Восстановить',
+              onPress: () => {
+                reactivate({ ticket })
+                  .then(setSession)
+                  .catch(() => setError('Не удалось восстановить аккаунт. Попробуй ещё раз.'));
+              },
+            },
+          ],
+        );
+        return;
+      }
       setSession(token);
     } catch (e) {
       setError(e instanceof ApiClientError ? e.message || 'Неверный код.' : 'Неверный код.');

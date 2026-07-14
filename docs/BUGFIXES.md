@@ -767,7 +767,7 @@
 > Итог: **3 HIGH · 19 MEDIUM · 26 LOW** (после дедупа: refresh-TOCTOU нашли SEC-1 и QA-2 → одна запись M3).
 > Статус: ⬜ записано · ✅ исправлено (2026-07-13) · 🔧 owner/deploy-action (код-часть сделана, действие за владельцем) · ⏸ осознанно отложено (обоснование в «Итоге» ниже).
 >
-> **ИТОГ ФИКСОВ 2026-07-13:** все **3 HIGH ✅**; **17/19 MEDIUM ✅** (M7/M8 = owner-action 🔧); **21/26 LOW ✅** (L1/L3 ⏸ отложены, L6/L7/L26 🔧 owner/deploy). Backend **381 тест зелёный** (+7 новых регресс/coverage), ruff+mypy чисто · mobile tsc+eslint чисто · admin+landing build зелёные. Детали и остаток — в блоке «Итог» после таблиц.
+> **ИТОГ ФИКСОВ 2026-07-13/14:** все **3 HIGH ✅**; **17/19 MEDIUM ✅** (M7/M8 = owner-action 🔧); **23/26 LOW ✅** (L6/L7/L26 🔧 owner/deploy). **L1 + L3 добиты 2026-07-14** (L3 — через HARD RULE #1 гейт PM+legal). Backend **383 теста зелёные** (+9 новых регресс/coverage), ruff+mypy чисто · mobile tsc+eslint чисто · admin+landing build зелёные. Детали и остаток — в блоке «Итог» после таблиц.
 
 ### HIGH
 | ID | Файл | Суть | Фикс | Статус |
@@ -802,9 +802,9 @@
 ### LOW
 | ID | Файл | Суть | Статус |
 |----|------|------|--------|
-| QS-L1 | `core/security.py:22-34` | access-токены неревокабельны до expiry (принятый трейд-офф) | ⏸ |
+| QS-L1 | `core/security.py:22-34` | access-токены неревокабельны до expiry (принятый трейд-офф) | ✅ |
 | QS-L2 | `main.py:57-65` | нет `TrustedHostMiddleware` | ✅ |
-| QS-L3 | `services/auth_service.py:59-77` | `/auth/verify` выдаёт токены soft-deleted аккаунту | ⏸ |
+| QS-L3 | `services/auth_service.py:59-77` | `/auth/verify` выдаёт токены soft-deleted аккаунту | ✅ |
 | QS-L4 | `schemas/admin.py:14` | admin-login `password` без `max_length` | ✅ |
 | QS-L5 | `api/ws.py:24-35` | WS-handshake не перепроверяет `deleted_at`/`banned_until` | ✅ |
 | QS-L6 | `mobile/eas.json:12` | RF-ПД через US-CDN Cloudflare (owner-accepted alpha risk) | 🔧 |
@@ -850,6 +850,11 @@
 | L7 🔧 | Fail-fast сборки при пустом `EXPO_PUBLIC_API_URL`/`VITE_API_BASE` в prod | deploy-чеклист |
 | L26 🔧 | Self-host hero/safety-картинки лендинга (сейчас Unsplash CDN) | owner-решение (надёжность + 152-ФЗ) |
 
-**Осознанно отложено (⏸, с обоснованием):**
-- **L1 — access-токены неревокабельны до expiry.** Реализация (embed `tv` в access + проверка в `get_current_user`) инвалидировала бы все выданные access-токены и добавила бы риск в auth-hot-path ради LOW, где 30-мин TTL уже ограничивает окно. Admin-токены теперь ревокабельны (M10). Оставлено как принятый трейд-офф.
-- **L3 — `/auth/verify` выдаёт токены soft-deleted аккаунту.** Не эксплойт (`get_current_user` 403'ит удалённых, бонус идемпотентен). «Правильный» фикс требует **продуктово-юридического решения** (реактивация при повторной верификации vs отказ на 30 дней vs свежий аккаунт) → **gate `legal-advisor` + `product-manager`** до кодирования (HARD RULE #1, «модель удаления»).
+### L1 + L3 — добиты 2026-07-14 (были ⏸)
+
+**L1 ✅ — access-токены ревокабельны.** `create_access_token` теперь несёт `tv` (=`User.token_version`); `get_current_user` (`decode_access_claims`) отвергает access с устаревшим `tv` до его 30-мин TTL → `bump_token_version` (logout-all / реакция на кражу) убивает и refresh, И access. `tv` отсутствует у admin-CRM-токенов (ревокация через M10 jti-denylist) и легаси → проверка для них пропускается (обратная совместимость, дефолт `token_version=0`). +1 тест (`test_access_token_revoked_by_token_version_bump`).
+
+**L3 ✅ — реактивация soft-deleted аккаунта (HARD RULE #1 gate пройден).**
+- **Гейт:** `product-manager` → **Reactivate** (не терять returning-юзеров ради supply-метрики; бонус идемпотентен). `legal-advisor` → **PROCEED-WITH-SAFEGUARDS**, не блокер, с жёсткими условиями.
+- **Реализация (все safeguards легала):** (1) **forced fresh re-consent** — `delete_account` теперь обнуляет `consent_given_at`+`consent_version` → после реактивации `consent_required=True` → ConsentGate требует свежее согласие (ст.9); (2) **никакой тихой реактивации** — `/auth/verify` для удалённого аккаунта НЕ выдаёт токены, а возвращает `reactivation_required` + одноразовый тикет; мобилка показывает явный `Alert` «Восстановить аккаунт?»; (3) новый **`POST /auth/reactivate`** (GETDEL тикета, single-use) чистит `deleted_at`, минтит токены; (4) **аудит** — анонимный funnel-эвент `account_reactivated` + per-user след = вынужденная re-consent `UserConsent`-строка; (5) **erasure honored** — не подтвердил → воркер продолжает по графику; (6) после 30 дней телефон уже HMAC'нут → матча нет → создаётся свежий аккаунт (D-32, само собой). +1 тест (полный флоу: prompt-без-токенов → confirm → tokens+forced-consent → single-use → бонус не переначислен).
+- **Owner-follow-up (не блокеры):** формулировка в ToS/Политику про 30-дневное окно восстановления (текст legal готов, вставить владельцу); опц. полировка `Alert` → брендовый `ConfirmSheet` (impeccable) — функционально эквивалентно.

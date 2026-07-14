@@ -77,6 +77,34 @@ async def get_or_create_user(
         return row.id, bonus.applied, consent_required
 
 
+async def deleted_user_id(sm: async_sessionmaker[AsyncSession], phone: str) -> int | None:
+    """QS-L3: the id of a SOFT-DELETED account for this phone, or None. The phone is still plaintext
+    (unique) until the 30d pseudonymization worker HMACs it, so a match here = the same identified
+    person re-authenticating within the reactivation window (D-33 gate)."""
+    async with sm() as session:
+        uid = await session.scalar(
+            select(User.id).where(User.phone == phone, User.deleted_at.is_not(None))
+        )
+        return int(uid) if uid is not None else None
+
+
+async def reactivate(sm: async_sessionmaker[AsyncSession], user_id: int) -> None:
+    """QS-L3 (D-33 gate: PM=reactivate + legal=proceed-with-safeguards): restore a soft-deleted
+    account after the user's EXPLICIT «Восстановить аккаунт?» confirmation. Clears deleted_at and
+    audits the event; consent was nulled at deletion, so consent_required is True → the ConsentGate
+    forces fresh re-consent before anything resumes. Purged artifacts (avatar/items/geo) stay purged
+    — the user re-enters them. Idempotent: an already-active row is a no-op."""
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id, with_for_update=True)
+        if user is None or user.deleted_at is None:
+            return  # gone / already active
+        user.deleted_at = None
+        # Anonymized funnel signal (no user_id — analytics is PD-free by design, D-34). The per-user
+        # accountability legal asked for is the forced re-consent UserConsent row written after
+        # (consent_required=True → ConsentGate → /users/me/consent) — an append-only audit.
+        analytics.emit(session, "account_reactivated")
+
+
 async def get_token_version(sm: async_sessionmaker[AsyncSession], user_id: int) -> int:
     """Current refresh-token family version (B-07) — embedded as `tv` in a new refresh."""
     async with sm() as session:
@@ -125,7 +153,7 @@ async def rotate_refresh(
         tv = user.token_version
 
     return (
-        create_access_token(claims.user_id),
+        create_access_token(claims.user_id, token_version=tv),  # QS-L1: carry tv for revocation
         create_refresh_token(claims.user_id, token_version=tv),
     )
 

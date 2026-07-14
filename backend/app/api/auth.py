@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import secrets
+
 from fastapi import APIRouter, Request
 
 from app.api.deps import RedisDep, SessionmakerDep
 from app.core.config import get_settings
+from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.redis import redis
 from app.core.security import create_access_token, create_refresh_token
 from app.schemas.auth import (
+    ReactivateIn,
     RefreshIn,
     RefreshOut,
     RequestCodeIn,
@@ -22,6 +26,13 @@ from app.services.sms_service import DevSmsProvider, SmsProvider, SmsService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _settings = get_settings()
+
+# QS-L3: one-shot reactivation ticket (proves the SMS was just verified for a soft-deleted account).
+_REACTIVATE_TICKET_TTL = 600  # 10 min — the user just confirms «Восстановить?» and continues
+
+
+def _reactivate_key(ticket: str) -> str:
+    return f"reactivate:ticket:{ticket}"
 
 
 def _build_sms_provider() -> SmsProvider:
@@ -53,9 +64,25 @@ async def request_code(body: RequestCodeIn, request: Request, redis: RedisDep) -
 
 
 @router.post("/verify", response_model=TokenOut)
-async def verify(body: VerifyIn, sm: SessionmakerDep) -> TokenOut:
+async def verify(body: VerifyIn, sm: SessionmakerDep, redis: RedisDep) -> TokenOut:
     # Authenticate first; 152-ФЗ consent is captured post-login (B-08) via POST /users/me/consent.
     await _sms.verify_code(body.phone, body.code)
+    # QS-L3 (B-65, D-33 gate): a verified phone that maps to a SOFT-DELETED account is NOT logged in
+    # outright — return a reactivation prompt + one-shot ticket. The mobile shows «Восстановить
+    # аккаунт?» then POSTs /auth/reactivate (no silent reactivation — legal). After 30d the phone is
+    # HMAC'd so this never matches → a fresh account is created below, as normal.
+    deleted_id = await auth_service.deleted_user_id(sm, body.phone)
+    if deleted_id is not None:
+        ticket = secrets.token_urlsafe(32)
+        await redis.set(_reactivate_key(ticket), str(deleted_id), ex=_REACTIVATE_TICKET_TTL)
+        return TokenOut(
+            access_token="",
+            refresh_token="",
+            is_new_user=False,
+            consent_required=False,
+            reactivation_required=True,
+            reactivation_ticket=ticket,
+        )
     user_id, is_new, consent_required = await auth_service.get_or_create_user(
         sm,
         body.phone,
@@ -64,10 +91,29 @@ async def verify(body: VerifyIn, sm: SessionmakerDep) -> TokenOut:
     )
     token_version = await auth_service.get_token_version(sm, user_id)
     return TokenOut(
-        access_token=create_access_token(user_id),
+        access_token=create_access_token(user_id, token_version=token_version),
         refresh_token=create_refresh_token(user_id, token_version=token_version),
         is_new_user=is_new,
         consent_required=consent_required,
+    )
+
+
+@router.post("/reactivate", response_model=TokenOut)
+async def reactivate(body: ReactivateIn, sm: SessionmakerDep, redis: RedisDep) -> TokenOut:
+    """QS-L3 (B-65): the user confirmed «Восстановить аккаунт?» → consume the one-shot ticket,
+    restore the account, mint tokens. consent_required=True (consent was nulled at deletion) → the
+    ConsentGate forces fresh re-consent before anything resumes (legal)."""
+    raw = await redis.getdel(_reactivate_key(body.ticket))  # single-use
+    if raw is None:
+        raise AppError("reactivation_expired", "Время на восстановление истекло.", 401)
+    user_id = int(raw)
+    await auth_service.reactivate(sm, user_id)
+    token_version = await auth_service.get_token_version(sm, user_id)
+    return TokenOut(
+        access_token=create_access_token(user_id, token_version=token_version),
+        refresh_token=create_refresh_token(user_id, token_version=token_version),
+        is_new_user=False,
+        consent_required=True,  # consent nulled at deletion → fresh re-consent required (legal)
     )
 
 

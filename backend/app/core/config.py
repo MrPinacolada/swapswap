@@ -120,6 +120,14 @@ class Settings(BaseSettings):
     tryon_max_per_user_per_day: int = 5  # cost-guard (~$0.075/successful call, D-37); Valkey daily
     tryon_poll_interval_sec: float = 1.5  # fashn status poll cadence
 
+    # Egress proxy for FOREIGN provider calls (moderation + try-on) behind RF border filtering
+    # (D-05/D-37). When set, those httpx clients route through this CONNECT forward proxy on the KZ
+    # VDS so RF-blocked hosts (Anthropic/fashn + fashn's output CDN) are reachable. CONNECT tunnels
+    # TLS end-to-end → the box never sees the API key or the photos. Empty = direct (dev / provider
+    # reachable from RF). Format http://<host>:3128 — prefer binding it to a WireGuard peer so the
+    # backend↔box leg is encrypted too. See docs/operations/egress-proxy.md.
+    egress_proxy_url: str = ""
+
     # Rate limits (D-04: right-swipe antibot, Valkey sliding-window; tunable w/o migration)
     swipe_rate_user_per_window: int = 20
     swipe_rate_user_window_sec: int = 3600
@@ -296,6 +304,10 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be >= 32 chars in prod (openssl rand -hex 32).")
             if self.sms_dev_mode:
                 raise ValueError("SMS_DEV_MODE must be false in production (it leaks auth codes).")
+            # D-05/D-37: if an egress proxy is configured it must be a real http(s) URL (the CONNECT
+            # control channel). Prefer a WireGuard-peer address so the backend↔box leg is encrypted.
+            if self.egress_proxy_url and not self.egress_proxy_url.startswith(("http://", "https://")):
+                raise ValueError("EGRESS_PROXY_URL must start with http:// or https://.")
             # QS-M4: the OTP is the sole auth factor — never ship a <6-digit code to a live gateway.
             if self.sms_code_length < 6:
                 raise ValueError("SMS_CODE_LENGTH must be >= 6 in prod (OTP is the sole factor).")

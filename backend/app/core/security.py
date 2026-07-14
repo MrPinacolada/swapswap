@@ -20,7 +20,12 @@ TokenType = Literal["access", "refresh"]
 
 
 def _create_token(
-    user_id: int, token_type: TokenType, ttl: timedelta, *, jti: str | None = None
+    user_id: int,
+    token_type: TokenType,
+    ttl: timedelta,
+    *,
+    jti: str | None = None,
+    token_version: int | None = None,
 ) -> str:
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
@@ -31,11 +36,21 @@ def _create_token(
     }
     if jti is not None:
         payload["jti"] = jti  # QS-M10: id for server-side revocation (admin logout)
+    if token_version is not None:
+        payload["tv"] = token_version  # QS-L1: a token_version bump revokes outstanding access
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_access_token(user_id: int) -> str:
-    return _create_token(user_id, "access", timedelta(minutes=settings.access_token_ttl_min))
+def create_access_token(user_id: int, *, token_version: int = 0) -> str:
+    """Short-lived access token. QS-L1: carries `tv` (User.token_version) so a logout-all / theft
+    response (`bump_token_version`) revokes outstanding access tokens too, not only refresh tokens.
+    Defaults to 0 for callers that mint against a fresh account (token_version starts at 0)."""
+    return _create_token(
+        user_id,
+        "access",
+        timedelta(minutes=settings.access_token_ttl_min),
+        token_version=token_version,
+    )
 
 
 def create_admin_access_token(user_id: int) -> str:
@@ -54,6 +69,18 @@ def decode_access_payload(token: str) -> dict[str, Any]:
     if payload.get("type") != "access":
         raise jwt.InvalidTokenError("expected access token")
     return payload
+
+
+def decode_access_claims(token: str) -> tuple[int, int | None]:
+    """Return (user_id, token_version|None) from a valid access token (QS-L1). `tv` is None for
+    tokens minted without it (admin CRM tokens — revoked via the M10 jti denylist — and legacy
+    tokens); the caller then skips the tv-check. Raises jwt.InvalidTokenError on any problem."""
+    payload = decode_access_payload(token)
+    sub = payload.get("sub")
+    if not isinstance(sub, str) or not sub.isdigit():
+        raise jwt.InvalidTokenError("invalid subject")
+    tv = payload.get("tv")
+    return int(sub), (tv if isinstance(tv, int) else None)
 
 
 def create_refresh_token(user_id: int, *, token_version: int) -> str:

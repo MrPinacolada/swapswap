@@ -49,6 +49,19 @@ class TokenOut(BaseModel):
     # Fast post-login signal: true → mobile shows the ConsentGate. /users/me is the authoritative
     # source on every later start/reconnect (B-08). True for a new user or a stale consent version.
     consent_required: bool
+    # QS-L3 (B-65, D-33 gate: PM=reactivate + legal=proceed-with-safeguards): when the verified
+    # phone belongs to a SOFT-DELETED account (within the 30d pre-pseudonymization window),
+    # /auth/verify does NOT mint tokens — it returns reactivation_required + a one-shot ticket. The
+    # mobile shows an explicit «Восстановить аккаунт?» step (no SILENT reactivation), then POSTs the
+    # ticket to /auth/reactivate. On that path access/refresh are empty — the client uses the flag.
+    reactivation_required: bool = False
+    reactivation_ticket: str | None = None
+
+
+class ReactivateIn(BaseModel):
+    # QS-L3: the one-shot ticket issued by /auth/verify for a soft-deleted account (proves the SMS
+    # was just verified). Consuming it restores the account — an explicit, user-confirmed act.
+    ticket: str
 
 
 class RefreshIn(BaseModel):

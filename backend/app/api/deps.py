@@ -15,7 +15,7 @@ from app.core.config import get_settings
 from app.core.db import SessionFactory, get_session
 from app.core.errors import AppError
 from app.core.redis import redis as _redis
-from app.core.security import decode_access_payload, decode_token
+from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User
 from app.services.storage import StorageProvider, make_storage
 from app.workers.enqueue import enqueue_moderation, enqueue_remoderation
@@ -50,7 +50,7 @@ async def get_current_user(
         raise AppError("unauthorized", "Нужна авторизация.", 401)
     token = authorization[7:].strip()
     try:
-        user_id = decode_token(token, "access")
+        user_id, tv = decode_access_claims(token)
     except jwt.InvalidTokenError as exc:
         raise AppError("unauthorized", "Сессия истекла, войди заново.", 401) from exc
     user = await session.get(User, user_id)
@@ -58,6 +58,11 @@ async def get_current_user(
         raise AppError("unauthorized", "Профиль не найден.", 401)
     if user.deleted_at is not None:  # account deleted (D-33) → block auth everywhere
         raise AppError("account_deleted", "Аккаунт удалён.", 403)
+    # QS-L1 (B-65): an access token carrying a stale `tv` was revoked by a token_version bump
+    # (logout-all / theft response) — refuse it before its 30-min TTL. tv is None for admin CRM
+    # tokens (revoked via the M10 jti denylist) and legacy tokens → the check is skipped for them.
+    if tv is not None and tv != user.token_version:
+        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
     return user
 
 

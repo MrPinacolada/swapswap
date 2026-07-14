@@ -79,3 +79,21 @@ async def test_refresh_rejects_access_token_401(api: httpx.AsyncClient) -> None:
 async def test_refresh_rejects_garbage_401(api: httpx.AsyncClient) -> None:
     r = await api.post("/auth/refresh", json={"refresh_token": "not.a.jwt"})
     assert r.status_code == 401
+
+
+async def test_access_token_revoked_by_token_version_bump(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """QS-L1 (B-65): bumping User.token_version (logout-all / theft) revokes outstanding ACCESS
+    tokens too, not only refresh — an access token with a stale `tv` is refused before its TTL."""
+    uid = await _user(sm, "+79996660010")
+    stale = {"Authorization": f"Bearer {create_access_token(uid, token_version=0)}"}
+    assert (await api.get("/users/me", headers=stale)).status_code == 200  # tv matches → ok
+    async with sm() as s, s.begin():  # logout-all / theft response
+        u = await s.get(User, uid)
+        assert u is not None
+        u.token_version = 1
+    revoked = await api.get("/users/me", headers=stale)  # stale tv=0 now refused
+    assert revoked.status_code == 401 and revoked.json()["error"] == "unauthorized"
+    fresh = {"Authorization": f"Bearer {create_access_token(uid, token_version=1)}"}
+    assert (await api.get("/users/me", headers=fresh)).status_code == 200  # new tv works

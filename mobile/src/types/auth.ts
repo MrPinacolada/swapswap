@@ -23,6 +23,14 @@ export interface TokenOut {
   is_new_user: boolean;
   /** B-08: true → show the post-login ConsentGate. GET /users/me is authoritative thereafter. */
   consent_required: boolean;
+  /** QS-L3: true when the verified phone belongs to a SOFT-DELETED account — no tokens are issued.
+   * Confirm «Восстановить аккаунт?» then POST /auth/reactivate with the ticket. */
+  reactivation_required?: boolean;
+  reactivation_ticket?: string | null;
+}
+
+export interface ReactivateIn {
+  ticket: string;
 }
 
 export interface RefreshIn {

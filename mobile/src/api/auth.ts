@@ -1,4 +1,5 @@
 import type {
+  ReactivateIn,
   RefreshIn,
   RefreshOut,
   RequestCodeIn,
@@ -23,4 +24,10 @@ export function requestCode(body: RequestCodeIn): Promise<RequestCodeOut> {
 
 export function verify(body: VerifyIn): Promise<TokenOut> {
   return api<TokenOut>('/auth/verify', { method: 'POST', body: JSON.stringify(body) });
+}
+
+/** QS-L3: restore a soft-deleted account after the explicit «Восстановить аккаунт?» confirmation.
+ * Consumes the one-shot ticket from /auth/verify → tokens (consent_required=True → re-consent). */
+export function reactivate(body: ReactivateIn): Promise<TokenOut> {
+  return api<TokenOut>('/auth/reactivate', { method: 'POST', body: JSON.stringify(body) });
 }

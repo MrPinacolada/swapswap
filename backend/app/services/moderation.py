@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import httpx
 
 from app.core.config import Settings
+from app.core.egress import foreign_client
 from app.models.enums import ItemCondition
 
 if TYPE_CHECKING:
@@ -616,7 +617,7 @@ class GeminiModerationProvider:
             # Best-effort no-train signal; the binding control is the account-level setting.
             headers["x-goog-user-project-no-train"] = "true"
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with foreign_client(self._timeout) as client:
                 resp = await client.post(url, headers=headers, json=body)
                 resp.raise_for_status()
                 text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -735,7 +736,7 @@ class AnthropicModerationProvider:
             "content-type": "application/json",
         }
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with foreign_client(self._timeout) as client:
                 resp = await client.post(url, headers=headers, json=body)
                 resp.raise_for_status()
                 data = resp.json()
@@ -898,7 +899,7 @@ async def moderate_item_text(
         "content-type": "application/json",
     }
     try:
-        async with httpx.AsyncClient(timeout=settings.neuro_timeout_sec) as client:
+        async with foreign_client(settings.neuro_timeout_sec) as client:
             url = f"{endpoint.rstrip('/')}/v1/messages"
             resp = await client.post(url, headers=headers, json=body)
             resp.raise_for_status()
@@ -993,7 +994,7 @@ async def match_item_in_text(
         "content-type": "application/json",
     }
     try:
-        async with httpx.AsyncClient(timeout=settings.neuro_timeout_sec) as client:
+        async with foreign_client(settings.neuro_timeout_sec) as client:
             url = f"{endpoint.rstrip('/')}/v1/messages"
             resp = await client.post(url, headers=headers, json=body)
             resp.raise_for_status()

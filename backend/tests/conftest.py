@@ -74,6 +74,7 @@ def _clear_rate_limits() -> None:
     for pattern in (
         "rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*", "feed:*", "report:*", "watched:*",
         "admin:*",  # QS-M10: admin-token revocation denylist
+        "reactivate:*",  # QS-L3: account-reactivation tickets
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)
