@@ -68,10 +68,15 @@ def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
     # owner's card can branch (clarify chips on AMBIGUOUS_MULTIPLE) — clients never see raw meta.
     meta = item.moderation_meta or {}
     clarify: list[str] = []
+    issues: list[str] = []
     if item.status == ItemStatus.REJECTED:
         labels = (meta.get("multiple_items") or {}).get("labels")
         if isinstance(labels, list):
             clarify = [label for label in labels if isinstance(label, str)]
+        # PR-4 (§4.7): per-tag shot hints for the PHOTO_UNCLEAR card (whitelisted at parse time).
+        raw_issues = meta.get("photo_issues")
+        if isinstance(raw_issues, list):
+            issues = [i for i in raw_issues if isinstance(i, str)]
     # B-55: precise lat/lon NEVER serialized — only the obfuscated circle, and only for a real
     # pin. (ItemRead has no lat/lon fields at all; this is the single place a circle is exposed.)
     approx_lat = approx_lon = None
@@ -88,6 +93,7 @@ def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
             "suggested_group": meta.get("suggested_group"),  # D-44: category-mismatch recovery
             "suggested_category_key": meta.get("suggested_category_key"),  # PR-3: one-tap atomic
             "mismatch_kind": meta.get("mismatch_kind"),  # PR-2: card copy branches on it
+            "photo_issues": issues,  # PR-4: per-tag «пересними» hints
             "resubmits_left": max(0, _settings.item_max_resubmits - item.resubmit_count),
             "has_precise_location": item.geo_pinned,
             "approx_lat": approx_lat,
@@ -590,6 +596,7 @@ async def get_item(
                 "suggested_group": None,
                 "suggested_category_key": None,  # PR-3: owner-only (QS-L9, same reasoning)
                 "mismatch_kind": None,
+                "photo_issues": [],  # PR-4: owner-only
                 "rejected_reason_code": None,
                 "clarify_options": [],
             }

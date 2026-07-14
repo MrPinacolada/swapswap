@@ -405,8 +405,9 @@ async def process_item_moderation(
             return main_r  # prohibited / not-clothing — photo-only verdict, short-circuit
         if main_r.needs_manual_review:
             # SAFETY: the model demanded a human at high confidence (borderline-prohibited) —
-            # Tier-3-direct, no tier may launder it (adversarial gate).
-            return main_r
+            # Tier-3-direct, no tier may launder it (adversarial gate). PR-4 (§4.8): тегируем
+            # для диагностируемости (телеметрия fallback-распределения) — кодом НЕ ослабляем.
+            return replace(main_r, meta={**main_r.meta, "fallback": "model_flagged"})
         if not await _still_pending(sm, item_id):
             return None
 
@@ -480,13 +481,16 @@ async def process_item_moderation(
             )
 
         # ── multi-item axis (photo-only signals resolved by code) ──
+        # PR-4 (spec §4.4): у СЧЁТА свой порог (0.70) — модель хронически 0.7–0.8 на пёстрых фото,
+        # общий 0.80 гнал в uncertain→человека то, что честно ambiguous (recoverable чипы).
+        count_threshold = settings.moderation_count_confidence_threshold
         matched: str | None = None
         focus: ModerationResult | None = None
         multi = _resolve_multiple_items(
-            main_r, threshold=threshold, has_selected=label_hint is not None
+            main_r, threshold=count_threshold, has_selected=label_hint is not None
         )
         if multi == "uncertain":
-            # One focused re-reading of the count (same model). Still murky after it → human.
+            # One focused re-reading of the count (same model). Still murky after it → §4.5 ниже.
             if not _deadline_ok():  # PR-2: перед каждым внешним вызовом хвоста
                 return _review_result(_audit_meta(main_r), "deadline")
             try:
@@ -502,18 +506,51 @@ async def process_item_moderation(
             if focus.needs_manual_review:
                 return _review_result(_audit_meta(focus), "provider_flagged")
             multi = _resolve_multiple_items(
-                focus, threshold=threshold, has_selected=label_hint is not None
+                focus, threshold=count_threshold, has_selected=label_hint is not None
             )
             if multi == "uncertain":
-                return _review_result(_audit_meta(focus), "count_uncertain")
+                # PR-4 (spec §4.5): остаток count_uncertain — раньше сразу человек. Теперь: текст
+                # называет ровно одну вещь → focused re-assess (named-пасс с анти-inflation осями);
+                # не называет → recoverable AMBIGUOUS_MULTIPLE с чипами; человек — только когда
+                # показать нечего (пустые лейблы).
+                labels = _merge_labels(main_r, focus)
+                if labels and _deadline_ok() and text_calls < _MAX_TEXT_CALLS_PER_PASS:
+                    text_calls += 1
+                    # КРИТИЧНО (silent-pass, red-team): присваиваем `matched` — need_reassess ниже
+                    # читает ИМЕННО `matched`; присвоить только label_hint = мульти-лот аппрувится
+                    # без пере-оценки названной вещи (инвариант «NEVER a silent pass», MS §multi).
+                    matched = await match_item_in_text(
+                        settings, labels=labels, title=title, description=description
+                    )
+                    if matched is not None:
+                        label_hint = matched  # → focused re-assess below
+                    else:
+                        return replace(
+                            focus,
+                            approved=False,
+                            reason=RejectionReason.AMBIGUOUS_MULTIPLE,
+                            item_labels=labels,
+                        )
+                elif labels:
+                    return replace(
+                        focus,
+                        approved=False,
+                        reason=RejectionReason.AMBIGUOUS_MULTIPLE,
+                        item_labels=labels,
+                    )
+                else:
+                    return _review_result(_audit_meta(focus), "count_uncertain")
         if multi == "ambiguous":
             best = focus if focus is not None else main_r
             labels = _merge_labels(main_r, *([focus] if focus else []))
             # Does the listing text already name exactly one visible item? (Haiku, fenced —
             # worst case an injection only suppresses the user's own multi-item reject.)
-            matched = await match_item_in_text(
-                settings, labels=labels, title=title, description=description
-            )
+            # PR-4: под общим капом/дедлайном текст-вызовов — исчерпаны → чипы (recoverable).
+            if _deadline_ok() and text_calls < _MAX_TEXT_CALLS_PER_PASS:
+                text_calls += 1
+                matched = await match_item_in_text(
+                    settings, labels=labels, title=title, description=description
+                )
             if matched is None:
                 return replace(
                     best,
@@ -560,6 +597,33 @@ async def process_item_moderation(
                 },
             )
 
+        # ── PHOTO_UNCLEAR (PR-4, spec §4.7): вещь НЕ ОЦЕНИТЬ из-за съёмки → recoverable реджект
+        # с пер-тегными подсказками («темновато — к окну») вместо второго чтения → человека.
+        # Гейт СЕРЬЁЗНОСТИ хранит инвариант «селфи не реджектятся сами по себе»: одиночный мягкий
+        # флаг (glare/cluttered — норма жанра) НЕ триггер, ему остаётся бесплатное второе чтение.
+        # Гейт по attempts-ИСТОРИИ (не resubmit_count): показываем один раз за жизнь item'а —
+        # юзерша, потратившая первую попытку на категорию, получает тот же опыт.
+        severe = "item_not_visible" in base.photo_issues or (
+            len(base.photo_issues) >= 2 and (base.presentation_quality or 1.0) <= 0.3
+        )
+        photo_unclear_shown = any(
+            a.get("reason_code") == "photo_unclear"
+            for a in (prev_meta.get("attempts") or [])
+            if isinstance(a, dict)
+        )
+        if (
+            settings.moderation_photo_unclear_enabled
+            and severe
+            and not photo_unclear_shown
+            and (base.condition is None or base.unpriceable)
+        ):
+            return replace(
+                base,
+                approved=False,
+                reason=RejectionReason.PHOTO_UNCLEAR,
+                meta={**base.meta, "photo_issues": base.photo_issues},
+            )
+
         # ── assessment axis: do we trust condition/category? ──
         need_reassess = matched is not None  # prior readings assessed an ambiguous lot
         low_axes = base.condition is None or base.unpriceable or _needs_review(base, threshold)
@@ -580,6 +644,35 @@ async def process_item_moderation(
         if need_reassess and not _needs_review(second, threshold) and second.condition is not None:
             # Fresh focused reading of the NAMED item — authoritative when confident
             # (a reject from it also stands: safety axes only ever tighten).
+            # PR-4 (страховка named-пасса, security-important): юзер-текст может ВЫБРАТЬ вещь, но
+            # выбранная вещь проходит те же анти-inflation оси перед аппрувом — мисматч →
+            # recoverable-реджект, не аппрув (снятые human-backstop'ы count-путей компенсированы).
+            named_group = _category_mismatch(second, declared_group, threshold)
+            if named_group is not None:
+                return replace(
+                    second,
+                    approved=False,
+                    reason=RejectionReason.CATEGORY_MISMATCH,
+                    meta={**second.meta, "suggested_group": named_group},
+                )
+            named_atomic = _atomic_mismatch(
+                second,
+                declared_atomic,
+                label_hint=None,  # судим и на named-пассе: выбор текста ≠ индульгенция по цене
+                suggest_threshold=settings.moderation_mismatch_suggest_threshold,
+                enabled=settings.moderation_atomic_check_enabled,
+            )
+            if named_atomic is not None:
+                return replace(
+                    second,
+                    approved=False,
+                    reason=RejectionReason.CATEGORY_MISMATCH,
+                    meta={
+                        **second.meta,
+                        "suggested_category_key": named_atomic,
+                        "mismatch_kind": "atomic",
+                    },
+                )
             return second
         combined = _combine_tier_verdicts(base, second, threshold)
         if combined.to_human is not None:
@@ -662,6 +755,11 @@ async def _apply_verdict(
             # queue: the category is the user's own choice (a confident mismatch is a CATEGORY_
             # MISMATCH reject above), an uncertain condition prices conservatively below. Owner
             # directive: less manual review («убирать ручную проверку там, где возможно»).
+            # PR-4 (§4.8): каждый путь к человеку несёт fallback-тег (телеметрия: КУДА уходит
+            # ручная очередь). _review_result уже ставит свой; здесь — два безымянных прежде.
+            meta.setdefault(
+                "fallback", "model_flagged" if result.needs_manual_review else "unpriceable"
+            )
             item.status = ItemStatus.NEEDS_REVIEW
         else:
             category = await session.get(Category, result.category_id or item.category_id)
@@ -742,6 +840,12 @@ def _moderated_payload(item: Item) -> dict[str, Any]:
         # PR-3: готовый атомик для one-tap accept («Похоже, это шорты») — пикер пре-скоупится и
         # пре-селектится им; suggested_group при этом может быть null (карточка null-safe).
         payload["suggested_category_key"] = meta.get("suggested_category_key")
+        # PR-4 (§4.7): пер-тегные подсказки съёмки для PHOTO_UNCLEAR-карточки (copy-map на мобиле:
+        # too_dark → «темновато — попробуй ближе к окну»). Whitelist-валидировано парсером.
+        raw_issues = meta.get("photo_issues")
+        payload["photo_issues"] = (
+            [i for i in raw_issues if isinstance(i, str)] if isinstance(raw_issues, list) else []
+        )
     return payload
 
 

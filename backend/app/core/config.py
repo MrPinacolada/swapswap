@@ -116,10 +116,16 @@ class Settings(BaseSettings):
     moderation_photo_unclear_enabled: bool = True
     # B-53: resubmit attempts per item (was a route literal). The clarify-tap resubmit CONSUMES
     # this too — the counter doubles as an anti-injection/anti-spend rate limit (security gate).
-    item_max_resubmits: int = 2
-    # B-53 cost-guard: the escalation ladder multiplies vision calls (≤6/pass, ≤$0.75/item), so
-    # per-USER spend must be bounded — daily create+resubmit cap (Valkey day-bucket, like try-on).
-    # Generous: a decluttering session of 25 uploads in an afternoon is a TARGET persona, not abuse.
+    # PR-4 (spec §5): 2 → 3 — recoverable-реджектов стало больше (mismatch → re-pick → quality →
+    # resubmit уже съедал бы 2); исключать recoverable из капа НЕЛЬЗЯ (счётчик = анти-инъекционный
+    # лимит B-53), вместо этого кап поднят + one-tap двойная подсказка + анти-петля → человек.
+    item_max_resubmits: int = 3
+    # Cost-guard (PR-4, пере-выведен честно — прежний «$0.75» был Sonnet-эрой с капом 2 и
+    # intro-прайсом до 2026-08-31): кап resubmits 3 = 4 модерационных пасса на item; worst pass ≤6
+    # vision-вызовов (sonnet-5 standard $3/$15, ~10k in / 0.4k out ≈ $0.036/вызов) ≈ $0.22/пасс →
+    # worst item ≈ $0.9–1.0; средний ≤$0.05 (happy-path = 1 вызов). Потолок осознанно принят до
+    # $1.1/item (license-gate sign-off); opus-only ЗАПРЕЩЁН. Per-USER дневной кап ниже ограничивает
+    # суммарный спенд (Valkey day-bucket, как try-on); 25 загрузок за вечер — целевая персона.
     items_max_uploads_per_day: int = 30
     # B-55: secret keying the per-item location-obfuscation shift (SECRET — env only, ротируемый,
     # НЕ jwt_secret). Without it the public «примерно здесь» circle could be reversed to the true

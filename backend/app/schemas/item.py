@@ -56,6 +56,9 @@ class ItemRead(BaseModel):
     # PR-2: mismatch flavour (zero_match / zero_match_text_backs_declared / atomic) — the card
     # branches its copy (re-pick category vs re-shoot photo).
     mismatch_kind: str | None = None
+    # PR-4 (§4.7): objective shot problems for the PHOTO_UNCLEAR card's per-tag hints
+    # («темновато — попробуй ближе к окну»). Whitelisted server-side; [] unless REJECTED.
+    photo_issues: list[str] = []
     # B-53: attempts the owner still has (item_max_resubmits − resubmit_count).
     resubmits_left: int | None = None
     # B-55: Airbnb-style location. The true lat/lon is NEVER serialized — only the obfuscated

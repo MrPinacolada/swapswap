@@ -38,6 +38,19 @@ interface Props {
  * (select-then-commit: a resubmit attempt is non-refundable, so no instant-send on tap) + a
  * «Другая вещь…» inline input fallback; photos stay untouched. Re-shoot remains a ghost link.
  */
+// PR-4 (§4.7): пер-тегные НЕ-обвиняющие подсказки съёмки для PHOTO_UNCLEAR. Ключи зеркалят
+// backend PHOTO_ISSUES (whitelist сервера) — неизвестный тег просто не рендерится.
+const PHOTO_ISSUE_HINTS: Record<string, string> = {
+  too_dark: 'Темновато — попробуй ближе к окну',
+  blurry: 'Кадр смазан — держи телефон ровнее',
+  item_cropped: 'Вещь обрезана краем кадра — отойди чуть дальше',
+  item_too_small: 'Вещь слишком мелкая в кадре — подойди ближе',
+  cluttered: 'Вещь теряется среди других предметов — положи её отдельно',
+  glare: 'Засветка скрывает вещь — измени угол съёмки',
+  obstructed: 'Вещь заслонена — убери лишнее из кадра',
+  item_not_visible: 'Вещь не разглядеть ни на одном кадре — сними её целиком',
+};
+
 export function MyItemCard({
   item,
   busy,
@@ -71,6 +84,14 @@ export function MyItemCard({
   // D-44: category-mismatch recovery — pick a new category (select-then-commit), photos untouched.
   const mismatch =
     item.status === 'REJECTED' && item.rejected_reason_code === 'category_mismatch';
+  // PR-2: текст объявления подтвердил ЗАЯВЛЕННУЮ категорию → проблема в фото, копия фото-first.
+  const textBacksDeclared = mismatch && item.mismatch_kind === 'zero_match_text_backs_declared';
+  // PR-4 (§4.7): PHOTO_UNCLEAR — пер-тегные подсказки + primary «Пересними фото».
+  const photoUnclear =
+    item.status === 'REJECTED' && item.rejected_reason_code === 'photo_unclear';
+  const photoHints = photoUnclear
+    ? item.photo_issues.map((t) => PHOTO_ISSUE_HINTS[t]).filter((h): h is string => !!h)
+    : [];
   const chips = ambiguous ? item.clarify_options.slice(0, 3) : [];
   const outOfAttempts = (item.resubmits_left ?? 1) <= 0;
   const clarifyValue = manualOpen ? manualText.trim() : selected;
@@ -163,11 +184,20 @@ export function MyItemCard({
       {mismatch && !outOfAttempts ? (
         <View style={styles.clarify}>
           <Text style={styles.clarifyLabel}>На что поменять?</Text>
-          {/* PR-3: атомик точнее группы — «Похоже, это Шорты» + предзаполненная строка = one-tap. */}
-          {suggestedCategoryName ? (
+          {/* PR-3: атомик точнее группы — «Похоже, это Шорты» + предзаполненная строка = one-tap.
+              PR-2: text_backs_declared → фото-first (категория, похоже, верная — дело в кадре). */}
+          {textBacksDeclared ? (
+            <Text style={styles.reassure}>
+              Судя по описанию, категория верная — но на фото вещь не разглядеть. Лучше пересними
+              её крупнее.
+            </Text>
+          ) : suggestedCategoryName ? (
             <Text style={styles.reassure}>Похоже, это «{suggestedCategoryName}».</Text>
           ) : suggestedGroupName ? (
             <Text style={styles.reassure}>Скорее всего это раздел «{suggestedGroupName}».</Text>
+          ) : null}
+          {textBacksDeclared ? (
+            <Button label="Пересними фото" onPress={() => onResubmit(item)} loading={busy} />
           ) : null}
           <Pressable
             style={styles.catRow}
@@ -273,6 +303,22 @@ export function MyItemCard({
           <Pressable onPress={() => onResubmit(item)} hitSlop={6} disabled={busy}>
             <Text style={styles.ghost}>Или пересними фото</Text>
           </Pressable>
+        </View>
+      ) : photoUnclear && !outOfAttempts ? (
+        /* PR-4 (§4.7): PHOTO_UNCLEAR — конкретные подсказки, что поправить в кадре, + primary
+           «Пересними». Не-обвиняющие формулировки; тот же resubmit-флоу (фото пересъёмка). */
+        <View style={styles.clarify}>
+          {photoHints.map((hint) => (
+            <Text key={hint} style={styles.reassure}>
+              • {hint}
+            </Text>
+          ))}
+          <Button label="Пересними фото" onPress={() => onResubmit(item)} loading={busy} />
+          {item.resubmits_left === 1 ? (
+            <Text style={styles.lastAttempt}>
+              Осталась одна попытка — проверь кадры перед отправкой.
+            </Text>
+          ) : null}
         </View>
       ) : item.status === 'REJECTED' && outOfAttempts ? (
         <Text style={styles.pending}>

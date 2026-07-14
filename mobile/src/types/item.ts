@@ -50,6 +50,8 @@ export interface Item {
   // PR-2: mismatch flavour (zero_match / zero_match_text_backs_declared / atomic) — the card
   // branches its copy (re-pick category vs re-shoot photo).
   mismatch_kind: string | null;
+  // PR-4: objective shot problems for the PHOTO_UNCLEAR card's per-tag hints (server-whitelisted).
+  photo_issues: string[];
   // B-53: resubmit attempts the owner still has.
   resubmits_left: number | null;
   district: string | null;

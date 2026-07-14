@@ -171,25 +171,25 @@ async def test_feed_filters_district_excludes_own_hides_geo(
         assert "lat" not in it and "lon" not in it
 
 
-async def test_resubmit_capped_at_two(
+async def test_resubmit_capped_at_three(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
+    """PR-4 (moderation-rework-spec §5): кап 2 → 3 — recoverable-реджектов стало больше
+    (mismatch → quality → resubmit). Счётчик остаётся анти-инъекционным лимитом B-53: 4-я — 422."""
     uid = await _user(sm, "+79990010006")
     cid = await _category(sm)
     item_id = await _active_item(sm, uid, cid, "Хамовники")
-    await _set_status(sm, item_id, ItemStatus.REJECTED)
 
     files = [("photos", ("a.jpg", _jpeg(), "image/jpeg"))]
-    r1 = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
-    assert r1.status_code == 200 and r1.json()["status"] == "PENDING"
+    for attempt in (1, 2, 3):
+        await _set_status(sm, item_id, ItemStatus.REJECTED)
+        r = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
+        assert r.status_code == 200, attempt
+        assert r.json()["status"] == "PENDING"
 
     await _set_status(sm, item_id, ItemStatus.REJECTED)
-    r2 = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
-    assert r2.status_code == 200
-
-    await _set_status(sm, item_id, ItemStatus.REJECTED)
-    r3 = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
-    assert r3.status_code == 422 and r3.json()["error"] == "resubmit_limit"
+    r4 = await api.post(f"/items/{item_id}/resubmit", files=files, headers=_auth(uid))
+    assert r4.status_code == 422 and r4.json()["error"] == "resubmit_limit"
 
 
 async def test_mine_lists_own_items(

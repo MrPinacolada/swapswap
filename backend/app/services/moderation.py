@@ -112,7 +112,10 @@ class RejectionReason(enum.StrEnum):
 # User-facing reason copy (UX gate §5; PROHIBITED revised by Sprint-7 UX gate — process
 # language, not accusation, with a path to the Community Rules).
 REASON_TEXT: dict[RejectionReason, str] = {
-    RejectionReason.PHOTO_UNCLEAR: "Фото не показывает вещь. Попробуй снять при хорошем освещении.",
+    # PR-4 (§4.7): нейтрально, без обвинения — конкретику несут пер-тегные подсказки photo_issues.
+    RejectionReason.PHOTO_UNCLEAR: (
+        "По фото не получилось разглядеть вещь — посмотри подсказки и попробуй ещё раз."
+    ),
     RejectionReason.WRONG_CATEGORY: "Это не похоже на одежду. В SWAP только гардероб.",
     RejectionReason.PROHIBITED: (
         "Вещь не прошла проверку по правилам сообщества — возможно, она не входит "

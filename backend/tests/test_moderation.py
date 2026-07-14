@@ -947,15 +947,33 @@ async def test_clarify_pass_runs_focused_and_approves(
     assert await _status(sm, item_id) == ItemStatus.ACTIVE
 
 
-async def test_uncertain_count_gets_second_reading_then_human(
+async def test_uncertain_count_second_reading_then_recoverable_chips(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Low count-confidence → one focused re-reading; still murky → human (NEVER a silent pass)."""
+    """PR-4 (§4.5): low count-confidence → one focused re-reading; still murky → БОЛЬШЕ НЕ прямой
+    человек: текст не называет вещь (stub → None) → recoverable AMBIGUOUS_MULTIPLE с чипами.
+    Человек остаётся только при пустых лейблах (тест ниже). Silent pass по-прежнему невозможен."""
     item_id = await _pending_item(sm)
     provider = _ScriptProvider(_multi_result(conf=0.5), _multi_result(conf=0.5))
     await process_item_moderation(sm, item_id, provider, threshold=0.8)
     assert len(provider.hints) == 2
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "ambiguous_multiple"
+
+
+async def test_uncertain_count_empty_labels_goes_human(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """PR-4 (§4.5): остаток count_uncertain уходит к человеку ТОЛЬКО когда показать нечего."""
+    item_id = await _pending_item(sm)
+    provider = _ScriptProvider(
+        _multi_result(conf=0.5, labels=()), _multi_result(conf=0.5, labels=())
+    )
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
     assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("fallback") == "count_uncertain"
 
 
 async def test_uncertain_count_resolved_by_second_reading(
@@ -1515,3 +1533,158 @@ async def test_zero_match_double_suggestion(sm: async_sessionmaker[AsyncSession]
     assert meta.get("suggested_group") == "BOTTOMS"
     assert meta.get("suggested_category_key") == "BOTTOMS_SHORTS"
     assert meta.get("mismatch_kind") == "zero_match"
+
+
+# ─────────────── PR-4 (spec §4.4/4.5/4.7/4.8): count-порог, silent-pass, PHOTO_UNCLEAR ───────────
+
+
+async def test_count_axis_uses_dedicated_threshold(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """PR-4 (§4.4): у счёта свой порог 0.70 — conf 0.72 теперь ambiguous (чипы за ОДНО чтение),
+    а не uncertain → второе чтение → человек, как было при общем 0.80."""
+    item_id = await _pending_item(sm)
+    provider = _ScriptProvider(_multi_result(conf=0.72))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert len(provider.hints) == 1  # второго чтения не было
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "ambiguous_multiple"
+
+
+async def test_uncertain_remainder_sets_matched_and_reassesses(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Silent-pass регрешн (red-team CRITICAL): текст назвал вещь в остатке count_uncertain →
+    `matched` ОБЯЗАН включить focused re-assess (3-е чтение) — иначе мульти-лот аппрувился бы
+    без пере-оценки названной вещи."""
+    import app.services.moderation_service as msvc
+
+    async def _names_first(*_a: Any, **kw: Any) -> str | None:
+        return kw["labels"][0]
+
+    monkeypatch.setattr(msvc, "match_item_in_text", _names_first)
+    item_id = await _pending_item(sm)
+    named = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD,
+        confidence_category=0.95, confidence_condition=0.9,
+        visible_item_count=1, confidence_item_count=0.95,
+    )
+    provider = _ScriptProvider(_multi_result(conf=0.5), _multi_result(conf=0.5), named)
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert provider.hints == [None, None, "Блузка"]  # 3-е чтение РЕАЛЬНО сфокусировано на вещи
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+async def test_reassessed_named_item_passes_mismatch_axes(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Страховка named-пасса (security-important): текст выбрал вещь, но focused-чтение видит
+    УВЕРЕННО другую группу → recoverable CATEGORY_MISMATCH, НЕ аппрув (анти-inflation)."""
+    import app.services.moderation_service as msvc
+
+    async def _names_first(*_a: Any, **kw: Any) -> str | None:
+        return kw["labels"][0]
+
+    monkeypatch.setattr(msvc, "match_item_in_text", _names_first)
+    item_id = await _pending_item_zm(sm, "BAGS")
+    named_other_group = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD, detected_group="OUTERWEAR",
+        category_consistent=False, confidence_category=0.9, confidence_condition=0.9,
+        visible_item_count=1, confidence_item_count=0.95,
+    )
+    provider = _ScriptProvider(
+        _multi_result(conf=0.5), _multi_result(conf=0.5), named_other_group
+    )
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "category_mismatch"
+    assert meta.get("suggested_group") == "OUTERWEAR"
+
+
+def _unclear_photo_result(issues: list[str], *, pq: float = 0.2) -> ModerationResult:
+    return ModerationResult(
+        approved=True, condition=None, unpriceable=True,
+        confidence_category=0.6, confidence_condition=0.3,
+        visible_item_count=1, presentation_quality=pq, photo_issues=issues,
+    )
+
+
+async def test_photo_unclear_severe_rejects_first_show(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """PR-4 (§4.7): severe-проблемы съёмки + вещь не оценить → recoverable PHOTO_UNCLEAR за одно
+    чтение (было: 2-е чтение → человек). Теги доезжают до meta (карточка рендерит подсказки)."""
+    item_id = await _pending_item(sm)
+    provider = _ScriptProvider(_unclear_photo_result(["item_not_visible"]))
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert len(provider.hints) == 1
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None and item.status == ItemStatus.REJECTED
+        assert item.rejected_reason is not None and "подсказки" in item.rejected_reason
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "photo_unclear"
+    assert meta.get("photo_issues") == ["item_not_visible"]
+
+
+async def test_photo_unclear_soft_flag_keeps_second_reading(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Селфи-инвариант: одиночный мягкий флаг (glare — норма жанра) НЕ реджектит — остаётся
+    старое бесплатное второе чтение → человек с тегом unpriceable (не photo_unclear)."""
+    item_id = await _pending_item(sm)
+    soft = _unclear_photo_result(["glare"], pq=0.5)
+    provider = _ScriptProvider(soft, soft)
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert len(provider.hints) == 2  # второе чтение состоялось
+    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") is None
+    assert meta.get("fallback") == "unpriceable"
+
+
+async def test_photo_unclear_gated_by_attempts_history(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Гейт по attempts-истории: PHOTO_UNCLEAR показывается один раз за жизнь item'а —
+    повторный severe-проход уходит человеку, не крутит юзершу по кругу."""
+    item_id = await _pending_item(sm)
+    async with sm() as s, s.begin():
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.moderation_meta = {
+            "attempts": [{"n": 0, "status": "REJECTED", "reason_code": "photo_unclear", "at": "t"}]
+        }
+    severe = _unclear_photo_result(["item_not_visible"])
+    provider = _ScriptProvider(severe, severe)
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+
+
+async def test_photo_unclear_kill_switch(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "moderation_photo_unclear_enabled", False)
+    item_id = await _pending_item(sm)
+    severe = _unclear_photo_result(["item_not_visible"])
+    provider = _ScriptProvider(severe, severe)
+    await process_item_moderation(sm, item_id, provider, threshold=0.8)
+    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW  # до-PR-4 поведение
+
+
+async def test_model_flagged_fallback_tag(sm: async_sessionmaker[AsyncSession]) -> None:
+    """PR-4 (§4.8): модельный needs_review уходит к человеку С ТЕГОМ (диагностируемость);
+    кодом не ослабляется (монотонность)."""
+    item_id = await _pending_item(sm)
+    flagged = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD, needs_manual_review=True,
+        confidence_category=0.95, confidence_condition=0.9,
+    )
+    await process_item_moderation(sm, item_id, _FixedProvider(flagged), threshold=0.8)
+    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("fallback") == "model_flagged"
