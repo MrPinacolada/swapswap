@@ -1,0 +1,26 @@
+# ARQ worker image — MIRROR of ./Dockerfile; ONLY the last two lines differ (no HTTP port, runs the
+# ARQ worker instead of uvicorn). Keep the deps/runtime stages IN SYNC with ./Dockerfile — if you
+# change dependencies or COPY steps there, change them here too. (Alternatively, drop this file and
+# run the API image with a Coolify "Custom Start Command": arq app.workers.worker.WorkerSettings.)
+FROM python:3.12-slim AS deps
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+COPY pyproject.toml ./
+# uv.lock is committed in CI; fall back to a fresh resolve if absent.
+COPY uv.lock* ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --no-dev --no-install-project
+
+FROM python:3.12-slim AS runtime
+RUN useradd --create-home --uid 10001 app
+WORKDIR /app
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY --from=deps /app/.venv /app/.venv
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
+USER app
+# No EXPOSE / no HTTP server. Background ARQ worker: neuro-moderation, deal timeouts, expiry, feed
+# cron, retention. Needs the SAME env as the API (DATABASE_URL, REDIS_URL, secrets, S3, …).
+CMD ["arq", "app.workers.worker.WorkerSettings"]
