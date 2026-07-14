@@ -30,6 +30,12 @@ upload ──► moderate ──► swipe(right) ──► interest+HOLD ──�
 
 Item · Interest · Deal — см. [DECISIONS.md → Машины состояний](../DECISIONS.md#машины-состояний-fr-линза-авторитетно-для-кода).
 
+## Углублённые доки
+
+- [moderation.md](moderation.md) — нейромодерация: провайдеры (stub/gemini/anthropic), vision-лестница, оси решения, ручная очередь, безопасность/152-ФЗ.
+- [feed-algorithm.md](feed-algorithm.md) — ранжирование ленты (слои, веса, auto-hide, exploration).
+- [deal-flow.md](deal-flow.md) — жизненный цикл сделки (таймауты, отмены, начисления).
+
 ## ADR
 
 ADR добавляются сюда по мере принятия (формат: `ADR-NNNN-title.md`). Зафиксированные продуктовые/юр/лицензионные решения уже живут в [DECISIONS.md](../DECISIONS.md) (D-01…D-16).

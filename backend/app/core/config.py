@@ -101,6 +101,19 @@ class Settings(BaseSettings):
     neuro_no_train: bool = True  # foreign provider MUST NOT train on users' photos
     # D-27: <threshold confidence (per axis) → manual review queue. Tunable, no migration.
     moderation_confidence_threshold: float = 0.80
+    # PR-2+ (moderation-rework-spec §5): пер-осевые ручки. 0.80 выше ОСТАЁТСЯ порогом condition-оси
+    # и РЕДЖЕКТА group-мисматча; ручки ниже гейтят новые, дешёвые-в-ошибке оси.
+    # Порог счёта вещей (модель хронически 0.7–0.8 на пёстрых фото) — читается с PR-4.
+    moderation_count_confidence_threshold: float = 0.70
+    # M0 (spec §4.1): реджект zero-match ТОЛЬКО при направленном no_match с conf ≥ этого порога.
+    moderation_no_match_confidence_threshold: float = 0.70
+    # Порог ПОКАЗА подсказки (suggested_group / suggested_category_key) — НЕ порог реджекта.
+    moderation_mismatch_suggest_threshold: float = 0.75
+    # Kill-switch'и новых осей (точечный откат одним env): M0 zero-match / атомарная сверка
+    # (PR-3) / PHOTO_UNCLEAR (PR-4).
+    moderation_zero_match_enabled: bool = True
+    moderation_atomic_check_enabled: bool = True
+    moderation_photo_unclear_enabled: bool = True
     # B-53: resubmit attempts per item (was a route literal). The clarify-tap resubmit CONSUMES
     # this too — the counter doubles as an anti-injection/anti-spend rate limit (security gate).
     item_max_resubmits: int = 2

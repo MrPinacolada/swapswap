@@ -86,6 +86,8 @@ def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
             "rejected_reason_code": meta.get("reason_code"),
             "clarify_options": clarify,
             "suggested_group": meta.get("suggested_group"),  # D-44: category-mismatch recovery
+            "suggested_category_key": meta.get("suggested_category_key"),  # PR-3: one-tap atomic
+            "mismatch_kind": meta.get("mismatch_kind"),  # PR-2: card copy branches on it
             "resubmits_left": max(0, _settings.item_max_resubmits - item.resubmit_count),
             "has_precise_location": item.geo_pinned,
             "approx_lat": approx_lat,
@@ -586,6 +588,8 @@ async def get_item(
                 "needs_handoff": False,
                 "resubmits_left": None,
                 "suggested_group": None,
+                "suggested_category_key": None,  # PR-3: owner-only (QS-L9, same reasoning)
+                "mismatch_kind": None,
                 "rejected_reason_code": None,
                 "clarify_options": [],
             }

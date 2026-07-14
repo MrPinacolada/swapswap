@@ -111,15 +111,31 @@ export function MyItemsScreen() {
     [showToast, load],
   );
 
+  // PR-3: resolve the moderator-suggested ATOMIC (suggested_category_key) against the catalog —
+  // powers the one-tap accept («Похоже, это Шорты») + the picker pre-select.
+  const suggestedCat = useCallback(
+    (item: Item) =>
+      item.suggested_category_key
+        ? (catalog?.categories.find((c) => c.key === item.suggested_category_key) ?? null)
+        : null,
+    [catalog],
+  );
+
   // D-44: category-mismatch recovery. «Сменить категорию» opens the shared picker (pre-scrolled to
   // the moderator-suggested group); a pick stages a pending category; the card's CTA commits it.
-  const onOpenCategoryPicker = useCallback((item: Item) => {
-    setCatPicker({ item, group: item.suggested_group });
-  }, []);
+  // PR-3: with an atomic suggestion the picker pre-scopes to ITS group (suggested_group may be
+  // null on the atomic-kind reject) and pre-selects it.
+  const onOpenCategoryPicker = useCallback(
+    (item: Item) => {
+      setCatPicker({ item, group: item.suggested_group ?? suggestedCat(item)?.group_key ?? null });
+    },
+    [suggestedCat],
+  );
 
   const onCommitCategory = useCallback(
     async (item: Item) => {
-      const cat = pickedCat[item.id];
+      // PR-3 one-tap accept: no explicit pick → commit the moderator-suggested atomic as-is.
+      const cat = pickedCat[item.id] ?? suggestedCat(item);
       if (!cat) return;
       setBusyItemId(item.id);
       try {
@@ -139,7 +155,7 @@ export function MyItemsScreen() {
         setBusyItemId(null);
       }
     },
-    [pickedCat, showToast, load],
+    [pickedCat, suggestedCat, showToast, load],
   );
 
   const groupName = useCallback(
@@ -217,6 +233,7 @@ export function MyItemsScreen() {
         onCommitCategory={onCommitCategory}
         pickedCategoryName={pickedCat[item.id]?.name ?? null}
         suggestedGroupName={groupName(item.suggested_group)}
+        suggestedCategoryName={suggestedCat(item)?.name ?? null}
       />
     ),
     [
@@ -230,6 +247,7 @@ export function MyItemsScreen() {
       onCommitCategory,
       pickedCat,
       groupName,
+      suggestedCat,
     ],
   );
 
@@ -274,7 +292,11 @@ export function MyItemsScreen() {
       <CategoryPicker
         visible={catPicker != null}
         catalog={catalog}
-        selectedId={catPicker ? (pickedCat[catPicker.item.id]?.id ?? null) : null}
+        selectedId={
+          catPicker
+            ? (pickedCat[catPicker.item.id]?.id ?? suggestedCat(catPicker.item)?.id ?? null)
+            : null
+        }
         scrollToGroup={catPicker?.group ?? null}
         onSelect={(c) => {
           if (catPicker) setPickedCat((prev) => ({ ...prev, [catPicker.item.id]: c }));

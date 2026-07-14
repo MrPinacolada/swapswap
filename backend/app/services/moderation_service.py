@@ -18,6 +18,7 @@ Manual path (`list_review_queue` / `manual_approve` / `manual_reject`): moderato
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -32,6 +33,11 @@ from app.models.category import Category
 from app.models.enums import CONDITION_RANK, ItemCondition, ItemStatus
 from app.models.item import Item
 from app.services import analytics
+from app.services.category_service import (
+    ATOMIC_LABEL_LEXICON,
+    ATOMIC_TO_GROUP,
+    DISTINCT_ATOMIC_PAIRS,
+)
 from app.services.moderation import (
     REASON_TEXT,
     ModerationProvider,
@@ -41,6 +47,7 @@ from app.services.moderation import (
     TransientModerationError,
     UnreadablePhotosError,
     call_with_retries,
+    detect_group_in_text,
     match_item_in_text,
     moderate_item_text,
 )
@@ -55,6 +62,9 @@ _log = logging.getLogger("swap.moderation")
 _MAIN_RETRIES = 2
 _FOCUS_RETRIES = 1
 MAX_VISION_CALLS_PER_PASS = 6
+# PR-2: tail-side Haiku calls (group corroboration / label match) — cheap but still capped, and
+# every external tail call checks the deadline first (cap/deadline hit → skip, not hang/human).
+_MAX_TEXT_CALLS_PER_PASS = 2
 _LADDER_DEADLINE_SEC = 150.0  # wall-clock guard; hitting it → human, never a stuck job
 
 
@@ -141,6 +151,16 @@ def _category_mismatch(
     atomic re-label within the same group (Брюки↔Джинсы) is never a mismatch."""
     if not declared_group or not result.approved:
         return None
+    # PR-2 (spec §4.2): направленные сигналы глушат group-мисматч. Ровно одна видимая вещь
+    # подходит под заявленную группу (m==1 — «категория называет вещь»: сумка на плече при
+    # главной-по-заметности куртке) ЛИБО модель явно сказала, что вещь заявленной группы в кадре
+    # ЕСТЬ (main_match/other_match) → мисматча нет, судим ту вещь. Проверено: эскейп m==1 в
+    # _resolve_multiple_items закрывает ТОЛЬКО мульти-ось и до этой ветки не доставал.
+    if result.items_matching_declared == 1 or result.declared_match in (
+        "main_match",
+        "other_match",
+    ):
+        return None
     detected = result.detected_group
     if detected is None or detected == declared_group:
         return None
@@ -148,6 +168,58 @@ def _category_mismatch(
     if conf is None or conf < threshold:
         return None
     return detected
+
+
+# ── PR-3 (spec §4.6): кодовая атомарная сверка — кейс А (Юбки↔Шорты внутри группы) ───────────
+
+
+def _atomics_of_label(label: str) -> set[str]:
+    """Токен-матч model-emitted лейбла на курируемый лексикон: «Джинсовые шорты» → {BOTTOMS_SHORTS}
+    (токен «джинсовые» ≠ слову «джинсы» — прилагательное не матчится, red-team кейс)."""
+    tokens = re.split(r"[ \-]+", label.casefold())
+    return {
+        key for key, words in ATOMIC_LABEL_LEXICON.items() if any(t in words for t in tokens)
+    }
+
+
+def _atomic_mismatch(
+    result: ModerationResult,
+    declared_atomic_key: str,
+    *,
+    label_hint: str | None,
+    suggest_threshold: float,
+    enabled: bool,
+) -> str | None:
+    """Detected-атомик, СУЩЕСТВЕННО отличный от заявленного (∈ DISTINCT_ATOMIC_PAIRS), либо None.
+    Три предохранителя (red-team): судим ТОЛЬКО первый (самый заметный) лейбл; no-op, если ЛЮБОЙ
+    лейбл маппится в заявленный атомик (юбка+джинсы в кадре, отдаётся юбка); skip на clarify/named-
+    пассе (вещь уже названа — не судим соседей). Модель групп не покидает — сверка чисто кодовая."""
+    if label_hint is not None or not enabled:
+        return None
+    if not result.item_labels:
+        return None
+    per_label = [_atomics_of_label(lb) for lb in result.item_labels]
+    if any(declared_atomic_key in s for s in per_label):
+        return None  # какой-то лейбл = заявленный атомик → no-op
+    first = per_label[0]
+    if len(first) != 1:  # 0 (не маппится) или ≥2 («юбка-шорты» → оба токена) → no-op
+        return None
+    det = next(iter(first))
+    if frozenset({det, declared_atomic_key}) not in DISTINCT_ATOMIC_PAIRS:
+        return None
+    if (result.confidence_category or 0.0) < suggest_threshold:
+        return None
+    return det
+
+
+def _atomic_within_group(labels: list[str], group: str | None) -> str | None:
+    """Двойная подсказка M0 (spec §4.6): лексикон-атомик ПЕРВОГО лейбла, лежащий внутри detected-
+    группы (кейс Б: suggested_group=BOTTOMS + лейбл «Шорты» → BOTTOMS_SHORTS — один тап чинит и
+    группу, и атомик). None = чипа-атомика нет (только групповой)."""
+    if not labels or group is None:
+        return None
+    cands = {a for a in _atomics_of_label(labels[0]) if ATOMIC_TO_GROUP.get(a) == group}
+    return next(iter(cands)) if len(cands) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -223,6 +295,11 @@ def _audit_meta(result: ModerationResult) -> dict[str, Any]:
     # D-44: record the group axis so an audit / debug can see that the declared group matched.
     meta.setdefault("detected_group", result.detected_group)
     meta.setdefault("category_consistent", result.category_consistent)
+    # PR-1 (spec §12 prod-check): directed-match + shot-quality signals — telemetry/audit only
+    # until the M0 axis (PR-2) and the PHOTO_UNCLEAR gate (PR-4) start reading them.
+    meta.setdefault("declared_group_match", result.declared_match)
+    meta.setdefault("declared_match_confidence", result.confidence_declared_match)
+    meta.setdefault("photo_issues", result.photo_issues)
     return meta
 
 
@@ -256,6 +333,7 @@ async def process_item_moderation(
         category = await session.get(Category, category_id)
         declared_group = category.group_key if category else ""
         category_key = declared_group or str(category_id)
+        declared_atomic = category.key if category else ""  # PR-3: атомарная сверка (spec §4.6)
         photo_keys = list(item.photos)
         owner_id = item.owner_id
         declared = item.declared_condition
@@ -280,7 +358,13 @@ async def process_item_moderation(
     # ── the ladder (B-53): Tier 0 main → Tier 1 retries → Tier 2 one focused re-reading ──
     started = time.monotonic()
     calls = 0
+    text_calls = 0  # PR-2: tail Haiku side-calls (group/label match), ≤ _MAX_TEXT_CALLS_PER_PASS
     base_meta = {"item_id": item_id}
+
+    def _deadline_ok() -> bool:
+        """PR-2: checked before EVERY external tail call (M0-haiku, text-match, 2nd reading) —
+        a deadline hit skips the extra не-обязательный вызов, it never hangs the job."""
+        return time.monotonic() - started <= _LADDER_DEADLINE_SEC
 
     async def _reading(label_hint: str | None, retries: int) -> ModerationResult:
         async def one() -> ModerationResult:
@@ -315,6 +399,7 @@ async def process_item_moderation(
     async def _ladder_tail(main_r: ModerationResult) -> ModerationResult | None:
         """Tiers after the main reading. Returns the effective verdict, or None when the item
         stopped being PENDING mid-ladder (raced/duplicate job — stop spending)."""
+        nonlocal text_calls
         label_hint = hint
         if not main_r.approved:
             return main_r  # prohibited / not-clothing — photo-only verdict, short-circuit
@@ -325,6 +410,75 @@ async def process_item_moderation(
         if not await _still_pending(sm, item_id):
             return None
 
+        # ── M0 (PR-2, spec §4.1): «вещи заявленной группы в кадре НЕТ» — recoverable мисматч ДО
+        # мульти-оси (кейс Б: селфи в футболке+шортах под заявкой BAGS уезжал к человеку через
+        # count_uncertain, спалив 2 vision-вызова). ГЕЙТ, не вето — нужны ОБА сигнала: счёт m==0
+        # И направленный no_match с conf ≥ порога; unclear / None (parse-fail, gemini-дрейф,
+        # инъекция) / main_match / other_match → M0 молчит и решает обычная лестница. На
+        # clarify-пассе (label_hint) вещь уже названа — не судим.
+        if (
+            settings.moderation_zero_match_enabled
+            and label_hint is None
+            and declared_group
+            and main_r.items_matching_declared == 0
+            and (main_r.visible_item_count or 0) >= 1
+            and main_r.detected_group is not None
+            and main_r.detected_group != declared_group
+            and main_r.declared_match == "no_match"
+            and (main_r.confidence_declared_match or 0.0)
+            >= settings.moderation_no_match_confidence_threshold
+        ):
+            # Анти-петля (fail-to-human ЭТОЙ мини-лестницы): повторный проход с ТОЙ ЖЕ категорией
+            # после zero_match-реджекта детерминирован (forced tool, те же фото) — re-pick не
+            # случился, значит vision-промах / пограничная вещь → человек, а не выжигание капа.
+            if prev_meta.get("zero_match_category_id") == category_id:
+                return _review_result(_audit_meta(main_r), "zero_match_repeat")
+            conf = main_r.confidence_category or 0.0
+            suggested: str | None = (
+                main_r.detected_group
+                if conf >= settings.moderation_mismatch_suggest_threshold
+                else None
+            )
+            extra: dict[str, Any] = {
+                "mismatch_kind": "zero_match",
+                "zero_match_category_id": category_id,
+            }
+            if suggested is None and _deadline_ok() and text_calls < _MAX_TEXT_CALLS_PER_PASS:
+                # Фото-уверенности не хватает на чип → дешёвая корроборация ТЕКСТОМ объявления
+                # (nonce-fenced Haiku; worst-case инъекции — чип на УЖЕ решённом реджекте).
+                text_calls += 1
+                text_group = await detect_group_in_text(
+                    settings, title=title, description=description
+                )
+                if text_group == main_r.detected_group:
+                    suggested = main_r.detected_group
+                    extra["text_corroborated"] = True
+                elif text_group == declared_group:
+                    # Текст ПОДТВЕРЖДАЕТ выбор юзерши («отдаю сумку») — проблема в фото, не в
+                    # категории; карточка ветвится на фото-first копию («пересними крупнее»).
+                    extra["mismatch_kind"] = "zero_match_text_backs_declared"
+            # KIDS-гард (анти-инфляция ЧЕРЕЗ подсказку): рассогласование с участием KIDS никогда
+            # не подсказывает группу автоматически — масштаб «детское vs взрослое» по фото
+            # ненадёжен, а чип двигает цену (детский пуховик → OUTERWEAR = дороже). Generic-реджект
+            # без чипа — юзерша решает сама.
+            if suggested is not None and "KIDS" in (declared_group, suggested):
+                suggested = None
+            # PR-3 (spec §4.6): двойная подсказка — атомик первого лейбла внутри detected-группы
+            # («Шорты» ∈ BOTTOMS → BOTTOMS_SHORTS): один тап чинит оба уровня, не 2 из 3 попыток.
+            atomic = (
+                _atomic_within_group(main_r.item_labels, suggested)
+                if settings.moderation_atomic_check_enabled
+                else None
+            )
+            if atomic is not None:
+                extra["suggested_category_key"] = atomic
+            return replace(
+                main_r,
+                approved=False,
+                reason=RejectionReason.CATEGORY_MISMATCH,
+                meta={**main_r.meta, "suggested_group": suggested, **extra},
+            )
+
         # ── multi-item axis (photo-only signals resolved by code) ──
         matched: str | None = None
         focus: ModerationResult | None = None
@@ -333,6 +487,8 @@ async def process_item_moderation(
         )
         if multi == "uncertain":
             # One focused re-reading of the count (same model). Still murky after it → human.
+            if not _deadline_ok():  # PR-2: перед каждым внешним вызовом хвоста
+                return _review_result(_audit_meta(main_r), "deadline")
             try:
                 focus = await _reading(label_hint, _FOCUS_RETRIES)
             except _BudgetExceeded:
@@ -381,12 +537,35 @@ async def process_item_moderation(
                 meta={**base.meta, "suggested_group": suggested_group},
             )
 
+        # ── атомарная ось (PR-3, spec §4.6): кейс А — заявлено «Юбки», на фото шорты (та же
+        # группа BOTTOMS, group-ось молчит). Судится ТОЛЬКО первый лейбл по курируемому лексикону;
+        # существенность пары — по фактическому прайсу (DISTINCT_ATOMIC_PAIRS). Recoverable-реджект
+        # с готовым атомиком — «Похоже, это шорты», one-tap accept.
+        suggested_atomic = _atomic_mismatch(
+            base,
+            declared_atomic,
+            label_hint=label_hint,
+            suggest_threshold=settings.moderation_mismatch_suggest_threshold,
+            enabled=settings.moderation_atomic_check_enabled,
+        )
+        if suggested_atomic is not None:
+            return replace(
+                base,
+                approved=False,
+                reason=RejectionReason.CATEGORY_MISMATCH,
+                meta={
+                    **base.meta,
+                    "suggested_category_key": suggested_atomic,
+                    "mismatch_kind": "atomic",
+                },
+            )
+
         # ── assessment axis: do we trust condition/category? ──
         need_reassess = matched is not None  # prior readings assessed an ambiguous lot
         low_axes = base.condition is None or base.unpriceable or _needs_review(base, threshold)
         if not (need_reassess or low_axes):
             return base
-        if time.monotonic() - started > _LADDER_DEADLINE_SEC:
+        if not _deadline_ok():
             return _review_result(_audit_meta(base), "deadline")
         if not await _still_pending(sm, item_id):
             return None
@@ -464,8 +643,14 @@ async def _apply_verdict(
         # the approve attempt in the append-only audit trail.
         reason_code = result.reason.value if (not result.approved and result.reason) else None
         meta["reason_code"] = reason_code
-        if result.reason != RejectionReason.CATEGORY_MISMATCH:
-            meta.pop("suggested_group", None)
+        # PR-2 (BUG-1 симметрия, spec §4.6): подсказки/вид мисматча — атрибуты ТЕКУЩЕГО вердикта;
+        # всё, что текущий result не ставил САМ, вычищается из унаследованного prev (stale-чип из
+        # прошлого прохода — «скорее всего это undefined» — не доедет до карточки/ItemRead).
+        # zero_match_category_id намеренно ПЕРЕЖИВАЕТ проходы (анти-петля M0 сравнивает его со
+        # свежей категорией; смена категории на resubmit сама делает сравнение ложным).
+        for stale_key in ("suggested_group", "suggested_category_key", "mismatch_kind"):
+            if stale_key not in result.meta:
+                meta.pop(stale_key, None)
         if not result.approved:
             item.status = ItemStatus.REJECTED
             reason = REASON_TEXT.get(result.reason) if result.reason else None
@@ -550,6 +735,13 @@ def _moderated_payload(item: Item) -> dict[str, Any]:
         payload["clarify_options"] = (meta.get("multiple_items") or {}).get("labels") or []
         # D-44: the detected type-group for the CATEGORY_MISMATCH recovery card («похоже, это X»).
         payload["suggested_group"] = meta.get("suggested_group")
+        # PR-2: разновидность мисматча (zero_match / zero_match_text_backs_declared / atomic) —
+        # мобилка ветвит копию карточки (сменить категорию vs переснять фото). Лишний ключ старым
+        # клиентам безвреден (неизвестные поля игнорируются).
+        payload["mismatch_kind"] = meta.get("mismatch_kind")
+        # PR-3: готовый атомик для one-tap accept («Похоже, это шорты») — пикер пре-скоупится и
+        # пре-селектится им; suggested_group при этом может быть null (карточка null-safe).
+        payload["suggested_category_key"] = meta.get("suggested_category_key")
     return payload
 
 

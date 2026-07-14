@@ -23,6 +23,9 @@ interface Props {
   onCommitCategory?: (item: Item) => void;
   pickedCategoryName?: string | null; // parent's pending pick for this item
   suggestedGroupName?: string | null; // RU label of the moderator-detected group
+  // PR-3: RU name of the moderator-suggested ATOMIC («Шорты») — enables one-tap accept: the row
+  // pre-fills with it and the CTA commits it without opening the picker.
+  suggestedCategoryName?: string | null;
 }
 
 /**
@@ -47,6 +50,7 @@ export function MyItemCard({
   onCommitCategory,
   pickedCategoryName,
   suggestedGroupName,
+  suggestedCategoryName,
 }: Props) {
   const chip = statusChip(item.status);
   const dimmed = item.status === 'HANDED_OVER';
@@ -159,7 +163,10 @@ export function MyItemCard({
       {mismatch && !outOfAttempts ? (
         <View style={styles.clarify}>
           <Text style={styles.clarifyLabel}>На что поменять?</Text>
-          {suggestedGroupName ? (
+          {/* PR-3: атомик точнее группы — «Похоже, это Шорты» + предзаполненная строка = one-tap. */}
+          {suggestedCategoryName ? (
+            <Text style={styles.reassure}>Похоже, это «{suggestedCategoryName}».</Text>
+          ) : suggestedGroupName ? (
             <Text style={styles.reassure}>Скорее всего это раздел «{suggestedGroupName}».</Text>
           ) : null}
           <Pressable
@@ -170,17 +177,20 @@ export function MyItemCard({
             accessibilityLabel="Выбрать категорию"
           >
             <Text
-              style={[styles.catRowText, !pickedCategoryName ? styles.catRowPlaceholder : null]}
+              style={[
+                styles.catRowText,
+                !(pickedCategoryName ?? suggestedCategoryName) ? styles.catRowPlaceholder : null,
+              ]}
               numberOfLines={1}
             >
-              {pickedCategoryName ?? 'Выбрать категорию'}
+              {pickedCategoryName ?? suggestedCategoryName ?? 'Выбрать категорию'}
             </Text>
             <Ionicons name="chevron-forward" size={18} color={color.muted} />
           </Pressable>
           <Button
             label="Сменить категорию и отправить"
             onPress={() => onCommitCategory?.(item)}
-            disabled={!pickedCategoryName}
+            disabled={!(pickedCategoryName ?? suggestedCategoryName)}
             loading={busy}
           />
           {item.resubmits_left === 1 ? (

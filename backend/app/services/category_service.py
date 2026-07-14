@@ -101,6 +101,48 @@ _ATOMICS: dict[str, list[tuple[str, str, int, SizeScale | None]]] = {
     ],
 }
 
+# ── PR-3 (moderation-rework-spec §4.6): кодовая атомарная сверка (кейс А: Юбки↔Шорты) ────────
+# Модель по-прежнему классифицирует только в ГРУППЫ (D-44 нетронут) — сверка целиком кодовая, по
+# КУРИРУЕМОМУ токен-лексикону model-emitted лейблов. В лексиконе только однозначные слова: «брюки»
+# намеренно НЕТ (визуально путается с джинсами, цены равны — вреда нет).
+ATOMIC_LABEL_LEXICON: dict[str, tuple[str, ...]] = {
+    "BOTTOMS_SHORTS": ("шорты",),
+    "BOTTOMS_SKIRTS": ("юбка", "юбки"),
+    "BOTTOMS_JEANS": ("джинсы",),
+    "FOOTWEAR_HOME": ("тапочки", "тапки", "сланцы"),
+    "OUTERWEAR_VESTS": ("жилет", "жилетка"),
+    "BAGS_CLUTCHES": ("клатч", "кошелек", "кошелёк"),
+}
+
+# Пары «detected-атомик ↔ заявленный атомик», при которых мисматч СУЩЕСТВЕНЕН. Выведены из
+# ФАКТИЧЕСКИХ base_price_points выше (тест полноты: каждая same-group пара с разными ценами, чья
+# дешёвая сторона в лексиконе, обязана быть тут). Честно НЕ покрыто (телеметрия — downstream-proxy,
+# spec §8 п.6): KIDS_ACCESSORIES(3)↔KIDS_*(6) — лексикон «детский аксессуар» ненадёжен, дельта 3;
+# равноценные пары внутри ACCESSORIES/TOPS — вред только discoverability, не цена.
+DISTINCT_ATOMIC_PAIRS: frozenset[frozenset[str]] = frozenset(
+    {
+        # каталожные (цены равны 6↔6, вред — discoverability; подтверждённый кейс А):
+        frozenset({"BOTTOMS_SKIRTS", "BOTTOMS_SHORTS"}),
+        frozenset({"BOTTOMS_SKIRTS", "BOTTOMS_JEANS"}),
+        # ценодвигающие — ПОЛНОЕ покрытие фактического прайса:
+        frozenset({"FOOTWEAR_HOME", "FOOTWEAR_SNEAKERS"}),  # 3 vs 9
+        frozenset({"FOOTWEAR_HOME", "FOOTWEAR_BOOTS"}),
+        frozenset({"FOOTWEAR_HOME", "FOOTWEAR_SHOES"}),
+        frozenset({"FOOTWEAR_HOME", "FOOTWEAR_SANDALS"}),
+        frozenset({"OUTERWEAR_VESTS", "OUTERWEAR_JACKETS"}),  # 9 vs 12
+        frozenset({"OUTERWEAR_VESTS", "OUTERWEAR_COATS"}),
+        frozenset({"OUTERWEAR_VESTS", "OUTERWEAR_PUFFERS"}),
+        frozenset({"OUTERWEAR_VESTS", "OUTERWEAR_RAINCOATS"}),
+        frozenset({"BAGS_CLUTCHES", "BAGS_BAGS"}),  # 6 vs 9
+        frozenset({"BAGS_CLUTCHES", "BAGS_BACKPACKS"}),
+    }
+)
+
+# atomic key → group key (двойная подсказка M0: атомик — только ВНУТРИ detected-группы).
+ATOMIC_TO_GROUP: dict[str, str] = {
+    key: group for group, rows in _ATOMICS.items() for (key, _n, _p, _s) in rows
+}
+
 # D-52: RU display labels for size chips (mobile does NOT hardcode these — served via
 # GET /categories). APPAREL leads with the RU number + letter suffix (ux gate: number-first); shoes/
 # kids-shoe = plain number; kids height = «N см». Order follows SIZE_SCALE_MEMBERS (ascending).

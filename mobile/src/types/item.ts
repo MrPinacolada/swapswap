@@ -44,6 +44,12 @@ export interface Item {
   // D-44: for 'category_mismatch' — the type-group the moderator detected (e.g. 'OUTERWEAR');
   // the card shows «похоже, это X» + pre-scrolls the picker. null otherwise.
   suggested_group: string | null;
+  // PR-3 (moderation-rework): ready-made atomic for one-tap accept («похоже, это шорты») — the
+  // picker pre-scopes to its group AND pre-selects it. May arrive with suggested_group=null.
+  suggested_category_key: string | null;
+  // PR-2: mismatch flavour (zero_match / zero_match_text_backs_declared / atomic) — the card
+  // branches its copy (re-pick category vs re-shoot photo).
+  mismatch_kind: string | null;
   // B-53: resubmit attempts the owner still has.
   resubmits_left: number | null;
   district: string | null;

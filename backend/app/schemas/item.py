@@ -50,6 +50,12 @@ class ItemRead(BaseModel):
     # D-44: for CATEGORY_MISMATCH — the type-group the moderator detected (e.g. "OUTERWEAR"), so
     # the card can say «похоже, это X» + pre-scroll the picker. None otherwise.
     suggested_group: str | None = None
+    # PR-3 (spec §4.6): ready-made atomic for one-tap accept («похоже, это шорты») — the picker
+    # pre-scopes to its group AND pre-selects it. May come with suggested_group=None (atomic-kind).
+    suggested_category_key: str | None = None
+    # PR-2: mismatch flavour (zero_match / zero_match_text_backs_declared / atomic) — the card
+    # branches its copy (re-pick category vs re-shoot photo).
+    mismatch_kind: str | None = None
     # B-53: attempts the owner still has (item_max_resubmits − resubmit_count).
     resubmits_left: int | None = None
     # B-55: Airbnb-style location. The true lat/lon is NEVER serialized — only the obfuscated
