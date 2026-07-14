@@ -150,6 +150,11 @@ export function apiForm<T>(path: string, form: FormData, retried = false): Promi
     };
     xhr.onerror = () =>
       reject(new ApiClientError('network_error', 'Нет связи. Попробуй ещё раз.', 0));
+    // Bug #3 (H2): без лимита XHR (OkHttp) висит бесконечно — «просто грузит». 120s покрывает
+    // худший легитимный путь (upload фото + try-on ~60s бюджета бэка + сеть) с запасом.
+    xhr.timeout = 120_000;
+    xhr.ontimeout = () =>
+      reject(new ApiClientError('timeout', 'Слишком долго — попробуй ещё раз.', 0));
     xhr.send(form);
   });
 }

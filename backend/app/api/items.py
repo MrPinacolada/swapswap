@@ -39,7 +39,7 @@ from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, HandoffChoice, HandoffResponse, ItemRead
-from app.services import deal_service, feed_ranking, item_service, push_service
+from app.services import deal_service, feed_ranking, item_service, push_service, swipe_service
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
 from app.services.points_service import atomic
@@ -53,9 +53,9 @@ _settings = get_settings()
 _MAX_FILTER_VALUES = 50
 
 
-def _explore_shown_key(user_id: int) -> str:
-    # QS-H2 (B-65): per-user set of page-1 explore ids already served this session.
-    return f"feed:shown_explore:{user_id}"
+# QS-H2 (B-65): per-user set of page-1 explore ids already served this session. Хелпер живёт в
+# swipe_service (bug #4: reclaim делает SREM из того же set'а — общая точка вместо api→api).
+_explore_shown_key = swipe_service.explore_shown_key
 
 
 def _client_ip(request: Request) -> str:

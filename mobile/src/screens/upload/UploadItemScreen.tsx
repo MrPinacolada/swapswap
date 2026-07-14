@@ -4,7 +4,6 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
@@ -17,12 +16,10 @@ import { GeoPicker } from '../../components/feed/GeoPicker';
 // required lazily below so Expo Go never imports react-native-yamap-plus (which crashes on import).
 import type { PickupPoint } from '../../components/upload/PickupLocationPicker';
 import { Button } from '../../components/ui/Button';
-import { Chip } from '../../components/ui/Chip';
 import { Screen } from '../../components/ui/Screen';
 import { cityCenter, resolveCity } from '../../lib/cityCenters';
-import { pointsLabel } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
-import { conditionOptions, revealLead } from '../../lib/itemText';
+import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
@@ -30,7 +27,6 @@ import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
-import { onWsMessage } from '../../ws/socket';
 
 // B-55: lazy — PickupLocationPicker statically imports react-native-yamap-plus, whose barrel
 // crashes Expo Go on import. Require it only when maps are enabled (dev-client + key); null in Expo
@@ -40,11 +36,6 @@ const PickupLocationPicker: typeof import('../../components/upload/PickupLocatio
     ? // eslint-disable-next-line @typescript-eslint/no-require-imports
       require('../../components/upload/PickupLocationPicker').PickupLocationPicker
     : null;
-
-/** #12: the live moderation outcome for the just-uploaded item, pushed over WS (`item:moderated`). */
-type Verdict =
-  | { kind: 'active'; points: number | null; condition: ItemCondition | null }
-  | { kind: 'rejected'; reason: string | null; suggestedGroup: string | null };
 
 export function UploadItemScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -65,15 +56,10 @@ export function UploadItemScreen() {
   const [pin, setPin] = useState<PickupPoint | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<{ id: number; title: string } | null>(null);
-  // #12: moderation is usually < a minute — reveal the verdict in place instead of a static «Проверяем».
-  const [verdict, setVerdict] = useState<Verdict | null>(null);
 
   // Reset to a blank form — supports batch decluttering («Добавить ещё вещь»), the core upload
   // journey the UX gate flagged (people empty a wardrobe in one sitting, not one item per session).
   const resetForm = () => {
-    setDone(null);
-    setVerdict(null);
     setPhotos([]);
     setTitle('');
     setCatId(null);
@@ -88,33 +74,6 @@ export function UploadItemScreen() {
       .then(setCatalog)
       .catch(() => undefined);
   }, []);
-
-  // #12: while the «Готово» card is up, listen for THIS item's moderation verdict and reveal it in
-  // place. Best-effort: if the WS frame is missed (multi-process worker, S8), the fallback is «Мои
-  // вещи» — where the same verdict + recovery card already live (B-53/D-44).
-  useEffect(() => {
-    if (!done) return;
-    const off = onWsMessage((msg) => {
-      if (msg.type !== 'item:moderated' || Number(msg.item_id) !== done.id) return;
-      if (msg.status === 'ACTIVE') {
-        setVerdict({
-          kind: 'active',
-          points: typeof msg.price_points === 'number' ? msg.price_points : null,
-          condition: (msg.condition as ItemCondition | null) ?? null,
-        });
-        haptics.commit(); // a satisfying «landed» — the peak `moment` stays reserved for people
-      } else if (msg.status === 'REJECTED') {
-        setVerdict({
-          kind: 'rejected',
-          reason: typeof msg.rejected_reason === 'string' ? msg.rejected_reason : null,
-          suggestedGroup: typeof msg.suggested_group === 'string' ? msg.suggested_group : null,
-        });
-        haptics.oops();
-      }
-      // any other status (still pending / manual review) → keep «Проверяем»
-    });
-    return off;
-  }, [done]);
 
   const pick = async () => {
     const remaining = MAX_PHOTOS - photos.length;
@@ -139,7 +98,7 @@ export function UploadItemScreen() {
     if (catId == null || condition == null) return;
     setBusy(true);
     try {
-      const item = await createItem({
+      await createItem({
         categoryId: catId,
         title: title.trim(),
         declaredCondition: condition,
@@ -149,7 +108,11 @@ export function UploadItemScreen() {
         pinLat: pin?.lat,
         pinLon: pin?.lon,
       });
-      setDone({ id: item.id, title: item.title });
+      // Owner-directed (#5): без промежуточного экрана «Проверяем» — сразу в «Мои вещи», где
+      // карточка PENDING уже живёт и сама обновится вердиктом (WS item:moderated / focus-refetch).
+      haptics.commit(); // «улетело» — peak `moment` остаётся зарезервирован за людьми
+      nav.navigate('MyItems');
+      resetForm();
     } catch (e) {
       // Backend rejects publishing if the user never agreed to trans-border photo moderation.
       // Grant is normally given at registration; explain how to fix it if it ever fires here.
@@ -195,66 +158,6 @@ export function UploadItemScreen() {
     }
     await publish();
   };
-
-  if (done) {
-    return (
-      <Screen title="Готово">
-        <View style={styles.confirm}>
-          {verdict === null ? (
-            <>
-              <Chip label="Проверяем" bg={color.surfaceSunk} fg={color.muted} />
-              <Text style={styles.confirmTitle}>{done.title}</Text>
-              <Text style={styles.framing}>Обычно меньше минуты — покажем результат прямо здесь.</Text>
-            </>
-          ) : verdict.kind === 'active' ? (
-            <Animated.View
-              entering={FadeIn.duration(320).reduceMotion(ReduceMotion.System)}
-              style={styles.verdict}
-            >
-              <Chip label="В ленте" bg={color.giveTint} fg={color.giveDeep} />
-              <Text style={styles.confirmTitle}>{done.title}</Text>
-              {verdict.points != null ? (
-                <Text style={styles.revealNum}>+{pointsLabel(verdict.points)}</Text>
-              ) : null}
-              <Text style={styles.framing}>
-                {verdict.condition && revealLead[verdict.condition]
-                  ? revealLead[verdict.condition]
-                  : 'Вещь в ленте — её уже видят рядом.'}
-              </Text>
-            </Animated.View>
-          ) : (
-            <Animated.View
-              entering={FadeIn.duration(320).reduceMotion(ReduceMotion.System)}
-              style={styles.verdict}
-            >
-              <Chip label="Не прошло" bg={color.surfaceSunk} fg={color.ink} />
-              <Text style={styles.confirmTitle}>{done.title}</Text>
-              <Text style={styles.framing}>
-                {verdict.suggestedGroup
-                  ? 'Похоже, это другая категория. Поменяй её в «Мои вещи» — и вещь попадёт к тем, кто её ищет.'
-                  : (verdict.reason ??
-                    'Не получилось опубликовать. Открой «Мои вещи», чтобы поправить.')}
-              </Text>
-            </Animated.View>
-          )}
-          <View style={styles.confirmActions}>
-            {/* Primary = keep going: batch-upload momentum. «Мои вещи» drills in (push, ‹ back),
-                and the tab resets underneath so coming back shows a fresh form, not stale «Готово». */}
-            <Button label="Добавить ещё вещь" onPress={resetForm} style={styles.confirmBtn} />
-            <Button
-              label="Мои вещи"
-              variant="ghost"
-              onPress={() => {
-                nav.navigate('MyItems');
-                resetForm();
-              }}
-              style={styles.confirmBtn}
-            />
-          </View>
-        </View>
-      </Screen>
-    );
-  }
 
   const ready =
     photos.length > 0 && title.trim().length > 0 && catId != null && condition != null;

@@ -8,22 +8,26 @@
       "extends": "preview",
       "credentialsSource": "local",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://api.baliconnect.xyz"
+        "EXPO_PUBLIC_API_URL": "https://api.swapswap.ru"
       }
     },
     "preview": {
       "distribution": "internal",
       "channel": "preview",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://api.baliconnect.xyz",
+        "EXPO_PUBLIC_API_URL": "https://api.swapswap.ru",
         "EXPO_PUBLIC_YANDEX_MAPKIT_KEY": "fd5721f9-2a4c-4319-97e1-22b95fe6a59a"
       },
-      "android": { "buildType": "apk" }
+      "android": {
+        "buildType": "apk"
+      }
     },
     "production": {
       "autoIncrement": true,
       "channel": "production",
-      "android": { "buildType": "app-bundle" }
+      "android": {
+        "buildType": "app-bundle"
+      }
     }
   },
   "submit": {

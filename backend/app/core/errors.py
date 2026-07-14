@@ -6,10 +6,14 @@ app so AppError, FastAPI HTTPException and request-validation errors all return 
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+_log = logging.getLogger("swap.errors")
 
 
 class AppError(Exception):
@@ -31,7 +35,13 @@ def _envelope(error: str, message: str, status_code: int) -> JSONResponse:
 
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
-    async def _app_error(_: Request, exc: AppError) -> JSONResponse:
+    async def _app_error(request: Request, exc: AppError) -> JSONResponse:
+        # Bug #3: доменные ошибки не логировались ВООБЩЕ — 5xx (tryon_failed и т.п.) уходили
+        # клиенту молча, «логов нет» было буквально. 4xx оставляем тихими (пользовательский шум).
+        if exc.status_code >= 500:
+            _log.warning(
+                "%s %s -> %s %s", request.method, request.url.path, exc.status_code, exc.error
+            )
         response = _envelope(exc.error, exc.message, exc.status_code)
         retry_after = getattr(exc, "retry_after", None)  # set by RateLimited (429)
         if retry_after is not None:

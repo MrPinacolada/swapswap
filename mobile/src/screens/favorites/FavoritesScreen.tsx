@@ -27,6 +27,7 @@ import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { useDeals } from '../../store/deals';
 import { useFavoritesSignal } from '../../store/favorites';
+import { useFeedSignal } from '../../store/feed';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, space } from '../../theme';
@@ -177,7 +178,12 @@ export function FavoritesScreen() {
       // (already taken / no longer available) re-sync from the server so the list is honest.
       setMissed((cur) => (cur ?? []).filter((m) => m.id !== itemId));
       reclaimMissed(itemId)
-        .then(() => showToast('Вещь вернулась в ленту.'))
+        .then(() => {
+          showToast('Вещь вернулась в ленту.');
+          // Bug #4: лента живёт локальным state'ом FeedScreen — без сигнала возвращённая вещь
+          // не появлялась до смены фильтра/города, а «лента закончилась» не сбрасывался.
+          useFeedSignal.getState().bump();
+        })
         .catch((e: unknown) => {
           if (e instanceof ApiClientError && e.status === 404) {
             showToast('Эту вещь уже забрали.');

@@ -17,6 +17,7 @@ from app.schemas.deal import (
     DealRead,
     IncomingRequester,
     IncomingRequestRead,
+    ReceiverConfirmIn,
 )
 from app.services import chat_service, deal_service, push_service
 from app.services.deal_service import DealActionView
@@ -180,9 +181,18 @@ async def giver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) ->
 
 
 @router.post("/{deal_id}/receiver-confirm", response_model=DealRead)
-async def receiver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
-    """Receiver «Я забрала» (T3). Settles: CREDIT to the giver, item handed over."""
-    view = await deal_service.receiver_confirm(sm, receiver_id=user.id, deal_id=deal_id)
+async def receiver_confirm(
+    deal_id: int, user: CurrentUser, sm: SessionmakerDep, body: ReceiverConfirmIn | None = None
+) -> DealRead:
+    """Receiver «Я забрала» (T3). Settles: CREDIT to the giver, item handed over.
+    D-54: необязательный condition_ok («состояние соответствует фото?») — «нет» бьёт по рейтингу
+    отдающего; сеттлмент не меняется (тело опционально — старые клиенты шлют пустой POST)."""
+    view = await deal_service.receiver_confirm(
+        sm,
+        receiver_id=user.id,
+        deal_id=deal_id,
+        condition_ok=body.condition_ok if body else None,
+    )
     await _broadcast(view, "deal:completed", sm)
     return _to_read(view)
 

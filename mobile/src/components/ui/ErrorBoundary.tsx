@@ -1,6 +1,7 @@
-import { Component, type ReactNode } from 'react';
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { reportClient } from '../../lib/clientLog';
 import { color, font, space } from '../../theme';
 import { Button } from './Button';
 
@@ -22,6 +23,14 @@ export class ErrorBoundary extends Component<Props, State> {
 
   static getDerivedStateFromError(): State {
     return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    // Bug #1: render-краши долетают до бэка (POST /client-logs) — прод-APK иначе нем.
+    reportClient(
+      'error',
+      `RENDER ${error.name}: ${error.message}\n${info.componentStack ?? ''}`,
+    );
   }
 
   private reset = (): void => this.setState({ hasError: false });

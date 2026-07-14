@@ -23,8 +23,13 @@ export function giverConfirm(dealId: number): Promise<Deal> {
 }
 
 /** Receiver «Я забрала» (T3) → GIVER_CONFIRMED → COMPLETED (422 if before the giver confirms). */
-export function receiverConfirm(dealId: number): Promise<Deal> {
-  return api<Deal>(`/deals/${dealId}/receiver-confirm`, { method: 'POST' });
+export function receiverConfirm(dealId: number, conditionOk?: boolean): Promise<Deal> {
+  // D-54: необязательный ответ «состояние соответствует фото?» — «нет» бьёт по рейтингу
+  // отдающего; сеттлмент одинаковый в обоих случаях (никакого денежного рычага).
+  return api<Deal>(`/deals/${dealId}/receiver-confirm`, {
+    method: 'POST',
+    body: conditionOk == null ? undefined : JSON.stringify({ condition_ok: conditionOk }),
+  });
 }
 
 /** «Есть проблема» (T7) → DISPUTED. Either participant; freezes timers; routes to moderation. */

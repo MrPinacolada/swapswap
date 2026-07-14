@@ -5,9 +5,11 @@ Thin router; logic in favorite_service / swipe_service. The points brake moved t
 
 from __future__ import annotations
 
+import contextlib
+
 from fastapi import APIRouter, Response
 
-from app.api.deps import CurrentUser, SessionDep, StorageDep
+from app.api.deps import CurrentUser, RedisDep, SessionDep, StorageDep
 from app.core.config import get_settings
 from app.schemas.item import MissedItemRead
 from app.schemas.swipe import SwipeLeftIn, SwipeRightIn
@@ -60,7 +62,9 @@ async def missed(
 
 
 @router.post("/missed/{item_id}/reclaim", status_code=204, response_class=Response)
-async def reclaim(item_id: int, user: CurrentUser, session: SessionDep) -> Response:
+async def reclaim(
+    item_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
     """Un-skip a recent left-swipe → the item returns to the feed (D-31). No points cost."""
     await swipe_service.reclaim(
         session,
@@ -69,4 +73,10 @@ async def reclaim(item_id: int, user: CurrentUser, session: SessionDep) -> Respo
         within_hours=_settings.swipe_missed_window_hours,
     )
     await session.commit()
+    # Bug #4 (QS-H2): вещь могла попасть в деку explore-картой — тогда она сидит в per-user
+    # shown-set и исключается из КАЖДОГО feed-запроса до конца TTL (~1ч), даже после reclaim.
+    # Явный SREM: повторный показ после «вернуть» — желаемое поведение, не дубль. Best-effort:
+    # Valkey-хиккап не должен ронять уже закоммиченный reclaim (204 в любом случае).
+    with contextlib.suppress(Exception):
+        await redis.srem(swipe_service.explore_shown_key(user.id), str(item_id))  # type: ignore[misc]
     return Response(status_code=204)

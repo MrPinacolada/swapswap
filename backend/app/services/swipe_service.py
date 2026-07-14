@@ -18,6 +18,14 @@ from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 
 
+def explore_shown_key(user_id: int) -> str:
+    """QS-H2 (B-65): per-user Valkey-set page-1 explore-карт, уже показанных за сессию (feed
+    исключает их из каждого запроса, TTL ~1ч). Живёт здесь как ОБЩАЯ точка: пишет её feed
+    (api/items), а reclaim (bug #4) обязан делать SREM — иначе возвращённая из «Пропущенного»
+    вещь, попавшая в деку explore-картой, оставалась исключённой из ленты до конца TTL."""
+    return f"feed:shown_explore:{user_id}"
+
+
 async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> None:
     """Left-swipe «мимо»: permanent skip. Idempotent (unique user+item)."""
     if await session.scalar(select(Item.id).where(Item.id == item_id)) is None:

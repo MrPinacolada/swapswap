@@ -5,6 +5,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -274,8 +275,28 @@ export function DealChatScreen() {
               runAction(giverConfirm);
             }}
             onReceiverConfirm={() => {
-              haptics.commit();
-              runAction(receiverConfirm);
+              // D-54 (#7): руки честнее фото — короткий вопрос при «Я забрала». Оба ответа
+              // подтверждают сделку одинаково; «хуже» бьёт по рейтингу отдающего на бэке.
+              Alert.alert(
+                'Вещь как на фото?',
+                'На обмен это не влияет — помогает следить за честностью описаний.',
+                [
+                  {
+                    text: 'Хуже, чем на фото',
+                    onPress: () => {
+                      haptics.commit();
+                      runAction((id) => receiverConfirm(id, false));
+                    },
+                  },
+                  {
+                    text: 'Да, всё ок',
+                    onPress: () => {
+                      haptics.commit();
+                      runAction((id) => receiverConfirm(id, true));
+                    },
+                  },
+                ],
+              );
             }}
             onCancel={() => cancelRef.current?.present()}
             onDispute={() => disputeRef.current?.present()}

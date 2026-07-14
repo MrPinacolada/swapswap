@@ -19,6 +19,7 @@ import asyncio
 import base64
 import ipaddress
 import logging
+import time
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -147,13 +148,28 @@ class FashnTryOnProvider:
                 )
                 resp.raise_for_status()
                 job_id = resp.json().get("id")
+            except httpx.HTTPStatusError as exc:  # noqa: PERF203
+                # Bug #3: различаем 402 (кредиты кончились) / 429 (rate-limit) / 5xx по телу.
+                _log.warning(
+                    "tryon: fashn submit failed: HTTP %s body=%.200s",
+                    exc.response.status_code,
+                    exc.response.text,
+                )
+                raise TryOnError() from exc
             except Exception as exc:  # noqa: BLE001 — transport/shape → user-facing retry
                 _log.warning("tryon: fashn submit failed: %s", exc)
                 raise TryOnError() from exc
             if not job_id:
+                _log.warning("tryon: fashn submit ok but no job id in response")
                 raise TryOnError()
+            _log.info("tryon: fashn job %s submitted", job_id)
             output_url = await self._poll_until_done(client, str(job_id))
             _assert_safe_output_url(output_url)  # QS-M6: SSRF guard on the provider-returned URL
+            # Bug #3: хост результата в лог — мгновенно видно, режет ли его squid-ACL на KZ-прокси
+            # (fashn может отдавать output не с *.fashn.ai — тогда домен надо добавить в ACL).
+            _log.info(
+                "tryon: job %s output host=%s", job_id, urlsplit(output_url).hostname
+            )
             try:
                 img = await client.get(output_url)
                 img.raise_for_status()
@@ -166,11 +182,18 @@ class FashnTryOnProvider:
         """Poll /v1/status/{id} until completed (return the first output URL) or a terminal
         failure / our own deadline (raise). The httpx client timeout bounds each request; this
         loop bounds the total wait at ~tryon_timeout_sec."""
-        loops = max(1, int(self._timeout / max(self._poll, 0.1)))
-        for _ in range(loops):
+        # Bug #3 (H2): бюджет по WALL-CLOCK, не по числу итераций — раньше медленные poll-ответы
+        # (по 60s httpx-таймаута каждый) растягивали «60-секундный» бюджет до десятков минут,
+        # мобилка «просто грузила» без единого лога.
+        deadline = time.monotonic() + self._timeout
+        last_status: str | None = None
+        started = time.monotonic()
+        while time.monotonic() < deadline:
             try:
                 resp = await client.get(
-                    f"{self._endpoint}/v1/status/{job_id}", headers=self._headers()
+                    f"{self._endpoint}/v1/status/{job_id}",
+                    headers=self._headers(),
+                    timeout=10.0,  # per-request: один зависший poll не съедает весь бюджет
                 )
                 resp.raise_for_status()
                 data = resp.json()
@@ -179,15 +202,24 @@ class FashnTryOnProvider:
                 await asyncio.sleep(self._poll)
                 continue
             status = data.get("status")
+            last_status = str(status)
             if status == "completed":
                 output = data.get("output") or []
                 if output:
                     return str(output[0])
+                _log.warning("tryon: fashn job %s completed with EMPTY output", job_id)
                 raise TryOnError()
             if status in {"failed", "canceled"}:
                 _log.warning("tryon: fashn job %s ended as %s", job_id, status)
                 raise TryOnError()
             await asyncio.sleep(self._poll)
+        # Bug #3 (H1): раньше этот путь был ЕДИНСТВЕННЫМ без лога — «логов нет» было буквально.
+        _log.warning(
+            "tryon: job %s poll budget exhausted after %.1fs (last status=%s)",
+            job_id,
+            time.monotonic() - started,
+            last_status,
+        )
         raise TryOnError("Примерка заняла слишком долго. Попробуй ещё раз.")
 
 

@@ -555,3 +555,66 @@ async def test_resolve_opposite_outcome_after_resolved_409(
     assert (await _resolve(api, deal_id, mod, "giver")).status_code == 200  # → COMPLETED
     r = await _resolve(api, deal_id, mod, "receiver")  # opposite outcome on a settled deal
     assert r.status_code == 409 and r.json()["error"] == "deal_not_disputed"
+
+
+# ─────────────── D-54 (#7): «состояние соответствует фото?» при receiver-confirm ───────────────
+
+
+async def test_condition_mismatch_penalizes_giver_settlement_unchanged(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """«Хуже, чем на фото» → штраф рейтингу отдающего; CREDIT/сеттлмент НЕ меняется (получателю
+    нет денежного рычага — иначе враньё ради возврата)."""
+    giver, taker, _item_id, deal_id = await _setup_agreed(api, sm, "+7999601000")
+    assert (await _giver_confirm(api, deal_id, giver)).status_code == 200
+    r = await api.post(
+        f"/deals/{deal_id}/receiver-confirm",
+        json={"condition_ok": False},
+        headers=_auth(taker),
+    )
+    assert r.status_code == 200 and r.json()["status"] == "COMPLETED"
+    assert await _count(sm, giver, PointsTxType.CREDIT) == 1  # сеттлмент как обычно
+    async with sm() as s:
+        penalty = await s.scalar(select(User.rating_penalty).where(User.id == giver))
+    assert penalty == pytest.approx(0.15)  # condition_mismatch_penalty
+
+    # Replay (идемпотентность): второй confirm с другим ответом штраф НЕ переигрывает.
+    r2 = await api.post(
+        f"/deals/{deal_id}/receiver-confirm",
+        json={"condition_ok": False},
+        headers=_auth(taker),
+    )
+    assert r2.status_code == 200
+    async with sm() as s:
+        penalty2 = await s.scalar(select(User.rating_penalty).where(User.id == giver))
+    assert penalty2 == pytest.approx(0.15)  # не удвоился
+
+
+async def test_condition_ok_no_penalty(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    """«Да, всё ок» → штрафа нет; сеттлмент как раньше."""
+    giver, taker, _item_id, deal_id = await _setup_agreed(api, sm, "+7999602000")
+    assert (await _giver_confirm(api, deal_id, giver)).status_code == 200
+    r = await api.post(
+        f"/deals/{deal_id}/receiver-confirm",
+        json={"condition_ok": True},
+        headers=_auth(taker),
+    )
+    assert r.status_code == 200 and r.json()["status"] == "COMPLETED"
+    assert await _count(sm, giver, PointsTxType.CREDIT) == 1
+    async with sm() as s:
+        penalty = await s.scalar(select(User.rating_penalty).where(User.id == giver))
+    assert penalty == pytest.approx(0.0)
+
+
+async def test_condition_legacy_empty_post_no_penalty(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Старый клиент (пустой POST без тела) работает как раньше — обратная совместимость."""
+    giver, taker, _item_id, deal_id = await _setup_agreed(api, sm, "+7999603000")
+    assert (await _giver_confirm(api, deal_id, giver)).status_code == 200
+    r = await api.post(f"/deals/{deal_id}/receiver-confirm", headers=_auth(taker))
+    assert r.status_code == 200 and r.json()["status"] == "COMPLETED"
+    assert await _count(sm, giver, PointsTxType.CREDIT) == 1
+    async with sm() as s:
+        penalty = await s.scalar(select(User.rating_penalty).where(User.id == giver))
+    assert penalty == pytest.approx(0.0)

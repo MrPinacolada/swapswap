@@ -8,6 +8,7 @@ from arq import cron
 from arq.connections import RedisSettings
 
 from app.core.config import get_settings
+from app.core.logging_setup import setup_logging
 from app.core.redis import redis
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
@@ -27,6 +28,7 @@ _settings = get_settings()
 
 
 async def _startup(ctx: dict[str, Any]) -> None:
+    setup_logging()  # worker — отдельный процесс: свой root-конфиг (LOG_LEVEL), иначе INFO теряется
     # Storage is shared by the moderation provider (D-29, reads photo bytes) and the
     # retention worker (D-32, deletes purged photos). Built once here.
     storage = make_storage(_settings)

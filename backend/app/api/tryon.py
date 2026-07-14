@@ -8,6 +8,8 @@ DELETED right after the result is fetched (delete-after-fetch — we never retai
 from __future__ import annotations
 
 import contextlib
+import logging
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
@@ -26,6 +28,8 @@ from app.services.storage import storage_key
 
 router = APIRouter(tags=["tryon"])
 _settings = get_settings()
+
+_log = logging.getLogger("swap.tryon")
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -91,6 +95,8 @@ async def run_tryon(
     garment_mime = "image/png" if garment_key.lower().endswith(".png") else "image/jpeg"
 
     provider = tryon_service.make_tryon_provider(_settings)
+    _log.info("tryon start user=%s item=%s", user.id, item.id)  # bug #3: путь был безлоговым
+    started = time.monotonic()
     try:
         result = await provider.run(
             garment=garment_bytes,
@@ -103,6 +109,7 @@ async def run_tryon(
         # delete-after-fetch: the raw body shot is never retained past the single call (D-37).
         with contextlib.suppress(Exception):
             await storage.delete(body_key)
+    _log.info("tryon ok user=%s item=%s %.1fs", user.id, item.id, time.monotonic() - started)
 
     result_ext, result_ct = _result_meta(result)
     result_key = storage_key(result_ext, "tryon")

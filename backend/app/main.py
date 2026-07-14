@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api import admin as admin_api
 from app.api import auth as auth_api
 from app.api import categories as categories_api
+from app.api import client_logs as client_logs_api
 from app.api import deals as deals_api
 from app.api import events as events_api
 from app.api import favorites as favorites_api
@@ -32,10 +33,12 @@ from app.api import ws as ws_api
 from app.core.config import get_settings
 from app.core.db import engine
 from app.core.errors import register_error_handlers
+from app.core.logging_setup import setup_logging
 from app.core.redis import redis
 from app.ws.manager import manager
 
 settings = get_settings()
+setup_logging()  # app-логгеры («swap.*») до этого падали в root-дефолт → INFO терялся
 
 
 @asynccontextmanager
@@ -92,4 +95,5 @@ app.include_router(admin_api.router)
 app.include_router(geo_api.router)
 app.include_router(legal_api.router)
 app.include_router(push_api.router)
+app.include_router(client_logs_api.router)
 app.include_router(ws_api.router)

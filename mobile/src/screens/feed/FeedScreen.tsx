@@ -24,6 +24,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { conditionLabel } from '../../lib/itemText';
 import type { TabParamList } from '../../navigation/types';
+import { useFeedSignal } from '../../store/feed';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -100,6 +101,17 @@ export function FeedScreen() {
       });
   }, [filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
   useEffect(load, [load]); // re-runs on filter change → cursor reset + refetch
+  // Bug #4: внешние мутации ленты (reclaim пропущенного из Избранного) шлют bump-сигнал —
+  // полный reset-путь как в applyFilter: скелетон → SwipeDeck ремоунт (его внутренний cursor
+  // сбрасывается) → load() сбрасывает cursor/exhausted/loadSeq. Пропускаем самый первый тик.
+  const feedRefreshAt = useFeedSignal((s) => s.refreshAt);
+  const seenRefreshAt = useRef(feedRefreshAt);
+  useEffect(() => {
+    if (feedRefreshAt === seenRefreshAt.current) return;
+    seenRefreshAt.current = feedRefreshAt;
+    setItems(null);
+    load();
+  }, [feedRefreshAt, load]);
   useEffect(() => void refreshProfile(), [refreshProfile]);
   useEffect(() => {
     getCategories()

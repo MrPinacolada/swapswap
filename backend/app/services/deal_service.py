@@ -298,10 +298,19 @@ async def giver_confirm(
 
 
 async def receiver_confirm(
-    sm: async_sessionmaker[AsyncSession], *, receiver_id: int, deal_id: int
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    receiver_id: int,
+    deal_id: int,
+    condition_ok: bool | None = None,
 ) -> DealActionView:
     """Receiver «Я забрала» (T3): GIVER_CONFIRMED→COMPLETED, CREDIT the giver. Receiver
-    can't confirm before the giver → 422 from AGREED. Idempotent (replay → 1 CREDIT)."""
+    can't confirm before the giver → 422 from AGREED. Idempotent (replay → 1 CREDIT).
+
+    D-54 (owner-directed, #7): condition_ok — ответ на «состояние соответствует фото?». False →
+    штраф рейтингу отдающего + телеметрия; сеттлмент НЕ трогается (получателю нельзя давать
+    денежный рычаг — иначе враньё ради возврата; вещь он уже взял, видя её вживую). Учитывается
+    только на СЕТТЛЯЩЕМ вызове (replay идемпотентен и ответ не переигрывает)."""
     async with atomic(sm) as session:
         deal = await session.get(Deal, deal_id, with_for_update=True)
         if deal is None or deal.receiver_id != receiver_id:
@@ -318,6 +327,18 @@ async def receiver_confirm(
         price = item.price_points
         await _settle_to_giver(session, deal, item, price, mark_receiver_confirmed=True)
         analytics.emit(session, "deal_completed", item_id=deal.item_id, deal_id=deal.id)
+        # D-54: руки честнее фото — «состояние хуже» бьёт по рейтингу отдающего (дискретный
+        # D-22-штраф, кумулятивный в User.rating_penalty). Телеметрия обоих исходов даёт
+        # долю мисматчей для тюнинга модерации состояния (NEW-аванс и т.п.).
+        if condition_ok is False:
+            await rating_service.apply_penalty(
+                session, user_id=deal.giver_id, amount=_settings.condition_mismatch_penalty
+            )
+            analytics.emit(
+                session, "deal_condition_mismatch", item_id=deal.item_id, deal_id=deal.id
+            )
+        elif condition_ok is True:
+            analytics.emit(session, "deal_condition_ok", item_id=deal.item_id, deal_id=deal.id)
         await session.flush()
         return _view(deal, credit=price)  # #13: surface the giver's +N on the WS payload
 

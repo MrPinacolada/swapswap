@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
+import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
@@ -36,6 +37,9 @@ const navTheme = {
 // (`{ hidden: true }` in app.json), NOT at runtime. That sets an app-theme style applied only in a
 // real build — Expo Go ignores it, so dev keeps its normal bar with no white strip. Edge-to-edge is
 // mandatory in SDK 56, so the freed area is painted by the app (no strip) once built.
+// Bug #1: фатальные JS-ошибки улетают на бэк (POST /client-logs) — прод-APK иначе нем.
+installGlobalErrorReporter();
+
 export default function App() {
   const [fontsLoaded] = useFonts({
     Unbounded_800ExtraBold,

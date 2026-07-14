@@ -12,7 +12,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
-import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Button } from '../ui/Button';
@@ -33,11 +32,14 @@ type Stage = 'idle' | 'busy' | 'done';
 export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnSheet(_props, ref) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
-  const showToast = useToast((s) => s.show);
   const [item, setItem] = useState<FeedItem | null>(null);
   const [stage, setStage] = useState<Stage>('idle');
   const [resultUri, setResultUri] = useState<string | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
+  // Bug #3: ошибка рендерится ИНЛАЙН в шторке — toast монтируется под BottomSheetModal
+  // (portal host рисуется поверх) и был физически невидим: любая ошибка выглядела как
+  // «молча грузит и показывает ту же фотку вещи».
+  const [error, setError] = useState<string | null>(null);
 
   useImperativeHandle(
     ref,
@@ -47,6 +49,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         setStage('idle');
         setResultUri(null);
         setRemaining(null);
+        setError(null);
         sheet.current?.present();
       },
     }),
@@ -68,6 +71,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       return;
     }
     setStage('busy');
+    setError(null);
     try {
       const out = await runTryOn(item.id, {
         uri: res.assets[0].uri,
@@ -79,10 +83,14 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       setStage('done');
     } catch (e) {
       // 403 trans_border_consent_required / 429 tryon_quota_exceeded → friendly backend copy.
-      showToast(e instanceof ApiClientError ? e.message : 'Не получилось примерить. Попробуй ещё раз.');
+      setError(
+        e instanceof ApiClientError && e.message
+          ? e.message
+          : 'Не получилось примерить. Попробуй ещё раз.',
+      );
       setStage(resultUri ? 'done' : 'idle');
     }
-  }, [item, resultUri, showToast]);
+  }, [item, resultUri]);
 
   const hero = resultUri ?? item?.photos[0] ?? null;
 
@@ -121,6 +129,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
               ) : null}
             </View>
 
+            {error ? <Text style={styles.error}>{error}</Text> : null}
             <Button
               label={stage === 'done' ? 'Другое фото' : 'Примерить на себе'}
               onPress={() => void runWithPhoto()}
@@ -173,5 +182,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(31,25,30,0.55)',
   },
   busyText: { color: color.white, fontFamily: font.semibold, fontSize: 15 },
+  error: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
   note: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
 });

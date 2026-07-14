@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     environment: str = "dev"
+    # Verbosity of app loggers («swap.*») — see core/logging_setup.py. Prod debugging:
+    # LOG_LEVEL=DEBUG в Coolify + redeploy (кода не трогаем).
+    log_level: str = "INFO"
 
     # Datastores
     database_url: str = "postgresql+asyncpg://swap:change-me@localhost:5432/swap"
@@ -61,6 +64,10 @@ class Settings(BaseSettings):
     deal_reminder_hours: list[int] = [4, 24, 48, 71]  # receiver reminder ladder (D-26 M-1)
     giver_cancel_penalty: float = 0.1  # T4a giver-cancel after accept (D-22)
     receiver_cancel_penalty: float = 0.05  # T4b receiver-cancel (D-22)
+    # D-54 (owner-directed): получатель при «Я забрала» отвечает «состояние соответствует фото?»
+    # «Нет» = штраф рейтингу отдающего (фото врут — руки нет). Сеттлмент НЕ трогается (никакого
+    # денежного рычага получателю — иначе враньё ради возврата). Между cancel 0.05 и fraud 1.0.
+    condition_mismatch_penalty: float = 0.15
     agreed_timeout_penalty: float = 0.05  # T5 backstop, receiver unconditional (D-22)
 
     # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests). TWO buckets: item-card

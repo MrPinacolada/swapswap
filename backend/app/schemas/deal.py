@@ -86,6 +86,13 @@ class ChatMessageRead(BaseModel):
     created_at: datetime
 
 
+class ReceiverConfirmIn(BaseModel):
+    """D-54: необязательный ответ получателя при «Я забрала». None = старый клиент/пропустил —
+    подтверждение работает как раньше (обратная совместимость обязательна)."""
+
+    condition_ok: bool | None = None
+
+
 class ChatMessageCreate(BaseModel):
     text: str
 
