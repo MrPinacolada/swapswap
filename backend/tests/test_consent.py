@@ -258,9 +258,31 @@ def _prod(**over: object) -> dict[str, object]:
         "sms_dev_mode": False,
         "phone_hash_salt": "prod-salt",  # required in prod (D-32); set so neuro guards are tested
         "item_geo_secret": "y" * 40,  # required in prod (B-55); set so neuro guards are reached
+        # D-06: prod requires real Timeweb S3 — set so the OTHER guards are reached.
+        "storage_backend": "s3",
+        "s3_access_key": "real-key",
+        "s3_secret_key": "real-secret",
+        "s3_public_bucket": "swap-public",
+        "s3_private_bucket": "swap-private",
+        "s3_public_url_base": "https://cdn.example/swap-public",
     }
     base.update(over)
     return base
+
+
+def test_prod_memory_storage_refuses_boot() -> None:
+    with pytest.raises(ValueError, match="STORAGE_BACKEND"):
+        Settings(_env_file=None, **_prod(storage_backend="memory"))  # type: ignore[arg-type]
+
+
+def test_prod_minio_creds_refuse_boot() -> None:
+    with pytest.raises(ValueError, match="Timeweb creds"):
+        Settings(_env_file=None, **_prod(s3_secret_key="minioadmin"))  # type: ignore[arg-type]
+
+
+def test_prod_non_https_public_base_refuses_boot() -> None:
+    with pytest.raises(ValueError, match="S3_PUBLIC_URL_BASE"):
+        Settings(_env_file=None, **_prod(s3_public_url_base="http://cdn.example/x"))  # type: ignore[arg-type]
 
 
 def test_prod_gemini_without_key_refuses_boot() -> None:

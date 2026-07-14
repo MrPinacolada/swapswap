@@ -63,13 +63,21 @@ class Settings(BaseSettings):
     receiver_cancel_penalty: float = 0.05  # T4b receiver-cancel (D-22)
     agreed_timeout_penalty: float = 0.05  # T5 backstop, receiver unconditional (D-22)
 
-    # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests)
+    # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests). TWO buckets: item-card
+    # + event-cover photos live in a bucket-level-PUBLIC bucket (direct URL, no presign); avatars /
+    # try-on / chat live in a PRIVATE bucket (short-TTL presigned GET). The provider routes by key
+    # prefix — `items/`,`events/` → public, everything else → private (private-by-default).
     storage_backend: str = "memory"  # "s3" | "memory"
-    s3_endpoint: str = "http://localhost:9000"
+    s3_endpoint: str = "http://localhost:9000"  # API host: Timeweb → https://s3.twcstorage.ru
     s3_region: str = "ru-central1"
-    s3_bucket: str = "swap-photos"
     s3_access_key: str = "minioadmin"
     s3_secret_key: str = "minioadmin"  # noqa: S105 — MinIO dev default; real creds via env
+    # Dev/MinIO can point both slots at ONE bucket; prod (Timeweb) uses two distinct buckets.
+    s3_public_bucket: str = "swap-dev"
+    s3_private_bucket: str = "swap-dev"
+    # Base URL objects in the PUBLIC bucket are served from (no trailing slash). Timeweb:
+    # https://<bucket>.s3.twcstorage.ru (or a custom CDN domain attached in the panel).
+    s3_public_url_base: str = "http://localhost:9000/swap-dev"
     presigned_url_ttl_sec: int = 3600
     max_photos: int = 5
     max_photo_bytes: int = 8 * 1024 * 1024
@@ -311,6 +319,16 @@ class Settings(BaseSettings):
             # QS-M4: the OTP is the sole auth factor — never ship a <6-digit code to a live gateway.
             if self.sms_code_length < 6:
                 raise ValueError("SMS_CODE_LENGTH must be >= 6 in prod (OTP is the sole factor).")
+            # D-06: prod must use real Timeweb S3 (not memory, not the MinIO dev creds/buckets) and
+            # a real public URL base — otherwise card photos silently vanish on restart / 404.
+            if self.storage_backend != "s3":
+                raise ValueError("STORAGE_BACKEND must be 's3' in production (Timeweb Object Storage).")  # noqa: E501
+            if self.s3_secret_key == "minioadmin" or self.s3_access_key == "minioadmin":  # noqa: S105
+                raise ValueError("S3_ACCESS_KEY / S3_SECRET_KEY must be real Timeweb creds in prod.")  # noqa: E501
+            if not self.s3_public_bucket or not self.s3_private_bucket:
+                raise ValueError("S3_PUBLIC_BUCKET and S3_PRIVATE_BUCKET must be set in prod.")
+            if not self.s3_public_url_base.startswith("https://"):
+                raise ValueError("S3_PUBLIC_URL_BASE must be an https:// URL in prod.")
             # QS-L2: a wildcard Host allowlist in prod leaves Host-header spoofing open. Loud, not
             # fatal (some deploys terminate host-matching at the proxy) — set TRUSTED_HOSTS in prod.
             if self.trusted_hosts == ["*"]:

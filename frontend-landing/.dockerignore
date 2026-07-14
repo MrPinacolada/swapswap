@@ -9,3 +9,7 @@ dist
 Dockerfile
 .dockerignore
 *.tsbuildinfo
+*.local
+.env
+.env.*
+!.env.example

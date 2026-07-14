@@ -10,6 +10,20 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 # build the static SPA (runs vue-tsc --noEmit && vite build → /app/dist)
 COPY . .
+# Vite INLINES VITE_* into the bundle at BUILD time — set them now (Coolify: mark each as a
+# "Build Variable"). VITE_API_BASE defaults to the code fallback so an unset var can't collapse it
+# to "" (the app uses `?? 'http://localhost:8000'`, which does NOT catch empty string). The APK_*
+# vars use `|| fallback` in code, so an empty value degrades cleanly.
+ARG VITE_API_BASE=http://localhost:8000
+ARG VITE_APK_URL
+ARG VITE_APK_VERSION
+ARG VITE_APK_BUILD_DATE
+ARG VITE_APK_SHA256
+ENV VITE_API_BASE=${VITE_API_BASE} \
+    VITE_APK_URL=${VITE_APK_URL} \
+    VITE_APK_VERSION=${VITE_APK_VERSION} \
+    VITE_APK_BUILD_DATE=${VITE_APK_BUILD_DATE} \
+    VITE_APK_SHA256=${VITE_APK_SHA256}
 RUN pnpm build
 
 # ── runtime: static files via nginx ────────────────────────────────────────

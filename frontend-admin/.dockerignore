@@ -1,0 +1,16 @@
+node_modules
+dist
+.git
+.gitignore
+*.log
+.DS_Store
+.vscode
+.idea
+.impeccable
+Dockerfile
+.dockerignore
+*.tsbuildinfo
+*.local
+.env
+.env.*
+!.env.example

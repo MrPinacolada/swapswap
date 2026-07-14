@@ -1,5 +1,12 @@
 """Photo storage behind a swappable interface (D-06: Timeweb S3 prod / MinIO dev / memory
-in tests). Objects are PRIVATE; reads go through short-lived presigned URLs."""
+in tests). TWO buckets, routed by KEY PREFIX (private-by-default):
+
+- PUBLIC bucket (`items/`, `events/`) — card photos + event covers, shown to everyone. Bucket-level
+  public-read → served by a direct, stable URL (no presigning). Not PD (things / venues),
+  EXIF-stripped, moderation rejects people-photos, keys are opaque UUIDs.
+- PRIVATE bucket (everything else: `avatars/`, `tryon/`, `tryon-src/`, `chat/`) — faces / body
+  photos / private chat. Read ONLY through a short-TTL presigned GET URL.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +15,13 @@ from typing import Protocol
 from uuid import uuid4
 
 from app.core.config import Settings
+
+# Key prefixes served from the PUBLIC bucket (direct URL). Everything else → private (presigned).
+_PUBLIC_PREFIXES: tuple[str, ...] = ("items/", "events/")
+
+
+def is_public_key(key: str) -> bool:
+    return key.startswith(_PUBLIC_PREFIXES)
 
 
 class StorageProvider(Protocol):
@@ -37,13 +51,17 @@ class MemoryStorageProvider:
 
 
 class S3StorageProvider:
-    """S3-compatible (MinIO / Timeweb). Private objects + presigned GET URLs."""
+    """S3-compatible (MinIO / Timeweb, D-06). Two buckets routed by prefix: PUBLIC objects get a
+    direct URL off `s3_public_url_base`, PRIVATE objects a short-TTL presigned GET. One client + one
+    credential pair for both buckets (Timeweb: canonical path-style on the API host)."""
 
     def __init__(self, settings: Settings) -> None:
         import boto3
         from botocore.config import Config
 
-        self._bucket = settings.s3_bucket
+        self._public_bucket = settings.s3_public_bucket
+        self._private_bucket = settings.s3_private_bucket
+        self._public_base = settings.s3_public_url_base.rstrip("/")
         self._ttl = settings.presigned_url_ttl_sec
         self._client = boto3.client(
             "s3",
@@ -54,10 +72,13 @@ class S3StorageProvider:
             config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
         )
 
+    def _bucket(self, key: str) -> str:
+        return self._public_bucket if is_public_key(key) else self._private_bucket
+
     async def put(self, key: str, data: bytes, content_type: str) -> None:
         await asyncio.to_thread(
             self._client.put_object,
-            Bucket=self._bucket,
+            Bucket=self._bucket(key),
             Key=key,
             Body=data,
             ContentType=content_type,
@@ -65,29 +86,32 @@ class S3StorageProvider:
 
     async def get(self, key: str) -> bytes:
         def _read() -> bytes:
-            obj = self._client.get_object(Bucket=self._bucket, Key=key)
+            obj = self._client.get_object(Bucket=self._bucket(key), Key=key)
             return bytes(obj["Body"].read())
 
         return await asyncio.to_thread(_read)
 
     async def delete(self, key: str) -> None:
-        await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)
+        await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket(key), Key=key)
 
     def url(self, key: str) -> str:
         if key.startswith("http"):  # already a full URL (e.g. dev-seeded) — pass through
             return key
+        if is_public_key(key):  # bucket-level public → stable direct URL, no presigning
+            return f"{self._public_base}/{key}"
         return str(
             self._client.generate_presigned_url(
                 "get_object",
-                Params={"Bucket": self._bucket, "Key": key},
+                Params={"Bucket": self._private_bucket, "Key": key},
                 ExpiresIn=self._ttl,
             )
         )
 
 
 def storage_key(ext: str, prefix: str = "items") -> str:
-    """Server-generated opaque key — client filename is never trusted (no path traversal).
-    `prefix` segments the bucket: "items" (default) or "avatars" (B-04)."""
+    """Server-generated opaque key — client filename is never trusted (no path traversal). `prefix`
+    both segments the object namespace AND picks the bucket (see _PUBLIC_PREFIXES): "items"/"events"
+    → public bucket; "avatars"/"tryon"/"tryon-src"/"chat" → private bucket."""
     return f"{prefix}/{uuid4().hex}.{ext}"
 
 

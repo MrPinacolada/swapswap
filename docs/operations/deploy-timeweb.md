@@ -1,0 +1,117 @@
+# Деплой бэка на Timeweb + Object Storage (D-06)
+
+> Компоновка: `docker-compose.yml` (корень) поднимает **postgres + valkey + migrate + backend(API) +
+> worker(ARQ) + landing + admin**. Фото — **Timeweb Object Storage**, ДВА бакета (public для карточек,
+> private для аватаров/try-on/чата). TLS терминирует edge-прокси (Caddy) перед бэком.
+
+## 1. Object Storage — два бакета
+
+Панель Timeweb → **Облачное хранилище (S3)** → создать **два** бакета:
+
+| Бакет | Доступ | Что кладём | URL |
+|---|---|---|---|
+| `swap-public` (пример) | **Публичный** (bucket-level read) | `items/*`, `events/*` | прямой `https://swap-public.s3.twcstorage.ru/<key>` |
+| `swap-private` | **Приватный** | `avatars/*`, `tryon/*`, `chat/*` | только presigned GET |
+
+- Публичному бакету включи **публичное чтение** (в панели «Публичный доступ» / bucket policy) — иначе
+  фото карточек будут отдавать 403.
+- Один **S3-ключ (Access/Secret)** работает на оба бакета. Endpoint РФ: `https://s3.twcstorage.ru`.
+- (Опц.) прикрепи CDN/кастом-домен к публичному бакету → тогда `S3_PUBLIC_URL_BASE=https://<домен>`.
+
+## 2. Сервер (Timeweb Cloud VPS, Ubuntu 24.04)
+
+```bash
+ssh root@<SERVER_IP>
+apt update && apt install -y docker.io docker-compose-plugin git
+git clone <repo> /opt/swap && cd /opt/swap
+```
+
+## 3. Env
+
+**Корневой `.env`** (инфра для compose):
+```bash
+cat > .env <<EOF
+POSTGRES_USER=swap
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+POSTGRES_DB=swap
+EOF
+```
+
+**`backend/.env`** (секреты приложения — из `backend/.env.example`, с боевыми значениями). Прод-гард
+(`_forbid_insecure_prod`) НЕ даст бэку стартовать, если что-то из этого не выставлено правильно:
+```bash
+ENVIRONMENT=prod
+DATABASE_URL=postgresql+asyncpg://swap:<POSTGRES_PASSWORD>@postgres:5432/swap   # host = имя сервиса
+REDIS_URL=redis://valkey:6379/0
+JWT_SECRET=<openssl rand -hex 32>                 # НЕ дефолт, ≥32
+SMS_DEV_MODE=false                                # прод: реальный код не отдаём
+SMS_CODE_LENGTH=6
+TRUST_PROXY_HEADERS=true                          # QS-M1: читаем XFF от edge-прокси
+TRUSTED_HOSTS=api.swap.<домен>                    # QS-L2 (через запятую если несколько)
+CORS_ORIGINS=https://swap.<домен>,https://admin.swap.<домен>
+ITEM_GEO_SECRET=<openssl rand -hex 32>            # B-55
+PHONE_HASH_SALT=<openssl rand -hex 32>            # D-32
+ADMIN_PASSWORD=<≥16 символов>                     # D-49 CRM; пусто = админка выключена
+ADMIN_USER_ID=<id сид-модератора>
+# Storage (шаг 1)
+STORAGE_BACKEND=s3
+S3_ENDPOINT=https://s3.twcstorage.ru
+S3_ACCESS_KEY=<timeweb access>
+S3_SECRET_KEY=<timeweb secret>
+S3_PUBLIC_BUCKET=swap-public
+S3_PRIVATE_BUCKET=swap-private
+S3_PUBLIC_URL_BASE=https://swap-public.s3.twcstorage.ru
+# Нейромодерация + примерка (через KZ egress-прокси — docs/operations/egress-proxy.md)
+NEURO_PROVIDER=anthropic
+NEURO_ENDPOINT=https://api.anthropic.com
+NEURO_API_KEY=<...>
+TRYON_PROVIDER=fashn
+TRYON_ENDPOINT=https://api.fashn.ai
+TRYON_API_KEY=<...>
+EGRESS_PROXY_URL=http://10.8.0.1:3128
+EOF
+```
+
+## 4. Запуск
+
+```bash
+docker compose up -d --build
+# порядок: postgres(healthy) → migrate(alembic upgrade head, exit 0) → backend + worker + landing + admin
+docker compose ps                 # backend/worker/landing/admin = up, migrate = exited(0)
+docker compose logs -f backend    # «Application startup complete» без ValueError прод-гарда
+```
+
+Порты слушают **только на 127.0.0.1** (`8000` backend · `8080` landing · `8081` admin) — наружу не
+торчат, их отдаёт edge-прокси.
+
+## 5. Edge-прокси (TLS) — Caddy
+
+```caddy
+# /etc/caddy/Caddyfile
+api.swap.<домен>   { reverse_proxy 127.0.0.1:8000 }
+swap.<домен>       { reverse_proxy 127.0.0.1:8080 }   # лендинг + раздача APK
+# admin.swap.<домен> — ТОЛЬКО за VPN/basic-auth (D-50), не публиковать в открытый DNS
+```
+Caddy сам выпускает Let's Encrypt-серты. `TRUST_PROXY_HEADERS=true` уже включён → бэк видит реальный
+IP клиента из `X-Forwarded-For` (rate-limit не схлопывается).
+
+## 6. Проверка
+
+```bash
+curl -s https://api.swap.<домен>/health            # {"status":"ok"}
+# смоук: залей вещь через приложение → фото карточки отдаётся ПРЯМЫМ public-URL:
+#   GET /items/feed → photos[0] = https://swap-public.s3.twcstorage.ru/items/<uuid>.jpg  (200, без presign)
+# аватар/try-on → presigned URL с s3.twcstorage.ru и ?X-Amz-… (короткий TTL)
+```
+
+## Эксплуатация
+
+- **Миграции при апдейте:** `git pull && docker compose up -d --build` — сервис `migrate` прогонит
+  `alembic upgrade head` до старта backend/worker.
+- **Бэкапы:** `docker compose exec postgres pg_dump -U swap swap | gzip > backup.sql.gz` (по cron).
+  Timeweb S3 сам реплицирует объекты; ledger + чаты — в Postgres.
+- **152-ФЗ:** compute (VPS) + storage (Timeweb S3) + БД — всё в РФ, no trans-border, **кроме**
+  сознательного egress к AI-провайдерам (D-05, через KZ) — там trans-border-обязательства на legal.
+- **Публичность фото карточек** — это листинг-модель (как Avito): фото вещей (не людей),
+  EXIF/GPS сняты, модерация режет селфи, ключи — непредсказуемый UUID. Аватары/тело/чат — в приватном
+  бакете. Осознанное решение (D-06), помечено для legal-review при росте.

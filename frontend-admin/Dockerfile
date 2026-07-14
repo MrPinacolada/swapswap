@@ -6,6 +6,12 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
+# Vite INLINES VITE_* into the static bundle at BUILD time — they must be present now, not at
+# container runtime. In Coolify mark this as a "Build Variable" (Available at buildtime). The
+# default mirrors the code fallback so an unset var can't collapse BASE to "" (which the app's
+# `?? 'http://localhost:8000'` would NOT catch → broken same-origin fetch).
+ARG VITE_API_BASE=http://localhost:8000
+ENV VITE_API_BASE=${VITE_API_BASE}
 RUN npm run build
 
 # ── runtime: static SPA via nginx ───────────────────────────────────────────

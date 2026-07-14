@@ -19,5 +19,11 @@ COPY alembic ./alembic
 COPY app ./app
 USER app
 EXPOSE 8000
-# API; the worker overrides this with: arq app.workers.worker.WorkerSettings
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# API. Coolify/Traefik fronts this container (never published to the host) → trust its
+# X-Forwarded-For so per-IP rate-limit + TRUST_PROXY_HEADERS see the real client, not the proxy.
+# --forwarded-allow-ips=* is safe here: only the edge proxy can reach :8000. NB: no HEALTHCHECK in
+# the image on purpose — the worker runs this SAME image (CMD overridden to
+# `arq app.workers.worker.WorkerSettings`) and has no HTTP port; per-service health lives in
+# Coolify (API → GET /health) / docker-compose instead.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--proxy-headers", "--forwarded-allow-ips", "*"]
