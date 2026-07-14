@@ -31,5 +31,7 @@ FROM nginx:1.27-alpine AS runtime
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://localhost/ >/dev/null 2>&1 || exit 1
+# IPv4-explicit: our default.conf is `listen 80;` (v4 only — the image's ipv6 script skips injecting
+# `listen [::]:80` when the conf differs), so `localhost` resolving to ::1 would fail the check.
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -q -O /dev/null http://127.0.0.1:80/ || exit 1
 CMD ["nginx", "-g", "daemon off;"]
