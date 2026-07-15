@@ -290,6 +290,9 @@ class Settings(BaseSettings):
     retention_batch_size: int = 500
     photo_purge_batch_size: int = 200
     swipe_left_retention_days: int = 7  # physical cleanup of old left-swipes
+    # D-60 (legal): потолок хранения session-псевдонимных analytics-строк (ст.5 ч.1 п.7);
+    # агрегатные записи без session_id живут без purge (D-34 by design).
+    analytics_session_retention_days: int = 365
 
     # Left-swipe recovery (D-31, Sprint 8). Tunable, no migration.
     swipe_missed_window_hours: int = 72

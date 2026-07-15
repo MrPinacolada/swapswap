@@ -15,6 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import admin as admin_api
+from app.api import admin_analytics as admin_analytics_api
+from app.api import analytics as analytics_api
 from app.api import auth as auth_api
 from app.api import categories as categories_api
 from app.api import client_logs as client_logs_api
@@ -92,6 +94,8 @@ app.include_router(deals_api.router)
 app.include_router(events_api.router)
 app.include_router(events_api.admin_router)
 app.include_router(admin_api.router)
+app.include_router(admin_analytics_api.router)  # D-60: раздел «Аналитика» в CRM
+app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)
 app.include_router(legal_api.router)
 app.include_router(push_api.router)

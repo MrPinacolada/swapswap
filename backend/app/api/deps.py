@@ -41,6 +41,17 @@ def _bearer_jti(authorization: str | None) -> str | None:
     return jti if isinstance(jti, str) else None
 
 
+def bearer_token(authorization: Annotated[str | None, Header()] = None) -> str | None:
+    """Raw bearer (валидируется соседним get_current_user, здесь только извлечение). D-60:
+    нужен аналитике для session-псевдонима sha256(token)[:16] — сам токен никуда не пишется."""
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip() or None
+    return None
+
+
+BearerToken = Annotated[str | None, Depends(bearer_token)]
+
+
 async def get_current_user(
     authorization: Annotated[str | None, Header()] = None,
     session: AsyncSession = Depends(get_session),

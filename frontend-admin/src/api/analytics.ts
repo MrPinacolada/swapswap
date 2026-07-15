@@ -1,0 +1,34 @@
+import { api } from './client'
+import type {
+  AnalyticsEventRow,
+  AnalyticsFunnels,
+  AnalyticsSummary,
+  AnalyticsTimeseriesRow,
+  LiquidityRow,
+} from '../types'
+
+export function getSummary(): Promise<AnalyticsSummary> {
+  return api<AnalyticsSummary>('/admin/analytics/summary')
+}
+
+export function getTimeseries(days = 14, eventType?: string): Promise<AnalyticsTimeseriesRow[]> {
+  const q = eventType ? `&event_type=${encodeURIComponent(eventType)}` : ''
+  return api<AnalyticsTimeseriesRow[]>(`/admin/analytics/timeseries?days=${days}${q}`)
+}
+
+export function getFunnels(days = 14): Promise<AnalyticsFunnels> {
+  return api<AnalyticsFunnels>(`/admin/analytics/funnels?days=${days}`)
+}
+
+export function getLiquidity(): Promise<LiquidityRow[]> {
+  return api<LiquidityRow[]>('/admin/analytics/liquidity')
+}
+
+export function listEvents(
+  page: number,
+  eventType: string | null,
+  limit = 50,
+): Promise<AnalyticsEventRow[]> {
+  const q = eventType ? `&event_type=${encodeURIComponent(eventType)}` : ''
+  return api<AnalyticsEventRow[]>(`/admin/analytics/events?page=${page}&limit=${limit}${q}`)
+}

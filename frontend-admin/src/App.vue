@@ -32,6 +32,7 @@ function logout(): void {
       <RouterLink class="nav-link" to="/events">Эвенты</RouterLink>
       <RouterLink class="nav-link" to="/moderation">Модерация вещей</RouterLink>
       <RouterLink class="nav-link" to="/deals">Споры</RouterLink>
+      <RouterLink class="nav-link" to="/analytics">Аналитика</RouterLink>
       <div class="nav-spacer" />
       <button type="button" class="nav-link logout" @click="logout">Выйти</button>
     </nav>

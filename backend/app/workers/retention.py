@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.db import SessionFactory
+from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
@@ -166,6 +167,20 @@ async def cleanup_swipe_lefts(sm: async_sessionmaker[AsyncSession], *, days: int
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_session_analytics(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    """D-60 (legal-gate, ст.5 ч.1 п.7): строки analytics_events С session-псевдонимом — это
+    поведенческая телеметрия, ей положен потолок хранения (12 мес). Чисто агрегатные записи
+    (session_id IS NULL) остаются вечными by design (D-34): в них нечего деанонимизировать."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        result = await session.execute(
+            delete(AnalyticsEvent).where(
+                AnalyticsEvent.session_id.is_not(None), AnalyticsEvent.created_at < cutoff
+            )
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
 async def purge_precise_geo(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
     """B-55: null the private pickup point (and clear geo_pinned) N days after an item goes
     terminal — the true home address must not linger past its purpose (legal gate, same clock as
@@ -200,8 +215,12 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     )
     phones = await pseudonymize_phones(SessionFactory, settings=settings)
     swipes = await cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days)
+    analytics_rows = await purge_session_analytics(
+        SessionFactory, days=settings.analytics_session_retention_days
+    )
     result = {
-        "photos": photos, "geo": geo, "chats": chats, "phones": phones, "swipe_lefts": swipes
+        "photos": photos, "geo": geo, "chats": chats, "phones": phones,
+        "swipe_lefts": swipes, "analytics": analytics_rows,
     }
     _log.info("retention pass: %s", result)
     return result

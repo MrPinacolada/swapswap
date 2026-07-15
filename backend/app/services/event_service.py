@@ -19,6 +19,7 @@ from app.core.errors import AppError
 from app.models.enums import EventStatus
 from app.models.event import Event, EventSeen
 from app.models.user import User
+from app.services import analytics
 
 # Editable only before it is terminal.
 _EDITABLE = (EventStatus.DRAFT, EventStatus.PUBLISHED)
@@ -229,8 +230,12 @@ async def mark_seen(session: AsyncSession, *, user_id: int, event_id: int) -> No
         pg_insert(EventSeen)
         .values(user_id=user_id, event_id=event_id)
         .on_conflict_do_nothing(index_elements=["user_id", "event_id"])
+        .returning(EventSeen.event_id)
     )
-    await session.execute(stmt)
+    inserted = await session.scalar(stmt)
+    if inserted is not None:
+        # D-60: первый показ анонса этому юзеру (reach офлайн-эвента). Повторы не считаются.
+        analytics.emit(session, "event_seen", props={"event_id": event_id})
 
 
 # ---- Worker -------------------------------------------------------------------------------

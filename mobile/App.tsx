@@ -16,6 +16,7 @@ import { EventAnnouncementHost } from './src/components/events/EventAnnouncement
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
+import { installTelemetry, trackScreen } from './src/lib/telemetry';
 import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
@@ -39,6 +40,18 @@ const navTheme = {
 // mandatory in SDK 56, so the freed area is painted by the app (no strip) once built.
 // Bug #1: фатальные JS-ошибки улетают на бэк (POST /client-logs) — прод-APK иначе нем.
 installGlobalErrorReporter();
+// D-60: клиентская телеметрия — AppState-граница эпизода (client:session_end) + ретрай pending.
+installTelemetry();
+
+// D-60: screen_view по фактической смене роута (дедуп подряд идущих одинаковых имён — onStateChange
+// стреляет и на параметры). Имена — из RootNavigator/TabNavigator, зеркалятся серверным enum'ом.
+let lastTrackedRoute: string | undefined;
+function onNavStateChange(): void {
+  const name = navigationRef.getCurrentRoute()?.name;
+  if (!name || name === lastTrackedRoute) return;
+  lastTrackedRoute = name;
+  trackScreen(name);
+}
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -59,7 +72,7 @@ export default function App() {
       <ErrorBoundary>
         <SafeAreaProvider>
           <BottomSheetModalProvider>
-            <NavigationContainer ref={navigationRef} theme={navTheme}>
+            <NavigationContainer ref={navigationRef} theme={navTheme} onStateChange={onNavStateChange}>
               <RootNavigator />
               {/* #37/#13 signature ceremony — sibling of the navigator so its native <Modal> floats
                   above the tab bar and any bottom sheet; navigates via navigationRef. */}

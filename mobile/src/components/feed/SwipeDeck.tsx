@@ -16,6 +16,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { haptics } from '../../lib/haptics';
+import { track } from '../../lib/telemetry';
 import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -252,6 +253,18 @@ export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore, onGive, onTryOn 
   useEffect(() => {
     if (onNeedMore && items.length - cursor <= PREFETCH_AT) onNeedMore();
   }, [cursor, items.length, onNeedMore]);
+
+  // D-60: «досмотрела деку до конца» — сигнал тонкого предложения. Один раз на опустошение
+  // (ref сбрасывается, когда карточки снова появились), не на каждый ре-рендер пустого состояния.
+  const exhaustedTracked = useRef(false);
+  useEffect(() => {
+    if (current) {
+      exhaustedTracked.current = false;
+    } else if (items.length > 0 && !exhaustedTracked.current) {
+      exhaustedTracked.current = true;
+      track('client:deck_exhausted');
+    }
+  }, [current, items.length]);
 
   // B-14: image prefetch — Tinder-style instant loads (Image.prefetch warms the RN cache, no deps).
   // Within-card: ALL photos of the current + next card → tapping through photos is instant.

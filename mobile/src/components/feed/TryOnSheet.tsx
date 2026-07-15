@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
+import { track } from '../../lib/telemetry';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -47,6 +48,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
     ref,
     () => ({
       open: (next) => {
+        track('client:tap', { target: 'tryon_open' }); // D-60: шит — не экран, screen_view не видит
         setItem(next);
         setStage('idle');
         setResultUri(null);
@@ -78,6 +80,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.
       const body = await assetToJpegFile(res.assets[0]);
       const out = await runTryOn(item.id, body);
+      track('client:tryon_viewed'); // D-60: результат реально показан юзеру (сервер знает вызов)
       setResultUri(out.result_url);
       setRemaining(out.remaining_today);
       setStage('done');

@@ -814,7 +814,9 @@ async def _apply_verdict(
         )
         meta["attempts"] = attempts
         item.moderation_meta = meta
-        analytics.emit(session, f"item_moderated:{item.status.value}", item_id=item.id)
+        # D-60: lower() — единая конвенция составных event_type (раньше NEEDS_REVIEW верхним
+        # регистром коллидировал с lower-вариантом из workers/moderation.py; читать — с lower()).
+        analytics.emit(session, f"item_moderated:{item.status.value.lower()}", item_id=item.id)
         payload = _moderated_payload(item)
 
     # Best-effort WS to the owner (worker is a separate process — single-process dev reaches
@@ -946,6 +948,11 @@ async def manual_approve(
             "manual_approve": True,
             "moderator_id": moderator_id,
         }
+        # D-60: терминальный вердикт ручной очереди — вещь больше не «зависает» в review для
+        # аналитики. Без actor-id в props (legal-gate): аудит модератора живёт в moderation_meta.
+        analytics.emit(
+            session, "item_moderated:active", item_id=item.id, props={"manual": True}
+        )
         payload = _moderated_payload(item)
         owner_id = item.owner_id
     return owner_id, payload
@@ -974,6 +981,11 @@ async def manual_reject(
             "moderator_id": moderator_id,
             "reason": reason.value,
         }
+        # D-60: терминальный вердикт ручной очереди (см. manual_approve). reason_code не ПД.
+        analytics.emit(
+            session, "item_moderated:rejected",
+            item_id=item.id, props={"manual": True, "reason_code": reason.value},
+        )
         payload = _moderated_payload(item)
         owner_id = item.owner_id
     return owner_id, payload

@@ -180,6 +180,11 @@ async def resubmit_item(
     item.condition = None
     item.price_points = None
     _stamp_pending(item)
+    # D-60: resubmit отдельно от item_uploaded — иначе числитель модерации (item_moderated:*)
+    # систематически больше знаменателя загрузок и воронка врёт.
+    analytics.emit(
+        session, "item_resubmitted", item_id=item.id, props={"attempt": item.resubmit_count}
+    )
     await session.flush()
     return item
 

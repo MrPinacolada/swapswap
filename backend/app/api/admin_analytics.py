@@ -1,0 +1,267 @@
+"""D-60: раздел «Аналитика» в CRM — moderator-only чтение поверх analytics_events + операционных
+таблиц. Никакой записи; никакого обратного поиска «чей session_id» (legal-gate: псевдонимизация
+обнулилась бы — деанонимизация только как отдельная ручная процедура, не фича).
+
+Таймзона: day-бакеты здесь — Europe/Moscow (BA-gate: раздел читает один владелец в Москве
+несколько раз в день, «сегодня» должно быть московским). Это СОЗНАТЕЛЬНОЕ расхождение с
+liquidity_cohort_sql (UTC): метрика №1 — стабильная когорта, её бакет не трогаем.
+
+DAU/WAU считаются по ОПЕРАЦИОННЫМ таблицам с реальным user_id (favorites/swipe_lefts/items/
+chat_messages/deals), НЕ по session_id из анонимного потока: session_id ротируется с 30-мин
+access-токеном и фрагментирует день одного юзера на несколько псевдонимов (BA-gate).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter
+from sqlalchemy import CompoundSelect, func, select, text, union_all
+
+from app.api.deps import ModeratorUser, SessionDep
+from app.models.analytics_event import AnalyticsEvent
+from app.models.chat_message import ChatMessage
+from app.models.deal import Deal
+from app.models.enums import ItemStatus
+from app.models.favorite import Favorite
+from app.models.item import Item
+from app.models.swipe_left import SwipeLeft
+from app.schemas.admin_analytics import (
+    DayCount,
+    EventRow,
+    FunnelsOut,
+    FunnelStage,
+    LiquidityRow,
+    SummaryOut,
+    TimeseriesRow,
+)
+from app.services.analytics import liquidity_cohort_sql
+
+router = APIRouter(prefix="/admin/analytics", tags=["admin-analytics"])
+
+_TZ = "Europe/Moscow"
+
+
+def _msk_day(col: Any) -> Any:
+    return func.date(func.timezone(_TZ, col))
+
+
+def _lower_type() -> Any:
+    # Регистровая коллизия item_moderated:NEEDS_REVIEW/needs_review: старые строки в БД навсегда
+    # в исходном регистре → любая агрегация нормализует lower() (BA-gate, фикс на чтение).
+    return func.lower(AnalyticsEvent.event_type)
+
+
+def _activity() -> CompoundSelect[tuple[int, datetime]]:
+    """Union активности с реальным user_id — сырьё DAU/WAU."""
+    return union_all(
+        select(Favorite.user_id.label("uid"), Favorite.created_at.label("at")),
+        select(SwipeLeft.user_id, SwipeLeft.created_at),
+        select(Item.owner_id, Item.created_at),
+        select(ChatMessage.sender_id, ChatMessage.created_at).where(
+            ChatMessage.sender_id.is_not(None)
+        ),
+        select(Deal.receiver_id, Deal.created_at),
+    )
+
+
+async def _event_count(
+    session: SessionDep, event_type: str, since: datetime, *, distinct_col: Any | None = None
+) -> int:
+    agg = func.count(func.distinct(distinct_col)) if distinct_col is not None else func.count()
+    v = await session.scalar(
+        select(agg).where(_lower_type() == event_type, AnalyticsEvent.created_at >= since)
+    )
+    return int(v or 0)
+
+
+@router.get("/summary", response_model=SummaryOut)
+async def summary(_mod: ModeratorUser, session: SessionDep) -> SummaryOut:
+    now = datetime.now(UTC)
+    since_7d, since_14d = now - timedelta(days=7), now - timedelta(days=14)
+
+    act = _activity().subquery()
+    day = func.date(func.timezone(_TZ, act.c.at))
+    dau_rows = (
+        await session.execute(
+            select(day.label("day"), func.count(func.distinct(act.c.uid)))
+            .where(act.c.at >= since_14d)
+            .group_by(day)
+            .order_by(day)
+        )
+    ).all()
+    dau_by_day = {str(d): int(c) for d, c in dau_rows}
+    today = str((await session.scalar(select(func.date(func.timezone(_TZ, func.now()))))) or "")
+    yesterday = str(
+        (
+            await session.scalar(
+                select(func.date(func.timezone(_TZ, func.now() - text("interval '1 day'"))))
+            )
+        )
+        or ""
+    )
+    wau = await session.scalar(
+        select(func.count(func.distinct(act.c.uid))).where(act.c.at >= since_7d)
+    )
+
+    swipes_take = await session.scalar(
+        select(func.count()).select_from(Favorite).where(Favorite.created_at >= since_7d)
+    )
+    swipes_skip = await session.scalar(
+        select(func.count()).select_from(SwipeLeft).where(SwipeLeft.created_at >= since_7d)
+    )
+
+    liq = (
+        await session.execute(
+            select(
+                func.count(),
+                func.count()
+                .filter(
+                    Item.status == ItemStatus.HANDED_OVER,
+                    Item.terminal_at <= Item.activated_at + text("interval '72 hours'"),
+                )
+                .label("done"),
+            ).where(Item.activated_at.is_not(None), Item.activated_at >= since_14d)
+        )
+    ).one()
+    activated, handed = int(liq[0] or 0), int(liq[1] or 0)
+
+    return SummaryOut(
+        tz=_TZ,
+        dau_today=dau_by_day.get(today, 0),
+        dau_yesterday=dau_by_day.get(yesterday, 0),
+        wau_7d=int(wau or 0),
+        dau_series=[DayCount(day=str(d), count=int(c)) for d, c in dau_rows],
+        swipes_7d_take=int(swipes_take or 0),
+        swipes_7d_skip=int(swipes_skip or 0),
+        deals_7d_requested=await _event_count(
+            session, "deal_requested", since_7d, distinct_col=AnalyticsEvent.deal_id
+        ),
+        deals_7d_accepted=await _event_count(
+            session, "deal_accepted", since_7d, distinct_col=AnalyticsEvent.deal_id
+        ),
+        deals_7d_completed=await _event_count(
+            session, "deal_completed", since_7d, distinct_col=AnalyticsEvent.deal_id
+        ),
+        items_7d_uploaded=await _event_count(session, "item_uploaded", since_7d),
+        liquidity_14d_activated=activated,
+        liquidity_14d_handed_over_72h=handed,
+        liquidity_14d_pct=round(handed / activated * 100, 1) if activated else None,
+    )
+
+
+@router.get("/timeseries", response_model=list[TimeseriesRow])
+async def timeseries(
+    _mod: ModeratorUser, session: SessionDep, days: int = 14, event_type: str | None = None
+) -> list[TimeseriesRow]:
+    days = min(max(days, 1), 90)
+    since = datetime.now(UTC) - timedelta(days=days)
+    day = _msk_day(AnalyticsEvent.created_at)
+    where = [AnalyticsEvent.created_at >= since]
+    if event_type:
+        where.append(_lower_type() == event_type.lower())
+    rows = (
+        await session.execute(
+            select(day.label("day"), _lower_type().label("t"), func.count())
+            .where(*where)
+            .group_by(day, _lower_type())
+            .order_by(day)
+        )
+    ).all()
+    return [TimeseriesRow(day=str(d), event_type=t, count=int(c)) for d, t, c in rows]
+
+
+@router.get("/funnels", response_model=FunnelsOut)
+async def funnels(_mod: ModeratorUser, session: SessionDep, days: int = 14) -> FunnelsOut:
+    days = min(max(days, 1), 90)
+    since = datetime.now(UTC) - timedelta(days=days)
+    iid, did = AnalyticsEvent.item_id, AnalyticsEvent.deal_id
+
+    async def cnt(t: str, dc: Any | None = None) -> int:
+        return await _event_count(session, t, since, distinct_col=dc)
+
+    # Знаменатель модерации — только item_uploaded (create); resubmit-попытки отдельным событием
+    # (BA-gate: иначе числитель item_moderated:* > знаменателя и воронка врёт). DISTINCT item_id
+    # в вердиктах гасит многопроходность (resubmit → второй вердикт того же item).
+    async def stage(key: str, label: str, t: str, dc: Any | None = None) -> FunnelStage:
+        return FunnelStage(key=key, label=label, count=await cnt(t, dc))
+
+    items = [
+        await stage("uploaded", "Загружено", "item_uploaded"),
+        await stage("active", "Прошло модерацию", "item_moderated:active", iid),
+        await stage("rejected", "Отклонено", "item_moderated:rejected", iid),
+        await stage("needs_review", "Ручная очередь", "item_moderated:needs_review", iid),
+    ]
+    deals = [
+        await stage("requested", "Хочу забрать", "deal_requested", did),
+        await stage("accepted", "Договорились", "deal_accepted", did),
+        await stage("completed", "Передано", "deal_completed", did),
+    ]
+    attrition = [
+        await stage("declined", "Отклонено гивером", "deal_declined", did),
+        await stage("cancelled", "Отменено/таймаут", "deal_cancelled", did),
+        await stage("disputed", "Споры", "deal_disputed", did),
+    ]
+    return FunnelsOut(
+        days=days,
+        items=items,
+        deals=deals,
+        deals_attrition=attrition,
+        sms_sent=await cnt("sms_sent"),
+        sms_verified=await cnt("sms_verified"),
+        feed_loaded=await cnt("feed_loaded"),
+        swipe_right=await cnt("swipe_right"),
+    )
+
+
+@router.get("/liquidity", response_model=list[LiquidityRow])
+async def liquidity(_mod: ModeratorUser, session: SessionDep) -> list[LiquidityRow]:
+    """Метрика №1 как есть — тот же SQL, что владелец гонял руками (analytics.py, UTC-когорты)."""
+    rows = (await session.execute(text(liquidity_cohort_sql))).all()
+    return [
+        LiquidityRow(
+            city=r.city,
+            cohort_day=str(r.cohort_day),
+            items_activated=int(r.items_activated),
+            handed_over_72h=int(r.handed_over_72h),
+            liquidity_pct=float(r.liquidity_pct) if r.liquidity_pct is not None else None,
+        )
+        for r in rows
+    ]
+
+
+@router.get("/events", response_model=list[EventRow])
+async def events(
+    _mod: ModeratorUser,
+    session: SessionDep,
+    page: int = 1,
+    limit: int = 20,
+    event_type: str | None = None,
+) -> list[EventRow]:
+    limit = min(max(limit, 1), 100)
+    offset = max(page - 1, 0) * limit
+    where = []
+    if event_type:
+        where.append(_lower_type() == event_type.lower())
+    rows = (
+        await session.execute(
+            select(AnalyticsEvent)
+            .where(*where)
+            .order_by(AnalyticsEvent.created_at.desc(), AnalyticsEvent.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars()
+    return [
+        EventRow(
+            id=e.id,
+            created_at=e.created_at,
+            event_type=e.event_type.lower(),
+            session_id=e.session_id,
+            item_id=e.item_id,
+            deal_id=e.deal_id,
+            props=e.props,
+        )
+        for e in rows
+    ]

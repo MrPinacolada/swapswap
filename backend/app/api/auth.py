@@ -21,7 +21,7 @@ from app.schemas.auth import (
     TokenOut,
     VerifyIn,
 )
-from app.services import auth_service
+from app.services import analytics, auth_service
 from app.services.sms_service import DevSmsProvider, SmsProvider, SmsService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -44,7 +44,9 @@ _sms = SmsService(redis, _build_sms_provider(), _settings)
 
 
 @router.post("/request-code", response_model=RequestCodeOut)
-async def request_code(body: RequestCodeIn, request: Request, redis: RedisDep) -> RequestCodeOut:
+async def request_code(
+    body: RequestCodeIn, request: Request, redis: RedisDep, sm: SessionmakerDep
+) -> RequestCodeOut:
     # QS-M2 (B-65): per-IP cap — the per-phone cooldown/daily-cap can't stop one host walking many
     # victims' numbers (SMS-pumping). Sits ahead of the per-phone guards in sms_service.
     ip = client_ip(request, _settings)
@@ -59,6 +61,10 @@ async def request_code(body: RequestCodeIn, request: Request, redis: RedisDep) -
         ],
     )
     code, resend_in = await _sms.request_code(body.phone)
+    # D-60: вход SMS-воронки (D-34 №1). Без телефона и без коррелятора к verify — пара считается
+    # агрегатным ratio (BA-gate: pre-auth, токена нет; pre-auth-коррелятор = псевдо-ПД).
+    async with sm() as s, s.begin():
+        analytics.emit(s, "sms_sent")
     # D-11: surface the code only in dev mode (config prod-guard forbids dev mode in prod).
     return RequestCodeOut(resend_in=resend_in, dev_code=code if _settings.sms_dev_mode else None)
 

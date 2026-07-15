@@ -35,6 +35,7 @@ Item · Interest · Deal — см. [DECISIONS.md → Машины состоян
 - [moderation.md](moderation.md) — нейромодерация: провайдеры (stub/gemini/anthropic), vision-лестница, оси решения, ручная очередь, безопасность/152-ФЗ.
 - [feed-algorithm.md](feed-algorithm.md) — ранжирование ленты (слои, веса, auto-hide, exploration).
 - [deal-flow.md](deal-flow.md) — жизненный цикл сделки (таймауты, отмены, начисления).
+- [analytics.md](analytics.md) — аналитика: события D-34, все метрики + пороги, SQL-шпаргалка, пробелы, план клиентских событий с мобилки.
 
 ## ADR
 

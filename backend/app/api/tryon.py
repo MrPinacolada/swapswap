@@ -23,6 +23,7 @@ from app.models.enums import ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.schemas.tryon import TryOnOut
+from app.services import analytics
 from app.services import tryon as tryon_service
 from app.services.images import process_image
 from app.services.storage import storage_key
@@ -103,6 +104,11 @@ async def run_tryon(
 
     provider = tryon_service.make_tryon_provider(_settings)
     _log.info("tryon start user=%s item=%s", user.id, item.id)  # bug #3: путь был безлоговым
+    # D-60: adoption-телеметрия примерки. started коммитится ДО платного вызова (упавший провайдер
+    # не откатит попытку из статистики); props только counts/duration/error_code — НИКОГДА не
+    # ключ/URL фото (legal-gate: try-on живёт в приватном бакете, аналитика не побочный канал).
+    analytics.emit(session, "tryon_started", item_id=item.id)
+    await session.commit()
     started = time.monotonic()
     try:
         result = await provider.run(
@@ -112,11 +118,20 @@ async def run_tryon(
             garment_mime=garment_mime,
             model_mime=body_ct,
         )
+    except Exception as exc:
+        error_code = exc.error if isinstance(exc, AppError) else type(exc).__name__
+        analytics.emit(session, "tryon_failed", item_id=item.id, props={"error_code": error_code})
+        await session.commit()
+        raise
     finally:
         # delete-after-fetch: the raw body shot is never retained past the single call (D-37).
         with contextlib.suppress(Exception):
             await storage.delete(body_key)
-    _log.info("tryon ok user=%s item=%s %.1fs", user.id, item.id, time.monotonic() - started)
+    duration = time.monotonic() - started
+    _log.info("tryon ok user=%s item=%s %.1fs", user.id, item.id, duration)
+    analytics.emit(
+        session, "tryon_succeeded", item_id=item.id, props={"duration_sec": round(duration, 1)}
+    )
 
     result_ext, result_ct = _result_meta(result)
     result_key = storage_key(result_ext, "tryon")

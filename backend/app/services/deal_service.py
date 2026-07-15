@@ -255,6 +255,7 @@ async def decline(
         item = await session.get(Item, deal.item_id)
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
             item.status = ItemStatus.ACTIVE
+        analytics.emit(session, "deal_declined", item_id=deal.item_id, deal_id=deal.id)  # D-60
         favoriters = tuple(
             await session.scalars(
                 select(Favorite.user_id).where(Favorite.item_id == deal.item_id)
@@ -305,11 +306,24 @@ async def _settle_to_giver(
     deal.settled_by = settled_by
     deal.settled_at = datetime.now(UTC)
     item.status = ItemStatus.HANDED_OVER
+    # D-60: deal_completed на ВСЕХ settle-путях (раньше — только T3; T6/T8 молчали → воронка
+    # недосчитывала как раз молчащих получателей). settled_by различает пути.
+    analytics.emit(
+        session,
+        "deal_completed",
+        item_id=deal.item_id,
+        deal_id=deal.id,
+        props={"settled_by": settled_by.value.lower()},
+    )
     await _recompute_ratings(session, deal.giver_id, deal.receiver_id)
 
 
 async def giver_confirm(
-    sm: async_sessionmaker[AsyncSession], *, giver_id: int, deal_id: int
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    giver_id: int,
+    deal_id: int,
+    session_id: str | None = None,
 ) -> DealActionView:
     """Giver «Я отдала» (T2): AGREED→GIVER_CONFIRMED. **No journal entry** — only arms the
     receiver's «Я забрала» and the Sprint-6 auto-settle timer. Idempotent."""
@@ -323,6 +337,11 @@ async def giver_confirm(
             raise AppError("deal_not_agreed", "Сейчас это действие недоступно.", 409)
         deal.status = DealStatus.GIVER_CONFIRMED
         deal.giver_confirmed_at = datetime.now(UTC)
+        # D-60: воронка giver_confirmed→completed (D-34 №4) — раньше шаг не эмитился вовсе.
+        analytics.emit(
+            session, "giver_confirmed",
+            session_id=session_id, item_id=deal.item_id, deal_id=deal.id,
+        )
         await session.flush()
         return _view(deal)
 
@@ -359,7 +378,6 @@ async def receiver_confirm(
             session, deal, item, price,
             mark_receiver_confirmed=True, settled_by=DealSettledBy.RECEIVER,
         )
-        analytics.emit(session, "deal_completed", item_id=deal.item_id, deal_id=deal.id)
         # D-54: руки честнее фото — «состояние хуже» бьёт по рейтингу отдающего (дискретный
         # D-22-штраф, кумулятивный в User.rating_penalty). Телеметрия обоих исходов даёт
         # долю мисматчей для тюнинга модерации состояния (NEW-аванс и т.п.).
@@ -391,6 +409,7 @@ async def dispute(
             raise AppError("deal_not_disputable", "Спор сейчас открыть нельзя.", 409)
         deal.status = DealStatus.DISPUTED
         deal.disputed_at = datetime.now(UTC)
+        analytics.emit(session, "deal_disputed", item_id=deal.item_id, deal_id=deal.id)  # D-60
         await session.flush()
         return _view(deal)
 
@@ -731,6 +750,10 @@ async def cancel(
         )
         deal.status = DealStatus.CANCELLED
         item.status = ItemStatus.ACTIVE
+        analytics.emit(  # D-60: телеметрия отвала между accepted и completed
+            session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
+            props={"by": "giver" if user_id == deal.giver_id else "receiver"},
+        )
         if user_id == deal.giver_id:
             await rating_service.apply_penalty(
                 session, user_id=deal.giver_id, amount=_settings.giver_cancel_penalty
@@ -803,6 +826,10 @@ async def _timeout_request(
         if deal is None or deal.status != DealStatus.REQUESTED or deal.created_at >= cutoff:
             return None  # raced or not actually expired (TOCTOU re-check under lock)
         deal.status = DealStatus.CANCELLED
+        analytics.emit(  # D-60
+            session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
+            props={"by": "request_timeout"},
+        )
         item = await session.get(Item, deal.item_id)
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
             item.status = ItemStatus.ACTIVE
@@ -838,6 +865,10 @@ async def _timeout_agreed(
         )
         deal.status = DealStatus.CANCELLED
         item.status = ItemStatus.ACTIVE
+        analytics.emit(  # D-60
+            session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
+            props={"by": "agreed_timeout"},
+        )
         await rating_service.apply_penalty(
             session, user_id=deal.receiver_id, amount=_settings.agreed_timeout_penalty
         )

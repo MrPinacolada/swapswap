@@ -103,3 +103,68 @@ export interface ChatMessage {
 export interface AdminDealDetail extends AdminDealListItem {
   messages: ChatMessage[]
 }
+
+// ── D-60: раздел «Аналитика» (зеркало backend/app/schemas/admin_analytics.py) ──────────────
+
+export interface AnalyticsDayCount {
+  day: string // YYYY-MM-DD, Europe/Moscow
+  count: number
+}
+
+export interface AnalyticsSummary {
+  tz: string
+  dau_today: number
+  dau_yesterday: number
+  wau_7d: number
+  dau_series: AnalyticsDayCount[]
+  swipes_7d_take: number
+  swipes_7d_skip: number
+  deals_7d_requested: number
+  deals_7d_accepted: number
+  deals_7d_completed: number
+  items_7d_uploaded: number
+  liquidity_14d_activated: number
+  liquidity_14d_handed_over_72h: number
+  liquidity_14d_pct: number | null
+}
+
+export interface AnalyticsTimeseriesRow {
+  day: string
+  event_type: string
+  count: number
+}
+
+export interface FunnelStage {
+  key: string
+  label: string
+  count: number
+}
+
+export interface AnalyticsFunnels {
+  days: number
+  items: FunnelStage[]
+  deals: FunnelStage[]
+  deals_attrition: FunnelStage[]
+  sms_sent: number
+  sms_verified: number
+  feed_loaded: number
+  swipe_right: number
+}
+
+export interface LiquidityRow {
+  city: string | null
+  cohort_day: string // YYYY-MM-DD (UTC — бакет метрики №1, не MSK)
+  items_activated: number
+  handed_over_72h: number
+  liquidity_pct: number | null
+}
+
+export interface AnalyticsEventRow {
+  id: number
+  created_at: string
+  event_type: string
+  session_id: string | null
+  item_id: number | null
+  deal_id: number | null
+  props: Record<string, unknown> | null
+}

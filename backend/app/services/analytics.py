@@ -19,11 +19,29 @@ from app.models.analytics_event import AnalyticsEvent
 _FORBIDDEN_PROP_KEYS = frozenset(
     {"phone", "name", "lat", "lon", "avatar_url", "text", "email", "district", "user_id"}
 )
+# D-60 (legal-gate): exact blocklist хрупок к новым именам полей — второй эшелон по подстроке.
+# Особенно страхует tryon_*-события от случайной ссылки на приватное фото (photo/image/url).
+# «ip» сознательно НЕ в списке (ложится на swipes_skip); IP и так никогда не кладём в props.
+_FORBIDDEN_PROP_SUBSTRINGS = (
+    "phone", "email", "lat", "lon", "geo", "district", "url",
+    "photo", "image", "avatar", "token", "device", "address", "name",
+)
+# Легитимные ключи, случайно попадающие под подстроки: geo_pd — булев флаг согласия (не гео),
+# platform — android/ios (ловится подстрокой «lat»: p-lat-form).
+_PROP_KEY_EXCEPTIONS = frozenset({"geo_pd", "platform"})
+
+
+def _prop_key_forbidden(key: str) -> bool:
+    k = key.lower()
+    if k in _PROP_KEY_EXCEPTIONS:
+        return False
+    return k in _FORBIDDEN_PROP_KEYS or any(s in k for s in _FORBIDDEN_PROP_SUBSTRINGS)
 
 
 def session_hash(token: str | None) -> str | None:
     """Pseudonymous session id from a bearer token (sha256 prefix) — never the token itself,
-    never user_id. Optional; events are usable without it."""
+    never user_id. ~30-min granularity (rotates with the access token) — NOT a stable device id,
+    и это осознанно (D-60/legal): псевдоним короткоживущий."""
     return hashlib.sha256(token.encode()).hexdigest()[:16] if token else None
 
 
@@ -38,9 +56,9 @@ def emit(
 ) -> None:
     """Stage one analytics row in the caller's transaction. Raises if props carries a PD key."""
     if props:
-        leaked = _FORBIDDEN_PROP_KEYS & props.keys()
+        leaked = sorted(k for k in props if _prop_key_forbidden(k))
         if leaked:
-            raise ValueError(f"analytics props must not contain PD keys: {sorted(leaked)}")
+            raise ValueError(f"analytics props must not contain PD keys: {leaked}")
     session.add(
         AnalyticsEvent(
             event_type=event_type,
@@ -50,6 +68,38 @@ def emit(
             props=props,
         )
     )
+
+
+# ── D-60: клиентский канал (POST /analytics/batch) ───────────────────────────────────────────
+# Сервер-валидируемые allowlist'ы (BA/legal-gate): event_type только из этого набора, screen и
+# tap.target — только из enum'ов ниже. Неизвестное значение = тихий дроп события (не 422 на
+# батч): мобилка живёт отдельным релизным циклом, старый APK не должен ронять весь батч.
+CLIENT_EVENT_ALLOWLIST = frozenset(
+    {
+        "client:session_end",
+        "client:screen_view",
+        "client:feed_opened",
+        "client:deck_exhausted",
+        "client:kids_mode_toggled",
+        "client:tap",
+        "client:tryon_viewed",
+        "client:undo",
+    }
+)
+# Реальные route-имена из mobile RootNavigator/TabNavigator (не свободный текст).
+CLIENT_SCREENS = frozenset(
+    {
+        "Feed", "Give", "Favorites", "Profile", "MyItems", "MyInterests",
+        "PublicProfile", "DealChat", "EventDetail", "Onboarding", "Settings",
+    }
+)
+# CTA-таргеты, утверждённые PM-гейтом (нейтральные функциональные; никаких report/block,
+# payment-CTA и чужих профилей — trust-рамка).
+CLIENT_TAP_TARGETS = frozenset(
+    {"upload_start", "filter_open", "event_banner", "chat_open", "tryon_open", "profile_open"}
+)
+# Известные версии схемы props per event (BA-gate schema_v): незнакомая версия → дроп события.
+CLIENT_SCHEMA_V_SUPPORTED = frozenset({1})
 
 
 # 72h-liquidity cohort by city + activation-day (D-34). Read-only; run against the prod DB.

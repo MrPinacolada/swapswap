@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     ActiveUser,
+    BearerToken,
     CurrentUser,
     EnqueueDep,
     RedisDep,
@@ -39,7 +40,14 @@ from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, HandoffChoice, HandoffResponse, ItemRead
-from app.services import deal_service, feed_ranking, item_service, push_service, swipe_service
+from app.services import (
+    analytics,
+    deal_service,
+    feed_ranking,
+    item_service,
+    push_service,
+    swipe_service,
+)
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
 from app.services.points_service import atomic
@@ -385,6 +393,7 @@ async def feed(
     session: SessionDep,
     storage: StorageDep,
     redis: RedisDep,
+    token: BearerToken = None,
     cursor: int | None = None,
     limit: int = 20,
     category_ids: Annotated[list[int] | None, Query()] = None,
@@ -517,6 +526,15 @@ async def feed(
             )
     if _settings.feed_ranking_enabled and rows:
         await _buffer_impressions(redis, [item.id for item, _n, _g in rows])
+    if cursor is None:
+        # D-60: знаменатель конверсии «лента→свайп» (D-34 №2) — раньше не эмитился вовсе. Только
+        # первая страница (= «открытие ленты», не пагинация). session_id — закрытие carry-over S9+.
+        analytics.emit(
+            session, "feed_loaded",
+            session_id=analytics.session_hash(token),
+            props={"feed_mode": "kids" if groups == ["KIDS"] else "all"},
+        )
+        await session.commit()
     return [
         FeedItemRead(
             id=item.id,
@@ -650,6 +668,12 @@ async def respond_handoff(
             # the flag together with the row, so there's nothing to clean up on success.
             item.needs_handoff = True
         # keep → nothing else; handoff_offered_at stays so the re-offer cooldown measures from it
+        if not responded:
+            # D-60: исход off-ramp'а (D-51) — second-order сигнал ликвидности. Только реально
+            # применённый выбор (responded-гонка не считается).
+            analytics.emit(
+                session, "charity_handoff", item_id=item.id, props={"choice": body.choice.value}
+            )
     if responded:
         raise AppError("someone_responded", "Кажется, кто-то откликнулся!", 409)
     if do_remove:

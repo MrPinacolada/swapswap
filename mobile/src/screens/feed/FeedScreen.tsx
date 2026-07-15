@@ -30,6 +30,7 @@ import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { conditionLabel } from '../../lib/itemText';
+import { countSwipe, track } from '../../lib/telemetry';
 import type { TabParamList } from '../../navigation/types';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
@@ -114,6 +115,7 @@ export function FeedScreen() {
       setFilterIncludeWorn(false);
       setFilterSizes([]);
       setKids(next);
+      track('client:kids_mode_toggled', { on: next }); // D-58: метрика ux-гейта
     },
     [setKids],
   );
@@ -181,10 +183,16 @@ export function FeedScreen() {
       .then(setCatalog)
       .catch(() => undefined);
   }, []);
+  // D-60: «открыл ленту» на клиенте (дополняет серверный feed_loaded: фиксирует и показ из памяти
+  // без сетевого фетча — таб-переключение обратно на ленту).
+  useEffect(() => track('client:feed_opened'), []);
 
   const applyFilter = useCallback(
     (kidsNext: boolean, g: string | null, cond: ItemCondition | null, worn: boolean, sizes: string[]) => {
       setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
+      if (kidsNext !== useFeedMode.getState().kids) {
+        track('client:kids_mode_toggled', { on: kidsNext }); // D-58 — только реальная смена режима
+      }
       setKids(kidsNext); // режим приходит из шторки вместе с фильтрами (owner)
       setFilterGroup(g);
       setFilterCondition(cond);
@@ -295,6 +303,7 @@ export function FeedScreen() {
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip') => {
       // take = «в избранное» (favorite); skip = «мимо». Both are fire-and-forget + idempotent.
+      countSwipe(dir); // D-60: счётчик эпизода, уедет одним client:session_end при уходе в фон
       const call = dir === 'take' ? swipeRight(item.id) : swipeLeft(item.id);
       call.catch(() => showToast('Нет связи. Попробуй ещё раз.'));
     },
@@ -304,6 +313,7 @@ export function FeedScreen() {
   // Undo (ux gate R-6): reverse the last swipe's server effect. take → un-favorite; skip →
   // reclaim from the missed window. Best-effort: the card already returned client-side.
   const onUndo = useCallback((item: FeedItem, dir: 'take' | 'skip') => {
+    track('client:undo');
     const call = dir === 'take' ? removeFavorite(item.id) : reclaimMissed(item.id);
     call.catch(() => undefined);
   }, []);
@@ -331,7 +341,10 @@ export function FeedScreen() {
       titleAccessory={kids ? <KidsWordmark /> : null}
       headerRight={
         <Pressable
-          onPress={() => filterRef.current?.open()}
+          onPress={() => {
+            track('client:tap', { target: 'filter_open' });
+            filterRef.current?.open();
+          }}
           hitSlop={10}
           style={styles.trigger}
           accessibilityRole="button"

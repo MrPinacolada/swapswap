@@ -9,7 +9,14 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from app.api.deps import ActiveUser, CurrentUser, SessionDep, SessionmakerDep, StorageDep
+from app.api.deps import (
+    ActiveUser,
+    BearerToken,
+    CurrentUser,
+    SessionDep,
+    SessionmakerDep,
+    StorageDep,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.enums import DealSettledBy, DealStatus
@@ -23,7 +30,7 @@ from app.schemas.deal import (
     PostDisputeIn,
     ReceiverConfirmIn,
 )
-from app.services import chat_service, deal_service, push_service
+from app.services import analytics, chat_service, deal_service, push_service
 from app.services.deal_service import DealActionView
 from app.ws.manager import manager
 
@@ -218,9 +225,13 @@ async def decline(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
 
 
 @router.post("/{deal_id}/giver-confirm", response_model=DealRead)
-async def giver_confirm(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+async def giver_confirm(
+    deal_id: int, user: CurrentUser, sm: SessionmakerDep, token: BearerToken = None
+) -> DealRead:
     """Giver «Я отдала» (T2). Arms the receiver's «Я забрала»; no points move yet."""
-    view = await deal_service.giver_confirm(sm, giver_id=user.id, deal_id=deal_id)
+    view = await deal_service.giver_confirm(
+        sm, giver_id=user.id, deal_id=deal_id, session_id=analytics.session_hash(token)
+    )
     await _broadcast(view, "deal:giver_confirmed", sm)
     return _to_read(view)
 
