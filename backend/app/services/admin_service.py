@@ -35,6 +35,12 @@ class AdminDealRow:
     status: DealStatus
     disputed_at: datetime | None
     created_at: datetime
+    # D-59: пост-спор (settled_by=AUTO): очередь модератора фильтруется по открытым.
+    settled_by: str | None
+    post_dispute_opened_at: datetime | None
+    post_dispute_reason: str | None
+    post_dispute_resolved_at: datetime | None
+    post_dispute_outcome: str | None
 
 
 def _row(
@@ -52,6 +58,11 @@ def _row(
         status=deal.status,
         disputed_at=deal.disputed_at,
         created_at=deal.created_at,
+        settled_by=deal.settled_by.value if deal.settled_by else None,
+        post_dispute_opened_at=deal.post_dispute_opened_at,
+        post_dispute_reason=deal.post_dispute_reason,
+        post_dispute_resolved_at=deal.post_dispute_resolved_at,
+        post_dispute_outcome=deal.post_dispute_outcome.value if deal.post_dispute_outcome else None,
     )
 
 
@@ -73,11 +84,18 @@ async def list_deals(
     status: DealStatus | None,
     limit: int,
     offset: int,
+    post_disputed: bool = False,
 ) -> list[AdminDealRow]:
     """Deals for the moderation list, optionally filtered by status (DISPUTED by default in the
-    router). Disputed-first, then newest."""
+    router). Disputed-first, then newest. D-59: `post_disputed=True` → только ОТКРЫТЫЕ пост-споры
+    (status при этом игнорируется — они все COMPLETED)."""
     stmt = _base_select()
-    if status is not None:
+    if post_disputed:
+        stmt = stmt.where(
+            Deal.post_dispute_opened_at.is_not(None),
+            Deal.post_dispute_resolved_at.is_(None),
+        )
+    elif status is not None:
         stmt = stmt.where(Deal.status == status)
     stmt = (
         stmt.order_by(Deal.disputed_at.desc().nullslast(), Deal.id.desc())

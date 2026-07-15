@@ -431,6 +431,9 @@ async def feed(
         *([Item.category_id.in_(category_ids)] if category_ids else []),
         # D-44: filter by type-group (the D-42 UI now sends a group, not a 41-atomic id).
         *([Category.group_key.in_(groups)] if groups else []),
+        # D-58: детское НЕ замешано в общую ленту — у него свой режим SWAP Kids (клиент шлёт
+        # groups=['KIDS']). Любой явный groups-фильтр отключает исключение: охват задаёт он.
+        *([Category.group_key != "KIDS"] if not groups else []),
         *([Item.condition.in_(conditions)] if conditions else []),
         # D-52: multi-select size filter (OR within, AND with the rest). Namespaced codes never
         # collide across scales, so this is unambiguous even without a group selected.

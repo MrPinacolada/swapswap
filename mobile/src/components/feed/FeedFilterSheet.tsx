@@ -13,6 +13,7 @@ import { color, font, radius, space } from '../../theme';
 import type { CategoryGroup, SizeOption } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
 import { Button } from '../ui/Button';
+import { RangeSlider } from '../ui/RangeSlider';
 
 export interface FeedFilterHandle {
   open: () => void;
@@ -21,10 +22,10 @@ export interface FeedFilterHandle {
 const SNAP_POINTS = ['82%'];
 
 interface Props {
-  /** SWAP Kids (ux-gate): в Kids-режиме секции «Что ищешь?» нет (всё детское), размеры — детские
-   * шкалы; в обычном — группы БЕЗ «Детское», вместо него мост-строка в режим. */
-  kidsMode: boolean;
-  onEnterKids: () => void;
+  /** SWAP Kids (owner, 2026-07-15): переключатель режима живёт ЗДЕСЬ, в шторке (не в шапке —
+   * «слишком бросается в глаза»). В Kids-драфте секции «Что ищешь?» нет (всё детское),
+   * размеры — детские шкалы. Применяется вместе с фильтрами по «Показать вещи». */
+  kids: boolean;
   groups: CategoryGroup[];
   groupKey: string | null;
   condition: ItemCondition | null;
@@ -33,6 +34,7 @@ interface Props {
   sizeScales: Record<string, SizeOption[]>; // scale → chips (from the catalog)
   groupScales: Record<string, string[]>; // group_key → the size scales present in it
   onApply: (
+    kids: boolean,
     groupKey: string | null,
     condition: ItemCondition | null,
     includeWorn: boolean,
@@ -44,39 +46,80 @@ interface Props {
  * lists, we send one value. Presented imperatively from the header trigger (B-18: present() must
  * run in the gesture frame). «Показать вещи» applies + closes; «Сбросить» clears the draft. */
 export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function FeedFilterSheet(
-  { kidsMode, onEnterKids, groups, groupKey, condition, includeWorn, sizes, sizeScales, groupScales, onApply },
+  { kids, groups, groupKey, condition, includeWorn, sizes, sizeScales, groupScales, onApply },
   ref,
 ) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
+  const [kidsDraft, setKidsDraft] = useState<boolean>(kids);
   const [group, setGroup] = useState<string | null>(groupKey);
   const [cond, setCond] = useState<ItemCondition | null>(condition);
   const [worn, setWorn] = useState<boolean>(includeWorn);
   const [sizeSel, setSizeSel] = useState<string[]>(sizes);
+  // Kids-слайдеры: [lo, hi] индексы по каждой шкале; отсутствие ключа = полный диапазон.
+  const [kidsRanges, setKidsRanges] = useState<Record<string, [number, number]>>({});
 
   useImperativeHandle(
     ref,
     () => ({
       open: () => {
         // Seed the draft from the currently applied filter each time it opens.
+        setKidsDraft(kids);
         setGroup(groupKey);
         setCond(condition);
         setWorn(includeWorn);
         setSizeSel(sizes);
+        // Восстанавливаем диапазоны слайдеров из применённых size-кодов.
+        const ranges: Record<string, [number, number]> = {};
+        for (const [scale, opts] of Object.entries(sizeScales)) {
+          const idxs = opts
+            .map((o, i) => (sizes.includes(o.code) ? i : -1))
+            .filter((i) => i >= 0);
+          if (idxs.length > 0) ranges[scale] = [Math.min(...idxs), Math.max(...idxs)];
+        }
+        setKidsRanges(ranges);
         sheet.current?.present();
       },
     }),
-    [groupKey, condition, includeWorn, sizes],
+    [kids, groupKey, condition, includeWorn, sizes, sizeScales],
   );
+
+  const pickKids = (next: boolean): void => {
+    if (next === kidsDraft) return;
+    setKidsDraft(next);
+    setGroup(null); // группы/размеры режимов несовместимы (взрослые ↔ рост) — чистим драфт
+    setSizeSel([]);
+    setKidsRanges({});
+  };
 
   // D-52: the size chips available for the drafted group (KIDS spans height+shoe; one-size groups →
   // none). Section reveals only when a group is picked and it has a size axis (ux gate).
   // SWAP Kids: группа фиксирована (KIDS) → детские шкалы (рост + детская обувь) видны сразу.
-  const sizeOptions: SizeOption[] = kidsMode
-    ? (groupScales.KIDS ?? []).flatMap((s) => sizeScales[s] ?? [])
-    : group != null
+  const sizeOptions: SizeOption[] =
+    group != null && !kidsDraft
       ? (groupScales[group] ?? []).flatMap((s) => sizeScales[s] ?? [])
       : [];
+  // Kids (owner, 2026-07-15): рост и обувь — два RANGE-СЛАЙДЕРА (не стена чипов). Диапазон
+  // мапится в тот же multi-select sizes[]-контракт (все коды внутри «от–до»); полный диапазон
+  // = фильтра нет.
+  const KIDS_SCALE_TITLES: Record<string, string> = {
+    KIDS_HEIGHT: 'Рост',
+    KIDS_SHOE: 'Размер обуви',
+  };
+  const kidsScaleSections: { scale: string; title: string; options: SizeOption[] }[] = kidsDraft
+    ? (groupScales.KIDS ?? [])
+        .map((s) => ({
+          scale: s,
+          title: KIDS_SCALE_TITLES[s] ?? 'Мой размер',
+          options: sizeScales[s] ?? [],
+        }))
+        .filter((sec) => sec.options.length > 0)
+    : [];
+  const rangeOf = (scale: string): [number, number] => {
+    const opts = sizeScales[scale] ?? [];
+    const found = kidsRanges[scale];
+    return found ?? [0, Math.max(opts.length - 1, 0)];
+  };
   const pickGroup = (next: string | null): void => {
     setGroup(next);
     setSizeSel([]); // sizes are scale-specific → clearing on a group change avoids stale picks
@@ -92,7 +135,15 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
   );
 
   const apply = (): void => {
-    onApply(group, cond, worn, sizeSel);
+    // Kids: диапазоны слайдеров → плоский список size-кодов (полный диапазон = без фильтра).
+    const kidsSizes = kidsDraft
+      ? kidsScaleSections.flatMap(({ scale, options }) => {
+          const [lo, hi] = rangeOf(scale);
+          if (lo === 0 && hi === options.length - 1) return [];
+          return options.slice(lo, hi + 1).map((o) => o.code);
+        })
+      : sizeSel;
+    onApply(kidsDraft, kidsDraft ? null : group, cond, worn, kidsSizes);
     sheet.current?.dismiss();
   };
 
@@ -121,7 +172,15 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
           ) : null}
         </View>
 
-        {kidsMode ? null : (
+        {/* SWAP Kids — переключатель режима (owner: в шторке, не в шапке). Заодно это и мост
+            «где детское?» для тех, кто ищет его в фильтрах (ux-gate must-have). */}
+        <Text style={styles.section}>Лента</Text>
+        <View style={styles.chips}>
+          <FilterChip label="Вся лента" active={!kidsDraft} onPress={() => pickKids(false)} />
+          <FilterChip label="SWAP Kids · детское" active={kidsDraft} onPress={() => pickKids(true)} />
+        </View>
+
+        {kidsDraft ? null : (
           <>
             <Text style={styles.section}>Что ищешь?</Text>
             <View style={styles.chips}>
@@ -135,20 +194,6 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
                 />
               ))}
             </View>
-            {/* ux-gate (must-have): чип «Детское» не исчезает молча — мост в режим SWAP Kids
-                для тех, кто искал детское через фильтры по старой привычке. */}
-            <Pressable
-              onPress={() => {
-                sheet.current?.dismiss();
-                onEnterKids();
-              }}
-              style={styles.kidsBridge}
-              accessibilityRole="button"
-              accessibilityLabel="Ищешь детское? Включить SWAP Kids"
-            >
-              <Text style={styles.kidsBridgeText}>Ищешь детское?</Text>
-              <Text style={styles.kidsBridgeCta}>Включить SWAP Kids →</Text>
-            </Pressable>
           </>
         )}
 
@@ -169,6 +214,30 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
             </View>
           </>
         ) : null}
+
+        {/* SWAP Kids: рост и обувь — два range-слайдера «от–до» (owner: не стена чипов). */}
+        {kidsScaleSections.map(({ scale, title, options }) => {
+          const [lo, hi] = rangeOf(scale);
+          const full = lo === 0 && hi === options.length - 1;
+          return (
+            <View key={scale} style={styles.kidsScaleSection}>
+              <View style={styles.kidsScaleHead}>
+                <Text style={styles.section}>{title}</Text>
+                <Text style={styles.kidsScaleValue}>
+                  {full ? 'любой' : `${options[lo]!.label} — ${options[hi]!.label}`}
+                </Text>
+              </View>
+              <RangeSlider
+                count={options.length}
+                lo={lo}
+                hi={hi}
+                onChange={(nextLo, nextHi) =>
+                  setKidsRanges((cur) => ({ ...cur, [scale]: [nextLo, nextHi] }))
+                }
+              />
+            </View>
+          );
+        })}
 
         <Text style={styles.section}>Состояние</Text>
         <View style={styles.chips}>
@@ -239,18 +308,14 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { fontFamily: font.display, fontSize: 24, letterSpacing: -0.6, color: color.ink },
   reset: { fontFamily: font.semibold, fontSize: 15, color: color.accentDeep },
-  kidsBridge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 11,
-    paddingHorizontal: 14,
-    borderRadius: radius.lg,
-    backgroundColor: color.accentTint,
-  },
-  kidsBridgeText: { fontFamily: font.medium, fontSize: 14, color: color.ink },
-  kidsBridgeCta: { fontFamily: font.semibold, fontSize: 14, color: color.accentDeep },
   section: { fontFamily: font.semibold, fontSize: 14, color: color.ink, marginTop: 4 },
+  kidsScaleSection: { gap: 2 },
+  kidsScaleHead: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+  },
+  kidsScaleValue: { fontFamily: font.semibold, fontSize: 14, color: color.accentDeep },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
     borderRadius: radius.pill,

@@ -4,12 +4,15 @@ dispute, deal chat, and the My Deals list. «Хочу забрать» (request)
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter
 
 from app.api.deps import ActiveUser, CurrentUser, SessionDep, SessionmakerDep, StorageDep
+from app.core.config import get_settings
 from app.core.errors import AppError
+from app.models.enums import DealSettledBy, DealStatus
 from app.schemas.deal import (
     ChatMessageCreate,
     ChatMessageRead,
@@ -17,6 +20,7 @@ from app.schemas.deal import (
     DealRead,
     IncomingRequester,
     IncomingRequestRead,
+    PostDisputeIn,
     ReceiverConfirmIn,
 )
 from app.services import chat_service, deal_service, push_service
@@ -24,6 +28,25 @@ from app.services.deal_service import DealActionView
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/deals", tags=["deals"])
+
+
+def _post_dispute_available(
+    status: DealStatus,
+    settled_by: DealSettledBy | None,
+    settled_at: datetime | None,
+    opened_at: datetime | None,
+    resolved_at: datetime | None,
+) -> bool:
+    """D-59: серверный расчёт доступности «Вещь не получена?» — клиент не гадает по своим часам.
+    Только авто-закрытые (AUTO), спор не открывался/не решался, окно от settled_at не истекло."""
+    if status != DealStatus.COMPLETED or settled_by != DealSettledBy.AUTO:
+        return False
+    if opened_at is not None or resolved_at is not None:
+        return False
+    if settled_at is None:
+        return False
+    window = timedelta(hours=get_settings().post_dispute_window_hours)
+    return datetime.now(UTC) - settled_at <= window
 
 
 def _to_read(view: DealActionView) -> DealRead:
@@ -37,6 +60,17 @@ def _to_read(view: DealActionView) -> DealRead:
         giver_confirmed_at=view.giver_confirmed_at,
         receiver_confirmed_at=view.receiver_confirmed_at,
         disputed_at=view.disputed_at,
+        settled_by=view.settled_by,
+        post_dispute_opened_at=view.post_dispute_opened_at,
+        post_dispute_resolved_at=view.post_dispute_resolved_at,
+        post_dispute_outcome=view.post_dispute_outcome,
+        post_dispute_available=_post_dispute_available(
+            view.status,
+            view.settled_by,
+            view.settled_at,
+            view.post_dispute_opened_at,
+            view.post_dispute_resolved_at,
+        ),
     )
 
 
@@ -87,6 +121,17 @@ async def my_deals(
             item_title=title,
             item_photo_url=storage.url(photo) if photo else None,
             created_at=deal.created_at,  # D-39: drives the REQUESTED-row «осталось ~Xч» countdown
+            settled_by=deal.settled_by,
+            post_dispute_opened_at=deal.post_dispute_opened_at,
+            post_dispute_resolved_at=deal.post_dispute_resolved_at,
+            post_dispute_outcome=deal.post_dispute_outcome,
+            post_dispute_available=_post_dispute_available(
+                deal.status,
+                deal.settled_by,
+                deal.settled_at,
+                deal.post_dispute_opened_at,
+                deal.post_dispute_resolved_at,
+            ),
         )
         for deal, title, photo in rows
     ]
@@ -202,6 +247,25 @@ async def dispute(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
     """«Есть проблема» (T7). Either participant; freezes timers; routes to moderation."""
     view = await deal_service.dispute(sm, user_id=user.id, deal_id=deal_id)
     await _broadcast(view, "deal:disputed", sm)
+    return _to_read(view)
+
+
+@router.post("/{deal_id}/post-dispute", response_model=DealRead)
+async def post_dispute(
+    deal_id: int, body: PostDisputeIn, user: CurrentUser, sm: SessionmakerDep
+) -> DealRead:
+    """D-59 «Вещь не получена?» — спор ПОСЛЕ авто-закрытия T6 (только settled_by=AUTO, окно
+    post_dispute_window_hours). Деньги/статус не трогаются — очередь модератору (CRM).
+    Копия на клиенте сдержанная (PM): без обещаний возврата."""
+    view = await deal_service.post_dispute(
+        sm, receiver_id=user.id, deal_id=deal_id, reason=body.reason
+    )
+    # Отдающему — best-effort уведомление (реплики на альфе нет — вариант Б D-59; модератор
+    # судит по переписке и описанию получателя).
+    await manager.send_to_user(
+        view.giver_id,
+        {"type": "deal:post_disputed", "deal_id": view.deal_id, "item_id": view.item_id},
+    )
     return _to_read(view)
 
 

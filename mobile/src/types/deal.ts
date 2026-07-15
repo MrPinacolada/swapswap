@@ -23,6 +23,14 @@ export interface Deal {
   /** Populated by GET /deals (list); null on action responses. Drives the REQUESTED-row
    * «осталось ~Xч» accept-window countdown (D-39). */
   created_at: string | null;
+  /** D-59: кем закрыта COMPLETED-сделка + состояние пост-спора. `post_dispute_available`
+   * считает СЕРВЕР (авто-закрытие, окно живо, спор не открывался) — кнопка «Вещь не получена?»
+   * рисуется только по нему, клиент по своим часам не гадает. */
+  settled_by: 'RECEIVER' | 'AUTO' | 'ADMIN' | null;
+  post_dispute_opened_at: string | null;
+  post_dispute_resolved_at: string | null;
+  post_dispute_outcome: 'REJECTED' | 'FRAUD_CONFIRMED' | null;
+  post_dispute_available: boolean;
 }
 
 /** One chat message (D-25). `sender_id` null = platform system message. Immutable. */

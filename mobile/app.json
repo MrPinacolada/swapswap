@@ -68,11 +68,20 @@
       [
         "react-native-yamap-plus",
         {
-          "android_useYandexMapKitLite": false,
-          "ios_useYandexMapKitLite": false
+          "android_useYandexMapKitLite": true,
+          "ios_useYandexMapKitLite": true
         }
       ],
-      "./plugins/withDisableMainThreadChecker.js"
+      "./plugins/withDisableMainThreadChecker.js",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "resizeMode": "contain",
+          "backgroundColor": "#F7E0DE"
+        }
+      ]
     ],
     "extra": {
       "_buildNotes": {

@@ -32,6 +32,7 @@
     "expo-location": "~56.0.19",
     "expo-navigation-bar": "~56.0.3",
     "expo-secure-store": "~56.0.4",
+    "expo-splash-screen": "~56.0.13",
     "expo-status-bar": "~56.0.4",
     "expo-updates": "~56.0.21",
     "lottie-react-native": "~7.3.4",

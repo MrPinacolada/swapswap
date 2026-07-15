@@ -85,6 +85,12 @@ export interface AdminDealListItem {
   status: DealStatus
   disputed_at: string | null
   created_at: string
+  // D-59: пост-спор авто-закрытой сделки (вкладка «Пост-споры»)
+  settled_by: string | null
+  post_dispute_opened_at: string | null
+  post_dispute_reason: string | null
+  post_dispute_resolved_at: string | null
+  post_dispute_outcome: string | null
 }
 
 export interface ChatMessage {

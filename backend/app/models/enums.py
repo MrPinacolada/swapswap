@@ -95,6 +95,27 @@ class DealStatus(enum.StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class DealSettledBy(enum.StrEnum):
+    """D-59: КЕМ сделка доведена до COMPLETED. Пост-спор доступен строго для AUTO:
+    RECEIVER — явное «Я забрала» (осознанное подтверждение, финально);
+    AUTO — 72ч-таймаут T6 (получатель НЕ подтверждал — единственный спорный путь);
+    ADMIN — вердикт модератора по обычному спору (пересуживать нельзя — double jeopardy)."""
+
+    RECEIVER = "RECEIVER"
+    AUTO = "AUTO"
+    ADMIN = "ADMIN"
+
+
+class PostDisputeOutcome(enum.StrEnum):
+    """D-59: вердикт модератора по пост-спору (сделка остаётся COMPLETED в обоих случаях).
+    REJECTED — обман не подтверждён, ноль движения по баллам/рейтингу.
+    FRAUD_CONFIRMED — «Я отдала» была ложью: DEBIT отдающему (пол на нуле), RELEASE получателю,
+    D-22 штраф+бан, сделка исключается из completed-числителя рейтинга обманщика."""
+
+    REJECTED = "REJECTED"
+    FRAUD_CONFIRMED = "FRAUD_CONFIRMED"
+
+
 class SizeScale(enum.StrEnum):
     """D-52: the size axis an atomic Category uses (hung off Category, like base_price_points). None
     = no size (bags/accessories/socks/one-size). User-declared, NEVER neuro-inferred."""

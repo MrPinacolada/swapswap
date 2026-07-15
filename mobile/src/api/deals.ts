@@ -37,6 +37,15 @@ export function disputeDeal(dealId: number): Promise<Deal> {
   return api<Deal>(`/deals/${dealId}/dispute`, { method: 'POST' });
 }
 
+/** D-59 «Вещь не получена?» — спор ПОСЛЕ авто-закрытия T6 (только settled_by=AUTO, окно 72ч).
+ * Деньги/статус не меняются — очередь модератору. Причина обязательна (10..1000 символов). */
+export function postDispute(dealId: number, reason: string): Promise<Deal> {
+  return api<Deal>(`/deals/${dealId}/post-dispute`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+}
+
 /** «Отменить сделку» (T4a/T4b) → CANCELLED + RELEASE, item back in the feed. 422 if the giver
  * tries to cancel after «Я отдала» (giver_cannot_cancel). */
 export function cancelDeal(dealId: number): Promise<Deal> {

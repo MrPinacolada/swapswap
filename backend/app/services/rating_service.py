@@ -20,7 +20,7 @@ from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.deal import Deal
-from app.models.enums import DealStatus
+from app.models.enums import DealStatus, PostDisputeOutcome
 from app.models.user import User
 
 _FLOOR_DEALS = 3  # < this many AGREED-reaching deals → neutral 4.0 (D-13)
@@ -38,7 +38,13 @@ def _rating_value(user_id: int) -> object:
     )
     completed = (
         select(func.count())
-        .where(involved, Deal.status == DealStatus.COMPLETED)
+        .where(
+            involved,
+            Deal.status == DealStatus.COMPLETED,
+            # D-59: подтверждённый пост-спором обман не засчитывается как успешная сделка
+            # (иначе фрод продолжал бы кормить рейтинг обманщика). Остаётся в знаменателе.
+            Deal.post_dispute_outcome.is_distinct_from(PostDisputeOutcome.FRAUD_CONFIRMED),
+        )
         .scalar_subquery()
     )
     penalty = select(User.rating_penalty).where(User.id == user_id).scalar_subquery()
@@ -62,6 +68,8 @@ async def count_completed_deals(session: AsyncSession, *, user_id: int) -> int:
         select(func.count()).where(
             or_(Deal.giver_id == user_id, Deal.receiver_id == user_id),
             Deal.status == DealStatus.COMPLETED,
+            # D-59: фрод не считается «N сделок» в trust-профиле.
+            Deal.post_dispute_outcome.is_distinct_from(PostDisputeOutcome.FRAUD_CONFIRMED),
         )
     )
     return n or 0

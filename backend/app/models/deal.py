@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, text
+from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
-from app.models.enums import DealStatus
+from app.models.enums import DealSettledBy, DealStatus, PostDisputeOutcome
 
 
 class Deal(Base, IdCreatedMixin):
@@ -43,6 +43,23 @@ class Deal(Base, IdCreatedMixin):
     disputed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Terminal anchor for the chat-purge clock (D-32), auto-stamped on → CANCELLED.
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-59: кем и когда сделка закрыта в COMPLETED. settled_at — ЧЕСТНЫЙ момент сеттлмента
+    # (receiver_confirmed_at на T6-пути штампуется, хотя кнопку никто не жал — модератору
+    # пост-спора нужна правда). NULL = закрыта до фичи (пост-спор недоступен — окно всё равно
+    # прошло).
+    settled_by: Mapped[DealSettledBy | None] = mapped_column(
+        Enum(DealSettledBy, name="deal_settled_by")
+    )
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-59: пост-спор (только settled_by=AUTO, окно settings.post_dispute_window_hours).
+    # Статус/Item/деньги НЕ трогаются при открытии — только флаг + очередь модератору;
+    # one-shot: после resolved повтор → 409 (без релитигации «отклонено»).
+    post_dispute_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    post_dispute_reason: Mapped[str | None] = mapped_column(Text)
+    post_dispute_resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    post_dispute_outcome: Mapped[PostDisputeOutcome | None] = mapped_column(
+        Enum(PostDisputeOutcome, name="post_dispute_outcome")
+    )
 
     __table_args__ = (
         # Single-slot: one non-cancelled deal per item; re-request allowed after CANCELLED.

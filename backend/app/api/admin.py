@@ -17,7 +17,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.security import create_admin_access_token, decode_access_payload
-from app.models.enums import DealStatus
+from app.models.enums import DealStatus, PostDisputeOutcome
 from app.models.user import User
 from app.schemas.admin import (
     AdminDealDetail,
@@ -58,6 +58,10 @@ def _to_read(view: DealActionView) -> DealRead:
         giver_confirmed_at=view.giver_confirmed_at,
         receiver_confirmed_at=view.receiver_confirmed_at,
         disputed_at=view.disputed_at,
+        settled_by=view.settled_by,
+        post_dispute_opened_at=view.post_dispute_opened_at,
+        post_dispute_resolved_at=view.post_dispute_resolved_at,
+        post_dispute_outcome=view.post_dispute_outcome,
     )
 
 
@@ -78,6 +82,25 @@ async def resolve_deal(
     else:
         await manager.send_to_user(view.giver_id, base)
         await manager.send_to_user(view.receiver_id, base)
+    return _to_read(view)
+
+
+@router.post("/deals/{deal_id}/post-dispute/resolve", response_model=DealRead)
+async def resolve_post_dispute(
+    deal_id: int, outcome: PostDisputeOutcome, _mod: ModeratorUser, sm: SessionmakerDep
+) -> DealRead:
+    """D-59: вердикт по пост-спору авто-закрытой сделки. `rejected` → только штамп; 
+    `fraud_confirmed` → DEBIT обманщику (пол на нуле) + RELEASE получателю + D-22 штраф/бан.
+    Сделка остаётся COMPLETED, Item — HANDED_OVER. Идемпотентен."""
+    view = await deal_service.admin_resolve_post_dispute(sm, deal_id=deal_id, outcome=outcome)
+    base = {
+        "type": "deal:post_dispute_resolved",
+        "deal_id": view.deal_id,
+        "item_id": view.item_id,
+        "outcome": view.post_dispute_outcome.value if view.post_dispute_outcome else None,
+    }
+    await manager.send_to_user(view.giver_id, base)
+    await manager.send_to_user(view.receiver_id, base)
     return _to_read(view)
 
 
@@ -207,6 +230,11 @@ def _deal_item(row: AdminDealRow, storage: StorageProvider) -> AdminDealListItem
         status=row.status,
         disputed_at=row.disputed_at,
         created_at=row.created_at,
+        settled_by=row.settled_by,
+        post_dispute_opened_at=row.post_dispute_opened_at,
+        post_dispute_reason=row.post_dispute_reason,
+        post_dispute_resolved_at=row.post_dispute_resolved_at,
+        post_dispute_outcome=row.post_dispute_outcome,
     )
 
 
@@ -218,12 +246,16 @@ async def list_deals(
     status: DealStatus = DealStatus.DISPUTED,
     page: int = 1,
     limit: int = 20,
+    post_disputed: bool = False,
 ) -> list[AdminDealListItem]:
     """The moderation queue — DISPUTED deals by default (the ones needing a decision), any status
-    on request. Presigned item photo, both participants' names for triage."""
+    on request. Presigned item photo, both participants' names for triage.
+    D-59: `post_disputed=true` → только открытые пост-споры (status игнорируется)."""
     limit = min(max(limit, 1), 50)
     offset = max(page - 1, 0) * limit
-    rows = await admin_service.list_deals(sm, status=status, limit=limit, offset=offset)
+    rows = await admin_service.list_deals(
+        sm, status=status, limit=limit, offset=offset, post_disputed=post_disputed
+    )
     return [_deal_item(row, storage) for row in rows]
 
 

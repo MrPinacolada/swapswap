@@ -6,9 +6,11 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from app.models.enums import DealStatus
+from app.models.enums import DealSettledBy, DealStatus, PostDisputeOutcome
 
 CHAT_TEXT_MAX = 2000
+POST_DISPUTE_REASON_MIN = 10
+POST_DISPUTE_REASON_MAX = 1000
 
 
 class DealRead(BaseModel):
@@ -30,6 +32,32 @@ class DealRead(BaseModel):
     # Populated by the list endpoint (joined Deal.created_at) so a REQUESTED row can show the
     # «осталось ~Xч» accept-window countdown (D-39); None on action responses (client has context).
     created_at: datetime | None = None
+    # D-59: кем закрыто + состояние пост-спора. `post_dispute_available` считается СЕРВЕРОМ
+    # (settled_by=AUTO, окно от settled_at не истекло, спор не открывался) — клиент не гадает
+    # по своим часам, кнопка «Вещь не получена?» рисуется по этому флагу.
+    settled_by: DealSettledBy | None = None
+    post_dispute_opened_at: datetime | None = None
+    post_dispute_resolved_at: datetime | None = None
+    post_dispute_outcome: PostDisputeOutcome | None = None
+    post_dispute_available: bool = False
+
+
+class PostDisputeIn(BaseModel):
+    """D-59: обязательное описание проблемы (условие PM-гейта — спор без содержания
+    отклоняется модератором сразу)."""
+
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def _clean(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not POST_DISPUTE_REASON_MIN <= len(cleaned) <= POST_DISPUTE_REASON_MAX:
+            raise ValueError(
+                f"Опиши проблему: от {POST_DISPUTE_REASON_MIN} "
+                f"до {POST_DISPUTE_REASON_MAX} символов."
+            )
+        return cleaned
 
 
 class IncomingRequester(BaseModel):

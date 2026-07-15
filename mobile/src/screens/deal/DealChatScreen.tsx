@@ -18,10 +18,18 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { getChat, sendChat } from '../../api/chat';
-import { cancelDeal, disputeDeal, getDealPartner, giverConfirm, receiverConfirm } from '../../api/deals';
+import {
+  cancelDeal,
+  disputeDeal,
+  getDealPartner,
+  giverConfirm,
+  postDispute,
+  receiverConfirm,
+} from '../../api/deals';
 import { ChatBubble } from '../../components/deals/ChatBubble';
 import { DealActionBar } from '../../components/deals/DealActionBar';
 import { PartnerSheet } from '../../components/deals/PartnerSheet';
+import { PostDisputeSheet } from '../../components/deals/PostDisputeSheet';
 import type { PartnerSheetHandle } from '../../components/deals/PartnerSheet';
 import { ConditionConfirmSheet } from '../../components/deals/ConditionConfirmSheet';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
@@ -68,6 +76,7 @@ export function DealChatScreen() {
   const disputeRef = useRef<BottomSheetModal>(null);
   const cancelRef = useRef<BottomSheetModal>(null);
   const conditionRef = useRef<BottomSheetModal>(null); // D-54: «Вещь как на фото?»
+  const postDisputeRef = useRef<BottomSheetModal>(null); // D-59: «Вещь не получена?»
   const partnerRef = useRef<PartnerSheetHandle>(null);
 
   const role = dealRole(deal, userId);
@@ -314,6 +323,29 @@ export function DealChatScreen() {
                 ? 'Сделка завершена. Чат сохранён.'
                 : 'Сделка закрыта. Чат сохранён.'}
             </Text>
+            {/* D-59: пост-спор по авто-закрытой сделке. Кнопка живёт СТРОГО по серверному
+                post_dispute_available; копия сдержанная (PM) — без обещаний возврата. */}
+            {role === 'receiver' && deal.post_dispute_available ? (
+              <Pressable
+                onPress={() => postDisputeRef.current?.present()}
+                hitSlop={8}
+                accessibilityRole="button"
+              >
+                <Text style={styles.postDisputeLink}>Вещь не получена?</Text>
+              </Pressable>
+            ) : null}
+            {deal.post_dispute_opened_at && !deal.post_dispute_resolved_at ? (
+              <Text style={styles.closedText}>Спор на рассмотрении у модератора.</Text>
+            ) : null}
+            {deal.post_dispute_outcome ? (
+              <Text style={styles.closedText}>
+                {role === 'receiver' && deal.post_dispute_outcome === 'FRAUD_CONFIRMED'
+                  ? 'Спор решён в твою пользу — баллы возвращены.'
+                  : role === 'receiver'
+                    ? 'Спор рассмотрен: нарушений не найдено.'
+                    : 'Спор по сделке рассмотрен модератором.'}
+              </Text>
+            ) : null}
           </View>
         )}
       </KeyboardAvoidingView>
@@ -323,6 +355,14 @@ export function DealChatScreen() {
         onPick={(ok) => {
           haptics.commit();
           runAction((id) => receiverConfirm(id, ok));
+        }}
+      />
+      <PostDisputeSheet
+        ref={postDisputeRef}
+        busy={busy}
+        onSubmit={(reason) => {
+          postDisputeRef.current?.dismiss();
+          runAction((id) => postDispute(id, reason));
         }}
       />
       <ConfirmSheet
@@ -434,4 +474,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   closedText: { fontFamily: font.medium, fontSize: 13, color: color.muted },
+  // D-59: сдержанная ссылка (не кнопка-CTA — PM: без обещаний возврата)
+  postDisputeLink: { fontFamily: font.semibold, fontSize: 13, color: color.accentDeep, marginTop: 4 },
 });

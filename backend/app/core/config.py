@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     deal_request_timeout_hours: int = 6  # T1c accept window (owner-locked 6ч)
     deal_agreed_timeout_hours: int = 72  # T5 AGREED backstop
     deal_giver_confirmed_timeout_hours: int = 72  # T6 auto-settle in the giver's favour
+    # D-59: окно пост-спора ПОСЛЕ авто-закрытия T6 (только settled_by=AUTO). Открытый параметр —
+    # тюнить по метрике «% открытых/удовлетворённых» (PM: >30% удовлетворённых = красный флаг).
+    post_dispute_window_hours: int = 72
     deal_reminder_hours: list[int] = [4, 24, 48, 71]  # receiver reminder ladder (D-26 M-1)
     giver_cancel_penalty: float = 0.1  # T4a giver-cancel after accept (D-22)
     receiver_cancel_penalty: float = 0.05  # T4b receiver-cancel (D-22)

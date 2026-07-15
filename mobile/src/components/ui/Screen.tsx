@@ -12,14 +12,27 @@ interface Props {
   onClose?: () => void;
   /** Trailing control in the title row (no onBack/onClose), e.g. the feed filter trigger (D-42). */
   headerRight?: ReactNode;
+  /** Small node rendered right AFTER the title text (e.g. the SWAP Kids chip on the feed). */
+  titleAccessory?: ReactNode;
+  /** Full-bleed layer UNDER header + content (e.g. the Kids-mode backdrop image). */
+  background?: ReactNode;
   children: ReactNode;
 }
 
-export function Screen({ title, onBack, onClose, headerRight, children }: Props) {
+export function Screen({
+  title,
+  onBack,
+  onClose,
+  headerRight,
+  titleAccessory,
+  background,
+  children,
+}: Props) {
   const insets = useSafeAreaInsets();
   const hasNav = onBack != null || onClose != null;
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      {background}
       {hasNav ? (
         <View style={styles.header}>
           {onBack != null ? (
@@ -56,9 +69,12 @@ export function Screen({ title, onBack, onClose, headerRight, children }: Props)
       ) : title != null ? (
         headerRight != null ? (
           <View style={styles.titleRow}>
-            <Text style={[styles.title, styles.titleInRow]} numberOfLines={1}>
-              {title}
-            </Text>
+            <View style={styles.titleCluster}>
+              <Text style={[styles.title, styles.titleHug]} numberOfLines={1}>
+                {title}
+              </Text>
+              {titleAccessory}
+            </View>
             {headerRight}
           </View>
         ) : (
@@ -98,6 +114,9 @@ const styles = StyleSheet.create({
   },
   // The gutter comes from `header`, so the title drops its own padding inside the row.
   titleInRow: { flex: 1, paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 },
+  // Title hugs its text so a titleAccessory (chip) can sit right next to it; the cluster flexes.
+  titleHug: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, flexShrink: 1 },
+  titleCluster: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
   titleFill: { flex: 1 },
   navBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   // ‹ — bottom+left borders on a square rotated 45° point the corner left.

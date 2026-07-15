@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { getDeal, resolveDeal } from '../api/deals'
+import { getDeal, resolveDeal, resolvePostDispute } from '../api/deals'
 import { DEAL_STATUS, fmtDate } from '../lib/format'
 import { toast } from '../stores/toast'
 import type { AdminDealDetail } from '../types'
@@ -36,6 +36,25 @@ async function resolve(outcome: 'giver' | 'receiver'): Promise<void> {
   try {
     await resolveDeal(dealId, outcome)
     toast.ok('Спор разрешён')
+    void router.push('/deals')
+  } catch (e) {
+    toast.err(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+// D-59: вердикт по пост-спору (сделка остаётся COMPLETED; деньги двигаются только при фроде).
+async function resolvePost(outcome: 'REJECTED' | 'FRAUD_CONFIRMED'): Promise<void> {
+  const msg =
+    outcome === 'FRAUD_CONFIRMED'
+      ? 'Подтвердить обман? Отдающему: списание баллов (до нуля), штраф рейтинга и временный бан. Получателю вернутся баллы.'
+      : 'Отклонить пост-спор? Баллы и рейтинг не изменятся, повторно открыть спор будет нельзя.'
+  if (!confirm(msg)) return
+  busy.value = true
+  try {
+    await resolvePostDispute(dealId, outcome)
+    toast.ok('Пост-спор рассмотрен')
     void router.push('/deals')
   } catch (e) {
     toast.err(e)
@@ -86,7 +105,31 @@ function author(senderId: number | null): string {
       </div>
     </div>
 
-    <div v-if="deal.status === 'DISPUTED'" class="resolve">
+    <!-- D-59: открытый пост-спор — причина получателя + два вердикта. -->
+    <template v-if="deal.post_dispute_opened_at && !deal.post_dispute_resolved_at">
+      <div class="card post-dispute">
+        <h2>Пост-спор: вещь не получена</h2>
+        <p class="muted">
+          Открыт {{ fmtDate(deal.post_dispute_opened_at) }} · сделка была закрыта автоматически
+          (72ч без «Я забрала»)
+        </p>
+        <p class="reason">{{ deal.post_dispute_reason }}</p>
+      </div>
+      <div class="resolve">
+        <button class="btn give" type="button" :disabled="busy" @click="resolvePost('REJECTED')">
+          Отклонить
+        </button>
+        <button
+          class="btn danger"
+          type="button"
+          :disabled="busy"
+          @click="resolvePost('FRAUD_CONFIRMED')"
+        >
+          Подтверждён обман
+        </button>
+      </div>
+    </template>
+    <div v-else-if="deal.status === 'DISPUTED'" class="resolve">
       <button class="btn give" type="button" :disabled="busy" @click="resolve('giver')">
         В пользу отдающего
       </button>
@@ -168,5 +211,18 @@ function author(senderId: number | null): string {
   display: flex;
   gap: 12px;
   margin-top: 24px;
+}
+.post-dispute {
+  margin-top: 24px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reason {
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-sunk);
+  white-space: pre-wrap;
 }
 </style>

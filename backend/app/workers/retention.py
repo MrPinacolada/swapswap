@@ -19,7 +19,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, select, update
+from sqlalchemy import CursorResult, delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -43,6 +43,13 @@ async def purge_item_photos(
     sm: async_sessionmaker[AsyncSession], storage: StorageProvider, *, days: int, batch: int
 ) -> int:
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    # D-59: пока по сделке вещи открыт нерешённый пост-спор — фото НЕ пуржим (это улики для
+    # модератора; SLA модерации сверху не ограничен, как и у обычного DISPUTED).
+    open_post_dispute = exists().where(
+        Deal.item_id == Item.id,
+        Deal.post_dispute_opened_at.is_not(None),
+        Deal.post_dispute_resolved_at.is_(None),
+    )
     async with sm() as session:
         rows = (
             await session.execute(
@@ -52,6 +59,7 @@ async def purge_item_photos(
                     Item.terminal_at.is_not(None),
                     Item.terminal_at < cutoff,
                     func.coalesce(func.array_length(Item.photos, 1), 0) > 0,
+                    ~open_post_dispute,
                 )
                 .limit(batch)
             )

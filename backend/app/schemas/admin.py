@@ -41,6 +41,12 @@ class AdminDealListItem(BaseModel):
     status: DealStatus
     disputed_at: datetime | None
     created_at: datetime
+    # D-59: пост-спор авто-закрытой сделки (модераторская очередь, вкладка в CRM).
+    settled_by: str | None = None
+    post_dispute_opened_at: datetime | None = None
+    post_dispute_reason: str | None = None
+    post_dispute_resolved_at: datetime | None = None
+    post_dispute_outcome: str | None = None
 
 
 class AdminDealDetail(AdminDealListItem):

@@ -23,7 +23,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.deal import Deal
-from app.models.enums import LIVE_DEAL_STATUSES, DealStatus, ItemStatus, PointsTxType
+from app.models.enums import (
+    LIVE_DEAL_STATUSES,
+    DealSettledBy,
+    DealStatus,
+    ItemStatus,
+    PointsTxType,
+    PostDisputeOutcome,
+)
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
@@ -79,6 +86,12 @@ class DealActionView:
     # deal:completed WS payload so the client shows the +N «Вещь дома» ceremony deterministically
     # (role + amount from the frame) instead of a race-prone balance diff. 0 for non-settle events.
     credit: int = 0
+    # D-59: кем/когда закрыто + состояние пост-спора (нужно клиенту для кнопки «Вещь не получена?»).
+    settled_by: DealSettledBy | None = None
+    settled_at: datetime | None = None
+    post_dispute_opened_at: datetime | None = None
+    post_dispute_resolved_at: datetime | None = None
+    post_dispute_outcome: PostDisputeOutcome | None = None
 
 
 async def _lock_user(session: AsyncSession, user_id: int) -> None:
@@ -105,6 +118,11 @@ def _view(
         insufficient=insufficient,
         favoriter_ids=favoriter_ids,
         credit=credit,
+        settled_by=deal.settled_by,
+        settled_at=deal.settled_at,
+        post_dispute_opened_at=deal.post_dispute_opened_at,
+        post_dispute_resolved_at=deal.post_dispute_resolved_at,
+        post_dispute_outcome=deal.post_dispute_outcome,
     )
 
 
@@ -256,12 +274,22 @@ async def _recompute_ratings(session: AsyncSession, user_a: int, user_b: int) ->
 
 
 async def _settle_to_giver(
-    session: AsyncSession, deal: Deal, item: Item, price: int, *, mark_receiver_confirmed: bool
+    session: AsyncSession,
+    deal: Deal,
+    item: Item,
+    price: int,
+    *,
+    mark_receiver_confirmed: bool,
+    settled_by: DealSettledBy,
 ) -> None:
     """Close a deal in the giver's favour (T3 / T6 / T8-giver): CREDIT the giver (mint),
     COMPLETED, item HANDED_OVER, recompute both ratings. Лена's HOLD stays as her permanent
     debit (burn, D-07). Idempotent on key=credit:deal:{id} — a replay (double T3, or T3
-    racing the Sprint-6 T6 worker) appends no second CREDIT."""
+    racing the Sprint-6 T6 worker) appends no second CREDIT.
+
+    D-59: `settled_by`/`settled_at` — кем и когда закрыто. Пост-спор доступен строго для AUTO;
+    settled_at — честный момент (receiver_confirmed_at на T6 штампуется для legacy-совместимости,
+    хотя кнопку никто не жал — на него полагаться нельзя)."""
     await apply_ledger_entry(
         session,
         user_id=deal.giver_id,  # advisory-lock(giver) for the CREDIT (mirrors accept)
@@ -274,6 +302,8 @@ async def _settle_to_giver(
     if mark_receiver_confirmed:
         deal.receiver_confirmed_at = datetime.now(UTC)
     deal.status = DealStatus.COMPLETED
+    deal.settled_by = settled_by
+    deal.settled_at = datetime.now(UTC)
     item.status = ItemStatus.HANDED_OVER
     await _recompute_ratings(session, deal.giver_id, deal.receiver_id)
 
@@ -325,7 +355,10 @@ async def receiver_confirm(
         if item is None or item.price_points is None:
             raise AppError("not_found", "Вещь не найдена.", 404)
         price = item.price_points
-        await _settle_to_giver(session, deal, item, price, mark_receiver_confirmed=True)
+        await _settle_to_giver(
+            session, deal, item, price,
+            mark_receiver_confirmed=True, settled_by=DealSettledBy.RECEIVER,
+        )
         analytics.emit(session, "deal_completed", item_id=deal.item_id, deal_id=deal.id)
         # D-54: руки честнее фото — «состояние хуже» бьёт по рейтингу отдающего (дискретный
         # D-22-штраф, кумулятивный в User.rating_penalty). Телеметрия обоих исходов даёт
@@ -383,7 +416,10 @@ async def admin_resolve(
             raise AppError("not_found", "Вещь не найдена.", 404)
         price = item.price_points
         if outcome == "giver":
-            await _settle_to_giver(session, deal, item, price, mark_receiver_confirmed=False)
+            await _settle_to_giver(
+                session, deal, item, price,
+                mark_receiver_confirmed=False, settled_by=DealSettledBy.ADMIN,
+            )
         else:
             await apply_ledger_entry(
                 session,
@@ -410,6 +446,96 @@ async def admin_resolve(
         # #13: giver-outcome resolve is a settled handover → carry the +N; receiver-outcome refund
         # emits deal:resolved (no ceremony), so credit stays 0.
         return _view(deal, credit=price if outcome == "giver" else 0)
+
+
+async def post_dispute(
+    sm: async_sessionmaker[AsyncSession], *, receiver_id: int, deal_id: int, reason: str
+) -> DealActionView:
+    """D-59 «Вещь не получена?» — спор ПОСЛЕ авто-закрытия (T6). Только для settled_by=AUTO
+    (RECEIVER = осознанное «Я забрала», финально; ADMIN = уже отсужено модератором — double
+    jeopardy), окно settings.post_dispute_window_hours от settled_at. Статус/Item/деньги при
+    открытии НЕ трогаются — флаг + очередь модератору (CRM). One-shot: после вердикта повтор
+    → 409 (без релитигации «отклонено»); до вердикта идемпотентен."""
+    async with atomic(sm) as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if deal is None or deal.receiver_id != receiver_id:
+            raise AppError("not_found", "Сделка не найдена.", 404)
+        if deal.post_dispute_resolved_at is not None:
+            raise AppError("post_dispute_resolved", "Спор по этой сделке уже рассмотрен.", 409)
+        if deal.post_dispute_opened_at is not None:
+            return _view(deal)  # идемпотентно до вердикта
+        if deal.status != DealStatus.COMPLETED or deal.settled_by != DealSettledBy.AUTO:
+            raise AppError("post_dispute_unavailable", "Спор по этой сделке открыть нельзя.", 409)
+        window = timedelta(hours=_settings.post_dispute_window_hours)
+        if deal.settled_at is None or datetime.now(UTC) - deal.settled_at > window:
+            raise AppError("post_dispute_window_closed", "Окно спора по этой сделке истекло.", 409)
+        deal.post_dispute_opened_at = datetime.now(UTC)
+        deal.post_dispute_reason = reason.strip()
+        analytics.emit(session, "post_dispute_opened", item_id=deal.item_id, deal_id=deal.id)
+        await session.flush()
+        return _view(deal)
+
+
+async def admin_resolve_post_dispute(
+    sm: async_sessionmaker[AsyncSession], *, deal_id: int, outcome: PostDisputeOutcome
+) -> DealActionView:
+    """D-59 вердикт модератора по пост-спору. Сделка ОСТАЁТСЯ COMPLETED, Item — HANDED_OVER
+    (owner: историю/72ч-метрику не переписываем; «возврат» — только баллами, вещь при желании
+    перевыставляется руками). FRAUD_CONFIRMED: DEBIT обманщику с ПОЛОМ НА НУЛЕ (журнал запрещает
+    минус — если кредит уже потрачен, полное взыскание архитектурно невозможно, это осознанное
+    решение D-59, а не баг), RELEASE получателю ПОЛНЫЙ независимой веткой (mint/burn decoupling,
+    как D-19 — журнал не обязан балансироваться), D-22 штраф+бан, фрод-сделка выпадает из
+    completed-числителя рейтинга обманщика. Идемпотентен (повтор после вердикта → replay)."""
+    async with atomic(sm) as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if deal is None:
+            raise AppError("not_found", "Сделка не найдена.", 404)
+        if deal.post_dispute_opened_at is None:
+            raise AppError("post_dispute_not_open", "По сделке нет открытого пост-спора.", 409)
+        if deal.post_dispute_resolved_at is not None:
+            return _view(deal)  # идемпотентный replay (исход не переигрывается)
+        item = await session.get(Item, deal.item_id)
+        price = (item.price_points if item is not None else None) or 0
+        deal.post_dispute_resolved_at = datetime.now(UTC)
+        deal.post_dispute_outcome = outcome
+        if outcome == PostDisputeOutcome.FRAUD_CONFIRMED:
+            # Оба advisory-лока в порядке id (deadlock-guard, как _recompute_ratings) ДО
+            # леджер-операций; apply_ledger_entry возьмёт их повторно — xact-локи стекуются.
+            for uid in sorted((deal.giver_id, deal.receiver_id)):
+                await session.execute(select(func.pg_advisory_xact_lock(uid)))
+            debit = min(price, await get_balance(session, deal.giver_id))
+            if debit > 0:
+                await apply_ledger_entry(
+                    session,
+                    user_id=deal.giver_id,
+                    tx_type=PointsTxType.DEBIT,
+                    amount=-debit,
+                    idempotency_key=f"postdispute:debit:deal:{deal.id}",
+                    related_item_id=deal.item_id,
+                    related_deal_id=deal.id,
+                )
+            await apply_ledger_entry(
+                session,
+                user_id=deal.receiver_id,
+                tx_type=PointsTxType.RELEASE,
+                amount=price,
+                idempotency_key=f"postdispute:release:deal:{deal.id}",
+                related_item_id=deal.item_id,
+                related_deal_id=deal.id,
+            )
+            # «Я отдала» была ложью → D-22: дискретный штраф + временный бан (как admin_resolve).
+            await rating_service.apply_penalty(
+                session, user_id=deal.giver_id, amount=_settings.fraud_rating_penalty
+            )
+            await session.execute(
+                update(User)
+                .where(User.id == deal.giver_id)
+                .values(banned_until=datetime.now(UTC) + timedelta(days=_settings.fraud_ban_days))
+            )
+            await _recompute_ratings(session, deal.giver_id, deal.receiver_id)
+        analytics.emit(session, "post_dispute_resolved", item_id=deal.item_id, deal_id=deal.id)
+        await session.flush()
+        return _view(deal)
 
 
 async def list_deals(
@@ -742,7 +868,8 @@ async def _timeout_giver_confirmed(
         if item is None or item.price_points is None:
             return None
         await _settle_to_giver(
-            session, deal, item, item.price_points, mark_receiver_confirmed=True
+            session, deal, item, item.price_points,
+            mark_receiver_confirmed=True, settled_by=DealSettledBy.AUTO,
         )
         chat_service.add_system_message(session, deal.id, _MSG_T6)
         await session.flush()

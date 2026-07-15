@@ -5,6 +5,13 @@ import { useNavigation } from '@react-navigation/native';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { getCategories } from '../../api/categories';
 import { removeFavorite } from '../../api/favorites';
@@ -22,14 +29,13 @@ import { TryOnSheet } from '../../components/feed/TryOnSheet';
 import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
-import { KidsSwitch } from '../../components/feed/KidsSwitch';
 import { conditionLabel } from '../../lib/itemText';
 import type { TabParamList } from '../../navigation/types';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
-import { color, font, radius, space } from '../../theme';
+import { color, dur, easeOut, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
 import type { FeedItem, ItemCondition } from '../../types/item';
 
@@ -37,6 +43,42 @@ import type { FeedItem, ItemCondition } from '../../types/item';
 // survives FeedScreen remounts (tab switches) but resets on a cold start. Persisted-once
 // (across launches) waits on a storage layer — not a dependency yet (best-effort, D-03).
 let geoPrePromptShown = false;
+
+// «SWAP Kids» рядом с «Рядом» (owner: не чип, а текст размером заголовка, каждая буква — свой
+// цвет ИЗ фонового паттерна; палитра сэмплирована с ассета PIL'ом).
+// Пер-буквенная раскраска (owner-тюнинг): горчичный только на S и i, в WAP не использовать
+// (сливается). Тона — палитра фона, but углублённые (owner: пастель «блеклая» для текста):
+// тот же хью, больше насыщенности, меньше светлоты.
+const KIDS_LETTERS: [string, string | null][] = [
+  ['S', '#C7901B'], // горчичный
+  ['W', '#F4707E'], // лосось
+  ['A', '#3FAEB0'], // мята
+  ['P', '#6F6E6C'], // серый
+  [' ', null],
+  ['K', '#F4707E'],
+  ['i', '#C7901B'], // горчичный
+  ['d', '#3FAEB0'],
+  ['s', '#6F6E6C'],
+];
+
+function KidsWordmark() {
+  return (
+    <Text style={styles.kidsWordmark} numberOfLines={1}>
+      {KIDS_LETTERS.map(([ch, c], i) => (
+        <Text key={i} style={c ? { color: c } : undefined}>
+          {ch}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+// SWAP Kids: owner-ассет фона детской ленты (Rainbow_Space_Pattern_01 — бесшовный тайл,
+// ужат до 1600px и объявлен @2x → тайл 800pt). Живёт ПОД шапкой и контентом
+// (Screen.background), появляется/уходит плавным фейдом. resizeMode="repeat" — бесшовная
+// укладка без масштабирования.
+const KIDS_BG = require('../../assets/kids-bg.jpg');
+const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
 
 export function FeedScreen() {
   const [items, setItems] = useState<FeedItem[] | null>(null);
@@ -141,14 +183,15 @@ export function FeedScreen() {
   }, []);
 
   const applyFilter = useCallback(
-    (g: string | null, cond: ItemCondition | null, worn: boolean, sizes: string[]) => {
+    (kidsNext: boolean, g: string | null, cond: ItemCondition | null, worn: boolean, sizes: string[]) => {
       setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
+      setKids(kidsNext); // режим приходит из шторки вместе с фильтрами (owner)
       setFilterGroup(g);
       setFilterCondition(cond);
       setFilterIncludeWorn(worn);
       setFilterSizes(sizes); // `load` re-runs via its deps → cursor reset inside
     },
-    [],
+    [setKids],
   );
   const clearFilter = useCallback(() => {
     setItems(null);
@@ -157,11 +200,31 @@ export function FeedScreen() {
     setFilterIncludeWorn(false);
     setFilterSizes([]);
   }, []);
+  // Kids: слайдерные диапазоны показываем по-человечески («рост 80–116 см · обувь 22–27»),
+  // а не сырым счётчиком кодов («размер · 15» — owner-баг: два фильтра выглядели одним).
+  const kidsSizeSummary = useMemo(() => {
+    if (!kids || filterSizes.length === 0 || catalog == null) return null;
+    const parts: string[] = [];
+    for (const [scale, title] of [
+      ['KIDS_HEIGHT', 'рост'],
+      ['KIDS_SHOE', 'обувь'],
+    ] as const) {
+      const opts = catalog.size_scales[scale] ?? [];
+      const idxs = opts.map((o, i) => (filterSizes.includes(o.code) ? i : -1)).filter((i) => i >= 0);
+      if (idxs.length === 0) continue;
+      const strip = (l: string): string => l.replace(' см', '');
+      const lo = strip(opts[Math.min(...idxs)]!.label);
+      const hi = strip(opts[Math.max(...idxs)]!.label);
+      const range = lo === hi ? lo : `${lo}–${hi}`;
+      parts.push(`${title} ${range}${scale === 'KIDS_HEIGHT' ? ' см' : ''}`);
+    }
+    return parts.length > 0 ? parts.join(' · ') : null;
+  }, [kids, filterSizes, catalog]);
   const filterSummary = [
     filterGroup != null ? groups.find((g) => g.key === filterGroup)?.name : null,
     filterCondition != null ? conditionLabel[filterCondition] : null,
     filterIncludeWorn ? 'с историей' : null,
-    filterSizes.length > 0 ? `размер · ${filterSizes.length}` : null,
+    filterSizes.length > 0 ? (kidsSizeSummary ?? `размер · ${filterSizes.length}`) : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -248,44 +311,37 @@ export function FeedScreen() {
   // #23: from the end-of-deck «ты всё пересмотрела» → jump to the «Отдать» tab (demand→supply).
   const onGive = useCallback(() => navigation.navigate('Give'), [navigation]);
 
+  // Плавный переход фона Kids-режима (owner): картинка всегда в дереве, opacity анимируется.
+  const kidsBgOpacity = useSharedValue(kids ? 1 : 0);
+  useEffect(() => {
+    kidsBgOpacity.value = withTiming(kids ? 1 : 0, {
+      duration: dur.d3,
+      easing: EASE,
+      reduceMotion: ReduceMotion.System,
+    });
+  }, [kids, kidsBgOpacity]);
+  const kidsBgStyle = useAnimatedStyle(() => ({ opacity: kidsBgOpacity.value }));
+
   return (
     <Screen
       title="Рядом"
+      background={
+        <Animated.Image source={KIDS_BG} resizeMode="repeat" style={[styles.kidsBg, kidsBgStyle]} />
+      }
+      titleAccessory={kids ? <KidsWordmark /> : null}
       headerRight={
-        <View style={styles.headerRow}>
-          {/* SWAP Kids: компактный сегмент (оба ярлыка видны — обратимость без запоминания) */}
-          <KidsSwitch kids={kids} onChange={switchKids} />
-          <Pressable
-            onPress={() => filterRef.current?.open()}
-            hitSlop={10}
-            style={styles.trigger}
-            accessibilityRole="button"
-            accessibilityLabel="Фильтры"
-          >
-            <Ionicons name="options-outline" size={22} color={color.ink} />
-            {filtered ? <View style={styles.triggerDot} /> : null}
-          </Pressable>
-        </View>
+        <Pressable
+          onPress={() => filterRef.current?.open()}
+          hitSlop={10}
+          style={styles.trigger}
+          accessibilityRole="button"
+          accessibilityLabel="Фильтры"
+        >
+          <Ionicons name="options-outline" size={22} color={color.ink} />
+          {filtered ? <View style={styles.triggerDot} /> : null}
+        </Pressable>
       }
     >
-      {/* SWAP Kids strip — громкое активное состояние режима (ux-gate: не «лёгкая смена тона»),
-          та же грамматика, что active-filter strip; тап по всей полосе = выход из режима. */}
-      {kids ? (
-        <Pressable
-          style={styles.activeStrip}
-          onPress={() => switchKids(false)}
-          accessibilityRole="button"
-          accessibilityLabel="Выйти из SWAP Kids"
-        >
-          <Text style={styles.activeText} numberOfLines={1}>
-            SWAP Kids · только детское
-          </Text>
-          <View style={styles.activeClear}>
-            <Ionicons name="close" size={14} color={color.accentDeep} />
-          </View>
-        </Pressable>
-      ) : null}
-
       {/* Active-filter strip — only when filtered. Tap ✕ (whole strip) resets to the full feed. */}
       {filtered ? (
         <Pressable style={styles.activeStrip} onPress={clearFilter} accessibilityRole="button">
@@ -355,8 +411,7 @@ export function FeedScreen() {
       />
       <FeedFilterSheet
         ref={filterRef}
-        kidsMode={kids}
-        onEnterKids={() => switchKids(true)}
+        kids={kids}
         groups={groups}
         groupKey={filterGroup}
         condition={filterCondition}
@@ -372,7 +427,18 @@ export function FeedScreen() {
 }
 
 const styles = StyleSheet.create({
-  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  kidsBg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: undefined,
+    height: undefined,
+    pointerEvents: 'none',
+  },
+  // Как заголовок «Рядом» (type.screen), цвета букв задаются пер-спаном в KidsWordmark.
+  kidsWordmark: { fontFamily: font.display, fontSize: 21, lineHeight: 26, letterSpacing: -0.6 },
   trigger: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   triggerDot: {
     position: 'absolute',

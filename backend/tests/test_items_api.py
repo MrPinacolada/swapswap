@@ -434,3 +434,31 @@ async def test_stranger_view_scrubs_recovery_meta(
     assert body["mismatch_kind"] is None
     assert body["photo_issues"] == []
     assert body["resubmits_left"] is None
+
+
+async def test_feed_default_excludes_kids_kids_mode_returns_them(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """D-58: детское НЕ замешано в общую ленту (у него режим SWAP Kids = groups=KIDS);
+    любой явный groups-фильтр задаёт охват сам."""
+    viewer = await _user(sm, "+79990021001", district="Хамовники")
+    owner = await _user(sm, "+79990021002", district="Хамовники")
+    tops = await _category(sm, key="TOPS_TEST_D58", group_key="TOPS")
+    kids = await _category(sm, key="KIDS_TEST_D58", group_key="KIDS")
+    top_item = await _active_item(sm, owner, tops, "Хамовники")
+    kids_item = await _active_item(sm, owner, kids, "Хамовники")
+
+    # Общая лента: детского нет.
+    r = await api.get("/items/feed", headers=_auth(viewer))
+    assert r.status_code == 200
+    assert [it["id"] for it in r.json()] == [top_item]
+
+    # Kids-режим: только детское.
+    r = await api.get("/items/feed", params={"groups": ["KIDS"]}, headers=_auth(viewer))
+    assert r.status_code == 200
+    assert [it["id"] for it in r.json()] == [kids_item]
+
+    # Явный взрослый group-фильтр — исключение не дублируется и не мешает.
+    r = await api.get("/items/feed", params={"groups": ["TOPS"]}, headers=_auth(viewer))
+    assert r.status_code == 200
+    assert [it["id"] for it in r.json()] == [top_item]
