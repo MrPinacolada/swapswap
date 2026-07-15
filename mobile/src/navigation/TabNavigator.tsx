@@ -42,6 +42,10 @@ export function TabNavigator() {
     <View style={{ flex: 1 }}>
       <Tab.Navigator
         initialRouteName={initialTab}
+        // iOS: таб-`animation` + отсоединение неактивных сцен даёт СЛУЧАЙНУЮ пустую сцену при
+        // возврате на таб (react-native-screens#3550, react-navigation#12755 — «пустой профиль»).
+        // Держим сцены прикреплёнными: 5 табов в памяти — приемлемая цена, анимация остаётся.
+        detachInactiveScreens={false}
         screenOptions={{
           headerShown: false,
           tabBarActiveTintColor: color.primaryDeep,

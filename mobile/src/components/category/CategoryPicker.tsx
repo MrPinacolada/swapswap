@@ -101,7 +101,14 @@ export function CategoryPicker({
       onRequestClose={onClose}
       onShow={() => {
         setQuery('');
-        setActiveGroup(scrollToGroup ?? null);
+        // Повторное открытие с уже выбранной категорией заходит сразу в её группу — выбор виден
+        // (checkmark-строка), а не дефолтный список групп. Явный scrollToGroup (D-44 recovery)
+        // важнее вычисленного.
+        const selectedGroup =
+          selectedId != null
+            ? (catalog?.categories.find((c) => c.id === selectedId)?.group_key ?? null)
+            : null;
+        setActiveGroup(scrollToGroup ?? selectedGroup);
       }}
     >
       <View style={styles.root}>
