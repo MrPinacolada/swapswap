@@ -21,6 +21,10 @@ export interface FeedFilterHandle {
 const SNAP_POINTS = ['82%'];
 
 interface Props {
+  /** SWAP Kids (ux-gate): в Kids-режиме секции «Что ищешь?» нет (всё детское), размеры — детские
+   * шкалы; в обычном — группы БЕЗ «Детское», вместо него мост-строка в режим. */
+  kidsMode: boolean;
+  onEnterKids: () => void;
   groups: CategoryGroup[];
   groupKey: string | null;
   condition: ItemCondition | null;
@@ -40,7 +44,7 @@ interface Props {
  * lists, we send one value. Presented imperatively from the header trigger (B-18: present() must
  * run in the gesture frame). «Показать вещи» applies + closes; «Сбросить» clears the draft. */
 export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function FeedFilterSheet(
-  { groups, groupKey, condition, includeWorn, sizes, sizeScales, groupScales, onApply },
+  { kidsMode, onEnterKids, groups, groupKey, condition, includeWorn, sizes, sizeScales, groupScales, onApply },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -67,8 +71,12 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
 
   // D-52: the size chips available for the drafted group (KIDS spans height+shoe; one-size groups →
   // none). Section reveals only when a group is picked and it has a size axis (ux gate).
-  const sizeOptions: SizeOption[] =
-    group != null ? (groupScales[group] ?? []).flatMap((s) => sizeScales[s] ?? []) : [];
+  // SWAP Kids: группа фиксирована (KIDS) → детские шкалы (рост + детская обувь) видны сразу.
+  const sizeOptions: SizeOption[] = kidsMode
+    ? (groupScales.KIDS ?? []).flatMap((s) => sizeScales[s] ?? [])
+    : group != null
+      ? (groupScales[group] ?? []).flatMap((s) => sizeScales[s] ?? [])
+      : [];
   const pickGroup = (next: string | null): void => {
     setGroup(next);
     setSizeSel([]); // sizes are scale-specific → clearing on a group change avoids stale picks
@@ -113,18 +121,36 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
           ) : null}
         </View>
 
-        <Text style={styles.section}>Что ищешь?</Text>
-        <View style={styles.chips}>
-          <FilterChip label="Всё" active={group == null} onPress={() => pickGroup(null)} />
-          {groups.map((g) => (
-            <FilterChip
-              key={g.key}
-              label={g.name}
-              active={group === g.key}
-              onPress={() => pickGroup(group === g.key ? null : g.key)}
-            />
-          ))}
-        </View>
+        {kidsMode ? null : (
+          <>
+            <Text style={styles.section}>Что ищешь?</Text>
+            <View style={styles.chips}>
+              <FilterChip label="Всё" active={group == null} onPress={() => pickGroup(null)} />
+              {groups.map((g) => (
+                <FilterChip
+                  key={g.key}
+                  label={g.name}
+                  active={group === g.key}
+                  onPress={() => pickGroup(group === g.key ? null : g.key)}
+                />
+              ))}
+            </View>
+            {/* ux-gate (must-have): чип «Детское» не исчезает молча — мост в режим SWAP Kids
+                для тех, кто искал детское через фильтры по старой привычке. */}
+            <Pressable
+              onPress={() => {
+                sheet.current?.dismiss();
+                onEnterKids();
+              }}
+              style={styles.kidsBridge}
+              accessibilityRole="button"
+              accessibilityLabel="Ищешь детское? Включить SWAP Kids"
+            >
+              <Text style={styles.kidsBridgeText}>Ищешь детское?</Text>
+              <Text style={styles.kidsBridgeCta}>Включить SWAP Kids →</Text>
+            </Pressable>
+          </>
+        )}
 
         {/* D-52: «Мой размер» — reveals only after a group with a size axis is picked (chips match
             that group's scale). Multi-select (women span adjacent sizes — ux gate). Item-centric. */}
@@ -213,6 +239,17 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { fontFamily: font.display, fontSize: 24, letterSpacing: -0.6, color: color.ink },
   reset: { fontFamily: font.semibold, fontSize: 15, color: color.accentDeep },
+  kidsBridge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: radius.lg,
+    backgroundColor: color.accentTint,
+  },
+  kidsBridgeText: { fontFamily: font.medium, fontSize: 14, color: color.ink },
+  kidsBridgeCta: { fontFamily: font.semibold, fontSize: 14, color: color.accentDeep },
   section: { fontFamily: font.semibold, fontSize: 14, color: color.ink, marginTop: 4 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {

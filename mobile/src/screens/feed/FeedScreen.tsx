@@ -22,9 +22,11 @@ import { TryOnSheet } from '../../components/feed/TryOnSheet';
 import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
+import { KidsSwitch } from '../../components/feed/KidsSwitch';
 import { conditionLabel } from '../../lib/itemText';
 import type { TabParamList } from '../../navigation/types';
 import { useFeedSignal } from '../../store/feed';
+import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -57,7 +59,26 @@ export function FeedScreen() {
   const [filterSizes, setFilterSizes] = useState<string[]>([]); // D-52: multi-select size filter
   const filtered =
     filterGroup != null || filterCondition != null || filterIncludeWorn || filterSizes.length > 0;
-  const groups = catalog?.groups ?? [];
+  // SWAP Kids (ux-gate): РЕЖИМ ленты, не фильтр. В Kids вся лента детская; в общем режиме
+  // группа «Детское» уходит из фильтра (вместо неё — мост в режим внутри шторки).
+  const kids = useFeedMode((s) => s.kids);
+  const setKids = useFeedMode((s) => s.setKids);
+  const switchKids = useCallback(
+    (next: boolean) => {
+      if (next === useFeedMode.getState().kids) return;
+      setItems(null); // тот же reset-путь, что applyFilter: скелетон → load() по смене deps
+      setFilterGroup(null); // фильтры режимов несовместимы (размеры взрослые ≠ рост) — чистый лист
+      setFilterCondition(null);
+      setFilterIncludeWorn(false);
+      setFilterSizes([]);
+      setKids(next);
+    },
+    [setKids],
+  );
+  const groups = useMemo(
+    () => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'),
+    [catalog],
+  );
   // D-52: which size scales appear in each type-group (KIDS spans height + shoe; FOOTWEAR = shoe;
   // bags/accessories = none) → the sheet reveals the right chips once a group is picked.
   const groupScales = useMemo<Record<string, string[]>>(() => {
@@ -85,7 +106,7 @@ export function FeedScreen() {
     exhausted.current = false;
     cursor.current = undefined;
     getFeed({
-      group: filterGroup,
+      group: kids ? 'KIDS' : filterGroup, // Kids-режим = вся лента детская
       condition: filterCondition,
       includeWorn: filterIncludeWorn,
       sizes: filterSizes,
@@ -99,8 +120,8 @@ export function FeedScreen() {
       .catch(() => {
         if (seq === loadSeq.current) setItems([]);
       });
-  }, [filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
-  useEffect(load, [load]); // re-runs on filter change → cursor reset + refetch
+  }, [kids, filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
+  useEffect(load, [load]); // re-runs on filter/mode change → cursor reset + refetch
   // Bug #4: внешние мутации ленты (reclaim пропущенного из Избранного) шлют bump-сигнал —
   // полный reset-путь как в applyFilter: скелетон → SwipeDeck ремоунт (его внутренний cursor
   // сбрасывается) → load() сбрасывает cursor/exhausted/loadSeq. Пропускаем самый первый тик.
@@ -189,7 +210,7 @@ export function FeedScreen() {
     const seq = loadSeq.current; // QS-M16: pin the generation; a filter change/reload invalidates it
     getFeed({
       cursor: cursor.current,
-      group: filterGroup,
+      group: kids ? 'KIDS' : filterGroup,
       condition: filterCondition,
       includeWorn: filterIncludeWorn,
       sizes: filterSizes,
@@ -206,7 +227,7 @@ export function FeedScreen() {
       .finally(() => {
         if (seq === loadSeq.current) loadingMore.current = false;
       });
-  }, [filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
+  }, [kids, filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
 
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip') => {
@@ -231,18 +252,40 @@ export function FeedScreen() {
     <Screen
       title="Рядом"
       headerRight={
-        <Pressable
-          onPress={() => filterRef.current?.open()}
-          hitSlop={10}
-          style={styles.trigger}
-          accessibilityRole="button"
-          accessibilityLabel="Фильтры"
-        >
-          <Ionicons name="options-outline" size={22} color={color.ink} />
-          {filtered ? <View style={styles.triggerDot} /> : null}
-        </Pressable>
+        <View style={styles.headerRow}>
+          {/* SWAP Kids: компактный сегмент (оба ярлыка видны — обратимость без запоминания) */}
+          <KidsSwitch kids={kids} onChange={switchKids} />
+          <Pressable
+            onPress={() => filterRef.current?.open()}
+            hitSlop={10}
+            style={styles.trigger}
+            accessibilityRole="button"
+            accessibilityLabel="Фильтры"
+          >
+            <Ionicons name="options-outline" size={22} color={color.ink} />
+            {filtered ? <View style={styles.triggerDot} /> : null}
+          </Pressable>
+        </View>
       }
     >
+      {/* SWAP Kids strip — громкое активное состояние режима (ux-gate: не «лёгкая смена тона»),
+          та же грамматика, что active-filter strip; тап по всей полосе = выход из режима. */}
+      {kids ? (
+        <Pressable
+          style={styles.activeStrip}
+          onPress={() => switchKids(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Выйти из SWAP Kids"
+        >
+          <Text style={styles.activeText} numberOfLines={1}>
+            SWAP Kids · только детское
+          </Text>
+          <View style={styles.activeClear}>
+            <Ionicons name="close" size={14} color={color.accentDeep} />
+          </View>
+        </Pressable>
+      ) : null}
+
       {/* Active-filter strip — only when filtered. Tap ✕ (whole strip) resets to the full feed. */}
       {filtered ? (
         <Pressable style={styles.activeStrip} onPress={clearFilter} accessibilityRole="button">
@@ -276,6 +319,14 @@ export function FeedScreen() {
             cta="Сбросить фильтры"
             onCta={clearFilter}
           />
+        ) : kids ? (
+          // ux-gate: mode-aware пустое состояние с ЯВНЫМ выходом из режима
+          <EmptyState
+            title="Детских вещей рядом пока нет"
+            body="Загляни позже — или вернись в общую ленту."
+            cta="Выйти из SWAP Kids"
+            onCta={() => switchKids(false)}
+          />
         ) : (
           <EmptyState
             title="В твоём городе пока тихо"
@@ -304,6 +355,8 @@ export function FeedScreen() {
       />
       <FeedFilterSheet
         ref={filterRef}
+        kidsMode={kids}
+        onEnterKids={() => switchKids(true)}
         groups={groups}
         groupKey={filterGroup}
         condition={filterCondition}
@@ -319,6 +372,7 @@ export function FeedScreen() {
 }
 
 const styles = StyleSheet.create({
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   trigger: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   triggerDot: {
     position: 'absolute',

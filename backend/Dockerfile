@@ -17,6 +17,7 @@ COPY --from=deps /app/.venv /app/.venv
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
+COPY docker/start-api.sh ./start-api.sh
 USER app
 EXPOSE 8000
 # API. Coolify/Traefik fronts this container (never published to the host) → trust its
@@ -25,5 +26,6 @@ EXPOSE 8000
 # the image on purpose — the worker runs this SAME image (CMD overridden to
 # `arq app.workers.worker.WorkerSettings`) and has no HTTP port; per-service health lives in
 # Coolify (API → GET /health) / docker-compose instead.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
-     "--proxy-headers", "--forwarded-allow-ips", "*"]
+# Старт через start-api.sh: alembic + seed ИЗ ЭТОГО образа перед сервером (Coolify pre-deploy
+# бежит в старом контейнере и новых миграций не видит — инцидент 2026-07-15).
+CMD ["sh", "./start-api.sh"]
