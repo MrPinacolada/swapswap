@@ -49,6 +49,11 @@ def _assert_safe_output_url(url: str) -> None:
     if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
         raise TryOnError()
 
+# D-57: группы, где виртуальная примерка осмысленна и разрешена (зеркалится мобильным
+# lib/tryon.ts FIT_GROUPS). Детское — owner-запрет (примерка детской вещи на взрослом фото
+# бессмысленна и этически сомнительна); обувь/сумки/аксессуары/домашнее — не «садятся».
+TRYON_FIT_GROUPS = frozenset({"TOPS", "BOTTOMS", "DRESSES", "OUTERWEAR", "SWIMWEAR"})
+
 # fashn garment categories. We map the D-44 type-GROUP → fashn's coarse buckets; "auto" lets the
 # model infer when we're unsure (footwear/accessories/bags aren't wearable garments → also auto).
 _FASHN_CATEGORY = {

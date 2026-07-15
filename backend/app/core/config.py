@@ -158,7 +158,10 @@ class Settings(BaseSettings):
     tryon_resolution: str = "1k"  # "1k" | "2k" | "4k" — тоже двигает кредиты, не трогать бездумно
     tryon_timeout_sec: int = 60  # run+poll budget; timeout → user-facing retry (no charge kept)
     tryon_no_train: bool = True  # foreign provider MUST NOT train on body photos
-    tryon_max_per_user_per_day: int = 5  # cost-guard (~$0.075/successful call, D-37); Valkey daily
+    # D-57 (owner): бесплатные примерки — ЕДИНЫЙ lifetime-лимит на юзера, НЕ суточный и НЕ
+    # сбрасывается. Счётчик — users.tryon_used (БД, переживает рестарты Valkey). Cost-guard:
+    # 10 × ~12 ₽ (tryon-max balanced) ≈ 120 ₽ субсидии на юзера. Поглотится ledger'ом D-55.
+    tryon_free_lifetime: int = 10
     tryon_poll_interval_sec: float = 1.5  # fashn status poll cadence
 
     # Egress proxy for FOREIGN provider calls (moderation + try-on) behind RF border filtering

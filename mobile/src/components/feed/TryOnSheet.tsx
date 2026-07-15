@@ -146,7 +146,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
             />
             <Text style={styles.note}>
               {remaining != null
-                ? `Осталось примерок сегодня: ${remaining}. `
+                ? `Осталось бесплатных примерок: ${remaining}. `
                 : ''}
               Твоё фото обрабатывается и сразу удаляется — не хранится.
             </Text>

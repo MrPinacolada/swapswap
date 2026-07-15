@@ -66,6 +66,11 @@ class User(Base, IdCreatedMixin):
     tryon_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # D-57: потрачено БЕСПЛАТНЫХ примерок за всю жизнь аккаунта (лимит — env TRYON_FREE_LIFETIME;
+    # owner: счётчик НЕ суточный и не сбрасывается). Поглотится ledger'ом TryonCredit (D-55).
+    tryon_used: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
     # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
     public_hidden: Mapped[bool] = mapped_column(

@@ -5,7 +5,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -24,6 +23,7 @@ import { ChatBubble } from '../../components/deals/ChatBubble';
 import { DealActionBar } from '../../components/deals/DealActionBar';
 import { PartnerSheet } from '../../components/deals/PartnerSheet';
 import type { PartnerSheetHandle } from '../../components/deals/PartnerSheet';
+import { ConditionConfirmSheet } from '../../components/deals/ConditionConfirmSheet';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Img } from '../../components/ui/Img';
 import { cancelCopy, dealRole, dealStatusLabel, isChatWritable, statusChip } from '../../lib/deal';
@@ -67,6 +67,7 @@ export function DealChatScreen() {
   const loadingMore = useRef(false);
   const disputeRef = useRef<BottomSheetModal>(null);
   const cancelRef = useRef<BottomSheetModal>(null);
+  const conditionRef = useRef<BottomSheetModal>(null); // D-54: «Вещь как на фото?»
   const partnerRef = useRef<PartnerSheetHandle>(null);
 
   const role = dealRole(deal, userId);
@@ -275,28 +276,9 @@ export function DealChatScreen() {
               runAction(giverConfirm);
             }}
             onReceiverConfirm={() => {
-              // D-54 (#7): руки честнее фото — короткий вопрос при «Я забрала». Оба ответа
-              // подтверждают сделку одинаково; «хуже» бьёт по рейтингу отдающего на бэке.
-              Alert.alert(
-                'Вещь как на фото?',
-                'На обмен это не влияет — помогает следить за честностью описаний.',
-                [
-                  {
-                    text: 'Хуже, чем на фото',
-                    onPress: () => {
-                      haptics.commit();
-                      runAction((id) => receiverConfirm(id, false));
-                    },
-                  },
-                  {
-                    text: 'Да, всё ок',
-                    onPress: () => {
-                      haptics.commit();
-                      runAction((id) => receiverConfirm(id, true));
-                    },
-                  },
-                ],
-              );
+              // D-54 (#7): руки честнее фото — короткий вопрос при «Я забрала». Брендовая
+              // ЗАКРЫВАЕМАЯ шторка (owner): свайп/фон = передумала, ничего не отправляется.
+              conditionRef.current?.present();
             }}
             onCancel={() => cancelRef.current?.present()}
             onDispute={() => disputeRef.current?.present()}
@@ -336,6 +318,13 @@ export function DealChatScreen() {
         )}
       </KeyboardAvoidingView>
 
+      <ConditionConfirmSheet
+        ref={conditionRef}
+        onPick={(ok) => {
+          haptics.commit();
+          runAction((id) => receiverConfirm(id, ok));
+        }}
+      />
       <ConfirmSheet
         ref={disputeRef}
         title="Есть проблема с передачей?"

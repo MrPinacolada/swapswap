@@ -68,6 +68,8 @@ export function useRealtime(): void {
             },
           });
           haptics.arrive(); // ambient «кто-то хочет твою вещь» — soft, NOT the peak (#30)
+          // Бейдж обновлялся, а САМ список сделок — нет (пуст до перезагрузки): бампаем.
+          useDeals.getState().bumpList();
           break;
         }
         case 'item:available':
@@ -98,9 +100,12 @@ export function useRealtime(): void {
           // deferred until the app is foregrounded / the moment is off the queue), NOT here.
           // deal:accepted is receiver-only, so no role check is needed.
           useSignatureMoment.getState().enqueue({ kind: 'chosen', dealId });
+          // Анимация шла, а строка сделки не переходила в «Договорились» до перезагрузки.
+          useDeals.getState().bumpList();
           break;
         case 'deal:declined':
           showToast('Эту вещь пока не отдают. Загляни в ленту за другими.');
+          useDeals.getState().bumpList(); // REQUESTED-строка получателя умерла — обновить список
           break;
         case 'deal:giver_confirmed':
           // Маша подтвердила «Я отдала» → arm the receiver's «Я забрала»

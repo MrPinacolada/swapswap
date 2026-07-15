@@ -116,6 +116,12 @@ export function FavoritesScreen() {
   useEffect(() => {
     if (wsStatus) loadDeals();
   }, [wsStatus, loadDeals]);
+  // deal:requested / deal:accepted / deal:declined идут МИМО чат-бриджа — их бампает
+  // useDeals.listRefreshAt (иначе: «чип есть — список пуст», «выбрали — строка не обновилась»).
+  const dealsListAt = useDeals((s) => s.listRefreshAt);
+  useEffect(() => {
+    if (dealsListAt) loadDeals();
+  }, [dealsListAt, loadDeals]);
 
   // B-30: load the once-ever «shown» flag from secure-store (survives reloads/cold starts, unlike
   // the old module variable that reset on every reload → the sheet re-popped).

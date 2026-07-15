@@ -1,6 +1,6 @@
 """Virtual try-on endpoint (B-13/D-37).
 
-Цель 5 consent + per-user daily cost-guard gated. The body photo is EXIF/GPS-stripped + resized
+Цель 5 consent + per-user LIFETIME free-quota gated (D-57). The body photo is EXIF-stripped, resized
 (RF-resident), recorded in RF storage FIRST (ст.18 ч.5), sent to the foreign provider, then
 DELETED right after the result is fetched (delete-after-fetch — we never retain the raw body shot).
 """
@@ -13,14 +13,15 @@ import time
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
+from sqlalchemy import update
 
-from app.api.deps import ActiveUser, RedisDep, SessionDep, StorageDep
-from app.core import ratelimit
+from app.api.deps import ActiveUser, SessionDep, StorageDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.enums import ItemStatus
 from app.models.item import Item
+from app.models.user import User
 from app.schemas.tryon import TryOnOut
 from app.services import tryon as tryon_service
 from app.services.images import process_image
@@ -56,7 +57,6 @@ async def run_tryon(
     user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
-    redis: RedisDep,
     item_id: Annotated[int, Form()],
     file: Annotated[UploadFile, File()],
 ) -> TryOnOut:
@@ -72,12 +72,20 @@ async def run_tryon(
             "Чтобы примерить вещь, включи согласие на обработку фото за рубежом.",
             403,
         )
-    # Cost-guard BEFORE the paid call — a rejected request never spends a fashn credit (D-37).
-    await ratelimit.check_tryon_quota(redis, _settings, user_id=user.id)
+    # D-57: бесплатные примерки — ЕДИНЫЙ lifetime-лимит (owner: «нельзя скидывать на новые
+    # сутки»), env TRYON_FREE_LIFETIME; счётчик в users.tryon_used (БД, переживает рестарты
+    # Valkey). Проверка ДО платного вызова. Поглотится ledger'ом TryonCredit (D-55 PR-B1).
+    if user.tryon_used >= _settings.tryon_free_lifetime:
+        raise AppError("tryon_quota_exceeded", "Бесплатные примерки закончились.", 429)
 
     item = await session.get(Item, item_id)
     if item is None or item.status != ItemStatus.ACTIVE or not item.photos:
         raise AppError("item_unavailable", "Эту вещь уже нельзя примерить.", 404)
+    category = await session.get(Category, item.category_id)
+    # D-57: серверное зеркало мобильного canTryOnGroup — детское/обувь/сумки/аксессуары/домашнее
+    # не примеряются; клиентский гейт обходится прямым POST, поэтому проверяем и тут.
+    if category is None or category.group_key not in tryon_service.TRYON_FIT_GROUPS:
+        raise AppError("tryon_not_available", "Эту вещь нельзя примерить виртуально.", 422)
 
     raw = await file.read()
     if len(raw) > _settings.max_photo_bytes:
@@ -89,7 +97,6 @@ async def run_tryon(
     body_key = storage_key(body_ext, "tryon-src")
     await storage.put(body_key, body_data, body_ct)
 
-    category = await session.get(Category, item.category_id)
     garment_key = _best_garment_key(item)
     garment_bytes = await storage.get(garment_key)
     garment_mime = "image/png" if garment_key.lower().endswith(".png") else "image/jpeg"
@@ -114,6 +121,13 @@ async def run_tryon(
     result_ext, result_ct = _result_meta(result)
     result_key = storage_key(result_ext, "tryon")
     await storage.put(result_key, result, result_ct)
-    used = await ratelimit.record_tryon(redis, user_id=user.id)
-    remaining = max(0, _settings.tryon_max_per_user_per_day - used)
+    # Инкремент ПОСЛЕ успеха (фейл провайдера не тратит примерку); атомарный UPDATE — гонка двух
+    # параллельных запросов в худшем случае дарит одну лишнюю бесплатную (примет ledger D-55).
+    used_after = user.tryon_used + 1  # читаем ДО commit: expire_on_commit перечитал бы новое
+    await session.execute(
+        update(User).where(User.id == user.id).values(tryon_used=User.tryon_used + 1)
+    )
+    await session.commit()
+    remaining = max(0, _settings.tryon_free_lifetime - used_after)
+    # Wire-имя remaining_today сохранено для совместимости со старыми APK; семантика — lifetime.
     return TryOnOut(result_url=storage.url(result_key), remaining_today=remaining)

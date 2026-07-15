@@ -21,6 +21,12 @@ interface DealsState {
    * no nav params. FavoritesScreen reads it; the Segmented control + the toast both write it. */
   favTab: FavSegment;
   setFavTab: (t: FavSegment) => void;
+  /** Бамп-сигнал «список сделок устарел» (зеркало useFavoritesSignal). deal:requested /
+   * deal:accepted / deal:declined не проходят через чат-бридж, поэтому список обновлялся
+   * только перезагрузкой (баги: «чип есть — список пуст», «выбрали, а строка не стала
+   * „Договорились“»). FavoritesScreen подписан → loadDeals(). */
+  listRefreshAt: number;
+  bumpList: () => void;
 }
 
 let seq = 0;
@@ -49,4 +55,6 @@ export const useDeals = create<DealsState>((set) => ({
   dismiss: (dealId) => set((s) => ({ pending: s.pending.filter((p) => p.deal_id !== dealId) })),
   favTab: 'saved',
   setFavTab: (t) => set({ favTab: t }),
+  listRefreshAt: 0,
+  bumpList: () => set((s) => ({ listRefreshAt: s.listRefreshAt + 1 })),
 }));

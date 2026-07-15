@@ -48,9 +48,13 @@ async def _active_item(
     owner_id: int,
     *,
     status: ItemStatus = ItemStatus.ACTIVE,
+    group_key: str = "DRESSES",  # D-57: fit-гейт /tryon смотрит на группу
+    category_key: str = "DRESSES_TEST",
 ) -> int:
     async with sm() as s, s.begin():
-        category = Category(key="DRESSES", name="Платья", base_price_points=9)
+        category = Category(
+            key=category_key, name="Платья", base_price_points=9, group_key=group_key
+        )
         s.add(category)
         await s.flush()
         item = Item(
@@ -129,7 +133,7 @@ async def test_tryon_succeeds_and_deletes_body_photo(
     assert r.status_code == 200
     body = r.json()
     assert body["result_url"].startswith(("memory://tryon/", "tryon/"))
-    assert body["remaining_today"] == get_settings().tryon_max_per_user_per_day - 1
+    assert body["remaining_today"] == get_settings().tryon_free_lifetime - 1
     # delete-after-fetch: the raw body shot is gone; only the generated result is retained (D-37).
     assert not any(k.startswith("tryon-src/") for k in mem_storage.store)
     assert any(k.startswith("tryon/") for k in mem_storage.store)
@@ -144,13 +148,14 @@ async def test_tryon_item_must_be_active_404(
     assert r.status_code == 404 and r.json()["error"] == "item_unavailable"
 
 
-async def test_tryon_quota_exhausts_then_429(
+async def test_tryon_lifetime_quota_exhausts_then_429(
     api: httpx.AsyncClient,
     sm: async_sessionmaker[AsyncSession],
     mem_storage: MemoryStorageProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(get_settings(), "tryon_max_per_user_per_day", 2)
+    """D-57: лимит бесплатных примерок — LIFETIME (users.tryon_used), не суточный."""
+    monkeypatch.setattr(get_settings(), "tryon_free_lifetime", 2)
     uid = await _user(sm, "+79995550006", trans_border_consent=True)
     item_id = await _active_item(sm, mem_storage, uid)
     assert (await _post_tryon(api, uid, item_id)).status_code == 200
@@ -158,6 +163,24 @@ async def test_tryon_quota_exhausts_then_429(
     assert second.status_code == 200 and second.json()["remaining_today"] == 0
     third = await _post_tryon(api, uid, item_id)
     assert third.status_code == 429 and third.json()["error"] == "tryon_quota_exceeded"
+    # Счётчик живёт в БД (переживает рестарты Valkey и смену суток — не сбрасывается).
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.tryon_used == 2
+
+
+async def test_tryon_rejects_non_fit_group_422(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """D-57: детское (и любые не-fit группы) нельзя примерять — серверный гейт, не только UI."""
+    uid = await _user(sm, "+79995550007", trans_border_consent=True)
+    item_id = await _active_item(
+        sm, mem_storage, uid, group_key="KIDS", category_key="KIDS_CLOTHING_TEST"
+    )
+    r = await _post_tryon(api, uid, item_id)
+    assert r.status_code == 422 and r.json()["error"] == "tryon_not_available"
 
 
 # --- pure provider helpers (no network) -----------------------------------------------------

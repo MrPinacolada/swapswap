@@ -45,6 +45,7 @@ class FavoriteItemView:
     lon: float | None
     state: str  # available | pending | reserved | gone | mine
     tryon_photo_ok: bool | None  # PM-gate 2026-07-15: «есть кадр, пригодный для примерки»
+    group_key: str | None  # D-57: fit-гейт try-on в detail-шите
 
 
 async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> int | None:
@@ -118,7 +119,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
     )
     rows = (
         await session.execute(
-            select(Item, Category.name)
+            select(Item, Category.name, Category.group_key)
             .join(Favorite, Favorite.item_id == Item.id)
             .join(Category, Category.id == Item.category_id)
             .where(Favorite.user_id == user_id)
@@ -126,7 +127,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
         )
     ).all()
     views: list[FavoriteItemView] = []
-    for item, category_name in rows:
+    for item, category_name, group_key in rows:
         if item.id in my_live:
             state = "mine"
         elif item.status == ItemStatus.ACTIVE:
@@ -152,6 +153,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 lon=item.lon,
                 state=state,
                 tryon_photo_ok=item_service.tryon_photo_ok(item),
+                group_key=group_key or None,
             )
         )
     return views

@@ -24,7 +24,9 @@ CATEGORY_GROUPS: list[dict[str, str]] = [
     {"key": "FOOTWEAR", "name": "Обувь"},
     {"key": "BAGS", "name": "Сумки"},
     {"key": "ACCESSORIES", "name": "Аксессуары"},
-    {"key": "UNDERWEAR_HOME", "name": "Бельё и домашнее"},
+    # D-56: нижнее бельё запрещено к передаче (гигиена) — группа осталась про домашнее/носки,
+    # ключ не меняем (завязаны fashn-маппинг, промпт модерации и mobile group-гейты).
+    {"key": "UNDERWEAR_HOME", "name": "Домашнее"},
     {"key": "SWIMWEAR", "name": "Пляжное"},
     {"key": "KIDS", "name": "Детское"},
 ]
@@ -85,9 +87,12 @@ _ATOMICS: dict[str, list[tuple[str, str, int, SizeScale | None]]] = {
         ("ACC_JEWELRY", "Украшения", 3, None),
     ],
     "UNDERWEAR_HOME": [
-        ("UNDER_UNDERWEAR", "Бельё", 3, _A),
+        # D-56: UNDER_UNDERWEAR («Бельё») и UNDER_SOCKS («Носки…») удалены — нижнее бельё и
+        # носки нельзя отдавать (гигиена, даже новые); колготки owner явно оставил. Купальники
+        # живут в SWIMWEAR и разрешены. Ретирование ключей — миграции a1c9e7f2b8d4 и
+        # b7e2d4a9c1f3 (сид никогда не удаляет).
         ("UNDER_SLEEPWEAR", "Пижамы и халаты", 3, _A),
-        ("UNDER_SOCKS", "Носки и колготки", 3, None),  # one-size / нестандарт (BA call)
+        ("UNDER_TIGHTS", "Колготки", 3, None),  # one-size / нестандарт (BA call по носкам)
     ],
     "SWIMWEAR": [
         ("SWIM_SWIMSUITS", "Купальники", 6, _A),

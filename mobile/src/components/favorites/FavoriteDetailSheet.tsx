@@ -23,6 +23,7 @@ import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
+import { canTryOnGroup } from '../../lib/tryon';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
@@ -251,12 +252,14 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 />
               ) : null}
 
-              {/* Try-on (available items only — it supports the decision to claim) */}
-              {available ? (
+              {/* Try-on (available items only — it supports the decision to claim).
+                  D-57: + fit-гейт как на свайп-карточке — детское/обувь/сумки не примеряются
+                  (сервер зеркалит проверку 422-ой). */}
+              {available && canTryOnGroup(item.group_key) ? (
                 <TryOnRegion
                   stage={stage}
                   remaining={remaining}
-                  photoOk={item?.tryon_photo_ok ?? null}
+                  photoOk={item.tryon_photo_ok}
                   onPress={onTryOnPress}
                 />
               ) : null}
@@ -327,8 +330,8 @@ function TryOnRegion({
           <Text style={styles.tryonTitle}>Примерить другое фото</Text>
           <Text style={styles.tryonSub}>
             {remaining != null && remaining > 0
-              ? `Осталось примерок сегодня: ${remaining}`
-              : 'На сегодня примерки закончились'}
+              ? `Осталось бесплатных примерок: ${remaining}`
+              : 'Бесплатные примерки закончились'}
           </Text>
         </View>
         <Ionicons name="chevron-forward" size={20} color={color.muted} />

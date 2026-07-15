@@ -26,3 +26,6 @@ class FavoriteItemRead(BaseModel):
     approx_radius_m: int | None = None
     # PM-gate 2026-07-15: «есть кадр, пригодный для примерки»; false → дисклеймер в detail-шите.
     tryon_photo_ok: bool | None = None
+    # D-57: type-group — detail-шит гейтит try-on по fit-группам (KIDS/обувь/сумки — нельзя),
+    # зеркало FeedItemRead.group_key.
+    group_key: str | None = None

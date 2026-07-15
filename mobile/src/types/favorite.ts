@@ -20,4 +20,6 @@ export interface FavoriteItem {
   approx_radius_m: number | null;
   /** «Есть кадр, пригодный для примерки»; false → мягкий дисклеймер у кнопки try-on. */
   tryon_photo_ok: boolean | null;
+  /** D-57: type-group — detail-шит гейтит try-on по fit-группам (KIDS/обувь/сумки — нельзя). */
+  group_key: string | null;
 }
