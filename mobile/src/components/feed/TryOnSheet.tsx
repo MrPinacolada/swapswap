@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
+import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Button } from '../ui/Button';
@@ -73,11 +74,9 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
     setStage('busy');
     setError(null);
     try {
-      const out = await runTryOn(item.id, {
-        uri: res.assets[0].uri,
-        name: 'body.jpg',
-        type: 'image/jpeg',
-      });
+      // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.
+      const body = await assetToJpegFile(res.assets[0]);
+      const out = await runTryOn(item.id, body);
       setResultUri(out.result_url);
       setRemaining(out.remaining_today);
       setStage('done');

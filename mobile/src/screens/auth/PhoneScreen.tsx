@@ -1,6 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { requestCode } from '../../api/auth';
 import { Button } from '../../components/ui/Button';
@@ -58,7 +58,12 @@ export function PhoneScreen({ navigation }: Props) {
 
   return (
     <Screen>
-      <View style={styles.body}>
+      {/* iOS не ужимает экран под клавиатуру сам (Android — adjustResize): без padding-обёртки
+          цифровая панель накрывает кнопку на центрированном лейауте. */}
+      <KeyboardAvoidingView
+        style={styles.body}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <View style={styles.logo}>
           <SwapLogo />
         </View>
@@ -74,7 +79,7 @@ export function PhoneScreen({ navigation }: Props) {
         />
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <Button label="Получить код" onPress={submit} loading={busy} disabled={!valid} />
-      </View>
+      </KeyboardAvoidingView>
     </Screen>
   );
 }

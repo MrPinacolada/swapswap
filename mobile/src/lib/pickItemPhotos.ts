@@ -8,6 +8,20 @@ export const MAX_PHOTO_BYTES = 8 * 1024 * 1024; // mirrors backend Settings.max_
 const RESIZE_OVER = 1600; // re-encode resizes only if wider than this (backend re-caps to 1200)
 
 /**
+ * Re-encode ОДИН выбранный asset в чистый JPEG `file://` для multipart-части. Обязательный шаг
+ * перед любой отправкой фото на бэк: iOS отдаёт из галереи HEIC, а бэк принимает только
+ * JPEG/PNG (`services/images.py`). Заодно ужимает очень широкие исходники (бэк всё равно
+ * пере-кодирует и режет до 1200).
+ */
+export async function assetToJpegFile(asset: ImagePicker.ImagePickerAsset): Promise<PhotoFile> {
+  const ctx = ImageManipulator.manipulate(asset.uri);
+  if (asset.width && asset.width > RESIZE_OVER) ctx.resize({ width: RESIZE_OVER });
+  const rendered = await ctx.renderAsync();
+  const saved = await rendered.saveAsync({ compress: 0.85, format: SaveFormat.JPEG });
+  return { uri: saved.uri, name: 'photo.jpg', type: 'image/jpeg' };
+}
+
+/**
  * Pick up to `remaining` library photos, each re-encoded to a clean JPEG `file://` (handles iOS
  * HEIC → JPEG, resizes only if very large, guarantees a real file part for the multipart upload).
  * Over-8-МБ assets are skipped (flagged), a single unreadable asset never aborts the batch. Shared
@@ -31,11 +45,7 @@ export async function pickItemPhotos(
       continue;
     }
     try {
-      const ctx = ImageManipulator.manipulate(asset.uri);
-      if (asset.width && asset.width > RESIZE_OVER) ctx.resize({ width: RESIZE_OVER });
-      const rendered = await ctx.renderAsync();
-      const saved = await rendered.saveAsync({ compress: 0.85, format: SaveFormat.JPEG });
-      photos.push({ uri: saved.uri, name: 'photo.jpg', type: 'image/jpeg' });
+      photos.push(await assetToJpegFile(asset));
     } catch {
       // skip one unreadable asset without aborting the whole selection
     }

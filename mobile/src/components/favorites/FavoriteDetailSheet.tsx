@@ -22,6 +22,7 @@ import { runTryOn } from '../../api/tryon';
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
+import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
@@ -120,11 +121,9 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
       }
       setStage('busy');
       try {
-        const out = await runTryOn(item.item_id, {
-          uri: res.assets[0].uri,
-          name: 'body.jpg',
-          type: 'image/jpeg',
-        });
+        // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.
+        const body = await assetToJpegFile(res.assets[0]);
+        const out = await runTryOn(item.item_id, body);
         setResultUri(out.result_url);
         setRemaining(out.remaining_today);
         setSlideIdx(0);

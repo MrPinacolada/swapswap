@@ -167,7 +167,13 @@ export function UploadItemScreen() {
   const sizeOptions = sizeScale ? (catalog?.size_scales[sizeScale] ?? []) : [];
   return (
     <Screen title="Отдать вещь">
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      {/* automaticallyAdjustKeyboardInsets — iOS-only: клавиатура не накрывает инпуты формы
+          (Android ужимается сам через adjustResize). */}
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+      >
         {photos.length === 0 ? (
           <Pressable onPress={pick} style={styles.drop}>
             <View style={styles.dropPlus}>

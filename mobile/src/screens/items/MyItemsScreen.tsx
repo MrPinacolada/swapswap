@@ -273,6 +273,8 @@ export function MyItemsScreen() {
           keyExtractor={(it) => String(it.id)}
           renderItem={renderItem}
           contentContainerStyle={styles.list}
+          // iOS: инпут уточнения внутри карточки (MyItemCard) не должен нырять под клавиатуру
+          automaticallyAdjustKeyboardInsets
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={color.primary} />
           }

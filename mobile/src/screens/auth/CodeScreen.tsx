@@ -1,6 +1,15 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { reactivate, requestCode, verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
@@ -90,7 +99,11 @@ export function CodeScreen({ route }: Props) {
 
   return (
     <Screen>
-      <View style={styles.body}>
+      {/* iOS: без padding-обёртки number-pad накрывает «Войти» (Android ужимается сам). */}
+      <KeyboardAvoidingView
+        style={styles.body}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <View style={styles.logo}>
           <SwapLogo />
         </View>
@@ -122,7 +135,7 @@ export function CodeScreen({ route }: Props) {
                 : 'Отправить код снова'}
           </Text>
         </Pressable>
-      </View>
+      </KeyboardAvoidingView>
     </Screen>
   );
 }

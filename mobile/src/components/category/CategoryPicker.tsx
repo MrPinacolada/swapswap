@@ -156,6 +156,7 @@ export function CategoryPicker({
             <ScrollView
               contentContainerStyle={{ paddingBottom: insets.bottom + space.lg }}
               keyboardShouldPersistTaps="handled"
+              automaticallyAdjustKeyboardInsets
             >
               {searchResults.map(renderRow)}
             </ScrollView>
@@ -164,6 +165,7 @@ export function CategoryPicker({
           <ScrollView
             contentContainerStyle={{ paddingBottom: insets.bottom + space.lg }}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets
           >
             {(byGroup.get(activeGroup) ?? []).map(renderRow)}
           </ScrollView>
@@ -171,6 +173,7 @@ export function CategoryPicker({
           <ScrollView
             contentContainerStyle={{ paddingBottom: insets.bottom + space.xl }}
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets
           >
             {catalog.groups.map((g) => (
               <Pressable
