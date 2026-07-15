@@ -61,13 +61,7 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
         <View style={[styles.photo, styles.photoEmpty]} />
       )}
       <SegmentBar count={count} index={idx} />
-      {/* Soft scrim: stacked alphas approximate a gradient (no linear-gradient dep). */}
-      <View pointerEvents="none" style={styles.scrim}>
-        <View style={[styles.scrimLayer, { height: 205, opacity: 0.1 }]} />
-        <View style={[styles.scrimLayer, { height: 145, opacity: 0.17 }]} />
-        <View style={[styles.scrimLayer, { height: 92, opacity: 0.23 }]} />
-        <View style={[styles.scrimLayer, { height: 48, opacity: 0.3 }]} />
-      </View>
+      {/* Скрима нет (owner, 2026-07-15): фото чистое. Читаемость текста держит text-shadow. */}
       {count > 1 ? (
         <Animated.View pointerEvents="none" style={[styles.hint, hintStyle]}>
           <Ionicons name="chevron-back" size={30} color="rgba(255,255,255,0.82)" />
@@ -133,8 +127,6 @@ const styles = StyleSheet.create({
   },
   photo: { flex: 1 },
   photoEmpty: { backgroundColor: color.surfaceSunk },
-  scrim: { position: 'absolute', left: 0, right: 0, bottom: 0 },
-  scrimLayer: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#1f191e' },
   hint: {
     position: 'absolute',
     top: 0,
@@ -169,11 +161,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     gap: 10,
   },
-  title: { color: color.white, fontFamily: font.bold, fontSize: 22 },
+  // Тень вместо скрима: на тёмных фото не видна, на светлых не даёт заголовку раствориться.
+  title: {
+    color: color.white,
+    fontFamily: font.bold,
+    fontSize: 22,
+    textShadowColor: 'rgba(0,0,0,0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
   row: { flexDirection: 'row', gap: 8 },
   chip: { backgroundColor: 'rgba(255,255,255,0.22)', borderRadius: radius.pill, paddingVertical: 5, paddingHorizontal: 12 },
   chipText: { color: color.white, fontSize: 13, fontFamily: font.semibold },
   defectChip: { backgroundColor: 'rgba(0,0,0,0.32)', borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 11 },
   defectText: { color: 'rgba(255,255,255,0.92)', fontSize: 12, fontFamily: font.medium },
-  note: { color: 'rgba(255,255,255,0.86)', fontSize: 13, fontFamily: font.regular },
+  note: {
+    color: 'rgba(255,255,255,0.86)',
+    fontSize: 13,
+    fontFamily: font.regular,
+    textShadowColor: 'rgba(0,0,0,0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
 });
