@@ -48,7 +48,12 @@ export function PhoneScreen({ navigation }: Props) {
     try {
       const phone = `+7${digits}`; // E.164, backend contract
       const r = await requestCode({ phone });
-      navigation.navigate('Code', { phone, devCode: r.dev_code, resendIn: r.resend_in });
+      navigation.navigate('Code', {
+        phone,
+        devCode: r.dev_code,
+        resendIn: r.resend_in,
+        channel: r.channel,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не получилось. Попробуй ещё раз.');
     } finally {

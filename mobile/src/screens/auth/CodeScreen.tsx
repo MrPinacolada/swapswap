@@ -27,8 +27,9 @@ function mmss(s: number): string {
 }
 
 export function CodeScreen({ route }: Props) {
-  const { phone, devCode, resendIn } = route.params;
+  const { phone, devCode, resendIn, channel } = route.params;
   const setSession = useAuth((s) => s.setSession);
+  const flashcall = channel === 'flashcall'; // D-11: звонок-сброс, код = последние 6 цифр номера
   const [code, setCode] = useState(devCode ?? '');
   const [dev, setDev] = useState(devCode);
   const [busy, setBusy] = useState(false);
@@ -107,8 +108,12 @@ export function CodeScreen({ route }: Props) {
         <View style={styles.logo}>
           <SwapLogo />
         </View>
-        <Text style={styles.h1}>Код из SMS</Text>
-        <Text style={styles.sub}>Отправили на {phone}.</Text>
+        <Text style={styles.h1}>{flashcall ? 'Сейчас позвоним' : 'Код из SMS'}</Text>
+        <Text style={styles.sub}>
+          {flashcall
+            ? `Звоним на ${phone} — отвечать не нужно. Введи последние 6 цифр номера, с которого звонили. Если звонка нет, через минуту придёт СМС с кодом.`
+            : `Отправили на ${phone}.`}
+        </Text>
         {dev ? <Text style={styles.dev}>dev-код: {dev}</Text> : null}
         <TextInput
           style={styles.input}

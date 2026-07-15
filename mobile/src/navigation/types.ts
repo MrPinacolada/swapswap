@@ -7,7 +7,8 @@ export type RootStackParamList = {
   // B-07: shown while the session is restored from the persisted refresh token on cold start.
   Splash: undefined;
   Phone: undefined;
-  Code: { phone: string; devCode: string | null; resendIn?: number };
+  // D-11: channel — копия экрана кода (flashcall = «введи последние 6 цифр номера звонящего»).
+  Code: { phone: string; devCode: string | null; resendIn?: number; channel?: 'flashcall' | 'dev' };
   LegalDoc: { slug: LegalSlug };
   // B-08: consent is a post-login gate now (shown only while consent_required), not pre-login.
   ConsentGate: undefined;

@@ -34,8 +34,16 @@ class Settings(BaseSettings):
     access_token_ttl_min: int = 30
     refresh_token_ttl_days: int = 30
 
-    # SMS auth (D-11: SMS on HOLD — dev mode returns the code to the client)
+    # SMS auth (D-11 decided: прод-шлюз — SigmaSMS, flash call primary + SMS-фолбэк каскадом
+    # на стороне провайдера; dev mode returns the code to the client)
     sms_dev_mode: bool = True
+    sms_provider: str = "dev"  # dev | sigma
+    sigma_api_url: str = "https://online.sigmasms.ru/api"
+    sigma_api_token: str = ""  # SECRET — статичный токен из ЛК (Аккаунт → Токены), без Bearer
+    # Зарегистрированное имя отправителя для СМС (ЛК → Компоненты); для flash call —
+    # внутреннее поле (реальный номер звонящего генерируется провайдером под код).
+    sigma_sender: str = "SWAP"
+    sigma_fallback_timeout_sec: int = 50  # ждать доставки звонка до СМС (каскад $options)
     # QS-M4 (B-65): 6 digits — the OTP is the SOLE auth factor (passwordless). 4 digits (10⁴) gave a
     # non-trivial cumulative guess probability over the daily/verify caps. Prod-guarded to stay ≥6.
     sms_code_length: int = 6
@@ -354,6 +362,20 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET must be >= 32 chars in prod (openssl rand -hex 32).")
             if self.sms_dev_mode:
                 raise ValueError("SMS_DEV_MODE must be false in production (it leaks auth codes).")
+            # D-11: sigma без токена = тихо мёртвый вход; dev-провайдер в проде = коды не доходят
+            # вообще (не дыра — код нигде не светится, — но регистрация не работает). Fail-loud.
+            if self.sms_provider not in ("dev", "sigma"):
+                raise ValueError("SMS_PROVIDER must be 'dev' or 'sigma'.")
+            if self.sms_provider == "sigma" and not self.sigma_api_token:
+                raise ValueError("SIGMA_API_TOKEN must be set when SMS_PROVIDER=sigma.")
+            if self.sms_provider == "dev":
+                import warnings
+
+                warnings.warn(
+                    "SMS_PROVIDER is 'dev' in production — auth codes are NOT delivered to "
+                    "users (D-11). Set SMS_PROVIDER=sigma + SIGMA_API_TOKEN to go live.",
+                    stacklevel=2,
+                )
             # D-05/D-37: if an egress proxy is configured it must be a real http(s) URL (the CONNECT
             # control channel). Prefer a WireGuard-peer address so the backend↔box leg is encrypted.
             if self.egress_proxy_url and not self.egress_proxy_url.startswith(("http://", "https://")):

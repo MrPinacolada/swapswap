@@ -10,14 +10,18 @@ compare (`hmac.compare_digest`), rate-limit on request (cooldown + daily cap) an
 from __future__ import annotations
 
 import hmac
+import logging
 import re
 import secrets
-from typing import Protocol
+from typing import Any, Protocol
 
+import httpx
 from redis.asyncio import Redis
 
 from app.core.config import Settings
 from app.core.errors import AppError
+
+_log = logging.getLogger("swap.sms")
 
 _PHONE_RE = re.compile(r"^\+[1-9]\d{9,14}$")
 _DAY_SEC = 86_400
@@ -45,6 +49,68 @@ class DevSmsProvider:
 
     async def send(self, phone: str, code: str) -> None:
         return None
+
+
+class SmsSendFailed(AppError):
+    def __init__(self) -> None:
+        super().__init__("sms_send_failed", "Не получилось отправить код. Попробуй ещё раз.", 502)
+
+
+class SigmaSmsProvider:
+    """D-11 (decided): SigmaSMS — flash call primary + SMS-фолбэк ОДНИМ запросом: нативный
+    каскад `fallbacks[]` на стороне провайдера (переотправка СМС при `failed` или по таймауту
+    без `delivered`). Код задаём МЫ (`payload.text`, 4–6 цифр — наши 6 проходят), поэтому
+    контракт SmsService (генерация + сверка в Valkey) не меняется.
+
+    Data-minimization (# D-11, legal-gate): провайдеру уходит ТОЛЬКО номер + код — ни имени,
+    ни user_id. В логи не пишутся ни код, ни номер (тело ошибки маскируется)."""
+
+    def __init__(self, settings: Settings):
+        self._s = settings
+
+    def build_body(self, phone: str, code: str) -> dict[str, Any]:
+        """Отдельным методом — юнит-тестируется без сети (форма каскада = контракт D-11)."""
+        s = self._s
+        return {
+            "recipient": phone,
+            "type": "flashcall",
+            "payload": {"sender": s.sigma_sender, "text": code},
+            "fallbacks": [
+                {
+                    "type": "sms",
+                    "payload": {
+                        "sender": s.sigma_sender,
+                        "text": f"Код для входа в SWAP: {code}",
+                    },
+                    "$options": {
+                        "onStatus": ["failed"],
+                        "onTimeout": {
+                            "timeout": s.sigma_fallback_timeout_sec,
+                            "except": ["delivered", "seen"],
+                        },
+                    },
+                }
+            ],
+        }
+
+    async def send(self, phone: str, code: str) -> None:
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    f"{self._s.sigma_api_url}/sendings",
+                    json=self.build_body(phone, code),
+                    # Статичный токен из ЛК — сырой, БЕЗ префикса Bearer (контракт Sigma).
+                    headers={"Authorization": self._s.sigma_api_token},
+                )
+        except httpx.HTTPError as exc:
+            _log.error("sigma send failed: %s", type(exc).__name__)
+            raise SmsSendFailed() from exc
+        if resp.status_code != 200:
+            detail = resp.text[:160].replace(phone, "***")
+            _log.error("sigma send http %s: %s", resp.status_code, detail)
+            raise SmsSendFailed()
+        data = resp.json()
+        _log.info("sigma sending accepted id=%s status=%s", data.get("id"), data.get("status"))
 
 
 class SmsRateLimited(AppError):
