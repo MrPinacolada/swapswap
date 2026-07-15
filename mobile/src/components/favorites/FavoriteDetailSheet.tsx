@@ -24,6 +24,7 @@ import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { canTryOnGroup } from '../../lib/tryon';
+import { PinchZoom } from '../ui/PinchZoom';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
@@ -177,11 +178,14 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                   ux gate R-3). No horizontal pager → no axis conflict with the sheet's drag. */}
               <View style={[styles.hero, { height: heroH }]}>
                 {slides[Math.min(slideIdx, slides.length - 1)] ? (
-                  <Img
-                    uri={slides[Math.min(slideIdx, slides.length - 1)]!.uri}
-                    style={styles.photo}
-                    recyclingKey={`${item.item_id}-${slideIdx}`}
-                  />
+                  // Пинч-зум фото/результата примерки (owner) — peek, отпустил → назад.
+                  <PinchZoom style={styles.photo}>
+                    <Img
+                      uri={slides[Math.min(slideIdx, slides.length - 1)]!.uri}
+                      style={StyleSheet.absoluteFill}
+                      recyclingKey={`${item.item_id}-${slideIdx}`}
+                    />
+                  </PinchZoom>
                 ) : (
                   <View style={[styles.photo, styles.photoEmpty]} />
                 )}

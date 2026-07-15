@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
+import { PinchZoom } from '../ui/PinchZoom';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Button } from '../ui/Button';
@@ -110,7 +111,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
             </Text>
             <View style={styles.heroWrap}>
               {hero ? (
-                <Img uri={hero} style={styles.hero} recyclingKey={`tryon-${item.id}`} />
+                // Пинч-зум результата примерки (owner): разглядеть посадку двумя пальцами.
+                <PinchZoom style={styles.hero}>
+                  <Img uri={hero} style={StyleSheet.absoluteFill} recyclingKey={`tryon-${item.id}`} />
+                </PinchZoom>
               ) : (
                 <View style={[styles.hero, styles.heroEmpty]} />
               )}

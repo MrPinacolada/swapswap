@@ -12,6 +12,7 @@ import Animated, {
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, defectLabel, distanceLabel, sizeBadge } from '../../lib/itemText';
 import { canTryOnGroup } from '../../lib/tryon';
+import { PinchZoom } from '../ui/PinchZoom';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Img } from '../ui/Img';
@@ -56,7 +57,10 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
   return (
     <View style={styles.card}>
       {photo ? (
-        <Img uri={photo} style={styles.photo} recyclingKey={`${item.id}-${idx}`} />
+        // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
+        <PinchZoom style={styles.photo}>
+          <Img uri={photo} style={StyleSheet.absoluteFill} recyclingKey={`${item.id}-${idx}`} />
+        </PinchZoom>
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />
       )}

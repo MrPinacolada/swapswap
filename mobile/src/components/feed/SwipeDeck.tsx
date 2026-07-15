@@ -126,6 +126,9 @@ const Card = forwardRef<
 
     const pan = Gesture.Pan()
       .enabled(active)
+      // Пинч-зум фото (PinchZoom в SwipeCard): второй палец должен доставаться пинчу,
+      // а не превращаться в двухпальцевый свайп карточки.
+      .maxPointers(1)
       .onBegin(() => {
         crossed.value = false;
       })
