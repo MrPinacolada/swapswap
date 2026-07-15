@@ -235,6 +235,69 @@ async def test_post_dispute_gates(api: httpx.AsyncClient, sm: async_sessionmaker
     assert r.status_code == 422
 
 
+async def test_post_dispute_admin_queue_filter(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """GET /admin/deals?post_disputed=true — ЕДИНСТВЕННЫЙ путь модератора к пост-спорам (CRM-таб):
+    открытый виден, после вердикта уходит, обычный DISPUTED-спор не подмешивается (QA-gate)."""
+    deal_id, _giver, receiver = await _auto_settled_deal(api, sm, tag="59070")
+    mod = await _user(sm, "+79995907099", moderator=True)
+
+    # До открытия пост-спора очередь эту сделку не содержит.
+    r = await api.get("/admin/deals?post_disputed=true", headers=_auth(mod))
+    assert r.status_code == 200
+    assert all(d["deal_id"] != deal_id for d in r.json())
+
+    # Параллельно живёт обычный DISPUTED-спор — он принадлежит другой очереди.
+    giver2 = await _user(sm, "+79995907101")
+    receiver2 = await _user(sm, "+79995907102")
+    async with sm() as s, s.begin():
+        c = Category(key="DRESSES_59071", name="Платья", base_price_points=9)
+        s.add(c)
+        await s.flush()
+        it = Item(
+            owner_id=giver2, category_id=c.id, photos=["items/x.jpg"], title="Платье",
+            status=ItemStatus.ACTIVE, condition=ItemCondition.GOOD,
+            price_points=PRICE, district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        item2 = it.id
+    async with atomic(sm) as s:
+        await apply_ledger_entry(
+            s, user_id=receiver2, tx_type=PointsTxType.SIGNUP_BONUS,
+            amount=9, idempotency_key=f"seed:{receiver2}",
+        )
+    deal_id2 = (await api.post(f"/items/{item2}/request", headers=_auth(receiver2))).json()["id"]
+    assert (await api.post(f"/deals/{deal_id2}/accept", headers=_auth(giver2))).status_code == 200
+    disputed = await api.post(f"/deals/{deal_id2}/dispute", headers=_auth(receiver2))
+    assert disputed.status_code == 200
+
+    assert (
+        await api.post(
+            f"/deals/{deal_id}/post-dispute",
+            json={"reason": "Мы так и не встретились, вещи у меня нет."},
+            headers=_auth(receiver),
+        )
+    ).status_code == 200
+    rows = (await api.get("/admin/deals?post_disputed=true", headers=_auth(mod))).json()
+    ids = [d["deal_id"] for d in rows]
+    assert deal_id in ids and deal_id2 not in ids  # DISPUTED не течёт в пост-очередь
+    row = next(d for d in rows if d["deal_id"] == deal_id)
+    assert row["post_dispute_opened_at"] is not None
+
+    # После вердикта очередь пустеет (а DISPUTED-очередь по умолчанию свою сделку видит).
+    assert (
+        await api.post(
+            f"/admin/deals/{deal_id}/post-dispute/resolve?outcome=REJECTED", headers=_auth(mod)
+        )
+    ).status_code == 200
+    rows = (await api.get("/admin/deals?post_disputed=true", headers=_auth(mod))).json()
+    assert all(d["deal_id"] != deal_id for d in rows)
+    default_ids = [d["deal_id"] for d in (await api.get("/admin/deals", headers=_auth(mod))).json()]
+    assert deal_id2 in default_ids
+
+
 async def test_post_dispute_debit_floors_at_zero(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:

@@ -131,6 +131,23 @@ export function useRealtime(): void {
           pushStatus(dealId, 'DISPUTED');
           showToast('Открыт спор по сделке. С ним разберётся модератор.');
           break;
+        case 'deal:post_dispute_resolved':
+          // D-59: вердикт модератора по пост-спору (сделка остаётся COMPLETED). Деньги двигались
+          // только при FRAUD_CONFIRMED (возврат получателю, списание гиверу) → баланс и строка
+          // сделки должны обновиться live, не дожидаясь focus-перезагрузки списка.
+          void refreshPoints();
+          useDeals.getState().bumpList();
+          if (msg.role === 'receiver') {
+            showToast(
+              msg.outcome === 'FRAUD_CONFIRMED'
+                ? 'Спор решён в твою пользу — баллы возвращены.'
+                : 'Модератор рассмотрел спор: возврат не подтверждён.',
+            );
+          } else {
+            // Гиверу — нейтрально: реплики гивера на альфе нет by design (D-59, owner «2 - Б»).
+            showToast('Модератор рассмотрел спор по сделке.');
+          }
+          break;
         case 'deal:cancelled':
           // T4a/T4b/T5/cascade → the deal ended; reflect it + refresh held points
           pushStatus(dealId, 'CANCELLED');

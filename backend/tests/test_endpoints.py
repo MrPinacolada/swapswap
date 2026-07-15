@@ -31,6 +31,18 @@ async def test_categories_public(
     assert all(c["group_key"] in group_keys for c in cats)
 
 
+async def test_categories_d56_retired_keys_stay_retired(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """D-56: нижнее бельё и носки ретированы (миграции a1c9e7f2b8d4/b7e2d4a9c1f3), сид ключи не
+    удаляет — этот тест ловит регрессию, при которой рефактор сида молча вернёт «Бельё» в пикер."""
+    async with sm() as s, s.begin():
+        await seed_categories(s)
+    keys = {c["key"] for c in (await api.get("/categories")).json()["categories"]}
+    assert "UNDER_UNDERWEAR" not in keys and "UNDER_SOCKS" not in keys
+    assert "UNDER_TIGHTS" in keys  # колготки остаются (owner call, D-56)
+
+
 async def test_me_balance_transactions_authed(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:

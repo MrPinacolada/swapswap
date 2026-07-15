@@ -28,14 +28,18 @@ def client_ip(request: Request, settings: Settings) -> str:
     """Best-effort client IP for per-IP rate-limit keys. QS-M1 (B-65): behind the reverse proxy
     `request.client.host` is the proxy loopback → every per-IP bucket collapses into ONE (an abusive
     client throttles the whole userbase = self-DoS). When `trust_proxy_headers` is on (prod, with
-    `uvicorn --proxy-headers --forwarded-allow-ips=<proxy>`), read the FIRST X-Forwarded-For hop
-    (the original client). XFF is spoofable → trust it ONLY when explicitly enabled (never dev)."""
+    `uvicorn --proxy-headers`), read the LAST X-Forwarded-For hop — the one stamped by our own
+    edge proxy. The FIRST hop is client-controlled whenever the edge APPENDS to an inbound XFF
+    (nginx `$proxy_add_x_forwarded_for` default) — taking it would let anyone rotate fake IPs and
+    zero out every per-IP window (security-gate). With an overwrite-style edge (Traefik/Caddy
+    defaults) the header has one hop and both readings coincide. XFF is trusted ONLY when
+    explicitly enabled (never dev)."""
     if settings.trust_proxy_headers:
         xff = request.headers.get("x-forwarded-for")
         if xff:
-            first = xff.split(",", 1)[0].strip()
-            if first:
-                return first
+            last = xff.rsplit(",", 1)[-1].strip()
+            if last:
+                return last
     return request.client.host if request.client else "unknown"
 
 
