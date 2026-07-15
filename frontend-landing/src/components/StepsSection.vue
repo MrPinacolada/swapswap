@@ -127,7 +127,7 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
   white-space: nowrap;
 }
 .tag--give { background: color-mix(in srgb, var(--give) 15%, transparent); color: var(--give-deep); }
-.tag--take { background: var(--accent); color: var(--on-accent); }
+.tag--take { background: var(--accent); color: var(--surface); }
 .tag--skip { background: var(--surface-sunk); color: var(--muted); }
 
 .card__title { margin-bottom: 0.4rem; }

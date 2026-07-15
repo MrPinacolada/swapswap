@@ -129,6 +129,11 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
             </View>
 
             {error ? <Text style={styles.error}>{error}</Text> : null}
+            {stage === 'idle' ? (
+              <Text style={styles.hint}>
+                Чтобы вещь села точно: фото в полный рост, анфас, при хорошем свете.
+              </Text>
+            ) : null}
             <Button
               label={stage === 'done' ? 'Другое фото' : 'Примерить на себе'}
               onPress={() => void runWithPhoto()}
@@ -155,6 +160,7 @@ const styles = StyleSheet.create({
   title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.6, color: color.ink },
   heroWrap: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: color.surfaceSunk },
   hero: { width: '100%', aspectRatio: 3 / 4 },
+  hint: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
   heroEmpty: { backgroundColor: color.surfaceSunk },
   chip: {
     position: 'absolute',

@@ -17,7 +17,7 @@ const marquee = [
 
     <!-- eyebrow + giant wordmark + copy grouped as one vertically-centred block (no top/bottom split). -->
     <div class="hero__content">
-      <span class="eyebrow hero__eyebrow">Гардеробный своп · только одежда</span>
+      <span class="eyebrow hero__eyebrow">Как Тиндер только для одежды</span>
 
       <div class="mark" aria-label="swapswap">
         <span class="mark__w mark__w--a">SWAP</span>
@@ -28,7 +28,7 @@ const marquee = [
         <h1 class="hero__sub">Свайпни лишнее, <em>отдай даром</em></h1>
         <p class="lead hero__lead">
           Лишняя одежда годами пылится в шкафу. Здесь она за вечер находит того, кому нужна. Рядом,
-          в твоём районе. Москва, СПб, Казань.
+          в твоём районе.
         </p>
         <div class="hero__cta">
           <a href="#download" class="btn btn--primary">Скачать приложение</a>

@@ -108,6 +108,8 @@ class FashnTryOnProvider:
         timeout_sec: int,
         poll_interval_sec: float,
         no_train: bool,
+        generation_mode: str = "fast",
+        resolution: str = "1k",
     ) -> None:
         self._api_key = api_key
         self._endpoint = endpoint.rstrip("/")
@@ -115,10 +117,40 @@ class FashnTryOnProvider:
         self._timeout = timeout_sec
         self._poll = poll_interval_sec
         self._no_train = no_train
+        self._generation_mode = generation_mode
+        self._resolution = resolution
 
     @staticmethod
     def _data_url(data: bytes, mime: str) -> str:
         return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+    def _run_body(
+        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+    ) -> dict[str, object]:
+        """/v1/run request body. Try-On Max и v1.x различаются схемой inputs — держим обе, чтобы
+        откат был одним env-флипом TRYON_MODEL_ID."""
+        if self._model_id.startswith("tryon-max"):
+            # Max: product_image (не garment_image), категорию определяет сам. СТОИМОСТЬ зависит
+            # от режима: fast/1k = 1 кредит (паритет v1.6), balanced = 2, quality = 3 — режим
+            # двигает COGS примерки (экономика D-55), менять только с пересчётом пакетов.
+            return {
+                "model_name": self._model_id,
+                "inputs": {
+                    "model_image": self._data_url(model, model_mime),
+                    "product_image": self._data_url(garment, garment_mime),
+                    "generation_mode": self._generation_mode,
+                    "resolution": self._resolution,
+                    "num_images": 1,  # явный 1 — дефолт-дрейф провайдера не умножит счёт
+                },
+            }
+        return {
+            "model_name": self._model_id,
+            "inputs": {
+                "model_image": self._data_url(model, model_mime),
+                "garment_image": self._data_url(garment, garment_mime),
+                "category": category,
+            },
+        }
 
     def _headers(self) -> dict[str, str]:
         headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
@@ -130,14 +162,13 @@ class FashnTryOnProvider:
     async def run(
         self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
     ) -> bytes:
-        body = {
-            "model_name": self._model_id,
-            "inputs": {
-                "model_image": self._data_url(model, model_mime),
-                "garment_image": self._data_url(garment, garment_mime),
-                "category": category,
-            },
-        }
+        body = self._run_body(
+            garment=garment,
+            model=model,
+            category=category,
+            garment_mime=garment_mime,
+            model_mime=model_mime,
+        )
         # QS-M6: follow_redirects=False so the SSRF check on output_url can't be bypassed by a 3xx.
         # foreign_client routes through the KZ egress proxy when configured (D-37) — the SAME client
         # tunnels both the API call AND the dynamically-returned output-image fetch below.
@@ -235,6 +266,8 @@ def make_tryon_provider(settings: Settings) -> TryOnProvider:
                 timeout_sec=settings.tryon_timeout_sec,
                 poll_interval_sec=settings.tryon_poll_interval_sec,
                 no_train=settings.tryon_no_train,
+                generation_mode=settings.tryon_generation_mode,
+                resolution=settings.tryon_resolution,
             )
         _log.warning("tryon_provider=fashn but mis-configured → falling back to stub")
     return StubTryOnProvider()

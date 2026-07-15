@@ -148,7 +148,14 @@ class Settings(BaseSettings):
     tryon_provider: str = "disabled"  # "disabled" | "fashn"
     tryon_endpoint: str = "https://api.fashn.ai"  # base URL (or the KZ pass-through proxy)
     tryon_api_key: str = ""  # SECRET — env only, never committed
-    tryon_model_id: str = "tryon-v1.6"  # fashn model name
+    # Модель fashn. "tryon-max" (owner, 2026-07-15) — новее и заметно лучше сидит низ; откат =
+    # TRYON_MODEL_ID=tryon-v1.6 (старая схема тела запроса поддерживается в провайдере).
+    tryon_model_id: str = "tryon-max"
+    # Только для tryon-max. КРЕДИТЫ/вызов: fast/1k=1 (~6 ₽, паритет v1.6), balanced=2 (~12 ₽),
+    # quality=3. Owner выбрал balanced → COGS примерки ~12 ₽: прайс пакетов D-55 считался от 6 ₽,
+    # перед включением продаж пересчитать маржу (или вернуть fast).
+    tryon_generation_mode: str = "balanced"  # "fast" | "balanced" | "quality"
+    tryon_resolution: str = "1k"  # "1k" | "2k" | "4k" — тоже двигает кредиты, не трогать бездумно
     tryon_timeout_sec: int = 60  # run+poll budget; timeout → user-facing retry (no charge kept)
     tryon_no_train: bool = True  # foreign provider MUST NOT train on body photos
     tryon_max_per_user_per_day: int = 5  # cost-guard (~$0.075/successful call, D-37); Valkey daily

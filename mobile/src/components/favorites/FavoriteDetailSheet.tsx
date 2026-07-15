@@ -334,7 +334,7 @@ function TryOnRegion({
       </View>
       <View style={styles.tryonLabel}>
         <Text style={styles.tryonTitle}>Примерить на себе</Text>
-        <Text style={styles.tryonSub}>Посмотри, как вещь сядет на тебе</Text>
+        <Text style={styles.tryonSub}>Точнее всего — по фото в полный рост, анфас</Text>
       </View>
       <Ionicons name="chevron-forward" size={20} color={color.muted} />
     </Pressable>

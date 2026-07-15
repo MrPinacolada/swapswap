@@ -19,7 +19,7 @@ from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services.storage import MemoryStorageProvider
-from app.services.tryon import StubTryOnProvider, fashn_category
+from app.services.tryon import FashnTryOnProvider, StubTryOnProvider, fashn_category
 
 _GARMENT_KEY = "items/garment.jpg"
 
@@ -177,3 +177,41 @@ def test_fashn_category_maps_wardrobe_to_buckets() -> None:
     assert fashn_category("OUTERWEAR") == "tops"
     assert fashn_category("ACCESSORIES") == "auto"
     assert fashn_category(None) == "auto"  # unknown → let the model infer
+
+
+def _fashn(model_id: str) -> FashnTryOnProvider:
+    return FashnTryOnProvider(
+        api_key="k", endpoint="https://api.fashn.ai", model_id=model_id,
+        timeout_sec=60, poll_interval_sec=0.1, no_train=True,
+        generation_mode="balanced", resolution="1k",
+    )
+
+
+def test_run_body_tryon_max_schema() -> None:
+    """tryon-max: product_image + режим/резолюция, БЕЗ category; num_images прибит к 1
+    (дефолт-дрейф провайдера не должен умножать счёт)."""
+    body = _fashn("tryon-max")._run_body(
+        garment=b"G", model=b"M", category="bottoms",
+        garment_mime="image/jpeg", model_mime="image/jpeg",
+    )
+    inputs = body["inputs"]
+    assert body["model_name"] == "tryon-max"
+    assert isinstance(inputs, dict)
+    assert "product_image" in inputs and "garment_image" not in inputs
+    assert "category" not in inputs
+    assert inputs["generation_mode"] == "balanced"
+    assert inputs["resolution"] == "1k"
+    assert inputs["num_images"] == 1
+
+
+def test_run_body_v16_legacy_schema() -> None:
+    """Откат TRYON_MODEL_ID=tryon-v1.6 держит старую схему: garment_image + category."""
+    body = _fashn("tryon-v1.6")._run_body(
+        garment=b"G", model=b"M", category="bottoms",
+        garment_mime="image/jpeg", model_mime="image/jpeg",
+    )
+    inputs = body["inputs"]
+    assert isinstance(inputs, dict)
+    assert "garment_image" in inputs and "product_image" not in inputs
+    assert inputs["category"] == "bottoms"
+    assert "generation_mode" not in inputs
