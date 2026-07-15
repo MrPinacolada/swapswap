@@ -92,6 +92,9 @@ class FeedItemRead(BaseModel):
     # D-44 type-group of the item — the card uses it to gate the try-on icon to fit-relevant
     # groups (TOPS/BOTTOMS/DRESSES/OUTERWEAR/SWIMWEAR), hidden for FOOTWEAR/BAGS/ACCESSORIES (D-46).
     group_key: str | None = None
+    # PM-gate 2026-07-15: дескриптивный флаг «есть кадр, пригодный для примерки» (не оценка вещи,
+    # на модерацию не влияет). false → мягкий дисклеймер в шите try-on; None (легаси) → молчим.
+    tryon_photo_ok: bool | None = None
 
 
 class MissedItemRead(FeedItemRead):

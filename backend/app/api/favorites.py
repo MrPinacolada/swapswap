@@ -68,6 +68,7 @@ async def list_favorites(
                 approx_lat=approx_lat,
                 approx_lon=approx_lon,
                 approx_radius_m=approx_radius,
+                tryon_photo_ok=v.tryon_photo_ok,
             )
         )
     return out

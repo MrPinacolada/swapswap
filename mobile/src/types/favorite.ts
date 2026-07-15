@@ -18,4 +18,6 @@ export interface FavoriteItem {
   approx_lat: number | null;
   approx_lon: number | null;
   approx_radius_m: number | null;
+  /** «Есть кадр, пригодный для примерки»; false → мягкий дисклеймер у кнопки try-on. */
+  tryon_photo_ok: boolean | null;
 }

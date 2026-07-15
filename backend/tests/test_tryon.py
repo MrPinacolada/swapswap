@@ -215,3 +215,13 @@ def test_run_body_v16_legacy_schema() -> None:
     assert "garment_image" in inputs and "product_image" not in inputs
     assert inputs["category"] == "bottoms"
     assert "generation_mode" not in inputs
+
+
+def test_tryon_photo_ok_is_strict_bool_from_meta() -> None:
+    """PM-gate: наружу выходит только честный bool из меты; мусор/легаси → None (клиент молчит)."""
+    from app.services.item_service import tryon_photo_ok
+
+    assert tryon_photo_ok(Item(moderation_meta={"tryon_available": True})) is True
+    assert tryon_photo_ok(Item(moderation_meta={"tryon_available": False})) is False
+    assert tryon_photo_ok(Item(moderation_meta={"tryon_available": "yes"})) is None
+    assert tryon_photo_ok(Item(moderation_meta=None)) is None

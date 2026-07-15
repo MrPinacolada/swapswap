@@ -84,4 +84,6 @@ export interface FeedItem {
   category_name: string;
   /** D-44 type-group — the swipe card gates the try-on icon to fit-relevant groups (D-46). */
   group_key: string | null;
+  /** «Есть кадр, пригодный для примерки»; false → мягкий дисклеймер в шите try-on; null (легаси) → молчим. */
+  tryon_photo_ok: boolean | null;
 }

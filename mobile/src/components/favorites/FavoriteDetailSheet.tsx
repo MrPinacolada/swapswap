@@ -253,7 +253,12 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
 
               {/* Try-on (available items only — it supports the decision to claim) */}
               {available ? (
-                <TryOnRegion stage={stage} remaining={remaining} onPress={onTryOnPress} />
+                <TryOnRegion
+                  stage={stage}
+                  remaining={remaining}
+                  photoOk={item?.tryon_photo_ok ?? null}
+                  onPress={onTryOnPress}
+                />
               ) : null}
 
               {/* Primary actions */}
@@ -295,10 +300,13 @@ function statusNote(state: FavoriteItem['state']): string {
 function TryOnRegion({
   stage,
   remaining,
+  photoOk,
   onPress,
 }: {
   stage: Stage;
   remaining: number | null;
+  /** PM-gate: false → сабтайтл-дисклеймер (винит фото, не владельца); null (легаси) → молчим. */
+  photoOk: boolean | null;
   onPress: () => void;
 }) {
   if (stage === 'busy') {
@@ -334,7 +342,11 @@ function TryOnRegion({
       </View>
       <View style={styles.tryonLabel}>
         <Text style={styles.tryonTitle}>Примерить на себе</Text>
-        <Text style={styles.tryonSub}>Точнее всего — по фото в полный рост, анфас</Text>
+        <Text style={styles.tryonSub}>
+          {photoOk === false
+            ? 'Фото вещи не студийное — примерка может быть неточной'
+            : 'Точнее всего — по фото в полный рост, анфас'}
+        </Text>
       </View>
       <Ionicons name="chevron-forward" size={20} color={color.muted} />
     </Pressable>

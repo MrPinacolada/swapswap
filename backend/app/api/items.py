@@ -528,6 +528,7 @@ async def feed(
             distance_bucket=distance_bucket(user.district, item.district),
             category_name=category_name,
             group_key=group_key or None,
+            tryon_photo_ok=item_service.tryon_photo_ok(item),
         )
         for item, category_name, group_key in rows
     ]

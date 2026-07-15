@@ -18,7 +18,7 @@ from app.models.deal import Deal
 from app.models.enums import DealStatus, ItemCondition, ItemStatus
 from app.models.favorite import Favorite
 from app.models.item import Item
-from app.services import analytics
+from app.services import analytics, item_service
 
 _LIVE_DEAL = (
     DealStatus.REQUESTED,
@@ -44,6 +44,7 @@ class FavoriteItemView:
     lat: float | None
     lon: float | None
     state: str  # available | pending | reserved | gone | mine
+    tryon_photo_ok: bool | None  # PM-gate 2026-07-15: «есть кадр, пригодный для примерки»
 
 
 async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> int | None:
@@ -150,6 +151,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 lat=item.lat,
                 lon=item.lon,
                 state=state,
+                tryon_photo_ok=item_service.tryon_photo_ok(item),
             )
         )
     return views

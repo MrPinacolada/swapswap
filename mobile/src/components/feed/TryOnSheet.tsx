@@ -134,6 +134,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
                 Чтобы вещь села точно: фото в полный рост, анфас, при хорошем свете.
               </Text>
             ) : null}
+            {item?.tryon_photo_ok === false ? (
+              // PM-gate: винит ФОТО, не владельца; false-only (легаси-null молчит), кнопку не блокирует.
+              <Text style={styles.note}>Фото вещи не студийное — примерка может быть неточной.</Text>
+            ) : null}
             <Button
               label={stage === 'done' ? 'Другое фото' : 'Примерить на себе'}
               onPress={() => void runWithPhoto()}

@@ -18,7 +18,7 @@ from app.models.item import Item
 from app.models.user import User
 from app.schemas.item import FeedItemRead
 from app.schemas.user import ConsentIn, PublicProfileRead, TryOnConsentIn, UserRead, UserUpdate
-from app.services import account_service, auth_service, legal_service, rating_service
+from app.services import account_service, auth_service, item_service, legal_service, rating_service
 from app.services.auth_service import ConsentCapture
 from app.services.declension import decline_name
 from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
@@ -154,6 +154,7 @@ async def public_user_items(
             distance_bucket=distance_bucket(viewer.district, item.district),
             category_name=category_name,
             group_key=group_key or None,
+            tryon_photo_ok=item_service.tryon_photo_ok(item),
         )
         for item, category_name, group_key in rows
     ]

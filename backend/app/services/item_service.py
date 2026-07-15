@@ -182,3 +182,12 @@ async def resubmit_item(
     _stamp_pending(item)
     await session.flush()
     return item
+
+
+def tryon_photo_ok(item: Item) -> bool | None:
+    """Дескриптивный флаг «есть кадр, пригодный для виртуальной примерки» (PM-gate 2026-07-15,
+    амендмент D-53 §6 промпта). Источник — moderation_meta.tryon_available (B-05); None (нет
+    вердикта / легаси-вещь) трактуется клиентом как «не показывать предупреждение» — старые вещи
+    не стигматизируем. Строгий bool-чек: мусор из меты наружу не выходит."""
+    raw = (item.moderation_meta or {}).get("tryon_available")
+    return raw if isinstance(raw, bool) else None
