@@ -1,0 +1,55 @@
+# GeoDNS для swapswap.ru — авторитативный DNS с гео-разводкой (D-64, 2026-07-16).
+# Портировано из koych.me (проверено в проде там с 2026-06).
+#
+# Зачем: юзеры в РФ сидят с включённым VPN, их трафик выходит из-за рубежа и до
+# Timeweb-Москвы доезжает нестабильно (ТСПУ/анти-DDoS душат диапазоны VPN-провайдеров;
+# «чистые» зарубежные IP при этом проходят — проверено US-фетчером). Решение:
+# не-РФ резолверы получают A-запись relay-VDS (Алматы, nginx L4 passthrough на ориджин),
+# РФ-резолверы — ориджин напрямую (ноль добавленной латентности без VPN).
+#
+# DNS-запросы фильтрация не трогает — CoreDNS живёт прямо на ориджин-сервере как
+# отдельный Coolify-ресурс:
+#   Build Pack: Docker Compose, Compose Location: /config/geodns/docker-compose.yml,
+#   Preserve Repository During Deployment: ON (иначе bind-mount'ы Corefile/зон пустые).
+#
+# geoip-db: init-контейнер качает свежую страновую базу DB-IP Lite (CC-BY, без
+# регистрации) в shared volume перед стартом coredns. Redeploy раз в квартал.
+#
+# Порты публикуются на КОНКРЕТНЫЙ IP ориджина (не 0.0.0.0) — обходит конфликт с
+# systemd-resolved (127.0.0.53:53) на Ubuntu-хосте.
+
+services:
+  geoip-db:
+    image: alpine:3.20
+    restart: 'no'
+    command: >
+      sh -c "wget -qO- https://download.db-ip.com/free/dbip-country-lite-$$(date +%Y-%m).mmdb.gz
+      | gunzip > /data/country.mmdb && ls -la /data/"
+    volumes:
+      - geoip_data:/data
+
+  coredns:
+    image: coredns/coredns:1.12.1
+    restart: unless-stopped
+    depends_on:
+      geoip-db:
+        condition: service_completed_successfully
+    command: ['-conf', '/etc/coredns/Corefile']
+    volumes:
+      # Пути от КОРНЯ репо: Coolify резолвит относительные bind-mount'ы от Base
+      # Directory (/), а не от расположения compose-файла (грабля koych 2026-06-12 —
+      # иначе вместо файла монтируется пустая директория и coredns падает
+      # «Corefile: is a directory»).
+      - ./config/geodns/Corefile:/etc/coredns/Corefile:ro
+      - ./config/geodns/zones:/zones:ro
+      - geoip_data:/data:ro
+    ports:
+      - '104.171.134.81:53:53/udp'
+      - '104.171.134.81:53:53/tcp'
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+volumes:
+  geoip_data:

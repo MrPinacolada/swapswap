@@ -1,0 +1,38 @@
+; swapswap.ru — зона по умолчанию (не-RU резолверы, т.е. и VPN-юзеры из РФ):
+; сайт и API указывают на relay-VDS Алматы (nginx L4 passthrough на ориджин,
+; TLS сквозной). D-64, 2026-07-16.
+; 176.12.76.71 — наш KZ-VDS (egress-proxy бокс, IP подтверждён owner'ом 2026-07-16).
+; Не-гео записи (MX/TXT) ОБЯЗАНЫ быть идентичны swapswap.ru.ru.zone.
+$ORIGIN swapswap.ru.
+$TTL 3600
+
+@       IN SOA  ns1.swapswap.ru. hostmaster.swapswap.ru. (
+                2026071601 ; serial — инкрементируй при каждом изменении зоны
+                7200       ; refresh
+                3600       ; retry
+                1209600    ; expire
+                600 )      ; minimum / negative TTL
+
+@       IN NS   ns1.swapswap.ru.
+@       IN NS   ns2.swapswap.ru.
+ns1     IN A    104.171.134.81
+ns2     IN A    104.171.134.81
+
+; --- гео-вариативные записи (не-RU → relay-VDS Алматы) ---
+@     300 IN A    176.12.76.71
+www   300 IN A    176.12.76.71
+api   300 IN A    176.12.76.71
+admin 300 IN A    176.12.76.71
+
+; --- общие записи (идентичны в обеих зонах) ---
+; Почта — форвардинг ImprovMX (снято с reg.ru 1:1).
+@       IN MX 10 mx1.improvmx.com.
+@       IN MX 20 mx2.improvmx.com.
+@       IN TXT  "v=spf1 include:spf.improvmx.com ~all"
+
+; Фаза 2 (если фото у VPN-юзеров не грузятся напрямую): кастомный домен бакета
+; в панели Timeweb + раскомментировать в ОБЕИХ зонах (+ backend S3_PUBLIC_URL_BASE).
+; Здесь img тоже CNAME на S3 напрямую — S3 из-за рубежа доступен (проверено);
+; если у VPN-диапазонов он всё же режется → сменить на "img 300 IN A 176.12.76.71"
+; и включить SNI-map в nginx-stream.conf релея.
+; img     IN CNAME s3.twcstorage.ru.

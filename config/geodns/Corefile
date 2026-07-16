@@ -1,0 +1,25 @@
+# CoreDNS — гео-разводка swapswap.ru (D-64, 2026-07-16; паттерн koych.me).
+# Первый блок ловит запросы из RU (по стране IP резолвера) → зона с ориджином.
+# Остальные проваливаются во второй блок → зона с relay-VDS (Алматы).
+# Авторитативный-only: рекурсию не делаем, чужие зоны → REFUSED.
+
+swapswap.ru {
+    # edns-subnet: если резолвер прислал подсеть клиента (ECS) — гео считается
+    # по ней (точнее), иначе по IP самого резолвера.
+    geoip /data/country.mmdb {
+        edns-subnet
+    }
+    metadata
+    view ru {
+        expr metadata('geoip/country/code') == 'RU'
+    }
+    file /zones/swapswap.ru.ru.zone
+    log
+    errors
+}
+
+swapswap.ru {
+    file /zones/swapswap.ru.zone
+    log
+    errors
+}
