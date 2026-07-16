@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
@@ -29,10 +29,13 @@ interface Props {
   photoIndex?: number;
   /** True for the top card — gates the one-time tap hint. */
   active?: boolean;
+  /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. Ряд чипов
+      плавает по высоте (дефекты/заметка сдвигают), поэтому меряем onLayout'ами, не константой. */
+  onOwnerFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
 }
 
 /** Big photo-dominant card for the swipe deck. Info sits on a dark bar at the bottom. */
-export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
+export function SwipeCard({ item, photoIndex = 0, active = false, onOwnerFrame }: Props) {
   const count = item.photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
   const photo = item.photos[idx];
@@ -53,6 +56,22 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
     }
   }, [active, count, hint]);
   const hintStyle = useAnimatedStyle(() => ({ opacity: hint.value }));
+
+  // Владелица-чип: складываем три onLayout'а (info → row → chip) в фрейм относительно карточки.
+  // info — прямой ребёнок card, row — прямой ребёнок info, чип — первый в row.
+  const infoY = useRef(0);
+  const rowXY = useRef({ x: 0, y: 0 });
+  const chipFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
+  const reportOwnerFrame = useCallback(() => {
+    const c = chipFrame.current;
+    if (!onOwnerFrame || c.w === 0) return;
+    onOwnerFrame({
+      x: rowXY.current.x + c.x,
+      y: infoY.current + rowXY.current.y + c.y,
+      w: c.w,
+      h: c.h,
+    });
+  }, [onOwnerFrame]);
 
   return (
     <View style={styles.card}>
@@ -75,32 +94,52 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
       <View style={styles.pointsPill} pointerEvents="none">
         <Text style={styles.pointsText}>{pointsLabel(item.price_points)}</Text>
       </View>
-      {/* Play-P0 (UGC): владелица → её публичный профиль (жалоба/блок там). Visual only — тап
-          ловит жест деки (нижне-правая зона), как у try-on: не дерётся с паном/фото-нав.
-          Скрытые профили (#41) приходят без owner_* — пилюли нет. Низ-право + светлый стиль
-          существующих чипов (owner-правка дизайна 2026-07-16). */}
-      {item.owner_name && item.owner_id ? (
-        <View style={styles.ownerPill} pointerEvents="none">
-          {item.owner_avatar_url ? (
-            <Img uri={item.owner_avatar_url} style={styles.ownerAvatar} />
-          ) : (
-            <View style={[styles.ownerAvatar, styles.ownerAvatarEmpty]}>
-              <Text style={styles.ownerInitial}>{item.owner_name.slice(0, 1).toUpperCase()}</Text>
-            </View>
-          )}
-          <Text style={styles.ownerName} numberOfLines={1}>
-            {item.owner_name}
-          </Text>
-        </View>
-      ) : null}
       {/* D-46: try-on affordance on fit-relevant groups. Visual only — the tap is caught by the
           deck's tap gesture (top-right hit-zone), so it never fights the swipe / photo-nav. */}
       {canTryOnGroup(item.group_key) ? <TryOnBadge /> : null}
-      <View style={styles.info}>
+      <View
+        style={styles.info}
+        onLayout={(e) => {
+          infoY.current = e.nativeEvent.layout.y;
+          reportOwnerFrame();
+        }}
+      >
         <Text style={styles.title} numberOfLines={1}>
           {item.title}
         </Text>
-        <View style={styles.row}>
+        <View
+          style={styles.row}
+          onLayout={(e) => {
+            rowXY.current = { x: e.nativeEvent.layout.x, y: e.nativeEvent.layout.y };
+            reportOwnerFrame();
+          }}
+        >
+          {/* Play-P0 (UGC): владелица → её публичный профиль (жалоба/блок там). Первый чип общего
+              ряда (owner-правка 2026-07-16, 3-я итерация). Visual only — тап ловит жест деки по
+              фрейму из onLayout. Скрытые профили (#41) приходят без owner_* — чипа нет. */}
+          {item.owner_name && item.owner_id ? (
+            <View
+              style={styles.ownerChip}
+              onLayout={(e) => {
+                const { x, y, width: w, height: h } = e.nativeEvent.layout;
+                chipFrame.current = { x, y, w, h };
+                reportOwnerFrame();
+              }}
+            >
+              {item.owner_avatar_url ? (
+                <Img uri={item.owner_avatar_url} style={styles.ownerAvatar} />
+              ) : (
+                <View style={[styles.ownerAvatar, styles.ownerAvatarEmpty]}>
+                  <Text style={styles.ownerInitial}>
+                    {item.owner_name.slice(0, 1).toUpperCase()}
+                  </Text>
+                </View>
+              )}
+              <Text style={styles.ownerName} numberOfLines={1}>
+                {item.owner_name}
+              </Text>
+            </View>
+          ) : null}
           {item.size ? (
             <View style={styles.chip}>
               <Text style={styles.chipText}>{sizeBadge(item.size)}</Text>
@@ -173,45 +212,35 @@ const styles = StyleSheet.create({
     zIndex: 3,
   },
   pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
-  // Владелица: низ-право, фикс-координаты от нижней кромки (тап-зона деки детерминирована).
-  // Стиль — светлый полупрозрачный, как у чипов размера/состояния (единый язык карточки);
-  // аватар с тонкой белой обводкой держит форму на любом фото.
-  ownerPill: {
-    position: 'absolute',
-    right: 14,
-    bottom: 46,
+  // Владелица: первый чип в общем ряду, та же высота 28px, но НЕ тот же материал — сплошной белый
+  // с тёмным текстом (owner-правка 2026-07-16: полупрозрачный сливался с чипами категорий).
+  // Непрозрачность отделяет «человека-ссылку» от translucent-фактов о вещи; контраст ink/white ≫ AA.
+  ownerChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    backgroundColor: 'rgba(255,255,255,0.22)',
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.94)',
     borderRadius: radius.pill,
     paddingVertical: 4,
     paddingLeft: 4,
     paddingRight: 12,
-    maxWidth: 170,
-    zIndex: 3,
+    maxWidth: 150,
+    flexShrink: 1,
   },
   ownerAvatar: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.65)',
+    borderColor: 'rgba(39,33,40,0.12)',
   },
   ownerAvatarEmpty: {
     backgroundColor: color.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  ownerInitial: { color: color.white, fontSize: 12, fontFamily: font.bold },
-  ownerName: {
-    color: color.white,
-    fontSize: 13,
-    fontFamily: font.semibold,
-    textShadowColor: 'rgba(0,0,0,0.45)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
-  },
+  ownerInitial: { color: color.white, fontSize: 11, fontFamily: font.bold },
+  ownerName: { color: color.ink, fontSize: 13, fontFamily: font.semibold, flexShrink: 1 },
   // D-46 try-on affordance now lives in the animated <TryOnBadge /> (premium sparkle shimmer).
   info: {
     position: 'absolute',

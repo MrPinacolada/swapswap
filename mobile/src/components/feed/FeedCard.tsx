@@ -1,6 +1,5 @@
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel, sizeBadge } from '../../lib/itemText';
 import { color, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -17,15 +16,14 @@ export function FeedCard({ item, onPress }: { item: FeedItem; onPress?: () => vo
       accessibilityRole="button"
       accessibilityLabel={item.title}
     >
+      {/* Без пилюли баллов (owner, 2026-07-16): в профиле смотрят «что отдаёт человек», решение
+          «беру» с ценой живёт в ленте — здесь цена только шумела поверх фото. */}
       <View style={styles.photoWrap}>
         {item.photos[0] ? (
           <Image source={{ uri: item.photos[0] }} style={styles.photo} />
         ) : (
           <View style={[styles.photo, styles.photoEmpty]} />
         )}
-        <View style={styles.pointsPill}>
-          <Text style={styles.pointsText}>{pointsLabel(item.price_points)}</Text>
-        </View>
       </View>
       <View style={styles.meta}>
         <Text style={styles.title} numberOfLines={2}>
@@ -66,17 +64,6 @@ const styles = StyleSheet.create({
   photoWrap: { position: 'relative' },
   photo: { width: '100%', aspectRatio: 4 / 3 },
   photoEmpty: { backgroundColor: color.surfaceSunk },
-  pointsPill: {
-    position: 'absolute',
-    top: 12,
-    left: 12,
-    // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA).
-    backgroundColor: color.primaryDeep,
-    borderRadius: radius.pill,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-  },
-  pointsText: { color: color.white, fontWeight: '700', fontSize: 13 },
   meta: { padding: 14, gap: 8 },
   // Reserve 2 lines so a 1-line and a 2-line title leave the chips at the same y (row alignment).
   title: { color: color.ink, fontWeight: '600', fontSize: 16, lineHeight: 21, minHeight: 42 },
