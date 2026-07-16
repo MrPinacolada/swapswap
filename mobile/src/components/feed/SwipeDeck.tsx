@@ -40,12 +40,19 @@ interface Props {
   onGive?: () => void;
   /** D-46: open try-on for a card's item (top-right corner tap on fit-groups). */
   onTryOn?: (item: FeedItem) => void;
+  /** Play-P0: тап по пилюле владелицы (лево, под баллами) → её публичный профиль. */
+  onOwnerPress?: (item: FeedItem) => void;
 }
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
 const TRYON_HIT_H = 62; // top strip height of the try-on tap-zone (D-46)
 const TRYON_HIT_W = 148; // wide enough to cover the labelled «Примерить» pill in the top-right
+// Play-P0: зона пилюли владелицы (низ-право, bottom:46 в SwipeCard, высота ~32 + люфт) —
+// четвёртая тап-зона. Отступы от НИЗА карточки (высота приходит из onLayout).
+const OWNER_HIT_FROM_BOTTOM = 112; // верх зоны: bottom 46 + пилюля ~32 + люфт
+const OWNER_HIT_BOTTOM_PAD = 20; // низ зоны: чуть выше кромки (там стрэддлят кнопки ✕/✓)
+const OWNER_HIT_W = 190;
 
 interface CardHandle {
   fling: (dir: Direction) => void;
@@ -72,8 +79,10 @@ const Card = forwardRef<
     returning?: Direction | null;
     /** D-46: open try-on for this item (tap the card's top-right corner). Fit-groups only. */
     onTryOn?: (item: FeedItem) => void;
+    /** Play-P0: открыть публичный профиль владелицы (тап по пилюле слева-сверху). */
+    onOwnerPress?: (item: FeedItem) => void;
   }
->(function Card({ item, active, onSwiped, dragProgress, returning, onTryOn }, ref) {
+>(function Card({ item, active, onSwiped, dragProgress, returning, onTryOn, onOwnerPress }, ref) {
     const { width } = useWindowDimensions();
     const offX = width * 1.4; // how far off-screen a committed card flies
     const threshold = width * 0.25;
@@ -81,6 +90,7 @@ const Card = forwardRef<
     const tx = useSharedValue(returning ? (returning === 'take' ? offX : -offX) : 0);
     const ty = useSharedValue(0);
     const cardW = useSharedValue(width);
+    const cardH = useSharedValue(0); // для нижне-правой тап-зоны владелицы (Play-P0)
     const crossed = useSharedValue(false); // #1 detent hysteresis: are we currently past the line?
     const [photoIndex, setPhotoIndex] = useState(0);
     const photoCount = item.photos.length;
@@ -100,6 +110,9 @@ const Card = forwardRef<
     // corner (handled in the tap gesture below) and opens the sheet over the deck.
     const canTryOn = canTryOnGroup(item.group_key);
     const openTryOn = useCallback(() => onTryOn?.(item), [onTryOn, item]);
+    // Play-P0: пилюля владелицы (лево, под баллами) — четвёртая тап-зона того же жеста.
+    const hasOwner = item.owner_id != null && !!item.owner_name && !!onOwnerPress;
+    const openOwner = useCallback(() => onOwnerPress?.(item), [onOwnerPress, item]);
 
     // Button path (✕/✓): set from JS, commit when the fling finishes.
     const fling = useCallback(
@@ -173,12 +186,24 @@ const Card = forwardRef<
     // it never fights the pan or the photo-nav (per the ux gate). Race(pan, tap): a drag activates
     // pan, a stationary tap activates tap — they never both win.
     const tap = Gesture.Tap()
-      .enabled(active && (photoCount > 1 || canTryOn))
+      .enabled(active && (photoCount > 1 || canTryOn || hasOwner))
       .maxDuration(250)
       .onEnd((e, success) => {
         if (!success) return;
         if (canTryOn && e.y < TRYON_HIT_H && e.x > cardW.value - TRYON_HIT_W) {
           runOnJS(openTryOn)();
+          return;
+        }
+        // Play-P0: пилюля владелицы (низ-право) → публичный профиль. Зона от низа карточки
+        // (фикс-координаты пилюли); проверяется ДО фото-нав, чтобы тап не листал фото.
+        if (
+          hasOwner &&
+          cardH.value > 0 &&
+          e.y >= cardH.value - OWNER_HIT_FROM_BOTTOM &&
+          e.y <= cardH.value - OWNER_HIT_BOTTOM_PAD &&
+          e.x > cardW.value - OWNER_HIT_W
+        ) {
+          runOnJS(openOwner)();
           return;
         }
         if (photoCount > 1) runOnJS(stepPhoto)(e.x < cardW.value / 2 ? -1 : 1);
@@ -219,6 +244,7 @@ const Card = forwardRef<
           pointerEvents={active ? 'auto' : 'none'}
           onLayout={(e) => {
             cardW.value = e.nativeEvent.layout.width;
+            cardH.value = e.nativeEvent.layout.height;
           }}
         >
           <SwipeCard item={item} photoIndex={photoIndex} active={active} />
@@ -239,7 +265,15 @@ const Card = forwardRef<
 );
 
 /** Tinder-style deck: active card on top, next card statically behind (same component, id-keyed). */
-export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore, onGive, onTryOn }: Props) {
+export function SwipeDeck({
+  items,
+  onSwipe,
+  onUndo,
+  onNeedMore,
+  onGive,
+  onTryOn,
+  onOwnerPress,
+}: Props) {
   const [cursor, setCursor] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [returning, setReturning] = useState<Direction | null>(null); // #3: a card mid-undo-return
@@ -351,6 +385,7 @@ export function SwipeDeck({ items, onSwipe, onUndo, onNeedMore, onGive, onTryOn 
             dragProgress={dragProgress}
             returning={returning}
             onTryOn={onTryOn}
+            onOwnerPress={onOwnerPress}
           />
         </View>
       </View>

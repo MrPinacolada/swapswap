@@ -1,19 +1,34 @@
 <script setup lang="ts">
+import { useRoute } from 'vue-router'
 import BrandMark from './BrandMark.vue'
+
+const route = useRoute()
+
+// Section anchors live on the home page only; router-links with a hash work from
+// any route (scrollBehavior handles the offset + smooth scroll on arrival).
+function onBrandClick(e: MouseEvent) {
+  if (route.path !== '/') return // normal navigation home
+  // Already home: same-route navigation is a no-op, so glide to top ourselves.
+  e.preventDefault()
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' })
+}
 </script>
 
 <template>
   <header class="hdr">
     <div class="container hdr__row">
-      <a href="#top" class="hdr__brand" aria-label="SWAP, на главную">
+      <RouterLink to="/" class="hdr__brand" aria-label="SWAP, на главную" @click="onBrandClick">
         <BrandMark />
-      </a>
+      </RouterLink>
       <nav class="hdr__nav" aria-label="Основная навигация">
-        <a href="#how">Как это работает</a>
-        <a href="#points">Баллы</a>
-        <a href="#faq">Вопросы</a>
+        <RouterLink :to="{ path: '/', hash: '#how' }">Как это работает</RouterLink>
+        <RouterLink :to="{ path: '/', hash: '#points' }">Баллы</RouterLink>
+        <RouterLink :to="{ path: '/', hash: '#faq' }">Вопросы</RouterLink>
       </nav>
-      <a href="#download" class="btn btn--primary hdr__cta">Скачать</a>
+      <RouterLink :to="{ path: '/', hash: '#download' }" class="btn btn--primary hdr__cta">
+        Скачать
+      </RouterLink>
     </div>
   </header>
 </template>

@@ -219,6 +219,29 @@ LIVE_DEAL_STATUSES = (
 )
 
 
+class UserReportReason(enum.StrEnum):
+    """D-63 (Play UGC): why a user is being reported. Fixed enum (not free text) so the CRM
+    queue is triageable and the mobile picker mirrors it 1:1. OTHER requires a note (422
+    note_required otherwise) — an unexplained «другое» is unactionable for a moderator."""
+
+    HARASSMENT = "HARASSMENT"
+    SCAM_NO_SHOW = "SCAM_NO_SHOW"
+    INAPPROPRIATE_PROFILE = "INAPPROPRIATE_PROFILE"
+    SPAM = "SPAM"
+    FAKE_ACCOUNT = "FAKE_ACCOUNT"
+    OTHER = "OTHER"
+
+
+class UserReportResolution(enum.StrEnum):
+    """D-63: the moderator's verdict on a user report. BANNED reuses the D-22 temp-ban
+    mechanic (User.banned_until = now + fraud_ban_days) — no new flag. One-shot: a
+    resolved report can't be re-resolved (409 already_resolved)."""
+
+    DISMISSED = "DISMISSED"
+    WARNED = "WARNED"
+    BANNED = "BANNED"
+
+
 class EventStatus(enum.StrEnum):
     """Admin-published offline-swap announcement lifecycle (D-49). No user-generated events.
 

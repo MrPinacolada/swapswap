@@ -34,7 +34,7 @@ from app.models.enums import (
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
-from app.services import analytics, chat_service, rating_service
+from app.services import analytics, chat_service, rating_service, user_block_service
 from app.services.points_service import (
     InsufficientPoints,
     apply_ledger_entry,
@@ -134,6 +134,11 @@ async def request(
     async with atomic(sm) as session:
         item = await session.get(Item, item_id, with_for_update=True)
         if item is None:
+            raise AppError("not_found", "Вещь не найдена.", 404)
+        # D-63: a blocked pair (either direction) sees the same 404 as a nonexistent item —
+        # anti-enum, defense-in-depth to the feed exclusion (a stale card / direct id can't
+        # reopen contact). Checked before the status branch so no richer error leaks.
+        if await user_block_service.pair_blocked(session, user_id, item.owner_id):
             raise AppError("not_found", "Вещь не найдена.", 404)
         if item.status != ItemStatus.ACTIVE or item.price_points is None:
             raise AppError("item_not_available", "Вещь уже недоступна — кто-то опередил.", 409)

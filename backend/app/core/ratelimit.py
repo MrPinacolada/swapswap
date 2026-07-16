@@ -178,3 +178,35 @@ async def enforce_report_quota(redis: Redis, settings: Settings, *, user_id: int
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
     await pipe.execute()
+
+
+# --- User-report cost-guard (D-63, Play UGC) -------------------------------------------------
+# A user report lands in the human CRM queue (no paid fanout), so the cap is about queue
+# flooding/brigading, not spend. Same per-user UTC-day-bucket pattern as the item-report quota;
+# the 24h per-pair dedup (SET NX, keyed in the endpoint) handles repeats on ONE target.
+
+
+class UserReportQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="report_quota_exceeded",
+            message="На сегодня жалоб достаточно. Продолжишь завтра.",
+            status_code=429,
+        )
+
+
+def _user_report_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"user-report:quota:{user_id}:{day}"
+
+
+async def enforce_user_report_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """Check-and-count one USER report against today's budget (counted only when admitted)."""
+    key = _user_report_quota_key(user_id)
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.report_user_max_per_day:
+        raise UserReportQuotaExceeded()
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()

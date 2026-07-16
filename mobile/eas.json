@@ -27,6 +27,12 @@
     "production": {
       "autoIncrement": true,
       "channel": "production",
+      "credentialsSource": "local",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api.swapswap.ru",
+        "EXPO_PUBLIC_YANDEX_MAPKIT_KEY": "fd5721f9-2a4c-4319-97e1-22b95fe6a59a",
+        "GRADLE_OPTS": "-Dorg.gradle.jvmargs=\"-Xmx4g -XX:MaxMetaspaceSize=1g\""
+      },
       "android": {
         "buildType": "app-bundle"
       }

@@ -47,6 +47,7 @@ from app.services import (
     item_service,
     push_service,
     swipe_service,
+    user_block_service,
 )
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
@@ -428,11 +429,15 @@ async def feed(
     # Hide left-swiped items (permanent skip). Non-ACTIVE items (PENDING_ACCEPTANCE /
     # RESERVED) are excluded by the status filter; favorites stay visible by design (D-18).
     skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
+    # D-63: a block in EITHER direction hides the pair's items from each other — symmetric and
+    # silent (who blocked whom never surfaces). Applies to every feed query (ranked + explore).
+    blocked = user_block_service.pair_blocked_clause(user.id, Item.owner_id)
     base_where = [
         Item.status == ItemStatus.ACTIVE,
         Item.owner_id != user.id,
         Item.district.in_(districts),
         ~skipped,
+        ~blocked,
         # QS-H2: exclude already-shown page-1 explore ids (see above).
         *([Item.id.notin_(shown_explore_ids)] if shown_explore_ids else []),
         # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
@@ -535,6 +540,17 @@ async def feed(
             props={"feed_mode": "kids" if groups == ["KIDS"] else "all"},
         )
         await session.commit()
+    # Play-P0 (UGC): владелица карточки — батч-запросом (не меняем форму кортежей ranked/explore).
+    # public_hidden (#41 opt-out) → поля None, пилюли на карточке нет.
+    owners: dict[int, tuple[str | None, str | None]] = {}
+    if rows:
+        owner_rows = await session.execute(
+            select(User.id, User.name, User.avatar_url).where(
+                User.id.in_({item.owner_id for item, _n, _g in rows}),
+                User.public_hidden.is_(False),
+            )
+        )
+        owners = {uid: (name, avatar) for uid, name, avatar in owner_rows}
     return [
         FeedItemRead(
             id=item.id,
@@ -550,6 +566,13 @@ async def feed(
             category_name=category_name,
             group_key=group_key or None,
             tryon_photo_ok=item_service.tryon_photo_ok(item),
+            owner_id=item.owner_id if item.owner_id in owners else None,
+            owner_name=owners.get(item.owner_id, (None, None))[0],
+            owner_avatar_url=(
+                storage.url(avatar_key)
+                if (avatar_key := owners.get(item.owner_id, (None, None))[1])
+                else None
+            ),
         )
         for item, category_name, group_key in rows
     ]

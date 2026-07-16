@@ -1,5 +1,6 @@
 """User self endpoints: read profile + partial profile update (district / name / bio, B-04) +
-avatar upload/delete (B-04) + post-login 152-ФЗ consent (B-08) + delete account."""
+avatar upload/delete (B-04) + post-login 152-ФЗ consent (B-08) + delete account +
+block / report a user (D-63, Play UGC)."""
 
 from __future__ import annotations
 
@@ -9,16 +10,32 @@ from typing import Annotated
 from fastapi import APIRouter, File, Response, UploadFile
 from sqlalchemy import func, select
 
-from app.api.deps import CurrentUser, SessionDep, SessionmakerDep, StorageDep
+from app.api.deps import ActiveUser, CurrentUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.ratelimit import UserReportQuotaExceeded, enforce_user_report_quota
 from app.models.category import Category
 from app.models.enums import ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.schemas.item import FeedItemRead
-from app.schemas.user import ConsentIn, PublicProfileRead, TryOnConsentIn, UserRead, UserUpdate
-from app.services import account_service, auth_service, item_service, legal_service, rating_service
+from app.schemas.user import (
+    BlockedUserRead,
+    ConsentIn,
+    PublicProfileRead,
+    TryOnConsentIn,
+    UserRead,
+    UserReportIn,
+    UserUpdate,
+)
+from app.services import (
+    account_service,
+    auth_service,
+    item_service,
+    legal_service,
+    rating_service,
+    user_block_service,
+)
 from app.services.auth_service import ConsentCapture
 from app.services.declension import decline_name
 from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
@@ -91,9 +108,14 @@ async def public_profile(
 ) -> PublicProfileRead:
     """#41: another participant's public profile. A hidden (opt-out) or non-existent id returns the
     SAME 404 body, so ids can't be enumerated to confirm a profile exists (anti-enumeration, like
-    get_item). Strict whitelist (PublicProfileRead) — phone/bio/geo/consent never cross the wire."""
+    get_item). Strict whitelist (PublicProfileRead) — phone/bio/geo/consent never cross the wire.
+    D-63: a block in EITHER direction lands in the same 404 branch — «кто кого» never leaks."""
     target = await session.get(User, user_id)
-    if target is None or target.public_hidden:
+    if (
+        target is None
+        or target.public_hidden
+        or await user_block_service.pair_blocked(session, viewer.id, user_id)
+    ):
         raise AppError("not_found", "Профиль не найден.", 404)
     deleted = target.deleted_at is not None
     deal_count = await rating_service.count_completed_deals(session, user_id=user_id)
@@ -126,9 +148,14 @@ async def public_user_items(
     """#41: a user's ACTIVE items for their public profile — offset-paginated catalogue browsing
     (rule 13), NOT the cursor swipe feed. No geo filter (the viewer opened this person on purpose,
     D-13). Reuses the public-safe FeedItemRead shape (no rejected_reason/moderation_meta). A hidden
-    profile 404s here too, so the opt-out can't be bypassed by hitting the items list directly."""
+    profile 404s here too, so the opt-out can't be bypassed by hitting the items list directly.
+    D-63: same for a blocked pair (either direction) — otherwise the feed exclusion is moot."""
     target = await session.get(User, user_id)
-    if target is None or target.public_hidden:
+    if (
+        target is None
+        or target.public_hidden
+        or await user_block_service.pair_blocked(session, viewer.id, user_id)
+    ):
         raise AppError("not_found", "Профиль не найден.", 404)
     limit = min(max(limit, 1), 50)
     offset = max(page - 1, 0) * limit
@@ -158,6 +185,71 @@ async def public_user_items(
         )
         for item, category_name, group_key in rows
     ]
+
+
+# ---- Block + report a user (D-63, Play UGC compliance) --------------------------------------
+
+
+@router.get("/users/me/blocked", response_model=list[BlockedUserRead])
+async def my_blocked(
+    user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> list[BlockedUserRead]:
+    """D-63: MY block list (outgoing direction only — who blocked ME is never disclosed).
+    Feeds the settings screen «Заблокированные»; avatar presigned here."""
+    rows = await user_block_service.list_blocked(session, blocker_id=user.id)
+    return [
+        BlockedUserRead(
+            id=uid, name=name, avatar_url=storage.url(avatar) if avatar else None
+        )
+        for uid, name, avatar in rows
+    ]
+
+
+@router.post("/users/{user_id}/block", status_code=204, response_class=Response)
+async def block_user(user_id: int, user: CurrentUser, session: SessionDep) -> Response:
+    """D-63: block a user. Idempotent (re-block = 204, ON CONFLICT DO NOTHING); 404 only for a
+    truly-nonexistent id (hidden/deleted targets stay blockable); self → 422. Enforcement is
+    symmetric but silent — live deals + chat deliberately survive (BA FR-1.3/1.5)."""
+    await user_block_service.block(session, blocker_id=user.id, target_id=user_id)
+    return Response(status_code=204)
+
+
+@router.delete("/users/{user_id}/block", status_code=204, response_class=Response)
+async def unblock_user(user_id: int, user: CurrentUser, session: SessionDep) -> Response:
+    """D-63: remove MY block. Idempotent — no existing block is still 204 (nothing to reveal)."""
+    await user_block_service.unblock(session, blocker_id=user.id, target_id=user_id)
+    return Response(status_code=204)
+
+
+@router.post("/users/{user_id}/report", status_code=204, response_class=Response)
+async def report_user(
+    user_id: int,
+    body: UserReportIn,
+    user: ActiveUser,  # D-22: a temp-banned user can't flood the moderation queue
+    session: SessionDep,
+    redis: RedisDep,
+) -> Response:
+    """D-63: report a user → the CRM queue. Validation FIRST (self/404/note_required), so a
+    rejected request burns neither the pair window nor the daily budget; then the 24h per-pair
+    dedup (SET NX — a repeat inside the window is a SILENT 204, no new row), then the daily
+    quota. On a 429 the freshly-set pair key is rolled back so tomorrow's retry isn't silently
+    swallowed by a window that never produced a row."""
+    note = await user_block_service.validate_report(
+        session, reporter_id=user.id, target_id=user_id, reason=body.reason, note=body.note
+    )
+    cooldown_key = f"user-report:cooldown:{user.id}:{user_id}"
+    first = await redis.set(cooldown_key, "1", ex=86_400, nx=True)
+    if not first:
+        return Response(status_code=204)  # повтор пары в окне — тихий 204 без новой строки
+    try:
+        await enforce_user_report_quota(redis, _settings, user_id=user.id)
+    except UserReportQuotaExceeded:
+        await redis.delete(cooldown_key)
+        raise
+    await user_block_service.create_report(
+        session, reporter_id=user.id, target_id=user_id, reason=body.reason, note=note
+    )
+    return Response(status_code=204)
 
 
 @router.patch("/users/me", response_model=UserRead)

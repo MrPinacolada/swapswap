@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchLegalDocument, type LegalDocument } from '../lib/api'
 import { parseMarkdown, type MarkdownBlock } from '../lib/markdown'
+import LegalArticle from './LegalArticle.vue'
 
 // `slug` drives everything: a non-null slug means "open and show this doc".
 // Parent owns the open/closed state; the modal asks to close via `update:slug`.
@@ -150,37 +151,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <article v-else class="lm__doc">
-            <template v-for="(block, i) in blocks" :key="i">
-              <h3 v-if="block.kind === 'heading' && block.level === 2" class="lm__h2">
-                <template v-for="(s, j) in block.spans" :key="j">
-                  <strong v-if="s.bold">{{ s.text }}</strong><template v-else>{{ s.text }}</template>
-                </template>
-              </h3>
-              <h4 v-else-if="block.kind === 'heading' && block.level === 3" class="lm__h3">
-                <template v-for="(s, j) in block.spans" :key="j">
-                  <strong v-if="s.bold">{{ s.text }}</strong><template v-else>{{ s.text }}</template>
-                </template>
-              </h4>
-              <h5 v-else-if="block.kind === 'heading'" class="lm__h4">
-                <template v-for="(s, j) in block.spans" :key="j">
-                  <strong v-if="s.bold">{{ s.text }}</strong><template v-else>{{ s.text }}</template>
-                </template>
-              </h5>
-              <ul v-else-if="block.kind === 'list'" class="lm__list">
-                <li v-for="(item, k) in block.items" :key="k">
-                  <template v-for="(s, j) in item" :key="j">
-                    <strong v-if="s.bold">{{ s.text }}</strong><template v-else>{{ s.text }}</template>
-                  </template>
-                </li>
-              </ul>
-              <p v-else class="lm__p">
-                <template v-for="(s, j) in block.spans" :key="j">
-                  <strong v-if="s.bold">{{ s.text }}</strong><template v-else>{{ s.text }}</template>
-                </template>
-              </p>
-            </template>
-          </article>
+          <LegalArticle v-else :blocks="blocks" />
         </div>
       </div>
     </div>
@@ -274,28 +245,7 @@ onBeforeUnmount(() => {
 }
 .lm__state--error { color: var(--ink); display: flex; flex-direction: column; align-items: flex-start; gap: 1rem; }
 .lm__retry { min-height: 44px; }
-
-/* Long-form reading column: capped measure, clear hierarchy. */
-.lm__doc { max-width: 68ch; color: var(--ink); }
-.lm__doc > * + * { margin-top: 0.9rem; }
-.lm__h2 {
-  font-family: var(--font-body);
-  font-weight: 700;
-  font-size: var(--step-1);
-  line-height: 1.2;
-  color: var(--ink);
-  margin-top: 1.8rem;
-}
-.lm__h3 { font-weight: 700; font-size: var(--step-0); color: var(--ink); margin-top: 1.4rem; }
-.lm__h4 { font-weight: 600; font-size: var(--step-0); color: var(--muted); margin-top: 1.2rem; }
-.lm__doc > .lm__h2:first-child,
-.lm__doc > .lm__h3:first-child,
-.lm__doc > .lm__h4:first-child { margin-top: 0; }
-.lm__p { font-size: var(--step-0); line-height: 1.65; color: var(--ink); }
-.lm__p strong, .lm__list strong, .lm__h2 strong { font-weight: 700; }
-.lm__list { margin-top: 0.7rem; padding-left: 1.3rem; display: grid; gap: 0.5rem; }
-.lm__list li { font-size: var(--step-0); line-height: 1.6; }
-.lm__list li::marker { color: var(--primary-soft); }
+/* Document typography lives in LegalArticle.vue — shared with the /legal/:slug pages. */
 
 /* Motion: panel slides up on mobile, scales in on desktop; backdrop crossfades. */
 .legal-enter-active,

@@ -104,6 +104,37 @@ export interface AdminDealDetail extends AdminDealListItem {
   messages: ChatMessage[]
 }
 
+// ── D-63: жалобы на пользователей (зеркало backend/app/schemas/admin.py) ───────────────────
+
+export type UserReportReason =
+  | 'HARASSMENT'
+  | 'SCAM_NO_SHOW'
+  | 'INAPPROPRIATE_PROFILE'
+  | 'SPAM'
+  | 'FAKE_ACCOUNT'
+  | 'OTHER'
+
+export type UserReportResolution = 'DISMISSED' | 'WARNED' | 'BANNED'
+
+export interface AdminReportParticipant {
+  id: number
+  name: string | null
+  avatar_url: string | null
+}
+
+export interface AdminUserReportItem {
+  id: number
+  reporter: AdminReportParticipant
+  target: AdminReportParticipant
+  reason: UserReportReason
+  note: string | null
+  created_at: string
+  // Уникальных репортёров на цель — первичный ключ сортировки очереди (больше → выше).
+  reporter_count: number
+  resolved_at: string | null
+  resolution: UserReportResolution | null
+}
+
 // ── D-60: раздел «Аналитика» (зеркало backend/app/schemas/admin_analytics.py) ──────────────
 
 export interface AnalyticsDayCount {

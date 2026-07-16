@@ -24,7 +24,10 @@ from app.schemas.admin import (
     AdminDealListItem,
     AdminDealParticipant,
     AdminLoginIn,
+    AdminReportParticipant,
     AdminTokenOut,
+    AdminUserReportItem,
+    UserReportResolveIn,
 )
 from app.schemas.deal import ChatMessageRead, DealRead
 from app.schemas.item import (
@@ -33,7 +36,7 @@ from app.schemas.item import (
     ManualRejectIn,
     ModerationQueueItem,
 )
-from app.services import admin_service, deal_service, moderation_service
+from app.services import admin_service, deal_service, moderation_service, user_block_service
 from app.services.admin_service import AdminDealRow
 from app.services.deal_service import DealActionView, DisputeOutcome
 from app.services.storage import StorageProvider
@@ -271,3 +274,59 @@ async def get_deal(
         **base.model_dump(),
         messages=[ChatMessageRead.model_validate(m) for m in messages],
     )
+
+
+# ---- User reports (D-63, Play UGC): CRM queue + verdicts -------------------------------------
+
+
+@router.get("/user-reports", response_model=list[AdminUserReportItem])
+async def list_user_reports(
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    page: int = 1,
+    limit: int = 20,
+    resolved: bool = False,
+) -> list[AdminUserReportItem]:
+    """The user-report queue (open by default). Sort: targets with more UNIQUE reporters first
+    (independent reporters ≈ a real problem, brigade-resistant), then newest. Both sides carry
+    name + presigned avatar for triage."""
+    limit = min(max(limit, 1), 50)
+    offset = max(page - 1, 0) * limit
+    rows = await user_block_service.list_reports(
+        sm, resolved=resolved, limit=limit, offset=offset
+    )
+    return [
+        AdminUserReportItem(
+            id=r.id,
+            reporter=AdminReportParticipant(
+                id=r.reporter_id,
+                name=r.reporter_name,
+                avatar_url=storage.url(r.reporter_avatar) if r.reporter_avatar else None,
+            ),
+            target=AdminReportParticipant(
+                id=r.target_id,
+                name=r.target_name,
+                avatar_url=storage.url(r.target_avatar) if r.target_avatar else None,
+            ),
+            reason=r.reason,
+            note=r.note,
+            created_at=r.created_at,
+            reporter_count=r.reporter_count,
+            resolved_at=r.resolved_at,
+            resolution=r.resolution,
+        )
+        for r in rows
+    ]
+
+
+@router.post("/user-reports/{report_id}/resolve", status_code=204, response_class=Response)
+async def resolve_user_report(
+    report_id: int, body: UserReportResolveIn, mod: ModeratorUser, sm: SessionmakerDep
+) -> Response:
+    """Verdict on a user report (D-63). BANNED reuses the D-22 temp-ban: banned_until = now +
+    fraud_ban_days (no new flag). One-shot — replaying a resolved report → 409 already_resolved."""
+    await user_block_service.resolve_report(
+        sm, report_id=report_id, moderator_id=mod.id, resolution=body.resolution
+    )
+    return Response(status_code=204)

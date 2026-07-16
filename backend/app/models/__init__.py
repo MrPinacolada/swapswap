@@ -14,6 +14,8 @@ from app.models.enums import (
     ItemStatus,
     ItemType,
     PointsTxType,
+    UserReportReason,
+    UserReportResolution,
 )
 from app.models.event import Event, EventSeen
 from app.models.favorite import Favorite
@@ -21,7 +23,9 @@ from app.models.item import Item
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
+from app.models.user_block import UserBlock
 from app.models.user_consent import UserConsent
+from app.models.user_report import UserReport
 
 __all__ = [
     "AnalyticsEvent",
@@ -43,5 +47,9 @@ __all__ = [
     "PointsTxType",
     "SwipeLeft",
     "User",
+    "UserBlock",
     "UserConsent",
+    "UserReport",
+    "UserReportReason",
+    "UserReportResolution",
 ]

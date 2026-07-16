@@ -7,7 +7,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import DealStatus
+from app.models.enums import DealStatus, UserReportReason, UserReportResolution
 from app.schemas.deal import ChatMessageRead
 
 
@@ -53,3 +53,37 @@ class AdminDealDetail(AdminDealListItem):
     """Deal + the full chat transcript, so the moderator resolves the dispute on evidence (D-21)."""
 
     messages: list[ChatMessageRead]
+
+
+# ---- User reports (D-63, Play UGC) -----------------------------------------------------------
+
+
+class AdminReportParticipant(BaseModel):
+    """Either side of a user report (reporter / target). `avatar_url` is presigned in the
+    router (the column stores an opaque storage key)."""
+
+    id: int
+    name: str | None
+    avatar_url: str | None
+
+
+class AdminUserReportItem(BaseModel):
+    """One report in the CRM queue. `reporter_count` = UNIQUE reporters on this target — the
+    primary sort key (more independent reporters → higher in the queue)."""
+
+    id: int
+    reporter: AdminReportParticipant
+    target: AdminReportParticipant
+    reason: UserReportReason
+    note: str | None
+    created_at: datetime
+    reporter_count: int
+    resolved_at: datetime | None
+    resolution: UserReportResolution | None
+
+
+class UserReportResolveIn(BaseModel):
+    """Verdict on a report. BANNED reuses the D-22 temp-ban (banned_until = now +
+    fraud_ban_days); replay of a resolved report → 409 already_resolved."""
+
+    resolution: UserReportResolution

@@ -32,6 +32,7 @@ export const color = {
   btnBg: '#232323', // primary-кнопка (графит, не бренд)
   btnBgHover: '#383838',
   white: '#ffffff',
+  danger: '#b23a48', // зеркало --danger из tokens.css (деструктивные действия: блокировка D-63)
 } as const;
 
 export const radius = { sm: 12, md: 16, lg: 20, xl: 24, btn: 13, pill: 999, block: 32 } as const;

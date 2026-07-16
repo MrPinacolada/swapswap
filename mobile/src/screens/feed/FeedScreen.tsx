@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -31,7 +32,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { conditionLabel } from '../../lib/itemText';
 import { countSwipe, track } from '../../lib/telemetry';
-import type { TabParamList } from '../../navigation/types';
+import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
@@ -89,6 +90,9 @@ export function FeedScreen() {
   const setDistrict = useProfile((s) => s.setDistrict);
   const showToast = useToast((s) => s.show);
   const navigation = useNavigation<BottomTabNavigationProp<TabParamList>>();
+  // Play-P0: PublicProfile живёт в РУТОВОМ стеке (не в табах) — второй типизированный хук,
+  // nested-навигация всплывает вверх сама (тот же паттерн, что EventBanner → EventDetail).
+  const rootNav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const geoRef = useRef<BottomSheetModal>(null);
   const prePromptRef = useRef<BottomSheetModal>(null);
   const filterRef = useRef<FeedFilterHandle>(null);
@@ -412,6 +416,13 @@ export function FeedScreen() {
           onNeedMore={loadMore}
           onGive={onGive}
           onTryOn={(item) => tryOnRef.current?.open(item)}
+          onOwnerPress={(item) => {
+            // Play-P0: пилюля владелицы → её публичный профиль (там же жалоба/блокировка).
+            if (item.owner_id != null) {
+              track('client:tap', { target: 'profile_open' });
+              rootNav.navigate('PublicProfile', { userId: item.owner_id });
+            }
+          }}
         />
       )}
       <GeoPrePrompt ref={prePromptRef} onAllowGeo={onAllowGeo} onPickManually={onPickManually} />

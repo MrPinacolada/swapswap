@@ -1,18 +1,28 @@
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { getPublicProfile, getPublicProfileItems } from '../../api/users';
+import type { UserReportReason } from '../../api/users';
+import {
+  blockUser,
+  getPublicProfile,
+  getPublicProfileItems,
+  reportUser,
+} from '../../api/users';
 import { FeedCard } from '../../components/feed/FeedCard';
 import { ItemPreviewSheet } from '../../components/items/ItemPreviewSheet';
 import type { ItemPreviewHandle } from '../../components/items/ItemPreviewSheet';
+import { ReportUserSheet } from '../../components/profile/ReportUserSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { trustLine } from '../../lib/format';
 import type { RootStackParamList } from '../../navigation/types';
+import { useFeedSignal } from '../../store/feed';
+import { useToast } from '../../store/toast';
 import { color, font, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import type { PublicProfile } from '../../types/user';
@@ -29,6 +39,48 @@ export function PublicProfileScreen() {
   const [items, setItems] = useState<FeedItem[] | null>(null);
   const [notFound, setNotFound] = useState(false);
   const previewRef = useRef<ItemPreviewHandle>(null);
+  // Play-P0 (D-63): жалоба/блокировка — Google Play UGC-требование, живут на профиле.
+  const reportRef = useRef<BottomSheetModal>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const showToast = useToast((s) => s.show);
+  const bumpFeed = useFeedSignal((s) => s.bump);
+
+  const submitReport = useCallback(
+    (reason: UserReportReason, note?: string) => {
+      setReportBusy(true);
+      reportUser(userId, reason, note)
+        .then(() => {
+          reportRef.current?.dismiss();
+          showToast('Жалоба отправлена модератору.');
+        })
+        .catch(() => showToast('Не получилось отправить. Попробуй ещё раз.'))
+        .finally(() => setReportBusy(false));
+    },
+    [userId, showToast],
+  );
+
+  const confirmBlock = useCallback(() => {
+    Alert.alert(
+      'Заблокировать?',
+      'Вы перестанете видеть вещи и профили друг друга. Текущие сделки и их чаты продолжат работать. Разблокировать можно в своём профиле.',
+      [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Заблокировать',
+          style: 'destructive',
+          onPress: () => {
+            blockUser(userId)
+              .then(() => {
+                bumpFeed(); // его вещи должны уйти из ленты без ручного рефреша
+                showToast('Пользователь заблокирован.');
+                nav.goBack();
+              })
+              .catch(() => showToast('Не получилось. Попробуй ещё раз.'));
+          },
+        },
+      ],
+    );
+  }, [userId, showToast, bumpFeed, nav]);
 
   useEffect(() => {
     let alive = true;
@@ -98,9 +150,22 @@ export function PublicProfileScreen() {
           ListEmptyComponent={
             items !== null && !deleted ? <Text style={styles.empty}>Пока нечего отдать.</Text> : null
           }
+          ListFooterComponent={
+            // Play-P0 (D-63): тихие safety-действия в самом низу (не конкурируют с гридом).
+            <View style={styles.safetyRow}>
+              <Pressable onPress={() => reportRef.current?.present()} hitSlop={10}>
+                <Text style={styles.safetyLink}>Пожаловаться</Text>
+              </Pressable>
+              <Text style={styles.safetyDot}>·</Text>
+              <Pressable onPress={confirmBlock} hitSlop={10}>
+                <Text style={[styles.safetyLink, styles.safetyDanger]}>Заблокировать</Text>
+              </Pressable>
+            </View>
+          }
         />
       )}
       <ItemPreviewSheet ref={previewRef} />
+      <ReportUserSheet ref={reportRef} busy={reportBusy} onSubmit={submitReport} />
     </Screen>
   );
 }
@@ -124,4 +189,14 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
   empty: { fontFamily: font.regular, fontSize: 15, color: color.muted, textAlign: 'center', marginTop: 12 },
+  safetyRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 26,
+  },
+  safetyLink: { fontFamily: font.medium, fontSize: 14, color: color.muted },
+  safetyDanger: { color: color.danger },
+  safetyDot: { color: color.line, fontSize: 14 },
 });

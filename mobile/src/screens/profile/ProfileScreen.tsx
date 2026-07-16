@@ -333,6 +333,25 @@ export function ProfileScreen() {
           <View style={styles.chevron} />
         </Pressable>
 
+        {/* Play-P0 (D-63): список блокировок + «Разблокировать». */}
+        <Pressable
+          style={styles.navRow}
+          onPress={() => nav.navigate('BlockedUsers')}
+          accessibilityRole="button"
+          accessibilityLabel="Заблокированные"
+        >
+          <View style={styles.navIcon}>
+            <Ionicons name="hand-left-outline" size={20} color={color.primaryDeep} />
+          </View>
+          <View style={styles.navInfo}>
+            <Text style={styles.navTitle}>Заблокированные</Text>
+            <Text style={styles.navSub} numberOfLines={1}>
+              Кого вы скрыли из ленты
+            </Text>
+          </View>
+          <View style={styles.chevron} />
+        </Pressable>
+
         <Pressable style={styles.cityRow} onPress={() => geoRef.current?.present()}>
           <View style={styles.cityInfo}>
             <Text style={styles.cityLabel}>Город</Text>

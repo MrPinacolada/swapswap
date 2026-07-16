@@ -270,6 +270,9 @@ class Settings(BaseSettings):
     # security-gate M2: per-user daily report cap (a report fans into a paid vision re-check) —
     # generous for real users, stops the catalog-wide amplification loop.
     report_max_per_user_per_day: int = 20
+    # D-63: per-user daily cap on USER reports (Play UGC). No paid fanout here — the cap stops
+    # queue-flooding/brigading; the 24h per-pair dedup (SET NX) handles repeats separately.
+    report_user_max_per_day: int = 10
     # §7 exploration (ε-greedy, page-1 only): reserve ~ε of the first page for low-impression items
     # so a card posted into a quiet hour still gets discovered (the freshness-seed alone only lifts
     # brand-new items). Eligible = impressions < ceiling; a SEPARATE random query (never mutates the

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.models.enums import UserReportReason
+
 
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -60,6 +62,23 @@ class UserUpdate(BaseModel):
     bio: str | None = Field(default=None, max_length=120)
     # #41: opt out of / back into the public profile (the privacy safeguard toggle).
     public_hidden: bool | None = None
+
+
+class BlockedUserRead(BaseModel):
+    """D-63: one entry of MY block list (GET /users/me/blocked). Minimal by design — just
+    enough to recognize who to unblock; avatar_url is presigned in the endpoint."""
+
+    id: int
+    name: str | None
+    avatar_url: str | None
+
+
+class UserReportIn(BaseModel):
+    """D-63: report a user (POST /users/{id}/report). `note` is capped at 280 (enough context,
+    no essays) and REQUIRED for OTHER — enforced in the service (422 note_required)."""
+
+    reason: UserReportReason
+    note: str | None = Field(default=None, max_length=280)
 
 
 class TryOnConsentIn(BaseModel):

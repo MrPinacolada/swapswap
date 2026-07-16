@@ -76,6 +76,7 @@ def _clear_rate_limits() -> None:
         "admin:*",  # QS-M10: admin-token revocation denylist
         "reactivate:*",  # QS-L3: account-reactivation tickets
         "analytics:*",  # D-60: client_event_id dedup (детерминированные id в тестах)
+        "user-report:*",  # D-63: user-report daily quota + 24h per-pair dedup
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

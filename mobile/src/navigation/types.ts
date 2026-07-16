@@ -26,6 +26,8 @@ export type RootStackParamList = {
   MyItems: undefined;
   // #41: another participant's public profile (opened from the accept-card / deal partner sheet).
   PublicProfile: { userId: number };
+  // Play-P0 (D-63): список блокировок с «Разблокировать» (drill-in из Профиля).
+  BlockedUsers: undefined;
   // D-49: an admin-published offline-swap announcement (opened from the overlay / Feed banner).
   EventDetail: { eventId: number };
 };

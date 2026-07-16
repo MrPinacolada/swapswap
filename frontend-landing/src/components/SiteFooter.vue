@@ -1,29 +1,21 @@
 <script setup lang="ts">
-import { useLegalModal, type LegalSlug } from '../lib/useLegalModal'
-
-const { open } = useLegalModal()
-
-const legalDocs: { slug: LegalSlug; label: string }[] = [
-  { slug: 'privacy', label: 'Политика конфиденциальности' },
-  { slug: 'tos', label: 'Пользовательское соглашение' },
-  { slug: 'community-rules', label: 'Правила сообщества' },
-  { slug: 'pd-consent', label: 'Согласие на обработку персональных данных' },
-]
+import { LEGAL_DOC_LIST } from '../lib/legalDocs'
 </script>
 
 <template>
   <footer class="ft">
     <div class="container ft__top">
       <nav class="ft__nav" aria-label="Правовые документы">
-        <button
-          v-for="d in legalDocs"
+        <!-- Standalone pages (not the modal): Google Play and messengers need direct URLs. -->
+        <RouterLink
+          v-for="d in LEGAL_DOC_LIST"
           :key="d.slug"
-          type="button"
+          :to="`/legal/${d.slug}`"
           class="ft__link"
-          @click="open(d.slug)"
         >
           {{ d.label }}
-        </button>
+        </RouterLink>
+        <RouterLink to="/delete-account" class="ft__link">Удаление аккаунта</RouterLink>
       </nav>
       <p class="ft__geo">Москва · Питер · Казань · дальше едем</p>
     </div>
@@ -42,12 +34,7 @@ const legalDocs: { slug: LegalSlug; label: string }[] = [
 .ft__top { display: flex; flex-wrap: wrap; gap: 1.2rem 2rem; justify-content: space-between; align-items: baseline; }
 .ft__nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.6rem; }
 .ft__link {
-  appearance: none;
-  border: 0;
-  background: none;
-  padding: 0;
   color: var(--ink);
-  font: inherit;
   font-weight: 500;
   font-size: var(--step--1);
   text-align: left;

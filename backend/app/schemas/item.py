@@ -95,6 +95,12 @@ class FeedItemRead(BaseModel):
     # PM-gate 2026-07-15: дескриптивный флаг «есть кадр, пригодный для примерки» (не оценка вещи,
     # на модерацию не влияет). false → мягкий дисклеймер в шите try-on; None (легаси) → молчим.
     tryon_photo_ok: bool | None = None
+    # Play-P0 (UGC): владелица на карточке → тап в публичный профиль (там жалоба/блок). Все поля
+    # None, если профиль скрыт opt-out'ом #41 (public_hidden) — карточка тогда без пилюли.
+    # Состав = уже публичный D-40-набор (имя+аватар), ничего нового не раскрываем.
+    owner_id: int | None = None
+    owner_name: str | None = None
+    owner_avatar_url: str | None = None
 
 
 class MissedItemRead(FeedItemRead):

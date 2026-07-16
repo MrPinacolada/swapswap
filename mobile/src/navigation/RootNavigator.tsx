@@ -8,6 +8,7 @@ import { EventDetailScreen } from '../screens/events/EventDetailScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
+import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { SplashScreen } from '../screens/SplashScreen';
 import { useAuth } from '../store/auth';
@@ -57,6 +58,8 @@ export function RootNavigator() {
           <Stack.Screen name="MyItems" component={MyItemsScreen} />
           {/* #41: another participant's public profile — pushed from the accept-card / partner sheet. */}
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
+          {/* Play-P0 (D-63): список блокировок — drill-in из Профиля. */}
+          <Stack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}
           <Stack.Screen name="EventDetail" component={EventDetailScreen} />
         </>

@@ -70,3 +70,45 @@ export function updateLocation(lat: number, lon: number): Promise<User> {
 export function deleteAccount(): Promise<void> {
   return api<void>('/users/me', { method: 'DELETE' });
 }
+
+// ── Play-P0 (D-63): блокировка + жалоба на пользователя ─────────────────────────────────────
+
+export interface BlockedUser {
+  id: number;
+  name: string | null;
+  avatar_url: string | null;
+}
+
+export type UserReportReason =
+  | 'HARASSMENT'
+  | 'SCAM_NO_SHOW'
+  | 'INAPPROPRIATE_PROFILE'
+  | 'SPAM'
+  | 'FAKE_ACCOUNT'
+  | 'OTHER';
+
+/** Идемпотентно (204 и на повтор). После блока: его вещи уходят из ленты (в обе стороны),
+ * профили друг друга — 404, новые заявки между парой — 404. Живые сделки и их чат НЕ рвутся. */
+export function blockUser(userId: number): Promise<void> {
+  return api<void>(`/users/${userId}/block`, { method: 'POST' });
+}
+
+export function unblockUser(userId: number): Promise<void> {
+  return api<void>(`/users/${userId}/block`, { method: 'DELETE' });
+}
+
+export function getBlockedUsers(): Promise<BlockedUser[]> {
+  return api<BlockedUser[]>('/users/me/blocked');
+}
+
+/** Жалоба уходит в человеческую CRM-очередь (без автосанкций). note обязателен при OTHER. */
+export function reportUser(
+  userId: number,
+  reason: UserReportReason,
+  note?: string,
+): Promise<void> {
+  return api<void>(`/users/${userId}/report`, {
+    method: 'POST',
+    body: JSON.stringify({ reason, note: note ?? null }),
+  });
+}

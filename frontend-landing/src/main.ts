@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import App from './App.vue'
+import router from './router'
 
 // Self-hosted fonts (bundled, no CDN — 152-ФЗ + скорость)
 // Display: Unbounded (bold geometric grotesque). Body/UI: Golos Text (humanist).
@@ -24,4 +25,4 @@ fontPreload.crossOrigin = 'anonymous' // fonts fetch in CORS-anonymous mode — 
 fontPreload.href = unbounded800LatinUrl
 document.head.appendChild(fontPreload)
 
-createApp(App).mount('#app')
+createApp(App).use(router).mount('#app')

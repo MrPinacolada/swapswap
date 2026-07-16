@@ -86,4 +86,9 @@ export interface FeedItem {
   group_key: string | null;
   /** «Есть кадр, пригодный для примерки»; false → мягкий дисклеймер в шите try-on; null (легаси) → молчим. */
   tryon_photo_ok: boolean | null;
+  /** Play-P0 (UGC): владелица на карточке → тап в публичный профиль. Все null, если профиль
+   * скрыт opt-out'ом #41 — пилюля тогда не рисуется. */
+  owner_id: number | null;
+  owner_name: string | null;
+  owner_avatar_url: string | null;
 }

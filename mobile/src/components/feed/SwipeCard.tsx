@@ -75,6 +75,24 @@ export function SwipeCard({ item, photoIndex = 0, active = false }: Props) {
       <View style={styles.pointsPill} pointerEvents="none">
         <Text style={styles.pointsText}>{pointsLabel(item.price_points)}</Text>
       </View>
+      {/* Play-P0 (UGC): владелица → её публичный профиль (жалоба/блок там). Visual only — тап
+          ловит жест деки (нижне-правая зона), как у try-on: не дерётся с паном/фото-нав.
+          Скрытые профили (#41) приходят без owner_* — пилюли нет. Низ-право + светлый стиль
+          существующих чипов (owner-правка дизайна 2026-07-16). */}
+      {item.owner_name && item.owner_id ? (
+        <View style={styles.ownerPill} pointerEvents="none">
+          {item.owner_avatar_url ? (
+            <Img uri={item.owner_avatar_url} style={styles.ownerAvatar} />
+          ) : (
+            <View style={[styles.ownerAvatar, styles.ownerAvatarEmpty]}>
+              <Text style={styles.ownerInitial}>{item.owner_name.slice(0, 1).toUpperCase()}</Text>
+            </View>
+          )}
+          <Text style={styles.ownerName} numberOfLines={1}>
+            {item.owner_name}
+          </Text>
+        </View>
+      ) : null}
       {/* D-46: try-on affordance on fit-relevant groups. Visual only — the tap is caught by the
           deck's tap gesture (top-right hit-zone), so it never fights the swipe / photo-nav. */}
       {canTryOnGroup(item.group_key) ? <TryOnBadge /> : null}
@@ -155,6 +173,45 @@ const styles = StyleSheet.create({
     zIndex: 3,
   },
   pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
+  // Владелица: низ-право, фикс-координаты от нижней кромки (тап-зона деки детерминирована).
+  // Стиль — светлый полупрозрачный, как у чипов размера/состояния (единый язык карточки);
+  // аватар с тонкой белой обводкой держит форму на любом фото.
+  ownerPill: {
+    position: 'absolute',
+    right: 14,
+    bottom: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    borderRadius: radius.pill,
+    paddingVertical: 4,
+    paddingLeft: 4,
+    paddingRight: 12,
+    maxWidth: 170,
+    zIndex: 3,
+  },
+  ownerAvatar: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.65)',
+  },
+  ownerAvatarEmpty: {
+    backgroundColor: color.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ownerInitial: { color: color.white, fontSize: 12, fontFamily: font.bold },
+  ownerName: {
+    color: color.white,
+    fontSize: 13,
+    fontFamily: font.semibold,
+    textShadowColor: 'rgba(0,0,0,0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
   // D-46 try-on affordance now lives in the animated <TryOnBadge /> (premium sparkle shimmer).
   info: {
     position: 'absolute',
