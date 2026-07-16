@@ -18,7 +18,10 @@
     },
     "ios": {
       "bundleIdentifier": "ru.swap.app",
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "ru.swap.app",
@@ -56,6 +59,14 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "SWAP по геолокации покажет вещи в твоём городе. Точный адрес мы не храним и не показываем."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SWAP нужен доступ к фото, чтобы выбрать снимки вещи для публикации, аватар или фото для примерки.",
+          "cameraPermission": "SWAP использует камеру, чтобы сфотографировать вещь или сделать аватар.",
+          "microphonePermission": false
         }
       ],
       [
