@@ -14,6 +14,23 @@ import { isLegalSlug, legalLabel } from './lib/legalDocs'
 type MetaTitle = string | ((to: RouteLocationNormalized) => string | null)
 
 const DEFAULT_TITLE = document.title // canonical marketing title from index.html
+const ORIGIN = 'https://swapswap.ru'
+// index.html ships the home description; per-route overrides (SEO-гейт 2026-07-16).
+const DEFAULT_DESCRIPTION =
+  document.querySelector<HTMLMetaElement>('meta[name="description"]')?.content ?? ''
+
+/** Per-route meta description (canonical строится из пути автоматически). */
+function routeDescription(to: RouteLocationNormalized): string {
+  if (to.path.startsWith('/legal/')) {
+    const label = legalLabel(String(to.params.slug))
+    return label
+      ? `${label} сервиса SWAP — приложения для дарения ненужных вещей. Официальная редакция документа.`
+      : DEFAULT_DESCRIPTION
+  }
+  if (to.path === '/delete-account')
+    return 'Как удалить аккаунт SWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
+  return DEFAULT_DESCRIPTION
+}
 
 const router = createRouter({
   history: createWebHistory(),
@@ -50,6 +67,14 @@ router.afterEach((to) => {
   const raw = to.meta.title as MetaTitle | undefined
   const title = typeof raw === 'function' ? raw(to) : raw
   document.title = title ? `${title} — SWAP` : DEFAULT_TITLE
+
+  // Canonical всегда указывает на текущий маршрут нашего домена (SEO-гейт: был чужой swap.app).
+  const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')
+  if (canonical) canonical.href = `${ORIGIN}${to.path === '/' ? '/' : to.path}`
+  const description = document.querySelector<HTMLMetaElement>('meta[name="description"]')
+  if (description) description.content = routeDescription(to)
+  const ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]')
+  if (ogUrl) ogUrl.content = `${ORIGIN}${to.path === '/' ? '/' : to.path}`
 })
 
 export default router
