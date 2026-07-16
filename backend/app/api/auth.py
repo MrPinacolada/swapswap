@@ -68,12 +68,16 @@ async def request_code(
     async with sm() as s, s.begin():
         analytics.emit(s, "sms_sent")
     # D-11: surface the code only in dev mode (config prod-guard forbids dev mode in prod).
-    # channel — мобилке для правильной копии: flashcall = «сейчас позвоним, введи последние
-    # 6 цифр номера»; каскад до СМС живёт на стороне Sigma, отдельного статуса у нас нет.
+    # channel — мобилке для правильной копии: voice = «продиктуем код», flashcall = «введи
+    # последние 6 цифр номера»; каскад до СМС живёт на стороне Sigma, отдельного статуса нет.
+    if _settings.sms_provider == "sigma":
+        channel = "voice" if _settings.sigma_primary_channel == "otpcall" else "flashcall"
+    else:
+        channel = "dev"
     return RequestCodeOut(
         resend_in=resend_in,
         dev_code=code if _settings.sms_dev_mode else None,
-        channel="flashcall" if _settings.sms_provider == "sigma" else "dev",
+        channel=channel,
     )
 
 

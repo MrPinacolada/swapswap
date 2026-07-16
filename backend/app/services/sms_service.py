@@ -57,10 +57,12 @@ class SmsSendFailed(AppError):
 
 
 class SigmaSmsProvider:
-    """D-11 (decided): SigmaSMS — flash call primary + SMS-фолбэк ОДНИМ запросом: нативный
+    """D-11 (decided): SigmaSMS — голосовой канал primary + SMS-фолбэк ОДНИМ запросом: нативный
     каскад `fallbacks[]` на стороне провайдера (переотправка СМС при `failed` или по таймауту
-    без `delivered`). Код задаём МЫ (`payload.text`, 4–6 цифр — наши 6 проходят), поэтому
-    контракт SmsService (генерация + сверка в Valkey) не меняется.
+    без `delivered`). Primary настраивается (SIGMA_PRIMARY_CHANNEL): `otpcall` (type=voice,
+    робот диктует код; доставка лучше — flash call режется операторами, боевое ~65%) или
+    `flashcall` (код = последние цифры номера звонящего). Код задаём МЫ (`payload.text`),
+    поэтому контракт SmsService (генерация + сверка в Valkey) не меняется.
 
     Data-minimization (# D-11, legal-gate): провайдеру уходит ТОЛЬКО номер + код — ни имени,
     ни user_id. В логи не пишутся ни код, ни номер (тело ошибки маскируется)."""
@@ -71,10 +73,20 @@ class SigmaSmsProvider:
     def build_body(self, phone: str, code: str) -> dict[str, Any]:
         """Отдельным методом — юнит-тестируется без сети (форма каскада = контракт D-11)."""
         s = self._s
+        if s.sigma_primary_channel == "otpcall":
+            # OTPcall: sender — системный номер Sigma (фиксирован докой), text — только цифры.
+            primary: dict[str, Any] = {
+                "type": "voice",
+                "payload": {"sender": s.sigma_voice_sender, "text": code},
+            }
+        else:
+            primary = {
+                "type": "flashcall",
+                "payload": {"sender": s.sigma_sender, "text": code},
+            }
         return {
             "recipient": phone,
-            "type": "flashcall",
-            "payload": {"sender": s.sigma_sender, "text": code},
+            **primary,
             "fallbacks": [
                 {
                     "type": "sms",

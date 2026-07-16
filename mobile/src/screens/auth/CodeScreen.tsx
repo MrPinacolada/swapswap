@@ -29,7 +29,9 @@ function mmss(s: number): string {
 export function CodeScreen({ route }: Props) {
   const { phone, devCode, resendIn, channel } = route.params;
   const setSession = useAuth((s) => s.setSession);
-  const flashcall = channel === 'flashcall'; // D-11: звонок-сброс, код = последние 6 цифр номера
+  // D-11: voice = OTPcall (робот диктует код), flashcall = код в последних 6 цифрах номера.
+  const voice = channel === 'voice';
+  const flashcall = channel === 'flashcall';
   const [code, setCode] = useState(devCode ?? '');
   const [dev, setDev] = useState(devCode);
   const [busy, setBusy] = useState(false);
@@ -108,11 +110,13 @@ export function CodeScreen({ route }: Props) {
         <View style={styles.logo}>
           <SwapLogo />
         </View>
-        <Text style={styles.h1}>{flashcall ? 'Сейчас позвоним' : 'Код из SMS'}</Text>
+        <Text style={styles.h1}>{voice || flashcall ? 'Сейчас позвоним' : 'Код из SMS'}</Text>
         <Text style={styles.sub}>
-          {flashcall
-            ? `Звоним на ${phone} — отвечать не нужно. Введи последние 6 цифр номера, с которого звонили. Если звонка нет, через минуту придёт СМС с кодом.`
-            : `Отправили на ${phone}.`}
+          {voice
+            ? `Звоним на ${phone} — возьми трубку, робот продиктует код. Если звонка нет, через минуту придёт СМС с кодом.`
+            : flashcall
+              ? `Звоним на ${phone} — отвечать не нужно. Введи последние 4 цифры номера, с которого звонили. Если звонка нет, через минуту придёт СМС с кодом.`
+              : `Отправили на ${phone}.`}
         </Text>
         {dev ? <Text style={styles.dev}>dev-код: {dev}</Text> : null}
         <TextInput

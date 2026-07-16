@@ -38,8 +38,22 @@ def _prod(**over: object) -> dict[str, object]:
     return base
 
 
+def test_build_body_otpcall_default_with_sms_cascade() -> None:
+    """Primary по умолчанию — OTPcall (type=voice, робот диктует код): flash call у операторов
+    режется (боевая доставка ~65%), voice доходит и на МТС."""
+    s = _settings_copy(sigma_sender="SWAP", sigma_voice_sender="74956665610")
+    body = SigmaSmsProvider(s).build_body("+79991234567", "123456")
+    assert body["type"] == "voice"
+    # sender — системный номер Sigma для OTPcall (фиксирован их докой), text — только цифры.
+    assert body["payload"] == {"sender": "74956665610", "text": "123456"}
+    assert body["fallbacks"][0]["type"] == "sms"
+    assert "123456" in body["fallbacks"][0]["payload"]["text"]
+
+
 def test_build_body_flashcall_with_sms_cascade() -> None:
-    s = _settings_copy(sigma_sender="SWAP", sigma_fallback_timeout_sec=50)
+    s = _settings_copy(
+        sigma_sender="SWAP", sigma_fallback_timeout_sec=50, sigma_primary_channel="flashcall"
+    )
     body = SigmaSmsProvider(s).build_body("+79991234567", "123456")
     assert body["recipient"] == "+79991234567"
     assert body["type"] == "flashcall"

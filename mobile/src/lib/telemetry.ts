@@ -14,6 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform } from 'react-native';
 
 import { api } from '../api/client';
+import { useAuth } from '../store/auth';
 import { useFeedMode } from '../store/feedMode';
 
 type Props = Record<string, string | number | boolean>;
@@ -55,6 +56,13 @@ async function post(events: ClientEvent[]): Promise<void> {
 
 function flush(): void {
   flushTimer = null;
+  // До логина батч гарантированно упрётся в 401 (эндпоинт за JWT) — pre-auth события
+  // (Phone/Code-экраны) сознательно выбрасываем, а не копим: они и не нужны (SMS-воронка
+  // считается на сервере), а очередь не должна протекать в чужую следующую сессию.
+  if (!useAuth.getState().accessToken) {
+    queue.length = 0;
+    return;
+  }
   const events = queue.splice(0, MAX_BATCH);
   post(events).catch(() => undefined); // телеметрия не имеет права шуметь
 }
@@ -80,6 +88,7 @@ export function trackScreen(name: string): void {
 }
 
 async function sendSessionEnd(): Promise<void> {
+  if (!useAuth.getState().accessToken) return; // pre-auth эпизод — не персистим и не шлём
   const event: ClientEvent = {
     type: 'client:session_end',
     client_event_id: uuid(),
@@ -103,6 +112,7 @@ async function sendSessionEnd(): Promise<void> {
 }
 
 async function retryPending(): Promise<void> {
+  if (!useAuth.getState().accessToken) return; // дождёмся сессии — pending переживёт
   const raw = await AsyncStorage.getItem(PENDING_KEY).catch(() => null);
   if (!raw) return;
   try {

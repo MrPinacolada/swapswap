@@ -19,8 +19,9 @@ class RequestCodeIn(BaseModel):
 class RequestCodeOut(BaseModel):
     resend_in: int
     dev_code: str | None = None  # populated ONLY in SMS dev mode (D-11); never in prod
-    # D-11: канал доставки кода — мобилка меняет копию подсказки. "flashcall" = звонок-сброс
-    # (код = последние цифры входящего номера) с СМС-фолбэком на стороне провайдера; "dev" = UI.
+    # D-11: канал доставки кода — мобилка меняет копию подсказки. "voice" = OTPcall (робот
+    # диктует код), "flashcall" = звонок-сброс (код = последние цифры входящего номера) —
+    # оба с СМС-фолбэком на стороне провайдера; "dev" = код в UI.
     channel: str = "dev"
 
 

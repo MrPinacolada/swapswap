@@ -44,9 +44,15 @@ class Settings(BaseSettings):
     # внутреннее поле (реальный номер звонящего генерируется провайдером под код).
     sigma_sender: str = "SWAP"
     sigma_fallback_timeout_sec: int = 50  # ждать доставки звонка до СМС (каскад $options)
-    # QS-M4 (B-65): 6 digits — the OTP is the SOLE auth factor (passwordless). 4 digits (10⁴) gave a
-    # non-trivial cumulative guess probability over the daily/verify caps. Prod-guarded to stay ≥6.
-    sms_code_length: int = 6
+    # Первичный голосовой канал: otpcall = робот ДИКТУЕТ код (type=voice, доставка лучше —
+    # flash call у операторов режется, боевое ~65%); flashcall = код в номере звонящего.
+    sigma_primary_channel: str = "otpcall"  # otpcall | flashcall
+    # Системный номер Sigma для OTPcall (фиксирован их докой; env — на случай выделенного).
+    sigma_voice_sender: str = "74956665610"
+    # QS-M4 (B-65) смягчён owner-решением 2026-07-16: 4 цифры — 6 слишком длинно для диктовки
+    # OTPcall. Компенсирующие контроли остаются: 5 verify-попыток → 30-мин lockout, 3 кода/сутки
+    # на номер, TTL 10 мин → перебор ≤ 15 попыток/сутки ≈ 0.15%/сутки на номер. Prod-guard ≥4.
+    sms_code_length: int = 4
     sms_code_ttl_sec: int = 600
     sms_max_requests_per_day: int = 3
     sms_max_verify_attempts: int = 5
@@ -368,6 +374,8 @@ class Settings(BaseSettings):
                 raise ValueError("SMS_PROVIDER must be 'dev' or 'sigma'.")
             if self.sms_provider == "sigma" and not self.sigma_api_token:
                 raise ValueError("SIGMA_API_TOKEN must be set when SMS_PROVIDER=sigma.")
+            if self.sigma_primary_channel not in ("otpcall", "flashcall"):
+                raise ValueError("SIGMA_PRIMARY_CHANNEL must be 'otpcall' or 'flashcall'.")
             if self.sms_provider == "dev":
                 import warnings
 
@@ -381,8 +389,8 @@ class Settings(BaseSettings):
             if self.egress_proxy_url and not self.egress_proxy_url.startswith(("http://", "https://")):
                 raise ValueError("EGRESS_PROXY_URL must start with http:// or https://.")
             # QS-M4: the OTP is the sole auth factor — never ship a <6-digit code to a live gateway.
-            if self.sms_code_length < 6:
-                raise ValueError("SMS_CODE_LENGTH must be >= 6 in prod (OTP is the sole factor).")
+            if self.sms_code_length < 4:
+                raise ValueError("SMS_CODE_LENGTH must be >= 4 in prod (OTP is the sole factor).")
             # D-06: prod must use real Timeweb S3 (not memory, not the MinIO dev creds/buckets) and
             # a real public URL base — otherwise card photos silently vanish on restart / 404.
             if self.storage_backend != "s3":

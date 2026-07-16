@@ -105,7 +105,7 @@ export function ConsentGate() {
             onToggle={(v) => setFlag('trans_border', v)}
             optional
             label="Проверка фото"
-            sublabel="Фото вещей проверяет автоматический сервис модерации (Google), данные могут обрабатываться за рубежом. Нужно, чтобы публиковать вещи."
+            sublabel="Фото вещей и примерки обрабатывают автоматические сервисы за пределами РФ (США). Нужно, чтобы публиковать вещи и пользоваться примеркой."
             links={<LegalLink slug="privacy" label="Политика конфиденциальности" />}
           />
           <View style={styles.divider} />
@@ -131,7 +131,11 @@ export function ConsentGate() {
           />
         </View>
 
-        <Text style={styles.footer}>Согласие всегда можно отозвать в настройках.</Text>
+        {/* Каналы отзыва — только реально существующие (pd-consent §7.2): email или удаление
+            аккаунта. «В настройках» обещало несуществующий экран — юр-аудит 2026-07-16. */}
+        <Text style={styles.footer}>
+          Согласие можно отозвать: напиши на support@swapswap.ru или удали аккаунт в профиле.
+        </Text>
       </ScrollView>
 
       <View style={[styles.dock, { paddingBottom: insets.bottom + space.md }]}>
