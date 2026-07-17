@@ -115,15 +115,21 @@
    в Traefik без ошибок. В админ-аналитике IP-производные метрики не должны слипнуться
    в один «VDS-клиент» (PP работает).
 
-## Фаза 2 (опционально) — фото через свой домен
+## Фаза 2 — публичные фото через свой домен (в работе 2026-07-17)
 
-Сейчас фото раздаются напрямую с `<bucket>.s3.twcstorage.ru` — из-за рубежа endpoint
-доступен (проверено). ЕСЛИ у VPN-юзеров фото всё же не грузятся:
-панель Timeweb → кастомный домен `img.swapswap.ru` на public-бакет → раскомментировать
-`img` в ОБЕИХ зонах → backend `S3_PUBLIC_URL_BASE=https://img.swapswap.ru/<bucket>` →
-если и это режется, `img` в default-зоне → A `<VDS_IP>` + SNI-map в nginx-stream.conf
-(закомментированный блок готов; ВНИМАНИЕ: у SNI-ветки на S3 PROXY protocol должен быть
-ВЫКЛЮЧЕН — Timeweb S3 его не ждёт; сделать отдельный server-блок без PP).
+Кастомный домен `uploads-public.swapswap.ru` → бакет `swap-public` (панель Timeweb,
+галка SSL — LE выпускает и продлевает Timeweb). CNAME `uploads-public → s3.twcstorage.ru.`
+живёт в ОБЕИХ наших зонах (reg.ru заперт после смены NS — записи только у нас).
+Порядок: push + Redeploy CoreDNS → дождаться флипа делегации в реестре → привязка
+в панели → backend env `S3_PUBLIC_URL_BASE=https://uploads-public.swapswap.ru`
+и Redeploy backend (в БД лежат ключи, URL строится на лету — все фото переезжают сразу).
+Приватный бакет (presigned: аватары/чат/try-on) НЕ трогаем — presign завязан на хост;
+если смоук под VPN покажет недоступность s3.twcstorage.ru — план Б: отдача приватных
+через backend-эндпоинт (едет через релей автоматически).
+Если и прямой S3 у VPN-диапазонов режется → uploads-public в default-зоне → A `<VDS_IP>`
++ SNI-map в nginx-stream.conf (заготовка закомментирована; ВНИМАНИЕ: у SNI-ветки на S3
+PROXY protocol должен быть ВЫКЛЮЧЕН — Timeweb S3 его не ждёт; и решить LE-продления,
+см. комментарий в default-зоне).
 
 ## 152-ФЗ (D-64)
 
