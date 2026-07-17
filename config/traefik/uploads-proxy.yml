@@ -1,0 +1,33 @@
+# uploads.swapswap.ru → Timeweb S3 (D-64 фаза 2, 2026-07-17).
+#
+# Зачем: у части VPN-клиентов ПРИЛОЖЕНИЕ не достаёт до s3.twcstorage.ru напрямую
+# (браузер на том же телефоне достаёт — per-app маршрутизация VPN). Фото поэтому
+# раздаются через НАШ домен uploads.swapswap.ru: он гео-ведётся CoreDNS'ом как api
+# (РФ → ориджин, VPN/зарубеж → релей Алматы), TLS терминирует наш Traefik, а тело
+# он тянет из Timeweb S3 (ориджин↔S3 — внутрисетевой быстрый путь).
+#
+# Presigned-ссылки приватного бакета ОСТАЮТСЯ валидными: подпись SigV4 считается
+# для Host=s3.twcstorage.ru, и passHostHeader:false восстанавливает именно его
+# при проксировании (бэкенд лишь подменяет хост в URL для клиента —
+# S3_PRESIGNED_HOST_OVERRIDE, см. app/services/storage.py).
+#
+# Установка: Coolify UI → Servers → Proxy → Dynamic Configurations → New File →
+# вставить этот файл (имя uploads-proxy.yml). Watch подхватит без рестарта;
+# сертификат letsencrypt выпустится при первом обращении к роутеру.
+
+http:
+  routers:
+    swap-uploads:
+      rule: Host(`uploads.swapswap.ru`)
+      entryPoints:
+        - https
+      service: swap-uploads-s3
+      tls:
+        certResolver: letsencrypt
+
+  services:
+    swap-uploads-s3:
+      loadBalancer:
+        passHostHeader: false
+        servers:
+          - url: 'https://s3.twcstorage.ru'

@@ -63,6 +63,7 @@ class S3StorageProvider:
         self._private_bucket = settings.s3_private_bucket
         self._public_base = settings.s3_public_url_base.rstrip("/")
         self._ttl = settings.presigned_url_ttl_sec
+        self._presigned_host = settings.s3_presigned_host_override
         self._client = boto3.client(
             "s3",
             endpoint_url=settings.s3_endpoint,
@@ -99,13 +100,21 @@ class S3StorageProvider:
             return key
         if is_public_key(key):  # bucket-level public → stable direct URL, no presigning
             return f"{self._public_base}/{key}"
-        return str(
+        presigned = str(
             self._client.generate_presigned_url(
                 "get_object",
                 Params={"Bucket": self._private_bucket, "Key": key},
                 ExpiresIn=self._ttl,
             )
         )
+        # D-64 фаза 2: клиенту отдаём наш гео-ведомый хост (VPN-юзеры едут через релей);
+        # подпись остаётся валидной — Traefik восстанавливает исходный Host при проксировании.
+        # Подменяется ТОЛЬКО netloc: путь и query (сама подпись) не трогаются.
+        if self._presigned_host:
+            scheme_end = presigned.index("://") + 3
+            host_end = presigned.index("/", scheme_end)
+            presigned = f"https://{self._presigned_host}{presigned[host_end:]}"
+        return presigned
 
 
 def storage_key(ext: str, prefix: str = "items") -> str:

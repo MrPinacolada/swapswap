@@ -5,7 +5,7 @@ $ORIGIN swapswap.ru.
 $TTL 3600
 
 @       IN SOA  ns1.swapswap.ru. hostmaster.swapswap.ru. (
-                2026071604 ; serial — инкрементируй при каждом изменении зоны
+                2026071605 ; serial — инкрементируй при каждом изменении зоны
                 7200       ; refresh
                 3600       ; retry
                 1209600    ; expire
@@ -21,6 +21,9 @@ ns2     IN A    104.171.134.81
 www   300 IN A    104.171.134.81
 api   300 IN A    104.171.134.81
 admin 300 IN A    104.171.134.81
+; Фото (D-64 фаза 2): uploads → наш Traefik, который проксирует в Timeweb S3.
+; Гео-ведётся как api: РФ — ориджин напрямую, VPN/зарубеж — релей.
+uploads 300 IN A  104.171.134.81
 
 ; --- общие записи (идентичны в обеих зонах) ---
 ; Панель Coolify (обнаружена в reg.ru-зоне 2026-07-17) — ориджин в обеих зонах,
@@ -30,7 +33,3 @@ coolify 600 IN A    104.171.134.81
 @       IN MX 10 mx1.improvmx.com.
 @       IN MX 20 mx2.improvmx.com.
 @       IN TXT  "v=spf1 include:spf.improvmx.com ~all"
-
-; Кастомный домен public-бакета (Timeweb, привязан 2026-07-17): фото вещей/эвентов.
-; CNAME в ОБЕИХ зонах — LE-продления Timeweb валидируются по этому же имени.
-uploads-public IN CNAME s3.twcstorage.ru.

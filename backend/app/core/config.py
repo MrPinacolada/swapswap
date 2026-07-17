@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     # https://<bucket>.s3.twcstorage.ru (or a custom CDN domain attached in the panel).
     s3_public_url_base: str = "http://localhost:9000/swap-dev"
     presigned_url_ttl_sec: int = 3600
+    # D-64 фаза 2: подмена хоста в PRESIGNED-ссылках приватного бакета (клиент ходит на наш
+    # гео-ведомый домен, Traefik проксирует в S3 с passHostHeader:false → подпись SigV4,
+    # посчитанная для хоста s3_endpoint'а, остаётся валидной). Пусто = без подмены (dev).
+    # Prod: "uploads.swapswap.ru" (+ S3_PUBLIC_URL_BASE=https://uploads.swapswap.ru/<bucket>).
+    s3_presigned_host_override: str = ""
     max_photos: int = 5
     max_photo_bytes: int = 8 * 1024 * 1024
     image_max_dimension: int = 1200

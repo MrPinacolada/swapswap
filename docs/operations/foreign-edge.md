@@ -115,21 +115,28 @@
    в Traefik без ошибок. В админ-аналитике IP-производные метрики не должны слипнуться
    в один «VDS-клиент» (PP работает).
 
-## Фаза 2 — публичные фото через свой домен (в работе 2026-07-17)
+## Фаза 2 — фото через uploads.swapswap.ru (реализована 2026-07-17)
 
-Кастомный домен `uploads-public.swapswap.ru` → бакет `swap-public` (панель Timeweb,
-галка SSL — LE выпускает и продлевает Timeweb). CNAME `uploads-public → s3.twcstorage.ru.`
-живёт в ОБЕИХ наших зонах (reg.ru заперт после смены NS — записи только у нас).
-Порядок: push + Redeploy CoreDNS → дождаться флипа делегации в реестре → привязка
-в панели → backend env `S3_PUBLIC_URL_BASE=https://uploads-public.swapswap.ru`
-и Redeploy backend (в БД лежат ключи, URL строится на лету — все фото переезжают сразу).
-Приватный бакет (presigned: аватары/чат/try-on) НЕ трогаем — presign завязан на хост;
-если смоук под VPN покажет недоступность s3.twcstorage.ru — план Б: отдача приватных
-через backend-эндпоинт (едет через релей автоматически).
-Если и прямой S3 у VPN-диапазонов режется → uploads-public в default-зоне → A `<VDS_IP>`
-+ SNI-map в nginx-stream.conf (заготовка закомментирована; ВНИМАНИЕ: у SNI-ветки на S3
-PROXY protocol должен быть ВЫКЛЮЧЕН — Timeweb S3 его не ждёт; и решить LE-продления,
-см. комментарий в default-зоне).
+**Диагноз смоука:** прямой S3 (`s3.twcstorage.ru`) под VPN доступен из браузера телефона,
+но НЕ из приложения (per-app маршрутизация VPN-клиентов — вне нашего контроля). Браузерные
+curl-тесты недостаточны — решает только путь, идентичный API.
+
+**Решение (вместо кастомного домена Timeweb — та привязка отменена):**
+`uploads.swapswap.ru` в обеих зонах гео-ведётся КАК api (RU → ориджин, default → релей);
+на ориджине Traefik-роутер (`config/traefik/uploads-proxy.yml` → Coolify Proxy →
+Dynamic Configurations) проксирует его в `https://s3.twcstorage.ru` с `passHostHeader:false`;
+TLS — наш letsencrypt-резолвер (выпуск/продление через релей — тот же проверенный путь).
+
+- **Публичные фото**: env `S3_PUBLIC_URL_BASE=https://uploads.swapswap.ru/<public-bucket>`
+  (path-style через прокси; ключи в БД → все фото переезжают мгновенно).
+- **Приватные (presigned)**: env `S3_PRESIGNED_HOST_OVERRIDE=uploads.swapswap.ru` — бэкенд
+  подменяет ТОЛЬКО хост в готовой presigned-ссылке (`app/services/storage.py`); подпись
+  SigV4 остаётся валидной, т.к. passHostHeader:false восстанавливает Host исходного
+  endpoint'а. Тест: `tests/test_storage.py::test_s3_presigned_host_override`.
+- Релей БЕЗ изменений (passthrough SNI-агностичен: uploads-TLS терминирует ориджин).
+- Нагрузочная заметка: фото-байты теперь идут через ориджин-Traefik (ориджин↔S3 —
+  внутрисетевой путь Timeweb). Для альфы ок; при росте — вернуться к прямой отдаче для
+  RU-ветки или CDN.
 
 ## 152-ФЗ (D-64)
 

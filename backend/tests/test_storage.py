@@ -51,3 +51,28 @@ def test_s3_url_public_direct_private_presigned(monkeypatch: pytest.MonkeyPatch)
     assert s._bucket("events/a.jpg") == "swap-public"
     assert s._bucket("avatars/a.jpg") == "swap-private"
     assert s._bucket("chat/a.jpg") == "swap-private"
+
+
+class _FakePresignClient:
+    def generate_presigned_url(self, *_a: object, **_k: object) -> str:
+        return (
+            "https://s3.twcstorage.ru/swap-private/avatars/a.jpg"
+            "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+        )
+
+
+def test_s3_presigned_host_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D-64 фаза 2: подменяется ТОЛЬКО хост (клиент → наш гео-домен), путь и подпись нетронуты —
+    Traefik восстанавливает Host исходного endpoint'а, SigV4 остаётся валидной."""
+    monkeypatch.setattr(boto3, "client", lambda *_a, **_k: _FakePresignClient())
+    settings = _s3_settings()
+    settings.s3_presigned_host_override = "uploads.swapswap.ru"
+    s = S3StorageProvider(settings)
+
+    assert s.url("avatars/a.jpg") == (
+        "https://uploads.swapswap.ru/swap-private/avatars/a.jpg"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+    )
+    # публичные и абсолютные URL подмена не касается
+    assert s.url("items/abc.jpg") == "https://cdn.example/swap-public/items/abc.jpg"
+    assert s.url("https://x/y.jpg") == "https://x/y.jpg"

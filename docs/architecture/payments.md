@@ -69,7 +69,9 @@ Payment
   channel: app | landing | bot   # аналитика воронки
   created_at, updated_at
 
-User += tg_chat_id: BIGINT | null, UNIQUE   # линковка бота
+# Линковка бота — НЕ колонка на User (устаревший набросок): D-65 фаза 1 вводит отдельную
+# таблицу TelegramLink(user_id PK → chat_id UNIQUE, state ACTIVE|DISABLED|BLOCKED, linked_at,
+# disabled_at) — см. BA-спеку D-65 FR-2. Фаза 2 (этот док) читает chat_id оттуда.
 ```
 
 Каталог продуктов — константы в `config.py` (не таблица; цена снапшотится в Payment).
