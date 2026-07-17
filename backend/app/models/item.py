@@ -59,6 +59,9 @@ class Item(Base, IdCreatedMixin):
     # when skipped. Purely descriptive/filterable — never neuro-inferred, does NOT touch price.
     size: Mapped[ItemSize | None] = mapped_column(Enum(ItemSize, name="item_size"))
     photos: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False)
+    # D-64 perf: blurhash-плейсхолдеры, выровнены по индексу с photos (элемент может быть NULL —
+    # best-effort; NULL колонки = вещь залита до фичи). Пересчёт при resubmit вместе с photos.
+    photo_blurhashes: Mapped[list[str | None] | None] = mapped_column(ARRAY(String))
     title: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[ItemStatus] = mapped_column(

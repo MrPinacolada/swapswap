@@ -35,6 +35,8 @@ class ItemRead(BaseModel):
     condition: ItemCondition | None  # B-05: effective (priced) condition
     price_points: int | None
     photos: list[str]  # presigned URLs in API responses (keys in the DB)
+    # D-64 perf: blurhash-плейсхолдеры, выровнены по индексу с photos (None-элементы допустимы).
+    photo_blurhashes: list[str | None] | None = None
     title: str
     description: str | None
     # B-05: neuro defect tags + optional user note (shown to the receiver, descriptive only).
@@ -81,6 +83,8 @@ class FeedItemRead(BaseModel):
     id: int
     title: str
     photos: list[str]  # all presigned URLs (B-14: card does tap-nav across them)
+    # D-64 perf: мгновенный размытый плейсхолдер карточки, пока фото качается (индекс = фото).
+    photo_blurhashes: list[str | None] | None = None
     price_points: int
     condition: ItemCondition | None
     size: ItemSize | None = None  # D-52: shown as a badge on the swipe card (usually the #1 factor)

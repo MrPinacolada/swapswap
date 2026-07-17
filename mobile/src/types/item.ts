@@ -75,6 +75,8 @@ export interface FeedItem {
   id: number;
   title: string;
   photos: string[];
+  /** D-64 perf: blurhash-плейсхолдеры, индекс = фото; null-элементы/поле — best-effort. */
+  photo_blurhashes?: (string | null)[] | null;
   price_points: number;
   condition: ItemCondition | null;
   size: ItemSize | null; // D-52: shown as a badge on the swipe card

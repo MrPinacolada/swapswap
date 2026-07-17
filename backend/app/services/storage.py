@@ -77,12 +77,18 @@ class S3StorageProvider:
         return self._public_bucket if is_public_key(key) else self._private_bucket
 
     async def put(self, key: str, data: bytes, content_type: str) -> None:
+        # Ключи неизменяемые (opaque UUID, новая версия = новый ключ) → агрессивный immutable-кэш:
+        # клиент скачивает фото ровно один раз за всю жизнь установки (D-64 perf). private —
+        # для presigned-объектов (аватары/чат): шаред-кэшам хранить нельзя, диску клиента можно.
+        scope = "public" if is_public_key(key) else "private"
+        cache = f"{scope}, max-age=31536000, immutable"
         await asyncio.to_thread(
             self._client.put_object,
             Bucket=self._bucket(key),
             Key=key,
             Body=data,
             ContentType=content_type,
+            CacheControl=cache,
         )
 
     async def get(self, key: str) -> bytes:

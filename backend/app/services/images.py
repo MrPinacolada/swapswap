@@ -8,6 +8,7 @@ decompression bombs are capped via MAX_IMAGE_PIXELS + an explicit pixel guard.
 from __future__ import annotations
 
 import io
+from typing import cast
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -24,6 +25,30 @@ _EXT = {"JPEG": "jpg", "PNG": "png"}
 class InvalidImage(AppError):
     def __init__(self, message: str = "Нужен JPEG или PNG."):
         super().__init__("invalid_image", message, 422)
+
+
+def blurhash_for(clean: bytes) -> str | None:
+    """Компактный blurhash-плейсхолдер карточки (D-64 perf: мгновенная «размытая» версия фото
+    до скачивания). Считается по ≤32px копии — чистопитоновый encode укладывается в миллисекунды,
+    а blurhash сам по себе размытие, так что разрешение источника не влияет на результат.
+    Плейсхолдер некритичен → любые ошибки глотаются, загрузку вещи не валим никогда."""
+    try:
+        import blurhash  # type: ignore[import-untyped]  # pure-python, стабов нет
+
+        with Image.open(io.BytesIO(clean)) as img:
+            small = img.convert("RGB")
+            small.thumbnail((32, 32))
+            # convert("RGB") гарантирует 3-компонентные пиксели; каст успокаивает PIL-стабы.
+            pixels = [
+                [
+                    list(cast("tuple[int, int, int]", small.getpixel((x, y))))
+                    for x in range(small.width)
+                ]
+                for y in range(small.height)
+            ]
+        return str(blurhash.encode(pixels, components_x=4, components_y=3))
+    except Exception:  # noqa: BLE001 — см. докстринг: best-effort
+        return None
 
 
 def process_image(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:

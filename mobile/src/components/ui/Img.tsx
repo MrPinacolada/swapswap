@@ -12,6 +12,8 @@ interface Props {
   blurhash?: string | null;
   /** Stable key so expo-image recycles the view in lists/decks instead of remounting. */
   recyclingKey?: string;
+  /** D-64 perf: "high" для фото верхней карточки деки — качается раньше соседей по очереди. */
+  priority?: 'low' | 'normal' | 'high';
 }
 
 /**
@@ -20,15 +22,20 @@ interface Props {
  * `Image` on the photo-heavy surfaces (feed, saved). `prefetchImages` warms the SAME disk cache
  * ahead of display, so a swipe / tap-through never waits on the network.
  */
-export function Img({ uri, style, contentFit = 'cover', blurhash, recyclingKey }: Props) {
+export function Img({ uri, style, contentFit = 'cover', blurhash, recyclingKey, priority }: Props) {
+  // Presigned-ссылки (аватары/чат/примерка) меняют query-подпись при каждой выдаче — без
+  // стабильного cacheKey диск-кэш считает их «новыми» и перекачивает. Ключ = URL без query:
+  // объектные ключи S3 неизменяемые (opaque UUID), так что кэшировать по пути безопасно.
+  // Для публичных URL без query поведение не меняется (ключ совпадает с uri).
   return (
     <Image
-      source={uri ? { uri } : null}
+      source={uri ? { uri, cacheKey: uri.split('?')[0] } : null}
       style={style}
       contentFit={contentFit}
       cachePolicy="memory-disk"
       transition={180}
       recyclingKey={recyclingKey}
+      priority={priority}
       placeholder={blurhash ? { blurhash } : null}
     />
   );

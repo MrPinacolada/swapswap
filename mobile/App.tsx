@@ -38,6 +38,12 @@ const navTheme = {
 // (`{ hidden: true }` in app.json), NOT at runtime. That sets an app-theme style applied only in a
 // real build — Expo Go ignores it, so dev keeps its normal bar with no white strip. Edge-to-edge is
 // mandatory in SDK 56, so the freed area is painted by the app (no strip) once built.
+// D-64 perf: preconnect к фото-хосту на холодном старте — TLS-рукопожатие (на VPN-пути через
+// релей это 200–400мс) происходит параллельно загрузке ленты, а не перед первой картинкой.
+// HEAD на корень: тело не качаем, соединение в пуле остаётся тёплым. Пусто в dev — no-op.
+const mediaOrigin = process.env.EXPO_PUBLIC_MEDIA_ORIGIN;
+if (mediaOrigin) void fetch(mediaOrigin, { method: 'HEAD' }).catch(() => undefined);
+
 // Bug #1: фатальные JS-ошибки улетают на бэк (POST /client-logs) — прод-APK иначе нем.
 installGlobalErrorReporter();
 // D-60: клиентская телеметрия — AppState-граница эпизода (client:session_end) + ретрай pending.

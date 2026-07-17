@@ -78,7 +78,15 @@ export function SwipeCard({ item, photoIndex = 0, active = false, onOwnerFrame }
       {photo ? (
         // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
         <PinchZoom style={styles.photo}>
-          <Img uri={photo} style={StyleSheet.absoluteFill} recyclingKey={`${item.id}-${idx}`} />
+          {/* D-64 perf: blurhash — мгновенный размытый кадр до скачивания; активная карточка
+              качается с приоритетом (сосед в деке подождёт). */}
+          <Img
+            uri={photo}
+            style={StyleSheet.absoluteFill}
+            recyclingKey={`${item.id}-${idx}`}
+            blurhash={item.photo_blurhashes?.[idx] ?? null}
+            priority={active ? 'high' : 'normal'}
+          />
         </PinchZoom>
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />

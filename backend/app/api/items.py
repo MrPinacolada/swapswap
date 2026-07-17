@@ -557,6 +557,7 @@ async def feed(
             title=item.title,
             # B-14: all photos (presigned) so the card can do Tinder-style tap-nav + segments.
             photos=[storage.url(k) for k in item.photos],
+            photo_blurhashes=item.photo_blurhashes,  # D-64 perf: мгновенные плейсхолдеры
             price_points=item.price_points or 0,
             condition=item.condition,
             size=item.size,  # D-52: size badge on the swipe card

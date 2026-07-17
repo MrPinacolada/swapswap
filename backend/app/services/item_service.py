@@ -14,7 +14,7 @@ from app.models.enums import SIZE_SCALE_MEMBERS, ItemCondition, ItemSize, ItemSt
 from app.models.item import Item
 from app.models.user import User
 from app.services import analytics
-from app.services.images import process_image
+from app.services.images import blurhash_for, process_image
 from app.services.storage import StorageProvider, storage_key
 
 
@@ -42,14 +42,17 @@ def _stamp_pending(item: Item) -> None:
 
 async def _store_photos(
     storage: StorageProvider, photos_raw: list[bytes], max_dim: int
-) -> list[str]:
+) -> tuple[list[str], list[str | None]]:
+    """Returns (keys, blurhashes) — массивы выровнены по индексу (D-64 perf: плейсхолдеры)."""
     keys: list[str] = []
+    hashes: list[str | None] = []
     for raw in photos_raw:
         data, content_type, ext = process_image(raw, max_dim)  # raises InvalidImage on bad input
         key = storage_key(ext)
         await storage.put(key, data, content_type)
         keys.append(key)
-    return keys
+        hashes.append(blurhash_for(data))
+    return keys, hashes
 
 
 async def create_item(
@@ -75,11 +78,12 @@ async def create_item(
         raise AppError("category_not_found", "Категория не найдена.", 422)
     validate_size(category, size)  # D-52: size must fit the category's scale (or be absent)
 
-    keys = await _store_photos(storage, photos_raw, max_dim)
+    keys, hashes = await _store_photos(storage, photos_raw, max_dim)
     item = Item(
         owner_id=owner.id,
         category_id=category_id,
         photos=keys,
+        photo_blurhashes=hashes,
         title=title.strip(),
         description=description.strip() if description else None,
         # B-05: user-declared condition (immutable); moderation sets the effective one + price.
@@ -158,7 +162,7 @@ async def resubmit_item(
         ):
             item.size = None
     if photos_raw:
-        item.photos = await _store_photos(storage, photos_raw, max_dim)
+        item.photos, item.photo_blurhashes = await _store_photos(storage, photos_raw, max_dim)
     if title is not None:
         item.title = title
     if description is not None:
