@@ -5,7 +5,7 @@ $ORIGIN swapswap.ru.
 $TTL 3600
 
 @       IN SOA  ns1.swapswap.ru. hostmaster.swapswap.ru. (
-                2026071601 ; serial — инкрементируй при каждом изменении зоны
+                2026071602 ; serial — инкрементируй при каждом изменении зоны
                 7200       ; refresh
                 3600       ; retry
                 1209600    ; expire
@@ -23,6 +23,9 @@ api   300 IN A    104.171.134.81
 admin 300 IN A    104.171.134.81
 
 ; --- общие записи (идентичны в обеих зонах) ---
+; Панель Coolify (обнаружена в reg.ru-зоне 2026-07-17) — ориджин в обеих зонах,
+; как у koych: админ-инструмент владельца, гео-вести незачем.
+coolify 600 IN A    104.171.134.81
 ; Почта — форвардинг ImprovMX (снято с reg.ru 1:1).
 @       IN MX 10 mx1.improvmx.com.
 @       IN MX 20 mx2.improvmx.com.
