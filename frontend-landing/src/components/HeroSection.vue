@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import { items } from '../data/items'
+import { MARQUEE_WORDS } from '../data/marquee'
 import HeroRibbon from './HeroRibbon.vue'
 import MarqueeStrip from './MarqueeStrip.vue'
 
-// Owner 2026-07-17: районы → ценности (эко/расхламление/даром). «Обмен» буквально не пишем —
-// юр-модель это дарение (ToS); обмен-вайб несут «Своп» и «Круговорот вещей».
-const marquee = [
-  'Даром', 'Расхламление', 'Вторая жизнь вещей', 'Экологично', 'Своп',
-  'Одежда даром', 'Осознанное потребление', 'Шкаф дышит', 'Круговорот вещей',
-  'Без денег', 'Устойчивая мода', 'Отдай — забери', 'Рядом с домом',
-]
+// Слова ленты — общий модуль с футерной MarqueeStrip (owner 2026-07-19: наборы не должны
+// разъезжаться), история выбора слов — в data/marquee.ts.
+const marquee = MARQUEE_WORDS
 </script>
 
 <template>

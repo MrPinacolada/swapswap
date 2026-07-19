@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { MARQUEE_WORDS } from '../data/marquee'
 import SplashScreen from '../components/SplashScreen.vue'
 import HeroSection from '../components/HeroSection.vue'
 import MarqueeStrip from '../components/MarqueeStrip.vue'
@@ -14,11 +15,8 @@ import { useLegalModal } from '../lib/useLegalModal'
 
 const { activeSlug } = useLegalModal()
 
-const marquee = [
-  'Хамовники', 'Петроградка', 'Вахитовский', 'Одежда даром', 'Войковская',
-  'Обувь', 'Адмиралтейский', 'Сумки', 'Приморский', 'Вторая жизнь вещей',
-  'Ново-Савиновский', 'Только свойское', 'Тверской',
-]
+// Owner 2026-07-19: тот же набор, что в hero-ленте (раньше тут жили районы — разъехалось).
+const marquee = MARQUEE_WORDS
 
 const showSplash = ref(!splashPlayed)
 

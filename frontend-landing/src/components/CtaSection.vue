@@ -9,7 +9,7 @@ const { open } = useLegalModal()
 <template>
   <section id="download" class="cta">
     <div class="container cta__inner reveal">
-      <p class="cta__kicker">Москва · Питер · Казань · по районам</p>
+      <p class="cta__kicker">Казань · по районам</p>
       <h2 class="cta__big">Твой шкаф<br />скажет <MarkerText>спасибо</MarkerText></h2>
       <p class="cta__lead">
         Вещи вернутся в жизнь, соседи будут рады, ты получишь баллы активности. Это не маркетплейс,
