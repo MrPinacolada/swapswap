@@ -1,50 +1,75 @@
 <script setup lang="ts">
-import MarkerText from './MarkerText.vue'
+import MarkerText from "./MarkerText.vue";
 
-type Tag = { t: string; c: 'give' | 'take' | 'skip' }
+type Tag = { t: string; c: "give" | "take" | "skip" };
+// humanizer-ru 2026-07-17: «Алгоритм распознаёт…» убран (лид выше сознательно без агента —
+// «цена уже стоит»). Типографика прямо в данных: неразрывный дефис U+2011 в «вот‑вот»,
+// NBSP после однобуквенных предлогов/союзов — колонка узкая, висячие «В»/«с»/«и» ловились глазом.
 const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
   {
-    n: '01',
-    title: 'Сфоткала, закинула',
-    text: 'Та кофта, которую ты три года «вот-вот надену». Алгоритм сам распознаёт вещь и считает баллы.',
-    tags: [{ t: '↑ выложить', c: 'give' }],
-  },
-  {
-    n: '02',
-    title: 'Свайпнула чужое',
-    text: 'Налево мимо, направо беру. В ленте только твой район, рядом с домом.',
+    n: "01",
+    title: "Выбери что нравится",
+    text: "Свайпай карточки, пока не найдешь, \nто что понравится",
     tags: [
-      { t: '← мимо', c: 'skip' },
-      { t: '→ беру', c: 'take' },
+      { t: "← мимо", c: "skip" },
+      { t: "→ беру", c: "take" },
     ],
   },
   {
-    n: '03',
-    title: 'Договорились, отдали',
-    text: 'Несколько желающих? Видишь рейтинг и расстояние, выбираешь сама. Дальше из рук в руки.',
-    tags: [{ t: '✓ по рукам', c: 'give' }],
+    n: "02",
+    title: "Выложи ненужное",
+    text: "Топ, который \nне знаешь, с чем носить. Пара фото - и она уходит в ленту.",
+    tags: [{ t: "↑ выложить", c: "give" }],
+  },
+
+  {
+    n: "03",
+    title: "Договорись о встрече",
+    text: "Несколько желающих? Видишь рейтинг и расстояние, выбираешь сама. Дальше из рук в руки.",
+    tags: [{ t: "✓ по рукам", c: "give" }],
   },
   {
-    n: '04',
-    title: 'Нажала «отдала»',
-    text: 'Баллы падают на счёт. Подкопила, забираешь больше. Вот и вся арифметика.',
-    tags: [{ t: '+ баллы', c: 'take' }],
+    n: "04",
+    title: "Обменяй за баллы",
+    text: "За каждую отданную вещь начисляются баллы. Их и тратишь, когда забираешь вещи себе.",
+    tags: [{ t: "+ баллы", c: "take" }],
   },
-]
+];
 </script>
 
 <template>
   <section id="how" class="section how">
     <div class="container">
       <header class="how__head reveal">
-        <h2 class="how__title">От «висит в шкафу» до <MarkerText>«носит соседка»</MarkerText>: четыре свайпа</h2>
-        <p class="lead how__lead">Нет объявлений, нет торга. Алгоритм прикинет состояние и начислит баллы, а кому отдать, решаешь сама.</p>
+        <!-- Итерации owner 2026-07-17 (носит соседка → нашла хозяйку → живёт заново → это):
+             humanizer-ru — «живёт заново» = рекламная персонификация, живой человек говорит
+             конкретикой времени. «Ушло» — так реально говорят о вещах («кофта ушла за вечер»). -->
+        <h2 class="how__title">
+          То, что висело два года - <MarkerText>найдет новую хозяйку</MarkerText>
+        </h2>
+        <!-- Owner 2026-07-17: без «нейронки»/«алгоритма» — вопрос «кто ставит цену?» закрывает
+             ПРАВИЛО (категория+состояние, D-02 честно), а не агент. «Начислит баллы» убрано:
+             начисление — после передачи, при загрузке ставится ЦЕНА (экономика §4 п.4). -->
+        <!-- humanizer-ru 2026-07-17: «торг» звучал дважды (тройка + панч) — оставлен один панч;
+             «цена единая по категории» = язык оферты → «уже стоит цена» (глагол, тот же факт D-02). -->
+        <p class="lead how__lead">
+          Никаких объявлений и&nbsp;«актуально?» в&nbsp;личке. <br> На&nbsp;каждой
+          вещи уже стоит цена в&nbsp;баллах - по&nbsp;категории
+          и&nbsp;состоянию, торговаться не&nbsp;о&nbsp;чем.<br> А&nbsp;кому уедет
+          твоя одежда - решаешь ты.
+        </p>
       </header>
       <ol class="deck reveal">
         <li v-for="s in steps" :key="s.n" class="card">
           <span class="card__n display" aria-hidden="true">{{ s.n }}</span>
           <div class="card__tags">
-            <span v-for="(tag, i) in s.tags" :key="i" class="tag" :class="`tag--${tag.c}`">{{ tag.t }}</span>
+            <span
+              v-for="(tag, i) in s.tags"
+              :key="i"
+              class="tag"
+              :class="`tag--${tag.c}`"
+              >{{ tag.t }}</span
+            >
           </div>
           <h3 class="card__title">{{ s.title }}</h3>
           <p class="card__text">{{ s.text }}</p>
@@ -55,17 +80,22 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
 </template>
 
 <style scoped>
-/* Heading and lead share the full-width band — no lonely left column. */
+/* Owner 2026-07-17: шапка по центру блока — заголовок-история + лид стопкой, без колонок
+   (в двухколонной версии лид прижимался к правому краю и резался на средних ширинах). */
 .how__head {
   display: grid;
-  gap: clamp(0.9rem, 3vw, 2.4rem);
+  justify-items: center;
+  text-align: center;
+  gap: clamp(0.9rem, 2.5vw, 1.6rem);
   margin-bottom: clamp(2.2rem, 5vw, 3.4rem);
 }
-.how__title { font-size: var(--step-3); max-width: 20ch; }
-.how__lead { max-width: 44ch; }
-@media (min-width: 760px) {
-  .how__head { grid-template-columns: 1.15fr 0.85fr; align-items: end; }
-  .how__lead { padding-bottom: 0.3rem; }
+.how__title {
+  font-size: var(--step-3);
+  max-width: 20ch;
+  text-wrap: balance;
+}
+.how__lead {
+  max-width: 52ch;
 }
 
 /* Four swipe cards on one row at desktop; 2×2 on tablet, stacked on phone. */
@@ -78,10 +108,14 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
   grid-template-columns: 1fr;
 }
 @media (min-width: 560px) {
-  .deck { grid-template-columns: repeat(2, 1fr); }
+  .deck {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 @media (min-width: 920px) {
-  .deck { grid-template-columns: repeat(4, 1fr); }
+  .deck {
+    grid-template-columns: repeat(4, 1fr);
+  }
 }
 
 /* Each step is a swipe card: a touch of tilt for life, straightens + lifts on hover. */
@@ -95,12 +129,22 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
   box-shadow: var(--shadow-card);
   transform: rotate(var(--rot, 0deg));
   transform-origin: center bottom;
-  transition: transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+  transition:
+    transform var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out);
 }
-.card:nth-child(1) { --rot: -1.5deg; }
-.card:nth-child(2) { --rot: 1.3deg; }
-.card:nth-child(3) { --rot: -1deg; }
-.card:nth-child(4) { --rot: 1.6deg; }
+.card:nth-child(1) {
+  --rot: -1.5deg;
+}
+.card:nth-child(2) {
+  --rot: 1.3deg;
+}
+.card:nth-child(3) {
+  --rot: -1deg;
+}
+.card:nth-child(4) {
+  --rot: 1.6deg;
+}
 .card:hover,
 .card:focus-within {
   transform: rotate(0deg) translateY(-6px);
@@ -117,7 +161,12 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
   color: color-mix(in srgb, var(--primary-soft) 18%, transparent);
   pointer-events: none;
 }
-.card__tags { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }
+.card__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+}
 .tag {
   font-size: var(--step--1);
   font-weight: 700;
@@ -126,16 +175,39 @@ const steps: { n: string; title: string; text: string; tags: Tag[] }[] = [
   border-radius: var(--r-pill);
   white-space: nowrap;
 }
-.tag--give { background: color-mix(in srgb, var(--give) 15%, transparent); color: var(--give-deep); }
-.tag--take { background: var(--accent); color: var(--surface); }
-.tag--skip { background: var(--surface-sunk); color: var(--muted); }
+.tag--give {
+  background: color-mix(in srgb, var(--give) 15%, transparent);
+  color: var(--give-deep);
+}
+.tag--take {
+  background: var(--accent);
+  color: var(--surface);
+}
+.tag--skip {
+  background: var(--surface-sunk);
+  color: var(--muted);
+}
 
-.card__title { margin-bottom: 0.4rem; }
-.card__text { color: var(--muted); font-size: var(--step-0); max-width: 34ch; }
+/* pre-line: '\n' в строках steps = управляемый перенос. nowrap сюда не возвращать — он убивает \n. */
+.card__title {
+  margin-bottom: 0.4rem;
+  white-space: pre-line;
+}
+.card__text {
+  color: var(--muted);
+  font-size: var(--step-0);
+  max-width: 34ch;
+  white-space: pre-line;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .card { transform: none; transition: none; }
+  .card {
+    transform: none;
+    transition: none;
+  }
   .card:hover,
-  .card:focus-within { transform: translateY(-3px); }
+  .card:focus-within {
+    transform: translateY(-3px);
+  }
 }
 </style>

@@ -79,6 +79,9 @@ export const ItemPreviewSheet = forwardRef<ItemPreviewHandle>(function ItemPrevi
     <BottomSheetModal
       ref={sheet}
       snapPoints={['88%']}
+      // gorhom v5: dynamic sizing по умолчанию добавляет snap по высоте контента → шторка
+      // «уезжает в потолок» вместо скролла (тот же баг, что в FavoriteDetailSheet, 2026-07-17).
+      enableDynamicSizing={false}
       enablePanDownToClose
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}

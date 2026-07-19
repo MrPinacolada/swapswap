@@ -3,14 +3,15 @@ import { ref } from 'vue'
 import InstallSteps from './InstallSteps.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_VERSION, APK_BUILD_DATE, APK_SHA256, APK_READY, isUpdateVisit } from '../lib/apk'
+import { STORES, ANY_STORE_READY } from '../lib/stores'
 
 const { open } = useLegalModal()
 
 // Read once on setup: when the user arrives from the in-app "new version" prompt
 // (`?from=update`), we lead with the update banner. No router — just the query.
+// Баннер живёт в APK-панели: сторы обновляют себя сами (ux-гейт 2026-07-19).
 const fromUpdate = ref(isUpdateVisit())
 
-const badges = ['Подписано ключом', 'Данные в России · 152-ФЗ', 'Мимо магазина это норма']
 </script>
 
 <template>
@@ -18,12 +19,67 @@ const badges = ['Подписано ключом', 'Данные в России
     <div class="container">
       <div class="install">
         <div class="install__pitch reveal">
-          <h2>Как скачать. <span class="q">Ничего страшного.</span></h2>
+          <!-- Копия — гейт content-marketer 2026-07-19 (сторы-first, humanizer-ru). -->
+          <h2>Скачивай там, <span class="q">где привычно</span></h2>
           <p class="lead">
-            SWAP живёт мимо Google Play, как приложения российских банков. Это обычно и безопасно.
-            Дальше по шагам.
+            Выбирай, как удобнее: Google Play, App Store или прямой APK для Android.
+            Это одно и то же приложение — безопасно скачивать отовсюду.
           </p>
 
+          <!-- TODO(brand): заменить на официальные store-бейджи из брендбуков Google/Apple,
+               когда владелец даст ссылки (пересобирать официальный арт нельзя — ux-гейт п.4). -->
+          <div class="stores">
+            <template v-for="s in STORES" :key="s.id">
+              <a v-if="s.url" :href="s.url" class="store-btn" rel="noopener">
+                <span class="store-btn__icon" aria-hidden="true">
+                  <!-- Apple glyph: Font Awesome Free brands (CC BY 4.0, fontawesome.com) -->
+                  <svg v-if="s.id === 'app-store'" viewBox="0 0 384 512" width="22" height="22" focusable="false">
+                    <path fill="currentColor" d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/>
+                  </svg>
+                  <svg v-else viewBox="0 0 16 16" width="20" height="20" focusable="false">
+                    <path fill="currentColor" d="M3 1.4v13.2c0 .3.35.5.6.33l10.15-6.6a.4.4 0 0 0 0-.66L3.6 1.07a.4.4 0 0 0-.6.33z"/>
+                  </svg>
+                </span>
+                <span class="store-btn__label">
+                  <span class="store-btn__pre">Скачать в</span>
+                  <span class="store-btn__name">{{ s.name }}</span>
+                </span>
+              </a>
+              <!-- QS-L25: нет ссылки → честный disabled «Скоро в …», а не мёртвый линк. -->
+              <span v-else class="store-btn store-btn--soon" aria-disabled="true">
+                <span class="store-btn__icon" aria-hidden="true">
+                  <svg v-if="s.id === 'app-store'" viewBox="0 0 384 512" width="22" height="22" focusable="false">
+                    <path fill="currentColor" d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"/>
+                  </svg>
+                  <svg v-else viewBox="0 0 16 16" width="20" height="20" focusable="false">
+                    <path fill="currentColor" d="M3 1.4v13.2c0 .3.35.5.6.33l10.15-6.6a.4.4 0 0 0 0-.66L3.6 1.07a.4.4 0 0 0-.6.33z"/>
+                  </svg>
+                </span>
+                <span class="store-btn__label">
+                  <span class="store-btn__pre">Скоро в</span>
+                  <span class="store-btn__name">{{ s.name }}</span>
+                </span>
+              </span>
+            </template>
+          </div>
+
+          <!-- Мостик-якорь (ux-гейт Q1): пока ни один стор не жив, а APK готов — секция не должна
+               читаться как «всё недоступно»; единственный рабочий путь называется явно. -->
+          <p v-if="!ANY_STORE_READY && APK_READY" class="install__bridge">
+            Сторы на модерации — рабочий способ прямо сейчас: <a href="#apk">APK напрямую →</a>
+          </p>
+
+          <p class="install__consent">
+            Скачивая приложение, вы соглашаетесь с
+            <button type="button" class="install__legal" @click="open('privacy')">Политикой конфиденциальности</button>
+            и
+            <button type="button" class="install__legal" @click="open('tos')">Пользовательским соглашением</button>.
+          </p>
+        </div>
+
+        <!-- Запасной путь: тихая панель, но при 0 живых сторов шаги внутри раскрыты по умолчанию
+             (install-abandonment — топ-потеря воронки, пока APK единственный канал). -->
+        <div id="apk" class="install__apk reveal">
           <div v-if="fromUpdate" class="update" role="status">
             <span class="update__glyph" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="20" height="20" focusable="false">
@@ -43,47 +99,47 @@ const badges = ['Подписано ключом', 'Данные в России
             </p>
           </div>
 
+          <h3 class="install__apk-h">Без магазина</h3>
+          <p class="install__apk-text">
+            Работает на любом Android, даже без Google-сервисов.
+            Скачивается с этой страницы, ставится просто.
+          </p>
+
           <a
             v-if="APK_READY"
             :href="APK_URL"
-            class="btn btn--primary install__btn"
+            class="btn btn--ghost install__btn"
           >Скачать APK</a>
           <span
             v-else
-            class="btn btn--primary install__btn install__btn--soon"
+            class="btn btn--ghost install__btn install__btn--soon"
             aria-disabled="true"
           >Скоро будет доступно</span>
 
-          <p class="install__version">
-            Версия {{ APK_VERSION }} · сборка от {{ APK_BUILD_DATE }}
-          </p>
+          <div class="install__meta">
+            <span class="install__version">Версия {{ APK_VERSION }} · сборка от {{ APK_BUILD_DATE }}</span>
+            <span class="install__version">Подписано ключом</span>
+          </div>
           <!-- QS-M11: integrity fingerprint — a user can verify the sideloaded APK before installing. -->
           <p v-if="APK_SHA256" class="install__hash">
             SHA-256: <code>{{ APK_SHA256 }}</code>
           </p>
-          <p class="install__micro">Android · ~50 МБ · 18+ · без регистрации в магазине</p>
+          <p class="install__micro">Android · ~60 МБ · 18+</p>
 
-          <p class="install__consent">
-            Скачивая приложение, вы соглашаетесь с
-            <button type="button" class="install__legal" @click="open('privacy')">Политикой конфиденциальности</button>
-            и
-            <button type="button" class="install__legal" @click="open('tos')">Пользовательским соглашением</button>.
-          </p>
-          <ul class="badges">
-            <li v-for="b in badges" :key="b">{{ b }}</li>
-          </ul>
-        </div>
-
-        <div class="install__steps reveal">
-          <InstallSteps />
+          <!-- Owner 2026-07-19: свёрнуто всегда, без state-driven open (ux-гейт предлагал
+               раскрывать при 0 живых сторов — владелец решил иначе). -->
+          <details class="install__how">
+            <summary>Как установить APK — 4 шага</summary>
+            <div class="install__how-body">
+              <InstallSteps />
+              <p class="install__xiaomi">
+                <strong>У тебя Xiaomi?</strong> Разреши установку из неизвестных источников
+                один раз — больше телефон не спросит.
+              </p>
+            </div>
+          </details>
         </div>
       </div>
-
-      <p class="install__note reveal">
-        <strong>У тебя Xiaomi?</strong> Один раз разреши установку из неизвестных источников в
-        настройках, и забудешь об этом. Каждую версию мы подписываем криптографическим ключом, как и
-        приложения в магазинах: выйдем в RuStore и Google Play, перейдёшь туда ради удобства.
-      </p>
     </div>
   </section>
 </template>
@@ -95,7 +151,7 @@ const badges = ['Подписано ключом', 'Данные в России
   align-items: start;
 }
 @media (min-width: 840px) {
-  .install { grid-template-columns: 0.92fr 1.08fr; }
+  .install { grid-template-columns: 0.98fr 1.02fr; }
 }
 
 .install__pitch { max-width: 46ch; }
@@ -103,66 +159,38 @@ const badges = ['Подписано ключом', 'Данные в России
 .q { color: var(--accent-deep); }
 .install__pitch .lead { margin-top: 0.9rem; }
 
-/* Update banner — a quiet trust strip, not a loud alert. Green carries the
-   brand's "second-life / renewal" semantic; the «данные сохранятся» line is
-   the load-bearing trust copy, so it gets weight. */
-.update {
-  margin-top: 1.4rem;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.75rem;
-  align-items: start;
-  padding: 0.85rem 1rem;
-  border-radius: var(--r-md);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--give) 32%, var(--line));
-}
-.update__glyph {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--r-pill);
-  background: color-mix(in srgb, var(--give) 14%, var(--surface));
-  color: var(--give-deep); /* #2f5e4e on tinted surface ≈ 6.5:1 */
-}
-.update__text {
-  font-size: var(--step--1);
-  line-height: 1.5;
-  color: var(--ink); /* AAA on --surface */
-  align-self: center;
-}
-.update__text strong { font-weight: 700; color: var(--give-deep); }
-
-.install__btn { margin-top: 1.6rem; padding-inline: 2rem; }
-
-/* Version badge — reuses the modal's version-pill affordance so it reads as the
-   site's established "version" cue. --primary-deep on --surface-sunk ≈ 5.6:1. */
-.install__version {
-  margin-top: 0.85rem;
+/* ---- Store badges: чёрные, в конвенции официальных бейджей сторов ---- */
+.stores { margin-top: 1.6rem; display: flex; flex-wrap: wrap; gap: 0.7rem; }
+.store-btn {
   display: inline-flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.6rem 1.15rem 0.6rem 0.95rem;
+  min-height: 56px;
+  border-radius: var(--r-md);
+  background: var(--btn-bg);
+  color: var(--surface);
+  text-decoration: none;
+  transition: background var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+.store-btn:hover { background: var(--btn-bg-hover); transform: translateY(-1px); }
+.store-btn__icon { display: grid; place-items: center; }
+.store-btn__label { display: grid; line-height: 1.15; text-align: left; }
+.store-btn__pre { font-size: 0.72rem; font-weight: 500; opacity: 0.85; }
+.store-btn__name { font-size: var(--step-0); font-weight: 700; letter-spacing: -0.01em; }
+/* QS-L25: disabled-состояние объясняет себя само («Скоро в …»), клики не ловит. */
+.store-btn--soon { opacity: 0.55; pointer-events: none; }
+
+.install__bridge {
+  margin-top: 1rem;
   font-size: var(--step--1);
   font-weight: 600;
-  color: var(--primary-deep);
-  background: var(--surface-sunk);
-  padding: 0.3em 0.8em;
-  border-radius: var(--r-pill);
+  color: var(--ink);
 }
-/* QS-L25: no APK configured → the CTA reads as a disabled «soon» chip, never an inert link. */
-.install__btn--soon { opacity: 0.55; pointer-events: none; }
-/* QS-M11: the integrity fingerprint — monospace, wraps, quiet. */
-.install__hash {
-  margin-top: 0.6rem;
-  max-width: 44ch;
-  font-size: var(--step--2, 0.78rem);
-  color: var(--muted);
-  word-break: break-all;
-}
-.install__hash code { font-family: monospace; }
+.install__bridge a { color: var(--accent-deep); text-underline-offset: 3px; }
 
-.install__micro { margin-top: 0.7rem; font-size: var(--step--1); color: var(--muted); }
 .install__consent {
-  margin-top: 0.55rem;
+  margin-top: 1.2rem;
   max-width: 44ch;
   font-size: var(--step--1);
   line-height: 1.5;
@@ -184,25 +212,86 @@ const badges = ['Подписано ключом', 'Данные в России
 }
 .install__legal:hover { text-decoration-color: var(--primary-deep); }
 
-.badges { list-style: none; padding: 0; margin: 1.5rem 0 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.badges li {
+/* ---- APK-панель: запасной путь на --surface, тише сторовых бейджей ---- */
+.install__apk {
+  background: var(--surface);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+  padding: clamp(1.3rem, 3vw, 1.9rem);
+}
+.install__apk-h { font-size: var(--step-1); font-weight: 700; }
+.install__apk-text { margin-top: 0.5rem; font-size: var(--step-0); color: var(--muted); max-width: 44ch; }
+
+.install__btn { margin-top: 1.1rem; padding-inline: 1.6rem; }
+/* QS-L25: no APK configured → the CTA reads as a disabled «soon» chip, never an inert link. */
+.install__btn--soon { opacity: 0.55; pointer-events: none; }
+
+.install__meta { margin-top: 0.85rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+/* Version/key pills — reuse the modal's version-pill affordance. --primary-deep on --surface-sunk ≈ 5.6:1. */
+.install__version {
+  display: inline-flex;
   font-size: var(--step--1);
   font-weight: 600;
-  padding: 0.42em 0.85em;
+  color: var(--primary-deep);
+  background: var(--surface-sunk);
+  padding: 0.3em 0.8em;
   border-radius: var(--r-pill);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1.5px var(--line);
+}
+/* QS-M11: the integrity fingerprint — monospace, wraps, quiet. */
+.install__hash {
+  margin-top: 0.6rem;
+  max-width: 44ch;
+  font-size: var(--step--2, 0.78rem);
+  color: var(--muted);
+  word-break: break-all;
+}
+.install__hash code { font-family: monospace; }
+.install__micro { margin-top: 0.7rem; font-size: var(--step--1); color: var(--muted); }
+
+.install__how { margin-top: 1.2rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+.install__how summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: var(--step-0);
   color: var(--ink);
 }
-
-.install__steps { padding-top: 0.2rem; }
-
-.install__note {
-  margin-top: clamp(1.8rem, 4vw, 2.6rem);
-  padding: 1.2rem 1.4rem;
+.install__how summary:hover { color: var(--primary-deep); }
+.install__how-body { margin-top: 1.1rem; display: grid; gap: 1.1rem; }
+.install__xiaomi {
+  padding: 0.9rem 1.1rem;
   border-radius: var(--r-md);
   background: var(--surface-sunk);
   font-size: var(--step--1);
-  max-width: 74ch;
 }
+
+/* Update banner — a quiet trust strip, not a loud alert. Green carries the
+   brand's "second-life / renewal" semantic; the «данные сохранятся» line is
+   the load-bearing trust copy, so it gets weight. */
+.update {
+  margin-bottom: 1.2rem;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.75rem;
+  align-items: start;
+  padding: 0.85rem 1rem;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--give) 32%, var(--line));
+}
+.update__glyph {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--give) 14%, var(--surface));
+  color: var(--give-deep); /* #2f5e4e on tinted surface ≈ 6.5:1 */
+}
+.update__text {
+  font-size: var(--step--1);
+  line-height: 1.5;
+  color: var(--ink);
+  align-self: center;
+}
+.update__text strong { font-weight: 700; color: var(--give-deep); }
 </style>

@@ -3,10 +3,12 @@ import { items } from '../data/items'
 import HeroRibbon from './HeroRibbon.vue'
 import MarqueeStrip from './MarqueeStrip.vue'
 
+// Owner 2026-07-17: районы → ценности (эко/расхламление/даром). «Обмен» буквально не пишем —
+// юр-модель это дарение (ToS); обмен-вайб несут «Своп» и «Круговорот вещей».
 const marquee = [
-  'Хамовники', 'Петроградка', 'Вахитовский', 'Одежда даром', 'Войковская',
-  'Обувь', 'Адмиралтейский', 'Сумки', 'Приморский', 'Вторая жизнь вещей',
-  'Ново-Савиновский', 'Только свойское', 'Тверской',
+  'Даром', 'Расхламление', 'Вторая жизнь вещей', 'Экологично', 'Своп',
+  'Одежда даром', 'Осознанное потребление', 'Шкаф дышит', 'Круговорот вещей',
+  'Без денег', 'Устойчивая мода', 'Отдай — забери', 'Рядом с домом',
 ]
 </script>
 
@@ -17,7 +19,7 @@ const marquee = [
 
     <!-- eyebrow + giant wordmark + copy grouped as one vertically-centred block (no top/bottom split). -->
     <div class="hero__content">
-      <span class="eyebrow hero__eyebrow">Как Тиндер только для одежды</span>
+      <span class="eyebrow hero__eyebrow">Тиндер для одежды</span>
 
       <div class="mark" aria-label="swapswap">
         <span class="mark__w mark__w--a">SWAP</span>
@@ -25,15 +27,20 @@ const marquee = [
       </div>
 
       <div class="hero__copy">
-        <!-- H1 ведёт ключом «отдай вещи даром» (SEO-гейт 2026-07-16); свайп-голос уехал в eyebrow. -->
-        <h1 class="hero__sub">Отдай ненужные вещи <em>даром</em> — собери баллы</h1>
+        <!-- H1 ведёт ключом «отдай … даром» (SEO-гейт); вторая нога — «забери» (owner 2026-07-17:
+             баланс отдачи и находки). Полный запрос «отдать вещи даром» несёт <title>. -->
+        <h1 class="hero__sub">Отдай ненужное <em>даром</em> <em>забери</em> то, что искала</h1>
+        <!-- Тиндер-мотив: сетап в eyebrow, панчлайн «никаких свиданий» здесь — само слово
+             «Тиндер» в лиде больше не повторяется (чище и по ритму, и по legal). Города — SEO-якорь,
+             короткой строкой, чтобы влезали в 36ch без сироты. nbsp клеит предлоги (рус. типографика),
+             .nb держит «Санкт-Петербург» от разрыва по дефису. -->
         <p class="lead hero__lead">
-          Лишняя одежда годами пылится в шкафу. Здесь она за вечер находит того, кому нужна — рядом,
-          в твоём районе. Уже в Москве, Санкт-Петербурге и Казани.
+          Свайп вправо и&nbsp;вещь твоя. <br>Как Тиндер но без свиданий, только хорошая одежда
+          и&nbsp;соседки из&nbsp;твоего района.
         </p>
         <div class="hero__cta">
           <a href="#download" class="btn btn--primary">Скачать приложение</a>
-          <p class="hero__micro">Бесплатно · Android · ~50 МБ. <a href="#install">Как установить ↓</a></p>
+          <p class="hero__micro">Бесплатно · Android · ~60 МБ. <a href="#install">Как установить ↓</a></p>
         </div>
       </div>
     </div>
@@ -130,7 +137,8 @@ const marquee = [
   letter-spacing: -0.01em;
 }
 .hero__sub em { font-style: normal; color: var(--primary-deep); }
-.hero__lead { margin-top: 0.9rem; max-width: 36ch; color: var(--ink); }
+.hero__lead { margin-top: 0.9rem; max-width: 36ch; color: var(--ink); text-wrap: pretty; }
+.hero__lead .nb { white-space: nowrap; }
 .hero__cta { margin-top: 1.4rem; }
 .hero__micro { margin-top: 0.7rem; font-size: var(--step--1); color: var(--muted); }
 

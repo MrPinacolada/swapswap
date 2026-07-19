@@ -101,6 +101,8 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
     <BottomSheetModal
       ref={sheet}
       snapPoints={['86%']}
+      // gorhom v5: без этого dynamic sizing добавляет второй snap по контенту (баг «в потолок»).
+      enableDynamicSizing={false}
       enablePanDownToClose
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}

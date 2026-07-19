@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Item } from '../data/items'
+import { pointsLabel } from '../lib/format'
 
 // Ambient hero ribbon: real garment cards scroll right→left in an endless loop; every so often the
 // belt eases to a stop, the card in the centre grows a touch, then shrinks back and the belt resumes
@@ -164,7 +165,7 @@ onBeforeUnmount(() => cleanup?.())
       <article v-for="(it, i) in cards" :key="i" class="rcard">
         <img class="rcard__img" :src="it.photo" alt="" loading="lazy" decoding="async" @load="onLoad" />
         <div class="rcard__shade"></div>
-        <span class="pill pill--points rcard__pts">+{{ it.points }} балла</span>
+        <span class="pill pill--points rcard__pts">{{ pointsLabel(it.points) }}</span>
         <div class="rcard__meta">
           <p class="rcard__title">{{ it.title }}</p>
           <p class="rcard__geo">{{ it.geo }} · {{ it.dist }}</p>

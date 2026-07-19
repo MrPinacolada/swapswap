@@ -18,7 +18,7 @@ const { open } = useLegalModal()
       <a v-if="APK_READY" :href="APK_URL" class="btn btn--primary cta__btn">Скачать APK</a>
       <span v-else class="btn btn--primary cta__btn cta__btn--soon" aria-disabled="true">Скоро будет доступно</span>
       <p class="cta__micro">
-        Android · ~50 МБ · 18+. Устанавливая, ты соглашаешься с
+        Android · ~60 МБ · 18+. Устанавливая, ты соглашаешься с
         <button type="button" class="cta__legal" @click="open('privacy')">Политикой конфиденциальности</button>
         и
         <button type="button" class="cta__legal" @click="open('tos')">Пользовательским соглашением</button>.

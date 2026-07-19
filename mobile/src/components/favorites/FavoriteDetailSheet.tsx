@@ -158,6 +158,10 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
       <BottomSheetModal
         ref={sheet}
         snapPoints={['90%']}
+        // Баг «шторка уходит в потолок» (owner, 2026-07-17): в gorhom v5 enableDynamicSizing
+        // включён ПО УМОЛЧАНИЮ и добавляет второй snap-point по высоте контента — драг тянул
+        // всю шторку выше 90% вместо скролла внутри. Единственный snap = 90%, контент скроллится.
+        enableDynamicSizing={false}
         enablePanDownToClose
         backdropComponent={renderBackdrop}
         handleIndicatorStyle={styles.indicator}

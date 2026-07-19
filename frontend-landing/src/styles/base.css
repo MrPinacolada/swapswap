@@ -111,7 +111,9 @@ section[id] { scroll-margin-top: 84px; } /* clear the fixed header for anchor na
   font-weight: 600;
   line-height: 1;
 }
-.pill--points { background: var(--accent); color: var(--on-accent); }
+/* B-32-паритет с мобилкой: белый текст читается только на глубокой розе (≈6.5:1);
+   на среднем --accent белый давал ~3.2:1 — потому фон чипа именно primary-deep. */
+.pill--points { background: var(--primary-deep); color: var(--surface); }
 .pill--geo { background: var(--surface-sunk); color: var(--ink); }
 .eyebrow {
   display: inline-block;
