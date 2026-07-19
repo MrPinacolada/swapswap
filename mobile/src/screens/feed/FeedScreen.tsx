@@ -338,7 +338,7 @@ export function FeedScreen() {
 
   return (
     <Screen
-      title="Рядом"
+      title="Лента"
       background={
         <Animated.Image source={KIDS_BG} resizeMode="repeat" style={[styles.kidsBg, kidsBgStyle]} />
       }

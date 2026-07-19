@@ -94,7 +94,7 @@ export function OnboardingScreen({ navigation }: Props) {
               <Text style={styles.teaserHint}>Стартовый бонус за то, что ты с нами.</Text>
             </View>
 
-            <Text style={styles.footer}>Баллы активности — это твоя очередь, а не деньги.</Text>
+            <Text style={styles.footer}>Баллы активности — это твой показатель активности, а не деньги.</Text>
           </>
         ) : (
           <>

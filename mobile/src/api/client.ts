@@ -81,11 +81,21 @@ export async function api<T>(path: string, init: RequestInit = {}, retried = fal
   const data = await parseBody(res);
   if (!res.ok) {
     // B-07: an expired access token → refresh once (single-flight) and replay before giving up.
-    if (res.status === 401 && accessToken && !retried && refreshHandler) {
-      const fresh = await refreshHandler();
+    // Без требования accessToken: после холодного старта офлайн access пуст, а живой refresh в
+    // SecureStore есть — 401 обязан уметь его поднять (owner-баг 2026-07-19).
+    if (res.status === 401 && !retried && refreshHandler) {
+      let fresh: string | null = null;
+      let transient = false;
+      try {
+        fresh = await refreshHandler();
+      } catch {
+        transient = true; // сеть/5xx на /auth/refresh — сессия НЕ мертва, не разлогиниваем
+      }
       if (fresh) return api<T>(path, init, true);
+      if (!transient) onAuthExpired?.(); // дефинитивный отказ рефреша → сессия мертва
+    } else if (res.status === 401 && accessToken) {
+      onAuthExpired?.(); // повторный 401 после replay → session dead
     }
-    if (res.status === 401 && accessToken) onAuthExpired?.(); // no/failed refresh → session dead
     handleResponseError(data, res.status, res.statusText);
   }
   return data as T;
@@ -160,19 +170,33 @@ export function apiForm<T>(path: string, form: FormData, retried = false): Promi
 }
 
 /** POST without the Authorization header and WITHOUT the refresh-retry — for /auth/refresh itself
- * (B-07), so a 401 there can't recurse into another refresh. */
-export async function postNoAuth<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(BASE_URL.includes('ngrok') ? { 'ngrok-skip-browser-warning': '1' } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await parseBody(res);
-  if (!res.ok) {
-    handleResponseError(data, res.status, res.statusText);
+ * (B-07), so a 401 there can't recurse into another refresh.
+ * Таймаут обязателен: fetch без него висит до сдачи ОС — «вечная загрузка» на холодном старте
+ * под сломанной сетью (owner-баг 2026-07-19). Timeout летит как code='timeout' (транзиент). */
+export async function postNoAuth<T>(path: string, body: unknown, timeoutMs = 15_000): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE_URL}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(BASE_URL.includes('ngrok') ? { 'ngrok-skip-browser-warning': '1' } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    const data = await parseBody(res);
+    if (!res.ok) {
+      handleResponseError(data, res.status, res.statusText);
+    }
+    return data as T;
+  } catch (e) {
+    if (e instanceof Error && e.name === 'AbortError') {
+      throw new ApiClientError('timeout', 'Слишком долго — попробуй ещё раз.', 0);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
   }
-  return data as T;
 }

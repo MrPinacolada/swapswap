@@ -15,4 +15,4 @@ export const pointsTxLabel: Record<PointsTxType, string> = {
 };
 
 /** Mandatory legal framing shown on any points / balance surface (ст. 572 ГК / ToS). */
-export const POINTS_NOT_MONEY = 'Баллы — это твоя очередь, а не деньги. Их нельзя вывести или купить.';
+export const POINTS_NOT_MONEY = 'Баллы — это твой показатель активности, а не деньги. Их нельзя вывести или купить.';

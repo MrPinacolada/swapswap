@@ -74,7 +74,7 @@ export function TabNavigator() {
           name="Feed"
           component={FeedScreen}
           options={{
-            title: 'Рядом',
+            title: 'Лента',
             tabBarIcon: ({ color: c, focused }) => (
               <Ionicons name={focused ? 'albums' : 'albums-outline'} size={24} color={c} />
             ),

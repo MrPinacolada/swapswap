@@ -20,10 +20,10 @@ const fromUpdate = ref(isUpdateVisit())
       <div class="install">
         <div class="install__pitch reveal">
           <!-- Копия — гейт content-marketer 2026-07-19 (сторы-first, humanizer-ru). -->
-          <h2>Скачивай там, <span class="q">где привычно</span></h2>
+          <h2>Скачивай там, <span class="q">где удобнее</span></h2>
           <p class="lead">
-            Выбирай, как удобнее: Google Play, App Store или прямой APK для Android.
-            Это одно и то же приложение — безопасно скачивать отовсюду.
+            Выбирай: Google Play, App Store или прямой APK для Android.
+            Это одно и то же приложение — скачивать безопасно
           </p>
 
           <!-- TODO(brand): заменить на официальные store-бейджи из брендбуков Google/Apple,
@@ -75,6 +75,18 @@ const fromUpdate = ref(isUpdateVisit())
             и
             <button type="button" class="install__legal" @click="open('tos')">Пользовательским соглашением</button>.
           </p>
+
+          <!-- Перенесено из Safety-блока (ux-гейт 2026-07-19): раскрытие пермишнов и 152-ФЗ
+               уместно ровно перед установкой, а не среди продуктовых фич. -->
+          <p class="install__perm">
+            <svg class="install__perm-ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path d="M12 2 4 5v6c0 5 3.4 8.3 8 11 4.6-2.7 8-6 8-11V5l-8-3Z" fill="none"
+                stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+              <path d="m9 12 2 2 4-4.5" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Приложение просит только камеру, фото и геолокацию - без них не собрать карточку вещи. Контакты и переписку не трогаем. Данные хранятся в России, 152-ФЗ.</span>
+          </p>
         </div>
 
         <!-- Запасной путь: тихая панель, но при 0 живых сторов шаги внутри раскрыты по умолчанию
@@ -99,7 +111,7 @@ const fromUpdate = ref(isUpdateVisit())
             </p>
           </div>
 
-          <h3 class="install__apk-h">Без магазина</h3>
+          <h3 class="install__apk-h">Напрямую</h3>
           <p class="install__apk-text">
             Работает на любом Android, даже без Google-сервисов.
             Скачивается с этой страницы, ставится просто.
@@ -211,6 +223,22 @@ const fromUpdate = ref(isUpdateVisit())
   transition: text-decoration-color var(--dur-1) var(--ease-out);
 }
 .install__legal:hover { text-decoration-color: var(--primary-deep); }
+
+/* Плашка пермишнов (перенос из Safety) — тот же тихий вид, что была там. */
+.install__perm {
+  margin-top: 1.1rem;
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  padding: clamp(0.85rem, 2vw, 1.05rem) clamp(0.95rem, 2vw, 1.2rem);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1.5px var(--line);
+  border-radius: var(--r-md);
+  font-size: var(--step--1);
+  color: var(--muted);
+  max-width: 56ch;
+}
+.install__perm-ic { flex: none; margin-top: 0.1em; color: var(--primary); }
 
 /* ---- APK-панель: запасной путь на --surface, тише сторовых бейджей ---- */
 .install__apk {

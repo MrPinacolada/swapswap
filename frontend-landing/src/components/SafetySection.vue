@@ -1,26 +1,38 @@
 <script setup lang="ts">
-import MarkerText from './MarkerText.vue'
+import MarkerText from "./MarkerText.vue";
 
 const photo =
-  'https://images.unsplash.com/photo-1539533113208-f6df8cc8b543?w=1600&h=1000&fit=crop&crop=entropy&q=80&auto=format'
+  "https://images.unsplash.com/photo-1539533113208-f6df8cc8b543?w=1600&h=1000&fit=crop&crop=entropy&q=80&auto=format";
 
-// humanizer-ru + гейт content-marketer 2026-07-19: запятые-склейки починены, «алгоритм» убран
-// (правило вместо агента — owner-запрет на «нейронку»), «некондиция» — складское слово,
-// третий повтор «из рук в руки» снят (остался в чипе и лиде).
-const points = [
-  { k: 'Сначала чат, потом встреча.', t: 'Рейтинг и сколько сделок у человека - видно до того, как согласишься. Не стучишься в дверь к незнакомцу.' },
-  { k: 'Где удобно и людно.', t: 'Метро, кофейня, у дома. Место и время выбираешь ты, не «приезжайте по адресу».' },
-  { k: 'Не подошло, отдаёшь дальше.', t: 'Не тащишь обратно в шкаф. Деньги тут вообще не ходят: отдаём даром, разводить незачем.' },
-  { k: 'Каждую вещь проверяют.', t: 'Рваное и грязное отсеиваем до публикации - в ленту не попадает.' },
-]
+// Блок трёх фич (owner 2026-07-19, тексты из его Telegram-драфтов) — humanizer-ru + гейты
+// content-marketer (финальные строки) и ux-researcher (фича 3 — отдельная карточка-оффер,
+// а не строка списка; одна строка safety-reassurance внизу вместо старого 4-пунктового списка;
+// плашка про разрешения переехала в InstallSection — она про «перед установкой»).
+const features = [
+  {
+    k: "Примерь, не выходя из дома",
+    t: "Понравилась вещь в ленте — примерь её на себе. <br> Видно, твоё или мимо, ещё до переписки",
+  },
+  {
+    k: "Свой гардероб в телефоне",
+    t: "Сфотографируй свою одежду и собирай из них образы.<br> Чужую вещь из ленты можно добавить в свой виртуальный гардероб и посмотреть, как она впишется.",
+  },
+];
+
+// «Оставить заявку»: URL из env (владелец даст Telegram-форму позже); фолбэк — письмо в поддержку
+// с шаблоном полей, чтобы не было пустого «письма в никуда» (ux-гейт).
+const pickupUrl =
+  (import.meta.env.VITE_PICKUP_REQUEST_URL as string | undefined)?.trim() ||
+  `mailto:support@swapswap.ru?subject=${encodeURIComponent("Заявка: заберите и выложите мои вещи")}&body=${encodeURIComponent(
+    "Город и район:\nСколько примерно вещей:\nТелефон для связи:\n",
+  )}`;
 </script>
 
 <template>
   <section class="safe">
     <!-- One contained rounded frame, same gutter + radius + clip as the green block above,
          so the two stacked blocks read as one rhythm. Inside: an editorial split —
-         a framed photo panel on one side, a content panel on the other. The photo is
-         clipped by the block, never full-bleed; the seam is the column edge. -->
+         a framed photo panel on one side, a content panel on the other. -->
     <div class="safe__frame reveal">
       <div
         class="safe__media"
@@ -32,28 +44,46 @@ const points = [
       </div>
 
       <div class="safe__panel">
-        <h2 class="safe__h2">Спокойно и по-соседски. <MarkerText>На твоих условиях.</MarkerText></h2>
+        <h2 class="safe__h2">
+          Шкаф разберётся <MarkerText>почти сам</MarkerText>
+        </h2>
         <p class="safe__lead">
-          Встреча из рук в руки, но сперва чат и рейтинг перед глазами. Передумала - отменяешь без штрафа.
+          Примеряй вещи на себя до встречи, <br>собирай образы из своего шкафа.<br> А
+          если руки не доходят - разберём его за тебя.
         </p>
 
         <dl class="safe__list">
-          <div v-for="(p, i) in points" :key="i" class="srow">
-            <dt>{{ p.k }}</dt>
-            <dd>{{ p.t }}</dd>
+          <div v-for="(f, i) in features" :key="i" class="srow">
+            <dt>{{ f.k }}</dt>
+            <dd v-html="f.t"></dd>
           </div>
         </dl>
 
-        <p class="safe__note">
-          <svg class="safe__note-ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path d="M12 2 4 5v6c0 5 3.4 8.3 8 11 4.6-2.7 8-6 8-11V5l-8-3Z" fill="none"
-              stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-            <path d="m9 12 2 2 4-4.5" fill="none" stroke="currentColor" stroke-width="1.8"
-              stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <!-- Фактика разрешений: камера + фото (expo-image-picker) + геолокация (D-03). -->
-          <span>Приложение просит только камеру, фото и геолокацию - без них не собрать карточку вещи. Контакты и переписку не трогаем. Данные хранятся в России, 152-ФЗ.</span>
-        </p>
+        <!-- Фича 3 — офлайн-оффер с конверсионной целью, поэтому карточка с CTA,
+             а не строка списка (ux-гейт: кнопка в dd тонет в скан-режиме). -->
+        <div class="safe__offer">
+          <h3 class="safe__offer-h">Заберём и выложим сами</h3>
+          <p class="safe__offer-text">
+            Руки не доходят разобрать шкаф —
+            <br>приедем, заберём вещи, сфотографируем и выложим за тебя.<br> Что подойдёт: чистые вещи в
+            хорошем состоянии, <br>которые ещё будут жить в чьём-то гардеробе.
+            <br>Баллы за вещи зависят от их
+            количества и состояния.
+          </p>
+          <div class="safe__offer-cta">
+            <a :href="pickupUrl" class="btn btn--primary">Оставить заявку</a>
+            <span class="safe__offer-micro"
+              >Пока бесплатно, для первых пользователей</span
+            >
+          </div>
+        </div>
+
+        <!-- Одна строка вместо старого safety-списка: «встреча с незнакомцем» — топ-возражение
+             этой аудитории, совсем без reassurance секцию не оставляем (ux-гейт п.4). -->
+        <!-- <p class="safe__reassure">
+          Встреча - только после чата, место и время выбираешь ты. Передумала -
+          отменяешь без штрафа.
+        </p> -->
       </div>
     </div>
   </section>
@@ -61,7 +91,9 @@ const points = [
 
 <style scoped>
 /* The page paper shows above and below; the section just owns vertical rhythm. */
-.safe { padding-block: clamp(2.5rem, 6vw, 4.5rem); }
+.safe {
+  padding-block: clamp(2.5rem, 6vw, 4.5rem);
+}
 
 /* The frame mirrors PointsSection EXACTLY (margin-inline + radius + clip) so two
    stacked rounded inset blocks read as a deliberate sequence, not a full-bleed clash. */
@@ -109,32 +141,76 @@ const points = [
   gap: clamp(0.85rem, 2vw, 1rem);
 }
 
-.safe__h2 { font-size: var(--step-3); max-width: 18ch; }
+.safe__h2 {
+  font-size: var(--step-3);
+  max-width: 18ch;
+}
 .safe__lead {
   color: var(--muted);
   font-size: var(--step-1);
   max-width: 46ch;
 }
 
-.safe__list { margin: clamp(0.6rem, 1.5vw, 1rem) 0 0; display: grid; gap: 0; }
-.srow { padding: clamp(0.85rem, 2vw, 1.05rem) 0; border-top: 1px solid var(--line); }
-.srow:first-child { border-top: 0; padding-top: 0; }
-.srow dt { font-weight: 700; color: var(--ink); }
-.srow dd { margin: 0.25rem 0 0; color: var(--muted); font-size: var(--step--1); max-width: 60ch; }
+.safe__list {
+  margin: clamp(0.6rem, 1.5vw, 1rem) 0 0;
+  display: grid;
+  gap: 0;
+}
+.srow {
+  padding: clamp(0.85rem, 2vw, 1.05rem) 0;
+  border-top: 1px solid var(--line);
+}
+.srow:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.srow dt {
+  font-weight: 700;
+  color: var(--ink);
+}
+.srow dd {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: var(--step--1);
+  max-width: 60ch;
+}
 
-.safe__note {
-  margin-top: clamp(0.5rem, 1.5vw, 0.9rem);
-  display: flex;
-  gap: 0.6rem;
-  align-items: flex-start;
-  padding: clamp(0.85rem, 2vw, 1.05rem) clamp(0.95rem, 2vw, 1.2rem);
+/* ---- Фича 3: карточка-оффер ---- */
+.safe__offer {
+  margin-top: clamp(0.4rem, 1.5vw, 0.8rem);
+  padding: clamp(1.1rem, 2.5vw, 1.5rem) clamp(1.2rem, 2.5vw, 1.6rem);
   background: var(--surface-sunk);
   border-radius: var(--r-md);
+  max-width: 62ch;
+}
+.safe__offer-h {
+  font-size: var(--step-1);
+  font-weight: 700;
+}
+.safe__offer-text {
+  margin-top: 0.45rem;
+  color: var(--muted);
+  font-size: var(--step--1);
+  line-height: 1.55;
+}
+.safe__offer-cta {
+  margin-top: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem;
+}
+.safe__offer-micro {
+  font-size: var(--step--1);
+  font-weight: 600;
+  color: var(--accent-deep);
+}
+
+.safe__reassure {
   font-size: var(--step--1);
   color: var(--muted);
-  max-width: 56ch;
+  max-width: 62ch;
 }
-.safe__note-ic { flex: none; margin-top: 0.1em; color: var(--primary); }
 
 /* ≥860px: the editorial split. Photo and content become two columns sharing the
    frame; the seam is the column edge. Copy leads, so it takes the larger side. */
@@ -151,6 +227,8 @@ const points = [
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .safe__frame { transition: none; }
+  .safe__frame {
+    transition: none;
+  }
 }
 </style>

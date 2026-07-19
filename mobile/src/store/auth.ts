@@ -3,6 +3,7 @@ import { create } from 'zustand';
 
 import { refreshTokens } from '../api/auth';
 import {
+  ApiClientError,
   setAccessToken,
   setAccountDeletedHandler,
   setAuthExpiredHandler,
@@ -91,8 +92,15 @@ setAccountDeletedHandler(() => useAuth.getState().signOut());
 // useRealtime tears the WebSocket down (token → null), stopping the reconnect storm.
 setAuthExpiredHandler(() => useAuth.getState().signOut());
 
+// B-07 fix (owner-баг 2026-07-19): смерть сессии — ТОЛЬКО дефинитивный отказ бэка на
+// /auth/refresh (401 invalid/expired/reuse, 403). Сеть/timeout/5xx — транзиент: refresh-токен
+// НЕ стираем, иначе юзер под сломанным VPN разлогинивается навсегда при живом 30-дневном токене.
+const isSessionDead = (e: unknown): boolean =>
+  e instanceof ApiClientError && (e.status === 401 || e.status === 403);
+
 // B-07: single-flight access refresh. Concurrent 401s share ONE /auth/refresh call; on success the
-// rotated refresh is persisted and the new access returned (callers replay once). null → give up.
+// rotated refresh is persisted and the new access returned (callers replay once).
+// null → сессия дефинитивно мертва; транзиентная ошибка летит наверх (client НЕ разлогинит).
 let inflight: Promise<string | null> | null = null;
 setRefreshHandler(() => {
   inflight ??= (async (): Promise<string | null> => {
@@ -104,9 +112,12 @@ setRefreshHandler(() => {
       await saveRefresh(out.refresh_token);
       useAuth.setState({ accessToken: out.access_token, refreshToken: out.refresh_token });
       return out.access_token;
-    } catch {
-      await clearRefresh();
-      return null;
+    } catch (e) {
+      if (isSessionDead(e)) {
+        await clearRefresh();
+        return null;
+      }
+      throw e; // транзиент — наверх; экран покажет сетевую ошибку, сессия живёт
     }
   })().finally(() => {
     inflight = null;
@@ -133,9 +144,16 @@ if (!devToken) {
         signedIn: true,
         hydrated: true,
       });
-    } catch {
-      await clearRefresh();
-      useAuth.setState({ hydrated: true });
+    } catch (e) {
+      if (isSessionDead(e)) {
+        await clearRefresh();
+        useAuth.setState({ hydrated: true });
+        return;
+      }
+      // Транзиент (нет сети / VPN-чёрная дыра / 5xx): сессия жива — входим в приложение без
+      // access; первый же 401 поднимет refresh, когда сеть вернётся. Раньше тут стирался
+      // refresh-токен и юзера выкидывало на логин навсегда (owner-баг 2026-07-19).
+      useAuth.setState({ refreshToken: rt, signedIn: true, hydrated: true });
     }
   })();
 }
