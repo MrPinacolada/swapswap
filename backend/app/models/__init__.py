@@ -8,28 +8,36 @@ from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import (
+    BgStatus,
     DealStatus,
     EventStatus,
     ItemCondition,
     ItemStatus,
     ItemType,
+    LookSlot,
     PointsTxType,
     UserReportReason,
     UserReportResolution,
+    WardrobeDisplayMode,
+    WardrobeSourceType,
 )
 from app.models.event import Event, EventSeen
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.models.look import Look
+from app.models.look_item import LookItem
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.models.user_block import UserBlock
 from app.models.user_consent import UserConsent
 from app.models.user_report import UserReport
+from app.models.wardrobe_item import WardrobeItem
 
 __all__ = [
     "AnalyticsEvent",
     "Base",
+    "BgStatus",
     "Category",
     "ChatMessage",
     "Deal",
@@ -43,6 +51,9 @@ __all__ = [
     "ItemCondition",
     "ItemStatus",
     "ItemType",
+    "Look",
+    "LookItem",
+    "LookSlot",
     "PointsTransaction",
     "PointsTxType",
     "SwipeLeft",
@@ -52,4 +63,7 @@ __all__ = [
     "UserReport",
     "UserReportReason",
     "UserReportResolution",
+    "WardrobeDisplayMode",
+    "WardrobeItem",
+    "WardrobeSourceType",
 ]

@@ -180,6 +180,38 @@ async def enforce_report_quota(redis: Redis, settings: Settings, *, user_id: int
     await pipe.execute()
 
 
+# --- Vision auto-detect cost-guard (D-67) ---------------------------------------------------
+# Each /vision/detect admit fires ONE paid Claude Haiku vision call (photo → group+title). Same
+# per-user UTC-day-bucket as upload/report. The client is meant to call it once per form session
+# (first photo only), so the cap is just a wallet-DoS backstop, not a UX limiter.
+
+
+class VisionDetectQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="vision_detect_quota_exceeded",
+            message="Пока не получилось распознать вещь — заполни поля вручную.",
+            status_code=429,
+        )
+
+
+def _vision_detect_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"vision:quota:{user_id}:{day}"
+
+
+async def enforce_vision_detect_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """Check-and-count one auto-detect against today's budget (counted only when admitted)."""
+    key = _vision_detect_quota_key(user_id)
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.vision_detect_max_per_day:
+        raise VisionDetectQuotaExceeded()
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()
+
+
 # --- User-report cost-guard (D-63, Play UGC) -------------------------------------------------
 # A user report lands in the human CRM queue (no paid fanout), so the cap is about queue
 # flooding/brigading, not spend. Same per-user UTC-day-bucket pattern as the item-report quota;

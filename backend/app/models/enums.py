@@ -258,3 +258,52 @@ class EventStatus(enum.StrEnum):
     PUBLISHED = "PUBLISHED"
     ENDED = "ENDED"
     CANCELLED = "CANCELLED"
+
+
+class WardrobeSourceType(enum.StrEnum):
+    """D-66: where a WardrobeItem's photo came from.
+
+    OWN       — the user photographed their own garment (title = user input / auto-detect D-67).
+    FEED_ITEM — added from someone's feed card; photo + title are a SNAPSHOT of the source Item
+                (never a live ref — survives the item leaving the feed / the D-15 photo purge).
+    """
+
+    OWN = "OWN"
+    FEED_ITEM = "FEED_ITEM"
+
+
+class BgStatus(enum.StrEnum):
+    """D-66: background-removal state of a WardrobeItem photo (self-host rembg worker).
+
+    PENDING → DONE (cutout ready) / FAILED (after retries; UI falls back to the original —
+    a failed cutout never blocks using the item in a look).
+    """
+
+    PENDING = "PENDING"
+    DONE = "DONE"
+    FAILED = "FAILED"
+
+
+class WardrobeDisplayMode(enum.StrEnum):
+    """D-66: which photo the wardrobe shows for an item (per-item toggle — cutout quality varies).
+
+    AUTO     — cutout when bg_status=DONE, else the original (default).
+    ORIGINAL — the user explicitly kept the background.
+    """
+
+    AUTO = "AUTO"
+    ORIGINAL = "ORIGINAL"
+
+
+class LookSlot(enum.StrEnum):
+    """D-66: the slot a WardrobeItem fills in a Look. One item per slot EXCEPT ACCESSORY (multiple,
+    capped in the service). Only TOP/BOTTOM/DRESS/OUTERWEAR are try-on-able on the body (fashn
+    fit-groups); FOOTWEAR/BAG/ACCESSORY ride in the collage only (wardrobe.md §4.1)."""
+
+    TOP = "TOP"
+    BOTTOM = "BOTTOM"
+    DRESS = "DRESS"
+    OUTERWEAR = "OUTERWEAR"
+    FOOTWEAR = "FOOTWEAR"
+    BAG = "BAG"
+    ACCESSORY = "ACCESSORY"

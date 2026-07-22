@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.api.deps import (
+    get_bg_removal_enqueuer,
     get_moderation_enqueuer,
     get_redis,
     get_remoderation_enqueuer,
@@ -58,6 +59,16 @@ def _stub_neuro_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _stub_bg_removal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D-66: keep background removal on the stub in tests — the real onnx provider would load the
+    U2Net model and run onnxruntime on every wardrobe add, slowing the suite. Same setattr-on-
+    singleton trick as _stub_neuro_provider (never cache_clear — it wipes other overrides)."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "bg_removal_provider", "stub")
+
+
+@pytest.fixture(autouse=True)
 def _clear_rate_limits() -> None:
     """Rate-limit state lives in Valkey (rl:* keys). The per-test schema rebuild resets the
     user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them
@@ -77,6 +88,7 @@ def _clear_rate_limits() -> None:
         "reactivate:*",  # QS-L3: account-reactivation tickets
         "analytics:*",  # D-60: client_event_id dedup (детерминированные id в тестах)
         "user-report:*",  # D-63: user-report daily quota + 24h per-pair dedup
+        "vision:*",  # D-67: per-user daily auto-detect quota
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)
@@ -98,14 +110,20 @@ def remoderated() -> list[int]:
     return []
 
 
+@pytest.fixture
+def bg_enqueued() -> list[int]:
+    return []
+
+
 @pytest_asyncio.fixture
 async def api(
     sm: async_sessionmaker[AsyncSession],
     mem_storage: MemoryStorageProvider,
     enqueued: list[int],
     remoderated: list[int],
+    bg_enqueued: list[int],
 ) -> AsyncIterator[httpx.AsyncClient]:
-    """ASGI client with DB session, storage (memory) and the moderation enqueuers overridden."""
+    """ASGI client with DB session, storage (memory) and the job enqueuers overridden."""
 
     async def _session() -> AsyncIterator[AsyncSession]:
         async with sm() as session:
@@ -117,6 +135,9 @@ async def api(
     async def _remoderate(item_id: int) -> None:
         remoderated.append(item_id)
 
+    async def _bg_enqueue(item_id: int) -> None:
+        bg_enqueued.append(item_id)
+
     # Fresh Valkey client bound to THIS test's event loop (the global async singleton can't be
     # reused across pytest-asyncio's per-test loops → "Event loop is closed").
     test_redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
@@ -127,6 +148,7 @@ async def api(
     app.dependency_overrides[get_storage] = lambda: mem_storage
     app.dependency_overrides[get_moderation_enqueuer] = lambda: _enqueue
     app.dependency_overrides[get_remoderation_enqueuer] = lambda: _remoderate
+    app.dependency_overrides[get_bg_removal_enqueuer] = lambda: _bg_enqueue
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client

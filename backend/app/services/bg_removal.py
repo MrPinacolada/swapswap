@@ -1,0 +1,105 @@
+"""Background removal behind a swappable provider (D-66). Self-host on the CPU box via onnxruntime
++ a vendored U2Net ONNX model (app/ml/*.onnx, U2Net Apache-2.0), ZERO trans-border — a wardrobe
+photo (may include a home interior) never leaves RF.
+
+Why not the rembg library: its dependency tree hard-caps Python <3.10 (a transitive guard), and our
+stack is 3.12 (prod Dockerfile) / 3.13 (dev). So we run the U2Net ONNX graph directly — exactly the
+light path the license gate recommended (onnxruntime + pillow + numpy, no heavy tree).
+
+Kill-switch BG_REMOVAL_PROVIDER: "stub" (dev/test + revert: no cutout, reuse the original) | "onnx"
+(real; model per BG_REMOVAL_MODEL — default u2netp: ~4.6 MB, ~0.15 GB peak, light for the shared
+8 GB box). onnxruntime/numpy are imported lazily so the stub path stays import-light.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from pathlib import Path
+from typing import Protocol
+
+from PIL import Image
+
+from app.core.config import Settings
+
+# Vendored ONNX models live next to the app package (offline-safe: RF prod can't rely on GitHub).
+_MODELS_DIR = Path(__file__).resolve().parent.parent / "ml"
+
+# U2Net input normalization (ImageNet mean/std), fixed 320×320 net input — the standard recipe.
+_NET_SIZE = (320, 320)
+_MEAN = (0.485, 0.456, 0.406)
+_STD = (0.229, 0.224, 0.225)
+
+
+class BgRemovalProvider(Protocol):
+    async def remove_background(self, *, image: bytes) -> bytes | None:
+        """Return a PNG (w/ alpha) cutout, or None to reuse the original as-is (stub / no-op).
+        Raise on failure — the worker marks the item FAILED and the UI falls back to original."""
+        ...
+
+
+class StubBgRemovalProvider:
+    """Dev/test + kill-switch: no cutout. Returns None → the worker points cutout_photo_key at the
+    original (bg_status→DONE, cutout == original), so the wardrobe loop runs without the model."""
+
+    async def remove_background(self, *, image: bytes) -> bytes | None:
+        return None
+
+
+class OnnxU2NetBgRemovalProvider:
+    """Self-host U2Net segmentation via onnxruntime (CPU). Downscales the input to `input_px` first
+    (lower RAM/compositing cost), runs the ONNX graph to get a foreground mask, and returns the
+    subject on a transparent background (RGBA PNG). The InferenceSession is built per call and GC'd
+    after — the model is not held resident between (rare) wardrobe adds."""
+
+    def __init__(self, model_path: str, input_px: int) -> None:
+        self._model_path = model_path
+        self._input_px = input_px
+
+    async def remove_background(self, *, image: bytes) -> bytes | None:
+        return await asyncio.to_thread(self._run, image)
+
+    def _run(self, image: bytes) -> bytes:
+        import numpy as np
+        import onnxruntime as ort  # type: ignore[import-untyped]
+
+        with Image.open(io.BytesIO(image)) as im:
+            orig = im.convert("RGB")
+            if max(orig.size) > self._input_px:
+                scale = self._input_px / max(orig.size)
+                orig = orig.resize(
+                    (max(round(orig.width * scale), 1), max(round(orig.height * scale), 1)),
+                    Image.Resampling.LANCZOS,
+                )
+            orig_size = orig.size
+
+            net_in = np.asarray(orig.resize(_NET_SIZE, Image.Resampling.LANCZOS), dtype=np.float32)
+            mx = float(net_in.max())
+            if mx > 0:
+                net_in = net_in / mx
+            norm = (net_in - np.array(_MEAN, dtype=np.float32)) / np.array(_STD, dtype=np.float32)
+            tensor = norm.transpose(2, 0, 1)[np.newaxis].astype(np.float32)  # (1,3,320,320)
+
+            session = ort.InferenceSession(self._model_path, providers=["CPUExecutionProvider"])
+            pred = session.run(None, {session.get_inputs()[0].name: tensor})[0][0, 0]  # (320,320)
+            lo, hi = float(pred.min()), float(pred.max())
+            norm = (pred - lo) / (hi - lo) if hi > lo else np.zeros_like(pred, dtype=np.float32)
+            mask_arr = (norm * 255).astype("uint8")
+
+            mask = Image.fromarray(mask_arr, mode="L").resize(
+                orig_size, Image.Resampling.LANCZOS
+            )
+            cutout = Image.new("RGBA", orig_size, (0, 0, 0, 0))
+            cutout.paste(orig, (0, 0), mask)  # mask as alpha → transparent background
+
+        out = io.BytesIO()
+        cutout.save(out, format="PNG")
+        return out.getvalue()
+
+
+def make_bg_removal_provider(settings: Settings) -> BgRemovalProvider:
+    if settings.bg_removal_provider == "onnx":
+        model_path = _MODELS_DIR / f"{settings.bg_removal_model}.onnx"
+        if model_path.exists():  # missing model → graceful stub, not every-item-FAILED
+            return OnnxU2NetBgRemovalProvider(str(model_path), settings.bg_removal_input_px)
+    return StubBgRemovalProvider()

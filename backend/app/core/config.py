@@ -186,6 +186,39 @@ class Settings(BaseSettings):
     tryon_free_lifetime: int = 10
     tryon_poll_interval_sec: float = 1.5  # fashn status poll cadence
 
+    # ---- Wardrobe (D-66): personal closet + look combining. Feature-flagged staged rollout. ----
+    wardrobe_enabled: bool = False  # master flag (like Kids D-58), off until rollout
+    wardrobe_max_own_items: int = 50  # own photographed garments per user
+    wardrobe_max_looks: int = 20
+    wardrobe_max_accessories_per_look: int = 6
+    # Background removal (D-66): self-host via onnxruntime + a vendored U2Net ONNX model
+    # (app/ml/<model>.onnx, U2Net Apache-2.0), ZERO trans-border. The rembg library is NOT used:
+    # its dep tree caps Python <3.10 (we run 3.12/3.13). "stub" (cutout == original) | "onnx".
+    # u2netp (~4.6 MB, ~0.15 GB peak) — light for the shared 8 GB box; session per call & released.
+    bg_removal_provider: str = "onnx"  # "stub" | "onnx"
+    bg_removal_model: str = "u2netp"  # app/ml/<model>.onnx: u2netp | u2net | isnet-general-use
+    bg_removal_input_px: int = 512  # downscale before compositing → lower RAM peak
+    bg_removal_timeout_sec: int = 20
+    bg_removal_max_retries: int = 2  # manual-retry cap (bg_retry_count)
+    # Look try-on (D-66, variant A = chained fashn calls). Unit = LOOK (owner): 1 free look-tryon /
+    # user, SEPARATE quota from D-57 feed try-on. Cap = 2 wearable garments (top+bottom; footwear
+    # pending the shoe test). Promo: free for a window to NEW users only (created_at ≥ *_new_after).
+    wardrobe_tryon_free_looks: int = 1
+    wardrobe_tryon_chain_max_garments: int = 2
+    wardrobe_tryon_promo_enabled: bool = False
+    wardrobe_tryon_promo_days: int = 7
+    wardrobe_tryon_promo_new_after: str = ""  # ISO date; only users registered after get the promo
+
+    # ---- Photo auto-detect (D-67): ONE Claude-vision call returns {group, title}. ----
+    # Alpha (owner 2026-07-22): the photo goes to Claude for the title anyway, so a separate
+    # self-host CV for the category saves no trans-border (same frame) — just extra code. Self-host
+    # FashionCLIP MIT (license gate) is the deferred Phase-2 option (volume / cost / 152-ФЗ).
+    # FOREIGN/trans-border: feed = Purpose 4 covers it; wardrobe-OWN gated on trans_border_consent.
+    # Reuses the moderation egress + no-train discipline.
+    vision_detect_provider: str = "stub"  # "stub" (→ empty) | "anthropic" (Haiku: group+title)
+    vision_detect_timeout_sec: int = 6  # synchronous UX call — short budget, fail-to-empty
+    vision_detect_max_per_day: int = 60  # per-user Valkey sliding-window (anti-abuse)
+
     # Egress proxy for FOREIGN provider calls (moderation + try-on) behind RF border filtering
     # (D-05/D-37). When set, those httpx clients route through this CONNECT forward proxy on the KZ
     # VDS so RF-blocked hosts (Anthropic/fashn + fashn's output CDN) are reachable. CONNECT tunnels

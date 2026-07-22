@@ -3,12 +3,23 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { createItem } from '../../api/items';
 import type { PhotoFile } from '../../api/items';
+import { detectVision } from '../../api/vision';
 import { updateDistrict } from '../../api/users';
 import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { GeoPicker } from '../../components/feed/GeoPicker';
@@ -48,6 +59,16 @@ export function UploadItemScreen() {
   const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
   const [catId, setCatId] = useState<number | null>(null);
   const [catOpen, setCatOpen] = useState(false);
+  // D-67 photo auto-detect (feed flow). `detecting` drives the transient «определяем…» hint;
+  // `detectedGroup` pre-positions the CategoryPicker on the detected type-group (atomic is NEVER
+  // auto-picked — the price safety-gate). titleTouched (a ref, not state — read inside async
+  // callbacks) blocks overwriting anything the user typed; detectSeq invalidates a stale in-flight
+  // result (only the first photo triggers, but this also cancels on form reset).
+  const [detecting, setDetecting] = useState(false);
+  const [detectedGroup, setDetectedGroup] = useState<string | null>(null);
+  const titleTouched = useRef(false);
+  const detectSeq = useRef(0);
+  const detectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // B-05: user-declared condition (no default — forces a deliberate choice, UX-1) + optional note.
   const [condition, setCondition] = useState<ItemCondition | null>(null);
   const [note, setNote] = useState('');
@@ -67,6 +88,38 @@ export function UploadItemScreen() {
     setNote('');
     setSize(null);
     setPin(null);
+    // D-67: invalidate any in-flight detect + clear its transient state for the next item.
+    detectSeq.current += 1;
+    if (detectTimer.current) clearTimeout(detectTimer.current);
+    setDetecting(false);
+    setDetectedGroup(null);
+    titleTouched.current = false;
+  };
+
+  // D-67: one auto-detect on the FIRST photo of a fresh form. Fill-only-if-empty — applies the
+  // title only to an untouched, empty field (functional setState reads the live value, not a stale
+  // closure) and remembers the group to pre-open the picker. Any failure is swallowed (the endpoint
+  // fails-to-empty). The spinner has a ~6s ceiling so a slow call never traps the hint on screen.
+  const runDetect = (photo: PhotoFile) => {
+    const seq = (detectSeq.current += 1);
+    setDetecting(true);
+    if (detectTimer.current) clearTimeout(detectTimer.current);
+    detectTimer.current = setTimeout(() => {
+      if (detectSeq.current === seq) setDetecting(false);
+    }, 6000);
+    detectVision(photo, 'feed')
+      .then((res) => {
+        if (detectSeq.current !== seq) return; // superseded (reset / newer trigger)
+        const suggestedTitle = res.title;
+        if (suggestedTitle) {
+          setTitle((prev) => (!titleTouched.current && prev.trim() === '' ? suggestedTitle : prev));
+        }
+        if (res.group_key) setDetectedGroup(res.group_key);
+      })
+      .catch(() => undefined) // best-effort: no suggestion, user fills manually
+      .finally(() => {
+        if (detectSeq.current === seq) setDetecting(false);
+      });
   };
 
   useEffect(() => {
@@ -74,6 +127,15 @@ export function UploadItemScreen() {
       .then(setCatalog)
       .catch(() => undefined);
   }, []);
+
+  // D-67: on unmount, invalidate any in-flight detect + clear its spinner timer.
+  useEffect(
+    () => () => {
+      detectSeq.current += 1;
+      if (detectTimer.current) clearTimeout(detectTimer.current);
+    },
+    [],
+  );
 
   const pick = async () => {
     const remaining = MAX_PHOTOS - photos.length;
@@ -84,7 +146,12 @@ export function UploadItemScreen() {
     // B-29 multi-select + HEIC→JPEG encode live in the shared helper (reused by B-39 resubmit).
     const { photos: added, skippedBig, canceled } = await pickItemPhotos(remaining);
     if (canceled) return;
-    if (added.length) setPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS));
+    if (added.length) {
+      const wasEmpty = photos.length === 0;
+      const first = added[0];
+      setPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS));
+      if (wasEmpty && first) runDetect(first); // D-67: detect on the first photo only
+    }
     if (skippedBig) {
       Alert.alert('Некоторые фото слишком большие', 'Каждое фото — до 8 МБ, крупные пропущены.');
     } else if (!added.length) {
@@ -165,6 +232,12 @@ export function UploadItemScreen() {
   // — it's optional (ux: forcing it kills upload conversion); «Не важно» is a valid end state.
   const sizeScale = catalog?.categories.find((c) => c.id === catId)?.size_scale ?? null;
   const sizeOptions = sizeScale ? (catalog?.size_scales[sizeScale] ?? []) : [];
+  // D-67: name of the auto-detected type-group — a nudge toward the pre-positioned picker, shown
+  // only until the user actually picks a category (atomic is never auto-selected: price safety-gate).
+  const detectedGroupName =
+    detectedGroup != null
+      ? (catalog?.groups.find((g) => g.key === detectedGroup)?.name ?? null)
+      : null;
   return (
     <Screen title="Отдать вещь">
       {/* automaticallyAdjustKeyboardInsets — iOS-only: клавиатура не накрывает инпуты формы
@@ -200,6 +273,14 @@ export function UploadItemScreen() {
           </>
         )}
 
+        {/* D-67: transient hint while the first photo is auto-detecting category + title. */}
+        {detecting ? (
+          <View style={styles.detectRow}>
+            <ActivityIndicator size="small" color={color.primary} />
+            <Text style={styles.hint}>Определяем категорию и название…</Text>
+          </View>
+        ) : null}
+
         {/* B-34: «Название» first — «назови → опиши» (ux gate). Own labelled section, kept distinct
             from the condition note below (B-21: they used to read as unlabeled twins). */}
         <Text style={styles.label}>Название</Text>
@@ -208,7 +289,10 @@ export function UploadItemScreen() {
           placeholder="Например: джинсы Zara, тёмно-синие"
           placeholderTextColor={color.muted}
           value={title}
-          onChangeText={setTitle}
+          onChangeText={(t) => {
+            titleTouched.current = true; // D-67: user edited → a later suggestion must not overwrite
+            setTitle(t);
+          }}
           maxLength={60}
         />
 
@@ -266,6 +350,10 @@ export function UploadItemScreen() {
           </Text>
           <Ionicons name="chevron-forward" size={20} color={color.muted} />
         </Pressable>
+        {/* D-67: nudge toward the pre-positioned picker while no category is chosen yet. */}
+        {catId == null && detectedGroupName && !detecting ? (
+          <Text style={styles.hint}>Похоже, это {detectedGroupName} — открой и выбери категорию.</Text>
+        ) : null}
 
         {/* D-52: size — appears only when the chosen category has a size axis (one-size categories
             show nothing). Optional & item-centric copy («размер вещи», never «твой»): the leading
@@ -358,6 +446,9 @@ export function UploadItemScreen() {
         visible={catOpen}
         catalog={catalog}
         selectedId={catId}
+        // D-67: land straight on the auto-detected group until a category is chosen (then the
+        // picker uses the selected category's own group). Reuses the D-44 recovery prop.
+        scrollToGroup={catId == null ? detectedGroup : null}
         onSelect={(c) => {
           setCatId(c.id);
           setSize(null); // D-52: the size scale changes with the category → clear the pick
@@ -428,6 +519,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   hint: { fontSize: 13, fontFamily: font.regular, color: color.muted },
+  detectRow: { flexDirection: 'row', alignItems: 'center', gap: 8 }, // D-67 «определяем…» row
   input: {
     backgroundColor: color.surface,
     borderRadius: radius.md,

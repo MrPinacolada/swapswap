@@ -10,6 +10,7 @@ from arq.connections import RedisSettings
 from app.core.config import get_settings
 from app.core.logging_setup import setup_logging
 from app.core.redis import redis
+from app.services.bg_removal import make_bg_removal_provider
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.storage import make_storage
@@ -22,6 +23,7 @@ from app.workers.feed_ranking import (
 )
 from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
+from app.workers.wardrobe import remove_background
 from app.ws.manager import manager
 
 _settings = get_settings()
@@ -35,6 +37,8 @@ async def _startup(ctx: dict[str, Any]) -> None:
     ctx["storage"] = storage
     # Flip NEURO_PROVIDER=stub + restart to revert to auto-approve (kill-switch).
     ctx["moderation_provider"] = make_moderation_provider(_settings, storage)
+    # D-66: self-host background removal (stub | onnx U2Net). Reads/writes photos via `storage`.
+    ctx["bg_removal_provider"] = make_bg_removal_provider(_settings)
     # Publish worker-originated WS events (item:moderated, deal timeouts) to the Valkey fanout so
     # they reach the socket living in the web process — the worker holds no sockets of its own.
     manager.set_publisher(redis)
@@ -42,7 +46,7 @@ async def _startup(ctx: dict[str, Any]) -> None:
 
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
-    functions = [moderate_item, remoderate_item]
+    functions = [moderate_item, remoderate_item, remove_background]
     cron_jobs = [
         # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
         cron(run_deal_timeouts, minute=set(range(0, 60, 5))),

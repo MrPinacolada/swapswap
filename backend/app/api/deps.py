@@ -18,9 +18,12 @@ from app.core.redis import redis as _redis
 from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User
 from app.services.storage import StorageProvider, make_storage
-from app.workers.enqueue import enqueue_moderation, enqueue_remoderation
+from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
+from app.workers.enqueue import enqueue_bg_removal, enqueue_moderation, enqueue_remoderation
 
 _storage: StorageProvider = make_storage(get_settings())
+# D-67: built once from settings (stateless — operates on raw bytes, no storage/session needed).
+_vision_detect: VisionDetectProvider = make_vision_detect_provider(get_settings())
 ModerationEnqueuer = Callable[[int], Awaitable[None]]
 
 
@@ -117,12 +120,22 @@ def get_storage() -> StorageProvider:
     return _storage
 
 
+def get_vision_detect_provider() -> VisionDetectProvider:
+    """D-67 photo auto-detect provider (stub | anthropic). Overridable in tests with a fake."""
+    return _vision_detect
+
+
 def get_moderation_enqueuer() -> ModerationEnqueuer:
     return enqueue_moderation
 
 
 def get_remoderation_enqueuer() -> ModerationEnqueuer:
     return enqueue_remoderation
+
+
+def get_bg_removal_enqueuer() -> ModerationEnqueuer:
+    """D-66: enqueue self-host background removal for a wardrobe item (takes the item id)."""
+    return enqueue_bg_removal
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -132,5 +145,7 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
 SessionmakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
 StorageDep = Annotated[StorageProvider, Depends(get_storage)]
+VisionDetectDep = Annotated[VisionDetectProvider, Depends(get_vision_detect_provider)]
 EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]
 RemoderateDep = Annotated[ModerationEnqueuer, Depends(get_remoderation_enqueuer)]
+BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enqueuer)]

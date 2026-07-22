@@ -1,0 +1,80 @@
+"""WardrobeItem — a garment in a user's personal wardrobe (D-66). NOT an Item (a feed publication
+with moderation / price / giveaway-status machine) and NOT a Favorite (a «хочу забрать» wishlist).
+1:1 with User via user_id, no parent «Wardrobe» row (same shape as Favorite).
+
+The photo is a SNAPSHOT copied into a private wardrobe/ key at add-time (original_photo_key), never
+a live ref to Item.photos — so the wardrobe survives the source item leaving the feed / the D-15
+photo purge / a hard-deleted Item (item_id → SET NULL).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, IdCreatedMixin
+from app.models.enums import BgStatus, WardrobeDisplayMode, WardrobeSourceType
+
+
+class WardrobeItem(Base, IdCreatedMixin):
+    __tablename__ = "wardrobe_items"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    source_type: Mapped[WardrobeSourceType] = mapped_column(
+        Enum(WardrobeSourceType, name="wardrobe_source_type"), nullable=False
+    )
+    # Provenance ref (FEED_ITEM only). SET NULL — a hard-deleted Item must not cascade-kill the
+    # wardrobe entry; the snapshot photo/title live on independently.
+    item_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("items.id", ondelete="SET NULL"), index=True
+    )
+    # SNAPSHOT — copied into a private wardrobe/ key at add-time (NOT a live Item.photos ref).
+    original_photo_key: Mapped[str] = mapped_column(String, nullable=False)
+    # bg-removal result (PNG w/ alpha), NULL until the worker finishes.
+    cutout_photo_key: Mapped[str | None] = mapped_column(String)
+    bg_status: Mapped[BgStatus] = mapped_column(
+        Enum(BgStatus, name="wardrobe_bg_status"), default=BgStatus.PENDING, nullable=False
+    )
+    bg_retry_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    display_mode: Mapped[WardrobeDisplayMode] = mapped_column(
+        Enum(WardrobeDisplayMode, name="wardrobe_display_mode"),
+        default=WardrobeDisplayMode.AUTO,
+        nullable=False,
+    )
+    # Type-group key (Category.group_key) for look-slotting + the TRYON_FIT_GROUPS gate. FEED_ITEM
+    # inherits it from the source Category; OWN gets it from the 4-bucket mini-tag / auto-detect
+    # (D-67).
+    group_key: Mapped[str | None] = mapped_column(String(32))
+    # FEED_ITEM → snapshot of Item.title; OWN → user input or auto-detect (D-67, fill-if-empty).
+    title: Mapped[str | None] = mapped_column(String(120))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        # Idempotent re-add of the same feed item: one row per (user, item) for FEED_ITEM. Partial —
+        # OWN items (item_id NULL) are never constrained (a user may add many of their own things).
+        Index(
+            "uq_wardrobe_user_feed_item",
+            "user_id",
+            "item_id",
+            unique=True,
+            postgresql_where=text("source_type = 'FEED_ITEM'"),
+        ),
+    )

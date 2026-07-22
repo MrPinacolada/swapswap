@@ -4,8 +4,9 @@ in tests). TWO buckets, routed by KEY PREFIX (private-by-default):
 - PUBLIC bucket (`items/`, `events/`) — card photos + event covers, shown to everyone. Bucket-level
   public-read → served by a direct, stable URL (no presigning). Not PD (things / venues),
   EXIF-stripped, moderation rejects people-photos, keys are opaque UUIDs.
-- PRIVATE bucket (everything else: `avatars/`, `tryon/`, `tryon-src/`, `chat/`) — faces / body
-  photos / private chat. Read ONLY through a short-TTL presigned GET URL.
+- PRIVATE bucket (everything else: `avatars/`, `tryon/`, `tryon-src/`, `chat/`, `wardrobe/`) — faces
+  / body photos / private chat / personal wardrobe (own-garment photos may include home interiors,
+  D-66). Read ONLY through a short-TTL presigned GET URL.
 """
 
 from __future__ import annotations

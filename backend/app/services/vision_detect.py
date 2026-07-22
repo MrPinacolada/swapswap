@@ -1,0 +1,165 @@
+"""D-67 photo auto-detect: ONE Claude Haiku vision call → {group_key, title}.
+
+Stateless — operates on raw bytes in memory, writes nothing to the DB or S3, has no side effects.
+The suggestion PREFILLS an empty category/title field on the client; "fill-only-if-empty, never
+overwrite user input" is a CLIENT guarantee — the server just returns a bare suggestion. Fail-to-
+empty: any error / timeout / kill-switch → (None, None), visually indistinguishable from "feature
+off" (never fail-to-human).
+
+Alpha (owner 2026-07-22): one Claude Haiku vision call returns BOTH axes — a self-host CV classifier
+for the group buys no trans-border saving (the same photo already goes to Claude for the title) and
+Claude is more accurate on the weak KIDS class. Self-host FashionCLIP is a Phase-2 upgrade.
+
+Reuses moderation.py's low-level foreign-call plumbing (foreign_client, _extract_tool_input, the
+group taxonomy) — NOT process_item_moderation (post-publish, needs item_id/category_id/S3 and a
+20-field schema). Trans-border posture (152-ФЗ): the caller gates on User.trans_border_consent
+before ever calling here (feed = Purpose 4 already covers it; wardrobe-OWN = same consent).
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import unicodedata
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from app.core.config import Settings
+from app.core.egress import foreign_client
+from app.services.moderation import _GROUP_KEYS, _TAXONOMY, _TEXT_MODEL, _extract_tool_input
+
+_log = logging.getLogger("swap.vision_detect")
+
+_TITLE_MAX_LEN = 60  # a suggestion is 2–4 words; fits Item.title / WardrobeItem.title (120)
+_ZERO_WIDTH = dict.fromkeys(
+    [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0xFEFF]
+)
+
+
+@dataclass(frozen=True)
+class VisionDetection:
+    """A bare suggestion. Both axes independently None on low confidence / junk / any failure."""
+
+    group_key: str | None = None
+    title: str | None = None
+
+
+def _clean_title(value: Any) -> str | None:
+    """Normalize a model-emitted title: NFKC, drop zero-width/bidi controls, collapse whitespace,
+    trim wrapping quotes, cap length. Empty → None (the client leaves the field blank)."""
+    if not isinstance(value, str):
+        return None
+    s = unicodedata.normalize("NFKC", value).translate(_ZERO_WIDTH)
+    s = " ".join(s.split()).strip("\"'«»„“”` ")
+    return s[:_TITLE_MAX_LEN] or None
+
+
+class VisionDetectProvider(Protocol):
+    async def detect(self, *, image: bytes, mime: str) -> VisionDetection: ...
+
+
+class StubVisionDetectProvider:
+    """Dev/test default and the kill-switch: emit nothing (empty fields). Makes no foreign call, so
+    it is also the correct provider whenever trans-border must stay off."""
+
+    async def detect(self, *, image: bytes, mime: str) -> VisionDetection:
+        return VisionDetection()
+
+
+_DETECT_TOOL: dict[str, Any] = {
+    "name": "report_detected_item",
+    "description": "Группа гардероба и короткое название вещи по фото.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "group_key": {"type": ["string", "null"], "enum": [*_GROUP_KEYS, None]},
+            "title": {"type": ["string", "null"]},
+        },
+        "required": ["group_key", "title"],
+    },
+}
+
+_DETECT_PROMPT = (
+    "На фото — одна вещь (одежда, обувь или аксессуар), которую человек добавляет в приложение. "
+    "Определи два поля.\n"
+    "1) group_key — РОВНО один код группы гардероба, к которой относится вещь. Группы: "
+    + _TAXONOMY
+    + ". Если на фото не одежда/обувь/аксессуар, несколько разных вещей или не разобрать — верни "
+    "null.\n"
+    "2) title — короткое человекочитаемое название вещи по-русски (2–4 слова, например «Синие "
+    "джинсы», «Кожаная куртка»), без цены, без домыслов о бренде. Если не разобрать — верни null.\n"
+    "Отвечай только через инструмент."
+)
+
+
+class AnthropicVisionDetectProvider:
+    """One Claude Haiku vision call → {group_key, title} via a forced tool. Photo-only (no user text
+    → no prompt-injection channel). group_key is validated against the taxonomy code-side; a
+    hallucinated / off-list value collapses to None."""
+
+    def __init__(self, *, api_key: str, endpoint: str, model_id: str, timeout_sec: int) -> None:
+        self._api_key = api_key
+        self._endpoint = endpoint.rstrip("/")
+        self._model_id = model_id
+        self._timeout = timeout_sec
+
+    async def detect(self, *, image: bytes, mime: str) -> VisionDetection:
+        body = {
+            "model": self._model_id,
+            "max_tokens": 200,
+            "tools": [_DETECT_TOOL],
+            "tool_choice": {"type": "tool", "name": _DETECT_TOOL["name"]},
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": _DETECT_PROMPT},
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime,
+                                "data": base64.b64encode(image).decode(),
+                            },
+                        },
+                    ],
+                }
+            ],
+        }
+        headers = {
+            "x-api-key": self._api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        try:
+            async with foreign_client(self._timeout) as client:
+                resp = await client.post(
+                    f"{self._endpoint}/v1/messages", headers=headers, json=body
+                )
+                resp.raise_for_status()
+                payload = _extract_tool_input(resp.json())
+        except Exception:  # noqa: BLE001 — fail-to-empty: never surface a foreign hiccup to the user
+            _log.warning("vision detect call failed → empty suggestion")
+            return VisionDetection()
+        if payload is None:
+            return VisionDetection()
+        group = payload.get("group_key")
+        group = group if isinstance(group, str) and group in _GROUP_KEYS else None
+        return VisionDetection(group_key=group, title=_clean_title(payload.get("title")))
+
+
+def make_vision_detect_provider(settings: Settings) -> VisionDetectProvider:
+    """Single swap point. `vision_detect_provider` is the kill-switch: "anthropic" (live, needs a
+    key) | anything else → stub (empty). Reuses the neuro Anthropic creds/endpoint (same account);
+    the Gemini-default endpoint auto-resolves to api.anthropic.com."""
+    if settings.vision_detect_provider == "anthropic" and settings.neuro_api_key:
+        endpoint = settings.neuro_endpoint
+        if not endpoint or "googleapis.com" in endpoint:  # leftover Gemini default → Anthropic
+            endpoint = "https://api.anthropic.com"
+        return AnthropicVisionDetectProvider(
+            api_key=settings.neuro_api_key,
+            endpoint=endpoint,
+            model_id=_TEXT_MODEL,  # claude-haiku-4-5 — cheap/fast for a synchronous UX call
+            timeout_sec=settings.vision_detect_timeout_sec,
+        )
+    return StubVisionDetectProvider()
