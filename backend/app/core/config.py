@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     sms_code_ttl_sec: int = 600
     sms_max_requests_per_day: int = 3
     sms_max_verify_attempts: int = 5
+    # Guideline 2.1 (App Review, 2026-07-24): демо-логин ревьюера App Store. Оба поля пусты =
+    # выключено (дефолт). Код фиксированный ТОЛЬКО для этого номера, звонок/SMS не шлются;
+    # номер выделенный (не реальный юзер), аккаунт без ПД. Реквизиты — в App Review Information.
+    demo_login_phone: str = ""
+    demo_login_code: str = ""
     sms_resend_cooldown_sec: int = 60
     sms_lockout_sec: int = 1800  # 30-min lockout after max failed verify attempts
 

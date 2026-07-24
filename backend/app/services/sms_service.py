@@ -169,10 +169,21 @@ class SmsService:
         if count > s.sms_max_requests_per_day:
             raise SmsRateLimited("Слишком много запросов за сутки.", await self._ttl(req_key))
 
-        code = f"{secrets.randbelow(10**s.sms_code_length):0{s.sms_code_length}d}"
+        # Guideline 2.1 (App Review): демо-аккаунт ревьюера. Для ОДНОГО настроенного номера код
+        # фиксированный и никуда не отправляется (у ревьюера нет РФ-номера, звонок не дойдёт).
+        # Рейт-лимиты, TTL, кап попыток и лок-аут — общие; оба env пусты = выключено (дефолт).
+        # Код не утекает: dev_code в ответе отдаётся только при sms_dev_mode (в prod off).
+        demo = bool(
+            s.demo_login_phone and s.demo_login_code and phone == s.demo_login_phone
+        )
+        if demo:
+            code = s.demo_login_code
+        else:
+            code = f"{secrets.randbelow(10**s.sms_code_length):0{s.sms_code_length}d}"
         await self._redis.set(self._k("code", phone), code, ex=s.sms_code_ttl_sec)
         await self._redis.delete(self._k("att", phone))
-        await self._provider.send(phone, code)
+        if not demo:
+            await self._provider.send(phone, code)
         return code, s.sms_resend_cooldown_sec
 
     async def verify_code(self, phone: str, code: str) -> None:

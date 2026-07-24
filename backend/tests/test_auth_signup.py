@@ -155,3 +155,37 @@ async def test_reactivation_flow(
     # the minted token authenticates (account active again)
     me = await api.get("/users/me", headers={"Authorization": f"Bearer {rb['access_token']}"})
     assert me.status_code == 200
+
+
+async def test_demo_login_fixed_code_no_send(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guideline 2.1 (App Review): демо-номер получает ФИКСИРОВАННЫЙ код и провайдер не
+    дёргается (звонок ревьюеру в Купертино не дойдёт); обычный номер идёт обычным путём.
+    Неверный код для демо-номера отбивается как всегда (общий verify-путь)."""
+    import app.api.auth as auth_api
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "demo_login_phone", "+79990001111")
+    monkeypatch.setattr(get_settings(), "demo_login_code", "1234")
+    sent: list[str] = []
+
+    async def _spy(phone: str, code: str) -> None:
+        sent.append(phone)
+
+    monkeypatch.setattr(auth_api._sms, "_provider", type("P", (), {"send": staticmethod(_spy)})())
+
+    r = await api.post("/auth/request-code", json={"phone": "+79990001111"})
+    assert r.status_code == 200
+    assert sent == []  # демо: наружу ничего не ушло
+
+    bad = await api.post("/auth/verify", json={"phone": "+79990001111", "code": "9999"})
+    assert bad.status_code in (400, 401, 422)  # неверный код бьётся общим путём
+
+    ok = await api.post("/auth/verify", json={"phone": "+79990001111", "code": "1234"})
+    assert ok.status_code == 200 and ok.json()["access_token"]
+
+    # обычный номер — обычный путь: провайдер вызван
+    r2 = await api.post("/auth/request-code", json={"phone": "+79990002222"})
+    assert r2.status_code == 200
+    assert sent == ["+79990002222"]
