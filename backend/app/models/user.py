@@ -71,6 +71,11 @@ class User(Base, IdCreatedMixin):
     tryon_used: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    # §4.1 (D-66): потрачено примерок ОБРАЗА (единица списания — ЛУК, отдельная квота от D-57;
+    # лимит — env WARDROBE_TRYON_FREE_LOOKS). Промо-примерки счётчик НЕ трогают (бесплатны).
+    wardrobe_tryon_used: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
     # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
     public_hidden: Mapped[bool] = mapped_column(

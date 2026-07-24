@@ -64,7 +64,9 @@ export function Screen({
               <View style={[styles.closeBar, styles.closeA]} />
               <View style={[styles.closeBar, styles.closeB]} />
             </Pressable>
-          ) : null}
+          ) : (
+            headerRight ?? null
+          )}
         </View>
       ) : title != null ? (
         headerRight != null ? (

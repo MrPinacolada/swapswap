@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.enums import BgStatus, ItemStatus
+from app.models.deal import Deal
+from app.models.enums import BgStatus, DealStatus, ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -74,6 +75,24 @@ async def _feed_item(
         s.add(it)
         await s.flush()
         return it.id
+
+
+async def _complete_give(
+    sm: async_sessionmaker, item_id: int, giver_id: int, receiver_id: int
+) -> None:
+    """Close a give: Item → HANDED_OVER + a COMPLETED Deal (giver→receiver). Drives given_away."""
+    async with sm() as s, s.begin():
+        it = await s.get(Item, item_id)
+        assert it is not None
+        it.status = ItemStatus.HANDED_OVER
+        s.add(
+            Deal(
+                item_id=item_id,
+                giver_id=giver_id,
+                receiver_id=receiver_id,
+                status=DealStatus.COMPLETED,
+            )
+        )
 
 
 async def test_add_own_item_enqueues_bg_and_lists(
@@ -140,6 +159,31 @@ async def test_add_from_feed_rejects_hidden_item(
     cid = await _category(sm)
     pending = await _feed_item(sm, mem_storage, owner, cid, status=ItemStatus.PENDING)
     r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": pending})
+    assert r.status_code == 422
+    assert r.json()["error"] == "item_not_addable"
+
+
+async def test_add_from_feed_unreadable_photo_is_422_not_500(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    # Source item references a photo key that was never uploaded (bad/purged key, or a legacy
+    # external URL that can't be fetched) → snapshot read fails → graceful 422, never a 500.
+    owner = await _user(sm, "+79995550101")
+    taker = await _user(sm, "+79995550102")
+    cid = await _category(sm)
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner,
+            category_id=cid,
+            photos=["items/never-uploaded.jpg"],
+            title="Платье",
+            status=ItemStatus.ACTIVE,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        item = it.id
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
     assert r.status_code == 422
     assert r.json()["error"] == "item_not_addable"
 
@@ -213,3 +257,84 @@ async def test_wardrobe_routes_404_when_disabled(
     uid = await _user(sm, "+79995550061")
     # no enable_wardrobe fixture → WARDROBE_ENABLED default False → the whole feature is invisible
     assert (await api.get("/wardrobe/items", headers=_auth(uid))).status_code == 404
+
+
+async def test_given_away_true_when_owner_was_giver(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    # A owns the item, adds it to their own wardrobe as a FEED_ITEM, then gives it to B.
+    giver = await _user(sm, "+79995550071")
+    receiver = await _user(sm, "+79995550072")
+    cid = await _category(sm)
+    item = await _feed_item(sm, mem_storage, giver, cid)
+
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(giver), json={"item_id": item})
+    assert r.status_code == 201, r.text
+    await _complete_give(sm, item, giver_id=giver, receiver_id=receiver)
+
+    lr = await api.get("/wardrobe/items", headers=_auth(giver))
+    assert lr.status_code == 200
+    row = next(i for i in lr.json() if i["item_id"] == item)
+    assert row["given_away"] is True  # A was giver + Item HANDED_OVER → grey «Отдана»
+
+
+async def test_given_away_on_from_feed_readd_response(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    # The idempotent from-feed RESPONSE must also carry given_away, not just GET /items — else a
+    # re-add after the give contradicts the grid (review finding).
+    giver = await _user(sm, "+79995550073")
+    receiver = await _user(sm, "+79995550074")
+    cid = await _category(sm)
+    item = await _feed_item(sm, mem_storage, giver, cid)
+
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(giver), json={"item_id": item})
+    assert r.status_code == 201 and r.json()["given_away"] is False  # not given yet
+    await _complete_give(sm, item, giver_id=giver, receiver_id=receiver)
+
+    r2 = await api.post("/wardrobe/items/from-feed", headers=_auth(giver), json={"item_id": item})
+    assert r2.status_code == 201
+    assert r2.json()["given_away"] is True  # re-add response reflects the completed give
+
+
+async def test_given_away_false_for_receiver(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    # A gives the item to B; B adds it to their wardrobe. B held it → never painted.
+    giver = await _user(sm, "+79995550081")
+    receiver = await _user(sm, "+79995550082")
+    cid = await _category(sm)
+    item = await _feed_item(sm, mem_storage, giver, cid)
+
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(receiver), json={"item_id": item})
+    assert r.status_code == 201, r.text
+    await _complete_give(sm, item, giver_id=giver, receiver_id=receiver)
+
+    lr = await api.get("/wardrobe/items", headers=_auth(receiver))
+    assert lr.status_code == 200
+    row = next(i for i in lr.json() if i["item_id"] == item)
+    assert row["given_away"] is False  # B was receiver, not giver → normal
+
+
+async def test_given_away_false_for_own(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    # An OWN item has no source Item (item_id None) → can never be a completed give.
+    uid = await _user(sm, "+79995550091")
+    r = await api.post(
+        "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+    )
+    assert r.status_code == 201
+    assert r.json()["given_away"] is False
+
+    lr = await api.get("/wardrobe/items", headers=_auth(uid))
+    assert lr.json()[0]["given_away"] is False

@@ -8,9 +8,17 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 
-from app.api.deps import BgRemovalEnqueueDep, CurrentUser, SessionDep, StorageDep
+from app.api.deps import (
+    ActiveUser,
+    BgRemovalEnqueueDep,
+    CurrentUser,
+    LookTryOnEnqueueDep,
+    SessionDep,
+    StorageDep,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.models.enums import LookSlot
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.wardrobe_item import WardrobeItem
@@ -19,14 +27,16 @@ from app.schemas.wardrobe import (
     CreateLookIn,
     LookItemRead,
     LookRead,
+    LookTryOnAccepted,
     RenameLookIn,
     SetDisplayModeIn,
     SetGroupIn,
     SetLookItemIn,
     WardrobeItemRead,
 )
-from app.services import look_service, wardrobe_service
-from app.services.storage import StorageProvider
+from app.services import analytics, look_service, look_tryon, wardrobe_service
+from app.services.images import process_image
+from app.services.storage import StorageProvider, storage_key
 
 _settings = get_settings()
 
@@ -43,7 +53,9 @@ router = APIRouter(
 )
 
 
-def _to_read(wi: WardrobeItem, storage: StorageProvider) -> WardrobeItemRead:
+def _to_read(
+    wi: WardrobeItem, storage: StorageProvider, given_ids: frozenset[int] = frozenset()
+) -> WardrobeItemRead:
     return WardrobeItemRead(
         id=wi.id,
         source_type=wi.source_type,
@@ -54,6 +66,7 @@ def _to_read(wi: WardrobeItem, storage: StorageProvider) -> WardrobeItemRead:
         display_mode=wi.display_mode,
         has_cutout=wardrobe_service.has_cutout(wi),
         photo=storage.url(wardrobe_service.display_key(wi)),
+        given_away=wi.item_id in given_ids,  # None in given_ids is False — safe for OWN
     )
 
 
@@ -61,11 +74,19 @@ def _look_to_read(
     look: Look,
     members: list[tuple[LookItem, WardrobeItem]],
     storage: StorageProvider,
+    given_ids: frozenset[int] = frozenset(),
 ) -> LookRead:
     return LookRead(
         id=look.id,
         title=look.title,
-        items=[LookItemRead(slot=li.slot, item=_to_read(wi, storage)) for li, wi in members],
+        items=[
+            LookItemRead(slot=li.slot, item=_to_read(wi, storage, given_ids))
+            for li, wi in members
+        ],
+        tryon_result_url=(
+            storage.url(look.tryon_result_key) if look.tryon_result_key else None
+        ),
+        tryon_failed_slot=LookSlot(look.tryon_failed_slot) if look.tryon_failed_slot else None,
     )
 
 
@@ -115,7 +136,10 @@ async def add_feed_item(
     await session.commit()
     if created:  # idempotent re-add returns the existing row without re-processing
         await enqueue_bg(wi.id)
-    return _to_read(wi, storage)
+    # A FEED_ITEM's source may already be handed-over by this user (giver) → compute the flag so a
+    # re-add response matches GET /items (a fresh add can't be, but the idempotent re-add can).
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return _to_read(wi, storage, given_ids)
 
 
 @router.get("/items", response_model=list[WardrobeItemRead])
@@ -123,7 +147,8 @@ async def list_items(
     user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> list[WardrobeItemRead]:
     items = await wardrobe_service.list_items(session, user_id=user.id)
-    return [_to_read(wi, storage) for wi in items]
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return [_to_read(wi, storage, given_ids) for wi in items]
 
 
 @router.patch("/items/{wardrobe_item_id}/display-mode", response_model=WardrobeItemRead)
@@ -138,7 +163,8 @@ async def set_display_mode(
         session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, mode=body.display_mode
     )
     await session.commit()
-    return _to_read(wi, storage)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return _to_read(wi, storage, given_ids)
 
 
 @router.patch("/items/{wardrobe_item_id}/group", response_model=WardrobeItemRead)
@@ -153,7 +179,8 @@ async def set_group(
         session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, group_key=body.group_key
     )
     await session.commit()
-    return _to_read(wi, storage)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return _to_read(wi, storage, given_ids)
 
 
 @router.delete("/items/{wardrobe_item_id}", status_code=204, response_class=Response)
@@ -183,15 +210,21 @@ async def retry_bg_removal(
     )
     await session.commit()
     await enqueue_bg(wi.id)
-    return _to_read(wi, storage)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return _to_read(wi, storage, given_ids)
 
 
 # ---- Looks: compose garments into slotted outfits (D-66). Try-on is a separate later slice. ----
 
 
-async def _read_look(session: SessionDep, storage: StorageProvider, look: Look) -> LookRead:
+async def _read_look(
+    session: SessionDep,
+    storage: StorageProvider,
+    look: Look,
+    given_ids: frozenset[int] = frozenset(),
+) -> LookRead:
     members = await look_service.members_for(session, [look.id])
-    return _look_to_read(look, members.get(look.id, []), storage)
+    return _look_to_read(look, members.get(look.id, []), storage, given_ids)
 
 
 @router.post("/looks", response_model=LookRead, status_code=201)
@@ -202,7 +235,8 @@ async def create_look(
         session, user_id=user.id, title=body.title, max_looks=_settings.wardrobe_max_looks
     )
     await session.commit()
-    return _look_to_read(look, [], storage)  # freshly created → no members yet
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return _look_to_read(look, [], storage, given_ids)  # freshly created → no members yet
 
 
 @router.get("/looks", response_model=list[LookRead])
@@ -211,7 +245,8 @@ async def list_looks(
 ) -> list[LookRead]:
     looks = await look_service.list_looks(session, user_id=user.id)
     members = await look_service.members_for(session, [look.id for look in looks])
-    return [_look_to_read(look, members.get(look.id, []), storage) for look in looks]
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return [_look_to_read(look, members.get(look.id, []), storage, given_ids) for look in looks]
 
 
 @router.get("/looks/{look_id}", response_model=LookRead)
@@ -219,7 +254,8 @@ async def get_look(
     look_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> LookRead:
     look = await look_service.get_look(session, user_id=user.id, look_id=look_id)
-    return await _read_look(session, storage, look)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return await _read_look(session, storage, look, given_ids)
 
 
 @router.patch("/looks/{look_id}", response_model=LookRead)
@@ -234,7 +270,8 @@ async def rename_look(
         session, user_id=user.id, look_id=look_id, title=body.title
     )
     await session.commit()
-    return await _read_look(session, storage, look)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return await _read_look(session, storage, look, given_ids)
 
 
 @router.delete("/looks/{look_id}", status_code=204, response_class=Response)
@@ -263,7 +300,83 @@ async def set_look_item(
         max_accessories=_settings.wardrobe_max_accessories_per_look,
     )
     await session.commit()
-    return await _read_look(session, storage, look)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return await _read_look(session, storage, look, given_ids)
+
+
+@router.post("/looks/{look_id}/tryon", response_model=LookTryOnAccepted, status_code=202)
+async def start_look_tryon(
+    look_id: int,
+    user: ActiveUser,
+    session: SessionDep,
+    storage: StorageDep,
+    enqueue_tryon: LookTryOnEnqueueDep,
+    file: Annotated[UploadFile, File()],
+) -> LookTryOnAccepted:
+    """§4.1: примерка ОБРАЗА цепочкой fashn-вызовов. 202 → результат по WS. Гейты в порядке
+    дешевизны: consent (403) → pre-flight квоты (429, ноль foreign-вызовов) → план (422)."""
+    from datetime import UTC, datetime  # локально: единственный потребитель в модуле
+
+    settings = get_settings()
+    if not user.trans_border_consent:
+        raise AppError(
+            "trans_border_consent_required",
+            "Чтобы примерить образ, включи согласие на обработку фото за рубежом.",
+            403,
+        )
+    promo = look_tryon.promo_active(
+        settings, user_created_at=user.created_at, now=datetime.now(UTC)
+    )
+    if look_tryon.quota_exceeded(settings, used=user.wardrobe_tryon_used, promo=promo):
+        raise AppError("look_tryon_quota_exceeded", "Бесплатные примерки образа закончились.", 429)
+
+    look = await look_service.get_look(session, user_id=user.id, look_id=look_id)
+    members = await look_service.members_for(session, [look.id])
+    plan = look_tryon.build_plan([(li.slot, wi) for li, wi in members.get(look.id, [])])
+    if not plan:
+        raise AppError(
+            "look_tryon_nothing_wearable", "В образе нет вещей, которые можно примерить.", 422
+        )
+    if len(plan) > settings.wardrobe_tryon_chain_max_garments:
+        raise AppError(
+            "look_tryon_too_many",
+            f"Для примерки выбери до {settings.wardrobe_tryon_chain_max_garments} вещей.",
+            422,
+        )
+
+    raw = await file.read()
+    if not raw or len(raw) > settings.max_photo_bytes:
+        raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
+    # EXIF/GPS-strip + resize, RF-first (ст.18 ч.5) — как в одиночном try-on.
+    body_data, body_ct, body_ext = process_image(raw, settings.image_max_dimension)
+    body_key = storage_key(body_ext, "tryon-src")
+    await storage.put(body_key, body_data, body_ct)
+
+    analytics.emit(
+        session, "look_tryon_started", props={"steps_total": len(plan), "promo": promo}
+    )
+    await session.commit()
+    await enqueue_tryon(
+        user.id,
+        look.id,
+        body_key,
+        [
+            {
+                "wardrobe_item_id": s.wardrobe_item_id,
+                "slot": s.slot.value,
+                "fashn_category": s.fashn_category,
+                "garment_key": s.garment_key,
+            }
+            for s in plan
+        ],
+        not promo,  # промо-запуск бесплатен — воркер не инкрементит счётчик
+    )
+    return LookTryOnAccepted(
+        steps=[s.slot for s in plan],
+        total=len(plan),
+        promo=promo,
+        free_looks_left=max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used),
+    )
 
 
 @router.delete("/looks/{look_id}/items/{wardrobe_item_id}", response_model=LookRead)
@@ -278,4 +391,5 @@ async def remove_look_item(
         session, user_id=user.id, look_id=look_id, wardrobe_item_id=wardrobe_item_id
     )
     await session.commit()
-    return await _read_look(session, storage, look)
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return await _read_look(session, storage, look, given_ids)

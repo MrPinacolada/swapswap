@@ -1,0 +1,152 @@
+import { useEffect } from 'react';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import Animated, {
+  Easing,
+  ReduceMotion,
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+
+import { haptics } from '../../lib/haptics';
+import { BUCKET_LABEL, WARDROBE_BUCKETS, type WardrobeBucket } from '../../lib/wardrobe';
+import { color, dur, easeOut, font, radius, space } from '../../theme';
+
+/** The persistent wardrobe browse filter: «Все» (default) or one coarse bucket. */
+export type WardrobeFilter = WardrobeBucket | 'ALL';
+
+interface Props {
+  counts: Record<WardrobeBucket, number>;
+  total: number;
+  selected: WardrobeFilter;
+  onSelect: (f: WardrobeFilter) => void;
+}
+
+const EASING = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
+const TIMING = { duration: dur.d1, easing: EASING, reduceMotion: ReduceMotion.System } as const;
+
+// Rest-фон бирки прозрачный, но интерполируем НЕ через 'transparent' (= rgba(0,0,0,0) —
+// середина фейда уходила бы в грязно-серый), а через primaryDeep с нулевой альфой.
+const REST_BG = 'rgba(155,58,87,0)';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+interface ChipProps {
+  label: string;
+  count: number;
+  active: boolean;
+  onPress: () => void;
+}
+
+/** One filter «швейная бирка» (Ателье): прямоугольник radius.btn с пробитой ДЫРОЧКОЙ слева и
+ * лёгким наклоном, будто бирки развешаны на рейле. Rest — прозрачная с line-кантом; active —
+ * заливка primaryDeep + белый текст (B-44 ≥6.5:1), бирка доворачивается к −2°. Всё едет на одном
+ * progress через dur.d1; ReduceMotion.System collapses the timing to an instant swap. Every chip
+ * is tappable — even a 0-count bucket still selects and shows the «пока пусто» grid state, because
+ * a non-reactive chip reads as broken, which is worse than an honest empty view. The count is the
+ * empty cue; we don't grey/disable (that's what made taps feel dead). */
+function FilterChip({ label, count, active, onPress }: ChipProps) {
+  const progress = useSharedValue(active ? 1 : 0);
+  const pressed = useSharedValue(0);
+
+  useEffect(() => {
+    progress.value = withTiming(active ? 1 : 0, TIMING);
+  }, [active, progress]);
+
+  // Без наклона (owner 2026-07-23): на маленьких фильтр-бирках rotate читался как «криво», не как
+  // шарм — бирочность несут форма radius.btn + дырочка, этого достаточно.
+  const containerStyle = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(progress.value, [0, 1], [REST_BG, color.primaryDeep]),
+    borderColor: interpolateColor(progress.value, [0, 1], [color.line, color.primaryDeep]),
+    transform: [{ scale: 1 - pressed.value * 0.04 }],
+  }));
+  const labelStyle = useAnimatedStyle(() => ({
+    color: interpolateColor(progress.value, [0, 1], [color.ink, color.onAccent]),
+  }));
+  const countStyle = useAnimatedStyle(() => ({
+    color: interpolateColor(progress.value, [0, 1], [color.muted, color.onAccent]),
+  }));
+
+  return (
+    <AnimatedPressable
+      onPress={onPress}
+      onPressIn={() => {
+        pressed.value = withTiming(1, { duration: 90, easing: EASING, reduceMotion: ReduceMotion.System });
+      }}
+      onPressOut={() => {
+        pressed.value = withTiming(0, TIMING);
+      }}
+      style={[styles.chip, containerStyle]}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      accessibilityLabel={`${label}, ${count}`}
+    >
+      {/* Пробитая дырочка бирки: всегда цвета бумаги — на активной заливке читается насквозь. */}
+      <View style={styles.hole} />
+      <Animated.Text style={[styles.label, labelStyle]}>{label}</Animated.Text>
+      <Animated.Text style={[styles.count, countStyle]}> · {count}</Animated.Text>
+    </AnimatedPressable>
+  );
+}
+
+export function WardrobeFilterChips({ counts, total, selected, onSelect }: Props) {
+  const pick = (f: WardrobeFilter) => {
+    if (f === selected) return;
+    haptics.tick();
+    onSelect(f);
+  };
+
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.row}
+      // flexGrow:0 + maxHeight: a horizontal ScrollView in a flex column otherwise stretches to fill
+      // the vertical space and centres its chips in the middle of the screen — pin it to one line.
+      style={styles.bar}
+      keyboardShouldPersistTaps="always"
+    >
+      <FilterChip
+        label="Все"
+        count={total}
+        active={selected === 'ALL'}
+        onPress={() => pick('ALL')}
+      />
+      {WARDROBE_BUCKETS.map((b) => (
+        <FilterChip
+          key={b}
+          label={BUCKET_LABEL[b]}
+          count={counts[b] ?? 0}
+          active={selected === b}
+          onPress={() => pick(b)}
+        />
+      ))}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  bar: { flexGrow: 0, maxHeight: 60 },
+  row: { paddingHorizontal: space.gutter, paddingVertical: 6, gap: 8, alignItems: 'center' },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 40,
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+    borderRadius: radius.btn,
+    borderWidth: 1,
+  },
+  hole: {
+    width: 8,
+    height: 8,
+    borderRadius: radius.pill,
+    backgroundColor: color.bg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
+    marginRight: 7,
+  },
+  label: { fontFamily: font.semibold, fontSize: 14 },
+  count: { fontFamily: font.medium, fontSize: 14 },
+});

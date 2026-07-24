@@ -28,6 +28,13 @@ export type RootStackParamList = {
   PublicProfile: { userId: number };
   // Play-P0 (D-63): список блокировок с «Разблокировать» (drill-in из Профиля).
   BlockedUsers: undefined;
+  // D-66: личный гардероб (drill-in из Профиля, за WARDROBE_ENABLED).
+  Wardrobe: undefined;
+  // D-66 слайс-2: сохранённые образы (drill-in из гардероба).
+  Looks: undefined;
+  // D-66 слайс-2: конструктор образа (рулетки-«пейлайны» + flat-lay-сцена). lookId отсутствует =
+  // draft-режим: лук создаётся на сервере лениво, при первом размещении/имени (Ателье-редизайн).
+  LookComposer: { lookId?: number };
   // D-49: an admin-published offline-swap announcement (opened from the overlay / Feed banner).
   EventDetail: { eventId: number };
 };

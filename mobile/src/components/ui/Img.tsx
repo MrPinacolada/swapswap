@@ -3,11 +3,14 @@ import type { ComponentProps } from 'react';
 
 type ImgStyle = ComponentProps<typeof Image>['style'];
 type ContentFit = ComponentProps<typeof Image>['contentFit'];
+type ContentPosition = ComponentProps<typeof Image>['contentPosition'];
 
 interface Props {
   uri: string | null | undefined;
   style?: ImgStyle;
   contentFit?: ContentFit;
+  /** D-66 Ателье: у cutout-плиток вещь «стоит» на земле → 'bottom center'. Default — center. */
+  contentPosition?: ContentPosition;
   /** Optional blurhash/thumbhash placeholder (backend-provided — Phase 2). */
   blurhash?: string | null;
   /** Stable key so expo-image recycles the view in lists/decks instead of remounting. */
@@ -22,7 +25,15 @@ interface Props {
  * `Image` on the photo-heavy surfaces (feed, saved). `prefetchImages` warms the SAME disk cache
  * ahead of display, so a swipe / tap-through never waits on the network.
  */
-export function Img({ uri, style, contentFit = 'cover', blurhash, recyclingKey, priority }: Props) {
+export function Img({
+  uri,
+  style,
+  contentFit = 'cover',
+  contentPosition,
+  blurhash,
+  recyclingKey,
+  priority,
+}: Props) {
   // Presigned-ссылки (аватары/чат/примерка) меняют query-подпись при каждой выдаче — без
   // стабильного cacheKey диск-кэш считает их «новыми» и перекачивает. Ключ = URL без query:
   // объектные ключи S3 неизменяемые (opaque UUID), так что кэшировать по пути безопасно.
@@ -32,6 +43,7 @@ export function Img({ uri, style, contentFit = 'cover', blurhash, recyclingKey, 
       source={uri ? { uri, cacheKey: uri.split('?')[0] } : null}
       style={style}
       contentFit={contentFit}
+      contentPosition={contentPosition}
       cachePolicy="memory-disk"
       transition={180}
       recyclingKey={recyclingKey}

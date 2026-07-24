@@ -19,11 +19,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
+import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { canTryOnGroup } from '../../lib/tryon';
+import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import { PinchZoom } from '../ui/PinchZoom';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -75,6 +77,9 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
     const [resultUri, setResultUri] = useState<string | null>(null);
     const [remaining, setRemaining] = useState<number | null>(null);
     const [slideIdx, setSlideIdx] = useState(0);
+    // D-66: whether this item is already saved to the wardrobe (idempotent add → «В гардеробе ✓»).
+    const [savedToWardrobe, setSavedToWardrobe] = useState(false);
+    const [savingWardrobe, setSavingWardrobe] = useState(false);
 
     useImperativeHandle(
       ref,
@@ -85,6 +90,8 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
           setResultUri(null);
           setRemaining(null);
           setSlideIdx(0);
+          setSavedToWardrobe(false);
+          setSavingWardrobe(false);
           // B-14: warm all photos so the tap-nav inside the sheet is instant.
           prefetchImages(next.photos);
           sheet.current?.present();
@@ -151,6 +158,22 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
       onRemove(item.item_id);
       dismiss();
     }, [item, onRemove, dismiss]);
+
+    // D-66: save this feed item's photo into the personal wardrobe (idempotent — a repeat tap just
+    // re-confirms). A save, not a claim → neutral row, never the rose «беру» tint nor green «отдаю».
+    const onSaveToWardrobe = useCallback(() => {
+      if (item == null || savedToWardrobe || savingWardrobe) return;
+      setSavingWardrobe(true);
+      addFeedItemToWardrobe(item.item_id)
+        .then(() => {
+          setSavedToWardrobe(true);
+          showToast('Добавлено в гардероб');
+        })
+        .catch((e: unknown) =>
+          showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить в гардероб.'),
+        )
+        .finally(() => setSavingWardrobe(false));
+    }, [item, savedToWardrobe, savingWardrobe, showToast]);
 
     const available = item?.state === 'available';
 
@@ -270,6 +293,40 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                   photoOk={item.tryon_photo_ok}
                   onPress={onTryOnPress}
                 />
+              ) : null}
+
+              {/* D-66: «В гардероб» — a save, shown for any addable state (not while PENDING). */}
+              {WARDROBE_ENABLED && item.state !== 'pending' ? (
+                <Pressable
+                  style={styles.wardrobeRow}
+                  onPress={onSaveToWardrobe}
+                  disabled={savedToWardrobe || savingWardrobe}
+                  accessibilityRole="button"
+                  accessibilityLabel={savedToWardrobe ? 'В гардеробе' : 'Добавить в гардероб'}
+                >
+                  <View style={styles.wardrobeIcon}>
+                    <Ionicons
+                      name={savedToWardrobe ? 'checkmark' : 'file-tray-stacked-outline'}
+                      size={20}
+                      color={color.primaryDeep}
+                    />
+                  </View>
+                  <View style={styles.wardrobeLabel}>
+                    <Text style={styles.wardrobeTitle}>
+                      {savedToWardrobe ? 'В гардеробе' : 'В гардероб'}
+                    </Text>
+                    <Text style={styles.wardrobeSub}>
+                      {savedToWardrobe
+                        ? 'Сохранили как референс для образов'
+                        : 'Сохранить фото как референс'}
+                    </Text>
+                  </View>
+                  {savingWardrobe ? (
+                    <ActivityIndicator color={color.muted} />
+                  ) : savedToWardrobe ? null : (
+                    <Ionicons name="chevron-forward" size={20} color={color.muted} />
+                  )}
+                </Pressable>
               ) : null}
 
               {/* Primary actions */}
@@ -421,4 +478,25 @@ const styles = StyleSheet.create({
   tryonSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   actions: { gap: 12, marginTop: 2 },
   statusNote: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted },
+  // D-66 «В гардероб» — a save, so a NEUTRAL row (surfaceSunk), never the rose «беру» tint above
+  // nor the green «отдаю» tint. Structural twin of tryonRow (row + circular icon + title/sub).
+  wardrobeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: color.surfaceSunk,
+    borderRadius: radius.lg,
+    padding: 14,
+  },
+  wardrobeIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.surface,
+  },
+  wardrobeLabel: { flex: 1, gap: 2 },
+  wardrobeTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  wardrobeSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
 });

@@ -19,12 +19,19 @@ from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User
 from app.services.storage import StorageProvider, make_storage
 from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
-from app.workers.enqueue import enqueue_bg_removal, enqueue_moderation, enqueue_remoderation
+from app.workers.enqueue import (
+    enqueue_bg_removal,
+    enqueue_look_tryon,
+    enqueue_moderation,
+    enqueue_remoderation,
+)
 
 _storage: StorageProvider = make_storage(get_settings())
 # D-67: built once from settings (stateless — operates on raw bytes, no storage/session needed).
 _vision_detect: VisionDetectProvider = make_vision_detect_provider(get_settings())
 ModerationEnqueuer = Callable[[int], Awaitable[None]]
+# §4.1: (user_id, look_id, body_key, plan, charge) → постановка цепочки примерки образа.
+LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], bool], Awaitable[None]]
 
 
 def admin_revoked_key(jti: str) -> str:
@@ -138,6 +145,11 @@ def get_bg_removal_enqueuer() -> ModerationEnqueuer:
     return enqueue_bg_removal
 
 
+def get_look_tryon_enqueuer() -> LookTryOnEnqueuer:
+    """§4.1: enqueue the look try-on chain (worker + WS transport)."""
+    return enqueue_look_tryon
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
@@ -149,3 +161,4 @@ VisionDetectDep = Annotated[VisionDetectProvider, Depends(get_vision_detect_prov
 EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]
 RemoderateDep = Annotated[ModerationEnqueuer, Depends(get_remoderation_enqueuer)]
 BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enqueuer)]
+LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]

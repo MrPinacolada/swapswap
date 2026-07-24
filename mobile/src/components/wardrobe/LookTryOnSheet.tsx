@@ -1,0 +1,481 @@
+import { Ionicons } from '@expo/vector-icons';
+import {
+  BottomSheetBackdrop,
+  BottomSheetModal,
+  BottomSheetScrollView,
+} from '@gorhom/bottom-sheet';
+import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
+import * as ImagePicker from 'expo-image-picker';
+import {
+  Fragment,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { ApiClientError } from '../../api/client';
+import type { PhotoFile } from '../../api/items';
+import { tryOnLook } from '../../api/wardrobe';
+import { haptics } from '../../lib/haptics';
+import { assetToJpegFile } from '../../lib/pickItemPhotos';
+import { tryonSlotLabel } from '../../lib/wardrobe';
+import { color, font, radius, space } from '../../theme';
+import type { LookSlot, LookTryOnAccepted } from '../../types/wardrobe';
+import { onWsMessage } from '../../ws/socket';
+import { Button } from '../ui/Button';
+import { Img } from '../ui/Img';
+import { PinchZoom } from '../ui/PinchZoom';
+
+export interface LookTryOnHandle {
+  /** `serverResult` — персистентный результат из LookRead (переживает рестарт приложения):
+   * используется, когда сессионный кэш пуст/протух. URL пресайнится на чтении лука. */
+  open: (
+    lookId: number,
+    previewSlots: LookSlot[],
+    serverResult?: { url: string; failedSlot: LookSlot | null } | null,
+  ) => void;
+  /** Цепочка в полёте (202 принят, финальный WS-ивент ещё не пришёл). Композер спрашивает это в
+   * beforeRemove: уход с экрана размонтирует шторку, и результат пропадёт. */
+  isBusy: () => boolean;
+}
+
+type Stage = 'idle' | 'busy' | 'done' | 'failed';
+
+/** Финальный WS-ивент обязан прийти сильно раньше: цепочка из 2 вещей — это ~1-3 минуты fashn.
+ * Таймаут ловит потерянный при реконнекте сокета ивент, чтобы шторка не крутилась вечно. */
+const RESULT_TIMEOUT_MS = 5 * 60 * 1000;
+
+interface LastRun {
+  resultUri: string;
+  failedSlot: string | null;
+  remaining: number | null;
+  promo: boolean;
+  steps: LookSlot[];
+  at: number;
+}
+
+/** Последний результат примерки per look — МОДУЛЬНЫЙ кэш, а не стейт шторки: шторка живёт внутри
+ * экрана композера и умирает при уходе с него, а owner ждёт прошлую удачную примерку при повторном
+ * открытии (баг 2026-07-24). TTL ~50 мин — presigned-URL результата истекает через час, дольше
+ * держать нечего. Настоящая персистентность (GET-статус/результат с бэка) — в бэклоге §4.1. */
+const lastRuns = new Map<number, LastRun>();
+const LAST_RUN_TTL_MS = 50 * 60 * 1000;
+
+/**
+ * §4.1: примерка ОБРАЗА цепочкой fashn-вызовов. Шторка сама себе cost-confirm: шаги цепочки +
+ * «потратится 1 бесплатная примерка — если образ соберётся целиком» видны ДО выбора фото.
+ * POST отвечает 202, прогресс и результат едут по WS (`look:tryon_step` → `done`/`partial`/
+ * `failed`); списание — только за полный успех, поэтому partial/failed честно говорят «попытка
+ * не потратилась». Шторку можно закрыть — на финальном ивенте она откроется сама (present()).
+ * Consent-паттерн как в одиночном TryOnSheet: 403/429 бэка показываем инлайном, не своим флоу.
+ */
+export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
+  function LookTryOnSheet(_props, ref) {
+    const insets = useSafeAreaInsets();
+    const sheet = useRef<BottomSheetModal>(null);
+    const [lookId, setLookId] = useState<number | null>(null);
+    const [previewSlots, setPreviewSlots] = useState<LookSlot[]>([]);
+    const [stage, setStage] = useState<Stage>('idle');
+    const [error, setError] = useState<string | null>(null);
+    const [body, setBody] = useState<PhotoFile | null>(null); // локальная копия — для ретрая
+    const [accepted, setAccepted] = useState<LookTryOnAccepted | null>(null);
+    const [progress, setProgress] = useState<{ step: number; total: number; slot: string } | null>(
+      null,
+    );
+    const [resultUri, setResultUri] = useState<string | null>(null);
+    const [failedSlot, setFailedSlot] = useState<string | null>(null);
+    const [remaining, setRemaining] = useState<number | null>(null);
+
+    // Зеркала для imperative-open и WS-listener'а (их замыкания создаются один раз — state там
+    // протухший). Мутации — строго до useImperativeHandle (react-hooks/immutability).
+    const busyRef = useRef(false);
+    useEffect(() => {
+      busyRef.current = stage === 'busy';
+    }, [stage]);
+    const acceptedRef = useRef<LookTryOnAccepted | null>(null);
+    useEffect(() => {
+      acceptedRef.current = accepted;
+    }, [accepted]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        open: (id, slots, serverResult) => {
+          if (busyRef.current) {
+            // Повторный «Примерить» при живой цепочке — не сбрасываем прогресс, просто показываем.
+            sheet.current?.present();
+            return;
+          }
+          // Прошлый результат этого лука (owner): свежий сессионный кэш (несёт remaining/promo)
+          // выигрывает; иначе — персистентный результат с бэка (переживает рестарт приложения).
+          const cached = lastRuns.get(id);
+          const fresh = cached != null && Date.now() - cached.at < LAST_RUN_TTL_MS ? cached : null;
+          const restore =
+            fresh ??
+            (serverResult != null
+              ? { resultUri: serverResult.url, failedSlot: serverResult.failedSlot }
+              : null);
+          setLookId(id);
+          setPreviewSlots(slots);
+          setError(null);
+          setBody(null);
+          setProgress(null);
+          if (restore != null) {
+            setStage('done');
+            setAccepted(
+              fresh != null
+                ? {
+                    steps: fresh.steps,
+                    total: fresh.steps.length,
+                    promo: fresh.promo,
+                    free_looks_left: 0, // в done-стейте не используется
+                  }
+                : null, // серверный рестор: промо/остаток неизвестны — ноты просто нет
+            );
+            setResultUri(restore.resultUri);
+            setFailedSlot(restore.failedSlot);
+            setRemaining(fresh?.remaining ?? null);
+          } else {
+            setStage('idle');
+            setAccepted(null);
+            setResultUri(null);
+            setFailedSlot(null);
+            setRemaining(null);
+          }
+          sheet.current?.present();
+        },
+        isBusy: () => busyRef.current,
+      }),
+      [],
+    );
+
+    const renderBackdrop = useCallback(
+      (props: BottomSheetBackdropProps) => (
+        <BottomSheetBackdrop
+          {...props}
+          appearsOnIndex={0}
+          disappearsOnIndex={-1}
+          pressBehavior="close"
+        />
+      ),
+      [],
+    );
+
+    // Живая подписка на WS только пока цепочка в полёте. setState — внутри колбэков listener'а /
+    // таймера, не в теле эффекта (react-hooks/set-state-in-effect).
+    useEffect(() => {
+      if (stage !== 'busy' || lookId == null) return;
+      const timer = setTimeout(() => {
+        setError('Результат не дошёл — возможно, пропала связь. Попробуй ещё раз.');
+        setStage('failed');
+      }, RESULT_TIMEOUT_MS);
+      const off = onWsMessage((msg) => {
+        if (msg.look_id !== lookId) return;
+        if (msg.type === 'look:tryon_step') {
+          setProgress({
+            step: Number(msg.step),
+            total: Number(msg.total),
+            slot: String(msg.slot),
+          });
+        } else if (msg.type === 'look:tryon_done' || msg.type === 'look:tryon_partial') {
+          const resultUrl = String(msg.result_url);
+          const failed = msg.failed_slot == null ? null : String(msg.failed_slot);
+          const left = typeof msg.remaining === 'number' ? msg.remaining : null;
+          lastRuns.set(lookId, {
+            resultUri: resultUrl,
+            failedSlot: failed,
+            remaining: left,
+            promo: acceptedRef.current?.promo ?? false,
+            steps: acceptedRef.current?.steps ?? [],
+            at: Date.now(),
+          });
+          setResultUri(resultUrl);
+          setFailedSlot(failed);
+          setRemaining(left);
+          setError(null);
+          setStage('done');
+          haptics.arrive();
+          sheet.current?.present(); // шторку закрыли — результат сам её откроет
+        } else if (msg.type === 'look:tryon_failed') {
+          setError('Не получилось примерить образ. Бесплатная попытка не потратилась.');
+          setStage('failed');
+          haptics.oops();
+          sheet.current?.present();
+        }
+      });
+      return () => {
+        clearTimeout(timer);
+        off();
+      };
+    }, [stage, lookId]);
+
+    const startRun = useCallback(
+      async (file: PhotoFile) => {
+        if (lookId == null) return;
+        setStage('busy');
+        setError(null);
+        setProgress(null);
+        setFailedSlot(null);
+        try {
+          const acc = await tryOnLook(lookId, file);
+          setAccepted(acc);
+        } catch (e) {
+          // 403 consent / 429 quota / 422 план — дружелюбная копия бэка инлайном.
+          setError(
+            e instanceof ApiClientError && e.message
+              ? e.message
+              : 'Не получилось запустить примерку. Попробуй ещё раз.',
+          );
+          setStage(resultUri ? 'done' : 'idle');
+        }
+      },
+      [lookId, resultUri],
+    );
+
+    const pickAndRun = useCallback(async () => {
+      const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+      if (res.canceled || !res.assets[0]) return;
+      try {
+        // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.
+        const file = await assetToJpegFile(res.assets[0]);
+        setBody(file);
+        await startRun(file);
+      } catch {
+        setError('Не получилось прочитать фото. Выбери другое.');
+      }
+    }, [startRun]);
+
+    const retry = useCallback(async () => {
+      if (body != null) await startRun(body);
+      else await pickAndRun();
+    }, [body, startRun, pickAndRun]);
+
+    const steps: string[] = accepted?.steps ?? previewSlots;
+    const doneStep = progress?.step ?? 0; // чип i «надет», когда цепочка ушла дальше него
+
+    const stepText =
+      progress != null
+        ? `Надеваем ${tryonSlotLabel(progress.slot).toLocaleLowerCase('ru-RU')}…`
+        : 'Готовим фото…';
+
+    return (
+      <BottomSheetModal
+        ref={sheet}
+        snapPoints={['86%']}
+        // gorhom v5: без этого dynamic sizing добавляет второй snap по контенту (баг «в потолок»).
+        enableDynamicSizing={false}
+        enablePanDownToClose
+        backdropComponent={renderBackdrop}
+        handleIndicatorStyle={styles.indicator}
+        backgroundStyle={styles.bg}
+      >
+        <BottomSheetScrollView
+          contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.lg }]}
+          showsVerticalScrollIndicator={false}
+        >
+          <Text style={styles.title} numberOfLines={1}>
+            {stage === 'done' ? 'Вот как это на тебе' : 'Примерка образа'}
+          </Text>
+
+          {stage !== 'done' && steps.length > 0 ? (
+            <View style={styles.stepsRow}>
+              {steps.map((s, i) => {
+                const isDone = stage === 'busy' && i + 1 < doneStep;
+                const isCurrent = stage === 'busy' && i + 1 === doneStep;
+                return (
+                  <Fragment key={`${s}-${i}`}>
+                    {i > 0 ? (
+                      <Ionicons name="chevron-forward" size={12} color={color.muted} />
+                    ) : null}
+                    <View
+                      style={[
+                        styles.stepChip,
+                        isDone ? styles.stepChipDone : null,
+                        isCurrent ? styles.stepChipCurrent : null,
+                      ]}
+                    >
+                      {isDone ? (
+                        <Ionicons name="checkmark" size={12} color={color.accentDeep} />
+                      ) : null}
+                      <Text
+                        style={[styles.stepChipText, isCurrent ? styles.stepChipTextCurrent : null]}
+                      >
+                        {tryonSlotLabel(s)}
+                      </Text>
+                    </View>
+                  </Fragment>
+                );
+              })}
+            </View>
+          ) : null}
+
+          <View style={styles.heroWrap}>
+            {stage === 'done' && resultUri ? (
+              // Пинч-зум результата — разглядеть посадку двумя пальцами (как в одиночной примерке).
+              <PinchZoom style={styles.hero}>
+                <Img
+                  uri={resultUri}
+                  style={StyleSheet.absoluteFill}
+                  recyclingKey={`look-tryon-${lookId}`}
+                />
+              </PinchZoom>
+            ) : stage === 'busy' && body != null ? (
+              <Img uri={body.uri} style={styles.hero} recyclingKey="look-tryon-body" />
+            ) : (
+              <View style={[styles.hero, styles.heroPlaceholder]}>
+                <Ionicons name="person-outline" size={44} color={color.muted} />
+                <Text style={styles.placeholderText}>
+                  Сюда встанет твоё фото — в полный рост, анфас, при хорошем свете.
+                </Text>
+              </View>
+            )}
+            {stage === 'done' && resultUri ? (
+              <View style={styles.chip} pointerEvents="none">
+                <Ionicons name="sparkles" size={13} color={color.onAccent} />
+                <Text style={styles.chipText}>Примерка</Text>
+              </View>
+            ) : null}
+            {stage === 'busy' ? (
+              <View style={styles.busy} pointerEvents="none">
+                <ActivityIndicator color={color.white} />
+                <Text style={styles.busyText} accessibilityLiveRegion="polite">
+                  {stepText}
+                </Text>
+                {progress != null ? (
+                  <Text style={styles.busyCounter}>
+                    {progress.step} из {progress.total}
+                  </Text>
+                ) : null}
+                <Text style={styles.busyNote}>
+                  {accepted?.promo
+                    ? 'Промо: эта примерка бесплатная.'
+                    : 'Спишется 1 бесплатная примерка — если образ соберётся целиком.'}
+                </Text>
+                <Text style={styles.busyNote}>
+                  Обычно это пара минут. Можно закрыть — как соберём, шторка откроется сама.
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+
+          {stage === 'done' && failedSlot != null ? (
+            <Text style={styles.partialNote}>
+              {tryonSlotLabel(failedSlot)} надеть не получилось — вот образ без этой вещи.
+              Бесплатная попытка не потратилась.
+            </Text>
+          ) : null}
+
+          {stage === 'idle' ? (
+            <Text style={styles.costNote}>
+              Потратится 1 бесплатная примерка — только если образ соберётся целиком.
+            </Text>
+          ) : null}
+
+          {stage === 'idle' ? (
+            <Button label="Выбрать фото" onPress={() => void pickAndRun()} />
+          ) : null}
+          {stage === 'done' ? (
+            <Button label="Другое фото" onPress={() => void pickAndRun()} />
+          ) : null}
+          {stage === 'failed' ? (
+            <Button
+              label={body != null ? 'Попробовать ещё раз' : 'Выбрать фото'}
+              onPress={() => void retry()}
+            />
+          ) : null}
+
+          {stage === 'done' && accepted?.promo ? (
+            <Text style={styles.note}>Промо: примерка не потратила бесплатную попытку.</Text>
+          ) : stage === 'done' && remaining != null ? (
+            <Text style={styles.note}>Осталось бесплатных примерок образа: {remaining}.</Text>
+          ) : null}
+        </BottomSheetScrollView>
+      </BottomSheetModal>
+    );
+  },
+);
+
+const styles = StyleSheet.create({
+  bg: { backgroundColor: color.bg },
+  indicator: { backgroundColor: color.line, width: 40 },
+  content: { paddingHorizontal: space.gutter, paddingTop: 4, gap: 14 },
+  title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.6, color: color.ink },
+  stepsRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  stepChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: color.accentTint,
+    borderRadius: radius.pill,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+  },
+  stepChipDone: { backgroundColor: color.surface, borderWidth: 1, borderColor: color.line },
+  stepChipCurrent: { backgroundColor: color.primaryDeep },
+  stepChipText: { fontFamily: font.semibold, fontSize: 12, color: color.accentDeep },
+  stepChipTextCurrent: { color: color.onAccent },
+  heroWrap: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: color.surfaceSunk },
+  hero: { width: '100%', aspectRatio: 3 / 4 },
+  heroPlaceholder: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: color.line,
+    paddingHorizontal: space.xl,
+  },
+  placeholderText: {
+    fontFamily: font.medium,
+    fontSize: 13,
+    lineHeight: 19,
+    color: color.muted,
+    textAlign: 'center',
+  },
+  chip: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: color.accentDeep,
+    borderRadius: radius.pill,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+  },
+  chipText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 12 },
+  busy: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: space.lg,
+    backgroundColor: 'rgba(31,25,30,0.55)',
+  },
+  busyText: { color: color.white, fontFamily: font.semibold, fontSize: 15 },
+  busyCounter: { color: color.onDeepMuted, fontFamily: font.semibold, fontSize: 13 },
+  busyNote: {
+    color: color.onDeepMuted,
+    fontFamily: font.regular,
+    fontSize: 12,
+    lineHeight: 17,
+    textAlign: 'center',
+  },
+  error: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
+  partialNote: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
+  costNote: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
+  note: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
+});

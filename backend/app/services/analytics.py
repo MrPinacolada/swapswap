@@ -96,7 +96,11 @@ CLIENT_SCREENS = frozenset(
 # CTA-таргеты, утверждённые PM-гейтом (нейтральные функциональные; никаких report/block,
 # payment-CTA и чужих профилей — trust-рамка).
 CLIENT_TAP_TARGETS = frozenset(
-    {"upload_start", "filter_open", "event_banner", "chat_open", "tryon_open", "profile_open"}
+    {
+        "upload_start", "filter_open", "event_banner", "chat_open", "tryon_open",
+        "look_tryon_open",  # §4.1: пилюля «Примерить» в композере образа (та же trust-рамка)
+        "profile_open",
+    }
 )
 # Известные версии схемы props per event (BA-gate schema_v): незнакомая версия → дроп события.
 CLIENT_SCHEMA_V_SUPPORTED = frozenset({1})

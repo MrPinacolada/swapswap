@@ -7,13 +7,16 @@ Thin service: the router commits and enqueues bg-removal after a fresh add / ret
 
 from __future__ import annotations
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.category import Category
+from app.models.deal import Deal
 from app.models.enums import (
     BgStatus,
+    DealStatus,
     ItemStatus,
     WardrobeDisplayMode,
     WardrobeSourceType,
@@ -78,8 +81,7 @@ async def add_feed_item(
 ) -> tuple[WardrobeItem, bool]:
     """Idempotent (partial unique on user+item for FEED_ITEM): returns (item, created) so the caller
     enqueues bg-removal only on a fresh add. Photo + title are snapshots — independent of the
-    source Item. `max_dim` is unused today (byte-copy of the clean source) but kept for symmetry."""
-    _ = max_dim
+    source Item."""
     existing = await session.scalar(
         select(WardrobeItem).where(
             WardrobeItem.user_id == user_id,
@@ -96,12 +98,26 @@ async def add_feed_item(
     if item.status in _NOT_ADDABLE:
         raise AppError("item_not_addable", "Эту вещь пока нельзя добавить в гардероб.", 422)
 
-    # Snapshot the source's first photo into a private wardrobe/ key (byte-copy — already EXIF-clean
-    # and resized; no re-encode). Title + group inherit as a snapshot too.
-    src_key = item.photos[0]
-    data = await storage.get(src_key)
-    ext = src_key.rsplit(".", 1)[-1] if "." in src_key else "jpg"
-    content_type = "image/png" if ext == "png" else "image/jpeg"
+    # Snapshot the source's first photo into a private wardrobe/ key. Prod stores S3 KEYS in
+    # item.photos → read from storage; dev-seed / legacy rows may hold an external URL → fetch it
+    # (prod never hits that branch — photos are keys, not user-supplied URLs). Normalise through
+    # process_image (validate + EXIF-strip + resize) so the wardrobe copy is format-independent.
+    # Any unreadable source (bad/purged key, unreachable URL, non-image) → graceful 422, not a 500.
+    src = item.photos[0]
+    try:
+        if src.startswith(("http://", "https://")):
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                resp = await client.get(src)
+                resp.raise_for_status()
+                raw = resp.content
+        else:
+            raw = await storage.get(src)
+        data, content_type, ext = process_image(raw, max_dim)
+    except Exception as exc:  # noqa: BLE001 — bad/purged key (botocore ClientError), unreachable
+        # URL, or non-image → graceful 422 (the source photo is out of our control), never a 500.
+        raise AppError(
+            "item_not_addable", "Не получилось перенести фото этой вещи в гардероб.", 422
+        ) from exc
     key = storage_key(ext, "wardrobe")
     await storage.put(key, data, content_type)
 
@@ -127,6 +143,22 @@ async def list_items(session: AsyncSession, *, user_id: int) -> list[WardrobeIte
         .order_by(WardrobeItem.id.desc())
     )
     return list(rows)
+
+
+async def given_away_item_ids(session: AsyncSession, *, user_id: int) -> set[int]:
+    """item_ids of FEED-source items THIS user gave away (was giver + deal COMPLETED + item
+    HANDED_OVER) → drives the grey/«Отдана» wardrobe plaque (wardrobe.md §7.4). Receiver-side rows
+    never enter the set (keys on Deal.giver_id), so a thing you RECEIVED is never marked."""
+    rows = await session.scalars(
+        select(Deal.item_id)
+        .join(Item, Item.id == Deal.item_id)
+        .where(
+            Deal.giver_id == user_id,
+            Deal.status == DealStatus.COMPLETED,
+            Item.status == ItemStatus.HANDED_OVER,
+        )
+    )
+    return set(rows)
 
 
 async def _owned(session: AsyncSession, user_id: int, wardrobe_item_id: int) -> WardrobeItem:

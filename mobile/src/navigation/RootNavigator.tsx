@@ -11,6 +11,9 @@ import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { SplashScreen } from '../screens/SplashScreen';
+import { LookComposerScreen } from '../screens/wardrobe/LookComposerScreen';
+import { LooksScreen } from '../screens/wardrobe/LooksScreen';
+import { WardrobeScreen } from '../screens/wardrobe/WardrobeScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
 import { TabNavigator } from './TabNavigator';
@@ -60,6 +63,11 @@ export function RootNavigator() {
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
           {/* Play-P0 (D-63): список блокировок — drill-in из Профиля. */}
           <Stack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
+          {/* D-66: личный гардероб — drill-in из Профиля (за WARDROBE_ENABLED). */}
+          <Stack.Screen name="Wardrobe" component={WardrobeScreen} />
+          {/* D-66 слайс-2: образы — список (drill-in из гардероба) + конструктор. */}
+          <Stack.Screen name="Looks" component={LooksScreen} />
+          <Stack.Screen name="LookComposer" component={LookComposerScreen} />
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}
           <Stack.Screen name="EventDetail" component={EventDetailScreen} />
         </>

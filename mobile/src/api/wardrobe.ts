@@ -1,0 +1,117 @@
+import type { PhotoFile } from './items';
+import { api, apiForm } from './client';
+import type {
+  Look,
+  LookSlot,
+  LookTryOnAccepted,
+  WardrobeDisplayMode,
+  WardrobeItem,
+} from '../types/wardrobe';
+
+/** D-66 wardrobe endpoints. All behind the server WARDROBE_ENABLED flag (404 when off). */
+
+export function getWardrobe(): Promise<WardrobeItem[]> {
+  return api<WardrobeItem[]>('/wardrobe/items');
+}
+
+/** Add an OWN garment (multipart photo + optional 4-bucket group_key + title). Enqueues bg-removal
+ * server-side. group_key is the stored value — the caller passes the fine D-67 group when confident,
+ * else the coarse bucket key (see lib/wardrobe.collapseToBucket). */
+export function addOwnWardrobeItem(
+  photo: PhotoFile,
+  opts: { groupKey?: string | null; title?: string | null },
+): Promise<WardrobeItem> {
+  const form = new FormData();
+  // RN FormData accepts a {uri,name,type} file object; TS only knows Blob (same as items.ts).
+  form.append('photo', { uri: photo.uri, name: photo.name, type: photo.type } as unknown as Blob);
+  if (opts.groupKey) form.append('group_key', opts.groupKey);
+  if (opts.title) form.append('title', opts.title);
+  return apiForm<WardrobeItem>('/wardrobe/items', form);
+}
+
+/** Snapshot a feed item into the wardrobe. Idempotent — re-adding returns the existing row (201). */
+export function addFeedItemToWardrobe(itemId: number): Promise<WardrobeItem> {
+  return api<WardrobeItem>('/wardrobe/items/from-feed', {
+    method: 'POST',
+    body: JSON.stringify({ item_id: itemId }),
+  });
+}
+
+export function setWardrobeDisplayMode(
+  id: number,
+  mode: WardrobeDisplayMode,
+): Promise<WardrobeItem> {
+  return api<WardrobeItem>(`/wardrobe/items/${id}/display-mode`, {
+    method: 'PATCH',
+    body: JSON.stringify({ display_mode: mode }),
+  });
+}
+
+export function setWardrobeGroup(id: number, groupKey: string): Promise<WardrobeItem> {
+  return api<WardrobeItem>(`/wardrobe/items/${id}/group`, {
+    method: 'PATCH',
+    body: JSON.stringify({ group_key: groupKey }),
+  });
+}
+
+export function deleteWardrobeItem(id: number): Promise<void> {
+  return api<void>(`/wardrobe/items/${id}`, { method: 'DELETE' });
+}
+
+/** Re-queue background removal — only valid when bg_status is FAILED (409 otherwise). */
+export function retryWardrobeBgRemoval(id: number): Promise<WardrobeItem> {
+  return api<WardrobeItem>(`/wardrobe/items/${id}/retry-bg-removal`, { method: 'POST' });
+}
+
+/** Looks (D-66): compose garments into slotted outfits. Every mutation returns the full Look — the
+ * client replaces its in-memory copy wholesale (no partial patching). Try-on is a separate slice. */
+
+export function getLooks(): Promise<Look[]> {
+  return api<Look[]>('/wardrobe/looks');
+}
+
+export function getLook(id: number): Promise<Look> {
+  return api<Look>(`/wardrobe/looks/${id}`);
+}
+
+export function createLook(title?: string | null): Promise<Look> {
+  return api<Look>('/wardrobe/looks', {
+    method: 'POST',
+    body: JSON.stringify({ title: title ?? null }),
+  });
+}
+
+export function renameLook(id: number, title: string | null): Promise<Look> {
+  return api<Look>(`/wardrobe/looks/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title }),
+  });
+}
+
+export function deleteLook(id: number): Promise<void> {
+  return api<void>(`/wardrobe/looks/${id}`, { method: 'DELETE' });
+}
+
+/** Place a garment into a slot (idempotent move; single slot evicts its occupant; ACCESSORY appends
+ * up to the cap). 422 look_dress_conflict if DRESS collides with TOP/BOTTOM — the composer prevents
+ * that by disabling the opposite slots, but the server is authoritative. */
+export function setLookItem(lookId: number, wardrobeItemId: number, slot: LookSlot): Promise<Look> {
+  return api<Look>(`/wardrobe/looks/${lookId}/items`, {
+    method: 'PUT',
+    body: JSON.stringify({ wardrobe_item_id: wardrobeItemId, slot }),
+  });
+}
+
+export function removeLookItem(lookId: number, wardrobeItemId: number): Promise<Look> {
+  return api<Look>(`/wardrobe/looks/${lookId}/items/${wardrobeItemId}`, { method: 'DELETE' });
+}
+
+/** §4.1: start the look try-on chain (multipart body photo). 202 → progress and the result arrive
+ * over WS; the body shot is stored RF-first and deleted server-side right after the chain (ст.18
+ * ч.5). 403 consent · 429 quota (pre-flight, ноль foreign-вызовов) · 422 план (пусто/больше капа). */
+export function tryOnLook(lookId: number, file: PhotoFile): Promise<LookTryOnAccepted> {
+  const form = new FormData();
+  // RN FormData accepts a {uri,name,type} file object; TS only knows Blob.
+  form.append('file', { uri: file.uri, name: file.name, type: file.type } as unknown as Blob);
+  return apiForm<LookTryOnAccepted>(`/wardrobe/looks/${lookId}/tryon`, form);
+}

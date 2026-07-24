@@ -35,3 +35,11 @@ async def enqueue_bg_removal(wardrobe_item_id: int) -> None:
     """D-66: self-host background removal for a newly added / retried wardrobe item."""
     pool = await _get_pool()
     await pool.enqueue_job("remove_background", wardrobe_item_id)
+
+
+async def enqueue_look_tryon(
+    user_id: int, look_id: int, body_key: str, plan: list[dict[str, object]], charge: bool
+) -> None:
+    """§4.1: цепочка примерки образа — до ~180с, поэтому воркер + WS, не синхронный HTTP."""
+    pool = await _get_pool()
+    await pool.enqueue_job("run_look_tryon", user_id, look_id, body_key, plan, charge)

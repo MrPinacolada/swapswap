@@ -201,10 +201,11 @@ class Settings(BaseSettings):
     bg_removal_timeout_sec: int = 20
     bg_removal_max_retries: int = 2  # manual-retry cap (bg_retry_count)
     # Look try-on (D-66, variant A = chained fashn calls). Unit = LOOK (owner): 1 free look-tryon /
-    # user, SEPARATE quota from D-57 feed try-on. Cap = 2 wearable garments (top+bottom; footwear
-    # pending the shoe test). Promo: free for a window to NEW users only (created_at ≥ *_new_after).
+    # user, SEPARATE quota from D-57 feed try-on. Cap = 3 wearable garments (owner 2026-07-24:
+    # footwear enters the chain — низ+верх+обувь; COGS ~36₽/лук at balanced/1k). Promo: free for a
+    # window to NEW users only (created_at ≥ *_new_after).
     wardrobe_tryon_free_looks: int = 1
-    wardrobe_tryon_chain_max_garments: int = 2
+    wardrobe_tryon_chain_max_garments: int = 3
     wardrobe_tryon_promo_enabled: bool = False
     wardrobe_tryon_promo_days: int = 7
     wardrobe_tryon_promo_new_after: str = ""  # ISO date; only users registered after get the promo

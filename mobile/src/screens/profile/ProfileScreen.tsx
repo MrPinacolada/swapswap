@@ -23,6 +23,7 @@ import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { pointsLabel } from '../../lib/format';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
+import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { usePoints } from '../../store/points';
@@ -332,6 +333,27 @@ export function ProfileScreen() {
           </View>
           <View style={styles.chevron} />
         </Pressable>
+
+        {/* D-66: личный гардероб — за WARDROBE_ENABLED (staged rollout). */}
+        {WARDROBE_ENABLED ? (
+          <Pressable
+            style={styles.navRow}
+            onPress={() => nav.navigate('Wardrobe')}
+            accessibilityRole="button"
+            accessibilityLabel="Гардероб"
+          >
+            <View style={styles.navIcon}>
+              <Ionicons name="file-tray-stacked-outline" size={20} color={color.primaryDeep} />
+            </View>
+            <View style={styles.navInfo}>
+              <Text style={styles.navTitle}>Гардероб</Text>
+              <Text style={styles.navSub} numberOfLines={1}>
+                Свои вещи для образов
+              </Text>
+            </View>
+            <View style={styles.chevron} />
+          </Pressable>
+        ) : null}
 
         {/* Play-P0 (D-63): список блокировок + «Разблокировать». */}
         <Pressable

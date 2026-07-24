@@ -39,9 +39,30 @@
       "android": {
         "buildType": "app-bundle"
       }
+    },
+    "production-ios": {
+      "autoIncrement": true,
+      "channel": "production",
+      "credentialsSource": "remote",
+      "distribution": "store",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api.swapswap.ru",
+        "EXPO_PUBLIC_MEDIA_ORIGIN": "https://uploads.swapswap.ru",
+        "EXPO_PUBLIC_YANDEX_MAPKIT_KEY": "fd5721f9-2a4c-4319-97e1-22b95fe6a59a"
+      }
     }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "ios": {
+        "ascAppId": "6793574252",
+        "ascApiKeyPath": "/Users/bob/Desktop/AuthKey_N9PNB4Y2DD.p8",
+        "ascApiKeyId": "N9PNB4Y2DD",
+        "ascApiKeyIssuerId": "84104061-874c-443c-87e2-a004aa9ffe47",
+        "appName": "SWAP - Свайпни одежду даром",
+        "language": "ru",
+        "sku": "swap-ios-001"
+      }
+    }
   }
 }

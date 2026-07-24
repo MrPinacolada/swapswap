@@ -69,6 +69,16 @@ def _stub_bg_removal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _stub_tryon_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-07-24: backend/.env теперь несёт TRYON_PROVIDER=fashn + живой ключ (dev-примерка), и
+    без этой фикстуры worker-тесты look try-on шлют РЕАЛЬНЫЕ fashn-сабмиты с фейковыми байтами
+    (шаг падает → ложные look:tryon_failed). Тот же setattr-on-singleton, что и выше."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "tryon_provider", "disabled")
+
+
+@pytest.fixture(autouse=True)
 def _clear_rate_limits() -> None:
     """Rate-limit state lives in Valkey (rl:* keys). The per-test schema rebuild resets the
     user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them

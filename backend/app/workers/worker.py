@@ -21,6 +21,7 @@ from app.workers.feed_ranking import (
     offer_handoff_cron,
     recompute_feed_scores,
 )
+from app.workers.look_tryon import run_look_tryon
 from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
 from app.workers.wardrobe import remove_background
@@ -46,7 +47,7 @@ async def _startup(ctx: dict[str, Any]) -> None:
 
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
-    functions = [moderate_item, remoderate_item, remove_background]
+    functions = [moderate_item, remoderate_item, remove_background, run_look_tryon]
     cron_jobs = [
         # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
         cron(run_deal_timeouts, minute=set(range(0, 60, 5))),

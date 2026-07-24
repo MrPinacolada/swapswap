@@ -92,6 +92,22 @@ class OnnxU2NetBgRemovalProvider:
             cutout = Image.new("RGBA", orig_size, (0, 0, 0, 0))
             cutout.paste(orig, (0, 0), mask)  # mask as alpha → transparent background
 
+            # Trim the transparent margins (alpha bbox + 4% padding): rembg-style full-canvas
+            # cutouts made grid silhouettes wildly different visual sizes (subject fills 20–90%
+            # of the frame). A tight canvas → `contain` renders every garment comparably.
+            # Threshold 16 ignores the faint mask halo so a few ghost pixels can't keep the
+            # whole canvas.
+            bbox = mask.point(lambda a: 255 if a > 16 else 0).getbbox()
+            if bbox is not None:
+                pad_x = round((bbox[2] - bbox[0]) * 0.04)
+                pad_y = round((bbox[3] - bbox[1]) * 0.04)
+                cutout = cutout.crop((
+                    max(bbox[0] - pad_x, 0),
+                    max(bbox[1] - pad_y, 0),
+                    min(bbox[2] + pad_x, cutout.width),
+                    min(bbox[3] + pad_y, cutout.height),
+                ))
+
         out = io.BytesIO()
         cutout.save(out, format="PNG")
         return out.getvalue()
