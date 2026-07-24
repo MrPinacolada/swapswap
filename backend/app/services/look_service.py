@@ -89,9 +89,14 @@ async def rename_look(
     return look
 
 
-async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> None:
+async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> str | None:
+    """Удаляет лук; возвращает S3-ключ примерочного композита (лицо/тело юзера на кадре) —
+    роут обязан best-effort удалить его из storage ПОСЛЕ commit (security-review MEDIUM:
+    likeness не живёт дольше своей ссылки, D-15-дисциплина как у delete_item)."""
     look = await _owned_look(session, user_id, look_id)
+    tryon_key = look.tryon_result_key
     await session.delete(look)  # LookItem FKs CASCADE → slots free with it
+    return tryon_key
 
 
 async def set_item(

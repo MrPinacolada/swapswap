@@ -8,11 +8,22 @@ decompression bombs are capped via MAX_IMAGE_PIXELS + an explicit pixel guard.
 from __future__ import annotations
 
 import io
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.errors import AppError
+
+if TYPE_CHECKING:
+    from fastapi import UploadFile
+
+
+async def read_upload_capped(file: UploadFile, max_bytes: int) -> bytes:
+    """Read an UploadFile with a hard RAM cap (security LOW 2026-07-24): `await file.read()`
+    loaded the WHOLE body into memory before the size check — a flood of oversize uploads
+    forced full reads. Reading max+1 bytes detects oversize without materialising more; the
+    caller still owns the 422 copy (`if len(raw) > max_bytes`)."""
+    return await file.read(max_bytes + 1)
 
 _MAX_PIXELS = 50_000_000  # decompression-bomb ceiling
 Image.MAX_IMAGE_PIXELS = _MAX_PIXELS

@@ -116,6 +116,12 @@ def test_plan_order_body_out() -> None:
     assert [p.garment_key for p in plan] == ["k-bottom", "k-top", "k-outer", "k-shoe"]
 
 
+def test_plan_footwear_only_is_empty() -> None:
+    # Обувь без одежды — не образ (tester LOW-2): бэк-гард, UI-скрытие пилюли — только зеркало.
+    shoe = _wi(1, "k-shoe")
+    assert look_tryon.build_plan([(LookSlot.FOOTWEAR, shoe)]) == []
+
+
 def test_plan_dress_solo_and_cutout_preference() -> None:
     dress = _wi(1, "k-orig", cutout="k-cutout")
     plan = look_tryon.build_plan([(LookSlot.DRESS, dress)])
@@ -257,11 +263,111 @@ async def test_tryon_accepted_enqueues_chain(
     assert body["steps"] == ["BOTTOM", "TOP"]  # от тела наружу
     assert body["total"] == 2
     assert body["promo"] is False
+    assert body["free_looks_left"] == 1  # «до этого запуска» — резерв в счёт не входит
     assert len(tryon_enqueued) == 1
-    (e_uid, e_look, e_body_key, e_plan, e_charge) = tryon_enqueued[0]
-    assert (e_uid, e_look, e_charge) == (uid, look_id, True)
+    (e_uid, e_look, e_body_key, e_plan, e_reserved) = tryon_enqueued[0]
+    assert (e_uid, e_look, e_reserved) == (uid, look_id, True)
     assert [p["slot"] for p in e_plan] == ["BOTTOM", "TOP"]
     assert e_body_key in mem_storage.store  # фото тела записано RF-first до постановки
+    async with sm() as s:
+        u = await s.get(User, uid)
+        # Security HIGH: квота зарезервирована АТОМАРНО уже на 202 — конкурентный второй POST
+        # не прочитает used=0; возврат при неполном успехе делает воркер.
+        assert u is not None and u.wardrobe_tryon_used == 1
+
+
+@pytest.mark.asyncio
+async def test_tryon_inflight_lock_second_post_rejected(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Одна живая цепочка на юзера: второй POST при незавершённой первой — 429, без enqueue
+    (закрывает и промо-безлимит: лок ставится ДО резерва и не зависит от квоты)."""
+    monkeypatch.setattr(get_settings(), "wardrobe_tryon_free_looks", 5)
+    uid = await _user(sm, "+79990001006")
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
+    files = {"file": ("me.jpg", _jpeg(), "image/jpeg")}
+    r1 = await api.post(f"/wardrobe/looks/{look_id}/tryon", headers=_auth(uid), files=files)
+    assert r1.status_code == 202
+    r2 = await api.post(f"/wardrobe/looks/{look_id}/tryon", headers=_auth(uid), files=files)
+    assert r2.status_code == 429
+    assert r2.json()["error"] == "look_tryon_in_progress"
+    assert len(tryon_enqueued) == 1  # вторая цепочка не поставлена
+
+
+@pytest.mark.asyncio
+async def test_tryon_lock_released_on_plan_error(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Фейл ПОСЛЕ взятия лока (план 422) обязан снять лок — иначе юзер залипает до TTL."""
+    uid = await _user(sm, "+79990001007")
+    look_id, _ = await _look_with(sm, uid, [LookSlot.ACCESSORY])
+    files = {"file": ("me.jpg", _jpeg(), "image/jpeg")}
+    for _ in range(2):  # второй заход упирается в 422 плана, а не в 429 in_progress
+        r = await api.post(f"/wardrobe/looks/{look_id}/tryon", headers=_auth(uid), files=files)
+        assert r.status_code == 422
+        assert r.json()["error"] == "look_tryon_nothing_wearable"
+
+
+@pytest.mark.asyncio
+async def test_tryon_promo_endpoint_no_reserve(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Промо-сквозняк через эндпоинт (tester coverage-gap #2): 202 несёт promo=true, воркеру
+    уходит reserved=False, счётчик не резервируется."""
+    _promo_settings(monkeypatch, enabled=True, after="2020-01-01", days=3650)
+    uid = await _user(sm, "+79990001008")
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
+    r = await api.post(
+        f"/wardrobe/looks/{look_id}/tryon",
+        headers=_auth(uid),
+        files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert r.status_code == 202
+    assert r.json()["promo"] is True
+    assert tryon_enqueued[-1][4] is False  # reserved=False — воркер не тронет счётчик
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.wardrobe_tryon_used == 0
+
+
+@pytest.mark.asyncio
+async def test_look_read_presigns_tryon_result(
+    api: httpx.AsyncClient, sm: async_sessionmaker, mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Персист (tester coverage-gap #7): GET лука с заполненным tryon_result_key отдаёт
+    свежеподписанный tryon_result_url + failed_slot."""
+    uid = await _user(sm, "+79990001009")
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
+    async with sm() as s, s.begin():
+        look = await s.get(Look, look_id)
+        assert look is not None
+        look.tryon_result_key = "tryon/abc.png"
+        look.tryon_failed_slot = "TOP"
+    r = await api.get(f"/wardrobe/looks/{look_id}", headers=_auth(uid))
+    assert r.status_code == 200
+    assert r.json()["tryon_result_url"] == mem_storage.url("tryon/abc.png")
+    assert r.json()["tryon_failed_slot"] == "TOP"
+
+
+@pytest.mark.asyncio
+async def test_delete_look_purges_tryon_result(
+    api: httpx.AsyncClient, sm: async_sessionmaker, mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Security MEDIUM: удаление лука уносит и примерочный композит (лицо юзера) из storage."""
+    uid = await _user(sm, "+79990001010")
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
+    mem_storage.store["tryon/gone.png"] = b"composite"
+    async with sm() as s, s.begin():
+        look = await s.get(Look, look_id)
+        assert look is not None
+        look.tryon_result_key = "tryon/gone.png"
+    r = await api.delete(f"/wardrobe/looks/{look_id}", headers=_auth(uid))
+    assert r.status_code == 204
+    assert "tryon/gone.png" not in mem_storage.store
 
 
 # ---------- worker: цепочка, списание, delete-after-fetch ----------
@@ -303,19 +409,28 @@ async def _bare_look(sm: async_sessionmaker, user_id: int) -> int:
         return look.id
 
 
+async def _set_used(sm: async_sessionmaker, uid: int, used: int) -> None:
+    """Симуляция уже сделанного эндпоинтом атомарного резерва (reserved=True → used=1)."""
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.wardrobe_tryon_used = used
+
+
 @pytest.mark.asyncio
 async def test_worker_full_chain_charges(
     sm: async_sessionmaker, ws_events: list[dict[str, Any]]
 ) -> None:
     uid = await _seed_worker_user(sm)
     look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)  # эндпоинт уже зарезервировал
     storage = MemoryStorageProvider()
     storage.store["body.jpg"] = b"body-bytes"
     storage.store["garment-BOTTOM"] = b"g1"
     storage.store["garment-TOP"] = b"g2"
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), charge=True,
+        plan=_plan_dicts("BOTTOM", "TOP"), reserved=True,
     )
     types = [e["type"] for e in ws_events]
     assert types == ["look:tryon_step", "look:tryon_step", "look:tryon_done"]
@@ -323,7 +438,8 @@ async def test_worker_full_chain_charges(
     assert any(k.startswith("tryon/") for k in storage.store)  # результат сохранён
     async with sm() as s:
         u = await s.get(User, uid)
-        assert u is not None and u.wardrobe_tryon_used == 1  # списан 1 лук
+        # Полный успех: резерв эндпоинта ОСТАЁТСЯ списанным, воркер не двигает счётчик.
+        assert u is not None and u.wardrobe_tryon_used == 1
         look = await s.get(Look, look_id)
         # Персист результата (§4.1): указатель на кадр в луке, полный успех → failed_slot NULL.
         assert look is not None and look.tryon_result_key is not None
@@ -341,12 +457,12 @@ async def test_worker_promo_no_charge(
     storage.store["garment-TOP"] = b"g"
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=7, body_key="body.jpg",
-        plan=_plan_dicts("TOP"), charge=False,
+        plan=_plan_dicts("TOP"), reserved=False,
     )
     assert ws_events[-1]["type"] == "look:tryon_done"
     async with sm() as s:
         u = await s.get(User, uid)
-        assert u is not None and u.wardrobe_tryon_used == 0  # промо бесплатно
+        assert u is not None and u.wardrobe_tryon_used == 0  # промо: резерва не было и нет
 
 
 @pytest.mark.asyncio
@@ -355,21 +471,23 @@ async def test_worker_partial_no_charge(
 ) -> None:
     uid = await _seed_worker_user(sm)
     look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)  # резерв эндпоинта
     storage = MemoryStorageProvider()
     storage.store["body.jpg"] = b"body"
     storage.store["garment-BOTTOM"] = b"g1"
-    # garment-TOP отсутствует → шаг 2 падает → частичный результат, БЕЗ списания (§4.1)
+    # garment-TOP отсутствует → шаг 2 падает → частичный результат, резерв ВОЗВРАЩЁН (§4.1)
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), charge=True,
+        plan=_plan_dicts("BOTTOM", "TOP"), reserved=True,
     )
     assert ws_events[-1]["type"] == "look:tryon_partial"
     assert ws_events[-1]["steps_done"] == 1
     assert ws_events[-1]["failed_slot"] == "TOP"
+    assert ws_events[-1]["remaining"] == get_settings().wardrobe_tryon_free_looks  # после возврата
     assert "body.jpg" not in storage.store
     async with sm() as s:
         u = await s.get(User, uid)
-        assert u is not None and u.wardrobe_tryon_used == 0
+        assert u is not None and u.wardrobe_tryon_used == 0  # рефанд резерва
         look = await s.get(Look, look_id)
         # Частичный кадр тоже персистится — с пометкой, какой слот не сел.
         assert look is not None and look.tryon_result_key is not None
@@ -381,16 +499,54 @@ async def test_worker_first_step_failure(
     sm: async_sessionmaker, ws_events: list[dict[str, Any]]
 ) -> None:
     uid = await _seed_worker_user(sm)
+    await _set_used(sm, uid, 1)  # резерв эндпоинта
     storage = MemoryStorageProvider()
     storage.store["body.jpg"] = b"body"
-    # ни одного garment-ключа → полный провал первого шага
+    # ни одного garment-ключа → полный провал первого шага → резерв возвращён
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=7, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM"), charge=True,
+        plan=_plan_dicts("BOTTOM"), reserved=True,
     )
     assert ws_events[-1]["type"] == "look:tryon_failed"
     assert "body.jpg" not in storage.store  # тело удалено и на провале
     assert not any(k.startswith("tryon/") for k in storage.store)
     async with sm() as s:
         u = await s.get(User, uid)
-        assert u is not None and u.wardrobe_tryon_used == 0
+        assert u is not None and u.wardrobe_tryon_used == 0  # рефанд резерва
+
+
+class _ExplodingProvider:
+    """Стаб, падающий на втором вызове — покрывает ветку provider-исключения в цепочке
+    (tester coverage-gap #3: раньше тесты били только пропавший garment-ключ)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def run(self, **_: Any) -> bytes:
+        self.calls += 1
+        if self.calls >= 2:
+            raise RuntimeError("fashn down")
+        return b"frame-1"
+
+
+@pytest.mark.asyncio
+async def test_worker_provider_exception_partial(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)
+    monkeypatch.setattr(look_tryon_worker, "make_tryon_provider", lambda _s: _ExplodingProvider())
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body"
+    storage.store["garment-BOTTOM"] = b"g1"
+    storage.store["garment-TOP"] = b"g2"
+    await look_tryon_worker.process_look_tryon(
+        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM", "TOP"), reserved=True,
+    )
+    assert ws_events[-1]["type"] == "look:tryon_partial"
+    assert ws_events[-1]["failed_slot"] == "TOP"
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.wardrobe_tryon_used == 0  # provider-фейл — бесплатно

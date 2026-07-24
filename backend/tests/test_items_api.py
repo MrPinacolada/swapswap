@@ -40,7 +40,11 @@ async def _user(
     # Uploaders need trans-border consent (photos → Gemini, D-28/D-29); default True so the
     # existing upload tests pass. The gate itself is exercised with trans_border=False.
     async with sm() as s, s.begin():
-        user = User(phone=phone, district=district, trans_border_consent=trans_border)
+        # name: публикация и «Хочу забрать» требуют имени (owner 2026-07-24) — сам гейт
+        # проверяется отдельным тестом с безымянным юзером.
+        user = User(
+            phone=phone, name="Аня", district=district, trans_border_consent=trans_border
+        )
         s.add(user)
         await s.flush()
         return user.id
@@ -462,3 +466,42 @@ async def test_feed_default_excludes_kids_kids_mode_returns_them(
     r = await api.get("/items/feed", params={"groups": ["TOPS"]}, headers=_auth(viewer))
     assert r.status_code == 200
     assert [it["id"] for it in r.json()] == [top_item]
+
+
+@pytest.mark.asyncio
+async def test_create_item_requires_profile_name(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Owner 2026-07-24: публикация — социальное действие, безымянный профиль не пускаем;
+    мобилка ловит код profile_name_required и ведёт в профиль."""
+    async with sm() as s, s.begin():
+        u = User(phone="+79990009901", trans_border_consent=True)  # БЕЗ имени
+        s.add(u)
+        await s.flush()
+        uid = u.id
+    cid = await _category(sm)
+    r = await api.post(
+        "/items",
+        headers=_auth(uid),
+        data={"category_id": str(cid), "title": "Свитер", "declared_condition": "GOOD"},
+        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
+    )
+    assert r.status_code == 403
+    assert r.json()["error"] == "profile_name_required"
+
+
+@pytest.mark.asyncio
+async def test_request_item_requires_profile_name(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    giver = await _user(sm, "+79990009902")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, giver, cid, "Хамовники")
+    async with sm() as s, s.begin():
+        u = User(phone="+79990009903", trans_border_consent=True)  # БЕЗ имени
+        s.add(u)
+        await s.flush()
+        nameless = u.id
+    r = await api.post(f"/items/{item_id}/request", headers=_auth(nameless))
+    assert r.status_code == 403
+    assert r.json()["error"] == "profile_name_required"

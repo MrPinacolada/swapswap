@@ -32,7 +32,7 @@ def _auth(user_id: int) -> dict[str, str]:
 
 async def _user(sm: async_sessionmaker, phone: str, *, moderator: bool = False) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, district="Хамовники", is_moderator=moderator)
+        u = User(phone=phone, name="Аня", district="Хамовники", is_moderator=moderator)
         s.add(u)
         await s.flush()
         return u.id

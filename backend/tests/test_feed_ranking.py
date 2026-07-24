@@ -614,3 +614,20 @@ async def test_feed_explore_not_duplicated_across_pages(
     ids2 = [it["id"] for it in page2.json()]
     assert explore not in ids2  # QS-H2: not re-served on the next page
     assert set(ids1).isdisjoint(ids2)  # no cross-page duplicate at all
+
+
+def test_season_penalty_off_season_to_tail() -> None:
+    """Owner 2026-07-24: сильно несезонное — в конец. Купальник в январе теряет полный
+    позитивный бюджет; он же в июле — без штрафа; межсезонных групп штраф не касается."""
+    s = get_settings()
+    january = datetime(2026, 1, 15, tzinfo=UTC)
+    july = datetime(2026, 7, 15, tzinfo=UTC)
+    swim_base = _base(now=january, activated_at=january, group_key="SWIMWEAR")
+    swim_jan = compute_feed_score(s, **swim_base)  # type: ignore[arg-type]
+    swim_jul = compute_feed_score(s, **_base(now=july, activated_at=july, group_key="SWIMWEAR"))  # type: ignore[arg-type]
+    tops_jan = compute_feed_score(s, **_base(now=january, activated_at=january, group_key="TOPS"))  # type: ignore[arg-type]
+    outer_jul = compute_feed_score(s, **_base(now=july, activated_at=july, group_key="OUTERWEAR"))  # type: ignore[arg-type]
+    assert swim_jan == swim_jul - s.feed_w_season  # штраф ровно на вес сезона
+    assert tops_jan == swim_jul  # несезонной группе штрафа нет
+    assert outer_jul == swim_jul - s.feed_w_season  # пальто в июле — тоже в хвост
+    assert swim_jan < 0 < swim_jul  # свежая красивая вещь всё равно уезжает под ноль

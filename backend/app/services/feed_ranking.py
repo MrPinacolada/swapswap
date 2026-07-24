@@ -116,6 +116,24 @@ def _photo_term(s: Settings, presentation_quality: float | None) -> float:
     return s.feed_w_photo * min(max(presentation_quality, 0.0), 1.0)
 
 
+# Owner 2026-07-24: «сильно несезонные — в конец ленты, сезон по календарю». Месяцы (сев.
+# полушарие, гео MVP — РФ), в которые группа СИЛЬНО не в сезон. Консервативно: только два
+# однозначных случая — купальники зимой и верхняя одежда (пальто/пуховики) в разгар лета;
+# межсезонье не штрафуем (куртка в мае — норма). Тюнинг — правкой таблицы, веса — env.
+_OFF_SEASON_MONTHS: dict[str, frozenset[int]] = {
+    "SWIMWEAR": frozenset({10, 11, 12, 1, 2, 3, 4}),
+    "OUTERWEAR": frozenset({6, 7, 8}),
+}
+
+
+def season_penalty(s: Settings, group_key: str | None, month: int) -> float:
+    """Штраф «сильно не сезон» — размером с полный позитивный бюджет (feed_w_season=100 ≈ сумма
+    всех плюсовых термов), чтобы вещь гарантированно уехала в хвост, но осталась в ленте."""
+    if group_key is not None and month in _OFF_SEASON_MONTHS.get(group_key, frozenset()):
+        return s.feed_w_season
+    return 0.0
+
+
 def freshness_seed(
     s: Settings, condition: ItemCondition | None, presentation_quality: float | None = None
 ) -> float:
@@ -140,10 +158,12 @@ def compute_feed_score(
     owner_deal_denom: int,
     owner_banned_until: datetime | None,
     presentation_quality: float | None = None,
+    group_key: str | None = None,  # сезонность (owner 2026-07-24); None → без штрафа
 ) -> float:
     age_h = (now - activated_at).total_seconds() / 3600.0 if activated_at else 0.0
 
     score = s.feed_w_fresh * _freshness(s, age_h)
+    score -= season_penalty(s, group_key, now.month)
     score += _condition_offset(s, condition)
     # Layer 2 (§3 C): photo-presentation quality (0..1 × w_photo). NULL item → 0.
     score += _photo_term(s, presentation_quality)

@@ -1653,11 +1653,12 @@ async def test_photo_unclear_soft_flag_keeps_second_reading(
     assert meta.get("fallback") == "unpriceable"
 
 
-async def test_photo_unclear_gated_by_attempts_history(
+async def test_photo_unclear_hard_bar_repeats(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Гейт по attempts-истории: PHOTO_UNCLEAR показывается один раз за жизнь item'а —
-    повторный severe-проход уходит человеку, не крутит юзершу по кругу."""
+    """Owner 2026-07-24 (хард-бар): повторный severe-проход снова получает PHOTO_UNCLEAR —
+    прежний once-per-lifetime-гейт снят, цикл ограничивает resubmit-кап. Плохой кадр не
+    проходит НИКОГДА, а не «со второго раза»."""
     item_id = await _pending_item(sm)
     async with sm() as s, s.begin():
         item = await s.get(Item, item_id)
@@ -1668,7 +1669,26 @@ async def test_photo_unclear_gated_by_attempts_history(
     severe = _unclear_photo_result(["item_not_visible"])
     provider = _ScriptProvider(severe, severe)
     await process_item_moderation(sm, item_id, provider, threshold=0.8)
-    assert await _status(sm, item_id) == ItemStatus.NEEDS_REVIEW
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "photo_unclear"
+
+
+async def test_photo_unclear_hard_bar_low_quality_alone(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Owner 2026-07-24: pq ниже порога режет и БЕЗ флагов, и когда состояние читается —
+    «фото норм качества и освещения, иначе не пускать»."""
+    item_id = await _pending_item(sm)
+    readable_but_bad = ModerationResult(
+        approved=True, condition=ItemCondition.GOOD,
+        confidence_category=0.9, confidence_condition=0.9,
+        visible_item_count=1, presentation_quality=0.3, photo_issues=[],
+    )
+    await process_item_moderation(sm, item_id, _FixedProvider(readable_but_bad), threshold=0.8)
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "photo_unclear"
 
 
 async def test_photo_unclear_kill_switch(

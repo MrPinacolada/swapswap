@@ -200,6 +200,24 @@ async def purge_precise_geo(sm: async_sessionmaker[AsyncSession], *, days: int) 
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_orphan_tryon_src(storage: StorageProvider, *, hours: int) -> int:
+    """Осиротевшие фото тела `tryon-src/` (tester MEDIUM-2): нормальный путь удаляет их
+    delete-after-fetch в воркере (+компенсация при фейле enqueue), но жёсткая смерть процесса
+    между put и enqueue оставляет ПД-объект навсегда. Любой tryon-src старше N часов —
+    гарантированный сирота (цепочка живёт минуты)."""
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    purged = 0
+    for key, modified in await storage.list_keys("tryon-src/"):
+        ts = modified if modified.tzinfo is not None else modified.replace(tzinfo=UTC)
+        if ts < cutoff:
+            try:
+                await storage.delete(key)
+                purged += 1
+            except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
+                _log.warning("retention: failed to purge orphan %s", key)
+    return purged
+
+
 async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
     """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts."""
     _ = ctx
@@ -218,9 +236,10 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     analytics_rows = await purge_session_analytics(
         SessionFactory, days=settings.analytics_session_retention_days
     )
+    tryon_src = await purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)
     result = {
         "photos": photos, "geo": geo, "chats": chats, "phones": phones,
-        "swipe_lefts": swipes, "analytics": analytics_rows,
+        "swipe_lefts": swipes, "analytics": analytics_rows, "tryon_src_orphans": tryon_src,
     }
     _log.info("retention pass: %s", result)
     return result

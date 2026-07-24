@@ -10,13 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import SessionFactory
 from app.models.category import Category
-from app.models.enums import ItemStatus
+from app.models.enums import BgStatus, ItemStatus
 from app.models.item import Item
+from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
 from app.services.moderation import ModerationProvider
 from app.services.moderation_service import process_item_moderation
 
 _STUCK_PENDING_HOURS = 2
+# D-66 (tester LOW-1): bg-removal PENDING без живой джобы (воркер упал / enqueue потерян) —
+# вечный скелетон «убираем фон…» без выхода (retry 409 разрешён только из FAILED). Ключ — по
+# updated_at: ручной ретрай снова ставит PENDING и бампает updated_at → свежий ретрай не свипнется.
+_STUCK_BG_MINUTES = 30
 
 
 async def moderate_item(ctx: dict[str, Any], item_id: int) -> None:
@@ -112,4 +117,25 @@ async def sweep_stuck_pending(ctx: dict[str, Any], *_args: Any, **_kwargs: Any) 
                 item.moderation_meta = {**meta, "fallback": "stuck_pending_swept"}
                 analytics.emit(session, "item_moderated:needs_review", item_id=item.id)
                 swept += 1
-    return {"swept": swept}
+
+    bg_swept = await sweep_stuck_wardrobe_bg(SessionFactory, minutes=_STUCK_BG_MINUTES)
+    return {"swept": swept, "wardrobe_bg": bg_swept}
+
+
+async def sweep_stuck_wardrobe_bg(
+    sm: async_sessionmaker[AsyncSession], *, minutes: int
+) -> int:
+    """Гардероб (D-66): застрявший bg-removal → FAILED, чтобы у юзера появился «Повторить»
+    вместо вечного скелетона. Тот же fail-closed-принцип, что и вещи в sweep_stuck_pending."""
+    cutoff = datetime.now(UTC) - timedelta(minutes=minutes)
+    swept = 0
+    async with sm() as session, session.begin():
+        rows = await session.scalars(
+            select(WardrobeItem)
+            .where(WardrobeItem.bg_status == BgStatus.PENDING, WardrobeItem.updated_at < cutoff)
+            .with_for_update(skip_locked=True)  # не клоббер живой джобы, дорабатывающей рядом
+        )
+        for wi in rows:
+            wi.bg_status = BgStatus.FAILED
+            swept += 1
+    return swept

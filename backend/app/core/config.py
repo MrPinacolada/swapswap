@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     moderation_zero_match_enabled: bool = True
     moderation_atomic_check_enabled: bool = True
     moderation_photo_unclear_enabled: bool = True
+    # Owner 2026-07-24 «фото норм качества и освещения, иначе не пускать»: хард-бар по
+    # presentation_quality (промпт-калибровка: 0.1-0.3 = реально плохо читаемый кадр, 0.5 =
+    # норма смартфона). ≤ порога → PHOTO_UNCLEAR на каждой попытке. None (stub) — без бара.
+    moderation_min_presentation_quality: float = 0.35
     # B-53: resubmit attempts per item (was a route literal). The clarify-tap resubmit CONSUMES
     # this too — the counter doubles as an anti-injection/anti-spend rate limit (security gate).
     # PR-4 (spec §5): 2 → 3 — recoverable-реджектов стало больше (mismatch → re-pick → quality →
@@ -206,6 +210,9 @@ class Settings(BaseSettings):
     # window to NEW users only (created_at ≥ *_new_after).
     wardrobe_tryon_free_looks: int = 1
     wardrobe_tryon_chain_max_garments: int = 3
+    # Ретеншн-свип осиротевших фото тела tryon-src/ (жёсткая смерть между put и enqueue):
+    # цепочка живёт минуты, сутки — с запасом. Прогоняется дневным run_retention.
+    tryon_src_orphan_hours: int = 24
     wardrobe_tryon_promo_enabled: bool = False
     wardrobe_tryon_promo_days: int = 7
     wardrobe_tryon_promo_new_after: str = ""  # ISO date; only users registered after get the promo
@@ -266,6 +273,9 @@ class Settings(BaseSettings):
     feed_w_rep: float = 10.0  # giver reputation, newcomer-floored
     feed_w_stale: float = 30.0  # staleness ramp after the liquidity window
     feed_fraud_penalty: float = 15.0  # confirmed-fraud giver (D-21/D-22 ban window)
+    # Owner 2026-07-24: «сильно несезонное — в конец». ≈ сумма всех позитивных термов, чтобы
+    # купальник в январе не всплывал даже свежим/красивым; календарь — services/feed_ranking.py.
+    feed_w_season: float = 100.0
     # Beta shrinkage priors (unknown item → «average», not 0). fav μ0.15 s20; req μ0.04 s15.
     feed_fav_prior_alpha: float = 3.0
     feed_fav_prior_beta: float = 17.0

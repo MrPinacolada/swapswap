@@ -50,6 +50,7 @@ from app.services import (
     user_block_service,
 )
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
+from app.services.images import read_upload_capped
 from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
 from app.services.points_service import atomic
 from app.services.storage import StorageProvider
@@ -119,7 +120,7 @@ async def _read_photos(photos: list[UploadFile]) -> list[bytes]:
         raise AppError("invalid_photos", f"Нужно от 1 до {_settings.max_photos} фото.", 422)
     raws: list[bytes] = []
     for upload in photos:
-        raw = await upload.read()
+        raw = await read_upload_capped(upload, _settings.max_photo_bytes)
         if len(raw) > _settings.max_photo_bytes:
             raise AppError("photo_too_large", "Это фото слишком большое. Попробуй другое.", 422)
         raws.append(raw)
@@ -161,6 +162,14 @@ def _require_trans_border_consent(user: User) -> None:
             "Чтобы публиковать вещи, нужно согласие на проверку фото сервисом модерации.",
             422,
         )
+
+
+def _require_profile_name(user: User, message: str) -> None:
+    """Owner 2026-07-24: публикация и «Хочу забрать» — социальные действия, обе стороны видят
+    имена (карточка отдающей, accept-карточка заявки). Безымянный профиль ломает доверие →
+    403 с понятной копией; мобилка ловит код и ведёт в профиль."""
+    if not (user.name or "").strip():
+        raise AppError("profile_name_required", message, 403)
 
 
 def _validate_pin(
@@ -206,6 +215,9 @@ async def create_item(
     pin_lat: Annotated[float | None, Form()] = None,
     pin_lon: Annotated[float | None, Form()] = None,
 ) -> ItemRead:
+    _require_profile_name(
+        user, "Сначала добавь имя в профиле — получатели должны видеть, кто отдаёт вещь."
+    )
     _require_trans_border_consent(user)
     # B-53 cost-guard: the moderation ladder spends up to ~6 vision calls per pass — cap the
     # per-user daily create+resubmit volume (wallet-DoS brake, generous for real declutterers).
@@ -298,6 +310,9 @@ async def request_item(
     """«Хочу забрать» (T1a, D-18): create a REQUESTED deal; the giver accept-gates it.
     No hold here — points freeze only when the giver accepts. Rate-limited (D-04).
     Temp-banned users are blocked (ActiveUser, D-22)."""
+    _require_profile_name(
+        user, "Сначала добавь имя в профиле — хозяйка вещи видит, кто хочет её забрать."
+    )
     await enforce_request(redis, _settings, user_id=user.id, ip=_client_ip(request))
     view = await deal_service.request(sm, user_id=user.id, item_id=item_id)
     # Realtime nudge to the giver with the requester's trust-profile for the accept-card.

@@ -39,7 +39,7 @@ from app.services import (
 from app.services.auth_service import ConsentCapture
 from app.services.declension import decline_name
 from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
-from app.services.images import process_image
+from app.services.images import process_image, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 
 router = APIRouter(tags=["users"])
@@ -320,7 +320,7 @@ async def upload_avatar(
 ) -> UserRead:
     """Set the profile photo (B-04). EXIF/GPS-strip + resize run here (RF-resident); the avatar is
     NEVER sent to the foreign moderation provider (legal: avatar = ordinary PD, not biometric)."""
-    raw = await file.read()
+    raw = await read_upload_capped(file, _settings.avatar_max_bytes)
     if len(raw) > _settings.avatar_max_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
     data, content_type, ext = process_image(raw, _settings.avatar_max_dimension)

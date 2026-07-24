@@ -53,6 +53,7 @@ export function UploadItemScreen() {
   // B-55: anchor the pickup map on the user's own city (not a hardcoded Moscow) when no pin is set.
   const district = useProfile((s) => s.district);
   const setDistrict = useProfile((s) => s.setDistrict);
+  const profileName = useProfile((s) => s.name);
   const geoRef = useRef<BottomSheetModal>(null);
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
   const [title, setTitle] = useState('');
@@ -159,6 +160,17 @@ export function UploadItemScreen() {
     }
   };
 
+  const promptForName = () => {
+    Alert.alert(
+      'Как тебя зовут?',
+      'Получатели должны видеть, кто отдаёт вещь. Добавь имя в профиле — и возвращайся.',
+      [
+        { text: 'В профиль', onPress: () => nav.navigate('Tabs', { screen: 'Profile' }) },
+        { text: 'Отмена', style: 'cancel' },
+      ],
+    );
+  };
+
   // The actual publish. Callable straight from «Отдать даром» (user already has a city) or right
   // after the city sheet resolves one. The form is validated by `ready` before either path fires.
   const publish = async () => {
@@ -183,7 +195,9 @@ export function UploadItemScreen() {
     } catch (e) {
       // Backend rejects publishing if the user never agreed to trans-border photo moderation.
       // Grant is normally given at registration; explain how to fix it if it ever fires here.
-      if (e instanceof ApiClientError && e.code === 'trans_border_consent_required') {
+      if (e instanceof ApiClientError && e.code === 'profile_name_required') {
+        promptForName(); // серверный бэкстоп пре-флайта (имя могли стереть с другого устройства)
+      } else if (e instanceof ApiClientError && e.code === 'trans_border_consent_required') {
         Alert.alert(
           'Нужно согласие на проверку фото',
           'Фото вещей проверяет автоматический сервис модерации, и данные могут обрабатываться за рубежом. Включи это согласие в настройках профиля, чтобы публиковать вещи.',
@@ -208,6 +222,12 @@ export function UploadItemScreen() {
   // theirs), else open the city sheet and publish once they pick. The feed gates on a city too.
   const submit = async () => {
     if (catId == null || condition == null) return;
+    // Owner 2026-07-24: публикация требует имени (получатели видят, кто отдаёт). Пре-флайт до
+    // тяжёлого multipart-POST; бэк всё равно авторитетен (403 profile_name_required в catch).
+    if (!profileName?.trim()) {
+      promptForName();
+      return;
+    }
     if (district == null) {
       const derived = pin ? resolveCity(pin.lat, pin.lon) : null;
       if (derived != null) {
@@ -247,6 +267,19 @@ export function UploadItemScreen() {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
+        {/* Owner 2026-07-24: рамка ожиданий ДО съёмки — что сюда несут и каким должно быть фото
+            (в паре с хард-баром нейромодерации по качеству кадра). */}
+        <View style={styles.guide}>
+          <Text style={styles.guideTitle}>Что можно отдавать</Text>
+          <Text style={styles.guideBody}>
+            Чистые, постиранные вещи в хорошем состоянии — то, что отдала бы подруге.
+          </Text>
+          <Text style={styles.guideBody}>Фото: хороший свет, простой фон, вещь целиком.</Text>
+          <Text style={styles.guideBody}>
+            Нельзя: нижнее бельё и носки — даже новые (гигиена).
+          </Text>
+        </View>
+
         {photos.length === 0 ? (
           <Pressable onPress={pick} style={styles.drop}>
             <View style={styles.dropPlus}>
@@ -481,6 +514,17 @@ export function UploadItemScreen() {
 
 const styles = StyleSheet.create({
   scroll: { padding: space.gutter, gap: 14 },
+  guide: {
+    backgroundColor: color.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 4,
+  },
+  guideTitle: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
+  guideBody: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.ink },
   drop: {
     minHeight: 168,
     borderRadius: radius.lg,

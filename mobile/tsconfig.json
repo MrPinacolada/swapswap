@@ -7,5 +7,11 @@
   "include": [
     "**/*.ts",
     "**/*.tsx"
+  ],
+  // Jest-тесты тайпчекает ts-jest со своим override (types: ["jest"]) — см. jest.config.js.
+  // В app-tsc они попадали бы без jest-глобалов (describe/it) и валили `npm run typecheck`.
+  "exclude": [
+    "node_modules",
+    "**/__tests__/**"
   ]
 }

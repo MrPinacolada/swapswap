@@ -220,7 +220,9 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
         setStage('busy');
         setError(null);
         setProgress(null);
-        setFailedSlot(null);
+        // failedSlot НЕ сбрасываем: при фейле POST откатываемся в done со старым кадром — его
+        // partial-нота должна пережить неудавшийся перезапуск (tester LOW-5). Терминальный
+        // WS-ивент новой цепочки перезапишет его сам.
         try {
           const acc = await tryOnLook(lookId, file);
           setAccepted(acc);

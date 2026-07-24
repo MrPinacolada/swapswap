@@ -25,7 +25,7 @@ from app.models.user import User
 from app.schemas.tryon import TryOnOut
 from app.services import analytics
 from app.services import tryon as tryon_service
-from app.services.images import process_image
+from app.services.images import process_image, read_upload_capped
 from app.services.storage import storage_key
 
 router = APIRouter(tags=["tryon"])
@@ -88,7 +88,7 @@ async def run_tryon(
     if category is None or category.group_key not in tryon_service.TRYON_FIT_GROUPS:
         raise AppError("tryon_not_available", "Эту вещь нельзя примерить виртуально.", 422)
 
-    raw = await file.read()
+    raw = await read_upload_capped(file, _settings.max_photo_bytes)
     if len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
     # EXIF/GPS-strip + resize, RF-resident, BEFORE any foreign call (152-ФЗ hygiene).

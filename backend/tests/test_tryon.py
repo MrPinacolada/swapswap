@@ -248,3 +248,33 @@ def test_tryon_photo_ok_is_strict_bool_from_meta() -> None:
     assert tryon_photo_ok(Item(moderation_meta={"tryon_available": False})) is False
     assert tryon_photo_ok(Item(moderation_meta={"tryon_available": "yes"})) is None
     assert tryon_photo_ok(Item(moderation_meta=None)) is None
+
+
+# ---------- SSRF-гард output_url (QS-M6 + DNS-резолв, security LOW 2026-07-24) ----------
+
+
+@pytest.mark.asyncio
+async def test_ssrf_guard_rejects_non_https_and_private_ip() -> None:
+    from app.services.tryon import TryOnError, _assert_safe_output_url
+
+    for url in (
+        "http://cdn.fashn.ai/x.png",  # не-HTTPS
+        "https://169.254.169.254/meta",  # metadata-IP литералом
+        "https://127.0.0.1/x", "https://10.0.0.5/x", "https://[::1]/x",
+    ):
+        with pytest.raises(TryOnError):
+            await _assert_safe_output_url(url)
+
+
+@pytest.mark.asyncio
+async def test_ssrf_guard_resolves_dns_on_direct_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DNS-имя, резолвящееся в loopback (rebind-вектор), режется на прямом пути; с KZ-прокси
+    локальный резолв не выполняется (резолвит прокси-бокс) — тот же URL проходит."""
+    from app.services.tryon import TryOnError, _assert_safe_output_url
+
+    monkeypatch.setattr(get_settings(), "egress_proxy_url", "")
+    with pytest.raises(TryOnError):
+        await _assert_safe_output_url("https://localhost/steal")  # → 127.0.0.1
+
+    monkeypatch.setattr(get_settings(), "egress_proxy_url", "http://kz-proxy:3128")
+    await _assert_safe_output_url("https://localhost/steal")  # резолв — на прокси, не тут

@@ -603,26 +603,20 @@ async def process_item_moderation(
                 },
             )
 
-        # ── PHOTO_UNCLEAR (PR-4, spec §4.7): вещь НЕ ОЦЕНИТЬ из-за съёмки → recoverable реджект
-        # с пер-тегными подсказками («темновато — к окну») вместо второго чтения → человека.
-        # Гейт СЕРЬЁЗНОСТИ хранит инвариант «селфи не реджектятся сами по себе»: одиночный мягкий
-        # флаг (glare/cluttered — норма жанра) НЕ триггер, ему остаётся бесплатное второе чтение.
-        # Гейт по attempts-ИСТОРИИ (не resubmit_count): показываем один раз за жизнь item'а —
-        # юзерша, потратившая первую попытку на категорию, получает тот же опыт.
-        severe = "item_not_visible" in base.photo_issues or (
-            len(base.photo_issues) >= 2 and (base.presentation_quality or 1.0) <= 0.3
+        # ── PHOTO_UNCLEAR (PR-4 §4.7, ужесточён owner'ом 2026-07-24 до ХАРД-БАРА): плохое
+        # качество/освещение → recoverable реджект с пер-тегными подсказками («темновато — к
+        # окну») на КАЖДОЙ попытке, без прежних гейтов «только если состояние не оценить» и
+        # «один раз за жизнь item'а» — цикл ограничивает resubmit-кап. Селфи-инвариант жив:
+        # одиночный мягкий флаг (glare/cluttered) при читаемом кадре (pq выше порога) НЕ триггер.
+        severe = (
+            "item_not_visible" in base.photo_issues
+            or (
+                base.presentation_quality is not None
+                and base.presentation_quality <= settings.moderation_min_presentation_quality
+            )
+            or (len(base.photo_issues) >= 2 and (base.presentation_quality or 1.0) <= 0.3)
         )
-        photo_unclear_shown = any(
-            a.get("reason_code") == "photo_unclear"
-            for a in (prev_meta.get("attempts") or [])
-            if isinstance(a, dict)
-        )
-        if (
-            settings.moderation_photo_unclear_enabled
-            and severe
-            and not photo_unclear_shown
-            and (base.condition is None or base.unpriceable)
-        ):
+        if settings.moderation_photo_unclear_enabled and severe:
             return replace(
                 base,
                 approved=False,

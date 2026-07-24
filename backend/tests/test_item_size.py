@@ -31,7 +31,7 @@ def _auth(user_id: int) -> dict[str, str]:
 
 async def _user(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, district="Хамовники", city="Москва", trans_border_consent=True)
+        u = User(phone=phone, name="Аня", district="Хамовники", city="Москва", trans_border_consent=True)
         s.add(u)
         await s.flush()
         return u.id

@@ -66,7 +66,18 @@ def build_plan(members: list[tuple[LookSlot, WardrobeItem]]) -> list[PlanStep]:
                         garment_key=wardrobe_service.display_key(wi),
                     )
                 )
+    # Обувь без одежды — не «образ»: UI прячет пилюлю, но авторитетен бэк (tester LOW-2) —
+    # прямой POST на footwear-only лук получает 422 nothing_wearable, а не платную цепочку.
+    if steps and all(s.slot is LookSlot.FOOTWEAR for s in steps):
+        return []
     return steps
+
+
+def inflight_key(user_id: int) -> str:
+    """Valkey-ключ «у юзера уже идёт цепочка» — одна живая примерка на юзера (security HIGH:
+    закрывает конкурентный обход квоты и безлимит промо-запусков). Ставит эндпоинт (SET NX EX),
+    снимает воркер в finally; TTL — страховка на жёсткую смерть воркера."""
+    return f"look_tryon:inflight:{user_id}"
 
 
 def promo_active(settings: Settings, *, user_created_at: datetime, now: datetime) -> bool:

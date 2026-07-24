@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.core.redis import redis
+from app.models.category import Category
 from app.models.deal import Deal
 from app.models.enums import ItemStatus
 from app.models.item import Item
@@ -63,8 +64,10 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
                 Item.owner_id,
                 User.rating,
                 User.banned_until,
+                Category.group_key,  # сезонность (owner 2026-07-24)
             )
             .join(User, User.id == Item.owner_id)
+            .join(Category, Category.id == Item.category_id)
             .where(Item.status == ItemStatus.ACTIVE)
         )
     ).all()
@@ -102,6 +105,7 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
                 owner_deal_denom=denom.get(row.owner_id, 0),
                 owner_banned_until=row.banned_until,
                 presentation_quality=row.presentation_quality,
+                group_key=row.group_key,
             ),
         }
         for row in rows

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -14,12 +15,14 @@ from app.models.category import Category
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import DealStatus, ItemStatus
+from app.models.enums import BgStatus, DealStatus, ItemStatus, WardrobeSourceType
 from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
+from app.models.wardrobe_item import WardrobeItem
 from app.services.storage import MemoryStorageProvider
 from app.workers import retention
+from app.workers.moderation import sweep_stuck_wardrobe_bg
 
 
 def _auth(uid: int) -> dict[str, str]:
@@ -311,3 +314,45 @@ async def test_chat_purge_admin_giver_dispute(sm: async_sessionmaker[AsyncSessio
         s.add(ChatMessage(deal_id=deal.id, sender_id=g, text="спор о передаче"))
     n = await retention.purge_chats(sm, days=90, batch=100)
     assert n == 1  # purged via the disputed_at fallback anchor (was 0 before the fix)
+
+
+@pytest.mark.asyncio
+async def test_purge_orphan_tryon_src() -> None:
+    """Ревью-неблокер (tester MEDIUM-2): tryon-src старше N часов — сирота (цепочка живёт
+    минуты) → удаляется; свежие и чужие префиксы не трогаются."""
+    storage = MemoryStorageProvider()
+    await storage.put("tryon-src/old.jpg", b"x", "image/jpeg")
+    await storage.put("tryon-src/fresh.jpg", b"y", "image/jpeg")
+    await storage.put("tryon/result.png", b"z", "image/png")  # не под префиксом — не трогаем
+    storage.put_at["tryon-src/old.jpg"] = datetime.now(UTC) - timedelta(hours=25)
+    purged = await retention.purge_orphan_tryon_src(storage, hours=24)
+    assert purged == 1
+    assert "tryon-src/old.jpg" not in storage.store
+    assert "tryon-src/fresh.jpg" in storage.store
+    assert "tryon/result.png" in storage.store
+
+
+@pytest.mark.asyncio
+async def test_sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Ревью-неблокер (tester LOW-1): PENDING без живой bg-джобы старше N минут → FAILED
+    (у юзера появляется «Повторить»); свежий PENDING не трогается."""
+    uid = await _user(sm, "+79993330092")
+    async with sm() as s, s.begin():
+        stuck = WardrobeItem(
+            user_id=uid, source_type=WardrobeSourceType.OWN,
+            original_photo_key="wardrobe/stuck.jpg", bg_status=BgStatus.PENDING,
+        )
+        fresh = WardrobeItem(
+            user_id=uid, source_type=WardrobeSourceType.OWN,
+            original_photo_key="wardrobe/fresh.jpg", bg_status=BgStatus.PENDING,
+        )
+        s.add_all([stuck, fresh])
+        await s.flush()
+        # Явный сет updated_at подавляет onupdate → бэкдейт сохранится.
+        stuck.updated_at = datetime.now(UTC) - timedelta(minutes=31)
+        stuck_id, fresh_id = stuck.id, fresh.id
+    swept = await sweep_stuck_wardrobe_bg(sm, minutes=30)
+    assert swept == 1
+    async with sm() as s:
+        assert (await s.get(WardrobeItem, stuck_id)).bg_status is BgStatus.FAILED  # type: ignore[union-attr]
+        assert (await s.get(WardrobeItem, fresh_id)).bg_status is BgStatus.PENDING  # type: ignore[union-attr]

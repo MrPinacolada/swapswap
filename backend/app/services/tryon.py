@@ -19,34 +19,55 @@ import asyncio
 import base64
 import ipaddress
 import logging
+import socket
 import time
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.egress import foreign_client
 from app.core.errors import AppError
 
 _log = logging.getLogger("swap.tryon")
 
 
-def _assert_safe_output_url(url: str) -> None:
+def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+
+
+async def _assert_safe_output_url(url: str) -> None:
     """QS-M6 (B-65): SSRF guard on the provider-returned result URL. `run()` fetches whatever URL
     fashn puts in status.output[0] and hands the bytes back to the user — a malicious/compromised
     provider response (or an on-path attacker if the endpoint is a plaintext KZ proxy) could point
     it at http://169.254.169.254/… or http://localhost:… to read internal resources. Require HTTPS
-    and reject IP-literal hosts in private/loopback/link-local/reserved ranges (the metadata + LAN
-    vectors). httpx runs with follow_redirects=False so this check isn't bypassed by a 3xx."""
+    and reject hosts in private/loopback/link-local/reserved ranges — и для IP-литералов, и для
+    DNS-имён (security LOW 2026-07-24: раньше https://rebind.attacker.com → 169.254.x.x проходил).
+    DNS резолвится локально ТОЛЬКО на прямом пути: с KZ CONNECT-прокси резолв уезжает на прокси-бокс
+    (локальная проверка бессмысленна, а внутренняя сеть бэка оттуда недостижима). Остаточный TOCTOU
+    классического rebind (повторный резолв при connect) принят: follow_redirects=False + короткое
+    окно; полный пиннинг IP в httpx не оправдан для alpha."""
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         raise TryOnError()
+    host = parts.hostname
     try:
-        ip = ipaddress.ip_address(parts.hostname)
+        ip = ipaddress.ip_address(host)
     except ValueError:
-        return  # a DNS name (not an IP literal) — allowed over HTTPS
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        if get_settings().egress_proxy_url:
+            return  # резолвит KZ-прокси — см. докстринг
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(
+                host, 443, type=socket.SOCK_STREAM
+            )
+        except OSError as exc:  # не резолвится → результат всё равно не скачать
+            raise TryOnError() from exc
+        for info in infos:
+            if _is_forbidden_ip(ipaddress.ip_address(str(info[4][0]))):
+                raise TryOnError() from None  # rebind: имя ведёт в приватный диапазон
+        return
+    if _is_forbidden_ip(ip):
         raise TryOnError()
 
 # D-57: группы, где виртуальная примерка осмысленна и разрешена (зеркалится мобильным
@@ -200,7 +221,8 @@ class FashnTryOnProvider:
                 raise TryOnError()
             _log.info("tryon: fashn job %s submitted", job_id)
             output_url = await self._poll_until_done(client, str(job_id))
-            _assert_safe_output_url(output_url)  # QS-M6: SSRF guard on the provider-returned URL
+            # QS-M6: SSRF-гард (+DNS-резолв на прямом пути, security LOW 2026-07-24)
+            await _assert_safe_output_url(output_url)
             # Bug #3: хост результата в лог — мгновенно видно, режет ли его squid-ACL на KZ-прокси
             # (fashn может отдавать output не с *.fashn.ai — тогда домен надо добавить в ACL).
             _log.info(

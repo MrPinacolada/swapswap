@@ -4,14 +4,17 @@ import {
   BottomSheetScrollView,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { requestItem } from '../../api/deals';
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
+import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -28,6 +31,7 @@ export interface ItemPreviewHandle {
  * horizontal pager so it doesn't fight the sheet drag) + facts + a «Хочу забрать» action. */
 export const ItemPreviewSheet = forwardRef<ItemPreviewHandle>(function ItemPreviewSheet(_props, ref) {
   const insets = useSafeAreaInsets();
+  const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { width } = useWindowDimensions();
   const sheet = useRef<BottomSheetModal>(null);
   const showToast = useToast((s) => s.show);
@@ -68,9 +72,18 @@ export const ItemPreviewSheet = forwardRef<ItemPreviewHandle>(function ItemPrevi
       dismiss();
       showToast('Заявка отправлена — ждём ответа.');
     } catch (e) {
+      if (e instanceof ApiClientError && e.code === 'profile_name_required') {
+        // Owner 2026-07-24: «Хочу забрать» без имени — объясняем и ведём в профиль.
+        dismiss();
+        Alert.alert('Как тебя зовут?', e.message, [
+          { text: 'В профиль', onPress: () => nav.navigate('Tabs', { screen: 'Profile' }) },
+          { text: 'Отмена', style: 'cancel' },
+        ]);
+        return;
+      }
       showToast(e instanceof ApiClientError ? e.message : 'Не получилось. Попробуй ещё раз.');
     }
-  }, [item, dismiss, showToast]);
+  }, [item, dismiss, showToast, nav]);
 
   const heroH = Math.round((width - space.gutter * 2) * 1.05);
   const shownIdx = Math.min(idx, Math.max(photos.length - 1, 0));

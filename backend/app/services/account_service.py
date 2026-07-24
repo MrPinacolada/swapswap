@@ -17,6 +17,7 @@ from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import LIVE_DEAL_STATUSES, ItemStatus
 from app.models.item import Item
+from app.models.look import Look
 from app.models.user import User
 from app.services.storage import StorageProvider
 
@@ -78,8 +79,27 @@ async def delete_account(
             .values(lat=None, lon=None, geo_pinned=False)
         )
         await session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
+        # Примерочные композиты образов (§4.1) — ЛИЦО/ТЕЛО юзера на кадре: чистим сразу, как
+        # аватар (security-review MEDIUM 2026-07-24). Ключи собираем в транзакции, файлы — после.
+        tryon_keys = [
+            k
+            for k in await session.scalars(
+                select(Look.tryon_result_key).where(
+                    Look.user_id == user_id, Look.tryon_result_key.is_not(None)
+                )
+            )
+            if k is not None  # is_not(None) уже отфильтровал; сужение типа для mypy
+        ]
+        await session.execute(
+            update(Look)
+            .where(Look.user_id == user_id)
+            .values(tryon_result_key=None, tryon_failed_slot=None)
+        )
     # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
     # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.
     if old_avatar and not old_avatar.startswith("http"):
         with contextlib.suppress(Exception):
             await storage.delete(old_avatar)
+    for key in tryon_keys:
+        with contextlib.suppress(Exception):
+            await storage.delete(key)

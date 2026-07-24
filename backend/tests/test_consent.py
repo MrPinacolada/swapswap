@@ -184,7 +184,7 @@ async def test_geo_consent_withdrawal_purges_item_geo(
 
 async def _user(sm: async_sessionmaker[AsyncSession], phone: str, *, trans_border: bool) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, district="Хамовники", trans_border_consent=trans_border)
+        u = User(phone=phone, name="Аня", district="Хамовники", trans_border_consent=trans_border)
         s.add(u)
         await s.flush()
         return u.id

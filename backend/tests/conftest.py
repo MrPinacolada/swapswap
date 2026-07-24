@@ -93,7 +93,8 @@ def _clear_rate_limits() -> None:
     # (the consent happy-path test drives the real /auth/request-code path — clear so a fast
     # local re-run doesn't trip the 60s cooldown / 3-per-day cap).
     for pattern in (
-        "rl:*", "reminder:*", "sms:*", "tryon:*", "upload:*", "feed:*", "report:*", "watched:*",
+        "rl:*", "reminder:*", "sms:*", "tryon:*", "look_tryon:*",  # §4.1 in-flight-лок примерки
+        "upload:*", "feed:*", "report:*", "watched:*",
         "admin:*",  # QS-M10: admin-token revocation denylist
         "reactivate:*",  # QS-L3: account-reactivation tickets
         "analytics:*",  # D-60: client_event_id dedup (детерминированные id в тестах)

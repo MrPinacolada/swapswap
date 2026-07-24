@@ -12,6 +12,7 @@ in tests). TWO buckets, routed by KEY PREFIX (private-by-default):
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Protocol
 from uuid import uuid4
 
@@ -30,6 +31,7 @@ class StorageProvider(Protocol):
     async def get(self, key: str) -> bytes: ...
     async def delete(self, key: str) -> None: ...
     def url(self, key: str) -> str: ...
+    async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]: ...
 
 
 class MemoryStorageProvider:
@@ -37,18 +39,30 @@ class MemoryStorageProvider:
 
     def __init__(self) -> None:
         self.store: dict[str, bytes] = {}
+        # put-times для list_keys (ретеншн-свипы); ключи, положенные в store напрямую тестами,
+        # получают "сейчас" на первом list_keys.
+        self.put_at: dict[str, datetime] = {}
 
     async def put(self, key: str, data: bytes, content_type: str) -> None:
         self.store[key] = data
+        self.put_at[key] = datetime.now(UTC)
 
     async def get(self, key: str) -> bytes:
         return self.store[key]
 
     async def delete(self, key: str) -> None:
         self.store.pop(key, None)
+        self.put_at.pop(key, None)
 
     def url(self, key: str) -> str:
         return key if key.startswith("http") else f"memory://{key}"
+
+    async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]:
+        out: list[tuple[str, datetime]] = []
+        for key in self.store:
+            if key.startswith(prefix):
+                out.append((key, self.put_at.setdefault(key, datetime.now(UTC))))
+        return out
 
 
 class S3StorageProvider:
@@ -101,6 +115,20 @@ class S3StorageProvider:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket(key), Key=key)
+
+    async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]:
+        """Ключи под префиксом + LastModified (для ретеншн-свипов, напр. осиротевшие tryon-src/).
+        Бакет выбирается префиксом, как везде; пагинация — до конца листинга."""
+
+        def _list() -> list[tuple[str, datetime]]:
+            out: list[tuple[str, datetime]] = []
+            paginator = self._client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self._bucket(prefix), Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    out.append((str(obj["Key"]), obj["LastModified"]))
+            return out
+
+        return await asyncio.to_thread(_list)
 
     def url(self, key: str) -> str:
         if key.startswith("http"):  # already a full URL (e.g. dev-seeded) — pass through

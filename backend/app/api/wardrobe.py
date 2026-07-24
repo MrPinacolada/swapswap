@@ -4,15 +4,19 @@ rollout, like Kids D-58): when off, every route 404s so it's invisible to users.
 
 from __future__ import annotations
 
-from typing import Annotated
+import contextlib
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
+from sqlalchemy import func, update
+from sqlalchemy.engine import CursorResult
 
 from app.api.deps import (
     ActiveUser,
     BgRemovalEnqueueDep,
     CurrentUser,
     LookTryOnEnqueueDep,
+    RedisDep,
     SessionDep,
     StorageDep,
 )
@@ -21,6 +25,7 @@ from app.core.errors import AppError
 from app.models.enums import LookSlot
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.wardrobe import (
     AddFeedItemIn,
@@ -35,7 +40,7 @@ from app.schemas.wardrobe import (
     WardrobeItemRead,
 )
 from app.services import analytics, look_service, look_tryon, wardrobe_service
-from app.services.images import process_image
+from app.services.images import process_image, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 
 _settings = get_settings()
@@ -100,7 +105,7 @@ async def add_own_item(
     group_key: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form()] = None,
 ) -> WardrobeItemRead:
-    raw = await photo.read()
+    raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Нужно фото до 8 МБ.", 422)
     wi = await wardrobe_service.add_own_item(
@@ -278,8 +283,11 @@ async def rename_look(
 async def delete_look(
     look_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> Response:
-    await look_service.delete_look(session, user_id=user.id, look_id=look_id)
+    tryon_key = await look_service.delete_look(session, user_id=user.id, look_id=look_id)
     await session.commit()
+    if tryon_key:  # best-effort ПОСЛЕ commit: строка уже удалена, файл не должен осиротеть
+        with contextlib.suppress(Exception):
+            await storage.delete(tryon_key)
     return Response(status_code=204)
 
 
@@ -304,17 +312,26 @@ async def set_look_item(
     return await _read_look(session, storage, look, given_ids)
 
 
+# Страховочный TTL in-flight-лока примерки: цепочка ≤ ~3×60с; лок снимает воркер в finally,
+# TTL спасает только от жёсткой смерти воркера (иначе юзер залипнет навсегда).
+_TRYON_INFLIGHT_TTL_SEC = 15 * 60
+
+
 @router.post("/looks/{look_id}/tryon", response_model=LookTryOnAccepted, status_code=202)
 async def start_look_tryon(
     look_id: int,
     user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
+    redis: RedisDep,
     enqueue_tryon: LookTryOnEnqueueDep,
     file: Annotated[UploadFile, File()],
 ) -> LookTryOnAccepted:
     """§4.1: примерка ОБРАЗА цепочкой fashn-вызовов. 202 → результат по WS. Гейты в порядке
-    дешевизны: consent (403) → pre-flight квоты (429, ноль foreign-вызовов) → план (422)."""
+    дешевизны: consent (403) → быстрая квота (429) → in-flight-лок (429) → план (422) → фото.
+    Security-review HIGH: квота резервируется АТОМАРНО (conditional UPDATE) прямо в запросе,
+    воркер возвращает резерв при неполном успехе — конкурентные POST не превращают 1 бесплатную
+    примерку в N платных цепочек; лок «одна цепочка на юзера» закрывает и промо-безлимит."""
     from datetime import UTC, datetime  # локально: единственный потребитель в модуле
 
     settings = get_settings()
@@ -327,55 +344,109 @@ async def start_look_tryon(
     promo = look_tryon.promo_active(
         settings, user_created_at=user.created_at, now=datetime.now(UTC)
     )
+    # Быстрый честный отказ по снапшоту; авторитетен атомарный резерв ниже.
     if look_tryon.quota_exceeded(settings, used=user.wardrobe_tryon_used, promo=promo):
         raise AppError("look_tryon_quota_exceeded", "Бесплатные примерки образа закончились.", 429)
 
-    look = await look_service.get_look(session, user_id=user.id, look_id=look_id)
-    members = await look_service.members_for(session, [look.id])
-    plan = look_tryon.build_plan([(li.slot, wi) for li, wi in members.get(look.id, [])])
-    if not plan:
-        raise AppError(
-            "look_tryon_nothing_wearable", "В образе нет вещей, которые можно примерить.", 422
-        )
-    if len(plan) > settings.wardrobe_tryon_chain_max_garments:
-        raise AppError(
-            "look_tryon_too_many",
-            f"Для примерки выбери до {settings.wardrobe_tryon_chain_max_garments} вещей.",
-            422,
-        )
+    lock_key = look_tryon.inflight_key(user.id)
+    if not await redis.set(lock_key, "1", nx=True, ex=_TRYON_INFLIGHT_TTL_SEC):
+        raise AppError("look_tryon_in_progress", "Примерка уже идёт — дождись результата.", 429)
 
-    raw = await file.read()
-    if not raw or len(raw) > settings.max_photo_bytes:
-        raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
-    # EXIF/GPS-strip + resize, RF-first (ст.18 ч.5) — как в одиночном try-on.
-    body_data, body_ct, body_ext = process_image(raw, settings.image_max_dimension)
-    body_key = storage_key(body_ext, "tryon-src")
-    await storage.put(body_key, body_data, body_ct)
+    body_key: str | None = None
+    reserved = False
+    free_before = max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used)
+    try:
+        look = await look_service.get_look(session, user_id=user.id, look_id=look_id)
+        members = await look_service.members_for(session, [look.id])
+        plan = look_tryon.build_plan([(li.slot, wi) for li, wi in members.get(look.id, [])])
+        if not plan:
+            raise AppError(
+                "look_tryon_nothing_wearable", "В образе нет вещей, которые можно примерить.", 422
+            )
+        if len(plan) > settings.wardrobe_tryon_chain_max_garments:
+            raise AppError(
+                "look_tryon_too_many",
+                f"Для примерки выбери до {settings.wardrobe_tryon_chain_max_garments} вещей.",
+                422,
+            )
 
-    analytics.emit(
-        session, "look_tryon_started", props={"steps_total": len(plan), "promo": promo}
-    )
-    await session.commit()
-    await enqueue_tryon(
-        user.id,
-        look.id,
-        body_key,
-        [
-            {
-                "wardrobe_item_id": s.wardrobe_item_id,
-                "slot": s.slot.value,
-                "fashn_category": s.fashn_category,
-                "garment_key": s.garment_key,
-            }
-            for s in plan
-        ],
-        not promo,  # промо-запуск бесплатен — воркер не инкрементит счётчик
-    )
+        raw = await read_upload_capped(file, settings.max_photo_bytes)
+        if not raw or len(raw) > settings.max_photo_bytes:
+            raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
+        # EXIF/GPS-strip + resize, RF-first (ст.18 ч.5) — как в одиночном try-on.
+        body_data, body_ct, body_ext = process_image(raw, settings.image_max_dimension)
+        body_key = storage_key(body_ext, "tryon-src")
+        await storage.put(body_key, body_data, body_ct)
+
+        if not promo:
+            # Атомарный резерв квоты: инкремент под условием лимита — TOCTOU-гонка конкурентных
+            # запросов упирается в БД, а не в прочитанный снапшот. Partial/fail остаются
+            # бесплатными: воркер вернёт резерв (§4.1).
+            res = await session.execute(
+                update(User)
+                .where(
+                    User.id == user.id,
+                    User.wardrobe_tryon_used < settings.wardrobe_tryon_free_looks,
+                )
+                .values(wardrobe_tryon_used=User.wardrobe_tryon_used + 1)
+            )
+            if (cast("CursorResult[Any]", res).rowcount or 0) == 0:
+                raise AppError(
+                    "look_tryon_quota_exceeded", "Бесплатные примерки образа закончились.", 429
+                )
+            reserved = True
+        analytics.emit(
+            session, "look_tryon_started", props={"steps_total": len(plan), "promo": promo}
+        )
+        await session.commit()  # резерв + аналитика атомарны: фейл коммита откатит резерв сам
+    except Exception:
+        # Неудавшийся запуск не должен оставить ни лока, ни ПД-фото тела (tester MEDIUM-2).
+        if body_key is not None:
+            with contextlib.suppress(Exception):
+                await storage.delete(body_key)
+        with contextlib.suppress(Exception):
+            await redis.delete(lock_key)
+        raise
+
+    try:
+        await enqueue_tryon(
+            user.id,
+            look.id,
+            body_key,
+            [
+                {
+                    "wardrobe_item_id": s.wardrobe_item_id,
+                    "slot": s.slot.value,
+                    "fashn_category": s.fashn_category,
+                    "garment_key": s.garment_key,
+                }
+                for s in plan
+            ],
+            reserved,  # воркер: full success → резерв остаётся списанным, иначе вернёт
+        )
+    except Exception as exc:
+        # Очередь легла ПОСЛЕ коммита резерва — компенсируем всё: возврат квоты, чистка
+        # ПД-фото, снятие лока. Юзеру честный 503 с ретраем.
+        if reserved:
+            await session.execute(
+                update(User)
+                .where(User.id == user.id)
+                .values(wardrobe_tryon_used=func.greatest(User.wardrobe_tryon_used - 1, 0))
+            )
+            await session.commit()
+        with contextlib.suppress(Exception):
+            await storage.delete(body_key)
+        with contextlib.suppress(Exception):
+            await redis.delete(lock_key)
+        raise AppError(
+            "look_tryon_enqueue_failed", "Не получилось запустить примерку. Попробуй ещё раз.", 503
+        ) from exc
+
     return LookTryOnAccepted(
         steps=[s.slot for s in plan],
         total=len(plan),
         promo=promo,
-        free_looks_left=max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used),
+        free_looks_left=free_before,  # «до этого запуска» — резерв выше уже мог списать 1
     )
 
 

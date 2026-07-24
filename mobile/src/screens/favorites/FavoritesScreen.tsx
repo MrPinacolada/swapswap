@@ -3,7 +3,15 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
 import { ApiClientError } from '../../api/client';
@@ -163,11 +171,19 @@ export function FavoritesScreen() {
           loadDeals();
         })
         .catch((e: unknown) => {
-          showToast(e instanceof ApiClientError ? e.message : 'Не получилось. Попробуй ещё раз.');
+          if (e instanceof ApiClientError && e.code === 'profile_name_required') {
+            // Owner 2026-07-24: «Хочу забрать» без имени — ведём в профиль, а не просто тостим.
+            Alert.alert('Как тебя зовут?', e.message, [
+              { text: 'В профиль', onPress: () => nav.navigate('Tabs', { screen: 'Profile' }) },
+              { text: 'Отмена', style: 'cancel' },
+            ]);
+          } else {
+            showToast(e instanceof ApiClientError ? e.message : 'Не получилось. Попробуй ещё раз.');
+          }
           loadFavorites();
         });
     },
-    [loadFavorites, loadDeals, showToast],
+    [loadFavorites, loadDeals, showToast, nav],
   );
 
   const onRemove = useCallback(

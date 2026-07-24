@@ -98,6 +98,7 @@ async def _pin_user(
     async with sm() as s, s.begin():
         u = User(
             phone=phone,
+            name="Аня",  # публикация требует имени (owner 2026-07-24)
             district=district,
             city=district,
             geo_consent=geo_consent,
