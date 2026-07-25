@@ -315,110 +315,121 @@ export function ProfileScreen() {
           </View>
         </View>
 
-        {/* B-12: «Мои вещи» entry. */}
-        <Pressable
-          style={styles.navRow}
-          onPress={() => nav.navigate('MyItems')}
-          accessibilityRole="button"
-          accessibilityLabel="Моя одежда"
-        >
-          <View style={styles.navIcon}>
-            <ItemsIcon color={color.primaryDeep} />
-          </View>
-          <View style={styles.navInfo}>
-            <Text style={styles.navTitle}>Моя одежда</Text>
-            <Text style={styles.navSub} numberOfLines={1}>
-              {itemsSub}
-            </Text>
-          </View>
-          <View style={styles.chevron} />
-        </Pressable>
-
-        {/* D-66: личный гардероб — за WARDROBE_ENABLED (staged rollout). */}
-        {WARDROBE_ENABLED ? (
+        {/* Твоя одежда — контентная группа: главные адресаты (объявления + гардероб) заметным
+            блоком (owner 2026-07-25: 4 одинаковые карточки → 2 сгруппированных, контент vs настройки). */}
+        <View style={styles.group}>
           <Pressable
-            style={styles.navRow}
-            onPress={() => nav.navigate('Wardrobe')}
+            style={({ pressed }) => [styles.contentRow, pressed && styles.rowPressed]}
+            onPress={() => nav.navigate('MyItems')}
             accessibilityRole="button"
-            accessibilityLabel="Гардероб"
+            accessibilityLabel="Моя одежда"
           >
-            <View style={styles.navIcon}>
-              <Ionicons name="file-tray-stacked-outline" size={20} color={color.primaryDeep} />
+            <View style={styles.contentIcon}>
+              <ItemsIcon color={color.primaryDeep} />
             </View>
-            <View style={styles.navInfo}>
-              <Text style={styles.navTitle}>Гардероб</Text>
-              <Text style={styles.navSub} numberOfLines={1}>
-                Свои вещи для образов
+            <View style={styles.rowInfo}>
+              <Text style={styles.rowTitle}>Моя одежда</Text>
+              <Text style={styles.rowSub} numberOfLines={1}>
+                {itemsSub}
               </Text>
             </View>
             <View style={styles.chevron} />
           </Pressable>
-        ) : null}
 
-        {/* Play-P0 (D-63): список блокировок + «Разблокировать». */}
-        <Pressable
-          style={styles.navRow}
-          onPress={() => nav.navigate('BlockedUsers')}
-          accessibilityRole="button"
-          accessibilityLabel="Заблокированные"
-        >
-          <View style={styles.navIcon}>
-            <Ionicons name="hand-left-outline" size={20} color={color.primaryDeep} />
-          </View>
-          <View style={styles.navInfo}>
-            <Text style={styles.navTitle}>Заблокированные</Text>
-            <Text style={styles.navSub} numberOfLines={1}>
-              Кого вы скрыли из ленты
-            </Text>
-          </View>
-          <View style={styles.chevron} />
-        </Pressable>
+          {/* D-66: личный гардероб — за WARDROBE_ENABLED (staged rollout). */}
+          {WARDROBE_ENABLED ? (
+            <>
+              <View style={styles.dividerContent} />
+              <Pressable
+                style={({ pressed }) => [styles.contentRow, pressed && styles.rowPressed]}
+                onPress={() => nav.navigate('Wardrobe')}
+                accessibilityRole="button"
+                accessibilityLabel="Гардероб"
+              >
+                <View style={styles.contentIcon}>
+                  <Ionicons name="file-tray-stacked-outline" size={20} color={color.primaryDeep} />
+                </View>
+                <View style={styles.rowInfo}>
+                  <Text style={styles.rowTitle}>Гардероб</Text>
+                  <Text style={styles.rowSub} numberOfLines={1}>
+                    Свои вещи для образов
+                  </Text>
+                </View>
+                <View style={styles.chevron} />
+              </Pressable>
+            </>
+          ) : null}
+        </View>
 
-        {/* D-72: «Написать нам» — канал багов/пожеланий (UX-gate: рядом с утилитами, не у выхода). */}
-        <Pressable
-          style={styles.navRow}
-          onPress={() => nav.navigate('Feedback')}
-          accessibilityRole="button"
-          accessibilityLabel="Написать нам"
-        >
-          <View style={styles.navIcon}>
-            <Ionicons name="chatbubble-ellipses-outline" size={20} color={color.primaryDeep} />
-          </View>
-          <View style={styles.navInfo}>
-            <Text style={styles.navTitle}>Написать нам</Text>
-            <Text style={styles.navSub} numberOfLines={1}>
-              Баг или пожелание — мы читаем всё
-            </Text>
-          </View>
-          <View style={styles.chevron} />
-        </Pressable>
+        {/* Настройки/поддержка — одной лёгкой плашкой (мут-иконки, 16/medium, плотнее), чтобы
+            читалось как «настройки», а не как контент. Написать нам — рядом с утилитами (UX-gate). */}
+        <Text style={styles.groupLabel}>Настройки</Text>
+        <View style={styles.group}>
+          <Pressable
+            style={({ pressed }) => [styles.setRow, pressed && styles.rowPressed]}
+            onPress={() => geoRef.current?.present()}
+            accessibilityRole="button"
+            accessibilityLabel="Сменить город"
+          >
+            <View style={styles.setIcon}>
+              <Ionicons name="location-outline" size={19} color={color.muted} />
+            </View>
+            <Text style={styles.setTitle}>Город</Text>
+            <View style={styles.setTrailing}>
+              <Text style={styles.setValue} numberOfLines={1}>
+                {city ?? 'не выбран'}
+              </Text>
+              <Ionicons name="chevron-forward" size={18} color={color.muted} />
+            </View>
+          </Pressable>
 
-        <Pressable style={styles.cityRow} onPress={() => geoRef.current?.present()}>
-          <View style={styles.cityInfo}>
-            <Text style={styles.cityLabel}>Город</Text>
-            <Text style={styles.cityValue} numberOfLines={1}>
-              {city ?? 'не выбран'}
-            </Text>
+          {/* #41: opt-out of the public profile — «скрыть, что ещё отдаёшь». Default visible. */}
+          <View style={styles.dividerSet} />
+          <View style={styles.setRow}>
+            <View style={styles.setIcon}>
+              <Ionicons name="eye-outline" size={19} color={color.muted} />
+            </View>
+            <View style={styles.setToggleBody}>
+              <Text style={styles.setTitleTight}>Показывать профиль</Text>
+              <Text style={styles.setHint}>Другие увидят, что ты ещё отдаёшь</Text>
+            </View>
+            <Switch
+              value={!publicHidden}
+              onValueChange={onTogglePublicVisible}
+              trackColor={{ true: color.primary, false: color.line }}
+              thumbColor={color.white}
+            />
           </View>
-          {/* B-03: action chevron → reads as «tap to change», no dead gap. */}
-          <View style={styles.cityAction}>
-            <Text style={styles.cityActionText}>Сменить</Text>
-            <Ionicons name="chevron-forward" size={14} color={color.primaryDeep} />
-          </View>
-        </Pressable>
 
-        {/* #41: opt-out of the public profile — «скрыть, что ещё отдаёшь». Default visible. */}
-        <View style={styles.toggleRow}>
-          <View style={styles.toggleInfo}>
-            <Text style={styles.toggleLabel}>Показывать мой профиль</Text>
-            <Text style={styles.toggleSub}>Другие увидят, что ты ещё отдаёшь</Text>
-          </View>
-          <Switch
-            value={!publicHidden}
-            onValueChange={onTogglePublicVisible}
-            trackColor={{ true: color.primary, false: color.line }}
-            thumbColor={color.white}
-          />
+          {/* Play-P0 (D-63): список блокировок + «Разблокировать». */}
+          <View style={styles.dividerSet} />
+          <Pressable
+            style={({ pressed }) => [styles.setRow, pressed && styles.rowPressed]}
+            onPress={() => nav.navigate('BlockedUsers')}
+            accessibilityRole="button"
+            accessibilityLabel="Заблокированные"
+          >
+            <View style={styles.setIcon}>
+              <Ionicons name="hand-left-outline" size={19} color={color.muted} />
+            </View>
+            <Text style={styles.setTitle}>Заблокированные</Text>
+            <Ionicons name="chevron-forward" size={18} color={color.muted} />
+          </Pressable>
+
+          {/* D-72: «Написать нам» — канал багов/пожеланий. */}
+          <View style={styles.dividerSet} />
+          <Pressable
+            style={({ pressed }) => [styles.setRow, pressed && styles.rowPressed]}
+            onPress={() => nav.navigate('Feedback')}
+            accessibilityRole="button"
+            accessibilityLabel="Написать нам"
+          >
+            <View style={styles.setIcon}>
+              <Ionicons name="chatbubble-ellipses-outline" size={19} color={color.muted} />
+            </View>
+            <Text style={styles.setTitle}>Написать нам</Text>
+            <Ionicons name="chevron-forward" size={18} color={color.muted} />
+          </Pressable>
         </View>
 
         <Text style={styles.sectionTitle}>Как это работает</Text>
@@ -575,11 +586,6 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   heldNum: { color: 'rgba(255,255,255,0.72)', fontFamily: font.semibold, fontSize: 14 },
-  // #41 opt-out toggle row.
-  toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 4 },
-  toggleInfo: { flex: 1 },
-  toggleLabel: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
-  toggleSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1 },
   balanceHelp: { color: 'rgba(255,255,255,0.7)', fontFamily: font.regular, fontSize: 14, lineHeight: 20, marginTop: 4 },
   balanceLegal: {
     color: 'rgba(255,255,255,0.78)',
@@ -592,19 +598,19 @@ const styles = StyleSheet.create({
     borderTopColor: 'rgba(255,255,255,0.18)',
   },
 
-  // ── nav rows ──
-  navRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
+  // ── grouped lists (owner 2026-07-25): контент vs настройки — вместо стены одинаковых карточек ──
+  group: {
     backgroundColor: color.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: color.line,
-    paddingVertical: 14,
-    paddingHorizontal: 18,
+    overflow: 'hidden', // держит press-подсветку и разделители в скруглённых углах
   },
-  navIcon: {
+  groupLabel: { fontFamily: font.medium, fontSize: 13, color: color.muted, marginLeft: 4, marginTop: 2 },
+  rowPressed: { backgroundColor: color.surfaceSunk },
+  // Контент-строки — заметные (роз-иконка в кружке, 17/semibold + сабтайтл): главные адресаты.
+  contentRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 15, paddingHorizontal: 18 },
+  contentIcon: {
     width: 40,
     height: 40,
     borderRadius: 20,
@@ -612,25 +618,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  navInfo: { flex: 1 },
-  navTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 17 },
-  navSub: { color: color.muted, fontFamily: font.medium, fontSize: 13, marginTop: 2 },
-  cityRow: {
+  rowInfo: { flex: 1 },
+  rowTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 17 },
+  rowSub: { color: color.muted, fontFamily: font.medium, fontSize: 13, marginTop: 2 },
+  dividerContent: { height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: 72 },
+  // Настройка-строки — легче (мут-глиф без кружка, 16/medium, плотнее): читается как «настройки».
+  setRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: color.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: color.line,
-    paddingVertical: 14,
-    paddingHorizontal: 18,
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    minHeight: 52,
   },
-  cityInfo: { flex: 1 },
-  cityLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
-  cityValue: { color: color.ink, fontFamily: font.semibold, fontSize: 17, marginTop: 2 },
-  cityAction: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 12 },
-  cityActionText: { color: color.primaryDeep, fontFamily: font.semibold, fontSize: 15 },
+  setIcon: { width: 24, alignItems: 'center' },
+  setToggleBody: { flex: 1 },
+  setTitle: { flex: 1, fontFamily: font.medium, fontSize: 16, color: color.ink },
+  setTitleTight: { fontFamily: font.medium, fontSize: 16, color: color.ink },
+  setHint: { fontFamily: font.regular, fontSize: 12.5, lineHeight: 17, color: color.muted, marginTop: 1 },
+  setTrailing: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  setValue: { fontFamily: font.medium, fontSize: 15, color: color.muted, maxWidth: 150 },
+  dividerSet: { height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: 52 },
   chevron: {
     width: 7,
     height: 7,

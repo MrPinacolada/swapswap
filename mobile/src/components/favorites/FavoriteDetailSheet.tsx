@@ -34,6 +34,7 @@ import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
 import { SegmentBar } from '../feed/SegmentBar';
+import { TryOnBadge } from '../feed/TryOnBadge';
 import { Button } from '../ui/Button';
 import { Img, prefetchImages } from '../ui/Img';
 
@@ -243,6 +244,28 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                   </View>
                 ) : null}
                 <SegmentBar count={slides.length} index={Math.min(slideIdx, slides.length - 1)} />
+
+                {/* Try-on — бейдж в правом-верхнем углу фото, как на свайп-карточке (owner
+                    2026-07-25). Визуал TryOnBadge (pointerEvents none) + прозрачный хит-слой над ним
+                    ловит тап (поверх zones). Гейт: доступная вещь + fit-группа (D-57). */}
+                {available && canTryOnGroup(item.group_key) && stage !== 'busy' ? (
+                  <>
+                    <TryOnBadge />
+                    <Pressable
+                      style={styles.tryonBadgeHit}
+                      onPress={onTryOnPress}
+                      accessibilityRole="button"
+                      accessibilityLabel="Примерить на себе"
+                    />
+                  </>
+                ) : null}
+                {stage === 'busy' ? (
+                  <View style={styles.tryonBusyOverlay} pointerEvents="none">
+                    <ActivityIndicator color={color.white} />
+                    <Text style={styles.tryonBusyText}>Подбираем образ…</Text>
+                    <Text style={styles.tryonBusySub}>Обычно до пары минут — можно не закрывать.</Text>
+                  </View>
+                ) : null}
               </View>
 
               {/* Title + price */}
@@ -324,16 +347,24 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 />
               ) : null}
 
-              {/* Try-on (available items only — it supports the decision to claim).
-                  D-57: + fit-гейт как на свайп-карточке — детское/обувь/сумки не примеряются
-                  (сервер зеркалит проверку 422-ой). */}
+              {/* Try-on note — компактно, без ряда (вход теперь бейджем на фото, owner). Idle —
+                  подсказка, что делает бейдж; done — остаток примерок; не-студийное фото — дисклеймер. */}
               {available && canTryOnGroup(item.group_key) ? (
-                <TryOnRegion
-                  stage={stage}
-                  remaining={remaining}
-                  photoOk={item.tryon_photo_ok}
-                  onPress={onTryOnPress}
-                />
+                stage === 'done' && remaining != null ? (
+                  <Text style={styles.tryonNote}>
+                    {remaining > 0
+                      ? `Осталось бесплатных примерок: ${remaining}`
+                      : 'Бесплатные примерки закончились'}
+                  </Text>
+                ) : item.tryon_photo_ok === false ? (
+                  <Text style={styles.tryonNote}>
+                    Фото вещи не студийное — примерка может быть неточной.
+                  </Text>
+                ) : stage === 'idle' ? (
+                  <Text style={styles.tryonNote}>
+                    «Примерить» — загрузи своё фото в полный рост, увидишь, как сядет.
+                  </Text>
+                ) : null
               ) : null}
 
               {/* D-66: «В гардероб» — a save, shown for any addable state (not while PENDING). */}
@@ -405,63 +436,6 @@ function statusNote(state: FavoriteItem['state']): string {
   }
 }
 
-/** The try-on entry, rendered by stage. Idle CTA → inline Цель 5 consent → busy → done note. */
-function TryOnRegion({
-  stage,
-  remaining,
-  photoOk,
-  onPress,
-}: {
-  stage: Stage;
-  remaining: number | null;
-  /** PM-gate: false → сабтайтл-дисклеймер (винит фото, не владельца); null (легаси) → молчим. */
-  photoOk: boolean | null;
-  onPress: () => void;
-}) {
-  if (stage === 'busy') {
-    return (
-      <View style={[styles.tryonRow, styles.tryonBusy]}>
-        <ActivityIndicator color={color.accentDeep} />
-        <Text style={styles.tryonTitle}>Подбираем образ…</Text>
-      </View>
-    );
-  }
-  if (stage === 'done') {
-    return (
-      <Pressable style={styles.tryonRow} onPress={onPress} accessibilityRole="button">
-        <View style={styles.tryonIcon}>
-          <Ionicons name="sparkles" size={20} color={color.accentDeep} />
-        </View>
-        <View style={styles.tryonLabel}>
-          <Text style={styles.tryonTitle}>Примерить другое фото</Text>
-          <Text style={styles.tryonSub}>
-            {remaining != null && remaining > 0
-              ? `Осталось бесплатных примерок: ${remaining}`
-              : 'Бесплатные примерки закончились'}
-          </Text>
-        </View>
-        <Ionicons name="chevron-forward" size={20} color={color.muted} />
-      </Pressable>
-    );
-  }
-  return (
-    <Pressable style={styles.tryonRow} onPress={onPress} accessibilityRole="button">
-      <View style={styles.tryonIcon}>
-        <Ionicons name="shirt-outline" size={20} color={color.accentDeep} />
-      </View>
-      <View style={styles.tryonLabel}>
-        <Text style={styles.tryonTitle}>Примерить на себе</Text>
-        <Text style={styles.tryonSub}>
-          {photoOk === false
-            ? 'Фото вещи не студийное — примерка может быть неточной'
-            : 'Точнее всего — по фото в полный рост, анфас'}
-        </Text>
-      </View>
-      <Ionicons name="chevron-forward" size={20} color={color.muted} />
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   bg: { backgroundColor: color.bg },
   indicator: { backgroundColor: color.line, width: 40 },
@@ -504,27 +478,30 @@ const styles = StyleSheet.create({
   ownerText: { flex: 1 },
   ownerName: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   ownerSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1 },
-  // Try-on entry — rose/accent side (desire/«беру»), never the green «отдаю» tint.
-  tryonRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: color.accentTint,
-    borderRadius: radius.lg,
-    padding: 14,
-  },
-  tryonBusy: { justifyContent: 'center' },
-  tryonIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  // Try-on — бейдж на фото (owner 2026-07-25). Прозрачный хит-слой над визуальным TryOnBadge (тот
+  // pointerEvents none) ловит тап; поверх zones/SegmentBar. Покрывает бейдж (top:22 right:14).
+  tryonBadgeHit: { position: 'absolute', top: 14, right: 8, minWidth: 150, height: 46, zIndex: 4 },
+  tryonBusyOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: color.surface,
+    gap: 10,
+    backgroundColor: 'rgba(31,25,30,0.55)',
+    zIndex: 5,
   },
-  tryonLabel: { flex: 1, gap: 2 },
-  tryonTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
-  tryonSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
+  tryonBusyText: { color: color.white, fontFamily: font.semibold, fontSize: 15 },
+  tryonBusySub: {
+    color: 'rgba(255,255,255,0.82)',
+    fontFamily: font.regular,
+    fontSize: 13,
+    textAlign: 'center',
+    paddingHorizontal: 28,
+  },
+  tryonNote: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
   actions: { gap: 12, marginTop: 2 },
   statusNote: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted },
   // D-66 «В гардероб» — a save, so a NEUTRAL row (surfaceSunk), never the rose «беру» tint above

@@ -1,6 +1,5 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import Constants from 'expo-constants';
 import { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -13,8 +12,8 @@ import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 
-// Diagnostic metadata (D-72): version + platform help reproduce a bug. Best-effort — never PD.
-const APP_VERSION = Constants.expoConfig?.version ?? undefined;
+// Diagnostic metadata (D-72): platform помогает воспроизвести баг (не ПД). app_version намеренно
+// НЕ шлём — как в clientLog: не тянем expo-constants ради одного поля на альфе (одна сборка в обороте).
 const PLATFORM: 'IOS' | 'ANDROID' = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
 const MAX = 2000;
 
@@ -39,7 +38,7 @@ export function FeedbackScreen() {
     if (kind == null || !text.trim()) return;
     setBusy(true);
     try {
-      await submitFeedback({ kind, text: text.trim(), appVersion: APP_VERSION, platform: PLATFORM });
+      await submitFeedback({ kind, text: text.trim(), platform: PLATFORM });
       showToast('Спасибо! Мы прочитаем каждое слово.');
       nav.goBack();
     } catch (e) {
