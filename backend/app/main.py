@@ -23,6 +23,7 @@ from app.api import client_logs as client_logs_api
 from app.api import deals as deals_api
 from app.api import events as events_api
 from app.api import favorites as favorites_api
+from app.api import feedback as feedback_api
 from app.api import geo as geo_api
 from app.api import items as items_api
 from app.api import legal as legal_api
@@ -91,6 +92,7 @@ app.include_router(categories_api.router)
 app.include_router(items_api.router)
 app.include_router(swipes_api.router)
 app.include_router(favorites_api.router)
+app.include_router(feedback_api.router)  # D-72: «Написать нам» (alpha bug/wish channel)
 app.include_router(wardrobe_api.router)  # D-66: personal wardrobe (behind WARDROBE_ENABLED)
 app.include_router(vision_api.router)  # D-67: stateless photo auto-detect (feed + wardrobe)
 app.include_router(tryon_api.router)

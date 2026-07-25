@@ -145,8 +145,7 @@ export const AcceptCard = forwardRef<AcceptCardHandle, Props>(function AcceptCar
               {onOpenProfile ? <Text style={styles.chevron}>›</Text> : null}
             </Pressable>
             <Text style={styles.hint}>
-              Прими, пока вещь ждёт — {requestCountdownLabel(req.created_at)}. Если что-то не так,
-              можно отклонить без последствий или закрыть и решить позже.
+              Примите заявку, пока пользователь ожидает. Оставшееся время {requestCountdownLabel(req.created_at)}. 
             </Text>
             <Button
               label="Принять"

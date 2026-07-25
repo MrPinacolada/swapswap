@@ -21,8 +21,10 @@ from app.models.enums import (
     WardrobeDisplayMode,
     WardrobeSourceType,
 )
+from app.models.enums import FeedbackKind, FeedbackPlatform, FeedbackStatus
 from app.models.event import Event, EventSeen
 from app.models.favorite import Favorite
+from app.models.feedback import Feedback
 from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
@@ -47,6 +49,10 @@ __all__ = [
     "EventSeen",
     "EventStatus",
     "Favorite",
+    "Feedback",
+    "FeedbackKind",
+    "FeedbackPlatform",
+    "FeedbackStatus",
     "Item",
     "ItemCondition",
     "ItemStatus",

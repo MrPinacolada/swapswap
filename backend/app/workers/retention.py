@@ -28,7 +28,8 @@ from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import DealStatus, ItemStatus
+from app.models.enums import DealStatus, FeedbackStatus, ItemStatus
+from app.models.feedback import Feedback
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
@@ -218,6 +219,22 @@ async def purge_orphan_tryon_src(storage: StorageProvider, *, hours: int) -> int
     return purged
 
 
+async def purge_feedback(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    """D-72 (BA-gate): «Написать нам» holds free-text UGC tied to a user, so DONE rows get a
+    retention window like every other PD-bearing table — purge N days after resolution. Alpha
+    volume is tiny → no batching needed."""
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        result = await session.execute(
+            delete(Feedback).where(
+                Feedback.status == FeedbackStatus.DONE,
+                Feedback.resolved_at.is_not(None),
+                Feedback.resolved_at < cutoff,
+            )
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
 async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
     """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts."""
     _ = ctx
@@ -237,9 +254,11 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         SessionFactory, days=settings.analytics_session_retention_days
     )
     tryon_src = await purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)
+    feedback_rows = await purge_feedback(SessionFactory, days=settings.feedback_retention_days)
     result = {
         "photos": photos, "geo": geo, "chats": chats, "phones": phones,
         "swipe_lefts": swipes, "analytics": analytics_rows, "tryon_src_orphans": tryon_src,
+        "feedback": feedback_rows,
     }
     _log.info("retention pass: %s", result)
     return result

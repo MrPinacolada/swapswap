@@ -127,7 +127,7 @@ export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(functio
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.title}>Из «Мои вещи»</Text>
+        <Text style={styles.title}>Из «Моя одежда»</Text>
         <Text style={styles.hint}>Они уже сфотканы — добавь в гардероб одним касанием.</Text>
 
         {visible == null ? (

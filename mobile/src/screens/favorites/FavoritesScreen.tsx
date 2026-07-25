@@ -20,6 +20,8 @@ import { getFavorites, removeFavorite } from '../../api/favorites';
 import { getMissed, reclaimMissed } from '../../api/swipes';
 import { AcceptCard } from '../../components/deals/AcceptCard';
 import type { AcceptCardHandle } from '../../components/deals/AcceptCard';
+import { DealItemSheet } from '../../components/deals/DealItemSheet';
+import type { DealItemHandle } from '../../components/deals/DealItemSheet';
 import { DealRow } from '../../components/deals/DealRow';
 import { FavoriteCard } from '../../components/favorites/FavoriteCard';
 import { FavoriteDetailSheet } from '../../components/favorites/FavoriteDetailSheet';
@@ -78,6 +80,7 @@ export function FavoritesScreen() {
   const [pushPrimerShown, setPushPrimerShown] = useState<boolean | null>(null); // null = still loading
   const pushPrimerPresented = useRef(false); // session guard: present at most once per mount
   const detailRef = useRef<FavoriteDetailHandle>(null);
+  const dealItemRef = useRef<DealItemHandle>(null); // #3: item sheet from a deal-row photo tap
 
   // --- Saved (favorites) ---------------------------------------------------------------
   const [items, setItems] = useState<FavoriteItem[] | null>(null);
@@ -272,7 +275,12 @@ export function FavoritesScreen() {
       'divider' in item ? (
         <Text style={styles.dealDivider}>Завершённые</Text>
       ) : (
-        <DealRow deal={item} userId={userId} onPress={openDeal} />
+        <DealRow
+          deal={item}
+          userId={userId}
+          onPress={openDeal}
+          onPressPhoto={(d) => dealItemRef.current?.open(d)}
+        />
       ),
     [userId, openDeal],
   );
@@ -370,6 +378,7 @@ export function FavoritesScreen() {
 
       <PushPrePrompt ref={pushPromptRef} onAllow={onAllowPush} onNotNow={onNotNowPush} />
       <FavoriteDetailSheet ref={detailRef} onRequest={onRequest} onRemove={onRemove} />
+      <DealItemSheet ref={dealItemRef} />
       <AcceptCard
         ref={acceptRef}
         onResolved={loadDeals}

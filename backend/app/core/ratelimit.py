@@ -242,3 +242,35 @@ async def enforce_user_report_quota(redis: Redis, settings: Settings, *, user_id
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
     await pipe.execute()
+
+
+# --- Feedback cost-guard (D-72) --------------------------------------------------------------
+# «Написать нам» lands in the human CRM queue (no paid fanout), so the cap is anti-spam/flood, not
+# spend. Same per-user UTC-day-bucket pattern as report/upload (BA-gate: reuse, don't invent a new
+# hourly-window shape).
+
+
+class FeedbackQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="feedback_quota_exceeded",
+            message="Спасибо за отзывы! На сегодня достаточно — продолжишь завтра.",
+            status_code=429,
+        )
+
+
+def _feedback_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"feedback:quota:{user_id}:{day}"
+
+
+async def enforce_feedback_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """Check-and-count one feedback submission against today's budget (counted only when admitted)."""
+    key = _feedback_quota_key(user_id)
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.feedback_max_per_day:
+        raise FeedbackQuotaExceeded()
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()

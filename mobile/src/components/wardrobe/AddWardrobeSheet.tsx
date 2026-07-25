@@ -205,9 +205,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
             }}
             style={styles.importRow}
             accessibilityRole="button"
-            accessibilityLabel="Добавить из Мои вещи"
+            accessibilityLabel="Добавить из Моя одежда"
           >
-            <Text style={styles.importRowText}>Из «Мои вещи» — они уже сфотканы</Text>
+            <Text style={styles.importRowText}>Из «Моя одежда» — они уже сфотканы</Text>
           </Pressable>
         ) : null}
 

@@ -18,6 +18,7 @@ from app.models.deal import Deal
 from app.models.enums import DealStatus, ItemCondition, ItemStatus
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.models.user import User
 from app.services import analytics, item_service
 
 _LIVE_DEAL = (
@@ -46,6 +47,11 @@ class FavoriteItemView:
     state: str  # available | pending | reserved | gone | mine
     tryon_photo_ok: bool | None  # PM-gate 2026-07-15: «есть кадр, пригодный для примерки»
     group_key: str | None  # D-57: fit-гейт try-on в detail-шите
+    # UX-gate (item 4): владелец для перехода в профиль отдающего из detail-шита. При public_hidden
+    # роутер отдаёт owner_* = None (строки профиля нет — паритет с feed-карточкой #41).
+    owner_name: str | None
+    owner_avatar_key: str | None
+    owner_public_hidden: bool
 
 
 async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> int | None:
@@ -121,15 +127,23 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
     )
     rows = (
         await session.execute(
-            select(Item, Category.name, Category.group_key)
+            select(
+                Item,
+                Category.name,
+                Category.group_key,
+                User.name,
+                User.avatar_url,
+                User.public_hidden,
+            )
             .join(Favorite, Favorite.item_id == Item.id)
             .join(Category, Category.id == Item.category_id)
+            .join(User, User.id == Item.owner_id)
             .where(Favorite.user_id == user_id)
             .order_by(Favorite.id.desc())
         )
     ).all()
     views: list[FavoriteItemView] = []
-    for item, category_name, group_key in rows:
+    for item, category_name, group_key, owner_name, owner_avatar_key, owner_hidden in rows:
         if item.id in my_live:
             state = "mine"
         elif item.status == ItemStatus.ACTIVE:
@@ -156,6 +170,9 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 state=state,
                 tryon_photo_ok=item_service.tryon_photo_ok(item),
                 group_key=group_key or None,
+                owner_name=owner_name,
+                owner_avatar_key=owner_avatar_key,
+                owner_public_hidden=owner_hidden,
             )
         )
     return views

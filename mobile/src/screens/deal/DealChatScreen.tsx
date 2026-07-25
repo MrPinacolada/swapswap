@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -267,7 +268,10 @@ export function DealChatScreen() {
             contentContainerStyle={styles.list}
             onEndReached={loadMore}
             onEndReachedThreshold={0.4}
-            keyboardDismissMode="interactive"
+            // Owner 2026-07-25 (#8): «interactive» на inverted-списке + KeyboardAvoidingView не
+            // ловил свайп вниз → клава не смахивалась. «on-drag» гасит её на ЛЮБОМ протяге списка
+            // (как в Telegram/WhatsApp) — кроссплатформенно (Android «interactive» и не поддерживал).
+            keyboardDismissMode="on-drag"
           />
         )}
 
@@ -280,17 +284,27 @@ export function DealChatScreen() {
             partnerName={partner?.name}
             // #32: «Я отдала»/«Я забрала» is the 72h-metric target action — give the tap a weighty
             // land instead of a mute bar swap. (The full-screen «вещь дома» moment #13 is owner-owned.)
+            // Owner 2026-07-25 (#10): гасим клавиатуру ДО показа любой шторки действия — иначе
+            // лист (напр. «Есть проблема») презентился ПОД открытой клавиатурой и был не виден.
             onGiverConfirm={() => {
+              Keyboard.dismiss();
               haptics.commit();
               runAction(giverConfirm);
             }}
             onReceiverConfirm={() => {
               // D-54 (#7): руки честнее фото — короткий вопрос при «Я забрала». Брендовая
               // ЗАКРЫВАЕМАЯ шторка (owner): свайп/фон = передумала, ничего не отправляется.
+              Keyboard.dismiss();
               conditionRef.current?.present();
             }}
-            onCancel={() => cancelRef.current?.present()}
-            onDispute={() => disputeRef.current?.present()}
+            onCancel={() => {
+              Keyboard.dismiss();
+              cancelRef.current?.present();
+            }}
+            onDispute={() => {
+              Keyboard.dismiss();
+              disputeRef.current?.present();
+            }}
           />
         ) : null}
 

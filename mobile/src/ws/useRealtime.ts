@@ -88,7 +88,7 @@ export function useRealtime(): void {
           // §6 off-ramp (D-51): an unclaimed item has waited a while → gentle, actionable nudge to
           // «Мои вещи», where the card offers the charity/keep/remove choice. The offer is durable
           // server-side, so MyItems reflects it even if this push is missed.
-          showToast('Некоторые твои вещи давно ждут — есть варианты в «Мои вещи».', {
+          showToast('Некоторые твои вещи давно ждут — есть варианты в «Моя одежда».', {
             variant: 'action',
             onPress: () => navigation.navigate('MyItems'),
           });

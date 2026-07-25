@@ -5,6 +5,7 @@ import { PhoneScreen } from '../screens/auth/PhoneScreen';
 import { ConsentGate } from '../screens/consent/ConsentScreen';
 import { DealChatScreen } from '../screens/deal/DealChatScreen';
 import { EventDetailScreen } from '../screens/events/EventDetailScreen';
+import { FeedbackScreen } from '../screens/feedback/FeedbackScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
@@ -63,6 +64,8 @@ export function RootNavigator() {
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
           {/* Play-P0 (D-63): список блокировок — drill-in из Профиля. */}
           <Stack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
+          {/* D-72: «Написать нам» — форма обратной связи (drill-in из Профиля). */}
+          <Stack.Screen name="Feedback" component={FeedbackScreen} />
           {/* D-66: личный гардероб — drill-in из Профиля (за WARDROBE_ENABLED). */}
           <Stack.Screen name="Wardrobe" component={WardrobeScreen} />
           {/* D-66 слайс-2: образы — список (drill-in из гардероба) + конструктор. */}

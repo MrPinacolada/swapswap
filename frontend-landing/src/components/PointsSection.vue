@@ -22,13 +22,13 @@ const rules = [
 ];
 
 // The wallet ledger (right column = the figure). Numbers match the decided economy
-// (D-01 bonus 9, D-02 coat ~18–20 / sweater ~7) and sum to the shown balance.
+// (D-01 alpha bonus 30, owner-locked 2026-07-25) and sum to the shown balance (38).
 const ledger = [
   { label: "Бонус за старт", amount: 30, kind: "give" as const },
   { label: "Отдала пальто", amount: 15, kind: "give" as const },
   { label: "Взяла кофту", amount: -7, kind: "take" as const },
 ];
-const target = ledger.reduce((s, r) => s + r.amount, 0); // 20
+const target = ledger.reduce((s, r) => s + r.amount, 0); // 38
 
 const balance = ref(target); // visible by default (no-JS / headless safe)
 const card = ref<HTMLElement | null>(null);
@@ -97,7 +97,7 @@ onBeforeUnmount(() => {
         class="wallet reveal"
         :class="{ 'is-live': live, 'is-in': live }"
         role="img"
-        aria-label="Экран баланса в приложении: 20 баллов активности: бонус за старт +9, отдала пальто +18, взяла кофту −7"
+        aria-label="Экран баланса в приложении: 38 баллов активности: бонус за старт +30, отдала пальто +15, взяла кофту −7"
       >
         <div class="wallet__head">
           <span class="wallet__brand">SWAP</span>

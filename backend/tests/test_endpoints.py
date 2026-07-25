@@ -43,6 +43,18 @@ async def test_categories_d56_retired_keys_stay_retired(
     assert "UNDER_TIGHTS" in keys  # колготки остаются (owner call, D-56)
 
 
+async def test_categories_d71_swimsuits_retired(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """D-71: купальники ретированы (миграция c3f8a1d6e40b) — сид их не вставляет; пляжная одежда
+    (надевается ПОВЕРХ) остаётся. Ловит регрессию, при которой сид молча вернёт «Купальники»."""
+    async with sm() as s, s.begin():
+        await seed_categories(s)
+    keys = {c["key"] for c in (await api.get("/categories")).json()["categories"]}
+    assert "SWIM_SWIMSUITS" not in keys
+    assert "SWIM_BEACHWEAR" in keys  # пляжная одежда остаётся разрешённой
+
+
 async def test_me_balance_transactions_authed(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:

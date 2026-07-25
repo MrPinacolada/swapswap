@@ -320,13 +320,13 @@ export function ProfileScreen() {
           style={styles.navRow}
           onPress={() => nav.navigate('MyItems')}
           accessibilityRole="button"
-          accessibilityLabel="Мои вещи"
+          accessibilityLabel="Моя одежда"
         >
           <View style={styles.navIcon}>
             <ItemsIcon color={color.primaryDeep} />
           </View>
           <View style={styles.navInfo}>
-            <Text style={styles.navTitle}>Мои вещи</Text>
+            <Text style={styles.navTitle}>Моя одежда</Text>
             <Text style={styles.navSub} numberOfLines={1}>
               {itemsSub}
             </Text>
@@ -369,6 +369,25 @@ export function ProfileScreen() {
             <Text style={styles.navTitle}>Заблокированные</Text>
             <Text style={styles.navSub} numberOfLines={1}>
               Кого вы скрыли из ленты
+            </Text>
+          </View>
+          <View style={styles.chevron} />
+        </Pressable>
+
+        {/* D-72: «Написать нам» — канал багов/пожеланий (UX-gate: рядом с утилитами, не у выхода). */}
+        <Pressable
+          style={styles.navRow}
+          onPress={() => nav.navigate('Feedback')}
+          accessibilityRole="button"
+          accessibilityLabel="Написать нам"
+        >
+          <View style={styles.navIcon}>
+            <Ionicons name="chatbubble-ellipses-outline" size={20} color={color.primaryDeep} />
+          </View>
+          <View style={styles.navInfo}>
+            <Text style={styles.navTitle}>Написать нам</Text>
+            <Text style={styles.navSub} numberOfLines={1}>
+              Баг или пожелание — мы читаем всё
             </Text>
           </View>
           <View style={styles.chevron} />

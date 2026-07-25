@@ -5,6 +5,8 @@ import {
   BottomSheetScrollView,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
@@ -26,6 +28,7 @@ import { MAPS_ENABLED } from '../../lib/maps';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { canTryOnGroup } from '../../lib/tryon';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
+import type { RootStackParamList } from '../../navigation/types';
 import { PinchZoom } from '../ui/PinchZoom';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -68,6 +71,7 @@ interface Slide {
 export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
   function FavoriteDetailSheet({ onRequest, onRemove }, ref) {
     const insets = useSafeAreaInsets();
+    const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const { width } = useWindowDimensions();
     const sheet = useRef<BottomSheetModal>(null);
     const showToast = useToast((s) => s.show);
@@ -269,6 +273,43 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 </View>
               </View>
 
+              {/* UX-gate (item 4): владелец вещи → переход в профиль отдающего (паритет с feed-
+                  карточкой #41). Скрыт opt-out'ом public_hidden → owner_id null → строки нет. */}
+              {item.owner_id != null ? (
+                <Pressable
+                  style={styles.ownerRow}
+                  onPress={() => {
+                    const ownerId = item.owner_id;
+                    if (ownerId == null) return;
+                    dismiss();
+                    nav.navigate('PublicProfile', { userId: ownerId });
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Профиль отдающего"
+                >
+                  {item.owner_avatar_url ? (
+                    <Img
+                      uri={item.owner_avatar_url}
+                      style={styles.ownerAvatar}
+                      recyclingKey={`owner-${item.owner_id}`}
+                    />
+                  ) : (
+                    <View style={[styles.ownerAvatar, styles.ownerAvatarEmpty]}>
+                      <Text style={styles.ownerInitial}>
+                        {(item.owner_name ?? '?').slice(0, 1).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={styles.ownerText}>
+                    <Text style={styles.ownerName} numberOfLines={1}>
+                      {item.owner_name ?? 'Профиль'}
+                    </Text>
+                    <Text style={styles.ownerSub}>Профиль отдающего</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={20} color={color.muted} />
+                </Pressable>
+              ) : null}
+
               {/* B-55: obfuscated pickup zone («примерно здесь»). Only when the giver dropped a pin
                   AND the native map is available (a dev-client/EAS build with the MapKit key). The
                   circle centre is the server-shifted point — never the true address. */}
@@ -455,6 +496,14 @@ const styles = StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { backgroundColor: color.surfaceSunk, borderRadius: radius.pill, paddingVertical: 6, paddingHorizontal: 12 },
   chipText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  // Owner row — tap-through to the giver's public profile (contact-row idiom, no card).
+  ownerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  ownerAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.surfaceSunk },
+  ownerAvatarEmpty: { backgroundColor: color.accentTint, alignItems: 'center', justifyContent: 'center' },
+  ownerInitial: { fontFamily: font.bold, fontSize: 17, color: color.accentDeep },
+  ownerText: { flex: 1 },
+  ownerName: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  ownerSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1 },
   // Try-on entry — rose/accent side (desire/«беру»), never the green «отдаю» tint.
   tryonRow: {
     flexDirection: 'row',

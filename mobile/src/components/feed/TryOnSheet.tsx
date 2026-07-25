@@ -26,6 +26,12 @@ export interface TryOnSheetHandle {
 
 type Stage = 'idle' | 'busy' | 'done';
 
+// #1 (owner 2026-07-25): session-scoped last try-on per item — reopening the sheet on the SAME item
+// restores the previous result instead of a blank idle. TTL bounds staleness (the presigned
+// result_url stays valid within it); a full server-side persist is the follow-up (как у образов §4.1).
+const LAST_TRYON_TTL_MS = 50 * 60 * 1000;
+const lastTryOns = new Map<number, { resultUri: string; remaining: number | null; at: number }>();
+
 /**
  * D-46: virtual try-on straight from a swipe card. NO consent step — try-on rides the entry
  * trans-border consent (owner override); a missing grant surfaces the backend's 403 as a toast,
@@ -50,10 +56,18 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       open: (next) => {
         track('client:tap', { target: 'tryon_open' }); // D-60: шит — не экран, screen_view не видит
         setItem(next);
-        setStage('idle');
-        setResultUri(null);
-        setRemaining(null);
         setError(null);
+        // #1: повторное открытие на ТОЙ ЖЕ вещи возвращает прошлый результат (свежий кэш), иначе idle.
+        const cached = lastTryOns.get(next.id);
+        if (cached && Date.now() - cached.at < LAST_TRYON_TTL_MS) {
+          setResultUri(cached.resultUri);
+          setRemaining(cached.remaining);
+          setStage('done');
+        } else {
+          setResultUri(null);
+          setRemaining(null);
+          setStage('idle');
+        }
         sheet.current?.present();
       },
     }),
@@ -84,6 +98,12 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       setResultUri(out.result_url);
       setRemaining(out.remaining_today);
       setStage('done');
+      // #1: запоминаем на сессию — повторное открытие шторки на этой вещи вернёт результат.
+      lastTryOns.set(item.id, {
+        resultUri: out.result_url,
+        remaining: out.remaining_today,
+        at: Date.now(),
+      });
     } catch (e) {
       // 403 trans_border_consent_required / 429 tryon_quota_exceeded → friendly backend copy.
       setError(
@@ -133,6 +153,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
                 <View style={styles.busy} pointerEvents="none">
                   <ActivityIndicator color={color.white} />
                   <Text style={styles.busyText}>Накладываем вещь…</Text>
+                  <Text style={styles.busySub}>Обычно до пары минут — можно не закрывать.</Text>
                 </View>
               ) : null}
             </View>
@@ -200,6 +221,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(31,25,30,0.55)',
   },
   busyText: { color: color.white, fontFamily: font.semibold, fontSize: 15 },
+  busySub: {
+    color: 'rgba(255,255,255,0.82)',
+    fontFamily: font.regular,
+    fontSize: 13,
+    textAlign: 'center',
+    paddingHorizontal: 28,
+  },
   error: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
   note: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
 });

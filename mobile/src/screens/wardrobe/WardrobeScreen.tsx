@@ -195,7 +195,7 @@ export function WardrobeScreen() {
             </Text>
             <View style={styles.emptyActions}>
               <Button label="Сфотографировать" onPress={openAdd} />
-              <Button label="Добавить из «Мои вещи»" variant="ghost" onPress={openImport} />
+              <Button label="Добавить из «Моя одежда»" variant="ghost" onPress={openImport} />
             </View>
           </View>
         ) : (

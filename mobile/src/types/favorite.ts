@@ -22,4 +22,9 @@ export interface FavoriteItem {
   tryon_photo_ok: boolean | null;
   /** D-57: type-group — detail-шит гейтит try-on по fit-группам (KIDS/обувь/сумки — нельзя). */
   group_key: string | null;
+  /** UX-gate (item 4): владелец вещи → переход в профиль отдающего из detail-шита. null, если
+   * профиль скрыт opt-out'ом #41 (public_hidden) — строки «профиль отдающего» тогда нет. */
+  owner_id: number | null;
+  owner_name: string | null;
+  owner_avatar_url: string | null;
 }

@@ -54,6 +54,8 @@ async def list_favorites(
             approx_lat, approx_lon, approx_radius = obfuscate_point(
                 _settings.item_geo_secret, v.owner_id, v.lat, v.lon
             )
+        # UX-gate item 4: паритет с feed-карточкой (#41) — скрытый профиль не отдаёт owner_*.
+        owner_hidden = v.owner_public_hidden
         out.append(
             FavoriteItemRead(
                 item_id=v.item_id,
@@ -70,6 +72,11 @@ async def list_favorites(
                 approx_radius_m=approx_radius,
                 tryon_photo_ok=v.tryon_photo_ok,
                 group_key=v.group_key,
+                owner_id=None if owner_hidden else v.owner_id,
+                owner_name=None if owner_hidden else v.owner_name,
+                owner_avatar_url=(
+                    None if owner_hidden or not v.owner_avatar_key else storage.url(v.owner_avatar_key)
+                ),
             )
         )
     return out

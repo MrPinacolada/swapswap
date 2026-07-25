@@ -29,3 +29,8 @@ class FavoriteItemRead(BaseModel):
     # D-57: type-group — detail-шит гейтит try-on по fit-группам (KIDS/обувь/сумки — нельзя),
     # зеркало FeedItemRead.group_key.
     group_key: str | None = None
+    # UX-gate (item 4): владелец вещи → переход в профиль отдающего из detail-шита. None, если
+    # профиль скрыт opt-out'ом #41 (public_hidden) — строки «профиль отдающего» тогда нет.
+    owner_id: int | None = None
+    owner_name: str | None = None
+    owner_avatar_url: str | None = None

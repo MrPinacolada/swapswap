@@ -68,8 +68,14 @@ class Settings(BaseSettings):
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.
     consent_version: str = "1.0"
 
-    # Economy (D-01: signup bonus = 9, ×3 scale)
-    signup_bonus_points: int = 9
+    # Economy (D-01: signup bonus. Alpha = 30, owner-locked 2026-07-25 (было 9); PM-gate approve +
+    # телеметрия «время первого пика» / abuse-сигналы. Цены категорий остаются на ×3-шкале, D-02.)
+    signup_bonus_points: int = 30
+
+    # Feedback «Написать нам» (D-72): alpha bug/wish channel. Anti-spam daily quota (BA-gate: same
+    # per-UTC-day pattern as report/upload). Retention: purge DONE rows N days after resolution.
+    feedback_max_per_day: int = 10
+    feedback_retention_days: int = 180
 
     # Deal disputes (D-22: confirmed fraud → rating penalty + temp-ban; magnitudes owner-locked,
     # ban window tunable). The penalty feeds User.rating_penalty; rating recomputes around it.

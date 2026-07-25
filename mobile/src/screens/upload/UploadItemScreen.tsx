@@ -160,6 +160,12 @@ export function UploadItemScreen() {
     }
   };
 
+  // Owner 2026-07-25 (#2): убрать уже добавленное фото (крестик на превью). Просто фильтруем —
+  // detect повторно не гоняем (он best-effort и уже отработал / не нужен для удаления).
+  const removePhoto = (uri: string) => {
+    setPhotos((prev) => prev.filter((p) => p.uri !== uri));
+  };
+
   const promptForName = () => {
     Alert.alert(
       'Как тебя зовут?',
@@ -293,7 +299,18 @@ export function UploadItemScreen() {
           <>
             <View style={styles.thumbs}>
               {photos.map((p) => (
-                <Image key={p.uri} source={{ uri: p.uri }} style={styles.thumb} />
+                <View key={p.uri} style={styles.thumbWrap}>
+                  <Image source={{ uri: p.uri }} style={styles.thumb} />
+                  <Pressable
+                    onPress={() => removePhoto(p.uri)}
+                    hitSlop={8}
+                    style={styles.thumbRemove}
+                    accessibilityRole="button"
+                    accessibilityLabel="Удалить фото"
+                  >
+                    <Ionicons name="close" size={15} color={color.white} />
+                  </Pressable>
+                </View>
               ))}
               {photos.length < 5 ? (
                 <Pressable onPress={pick} style={styles.addTile}>
@@ -550,7 +567,20 @@ const styles = StyleSheet.create({
   plusH: { position: 'absolute', width: 16, height: 2.5, borderRadius: 2, backgroundColor: color.accentDeep },
   plusV: { position: 'absolute', width: 2.5, height: 16, borderRadius: 2, backgroundColor: color.accentDeep },
   thumbs: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center' },
+  thumbWrap: { width: 88, height: 88 },
   thumb: { width: 88, height: 88, borderRadius: radius.lg },
+  // #2: крестик в углу превью — тёмный кружок с белым ×, поверх фото (не вылезает за плитку).
+  thumbRemove: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(31,25,30,0.78)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   addTile: {
     width: 88,
     height: 88,

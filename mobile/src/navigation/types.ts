@@ -28,6 +28,8 @@ export type RootStackParamList = {
   PublicProfile: { userId: number };
   // Play-P0 (D-63): список блокировок с «Разблокировать» (drill-in из Профиля).
   BlockedUsers: undefined;
+  // D-72: «Написать нам» — форма обратной связи (drill-in из Профиля).
+  Feedback: undefined;
   // D-66: личный гардероб (drill-in из Профиля, за WARDROBE_ENABLED).
   Wardrobe: undefined;
   // D-66 слайс-2: сохранённые образы (drill-in из гардероба).

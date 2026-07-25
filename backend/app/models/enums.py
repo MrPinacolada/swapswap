@@ -307,3 +307,29 @@ class LookSlot(enum.StrEnum):
     FOOTWEAR = "FOOTWEAR"
     BAG = "BAG"
     ACCESSORY = "ACCESSORY"
+
+
+class FeedbackKind(enum.StrEnum):
+    """D-72: «Написать нам» — the alpha bug/wish channel. User picks the type; no AI classification
+    (BA-gate: minimal scope). OTHER needs no separate note — the whole body is free text."""
+
+    BUG = "BUG"
+    WISH = "WISH"
+    OTHER = "OTHER"
+
+
+class FeedbackPlatform(enum.StrEnum):
+    """D-72: client platform stamped on a feedback row (diagnostic metadata, not PD). SCREAMING_SNAKE
+    to match every other StrEnum in this file (BA-gate convention note)."""
+
+    IOS = "IOS"
+    ANDROID = "ANDROID"
+
+
+class FeedbackStatus(enum.StrEnum):
+    """D-72 triage state. Forward-only (NEW → SEEN → DONE), DONE terminal — no reverse transitions,
+    mirroring EventStatus/D-63 (BA-gate). DONE anchors the retention purge (resolved_at)."""
+
+    NEW = "NEW"
+    SEEN = "SEEN"
+    DONE = "DONE"

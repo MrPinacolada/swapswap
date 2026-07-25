@@ -100,6 +100,7 @@ def _clear_rate_limits() -> None:
         "analytics:*",  # D-60: client_event_id dedup (детерминированные id в тестах)
         "user-report:*",  # D-63: user-report daily quota + 24h per-pair dedup
         "vision:*",  # D-67: per-user daily auto-detect quota
+        "feedback:*",  # D-72: per-user daily feedback quota (ids collide across per-test schemas)
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

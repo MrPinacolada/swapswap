@@ -19,10 +19,13 @@ export function DealRow({
   deal,
   userId,
   onPress,
+  onPressPhoto,
 }: {
   deal: Deal;
   userId: number | null;
   onPress: (deal: Deal) => void;
+  // #3: tap the photo → item sheet (works regardless of `navigable`); the rest → chat/accept.
+  onPressPhoto: (deal: Deal) => void;
 }) {
   const myTurn = isMyTurn(deal, userId);
   const requested = deal.status === 'REQUESTED';
@@ -35,51 +38,63 @@ export function DealRow({
   // the receiver's row is informational (just waiting).
   const navigable = !requested || giverRequested;
   return (
-    <Pressable
-      onPress={navigable ? () => onPress(deal) : undefined}
-      disabled={!navigable}
-      style={({ pressed }) => [styles.row, pressed ? styles.pressed : null]}
-    >
-      {deal.item_photo_url ? (
-        <Img
-          uri={deal.item_photo_url}
-          style={[styles.thumb, terminal && styles.dim]}
-          recyclingKey={String(deal.id)}
-        />
-      ) : (
-        <View style={[styles.thumb, styles.thumbEmpty, terminal && styles.dim]} />
-      )}
-      <View style={styles.body}>
-        <Text style={[styles.title, terminal && styles.titleDim]} numberOfLines={1}>
-          {deal.item_title ?? 'Вещь'}
-        </Text>
-        {giverRequested ? (
-          <View style={styles.requestedRow}>
-            <View style={styles.turnChip}>
-              <Text style={styles.turnText}>Хотят забрать</Text>
-            </View>
-            {deal.created_at ? (
-              <Text style={styles.countdown}>{requestCountdownLabel(deal.created_at)}</Text>
-            ) : null}
-          </View>
-        ) : myTurn ? (
-          <View style={styles.turnChip}>
-            <Text style={styles.turnText}>Твой ход</Text>
-          </View>
-        ) : chip ? (
-          <View style={[styles.statusChip, { backgroundColor: chip.bg }]}>
-            <Text style={[styles.statusChipText, { color: chip.fg }]}>
-              {dealStatusLabel(deal.status)}
-            </Text>
-          </View>
+    <View style={styles.row}>
+      {/* #3: тап по ФОТО → шторка вещи (как в избранном), всегда активен — даже на неактивной
+          строке «Ждём ответа хозяина» (посмотреть вещь безвредно). Своя press-подсветка. */}
+      <Pressable
+        onPress={() => onPressPhoto(deal)}
+        accessibilityRole="button"
+        accessibilityLabel="Посмотреть вещь"
+        style={({ pressed }) => (pressed ? styles.pressed : null)}
+      >
+        {deal.item_photo_url ? (
+          <Img
+            uri={deal.item_photo_url}
+            style={[styles.thumb, terminal && styles.dim]}
+            recyclingKey={String(deal.id)}
+          />
         ) : (
-          <Text style={styles.status}>
-            {requested ? 'Ждём ответа хозяина' : dealStatusLabel(deal.status)}
-          </Text>
+          <View style={[styles.thumb, styles.thumbEmpty, terminal && styles.dim]} />
         )}
-      </View>
-      {navigable ? <Text style={styles.chevron}>›</Text> : null}
-    </Pressable>
+      </Pressable>
+      {/* Остальная строка — как раньше: открывает чат / accept-card (или неактивна). */}
+      <Pressable
+        onPress={navigable ? () => onPress(deal) : undefined}
+        disabled={!navigable}
+        style={({ pressed }) => [styles.rest, pressed && navigable ? styles.pressed : null]}
+      >
+        <View style={styles.body}>
+          <Text style={[styles.title, terminal && styles.titleDim]} numberOfLines={1}>
+            {deal.item_title ?? 'Вещь'}
+          </Text>
+          {giverRequested ? (
+            <View style={styles.requestedRow}>
+              <View style={styles.turnChip}>
+                <Text style={styles.turnText}>Хотят забрать</Text>
+              </View>
+              {deal.created_at ? (
+                <Text style={styles.countdown}>{requestCountdownLabel(deal.created_at)}</Text>
+              ) : null}
+            </View>
+          ) : myTurn ? (
+            <View style={styles.turnChip}>
+              <Text style={styles.turnText}>Твой ход</Text>
+            </View>
+          ) : chip ? (
+            <View style={[styles.statusChip, { backgroundColor: chip.bg }]}>
+              <Text style={[styles.statusChipText, { color: chip.fg }]}>
+                {dealStatusLabel(deal.status)}
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.status}>
+              {requested ? 'Ждём ответа хозяина' : dealStatusLabel(deal.status)}
+            </Text>
+          )}
+        </View>
+        {navigable ? <Text style={styles.chevron}>›</Text> : null}
+      </Pressable>
+    </View>
   );
 }
 
@@ -95,6 +110,8 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   pressed: { opacity: 0.9 },
+  // #3: the tappable «rest» zone (title + status + chevron) — fills the row beside the photo.
+  rest: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   thumb: { width: 52, height: 52, borderRadius: radius.sm, backgroundColor: color.surfaceSunk },
   thumbEmpty: { borderWidth: 1, borderColor: color.line },
   body: { flex: 1, gap: 5 },

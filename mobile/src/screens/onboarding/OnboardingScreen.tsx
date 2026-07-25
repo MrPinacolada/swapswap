@@ -1,21 +1,65 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AnimatedNumber } from '../../components/points/AnimatedNumber';
 import { Button } from '../../components/ui/Button';
-import { pointsLabel } from '../../lib/format';
-import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import type { RootStackParamList } from '../../navigation/types';
 import { useOnboarding } from '../../store/onboarding';
-import { usePoints } from '../../store/points';
 import { color, font, radius, space } from '../../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Onboarding'>;
 
-/** The signup bonus (D-01, ×3 scale). Used as the teaser fallback before the live balance loads;
- * right after the first verification the real balance equals exactly this. */
-const SIGNUP_BONUS = 9;
+/** Owner-supplied copy (2026-07-25). The wallet card mirrors the landing PointsSection: an
+ * ILLUSTRATIVE ledger (give ⇄ take), not the viewer's real balance — the example rows make that
+ * self-evident, and «30 дарим на старте» states the real signup bonus (D-01, alpha=30). */
+const LEDGER = [
+  { label: 'Бонус за старт', amount: 30, kind: 'give' as const },
+  { label: 'Отдала пальто', amount: 15, kind: 'give' as const },
+  { label: 'Взяла кофту', amount: -7, kind: 'take' as const },
+];
+const BALANCE = LEDGER.reduce((s, r) => s + r.amount, 0); // 38
+
+const RULES = [
+  'Отдала вещь — получила баллы',
+  'Взяла вещь — списались баллы',
+  'Начисление и списание происходят по факту встречи и передачи',
+];
+
+/** The landing's «твой баланс» wallet — a slice of the app's balance screen that shows the
+ * give ⇄ take mechanic with round example numbers. */
+function WalletCard() {
+  return (
+    <View style={styles.wallet}>
+      <View style={styles.walletHead}>
+        <Text style={styles.walletBrand}>SWAP</Text>
+        <View style={styles.walletChip}>
+          <Text style={styles.walletChipText}>твой баланс</Text>
+        </View>
+      </View>
+      <View style={styles.walletBalance}>
+        <AnimatedNumber value={BALANCE} style={styles.walletNum} />
+        <Text style={styles.walletUnit}>баллов{'\n'}активности</Text>
+      </View>
+      <View style={styles.ledger}>
+        {LEDGER.map((l) => (
+          <View key={l.label} style={styles.lrow}>
+            <Text style={styles.lLabel}>{l.label}</Text>
+            <View style={[styles.amt, l.kind === 'give' ? styles.amtGive : styles.amtTake]}>
+              <Text style={[styles.amtText, l.kind === 'give' ? styles.amtTextGive : styles.amtTextTake]}>
+                {l.amount > 0 ? `+${l.amount}` : l.amount}
+              </Text>
+            </View>
+          </View>
+        ))}
+      </View>
+      <Text style={styles.walletFoot}>
+        <Text style={styles.walletFootBold}>30</Text> дарим на старте, первую вещь берёшь сразу
+      </Text>
+    </View>
+  );
+}
 
 /** One step of the «как забрать» flow. Colored sign teaches the system: розовый = действие к вещи. */
 function Step({ index, title }: { index: number; title: string }) {
@@ -40,24 +84,15 @@ function ProgressDots({ page }: { page: 0 | 1 }) {
 }
 
 /**
- * Post-auth interstitial (shown once per install, after CodeScreen + SIGNUP_BONUS, before Tabs).
- * Two screens: the points loop (taker → giver) with a balance teaser, then how to take a thing.
- * The OS back gesture is disabled at the navigator (gestureEnabled: false) so it can't return to
- * the auth flow. The footer line (D-14) is mandatory on any points surface (ст. 572 ГК / ToS).
+ * Post-auth interstitial (shown once per install, after CodeScreen + the signup bonus, before Tabs).
+ * Slide 1: the points economy (give ⇄ take) with the landing's wallet ledger. Slide 2: how to take
+ * a thing. The OS back gesture is disabled at the navigator (gestureEnabled: false) so it can't
+ * return to the auth flow.
  */
 export function OnboardingScreen({ navigation }: Props) {
   const insets = useSafeAreaInsets();
   const [page, setPage] = useState<0 | 1>(0);
   const markSeen = useOnboarding((s) => s.markSeen);
-  // Live balance if the points store is already warm; otherwise the known signup bonus.
-  const available = usePoints((s) => s.available);
-  const refreshPoints = usePoints((s) => s.refresh);
-  const teaser = available ?? SIGNUP_BONUS;
-
-  // Pull the real balance once so the teaser shows the user's actual «9», not just the constant.
-  useEffect(() => {
-    void refreshPoints();
-  }, [refreshPoints]);
 
   const finish = () => {
     markSeen(); // RootNavigator drops the Onboarding screen and lands on the Tabs
@@ -74,43 +109,40 @@ export function OnboardingScreen({ navigation }: Props) {
         </Pressable>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.body}
-        showsVerticalScrollIndicator={false}
-      >
+      <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
         {page === 0 ? (
           <>
-            <Text style={styles.heading}>Отдай, чтобы брать</Text>
-            <Text style={styles.lead}>
-              Когда ты отдашь вещь и встретишься с получателем, баллы начислятся. Их тратишь, чтобы
-              забирать чужие вещи.
-            </Text>
+            <Text style={styles.heading}>Отдай, что не носишь{'\n'}Забери, что понравится</Text>
+            <Text style={styles.lead}>Обмен одеждой за баллы, а не за деньги.</Text>
 
-            {/* Drenched «Баллы» block — the system figure. Big Unbounded number, on-deep text. */}
-            <View style={styles.teaser}>
-              <Text style={styles.teaserLabel}>Уже у тебя</Text>
-              <Text style={styles.teaserNum}>{teaser}</Text>
-              <Text style={styles.teaserUnit}>{pointsLabel(teaser).replace(`${teaser} `, '')}</Text>
-              <Text style={styles.teaserHint}>Стартовый бонус за то, что ты с нами.</Text>
+            <WalletCard />
+
+            <View style={styles.rules}>
+              {RULES.map((r) => (
+                <Text key={r} style={styles.ruleLine}>
+                  {r}
+                </Text>
+              ))}
             </View>
 
-            <Text style={styles.footer}>Баллы активности — это твой показатель активности, а не деньги.</Text>
+            {/* D-14: mandatory non-monetary framing (ст. 572 ГК / ToS) — owner's wording. */}
+            <Text style={styles.footer}>
+              Баллы нельзя купить, продать или перевести — это счёт активности, не валюта и не кошелёк.
+            </Text>
           </>
         ) : (
           <>
             <Text style={styles.heading}>Как забрать вещь</Text>
             <Text style={styles.lead}>
-              Понравилась вещь, добавь в избранное и нажми «Хочу забрать». Хозяйка выберет получателя,
-              а дальше вы встретитесь рядом.
+              Когда понравилась одежда из ленты: свайпни её вправо, добавь в избранное и нажми
+              «Хочу забрать». Хозяйка подтвердит, что отдаёт вещь тебе, и вы договоритесь о встрече.
             </Text>
 
             <View style={styles.steps}>
               <Step index={1} title="Добавь в избранное" />
               <Step index={2} title="Нажми «Хочу забрать»" />
-              <Step index={3} title="Встреться рядом" />
+              <Step index={3} title="Договорись о встрече" />
             </View>
-
-            <Text style={styles.footer}>{POINTS_NOT_MONEY}</Text>
           </>
         )}
       </ScrollView>
@@ -142,23 +174,75 @@ const styles = StyleSheet.create({
   skip: { minHeight: 44, justifyContent: 'center', paddingLeft: 12 },
   skipText: { fontFamily: font.medium, fontSize: 15, color: color.muted },
 
-  body: { paddingHorizontal: space.gutter, paddingTop: space.xl, gap: 16 },
-  heading: { fontFamily: font.display, fontSize: 30, lineHeight: 34, letterSpacing: -1, color: color.ink },
-  lead: { fontFamily: font.regular, fontSize: 16, lineHeight: 24, color: color.muted, maxWidth: 340 },
+  body: { paddingHorizontal: space.gutter, paddingTop: space.lg, paddingBottom: space.xl, gap: 16 },
+  heading: { fontFamily: font.display, fontSize: 28, lineHeight: 33, letterSpacing: -0.8, color: color.ink },
+  lead: { fontFamily: font.regular, fontSize: 16, lineHeight: 24, color: color.muted, maxWidth: 360 },
 
-  teaser: {
-    backgroundColor: color.primaryDeep,
+  // ── Wallet card (mirrors landing PointsSection) ──
+  wallet: {
+    backgroundColor: color.surface,
     borderRadius: radius.block,
-    paddingVertical: 28,
-    paddingHorizontal: 24,
-    marginTop: 8,
-    alignItems: 'flex-start',
+    borderWidth: 1,
+    borderColor: color.line,
+    padding: 22,
+    marginTop: 2,
   },
-  teaserLabel: { fontFamily: font.semibold, fontSize: 13, color: color.onDeepMuted, letterSpacing: 0.3 },
-  teaserNum: { fontFamily: font.display, fontSize: 64, lineHeight: 68, letterSpacing: -2, color: color.onDeep, marginTop: 4 },
-  teaserUnit: { fontFamily: font.semibold, fontSize: 18, color: color.onDeepAccent, marginTop: -4 },
-  teaserHint: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.onDeepMuted, marginTop: 10 },
+  walletHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  walletBrand: { fontFamily: font.display, fontSize: 18, letterSpacing: -0.5, color: color.primaryDeep },
+  walletChip: {
+    backgroundColor: color.surfaceSunk,
+    borderRadius: radius.pill,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+  },
+  walletChipText: { fontFamily: font.semibold, fontSize: 12, color: color.muted },
+  walletBalance: { flexDirection: 'row', alignItems: 'baseline', gap: 10, marginTop: 14 },
+  walletNum: { fontFamily: font.display, fontSize: 60, lineHeight: 60, letterSpacing: -2, color: color.primaryDeep },
+  walletUnit: { fontFamily: font.semibold, fontSize: 13, lineHeight: 16, color: color.muted },
+  ledger: { marginTop: 16, gap: 0 },
+  lrow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 11,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: color.line,
+  },
+  lLabel: { fontFamily: font.medium, fontSize: 15, color: color.ink },
+  amt: { borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 11 },
+  amtGive: { backgroundColor: color.giveTint },
+  amtTake: { backgroundColor: color.accentTint },
+  amtText: { fontFamily: font.bold, fontSize: 14 },
+  amtTextGive: { color: color.giveDeep },
+  amtTextTake: { color: color.accentDeep },
+  walletFoot: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted, marginTop: 16 },
+  walletFootBold: { fontFamily: font.bold, color: color.accentDeep },
 
+  // ── Rule lines (compact recap under the wallet) ──
+  rules: { marginTop: 2 },
+  ruleLine: {
+    fontFamily: font.medium,
+    fontSize: 14,
+    lineHeight: 20,
+    color: color.ink,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: color.line,
+  },
+
+  footer: {
+    fontFamily: font.medium,
+    fontSize: 13,
+    lineHeight: 19,
+    color: color.muted,
+    marginTop: 8,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: color.line,
+  },
+
+  // ── Slide 2 steps ──
   steps: { gap: 14, marginTop: 4 },
   step: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   stepNum: {
@@ -171,17 +255,6 @@ const styles = StyleSheet.create({
   },
   stepNumText: { fontFamily: font.bold, fontSize: 18, color: color.accentDeep },
   stepText: { flex: 1, fontFamily: font.semibold, fontSize: 16, color: color.ink },
-
-  footer: {
-    fontFamily: font.medium,
-    fontSize: 13,
-    lineHeight: 19,
-    color: color.muted,
-    marginTop: 8,
-    paddingTop: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: color.line,
-  },
 
   cta: { paddingHorizontal: space.gutter, paddingTop: space.sm, backgroundColor: color.bg },
 });

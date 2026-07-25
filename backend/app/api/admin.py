@@ -17,7 +17,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.security import create_admin_access_token, decode_access_payload
-from app.models.enums import DealStatus, PostDisputeOutcome
+from app.models.enums import DealStatus, FeedbackKind, FeedbackStatus, PostDisputeOutcome
 from app.models.user import User
 from app.schemas.admin import (
     AdminDealDetail,
@@ -30,13 +30,20 @@ from app.schemas.admin import (
     UserReportResolveIn,
 )
 from app.schemas.deal import ChatMessageRead, DealRead
+from app.schemas.feedback import AdminFeedbackItem, FeedbackStatusIn
 from app.schemas.item import (
     ItemModerationActionResult,
     ManualApproveIn,
     ManualRejectIn,
     ModerationQueueItem,
 )
-from app.services import admin_service, deal_service, moderation_service, user_block_service
+from app.services import (
+    admin_service,
+    deal_service,
+    feedback_service,
+    moderation_service,
+    user_block_service,
+)
 from app.services.admin_service import AdminDealRow
 from app.services.deal_service import DealActionView, DisputeOutcome
 from app.services.storage import StorageProvider
@@ -329,4 +336,49 @@ async def resolve_user_report(
     await user_block_service.resolve_report(
         sm, report_id=report_id, moderator_id=mod.id, resolution=body.resolution
     )
+    return Response(status_code=204)
+
+
+# ---- Feedback «Написать нам» (D-72): CRM triage queue ----------------------------------------
+
+
+@router.get("/feedback", response_model=list[AdminFeedbackItem])
+async def list_feedback(
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    status: FeedbackStatus | None = None,
+    kind: FeedbackKind | None = None,
+    page: int = 1,
+    limit: int = 20,
+) -> list[AdminFeedbackItem]:
+    """The feedback queue. No `status` → the OPEN queue (NEW+SEEN), mirroring /admin/user-reports'
+    default-open behaviour; a `status`/`kind` filters. Same page/limit clamp; newest-first."""
+    limit = min(max(limit, 1), 50)
+    offset = max(page - 1, 0) * limit
+    rows = await feedback_service.list_feedback(
+        sm, status=status, kind=kind, limit=limit, offset=offset
+    )
+    return [
+        AdminFeedbackItem(
+            id=r.id,
+            user_id=r.user_id,
+            user_name=r.user_name,
+            kind=r.kind,
+            text=r.text,
+            app_version=r.app_version,
+            platform=r.platform,
+            status=r.status,
+            created_at=r.created_at,
+            resolved_at=r.resolved_at,
+        )
+        for r in rows
+    ]
+
+
+@router.post("/feedback/{feedback_id}/status", status_code=204, response_class=Response)
+async def set_feedback_status(
+    feedback_id: int, body: FeedbackStatusIn, _mod: ModeratorUser, sm: SessionmakerDep
+) -> Response:
+    """Move a feedback row forward (NEW → SEEN → DONE). A non-forward move → 409 (forward-only)."""
+    await feedback_service.set_status(sm, feedback_id=feedback_id, status=body.status)
     return Response(status_code=204)

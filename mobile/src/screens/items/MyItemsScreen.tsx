@@ -252,7 +252,7 @@ export function MyItemsScreen() {
   );
 
   return (
-    <Screen title="Мои вещи" onBack={() => nav.goBack()}>
+    <Screen title="Моя одежда" onBack={() => nav.goBack()}>
       {items === null ? (
         <View style={styles.list}>
           <MyItemSkeleton />

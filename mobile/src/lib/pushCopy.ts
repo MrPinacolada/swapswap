@@ -63,7 +63,7 @@ const MODERATION: Record<ModerationOutcome, PushCopy> = {
   },
   rejected: {
     title: 'Вещь не прошла проверку',
-    body: 'Загляни в «Мои вещи» — там написано, что поправить.',
+    body: 'Загляни в «Моя одежда» — там написано, что поправить.',
   },
   needs_review: {
     title: 'Вещь на ручной проверке',

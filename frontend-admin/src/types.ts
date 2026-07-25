@@ -135,6 +135,25 @@ export interface AdminUserReportItem {
   resolution: UserReportResolution | null
 }
 
+// ── D-72: обратная связь «Написать нам» (зеркало backend/app/schemas/feedback.py) ───────────
+
+export type FeedbackKind = 'BUG' | 'WISH' | 'OTHER'
+export type FeedbackPlatform = 'IOS' | 'ANDROID'
+export type FeedbackStatus = 'NEW' | 'SEEN' | 'DONE'
+
+export interface AdminFeedbackItem {
+  id: number
+  user_id: number
+  user_name: string | null
+  kind: FeedbackKind
+  text: string
+  app_version: string | null
+  platform: FeedbackPlatform | null
+  status: FeedbackStatus
+  created_at: string
+  resolved_at: string | null
+}
+
 // ── D-60: раздел «Аналитика» (зеркало backend/app/schemas/admin_analytics.py) ──────────────
 
 export interface AnalyticsDayCount {
