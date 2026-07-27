@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 
 import { refreshTokens } from '../api/auth';
+import { getMe } from '../api/users';
 import {
   ApiClientError,
   setAccessToken,
@@ -125,6 +126,16 @@ setRefreshHandler(() => {
   return inflight;
 });
 
+// B-08 fix (owner-баг 2026-07-27, consent-bypass): revive-путь несёт только токены (RefreshOut —
+// «login-only facts»), consent_required терялся → после перезапуска гейт согласия пропадал и
+// непринявший условия юзер попадал в приложение. Истина у сервера — досинхрон с /users/me.
+// Сеть упала → молчим (не блокируем вход); гейт догонит при следующем успешном синке.
+function syncConsentFromServer(): void {
+  void getMe()
+    .then((me) => useAuth.setState({ consentRequired: me.consent_required }))
+    .catch(() => undefined);
+}
+
 // Cold-start session restore (B-07): not a dev build → if a refresh token is stored, revive the
 // session so a returning user lands straight in the app instead of the phone screen.
 if (!devToken) {
@@ -144,6 +155,7 @@ if (!devToken) {
         signedIn: true,
         hydrated: true,
       });
+      syncConsentFromServer(); // B-08 fix: гейт согласия обязан пережить перезапуск
     } catch (e) {
       if (isSessionDead(e)) {
         await clearRefresh();
@@ -154,6 +166,7 @@ if (!devToken) {
       // access; первый же 401 поднимет refresh, когда сеть вернётся. Раньше тут стирался
       // refresh-токен и юзера выкидывало на логин навсегда (owner-баг 2026-07-19).
       useAuth.setState({ refreshToken: rt, signedIn: true, hydrated: true });
+      syncConsentFromServer(); // сейчас, скорее всего, упадёт (сети нет) — не страшно, см. хелпер
     }
   })();
 }
