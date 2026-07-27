@@ -31,3 +31,14 @@ export function verify(body: VerifyIn): Promise<TokenOut> {
 export function reactivate(body: ReactivateIn): Promise<TokenOut> {
   return api<TokenOut>('/auth/reactivate', { method: 'POST', body: JSON.stringify(body) });
 }
+
+/** D-73: Telegram-фолбэк — одноразовый deep-link на бота, который сверит контакт и пришлёт
+ * ТЕКУЩИЙ код. Требует живой code-сессии (сначала requestCode). Зеркалит TgTicketOut бэка. */
+export interface TgTicketOut {
+  deep_link: string;
+  expires_in: number;
+}
+
+export function telegramTicket(body: { phone: string }): Promise<TgTicketOut> {
+  return api<TgTicketOut>('/auth/telegram-ticket', { method: 'POST', body: JSON.stringify(body) });
+}

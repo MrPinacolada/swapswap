@@ -1,8 +1,8 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { reactivate, requestCode, verify } from '../../api/auth';
+import { reactivate, requestCode, telegramTicket, verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
@@ -30,6 +30,7 @@ export function CodeScreen({ route }: Props) {
   // B-42: cooldown (seconds) until «отправить код снова» unlocks; seeded from the server's resend_in.
   const [seconds, setSeconds] = useState(resendIn ?? 60);
   const [resending, setResending] = useState(false);
+  const [tgBusy, setTgBusy] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => setSeconds((s) => (s <= 1 ? 0 : s - 1)), 1000);
@@ -71,6 +72,35 @@ export function CodeScreen({ route }: Props) {
     } finally {
       setBusy(false);
     }
+  };
+
+  // D-73: TG-фолбэк. Шаг согласия ДО deep-link обязателен (legal-гейт: трансграничка, pre-auth —
+  // экран согласий ещё недоступен); Alert с явной кнопкой = conclusive action. Код бот пришлёт
+  // только после сверки контакта, вводится здесь вручную (149-ФЗ: без авто-логина).
+  const requestTgCode = async () => {
+    setTgBusy(true);
+    setError(null);
+    try {
+      const r = await telegramTicket({ phone });
+      await Linking.openURL(r.deep_link);
+    } catch (e) {
+      setError(
+        e instanceof ApiClientError ? e.message : 'Не получилось открыть Telegram. Попробуй ещё раз.',
+      );
+    } finally {
+      setTgBusy(false);
+    }
+  };
+
+  const askTgConsent = () => {
+    Alert.alert(
+      'Код в Telegram',
+      'Откроем чат с ботом @swap_app_bot — он попросит поделиться номером, сверит его и пришлёт код.\n\nTelegram — зарубежный сервис: продолжая, ты соглашаешься на передачу номера для сверки (подробнее — в Политике конфиденциальности).',
+      [
+        { text: 'Отмена', style: 'cancel' },
+        { text: 'Открыть Telegram', onPress: () => void requestTgCode() },
+      ],
+    );
   };
 
   // B-42: re-request the code once the cooldown elapses. The old code is invalidated server-side, so
@@ -138,6 +168,21 @@ export function CodeScreen({ route }: Props) {
                 : 'Отправить код снова'}
           </Text>
         </Pressable>
+        {/* D-73: фолбэк, когда звонок/СМС не доходят (Sigma «Неудачно» у части операторов).
+            Показываем через ~30с — юзер уже понял, что звонка нет. Только для боевых каналов. */}
+        {(voice || flashcall) && seconds <= 30 ? (
+          <Pressable
+            onPress={askTgConsent}
+            disabled={tgBusy}
+            hitSlop={8}
+            accessibilityRole="button"
+            style={styles.tgRow}
+          >
+            <Text style={styles.tgText}>
+              {tgBusy ? 'Открываем…' : 'Не дошёл звонок? Получить код в Telegram'}
+            </Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
     </Screen>
   );
@@ -163,6 +208,8 @@ const styles = StyleSheet.create({
   },
   error: { color: color.accentDeep, fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
   resendRow: { alignSelf: 'center', paddingVertical: 4, marginTop: 2 },
+  tgRow: { alignSelf: 'center', paddingVertical: 6, marginTop: 4, minHeight: 44, justifyContent: 'center' },
+  tgText: { fontSize: 14, fontFamily: font.semibold, color: color.primaryDeep },
   resendWait: { fontSize: 14, fontFamily: font.medium, color: color.muted },
   resendActive: { fontSize: 14, fontFamily: font.semibold, color: color.primaryDeep },
 });

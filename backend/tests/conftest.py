@@ -101,6 +101,7 @@ def _clear_rate_limits() -> None:
         "user-report:*",  # D-63: user-report daily quota + 24h per-pair dedup
         "vision:*",  # D-67: per-user daily auto-detect quota
         "feedback:*",  # D-72: per-user daily feedback quota (ids collide across per-test schemas)
+        "tg:*",  # D-73: TG-фолбэк — тикеты/cooldown/дедуп апдейтов (телефоны совпадают в тестах)
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

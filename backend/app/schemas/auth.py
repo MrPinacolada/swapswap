@@ -78,3 +78,19 @@ class RefreshOut(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"  # noqa: S105 — OAuth token_type label, not a secret
+
+
+class TgTicketIn(BaseModel):
+    # D-73: телефон, для которого уже запрошен код (живая code-сессия — проверяет сервис).
+    phone: str
+
+    @field_validator("phone")
+    @classmethod
+    def _normalize(cls, v: str) -> str:
+        return normalize_phone(v)
+
+
+class TgTicketOut(BaseModel):
+    # Только deep-link: ни кода, ни сырого тикета сверх того, что уже в ссылке (BA FR-4).
+    deep_link: str
+    expires_in: int

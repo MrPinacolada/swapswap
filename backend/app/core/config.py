@@ -64,6 +64,16 @@ class Settings(BaseSettings):
     sms_resend_cooldown_sec: int = 60
     sms_lockout_sec: int = 1800  # 30-min lockout after max failed verify attempts
 
+    # D-73: Telegram-фолбэк доставки кода входа (Sigma voice «Неудачно» у части операторов).
+    # Бот сверяет контакт (request_contact) с номером тикета — иначе бот был бы оракулом
+    # перехвата чужих кодов. Флаг выкл или пустые креды → 503 tg_disabled (kill-switch).
+    # Имена полей — по D-65 (telegram-bot.md), чтобы будущий бот-уведомлений их переиспользовал.
+    telegram_code_fallback_enabled: bool = False
+    tg_bot_token: str = ""  # SECRET (BotFather)
+    tg_bot_username: str = ""  # без @, для deep-link t.me/<username>
+    tg_webhook_path_secret: str = ""  # SECRET — сегмент пути вебхука
+    tg_webhook_header_secret: str = ""  # SECRET — X-Telegram-Bot-Api-Secret-Token
+
     # 152-ФЗ consent version captured at first verification (D-28). A MAJOR bump (leading
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.
     consent_version: str = "1.0"

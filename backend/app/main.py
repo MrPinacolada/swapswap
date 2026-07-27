@@ -30,6 +30,7 @@ from app.api import legal as legal_api
 from app.api import points as points_api
 from app.api import push as push_api
 from app.api import swipes as swipes_api
+from app.api import tg as tg_api
 from app.api import tryon as tryon_api
 from app.api import users as users_api
 from app.api import vision as vision_api
@@ -106,4 +107,5 @@ app.include_router(geo_api.router)
 app.include_router(legal_api.router)
 app.include_router(push_api.router)
 app.include_router(client_logs_api.router)
+app.include_router(tg_api.router)  # D-73: Telegram-фолбэк кода входа
 app.include_router(ws_api.router)
