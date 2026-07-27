@@ -39,6 +39,22 @@ OTA-обновление прилетает на **канал** (сейчас `p
 - **Включение/выключение фичи, если флаг — это JS-константа или ответ бэка.** (Пример: если бы `WARDROBE` читался из ответа API — переключался бы по OTA. Но сейчас он через `EXPO_PUBLIC_*` — см. подводный камень ниже.)
 - **Багфиксы** без нативной части — подавляющее большинство.
 
+### 🔴 ОБЯЗАТЕЛЬНАЯ процедура публикации OTA (инцидент 2026-07-27)
+
+`eas update` инлайнит `EXPO_PUBLIC_*` из окружения В МОМЕНТ ЭКСПОРТА. `mobile/.env` содержит **dev-значения** (localhost, dev-токен) — просто убрать его в сторону НЕЛЬЗЯ: тогда переменные станут undefined и в бандл впекутся фолбэки (`localhost:8000` → приложение у юзеров перестаёт ходить в API). Правильно — убрать `.env` **И** экспортировать прод-набор в шелле (shell-экспорт всегда побеждает .env):
+
+```bash
+cd mobile && mv .env /tmp/env_backup
+export EXPO_PUBLIC_API_URL="https://api.swapswap.ru" \
+       EXPO_PUBLIC_MEDIA_ORIGIN="https://uploads.swapswap.ru" \
+       EXPO_PUBLIC_YANDEX_MAPKIT_KEY="fd5721f9-2a4c-4319-97e1-22b95fe6a59a" \
+       EXPO_PUBLIC_WARDROBE_ENABLED="1"
+CI=1 eas update --branch production -m "..."
+mv /tmp/env_backup .env
+```
+
+**Верификация бандла:** `strings`/байтовый grep по hermes `.hbc` НЕ работает (упаковка строк). Проверять так: `expo export --no-bytecode` с теми же экспортами → grep по плоскому `.js` (`api.swapswap.ru` есть, `process.env.EXPO_PUBLIC_API_URL` нет), либо grep по `dist/**/*.hbc.map` на предмет нового кода.
+
 ### ⚠️ Подводный камень: `EXPO_PUBLIC_*` переменные
 Значения `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_WARDROBE_ENABLED`, `EXPO_PUBLIC_YANDEX_MAPKIT_KEY` и т.п. **впекаются в бандл заново на момент `eas update`** — из того окружения, что есть при экспорте. Поэтому технически они меняются по OTA, но:
 1. Это **опасно**: если в `mobile/.env` лежит `EXPO_PUBLIC_DEV_TOKEN` или другой dev-секрет — он утечёт в прод-бандл (такое уже ловили). **Перед `eas update` окружение = чистый прод-набор; dev-секреты из .env убрать.**
