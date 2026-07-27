@@ -73,6 +73,9 @@ export function RootNavigator() {
           <Stack.Screen name="LookComposer" component={LookComposerScreen} />
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}
           <Stack.Screen name="EventDetail" component={EventDetailScreen} />
+          {/* G1.2-фикс: LegalDoc обязан жить и в залогиненной ветке — ссылки с ConsentGate
+              (и из профиля) иначе navigate'ят в незарегистрированный маршрут = «тапы в никуда». */}
+          <Stack.Screen name="LegalDoc" component={LegalDocScreen} />
         </>
       ) : (
         // Phone → Code → Tabs. Consent moved post-login (B-08). LegalDoc stays public (no auth).
