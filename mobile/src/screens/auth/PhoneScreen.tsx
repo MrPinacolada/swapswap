@@ -1,8 +1,9 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { requestCode } from '../../api/auth';
+import { LegalLink } from '../../components/consent/LegalLink';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { SwapLogo } from '../../components/ui/SwapLogo';
@@ -63,11 +64,14 @@ export function PhoneScreen({ navigation }: Props) {
 
   return (
     <Screen>
-      {/* iOS не ужимает экран под клавиатуру сам (Android — adjustResize): без padding-обёртки
-          цифровая панель накрывает кнопку на центрированном лейауте. */}
-      <KeyboardAvoidingView
-        style={styles.body}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      {/* G4 (App Review, iPad-компат/короткое окно): контент обязан скроллиться, когда клавиатура
+          ужимает вьюпорт — фиксированный centered-лейаут резал кнопку без возможности доскроллить.
+          automaticallyAdjustKeyboardInsets поднимает контент над клавиатурой (iOS; Android — adjustResize). */}
+      <ScrollView
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+        showsVerticalScrollIndicator={false}
       >
         <View style={styles.logo}>
           <SwapLogo />
@@ -84,14 +88,31 @@ export function PhoneScreen({ navigation }: Props) {
         />
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <Button label="Получить код" onPress={submit} loading={busy} disabled={!valid} />
-      </KeyboardAvoidingView>
+        {/* Guideline 1.2: условия принимаются до входа; LegalDoc публичен (без авторизации). */}
+        <View style={styles.terms}>
+          <Text style={styles.termsText}>Продолжая, ты принимаешь</Text>
+          <LegalLink slug="tos" label="Пользовательское соглашение" />
+          <Text style={styles.termsText}>и</Text>
+          <LegalLink slug="community-rules" label="Правила сообщества" />
+        </View>
+      </ScrollView>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  body: { flex: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
+  body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
   logo: { alignItems: 'center', marginBottom: 12 },
+  terms: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    alignItems: 'baseline',
+    columnGap: 4,
+    rowGap: 2,
+    marginTop: 4,
+  },
+  termsText: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
   h1: { fontSize: 26, fontFamily: font.bold, color: color.ink },
   sub: { fontSize: 15, fontFamily: font.regular, color: color.muted, marginBottom: 8 },
   input: {

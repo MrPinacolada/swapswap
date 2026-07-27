@@ -1,15 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import {
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { reactivate, requestCode, verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
@@ -102,10 +93,13 @@ export function CodeScreen({ route }: Props) {
 
   return (
     <Screen>
-      {/* iOS: без padding-обёртки number-pad накрывает «Войти» (Android ужимается сам). */}
-      <KeyboardAvoidingView
-        style={styles.body}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      {/* G4 (App Review, iPad-компат/Display Zoom): скролл вместо фиксированного centered-лейаута —
+          иначе number-pad режет «Войти» без возможности доскроллить. */}
+      <ScrollView
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+        showsVerticalScrollIndicator={false}
       >
         <View style={styles.logo}>
           <SwapLogo />
@@ -144,13 +138,13 @@ export function CodeScreen({ route }: Props) {
                 : 'Отправить код снова'}
           </Text>
         </Pressable>
-      </KeyboardAvoidingView>
+      </ScrollView>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  body: { flex: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
+  body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
   logo: { alignItems: 'center', marginBottom: 12 },
   h1: { fontSize: 26, fontFamily: font.bold, color: color.ink },
   sub: { fontSize: 15, fontFamily: font.regular, color: color.muted },
