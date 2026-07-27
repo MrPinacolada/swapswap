@@ -14,6 +14,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
+import { AppToast } from './src/components/ui/AppToast';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { installTelemetry, trackScreen } from './src/lib/telemetry';
@@ -86,6 +87,9 @@ export default function App() {
               {/* D-49: first-time offline-swap announcement overlay — separate from the ceremony host
                   (ux-gate), same sibling mount so its <Modal> floats above the tabs. */}
               <EventAnnouncementHost />
+              {/* Toast-хост — сосед НАВИГАТОРА, не табов: тосты с рут-стековых экранов
+                  (PublicProfile «Жалоба отправлена», DealChat…) раньше рисовались ПОД ними. */}
+              <AppToast />
               <StatusBar style="dark" />
             </NavigationContainer>
           </BottomSheetModalProvider>

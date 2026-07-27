@@ -27,9 +27,9 @@ function Check() {
 
 /**
  * One consent row: a real checkbox affordance (drawn check, not emoji), a ≥44px touch target,
- * label + sublabel + inline legal-doc links. Pressing the row text toggles the box; the links
- * inside `links` intercept their own taps (they navigate instead). Unchecked by default —
- * the gate is explicit opt-in per 152-ФЗ.
+ * label + sublabel + inline legal-doc links. Unchecked by default — explicit opt-in per 152-ФЗ.
+ * Owner-баг 2026-07-27: links живут ВНЕ тогл-Pressable — вложенный Pressable-в-Pressable на
+ * ссылках глотал тапы («не тыкаются»), сам ряд при этом тоглился нормально.
  */
 export function ConsentCheckbox({ checked, onToggle, label, sublabel, links, optional }: Props) {
   const toggle = () => {
@@ -38,29 +38,36 @@ export function ConsentCheckbox({ checked, onToggle, label, sublabel, links, opt
   };
 
   return (
-    <Pressable
-      onPress={toggle}
-      style={styles.row}
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked }}
-      accessibilityLabel={label}
-      accessibilityHint={sublabel}
-    >
-      <View style={[styles.box, checked ? styles.boxChecked : null]}>{checked ? <Check /> : null}</View>
-      <View style={styles.text}>
-        <View style={styles.labelRow}>
-          <Text style={styles.label}>{label}</Text>
-          {optional ? <Text style={styles.optional}>по желанию</Text> : null}
+    <View style={styles.row}>
+      <Pressable
+        onPress={toggle}
+        style={styles.pressArea}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked }}
+        accessibilityLabel={label}
+        accessibilityHint={sublabel}
+      >
+        <View style={[styles.box, checked ? styles.boxChecked : null]}>
+          {checked ? <Check /> : null}
         </View>
-        {sublabel ? <Text style={styles.sublabel}>{sublabel}</Text> : null}
-        {links ? <View style={styles.links}>{links}</View> : null}
-      </View>
-    </Pressable>
+        <View style={styles.text}>
+          <View style={styles.labelRow}>
+            <Text style={styles.label}>{label}</Text>
+            {optional ? <Text style={styles.optional}>по желанию</Text> : null}
+          </View>
+          {sublabel ? <Text style={styles.sublabel}>{sublabel}</Text> : null}
+        </View>
+      </Pressable>
+      {links ? <View style={[styles.links, styles.linksIndent]}>{links}</View> : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', gap: 14, alignItems: 'flex-start', minHeight: 44, paddingVertical: 4 },
+  row: { paddingVertical: 4 },
+  pressArea: { flexDirection: 'row', gap: 14, alignItems: 'flex-start', minHeight: 44 },
+  // Выравнивание ссылок под текстовой колонкой: ширина чекбокса 26 + gap 14.
+  linksIndent: { marginLeft: 40 },
   box: {
     width: 26,
     height: 26,

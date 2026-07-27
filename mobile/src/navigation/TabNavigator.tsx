@@ -5,7 +5,6 @@ import { Easing, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AppToast } from '../components/ui/AppToast';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
 import { FeedScreen } from '../screens/feed/FeedScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
@@ -117,7 +116,6 @@ export function TabNavigator() {
           }}
         />
       </Tab.Navigator>
-      <AppToast />
     </View>
   );
 }
