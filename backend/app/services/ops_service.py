@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from datetime import datetime
 
@@ -31,9 +32,10 @@ _PROBE_TIMEOUT = 5.0
 _CACHE_KEY = "ops:healthdeep"
 _CACHE_TTL_SEC = 20
 
-# Compose-сервисы, которые можно запросить у Loki (allowlist → в LogQL не утекает произвольный
-# ввод). `all` разворачивается в полный список.
-LOG_SERVICES = ("backend", "worker", "landing", "admin", "postgres", "valkey")
+# Имя сервиса для фильтра: под Coolify имена контейнеров произвольные (coolify.name), поэтому
+# вместо fixed-allowlist — строгая валидация символов (инъекция в LogQL невозможна: ввод идёт
+# в exact-match строку без метасимволов). `all` = все стримы.
+_SERVICE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 
 _DUMP_PAGE_LIMIT = 5000  # серверный максимум Loki на страницу
 _DUMP_MAX_LINES = 100_000  # жёсткий кап дампа — дальше пусть сужают период
@@ -151,8 +153,7 @@ async def dump_logs(
     s: Settings, service: str, frm: datetime, to: datetime
 ) -> AsyncIterator[str]:
     """Построчный дамп `<iso> [service] line` за период, страницами, до _DUMP_MAX_LINES."""
-    services = LOG_SERVICES if service == "all" else (service,)
-    query = '{service=~"' + "|".join(services) + '"}'
+    query = '{service=~".+"}' if service == "all" else '{service="' + service + '"}'
     start_ns = int(frm.timestamp() * 1_000_000_000)
     end_ns = int(to.timestamp() * 1_000_000_000)
     emitted = 0
@@ -175,10 +176,10 @@ async def dump_logs(
 def parse_dump_params(
     service: str, frm: str | None, to: str | None
 ) -> tuple[str, datetime, datetime]:
-    """Валидация параметров дампа (allowlist сервиса + ISO-время)."""
-    if service != "all" and service not in LOG_SERVICES:
+    """Валидация параметров дампа (строгий чарсет имени сервиса + ISO-время)."""
+    if service != "all" and not _SERVICE_RE.match(service):
         raise AppError(
-            "bad_service", f"service — один из: all, {', '.join(LOG_SERVICES)}", 400
+            "bad_service", "service — «all» или имя сервиса (латиница/цифры/-_., до 64)", 400
         )
     from datetime import UTC, timedelta
 

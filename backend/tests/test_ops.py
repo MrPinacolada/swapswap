@@ -71,7 +71,7 @@ async def test_logs_dump_bad_service_400(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
     mod = await _user(sm, "+79995551002", moderator=True)
-    r = await api.get("/admin/logs/dump", params={"service": "nope"}, headers=_auth(mod))
+    r = await api.get("/admin/logs/dump", params={"service": "nope!;{}"}, headers=_auth(mod))
     assert r.status_code == 400
 
 
@@ -85,7 +85,7 @@ async def test_logs_dump_streams_file(
         return None
 
     async def page(s: object, query: str, start_ns: int, end_ns: int) -> list[tuple[int, str, str]]:
-        assert 'service=~"backend"' in query
+        assert query == '{service="backend"}'
         return [
             (1_700_000_000_000_000_000, "backend", "первая строка"),
             (1_700_000_001_000_000_000, "backend", "вторая строка"),
