@@ -31,6 +31,12 @@ import { LEGAL_DOC_LIST } from '../lib/legalDocs'
 
 <style scoped>
 .ft { background: var(--surface-sunk); border-top: 1px solid var(--line); padding-top: clamp(2.4rem, 5vw, 3.4rem); overflow: clip; }
+/* Owner-баг 2026-07-28: на ≤520px фикс-док «Забрать APK» (HomePage) перекрывал низ футера —
+   юридические ссылки и «Удаление аккаунта» были недосягаемы. Компенсация высоты дока;
+   на /legal-страницах (без дока) лишний нижний воздух безвреден. */
+@media (max-width: 520px) {
+  .ft { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+}
 .ft__top { display: flex; flex-wrap: wrap; gap: 1.2rem 2rem; justify-content: space-between; align-items: baseline; }
 .ft__nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.6rem; }
 .ft__link {
