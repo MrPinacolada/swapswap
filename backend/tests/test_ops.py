@@ -45,6 +45,28 @@ async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> N
 
 
 @pytest.mark.asyncio
+async def test_health_deep_answers_head(api: httpx.AsyncClient, http_probes_ok: None) -> None:
+    """UptimeRobot (бесплатный тариф) ходит HEAD'ом. FastAPI-роут `@get` его НЕ подхватывает и
+    отдаёт 405 — монитор висел в «Ongoing: 405». Регрессия сюда больше не пройдёт."""
+    r = await api.head("/health/deep")
+    assert r.status_code == 200, r.text
+    assert (await api.head("/health")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_health_deep_head_reports_degraded(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """У HEAD нет тела — статус-код обязан нести вердикт сам, иначе монитор не увидит аварию."""
+
+    async def fail(url: str) -> bool:
+        return False
+
+    monkeypatch.setattr(ops_service, "_http_ok", fail)
+    assert (await api.head("/health/deep")).status_code == 503
+
+
+@pytest.mark.asyncio
 async def test_health_deep_degraded_503(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

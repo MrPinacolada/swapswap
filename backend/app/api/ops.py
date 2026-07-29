@@ -14,7 +14,11 @@ router = APIRouter(tags=["meta"])
 _settings = get_settings()
 
 
-@router.get("/health/deep")
+# HEAD обязателен: аптайм-мониторы (UptimeRobot на бесплатном тарифе — по умолчанию) шлют HEAD,
+# а FastAPI-роут `@get` его НЕ подхватывает автоматически (в отличие от голого Starlette) и
+# отвечает 405 — монитор при этом вечно «Ongoing: 405 Method Not Allowed». Тело для HEAD сервер
+# отбросит сам, статус-код (200/503) — единственное, что монитору и нужно.
+@router.api_route("/health/deep", methods=["GET", "HEAD"])
 async def health_deep(
     redis: RedisDep, sm: SessionmakerDep, response: Response
 ) -> dict[str, object]:

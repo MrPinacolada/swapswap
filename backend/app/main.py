@@ -83,7 +83,9 @@ app.add_middleware(
 register_error_handlers(app)
 
 
-@app.get("/health", tags=["meta"])
+# GET+HEAD: платформенные пробы (Coolify/Docker) и аптайм-мониторы часто ходят HEAD'ом, а
+# FastAPI-роут `@get` отвечает на него 405 — см. комментарий в api/ops.py.
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["meta"])
 async def health() -> dict[str, str]:
     return {"status": "ok"}
 
