@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     tg_webhook_path_secret: str = ""  # SECRET — сегмент пути вебхука
     tg_webhook_header_secret: str = ""  # SECRET — X-Telegram-Bot-Api-Secret-Token
 
+    # D-74: мониторинг + логи. /health/deep дёргает UptimeRobot: бэк сам проверяет свои
+    # зависимости и соседние контейнеры (внутренние DNS-имена compose; можно заменить на
+    # публичные URL, если хочется проверять edge/TLS). loki_url — интернал, наружу не торчит.
+    health_landing_url: str = "http://landing:80"
+    health_admin_url: str = "http://admin:80"
+    loki_url: str = "http://loki:3100"
+
     # 152-ФЗ consent version captured at first verification (D-28). A MAJOR bump (leading
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.
     consent_version: str = "1.0"

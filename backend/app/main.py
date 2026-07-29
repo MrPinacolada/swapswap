@@ -27,6 +27,7 @@ from app.api import feedback as feedback_api
 from app.api import geo as geo_api
 from app.api import items as items_api
 from app.api import legal as legal_api
+from app.api import ops as ops_api
 from app.api import points as points_api
 from app.api import push as push_api
 from app.api import swipes as swipes_api
@@ -107,5 +108,6 @@ app.include_router(geo_api.router)
 app.include_router(legal_api.router)
 app.include_router(push_api.router)
 app.include_router(client_logs_api.router)
+app.include_router(ops_api.router)  # D-74: /health/deep (UptimeRobot) + /admin/logs/dump (Loki)
 app.include_router(tg_api.router)  # D-73: Telegram-фолбэк кода входа
 app.include_router(ws_api.router)

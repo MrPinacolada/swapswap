@@ -102,6 +102,7 @@ def _clear_rate_limits() -> None:
         "vision:*",  # D-67: per-user daily auto-detect quota
         "feedback:*",  # D-72: per-user daily feedback quota (ids collide across per-test schemas)
         "tg:*",  # D-73: TG-фолбэк — тикеты/cooldown/дедуп апдейтов (телефоны совпадают в тестах)
+        "ops:*",  # D-74: кэш /health/deep — иначе degraded-тест ест кэш ok-теста
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

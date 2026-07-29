@@ -91,6 +91,32 @@ services:
     ports:
       - "127.0.0.1:8081:80"
 
+  # ===== D-74: логи + мониторинг =====
+  # Loki хранит логи всех контейнеров (30д ретеншн, файловое хранилище). Наружу НЕ торчит:
+  # только docker-сеть (backend → /admin/logs/dump, promtail → push). Grafana не ставим —
+  # дамп за период отдаёт роут бэка, алертинг — UptimeRobot на GET /health/deep.
+  loki:
+    image: grafana/loki:3.4.2
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./ops/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:3.4.2
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./ops/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - promtail-positions:/positions
+    depends_on:
+      - loki
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   valkey-data:
+  loki-data:
+  promtail-positions:

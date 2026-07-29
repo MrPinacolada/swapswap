@@ -1,0 +1,44 @@
+"""D-74: эксплуатационные эндпоинты — композитный health для UptimeRobot + дамп логов из Loki.
+Тонкий слой; логика в services/ops_service.py."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Response
+from fastapi.responses import StreamingResponse
+
+from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep
+from app.core.config import get_settings
+from app.services import ops_service
+
+router = APIRouter(tags=["meta"])
+_settings = get_settings()
+
+
+@router.get("/health/deep")
+async def health_deep(
+    redis: RedisDep, sm: SessionmakerDep, response: Response
+) -> dict[str, object]:
+    """Одна точка для аптайм-монитора: 200 = всё живо, 503 = что-то лежит (что именно — в теле).
+    Публичный, но лёгкий: пробы кэшируются 20с, URL проб фиксированы конфигом."""
+    ok, checks = await ops_service.deep_health(redis, sm, _settings)
+    response.status_code = 200 if ok else 503
+    return {"status": "ok" if ok else "degraded", "checks": checks}
+
+
+@router.get("/admin/logs/dump")
+async def logs_dump(
+    _mod: ModeratorUser,
+    service: str = "all",
+    frm: str | None = None,
+    to: str | None = None,
+) -> StreamingResponse:
+    """Скачиваемый дамп логов за период (дефолт — последний час). `service`: all | backend |
+    worker | landing | admin | postgres | valkey. Время — ISO-8601 (`frm`/`to`)."""
+    svc, frm_dt, to_dt = ops_service.parse_dump_params(service, frm, to)
+    await ops_service.loki_ready(_settings)  # 502 сейчас, а не обрыв посреди стрима
+    fname = f"swap-logs_{svc}_{frm_dt:%Y%m%d-%H%M}_{to_dt:%Y%m%d-%H%M}.txt"
+    return StreamingResponse(
+        ops_service.dump_logs(_settings, svc, frm_dt, to_dt),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

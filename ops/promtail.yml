@@ -1,0 +1,24 @@
+# D-74: promtail собирает stdout/stderr ВСЕХ контейнеров compose-проекта через docker_sd
+# (сокет read-only) и шлёт в Loki. Лейбл `service` = имя compose-сервиса (backend, worker,
+# landing, admin, postgres, valkey) — по нему фильтрует дамп-роут бэка.
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /positions/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: docker
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 10s
+    relabel_configs:
+      - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
+        target_label: service
+      - source_labels: ["__meta_docker_container_name"]
+        regex: "/(.*)"
+        target_label: container
