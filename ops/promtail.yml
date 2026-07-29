@@ -19,6 +19,11 @@ scrape_configs:
     relabel_configs:
       - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
         target_label: service
+      # Coolify: compose-service там — uuid ресурса; человекочитаемое имя приложения лежит в
+      # лейбле coolify.name — если он есть, он выигрывает (иначе фильтр дампа по service мимо).
+      - source_labels: ["__meta_docker_container_label_coolify_name"]
+        regex: "(.+)"
+        target_label: service
       - source_labels: ["__meta_docker_container_name"]
         regex: "/(.*)"
         target_label: container
