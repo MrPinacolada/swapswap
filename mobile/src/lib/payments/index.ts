@@ -15,12 +15,15 @@ export interface BillingProduct {
   key: string;
   credits: number;
   price_rub: number;
+  /** Кошельки НЕЗАВИСИМЫ (D-55): tryon — одиночные примерки, look — примерка образа. */
+  wallet: 'tryon' | 'look';
 }
 
 export interface BillingConfig {
   enabled: boolean;
   products: BillingProduct[];
   balance: number;
+  look_balance: number;
 }
 
 /** Каталог + баланс. enabled=false (kill-switch) → UI прячет кассу целиком. */

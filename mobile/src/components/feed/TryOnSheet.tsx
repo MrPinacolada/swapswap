@@ -125,7 +125,8 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         if (paymentsAvailable) {
           void fetchBillingConfig().then((cfg) => {
             setBilling(cfg);
-            const preselect = cfg?.products[1] ?? cfg?.products[0];
+            const packs = cfg?.products.filter((p) => p.wallet === 'tryon') ?? [];
+            const preselect = packs[1] ?? packs[0];
             if (cfg?.enabled && preselect) setPack(preselect.key);
           });
         }
@@ -218,7 +219,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
                 {paymentsAvailable && billing?.enabled ? (
                   <>
                     <View style={styles.packs}>
-                      {billing.products.map((p) => (
+                      {billing.products.filter((p) => p.wallet === 'tryon').map((p) => (
                         <Pressable
                           key={p.key}
                           onPress={() => setPack(p.key)}

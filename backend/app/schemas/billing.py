@@ -12,15 +12,18 @@ from pydantic import BaseModel
 
 
 class BillingProductOut(BaseModel):
-    key: str  # tryon_1 | tryon_10 | tryon_30 | tryon_50
+    key: str  # tryon_* | look_* (префикс = кошелёк)
     credits: int
     price_rub: int  # целые ₽ (инвариант: никаких float в деньгах)
+    # Кошельки НЕЗАВИСИМЫ (owner 2026-07-29): tryon — одиночные примерки, look — образы.
+    wallet: Literal["tryon", "look"]
 
 
 class BillingConfigOut(BaseModel):
     enabled: bool  # серверный kill-switch: false → клиент прячет кассу целиком
     products: list[BillingProductOut]
-    balance: int
+    balance: int  # кошелёк TRYON (wire-имя без префикса — совместимость)
+    look_balance: int
 
 
 class PaymentCreateIn(BaseModel):
@@ -34,4 +37,5 @@ class PaymentCreateOut(BaseModel):
 
 
 class BalanceOut(BaseModel):
-    balance: int
+    balance: int  # TRYON
+    look_balance: int

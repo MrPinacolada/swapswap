@@ -308,3 +308,51 @@ async def test_spend_overdraft_raises(
     await billing_service.spend(sm, get_settings(), uid, "req-a")
     with pytest.raises(billing_service.NoCredits):
         await billing_service.spend(sm, get_settings(), uid, "req-b")
+
+
+async def test_webhook_look_purchase_credits_look_wallet_only(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-55 амендмент: кошельки независимы — покупка пакета ОБРАЗОВ не трогает баланс примерок."""
+    from app.models.enums import CreditWallet
+
+    _enable_billing(monkeypatch)
+    uid = await _user(sm, "+79995551012")
+    async with sm() as s, s.begin():
+        p = Payment(
+            id=f"pay-look-{uid}",
+            user_id=uid,
+            product_key="look_5",
+            amount_rub=399,
+            credits=5,
+            channel="landing",
+            yookassa_id=f"yk-look-{uid}",
+            confirmation_url="https://yoomoney.ru/checkout/x",
+        )
+        s.add(p)
+
+    async def fake_fetch(st: Any, yk_id: str) -> dict[str, Any]:
+        return _api_payment(yk_id, rub=399)
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)
+    r = await api.post(
+        "/billing/webhook/whsec-test-0123456789", json={"object": {"id": f"yk-look-{uid}"}}
+    )
+    assert r.status_code == 200
+    tryon_b, look_b = await billing_service.get_balances(sm, get_settings(), uid)
+    assert look_b == 5
+    assert tryon_b == get_settings().tryon_welcome_credits  # только ленивый welcome, без пакета
+    # и наоборот: SPEND из TRYON не видит LOOK-баланс
+    await billing_service.spend(sm, get_settings(), uid, "iso-1", CreditWallet.TRYON)
+    _, look_after = await billing_service.get_balances(sm, get_settings(), uid)
+    assert look_after == 5
+
+
+async def test_balance_endpoint_returns_both_wallets(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79995551013")
+    r = await api.get("/billing/balance", headers=_auth(uid))
+    body = r.json()
+    assert body["balance"] == get_settings().tryon_welcome_credits
+    assert body["look_balance"] == 0

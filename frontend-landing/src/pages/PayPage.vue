@@ -27,7 +27,13 @@ const config = ref<BillingConfig | null>(null)
 const selected = ref<string | null>(null)
 
 const canSubmitPhone = computed(() => /^\+7\d{10}$/.test(phone.value.replace(/[\s()-]/g, '')))
-const products = computed(() => config.value?.products ?? [])
+// Кошельки независимы: секция «Примерки» (одиночные) и «Образы» (примерка лука в гардеробе).
+const tryonProducts = computed(() =>
+  (config.value?.products ?? []).filter((p) => p.wallet === 'tryon'),
+)
+const lookProducts = computed(() =>
+  (config.value?.products ?? []).filter((p) => p.wallet === 'look'),
+)
 
 function fail(e: unknown): void {
   error.value = e instanceof Error ? e.message : 'Что-то пошло не так. Попробуй ещё раз.'
@@ -37,7 +43,8 @@ async function loadConfig(token: string): Promise<boolean> {
   try {
     config.value = await billingConfig(token)
     step.value = 'packages'
-    if (!selected.value && products.value.length > 1) selected.value = products.value[1].key
+    if (!selected.value && tryonProducts.value.length > 1)
+      selected.value = tryonProducts.value[1].key
     return true
   } catch (e) {
     const status = (e as { status?: number }).status
@@ -169,13 +176,27 @@ async function pay(): Promise<void> {
       <div v-else-if="config" class="pay__card">
         <template v-if="config.enabled">
           <p class="pay__balance">
-            На балансе: <strong>{{ config.balance }}</strong>
-            {{ config.balance === 1 ? 'примерка' : 'примерок' }}
+            На балансе: <strong>{{ config.balance }}</strong> примерок ·
+            <strong>{{ config.look_balance }}</strong> образов
           </p>
           <fieldset class="pay__packs">
-            <legend class="pay__label">Выбери пакет</legend>
+            <legend class="pay__label">Примерки — одна вещь на твоём фото</legend>
             <label
-              v-for="p in products"
+              v-for="p in tryonProducts"
+              :key="p.key"
+              class="pay__pack"
+              :class="{ 'pay__pack--on': selected === p.key }"
+            >
+              <input v-model="selected" type="radio" name="pack" :value="p.key" />
+              <span class="pay__pack-count">{{ p.credits }} шт</span>
+              <span class="pay__pack-per">{{ (p.price_rub / p.credits).toFixed(0) }} ₽/шт</span>
+              <span class="pay__pack-price">{{ p.price_rub }} ₽</span>
+            </label>
+          </fieldset>
+          <fieldset v-if="lookProducts.length" class="pay__packs">
+            <legend class="pay__label">Образы — примерка целого лука из гардероба</legend>
+            <label
+              v-for="p in lookProducts"
               :key="p.key"
               class="pay__pack"
               :class="{ 'pay__pack--on': selected === p.key }"

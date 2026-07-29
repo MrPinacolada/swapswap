@@ -161,9 +161,11 @@ export function useRealtime(): void {
           pushMessage(dealId, msg.message as ChatMessage);
           break;
         case 'billing:credited': {
-          // D-55: оплата пакета примерок зачислена (webhook ЮKassa) — празднуем без рефреша.
+          // D-55: оплата пакета зачислена (webhook ЮKassa) — празднуем без рефреша. Кошельки
+          // независимы: wallet говорит, что именно купили (примерки или образы).
           const credits = typeof msg.credits === 'number' ? msg.credits : 0;
-          showToast(credits > 0 ? `Зачислено ${credits} примерок ✅` : 'Оплата прошла ✅');
+          const unit = msg.wallet === 'look' ? 'образов' : 'примерок';
+          showToast(credits > 0 ? `Зачислено ${credits} ${unit} ✅` : 'Оплата прошла ✅');
           haptics.arrive(); // мягкое «пришло», НЕ пик (haptic grammar: moment зарезервирован)
           break;
         }

@@ -15,13 +15,19 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import type { PhotoFile } from '../../api/items';
 import { tryOnLook } from '../../api/wardrobe';
 import { haptics } from '../../lib/haptics';
+import {
+  fetchBillingConfig,
+  paymentsAvailable,
+  startPurchase,
+  type BillingConfig,
+} from '../../lib/payments';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { tryonSlotLabel } from '../../lib/wardrobe';
 import { color, font, radius, space } from '../../theme';
@@ -90,6 +96,12 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
     const [resultUri, setResultUri] = useState<string | null>(null);
     const [failedSlot, setFailedSlot] = useState<string | null>(null);
     const [remaining, setRemaining] = useState<number | null>(null);
+    // D-55: zero-состояние кошелька LOOK (бесплатный лук истрачен, баланс образов пуст).
+    // Android — пакеты ОБРАЗОВ + оплата (внешний браузер ЮKassa); iOS — payments-стаб → текст.
+    const [noCredits, setNoCredits] = useState(false);
+    const [billing, setBilling] = useState<BillingConfig | null>(null);
+    const [pack, setPack] = useState<string | null>(null);
+    const [buying, setBuying] = useState(false);
 
     // Зеркала для imperative-open и WS-listener'а (их замыкания создаются один раз — state там
     // протухший). Мутации — строго до useImperativeHandle (react-hooks/immutability).
@@ -125,6 +137,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           setError(null);
           setBody(null);
           setProgress(null);
+          setNoCredits(false);
           if (restore != null) {
             setStage('done');
             setAccepted(
@@ -202,7 +215,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           haptics.arrive();
           sheet.current?.present(); // шторку закрыли — результат сам её откроет
         } else if (msg.type === 'look:tryon_failed') {
-          setError('Не получилось примерить образ. Бесплатная попытка не потратилась.');
+          setError('Не получилось примерить образ. Попытка не потратилась.');
           setStage('failed');
           haptics.oops();
           sheet.current?.present();
@@ -227,7 +240,21 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           const acc = await tryOnLook(lookId, file);
           setAccepted(acc);
         } catch (e) {
-          // 403 consent / 429 quota / 422 план — дружелюбная копия бэка инлайном.
+          // D-55: пустой кошелёк ОБРАЗОВ — не ошибка, а zero-состояние с кассой луков.
+          if (e instanceof ApiClientError && e.code === 'look_no_credits') {
+            setNoCredits(true);
+            if (paymentsAvailable) {
+              void fetchBillingConfig().then((cfg) => {
+                setBilling(cfg);
+                const packs = cfg?.products.filter((p) => p.wallet === 'look') ?? [];
+                const preselect = packs[1] ?? packs[0];
+                if (cfg?.enabled && preselect) setPack(preselect.key);
+              });
+            }
+            setStage(resultUri ? 'done' : 'idle');
+            return;
+          }
+          // 403 consent / 422 план — дружелюбная копия бэка инлайном.
           setError(
             e instanceof ApiClientError && e.message
               ? e.message
@@ -238,6 +265,21 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
       },
       [lookId, resultUri],
     );
+
+    const buy = useCallback(async () => {
+      if (!pack) return;
+      setBuying(true);
+      try {
+        await startPurchase(pack); // внешний браузер ЮKassa; зачисление придёт по WS/боту
+        setNoCredits(false);
+      } catch (e) {
+        setError(
+          e instanceof ApiClientError && e.message ? e.message : 'Не получилось открыть оплату.',
+        );
+      } finally {
+        setBuying(false);
+      }
+    }, [pack]);
 
     const pickAndRun = useCallback(async () => {
       const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
@@ -356,7 +398,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
                 <Text style={styles.busyNote}>
                   {accepted?.promo
                     ? 'Промо: эта примерка бесплатная.'
-                    : 'Спишется 1 бесплатная примерка — если образ соберётся целиком.'}
+                    : 'Спишется 1 примерка образа — если образ соберётся целиком.'}
                 </Text>
                 <Text style={styles.busyNote}>
                   Обычно это пара минут. Можно закрыть — как соберём, шторка откроется сама.
@@ -370,22 +412,68 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           {stage === 'done' && failedSlot != null ? (
             <Text style={styles.partialNote}>
               {tryonSlotLabel(failedSlot)} надеть не получилось — вот образ без этой вещи.
-              Бесплатная попытка не потратилась.
+              Попытка не потратилась.
             </Text>
           ) : null}
 
-          {stage === 'idle' ? (
-            <Text style={styles.costNote}>
-              Потратится 1 бесплатная примерка — только если образ соберётся целиком.
-            </Text>
-          ) : null}
+          {noCredits ? (
+            // D-55: zero-состояние кошелька ОБРАЗОВ. Android — пакеты луков + оплата (внешний
+            // браузер ЮKassa); iOS — payments-стаб (paymentsAvailable=false) → только текст.
+            <View style={styles.zero}>
+              <Text style={styles.zeroTitle}>Примерки образов закончились</Text>
+              {paymentsAvailable && billing?.enabled ? (
+                <>
+                  <View style={styles.packs}>
+                    {billing.products.filter((p) => p.wallet === 'look').map((p) => (
+                      <Pressable
+                        key={p.key}
+                        onPress={() => setPack(p.key)}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: pack === p.key }}
+                        style={[styles.pack, pack === p.key && styles.packOn]}
+                      >
+                        <Text style={styles.packCount}>{p.credits} шт</Text>
+                        <Text style={styles.packPrice}>{p.price_rub} ₽</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Button
+                    label={
+                      pack
+                        ? `Оплатить ${
+                            billing.products.find((p) => p.key === pack)?.price_rub ?? ''
+                          } ₽`
+                        : 'Выбери пакет'
+                    }
+                    onPress={() => void buy()}
+                    loading={buying}
+                    disabled={buying || !pack}
+                  />
+                  <Text style={styles.costNote}>
+                    Оплата в браузере на защищённой странице ЮKassa. Баланс обновится сам.
+                  </Text>
+                </>
+              ) : (
+                <Text style={styles.costNote}>Новые примерки образов появятся позже.</Text>
+              )}
+            </View>
+          ) : (
+            <>
+              {stage === 'idle' ? (
+                <Text style={styles.costNote}>
+                  Спишется 1 примерка образа — только если образ соберётся целиком. Первая —
+                  бесплатная.
+                </Text>
+              ) : null}
 
-          {stage === 'idle' ? (
-            <Button label="Выбрать фото" onPress={() => void pickAndRun()} />
-          ) : null}
-          {stage === 'done' ? (
-            <Button label="Другое фото" onPress={() => void pickAndRun()} />
-          ) : null}
+              {stage === 'idle' ? (
+                <Button label="Выбрать фото" onPress={() => void pickAndRun()} />
+              ) : null}
+              {stage === 'done' ? (
+                <Button label="Другое фото" onPress={() => void pickAndRun()} />
+              ) : null}
+            </>
+          )}
           {stage === 'failed' ? (
             <Button
               label={body != null ? 'Попробовать ещё раз' : 'Выбрать фото'}
@@ -480,4 +568,20 @@ const styles = StyleSheet.create({
   partialNote: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
   costNote: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
   note: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
+  // D-55 zero-состояние кошелька ОБРАЗОВ: компактная касса (зеркало TryOnSheet).
+  zero: { gap: 10 },
+  zeroTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  packs: { flexDirection: 'row', gap: 8 },
+  pack: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: color.line,
+  },
+  packOn: { borderColor: color.accentDeep, backgroundColor: color.accentTint },
+  packCount: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
+  packPrice: { fontFamily: font.medium, fontSize: 13, color: color.accentDeep },
 });

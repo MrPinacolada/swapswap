@@ -30,8 +30,9 @@ _storage: StorageProvider = make_storage(get_settings())
 # D-67: built once from settings (stateless — operates on raw bytes, no storage/session needed).
 _vision_detect: VisionDetectProvider = make_vision_detect_provider(get_settings())
 ModerationEnqueuer = Callable[[int], Awaitable[None]]
-# §4.1: (user_id, look_id, body_key, plan, charge) → постановка цепочки примерки образа.
-LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], bool], Awaitable[None]]
+# §4.1: (user_id, look_id, body_key, plan, charge-токен "" | "quota" | "spend:<key>") →
+# постановка цепочки примерки образа (D-55: лук может списываться из кошелька LOOK).
+LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
 
 
 def admin_revoked_key(jti: str) -> str:

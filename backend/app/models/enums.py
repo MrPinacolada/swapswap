@@ -39,6 +39,16 @@ class TryonCreditType(enum.StrEnum):
     ADMIN_ADJUST = "ADMIN_ADJUST"
 
 
+class CreditWallet(enum.StrEnum):
+    """D-55 (амендмент 2026-07-29): два НЕЗАВИСИМЫХ кошелька в одном журнале tryon_credits —
+    owner: «примерки и луки это две разные схемы, не связывать балансы». TRYON — одиночные
+    примерки из ленты (1 кредит = 1 вызов провайдера); LOOK — примерки образа целиком
+    (1 кредит = 1 лук, до 3 вызовов внутри). Балансы считаются раздельно, конвертации нет."""
+
+    TRYON = "TRYON"
+    LOOK = "LOOK"
+
+
 class PaymentStatus(enum.StrEnum):
     """D-55: PENDING → SUCCEEDED | CANCELED. Терминальные без обратных переходов; повторный
     webhook по SUCCEEDED — no-op (идемпотентность зачисления)."""

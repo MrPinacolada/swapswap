@@ -27,12 +27,15 @@ export interface BillingProduct {
   key: string
   credits: number
   price_rub: number
+  /** Кошельки независимы: tryon — одиночные примерки, look — примерки образа (гардероб). */
+  wallet: 'tryon' | 'look'
 }
 
 export interface BillingConfig {
   enabled: boolean
   products: BillingProduct[]
   balance: number
+  look_balance: number
 }
 
 const TOKEN_KEY = 'swap_pay_token'
@@ -82,7 +85,9 @@ export function billingConfig(token: string): Promise<BillingConfig> {
   return call('/billing/config', {}, token)
 }
 
-export function billingBalance(token: string): Promise<{ balance: number }> {
+export function billingBalance(
+  token: string,
+): Promise<{ balance: number; look_balance: number }> {
   return call('/billing/balance', {}, token)
 }
 

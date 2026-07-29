@@ -6,7 +6,6 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { billingBalance, getPayToken } from '../lib/billing'
 
 const state = ref<'polling' | 'done' | 'unknown'>('polling')
-const balance = ref<number | null>(null)
 let timer: ReturnType<typeof setInterval> | null = null
 let baseline: number | null = null
 let ticks = 0
@@ -18,8 +17,8 @@ onMounted(async () => {
     return
   }
   try {
-    baseline = (await billingBalance(token)).balance
-    balance.value = baseline
+    const b0 = await billingBalance(token)
+    baseline = b0.balance + b0.look_balance // кошельки независимы — ждём прироста любого
   } catch {
     state.value = 'unknown'
     return
@@ -33,9 +32,8 @@ onMounted(async () => {
       return
     }
     try {
-      const b = (await billingBalance(token!)).balance
-      balance.value = b
-      if (baseline !== null && b > baseline) {
+      const b = await billingBalance(token!)
+      if (baseline !== null && b.balance + b.look_balance > baseline) {
         if (timer) clearInterval(timer)
         state.value = 'done'
       }
@@ -60,8 +58,7 @@ onBeforeUnmount(() => {
       </header>
 
       <p v-if="state === 'done'" class="ps__text">
-        Баланс: <strong>{{ balance }}</strong> примерок. Возвращайся в приложение SWAP —
-        всё уже там.
+        Пакет зачислен — баланс уже обновился в приложении SWAP. Возвращайся и примеряй.
       </p>
       <p v-else-if="state === 'polling'" class="ps__text">
         Обычно это занимает несколько секунд. Страницу можно закрыть — примерки зачислятся

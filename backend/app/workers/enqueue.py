@@ -38,9 +38,10 @@ async def enqueue_bg_removal(wardrobe_item_id: int) -> None:
 
 
 async def enqueue_look_tryon(
-    user_id: int, look_id: int, body_key: str, plan: list[dict[str, object]], reserved: bool
+    user_id: int, look_id: int, body_key: str, plan: list[dict[str, object]], charge: str
 ) -> None:
     """§4.1: цепочка примерки образа — до ~180с, поэтому воркер + WS, не синхронный HTTP.
-    reserved — эндпоинт уже атомарно списал квоту; воркер вернёт её при неполном успехе."""
+    charge — эндпоинт уже атомарно списал ("" промо | "quota" бесплатный счётчик |
+    "spend:<key>" кошелёк LOOK); воркер вернёт списание при неполном успехе."""
     pool = await _get_pool()
-    await pool.enqueue_job("run_look_tryon", user_id, look_id, body_key, plan, reserved)
+    await pool.enqueue_job("run_look_tryon", user_id, look_id, body_key, plan, charge)

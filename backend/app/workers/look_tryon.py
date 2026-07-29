@@ -6,10 +6,11 @@
 пишутся (§4.1 trans-border). Фото тела удаляется delete-after-fetch в finally — как в одиночном
 try-on (ст.18 ч.5).
 
-Списание (после security-review HIGH 2026-07-24): эндпоинт РЕЗЕРВИРУЕТ квоту атомарно ещё на
-запросе (reserved=True; промо не резервирует), а воркер ВОЗВРАЩАЕТ резерв при любом неполном
-успехе — partial и полный провал остаются бесплатными (§4.1), полный успех оставляет резерв
-списанным. В finally воркер снимает in-flight-лок «одна цепочка на юзера».
+Списание (после security-review HIGH 2026-07-24; амендмент D-55 2026-07-29): эндпоинт СПИСЫВАЕТ
+атомарно ещё на запросе — charge-токен говорит откуда: "" (промо, бесплатно), "quota"
+(бесплатный счётчик wardrobe_tryon_used) или "spend:<key>" (кошелёк LOOK в ledger'е
+tryon_credits). Воркер ВОЗВРАЩАЕТ списание при любом неполном успехе — partial и полный провал
+бесплатны (§4.1), полный успех оставляет списание. В finally воркер снимает in-flight-лок.
 """
 
 from __future__ import annotations
@@ -25,9 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
+from app.models.enums import CreditWallet
 from app.models.look import Look
 from app.models.user import User
-from app.services import analytics
+from app.services import analytics, billing_service
 from app.services.look_tryon import inflight_key
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon import make_tryon_provider
@@ -48,14 +50,29 @@ def _mime_for_key(key: str) -> str:
     return "image/png" if key.lower().endswith(".png") else "image/jpeg"
 
 
-async def _refund_reservation(sm: async_sessionmaker[AsyncSession], user_id: int) -> None:
-    """Возврат зарезервированной на запросе квоты (§4.1: неполный успех — бесплатно).
-    GREATEST(…, 0) — страховка от ухода в минус при ручном сбросе счётчика в dev."""
-    async with sm() as session, session.begin():
-        await session.execute(
-            update(User)
-            .where(User.id == user_id)
-            .values(wardrobe_tryon_used=func.greatest(User.wardrobe_tryon_used - 1, 0))
+def _charge_token(charge: str | bool) -> str:
+    """Норм-форма charge: bool — legacy-джобы, поставленные до амендмента (True = quota)."""
+    if charge is True:
+        return "quota"
+    if charge is False:
+        return ""
+    return charge
+
+
+async def _refund(sm: async_sessionmaker[AsyncSession], user_id: int, charge: str) -> None:
+    """Возврат списания (§4.1: неполный успех — бесплатно) по источнику charge-токена:
+    quota → счётчик бесплатного лука (GREATEST — страховка от минуса при dev-сбросе);
+    spend:<key> → SPEND_REVERT в кошельке LOOK (идемпотентно)."""
+    if charge == "quota":
+        async with sm() as session, session.begin():
+            await session.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(wardrobe_tryon_used=func.greatest(User.wardrobe_tryon_used - 1, 0))
+            )
+    elif charge.startswith("spend:"):
+        await billing_service.revert_spend(
+            sm, user_id, charge.removeprefix("spend:"), CreditWallet.LOOK
         )
 
 
@@ -67,13 +84,13 @@ async def process_look_tryon(
     look_id: int,
     body_key: str,
     plan: list[dict[str, Any]],  # [{wardrobe_item_id, slot, fashn_category, garment_key}]
-    reserved: bool,
+    charge: str | bool = "",  # "" | "quota" | "spend:<key>" (bool — legacy-джобы)
     redis: Redis | None = None,  # снятие in-flight-лока; None в юнит-тестах
 ) -> None:
     try:
         await _process_look_tryon(
             sm, storage, user_id=user_id, look_id=look_id, body_key=body_key,
-            plan=plan, reserved=reserved,
+            plan=plan, charge=_charge_token(charge),
         )
     finally:
         # Лок «одна цепочка на юзера» снимаем при ЛЮБОМ исходе — иначе юзер залипнет до TTL.
@@ -90,14 +107,15 @@ async def _process_look_tryon(
     look_id: int,
     body_key: str,
     plan: list[dict[str, Any]],
-    reserved: bool,
+    charge: str,
 ) -> None:
     settings = get_settings()
     provider = make_tryon_provider(settings)
     total = len(plan)
     started = time.monotonic()
     _log.info(
-        "look_tryon start user=%s look=%s steps=%s reserved=%s", user_id, look_id, total, reserved
+        "look_tryon start user=%s look=%s steps=%s charge=%s",
+        user_id, look_id, total, charge or "promo",
     )
 
     model_bytes: bytes | None = None
@@ -148,8 +166,8 @@ async def _process_look_tryon(
         _log.warning(
             "look_tryon failed user=%s look=%s at first step (%s)", user_id, look_id, failed_slot
         )
-        if reserved:
-            await _refund_reservation(sm, user_id)  # полный провал — бесплатно (§4.1)
+        if charge:
+            await _refund(sm, user_id, charge)  # полный провал — бесплатно (§4.1)
         async with sm() as session, session.begin():
             analytics.emit(
                 session, "look_tryon_failed", props={"steps_done": 0, "duration_sec": duration}
@@ -167,10 +185,10 @@ async def _process_look_tryon(
     await storage.put(result_key, model_bytes, ct)
     full = done_steps == total
 
-    if not full and reserved:
-        # Частичный успех — бесплатный кадр (§4.1): возвращаем зарезервированную квоту.
-        # Полный успех оставляет резерв списанным — инкремента здесь больше нет.
-        await _refund_reservation(sm, user_id)
+    if not full and charge:
+        # Частичный успех — бесплатный кадр (§4.1): возвращаем списание (квоту или LOOK-кредит).
+        # Полный успех оставляет списание — инкремента здесь больше нет.
+        await _refund(sm, user_id, charge)
 
     remaining: int | None = None
     async with sm() as session, session.begin():
@@ -220,7 +238,7 @@ async def run_look_tryon(
     look_id: int,
     body_key: str,
     plan: list[dict[str, Any]],
-    reserved: bool,
+    charge: str | bool,
 ) -> None:
     await process_look_tryon(
         SessionFactory,
@@ -229,6 +247,6 @@ async def run_look_tryon(
         look_id=look_id,
         body_key=body_key,
         plan=plan,
-        reserved=reserved,
+        charge=charge,
         redis=ctx.get("redis"),  # arq-коннект — им же снимаем in-flight-лок
     )

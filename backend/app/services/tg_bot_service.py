@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models.enums import TelegramLinkState
+from app.models.enums import CreditWallet, TelegramLinkState
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.services import analytics, billing_service
 
@@ -102,16 +102,28 @@ async def _send(
     await _api(s, "sendMessage", payload)
 
 
-def _packages_kb(s: Settings) -> dict[str, Any]:
-    """Inline-клавиатура пакетов: callback buy:<key> → создаём платёж и отвечаем url-кнопкой."""
+def _looks_plural(n: int) -> str:
+    d, dd = n % 10, n % 100
+    if d == 1 and dd != 11:
+        return "лук"
+    if 2 <= d <= 4 and (dd < 10 or dd >= 20):
+        return "лука"
+    return "луков"
+
+
+def _pack_label(key: str, credits: int, price_rub: int) -> str:
+    if billing_service.wallet_of(key) == CreditWallet.LOOK:
+        return f"Образы: {credits} {_looks_plural(credits)} — {price_rub} ₽"
+    return f"Примерки: {credits} шт — {price_rub} ₽"
+
+
+def _packages_kb(s: Settings, wallet: CreditWallet | None = None) -> dict[str, Any]:
+    """Inline-клавиатура пакетов (оба кошелька или один): callback buy:<key> → создаём платёж
+    и отвечаем url-кнопкой. Балансы независимы — лейбл называет кошелёк словами."""
     rows = [
-        [
-            {
-                "text": f"{p['credits']} шт — {p['price_rub']} ₽",
-                "callback_data": f"buy:{key}",
-            }
-        ]
+        [{"text": _pack_label(key, p["credits"], p["price_rub"]), "callback_data": f"buy:{key}"}]
         for key, p in s.billing_products.items()
+        if wallet is None or billing_service.wallet_of(key) == wallet
     ]
     return {"inline_keyboard": rows}
 
@@ -173,7 +185,12 @@ async def _user_by_chat(session: AsyncSession, chat_id: int) -> TelegramLink | N
 
 
 async def notify_credited(
-    sm: async_sessionmaker[AsyncSession], s: Settings, user_id: int, credits: int, balance: int
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    user_id: int,
+    credits: int,
+    balance: int,
+    wallet: CreditWallet = CreditWallet.TRYON,
 ) -> None:
     """Событие №2: покупка зачислена. Тихий no-op, если бот выключен/не привязан."""
     if not bot_enabled(s):
@@ -181,7 +198,11 @@ async def notify_credited(
     chat_id = await _active_chat_id(sm, user_id)
     if chat_id is None:
         return
-    await _send(s, chat_id, f"Зачислено {credits} примерок ✅ Баланс: {balance}.")
+    if wallet == CreditWallet.LOOK:
+        text = f"Зачислено: {credits} {_looks_plural(credits)} ✅ Баланс образов: {balance}."
+    else:
+        text = f"Зачислено {credits} примерок ✅ Баланс: {balance}."
+    await _send(s, chat_id, text)
 
 
 async def notify_no_credits(
@@ -203,7 +224,7 @@ async def notify_no_credits(
         chat_id,
         "Примерки закончились. Можно докупить пакет — выбери и оплати на защищённой "
         "странице ЮKassa:",
-        reply_markup=_packages_kb(s),
+        reply_markup=_packages_kb(s, CreditWallet.TRYON),
     )
     return True
 
@@ -361,16 +382,17 @@ async def _handle_balance(
             s, chat_id, "Чат не привязан. Открой Профиль → Telegram в приложении SWAP."
         )
         return None
-    balance = await billing_service.get_balance(sm, s, link.user_id)
+    balance, look_balance = await billing_service.get_balances(sm, s, link.user_id)
+    line = f"Примерок на балансе: {balance} · образов: {look_balance}."
     if show_packages and s.billing_enabled and s.yookassa_shop_id:
         await _send(
             s,
             chat_id,
-            f"Примерок на балансе: {balance}.\nПакеты (оплата на странице ЮKassa):",
+            f"{line}\nПакеты (оплата на странице ЮKassa):",
             reply_markup=_packages_kb(s),
         )
     else:
-        await _send(s, chat_id, f"Примерок на балансе: {balance}.")
+        await _send(s, chat_id, line)
     return None
 
 
@@ -417,10 +439,14 @@ async def _handle_callback(
             "tryon_purchase_initiated",
             props={"channel": "bot", "product_key": product_key},
         )
+    if billing_service.wallet_of(product_key) == CreditWallet.LOOK:
+        pack_name = f"{payment.credits} {_looks_plural(payment.credits)} (примерка образа)"
+    else:
+        pack_name = f"{payment.credits} примерок"
     await _send(
         s,
         chat_id,
-        f"Пакет «{payment.credits} примерок» — {payment.amount_rub} ₽. Оплата на защищённой "
+        f"Пакет «{pack_name}» — {payment.amount_rub} ₽. Оплата на защищённой "
         "странице ЮKassa; зачислю сразу после оплаты и напишу сюда.",
         reply_markup={
             "inline_keyboard": [

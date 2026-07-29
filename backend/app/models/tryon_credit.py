@@ -13,7 +13,7 @@ from sqlalchemy import BigInteger, Enum, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
-from app.models.enums import TryonCreditType
+from app.models.enums import CreditWallet, TryonCreditType
 
 
 class TryonCredit(Base, IdCreatedMixin):
@@ -21,6 +21,13 @@ class TryonCredit(Base, IdCreatedMixin):
 
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # Кошелёк (амендмент 2026-07-29): TRYON и LOOK — независимые балансы (Σ по кошельку).
+    wallet: Mapped[CreditWallet] = mapped_column(
+        Enum(CreditWallet, name="credit_wallet"),
+        nullable=False,
+        default=CreditWallet.TRYON,
+        server_default="TRYON",
     )
     type: Mapped[TryonCreditType] = mapped_column(
         Enum(TryonCreditType, name="tryon_credit_type"), nullable=False

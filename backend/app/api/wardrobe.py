@@ -5,6 +5,7 @@ rollout, like Kids D-58): when off, every route 404s so it's invisible to users.
 from __future__ import annotations
 
 import contextlib
+import uuid
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
@@ -18,11 +19,12 @@ from app.api.deps import (
     LookTryOnEnqueueDep,
     RedisDep,
     SessionDep,
+    SessionmakerDep,
     StorageDep,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.models.enums import LookSlot
+from app.models.enums import CreditWallet, LookSlot
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
@@ -39,7 +41,7 @@ from app.schemas.wardrobe import (
     SetLookItemIn,
     WardrobeItemRead,
 )
-from app.services import analytics, look_service, look_tryon, wardrobe_service
+from app.services import analytics, billing_service, look_service, look_tryon, wardrobe_service
 from app.services.images import process_image, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 
@@ -322,16 +324,19 @@ async def start_look_tryon(
     look_id: int,
     user: ActiveUser,
     session: SessionDep,
+    sm: SessionmakerDep,
     storage: StorageDep,
     redis: RedisDep,
     enqueue_tryon: LookTryOnEnqueueDep,
     file: Annotated[UploadFile, File()],
 ) -> LookTryOnAccepted:
     """§4.1: примерка ОБРАЗА цепочкой fashn-вызовов. 202 → результат по WS. Гейты в порядке
-    дешевизны: consent (403) → быстрая квота (429) → in-flight-лок (429) → план (422) → фото.
-    Security-review HIGH: квота резервируется АТОМАРНО (conditional UPDATE) прямо в запросе,
-    воркер возвращает резерв при неполном успехе — конкурентные POST не превращают 1 бесплатную
-    примерку в N платных цепочек; лок «одна цепочка на юзера» закрывает и промо-безлимит."""
+    дешевизны: consent (403) → быстрый чек оплаты (402) → in-flight-лок (429) → план (422) → фото.
+    Списание (D-55 амендмент 2026-07-29): промо → бесплатно; бесплатный счётчик (атомарный
+    conditional UPDATE, security-review HIGH) → charge="quota"; счётчик исчерпан → SPEND −1 из
+    кошелька LOOK (свой баланс, НЕ примерки) → charge="spend:<key>"; пустой кошелёк → 402
+    look_no_credits (клиент открывает paywall луков). Воркер возвращает списание при неполном
+    успехе; лок «одна цепочка на юзера» закрывает и промо-безлимит."""
     from datetime import UTC, datetime  # локально: единственный потребитель в модуле
 
     settings = get_settings()
@@ -344,16 +349,20 @@ async def start_look_tryon(
     promo = look_tryon.promo_active(
         settings, user_created_at=user.created_at, now=datetime.now(UTC)
     )
-    # Быстрый честный отказ по снапшоту; авторитетен атомарный резерв ниже.
-    if look_tryon.quota_exceeded(settings, used=user.wardrobe_tryon_used, promo=promo):
-        raise AppError("look_tryon_quota_exceeded", "Бесплатные примерки образа закончились.", 429)
+    # Быстрый честный отказ по снапшоту (авторитетно списание ниже): бесплатный счётчик
+    # исчерпан И кошелёк LOOK пуст → 402 ДО тяжёлого фото-пайплайна.
+    if (
+        look_tryon.quota_exceeded(settings, used=user.wardrobe_tryon_used, promo=promo)
+        and await billing_service.get_balance(sm, settings, user.id, CreditWallet.LOOK) <= 0
+    ):
+        raise billing_service.NoCredits(CreditWallet.LOOK)
 
     lock_key = look_tryon.inflight_key(user.id)
     if not await redis.set(lock_key, "1", nx=True, ex=_TRYON_INFLIGHT_TTL_SEC):
         raise AppError("look_tryon_in_progress", "Примерка уже идёт — дождись результата.", 429)
 
     body_key: str | None = None
-    reserved = False
+    charge = ""  # "" промо | "quota" бесплатный счётчик | "spend:<key>" кошелёк LOOK
     free_before = max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used)
     try:
         look = await look_service.get_look(session, user_id=user.id, look_id=look_id)
@@ -379,9 +388,9 @@ async def start_look_tryon(
         await storage.put(body_key, body_data, body_ct)
 
         if not promo:
-            # Атомарный резерв квоты: инкремент под условием лимита — TOCTOU-гонка конкурентных
-            # запросов упирается в БД, а не в прочитанный снапшот. Partial/fail остаются
-            # бесплатными: воркер вернёт резерв (§4.1).
+            # Атомарный резерв бесплатной квоты: инкремент под условием лимита — TOCTOU-гонка
+            # конкурентных запросов упирается в БД, а не в прочитанный снапшот. Partial/fail
+            # остаются бесплатными: воркер вернёт списание (§4.1).
             res = await session.execute(
                 update(User)
                 .where(
@@ -390,17 +399,29 @@ async def start_look_tryon(
                 )
                 .values(wardrobe_tryon_used=User.wardrobe_tryon_used + 1)
             )
-            if (cast("CursorResult[Any]", res).rowcount or 0) == 0:
-                raise AppError(
-                    "look_tryon_quota_exceeded", "Бесплатные примерки образа закончились.", 429
+            if (cast("CursorResult[Any]", res).rowcount or 0) > 0:
+                charge = "quota"
+            else:
+                # Бесплатный лук исчерпан → кошелёк LOOK (D-55): SPEND −1 в своей быстрой
+                # транзакции (advisory-лок — миллисекунды); пустой баланс → 402 look_no_credits.
+                request_key = uuid.uuid4().hex
+                await billing_service.spend(
+                    sm, settings, user.id, request_key, CreditWallet.LOOK
                 )
-            reserved = True
+                charge = f"spend:{request_key}"
         analytics.emit(
-            session, "look_tryon_started", props={"steps_total": len(plan), "promo": promo}
+            session,
+            "look_tryon_started",
+            props={"steps_total": len(plan), "promo": promo, "paid": charge.startswith("spend:")},
         )
-        await session.commit()  # резерв + аналитика атомарны: фейл коммита откатит резерв сам
+        await session.commit()  # квота/аналитика атомарны; LOOK-спенд ревертится в except ниже
     except Exception:
-        # Неудавшийся запуск не должен оставить ни лока, ни ПД-фото тела (tester MEDIUM-2).
+        # Неудавшийся запуск не должен оставить ни лока, ни ПД-фото тела (tester MEDIUM-2),
+        # ни висящего LOOK-списания (реверт идемпотентен, на не-спенд путях он no-op).
+        if charge.startswith("spend:"):
+            await billing_service.revert_spend(
+                sm, user.id, charge.removeprefix("spend:"), CreditWallet.LOOK
+            )
         if body_key is not None:
             with contextlib.suppress(Exception):
                 await storage.delete(body_key)
@@ -422,18 +443,22 @@ async def start_look_tryon(
                 }
                 for s in plan
             ],
-            reserved,  # воркер: full success → резерв остаётся списанным, иначе вернёт
+            charge,  # воркер: full success → списание остаётся, иначе вернёт по токену
         )
     except Exception as exc:
-        # Очередь легла ПОСЛЕ коммита резерва — компенсируем всё: возврат квоты, чистка
+        # Очередь легла ПОСЛЕ списания — компенсируем всё: возврат квоты/LOOK-кредита, чистка
         # ПД-фото, снятие лока. Юзеру честный 503 с ретраем.
-        if reserved:
+        if charge == "quota":
             await session.execute(
                 update(User)
                 .where(User.id == user.id)
                 .values(wardrobe_tryon_used=func.greatest(User.wardrobe_tryon_used - 1, 0))
             )
             await session.commit()
+        elif charge.startswith("spend:"):
+            await billing_service.revert_spend(
+                sm, user.id, charge.removeprefix("spend:"), CreditWallet.LOOK
+            )
         with contextlib.suppress(Exception):
             await storage.delete(body_key)
         with contextlib.suppress(Exception):

@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models.enums import PaymentStatus, TryonCreditType
+from app.models.enums import CreditWallet, PaymentStatus, TryonCreditType
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit as TC
 from app.services import analytics
@@ -55,10 +55,14 @@ class UnknownProduct(AppError):
 
 
 class NoCredits(AppError):
-    """402 — отличим от consent-гейта (403) и дневного анти-абьюз капа (429)."""
+    """402 — отличим от consent-гейта (403) и дневного анти-абьюз капа (429). Код зависит от
+    кошелька: клиенты открывают paywall с пакетами СВОЕГО кошелька."""
 
-    def __init__(self) -> None:
-        super().__init__("tryon_no_credits", "Примерки закончились.", 402)
+    def __init__(self, wallet: CreditWallet = CreditWallet.TRYON) -> None:
+        if wallet == CreditWallet.LOOK:
+            super().__init__("look_no_credits", "Примерки образов закончились.", 402)
+        else:
+            super().__init__("tryon_no_credits", "Примерки закончились.", 402)
 
 
 class YookassaUnavailable(AppError):
@@ -66,24 +70,37 @@ class YookassaUnavailable(AppError):
         super().__init__("payment_provider_unavailable", "Платёжный сервис недоступен.", 502)
 
 
+def wallet_of(product_key: str) -> CreditWallet:
+    """Кошелёк продукта — по префиксу ключа (tryon_* | look_*)."""
+    return CreditWallet.LOOK if product_key.startswith("look_") else CreditWallet.TRYON
+
+
 async def _lock(session: AsyncSession, user_id: int) -> None:
+    # Один лок на юзера покрывает ОБА кошелька — мутации сериализуются, балансы раздельны.
     await session.execute(select(func.pg_advisory_xact_lock(_LOCK_CLASS, user_id)))
 
 
-async def _balance(session: AsyncSession, user_id: int) -> int:
+async def _balance(
+    session: AsyncSession, user_id: int, wallet: CreditWallet = CreditWallet.TRYON
+) -> int:
     total = await session.scalar(
-        select(func.coalesce(func.sum(TC.amount), 0)).where(TC.user_id == user_id)
+        select(func.coalesce(func.sum(TC.amount), 0)).where(
+            TC.user_id == user_id, TC.wallet == wallet
+        )
     )
     return int(total or 0)
 
 
 async def _ensure_welcome(session: AsyncSession, s: Settings, user_id: int) -> None:
-    """Идемпотентный lifetime-грант (вызывать под _lock). Ключ welcome:{uid} совпадает с
-    бэкфилл-миграцией — существующий юзер второй грант не получит никогда."""
+    """Идемпотентный lifetime-грант — ТОЛЬКО кошелёк TRYON (вызывать под _lock). Ключ
+    welcome:{uid} совпадает с бэкфилл-миграцией — второго гранта не будет никогда. У LOOK
+    welcome-гранта в журнале нет: бесплатный 1 лук живёт счётчиком users.wardrobe_tryon_used
+    (промо-механика D-66, вне ledger'а)."""
     await session.execute(
         pg_insert(TC)
         .values(
             user_id=user_id,
+            wallet=CreditWallet.TRYON,
             type=TryonCreditType.WELCOME_GRANT,
             amount=s.tryon_welcome_credits,
             idempotency_key=f"welcome:{user_id}",
@@ -99,19 +116,21 @@ async def _apply(
     tx_type: TryonCreditType,
     amount: int,
     idempotency_key: str,
+    wallet: CreditWallet = CreditWallet.TRYON,
     related_payment_id: str | None = None,
 ) -> tuple[int, bool]:
     """(balance_after, applied). Вызывать под _lock в открытой транзакции."""
     existing = await session.scalar(select(TC.id).where(TC.idempotency_key == idempotency_key))
     if existing is not None:
-        return await _balance(session, user_id), False
-    balance = await _balance(session, user_id)
+        return await _balance(session, user_id, wallet), False
+    balance = await _balance(session, user_id, wallet)
     if balance + amount < 0:
-        raise NoCredits()
+        raise NoCredits(wallet)
     inserted = await session.scalar(
         pg_insert(TC)
         .values(
             user_id=user_id,
+            wallet=wallet,
             type=tx_type,
             amount=amount,
             idempotency_key=idempotency_key,
@@ -125,26 +144,49 @@ async def _apply(
 
 
 async def get_balance(
-    sm: async_sessionmaker[AsyncSession], s: Settings, user_id: int
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    user_id: int,
+    wallet: CreditWallet = CreditWallet.TRYON,
 ) -> int:
-    """Баланс с ленивым welcome-грантом (первое обращение нового юзера = грант)."""
+    """Баланс кошелька; для TRYON — с ленивым welcome-грантом (первое обращение = грант)."""
+    async with sm() as session, session.begin():
+        await _lock(session, user_id)
+        if wallet == CreditWallet.TRYON:
+            await _ensure_welcome(session, s, user_id)
+        return await _balance(session, user_id, wallet)
+
+
+async def get_balances(
+    sm: async_sessionmaker[AsyncSession], s: Settings, user_id: int
+) -> tuple[int, int]:
+    """(tryon, look) одной транзакцией — для /billing/config|balance."""
     async with sm() as session, session.begin():
         await _lock(session, user_id)
         await _ensure_welcome(session, s, user_id)
-        return await _balance(session, user_id)
+        return (
+            await _balance(session, user_id, CreditWallet.TRYON),
+            await _balance(session, user_id, CreditWallet.LOOK),
+        )
 
 
 async def spend(
-    sm: async_sessionmaker[AsyncSession], s: Settings, user_id: int, request_key: str
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    user_id: int,
+    request_key: str,
+    wallet: CreditWallet = CreditWallet.TRYON,
 ) -> int:
     """SPEND −1 в быстрой транзакции ДО вызова провайдера. Возвращает баланс после.
-    0 на балансе → NoCredits (402)."""
+    0 на балансе → NoCredits(wallet) (402)."""
     async with sm() as session, session.begin():
         await _lock(session, user_id)
-        await _ensure_welcome(session, s, user_id)
+        if wallet == CreditWallet.TRYON:
+            await _ensure_welcome(session, s, user_id)
         balance, _ = await _apply(
             session,
             user_id=user_id,
+            wallet=wallet,
             tx_type=TryonCreditType.SPEND,
             amount=-1,
             idempotency_key=f"spend:{request_key}",
@@ -153,7 +195,10 @@ async def spend(
 
 
 async def revert_spend(
-    sm: async_sessionmaker[AsyncSession], user_id: int, request_key: str
+    sm: async_sessionmaker[AsyncSession],
+    user_id: int,
+    request_key: str,
+    wallet: CreditWallet = CreditWallet.TRYON,
 ) -> None:
     """SPEND_REVERT +1 после фейла провайдера (тем же request_key + суффикс — идемпотентно).
     Никогда не роняет вызывающий флоу: неудача реверта = потерянная примерка юзера, это
@@ -164,6 +209,7 @@ async def revert_spend(
             await _apply(
                 session,
                 user_id=user_id,
+                wallet=wallet,
                 tx_type=TryonCreditType.SPEND_REVERT,
                 amount=1,
                 idempotency_key=f"spend:{request_key}:revert",
@@ -189,9 +235,15 @@ async def grant_bot_bonus(session: AsyncSession, s: Settings, user_id: int) -> b
 
 
 def products_out(s: Settings) -> list[dict[str, int | str]]:
-    """Каталог для /billing/config (клиент цены НЕ хардкодит — их нет в бандле, D-55 §9)."""
+    """Каталог для /billing/config (клиент цены НЕ хардкодит — их нет в бандле, D-55 §9).
+    wallet — по префиксу ключа: клиенты группируют секции «Примерки» / «Луки»."""
     return [
-        {"key": key, "credits": p["credits"], "price_rub": p["price_rub"]}
+        {
+            "key": key,
+            "credits": p["credits"],
+            "price_rub": p["price_rub"],
+            "wallet": wallet_of(key).value.lower(),
+        }
         for key, p in s.billing_products.items()
     ]
 
@@ -378,11 +430,13 @@ async def process_webhook(
             )
             return None
         payment.status = PaymentStatus.SUCCEEDED
+        wallet = wallet_of(payment.product_key)
         await _lock(session, payment.user_id)
         await _ensure_welcome(session, s, payment.user_id)
         _, applied = await _apply(
             session,
             user_id=payment.user_id,
+            wallet=wallet,
             tx_type=TryonCreditType.PURCHASE,
             amount=payment.credits,
             idempotency_key=f"purchase:{payment.id}",

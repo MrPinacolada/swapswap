@@ -207,7 +207,8 @@ async def test_tryon_quota_preflight(
         headers=_auth(uid),
         files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
     )
-    assert r.status_code == 429
+    # D-55: бесплатный лук исчерпан И кошелёк LOOK пуст → 402 (paywall), не 429.
+    assert r.status_code == 402 and r.json()["error"] == "look_no_credits"
     assert tryon_enqueued == []  # pre-flight: ноль foreign-вызовов
 
 
@@ -265,8 +266,8 @@ async def test_tryon_accepted_enqueues_chain(
     assert body["promo"] is False
     assert body["free_looks_left"] == 1  # «до этого запуска» — резерв в счёт не входит
     assert len(tryon_enqueued) == 1
-    (e_uid, e_look, e_body_key, e_plan, e_reserved) = tryon_enqueued[0]
-    assert (e_uid, e_look, e_reserved) == (uid, look_id, True)
+    (e_uid, e_look, e_body_key, e_plan, e_charge) = tryon_enqueued[0]
+    assert (e_uid, e_look, e_charge) == (uid, look_id, "quota")
     assert [p["slot"] for p in e_plan] == ["BOTTOM", "TOP"]
     assert e_body_key in mem_storage.store  # фото тела записано RF-first до постановки
     async with sm() as s:
@@ -315,7 +316,7 @@ async def test_tryon_promo_endpoint_no_reserve(
     tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Промо-сквозняк через эндпоинт (tester coverage-gap #2): 202 несёт promo=true, воркеру
-    уходит reserved=False, счётчик не резервируется."""
+    уходит charge="", счётчик не резервируется."""
     _promo_settings(monkeypatch, enabled=True, after="2020-01-01", days=3650)
     uid = await _user(sm, "+79990001008")
     look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
@@ -326,7 +327,7 @@ async def test_tryon_promo_endpoint_no_reserve(
     )
     assert r.status_code == 202
     assert r.json()["promo"] is True
-    assert tryon_enqueued[-1][4] is False  # reserved=False — воркер не тронет счётчик
+    assert tryon_enqueued[-1][4] == ""  # промо: charge пуст — воркер ничего не вернёт
     async with sm() as s:
         u = await s.get(User, uid)
         assert u is not None and u.wardrobe_tryon_used == 0
@@ -410,7 +411,7 @@ async def _bare_look(sm: async_sessionmaker, user_id: int) -> int:
 
 
 async def _set_used(sm: async_sessionmaker, uid: int, used: int) -> None:
-    """Симуляция уже сделанного эндпоинтом атомарного резерва (reserved=True → used=1)."""
+    """Симуляция уже сделанного эндпоинтом атомарного резерва (charge="quota" → used=1)."""
     async with sm() as s, s.begin():
         u = await s.get(User, uid)
         assert u is not None
@@ -430,7 +431,7 @@ async def test_worker_full_chain_charges(
     storage.store["garment-TOP"] = b"g2"
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), reserved=True,
+        plan=_plan_dicts("BOTTOM", "TOP"), charge="quota",
     )
     types = [e["type"] for e in ws_events]
     assert types == ["look:tryon_step", "look:tryon_step", "look:tryon_done"]
@@ -457,7 +458,7 @@ async def test_worker_promo_no_charge(
     storage.store["garment-TOP"] = b"g"
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=7, body_key="body.jpg",
-        plan=_plan_dicts("TOP"), reserved=False,
+        plan=_plan_dicts("TOP"), charge="",
     )
     assert ws_events[-1]["type"] == "look:tryon_done"
     async with sm() as s:
@@ -478,7 +479,7 @@ async def test_worker_partial_no_charge(
     # garment-TOP отсутствует → шаг 2 падает → частичный результат, резерв ВОЗВРАЩЁН (§4.1)
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), reserved=True,
+        plan=_plan_dicts("BOTTOM", "TOP"), charge="quota",
     )
     assert ws_events[-1]["type"] == "look:tryon_partial"
     assert ws_events[-1]["steps_done"] == 1
@@ -505,7 +506,7 @@ async def test_worker_first_step_failure(
     # ни одного garment-ключа → полный провал первого шага → резерв возвращён
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=7, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM"), reserved=True,
+        plan=_plan_dicts("BOTTOM"), charge="quota",
     )
     assert ws_events[-1]["type"] == "look:tryon_failed"
     assert "body.jpg" not in storage.store  # тело удалено и на провале
@@ -543,10 +544,76 @@ async def test_worker_provider_exception_partial(
     storage.store["garment-TOP"] = b"g2"
     await look_tryon_worker.process_look_tryon(
         sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), reserved=True,
+        plan=_plan_dicts("BOTTOM", "TOP"), charge="quota",
     )
     assert ws_events[-1]["type"] == "look:tryon_partial"
     assert ws_events[-1]["failed_slot"] == "TOP"
     async with sm() as s:
         u = await s.get(User, uid)
         assert u is not None and u.wardrobe_tryon_used == 0  # provider-фейл — бесплатно
+
+
+async def test_tryon_paid_from_look_wallet_and_refund_on_failure(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]],
+) -> None:
+    """D-55: бесплатный лук исчерпан, в кошельке LOOK есть кредит → 202 с charge="spend:<key>";
+    полный провал цепочки в воркере возвращает LOOK-кредит (SPEND_REVERT). Кошелёк TRYON
+    не участвует (балансы независимы)."""
+    from app.models.enums import CreditWallet
+    from app.services import billing_service
+    from app.workers.look_tryon import process_look_tryon
+
+    s = get_settings()
+    uid = await _user(sm, "+79990001042")
+    async with sm() as db, db.begin():
+        u = await db.get(User, uid)
+        assert u is not None
+        u.wardrobe_tryon_used = s.wardrobe_tryon_free_looks  # бесплатный лук потрачен
+    # зачисляем 1 LOOK-кредит напрямую через ledger (как PURCHASE)
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.models.enums import TryonCreditType
+    from app.models.tryon_credit import TryonCredit
+
+    async with sm() as db, db.begin():
+        await db.execute(
+            pg_insert(TryonCredit).values(
+                user_id=uid,
+                wallet=CreditWallet.LOOK,
+                type=TryonCreditType.PURCHASE,
+                amount=1,
+                idempotency_key=f"test:lookcredit:{uid}",
+            )
+        )
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
+    r = await api.post(
+        f"/wardrobe/looks/{look_id}/tryon",
+        headers=_auth(uid),
+        files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert r.status_code == 202, r.text
+    charge = tryon_enqueued[-1][4]
+    assert isinstance(charge, str) and charge.startswith("spend:")
+    # LOOK-кредит списан; TRYON-кошелёк не тронут
+    assert await billing_service.get_balance(sm, s, uid, CreditWallet.LOOK) == 0
+    assert await billing_service.get_balance(sm, s, uid, CreditWallet.TRYON) == (
+        s.tryon_welcome_credits
+    )
+
+    # полный провал цепочки (нет garment в сторадже) → воркер возвращает LOOK-кредит
+    body_key = tryon_enqueued[-1][2]
+    await process_look_tryon(
+        sm,
+        mem_storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key=body_key,
+        plan=[{"wardrobe_item_id": 1, "slot": "TOP", "fashn_category": "tops",
+               "garment_key": "missing/none.jpg"}],
+        charge=charge,
+    )
+    assert await billing_service.get_balance(sm, s, uid, CreditWallet.LOOK) == 1

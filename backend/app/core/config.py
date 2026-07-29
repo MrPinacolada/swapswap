@@ -226,13 +226,18 @@ class Settings(BaseSettings):
     # подтверждается ПЕРЕЧИТЫВАНИЕМ из API ЮKassa (телу вебхука не верим) — секрет лишь режет шум.
     billing_webhook_path_secret: str = ""  # SECRET
     billing_return_url: str = "https://swapswap.ru/pay/success"
-    # Каталог пакетов (owner 2026-07-29: якорь 49 ₽; COGS примерки ~12 ₽ при tryon-max balanced).
-    # НЕ таблица: цена и размер снапшотятся в Payment на момент создания платежа.
+    # Каталог пакетов (owner 2026-07-29). НЕ таблица: цена и размер снапшотятся в Payment.
+    # Префикс ключа = кошелёк (tryon_* | look_*), балансы НЕЗАВИСИМЫ (owner: «две разные
+    # схемы, не связывать»). COGS: примерка ~12 ₽ (tryon-max balanced); лук = до 3 вызовов
+    # ≈ до 36 ₽ → лук в штуках ЛУКОВ со своим прайсом 99/399/990.
     billing_products: dict[str, dict[str, int]] = {
         "tryon_1": {"credits": 1, "price_rub": 49},
         "tryon_10": {"credits": 10, "price_rub": 249},
         "tryon_30": {"credits": 30, "price_rub": 599},
         "tryon_50": {"credits": 50, "price_rub": 890},
+        "look_1": {"credits": 1, "price_rub": 99},
+        "look_5": {"credits": 5, "price_rub": 399},
+        "look_15": {"credits": 15, "price_rub": 990},
     }
     # D-55/D-57: welcome-грант — lifetime, один раз на юзера (бывший TRYON_FREE_LIFETIME;
     # существующим юзерам зачислен бэкфилл-миграцией). Меняется на бете/GA без миграций.

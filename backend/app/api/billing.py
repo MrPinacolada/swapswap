@@ -34,18 +34,20 @@ _log = logging.getLogger("swap.billing")
 @router.get("/billing/config", response_model=BillingConfigOut)
 async def billing_config(user: CurrentUser, sm: SessionmakerDep) -> BillingConfigOut:
     s = _settings
-    balance = await billing_service.get_balance(sm, s, user.id)
+    balance, look_balance = await billing_service.get_balances(sm, s, user.id)
     enabled = bool(s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key)
     return BillingConfigOut(
         enabled=enabled,
         products=[BillingProductOut(**p) for p in billing_service.products_out(s)],
         balance=balance,
+        look_balance=look_balance,
     )
 
 
 @router.get("/billing/balance", response_model=BalanceOut)
 async def billing_balance(user: CurrentUser, sm: SessionmakerDep) -> BalanceOut:
-    return BalanceOut(balance=await billing_service.get_balance(sm, _settings, user.id))
+    balance, look_balance = await billing_service.get_balances(sm, _settings, user.id)
+    return BalanceOut(balance=balance, look_balance=look_balance)
 
 
 @router.post("/billing/payments", response_model=PaymentCreateOut)
@@ -95,11 +97,18 @@ async def billing_webhook(
         return {"ok": True}
     credited = await billing_service.process_webhook(sm, s, body)
     if credited is not None:
-        user_id, credits, _product_key = credited
-        balance = await billing_service.get_balance(sm, s, user_id)
+        user_id, credits, product_key = credited
+        wallet = billing_service.wallet_of(product_key)
+        balance = await billing_service.get_balance(sm, s, user_id, wallet)
         # Баланс обновляется в приложении без рефреша + бот пишет «Зачислено ✅» (событие №2).
         await manager.send_to_user(
-            user_id, {"type": "billing:credited", "credits": credits, "balance": balance}
+            user_id,
+            {
+                "type": "billing:credited",
+                "credits": credits,
+                "balance": balance,
+                "wallet": wallet.value.lower(),
+            },
         )
-        await tg_bot_service.notify_credited(sm, s, user_id, credits, balance)
+        await tg_bot_service.notify_credited(sm, s, user_id, credits, balance, wallet)
     return {"ok": True}
