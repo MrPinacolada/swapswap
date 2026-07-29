@@ -18,11 +18,13 @@ _settings = get_settings()
 async def health_deep(
     redis: RedisDep, sm: SessionmakerDep, response: Response
 ) -> dict[str, object]:
-    """Одна точка для аптайм-монитора: 200 = всё живо, 503 = что-то лежит (что именно — в теле).
-    Публичный, но лёгкий: пробы кэшируются 20с, URL проб фиксированы конфигом."""
-    ok, checks = await ops_service.deep_health(redis, sm, _settings)
+    """Одна точка для аптайм-монитора (бесплатный UptimeRobot = один монитор на всё): 200 = живо,
+    503 = что-то лежит ИЛИ скоро ляжет; что именно — в теле. Кроме инфраструктуры (БД, Valkey,
+    лендинг, админка) проверяет AI-контур: KZ-туннель, Anthropic (канарейка) и остаток кредитов
+    fashn. Публичный, но лёгкий: инфра-пробы кэшируются 20с, AI — 300с."""
+    ok, checks, balances = await ops_service.deep_health(redis, sm, _settings)
     response.status_code = 200 if ok else 503
-    return {"status": "ok" if ok else "degraded", "checks": checks}
+    return {"status": "ok" if ok else "degraded", "checks": checks, "balances": balances}
 
 
 @router.get("/admin/logs/dump")

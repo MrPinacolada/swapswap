@@ -39,7 +39,9 @@ async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> N
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["status"] == "ok"
-    assert set(body["checks"]) == {"db", "valkey", "landing", "admin"}
+    assert set(body["checks"]) == {"db", "valkey", "landing", "admin", "egress", "neuro", "tryon"}
+    # conftest держит провайдеров выключенными → AI-пробы неприменимы и НЕ роняют монитор.
+    assert body["checks"]["neuro"] == "skip" and body["checks"]["tryon"] == "skip"
 
 
 @pytest.mark.asyncio
@@ -53,6 +55,85 @@ async def test_health_deep_degraded_503(
     r = await api.get("/health/deep")
     assert r.status_code == 503
     assert r.json()["checks"]["landing"] == "fail"
+
+
+# ── AI-контур (D-05/D-37): KZ-туннель + Anthropic + остаток fashn ───────────────────────────
+
+
+@pytest.fixture
+def ai_probes(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """Подменяем три сетевые пробы + считаем вызовы (для проверки кэша)."""
+    state: dict[str, object] = {"egress": "ok", "neuro": "ok", "fashn": ("ok", 420), "calls": 0}
+
+    async def egress(s: object) -> str:
+        state["calls"] = int(state["calls"]) + 1  # type: ignore[call-overload]
+        return str(state["egress"])
+
+    async def neuro(s: object) -> str:
+        return str(state["neuro"])
+
+    async def fashn(s: object) -> tuple[str, int | None]:
+        return state["fashn"]  # type: ignore[return-value]
+
+    monkeypatch.setattr(ops_service, "_egress_ok", egress)
+    monkeypatch.setattr(ops_service, "_neuro_ok", neuro)
+    monkeypatch.setattr(ops_service, "_fashn_credits", fashn)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_health_exposes_fashn_balance(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    r = await api.get("/health/deep")
+    assert r.status_code == 200, r.text
+    assert r.json()["balances"]["fashn_credits"] == 420
+
+
+@pytest.mark.asyncio
+async def test_low_fashn_credits_alert_503(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Остаток ниже порога = 503 заранее: у владельца один монитор, «скоро кончится» обязано
+    будить, пока ещё есть запас хода."""
+    ai_probes["fashn"] = ("low", 12)
+    r = await api.get("/health/deep")
+    assert r.status_code == 503
+    body = r.json()
+    assert body["checks"]["tryon"] == "low"
+    assert body["balances"]["fashn_credits"] == 12
+
+
+@pytest.mark.asyncio
+async def test_anthropic_out_of_credits_503(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    ai_probes["neuro"] = "no_credits"
+    r = await api.get("/health/deep")
+    assert r.status_code == 503
+    assert r.json()["checks"]["neuro"] == "no_credits"
+
+
+@pytest.mark.asyncio
+async def test_kz_tunnel_down_503(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Прокси лёг — приложение снаружи живое, но модерация и примерки мертвы → 503."""
+    ai_probes["egress"] = "fail"
+    r = await api.get("/health/deep")
+    assert r.status_code == 503
+    assert r.json()["checks"]["egress"] == "fail"
+
+
+@pytest.mark.asyncio
+async def test_ai_probes_cached_across_requests(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Публичная ручка не должна быть усилителем расхода токенов: AI-пробы бьют по сети один
+    раз на окно кэша, сколько бы раз монитор (или кто угодно) ни дёрнул эндпоинт."""
+    for _ in range(3):
+        assert (await api.get("/health/deep")).status_code == 200
+    assert ai_probes["calls"] == 1
 
 
 @pytest.mark.asyncio

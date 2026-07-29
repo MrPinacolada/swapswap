@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     health_landing_url: str = "http://landing:80"
     health_admin_url: str = "http://admin:80"
     loki_url: str = "http://loki:3100"
+    # Порог алерта по остатку fashn (owner 2026-07-29: монитор один, поэтому «скоро кончится»
+    # должно будить заранее). Кредит ≠ примерка: tryon-max/balanced = 2 кредита за вызов,
+    # образ — до 3 вызовов. 100 кредитов ≈ 50 примерок ≈ день-два запаса на альфе.
+    health_fashn_min_credits: int = 100
 
     # 152-ФЗ consent version captured at first verification (D-28). A MAJOR bump (leading
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.

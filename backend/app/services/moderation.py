@@ -878,9 +878,7 @@ def make_moderation_provider(
     dies."""
     if settings.neuro_provider == "anthropic":
         if settings.neuro_api_key and storage is not None:
-            endpoint = settings.neuro_endpoint
-            if not endpoint or "googleapis.com" in endpoint:  # leftover Gemini default → Anthropic
-                endpoint = "https://api.anthropic.com"
+            endpoint = anthropic_base(settings)
             model = settings.neuro_model_id
             if not model or model == "gemini-flash-lite-latest":  # Gemini default → Claude default
                 model = "claude-sonnet-5"
@@ -936,6 +934,17 @@ async def call_with_retries(
 # stay the primary gate, an upload must never be blocked by a text-check hiccup. Data-minimisation:
 # only title + description leave РФ (no user id/phone/geo); trans-border like the photo path (D-05).
 _TEXT_MODEL = "claude-haiku-4-5-20251001"
+# Дешёвая Haiku — она же канарейка здоровья провайдера (ops_service): 1 токен на пробу.
+CANARY_MODEL = _TEXT_MODEL
+
+
+def anthropic_base(settings: Settings) -> str:
+    """База Anthropic API. `neuro_endpoint` держит гемини-дефолт из конфига — если он остался
+    (или пуст), резолвим в боевой хост; заданный вручную (напр. KZ-прокси) уважаем как есть."""
+    endpoint = settings.neuro_endpoint
+    if not endpoint or "googleapis.com" in endpoint:
+        return "https://api.anthropic.com"
+    return endpoint
 
 _TEXT_TOOL: dict[str, Any] = {
     "name": "report_text_moderation",
@@ -987,9 +996,7 @@ async def moderate_item_text(
     providers skip (approve). Fail-open on any transport/shape error."""
     if settings.neuro_provider != "anthropic" or not settings.neuro_api_key:
         return TextModerationResult(approved=True, meta={"text_checked": False})
-    endpoint = settings.neuro_endpoint
-    if not endpoint or "googleapis.com" in endpoint:  # leftover Gemini default → Anthropic
-        endpoint = "https://api.anthropic.com"
+    endpoint = anthropic_base(settings)
     nonce = secrets.token_hex(8)
     open_mark, close_mark = f"<<<UNTRUSTED_{nonce}>>>", f"<<<END_{nonce}>>>"
     body = {
@@ -1085,9 +1092,7 @@ async def match_item_in_text(
     Anthropic-only (like B-40); any failure → None (fail-closed to the recoverable reject)."""
     if not labels or settings.neuro_provider != "anthropic" or not settings.neuro_api_key:
         return None
-    endpoint = settings.neuro_endpoint
-    if not endpoint or "googleapis.com" in endpoint:  # leftover Gemini default → Anthropic
-        endpoint = "https://api.anthropic.com"
+    endpoint = anthropic_base(settings)
     nonce = secrets.token_hex(8)
     open_mark, close_mark = f"<<<UNTRUSTED_{nonce}>>>", f"<<<END_{nonce}>>>"
     prompt = _MATCH_PROMPT.format(
@@ -1167,9 +1172,7 @@ async def detect_group_in_text(
     M0 reject ships without a suggestion chip — never an approve)."""
     if settings.neuro_provider != "anthropic" or not settings.neuro_api_key:
         return None
-    endpoint = settings.neuro_endpoint
-    if not endpoint or "googleapis.com" in endpoint:  # leftover Gemini default → Anthropic
-        endpoint = "https://api.anthropic.com"
+    endpoint = anthropic_base(settings)
     nonce = secrets.token_hex(8)
     open_mark, close_mark = f"<<<UNTRUSTED_{nonce}>>>", f"<<<END_{nonce}>>>"
     prompt = _GROUP_PROMPT.format(

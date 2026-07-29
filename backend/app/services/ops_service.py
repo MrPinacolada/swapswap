@@ -24,13 +24,20 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.egress import foreign_client
 from app.core.errors import AppError
+from app.services.moderation import CANARY_MODEL, anthropic_base
 
 _log = logging.getLogger(__name__)
 
 _PROBE_TIMEOUT = 5.0
 _CACHE_KEY = "ops:healthdeep"
 _CACHE_TTL_SEC = 20
+# AI-пробы кэшируются ОТДЕЛЬНО и надолго: они ходят наружу через KZ-туннель и жгут токены,
+# а эндпоинт публичный — короткий кэш превратил бы его в усилитель расхода. 300с = интервал
+# бесплатного UptimeRobot, т.е. на каждый реальный опрос приходится ровно одна проба.
+_AI_CACHE_KEY = "ops:aihealth"
+_AI_CACHE_TTL_SEC = 300
 
 # Имя сервиса для фильтра: под Coolify имена контейнеров произвольные (coolify.name), поэтому
 # вместо fixed-allowlist — строгая валидация символов (инъекция в LogQL невозможна: ввод идёт
@@ -69,16 +76,143 @@ async def _valkey_ok(redis: Redis) -> bool:
         return False
 
 
+# ── AI-контур: KZ-туннель + оба провайдера (D-05/D-37) ───────────────────────────────────────
+# Без него молча умирает ПОЛОВИНА продукта: новые вещи навсегда виснут в PENDING (нет вердикта
+# модерации → не попадают в ленту), примерки и образы падают. Снаружи приложение при этом
+# выглядит живым — поэтому чек здесь, в общей ручке монитора.
+
+
+async def _egress_ok(s: Settings) -> str:
+    """KZ CONNECT-прокси. Пробуем сам туннель — GET на api.anthropic.com БЕЗ ключа: любой
+    HTTP-ответ означает, что байты прошли насквозь (что именно ответил хост — неважно).
+    Прокси не настроен (dev / провайдер достижим напрямую) → фичи нет, чек пропускаем."""
+    if not s.egress_proxy_url:
+        return "skip"
+    try:
+        async with foreign_client(_PROBE_TIMEOUT) as client:
+            await client.get("https://api.anthropic.com/")
+    except httpx.HTTPError as e:
+        _log.warning("health: egress probe failed: %s", type(e).__name__)
+        return "fail"
+    return "ok"
+
+
+async def _neuro_ok(s: Settings) -> str:
+    """Anthropic: канарейка в 1 токен. Остаток кредитов по обычному ключу Anthropic НЕ отдаёт
+    (admin-эндпоинты требуют sk-ant-admin — проверено 2026-07-29, отвечают 401), поэтому меряем
+    не баланс, а работоспособность: ключ жив, кредиты не кончились, туннель проходит.
+    `no_credits` — тот самый 400 «credit balance is too low»."""
+    if s.neuro_provider != "anthropic" or not s.neuro_api_key:
+        return "skip"
+    try:
+        async with foreign_client(_PROBE_TIMEOUT) as client:
+            resp = await client.post(
+                f"{anthropic_base(s).rstrip('/')}/v1/messages",
+                headers={
+                    "x-api-key": s.neuro_api_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json={
+                    "model": CANARY_MODEL,
+                    "max_tokens": 1,
+                    "messages": [{"role": "user", "content": "."}],
+                },
+            )
+    except httpx.HTTPError as e:
+        _log.warning("health: neuro probe failed: %s", type(e).__name__)
+        return "unreachable"
+    if resp.status_code == 200:
+        return "ok"
+    if resp.status_code == 429:
+        return "ok"  # рейт-лимит: ключ жив и кредиты есть — это не поломка контура
+    if "credit balance is too low" in resp.text.lower():
+        return "no_credits"
+    if resp.status_code in (401, 403):
+        return "auth"
+    _log.warning("health: neuro probe http %s", resp.status_code)
+    return "fail"
+
+
+async def _fashn_credits(s: Settings) -> tuple[str, int | None]:
+    """fashn.ai отдаёт РЕАЛЬНЫЙ остаток: GET /v1/credits → {"credits":{"total":N,…}}.
+    `low` (ниже health_fashn_min_credits) — предупреждение с запасом хода: примерки ещё
+    работают, но пора пополнять. Кредит ≠ примерка: tryon-max/balanced съедает 2 за вызов,
+    образ — до 3 вызовов (до 6 кредитов)."""
+    if s.tryon_provider != "fashn" or not s.tryon_api_key:
+        return "skip", None
+    try:
+        async with foreign_client(_PROBE_TIMEOUT) as client:
+            resp = await client.get(
+                f"{s.tryon_endpoint.rstrip('/')}/v1/credits",
+                headers={"Authorization": f"Bearer {s.tryon_api_key}"},
+            )
+    except httpx.HTTPError as e:
+        _log.warning("health: fashn probe failed: %s", type(e).__name__)
+        return "unreachable", None
+    if resp.status_code in (401, 403):
+        return "auth", None
+    if resp.status_code != 200:
+        _log.warning("health: fashn probe http %s", resp.status_code)
+        return "fail", None
+    try:
+        raw_total = (resp.json().get("credits") or {}).get("total")
+        if raw_total is None:
+            raise ValueError("no total")
+        total = int(raw_total)
+    except (AttributeError, TypeError, ValueError):
+        _log.warning("health: fashn credits response shape changed")
+        return "fail", None
+    return ("ok" if total >= s.health_fashn_min_credits else "low"), total
+
+
+async def _ai_health(redis: Redis, s: Settings) -> tuple[dict[str, str], dict[str, int]]:
+    """({check: status}, {balance: value}) со своим длинным кэшем — см. _AI_CACHE_TTL_SEC."""
+    try:
+        cached = await redis.get(_AI_CACHE_KEY)
+        if cached:
+            data = json.loads(cached)
+            return data["checks"], data["balances"]
+    except Exception:  # noqa: BLE001 — кэш best-effort
+        _log.debug("ai health cache read failed", exc_info=True)
+
+    egress_r, neuro_r, (fashn_r, fashn_total) = await asyncio.gather(
+        _egress_ok(s), _neuro_ok(s), _fashn_credits(s)
+    )
+    checks = {"egress": egress_r, "neuro": neuro_r, "tryon": fashn_r}
+    balances = {} if fashn_total is None else {"fashn_credits": fashn_total}
+    try:
+        await redis.set(
+            _AI_CACHE_KEY,
+            json.dumps({"checks": checks, "balances": balances}),
+            ex=_AI_CACHE_TTL_SEC,
+        )
+    except Exception:  # noqa: BLE001
+        _log.debug("ai health cache write failed", exc_info=True)
+    return checks, balances
+
+
+def _all_ok(checks: dict[str, str]) -> bool:
+    """Зелёным считаем ok и skip. Всё остальное (fail/low/no_credits/auth/unreachable) — 503:
+    у владельца ОДИН монитор на бесплатном тарифе, так что «скоро кончится» обязано будить
+    заранее, а не молча жить в теле ответа."""
+    return all(v in ("ok", "skip") for v in checks.values())
+
+
 async def deep_health(
     redis: Redis, sm: async_sessionmaker[AsyncSession], s: Settings
-) -> tuple[bool, dict[str, str]]:
-    """(всё_ок, {check: ok|fail}). Кэш 20с в Valkey; Valkey лёг → кэш пропускаем (его чек
-    всё равно красный, и 503 уйдёт без кэша)."""
+) -> tuple[bool, dict[str, str], dict[str, int]]:
+    """(всё_ок, {check: статус}, {баланс: значение}). Инфра-пробы кэшируются 20с, AI-контур —
+    300с (своя цена, см. _AI_CACHE_TTL_SEC). Valkey лёг → кэш пропускаем (его чек всё равно
+    красный, и 503 уйдёт без кэша). `skip` = проба неприменима в этой конфигурации (провайдер
+    выключен, прокси не настроен) и НЕ роняет монитор."""
     try:
         cached = await redis.get(_CACHE_KEY)
         if cached:
             data = json.loads(cached)
-            return data["ok"], data["checks"]
+            ai_checks, balances = await _ai_health(redis, s)
+            checks = {**data["checks"], **ai_checks}
+            return _all_ok(checks), checks, balances
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("health cache read failed", exc_info=True)
 
@@ -94,12 +228,13 @@ async def deep_health(
         "landing": "ok" if land_r else "fail",
         "admin": "ok" if adm_r else "fail",
     }
-    ok = all(v == "ok" for v in checks.values())
     try:
-        await redis.set(_CACHE_KEY, json.dumps({"ok": ok, "checks": checks}), ex=_CACHE_TTL_SEC)
+        await redis.set(_CACHE_KEY, json.dumps({"checks": checks}), ex=_CACHE_TTL_SEC)
     except Exception:  # noqa: BLE001
         _log.debug("health cache write failed", exc_info=True)
-    return ok, checks
+    ai_checks, balances = await _ai_health(redis, s)
+    checks = {**checks, **ai_checks}
+    return _all_ok(checks), checks, balances
 
 
 class LokiUnavailable(AppError):
