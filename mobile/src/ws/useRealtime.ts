@@ -160,6 +160,13 @@ export function useRealtime(): void {
         case 'deal:message':
           pushMessage(dealId, msg.message as ChatMessage);
           break;
+        case 'billing:credited': {
+          // D-55: оплата пакета примерок зачислена (webhook ЮKassa) — празднуем без рефреша.
+          const credits = typeof msg.credits === 'number' ? msg.credits : 0;
+          showToast(credits > 0 ? `Зачислено ${credits} примерок ✅` : 'Оплата прошла ✅');
+          haptics.arrive(); // мягкое «пришло», НЕ пик (haptic grammar: moment зарезервирован)
+          break;
+        }
         case 'event:published':
         case 'event:updated':
           // D-49: a new/updated announcement for my city → refresh the banner only. The first-time

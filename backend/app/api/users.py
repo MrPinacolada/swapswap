@@ -15,7 +15,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import UserReportQuotaExceeded, enforce_user_report_quota
 from app.models.category import Category
-from app.models.enums import ItemStatus
+from app.models.enums import ItemStatus, TelegramLinkState
 from app.models.item import Item
 from app.models.user import User
 from app.schemas.item import FeedItemRead
@@ -23,6 +23,9 @@ from app.schemas.user import (
     BlockedUserRead,
     ConsentIn,
     PublicProfileRead,
+    TelegramConsentIn,
+    TgLinkStatusOut,
+    TgLinkTokenOut,
     TryOnConsentIn,
     UserRead,
     UserReportIn,
@@ -34,6 +37,7 @@ from app.services import (
     item_service,
     legal_service,
     rating_service,
+    tg_bot_service,
     user_block_service,
 )
 from app.services.auth_service import ConsentCapture
@@ -65,6 +69,7 @@ def _user_read(user: User, *, storage: StorageProvider, deals_done: int) -> User
         ),
         consent_version=user.consent_version,
         tryon_consent=user.tryon_consent,
+        telegram_consent=user.telegram_consent,
         public_hidden=user.public_hidden,
     )
 
@@ -387,6 +392,53 @@ async def submit_tryon_consent(
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
         deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
         return _user_read(refreshed, storage=storage, deals_done=deals_done)
+
+
+@router.post("/users/me/telegram-consent", response_model=UserRead)
+async def submit_telegram_consent(
+    body: TelegramConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+) -> UserRead:
+    """Point-of-use согласие на Telegram-канал (D-55 PR-B2 / D-65 FR-6): трансграничная передача
+    chat_id + фактов событий. Мобилка вызывает его ПЕРВЫМ, link-токен — только после успеха."""
+    await auth_service.grant_telegram_consent(
+        sm,
+        user_id=user.id,
+        platform=body.platform,
+        doc_hash_pp=legal_service.document_hash("privacy"),
+    )
+    async with sm() as session:
+        refreshed = await session.get(User, user.id)
+        if refreshed is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
+        return _user_read(refreshed, storage=storage, deals_done=deals_done)
+
+
+@router.post("/users/me/telegram-link-token", response_model=TgLinkTokenOut)
+async def telegram_link_token(user: CurrentUser, redis: RedisDep) -> TgLinkTokenOut:
+    """Одноразовый deep-link в бота (D-65 FR-1). Гейт: согласие на Telegram-канал; далее
+    cooldown/кап/TTL в сервисе. Привязка ≠ вход (149-ФЗ ч.10 ст.8) — бот не логинит."""
+    if not user.telegram_consent:
+        raise tg_bot_service.TelegramConsentRequired()
+    deep_link = await tg_bot_service.issue_link_token(redis, _settings, user.id)
+    return TgLinkTokenOut(deep_link=deep_link)
+
+
+@router.get("/users/me/telegram-link", response_model=TgLinkStatusOut)
+async def telegram_link_status(user: CurrentUser, session: SessionDep) -> TgLinkStatusOut:
+    link = await tg_bot_service.get_link(session, user.id)
+    return TgLinkStatusOut(
+        linked=link is not None
+        and link.state == TelegramLinkState.ACTIVE
+        and link.chat_id is not None
+    )
+
+
+@router.delete("/users/me/telegram-link", status_code=204, response_class=Response)
+async def telegram_unlink(user: CurrentUser, sm: SessionmakerDep) -> Response:
+    """Идемпотентная отвязка (D-65 FR-7): DISABLED, chat_id остаётся как аудит."""
+    await tg_bot_service.unlink(sm, user.id)
+    return Response(status_code=204)
 
 
 @router.delete("/users/me", status_code=204, response_class=Response)

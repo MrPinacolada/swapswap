@@ -1,0 +1,49 @@
+"""Payment — платёж ЮKassa за пакет примерок (D-55).
+
+id (uuid4, строка) = Idempotence-Key запроса создания в ЮKassa: ретрай нашего POST не
+создаёт второй платёж на их стороне. Цена и размер пакета — СНАПШОТ на момент создания
+(каталог в config может меняться, старый платёж зачисляет то, что покупали).
+Достоверность: webhook НЕ доверяет своему телу — платёж перечитывается из API ЮKassa,
+сумма сверяется со снапшотом (подмена не пройдёт).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Integer, String, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+from app.models.enums import PaymentStatus
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)  # uuid4 = Idempotence-Key
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    product_key: Mapped[str] = mapped_column(String(32), nullable=False)  # tryon_1|tryon_10|…
+    amount_rub: Mapped[int] = mapped_column(Integer, nullable=False)  # снапшот цены, целые ₽
+    credits: Mapped[int] = mapped_column(Integer, nullable=False)  # снапшот размера пакета
+    status: Mapped[PaymentStatus] = mapped_column(
+        Enum(PaymentStatus, name="payment_status"),
+        nullable=False,
+        default=PaymentStatus.PENDING,
+        server_default="PENDING",
+    )
+    # app (direct APK / RuStore) | landing | bot — аналитика воронки, не бизнес-логика.
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)
+    # id платежа на стороне ЮKassa; NULL до успешного создания там. Unique — один их платёж
+    # не может зачислиться в два наших (guard идемпотентности webhook'а).
+    yookassa_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    # hosted-страница оплаты; отдаётся клиенту повторно при анти-дабл-сабмите.
+    confirmation_url: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

@@ -31,7 +31,8 @@ class Feedback(Base, IdCreatedMixin):
     kind: Mapped[FeedbackKind] = mapped_column(
         Enum(FeedbackKind, name="feedback_kind"), nullable=False
     )
-    text: Mapped[str] = mapped_column(Text, nullable=False)  # ≤2000 at the API edge, trimmed non-empty
+    # ≤2000 at the API edge, trimmed non-empty.
+    text: Mapped[str] = mapped_column(Text, nullable=False)
     # Diagnostic metadata (not PD): help reproduce a bug. Version is client-reported (spoofable —
     # context, not trust).
     app_version: Mapped[str | None] = mapped_column(String(40))

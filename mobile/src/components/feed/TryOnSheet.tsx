@@ -7,11 +7,17 @@ import {
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import * as ImagePicker from 'expo-image-picker';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
+import {
+  fetchBillingConfig,
+  paymentsAvailable,
+  startPurchase,
+  type BillingConfig,
+} from '../../lib/payments';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { track } from '../../lib/telemetry';
 import { PinchZoom } from '../ui/PinchZoom';
@@ -49,6 +55,13 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
   // (portal host рисуется поверх) и был физически невидим: любая ошибка выглядела как
   // «молча грузит и показывает ту же фотку вещи».
   const [error, setError] = useState<string | null>(null);
+  // D-55 PR-M1: zero-экран. 402 tryon_no_credits → на Android/direct показываем пакеты
+  // (каталог с сервера, оплата во внешнем браузере ЮKassa); на iOS payments-модуль — стаб,
+  // остаётся только честное «примерки закончились» (Apple 3.1.1).
+  const [noCredits, setNoCredits] = useState(false);
+  const [billing, setBilling] = useState<BillingConfig | null>(null);
+  const [pack, setPack] = useState<string | null>(null);
+  const [buying, setBuying] = useState(false);
 
   useImperativeHandle(
     ref,
@@ -57,6 +70,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         track('client:tap', { target: 'tryon_open' }); // D-60: шит — не экран, screen_view не видит
         setItem(next);
         setError(null);
+        setNoCredits(false);
         // #1: повторное открытие на ТОЙ ЖЕ вещи возвращает прошлый результат (свежий кэш), иначе idle.
         const cached = lastTryOns.get(next.id);
         if (cached && Date.now() - cached.at < LAST_TRYON_TTL_MS) {
@@ -105,6 +119,19 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         at: Date.now(),
       });
     } catch (e) {
+      // D-55: пустой баланс — не ошибка, а zero-состояние с кассой (где она разрешена).
+      if (e instanceof ApiClientError && e.code === 'tryon_no_credits') {
+        setNoCredits(true);
+        if (paymentsAvailable) {
+          void fetchBillingConfig().then((cfg) => {
+            setBilling(cfg);
+            const preselect = cfg?.products[1] ?? cfg?.products[0];
+            if (cfg?.enabled && preselect) setPack(preselect.key);
+          });
+        }
+        setStage(resultUri ? 'done' : 'idle');
+        return;
+      }
       // 403 trans_border_consent_required / 429 tryon_quota_exceeded → friendly backend copy.
       setError(
         e instanceof ApiClientError && e.message
@@ -114,6 +141,21 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       setStage(resultUri ? 'done' : 'idle');
     }
   }, [item, resultUri]);
+
+  const buy = useCallback(async () => {
+    if (!pack) return;
+    setBuying(true);
+    try {
+      await startPurchase(pack); // внешний браузер ЮKassa; зачисление придёт по WS/боту
+      setNoCredits(false);
+    } catch (e) {
+      setError(
+        e instanceof ApiClientError && e.message ? e.message : 'Не получилось открыть оплату.',
+      );
+    } finally {
+      setBuying(false);
+    }
+  }, [pack]);
 
   const hero = resultUri ?? item?.photos[0] ?? null;
 
@@ -168,18 +210,59 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
               // PM-gate: винит ФОТО, не владельца; false-only (легаси-null молчит), кнопку не блокирует.
               <Text style={styles.note}>Фото вещи не студийное — примерка может быть неточной.</Text>
             ) : null}
-            <Button
-              label={stage === 'done' ? 'Другое фото' : 'Примерить на себе'}
-              onPress={() => void runWithPhoto()}
-              loading={stage === 'busy'}
-              disabled={stage === 'busy'}
-            />
-            <Text style={styles.note}>
-              {remaining != null
-                ? `Осталось бесплатных примерок: ${remaining}. `
-                : ''}
-              Твоё фото обрабатывается и сразу удаляется — не хранится.
-            </Text>
+            {noCredits ? (
+              // D-55: zero-состояние. Android/direct — пакеты + оплата (внешний браузер ЮKassa);
+              // iOS — payments-модуль стаб (paymentsAvailable=false) → только честный текст.
+              <View style={styles.zero}>
+                <Text style={styles.zeroTitle}>Примерки закончились</Text>
+                {paymentsAvailable && billing?.enabled ? (
+                  <>
+                    <View style={styles.packs}>
+                      {billing.products.map((p) => (
+                        <Pressable
+                          key={p.key}
+                          onPress={() => setPack(p.key)}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected: pack === p.key }}
+                          style={[styles.pack, pack === p.key && styles.packOn]}
+                        >
+                          <Text style={styles.packCount}>{p.credits} шт</Text>
+                          <Text style={styles.packPrice}>{p.price_rub} ₽</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <Button
+                      label={
+                        pack
+                          ? `Оплатить ${billing.products.find((p) => p.key === pack)?.price_rub ?? ''} ₽`
+                          : 'Выбери пакет'
+                      }
+                      onPress={() => void buy()}
+                      loading={buying}
+                      disabled={buying || !pack}
+                    />
+                    <Text style={styles.note}>
+                      Оплата в браузере на защищённой странице ЮKassa. Баланс обновится сам.
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={styles.note}>Новые примерки появятся позже.</Text>
+                )}
+              </View>
+            ) : (
+              <>
+                <Button
+                  label={stage === 'done' ? 'Другое фото' : 'Примерить на себе'}
+                  onPress={() => void runWithPhoto()}
+                  loading={stage === 'busy'}
+                  disabled={stage === 'busy'}
+                />
+                <Text style={styles.note}>
+                  {remaining != null ? `Осталось примерок: ${remaining}. ` : ''}
+                  Твоё фото обрабатывается и сразу удаляется — не хранится.
+                </Text>
+              </>
+            )}
           </>
         )}
       </BottomSheetView>
@@ -230,4 +313,20 @@ const styles = StyleSheet.create({
   },
   error: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
   note: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
+  // D-55 zero-состояние: компактная касса внутри шторки.
+  zero: { gap: 10 },
+  zeroTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  packs: { flexDirection: 'row', gap: 8 },
+  pack: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    borderColor: color.line,
+  },
+  packOn: { borderColor: color.accentDeep, backgroundColor: color.accentTint },
+  packCount: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
+  packPrice: { fontFamily: font.medium, fontSize: 13, color: color.accentDeep },
 });

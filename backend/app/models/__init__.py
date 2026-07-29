@@ -11,25 +11,33 @@ from app.models.enums import (
     BgStatus,
     DealStatus,
     EventStatus,
+    FeedbackKind,
+    FeedbackPlatform,
+    FeedbackStatus,
     ItemCondition,
     ItemStatus,
     ItemType,
     LookSlot,
+    PaymentStatus,
     PointsTxType,
+    TelegramLinkState,
+    TryonCreditType,
     UserReportReason,
     UserReportResolution,
     WardrobeDisplayMode,
     WardrobeSourceType,
 )
-from app.models.enums import FeedbackKind, FeedbackPlatform, FeedbackStatus
 from app.models.event import Event, EventSeen
 from app.models.favorite import Favorite
 from app.models.feedback import Feedback
 from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.payment import Payment
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
+from app.models.telegram_link import TelegramLink, TgBonusChat
+from app.models.tryon_credit import TryonCredit
 from app.models.user import User
 from app.models.user_block import UserBlock
 from app.models.user_consent import UserConsent
@@ -60,9 +68,16 @@ __all__ = [
     "Look",
     "LookItem",
     "LookSlot",
+    "Payment",
+    "PaymentStatus",
     "PointsTransaction",
     "PointsTxType",
     "SwipeLeft",
+    "TelegramLink",
+    "TelegramLinkState",
+    "TgBonusChat",
+    "TryonCredit",
+    "TryonCreditType",
     "User",
     "UserBlock",
     "UserConsent",

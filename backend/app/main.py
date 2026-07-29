@@ -18,6 +18,7 @@ from app.api import admin as admin_api
 from app.api import admin_analytics as admin_analytics_api
 from app.api import analytics as analytics_api
 from app.api import auth as auth_api
+from app.api import billing as billing_api
 from app.api import categories as categories_api
 from app.api import client_logs as client_logs_api
 from app.api import deals as deals_api
@@ -98,6 +99,7 @@ app.include_router(feedback_api.router)  # D-72: «Написать нам» (al
 app.include_router(wardrobe_api.router)  # D-66: personal wardrobe (behind WARDROBE_ENABLED)
 app.include_router(vision_api.router)  # D-67: stateless photo auto-detect (feed + wardrobe)
 app.include_router(tryon_api.router)
+app.include_router(billing_api.router)  # D-55: пакеты примерок (ЮKassa)
 app.include_router(deals_api.router)
 app.include_router(events_api.router)
 app.include_router(events_api.admin_router)

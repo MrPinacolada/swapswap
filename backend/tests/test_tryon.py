@@ -8,6 +8,7 @@ import io
 import httpx
 import pytest
 from PIL import Image
+from sqlalchemy import func as safunc
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -16,6 +17,7 @@ from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.enums import ItemStatus
 from app.models.item import Item
+from app.models.tryon_credit import TryonCredit
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.services.storage import MemoryStorageProvider
@@ -133,7 +135,7 @@ async def test_tryon_succeeds_and_deletes_body_photo(
     assert r.status_code == 200
     body = r.json()
     assert body["result_url"].startswith(("memory://tryon/", "tryon/"))
-    assert body["remaining_today"] == get_settings().tryon_free_lifetime - 1
+    assert body["remaining_today"] == get_settings().tryon_welcome_credits - 1
     # delete-after-fetch: the raw body shot is gone; only the generated result is retained (D-37).
     assert not any(k.startswith("tryon-src/") for k in mem_storage.store)
     assert any(k.startswith("tryon/") for k in mem_storage.store)
@@ -148,25 +150,29 @@ async def test_tryon_item_must_be_active_404(
     assert r.status_code == 404 and r.json()["error"] == "item_unavailable"
 
 
-async def test_tryon_lifetime_quota_exhausts_then_429(
+async def test_tryon_welcome_credits_exhaust_then_402(
     api: httpx.AsyncClient,
     sm: async_sessionmaker[AsyncSession],
     mem_storage: MemoryStorageProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """D-57: лимит бесплатных примерок — LIFETIME (users.tryon_used), не суточный."""
-    monkeypatch.setattr(get_settings(), "tryon_free_lifetime", 2)
+    """D-55: welcome-грант — lifetime (ledger tryon_credits); пустой баланс → 402."""
+    monkeypatch.setattr(get_settings(), "tryon_welcome_credits", 2)
     uid = await _user(sm, "+79995550006", trans_border_consent=True)
     item_id = await _active_item(sm, mem_storage, uid)
     assert (await _post_tryon(api, uid, item_id)).status_code == 200
     second = await _post_tryon(api, uid, item_id)
     assert second.status_code == 200 and second.json()["remaining_today"] == 0
     third = await _post_tryon(api, uid, item_id)
-    assert third.status_code == 429 and third.json()["error"] == "tryon_quota_exceeded"
-    # Счётчик живёт в БД (переживает рестарты Valkey и смену суток — не сбрасывается).
+    assert third.status_code == 402 and third.json()["error"] == "tryon_no_credits"
+    # Баланс живёт в БД-журнале (переживает рестарты Valkey и смену суток — не сбрасывается).
     async with sm() as s:
-        u = await s.get(User, uid)
-        assert u is not None and u.tryon_used == 2
+        total = await s.scalar(
+            select(safunc.coalesce(safunc.sum(TryonCredit.amount), 0)).where(
+                TryonCredit.user_id == uid
+            )
+        )
+        assert int(total or 0) == 0
 
 
 async def test_tryon_rejects_non_fit_group_422(

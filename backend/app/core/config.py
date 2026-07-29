@@ -212,11 +212,36 @@ class Settings(BaseSettings):
     tryon_resolution: str = "1k"  # "1k" | "2k" | "4k" — тоже двигает кредиты, не трогать бездумно
     tryon_timeout_sec: int = 60  # run+poll budget; timeout → user-facing retry (no charge kept)
     tryon_no_train: bool = True  # foreign provider MUST NOT train on body photos
-    # D-57 (owner): бесплатные примерки — ЕДИНЫЙ lifetime-лимит на юзера, НЕ суточный и НЕ
-    # сбрасывается. Счётчик — users.tryon_used (БД, переживает рестарты Valkey). Cost-guard:
-    # 10 × ~12 ₽ (tryon-max balanced) ≈ 120 ₽ субсидии на юзера. Поглотится ledger'ом D-55.
-    tryon_free_lifetime: int = 10
     tryon_poll_interval_sec: float = 1.5  # fashn status poll cadence
+
+    # ---- Billing (D-55): пакеты примерок за деньги. ЮKassa REST — ЕДИНСТВЕННАЯ интеграция ----
+    # (hosted confirmation_url; каналы app/landing/bot бьют в один POST /billing/payments).
+    # billing_enabled — серверный kill-switch: false → /billing/config.enabled=false (клиенты
+    # прячут кассу), создание платежей 503. Баланс/списание работают всегда (welcome-грант).
+    billing_enabled: bool = False
+    yookassa_shop_id: str = ""
+    yookassa_secret_key: str = ""  # SECRET — env only
+    yookassa_api_url: str = "https://api.yookassa.ru/v3"
+    # Секрет-сегмент пути вебхука (анти-энумерация, паттерн D-73). Подлинность платежа
+    # подтверждается ПЕРЕЧИТЫВАНИЕМ из API ЮKassa (телу вебхука не верим) — секрет лишь режет шум.
+    billing_webhook_path_secret: str = ""  # SECRET
+    billing_return_url: str = "https://swapswap.ru/pay/success"
+    # Каталог пакетов (owner 2026-07-29: якорь 49 ₽; COGS примерки ~12 ₽ при tryon-max balanced).
+    # НЕ таблица: цена и размер снапшотятся в Payment на момент создания платежа.
+    billing_products: dict[str, dict[str, int]] = {
+        "tryon_1": {"credits": 1, "price_rub": 49},
+        "tryon_10": {"credits": 10, "price_rub": 249},
+        "tryon_30": {"credits": 30, "price_rub": 599},
+        "tryon_50": {"credits": 50, "price_rub": 890},
+    }
+    # D-55/D-57: welcome-грант — lifetime, один раз на юзера (бывший TRYON_FREE_LIFETIME;
+    # существующим юзерам зачислен бэкфилл-миграцией). Меняется на бете/GA без миграций.
+    tryon_welcome_credits: int = 10
+    tryon_bot_bonus_credits: int = 5  # за подключение TG-бота (один раз на юзера И на tg-аккаунт)
+    # Анти-абьюз потолок ПОВЕРХ кредитов (Valkey day-bucket): платящий не должен в него
+    # упираться, бот с ворованной картой — должен (D-55: дневной фри-лимит 5/день УШЁЛ).
+    tryon_daily_cap: int = 30
+    billing_pending_reuse_min: int = 15  # анти-дабл-сабмит: живой PENDING того же продукта
 
     # ---- Wardrobe (D-66): personal closet + look combining. Feature-flagged staged rollout. ----
     wardrobe_enabled: bool = False  # master flag (like Kids D-58), off until rollout
@@ -538,6 +563,24 @@ class Settings(BaseSettings):
                         "TRYON_NO_TRAIN must be true for the foreign try-on provider in prod "
                         "(no training on users' body photos, D-37)."
                     )
+            # Billing prod-guards (D-55): включённая касса без кредов = платежи молча не
+            # создаются; webhook без секрета = открытый эндпоинт. Fail-loud до буста.
+            if self.billing_enabled:
+                if not (self.yookassa_shop_id and self.yookassa_secret_key):
+                    raise ValueError(
+                        "YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY must be set in prod "
+                        "when BILLING_ENABLED=true (D-55)."
+                    )
+                if len(self.billing_webhook_path_secret) < 16:
+                    raise ValueError(
+                        "BILLING_WEBHOOK_PATH_SECRET must be set (>= 16 chars) in prod "
+                        "when BILLING_ENABLED=true (openssl rand -hex 16)."
+                    )
+                if not self.billing_return_url.startswith("https://"):
+                    raise ValueError("BILLING_RETURN_URL must be an https:// URL in prod.")
+                for key, p in self.billing_products.items():
+                    if p.get("credits", 0) <= 0 or p.get("price_rub", 0) <= 0:
+                        raise ValueError(f"billing product {key} must have positive credits/price.")
             # Push prod-guard (D-30): a real provider must be fully configured.
             if self.push_provider == "rustore" and not (
                 self.push_rustore_project_id and self.push_rustore_service_token

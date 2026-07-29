@@ -75,7 +75,9 @@ async def list_favorites(
                 owner_id=None if owner_hidden else v.owner_id,
                 owner_name=None if owner_hidden else v.owner_name,
                 owner_avatar_url=(
-                    None if owner_hidden or not v.owner_avatar_key else storage.url(v.owner_avatar_key)
+                    None
+                    if owner_hidden or not v.owner_avatar_key
+                    else storage.url(v.owner_avatar_key)
                 ),
             )
         )

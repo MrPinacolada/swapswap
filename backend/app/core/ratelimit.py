@@ -111,7 +111,7 @@ async def enforce_request(redis: Redis, settings: Settings, *, user_id: int, ip:
 
 
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком
-# users.tryon_used (лимит — Settings.tryon_free_lifetime), логика — в api/tryon.py.
+# ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 
 
 # --- Upload cost-guard (B-53) ---------------------------------------------------------------
@@ -265,7 +265,7 @@ def _feedback_quota_key(user_id: int) -> str:
 
 
 async def enforce_feedback_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    """Check-and-count one feedback submission against today's budget (counted only when admitted)."""
+    """Check-and-count one feedback submission against today's budget (only when admitted)."""
     key = _feedback_quota_key(user_id)
     raw = await redis.get(key)
     if (int(raw) if raw is not None else 0) >= settings.feedback_max_per_day:

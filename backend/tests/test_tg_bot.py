@@ -1,0 +1,292 @@
+"""D-55 PR-B2: Telegram-бот — consent-гейт, линковка, анти-фарм бонуса, /stop, /balance,
+покупка через callback, событие «зачислено». Вебхук общий с D-73 (диспетчер в api/tg.py) —
+OTP-флоу регрессионно покрыт test_tg_code_fallback.py."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import func as safunc
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import get_settings
+from app.core.security import create_access_token
+from app.models.enums import TelegramLinkState, TryonCreditType
+from app.models.telegram_link import TelegramLink
+from app.models.tryon_credit import TryonCredit
+from app.models.user import User
+from app.models.user_consent import UserConsent
+from app.services import billing_service, tg_bot_service
+
+
+def _auth(user_id: int) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+
+
+async def _user(
+    sm: async_sessionmaker[AsyncSession], phone: str, *, telegram_consent: bool = True
+) -> int:
+    async with sm() as s, s.begin():
+        u = User(phone=phone, telegram_consent=telegram_consent)
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+@pytest.fixture
+def bot_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "tg_bot_token", "test:token")
+    monkeypatch.setattr(s, "tg_bot_username", "swap_test_bot")
+    monkeypatch.setattr(s, "tg_webhook_path_secret", "pathsec")
+    monkeypatch.setattr(s, "tg_webhook_header_secret", "headsec")
+
+
+@pytest.fixture
+def tg_sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    out: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_api(s: Any, method: str, payload: dict[str, Any]) -> None:
+        out.append((method, payload))
+
+    monkeypatch.setattr(tg_bot_service, "_api", fake_api)
+    return out
+
+
+async def _link_token(api: httpx.AsyncClient, uid: int) -> str:
+    r = await api.post("/users/me/telegram-link-token", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    link = r.json()["deep_link"]
+    assert "t.me/swap_test_bot?start=link_" in link
+    return link.split("start=link_")[1]
+
+
+def _start_link(token: str, chat_id: int = 555, upd: int = 100) -> dict[str, Any]:
+    return {
+        "update_id": upd,
+        "message": {"chat": {"id": chat_id}, "from": {"id": 900}, "text": f"/start link_{token}"},
+    }
+
+
+async def _hook(api: httpx.AsyncClient, update: dict[str, Any]) -> httpx.Response:
+    return await api.post(
+        "/tg/webhook/pathsec", json=update, headers={"X-Telegram-Bot-Api-Secret-Token": "headsec"}
+    )
+
+
+async def _balance(sm: async_sessionmaker[AsyncSession], uid: int) -> int:
+    async with sm() as s:
+        total = await s.scalar(
+            select(safunc.coalesce(safunc.sum(TryonCredit.amount), 0)).where(
+                TryonCredit.user_id == uid
+            )
+        )
+        return int(total or 0)
+
+
+# --- consent ---------------------------------------------------------------------------------
+
+
+async def test_telegram_consent_grant_and_audit(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    uid = await _user(sm, "+79995552001", telegram_consent=False)
+    r = await api.post(
+        "/users/me/telegram-consent", json={"platform": "android"}, headers=_auth(uid)
+    )
+    assert r.status_code == 200 and r.json()["telegram_consent"] is True
+    async with sm() as s:
+        rows = (
+            (await s.execute(select(UserConsent).where(UserConsent.user_id == uid)))
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1 and rows[0].telegram is True
+
+
+async def test_link_token_requires_consent_403(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], bot_on: None
+) -> None:
+    uid = await _user(sm, "+79995552002", telegram_consent=False)
+    r = await api.post("/users/me/telegram-link-token", headers=_auth(uid))
+    assert r.status_code == 403 and r.json()["error"] == "telegram_consent_required"
+
+
+async def test_link_token_bot_disabled_503(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "tg_bot_token", "")
+    uid = await _user(sm, "+79995552003")
+    r = await api.post("/users/me/telegram-link-token", headers=_auth(uid))
+    assert r.status_code == 503 and r.json()["error"] == "tg_bot_disabled"
+
+
+# --- линковка + бонус ------------------------------------------------------------------------
+
+
+async def test_link_grants_bonus_once_per_user_and_chat(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    s = get_settings()
+    uid = await _user(sm, "+79995552004")
+    token = await _link_token(api, uid)
+    assert (await _hook(api, _start_link(token))).status_code == 200
+    # привязка активна + бонус начислен (welcome 10 + бонус 5)
+    async with sm() as db:
+        link = await db.get(TelegramLink, uid)
+        assert link is not None and link.state == TelegramLinkState.ACTIVE and link.chat_id == 555
+    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+    assert "🎁" in tg_sent[-1][1]["text"]
+
+    # повторная линковка тем же юзером/чатом (новый токен) → бонус НЕ дублируется
+    await sm().close()
+    # cooldown 30с — сбрасываем ключ, чтобы взять второй токен
+    import redis as redis_sync
+
+    rc = redis_sync.from_url(s.redis_url)
+    rc.delete(f"tg:linkcd:{uid}")
+    rc.close()
+    token2 = await _link_token(api, uid)
+    await _hook(api, _start_link(token2, upd=101))
+    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+
+    # релинк чата к ДРУГОМУ юзеру: старая привязка гаснет, бонус чату больше не положен
+    uid2 = await _user(sm, "+79995552005")
+    token3 = await _link_token(api, uid2)
+    await _hook(api, _start_link(token3, upd=102))
+    async with sm() as db:
+        old = await db.get(TelegramLink, uid)
+        new = await db.get(TelegramLink, uid2)
+        assert old is not None and old.chat_id is None and old.state == TelegramLinkState.DISABLED
+        assert new is not None and new.chat_id == 555 and new.state == TelegramLinkState.ACTIVE
+    # чат уже «использован» → новому юзеру бонуса нет (только ленивый welcome); BOT_BONUS один
+    assert await billing_service.get_balance(sm, s, uid2) == s.tryon_welcome_credits
+    async with sm() as db:
+        bonus_count = await db.scalar(
+            select(safunc.count()).where(TryonCredit.type == TryonCreditType.BOT_BONUS)
+        )
+        assert int(bonus_count or 0) == 1
+
+
+async def test_stale_link_token_message(
+    api: httpx.AsyncClient,
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    r = await _hook(api, _start_link("deadbeef", upd=110))
+    assert r.status_code == 200
+    assert "устарела" in tg_sent[-1][1]["text"]
+
+
+# --- /stop, /balance, статус -----------------------------------------------------------------
+
+
+async def test_stop_disables_and_status_endpoint(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    uid = await _user(sm, "+79995552006")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=777, upd=120))
+    r = await api.get("/users/me/telegram-link", headers=_auth(uid))
+    assert r.json() == {"linked": True}
+    await _hook(
+        api,
+        {
+            "update_id": 121,
+            "message": {"chat": {"id": 777}, "from": {"id": 900}, "text": "/stop"},
+        },
+    )
+    r = await api.get("/users/me/telegram-link", headers=_auth(uid))
+    assert r.json() == {"linked": False}
+    # DELETE идемпотентен
+    assert (await api.delete("/users/me/telegram-link", headers=_auth(uid))).status_code == 204
+
+
+async def test_balance_command_replies(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    uid = await _user(sm, "+79995552007")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=888, upd=130))
+    await _hook(
+        api,
+        {
+            "update_id": 131,
+            "message": {"chat": {"id": 888}, "from": {"id": 900}, "text": "/balance"},
+        },
+    )
+    welcome_plus_bonus = (
+        get_settings().tryon_welcome_credits + get_settings().tryon_bot_bonus_credits
+    )
+    assert str(welcome_plus_bonus) in tg_sent[-1][1]["text"]
+
+
+# --- покупка из бота -------------------------------------------------------------------------
+
+
+async def test_buy_callback_creates_payment_and_url_button(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+    monkeypatch.setattr(s, "yookassa_secret_key", "sk-test")
+
+    async def fake_create(st: Any, idem_key: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": f"yk-{idem_key[:8]}",
+            "confirmation": {"confirmation_url": "https://yoomoney.ru/checkout/bot"},
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_create", fake_create)
+    uid = await _user(sm, "+79995552008")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=999, upd=140))
+    r = await _hook(
+        api,
+        {
+            "update_id": 141,
+            "callback_query": {
+                "id": "cq1",
+                "data": "buy:tryon_10",
+                "message": {"chat": {"id": 999}},
+            },
+        },
+    )
+    assert r.status_code == 200
+    methods = [m for m, _ in tg_sent]
+    assert "answerCallbackQuery" in methods
+    last = tg_sent[-1][1]
+    url_btn = last["reply_markup"]["inline_keyboard"][0][0]
+    assert url_btn["url"] == "https://yoomoney.ru/checkout/bot"
+    price = s.billing_products["tryon_10"]["price_rub"]
+    assert str(price) in url_btn["text"]
+
+
+async def test_credited_notify_sends_message(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    uid = await _user(sm, "+79995552009")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=1010, upd=150))
+    await tg_bot_service.notify_credited(sm, get_settings(), uid, 10, 25)
+    assert "Зачислено 10" in tg_sent[-1][1]["text"]

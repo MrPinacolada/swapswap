@@ -31,11 +31,13 @@ import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { conditionLabel } from '../../lib/itemText';
+import { connectTelegram } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
+import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, dur, easeOut, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
@@ -97,6 +99,16 @@ export function FeedScreen() {
   const prePromptRef = useRef<BottomSheetModal>(null);
   const filterRef = useRef<FeedFilterHandle>(null);
   const tryOnRef = useRef<TryOnSheetHandle>(null);
+  // D-55 PR-M1: нудж бота в деке живёт только когда ТОЧНО знаем, что бот не подключён.
+  const tgLinked = useTelegram((s) => s.linked);
+  const refreshTg = useTelegram((s) => s.refresh);
+  useEffect(() => {
+    if (tgLinked == null) void refreshTg();
+  }, [tgLinked, refreshTg]);
+  const onTgConnect = useCallback(
+    () => void connectTelegram('feed_card', showToast),
+    [showToast],
+  );
   // D-42 feed filters (single-select). A filter change reloads via `load` (which resets the
   // cursor) — reusing the exact reset path district-change uses (BA FR-2, mandatory).
   const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
@@ -415,6 +427,7 @@ export function FeedScreen() {
           onUndo={onUndo}
           onNeedMore={loadMore}
           onGive={onGive}
+          onTgConnect={tgLinked === false ? onTgConnect : undefined}
           onTryOn={(item) => tryOnRef.current?.open(item)}
           onOwnerPress={(item) => {
             // Play-P0: пилюля владелицы → её публичный профиль (там же жалоба/блокировка).

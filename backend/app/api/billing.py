@@ -1,0 +1,105 @@
+"""Billing routes (D-55): конфиг кассы, создание платежа, баланс, вебхук ЮKassa.
+
+Тонкий слой — вся логика в services/billing_service. Вебхук за секрет-сегментом пути
+(mismatch → 404, анти-энумерация, паттерн D-73); подлинность платежа сервис подтверждает
+перечитыванием из API ЮKassa, телу вебхука не верит.
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+
+from fastapi import APIRouter, Request
+
+from app.api.deps import ActiveUser, CurrentUser, RedisDep, SessionDep, SessionmakerDep
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.core.ratelimit import Window, enforce
+from app.schemas.billing import (
+    BalanceOut,
+    BillingConfigOut,
+    BillingProductOut,
+    PaymentCreateIn,
+    PaymentCreateOut,
+)
+from app.services import analytics, billing_service, tg_bot_service
+from app.ws.manager import manager
+
+router = APIRouter(tags=["billing"])
+_settings = get_settings()
+_log = logging.getLogger("swap.billing")
+
+
+@router.get("/billing/config", response_model=BillingConfigOut)
+async def billing_config(user: CurrentUser, sm: SessionmakerDep) -> BillingConfigOut:
+    s = _settings
+    balance = await billing_service.get_balance(sm, s, user.id)
+    enabled = bool(s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key)
+    return BillingConfigOut(
+        enabled=enabled,
+        products=[BillingProductOut(**p) for p in billing_service.products_out(s)],
+        balance=balance,
+    )
+
+
+@router.get("/billing/balance", response_model=BalanceOut)
+async def billing_balance(user: CurrentUser, sm: SessionmakerDep) -> BalanceOut:
+    return BalanceOut(balance=await billing_service.get_balance(sm, _settings, user.id))
+
+
+@router.post("/billing/payments", response_model=PaymentCreateOut)
+async def create_payment(
+    body: PaymentCreateIn,
+    user: ActiveUser,
+    sm: SessionmakerDep,
+    session: SessionDep,
+    redis: RedisDep,
+) -> PaymentCreateOut:
+    # Лёгкий per-user лимит: платящий столько не жмёт, скрипт — да (PENDING-мусор + шум в ЮKassa).
+    await enforce(redis, [Window(f"rl:billing:{user.id}", 10, 3600)])
+    payment = await billing_service.create_payment(
+        sm,
+        _settings,
+        user_id=user.id,
+        user_phone=user.phone,
+        product_key=body.product_key,
+        channel=body.channel,
+    )
+    analytics.emit(
+        session,
+        "tryon_purchase_initiated",
+        props={"channel": body.channel, "product_key": body.product_key},
+    )
+    await session.commit()
+    if payment.confirmation_url is None:  # невозможно после create_payment; страховка типов
+        raise billing_service.YookassaUnavailable()
+    return PaymentCreateOut(payment_id=payment.id, confirmation_url=payment.confirmation_url)
+
+
+@router.post("/billing/webhook/{path_secret}")
+async def billing_webhook(
+    path_secret: str, request: Request, sm: SessionmakerDep
+) -> dict[str, bool]:
+    s = _settings
+    if not (
+        s.billing_webhook_path_secret
+        and hmac.compare_digest(path_secret, s.billing_webhook_path_secret)
+    ):
+        raise AppError("not_found", "Не найдено.", 404)  # не раскрываем существование вебхука
+    try:
+        body = await request.json()
+    except ValueError:
+        return {"ok": True}
+    if not isinstance(body, dict):
+        return {"ok": True}
+    credited = await billing_service.process_webhook(sm, s, body)
+    if credited is not None:
+        user_id, credits, _product_key = credited
+        balance = await billing_service.get_balance(sm, s, user_id)
+        # Баланс обновляется в приложении без рефреша + бот пишет «Зачислено ✅» (событие №2).
+        await manager.send_to_user(
+            user_id, {"type": "billing:credited", "credits": credits, "balance": balance}
+        )
+        await tg_bot_service.notify_credited(sm, s, user_id, credits, balance)
+    return {"ok": True}

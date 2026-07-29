@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from app.api.deps import CurrentUser, RedisDep, SessionDep
 from app.core.config import get_settings
 from app.core.ratelimit import enforce_feedback_quota
-from app.schemas.feedback import FeedbackCreateIn, FeedbackCreatedOut
+from app.schemas.feedback import FeedbackCreatedOut, FeedbackCreateIn
 from app.services import feedback_service
 
 router = APIRouter(prefix="/feedback", tags=["feedback"])

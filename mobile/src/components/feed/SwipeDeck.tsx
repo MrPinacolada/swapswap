@@ -20,6 +20,7 @@ import { track } from '../../lib/telemetry';
 import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius, shadow } from '../../theme';
 import type { FeedItem } from '../../types/item';
+import { TgNudgeCard } from '../telegram/TgNudgeCard';
 import { Button } from '../ui/Button';
 import { prefetchImages } from '../ui/Img';
 import { SwipeCard } from './SwipeCard';
@@ -42,6 +43,10 @@ interface Props {
   onTryOn?: (item: FeedItem) => void;
   /** Play-P0: тап по чипу владелицы (первый в нижнем ряду чипов) → её публичный профиль. */
   onOwnerPress?: (item: FeedItem) => void;
+  /** D-55 PR-M1 (owner): карточка «подключи Telegram» после каждого 5-го свайпа, пока бот не
+   * подключён. undefined = нудж выключен (бот подключён / статус ещё неизвестен / iOS-политика
+   * не при чём — копия без оплаты). */
+  onTgConnect?: () => void;
 }
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
@@ -284,6 +289,7 @@ export function SwipeDeck({
   onGive,
   onTryOn,
   onOwnerPress,
+  onTgConnect,
 }: Props) {
   const [cursor, setCursor] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
@@ -291,6 +297,9 @@ export function SwipeDeck({
   const dragProgress = useSharedValue(0); // #2: active card's 0→1 drag, drives the back card's breath
   const lastSwiped = useRef<{ item: FeedItem; dir: Direction } | null>(null);
   const activeRef = useRef<CardHandle>(null);
+  // D-55 PR-M1: счёт свайпов сессии деки; каждый 5-й поднимает карточку-нудж бота поверх деки.
+  const swipeCount = useRef(0);
+  const [tgNudgeUp, setTgNudgeUp] = useState(false);
   const current = items[cursor];
   const next = items[cursor + 1];
 
@@ -341,8 +350,13 @@ export function SwipeDeck({
       setReturning(null); // a fresh decision cancels any pending undo-entrance
       dragProgress.value = 0; // the next stack starts at rest (#2)
       setCursor((c) => c + 1);
+      // D-55 PR-M1 (owner): после каждого 5-го свайпа — карточка «подключи бота» поверх деки.
+      if (onTgConnect) {
+        swipeCount.current += 1;
+        if (swipeCount.current % 5 === 0) setTgNudgeUp(true);
+      }
     },
-    [items, cursor, onSwipe, dragProgress],
+    [items, cursor, onSwipe, dragProgress, onTgConnect],
   );
 
   // Undo (ux gate R-6): step the cursor back so the just-swiped card returns for a re-decision,
@@ -398,6 +412,15 @@ export function SwipeDeck({
             onTryOn={onTryOn}
             onOwnerPress={onOwnerPress}
           />
+          {tgNudgeUp && onTgConnect ? (
+            <TgNudgeCard
+              onConnect={() => {
+                setTgNudgeUp(false);
+                onTgConnect();
+              }}
+              onLater={() => setTgNudgeUp(false)}
+            />
+          ) : null}
         </View>
       </View>
 

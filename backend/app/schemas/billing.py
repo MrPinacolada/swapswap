@@ -1,0 +1,37 @@
+"""Billing contract (D-55). Source of truth для TS-зеркал (mobile lib/payments + landing).
+
+Клиент НИКОГДА не хардкодит цены/продукты — только /billing/config (в iOS-бандле их нет
+вообще, D-55 §9). Баланс никогда не приходит с клиента.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel
+
+
+class BillingProductOut(BaseModel):
+    key: str  # tryon_1 | tryon_10 | tryon_30 | tryon_50
+    credits: int
+    price_rub: int  # целые ₽ (инвариант: никаких float в деньгах)
+
+
+class BillingConfigOut(BaseModel):
+    enabled: bool  # серверный kill-switch: false → клиент прячет кассу целиком
+    products: list[BillingProductOut]
+    balance: int
+
+
+class PaymentCreateIn(BaseModel):
+    product_key: str
+    channel: Literal["app", "landing", "bot"] = "app"  # аналитика воронки
+
+
+class PaymentCreateOut(BaseModel):
+    payment_id: str
+    confirmation_url: str  # hosted-страница ЮKassa; клиент делает redirect/openURL
+
+
+class BalanceOut(BaseModel):
+    balance: int

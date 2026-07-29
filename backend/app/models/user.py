@@ -66,11 +66,14 @@ class User(Base, IdCreatedMixin):
     tryon_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
-    # D-57: потрачено БЕСПЛАТНЫХ примерок за всю жизнь аккаунта (лимит — env TRYON_FREE_LIFETIME;
-    # owner: счётчик НЕ суточный и не сбрасывается). Поглотится ledger'ом TryonCredit (D-55).
-    tryon_used: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
+    # D-65 FR-6 / D-55 PR-B2: согласие на Telegram-канал (трансграничная передача chat_id +
+    # фактов событий в Telegram FZ-LLC, ОАЭ). Fast-gate выдачи link-токена; аудит — в
+    # user_consents.telegram. Default False = линковка бота закрыта до согласия.
+    telegram_consent: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
     )
+    # D-57 → D-55: счётчик бесплатных примерок tryon_used ПОГЛОЩЁН ledger'ом TryonCredit
+    # (welcome-грант + агрегатный SPEND зачислены бэкфилл-миграцией; баланс = Σ журнала).
     # §4.1 (D-66): потрачено примерок ОБРАЗА (единица списания — ЛУК, отдельная квота от D-57;
     # лимит — env WARDROBE_TRYON_FREE_LOOKS). Промо-примерки счётчик НЕ трогают (бесплатны).
     wardrobe_tryon_used: Mapped[int] = mapped_column(

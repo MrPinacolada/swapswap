@@ -67,6 +67,17 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
+      # D-55 §9 (BA FR-F1): платёжный код живёт ТОЛЬКО в lib/payments/index.ts (не-iOS файл,
+      # Metro platform resolution). Утечка /billing-URL или confirmation_url в общий код =
+      # цены/касса в iOS-бандле → Apple 3.1.1. Событие WS `billing:credited` — не URL, разрешено.
+      - name: iOS bundle purity (no billing outside lib/payments)
+        run: |
+          leaks=$(grep -rn "'/billing\|confirmation_url" src \
+            --include='*.ts' --include='*.tsx' \
+            | grep -v 'src/lib/payments/index.ts' || true)
+          if [ -n "$leaks" ]; then
+            echo "::error::billing code leaked outside src/lib/payments/index.ts:"; echo "$leaks"; exit 1
+          fi
 
   landing:
     runs-on: ubuntu-latest

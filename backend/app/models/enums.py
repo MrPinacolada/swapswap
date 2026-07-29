@@ -20,6 +20,47 @@ class PointsTxType(enum.StrEnum):
     DEBIT = "DEBIT"
 
 
+class TryonCreditType(enum.StrEnum):
+    """D-55: append-only журнал примерок — единственный источник баланса примерок
+    (зеркало PointsTransaction; деньги ↔ баллы изолированы полностью).
+
+    Знаки: WELCOME_GRANT / PURCHASE / BOT_BONUS / SPEND_REVERT > 0;
+    SPEND = −1 (одна примерка); REFUND_CLAWBACK < 0 (денежный возврат остатка пакета);
+    ADMIN_ADJUST — любой знак (ручная коррекция, кнопка в CRM — later).
+    Списание = SPEND без парного SPEND_REVERT (HOLD/RELEASE-форма без лишней строки).
+    """
+
+    WELCOME_GRANT = "WELCOME_GRANT"
+    PURCHASE = "PURCHASE"
+    BOT_BONUS = "BOT_BONUS"
+    SPEND = "SPEND"
+    SPEND_REVERT = "SPEND_REVERT"
+    REFUND_CLAWBACK = "REFUND_CLAWBACK"
+    ADMIN_ADJUST = "ADMIN_ADJUST"
+
+
+class PaymentStatus(enum.StrEnum):
+    """D-55: PENDING → SUCCEEDED | CANCELED. Терминальные без обратных переходов; повторный
+    webhook по SUCCEEDED — no-op (идемпотентность зачисления)."""
+
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    CANCELED = "CANCELED"
+
+
+class TelegramLinkState(enum.StrEnum):
+    """D-65 FR-2: состояние привязки Telegram-чата.
+
+    ACTIVE — бот пишет; DISABLED — юзер отвязал (/stop, DELETE, релинк чата к другому);
+    BLOCKED — юзер заблокировал бота (403 при отправке), не ретраим.
+    Привязка ≠ авторизация (149-ФЗ ч.10 ст.8): бот не создаёт сессий и не логинит.
+    """
+
+    ACTIVE = "ACTIVE"
+    DISABLED = "DISABLED"
+    BLOCKED = "BLOCKED"
+
+
 class ItemType(enum.StrEnum):
     """GIVEAWAY active in MVP; BARTER/SALE reserved (§10 ТЗ, Этап 3)."""
 
@@ -319,8 +360,8 @@ class FeedbackKind(enum.StrEnum):
 
 
 class FeedbackPlatform(enum.StrEnum):
-    """D-72: client platform stamped on a feedback row (diagnostic metadata, not PD). SCREAMING_SNAKE
-    to match every other StrEnum in this file (BA-gate convention note)."""
+    """D-72: client platform stamped on a feedback row (diagnostic metadata, not PD).
+    SCREAMING_SNAKE to match every other StrEnum in this file (BA-gate convention note)."""
 
     IOS = "IOS"
     ANDROID = "ANDROID"

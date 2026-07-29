@@ -22,7 +22,9 @@ def _auth(uid: int) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(uid)}"}
 
 
-async def _user(sm: async_sessionmaker[AsyncSession], phone: str, *, moderator: bool = False) -> int:
+async def _user(
+    sm: async_sessionmaker[AsyncSession], phone: str, *, moderator: bool = False
+) -> int:
     async with sm() as s, s.begin():
         u = User(phone=phone, name="Аня", is_moderator=moderator)
         s.add(u)
@@ -36,7 +38,12 @@ async def test_create_happy_path_trims_and_defaults_new(
     uid = await _user(sm, "+79993330001")
     r = await api.post(
         "/feedback",
-        json={"kind": "BUG", "text": "  Кнопка не работает  ", "app_version": "0.1.0", "platform": "IOS"},
+        json={
+            "kind": "BUG",
+            "text": "  Кнопка не работает  ",
+            "app_version": "0.1.0",
+            "platform": "IOS",
+        },
         headers=_auth(uid),
     )
     assert r.status_code == 201, r.text
@@ -148,11 +155,23 @@ async def test_purge_feedback_only_old_done(sm: async_sessionmaker[AsyncSession]
         await s.flush()
         s.add_all(
             [
-                Feedback(user_id=u.id, kind=FeedbackKind.BUG, text="old", status=FeedbackStatus.DONE,
-                         resolved_at=now - timedelta(days=200)),
-                Feedback(user_id=u.id, kind=FeedbackKind.WISH, text="recent", status=FeedbackStatus.DONE,
-                         resolved_at=now - timedelta(days=10)),
-                Feedback(user_id=u.id, kind=FeedbackKind.OTHER, text="open", status=FeedbackStatus.NEW),
+                Feedback(
+                    user_id=u.id,
+                    kind=FeedbackKind.BUG,
+                    text="old",
+                    status=FeedbackStatus.DONE,
+                    resolved_at=now - timedelta(days=200),
+                ),
+                Feedback(
+                    user_id=u.id,
+                    kind=FeedbackKind.WISH,
+                    text="recent",
+                    status=FeedbackStatus.DONE,
+                    resolved_at=now - timedelta(days=10),
+                ),
+                Feedback(
+                    user_id=u.id, kind=FeedbackKind.OTHER, text="open", status=FeedbackStatus.NEW
+                ),
             ]
         )
     purged = await purge_feedback(sm, days=180)

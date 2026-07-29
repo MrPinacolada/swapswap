@@ -36,6 +36,11 @@ class UserConsent(Base, IdCreatedMixin):
     tryon: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
+    # Telegram-канал (D-65 FR-6 / D-55 PR-B2): separable trans-border purpose — chat_id + факты
+    # событий уходят в Telegram FZ-LLC (ОАЭ). server_default false → старые строки «нет согласия».
+    telegram: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
     # Audit: SHA-256 of the Privacy Policy / ToS text at the accepted version.
     doc_hash_pp: Mapped[str | None] = mapped_column(String(64))
     doc_hash_tos: Mapped[str | None] = mapped_column(String(64))

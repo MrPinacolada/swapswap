@@ -18,6 +18,9 @@ export interface User {
   /** B-13/D-37 (Цель 5): true once the user granted the try-on body-photo trans-border consent
    * (point-of-use). The try-on flow shows the consent step first when this is false. */
   tryon_consent: boolean;
+  /** D-55 PR-B2 (Цель 9): согласие на Telegram-канал (трансграничная передача). false → перед
+   * подключением бота показываем consent-чекпойнт. */
+  telegram_consent: boolean;
   /** #41: the user's own opt-out state for the public profile — the settings toggle reflects it. */
   public_hidden: boolean;
 }

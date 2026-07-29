@@ -237,9 +237,44 @@ async def grant_tryon_consent(
                 age18=True,  # gated at registration; a using account has accepted it
                 tos=True,
                 tryon=True,
+                telegram=user.telegram_consent,
                 doc_hash_pp=doc_hash_pp,
                 platform=platform,
             )
         )
         user.tryon_consent = True
         analytics.emit(session, "tryon_consent_granted", props={"platform": platform})
+
+
+async def grant_telegram_consent(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    platform: str | None = None,
+    doc_hash_pp: str | None = None,
+) -> None:
+    """Point-of-use согласие на Telegram-канал (D-65 FR-6 / D-55 PR-B2): трансграничная передача
+    chat_id + фактов событий в Telegram FZ-LLC (ОАЭ). Зеркало grant_tryon_consent: флип
+    fast-гейта + append-only аудит-строка (telegram=True) с текущими остальными флагами.
+    Берётся В МОМЕНТ подключения бота (кнопка в приложении), до выдачи link-токена."""
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id)
+        if user is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=user.consent_version or get_settings().consent_version,
+                phone_pd=True,
+                geo_pd=user.geo_consent,
+                trans_border=user.trans_border_consent,
+                age18=True,
+                tos=True,
+                tryon=user.tryon_consent,
+                telegram=True,
+                doc_hash_pp=doc_hash_pp,
+                platform=platform,
+            )
+        )
+        user.telegram_consent = True
+        analytics.emit(session, "telegram_consent_granted", props={"platform": platform})

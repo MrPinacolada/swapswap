@@ -28,6 +28,9 @@ class UserRead(BaseModel):
     # Цель 5 (B-13): true once the user granted the try-on body-photo trans-border consent
     # (point-of-use). The mobile try-on flow keys off this — false → show the consent sheet first.
     tryon_consent: bool
+    # Telegram-канал (D-55 PR-B2 / D-65 FR-6): согласие на трансграничную передачу в Telegram.
+    # false → перед выдачей link-токена мобилка показывает consent-чекпойнт.
+    telegram_consent: bool
     # #41: the user's own opt-out state for the public profile (so the settings toggle reflects it).
     public_hidden: bool
 
@@ -86,6 +89,25 @@ class TryOnConsentIn(BaseModel):
     No per-purpose flags — granting this endpoint IS the affirmative act; platform is audit-only."""
 
     platform: str | None = None  # 'android' | 'ios' | 'web'
+
+
+class TelegramConsentIn(BaseModel):
+    """Point-of-use согласие на Telegram-канал (D-55 PR-B2 / D-65 FR-6), сабмитится с
+    consent-чекпойнта перед подключением бота. Грант эндпоинта = утвердительное действие."""
+
+    platform: str | None = None  # 'android' | 'ios' | 'web'
+
+
+class TgLinkTokenOut(BaseModel):
+    """Ответ POST /users/me/telegram-link-token: одноразовый deep-link в бота (TTL 10 мин)."""
+
+    deep_link: str
+
+
+class TgLinkStatusOut(BaseModel):
+    """GET /users/me/telegram-link: привязан ли Telegram (для строки в профиле)."""
+
+    linked: bool
 
 
 class ConsentIn(BaseModel):

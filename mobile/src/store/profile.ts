@@ -19,6 +19,9 @@ interface ProfileState {
   /** B-13/D-37 (Цель 5): try-on body-photo consent on file. The try-on flow shows the consent
    * step first when this is false; the grant endpoint returns a fresh User that flips it. */
   tryonConsent: boolean;
+  /** D-55 PR-B2 (Цель 9): согласие на Telegram-канал. false → connectTelegram показывает
+   * consent-чекпойнт перед выдачей link-токена. */
+  telegramConsent: boolean;
   /** #41: opted out of the public profile → the settings toggle reflects it. */
   publicHidden: boolean;
   loaded: boolean;
@@ -37,6 +40,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   dealsDone: null,
   district: null,
   tryonConsent: false,
+  telegramConsent: false,
   publicHidden: false,
   loaded: false,
   refresh: async () => {
@@ -57,6 +61,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
       dealsDone: me.deals_done,
       district: me.district,
       tryonConsent: me.tryon_consent,
+      telegramConsent: me.telegram_consent,
       publicHidden: me.public_hidden,
       loaded: true,
     });

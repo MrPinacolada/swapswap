@@ -29,6 +29,8 @@ function routeDescription(to: RouteLocationNormalized): string {
   }
   if (to.path === '/delete-account')
     return 'Как удалить аккаунт SWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
+  if (to.path.startsWith('/pay'))
+    return 'Пакеты виртуальных примерок SWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
   return DEFAULT_DESCRIPTION
 }
 
@@ -49,6 +51,18 @@ const router = createRouter({
       component: () => import('./pages/DeleteAccountPage.vue'),
       meta: { title: 'Удаление аккаунта и данных' satisfies MetaTitle },
     },
+    // D-55 PR-L1: касса примерок + return_url ЮKassa; /oferta — короткий адрес для чеков/писем.
+    {
+      path: '/pay',
+      component: () => import('./pages/PayPage.vue'),
+      meta: { title: 'Пакеты примерок' satisfies MetaTitle },
+    },
+    {
+      path: '/pay/success',
+      component: () => import('./pages/PaySuccessPage.vue'),
+      meta: { title: 'Оплата' satisfies MetaTitle },
+    },
+    { path: '/oferta', redirect: '/legal/oferta' },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
   scrollBehavior(to, _from, savedPosition) {

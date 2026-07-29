@@ -4,10 +4,11 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
 import { getMyItems } from '../../api/items';
+import { unlinkTelegram } from '../../api/telegram';
 import { deleteAccount, removeAvatar, updateProfile, uploadAvatar } from '../../api/users';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { AnimatedNumber } from '../../components/points/AnimatedNumber';
@@ -15,6 +16,7 @@ import { AvatarCropper } from '../../components/profile/AvatarCropper';
 import { AvatarPickerSheet } from '../../components/profile/AvatarPickerSheet';
 import { EditFieldSheet } from '../../components/profile/EditFieldSheet';
 import type { EditFieldHandle } from '../../components/profile/EditFieldSheet';
+import { TgConnectSheet } from '../../components/telegram/TgConnectSheet';
 import { Button } from '../../components/ui/Button';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { ItemsIcon } from '../../components/ui/icons';
@@ -23,11 +25,13 @@ import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { pointsLabel } from '../../lib/format';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
+import { connectTelegram } from '../../lib/telegram';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
+import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 
@@ -117,6 +121,45 @@ export function ProfileScreen() {
         .catch(() => undefined);
     }, []),
   );
+
+  // D-55 PR-M1 (owner-размещение): при КАЖДОМ входе в профиль — шторка «подключи бота»,
+  // пока не подключён. Статус освежается на фокусе (линковку завершает бот вне приложения).
+  const tgLinked = useTelegram((s) => s.linked);
+  const refreshTg = useTelegram((s) => s.refresh);
+  const tgSheetRef = useRef<BottomSheetModal>(null);
+  useFocusEffect(
+    useCallback(() => {
+      void refreshTg().then(() => {
+        if (useTelegram.getState().linked === false) tgSheetRef.current?.present();
+      });
+      return () => tgSheetRef.current?.dismiss();
+    }, [refreshTg]),
+  );
+  const onTgSheetConnect = useCallback(() => {
+    tgSheetRef.current?.dismiss();
+    void connectTelegram('profile', showToast);
+  }, [showToast]);
+  const onTgRowPress = useCallback(() => {
+    if (tgLinked === true) {
+      // Отвязка (FR-7) — с явным подтверждением, без сюрпризов.
+      Alert.alert('Отключить Telegram?', 'Бот перестанет присылать уведомления.', [
+        { text: 'Оставить', style: 'cancel' },
+        {
+          text: 'Отключить',
+          style: 'destructive',
+          onPress: () =>
+            void unlinkTelegram()
+              .then(() => {
+                useTelegram.getState().markLinked(false);
+                showToast('Telegram отключён');
+              })
+              .catch(() => showToast('Не удалось отключить. Попробуй ещё раз.')),
+        },
+      ]);
+    } else {
+      void connectTelegram('profile', showToast);
+    }
+  }, [tgLinked, showToast]);
 
   // #41 opt-out: the switch shows «профиль виден»; public_hidden is the inverse. Persist + apply the
   // fresh User so the toggle reflects the server state (and other screens see it).
@@ -401,6 +444,31 @@ export function ProfileScreen() {
             />
           </View>
 
+          {/* D-55 PR-M1: Telegram-бот — точка подключения И отвязки (FR-7: отвязка в профиле
+              обязательна). Бейдж «+5» манит, пока не подключён. */}
+          <View style={styles.dividerSet} />
+          <Pressable
+            style={({ pressed }) => [styles.setRow, pressed && styles.rowPressed]}
+            onPress={onTgRowPress}
+            accessibilityRole="button"
+            accessibilityLabel="Уведомления в Telegram"
+          >
+            <View style={styles.setIcon}>
+              <Ionicons name="paper-plane-outline" size={19} color={color.muted} />
+            </View>
+            <Text style={styles.setTitle}>Уведомления в Telegram</Text>
+            <View style={styles.setTrailing}>
+              {tgLinked === true ? (
+                <Text style={styles.setValue}>Подключено</Text>
+              ) : (
+                <View style={styles.tgBadge}>
+                  <Text style={styles.tgBadgeText}>+5 примерок</Text>
+                </View>
+              )}
+              <Ionicons name="chevron-forward" size={18} color={color.muted} />
+            </View>
+          </Pressable>
+
           {/* Play-P0 (D-63): список блокировок + «Разблокировать». */}
           <View style={styles.dividerSet} />
           <Pressable
@@ -489,6 +557,7 @@ export function ProfileScreen() {
         />
       ) : null}
       <GeoPicker ref={geoRef} onPicked={(c) => setDistrict(c)} />
+      <TgConnectSheet ref={tgSheetRef} onConnect={onTgSheetConnect} />
       <ConfirmSheet
         ref={deleteRef}
         title="Удалить аккаунт?"
@@ -638,6 +707,14 @@ const styles = StyleSheet.create({
   setHint: { fontFamily: font.regular, fontSize: 12.5, lineHeight: 17, color: color.muted, marginTop: 1 },
   setTrailing: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   setValue: { fontFamily: font.medium, fontSize: 15, color: color.muted, maxWidth: 150 },
+  // D-55 PR-M1: бейдж-манок бонуса за подключение бота (пока не подключён).
+  tgBadge: {
+    backgroundColor: color.accentTint,
+    borderRadius: radius.pill,
+    paddingVertical: 3,
+    paddingHorizontal: 9,
+  },
+  tgBadgeText: { fontFamily: font.semibold, fontSize: 12, color: color.accentDeep },
   dividerSet: { height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: 52 },
   chevron: {
     width: 7,
