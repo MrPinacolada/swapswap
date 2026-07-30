@@ -308,22 +308,25 @@ async def create_payment(
         "confirmation": {"type": "redirect", "return_url": s.billing_return_url},
         "description": f"Пакет виртуальных примерок SWAP: {credits} шт.",
         "metadata": {"payment_id": payment_id},
-        # 54-ФЗ: чек через продукт ЮKassa «Чеки» (облачная касса). Признак «услуга»,
-        # «НДС не облагается» (УСН, vat_code 1). Телефон покупателя обязателен для чека.
-        "receipt": {
+    }
+    # Фискальный чек через ЮKassa нужен только при ККТ. Режим владельца — НПД (2026-07-30), а
+    # плательщик НПД от ККТ освобождён (54-ФЗ ст. 2 п. 2.2) и формирует чек в «Мой налог».
+    # Флаг off по умолчанию: магазину без подключённых «Чеков» лишний receipt ломает создание
+    # платежа. Появится касса — один флип YOOKASSA_SEND_RECEIPT=true, код уже готов.
+    if s.yookassa_send_receipt:
+        body["receipt"] = {
             "customer": {"phone": user_phone},
             "items": [
                 {
                     "description": f"Виртуальная примерка одежды, пакет {credits} шт.",
                     "quantity": "1.00",
                     "amount": {"value": f"{amount_rub}.00", "currency": "RUB"},
-                    "vat_code": 1,
+                    "vat_code": 1,  # «без НДС» — верно и для НПД, и для УСН
                     "payment_subject": "service",
                     "payment_mode": "full_payment",
                 }
             ],
-        },
-    }
+        }
     data = await _yk_create(s, payment_id, body)
     yk_id = data.get("id")
     confirmation_url = (data.get("confirmation") or {}).get("confirmation_url")

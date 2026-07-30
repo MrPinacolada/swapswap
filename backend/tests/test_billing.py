@@ -124,6 +124,7 @@ async def test_create_payment_and_pending_reuse(
         }
 
     monkeypatch.setattr(billing_service, "_yk_create", fake_create)
+    monkeypatch.setattr(get_settings(), "yookassa_send_receipt", True)  # проверяем формат чека
     uid = await _user(sm, "+79995551004")
     r1 = await api.post(
         "/billing/payments",
@@ -133,10 +134,11 @@ async def test_create_payment_and_pending_reuse(
     assert r1.status_code == 200
     body1 = r1.json()
     assert body1["confirmation_url"].startswith("https://")
-    # чек 54-ФЗ уходит с телефоном покупателя и суммой снапшота
+    # при включённой ККТ чек уходит с телефоном покупателя и суммой снапшота
     receipt = calls[0]["body"]["receipt"]
     price = get_settings().billing_products["tryon_10"]["price_rub"]
     assert receipt["customer"]["phone"] == "+79995551004"
+    assert receipt["items"][0]["vat_code"] == 1  # «без НДС» — верно и для НПД, и для УСН
     assert calls[0]["body"]["amount"]["value"] == f"{price}.00"
 
     r2 = await api.post(
@@ -372,3 +374,26 @@ async def test_public_catalog_no_auth_shows_prices(api: httpx.AsyncClient) -> No
     assert body["free_tryon_credits"] == s.tryon_welcome_credits
     assert body["free_look_credits"] == s.wardrobe_tryon_free_looks
     assert "balance" not in body  # публичная ручка не отдаёт ничего пользовательского
+
+
+async def test_no_receipt_by_default_npd_regime(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Режим владельца — НПД: плательщик НПД от ККТ освобождён (54-ФЗ ст. 2 п. 2.2) и формирует
+    чек в «Мой налог». Магазину без подключённых «Чеков» лишний receipt ломает создание платежа,
+    поэтому по умолчанию его НЕ отправляем."""
+    _enable_billing(monkeypatch)
+    calls: list[dict[str, Any]] = []
+
+    async def fake_create(s: Any, idem_key: str, body: dict[str, Any]) -> dict[str, Any]:
+        calls.append(body)
+        return {"id": "yk-npd", "confirmation": {"confirmation_url": "https://yoomoney.ru/c/x"}}
+
+    monkeypatch.setattr(billing_service, "_yk_create", fake_create)
+    uid = await _user(sm, "+79995551014")
+    r = await api.post(
+        "/billing/payments", json={"product_key": "look_1", "channel": "app"}, headers=_auth(uid)
+    )
+    assert r.status_code == 200, r.text
+    assert "receipt" not in calls[0]
+    assert calls[0]["amount"]["value"] == "99.00"  # сумма всё равно снапшот прайса

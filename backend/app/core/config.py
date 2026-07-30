@@ -89,9 +89,11 @@ class Settings(BaseSettings):
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.
     consent_version: str = "1.0"
 
-    # Economy (D-01: signup bonus. Alpha = 30, owner-locked 2026-07-25 (было 9); PM-gate approve +
-    # телеметрия «время первого пика» / abuse-сигналы. Цены категорий остаются на ×3-шкале, D-02.)
-    signup_bonus_points: int = 30
+    # Economy (D-01: signup bonus). Owner-locked 20 (2026-07-30; было 30, до того 9). Цены
+    # категорий остаются на ×3-шкале (D-02). Грант выдаётся ОДИН раз на номер (idempotency
+    # `signup:{uid}`), поэтому смена значения касается только НОВЫХ юзеров — у существующих
+    # уже начисленное не пересчитывается.
+    signup_bonus_points: int = 20
 
     # Feedback «Написать нам» (D-72): alpha bug/wish channel. Anti-spam daily quota (BA-gate: same
     # per-UTC-day pattern as report/upload). Retention: purge DONE rows N days after resolution.
@@ -230,6 +232,12 @@ class Settings(BaseSettings):
     # подтверждается ПЕРЕЧИТЫВАНИЕМ из API ЮKassa (телу вебхука не верим) — секрет лишь режет шум.
     billing_webhook_path_secret: str = ""  # SECRET
     billing_return_url: str = "https://swapswap.ru/pay/success"
+    # Передавать ли ЮKassa объект `receipt` (фискальный чек через их продукт «Чеки» + ККТ).
+    # Owner 2026-07-30: налоговый режим — **НПД**, а плательщики НПД от применения ККТ
+    # освобождены (54-ФЗ ст. 2 п. 2.2) и формируют чек в «Мой налог». Поэтому по умолчанию
+    # НЕ отправляем: магазину без подключённых «Чеков» лишний receipt может ломать создание
+    # платежа. Включать только если реально появится ККТ/облачная касса.
+    yookassa_send_receipt: bool = False
     # Каталог пакетов (owner 2026-07-29). НЕ таблица: цена и размер снапшотятся в Payment.
     # Префикс ключа = кошелёк (tryon_* | look_*), балансы НЕЗАВИСИМЫ (owner: «две разные
     # схемы, не связывать»). COGS: примерка ~12 ₽ (tryon-max balanced); лук = до 3 вызовов
@@ -244,8 +252,11 @@ class Settings(BaseSettings):
         "look_15": {"credits": 15, "price_rub": 990},
     }
     # D-55/D-57: welcome-грант — lifetime, один раз на юзера (бывший TRYON_FREE_LIFETIME;
-    # существующим юзерам зачислен бэкфилл-миграцией). Меняется на бете/GA без миграций.
-    tryon_welcome_credits: int = 10
+    # существующим юзерам зачислен бэкфилл-миграцией). Меняется без миграций.
+    # Owner-locked 3 (2026-07-30; было 10 — при COGS ~12 ₽/примерка это 120 ₽ субсидии на юзера).
+    # Ключ `welcome:{uid}` идемпотентен навсегда → те, кто уже получил 10, свои 10 сохраняют;
+    # литерал 10 в миграции b3d5f7a9c1e2 — исторический факт бэкфилла, его НЕ меняем.
+    tryon_welcome_credits: int = 3
     tryon_bot_bonus_credits: int = 5  # за подключение TG-бота (один раз на юзера И на tg-аккаунт)
     # Анти-абьюз потолок ПОВЕРХ кредитов (Valkey day-bucket): платящий не должен в него
     # упираться, бот с ворованной картой — должен (D-55: дневной фри-лимит 5/день УШЁЛ).
@@ -270,7 +281,7 @@ class Settings(BaseSettings):
     # user, SEPARATE quota from D-57 feed try-on. Cap = 3 wearable garments (owner 2026-07-24:
     # footwear enters the chain — низ+верх+обувь; COGS ~36₽/лук at balanced/1k). Promo: free for a
     # window to NEW users only (created_at ≥ *_new_after).
-    wardrobe_tryon_free_looks: int = 1
+    wardrobe_tryon_free_looks: int = 1  # owner-подтверждено 2026-07-30 (оставляем 1)
     wardrobe_tryon_chain_max_garments: int = 3
     # Ретеншн-свип осиротевших фото тела tryon-src/ (жёсткая смерть между put и enqueue):
     # цепочка живёт минуты, сутки — с запасом. Прогоняется дневным run_retention.

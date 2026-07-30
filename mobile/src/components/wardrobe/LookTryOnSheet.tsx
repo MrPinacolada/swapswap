@@ -484,7 +484,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           {stage === 'done' && accepted?.promo ? (
             <Text style={styles.note}>Промо: примерка не потратила бесплатную попытку.</Text>
           ) : stage === 'done' && remaining != null ? (
-            <Text style={styles.note}>Осталось бесплатных примерок образа: {remaining}.</Text>
+            <Text style={styles.note}>Осталось примерок образа: {remaining}.</Text>
           ) : null}
         </BottomSheetScrollView>
       </BottomSheetModal>

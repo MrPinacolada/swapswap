@@ -353,8 +353,8 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 stage === 'done' && remaining != null ? (
                   <Text style={styles.tryonNote}>
                     {remaining > 0
-                      ? `Осталось бесплатных примерок: ${remaining}`
-                      : 'Бесплатные примерки закончились'}
+                      ? `Осталось примерок: ${remaining}`
+                      : 'Примерки закончились'}
                   </Text>
                 ) : item.tryon_photo_ok === false ? (
                   <Text style={styles.tryonNote}>
