@@ -69,6 +69,23 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
   // бэкдроп, — и отличить «схлопнулась сама» от «юзер закрыл» больше нечем.
   const openRef = useRef(false);
 
+  /** Баланс → что показывать. Ноль = сразу касса, ещё до выбора фото. */
+  const applyBalance = useCallback((balance: number) => {
+    setRemaining(balance);
+    if (balance > 0) return;
+    setNoCredits(true);
+    if (paymentsAvailable) {
+      void fetchBillingConfig().then((cfg) => {
+        setBilling(cfg);
+        const packs = cfg?.products.filter((p) => p.wallet === 'tryon') ?? [];
+        const preselect = packs[1] ?? packs[0];
+        if (cfg?.enabled && preselect) setPack(preselect.key);
+      });
+    } else {
+      void nudgeBot('tryon');
+    }
+  }, []);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -90,9 +107,16 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         }
         openRef.current = true;
         sheet.current?.present();
+        // Баланс спрашиваем СРАЗУ (owner 2026-07-30: «я всё ещё должен выбрать фото, загрузить,
+        // подождать — и только потом узнать, что надо докупить»). Раньше приложение узнавало
+        // остаток только из ответа на примерку, поэтому нулевой баланс всплывал уже ПОСЛЕ
+        // выбора фото и загрузки. Один лёгкий запрос на открытие честнее минуты впустую.
+        void fetchBalances().then((b) => {
+          if (b) applyBalance(b.balance);
+        });
       },
     }),
-    [],
+    [applyBalance],
   );
 
   // Возврат из ВНЕШНЕГО экрана — точка, где приложение обязано пересобрать состояние.
@@ -109,6 +133,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
           if (b && b.balance > 0) {
             setNoCredits(false);
             setError(null);
+            setRemaining(b.balance);
           }
         });
       }
@@ -147,19 +172,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       // Раньше человек узнавал об этом только на следующей попытке: сначала выбирал фото, ждал,
       // и лишь потом получал 402 (owner 2026-07-30). Бот на iOS будится в тот же момент — до
       // стены, а не у стены.
-      if (out.remaining_today <= 0) {
-        setNoCredits(true);
-        if (paymentsAvailable) {
-          void fetchBillingConfig().then((cfg) => {
-            setBilling(cfg);
-            const packs = cfg?.products.filter((p) => p.wallet === 'tryon') ?? [];
-            const preselect = packs[1] ?? packs[0];
-            if (cfg?.enabled && preselect) setPack(preselect.key);
-          });
-        } else {
-          void nudgeBot('tryon');
-        }
-      }
+      if (out.remaining_today <= 0) applyBalance(out.remaining_today);
       // #1: запоминаем на сессию — повторное открытие шторки на этой вещи вернёт результат.
       lastTryOns.set(item.id, {
         resultUri: out.result_url,
@@ -192,7 +205,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       );
       setStage(resultUri ? 'done' : 'idle');
     }
-  }, [item, resultUri]);
+  }, [item, resultUri, applyBalance]);
 
   const buy = useCallback(async () => {
     if (!pack) return;
@@ -259,12 +272,15 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
             </View>
 
             {error ? <Text style={styles.error}>{error}</Text> : null}
-            {stage === 'idle' ? (
+            {/* Owner 2026-07-30: на экране покупки — только цены и кнопка. Советы «как фоткаться»
+                и оговорка про качество фото вещи сейчас не к месту: человек решает, платить ли,
+                а не как снимать. Возвращаются, как только баланс появится. */}
+            {stage === 'idle' && !noCredits ? (
               <Text style={styles.hint}>
                 Чтобы вещь села точно: фото в полный рост, анфас, при хорошем свете.
               </Text>
             ) : null}
-            {item?.tryon_photo_ok === false ? (
+            {item?.tryon_photo_ok === false && !noCredits ? (
               // PM-gate: винит ФОТО, не владельца; false-only (легаси-null молчит), кнопку не блокирует.
               <Text style={styles.note}>Фото вещи не студийное — примерка может быть неточной.</Text>
             ) : null}
@@ -299,9 +315,6 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
                       loading={buying}
                       disabled={buying || !pack}
                     />
-                    <Text style={styles.note}>
-                      Оплата в браузере на защищённой странице ЮKassa. Баланс обновится сам.
-                    </Text>
                   </>
                 ) : (
                   <Text style={styles.note}>Новые примерки появятся позже.</Text>
@@ -315,10 +328,12 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
                   loading={stage === 'busy'}
                   disabled={stage === 'busy'}
                 />
-                <Text style={styles.note}>
-                  {remaining != null ? `Осталось примерок: ${remaining}. ` : ''}
-                  Твоё фото обрабатывается и сразу удаляется — не хранится.
-                </Text>
+                {/* Owner 2026-07-30: строку про обработку фото из-под кнопки убрали — она
+                    дублирует Политику и утяжеляла главное действие. Остаток примерок остался:
+                    это состояние, которое человеку нужно видеть здесь и сейчас. */}
+                {remaining != null ? (
+                  <Text style={styles.note}>Осталось примерок: {remaining}</Text>
+                ) : null}
               </>
             )}
           </>

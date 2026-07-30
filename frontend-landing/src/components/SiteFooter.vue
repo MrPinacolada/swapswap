@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LEGAL_DOC_LIST } from '../lib/legalDocs'
+import { FOOTER_DOC_LIST } from '../lib/legalDocs'
 </script>
 
 <template>
@@ -8,7 +8,7 @@ import { LEGAL_DOC_LIST } from '../lib/legalDocs'
       <nav class="ft__nav" aria-label="Правовые документы">
         <!-- Standalone pages (not the modal): Google Play and messengers need direct URLs. -->
         <RouterLink
-          v-for="d in LEGAL_DOC_LIST"
+          v-for="d in FOOTER_DOC_LIST"
           :key="d.slug"
           :to="`/legal/${d.slug}`"
           class="ft__link"
