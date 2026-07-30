@@ -14,9 +14,13 @@ const read = (key: string): string =>
 
 const rustoreUrl = read('VITE_RUSTORE_URL')
 
+/** Отдельный экспорт: финальная CTA даёт кнопку App Store вне сторового списка. */
+export const APP_STORE_URL = read('VITE_APP_STORE_URL')
+export const APP_STORE_READY: boolean = APP_STORE_URL !== ''
+
 export const STORES: StoreBadge[] = [
   { id: 'google-play', name: 'Google Play', url: read('VITE_GOOGLE_PLAY_URL') },
-  { id: 'app-store', name: 'App Store', url: read('VITE_APP_STORE_URL') },
+  { id: 'app-store', name: 'App Store', url: APP_STORE_URL },
   ...(rustoreUrl ? [{ id: 'rustore' as const, name: 'RuStore', url: rustoreUrl }] : []),
 ]
 

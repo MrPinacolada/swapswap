@@ -35,9 +35,10 @@ onUnmounted(() => ld?.remove())
 <template>
   <section id="faq" class="section">
     <div class="container faq">
+      <!-- Owner 2026-07-30: серый лид под заголовком снят — первый вопрос открыт по умолчанию
+           и сам показывает, что ответы короткие. -->
       <header class="reveal">
         <h2>Что обычно спрашивают</h2>
-        <p class="lead">Коротко и честно, без сносок мелким шрифтом.</p>
       </header>
       <div class="faq__list">
         <details v-for="(f, i) in faqs" :key="i" class="qa reveal" :open="i === 0" :style="{ marginLeft: `${(i % 2) * 1.6}rem` }">
@@ -55,7 +56,6 @@ onUnmounted(() => ld?.remove())
 <style scoped>
 .faq { max-width: 820px; }
 .faq header { margin-bottom: clamp(1.6rem, 4vw, 2.4rem); }
-.faq .lead { margin-top: 0.7rem; }
 .faq__list { display: grid; gap: 0.7rem; }
 .qa {
   background: var(--surface);
