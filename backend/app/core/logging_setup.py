@@ -25,6 +25,53 @@ _NOISE_FLOOR_WARNING = (
 # Эти на INFO полезны (одна строка на запрос: «HTTP Request: POST … 200»), но не в DEBUG.
 _NOISE_FLOOR_INFO = ("httpx", "arq")
 
+# Имена настроек, значения которых НИКОГДА не должны попасть в лог (подстрока в имени поля).
+_SECRET_FIELD_HINTS = ("token", "secret", "password", "api_key", "_key")
+# Короткие значения не маскируем: "on"/"off"/дефолты дали бы ложные срабатывания по всему логу.
+_MIN_SECRET_LEN = 12
+
+
+class _RedactSecrets(logging.Filter):
+    """Чужие логгеры не знают, что в URL лежит секрет.
+
+    httpx на INFO печатает полный URL запроса, а Telegram Bot API кладёт токен прямо в путь:
+    `https://api.telegram.org/bot<ТОКЕН>/sendMessage`. После D-55 бот — это касса (кнопки с
+    ценами и ссылка на оплату), то есть токен в логах = возможность разослать привязанным
+    пользователям «оплати» со своей ссылкой. Логи при этом выдаются наружу через
+    `/admin/logs/dump` за общим паролем. Свои логгеры аккуратны — течёт именно чужой.
+
+    Поэтому маскируем на выходе, а не полагаемся на дисциплину вызовов: фильтр подменяет любое
+    секретное значение из настроек на `***`, вне зависимости от того, кто его напечатал.
+    """
+
+    def __init__(self, secrets: tuple[str, ...]) -> None:
+        super().__init__()
+        self._secrets = secrets
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not self._secrets:
+            return True
+        message = record.getMessage()
+        if not any(secret in message for secret in self._secrets):
+            return True
+        for secret in self._secrets:
+            message = message.replace(secret, "***")
+        record.msg = message
+        record.args = ()
+        return True
+
+
+def _known_secrets() -> tuple[str, ...]:
+    """Значения секретных настроек — по имени поля, а не по списку: новый секрет в config.py
+    попадает под маскировку сам, без правки этого файла."""
+    values: set[str] = set()
+    for name, value in get_settings().model_dump().items():
+        if not isinstance(value, str) or len(value) < _MIN_SECRET_LEN:
+            continue
+        if any(hint in name.lower() for hint in _SECRET_FIELD_HINTS):
+            values.add(value)
+    return tuple(values)
+
 
 def setup_logging() -> None:
     level = getattr(logging, get_settings().log_level.upper(), logging.INFO)
@@ -37,6 +84,14 @@ def setup_logging() -> None:
         logging.getLogger(name).setLevel(max(level, logging.WARNING))
     for name in _NOISE_FLOOR_INFO:
         logging.getLogger(name).setLevel(max(level, logging.INFO))
+    # Маскировка — и на корневых хендлерах (наш формат), и на самих шумных логгерах: у uvicorn
+    # свои хендлеры, до них корневой фильтр не дотянется, а фильтр логгера срабатывает раньше
+    # распространения записи.
+    redact = _RedactSecrets(_known_secrets())
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(redact)
+    for name in (*_NOISE_FLOOR_INFO, *_NOISE_FLOOR_WARNING):
+        logging.getLogger(name).addFilter(redact)
     _log_effective_providers()
 
 
