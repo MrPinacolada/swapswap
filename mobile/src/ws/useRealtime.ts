@@ -14,6 +14,7 @@ import { useFavoritesSignal } from '../store/favorites';
 import { usePoints } from '../store/points';
 import { useSignatureMoment } from '../store/signatureMoment';
 import { useToast } from '../store/toast';
+import { useCredits } from '../store/credits';
 import type { ChatMessage, TrustProfile } from '../types/deal';
 
 import { connectWs, disconnectWs, onWsMessage } from './socket';
@@ -165,6 +166,10 @@ export function useRealtime(): void {
           // независимы: wallet говорит, что именно купили (примерки или образы).
           const credits = typeof msg.credits === 'number' ? msg.credits : 0;
           const unit = msg.wallet === 'look' ? 'образов' : 'примерок';
+          // Держим локальный баланс в актуальном виде: событие несёт итоговый остаток.
+          if (typeof msg.balance === 'number') {
+            useCredits.getState().set(msg.wallet === 'look' ? 'look' : 'tryon', msg.balance);
+          }
           showToast(credits > 0 ? `Зачислено ${credits} ${unit} ✅` : 'Оплата прошла ✅');
           haptics.arrive(); // мягкое «пришло», НЕ пик (haptic grammar: moment зарезервирован)
           break;

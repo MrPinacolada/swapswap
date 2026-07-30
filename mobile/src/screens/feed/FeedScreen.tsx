@@ -5,7 +5,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -38,6 +38,7 @@ import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
+import { useCredits } from '../../store/credits';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, dur, easeOut, font, radius, space } from '../../theme';
@@ -199,6 +200,16 @@ export function FeedScreen() {
     load();
   }, [feedRefreshAt, load]);
   useEffect(() => void refreshProfile(), [refreshProfile]);
+  // Баланс примерок — заранее, а не на открытии шторки: иначе первый кадр рисуется по старому
+  // состоянию и через полсекунды прыгает на кассу (owner 2026-07-30, «моргает стейт»).
+  const refreshCredits = useCredits((s) => s.refresh);
+  useEffect(() => {
+    void refreshCredits();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void refreshCredits();
+    });
+    return () => sub.remove();
+  }, [refreshCredits]);
   useEffect(() => {
     getCategories()
       .then(setCatalog)

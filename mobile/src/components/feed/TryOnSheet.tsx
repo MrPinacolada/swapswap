@@ -22,6 +22,7 @@ import {
 } from '../../lib/payments';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { track } from '../../lib/telemetry';
+import { useCredits } from '../../store/credits';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -68,10 +69,16 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
   // активности (галерея, браузер с оплатой) модалка может схлопнуться, оставив на экране один
   // бэкдроп, — и отличить «схлопнулась сама» от «юзер закрыл» больше нечем.
   const openRef = useRef(false);
+  // Баланс знаем заранее (стор грузится на входе в ленту) — поэтому шторка открывается сразу в
+  // правильном состоянии, без прыжка. null = ещё ни разу не ответил сервер: показываем лоадер,
+  // а не угадываем (owner 2026-07-30, «моргает стейт»).
+  const credits = useCredits((s) => s.tryon);
+  const refreshCredits = useCredits((s) => s.refresh);
 
   /** Баланс → что показывать. Ноль = сразу касса, ещё до выбора фото. */
   const applyBalance = useCallback((balance: number) => {
     setRemaining(balance);
+    useCredits.getState().set('tryon', balance);
     if (balance > 0) return;
     setNoCredits(true);
     if (paymentsAvailable) {
@@ -111,12 +118,14 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         // подождать — и только потом узнать, что надо докупить»). Раньше приложение узнавало
         // остаток только из ответа на примерку, поэтому нулевой баланс всплывал уже ПОСЛЕ
         // выбора фото и загрузки. Один лёгкий запрос на открытие честнее минуты впустую.
-        void fetchBalances().then((b) => {
-          if (b) applyBalance(b.balance);
-        });
+        // Известное значение применяем синхронно, в том же кадре: моргать нечему.
+        const known = useCredits.getState().tryon;
+        if (known != null) applyBalance(known);
+        void refreshCredits(); // тихо освежаем на случай покупки с другого устройства
+
       },
     }),
-    [applyBalance],
+    [applyBalance, refreshCredits],
   );
 
   // Возврат из ВНЕШНЕГО экрана — точка, где приложение обязано пересобрать состояние.
@@ -284,7 +293,13 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
               // PM-gate: винит ФОТО, не владельца; false-only (легаси-null молчит), кнопку не блокирует.
               <Text style={styles.note}>Фото вещи не студийное — примерка может быть неточной.</Text>
             ) : null}
-            {noCredits ? (
+            {credits == null && !resultUri ? (
+              // Первый запуск: сервер ещё не ответил. Показать кнопку и тут же спрятать её —
+              // то самое моргание; показать кассу — соврать. Ждём.
+              <View style={styles.pending}>
+                <ActivityIndicator color={color.muted} />
+              </View>
+            ) : noCredits ? (
               // D-55: zero-состояние. Android/direct — пакеты + оплата (внешний браузер ЮKassa);
               // iOS — payments-модуль стаб (paymentsAvailable=false) → только честный текст.
               <View style={styles.zero}>
@@ -390,6 +405,7 @@ const styles = StyleSheet.create({
   },
   error: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
   note: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
+  pending: { paddingVertical: 22, alignItems: 'center' },
   // D-55 zero-состояние: компактная касса внутри шторки.
   zero: { gap: 10 },
   zeroTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
