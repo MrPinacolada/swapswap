@@ -173,8 +173,8 @@ onMounted(async () => {
         <p class="pr__req">
           {{ MERCHANT.name }}<br />
           ОГРНИП {{ MERCHANT.ogrnip }} · ИНН {{ MERCHANT.inn }}<br />
-          E-mail: <a :href="`mailto:${MERCHANT.email}`">{{ MERCHANT.email }}</a> · почтовый
-          адрес предоставляется по письменному запросу
+          E-mail: <a :href="`mailto:${MERCHANT.email}`">{{ MERCHANT.email }}</a><br />
+          {{ MERCHANT.address ? `Адрес для претензий: ${MERCHANT.address}` : MERCHANT.addressNote }}
         </p>
         <p class="pr__links">
           <RouterLink to="/legal/oferta">Публичная оферта</RouterLink> ·
