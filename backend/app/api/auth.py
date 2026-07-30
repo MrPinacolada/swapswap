@@ -5,12 +5,12 @@ from __future__ import annotations
 import secrets
 
 from fastapi import APIRouter, Request
+from redis.asyncio import Redis
 
 from app.api.deps import RedisDep, SessionmakerDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
-from app.core.redis import redis
 from app.core.security import create_access_token, create_refresh_token
 from app.schemas.auth import (
     ReactivateIn,
@@ -42,7 +42,15 @@ def _build_sms_provider() -> SmsProvider:
     return DevSmsProvider()
 
 
-_sms = SmsService(redis, _build_sms_provider(), _settings)
+_sms_provider = _build_sms_provider()
+
+
+def _sms_service(redis_client: Redis) -> SmsService:
+    """SmsService строится НА ЗАПРОС вокруг инжектированного клиента Valkey, а не один раз вокруг
+    глобального. Глобальный клиент привязывается к тому event loop, в котором его впервые
+    использовали: в тестах (loop на тест) это давало «Event loop is closed» в чужом тесте, а с
+    dependency-override его вообще не подменить. Провайдер остаётся синглтоном — он без сокетов."""
+    return SmsService(redis_client, _sms_provider, _settings)
 
 
 @router.post("/request-code", response_model=RequestCodeOut)
@@ -62,7 +70,7 @@ async def request_code(
             )
         ],
     )
-    code, resend_in = await _sms.request_code(body.phone)
+    code, resend_in = await _sms_service(redis).request_code(body.phone)
     # D-60: вход SMS-воронки (D-34 №1). Без телефона и без коррелятора к verify — пара считается
     # агрегатным ratio (BA-gate: pre-auth, токена нет; pre-auth-коррелятор = псевдо-ПД).
     async with sm() as s, s.begin():
@@ -84,7 +92,7 @@ async def request_code(
 @router.post("/verify", response_model=TokenOut)
 async def verify(body: VerifyIn, sm: SessionmakerDep, redis: RedisDep) -> TokenOut:
     # Authenticate first; 152-ФЗ consent is captured post-login (B-08) via POST /users/me/consent.
-    await _sms.verify_code(body.phone, body.code)
+    await _sms_service(redis).verify_code(body.phone, body.code)
     # QS-L3 (B-65, D-33 gate): a verified phone that maps to a SOFT-DELETED account is NOT logged in
     # outright — return a reactivation prompt + one-shot ticket. The mobile shows «Восстановить
     # аккаунт?» then POSTs /auth/reactivate (no silent reactivation — legal). After 30d the phone is

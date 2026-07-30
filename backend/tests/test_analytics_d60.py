@@ -168,14 +168,14 @@ async def test_admin_analytics_moderator_only_and_normalizes_case(
 async def test_sms_sent_and_feed_loaded_emitted(
     api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # SmsService держит модульный redis-синглтон — реальный request-code привязал бы его pool к
-    # loop'у этого теста и сломал consent-тесты (тот же обход, что в test_auth_signup).
+    # Тест про аналитику, не про доставку кода: провайдер и Valkey-квоты тут только мешают.
+    # Патчим КЛАСС, а не экземпляр: SmsService строится на каждый запрос (см. auth._sms_service).
     from app.api import auth as auth_api
 
-    async def _fake_request_code(phone: str) -> tuple[str, int]:
+    async def _fake_request_code(_self: object, phone: str) -> tuple[str, int]:
         return "123456", 60
 
-    monkeypatch.setattr(auth_api._sms, "request_code", _fake_request_code)
+    monkeypatch.setattr(auth_api.SmsService, "request_code", _fake_request_code)
     assert (
         await api.post("/auth/request-code", json={"phone": "+79996001006"})
     ).status_code == 200

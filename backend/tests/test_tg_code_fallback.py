@@ -18,8 +18,8 @@ CODE = "4321"
 
 
 async def _seed_code(phone: str = PHONE) -> str:
-    """Кладём код напрямую (луп-локальный клиент): /auth/request-code сидит на ГЛОБАЛЬНОМ
-    Valkey-синглтоне (module-level _sms в api/auth.py) и флачит кросс-луповыми футурами."""
+    """Кладём код напрямую, минуя /auth/request-code: тест про Telegram-доставку УЖЕ выданного
+    кода, а не про выдачу — реальный запрос тянул бы провайдера и per-phone-кулдаун."""
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)
     await r.set(f"sms:code:{phone}", CODE, ex=600)
     await r.aclose()

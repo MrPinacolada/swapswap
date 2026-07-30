@@ -113,13 +113,12 @@ async def test_reactivation_flow(
     import app.api.auth as auth_api
     from app.services import account_service
 
-    # Bypass the SMS check — SmsService holds the module-level redis singleton (not the injected
-    # client), so /auth/request-code would bind it to this test's loop and break later files. The
-    # reactivation ticket itself flows through the injected RedisDep, which we DO exercise.
+    # Тест про реактивацию, а не про код из SMS: сверку кода обходим. Патчим КЛАСС — SmsService
+    # теперь строится на каждый запрос вокруг инжектированного Valkey (auth._sms_service).
     async def _skip_sms(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(auth_api._sms, "verify_code", _skip_sms)
+    monkeypatch.setattr(auth_api.SmsService, "verify_code", _skip_sms)
 
     phone = "+79990009100"
     uid, is_new, _ = await get_or_create_user(sm, phone, signup_bonus=9, consent_version="1.0")
@@ -173,7 +172,8 @@ async def test_demo_login_fixed_code_no_send(
     async def _spy(phone: str, code: str) -> None:
         sent.append(phone)
 
-    monkeypatch.setattr(auth_api._sms, "_provider", type("P", (), {"send": staticmethod(_spy)})())
+    # Провайдер — модульный синглтон, который _sms_service читает в момент вызова.
+    monkeypatch.setattr(auth_api, "_sms_provider", type("P", (), {"send": staticmethod(_spy)})())
 
     r = await api.post("/auth/request-code", json={"phone": "+79990001111"})
     assert r.status_code == 200
