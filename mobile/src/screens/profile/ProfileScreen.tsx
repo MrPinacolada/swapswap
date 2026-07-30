@@ -469,7 +469,7 @@ export function ProfileScreen() {
                 <Text style={styles.setValue}>Подключено</Text>
               ) : (
                 <View style={styles.tgBadge}>
-                  <Text style={styles.tgBadgeText}>+5 примерок</Text>
+                  <Text style={styles.tgBadgeText}>+2 примерки</Text>
                 </View>
               )}
               <Ionicons name="chevron-forward" size={18} color={color.muted} />

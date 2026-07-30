@@ -143,7 +143,8 @@ async def test_link_grants_bonus_once_per_user_and_chat(
         link = await db.get(TelegramLink, uid)
         assert link is not None and link.state == TelegramLinkState.ACTIVE and link.chat_id == 555
     assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
-    assert "🎁" in tg_sent[-1][1]["text"]
+    # Проверяем смысл, а не оформление: сообщение называет размер бонуса.
+    assert f"{s.tryon_bot_bonus_credits} примерки" in tg_sent[-1][1]["text"]
 
     # повторная линковка тем же юзером/чатом (новый токен) → бонус НЕ дублируется
     await sm().close()
@@ -293,7 +294,9 @@ async def test_credited_notify_sends_message(
     token = await _link_token(api, uid)
     await _hook(api, _start_link(token, chat_id=1010, upd=150))
     await tg_bot_service.notify_credited(sm, get_settings(), uid, 10, 25)
-    assert "Зачислено 10" in tg_sent[-1][1]["text"]
+    text = tg_sent[-1][1]["text"]
+    # Склонение — часть контракта: «Зачислено 1 примерок» было главным кринжем.
+    assert "10 примерок" in text and "Оплата прошла" in text
 
 
 # ── вход через бота → привязка сама (owner 2026-07-30) ───────────────────────────────────────
@@ -402,3 +405,23 @@ async def test_consent_after_auto_link_grants_bonus_once(
     r = await api.post("/users/me/telegram-consent", json={"platform": "ios"}, headers=_auth(uid))
     assert r.status_code == 200
     assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+
+
+def test_plurals_are_correct() -> None:
+    """Owner 2026-07-30: «Зачислено 1 примерок ✅» — главный источник кринжа в боте."""
+    assert tg_bot_service._tryons(1) == "1 примерка"
+    assert tg_bot_service._tryons(2) == "2 примерки"
+    assert tg_bot_service._tryons(5) == "5 примерок"
+    assert tg_bot_service._tryons(11) == "11 примерок"  # 11, а не «11 примерка»
+    assert tg_bot_service._tryons(21) == "21 примерка"
+    assert tg_bot_service._tryons(0) == "0 примерок"
+
+
+def test_packages_keyboard_is_two_per_row() -> None:
+    """Столбик из семи одинаковых кнопок занимал пол-экрана и читался как спам."""
+    kb = tg_bot_service._packages_kb(get_settings())
+    rows = kb["inline_keyboard"]
+    assert all(len(r) <= 2 for r in rows)
+    assert sum(len(r) for r in rows) == len(get_settings().billing_products)
+    # Лейбл кнопки больше не повторяет название кошелька — его несёт текст сообщения.
+    assert not any("Примерки:" in b["text"] for r in rows for b in r)

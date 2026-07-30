@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   BottomSheetBackdrop,
   BottomSheetModal,
-  BottomSheetView,
+  BottomSheetScrollView,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import * as ImagePicker from 'expo-image-picker';
@@ -143,6 +143,23 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       setResultUri(out.result_url);
       setRemaining(out.remaining_today);
       setStage('done');
+      // Последняя примерка потрачена → показываем, где взять ещё, ПРЯМО СЕЙЧАС, под результатом.
+      // Раньше человек узнавал об этом только на следующей попытке: сначала выбирал фото, ждал,
+      // и лишь потом получал 402 (owner 2026-07-30). Бот на iOS будится в тот же момент — до
+      // стены, а не у стены.
+      if (out.remaining_today <= 0) {
+        setNoCredits(true);
+        if (paymentsAvailable) {
+          void fetchBillingConfig().then((cfg) => {
+            setBilling(cfg);
+            const packs = cfg?.products.filter((p) => p.wallet === 'tryon') ?? [];
+            const preselect = packs[1] ?? packs[0];
+            if (cfg?.enabled && preselect) setPack(preselect.key);
+          });
+        } else {
+          void nudgeBot('tryon');
+        }
+      }
       // #1: запоминаем на сессию — повторное открытие шторки на этой вещи вернёт результат.
       lastTryOns.set(item.id, {
         resultUri: out.result_url,
@@ -208,7 +225,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       handleIndicatorStyle={styles.indicator}
       backgroundStyle={styles.bg}
     >
-      <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.lg }]}>
+      <BottomSheetScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.lg }]}
+      >
         {item == null ? null : (
           <>
             <Text style={styles.title} numberOfLines={1}>
@@ -303,7 +323,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
             )}
           </>
         )}
-      </BottomSheetView>
+      </BottomSheetScrollView>
     </BottomSheetModal>
   );
 });
@@ -311,6 +331,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
 const styles = StyleSheet.create({
   bg: { backgroundColor: color.bg },
   indicator: { backgroundColor: color.line, width: 40 },
+  // Шторка фиксированной высоты 86%: при длинном контенте (подсказка про фото + блок
+  // пакетов + кнопка оплаты) низ уезжал за край и был физически недостижим — owner прислал
+  // скриншоты, где обрезаны и текст про обработку фото, и кнопка «Оплатить».
+  scroll: { flex: 1 },
   content: { paddingHorizontal: space.gutter, paddingTop: 4, gap: 14 },
   title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.6, color: color.ink },
   heroWrap: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: color.surfaceSunk },

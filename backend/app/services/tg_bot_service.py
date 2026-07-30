@@ -112,20 +112,50 @@ def _looks_plural(n: int) -> str:
     return "луков"
 
 
+def _tryons_plural(n: int) -> str:
+    """«1 примерка», «2 примерки», «5 примерок». Без этого бот писал «Зачислено 1 примерок»."""
+    d, dd = n % 10, n % 100
+    if d == 1 and dd != 11:
+        return "примерка"
+    if 2 <= d <= 4 and (dd < 10 or dd >= 20):
+        return "примерки"
+    return "примерок"
+
+
+def _tryons(n: int) -> str:
+    return f"{n} {_tryons_plural(n)}"
+
+
+def _looks(n: int) -> str:
+    return f"{n} {_looks_plural(n)}"
+
+
+def _open_app_kb(s: Settings) -> dict[str, Any] | None:
+    """Кнопка «Открыть SWAP». Telegram пускает в inline-кнопки только http(s) и tg:// —
+    кастомная схема swap:// отбивается, поэтому ведём через страницу-редирект на лендинге."""
+    if not s.app_open_url:
+        return None
+    return {"inline_keyboard": [[{"text": "Открыть SWAP", "url": s.app_open_url}]]}
+
+
 def _pack_label(key: str, credits: int, price_rub: int) -> str:
+    """Короткий лейбл: кошелёк называет ТЕКСТ сообщения, а не каждая кнопка. Раньше семь
+    одинаковых строк «Примерки: N шт — X ₽» в столбик читались как спам."""
     if billing_service.wallet_of(key) == CreditWallet.LOOK:
-        return f"Образы: {credits} {_looks_plural(credits)} — {price_rub} ₽"
-    return f"Примерки: {credits} шт — {price_rub} ₽"
+        return f"{_looks(credits)} · {price_rub} ₽"
+    return f"{credits} шт · {price_rub} ₽"
 
 
 def _packages_kb(s: Settings, wallet: CreditWallet | None = None) -> dict[str, Any]:
     """Inline-клавиатура пакетов (оба кошелька или один): callback buy:<key> → создаём платёж
     и отвечаем url-кнопкой. Балансы независимы — лейбл называет кошелёк словами."""
-    rows = [
-        [{"text": _pack_label(key, p["credits"], p["price_rub"]), "callback_data": f"buy:{key}"}]
+    btns = [
+        {"text": _pack_label(key, p["credits"], p["price_rub"]), "callback_data": f"buy:{key}"}
         for key, p in s.billing_products.items()
         if wallet is None or billing_service.wallet_of(key) == wallet
     ]
+    # По две в ряд: столбик из семи одинаковых кнопок занимал пол-экрана и выглядел как спам.
+    rows = [btns[i : i + 2] for i in range(0, len(btns), 2)]
     return {"inline_keyboard": rows}
 
 
@@ -267,11 +297,16 @@ async def notify_credited(
     chat_id = await _active_chat_id(sm, user_id)
     if chat_id is None:
         return
-    if wallet == CreditWallet.LOOK:
-        text = f"Зачислено: {credits} {_looks_plural(credits)} ✅ Баланс образов: {balance}."
-    else:
-        text = f"Зачислено {credits} примерок ✅ Баланс: {balance}."
-    await _send(s, chat_id, text)
+    what = _looks(credits) if wallet == CreditWallet.LOOK else _tryons(credits)
+    kind = "образов" if wallet == CreditWallet.LOOK else "примерок"
+    # Кнопка «Открыть SWAP» — хвост петли: раньше человек после оплаты сам искал приложение,
+    # а баланс там ещё и не обновлялся (owner 2026-07-30).
+    await _send(
+        s,
+        chat_id,
+        f"Оплата прошла ✅\n\nЗачислено: {what}.\nВсего {kind} на балансе: {balance}.",
+        reply_markup=_open_app_kb(s),
+    )
 
 
 async def notify_no_credits(
@@ -298,11 +333,12 @@ async def notify_no_credits(
     key = f"tg:nudge:{wallet.value.lower()}:{user_id}"
     if not await redis.set(key, "1", ex=_NUDGE_TTL_SEC, nx=True):
         return True  # уже писали сегодня про этот кошелёк
-    what = "Примерки образов закончились" if wallet is CreditWallet.LOOK else "Примерки закончились"
+    what = "Примерки образов" if wallet is CreditWallet.LOOK else "Примерки"
     await _send(
         s,
         chat_id,
-        f"{what}. Можно докупить пакет — выбери и оплати на защищённой странице ЮKassa:",
+        f"{what} закончились 🙃\n\nВыбери пакет — оплата на защищённой странице ЮKassa,\n"
+        "зачислю сразу и напишу сюда.",
         reply_markup=_packages_kb(s, wallet),
     )
     return True
@@ -428,11 +464,19 @@ async def _handle_link(
         await _send(
             s,
             chat_id,
-            f"Подключено! +{s.tryon_bot_bonus_credits} примерок 🎁\n\n"
-            "Напишу, когда зачислится оплата. Баланс и пакеты — /balance.",
+            f"Готово, бот подключён 🎉\n\nДарим {_tryons(s.tryon_bot_bonus_credits)} — "
+            "уже на балансе.\n\nНапишу, когда зачислится оплата или закончатся примерки.\n"
+            "Баланс и пакеты — /balance",
+            reply_markup=_open_app_kb(s),
         )
     else:
-        await _send(s, chat_id, "Подключено! ✅ Баланс и пакеты — /balance.")
+        await _send(
+            s,
+            chat_id,
+            "Готово, бот подключён ✅\n\nНапишу, когда зачислится оплата или закончатся "
+            "примерки.\nБаланс и пакеты — /balance",
+            reply_markup=_open_app_kb(s),
+        )
     return "tg_linked"
 
 
@@ -489,16 +533,16 @@ async def _handle_balance(
         )
         return None
     balance, look_balance = await billing_service.get_balances(sm, s, link.user_id)
-    line = f"Примерок на балансе: {balance} · образов: {look_balance}."
+    line = f"Твой баланс\n\nПримерки вещи: {balance}\nПримерки образа: {look_balance}"
     if show_packages and s.billing_enabled and s.yookassa_shop_id:
         await _send(
             s,
             chat_id,
-            f"{line}\nПакеты (оплата на странице ЮKassa):",
+            f"{line}\n\nДокупить (оплата на странице ЮKassa):",
             reply_markup=_packages_kb(s),
         )
     else:
-        await _send(s, chat_id, line)
+        await _send(s, chat_id, line, reply_markup=_open_app_kb(s))
     return None
 
 
@@ -546,14 +590,14 @@ async def _handle_callback(
             props={"channel": "bot", "product_key": product_key},
         )
     if billing_service.wallet_of(product_key) == CreditWallet.LOOK:
-        pack_name = f"{payment.credits} {_looks_plural(payment.credits)} (примерка образа)"
+        pack_name = f"{_looks(payment.credits)} (примерка образа)"
     else:
-        pack_name = f"{payment.credits} примерок"
+        pack_name = _tryons(payment.credits)
     await _send(
         s,
         chat_id,
-        f"Пакет «{pack_name}» — {payment.amount_rub} ₽. Оплата на защищённой "
-        "странице ЮKassa; зачислю сразу после оплаты и напишу сюда.",
+        f"{pack_name} — {payment.amount_rub} ₽\n\nОплата на защищённой странице ЮKassa.\n"
+        "Зачислю сразу после оплаты и напишу сюда.",
         reply_markup={
             "inline_keyboard": [
                 [{"text": f"Оплатить {payment.amount_rub} ₽", "url": payment.confirmation_url}]

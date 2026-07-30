@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     android_apk_version: str = ""  # версия ПОСЛЕДНЕЙ сборки, напр. "0.1.1"
     android_apk_url: str = ""  # прямая ссылка на APK (лендинг/Timeweb S3)
 
+    # Куда ведёт кнопка «Открыть SWAP» в сообщениях бота — хвост платёжной петли (owner
+    # 2026-07-30: «оплатил в боте → сам ищи приложение» никуда не годится). Telegram пускает в
+    # inline-кнопки только http(s), кастомная схема swap:// отбивается, поэтому это
+    # страница-редирект на лендинге, которая уже открывает приложение. Пусто → кнопки нет.
+    app_open_url: str = "https://swapswap.ru/open"
+
     # 152-ФЗ consent version captured at first verification (D-28). A MAJOR bump (leading
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.
     consent_version: str = "1.0"
@@ -265,7 +271,9 @@ class Settings(BaseSettings):
     # Ключ `welcome:{uid}` идемпотентен навсегда → те, кто уже получил 10, свои 10 сохраняют;
     # литерал 10 в миграции b3d5f7a9c1e2 — исторический факт бэкфилла, его НЕ меняем.
     tryon_welcome_credits: int = 3
-    tryon_bot_bonus_credits: int = 5  # за подключение TG-бота (один раз на юзера И на tg-аккаунт)
+    # За подключение TG-бота, один раз на юзера И на tg-аккаунт (анти-фарм).
+    # Owner-locked 2 (2026-07-30; было 5).
+    tryon_bot_bonus_credits: int = 2
     # Анти-абьюз потолок ПОВЕРХ кредитов (Valkey day-bucket): платящий не должен в него
     # упираться, бот с ворованной картой — должен (D-55: дневной фри-лимит 5/день УШЁЛ).
     tryon_daily_cap: int = 30

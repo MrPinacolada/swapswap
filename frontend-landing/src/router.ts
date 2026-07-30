@@ -53,6 +53,13 @@ const router = createRouter({
       component: () => import('./pages/DeleteAccountPage.vue'),
       meta: { title: 'Удаление аккаунта и данных' satisfies MetaTitle },
     },
+    // Мостик «из бота обратно в приложение»: Telegram не пускает схему swap:// в inline-кнопки,
+    // поэтому кнопка ведёт сюда, а страница уже открывает приложение (owner 2026-07-30).
+    {
+      path: '/open',
+      component: () => import('./pages/OpenAppPage.vue'),
+      meta: { title: 'Открыть приложение' satisfies MetaTitle },
+    },
     // Публичная витрина цен: ЮKassa требует видимый прайс без авторизации (и людям так честнее).
     {
       path: '/pricing',

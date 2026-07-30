@@ -26,7 +26,7 @@ export function TgNudgeCard({
         <Text style={styles.title}>Не пропусти свою вещь</Text>
         <Text style={styles.body}>
           Подключи Telegram — сообщим, когда тебя выберут или ответят в сделке. И сразу
-          подарим +5 примерок.
+          подарим +2 примерки.
         </Text>
         <Button label="Подключить Telegram" onPress={onConnect} style={styles.cta} />
         <Pressable

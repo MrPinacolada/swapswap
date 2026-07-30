@@ -47,7 +47,7 @@ export const TgConnectSheet = forwardRef<BottomSheetModal, { onConnect: () => vo
           <Text style={styles.title}>Уведомления в Telegram</Text>
           <Text style={styles.body}>
             Бот напишет, когда тебя выберут, ответят в сделке или зачислится пополнение — быстрее,
-            чем открывать приложение. За подключение — +5 примерок 🎁
+            чем открывать приложение. За подключение — +2 примерки 🎁
           </Text>
           <Button label="Подключить" onPress={onConnect} style={styles.cta} />
           <Text style={styles.note}>
