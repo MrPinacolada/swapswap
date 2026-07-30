@@ -26,12 +26,13 @@ import { EventBanner } from '../../components/events/EventBanner';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
+import { UpdateBanner } from '../../components/ui/UpdateBanner';
 import { TryOnSheet } from '../../components/feed/TryOnSheet';
 import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { conditionLabel } from '../../lib/itemText';
-import { connectTelegram } from '../../lib/telegram';
+import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFeedSignal } from '../../store/feed';
@@ -101,14 +102,18 @@ export function FeedScreen() {
   const tryOnRef = useRef<TryOnSheetHandle>(null);
   // D-55 PR-M1: нудж бота в деке живёт только когда ТОЧНО знаем, что бот не подключён.
   const tgLinked = useTelegram((s) => s.linked);
+  const tgNotify = useTelegram((s) => s.notify);
   const refreshTg = useTelegram((s) => s.refresh);
   useEffect(() => {
     if (tgLinked == null) void refreshTg();
   }, [tgLinked, refreshTg]);
-  const onTgConnect = useCallback(
-    () => void connectTelegram('feed_card', showToast),
-    [showToast],
-  );
+  // Привязка могла появиться сама (вход через бота) — тогда прыгать в Telegram незачем,
+  // нужно только согласие. Нудж показываем в обоих случаях: без согласия бот всё равно нем.
+  const onTgConnect = useCallback(() => {
+    if (tgLinked === true) void enableTelegramNotifications(showToast);
+    else void connectTelegram('feed_card', showToast);
+  }, [tgLinked, showToast]);
+  const tgNudgeNeeded = tgLinked === false || (tgLinked === true && !tgNotify);
   // D-42 feed filters (single-select). A filter change reloads via `load` (which resets the
   // cursor) — reusing the exact reset path district-change uses (BA FR-2, mandatory).
   const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
@@ -383,6 +388,10 @@ export function FeedScreen() {
         </Pressable>
       ) : null}
 
+      {/* Магазина нет → о новой НАТИВНОЙ сборке сказать некому: OTA до неё не долетает.
+          Плашка сама молчит на iOS и когда обновляться незачем. */}
+      <UpdateBanner />
+
       {/* D-49: offline-swap announcement banner — its own Feed slot (never AppToast's band). Also
           self-syncs /events/active + enqueues the first-time overlay on Feed mount / foreground. */}
       <EventBanner />
@@ -427,7 +436,7 @@ export function FeedScreen() {
           onUndo={onUndo}
           onNeedMore={loadMore}
           onGive={onGive}
-          onTgConnect={tgLinked === false ? onTgConnect : undefined}
+          onTgConnect={tgNudgeNeeded ? onTgConnect : undefined}
           onTryOn={(item) => tryOnRef.current?.open(item)}
           onOwnerPress={(item) => {
             // Play-P0: пилюля владелицы → её публичный профиль (там же жалоба/блокировка).

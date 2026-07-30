@@ -18,8 +18,15 @@ export function getTelegramLinkToken(): Promise<{ deep_link: string }> {
   return api<{ deep_link: string }>('/users/me/telegram-link-token', { method: 'POST' });
 }
 
-export function getTelegramLinkStatus(): Promise<{ linked: boolean }> {
-  return api<{ linked: boolean }>('/users/me/telegram-link');
+/** linked — знаем ли чат; notifications_enabled — есть ли согласие писать в него.
+ * Расходятся после входа через бота (D-73): привязка появляется сама, согласие — нет. */
+export interface TelegramLinkStatus {
+  linked: boolean;
+  notifications_enabled: boolean;
+}
+
+export function getTelegramLinkStatus(): Promise<TelegramLinkStatus> {
+  return api<TelegramLinkStatus>('/users/me/telegram-link');
 }
 
 /** Идемпотентная отвязка (204). Бот перестаёт писать сразу. */

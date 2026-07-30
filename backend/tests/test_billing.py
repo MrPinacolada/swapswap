@@ -17,11 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.security import create_access_token
-from app.models.enums import PaymentStatus, TryonCreditType
+from app.models.enums import CreditWallet, PaymentStatus, TryonCreditType
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit
 from app.models.user import User
-from app.services import billing_service
+from app.services import billing_service, tg_bot_service
 
 
 def _auth(user_id: int) -> dict[str, str]:
@@ -397,3 +397,41 @@ async def test_no_receipt_by_default_npd_regime(
     assert r.status_code == 200, r.text
     assert "receipt" not in calls[0]
     assert calls[0]["amount"]["value"] == "99.00"  # сумма всё равно снапшот прайса
+
+
+@pytest.mark.asyncio
+async def test_nudge_endpoint_asks_bot_and_hides_link_state(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /billing/nudge — единственный выход для iOS: кассы в приложении нет, поэтому
+    сообщение уходит ВНЕ приложения. Ручка всегда 204 (привязан юзер или нет — не наше дело
+    сообщать клиенту) и передаёт кошелёк, который реально опустел."""
+    calls: list[object] = []
+
+    async def fake_notify(sm_: object, redis: object, s: object, user_id: int,
+                          wallet: object = None) -> bool:
+        calls.append(wallet)
+        return False  # не привязан — ручка всё равно обязана ответить 204
+
+    monkeypatch.setattr(tg_bot_service, "notify_no_credits", fake_notify)
+
+    uid = await _user(sm, "+79993334455")
+    r = await api.post("/billing/nudge", json={"wallet": "look"}, headers=_auth(uid))
+    assert r.status_code == 204, r.text
+    assert calls == [CreditWallet.LOOK]
+
+    r = await api.post("/billing/nudge", json={}, headers=_auth(uid))
+    assert r.status_code == 204  # по умолчанию — кошелёк примерок
+    assert calls[-1] == CreditWallet.TRYON
+
+
+@pytest.mark.asyncio
+async def test_balance_endpoint_carries_no_prices(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """iOS читает ТОЛЬКО эту ручку: в ответе не должно быть ни продуктов, ни цен —
+    иначе прайс приедет в iOS-бандл окольным путём (Apple 3.1.1(a))."""
+    uid = await _user(sm, "+79993334456")
+    r = await api.get("/billing/balance", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"balance", "look_balance"}

@@ -24,6 +24,7 @@ import { tryOnLook } from '../../api/wardrobe';
 import { haptics } from '../../lib/haptics';
 import {
   fetchBillingConfig,
+  nudgeBot,
   paymentsAvailable,
   startPurchase,
   type BillingConfig,
@@ -243,6 +244,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           // D-55: пустой кошелёк ОБРАЗОВ — не ошибка, а zero-состояние с кассой луков.
           if (e instanceof ApiClientError && e.code === 'look_no_credits') {
             setNoCredits(true);
+        if (!paymentsAvailable) void nudgeBot('look');
             if (paymentsAvailable) {
               void fetchBillingConfig().then((cfg) => {
                 setBilling(cfg);

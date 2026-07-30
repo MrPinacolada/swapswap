@@ -14,6 +14,7 @@ import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
 import {
   fetchBillingConfig,
+  nudgeBot,
   paymentsAvailable,
   startPurchase,
   type BillingConfig,
@@ -122,6 +123,9 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       // D-55: пустой баланс — не ошибка, а zero-состояние с кассой (где она разрешена).
       if (e instanceof ApiClientError && e.code === 'tryon_no_credits') {
         setNoCredits(true);
+        // iOS: кассы в приложении нет, поэтому единственный способ дать человеку выход —
+        // сообщение ВНЕ приложения. Экран о боте по-прежнему молчит (Apple 3.1.1(a)).
+        if (!paymentsAvailable) void nudgeBot('tryon');
         if (paymentsAvailable) {
           void fetchBillingConfig().then((cfg) => {
             setBilling(cfg);

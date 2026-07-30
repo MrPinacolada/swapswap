@@ -67,16 +67,25 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
-      # D-55 §9 (BA FR-F1): платёжный код живёт ТОЛЬКО в lib/payments/index.ts (не-iOS файл,
-      # Metro platform resolution). Утечка /billing-URL или confirmation_url в общий код =
-      # цены/касса в iOS-бандле → Apple 3.1.1. Событие WS `billing:credited` — не URL, разрешено.
-      - name: iOS bundle purity (no billing outside lib/payments)
+      # D-55 §9 (BA FR-F1): всё, что знает про /billing, живёт ТОЛЬКО в lib/payments/ — Metro
+      # сам подставляет платформенный файл. Граница внутри модуля проведена по смыслу
+      # (owner 2026-07-30): ОСТАТОК примерок — состояние аккаунта, его iOS читать можно;
+      # ЦЕНЫ, каталог и создание платежа — «call to action к сторонней оплате» (Apple 3.1.1(a)),
+      # их в iOS-бандле быть не должно. Событие WS `billing:credited` — не URL, разрешено.
+      - name: iOS bundle purity (billing confined to lib/payments)
         run: |
           leaks=$(grep -rn "'/billing\|confirmation_url" src \
             --include='*.ts' --include='*.tsx' \
-            | grep -v 'src/lib/payments/index.ts' || true)
+            | grep -v '^src/lib/payments/' || true)
           if [ -n "$leaks" ]; then
-            echo "::error::billing code leaked outside src/lib/payments/index.ts:"; echo "$leaks"; exit 1
+            echo "::error::billing code leaked outside src/lib/payments/:"; echo "$leaks"; exit 1
+          fi
+          # Внутри iOS-файла — только состояние. Цены попасть в бандл могут ровно тремя путями,
+          # их и стережём (объявления типов не в счёт: TS стирает их, в бандл они не доходят).
+          ios=$(grep -n "confirmation_url\|/billing/payments\|/billing/config" \
+            src/lib/payments/index.ios.ts | grep -v '^[0-9]*: *\*' || true)
+          if [ -n "$ios" ]; then
+            echo "::error::iOS payments stub must not contain prices or checkout:"; echo "$ios"; exit 1
           fi
 
   landing:

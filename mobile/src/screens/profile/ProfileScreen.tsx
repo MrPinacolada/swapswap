@@ -25,7 +25,7 @@ import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { pointsLabel } from '../../lib/format';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
-import { connectTelegram } from '../../lib/telegram';
+import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
@@ -125,6 +125,9 @@ export function ProfileScreen() {
   // D-55 PR-M1 (owner-размещение): при КАЖДОМ входе в профиль — шторка «подключи бота»,
   // пока не подключён. Статус освежается на фокусе (линковку завершает бот вне приложения).
   const tgLinked = useTelegram((s) => s.linked);
+  // Привязан, но без согласия — бот молчит: строка обязана предлагать включить, а не
+  // рапортовать «Подключено» (иначе фикс авто-привязки делает хуже, чем было).
+  const tgNotify = useTelegram((s) => s.notify);
   const refreshTg = useTelegram((s) => s.refresh);
   const tgSheetRef = useRef<BottomSheetModal>(null);
   useFocusEffect(
@@ -140,6 +143,10 @@ export function ProfileScreen() {
     void connectTelegram('profile', showToast);
   }, [showToast]);
   const onTgRowPress = useCallback(() => {
+    if (tgLinked === true && !tgNotify) {
+      void enableTelegramNotifications(showToast);
+      return;
+    }
     if (tgLinked === true) {
       // Отвязка (FR-7) — с явным подтверждением, без сюрпризов.
       Alert.alert('Отключить Telegram?', 'Бот перестанет присылать уведомления.', [
@@ -159,7 +166,7 @@ export function ProfileScreen() {
     } else {
       void connectTelegram('profile', showToast);
     }
-  }, [tgLinked, showToast]);
+  }, [tgLinked, tgNotify, showToast]);
 
   // #41 opt-out: the switch shows «профиль виден»; public_hidden is the inverse. Persist + apply the
   // fresh User so the toggle reflects the server state (and other screens see it).
@@ -458,7 +465,7 @@ export function ProfileScreen() {
             </View>
             <Text style={styles.setTitle}>Уведомления в Telegram</Text>
             <View style={styles.setTrailing}>
-              {tgLinked === true ? (
+              {tgLinked === true && tgNotify ? (
                 <Text style={styles.setValue}>Подключено</Text>
               ) : (
                 <View style={styles.tgBadge}>

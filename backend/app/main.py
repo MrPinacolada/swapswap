@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api import admin as admin_api
 from app.api import admin_analytics as admin_analytics_api
 from app.api import analytics as analytics_api
+from app.api import app_version as app_version_api
 from app.api import auth as auth_api
 from app.api import billing as billing_api
 from app.api import categories as categories_api
@@ -110,6 +111,7 @@ app.include_router(admin_analytics_api.router)  # D-60: раздел «Анал�
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)
 app.include_router(legal_api.router)
+app.include_router(app_version_api.router)  # «доступна новая версия APK» (магазина нет)
 app.include_router(push_api.router)
 app.include_router(client_logs_api.router)
 app.include_router(ops_api.router)  # D-74: /health/deep (UptimeRobot) + /admin/logs/dump (Loki)

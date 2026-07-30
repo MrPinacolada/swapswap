@@ -31,10 +31,23 @@ export function fetchBillingConfig(): Promise<BillingConfig | null> {
   return api<BillingConfig>('/billing/config').catch(() => null);
 }
 
+export interface Balances {
+  balance: number;
+  look_balance: number;
+}
+
+/** Остатки обоих кошельков. Симметрично iOS-версии — там это единственный разрешённый вызов. */
+export function fetchBalances(): Promise<Balances | null> {
+  return api<Balances>('/billing/balance').catch(() => null);
+}
+
 export function fetchTryonBalance(): Promise<number | null> {
-  return api<{ balance: number }>('/billing/balance')
-    .then((r) => r.balance)
-    .catch(() => null);
+  return fetchBalances().then((b) => b?.balance ?? null);
+}
+
+/** На Android касса под рукой — будить бота незачем; заглушка держит один контракт модуля. */
+export function nudgeBot(_wallet: 'tryon' | 'look'): Promise<void> {
+  return Promise.resolve();
 }
 
 /** Создаёт платёж (channel=app) и уводит во ВНЕШНИЙ браузер на hosted-страницу ЮKassa —

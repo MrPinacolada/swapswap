@@ -85,6 +85,14 @@ class Settings(BaseSettings):
     # образ — до 3 вызовов. 100 кредитов ≈ 50 примерок ≈ день-два запаса на альфе.
     health_fashn_min_credits: int = 100
 
+    # Обновление Android-APK (owner 2026-07-30). Приложение раздаётся мимо магазинов, поэтому
+    # про новую НАТИВНУЮ сборку узнать неоткуда: OTA долетает только до установок с тем же
+    # runtimeVersion (= версии приложения), и в момент выпуска 0.1.1 все установки 0.1.0
+    # оказываются отрезаны навсегда и молча. Эти две переменные — единственный канал «обновись».
+    # Пустая версия = баннера нет (kill-switch), так что до первой нативной сборки можно не трогать.
+    android_apk_version: str = ""  # версия ПОСЛЕДНЕЙ сборки, напр. "0.1.1"
+    android_apk_url: str = ""  # прямая ссылка на APK (лендинг/Timeweb S3)
+
     # 152-ФЗ consent version captured at first verification (D-28). A MAJOR bump (leading
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.
     consent_version: str = "1.0"

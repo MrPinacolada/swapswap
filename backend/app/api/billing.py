@@ -10,17 +10,19 @@ from __future__ import annotations
 import hmac
 import logging
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 
 from app.api.deps import ActiveUser, CurrentUser, RedisDep, SessionDep, SessionmakerDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, enforce
+from app.models.enums import CreditWallet
 from app.schemas.billing import (
     BalanceOut,
     BillingCatalogOut,
     BillingConfigOut,
     BillingProductOut,
+    NudgeIn,
     PaymentCreateIn,
     PaymentCreateOut,
 )
@@ -62,6 +64,26 @@ async def billing_config(user: CurrentUser, sm: SessionmakerDep) -> BillingConfi
 async def billing_balance(user: CurrentUser, sm: SessionmakerDep) -> BalanceOut:
     balance, look_balance = await billing_service.get_balances(sm, _settings, user.id)
     return BalanceOut(balance=balance, look_balance=look_balance)
+
+
+@router.post("/billing/nudge", status_code=204, response_class=Response)
+async def billing_nudge(
+    body: NudgeIn, user: CurrentUser, sm: SessionmakerDep, redis: RedisDep
+) -> Response:
+    """Клиент показал зеро-экран → просим бота написать (owner 2026-07-30).
+
+    Зачем отдельная ручка: на iOS покупки в приложении нет, и раньше нудж рождался только как
+    побочный эффект отказа примерки — то есть ПОСЛЕ того, как человек выбрал и загрузил фото.
+    Теперь сообщение уходит в момент, когда человек упёрся, а не когда потратил минуту впустую.
+
+    Ничего не продаёт и не двигает деньги: вся защита внутри notify_no_credits (нужна активная
+    привязка + согласие + включённая касса + не чаще раза в сутки на кошелёк). Ответ ВСЕГДА 204 —
+    привязан юзер или нет, наружу не сообщаем.
+    """
+    await enforce(redis, [Window(f"rl:nudge:{user.id}", 20, 3600)])
+    wallet = CreditWallet.LOOK if body.wallet == "look" else CreditWallet.TRYON
+    await tg_bot_service.notify_no_credits(sm, redis, _settings, user.id, wallet)
+    return Response(status_code=204)
 
 
 @router.post("/billing/payments", response_model=PaymentCreateOut)

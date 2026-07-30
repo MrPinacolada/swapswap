@@ -52,3 +52,9 @@ class PaymentCreateOut(BaseModel):
 class BalanceOut(BaseModel):
     balance: int  # TRYON
     look_balance: int
+
+
+class NudgeIn(BaseModel):
+    """POST /billing/nudge: какой кошелёк опустел. Никаких сумм и товаров — только метка."""
+
+    wallet: Literal["tryon", "look"] = "tryon"
