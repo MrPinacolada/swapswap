@@ -104,12 +104,14 @@ async def _send(
 
 
 def _looks_plural(n: int) -> str:
+    """«образ», а НЕ «лук»: в приложении везде «примерка образа», а «лук» — внутренний жаргон,
+    который в сообщении бота читается как овощ (owner 2026-07-30)."""
     d, dd = n % 10, n % 100
     if d == 1 and dd != 11:
-        return "лук"
+        return "образ"
     if 2 <= d <= 4 and (dd < 10 or dd >= 20):
-        return "лука"
-    return "луков"
+        return "образа"
+    return "образов"
 
 
 def _tryons_plural(n: int) -> str:
@@ -139,11 +141,13 @@ def _open_app_kb(s: Settings) -> dict[str, Any] | None:
 
 
 def _pack_label(key: str, credits: int, price_rub: int) -> str:
-    """Короткий лейбл: кошелёк называет ТЕКСТ сообщения, а не каждая кнопка. Раньше семь
-    одинаковых строк «Примерки: N шт — X ₽» в столбик читались как спам."""
+    """Лейбл сам говорит, ЧТО покупаешь. Двух крайностей уже избежали: «Примерки: 10 шт — 249 ₽»
+    в семь строк читалось как спам, а голое «10 шт · 249 ₽» ни к чему не относилось — в /balance
+    пакеты обоих кошельков идут вперемешку (owner 2026-07-30). Слова «примерок» и «образов»
+    различают кошельки сами, без префикса."""
     if billing_service.wallet_of(key) == CreditWallet.LOOK:
         return f"{_looks(credits)} · {price_rub} ₽"
-    return f"{credits} шт · {price_rub} ₽"
+    return f"{_tryons(credits)} · {price_rub} ₽"
 
 
 def _packages_kb(s: Settings, wallet: CreditWallet | None = None) -> dict[str, Any]:
@@ -533,7 +537,10 @@ async def _handle_balance(
         )
         return None
     balance, look_balance = await billing_service.get_balances(sm, s, link.user_id)
-    line = f"Твой баланс\n\nПримерки вещи: {balance}\nПримерки образа: {look_balance}"
+    line = (
+        f"Твой баланс\n\nПримерки вещи: {balance}\nПримерки образа: {look_balance}\n\n"
+        "Образ — примерка нескольких вещей сразу, целым комплектом."
+    )
     if show_packages and s.billing_enabled and s.yookassa_shop_id:
         await _send(
             s,

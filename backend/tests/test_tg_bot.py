@@ -425,3 +425,20 @@ def test_packages_keyboard_is_two_per_row() -> None:
     assert sum(len(r) for r in rows) == len(get_settings().billing_products)
     # Лейбл кнопки больше не повторяет название кошелька — его несёт текст сообщения.
     assert not any("Примерки:" in b["text"] for r in rows for b in r)
+
+
+def test_pack_labels_say_what_you_buy() -> None:
+    """В /balance пакеты обоих кошельков идут ОДНИМ списком, поэтому лейбл обязан быть
+    самодостаточным: «10 шт · 249 ₽» не отвечает на вопрос «шт чего» (owner 2026-07-30)."""
+    s = get_settings()
+    labels = [b["text"] for row in tg_bot_service._packages_kb(s)["inline_keyboard"] for b in row]
+    assert "10 примерок · 249 ₽" in labels
+    assert "5 образов · 399 ₽" in labels
+    # «лук» — внутренний жаргон, в сообщении читается как овощ.
+    assert not any("лук" in x for x in labels)
+
+
+def test_looks_are_called_obrazy_everywhere() -> None:
+    assert tg_bot_service._looks(1) == "1 образ"
+    assert tg_bot_service._looks(3) == "3 образа"
+    assert tg_bot_service._looks(15) == "15 образов"
