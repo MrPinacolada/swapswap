@@ -559,6 +559,25 @@ class Settings(BaseSettings):
                     "screening. Wire a real provider before public testing (D-29).",
                     stacklevel=2,
                 )
+            # D-67 prod-guard: авто-детект — тот же класс «молча выключенной фичи», что и neuro
+            # выше. Дефолт `stub` (или anthropic без ключа) отдаёт ПУСТЫЕ поля с кодом 200, и
+            # снаружи это читается как «детект работает, но странно» (owner-инцидент 2026-07-30:
+            # сутки пустых ответов). Громко предупреждаем, но не роняем — это легальный switch.
+            import warnings  # noqa: PLC0415 — локальный импорт, как в соседних прод-гвардах
+
+            if self.vision_detect_provider != "anthropic":
+                warnings.warn(
+                    f"VISION_DETECT_PROVIDER='{self.vision_detect_provider}' in production: photo "
+                    "auto-detect silently returns EMPTY fields (D-67). Set it to 'anthropic' to "
+                    "enable, or leave it off deliberately.",
+                    stacklevel=2,
+                )
+            elif not self.neuro_api_key:
+                warnings.warn(
+                    "VISION_DETECT_PROVIDER='anthropic' but NEURO_API_KEY is empty: auto-detect "
+                    "falls back to the stub and returns EMPTY fields (D-67).",
+                    stacklevel=2,
+                )
             # Try-on prod-guards (B-13/D-37, mirrors the neuro checklist). A live foreign provider
             # needs creds + endpoint; no-train is mandatory for a sensitive-PD trans-border call.
             if self.tryon_provider != "disabled":
