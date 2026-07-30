@@ -15,12 +15,18 @@ from app.api.deps import get_look_tryon_enqueuer
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
-from app.models.enums import BgStatus, LookSlot, WardrobeDisplayMode, WardrobeSourceType
+from app.models.enums import (
+    BgStatus,
+    CreditWallet,
+    LookSlot,
+    WardrobeDisplayMode,
+    WardrobeSourceType,
+)
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import look_tryon
+from app.services import look_tryon, tg_bot_service
 from app.services.storage import MemoryStorageProvider
 from app.workers import look_tryon as look_tryon_worker
 from app.ws.manager import manager
@@ -210,6 +216,38 @@ async def test_tryon_quota_preflight(
     # D-55: бесплатный лук исчерпан И кошелёк LOOK пуст → 402 (paywall), не 429.
     assert r.status_code == 402 and r.json()["error"] == "look_no_credits"
     assert tryon_enqueued == []  # pre-flight: ноль foreign-вызовов
+
+
+@pytest.mark.asyncio
+async def test_look_paywall_nudges_bot_with_look_wallet(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Owner 2026-07-30: «открыл гардероб, луки кончились — бот ничего не написал». Нудж жил
+    только в одиночной примерке; путь образов кидал 402 молча. Проверяем и сам вызов, и КОШЕЛЁК —
+    сообщение с пакетами примерок вместо пакетов образов было бы такой же поломкой."""
+    calls: list[CreditWallet] = []
+
+    async def fake_notify(sm_: Any, redis: Any, s: Any, user_id: int,
+                          wallet: CreditWallet = CreditWallet.TRYON) -> bool:
+        calls.append(wallet)
+        return True
+
+    monkeypatch.setattr(tg_bot_service, "notify_no_credits", fake_notify)
+
+    uid = await _user(sm, "+79990001012")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.wardrobe_tryon_used = get_settings().wardrobe_tryon_free_looks
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
+    r = await api.post(
+        f"/wardrobe/looks/{look_id}/tryon",
+        headers=_auth(uid),
+        files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert r.status_code == 402 and r.json()["error"] == "look_no_credits"
+    assert calls == [CreditWallet.LOOK]
 
 
 @pytest.mark.asyncio

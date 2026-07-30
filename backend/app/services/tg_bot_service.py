@@ -31,6 +31,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.models.enums import CreditWallet, TelegramLinkState
 from app.models.telegram_link import TelegramLink, TgBonusChat
+from app.models.user import User
 from app.services import analytics, billing_service
 
 _log = logging.getLogger("swap.tgbot")
@@ -165,11 +166,79 @@ async def unlink(sm: async_sessionmaker[AsyncSession], user_id: int) -> None:
 async def _active_chat_id(
     sm: async_sessionmaker[AsyncSession], user_id: int
 ) -> int | None:
+    """Куда писать проактивно. Согласие проверяется ЗДЕСЬ, а не только на выдаче deep-link
+    токена: (1) привязка теперь может появиться автоматически после входа через бота — без
+    согласия на уведомления; (2) юзер, снявший галку в профиле, но оставшийся привязанным,
+    иначе продолжал бы получать сообщения. Единственная дверь наружу — единственная проверка.
+    """
     async with sm() as session:
         link = await session.get(TelegramLink, user_id)
-        if link is not None and link.state == TelegramLinkState.ACTIVE and link.chat_id:
-            return link.chat_id
-        return None
+        if link is None or link.state != TelegramLinkState.ACTIVE or not link.chat_id:
+            return None
+        user = await session.get(User, user_id)
+        if user is None or not user.telegram_consent:
+            return None
+        return link.chat_id
+
+
+async def link_after_login(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    s: Settings,
+    user_id: int,
+    phone: str,
+) -> bool:
+    """Вход состоялся через бота (D-73) → делаем привязку сами (owner 2026-07-30).
+
+    Подтверждение владения чатом и номером уже получено ботом при выдаче кода, второй танец
+    с deep-link человеку не нужен. НО: привязка ≠ согласие на уведомления. Бонус не начисляем
+    и chat_id в анти-фарм таблице НЕ жжём — и то и другое достанется первой осознанной
+    линковке (юзер включит уведомления в профиле). До согласия бот молчит — см. _active_chat_id.
+    """
+    if not bot_enabled(s):
+        return False
+    raw = await redis.getdel(f"tg:otplink:{phone}")
+    if raw is None:
+        return False
+    try:
+        chat_id = int(raw)
+    except (TypeError, ValueError):
+        return False
+
+    from datetime import UTC, datetime
+
+    async with sm() as session, session.begin():
+        # Тот же релинк-инвариант, что в _handle_link: chat_id уникален, старый владелец гасится.
+        other = await session.scalar(
+            select(TelegramLink).where(
+                TelegramLink.chat_id == chat_id, TelegramLink.user_id != user_id
+            )
+        )
+        if other is not None:
+            other.chat_id = None
+            other.state = TelegramLinkState.DISABLED
+            other.disabled_at = datetime.now(UTC)
+        await session.flush()
+        await session.execute(
+            pg_insert(TelegramLink)
+            .values(
+                user_id=user_id,
+                chat_id=chat_id,
+                state=TelegramLinkState.ACTIVE,
+                linked_at=datetime.now(UTC),
+            )
+            .on_conflict_do_update(
+                index_elements=["user_id"],
+                set_={
+                    "chat_id": chat_id,
+                    "state": TelegramLinkState.ACTIVE,
+                    "linked_at": datetime.now(UTC),
+                    "disabled_at": None,
+                },
+            )
+        )
+        analytics.emit(session, "bot_linked", props={"source": "otp", "bonus_granted": False})
+    return True
 
 
 async def _user_by_chat(session: AsyncSession, chat_id: int) -> TelegramLink | None:
@@ -206,10 +275,19 @@ async def notify_credited(
 
 
 async def notify_no_credits(
-    sm: async_sessionmaker[AsyncSession], redis: Redis, s: Settings, user_id: int
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    s: Settings,
+    user_id: int,
+    wallet: CreditWallet = CreditWallet.TRYON,
 ) -> bool:
-    """Событие №1: юзер открыл примерку при нуле баланса. ≤1/сутки; только если бот привязан
-    и касса включена. True = у юзера есть активная привязка (для аналитики tg_linked)."""
+    """Событие №1: юзер упёрся в нулевой баланс. ≤1/сутки НА КОШЕЛЁК; только если бот привязан
+    и касса включена. True = у юзера есть активная привязка (для аналитики tg_linked).
+
+    Кошельки независимы (D-55), поэтому и антиспам-ключ раздельный: иначе утренний нудж по
+    примеркам глушил бы вечерний по образам, и юзер снова видел бы тупик молча. Верхняя
+    граница — 2 сообщения в сутки, оба строго в ответ на действие юзера (рамка ФЗ-38, §6).
+    """
     if not bot_enabled(s):
         return False
     chat_id = await _active_chat_id(sm, user_id)
@@ -217,14 +295,15 @@ async def notify_no_credits(
         return False
     if not (s.billing_enabled and s.yookassa_shop_id):
         return True  # привязан, но касса выключена — молчим
-    if not await redis.set(f"tg:nudge:{user_id}", "1", ex=_NUDGE_TTL_SEC, nx=True):
-        return True  # уже писали сегодня
+    key = f"tg:nudge:{wallet.value.lower()}:{user_id}"
+    if not await redis.set(key, "1", ex=_NUDGE_TTL_SEC, nx=True):
+        return True  # уже писали сегодня про этот кошелёк
+    what = "Примерки образов закончились" if wallet is CreditWallet.LOOK else "Примерки закончились"
     await _send(
         s,
         chat_id,
-        "Примерки закончились. Можно докупить пакет — выбери и оплати на защищённой "
-        "странице ЮKassa:",
-        reply_markup=_packages_kb(s, CreditWallet.TRYON),
+        f"{what}. Можно докупить пакет — выбери и оплати на защищённой странице ЮKassa:",
+        reply_markup=_packages_kb(s, wallet),
     )
     return True
 
@@ -355,6 +434,33 @@ async def _handle_link(
     else:
         await _send(s, chat_id, "Подключено! ✅ Баланс и пакеты — /balance.")
     return "tg_linked"
+
+
+async def grant_bonus_on_consent(
+    sm: async_sessionmaker[AsyncSession], s: Settings, user_id: int
+) -> bool:
+    """Бонус за подключение бота, когда привязка появилась САМА (после входа через бота), а
+    согласие пришло позже — иначе такой юзер не получил бы +N никогда: `_handle_link` для него
+    не выполнялся. Анти-фарм тот же: chat_id жжётся в TgBonusChat, второй раз не сработает.
+    True = бонус реально начислен."""
+    if not bot_enabled(s):
+        return False
+    async with sm() as session, session.begin():
+        link = await session.get(TelegramLink, user_id)
+        if link is None or link.state != TelegramLinkState.ACTIVE or not link.chat_id:
+            return False
+        chat_fresh = await session.scalar(
+            pg_insert(TgBonusChat)
+            .values(chat_id=link.chat_id)
+            .on_conflict_do_nothing(index_elements=["chat_id"])
+            .returning(TgBonusChat.chat_id)
+        )
+        if chat_fresh is None:
+            return False
+        granted: bool = await billing_service.grant_bot_bonus(session, s, user_id)
+        if granted:
+            analytics.emit(session, "bot_bonus_granted", props={"source": "consent"})
+        return granted
 
 
 async def _handle_stop(

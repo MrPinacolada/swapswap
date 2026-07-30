@@ -105,9 +105,15 @@ class TgLinkTokenOut(BaseModel):
 
 
 class TgLinkStatusOut(BaseModel):
-    """GET /users/me/telegram-link: привязан ли Telegram (для строки в профиле)."""
+    """GET /users/me/telegram-link: привязан ли Telegram (для строки в профиле).
+
+    Два независимых флага, потому что после входа через бота (D-73) привязка появляется
+    автоматически, а согласие на уведомления — нет: linked=true при notifications_enabled=false
+    означает «чат знаем, писать не имеем права».
+    """
 
     linked: bool
+    notifications_enabled: bool = False
 
 
 class ConsentIn(BaseModel):

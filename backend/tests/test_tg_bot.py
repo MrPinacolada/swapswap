@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy import func as safunc
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -197,7 +198,9 @@ async def test_stop_disables_and_status_endpoint(
     token = await _link_token(api, uid)
     await _hook(api, _start_link(token, chat_id=777, upd=120))
     r = await api.get("/users/me/telegram-link", headers=_auth(uid))
-    assert r.json() == {"linked": True}
+    # notifications_enabled отделён от linked: после входа через бота привязка появляется сама,
+    # а согласие — нет (см. test_login_via_bot_links_account_without_consent).
+    assert r.json() == {"linked": True, "notifications_enabled": True}
     await _hook(
         api,
         {
@@ -206,7 +209,8 @@ async def test_stop_disables_and_status_endpoint(
         },
     )
     r = await api.get("/users/me/telegram-link", headers=_auth(uid))
-    assert r.json() == {"linked": False}
+    # /stop гасит привязку; галка согласия при этом не трогается — это разные вещи.
+    assert r.json() == {"linked": False, "notifications_enabled": True}
     # DELETE идемпотентен
     assert (await api.delete("/users/me/telegram-link", headers=_auth(uid))).status_code == 204
 
@@ -290,3 +294,111 @@ async def test_credited_notify_sends_message(
     await _hook(api, _start_link(token, chat_id=1010, upd=150))
     await tg_bot_service.notify_credited(sm, get_settings(), uid, 10, 25)
     assert "Зачислено 10" in tg_sent[-1][1]["text"]
+
+
+# ── вход через бота → привязка сама (owner 2026-07-30) ───────────────────────────────────────
+# Раньше человек, получивший код входа в Telegram, всё равно видел в приложении «подключи бота»:
+# бот подтверждал номер и чат, а мы это выбрасывали. Теперь /auth/verify превращает
+# подтверждённую пару в привязку — но НЕ в согласие на уведомления и НЕ в бонус.
+
+
+def _redis() -> Redis:
+    """Луп-локальный клиент: глобальный синглтон в api/auth.py флачит кросс-луповыми футурами
+    (тот же приём, что в test_tg_code_fallback)."""
+    return Redis.from_url(get_settings().redis_url, decode_responses=True)
+
+
+async def _login_via_bot(api: httpx.AsyncClient, phone: str, chat_id: int) -> dict[str, Any]:
+    """Эмулируем состояние после того, как бот сверил контакт и отдал код."""
+    r = _redis()
+    await r.set(f"tg:otplink:{phone}", str(chat_id), ex=300)
+    await r.set(f"sms:code:{phone}", "123456", ex=600)
+    await r.aclose()
+    resp = await api.post("/auth/verify", json={"phone": phone, "code": "123456"})
+    assert resp.status_code == 200, resp.text
+    return dict(resp.json())
+
+
+@pytest.mark.asyncio
+async def test_login_via_bot_links_account_without_consent(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    phone = "+79995552031"
+    await _login_via_bot(api, phone, chat_id=4242)
+
+    async with sm() as s:
+        uid = await s.scalar(select(User.id).where(User.phone == phone))
+        assert uid is not None
+        link = await s.get(TelegramLink, uid)
+        assert link is not None and link.state == TelegramLinkState.ACTIVE
+        assert link.chat_id == 4242
+        user = await s.get(User, uid)
+        assert user is not None and user.telegram_consent is False  # привязка ≠ согласие
+
+    # Бонус НЕ начислен: он ждёт осознанного включения уведомлений.
+    async with sm() as s:
+        bonus = await s.scalar(
+            select(safunc.count()).where(TryonCredit.type == TryonCreditType.BOT_BONUS)
+        )
+    assert bonus == 0
+
+    # И главное: пока согласия нет — бот молчит, даже когда повод есть.
+    sent_before = len(tg_sent)
+    r = _redis()
+    silent = await tg_bot_service.notify_no_credits(sm, r, get_settings(), uid)
+    await r.aclose()
+    assert silent is False
+    assert len(tg_sent) == sent_before
+
+
+@pytest.mark.asyncio
+async def test_consent_off_silences_existing_link(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Согласие проверяется на ОТПРАВКЕ, а не только при выдаче deep-link: юзер, снявший галку
+    и оставшийся привязанным, сообщений получать не должен."""
+    uid = await _user(sm, "+79995552032")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=4343, upd=190))
+    assert await tg_bot_service._active_chat_id(sm, uid) == 4343
+
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.telegram_consent = False
+    assert await tg_bot_service._active_chat_id(sm, uid) is None
+
+
+@pytest.mark.asyncio
+async def test_consent_after_auto_link_grants_bonus_once(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Привязался сам → бонуса нет; включил уведомления → бонус пришёл; повторное согласие
+    его не удваивает (анти-фарм по chat_id жив)."""
+    s = get_settings()
+    uid = await _user(sm, "+79995552033", telegram_consent=False)
+    # Привязку зовём напрямую: путь /auth/verify покрыт тестом выше, а второй проход через него
+    # в одном файле утыкается в глобальный Valkey-синглтон (кросс-луповые футуры).
+    r = _redis()
+    await r.set("tg:otplink:+79995552033", "4444", ex=300)
+    assert await tg_bot_service.link_after_login(sm, r, s, uid, "+79995552033") is True
+    await r.aclose()
+    # get_balance материализует ленивый welcome-грант; сырая сумма журнала тут ещё 0.
+    assert await billing_service.get_balance(sm, s, uid) == s.tryon_welcome_credits
+
+    r = await api.post("/users/me/telegram-consent", json={"platform": "ios"}, headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits
+
+    r = await api.post("/users/me/telegram-consent", json={"platform": "ios"}, headers=_auth(uid))
+    assert r.status_code == 200
+    assert await _balance(sm, uid) == s.tryon_welcome_credits + s.tryon_bot_bonus_credits

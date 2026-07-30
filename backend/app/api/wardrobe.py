@@ -41,7 +41,14 @@ from app.schemas.wardrobe import (
     SetLookItemIn,
     WardrobeItemRead,
 )
-from app.services import analytics, billing_service, look_service, look_tryon, wardrobe_service
+from app.services import (
+    analytics,
+    billing_service,
+    look_service,
+    look_tryon,
+    tg_bot_service,
+    wardrobe_service,
+)
 from app.services.images import process_image, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 
@@ -355,6 +362,13 @@ async def start_look_tryon(
         look_tryon.quota_exceeded(settings, used=user.wardrobe_tryon_used, promo=promo)
         and await billing_service.get_balance(sm, settings, user.id, CreditWallet.LOOK) <= 0
     ):
+        # Событие №1 для кошелька ОБРАЗОВ (owner 2026-07-30: «открыл гардероб, луки кончились —
+        # бот молчал»). Раньше нудж жил только в одиночной примерке, и половина кассы была немой.
+        tg_linked = await tg_bot_service.notify_no_credits(
+            sm, redis, settings, user.id, CreditWallet.LOOK
+        )
+        analytics.emit(session, "look_tryon_no_credits", props={"tg_linked": tg_linked})
+        await session.commit()
         raise billing_service.NoCredits(CreditWallet.LOOK)
 
     lock_key = look_tryon.inflight_key(user.id)

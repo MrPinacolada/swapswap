@@ -406,6 +406,10 @@ async def submit_telegram_consent(
         platform=body.platform,
         doc_hash_pp=legal_service.document_hash("privacy"),
     )
+    # Привязка могла появиться сама после входа через бота (D-73) — тогда `_handle_link` не
+    # выполнялся и бонус не начислялся. Догоняем его здесь, в момент осознанного согласия;
+    # анти-фарм по chat_id тот же, повторно не сработает.
+    await tg_bot_service.grant_bonus_on_consent(sm, _settings, user.id)
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:
@@ -430,7 +434,11 @@ async def telegram_link_status(user: CurrentUser, session: SessionDep) -> TgLink
     return TgLinkStatusOut(
         linked=link is not None
         and link.state == TelegramLinkState.ACTIVE
-        and link.chat_id is not None
+        and link.chat_id is not None,
+        # Привязка может появиться сама после входа через бота — но молчащий бот при надписи
+        # «подключено» хуже, чем просьба подключить. Клиент по этому флагу показывает
+        # «Включить уведомления» вместо «Подключить бота».
+        notifications_enabled=user.telegram_consent,
     )
 
 

@@ -21,7 +21,7 @@ from app.schemas.auth import (
     TokenOut,
     VerifyIn,
 )
-from app.services import analytics, auth_service
+from app.services import analytics, auth_service, tg_bot_service
 from app.services.sms_service import DevSmsProvider, SigmaSmsProvider, SmsProvider, SmsService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -107,6 +107,10 @@ async def verify(body: VerifyIn, sm: SessionmakerDep, redis: RedisDep) -> TokenO
         signup_bonus=_settings.signup_bonus_points,
         consent_version=_settings.consent_version,
     )
+    # Вошёл через Telegram-бота (D-73) → бот уже подтвердил и номер, и владение чатом: привязку
+    # делаем сами, без второго танца с deep-link (owner 2026-07-30). Согласия на уведомления это
+    # не даёт — до галки в профиле бот молчит (_active_chat_id), бонус тоже ждёт её.
+    await tg_bot_service.link_after_login(sm, redis, _settings, user_id, body.phone)
     token_version = await auth_service.get_token_version(sm, user_id)
     return TokenOut(
         access_token=create_access_token(user_id, token_version=token_version),
