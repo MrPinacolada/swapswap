@@ -15,7 +15,8 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Awaitable
 from datetime import datetime
 
 import httpx
@@ -38,6 +39,13 @@ _CACHE_TTL_SEC = 20
 # бесплатного UptimeRobot, т.е. на каждый реальный опрос приходится ровно одна проба.
 _AI_CACHE_KEY = "ops:aihealth"
 _AI_CACHE_TTL_SEC = 300
+# А вот УПАВШУЮ пробу держать 300с нельзя: мы теряем и реальную длительность обрыва, и момент
+# восстановления — монитор красный ровно 5 минут, даже если KZ-бокс ожил через секунду (owner
+# диагностировал по этому сигналу «падает на 5 минут», хотя это был артефакт кэша).
+_AI_FAIL_CACHE_TTL_SEC = 30
+# Заграничные пробы идут через KZ-туннель к зарубежным API — 5с (пол для локальной инфры) для
+# них слишком туго: медленный ответ Anthropic давал ложную тревогу (инцидент 29.07, 14:04).
+_AI_PROBE_TIMEOUT = 15.0
 
 # Имя сервиса для фильтра: под Coolify имена контейнеров произвольные (coolify.name), поэтому
 # вместо fixed-allowlist — строгая валидация символов (инъекция в LogQL невозможна: ввод идёт
@@ -89,7 +97,7 @@ async def _egress_ok(s: Settings) -> str:
     if not s.egress_proxy_url:
         return "skip"
     try:
-        async with foreign_client(_PROBE_TIMEOUT) as client:
+        async with foreign_client(_AI_PROBE_TIMEOUT) as client:
             await client.get("https://api.anthropic.com/")
     except httpx.HTTPError as e:
         _log.warning("health: egress probe failed: %s", type(e).__name__)
@@ -105,7 +113,7 @@ async def _neuro_ok(s: Settings) -> str:
     if s.neuro_provider != "anthropic" or not s.neuro_api_key:
         return "skip"
     try:
-        async with foreign_client(_PROBE_TIMEOUT) as client:
+        async with foreign_client(_AI_PROBE_TIMEOUT) as client:
             resp = await client.post(
                 f"{anthropic_base(s).rstrip('/')}/v1/messages",
                 headers={
@@ -142,7 +150,7 @@ async def _fashn_credits(s: Settings) -> tuple[str, int | None]:
     if s.tryon_provider != "fashn" or not s.tryon_api_key:
         return "skip", None
     try:
-        async with foreign_client(_PROBE_TIMEOUT) as client:
+        async with foreign_client(_AI_PROBE_TIMEOUT) as client:
             resp = await client.get(
                 f"{s.tryon_endpoint.rstrip('/')}/v1/credits",
                 headers={"Authorization": f"Bearer {s.tryon_api_key}"},
@@ -166,6 +174,13 @@ async def _fashn_credits(s: Settings) -> tuple[str, int | None]:
     return ("ok" if total >= s.health_fashn_min_credits else "low"), total
 
 
+async def _timed[T](aw: Awaitable[T]) -> tuple[T, int]:
+    """Результат пробы + сколько она заняла в миллисекундах."""
+    started = time.monotonic()
+    res = await aw
+    return res, int((time.monotonic() - started) * 1000)
+
+
 async def _ai_health(redis: Redis, s: Settings) -> tuple[dict[str, str], dict[str, int]]:
     """({check: status}, {balance: value}) со своим длинным кэшем — см. _AI_CACHE_TTL_SEC."""
     try:
@@ -176,16 +191,27 @@ async def _ai_health(redis: Redis, s: Settings) -> tuple[dict[str, str], dict[st
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("ai health cache read failed", exc_info=True)
 
-    egress_r, neuro_r, (fashn_r, fashn_total) = await asyncio.gather(
-        _egress_ok(s), _neuro_ok(s), _fashn_credits(s)
+    (egress_r, egress_ms), (neuro_r, neuro_ms), ((fashn_r, fashn_total), fashn_ms) = (
+        await asyncio.gather(
+            _timed(_egress_ok(s)), _timed(_neuro_ok(s)), _timed(_fashn_credits(s))
+        )
     )
     checks = {"egress": egress_r, "neuro": neuro_r, "tryon": fashn_r}
     balances = {} if fashn_total is None else {"fashn_credits": fashn_total}
+    ok = _all_ok(checks)
+    # Латентность в лог ВСЕГДА: она отличает «мгновенный отказ» (порт не слушает, squid лежит)
+    # от «ушло в тишину» (таймаут — сеть или зависший бокс), а на здоровых прогонах даёт историю
+    # деградации перед обрывом. Одна строка на прогон пробы — при 300с кэша это ~288/сутки.
+    _log.log(
+        logging.INFO if ok else logging.WARNING,
+        "health ai: egress=%s(%dms) neuro=%s(%dms) tryon=%s(%dms)",
+        egress_r, egress_ms, neuro_r, neuro_ms, fashn_r, fashn_ms,
+    )
     try:
         await redis.set(
             _AI_CACHE_KEY,
             json.dumps({"checks": checks, "balances": balances}),
-            ex=_AI_CACHE_TTL_SEC,
+            ex=_AI_CACHE_TTL_SEC if ok else _AI_FAIL_CACHE_TTL_SEC,
         )
     except Exception:  # noqa: BLE001
         _log.debug("ai health cache write failed", exc_info=True)

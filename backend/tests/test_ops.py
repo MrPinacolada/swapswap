@@ -212,3 +212,31 @@ async def test_logs_dump_loki_down_502(
     r = await api.get("/admin/logs/dump", headers=_auth(mod))
     assert r.status_code == 502
     assert r.json()["error"] == "loki_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_failed_ai_probe_cached_briefly_not_five_minutes(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Упавшая проба живёт в кэше ~30с, а не 300с. Иначе монитор красный ровно пять минут даже
+    после того, как KZ-бокс ожил, — и по этому сигналу владелец диагностировал «падает на 5
+    минут», хотя длительность была артефактом кэша."""
+    from redis.asyncio import Redis
+
+    from app.core.config import get_settings
+    from app.services.ops_service import _AI_CACHE_KEY
+
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        ai_probes["egress"] = "fail"
+        assert (await api.get("/health/deep")).status_code == 503
+        fail_ttl = await r.ttl(_AI_CACHE_KEY)
+        assert 0 < fail_ttl <= 30, fail_ttl
+
+        await r.delete(_AI_CACHE_KEY)
+        ai_probes["egress"] = "ok"
+        assert (await api.get("/health/deep")).status_code == 200
+        ok_ttl = await r.ttl(_AI_CACHE_KEY)
+        assert ok_ttl > 30, ok_ttl  # здоровый результат по-прежнему держится долго
+    finally:
+        await r.aclose()
