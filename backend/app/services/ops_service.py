@@ -1,6 +1,8 @@
 """ops_service — D-74: композитный health-чек и дамп логов из Loki.
 
-/health/deep — одна точка для UptimeRobot: БД, Valkey, лендинг, админка. Пробы параллельны
+/health/deep — одна точка для UptimeRobot: БД, Valkey, лендинг, админка, AI-контур,
+доставка апдейтов Telegram-боту (getWebhookInfo — единственный способ узнать, что бот
+не оглох). Пробы параллельны
 и короткие; результат кэшируется в Valkey на 20с — эндпоинт публичный, кэш гасит
 амплификацию (1 внешний хит ≠ N внутренних проб). URL проб — из env, не из запроса (no SSRF).
 
@@ -27,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.egress import foreign_client
 from app.core.errors import AppError
+from app.services import tg_bot_service
 from app.services.moderation import CANARY_MODEL, anthropic_base
 
 _log = logging.getLogger(__name__)
@@ -174,6 +177,59 @@ async def _fashn_credits(s: Settings) -> tuple[str, int | None]:
     return ("ok" if total >= s.health_fashn_min_credits else "low"), total
 
 
+# ── Telegram-бот: доставку событий обеспечивает ВЕБХУК, а его никто не регистрирует за нас ────
+# Бот — единственный канал уведомлений в альфе (D-10: пуши отложены), и ломается он ТИХО:
+# setWebhook живёт вне кода (регистрируется руками один раз), после смены домена/секрета или
+# случайного deleteWebhook апдейты просто перестают приходить — ни ошибки, ни лога, потому что
+# запросов к нам больше нет. Поэтому проверяем со стороны Telegram: getWebhookInfo.
+_TG_PROBE_TIMEOUT = 8.0
+_TG_ERR_FRESH_SEC = 900  # ошибка доставки моложе 15 мин = живая проблема, а не след прошлого
+_TG_BACKLOG_MAX = 20  # копящаяся очередь = вебхук отвечает, но обработчик падает
+
+
+async def _tg_bot_ok(s: Settings) -> str:
+    """Статус доставки апдейтов боту. НИКОГДА не логируем url из ответа: в нём наш
+    tg_webhook_path_secret."""
+    if not tg_bot_service.bot_enabled(s):
+        return "skip"  # kill-switch: пустой токен = бота нет, монитор не будим
+    try:
+        async with httpx.AsyncClient(timeout=_TG_PROBE_TIMEOUT) as client:
+            resp = await client.get(
+                f"https://api.telegram.org/bot{s.tg_bot_token}/getWebhookInfo"
+            )
+    except httpx.HTTPError as e:
+        _log.warning("health: tg probe failed: %s", type(e).__name__)
+        return "unreachable"
+    if resp.status_code in (401, 403, 404):
+        return "auth"  # токен отозван/подменён в BotFather
+    if resp.status_code != 200:
+        _log.warning("health: tg probe http %s", resp.status_code)
+        return "fail"
+    info = (resp.json() or {}).get("result") or {}
+    url = info.get("url") or ""
+    if not url:
+        return "not_set"  # вебхук не зарегистрирован — бот молчит на любые команды
+    if s.tg_webhook_path_secret not in url:
+        return "mismatch"  # зарегистрирован ЧУЖОЙ url (старый домен/старый секрет)
+    # Вся касса бота — inline-кнопки (`buy:*` → callback_query, см. tg_bot_service._route).
+    # Если setWebhook зарегистрировали с allowed_updates=["message"], команды доходят, а кнопки
+    # МОЛЧАТ: Telegram просто не присылает callback_query. Ровно это и было в проде 30.07.
+    # Поле отсутствует → дефолтный набор Telegram, а он callback_query включает.
+    allowed = info.get("allowed_updates")
+    if isinstance(allowed, list) and "callback_query" not in allowed:
+        return "no_callbacks"
+    pending = int(info.get("pending_update_count") or 0)
+    last_err = int(info.get("last_error_date") or 0)
+    if last_err and (time.time() - last_err) < _TG_ERR_FRESH_SEC:
+        # message от Telegram («Wrong response from the webhook: 500») — без url, безопасно
+        _log.warning("health: tg webhook errors: %.120s", info.get("last_error_message") or "?")
+        return "errors"
+    if pending > _TG_BACKLOG_MAX:
+        _log.warning("health: tg webhook backlog %s", pending)
+        return "backlog"
+    return "ok"
+
+
 async def _timed[T](aw: Awaitable[T]) -> tuple[T, int]:
     """Результат пробы + сколько она заняла в миллисекундах."""
     started = time.monotonic()
@@ -242,17 +298,19 @@ async def deep_health(
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("health cache read failed", exc_info=True)
 
-    db_r, vk_r, land_r, adm_r = await asyncio.gather(
+    db_r, vk_r, land_r, adm_r, tg_r = await asyncio.gather(
         _db_ok(sm),
         _valkey_ok(redis),
         _http_ok(s.health_landing_url),
         _http_ok(s.health_admin_url),
+        _tg_bot_ok(s),
     )
     checks = {
         "db": "ok" if db_r else "fail",
         "valkey": "ok" if vk_r else "fail",
         "landing": "ok" if land_r else "fail",
         "admin": "ok" if adm_r else "fail",
+        "tg_bot": tg_r,
     }
     try:
         await redis.set(_CACHE_KEY, json.dumps({"checks": checks}), ex=_CACHE_TTL_SEC)

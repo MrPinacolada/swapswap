@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.user import User
 from app.services import ops_service
+
+# Настоящая проба бота: захватываем ссылку ДО автопатча (tg_probe_off), иначе юнит-тесты
+# проверяли бы заглушку вместо логики.
+_REAL_TG_PROBE = ops_service._tg_bot_ok
 
 
 def _auth(uid: int) -> dict[str, str]:
@@ -25,6 +32,18 @@ async def _user(
         return u.id
 
 
+@pytest.fixture(autouse=True)
+def tg_probe_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """В .env лежит рабочий токен бота, и проба ушла бы в реальный Telegram — тесты стали бы
+    зависеть от состояния прода (ловили на этом: прод отдавал no_callbacks → все зелёные
+    сценарии краснели). Гасим по умолчанию; кому нужна логика — берёт _REAL_TG_PROBE."""
+
+    async def skip(s: object) -> str:
+        return "skip"
+
+    monkeypatch.setattr(ops_service, "_tg_bot_ok", skip)
+
+
 @pytest.fixture
 def http_probes_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     async def ok(url: str) -> bool:
@@ -39,7 +58,9 @@ async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> N
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["status"] == "ok"
-    assert set(body["checks"]) == {"db", "valkey", "landing", "admin", "egress", "neuro", "tryon"}
+    assert set(body["checks"]) == {
+        "db", "valkey", "landing", "admin", "egress", "neuro", "tryon", "tg_bot",
+    }
     # conftest держит провайдеров выключенными → AI-пробы неприменимы и НЕ роняют монитор.
     assert body["checks"]["neuro"] == "skip" and body["checks"]["tryon"] == "skip"
 
@@ -156,6 +177,169 @@ async def test_ai_probes_cached_across_requests(
     for _ in range(3):
         assert (await api.get("/health/deep")).status_code == 200
     assert ai_probes["calls"] == 1
+
+
+# ── Telegram-бот: не оглох ли вебхук ────────────────────────────────────────────────────────
+# В альфе бот — единственный канал уведомлений (D-10: пуши отложены), а ломается он ТИХО:
+# setWebhook живёт вне кода, и после смены домена/секрета апдейты просто перестают приходить.
+
+
+class _FakeResp:
+    def __init__(self, status: int, payload: dict[str, object] | None = None) -> None:
+        self.status_code = status
+        self._payload = payload or {}
+
+    def json(self) -> dict[str, object]:
+        return self._payload
+
+
+def _fake_tg(monkeypatch: pytest.MonkeyPatch, resp: _FakeResp) -> None:
+    class _Client:
+        def __init__(self, *a: object, **kw: object) -> None: ...
+        async def __aenter__(self) -> _Client:
+            return self
+
+        async def __aexit__(self, *a: object) -> bool:
+            return False
+
+        async def get(self, url: str, **kw: object) -> _FakeResp:
+            return resp
+
+    monkeypatch.setattr(ops_service.httpx, "AsyncClient", _Client)
+
+
+@pytest.fixture
+def tg_on(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Включаем бота в настройках и возвращаем секрет пути вебхука."""
+    s = get_settings()
+    for field, value in (
+        ("tg_bot_token", "123:ABC"),
+        ("tg_bot_username", "swapbot"),
+        ("tg_webhook_path_secret", "PATHSECRET"),
+        ("tg_webhook_header_secret", "HDRSECRET"),
+    ):
+        monkeypatch.setattr(s, field, value)
+    return "PATHSECRET"
+
+
+@pytest.mark.asyncio
+async def test_tg_probe_skipped_when_bot_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Пустой токен = бота нет (kill-switch) → чек не будит монитор. Гасим явно: в локальном
+    .env лежит рабочий токен, и без этого проба ушла бы в реальный Telegram."""
+    monkeypatch.setattr(get_settings(), "tg_bot_token", "")
+    assert await _REAL_TG_PROBE(get_settings()) == "skip"
+
+
+@pytest.mark.asyncio
+async def test_tg_probe_message_only_webhook_is_red(
+    monkeypatch: pytest.MonkeyPatch, tg_on: str
+) -> None:
+    """Инцидент 30.07: setWebhook был с allowed_updates=["message"] — команды бота работали,
+    а кнопки пакетов молчали (callback_query не доставлялся). Касса бота была мертва."""
+    _fake_tg(
+        monkeypatch,
+        _FakeResp(
+            200,
+            {
+                "result": {
+                    "url": f"https://api.swapswap.ru/tg/webhook/{tg_on}",
+                    "allowed_updates": ["message"],
+                }
+            },
+        ),
+    )
+    assert await _REAL_TG_PROBE(get_settings()) == "no_callbacks"
+
+
+@pytest.mark.asyncio
+async def test_tg_probe_default_allowed_updates_is_ok(
+    monkeypatch: pytest.MonkeyPatch, tg_on: str
+) -> None:
+    """Поля нет → дефолтный набор Telegram, callback_query в нём есть. Не паникуем."""
+    _fake_tg(
+        monkeypatch,
+        _FakeResp(200, {"result": {"url": f"https://api.swapswap.ru/tg/webhook/{tg_on}"}}),
+    )
+    assert await _REAL_TG_PROBE(get_settings()) == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"result": {"url": ""}}, "not_set"),
+        ({"result": {"url": "https://api.swapswap.ru/tg/webhook/STALE"}}, "mismatch"),
+        ({"result": {"url": "https://api.swapswap.ru/tg/webhook/PATHSECRET"}}, "ok"),
+        (
+            {"result": {"url": ".../PATHSECRET", "pending_update_count": 99}},
+            "backlog",
+        ),
+    ],
+)
+async def test_tg_probe_states(
+    monkeypatch: pytest.MonkeyPatch, tg_on: str, payload: dict[str, object], expected: str
+) -> None:
+    _fake_tg(monkeypatch, _FakeResp(200, payload))
+    assert await _REAL_TG_PROBE(get_settings()) == expected
+
+
+@pytest.mark.asyncio
+async def test_tg_probe_fresh_delivery_error(monkeypatch: pytest.MonkeyPatch, tg_on: str) -> None:
+    """Telegram стучится, но получает ошибку — бот жив «на бумаге» и мёртв на деле."""
+    _fake_tg(
+        monkeypatch,
+        _FakeResp(
+            200,
+            {
+                "result": {
+                    "url": f"https://api.swapswap.ru/tg/webhook/{tg_on}",
+                    "last_error_date": int(time.time()) - 30,
+                    "last_error_message": "Wrong response from the webhook: 500",
+                }
+            },
+        ),
+    )
+    assert await _REAL_TG_PROBE(get_settings()) == "errors"
+
+
+@pytest.mark.asyncio
+async def test_tg_probe_stale_error_is_ok(monkeypatch: pytest.MonkeyPatch, tg_on: str) -> None:
+    """Ошибка недельной давности — след прошлого инцидента, монитор будить не за что."""
+    _fake_tg(
+        monkeypatch,
+        _FakeResp(
+            200,
+            {
+                "result": {
+                    "url": f"https://api.swapswap.ru/tg/webhook/{tg_on}",
+                    "last_error_date": int(time.time()) - 7 * 86400,
+                    "last_error_message": "old",
+                }
+            },
+        ),
+    )
+    assert await _REAL_TG_PROBE(get_settings()) == "ok"
+
+
+@pytest.mark.asyncio
+async def test_tg_probe_revoked_token(monkeypatch: pytest.MonkeyPatch, tg_on: str) -> None:
+    _fake_tg(monkeypatch, _FakeResp(401))
+    assert await _REAL_TG_PROBE(get_settings()) == "auth"
+
+
+@pytest.mark.asyncio
+async def test_deaf_bot_turns_monitor_red(
+    api: httpx.AsyncClient, http_probes_ok: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Вебхук не зарегистрирован → 503, а не тихое «всё хорошо»."""
+
+    async def not_set(s: object) -> str:
+        return "not_set"
+
+    monkeypatch.setattr(ops_service, "_tg_bot_ok", not_set)
+    r = await api.get("/health/deep")
+    assert r.status_code == 503
+    assert r.json()["checks"]["tg_bot"] == "not_set"
 
 
 @pytest.mark.asyncio

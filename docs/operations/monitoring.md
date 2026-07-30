@@ -24,6 +24,7 @@
 | `egress` | CONNECT-туннель на KZ-прокси (GET на api.anthropic.com без ключа) | модерация и примерки мертвы, приложение снаружи «живое» |
 | `neuro` | канарейка Anthropic в 1 токен | `no_credits` — кончились кредиты, `auth` — ключ отозван, `unreachable` — не достучались |
 | `tryon` | `GET /v1/credits` у fashn | `low` — остаток ниже `HEALTH_FASHN_MIN_CREDITS`, пора пополнять |
+| `tg_bot` | `getWebhookInfo` у Telegram | `not_set` — вебхук не зарегистрирован (бот молчит на всё), `mismatch` — зарегистрирован чужой URL (старый домен/секрет), **`no_callbacks`** — `allowed_updates` без `callback_query`: команды доходят, а кнопки пакетов молчат, `errors` — Telegram стучится и получает ошибку (моложе 15 мин), `backlog` — копится очередь (>20), `auth` — токен отозван |
 
 - **`skip`** = проба неприменима в этой конфигурации (провайдер выключен, прокси не настроен) и
   монитор не роняет.
@@ -48,6 +49,31 @@
   зависший бокс) и показывает деградацию до обрыва — это рабочий инструмент для разбора
   обрывов KZ-бокса.
 - Алерты в UptimeRobot: email + (по желанию) их телеграм-интеграция.
+
+### Telegram-бот: почему это вообще в health
+
+`setWebhook` живёт ВНЕ кода (регистрируется руками один раз; автоматической регистрации в
+lifespan нет, хотя спека D-55 PR-B2 её обещала). Ломается такое молча: апдейты просто перестают
+приходить — ни ошибки, ни строчки в логе, потому что запросов к нам больше нет. А бот в альфе —
+единственный канал уведомлений (D-10: пуши отложены) и половина кассы. Поэтому спрашиваем не
+себя, а Telegram: `getWebhookInfo`.
+
+**Инцидент 30.07.2026:** вебхук был зарегистрирован с `allowed_updates: ["message"]`. Команды
+(`/start link_…`, `/balance`, `/buy`, `/stop`) работали, а любая inline-кнопка — нет: вся касса
+бота построена на `callback_query` (`buy:*` → `tg_bot_service._route`), а Telegram его не
+присылал. Снаружи бот выглядел живым. Лечение — перерегистрировать вебхук с нужным набором:
+
+```bash
+curl -sS "https://api.telegram.org/bot$TG_BOT_TOKEN/setWebhook" \
+  -d "url=https://api.swapswap.ru/tg/webhook/$TG_WEBHOOK_PATH_SECRET" \
+  -d "secret_token=$TG_WEBHOOK_HEADER_SECRET" \
+  -d 'allowed_updates=["message","callback_query"]'
+# проверить: curl -sS "https://api.telegram.org/bot$TG_BOT_TOKEN/getWebhookInfo"
+```
+
+`allowed_updates` можно и вовсе не передавать — дефолтный набор Telegram включает
+`callback_query`; чек считает отсутствие поля нормой. Явный список безопаснее только если в нём
+есть оба типа.
 
 ## Логи: Loki + Promtail
 
