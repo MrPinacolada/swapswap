@@ -15,7 +15,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -23,6 +23,7 @@ import type { PhotoFile } from '../../api/items';
 import { tryOnLook } from '../../api/wardrobe';
 import { haptics } from '../../lib/haptics';
 import {
+  fetchBalances,
   fetchBillingConfig,
   nudgeBot,
   paymentsAvailable,
@@ -244,7 +245,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
           // D-55: пустой кошелёк ОБРАЗОВ — не ошибка, а zero-состояние с кассой луков.
           if (e instanceof ApiClientError && e.code === 'look_no_credits') {
             setNoCredits(true);
-        if (!paymentsAvailable) void nudgeBot('look');
+            if (!paymentsAvailable) void nudgeBot('look');
             if (paymentsAvailable) {
               void fetchBillingConfig().then((cfg) => {
                 setBilling(cfg);
@@ -283,8 +284,24 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
       }
     }, [pack]);
 
+    // Вернулись в приложение из браузера с оплатой: пока платили, приложение было в фоне,
+    // WebSocket отвалился и событие billing:credited потерялось — пересинхронизируем баланс
+    // сами, иначе купленный лук не появится до перезапуска (owner 2026-07-30).
+    useEffect(() => {
+      const sub = AppState.addEventListener('change', (next) => {
+        if (next !== 'active' || !noCredits) return;
+        void fetchBalances().then((b) => {
+          if (b && b.look_balance > 0) setNoCredits(false);
+        });
+      });
+      return () => sub.remove();
+    }, [noCredits]);
+
     const pickAndRun = useCallback(async () => {
       const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+      // Галерея — отдельная активность; на возврате модалка схлопывалась, оставляя бэкдроп
+      // (owner 2026-07-30, тот же баг что в одиночной примерке). present() идемпотентен.
+      sheet.current?.present();
       if (res.canceled || !res.assets[0]) return;
       try {
         // iOS-галерея отдаёт HEIC — бэк принимает только JPEG/PNG; пере-кодируем перед отправкой.

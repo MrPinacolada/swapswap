@@ -6,13 +6,14 @@ import {
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import * as ImagePicker from 'expo-image-picker';
-import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
 import {
+  fetchBalances,
   fetchBillingConfig,
   nudgeBot,
   paymentsAvailable,
@@ -63,6 +64,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
   const [billing, setBilling] = useState<BillingConfig | null>(null);
   const [pack, setPack] = useState<string | null>(null);
   const [buying, setBuying] = useState(false);
+  // Открыта ли шторка ЛОГИЧЕСКИ. Нужен отдельно от present(): после возврата из внешней
+  // активности (галерея, браузер с оплатой) модалка может схлопнуться, оставив на экране один
+  // бэкдроп, — и отличить «схлопнулась сама» от «юзер закрыл» больше нечем.
+  const openRef = useRef(false);
 
   useImperativeHandle(
     ref,
@@ -83,11 +88,33 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
           setRemaining(null);
           setStage('idle');
         }
+        openRef.current = true;
         sheet.current?.present();
       },
     }),
     [],
   );
+
+  // Возврат из ВНЕШНЕГО экрана — точка, где приложение обязано пересобрать состояние.
+  // Два наблюдаемых бага (owner 2026-07-30, подтверждено логами прода): (1) после галереи
+  // шторка исчезала, оставляя бэкдроп, а запрос жил своей жизнью 27с; (2) после оплаты в
+  // браузере купленная примерка не появлялась до перезапуска — WebSocket на время фона
+  // отваливался, и событие billing:credited терялось безвозвратно (переслать его некому).
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active' || !openRef.current) return;
+      sheet.current?.present(); // idempotent: если шторка на месте — ничего не делает
+      if (noCredits) {
+        void fetchBalances().then((b) => {
+          if (b && b.balance > 0) {
+            setNoCredits(false);
+            setError(null);
+          }
+        });
+      }
+    });
+    return () => sub.remove();
+  }, [noCredits]);
 
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
@@ -99,6 +126,9 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
   const runWithPhoto = useCallback(async () => {
     if (item == null) return;
     const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+    // Галерея — отдельная активность; на возврате модалка схлопывалась и юзер 27 секунд
+    // смотрел на голый бэкдроп, пока примерка считалась на сервере.
+    sheet.current?.present();
     if (res.canceled || !res.assets[0]) {
       setStage(resultUri ? 'done' : 'idle');
       return;
@@ -171,6 +201,9 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       // gorhom v5: без этого dynamic sizing добавляет второй snap по контенту (баг «в потолок»).
       enableDynamicSizing={false}
       enablePanDownToClose
+      onDismiss={() => {
+        openRef.current = false;
+      }}
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}
       backgroundStyle={styles.bg}
