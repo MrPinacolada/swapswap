@@ -18,6 +18,7 @@ from app.core.errors import AppError
 from app.core.ratelimit import Window, enforce
 from app.schemas.billing import (
     BalanceOut,
+    BillingCatalogOut,
     BillingConfigOut,
     BillingProductOut,
     PaymentCreateIn,
@@ -29,6 +30,19 @@ from app.ws.manager import manager
 router = APIRouter(tags=["billing"])
 _settings = get_settings()
 _log = logging.getLogger("swap.billing")
+
+
+@router.get("/billing/products", response_model=BillingCatalogOut)
+async def billing_catalog() -> BillingCatalogOut:
+    """ПУБЛИЧНАЯ витрина цен (без auth, без баланса → без ПД): её читает /pricing на лендинге.
+    Требование ЮKassa — цены видны до авторизации; единственный источник прайса — config бэка."""
+    s = _settings
+    return BillingCatalogOut(
+        enabled=bool(s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key),
+        products=[BillingProductOut(**p) for p in billing_service.products_out(s)],
+        free_tryon_credits=s.tryon_welcome_credits,
+        free_look_credits=s.wardrobe_tryon_free_looks,
+    )
 
 
 @router.get("/billing/config", response_model=BillingConfigOut)

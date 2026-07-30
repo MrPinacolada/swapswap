@@ -15,6 +15,7 @@ import { LEGAL_DOC_LIST } from '../lib/legalDocs'
         >
           {{ d.label }}
         </RouterLink>
+        <RouterLink to="/pricing" class="ft__link">Цены</RouterLink>
         <RouterLink to="/delete-account" class="ft__link">Удаление аккаунта</RouterLink>
       </nav>
       <p class="ft__geo">Казань · дальше едем</p>

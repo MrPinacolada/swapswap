@@ -4,6 +4,7 @@
 // ссылка на оферту и реквизиты ИП видимы ДО кнопки «Оплатить».
 import { computed, onMounted, ref } from 'vue'
 import {
+  billingCatalog,
   billingConfig,
   clearPayToken,
   createPayment,
@@ -11,8 +12,11 @@ import {
   requestCode,
   setPayToken,
   verifyCode,
+  type BillingCatalog,
   type BillingConfig,
 } from '../lib/billing'
+import { perUnit, rub } from '../lib/format'
+import { MERCHANT } from '../lib/merchant'
 
 type Step = 'phone' | 'code' | 'packages'
 
@@ -24,6 +28,7 @@ const resendIn = ref(0)
 const busy = ref(false)
 const error = ref('')
 const config = ref<BillingConfig | null>(null)
+const preview = ref<BillingCatalog | null>(null) // публичный прайс для шагов до входа
 const selected = ref<string | null>(null)
 
 const canSubmitPhone = computed(() => /^\+7\d{10}$/.test(phone.value.replace(/[\s()-]/g, '')))
@@ -59,7 +64,10 @@ async function loadConfig(token: string): Promise<boolean> {
 
 onMounted(async () => {
   const token = getPayToken()
-  if (token) await loadConfig(token) // живая сессия → сразу к пакетам
+  if (token && (await loadConfig(token))) return // живая сессия → сразу к пакетам
+  // Иначе показываем прайс ДО входа: раньше страница была тупиком «введи телефон, чтобы
+  // узнать цены». Телефон нужен только для зачисления и чека, а не чтобы посмотреть прайс.
+  preview.value = await billingCatalog().catch(() => null)
 })
 
 async function submitPhone(): Promise<void> {
@@ -223,10 +231,30 @@ async function pay(): Promise<void> {
         </p>
       </div>
 
+      <!-- Прайс виден ДО входа: телефон нужен для зачисления и чека, а не для просмотра цен. -->
+      <section v-if="preview && step !== 'packages'" class="pay__preview">
+        <h2 class="pay__previewTitle">Что и сколько стоит</h2>
+        <ul class="pay__previewList">
+          <li v-for="p in preview.products" :key="p.key">
+            <span class="pay__previewName">
+              {{ p.credits }} {{ p.wallet === 'look' ? 'образов' : 'примерок' }}
+            </span>
+            <span class="pay__previewPer">{{ perUnit(p.price_rub, p.credits) }} за шт.</span>
+            <span class="pay__previewPrice">{{ rub(p.price_rub) }}</span>
+          </li>
+        </ul>
+        <p class="pay__hint">
+          Подробные условия, возвраты и реквизиты — на странице
+          <RouterLink to="/pricing">цен</RouterLink>.
+        </p>
+      </section>
+
       <!-- Реквизиты — видимы до оплаты (требование ЮKassa/оферты). -->
       <footer class="pay__requisites">
-        Исполнитель: ИП [ФИО] · ОГРНИП [—] · ИНН [—] ·
-        <a href="mailto:support@swapswap.ru">support@swapswap.ru</a> ·
+        Исполнитель: {{ MERCHANT.shortName }} · ОГРНИП {{ MERCHANT.ogrnip }} · ИНН
+        {{ MERCHANT.inn }} ·
+        <a :href="`mailto:${MERCHANT.email}`">{{ MERCHANT.email }}</a> ·
+        <RouterLink to="/pricing">Цены и условия</RouterLink> ·
         <RouterLink to="/legal/oferta">Публичная оферта</RouterLink> ·
         <RouterLink to="/legal/privacy">Политика конфиденциальности</RouterLink>
       </footer>
@@ -336,6 +364,42 @@ async function pay(): Promise<void> {
   font-size: var(--step-0);
   color: var(--primary-deep);
   font-variant-numeric: tabular-nums;
+}
+
+/* Прайс до входа — справочный блок, тише формы: цены видно, но фокус остаётся на телефоне. */
+.pay__preview { margin-top: clamp(1.4rem, 3vw, 2rem); }
+.pay__previewTitle {
+  font-family: var(--font-body);
+  font-weight: 700;
+  font-size: var(--step-1);
+  letter-spacing: -0.015em;
+}
+.pay__previewList { list-style: none; margin: 0.7rem 0 0; padding: 0; }
+.pay__previewList li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas: 'name price' 'per price';
+  align-items: baseline;
+  column-gap: 0.8rem;
+  padding-block: 0.6rem;
+  border-top: 1px solid var(--line);
+}
+.pay__previewList li:last-child { border-bottom: 1px solid var(--line); }
+.pay__previewName { grid-area: name; font-weight: 600; color: var(--ink); }
+.pay__previewPer {
+  grid-area: per;
+  font-size: var(--step--1);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pay__previewPrice {
+  grid-area: price;
+  align-self: center;
+  font-weight: 700;
+  font-size: var(--step-1);
+  color: var(--primary-deep);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .pay__requisites {

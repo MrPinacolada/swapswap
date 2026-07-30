@@ -356,3 +356,19 @@ async def test_balance_endpoint_returns_both_wallets(
     body = r.json()
     assert body["balance"] == get_settings().tryon_welcome_credits
     assert body["look_balance"] == 0
+
+
+async def test_public_catalog_no_auth_shows_prices(api: httpx.AsyncClient) -> None:
+    """Витрина цен для /pricing: ЮKassa требует видимый прайс БЕЗ авторизации, и он должен
+    работать даже при выключенной кассе (цены есть, кнопки оплаты нет)."""
+    r = await api.get("/billing/products")  # без Authorization
+    assert r.status_code == 200, r.text
+    body = r.json()
+    s = get_settings()
+    assert body["enabled"] is False  # kill-switch выключен по умолчанию
+    assert {p["key"] for p in body["products"]} == set(s.billing_products)
+    wallets = {p["wallet"] for p in body["products"]}
+    assert wallets == {"tryon", "look"}  # оба кошелька на витрине
+    assert body["free_tryon_credits"] == s.tryon_welcome_credits
+    assert body["free_look_credits"] == s.wardrobe_tryon_free_looks
+    assert "balance" not in body  # публичная ручка не отдаёт ничего пользовательского

@@ -29,6 +29,8 @@ function routeDescription(to: RouteLocationNormalized): string {
   }
   if (to.path === '/delete-account')
     return 'Как удалить аккаунт SWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
+  if (to.path === '/pricing')
+    return 'Цены SWAP: отдавать и забирать вещи бесплатно. Платная функция одна — виртуальная примерка: пакеты от 49 ₽, первые примерки бесплатны.'
   if (to.path.startsWith('/pay'))
     return 'Пакеты виртуальных примерок SWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
   return DEFAULT_DESCRIPTION
@@ -50,6 +52,12 @@ const router = createRouter({
       path: '/delete-account',
       component: () => import('./pages/DeleteAccountPage.vue'),
       meta: { title: 'Удаление аккаунта и данных' satisfies MetaTitle },
+    },
+    // Публичная витрина цен: ЮKassa требует видимый прайс без авторизации (и людям так честнее).
+    {
+      path: '/pricing',
+      component: () => import('./pages/PricingPage.vue'),
+      meta: { title: 'Цены' satisfies MetaTitle },
     },
     // D-55 PR-L1: касса примерок + return_url ЮKassa; /oferta — короткий адрес для чеков/писем.
     {

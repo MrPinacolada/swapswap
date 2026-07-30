@@ -38,6 +38,20 @@ export interface BillingConfig {
   look_balance: number
 }
 
+/** Публичная витрина цен (без авторизации) — источник прайса для /pricing и для /pay
+ * до входа. Цены живут в конфиге бэка: дублировать их в вёрстке нельзя, иначе страница
+ * для ЮKassa разъедется с тем, что реально спишется. */
+export interface BillingCatalog {
+  enabled: boolean
+  products: BillingProduct[]
+  free_tryon_credits: number
+  free_look_credits: number
+}
+
+export function billingCatalog(): Promise<BillingCatalog> {
+  return call('/billing/products')
+}
+
 const TOKEN_KEY = 'swap_pay_token'
 
 export function getPayToken(): string | null {

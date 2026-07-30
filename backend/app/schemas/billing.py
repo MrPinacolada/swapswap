@@ -26,6 +26,19 @@ class BillingConfigOut(BaseModel):
     look_balance: int
 
 
+class BillingCatalogOut(BaseModel):
+    """ПУБЛИЧНЫЙ каталог (без баланса, без ПД) — витрина цен для страницы /pricing лендинга.
+    ЮKassa при верификации магазина требует, чтобы цены были видны БЕЗ авторизации, а прайс
+    обязан жить в одном месте (конфиг бэка), иначе лендинг разъедется с реальными ценами.
+    `enabled` — включена ли касса прямо сейчас (цены показываем всегда, кнопку — нет)."""
+
+    enabled: bool
+    products: list[BillingProductOut]
+    # Сколько даём бесплатно — чтобы страница не хардкодила и это (D-55: гранты в config).
+    free_tryon_credits: int
+    free_look_credits: int
+
+
 class PaymentCreateIn(BaseModel):
     product_key: str
     channel: Literal["app", "landing", "bot"] = "app"  # аналитика воронки
