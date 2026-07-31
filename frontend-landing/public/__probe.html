@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><title>probe</title>
+<style>html,body{margin:0;background:#fff}iframe{border:0;display:block}</style>
+<iframe id="f" src="/"></iframe>
+<script>
+  const q = new URLSearchParams(location.search);
+  const f = document.getElementById('f');
+  f.width = q.get('w') || '1280'; f.height = q.get('h') || '900';
+  f.addEventListener('load', () => {
+    let n = 0;
+    const tick = setInterval(() => {
+      const d = f.contentDocument;
+      d.documentElement.style.scrollBehavior = 'auto';
+      d.querySelectorAll('.reveal').forEach(el => el.classList.add('is-in'));
+      const el = d.querySelector(q.get('sel') || '.pickup');
+      if (el) f.contentWindow.scrollTo(0, el.getBoundingClientRect().top + f.contentWindow.scrollY - 40);
+      if (++n > 8) { clearInterval(tick); document.title='ready'; }
+    }, 500);
+  });
+</script>

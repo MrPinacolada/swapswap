@@ -5,7 +5,7 @@ $ORIGIN swapswap.ru.
 $TTL 3600
 
 @       IN SOA  ns1.swapswap.ru. hostmaster.swapswap.ru. (
-                2026071605 ; serial — инкрементируй при каждом изменении зоны
+                2026073101 ; serial — инкрементируй при каждом изменении зоны
                 7200       ; refresh
                 3600       ; retry
                 1209600    ; expire
@@ -29,7 +29,33 @@ uploads 300 IN A  104.171.134.81
 ; Панель Coolify (обнаружена в reg.ru-зоне 2026-07-17) — ориджин в обеих зонах,
 ; как у koych: админ-инструмент владельца, гео-вести незачем.
 coolify 600 IN A    104.171.134.81
-; Почта — форвардинг ImprovMX (снято с reg.ru 1:1).
+; --- почта ---
+; Входящая: форвардинг ImprovMX (снято с reg.ru 1:1). Исходящая: Unisender Go.
 @       IN MX 10 mx1.improvmx.com.
 @       IN MX 20 mx2.improvmx.com.
-@       IN TXT  "v=spf1 include:spf.improvmx.com ~all"
+
+; SPF. На домен допустима РОВНО ОДНА запись с "v=spf1": два таких TXT дают permerror
+; (RFC 7208 §4.5), и проверка ломается ОБОИМ отправителям сразу. Панель Unisender
+; предлагает добавить свою строку отдельной записью — так делать нельзя, инклюд вписан
+; в существующую. Лукапов: unisender (include → redirect на spf.unisender.com) 2 +
+; improvmx 1 = 3 из лимита в 10. Хвост ~all наш; "-all" внутри инклюда ImprovMX на
+; итог не влияет (include засчитывается только по pass).
+@  1800 IN TXT  "v=spf1 include:spf.unisender.ru include:spf.improvmx.com ~all"
+
+; Подтверждение владения доменом для Unisender Go. Отдельной TXT-записью конфликта нет —
+; она не начинается с v=spf1, а несколько TXT на apex это норма. Не удалять после
+; верификации: панель перепроверяет владение.
+@  1800 IN TXT  "unisender-go-validate-hash=bc14dbf587cecafd39b93cfac968ea41"
+
+; DKIM Unisender Go, селектор gokey. Ключ 1024-бит RSA (дефолт их панели; принимается
+; всеми, но 2048 надёжнее — если панель даёт перевыпуск, значение станет длиннее 255
+; байт и его придётся разбить на две строки в скобках). Сейчас 234 байта — влезает в
+; один character-string, склейка не нужна.
+gokey._domainkey 1800 IN TXT "v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDHbQS2kbZ7tnTQVJz2TXj1b+N++QXwQ+hFgsEzff+wIsBFrZ9Ru4wR/i5fsNUxJ4VypfgWJu104uJDZZbP2UGsp4ygJQ2P5xs4JH/AMVNRB7YMkjv2ZOOqWfI4c3qT/6mCtzyRk0GSK8pxeWcymP3Zb0UEuJpNZ0jumNTmVHKWBwIDAQAB"
+
+; DMARC делегирован Unisender'у их CNAME'ом. Что за ним стоит на сегодня:
+; "v=DMARC1; p=none; rua=mailto:dmarc@reporting.unisender.com" — только мониторинг,
+; ничего не карантинится. Два следствия, о которых стоит помнить: политику домена
+; держит подрядчик (сменит p= — это применится к нам), агрегированные отчёты уходят
+; ему, а не нам. Нужен свой контроль — меняем CNAME на собственный TXT.
+_dmarc 1800 IN CNAME swapswap.ru.dmarc.unisender.ru.
