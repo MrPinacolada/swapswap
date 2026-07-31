@@ -6,7 +6,9 @@ import HeroSection from '../components/HeroSection.vue'
 import MarqueeStrip from '../components/MarqueeStrip.vue'
 import StepsSection from '../components/StepsSection.vue'
 import PointsSection from '../components/PointsSection.vue'
-import SafetySection from '../components/SafetySection.vue'
+import TryonSection from '../components/TryonSection.vue'
+import WardrobeSection from '../components/WardrobeSection.vue'
+import PickupSection from '../components/PickupSection.vue'
 import InstallSection from '../components/InstallSection.vue'
 import FaqSection from '../components/FaqSection.vue'
 import CtaSection from '../components/CtaSection.vue'
@@ -70,8 +72,13 @@ let splashPlayed = window.location.pathname !== '/'
   <HeroSection />
   <StepsSection />
   <PointsSection />
-  <SafetySection />
+  <TryonSection />
+  <WardrobeSection />
   <InstallSection />
+  <!-- Выездной сбор стоит ПОСЛЕ установки: тот, кто дочитал сюда, установку уже пропустил,
+       и услуга ловит его вместо потери. Раньше — уводила бы с бесплатной установки на
+       дорогой выезд (гейты 2026-07-31). -->
+  <PickupSection />
   <FaqSection />
   <CtaSection />
   <MarqueeStrip :items="marquee" reverse />

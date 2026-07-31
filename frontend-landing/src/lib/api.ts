@@ -26,3 +26,67 @@ export async function fetchLegalDocument(
   }
   return (await res.json()) as LegalDocument
 }
+
+/** Ошибка бэка в едином конверте {error, message, status_code} — форма зеркалит его. */
+export class ApiError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+export type PickupItemsEstimate = 'UP_TO_5' | 'FROM_6_TO_15' | 'MORE_THAN_15'
+
+export interface PickupRequestIn {
+  contact_name: string
+  phone: string
+  city: string
+  district?: string
+  items_estimate: PickupItemsEstimate
+  comment?: string
+  /** Токен SmartCaptcha; пусто, если виджет не смонтирован. */
+  captcha_token?: string
+  /** Виджет не загрузился (домен режется, сети нет, ключ не задан) — сервер ужесточает квоту. */
+  captcha_unavailable: boolean
+  /** Honeypot: человек это поле не видит и не заполняет. */
+  hp_website: string
+  /** Миллисекунды с открытия формы — человек не заполняет её за три секунды. */
+  form_open_ms: number
+}
+
+/**
+ * POST {API_BASE}/pickup-requests — заявка «приедем и заберём вещи».
+ *
+ * Первый на лендинге запрос, который что-то СОЗДАЁТ (до сих пор были только GET за юр-доками),
+ * поэтому здесь и появляется разбор конверта ошибок: форме нужно различать «капча не прошла»
+ * (можно перепройти) и «слишком часто» (надо подождать).
+ */
+export async function submitPickupRequest(
+  body: PickupRequestIn,
+  signal?: AbortSignal,
+): Promise<{ ticket: string }> {
+  const res = await fetch(`${API_BASE}/pickup-requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    let code = 'request_failed'
+    let message = 'Не получилось отправить заявку.'
+    try {
+      const data = (await res.json()) as { error?: string; message?: string }
+      if (data.error) code = data.error
+      if (data.message) message = data.message
+    } catch {
+      /* тело не JSON (502 от прокси, обрыв) — оставляем дефолтную копию */
+    }
+    throw new ApiError(code, message, res.status)
+  }
+  const data = (await res.json()) as { ticket?: string }
+  return { ticket: data.ticket ?? '' }
+}

@@ -19,12 +19,15 @@ ARG VITE_APK_URL
 ARG VITE_APK_VERSION
 ARG VITE_APK_BUILD_DATE
 ARG VITE_APK_SHA256
-# Сторовые ссылки и заявка на вывоз: пустое значение = «Скоро в …» (QS-L25). Без этих ARG/ENV
-# переменная из Coolify не доезжала до `vite build` — кнопка App Store не могла загореться.
+# Сторовые ссылки: пустое значение = «Скоро в …» (QS-L25). Без этих ARG/ENV переменная из
+# Coolify не доезжала до `vite build` — кнопка App Store не могла загореться.
 ARG VITE_GOOGLE_PLAY_URL
 ARG VITE_APP_STORE_URL
 ARG VITE_RUSTORE_URL
-ARG VITE_PICKUP_REQUEST_URL
+# Клиентский ключ Яндекс SmartCaptcha на форме заявки. Публичный (виден на странице), но
+# ИНЛАЙНИТСЯ В БАНДЛ на сборке: ротация ключа = пересборка образа, рестарта мало. Пусто —
+# виджета нет, форма работает без него (сервер про этот путь знает и режет квоту жёстче).
+ARG VITE_SMARTCAPTCHA_CLIENT_KEY
 ENV VITE_API_BASE=${VITE_API_BASE} \
     VITE_APK_URL=${VITE_APK_URL} \
     VITE_APK_VERSION=${VITE_APK_VERSION} \
@@ -33,7 +36,7 @@ ENV VITE_API_BASE=${VITE_API_BASE} \
     VITE_GOOGLE_PLAY_URL=${VITE_GOOGLE_PLAY_URL} \
     VITE_APP_STORE_URL=${VITE_APP_STORE_URL} \
     VITE_RUSTORE_URL=${VITE_RUSTORE_URL} \
-    VITE_PICKUP_REQUEST_URL=${VITE_PICKUP_REQUEST_URL}
+    VITE_SMARTCAPTCHA_CLIENT_KEY=${VITE_SMARTCAPTCHA_CLIENT_KEY}
 RUN pnpm build
 
 # ── runtime: static files via nginx ────────────────────────────────────────
