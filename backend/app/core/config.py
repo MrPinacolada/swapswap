@@ -114,6 +114,30 @@ class Settings(BaseSettings):
     feedback_max_per_day: int = 10
     feedback_retention_days: int = 180
 
+    # Yandex SmartCaptcha (D-77) — защита публичных форм сайта. Выключено по умолчанию: код
+    # едет в прод раньше, чем владелец заведёт платёжный аккаунт Yandex Cloud. Пустой ключ при
+    # включённом флаге — тоже пропуск (безопасный мерж), см. services/captcha_service.py.
+    captcha_enabled: bool = False
+    smartcaptcha_server_key: str = ""  # SECRET — только env
+    smartcaptcha_timeout_sec: float = 5.0
+
+    # Заявка на вывоз (D-78) — публичная форма БЕЗ авторизации, единственный ключ квот — IP.
+    # Базовый слой работает всегда и капчей не выключается.
+    pickup_ip_burst_per_window: int = 1  # повторный тап «Отправить»
+    pickup_ip_burst_window_sec: int = 300
+    pickup_ip_per_day: int = 3  # потолок на одного посетителя в сутки
+    pickup_ip_per_hour_no_captcha: int = 1  # путь «капча не загрузилась» — узкое окно
+    pickup_global_per_day: int = 200
+    # Ревью D-78: отдельный ГЛОБАЛЬНЫЙ потолок на путь «капча не загрузилась». Личная квота
+    # растягивала обход по времени, но не ограничивала его в сумме — перебор адресов сводил
+    # защиту к нулю. Заметно меньше общего капа: этот путь редкий и по определению непроверенный.
+    pickup_global_per_day_no_captcha: int = 20  # потолок ущерба при ботнете с ротацией IP
+    pickup_dedup_hours: int = 24  # повторная заявка с того же номера → тихий 201
+    pickup_request_retention_days: int = 90
+    # Абсолютный потолок для заявок, не дошедших до терминального статуса (ревью D-78): без
+    # него строка с чужим именем и телефоном живёт вечно, если до неё не дошли руки.
+    pickup_request_max_age_days: int = 180  # удаление N дней после терминального статуса
+
     # Deal disputes (D-22: confirmed fraud → rating penalty + temp-ban; magnitudes owner-locked,
     # ban window tunable). The penalty feeds User.rating_penalty; rating recomputes around it.
     fraud_rating_penalty: float = 1.0
@@ -472,12 +496,17 @@ class Settings(BaseSettings):
     admin_login_ip_per_window: int = 10  # brute-force guard on the shared password
     admin_login_ip_window_sec: int = 300
 
-    # CORS — landing (5173) + admin CRM (5174) + Expo dev (8081)
+    # CORS — landing (5173) + admin CRM (5174) + Expo dev (8081). Прод обычно перебивает
+    # список через CORS_ORIGINS, но прод-домен лендинга стоит и в дефолте: до D-78 лендинг
+    # ходил на бэк только GET'ом за легал-документами, а первый кросс-origin POST (форма
+    # заявки) упал бы уже на префлайте — незаполненный env читался бы как «форма сломана».
     cors_origins: list[str] = [
         "http://localhost:5173",
         "http://localhost:5174",
         "http://localhost:8081",
         "http://localhost:19006",
+        "https://swapswap.ru",
+        "https://www.swapswap.ru",
     ]
     # QS-L2 (B-65): Host allowlist (TrustedHostMiddleware). ["*"] = allow any (dev). Set the real
     # prod hosts to defend against Host-header spoofing / cache-poisoning (prod-guarded to be set).
@@ -557,6 +586,17 @@ class Settings(BaseSettings):
             if self.admin_password and len(self.admin_password) < 16:
                 raise ValueError(
                     "ADMIN_PASSWORD must be >= 16 chars in prod (or unset to disable)."
+                )
+            # D-77: флаг без ключа — легальный путь (безопасный мерж до заведения Yandex Cloud),
+            # но в проде он читается как «капча работает», хотя пропускает всё. Громко, не
+            # фатально — базовый слой (honeypot/timing/IP-квоты) продолжает держать форму.
+            if self.captcha_enabled and not self.smartcaptcha_server_key:
+                import warnings
+
+                warnings.warn(
+                    "CAPTCHA_ENABLED=true but SMARTCAPTCHA_SERVER_KEY is empty: every token is "
+                    "accepted without validation (D-77). Set the key or turn the flag off.",
+                    stacklevel=2,
                 )
             # B-55: the geo-obfuscation secret guards users' real pickup points — a leaked/default
             # secret lets the public circle be reversed to the home address (physical-safety risk).

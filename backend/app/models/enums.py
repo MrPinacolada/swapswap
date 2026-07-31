@@ -389,3 +389,32 @@ class FeedbackStatus(enum.StrEnum):
     NEW = "NEW"
     SEEN = "SEEN"
     DONE = "DONE"
+
+
+class PickupRequestStatus(enum.StrEnum):
+    """D-78 «Заберём и выложим сами» — состояние заявки на выездной сбор вещей.
+
+    NEW → CONTACTED → SCHEDULED → COMPLETED — forward-only (ранги в pickup_service, паттерн
+    FeedbackStatus/EventStatus). DECLINED — терминальный, достижим из ЛЮБОГО нетерминального
+    (модератор отказывает и до созвона, и после назначенного визита).
+
+    Обратных переходов нет: заявка живёт часы-дни и разбирается руками, «откатить» её дешевле
+    новой заявкой, чем воскрешением — иначе resolved_at (якорь ретеншна) теряет смысл.
+    COMPLETED/DECLINED штампуют resolved_at → purge через pickup_request_retention_days.
+    """
+
+    NEW = "NEW"
+    CONTACTED = "CONTACTED"
+    SCHEDULED = "SCHEDULED"
+    COMPLETED = "COMPLETED"
+    DECLINED = "DECLINED"
+
+
+class PickupItemsEstimate(enum.StrEnum):
+    """D-78: сколько примерно вещей у заявителя. Бакеты НЕ пересекаются (BA-gate: «До 5 / 5-15»
+    из первого драфта давало двусмысленную пятёрку). Нужны только чтобы понять, ехать ли на
+    машине — точность за пределами трёх корзин не нужна."""
+
+    UP_TO_5 = "UP_TO_5"
+    FROM_6_TO_15 = "FROM_6_TO_15"
+    MORE_THAN_15 = "MORE_THAN_15"

@@ -22,7 +22,7 @@ const modalOpen = ref(false)
 
 <template>
   <section class="pickup">
-    <div class="pickup__band container reveal">
+    <div class="pickup__band reveal">
       <div class="pickup__copy">
         <h2 class="pickup__h2">Заберём и выложим сами</h2>
         <p class="pickup__text">
@@ -59,6 +59,11 @@ const modalOpen = ref(false)
 /* Утопленная полоса: тише и белой рамы примерки, и розового блока баллов — услуга не должна
    кричать громче самого продукта. */
 .pickup__band {
+  /* Не .container: он даёт max-width + auto, но ниже 1120px фон дотягивался до края экрана,
+     а соседние банды (примерка, баллы) сидят на margin-inline: clamp(8px, 2vw, 16px). Ломалось
+     ровно на мобильных ширинах, где вся аудитория (замерено гейтом). */
+  width: min(1120px, 100% - 2 * clamp(8px, 2vw, 16px));
+  margin-inline: auto;
   background: var(--surface-sunk);
   border-radius: clamp(20px, 3vw, 32px);
   padding: clamp(1.5rem, 4vw, 2.6rem);
@@ -84,7 +89,7 @@ const modalOpen = ref(false)
   padding-top: 1rem;
   border-top: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
   color: var(--ink);
-  font-size: var(--step--1);
+  font-size: var(--step-0); /* ступень сносок противоречила бы смыслу: это условие, не мелкий шрифт */
   max-width: 58ch;
 }
 
@@ -97,13 +102,15 @@ const modalOpen = ref(false)
 .pickup__micro {
   font-size: var(--step--1);
   font-weight: 600;
-  color: var(--accent-deep);
+  /* primary-deep, а не accent-deep: на утопленном фоне тот давал 4.53 при пороге 4.5 —
+     запас 0.03. Здесь 5.22, и это тот же цвет, которым набрана кнопка рядом. */
+  color: var(--primary-deep);
 }
 
 @media (min-width: 900px) {
   .pickup__band {
     grid-template-columns: 1.35fr auto;
-    align-items: center;
+    align-items: start;
     gap: clamp(2rem, 4vw, 3rem);
   }
   .pickup__cta {

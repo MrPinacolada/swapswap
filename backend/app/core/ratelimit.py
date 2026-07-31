@@ -33,7 +33,15 @@ def client_ip(request: Request, settings: Settings) -> str:
     (nginx `$proxy_add_x_forwarded_for` default) — taking it would let anyone rotate fake IPs and
     zero out every per-IP window (security-gate). With an overwrite-style edge (Traefik/Caddy
     defaults) the header has one hop and both readings coincide. XFF is trusted ONLY when
-    explicitly enabled (never dev)."""
+    explicitly enabled (never dev).
+
+    ВНИМАНИЕ (ревью D-78, 2026-07-31): фолбэк на `request.client.host` в ПРОДЕ небезопасен.
+    Мы запускаем uvicorn с `--forwarded-allow-ips "*"` (docker-compose.yml), а он в этом режиме
+    берёт ЛЕВЫЙ хоп XFF, то есть значение, которое написал сам клиент. Поэтому при выключенном
+    `trust_proxy_headers` все окна по IP становятся подменяемыми одним заголовком. Гард в
+    config.py не даёт прод-конфигурации взлететь без этого флага — фолбэк остаётся только
+    для дева, где прокси нет вовсе.
+    """
     if settings.trust_proxy_headers:
         xff = request.headers.get("x-forwarded-for")
         if xff:
@@ -270,6 +278,87 @@ async def enforce_feedback_quota(redis: Redis, settings: Settings, *, user_id: i
     raw = await redis.get(key)
     if (int(raw) if raw is not None else 0) >= settings.feedback_max_per_day:
         raise FeedbackQuotaExceeded()
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()
+
+
+# --- Pickup-request anti-abuse (D-78) --------------------------------------------------------
+# ПЕРВЫЙ публичный неаутентифицированный POST в проекте: юзера нет, значит единственный ключ —
+# IP, и слой обязан работать ВСЕГДА, а не только когда включена капча (CAPTCHA_ENABLED=false на
+# выкате). Отсюда три бюджета:
+#   - burst 1/5мин на IP — повторный тап «Отправить» и примитивный скрипт;
+#   - 3/сутки на IP — потолок для одного посетителя (заявка на вывоз — событие редкое);
+#   - глобальный cap на эндпоинт — потолок ущерба при ботнете с ротацией IP: очередь модератора
+#     физически разбирается руками, залить её на неделю вперёд не должно быть возможно.
+# Ключи в пространстве `rl:*`, как и остальные окна.
+
+
+def _pickup_windows(settings: Settings, ip: str) -> list[Window]:
+    return [
+        Window(
+            f"rl:pickup:ip:{ip}",
+            settings.pickup_ip_burst_per_window,
+            settings.pickup_ip_burst_window_sec,
+        ),
+        Window(f"rl:pickup:ip:day:{ip}", settings.pickup_ip_per_day, 86_400),
+    ]
+
+
+def _pickup_global_key() -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"rl:pickup:global:{day}"
+
+
+def _seconds_to_utc_midnight() -> int:
+    return 86_400 - int(time.time()) % 86_400
+
+
+def _pickup_nocaptcha_global_key() -> str:
+    day = int(time.time() // 86_400)  # UTC day index — тот же приём, что у общего cap'а
+    return f"rl:pickup:nocaptcha:global:{day}"
+
+
+async def enforce_pickup_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
+    """Check-and-count одну публичную заявку. Глобальный cap проверяется ПЕРВЫМ и списывается
+    ПОСЛЕДНИМ: так отбитый по IP запрос не съедает общий дневной бюджет, а упёршийся в общий
+    cap не тратит личное окно посетителя (в обе стороны — «отказ не стоит бюджета», как в
+    `enforce`)."""
+    key = _pickup_global_key()
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.pickup_global_per_day:
+        raise RateLimited(_seconds_to_utc_midnight())
+    await enforce(redis, _pickup_windows(settings, ip))
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()
+
+
+async def enforce_pickup_no_captcha_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
+    """Ужесточённое окно для пути «капча не загрузилась» (клиентский флаг, спуфится за секунду).
+
+    Ревью D-78: одного окна по IP тут мало. Личная квота 3/сутки уже списана шагом раньше, и
+    отдельный час-лимит лишь растягивал те же три заявки на три часа — обойти капчу стоило
+    ровно столько же, сколько её пройти. Поэтому рядом стоит ГЛОБАЛЬНЫЙ дневной потолок на
+    этот путь: сколько бы адресов ни перебрал скрипт, мимо проверки за сутки пройдёт
+    ограниченное число заявок, и очередь модератора не утонет.
+    """
+    key = _pickup_nocaptcha_global_key()
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.pickup_global_per_day_no_captcha:
+        raise RateLimited(_seconds_to_utc_midnight())
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:pickup:nocaptcha:{ip}",
+                settings.pickup_ip_per_hour_no_captcha,
+                3_600,
+            )
+        ],
+    )
     pipe = redis.pipeline(transaction=False)
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)

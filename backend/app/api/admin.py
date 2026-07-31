@@ -11,7 +11,7 @@ import time
 from typing import Annotated
 
 import jwt
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Header, Query, Request, Response
 
 from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep, StorageDep, admin_revoked_key
 from app.core.config import get_settings
@@ -23,6 +23,7 @@ from app.models.enums import (
     DealStatus,
     FeedbackKind,
     FeedbackStatus,
+    PickupRequestStatus,
     PostDisputeOutcome,
 )
 from app.models.user import User
@@ -45,12 +46,18 @@ from app.schemas.item import (
     ManualRejectIn,
     ModerationQueueItem,
 )
+from app.schemas.pickup import (
+    AdminPickupMatchedUser,
+    AdminPickupRequestItem,
+    PickupStatusIn,
+)
 from app.services import (
     admin_service,
     billing_service,
     deal_service,
     feedback_service,
     moderation_service,
+    pickup_service,
     user_block_service,
 )
 from app.services.admin_service import AdminDealRow
@@ -391,6 +398,77 @@ async def set_feedback_status(
 ) -> Response:
     """Move a feedback row forward (NEW → SEEN → DONE). A non-forward move → 409 (forward-only)."""
     await feedback_service.set_status(sm, feedback_id=feedback_id, status=body.status)
+    return Response(status_code=204)
+
+
+# ---- Заявки на вывоз «Заберём и выложим сами» (D-78): CRM-очередь ----------------------------
+
+
+@router.get("/pickup-requests", response_model=list[AdminPickupRequestItem])
+async def list_pickup_requests(
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    status: PickupRequestStatus | None = None,
+    # Город — свободный текст (лендинг сегодня отдаёт одну Казань), сравнение регистро-
+    # независимое в сервисе. Потолок = ширине колонки: длиннее заведомо ничего не найдёт.
+    city: Annotated[str | None, Query(max_length=80)] = None,
+    page: int = 1,
+    limit: int = 20,
+) -> list[AdminPickupRequestItem]:
+    """Очередь заявок на выездной сбор. Без `status` — ОТКРЫТАЯ очередь (NEW+CONTACTED+
+    SCHEDULED), как у /admin/feedback и /admin/user-reports; тот же clamp page/limit,
+    newest-first.
+
+    Телефон отдаётся ЗДЕСЬ и только здесь: по нему модератор перезванивает. Ни в логи, ни в
+    AnalyticsEvent он не попадает (D-60).
+    """
+    limit = min(max(limit, 1), 50)
+    offset = max(page - 1, 0) * limit
+    rows = await pickup_service.list_requests(
+        sm, status=status, city=city, limit=limit, offset=offset
+    )
+    return [
+        AdminPickupRequestItem(
+            id=r.id,
+            public_ref=r.public_ref,
+            contact_name=r.contact_name,
+            phone=r.phone,
+            city=r.city,
+            district=r.district,
+            items_estimate=r.items_estimate,
+            comment=r.comment,
+            status=r.status,
+            captcha_unavailable=r.captcha_unavailable,
+            matched_user=(
+                AdminPickupMatchedUser(id=r.matched_user_id, name=r.matched_user_name)
+                if r.matched_user_id is not None
+                else None
+            ),
+            created_at=r.created_at,
+            contacted_at=r.contacted_at,
+            scheduled_for=r.scheduled_for,
+            resolved_at=r.resolved_at,
+            decline_reason=r.decline_reason,
+        )
+        for r in rows
+    ]
+
+
+@router.post("/pickup-requests/{request_id}/status", status_code=204, response_class=Response)
+async def set_pickup_request_status(
+    request_id: int, body: PickupStatusIn, _mod: ModeratorUser, sm: SessionmakerDep
+) -> Response:
+    """Двинуть заявку вперёд (NEW → CONTACTED → SCHEDULED → COMPLETED) или отказать (DECLINED
+    из любого нетерминального). Не-форвард и переход из терминального → 409, DECLINED без
+    причины → 422. Гард целиком в pickup_service: маршрут обязан быть одинаковым и для CRM, и
+    для будущего воркера."""
+    await pickup_service.set_status(
+        sm,
+        request_id=request_id,
+        status=body.status,
+        decline_reason=body.decline_reason,
+        scheduled_for=body.scheduled_for,
+    )
     return Response(status_code=204)
 
 

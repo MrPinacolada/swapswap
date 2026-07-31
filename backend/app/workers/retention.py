@@ -19,7 +19,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, exists, func, select, update
+from sqlalchemy import CursorResult, and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -28,9 +28,10 @@ from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import DealStatus, FeedbackStatus, ItemStatus
+from app.models.enums import DealStatus, FeedbackStatus, ItemStatus, PickupRequestStatus
 from app.models.feedback import Feedback
 from app.models.item import Item
+from app.models.pickup_request import PickupRequest
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.services.storage import StorageProvider, make_storage
@@ -235,6 +236,40 @@ async def purge_feedback(sm: async_sessionmaker[AsyncSession], *, days: int) -> 
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_pickup_requests(
+    sm: async_sessionmaker[AsyncSession], *, days: int, max_age_days: int
+) -> int:
+    """D-78: заявка на вывоз несёт имя, телефон и свободный комментарий постороннего человека
+    (часто вообще не пользователя приложения) — минимизация тут жёстче, чем у Feedback: 90 дней
+    после терминального статуса, а не 180.
+
+    Два условия, а не одно (ревью D-78). Первое — терминальные старше `days` по resolved_at.
+    Второе — АБСОЛЮТНЫЙ потолок по created_at для всего остального: якорь resolved_at ставится
+    только на COMPLETED/DECLINED, поэтому строка, до которой у модератора не дошли руки, жила
+    бы вечно. Форма публичная и неаутентифицированная: устойчивый флуд под глобальным капом
+    накапливает тысячи таких строк с чужими телефонами, и разгрести их можно было бы только
+    руками, отклоняя по одной.
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    hard_cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
+    async with sm() as session, session.begin():
+        result = await session.execute(
+            delete(PickupRequest).where(
+                or_(
+                    and_(
+                        PickupRequest.status.in_(
+                            (PickupRequestStatus.COMPLETED, PickupRequestStatus.DECLINED)
+                        ),
+                        PickupRequest.resolved_at.is_not(None),
+                        PickupRequest.resolved_at < cutoff,
+                    ),
+                    PickupRequest.created_at < hard_cutoff,
+                )
+            )
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
 async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
     """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts."""
     _ = ctx
@@ -255,10 +290,15 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     )
     tryon_src = await purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)
     feedback_rows = await purge_feedback(SessionFactory, days=settings.feedback_retention_days)
+    pickup_rows = await purge_pickup_requests(
+        SessionFactory,
+        days=settings.pickup_request_retention_days,
+        max_age_days=settings.pickup_request_max_age_days,
+    )
     result = {
         "photos": photos, "geo": geo, "chats": chats, "phones": phones,
         "swipe_lefts": swipes, "analytics": analytics_rows, "tryon_src_orphans": tryon_src,
-        "feedback": feedback_rows,
+        "feedback": feedback_rows, "pickup_requests": pickup_rows,
     }
     _log.info("retention pass: %s", result)
     return result

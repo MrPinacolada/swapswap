@@ -12,7 +12,9 @@ import { items } from '../data/items'
  * Ровная сетка одинаковых карточек тут запрещена (DESIGN.md, Don't): лёгкий разнобой по
  * наклону и высоте — это «полка», а не витрина каталога.
  */
-const shelf = items.slice(0, 5)
+// Пальто исключено: этот же кадр стоит фоном в секции примерки выше, и на широком экране
+// оба видны разом — повтор читается как переиспользованный сток (гейты 2026-07-31).
+const shelf = items.filter((i) => i.id !== 'coat').slice(0, 5)
 const tilt = [-1.6, 0.9, -0.6, 1.4, -1.1]
 </script>
 
@@ -27,7 +29,9 @@ const tilt = [-1.6, 0.9, -0.6, 1.4, -1.1]
         </p>
       </div>
 
-      <ul class="wr__shelf reveal">
+      <!-- tabindex/role: горизонтальный скроллер без фокусируемых потомков Chrome фокусирует
+           сам, а Firefox и Safari — нет, и до дальних вещей с клавиатуры не добраться. -->
+      <ul class="wr__shelf reveal" tabindex="0" role="group" aria-label="Вещи из гардероба">
         <li
           v-for="(it, i) in shelf"
           :key="it.id"
@@ -66,6 +70,10 @@ const tilt = [-1.6, 0.9, -0.6, 1.4, -1.1]
 .wr__shelf {
   list-style: none;
   margin: 0;
+  /* Без этого флекс растягивает нечётные карточки на высоту соседок со сдвигом, а картинка
+     держит жёсткое соотношение — под фото вылезает полоса фона, и задуманный разнобой
+     превращается в ровный ряд с белыми хвостами (замерено гейтом). */
+  align-items: flex-start;
   padding: 0.6rem 0 1rem;
   display: flex;
   gap: clamp(0.6rem, 2vw, 1rem);
@@ -145,10 +153,13 @@ const tilt = [-1.6, 0.9, -0.6, 1.4, -1.1]
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wr__item,
-  .wr__item:hover {
+  /* Наклон в покое — это рисунок, а не движение: гасим только переходы и подъём по ховеру,
+     иначе полка превращается в ровный каталог именно у тех, кто просил меньше анимации. */
+  .wr__item {
     transition: none;
-    transform: none;
+  }
+  .wr__item:hover {
+    transform: rotate(var(--tilt));
   }
   .wr__shelf {
     scroll-snap-type: none;

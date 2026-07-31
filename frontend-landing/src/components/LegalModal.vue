@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchLegalDocument, type LegalDocument } from '../lib/api'
+import { isTopModal, popModal, pushModal } from '../lib/modalStack'
 import { parseMarkdown, type MarkdownBlock } from '../lib/markdown'
 import LegalArticle from './LegalArticle.vue'
 
@@ -49,8 +50,13 @@ function retry() {
   if (props.slug) load(props.slug)
 }
 
+const MODAL_ID = 'legal'
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
+    // Закрывается только ВЕРХНЯЯ модалка: иначе один Esc схлопывал и читалку, и открытую под
+    // ней форму заявки вместе со всем, что человек успел набрать (гейты 2026-07-31).
+    if (!isTopModal(MODAL_ID)) return
     e.stopPropagation()
     close()
     return
@@ -83,14 +89,14 @@ watch(
     if (slug) {
       if (slug !== prev) {
         lastFocused = document.activeElement as HTMLElement | null
-        document.body.style.overflow = 'hidden'
+        pushModal(MODAL_ID)
         window.addEventListener('keydown', onKeydown, true)
         load(slug)
         nextTick(() => panel.value?.focus())
       }
     } else if (prev) {
       window.removeEventListener('keydown', onKeydown, true)
-      document.body.style.overflow = ''
+      popModal(MODAL_ID)
       controller?.abort()
       // Restore focus to whatever opened the modal (the footer link / consent link).
       lastFocused?.focus()
@@ -101,13 +107,16 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown, true)
-  document.body.style.overflow = ''
+  popModal(MODAL_ID)
   controller?.abort()
 })
 </script>
 
 <template>
-  <Transition name="legal">
+  <!-- Teleport: читалку открывают в том числе ИЗ формы заявки, которая сама телепортирована
+       в конец body. Без этого она рисуется внутри #app, то есть под формой. -->
+  <Teleport to="body">
+    <Transition name="legal">
     <div
       v-if="isOpen"
       class="lm__backdrop"
@@ -154,15 +163,17 @@ onBeforeUnmount(() => {
           <LegalArticle v-else :blocks="blocks" />
         </div>
       </div>
-    </div>
-  </Transition>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
 .lm__backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal);
+  /* Выше формы заявки: читалка всегда открывается ПОВЕРХ того, из чего её позвали. */
+  z-index: var(--z-modal-top);
   display: grid;
   place-items: end center;
   padding: clamp(0px, 4vh, 48px) var(--gutter) 0;

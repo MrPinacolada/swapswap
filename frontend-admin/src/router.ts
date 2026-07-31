@@ -15,6 +15,7 @@ export const router = createRouter({
     { path: '/deals/:id', component: () => import('./pages/DealDetailPage.vue') },
     { path: '/user-reports', component: () => import('./pages/UserReportsPage.vue') },
     { path: '/feedback', component: () => import('./pages/FeedbackPage.vue') },
+    { path: '/pickup-requests', component: () => import('./pages/PickupRequestsPage.vue') },
     { path: '/analytics', component: () => import('./pages/AnalyticsPage.vue') },
     { path: '/analytics/events', component: () => import('./pages/AnalyticsEventsPage.vue') },
   ],

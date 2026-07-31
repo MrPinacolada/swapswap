@@ -1,0 +1,133 @@
+"""Публичная форма «Заберём и выложим сами» (D-78) — ПЕРВЫЙ неаутентифицированный POST в
+проекте (до этого лендинг ходил на бэк только GET'ом за легал-документами). Роутер тонкий:
+логика в pickup_service / captcha_service, бюджеты в core/ratelimit.
+
+Порядок операций важен и зафиксирован спекой:
+  1. Pydantic-валидация (до обработчика) → 422, квота НЕ тратится.
+  2. Honeypot / timing → ТИХИЙ 201 со случайным несохранённым ref'ом. Скрипту не за что
+     зацепиться: успешный сабмит и дроп неотличимы.
+  3. Дедуп по ОТКРЫТОЙ заявке того же телефона за 24ч → тихий 201 с ref'ом существующей
+     строки. Это идемпотентность повторного тапа и сетевого ретрая, поэтому шаг стоит РАНЬШЕ
+     квот: иначе второй тап ловит 429 (бурст — 1/5мин) и человек не знает, ушла ли заявка.
+  4. Квоты по IP + глобальный дневной cap — ДО капчи, чтобы бот не жёг платные валидации
+     Яндекса за наш счёт.
+  5. Капча (три осознанных пути мимо проверки — см. services/captcha_service).
+  6. Insert + commit.
+
+Ответ ОДИНАКОВ по форме и коду на всех путях: иначе форма превращается в оракул «есть ли у вас
+такой телефон». ПД (имя, телефон, район, комментарий) не уходят в логи никогда — дисциплина
+D-60 / Feedback.text.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter
+from starlette.requests import Request
+
+from app.api.deps import RedisDep, SessionDep
+from app.core.config import get_settings
+from app.core.ratelimit import (
+    RateLimited,
+    client_ip,
+    enforce_pickup_no_captcha_quota,
+    enforce_pickup_quota,
+)
+from app.schemas.pickup import PickupRequestCreatedOut, PickupRequestIn
+from app.services import pickup_service
+from app.services.captcha_service import CaptchaFailed, CaptchaService
+
+router = APIRouter(prefix="/pickup-requests", tags=["pickup"])
+_log = logging.getLogger("swap.pickup")
+_settings = get_settings()
+# Читает настройки лениво (держит объект-синглтон, не срез значений) → флаг капчи можно
+# щёлкнуть переменной окружения без правок кода.
+_captcha = CaptchaService(_settings)
+
+# Ниже этого порога форму заполнил не человек: четыре поля + телефон за три секунды не вводятся.
+_MIN_FORM_MS = 3_000
+
+
+def _log_safe(value: str) -> str:
+    """Город — свободный текст из НЕаутентифицированной формы, а логи выдаются наружу ручкой
+    /admin/logs/dump. Перевод строки внутри значения дорисовал бы в дамп фальшивую строку лога,
+    поэтому переносы и управляющие символы схлопываем."""
+    return "".join(ch if ch.isprintable() else " " for ch in value)[:40]
+
+
+@router.post("", status_code=201, response_model=PickupRequestCreatedOut)
+async def create_pickup_request(
+    body: PickupRequestIn, request: Request, session: SessionDep, redis: RedisDep
+) -> PickupRequestCreatedOut:
+    """Оставить заявку на выездной сбор вещей. Без авторизации, всегда 201."""
+    ip = client_ip(request, _settings)
+
+    if body.hp_website or (body.form_open_ms is not None and body.form_open_ms < _MIN_FORM_MS):
+        # Тихий дроп: бот получает такой же 201 с валидным на вид номером и не узнаёт, что
+        # его отсеяли. Логируем ТОЛЬКО факт, без содержимого полей.
+        _log.warning("pickup_drop_%s", "honeypot" if body.hp_website else "timing")
+        return PickupRequestCreatedOut(ticket=pickup_service.generate_public_ref())
+
+    # Дедуп стоит ДО квот (ревью D-78). Прод-дефолт бурста — 1 запрос / 5 минут, поэтому при
+    # прежнем порядке повторный тап «Отправить» получал 429 вместо того же тикета: человек, у
+    # которого ответ потерялся в сети, видел «слишком часто» и не знал, ушла заявка или нет.
+    # Цена перестановки — один индексированный SELECT на запрос; это дешевле и капчи, и
+    # потерянной заявки. Бюджеты списываются ниже, на пути реального создания.
+    existing_ref = await pickup_service.find_recent_by_phone(
+        session, phone=body.phone, hours=_settings.pickup_dedup_hours
+    )
+    if existing_ref is not None:
+        # Отдаём номер УЖЕ СОЗДАННОЙ заявки: человек видит тот же тикет, что и в первый раз,
+        # а второй строки в очереди модератора не появляется. Утечки тут нет — одиночный
+        # сабмит по чужому номеру неотличим от обычного создания.
+        _log.warning("pickup_drop_dedup")
+        return PickupRequestCreatedOut(ticket=existing_ref)
+
+    try:
+        await enforce_pickup_quota(redis, _settings, ip=ip)
+    except RateLimited:
+        _log.warning("pickup_rate_limited")  # IP в лог не пишем (D-60)
+        raise
+
+    captcha_unavailable = False
+    if body.captcha_token:
+        if not await _captcha.verify(body.captcha_token, ip):
+            _log.warning("pickup_captcha_failed")
+            raise CaptchaFailed()
+    elif _captcha.active:
+        # Токена нет, а проверка включена: либо у посетителя не загрузился виджет (клиент
+        # честно сказал об этом), либо это обход формы мимо браузера.
+        if not body.captcha_unavailable:
+            _log.warning("pickup_captcha_failed")
+            raise CaptchaFailed()
+        try:
+            await enforce_pickup_no_captcha_quota(redis, _settings, ip=ip)
+        except RateLimited:
+            _log.warning("pickup_rate_limited")
+            raise
+        # Флаг ставим ТОЛЬКО когда проверка была включена: при выключенной капче непроверены
+        # ВСЕ строки, и бейдж «капча не грузилась» в каждой строке очереди — шум, а не сигнал.
+        captcha_unavailable = True
+
+    ref = await pickup_service.create_request(
+        session,
+        contact_name=body.contact_name,
+        phone=body.phone,
+        city=body.city,
+        district=body.district,
+        items_estimate=body.items_estimate,
+        comment=body.comment,
+        captcha_unavailable=captcha_unavailable,
+    )
+    await session.commit()
+    # Город и объём — не ПД и нужны для «куда ехать и на чём»; имени, телефона, района и
+    # комментария в логах нет и быть не должно.
+    _log.info(
+        "pickup_request_created ref=%s city=%s estimate=%s captcha_unavailable=%s",
+        ref,
+        _log_safe(body.city),
+        body.items_estimate.value,
+        captcha_unavailable,
+    )
+    return PickupRequestCreatedOut(ticket=ref)

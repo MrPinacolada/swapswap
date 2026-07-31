@@ -154,6 +154,39 @@ export interface AdminFeedbackItem {
   resolved_at: string | null
 }
 
+// ── D-78: заявки на вывоз (зеркало backend/app/schemas/pickup.py) ──────────────────────────
+
+export type PickupRequestStatus = 'NEW' | 'CONTACTED' | 'SCHEDULED' | 'COMPLETED' | 'DECLINED'
+export type PickupItemsEstimate = 'UP_TO_5' | 'FROM_6_TO_15' | 'MORE_THAN_15'
+
+/** Аккаунт с тем же телефоном, что и в заявке. Вычисляется на чтении (в таблице такой связи
+ * нет): заявку подают до регистрации. */
+export interface PickupMatchedUser {
+  id: number
+  name: string | null
+}
+
+export interface AdminPickupRequestItem {
+  id: number
+  public_ref: string
+  contact_name: string
+  // Телефон живёт только здесь, в CRM. В логи и в аналитику он не уходит (D-60).
+  phone: string
+  city: string
+  district: string | null
+  items_estimate: PickupItemsEstimate
+  comment: string | null
+  status: PickupRequestStatus
+  // Виджет капчи у заявителя не загрузился → строка прошла ослабленную проверку.
+  captcha_unavailable: boolean
+  matched_user: PickupMatchedUser | null
+  created_at: string
+  contacted_at: string | null
+  scheduled_for: string | null
+  resolved_at: string | null
+  decline_reason: string | null
+}
+
 // ── D-60: раздел «Аналитика» (зеркало backend/app/schemas/admin_analytics.py) ──────────────
 
 export interface AnalyticsDayCount {

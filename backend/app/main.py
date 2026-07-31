@@ -30,6 +30,7 @@ from app.api import geo as geo_api
 from app.api import items as items_api
 from app.api import legal as legal_api
 from app.api import ops as ops_api
+from app.api import pickup as pickup_api
 from app.api import points as points_api
 from app.api import push as push_api
 from app.api import swipes as swipes_api
@@ -99,6 +100,7 @@ app.include_router(items_api.router)
 app.include_router(swipes_api.router)
 app.include_router(favorites_api.router)
 app.include_router(feedback_api.router)  # D-72: «Написать нам» (alpha bug/wish channel)
+app.include_router(pickup_api.router)  # D-78: публичная форма заявки на вывоз (без auth)
 app.include_router(wardrobe_api.router)  # D-66: personal wardrobe (behind WARDROBE_ENABLED)
 app.include_router(vision_api.router)  # D-67: stateless photo auto-detect (feed + wardrobe)
 app.include_router(tryon_api.router)

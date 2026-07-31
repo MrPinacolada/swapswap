@@ -19,6 +19,8 @@ from app.models.enums import (
     ItemType,
     LookSlot,
     PaymentStatus,
+    PickupItemsEstimate,
+    PickupRequestStatus,
     PointsTxType,
     TelegramLinkState,
     TryonCreditType,
@@ -34,6 +36,7 @@ from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.payment import Payment
+from app.models.pickup_request import PickupRequest
 from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
@@ -71,6 +74,9 @@ __all__ = [
     "LookSlot",
     "Payment",
     "PaymentStatus",
+    "PickupItemsEstimate",
+    "PickupRequest",
+    "PickupRequestStatus",
     "PointsTransaction",
     "PointsTxType",
     "SwipeLeft",

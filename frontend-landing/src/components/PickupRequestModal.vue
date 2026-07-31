@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ApiError, submitPickupRequest, type PickupItemsEstimate } from '../lib/api'
+import { isTopModal, popModal, pushModal } from '../lib/modalStack'
 import { useLegalModal } from '../lib/useLegalModal'
 import YandexCaptcha from './YandexCaptcha.vue'
 
@@ -44,7 +45,9 @@ const showErrors = ref(false)
 const captchaRef = ref<InstanceType<typeof YandexCaptcha> | null>(null)
 
 const panel = ref<HTMLElement | null>(null)
+const done = ref<HTMLElement | null>(null)
 const titleId = 'pickup-modal-title'
+const MODAL_ID = 'pickup'
 let lastFocused: HTMLElement | null = null
 let openedAt = 0
 let controller: AbortController | null = null
@@ -66,14 +69,23 @@ function close() {
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
+    // Только если сверху именно мы: поверх формы может быть открыта юр-читалка, и один Esc
+    // не должен закрывать заодно форму со всем набранным (гейты 2026-07-31).
+    if (!isTopModal(MODAL_ID)) return
     e.stopPropagation()
     close()
     return
   }
   if (e.key !== 'Tab' || !panel.value) return
-  const focusables = panel.value.querySelectorAll<HTMLElement>(
-    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-  )
+  // :not([tabindex="-1"]) — иначе в кольцо попадает honeypot (он скрыт и обязан быть вне
+  // табуляции); iframe — потому что виджет капчи фокусируемый и должен быть внутри ловушки.
+  const focusables = Array.from(
+    panel.value.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), iframe, input:not([disabled]):not([tabindex="-1"]), ' +
+        'select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), ' +
+        '[tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => !el.closest('[aria-hidden="true"]'))
   if (focusables.length === 0) {
     e.preventDefault()
     panel.value.focus()
@@ -108,7 +120,13 @@ function reset() {
 
 async function submit() {
   showErrors.value = true
-  if (!valid.value || busy.value) return
+  if (!valid.value || busy.value) {
+    // Тело модалки скроллится: кнопка внизу, а ошибки появляются выше линии сгиба — без
+    // переноса фокуса нажатие выглядит как «кнопка не сработала» (гейты 2026-07-31).
+    await nextTick()
+    panel.value?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    return
+  }
   busy.value = true
   failed.value = null
   controller?.abort()
@@ -130,6 +148,10 @@ async function submit() {
       controller.signal,
     )
     ticket.value = out.ticket
+    // Форма заменяется экраном успеха, сфокусированная кнопка исчезает из DOM — без явного
+    // переноса фокус падает на body и следующий Tab уходит на страницу ЗА модалкой.
+    await nextTick()
+    done.value?.focus()
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') return
     if (e instanceof ApiError && e.code === 'captcha_failed') {
@@ -153,14 +175,14 @@ watch(
       lastFocused = document.activeElement as HTMLElement | null
       openedAt = Date.now()
       reset()
-      document.body.style.overflow = 'hidden'
+      pushModal(MODAL_ID)
       window.addEventListener('keydown', onKeydown, true)
       // Фокус на панель, а не на первый инпут: на iOS автофокус в поле мгновенно
       // выбрасывает клавиатуру и прячет половину формы (тот же приём в LegalModal).
       nextTick(() => panel.value?.focus())
     } else if (!open && prev) {
       window.removeEventListener('keydown', onKeydown, true)
-      document.body.style.overflow = ''
+      popModal(MODAL_ID)
       controller?.abort()
       lastFocused?.focus()
       lastFocused = null
@@ -170,7 +192,7 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown, true)
-  document.body.style.overflow = ''
+  popModal(MODAL_ID)
   controller?.abort()
 })
 </script>
@@ -211,11 +233,19 @@ onBeforeUnmount(() => {
           <div class="pk__body">
             <!-- Успех: форму убираем целиком. Человек уже всё сделал, показывать ему поля,
                  которые он может случайно отправить второй раз, незачем. -->
-            <div v-if="ticket !== null" class="pk__done">
+            <div
+              v-if="ticket !== null"
+              ref="done"
+              class="pk__done"
+              role="status"
+              tabindex="-1"
+            >
               <p class="pk__doneH">Заявка у нас!</p>
               <p class="pk__doneT">
                 <template v-if="ticket">Номер обращения <b>{{ ticket }}</b>. </template>
-                Перезвоним, как только разберём очередь. Вещи выложим от аккаунта SWAP.
+                Перезвоним, как только разберём очередь. Вещи выложим от аккаунта SWAP и сами
+                найдём им новых хозяев: баллы за них не начисляются, зато делать тебе ничего
+                не придётся.
               </p>
               <button type="button" class="btn btn--primary" @click="close">Готово</button>
             </div>
@@ -236,8 +266,11 @@ onBeforeUnmount(() => {
                   autocomplete="given-name"
                   placeholder="Например, Мария"
                   :aria-invalid="showErrors && !!nameError"
+                  :aria-describedby="showErrors && nameError ? 'pk-name-err' : undefined"
                 />
-                <span v-if="showErrors && nameError" class="fld__e">{{ nameError }}</span>
+                <span v-if="showErrors && nameError" id="pk-name-err" class="fld__e">
+                  {{ nameError }}
+                </span>
               </label>
 
               <label class="fld">
@@ -251,18 +284,22 @@ onBeforeUnmount(() => {
                   autocomplete="tel"
                   placeholder="+7 900 000-00-00"
                   :aria-invalid="showErrors && !!phoneError"
+                  :aria-describedby="showErrors && phoneError ? 'pk-phone-err' : undefined"
                 />
-                <span v-if="showErrors && phoneError" class="fld__e">{{ phoneError }}</span>
+                <span v-if="showErrors && phoneError" id="pk-phone-err" class="fld__e">
+                  {{ phoneError }}
+                </span>
               </label>
 
+              <!-- Не заблокированный селект, а просто текст: выключенный контрол не получает
+                   фокус, его подпись не читается скринридером, а по контрасту (1.1:1 против
+                   обычного поля) он неотличим от активного — только приглашает нажать. Город
+                   всё равно берётся из кода. Вернём настоящий select, когда городов станет
+                   больше (гейты 2026-07-31). -->
               <div class="fld">
                 <span class="fld__l">Город</span>
-                <!-- Пока ездим только по Казани. Селект заблокирован, но значение всё равно
-                     берётся из кода, а не из DOM: заблокированные поля форма не отправляет. -->
-                <select class="fld__i" disabled aria-describedby="pk-city-note">
-                  <option>Казань</option>
-                </select>
-                <span id="pk-city-note" class="fld__h">
+                <p class="fld__ro">Казань</p>
+                <span class="fld__h">
                   Пока приезжаем только по Казани. Другие города добавим позже.
                 </span>
               </div>
@@ -315,6 +352,10 @@ onBeforeUnmount(() => {
                 :sitekey="SITEKEY"
                 @error="captchaBroken = true"
               />
+              <p v-if="SITEKEY && !captchaBroken" class="pk__note">
+                Форма защищена SmartCaptcha от Яндекса: сервис смотрит на технические данные
+                браузера, чтобы отличить человека от робота.
+              </p>
               <p v-if="captchaBroken" class="pk__note">
                 Проверка на робота сейчас не грузится. Ничего, отправляй заявку так - если
                 понадобится, уточним детали по телефону.
@@ -323,12 +364,17 @@ onBeforeUnmount(() => {
               <p v-if="failed" class="pk__err" role="alert">{{ failed }}</p>
 
               <button type="submit" class="btn btn--primary btn--block" :disabled="busy">
-                {{ busy ? 'Отправляем…' : 'Отправить заявку' }}
+                {{ busy ? 'Отправляем…' : failed ? 'Попробовать снова' : 'Отправить заявку' }}
               </button>
 
               <p class="pk__legal">
+                Оставляя заявку, ты подтверждаешь: тебе есть 18 лет, а вещи принадлежат тебе или
+                ты вправе ими распорядиться.
+              </p>
+              <p class="pk__legal">
                 Отправляя заявку, ты разрешаешь использовать имя и телефон, чтобы мы договорились
-                о вывозе. Больше ни для чего они не нужны. Как мы храним данные - в
+                о вывозе. Отдельного согласия это не требует: обращение по твоей инициативе,
+                п. 5 ч. 1 ст. 6 152-ФЗ. Как мы храним данные - в
                 <button type="button" class="linklike" @click="legal.open('privacy')">
                   Политике конфиденциальности</button>.
               </p>
@@ -479,10 +525,10 @@ onBeforeUnmount(() => {
   resize: vertical;
   line-height: 1.5;
 }
-select.fld__i:disabled {
+.fld__ro {
   color: var(--ink);
-  opacity: 1; /* Safari красит disabled в серый — вернём читаемость, поле информативное */
-  background: var(--surface-sunk);
+  font-size: max(16px, var(--step-0));
+  font-weight: 600;
 }
 .fld__h {
   font-size: var(--step--1);
@@ -554,6 +600,9 @@ select.fld__i:disabled {
   text-underline-offset: 3px;
 }
 
+.pk__done:focus {
+  outline: none;
+}
 .pk__done {
   display: grid;
   gap: 0.7rem;
