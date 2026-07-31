@@ -6,6 +6,7 @@ the DB per request). Surfaces: dispute resolution (Sprint 5) + the manual modera
 from __future__ import annotations
 
 import hmac
+import logging
 import time
 from typing import Annotated
 
@@ -58,6 +59,7 @@ from app.services.storage import StorageProvider
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+_log = logging.getLogger("swap.admin")
 _settings = get_settings()
 
 
@@ -409,12 +411,18 @@ async def adjust_credits(
     Идемпотентность — по номеру обращения: повтор с тем же `ticket` баланс не двигает.
     """
     wallet = CreditWallet.LOOK if body.wallet == "look" else CreditWallet.TRYON
+    # id модератора в ключ НЕ входит (ревью D-76): иначе два модератора по одному обращению
+    # начислили бы дважды. Кто сделал коррекцию — видно в логе billing_service.
+    _log.info(
+        "admin: коррекция баланса mod=%s user=%s %+d ticket=%s",
+        mod.id, body.user_id, body.amount, body.ticket,
+    )
     balance = await billing_service.admin_adjust(
         sm,
         _settings,
         user_id=body.user_id,
         amount=body.amount,
-        ticket=f"{mod.id}:{body.ticket}",
+        ticket=body.ticket,
         wallet=wallet,
     )
     return AdminAdjustOut(user_id=body.user_id, wallet=body.wallet, balance=balance)

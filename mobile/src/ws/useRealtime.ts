@@ -174,6 +174,15 @@ export function useRealtime(): void {
           haptics.arrive(); // мягкое «пришло», НЕ пик (haptic grammar: moment зарезервирован)
           break;
         }
+        case 'billing:refunded': {
+          // Возврат денег снял примерки с баланса (D-76). Экран обязан это показать: иначе
+          // человек видит примерки, которых у него уже нет, и упирается в 402 на ровном месте.
+          // Тоста нет намеренно — про возврат денег с ним говорит владелец, а не всплывашка.
+          if (typeof msg.balance === 'number') {
+            useCredits.getState().set(msg.wallet === 'look' ? 'look' : 'tryon', msg.balance);
+          }
+          break;
+        }
         case 'event:published':
         case 'event:updated':
           // D-49: a new/updated announcement for my city → refresh the banner only. The first-time

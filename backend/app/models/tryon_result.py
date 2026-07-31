@@ -30,4 +30,8 @@ class TryOnResult(Base, IdCreatedMixin):
     )
     result_key: Mapped[str] = mapped_column(String(255), nullable=False)
 
-    __table_args__ = (Index("ix_tryon_results_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_tryon_results_user_created", "user_id", "created_at"),
+        # FK с ON DELETE SET NULL без индекса = скан таблицы на каждом удалении вещи.
+        Index("ix_tryon_results_item", "item_id"),
+    )

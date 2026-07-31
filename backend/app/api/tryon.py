@@ -110,14 +110,6 @@ async def run_tryon(
     if len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
 
-    # D-55: дневной анти-абьюз кап ПОВЕРХ кредитов (ворованная карта/скрипт; платящий не должен
-    # упираться). Valkey day-bucket, атомарное создание с TTL до инкремента (QS-L16-паттерн).
-    # Инкремент стоит ПОСЛЕ дешёвых валидаций (аудит 2.10): раньше 404 на удалённой вещи и 422
-    # на не-примеряемой категории сжигали дневной слот, ничего не отдав взамен.
-    day_key = _day_cap_key(user.id)
-    await redis.set(day_key, 0, ex=2 * 86400, nx=True)
-    if int(await redis.incr(day_key)) > _settings.tryon_daily_cap:
-        raise AppError("tryon_quota_exceeded", "Слишком много примерок за день.", 429)
     # EXIF/GPS-strip + resize, RF-resident, BEFORE any foreign call (152-ФЗ hygiene).
     body_data, body_ct, body_ext = process_image(raw, _settings.image_max_dimension)
 
@@ -136,11 +128,25 @@ async def run_tryon(
     # ключ/URL фото (legal-gate: try-on живёт в приватном бакете, аналитика не побочный канал).
     analytics.emit(session, "tryon_started", item_id=item.id)
     await session.commit()
-    # D-55: SPEND −1 в БЫСТРОЙ транзакции ДО вызова провайдера (лок — миллисекунды, не HTTP).
+    # D-55: дневной анти-абьюз кап ПОВЕРХ кредитов (ворованная карта/скрипт; платящий не должен
+    # упираться). Valkey day-bucket, атомарное создание с TTL до инкремента (QS-L16-паттерн).
+    # Стоит ВПЛОТНУЮ к списанию (аудит 2.10 + ревью D-76): всё, что раньше — валидации, ресайз,
+    # заливка фото тела — может отказать, и слот сгорал бы, ничего не отдав взамен. Дальше
+    # каждая ветка отказа компенсируется вместе со списанием.
+    day_key = _day_cap_key(user.id)
+    await redis.set(day_key, 0, ex=2 * 86400, nx=True)
+    if int(await redis.incr(day_key)) > _settings.tryon_daily_cap:
+        with contextlib.suppress(Exception):
+            await storage.delete(body_key)  # фото тела не переживает отказ (ст.18 ч.5)
+        raise AppError("tryon_quota_exceeded", "Слишком много примерок за день.", 429)
+    # SPEND −1 в БЫСТРОЙ транзакции ДО вызова провайдера (лок — миллисекунды, не HTTP).
     # Гонка двух параллельных примерок при балансе 1 → вторая ловит overdraft-reject (402).
     request_key = uuid.uuid4().hex
     balance_after = await billing_service.spend(sm, _settings, user.id, request_key)
     started = time.monotonic()
+    # Значения, нужные ПОСЛЕ возможного rollback: после отката обращение к ORM-атрибуту тянет
+    # ленивую загрузку, а в async-сессии это MissingGreenlet — и лог отказа терялся (ревью D-76).
+    tryon_item_id = item.id
     # Аудит 2.3: компенсируется ВЕСЬ путь после списания, а не только вызов провайдера. Раньше
     # падение на заливке результата в S3 (или отмена задачи) оставляло минус одну оплаченную
     # примерку без картинки — прямое нарушение п. 2.7 и 2.9 оферты. BaseException, а не
@@ -168,13 +174,19 @@ async def run_tryon(
         # мог не доехать, ссылка протухает, экран закрывается — единица при этом списана, и без
         # строки в БД восстанавливать было нечего (оферта п. 2.8/2.9: результат доступен «в
         # учётной записи»).
-        saved = TryOnResult(user_id=user.id, item_id=item.id, result_key=result_key)
+        saved = TryOnResult(user_id=user.id, item_id=tryon_item_id, result_key=result_key)
         session.add(saved)
         analytics.emit(
-            session, "tryon_succeeded", item_id=item.id, props={"duration_sec": round(duration, 1)}
+            session,
+            "tryon_succeeded",
+            item_id=tryon_item_id,
+            props={"duration_sec": round(duration, 1)},
         )
         analytics.emit(session, "tryon_spend", props={"balance_after": balance_after})
         await session.commit()
+        # id читаем ЗДЕСЬ, внутри try: после commit'а атрибут уже в объекте (expire_on_commit
+        # выключен), а любое исключение на этой строке ещё компенсируется.
+        result_id = saved.id
     except BaseException as exc:
         await billing_service.revert_spend(sm, user.id, request_key)
         with contextlib.suppress(Exception):
@@ -184,12 +196,12 @@ async def run_tryon(
             # Сессия могла остаться в сломанном состоянии от упавшего commit — сначала откат.
             await session.rollback()
             analytics.emit(
-                session, "tryon_failed", item_id=item.id, props={"error_code": error_code}
+                session, "tryon_failed", item_id=tryon_item_id, props={"error_code": error_code}
             )
             await session.commit()
         raise
     return TryOnOut(
-        result_id=saved.id,
+        result_id=result_id,
         result_url=storage.url(result_key),
         remaining_today=balance_after,
     )

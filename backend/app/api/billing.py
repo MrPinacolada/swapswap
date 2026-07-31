@@ -131,9 +131,11 @@ async def billing_webhook(
         return {"ok": True}
     if not isinstance(body, dict):
         return {"ok": True}
-    credited = await billing_service.process_webhook(sm, s, body)
-    if credited is not None:
-        user_id, credits, product_key = credited
+    outcome = await billing_service.process_webhook(sm, s, body)
+    if outcome is None:
+        return {"ok": True}
+    if outcome.credited is not None:
+        user_id, credits, product_key = outcome.credited
         wallet = billing_service.wallet_of(product_key)
         balance = await billing_service.get_balance(sm, s, user_id, wallet)
         # Баланс обновляется в приложении без рефреша + бот пишет «Зачислено ✅» (событие №2).
@@ -147,4 +149,19 @@ async def billing_webhook(
             },
         )
         await tg_bot_service.notify_credited(sm, s, user_id, credits, balance, wallet)
+    if outcome.refunded is not None:
+        # Снятие по возврату обязано доехать до экрана так же, как зачисление: иначе человек
+        # видит примерки, которых у него уже нет, и упрётся в 402 на ровном месте (ревью D-76).
+        # Бота не трогаем: «мы забрали ваши примерки» — сообщение, которое владелец должен
+        # написать сам, вместе с объяснением возврата.
+        r = outcome.refunded
+        await manager.send_to_user(
+            r.user_id,
+            {
+                "type": "billing:refunded",
+                "credits": r.credits,
+                "balance": r.balance,
+                "wallet": r.wallet.value.lower(),
+            },
+        )
     return {"ok": True}

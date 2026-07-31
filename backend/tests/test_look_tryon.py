@@ -763,3 +763,30 @@ async def test_step_event_failure_does_not_kill_paid_chain(
         assert u is not None and u.wardrobe_tryon_used == 1  # списание осталось: лук получен
         look = await s.get(Look, look_id)
         assert look is not None and look.tryon_result_key is not None
+
+
+@pytest.mark.asyncio
+async def test_new_run_of_same_look_refunds_again(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """Маркер возврата — на ЗАПУСК, а не на всю жизнь лука. Иначе первый неудачный прогон
+    выставлял флаг навсегда, и второй провал того же лука квоту уже не возвращал (ревью D-76).
+    Сброс делает эндпоинт при новом резерве — здесь воспроизводим его явно.
+    """
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    storage = MemoryStorageProvider()  # фото тела нет → провал на первом шаге
+
+    for _ in range(2):
+        await _set_used(sm, uid, 1)  # эндпоинт зарезервировал квоту
+        async with sm() as s, s.begin():  # …и сбросил маркер прошлого прогона
+            look = await s.get(Look, look_id)
+            assert look is not None
+            look.tryon_charge_refunded = False
+        await look_tryon_worker.process_look_tryon(
+            sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
+            plan=_plan_dicts("TOP"), charge="quota",
+        )
+        async with sm() as s:
+            u = await s.get(User, uid)
+            assert u is not None and u.wardrobe_tryon_used == 0  # вернули оба раза

@@ -118,15 +118,19 @@ async def process_look_tryon(
                 "look_tryon crashed user=%s look=%s — возвращаем списание", user_id, look_id
             )
             if token:
-                with contextlib.suppress(Exception):
+                try:
                     await _refund(sm, user_id, look_id, token)
+                except Exception:
+                    # Возврат не прошёл — вот ЭТО надо ретраить: иначе списание потеряно молча.
+                    # Пробрасываем, ARQ попробует ещё раз (возврат идемпотентен).
+                    _log.exception("look_tryon: возврат списания не прошёл look=%s", look_id)
+                    raise
             with contextlib.suppress(Exception):
                 await manager.send_to_user(
                     user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": None}
                 )
-            # Наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела удалено в finally
-            # первой попытки), а списание уже возвращено и клиент уведомлён. Пробрасывать —
-            # значит гонять заведомо дохлую задачу и шуметь в логах ещё раз.
+            # Дальше наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела удалено в
+            # finally первой попытки), а списание уже возвращено и клиент уведомлён.
     finally:
         # Лок «одна цепочка на юзера» снимаем при ЛЮБОМ исходе — иначе юзер залипнет до TTL.
         if redis is not None:

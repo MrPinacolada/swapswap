@@ -423,6 +423,12 @@ async def start_look_tryon(
                     sm, settings, user.id, request_key, CreditWallet.LOOK
                 )
                 charge = f"spend:{request_key}"
+        # Маркер идемпотентности возврата — ОДИН НА ЗАПУСК, а не на всю жизнь лука: флаг
+        # ставится воркером при возврате, и без сброса второй прогон того же лука остался бы
+        # без компенсации навсегда (ревью D-76). Сбрасываем той же транзакцией, что и списание.
+        await session.execute(
+            update(Look).where(Look.id == look.id).values(tryon_charge_refunded=False)
+        )
         analytics.emit(
             session,
             "look_tryon_started",

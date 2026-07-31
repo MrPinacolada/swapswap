@@ -200,7 +200,7 @@ async def test_webhook_credits_exactly_once(
     uid = await _user(sm, "+79995551006")
     p = await _pending_payment(sm, uid)
 
-    async def fake_fetch(s: Any, yk_id: str) -> dict[str, Any]:
+    async def fake_fetch(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
         return _api_payment(yk_id)
 
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)
@@ -228,7 +228,7 @@ async def test_webhook_trusts_api_not_body(
     uid = await _user(sm, "+79995551007")
     p = await _pending_payment(sm, uid)
 
-    async def fake_fetch(s: Any, yk_id: str) -> dict[str, Any]:
+    async def fake_fetch(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
         return _api_payment(yk_id, status="pending")
 
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)
@@ -252,7 +252,7 @@ async def test_webhook_amount_mismatch_refuses_credit(
     uid = await _user(sm, "+79995551008")
     p = await _pending_payment(sm, uid, rub=249)
 
-    async def fake_fetch(s: Any, yk_id: str) -> dict[str, Any]:
+    async def fake_fetch(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
         return _api_payment(yk_id, rub=1)  # сумма из API не сошлась со снапшотом
 
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)
@@ -274,7 +274,7 @@ async def test_webhook_canceled_marks_payment(
     uid = await _user(sm, "+79995551009")
     p = await _pending_payment(sm, uid)
 
-    async def fake_fetch(s: Any, yk_id: str) -> dict[str, Any]:
+    async def fake_fetch(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
         return _api_payment(yk_id, status="canceled")
 
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)
@@ -335,7 +335,7 @@ async def test_webhook_look_purchase_credits_look_wallet_only(
         )
         s.add(p)
 
-    async def fake_fetch(st: Any, yk_id: str) -> dict[str, Any]:
+    async def fake_fetch(st: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
         return _api_payment(yk_id, rub=399)
 
     monkeypatch.setattr(billing_service, "_yk_fetch_payment", fake_fetch)

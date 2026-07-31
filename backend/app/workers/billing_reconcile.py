@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any
 
@@ -48,4 +49,21 @@ async def reconcile_payments(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -
         await tg_bot_service.notify_credited(sm, s, user_id, credits, balance, wallet)
     if credited:
         _log.warning("billing: сверка дозачислила платежей: %s", len(credited))
-    return len(credited)
+
+    # Возвраты — зеркальный отказ: деньги у пользователя, примерки тоже. Уведомление могло не
+    # доехать по тем же причинам, а сверка по PENDING такое не видит (платёж-то SUCCEEDED).
+    refunded = await billing_service.reconcile_refunds(sm, s)
+    for r in refunded:
+        with contextlib.suppress(Exception):
+            await manager.send_to_user(
+                r.user_id,
+                {
+                    "type": "billing:refunded",
+                    "credits": r.credits,
+                    "balance": r.balance,
+                    "wallet": r.wallet.value.lower(),
+                },
+            )
+    if refunded:
+        _log.warning("billing: сверка обработала возвратов: %s", len(refunded))
+    return len(credited) + len(refunded)
