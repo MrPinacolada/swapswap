@@ -13,7 +13,7 @@
 ```json
 {"status":"degraded",
  "checks":{"db":"ok","valkey":"ok","landing":"ok","admin":"ok",
-           "egress":"ok","neuro":"ok","tryon":"low"},
+           "egress":"ok","neuro":"ok","tryon":"low","payments":"ok"},
  "balances":{"fashn_credits":25}}
 ```
 
@@ -24,6 +24,7 @@
 | `egress` | CONNECT-туннель на KZ-прокси (GET на api.anthropic.com без ключа) | модерация и примерки мертвы, приложение снаружи «живое» |
 | `neuro` | канарейка Anthropic в 1 токен | `no_credits` — кончились кредиты, `auth` — ключ отозван, `unreachable` — не достучались |
 | `tryon` | `GET /v1/credits` у fashn | `low` — остаток ниже `HEALTH_FASHN_MIN_CREDITS`, пора пополнять |
+| `payments` | платежи, зависшие в PENDING дольше 30 минут | `stuck:N` — деньги списаны, а примерки не начислены: вебхук не доехал И крон-сверка не справилась. Оферта п. 2.5 обещает зачисление за час, поэтому будит заранее. Смотреть логи `swap.billing`, при необходимости — `POST /admin/billing/adjust` |
 | `tg_bot` | `getWebhookInfo` у Telegram | `not_set` — вебхук не зарегистрирован (бот молчит на всё), `mismatch` — зарегистрирован чужой URL (старый домен/секрет), **`no_callbacks`** — `allowed_updates` без `callback_query`: команды доходят, а кнопки пакетов молчат, `errors` — Telegram стучится и получает ошибку (моложе 15 мин), `backlog` — копится очередь (>20), `auth` — токен отозван |
 
 - **`skip`** = проба неприменима в этой конфигурации (провайдер выключен, прокси не настроен) и

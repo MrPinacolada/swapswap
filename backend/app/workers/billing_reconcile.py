@@ -1,0 +1,51 @@
+"""ARQ cron: добрать платежи, по которым не доехал вебхук ЮKassa (аудит 2.2).
+
+Вебхук был единственной точкой зачисления. Любая из трёх обычных бед — ротация
+`BILLING_WEBHOOK_PATH_SECRET` без обновления URL в кабинете, лежащий бэкенд дольше окна
+ретраев, недоступный `api.yookassa.ru` — означала «деньги списаны, примерки не начислены»
+навсегда и молча, потому что подобрать зависший платёж было некому.
+
+Крон повторяет ровно тот же путь зачисления, что и вебхук (одна функция на двоих), и
+идемпотентен по `purchase:{payment_id}` — гонка крона с доехавшим вебхуком безопасна.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from app.core.config import get_settings
+from app.core.db import SessionFactory
+from app.services import billing_service, tg_bot_service
+from app.ws.manager import manager
+
+_log = logging.getLogger("swap.billing")
+
+
+async def reconcile_payments(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> int:
+    """ARQ cron. ctx не используется (сессии и Valkey берём сами), но имя параметра фиксировано
+    протоколом arq.WorkerCoroutine — переименование ломает проверку типов."""
+    del ctx
+    s = get_settings()
+    if not (s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key):
+        return 0
+    sm = SessionFactory
+    credited = await billing_service.reconcile_pending_payments(sm, s)
+    for user_id, credits, product_key in credited:
+        wallet = billing_service.wallet_of(product_key)
+        balance = await billing_service.get_balance(sm, s, user_id, wallet)
+        # Тот же набор уведомлений, что и на пути вебхука: человек не должен догадываться,
+        # что его платёж подобрали сверкой, — он просто видит зачисление.
+        await manager.send_to_user(
+            user_id,
+            {
+                "type": "billing:credited",
+                "credits": credits,
+                "balance": balance,
+                "wallet": wallet.value.lower(),
+            },
+        )
+        await tg_bot_service.notify_credited(sm, s, user_id, credits, balance, wallet)
+    if credited:
+        _log.warning("billing: сверка дозачислила платежей: %s", len(credited))
+    return len(credited)

@@ -15,14 +15,23 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
+from sqlalchemy import select
 
-from app.api.deps import ActiveUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
+from app.api.deps import (
+    ActiveUser,
+    CurrentUser,
+    RedisDep,
+    SessionDep,
+    SessionmakerDep,
+    StorageDep,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.enums import ItemStatus
 from app.models.item import Item
-from app.schemas.tryon import TryOnOut
+from app.models.tryon_result import TryOnResult
+from app.schemas.tryon import TryOnOut, TryOnResultOut
 from app.services import analytics, billing_service, tg_bot_service
 from app.services import tryon as tryon_service
 from app.services.images import process_image, read_upload_capped
@@ -88,13 +97,6 @@ async def run_tryon(
         analytics.emit(session, "tryon_no_credits", props={"tg_linked": tg_linked})
         await session.commit()
         raise billing_service.NoCredits()
-    # D-55: дневной анти-абьюз кап ПОВЕРХ кредитов (ворованная карта/скрипт; платящий не должен
-    # упираться). Valkey day-bucket, атомарное создание с TTL до инкремента (QS-L16-паттерн).
-    day_key = _day_cap_key(user.id)
-    await redis.set(day_key, 0, ex=2 * 86400, nx=True)
-    if int(await redis.incr(day_key)) > _settings.tryon_daily_cap:
-        raise AppError("tryon_quota_exceeded", "Слишком много примерок за день.", 429)
-
     item = await session.get(Item, item_id)
     if item is None or item.status != ItemStatus.ACTIVE or not item.photos:
         raise AppError("item_unavailable", "Эту вещь уже нельзя примерить.", 404)
@@ -107,6 +109,15 @@ async def run_tryon(
     raw = await read_upload_capped(file, _settings.max_photo_bytes)
     if len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
+
+    # D-55: дневной анти-абьюз кап ПОВЕРХ кредитов (ворованная карта/скрипт; платящий не должен
+    # упираться). Valkey day-bucket, атомарное создание с TTL до инкремента (QS-L16-паттерн).
+    # Инкремент стоит ПОСЛЕ дешёвых валидаций (аудит 2.10): раньше 404 на удалённой вещи и 422
+    # на не-примеряемой категории сжигали дневной слот, ничего не отдав взамен.
+    day_key = _day_cap_key(user.id)
+    await redis.set(day_key, 0, ex=2 * 86400, nx=True)
+    if int(await redis.incr(day_key)) > _settings.tryon_daily_cap:
+        raise AppError("tryon_quota_exceeded", "Слишком много примерок за день.", 429)
     # EXIF/GPS-strip + resize, RF-resident, BEFORE any foreign call (152-ФЗ hygiene).
     body_data, body_ct, body_ext = process_image(raw, _settings.image_max_dimension)
 
@@ -130,38 +141,88 @@ async def run_tryon(
     request_key = uuid.uuid4().hex
     balance_after = await billing_service.spend(sm, _settings, user.id, request_key)
     started = time.monotonic()
+    # Аудит 2.3: компенсируется ВЕСЬ путь после списания, а не только вызов провайдера. Раньше
+    # падение на заливке результата в S3 (или отмена задачи) оставляло минус одну оплаченную
+    # примерку без картинки — прямое нарушение п. 2.7 и 2.9 оферты. BaseException, а не
+    # Exception: CancelledError наследуется от BaseException и уносил списание молча.
     try:
-        result = await provider.run(
-            garment=garment_bytes,
-            model=body_data,
-            category=tryon_service.fashn_category(category.group_key if category else None),
-            garment_mime=garment_mime,
-            model_mime=body_ct,
+        try:
+            result = await provider.run(
+                garment=garment_bytes,
+                model=body_data,
+                category=tryon_service.fashn_category(category.group_key if category else None),
+                garment_mime=garment_mime,
+                model_mime=body_ct,
+            )
+        finally:
+            # delete-after-fetch: the raw body shot is never retained past the single call (D-37).
+            with contextlib.suppress(Exception):
+                await storage.delete(body_key)
+
+        duration = time.monotonic() - started
+        _log.info("tryon ok user=%s item=%s %.1fs", user.id, item.id, duration)
+        result_ext, result_ct = _result_meta(result)
+        result_key = storage_key(result_ext, "tryon")
+        await storage.put(result_key, result, result_ct)
+        # Аудит 2.4: ключ результата живёт в БД, а не только в presigned-ссылке ответа. Ответ
+        # мог не доехать, ссылка протухает, экран закрывается — единица при этом списана, и без
+        # строки в БД восстанавливать было нечего (оферта п. 2.8/2.9: результат доступен «в
+        # учётной записи»).
+        saved = TryOnResult(user_id=user.id, item_id=item.id, result_key=result_key)
+        session.add(saved)
+        analytics.emit(
+            session, "tryon_succeeded", item_id=item.id, props={"duration_sec": round(duration, 1)}
         )
-    except Exception as exc:
-        # Фейл провайдера не тратит примерку: SPEND_REVERT (+1) и дневной кап откатываем.
+        analytics.emit(session, "tryon_spend", props={"balance_after": balance_after})
+        await session.commit()
+    except BaseException as exc:
         await billing_service.revert_spend(sm, user.id, request_key)
         with contextlib.suppress(Exception):
             await redis.decr(day_key)
         error_code = exc.error if isinstance(exc, AppError) else type(exc).__name__
-        analytics.emit(session, "tryon_failed", item_id=item.id, props={"error_code": error_code})
-        await session.commit()
-        raise
-    finally:
-        # delete-after-fetch: the raw body shot is never retained past the single call (D-37).
         with contextlib.suppress(Exception):
-            await storage.delete(body_key)
-    duration = time.monotonic() - started
-    _log.info("tryon ok user=%s item=%s %.1fs", user.id, item.id, duration)
-    analytics.emit(
-        session, "tryon_succeeded", item_id=item.id, props={"duration_sec": round(duration, 1)}
+            # Сессия могла остаться в сломанном состоянии от упавшего commit — сначала откат.
+            await session.rollback()
+            analytics.emit(
+                session, "tryon_failed", item_id=item.id, props={"error_code": error_code}
+            )
+            await session.commit()
+        raise
+    return TryOnOut(
+        result_id=saved.id,
+        result_url=storage.url(result_key),
+        remaining_today=balance_after,
     )
-    analytics.emit(session, "tryon_spend", props={"balance_after": balance_after})
 
-    result_ext, result_ct = _result_meta(result)
-    result_key = storage_key(result_ext, "tryon")
-    await storage.put(result_key, result, result_ct)
-    await session.commit()
-    # Wire-имя remaining_today сохранено для старых APK; семантика теперь — баланс ledger'а
-    # (welcome-грант + покупки + бонусы − списания), D-55.
-    return TryOnOut(result_url=storage.url(result_key), remaining_today=balance_after)
+
+@router.get("/tryon/results", response_model=list[TryOnResultOut])
+async def list_tryon_results(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    limit: int = 20,
+) -> list[TryOnResultOut]:
+    """Мои сохранённые примерки, свежими ссылками (аудит 2.4).
+
+    Presign живёт минуты, поэтому единственный способ вернуться к оплаченному результату —
+    выпустить ссылку заново по стабильному id. Чужие результаты недостижимы: выборка всегда
+    ограничена своим user_id, id в запрос не принимается.
+    """
+    limit = min(max(limit, 1), 50)
+    rows = (
+        await session.execute(
+            select(TryOnResult)
+            .where(TryOnResult.user_id == user.id)
+            .order_by(TryOnResult.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    return [
+        TryOnResultOut(
+            id=row.id,
+            item_id=row.item_id,
+            result_url=storage.url(row.result_key),
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]

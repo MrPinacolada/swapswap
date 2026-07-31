@@ -41,6 +41,16 @@ class Payment(Base):
     yookassa_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     # hosted-страница оплаты; отдаётся клиенту повторно при анти-дабл-сабмите.
     confirmation_url: Mapped[str | None] = mapped_column(String(500))
+    # Возвраты (аудит 2.1). Накопительно: ЮKassa допускает несколько частичных возвратов одного
+    # платежа, и без счётчика второй возврат снял бы примерки повторно. Пара «сколько денег
+    # вернули / сколько единиц сняли» расходится штатно, когда пакет уже потрачен, — расхождение
+    # видно в отчётности и разбирается вручную (approve PM 2026-07-31, вариант А).
+    refunded_rub: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    refunded_credits: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

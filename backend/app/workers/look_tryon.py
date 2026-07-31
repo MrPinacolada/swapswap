@@ -59,12 +59,27 @@ def _charge_token(charge: str | bool) -> str:
     return charge
 
 
-async def _refund(sm: async_sessionmaker[AsyncSession], user_id: int, charge: str) -> None:
+async def _refund(
+    sm: async_sessionmaker[AsyncSession], user_id: int, look_id: int, charge: str
+) -> None:
     """Возврат списания (§4.1: неполный успех — бесплатно) по источнику charge-токена:
-    quota → счётчик бесплатного лука (GREATEST — страховка от минуса при dev-сбросе);
-    spend:<key> → SPEND_REVERT в кошельке LOOK (идемпотентно)."""
+    quota → счётчик бесплатного лука; spend:<key> → SPEND_REVERT в кошельке LOOK.
+
+    Идемпотентен ОБОИМИ путями (аудит 2.9): у кредита ключ в журнале, у квоты — флаг
+    `Look.tryon_charge_refunded`, выставляемый той же транзакцией, что и декремент. Раньше
+    ретрай ARQ-задачи (max_tries=2) возвращал квоту второй раз и дарил лишний бесплатный лук.
+    """
     if charge == "quota":
         async with sm() as session, session.begin():
+            claimed = await session.execute(
+                update(Look)
+                .where(Look.id == look_id, Look.tryon_charge_refunded.is_(False))
+                .values(tryon_charge_refunded=True)
+                .returning(Look.id)
+            )
+            if claimed.scalar_one_or_none() is None:
+                _log.info("look_tryon: квота уже возвращена look=%s — пропускаем", look_id)
+                return
             await session.execute(
                 update(User)
                 .where(User.id == user_id)
@@ -87,11 +102,31 @@ async def process_look_tryon(
     charge: str | bool = "",  # "" | "quota" | "spend:<key>" (bool — legacy-джобы)
     redis: Redis | None = None,  # снятие in-flight-лока; None в юнит-тестах
 ) -> None:
+    token = _charge_token(charge)
     try:
-        await _process_look_tryon(
-            sm, storage, user_id=user_id, look_id=look_id, body_key=body_key,
-            plan=plan, charge=_charge_token(charge),
-        )
+        try:
+            await _process_look_tryon(
+                sm, storage, user_id=user_id, look_id=look_id, body_key=body_key,
+                plan=plan, charge=token,
+            )
+        except Exception:
+            # Аудит 2.5: компенсация ВНЕ цикла шагов. Внутри `_process_look_tryon` возврат делался
+            # только в двух ветках (ноль шагов и частичный успех), а падение на чтении фото тела,
+            # на заливке результата или на записи в БД уносило списание молча: кредит потрачен,
+            # картинки нет, события клиенту нет — человек смотрит в спиннер.
+            _log.exception(
+                "look_tryon crashed user=%s look=%s — возвращаем списание", user_id, look_id
+            )
+            if token:
+                with contextlib.suppress(Exception):
+                    await _refund(sm, user_id, look_id, token)
+            with contextlib.suppress(Exception):
+                await manager.send_to_user(
+                    user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": None}
+                )
+            # Наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела удалено в finally
+            # первой попытки), а списание уже возвращено и клиент уведомлён. Пробрасывать —
+            # значит гонять заведомо дохлую задачу и шуметь в логах ещё раз.
     finally:
         # Лок «одна цепочка на юзера» снимаем при ЛЮБОМ исходе — иначе юзер залипнет до TTL.
         if redis is not None:
@@ -126,16 +161,18 @@ async def _process_look_tryon(
         body = await storage.get(body_key)
         model_bytes, model_mime = body, _mime_for_key(body_key)
         for i, step in enumerate(plan):
-            await manager.send_to_user(
-                user_id,
-                {
-                    "type": "look:tryon_step",
-                    "look_id": look_id,
-                    "step": i + 1,
-                    "total": total,
-                    "slot": step["slot"],
-                },
-            )
+            # Прогресс-событие — украшение: моргнувший Valkey не повод убивать оплаченную цепочку.
+            with contextlib.suppress(Exception):
+                await manager.send_to_user(
+                    user_id,
+                    {
+                        "type": "look:tryon_step",
+                        "look_id": look_id,
+                        "step": i + 1,
+                        "total": total,
+                        "slot": step["slot"],
+                    },
+                )
             try:
                 garment = await storage.get(str(step["garment_key"]))
             except Exception:  # noqa: BLE001 — вещь удалили между постановкой и прогоном
@@ -167,14 +204,15 @@ async def _process_look_tryon(
             "look_tryon failed user=%s look=%s at first step (%s)", user_id, look_id, failed_slot
         )
         if charge:
-            await _refund(sm, user_id, charge)  # полный провал — бесплатно (§4.1)
+            await _refund(sm, user_id, look_id, charge)  # полный провал — бесплатно (§4.1)
         async with sm() as session, session.begin():
             analytics.emit(
                 session, "look_tryon_failed", props={"steps_done": 0, "duration_sec": duration}
             )
-        await manager.send_to_user(
-            user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": failed_slot}
-        )
+        with contextlib.suppress(Exception):
+            await manager.send_to_user(
+                user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": failed_slot}
+            )
         return
 
     # ≥1 успешный проход → сохраняем последний удачный кадр (полный или частичный результат).
@@ -188,7 +226,7 @@ async def _process_look_tryon(
     if not full and charge:
         # Частичный успех — бесплатный кадр (§4.1): возвращаем списание (квоту или LOOK-кредит).
         # Полный успех оставляет списание — инкремента здесь больше нет.
-        await _refund(sm, user_id, charge)
+        await _refund(sm, user_id, look_id, charge)
 
     remaining: int | None = None
     async with sm() as session, session.begin():
@@ -218,18 +256,22 @@ async def _process_look_tryon(
         total,
         duration,
     )
-    await manager.send_to_user(
-        user_id,
-        {
-            "type": "look:tryon_done" if full else "look:tryon_partial",
-            "look_id": look_id,
-            "result_url": storage.url(result_key),
-            "steps_done": done_steps,
-            "total": total,
-            "failed_slot": failed_slot,
-            "remaining": remaining,
-        },
-    )
+    # Результат уже сохранён и списание уже решено — падение на доставке события не должно
+    # выглядеть как крах задачи, иначе компенсация вернёт честно потраченный кредит (клиент
+    # подхватит результат из БД: Look.tryon_result_key пресайнится заново на чтении).
+    with contextlib.suppress(Exception):
+        await manager.send_to_user(
+            user_id,
+            {
+                "type": "look:tryon_done" if full else "look:tryon_partial",
+                "look_id": look_id,
+                "result_url": storage.url(result_key),
+                "steps_done": done_steps,
+                "total": total,
+                "failed_slot": failed_slot,
+                "remaining": remaining,
+            },
+        )
 
 
 async def run_look_tryon(

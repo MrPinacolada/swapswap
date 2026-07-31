@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class BillingProductOut(BaseModel):
@@ -58,3 +58,23 @@ class NudgeIn(BaseModel):
     """POST /billing/nudge: какой кошелёк опустел. Никаких сумм и товаров — только метка."""
 
     wallet: Literal["tryon", "look"] = "tryon"
+
+
+class AdminAdjustIn(BaseModel):
+    """Ручная коррекция баланса примерок модератором (аудит 2.7).
+
+    `ticket` — номер обращения, он же ключ идемпотентности: повтор с тем же номером ничего не
+    меняет, поэтому «нажал дважды» и ретрай запроса безопасны. Без этой ручки оферта п. 5.2
+    (вернуть единицу за дефектный результат) исполнялась бы INSERT'ом в боевую БД руками.
+    """
+
+    user_id: int
+    amount: int = Field(ge=-1000, le=1000)  # знаковое: +N вернуть, −N снять
+    ticket: str = Field(min_length=3, max_length=64)
+    wallet: Literal["tryon", "look"] = "tryon"
+
+
+class AdminAdjustOut(BaseModel):
+    user_id: int
+    wallet: Literal["tryon", "look"]
+    balance: int

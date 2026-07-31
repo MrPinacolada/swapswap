@@ -59,10 +59,12 @@ async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> N
     body = r.json()
     assert body["status"] == "ok"
     assert set(body["checks"]) == {
-        "db", "valkey", "landing", "admin", "egress", "neuro", "tryon", "tg_bot",
+        "db", "valkey", "landing", "admin", "egress", "neuro", "tryon", "tg_bot", "payments",
     }
     # conftest держит провайдеров выключенными → AI-пробы неприменимы и НЕ роняют монитор.
     assert body["checks"]["neuro"] == "skip" and body["checks"]["tryon"] == "skip"
+    # Касса выключена по умолчанию → чек зависших платежей неприменим (аудит 2.2).
+    assert body["checks"]["payments"] == "skip"
 
 
 @pytest.mark.asyncio
@@ -424,3 +426,22 @@ async def test_failed_ai_probe_cached_briefly_not_five_minutes(
         assert ok_ttl > 30, ok_ttl  # здоровый результат по-прежнему держится долго
     finally:
         await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_health_deep_flags_stuck_payments(
+    api: httpx.AsyncClient, http_probes_ok: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Зависший платёж = деньги списаны, примерки нет. Монитор обязан позвать владельца до
+    того, как истечёт обещанный офертой час (аудит 2.2)."""
+    s = get_settings()
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+
+    async def stuck(_sm: object, older_than_min: int = 30) -> int:
+        return 3
+
+    monkeypatch.setattr(ops_service.billing_service, "stale_pending_count", stuck)
+    r = await api.get("/health/deep")
+    assert r.status_code == 503
+    assert r.json()["checks"]["payments"] == "stuck:3"

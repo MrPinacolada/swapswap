@@ -17,7 +17,13 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.security import create_admin_access_token, decode_access_payload
-from app.models.enums import DealStatus, FeedbackKind, FeedbackStatus, PostDisputeOutcome
+from app.models.enums import (
+    CreditWallet,
+    DealStatus,
+    FeedbackKind,
+    FeedbackStatus,
+    PostDisputeOutcome,
+)
 from app.models.user import User
 from app.schemas.admin import (
     AdminDealDetail,
@@ -29,6 +35,7 @@ from app.schemas.admin import (
     AdminUserReportItem,
     UserReportResolveIn,
 )
+from app.schemas.billing import AdminAdjustIn, AdminAdjustOut
 from app.schemas.deal import ChatMessageRead, DealRead
 from app.schemas.feedback import AdminFeedbackItem, FeedbackStatusIn
 from app.schemas.item import (
@@ -39,6 +46,7 @@ from app.schemas.item import (
 )
 from app.services import (
     admin_service,
+    billing_service,
     deal_service,
     feedback_service,
     moderation_service,
@@ -382,3 +390,31 @@ async def set_feedback_status(
     """Move a feedback row forward (NEW → SEEN → DONE). A non-forward move → 409 (forward-only)."""
     await feedback_service.set_status(sm, feedback_id=feedback_id, status=body.status)
     return Response(status_code=204)
+
+
+# ---- Коррекция баланса примерок (аудит 2.7) --------------------------------------------------
+
+
+@router.post("/billing/adjust", response_model=AdminAdjustOut)
+async def adjust_credits(
+    body: AdminAdjustIn, mod: ModeratorUser, sm: SessionmakerDep
+) -> AdminAdjustOut:
+    """Вернуть или снять примерки по обращению в поддержку.
+
+    Нужна, чтобы оферта была исполнима: п. 5.2 обещает восстановить единицу за дефектный
+    результат, п. 2.10 — за неоказанную услугу, а единственная кредитующая операция кроме
+    покупки (`revert_spend`) привязана к ключу, живущему только внутри HTTP-запроса. По
+    обращению через неделю восстанавливать было нечего.
+
+    Идемпотентность — по номеру обращения: повтор с тем же `ticket` баланс не двигает.
+    """
+    wallet = CreditWallet.LOOK if body.wallet == "look" else CreditWallet.TRYON
+    balance = await billing_service.admin_adjust(
+        sm,
+        _settings,
+        user_id=body.user_id,
+        amount=body.amount,
+        ticket=f"{mod.id}:{body.ticket}",
+        wallet=wallet,
+    )
+    return AdminAdjustOut(user_id=body.user_id, wallet=body.wallet, balance=balance)

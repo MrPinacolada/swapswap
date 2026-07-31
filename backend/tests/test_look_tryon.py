@@ -538,12 +538,14 @@ async def test_worker_first_step_failure(
     sm: async_sessionmaker, ws_events: list[dict[str, Any]]
 ) -> None:
     uid = await _seed_worker_user(sm)
+    # Луку нужен реальный ряд: маркер идемпотентности возврата квоты живёт на нём (аудит 2.9).
+    look_id = await _bare_look(sm, uid)
     await _set_used(sm, uid, 1)  # резерв эндпоинта
     storage = MemoryStorageProvider()
     storage.store["body.jpg"] = b"body"
     # ни одного garment-ключа → полный провал первого шага → резерв возвращён
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=7, body_key="body.jpg",
+        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
         plan=_plan_dicts("BOTTOM"), charge="quota",
     )
     assert ws_events[-1]["type"] == "look:tryon_failed"
@@ -655,3 +657,109 @@ async def test_tryon_paid_from_look_wallet_and_refund_on_failure(
         charge=charge,
     )
     assert await billing_service.get_balance(sm, s, uid, CreditWallet.LOOK) == 1
+
+
+# ---------- аудит 2.5 / 2.9: компенсация вне цикла шагов + идемпотентность возврата ----------
+
+
+@pytest.mark.asyncio
+async def test_worker_refunds_when_result_upload_fails(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Цепочка прошла целиком, но заливка результата упала: списание обязано вернуться.
+
+    Раньше `_refund` звался только в двух ветках (ноль шагов / частичный успех), а падение
+    здесь уносило оплаченный лук молча — и события клиенту тоже не было.
+    """
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body"
+    storage.store["garment-TOP"] = b"g"
+
+    async def boom(key: str, data: bytes, content_type: str) -> None:
+        raise RuntimeError("S3 down")
+
+    monkeypatch.setattr(storage, "put", boom)
+    # Задача завершается штатно: списание возвращено, клиент уведомлён — пробрасывать наружу
+    # нечего, ретрай ARQ всё равно не найдёт удалённое фото тела.
+    await look_tryon_worker.process_look_tryon(
+        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
+        plan=_plan_dicts("TOP"), charge="quota",
+    )
+
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.wardrobe_tryon_used == 0  # квота вернулась
+    assert ws_events[-1]["type"] == "look:tryon_failed"  # клиент не висит в спиннере
+
+
+@pytest.mark.asyncio
+async def test_worker_refunds_when_body_photo_missing(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """Фото тела не читается (ретрай задачи после delete-after-fetch) — списание возвращается."""
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)
+    storage = MemoryStorageProvider()  # body.jpg отсутствует
+
+    await look_tryon_worker.process_look_tryon(
+        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
+        plan=_plan_dicts("TOP"), charge="quota",
+    )
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.wardrobe_tryon_used == 0
+    assert ws_events[-1]["type"] == "look:tryon_failed"
+
+
+@pytest.mark.asyncio
+async def test_quota_refund_is_idempotent_across_retries(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """ARQ ретраит задачу (max_tries=2). Второй прогон не должен вернуть квоту ВТОРОЙ раз —
+    иначе юзер получает лишний бесплатный лук на каждом сбое (аудит 2.9)."""
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)
+    storage = MemoryStorageProvider()  # оба прогона падают на чтении фото тела
+
+    for _ in range(2):
+        await look_tryon_worker.process_look_tryon(
+            sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
+            plan=_plan_dicts("TOP"), charge="quota",
+        )
+
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.wardrobe_tryon_used == 0  # ровно один возврат, не −1
+
+
+@pytest.mark.asyncio
+async def test_step_event_failure_does_not_kill_paid_chain(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Моргнувший Valkey на прогресс-событии не повод терять оплаченную цепочку."""
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)
+
+    async def flaky_send(user_id: int, message: dict[str, Any]) -> None:
+        if message["type"] == "look:tryon_step":
+            raise RuntimeError("valkey blip")
+
+    monkeypatch.setattr(manager, "send_to_user", flaky_send)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body"
+    storage.store["garment-TOP"] = b"g"
+    await look_tryon_worker.process_look_tryon(
+        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
+        plan=_plan_dicts("TOP"), charge="quota",
+    )
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.wardrobe_tryon_used == 1  # списание осталось: лук получен
+        look = await s.get(Look, look_id)
+        assert look is not None and look.tryon_result_key is not None

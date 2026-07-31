@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.egress import foreign_client
 from app.core.errors import AppError
-from app.services import tg_bot_service
+from app.services import billing_service, tg_bot_service
 from app.services.moderation import CANARY_MODEL, anthropic_base
 
 _log = logging.getLogger(__name__)
@@ -281,6 +281,25 @@ def _all_ok(checks: dict[str, str]) -> bool:
     return all(v in ("ok", "skip") for v in checks.values())
 
 
+async def _payments_ok(sm: async_sessionmaker[AsyncSession], s: Settings) -> str:
+    """Зависшие платежи — тихая потеря денег, поэтому у неё есть монитор (аудит 2.2).
+
+    PENDING старше 30 минут означает, что вебхук не доехал И крон-сверка тоже не справилась
+    (она ходит каждые 5 минут). Оферта п. 2.5 обещает зачисление «не позднее 1 часа» — до этой
+    границы монитор успевает разбудить владельца.
+    """
+    if not (s.billing_enabled and s.yookassa_shop_id):
+        return "skip"  # касса выключена — платежей быть не может
+    try:
+        stuck = await billing_service.stale_pending_count(sm)
+    except Exception:  # noqa: BLE001 — БД уже проверяется своим чеком
+        return "fail"
+    if stuck:
+        _log.warning("health: зависших платежей (PENDING >30 мин): %s", stuck)
+        return f"stuck:{stuck}"
+    return "ok"
+
+
 async def deep_health(
     redis: Redis, sm: async_sessionmaker[AsyncSession], s: Settings
 ) -> tuple[bool, dict[str, str], dict[str, int]]:
@@ -298,12 +317,13 @@ async def deep_health(
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("health cache read failed", exc_info=True)
 
-    db_r, vk_r, land_r, adm_r, tg_r = await asyncio.gather(
+    db_r, vk_r, land_r, adm_r, tg_r, pay_r = await asyncio.gather(
         _db_ok(sm),
         _valkey_ok(redis),
         _http_ok(s.health_landing_url),
         _http_ok(s.health_admin_url),
         _tg_bot_ok(s),
+        _payments_ok(sm, s),
     )
     checks = {
         "db": "ok" if db_r else "fail",
@@ -311,6 +331,7 @@ async def deep_health(
         "landing": "ok" if land_r else "fail",
         "admin": "ok" if adm_r else "fail",
         "tg_bot": tg_r,
+        "payments": pay_r,
     }
     try:
         await redis.set(_CACHE_KEY, json.dumps({"checks": checks}), ex=_CACHE_TTL_SEC)

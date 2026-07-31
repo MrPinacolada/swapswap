@@ -18,6 +18,7 @@ from app.models.device_token import DeviceToken
 from app.models.enums import LIVE_DEAL_STATUSES, ItemStatus
 from app.models.item import Item
 from app.models.look import Look
+from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.services.storage import StorageProvider
 
@@ -95,6 +96,16 @@ async def delete_account(
             .where(Look.user_id == user_id)
             .values(tryon_result_key=None, tryon_failed_slot=None)
         )
+        # Одиночные примерки с 2026-07-31 тоже persist'ятся (аудит 2.4) — и точно так же несут
+        # лицо и фигуру юзера. Оферта п. 6.8 обещает удаление вместе с учётной записью.
+        tryon_keys += [
+            k
+            for k in await session.scalars(
+                select(TryOnResult.result_key).where(TryOnResult.user_id == user_id)
+            )
+            if k is not None
+        ]
+        await session.execute(delete(TryOnResult).where(TryOnResult.user_id == user_id))
     # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
     # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.
     if old_avatar and not old_avatar.startswith("http"):

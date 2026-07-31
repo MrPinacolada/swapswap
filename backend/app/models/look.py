@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, String, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -22,6 +22,13 @@ class Look(Base, IdCreatedMixin):
     # частичный (этот слот надеть не вышло). Перезаписывается каждым новым прогоном.
     tryon_result_key: Mapped[str | None] = mapped_column(String(255))
     tryon_failed_slot: Mapped[str | None] = mapped_column(String(16))
+    # Аудит 2.9: возврат списания за неудавшуюся примерку обязан быть идемпотентным. Возврат
+    # LOOK-кредита защищён ключом в журнале, а бесплатная квота — простой счётчик на юзере, и
+    # ретрай ARQ-задачи возвращал её ВТОРОЙ раз (лишний бесплатный лук). Флаг — durable-маркер
+    # «за эту примерку уже вернули», переживающий и ретрай, и рестарт воркера.
+    tryon_charge_refunded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

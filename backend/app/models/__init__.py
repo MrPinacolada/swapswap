@@ -38,6 +38,7 @@ from app.models.points_transaction import PointsTransaction
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
+from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_block import UserBlock
 from app.models.user_consent import UserConsent
@@ -76,6 +77,7 @@ __all__ = [
     "TelegramLink",
     "TelegramLinkState",
     "TgBonusChat",
+    "TryOnResult",
     "TryonCredit",
     "TryonCreditType",
     "User",

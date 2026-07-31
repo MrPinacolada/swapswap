@@ -246,6 +246,8 @@ async def test_webhook_trusts_api_not_body(
 async def test_webhook_amount_mismatch_refuses_credit(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Аудит 2.2: раньше отвечали 200 и платёж навсегда оставался PENDING — ЮKassa считала
+    уведомление доставленным и больше не ретраила. Теперь 503 = «доставь ещё раз»."""
     _enable_billing(monkeypatch)
     uid = await _user(sm, "+79995551008")
     p = await _pending_payment(sm, uid, rub=249)
@@ -258,7 +260,7 @@ async def test_webhook_amount_mismatch_refuses_credit(
         "/billing/webhook/whsec-test-0123456789",
         json={"object": {"id": p.yookassa_id}},
     )
-    assert r.status_code == 200
+    assert r.status_code == 503 and r.json()["error"] == "webhook_retry"
     assert await _ledger_sum(sm, uid) == 0
     async with sm() as s:
         fresh = await s.get(Payment, p.id)

@@ -14,6 +14,7 @@ from app.services.bg_removal import make_bg_removal_provider
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
 from app.services.storage import make_storage
+from app.workers.billing_reconcile import reconcile_payments
 from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.events_expiry import run_event_sweep
 from app.workers.feed_ranking import (
@@ -63,6 +64,9 @@ class WorkerSettings:
         cron(offer_handoff_cron, hour=3, minute=30),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
         cron(sweep_stuck_pending, minute={0, 30}),
+        # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —
+        # оферта п. 2.5 обещает зачисление «не позднее 1 часа», и это единственная страховка.
+        cron(reconcile_payments, minute=set(range(2, 60, 5))),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns

@@ -50,12 +50,17 @@ class CreditWallet(enum.StrEnum):
 
 
 class PaymentStatus(enum.StrEnum):
-    """D-55: PENDING → SUCCEEDED | CANCELED. Терминальные без обратных переходов; повторный
-    webhook по SUCCEEDED — no-op (идемпотентность зачисления)."""
+    """D-55: PENDING → SUCCEEDED | CANCELED, SUCCEEDED → REFUNDED (аудит 2.1, 2026-07-31).
+
+    Повторный webhook по SUCCEEDED — no-op (идемпотентность зачисления). REFUNDED ставится,
+    когда возвращена ВСЯ сумма: частичный возврат оставляет платёж SUCCEEDED и копится в
+    `Payment.refunded_rub`, поэтому второй возврат того же платежа не может увести в минус.
+    """
 
     PENDING = "PENDING"
     SUCCEEDED = "SUCCEEDED"
     CANCELED = "CANCELED"
+    REFUNDED = "REFUNDED"
 
 
 class TelegramLinkState(enum.StrEnum):

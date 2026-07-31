@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -68,6 +69,19 @@ class NoCredits(AppError):
 class YookassaUnavailable(AppError):
     def __init__(self) -> None:
         super().__init__("payment_provider_unavailable", "Платёжный сервис недоступен.", 502)
+
+
+class WebhookRetry(AppError):
+    """5xx в ответ ЮKassa = «доставь ещё раз» (аудит 2.2).
+
+    Раньше нерешённые случаи (платёж не найден, сумма не сошлась) отвечали 200: ЮKassa считала
+    уведомление доставленным и больше не ретраила, а платёж навсегда оставался PENDING —
+    деньги списаны, примерки не начислены. 200 допустим ТОЛЬКО когда решение окончательное.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("webhook_retry", "Уведомление принято не полностью.", 503)
+        self.reason = reason
 
 
 def wallet_of(product_key: str) -> CreditWallet:
@@ -141,6 +155,85 @@ async def _apply(
     )
     applied = inserted is not None
     return (balance + amount if applied else balance), applied
+
+
+_FREE_TYPES = frozenset(
+    {TryonCreditType.WELCOME_GRANT, TryonCreditType.BOT_BONUS, TryonCreditType.ADMIN_ADJUST}
+)
+
+
+def allocate_lots(rows: Sequence[tuple[TryonCreditType, int, str | None]]) -> dict[str, int]:
+    """Сколько единиц КАЖДОГО платежа осталось неиспользованными.
+
+    Зачем: оферта п. 4.2 считает возврат как «цена пакета × неиспользованные единицы ЭТОГО
+    пакета ÷ размер пакета», а п. 4.5 обещает, что бесплатные единицы тратятся первыми и в
+    возврат не входят. В журнале SPEND −1 пишется «в общую кучу» и не помнит, из какого
+    начисления списан, поэтому принадлежность восстанавливаем проигрыванием журнала.
+    Политика — approve PM 2026-07-31: бесплатные лоты первыми, дальше покупки FIFO.
+
+    Проигрывать нужно ПОСЛЕДОВАТЕЛЬНО, а не раскладывать итоговую сумму списаний: списание
+    может уйти только в лот, который на тот момент уже существовал. Иначе бонус, пришедший
+    ПОСЛЕ того как пакет был потрачен, задним числом «оплатил» те списания и раздул возврат.
+
+    rows — (type, amount, related_payment_id) в порядке created_at, id. Функция чистая:
+    вся политика возвратов тестируется без БД.
+    """
+    free: list[list[int]] = []  # [[остаток], ...] — бесплатные лоты в порядке появления
+    paid: list[tuple[str, list[int]]] = []  # (payment_id, [остаток]) — покупки, FIFO
+    # Куда ушла каждая списанная единица: SPEND_REVERT возвращает её в тот же лот (LIFO),
+    # иначе реверт мог бы «перекинуть» единицу из платного лота в бесплатный и наоборот.
+    consumed: list[list[int]] = []
+
+    def _take(units: int) -> None:
+        for _ in range(units):
+            lot = next((slot for slot in free if slot[0] > 0), None)
+            if lot is None:
+                lot = next((slot for _pid, slot in paid if slot[0] > 0), None)
+            if lot is None:
+                return  # списание сверх начислений — овердрафт-гейт такого не пропускает
+            lot[0] -= 1
+            consumed.append(lot)
+
+    def _give_back(units: int) -> None:
+        for _ in range(units):
+            if consumed:
+                consumed.pop()[0] += 1
+
+    for tx_type, amount, payment_id in rows:
+        if amount == 0:
+            continue
+        if amount > 0:
+            if tx_type == TryonCreditType.SPEND_REVERT:
+                _give_back(amount)
+            elif tx_type == TryonCreditType.PURCHASE and payment_id:
+                paid.append((payment_id, [amount]))
+            elif tx_type in _FREE_TYPES:
+                free.append([amount])
+            else:  # неизвестный положительный тип — считаем бесплатным, возврату не подлежит
+                free.append([amount])
+        elif tx_type == TryonCreditType.REFUND_CLAWBACK and payment_id:
+            # Возврат бьёт по СВОЕМУ платежу, а не по общей очереди.
+            lot = next((slot for pid, slot in paid if pid == payment_id), None)
+            if lot is not None:
+                lot[0] = max(0, lot[0] + amount)
+        else:  # SPEND, ADMIN_ADJUST со знаком минус, прочие списания
+            _take(-amount)
+
+    return {payment_id: slot[0] for payment_id, slot in paid}
+
+
+async def unspent_by_payment(
+    session: AsyncSession, user_id: int, wallet: CreditWallet
+) -> dict[str, int]:
+    """Остатки по платежам из журнала (вызывать под _lock, если результат влияет на запись)."""
+    rows = (
+        await session.execute(
+            select(TC.type, TC.amount, TC.related_payment_id)
+            .where(TC.user_id == user_id, TC.wallet == wallet)
+            .order_by(TC.created_at, TC.id)
+        )
+    ).all()
+    return allocate_lots([(r[0], r[1], r[2]) for r in rows])
 
 
 async def get_balance(
@@ -381,12 +474,149 @@ async def _yk_fetch_payment(s: Settings, yk_id: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _amount_rub(data: dict[str, Any]) -> int | None:
+async def _yk_fetch_refund(s: Settings, refund_id: str) -> dict[str, Any]:
+    """Перечитать ВОЗВРАТ из API ЮKassa. Отдельный эндпоинт: id возврата в /payments/{id} даёт
+    404, и вебхук уходил в бесконечный ретрай (аудит 2.1)."""
     try:
-        value = Decimal(str((data.get("amount") or {}).get("value")))
+        async with httpx.AsyncClient(timeout=_YK_TIMEOUT) as client:
+            resp = await client.get(f"{s.yookassa_api_url}/refunds/{refund_id}", auth=_yk_auth(s))
+    except httpx.HTTPError as exc:
+        raise YookassaUnavailable() from exc
+    if resp.status_code != 200:
+        _log.warning("billing: yookassa refund fetch %s → http %s", refund_id, resp.status_code)
+        raise YookassaUnavailable()
+    data = resp.json()
+    return data if isinstance(data, dict) else {}
+
+
+def _amount_rub(data: dict[str, Any]) -> int | None:
+    """Целые рубли из объекта ЮKassa. Валюта сверяется явно: считать 890 USD за 890 ₽ — не то,
+    на чём стоит экономить проверку (аудит 2.11)."""
+    amount = data.get("amount") or {}
+    if amount.get("currency") not in (None, "RUB"):
+        return None
+    try:
+        value = Decimal(str(amount.get("value")))
     except (InvalidOperation, TypeError):
         return None
     return int(value) if value == value.to_integral_value() else None
+
+
+async def _settle_payment(
+    session: AsyncSession, s: Settings, payment: Payment, data: dict[str, Any]
+) -> tuple[int, int, str] | None:
+    """Довести платёж до конца по данным из API ЮKassa. Вызывать в ОТКРЫТОЙ транзакции.
+
+    Общий код вебхука и сверки-крона: единственная точка зачисления не должна существовать в
+    двух экземплярах, которые разъедутся.
+    """
+    status = data.get("status")
+    if status == "canceled":
+        if payment.status == PaymentStatus.PENDING:
+            payment.status = PaymentStatus.CANCELED
+        return None
+    if status != "succeeded":
+        return None  # waiting_for_capture/pending — не наш случай (capture: true)
+    if payment.status in (PaymentStatus.SUCCEEDED, PaymentStatus.REFUNDED):
+        return None  # идемпотентный no-op
+    api_rub = _amount_rub(data)
+    if api_rub != payment.amount_rub:
+        _log.error(
+            "billing: amount mismatch payment=%s api=%s snapshot=%s",
+            payment.id, api_rub, payment.amount_rub,
+        )
+        # Не зачисляем и просим доставить ещё раз: молчаливое 200 хоронило платёж в PENDING.
+        raise WebhookRetry(f"amount mismatch payment={payment.id}")
+    payment.status = PaymentStatus.SUCCEEDED
+    wallet = wallet_of(payment.product_key)
+    await _lock(session, payment.user_id)
+    await _ensure_welcome(session, s, payment.user_id)
+    _, applied = await _apply(
+        session,
+        user_id=payment.user_id,
+        wallet=wallet,
+        tx_type=TryonCreditType.PURCHASE,
+        amount=payment.credits,
+        idempotency_key=f"purchase:{payment.id}",
+        related_payment_id=payment.id,
+    )
+    if applied:
+        analytics.emit(
+            session,
+            "tryon_purchase_completed",
+            props={"channel": payment.channel, "product_key": payment.product_key},
+        )
+        return payment.user_id, payment.credits, payment.product_key
+    return None
+
+
+async def _process_refund(
+    sm: async_sessionmaker[AsyncSession], s: Settings, refund_id: str
+) -> None:
+    """Возврат денег снимает соответствующие примерки с баланса (аудит 2.1).
+
+    До этого возврат в кабинете ЮKassa оставлял пользователю весь пакет: тип REFUND_CLAWBACK
+    был объявлен и не писался ни одной строкой. Снимаем пропорцию возвращённой суммы, но не
+    больше НЕИСПОЛЬЗОВАННОГО остатка этого платежа (approve PM 2026-07-31, вариант А): полный
+    возврат по уже потраченному пакету — ошибка оператора, и платит за неё владелец, а не
+    пользователь отрицательным балансом и блокировкой.
+    """
+    data = await _yk_fetch_refund(s, refund_id)
+    if data.get("status") != "succeeded":
+        return
+    payment_yk_id = data.get("payment_id")
+    if not isinstance(payment_yk_id, str) or not payment_yk_id:
+        _log.error("billing: refund %s without payment_id", refund_id)
+        return
+    rub = _amount_rub(data)
+    if rub is None:
+        _log.error("billing: refund %s with unusable amount %s", refund_id, data.get("amount"))
+        raise WebhookRetry(f"refund amount unusable {refund_id}")
+
+    async with sm() as session, session.begin():
+        payment = await session.scalar(
+            select(Payment).where(Payment.yookassa_id == payment_yk_id)
+        )
+        if payment is None:
+            _log.error("billing: refund %s for unknown payment %s", refund_id, payment_yk_id)
+            raise WebhookRetry(f"refund for unknown payment {payment_yk_id}")
+
+        wallet = wallet_of(payment.product_key)
+        await _lock(session, payment.user_id)
+        # Пропорция округляется ВНИЗ: снять лишнюю единицу хуже, чем оставить (оферта считает
+        # деньги в пользу пользователя, единицы — тем же принципом).
+        share = (payment.credits * rub) // payment.amount_rub if payment.amount_rub else 0
+        unspent = (await unspent_by_payment(session, payment.user_id, wallet)).get(payment.id, 0)
+        balance = await _balance(session, payment.user_id, wallet)
+        clawback = max(0, min(share, unspent, balance))
+        if clawback < share:
+            _log.warning(
+                "billing: refund %s снимает %s из %s (потрачено раньше возврата) payment=%s",
+                refund_id, clawback, share, payment.id,
+            )
+        _, applied = await _apply(
+            session,
+            user_id=payment.user_id,
+            wallet=wallet,
+            tx_type=TryonCreditType.REFUND_CLAWBACK,
+            amount=-clawback,  # 0 — тоже пишем: строка = отметка «этот возврат обработан»
+            idempotency_key=f"refund:{refund_id}",
+            related_payment_id=payment.id,
+        )
+        if not applied:
+            return  # повторная доставка того же возврата
+        payment.refunded_rub += rub
+        payment.refunded_credits += clawback
+        if payment.refunded_rub >= payment.amount_rub:
+            payment.status = PaymentStatus.REFUNDED
+        analytics.emit(
+            session,
+            "tryon_purchase_refunded",
+            props={"product_key": payment.product_key, "credits": clawback},
+        )
+        _log.info(
+            "billing: refund %s payment=%s %s ₽ → −%s ед.", refund_id, payment.id, rub, clawback
+        )
 
 
 async def process_webhook(
@@ -397,59 +627,142 @@ async def process_webhook(
 
     Транзиентный сбой API ЮKassa → YookassaUnavailable (502) → ЮKassa ретраит вебхук сама.
     """
-    yk_id = ((body.get("object") or {}).get("id")) if isinstance(body, dict) else None
-    if not isinstance(yk_id, str) or not yk_id:
+    obj_id = ((body.get("object") or {}).get("id")) if isinstance(body, dict) else None
+    if not isinstance(obj_id, str) or not obj_id:
         return None
-    data = await _yk_fetch_payment(s, yk_id)
-    status = data.get("status")
-    if status not in ("succeeded", "canceled"):
-        return None  # waiting_for_capture/pending — не наш случай (capture: true)
+    event = body.get("event")
+    if isinstance(event, str):
+        if event.startswith("refund."):
+            await _process_refund(sm, s, obj_id)
+            return None
+        if not event.startswith("payment."):
+            # payout.*, deal.* и прочее — не наши. Молча 200 и БЕЗ похода в API: иначе один
+            # чужой тип события заставляет ЮKassa сутки ретраить наш же 502.
+            _log.info("billing: ignoring webhook event %s", event)
+            return None
+    data = await _yk_fetch_payment(s, obj_id)
 
     async with sm() as session, session.begin():
-        payment = await session.scalar(select(Payment).where(Payment.yookassa_id == yk_id))
+        payment = await session.scalar(select(Payment).where(Payment.yookassa_id == obj_id))
         if payment is None:
             # Fallback по metadata (платёж создался в ЮKassa, но наш UPDATE yookassa_id не успел).
             meta_id = (data.get("metadata") or {}).get("payment_id")
             if isinstance(meta_id, str):
                 payment = await session.get(Payment, meta_id)
             if payment is None:
-                _log.warning("billing: webhook for unknown payment %s", yk_id)
-                return None
-            payment.yookassa_id = yk_id
+                if data.get("status") not in ("succeeded", "canceled"):
+                    return None  # промежуточный статус чужого/недосозданного платежа — не наш
+                _log.error("billing: webhook for unknown payment %s", obj_id)
+                # Гонка «вебхук обогнал наш UPDATE yookassa_id» реальна, поэтому просим повтор,
+                # а не хороним платёж (крон-сверка добьёт, если повторы не помогут).
+                raise WebhookRetry(f"unknown payment {obj_id}")
+            payment.yookassa_id = obj_id
+        return await _settle_payment(session, s, payment, data)
 
-        if status == "canceled":
-            if payment.status == PaymentStatus.PENDING:
-                payment.status = PaymentStatus.CANCELED
-            return None
 
-        if payment.status == PaymentStatus.SUCCEEDED:
-            return None  # идемпотентный no-op
-        api_rub = _amount_rub(data)
-        if api_rub != payment.amount_rub:
-            # Сумма из API не сошлась со снапшотом — не зачисляем, платёж остаётся PENDING.
-            _log.error(
-                "billing: amount mismatch payment=%s api=%s snapshot=%s",
-                payment.id, api_rub, payment.amount_rub,
+async def reconcile_pending_payments(
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    *,
+    settle_after_sec: int = 120,
+    max_age_days: int = 3,
+    limit: int = 50,
+) -> list[tuple[int, int, str]]:
+    """Добрать платежи, по которым вебхук не доехал (аудит 2.2).
+
+    Вебхук был ЕДИНСТВЕННОЙ точкой зачисления: ротация секрета без обновления URL в кабинете,
+    лежащий бэкенд или недоступный api.yookassa.ru дольше окна ретраев — и деньги списаны, а
+    примерки нет, навсегда и молча. Зачисление идемпотентно по purchase:{payment_id}, поэтому
+    крон и вебхук друг другу не мешают.
+
+    Возвращает зачисленные (user_id, credits, product_key) — вызывающий шлёт WS и бота.
+    """
+    now = datetime.now(UTC)
+    async with sm() as session:
+        stale = (
+            await session.scalars(
+                select(Payment)
+                .where(
+                    Payment.status == PaymentStatus.PENDING,
+                    Payment.yookassa_id.is_not(None),
+                    Payment.created_at < now - timedelta(seconds=settle_after_sec),
+                    Payment.created_at > now - timedelta(days=max_age_days),
+                )
+                .order_by(Payment.created_at)
+                .limit(limit)
             )
-            return None
-        payment.status = PaymentStatus.SUCCEEDED
-        wallet = wallet_of(payment.product_key)
-        await _lock(session, payment.user_id)
-        await _ensure_welcome(session, s, payment.user_id)
-        _, applied = await _apply(
+        ).all()
+        pending_ids = [(p.id, p.yookassa_id or "") for p in stale]
+
+    credited: list[tuple[int, int, str]] = []
+    for payment_id, yk_id in pending_ids:
+        try:
+            data = await _yk_fetch_payment(s, yk_id)
+        except AppError:
+            continue  # ЮKassa недоступна — следующий прогон крона попробует снова
+        try:
+            async with sm() as session, session.begin():
+                payment = await session.get(Payment, payment_id)
+                if payment is None:
+                    continue
+                result = await _settle_payment(session, s, payment, data)
+        except WebhookRetry:
+            continue  # рассинхрон суммы уже залогирован как error — чинится руками
+        if result is not None:
+            _log.warning("billing: платёж %s дозачислен сверкой (вебхук не доехал)", payment_id)
+            credited.append(result)
+    return credited
+
+
+async def stale_pending_count(
+    sm: async_sessionmaker[AsyncSession], older_than_min: int = 30
+) -> int:
+    """Сколько платежей висит в PENDING дольше нормы — метрика для /health/deep."""
+    cutoff = datetime.now(UTC) - timedelta(minutes=older_than_min)
+    async with sm() as session:
+        return int(
+            await session.scalar(
+                select(func.count())
+                .select_from(Payment)
+                .where(
+                    Payment.status == PaymentStatus.PENDING,
+                    Payment.yookassa_id.is_not(None),
+                    Payment.created_at < cutoff,
+                    Payment.created_at > cutoff - timedelta(days=3),
+                )
+            )
+            or 0
+        )
+
+
+async def admin_adjust(
+    sm: async_sessionmaker[AsyncSession],
+    s: Settings,
+    *,
+    user_id: int,
+    amount: int,
+    ticket: str,
+    wallet: CreditWallet = CreditWallet.TRYON,
+) -> int:
+    """Ручная коррекция баланса модератором (аудит 2.7). Возвращает баланс после.
+
+    Без неё оферта п. 5.2 («изображение с дефектом → единица восстанавливается») и п. 2.10
+    неисполнимы: единственная кредитующая операция кроме покупки — revert_spend, а он привязан
+    к request_key, который живёт только внутри HTTP-запроса и нигде не сохраняется.
+    Идемпотентность — по номеру обращения: повтор с тем же ticket ничего не меняет.
+    """
+    async with sm() as session, session.begin():
+        await _lock(session, user_id)
+        if wallet == CreditWallet.TRYON:
+            await _ensure_welcome(session, s, user_id)
+        balance, applied = await _apply(
             session,
-            user_id=payment.user_id,
+            user_id=user_id,
             wallet=wallet,
-            tx_type=TryonCreditType.PURCHASE,
-            amount=payment.credits,
-            idempotency_key=f"purchase:{payment.id}",
-            related_payment_id=payment.id,
+            tx_type=TryonCreditType.ADMIN_ADJUST,
+            amount=amount,
+            idempotency_key=f"adjust:{ticket}",
         )
         if applied:
-            analytics.emit(
-                session,
-                "tryon_purchase_completed",
-                props={"channel": payment.channel, "product_key": payment.product_key},
-            )
-            return payment.user_id, payment.credits, payment.product_key
-        return None
+            _log.info("billing: ADMIN_ADJUST user=%s %+d ticket=%s", user_id, amount, ticket)
+        return balance
