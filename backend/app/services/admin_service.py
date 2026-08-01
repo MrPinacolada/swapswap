@@ -6,8 +6,9 @@ SEE the queue of disputes and read the chat before deciding giver-vs-receiver.""
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Select, select
@@ -20,6 +21,8 @@ from app.models.deal import Deal
 from app.models.enums import DealStatus
 from app.models.item import Item
 from app.models.user import User
+from app.models.user_report import UserReport
+from app.services.storage import StorageProvider
 
 
 @dataclass(frozen=True)
@@ -107,10 +110,29 @@ async def list_deals(
     return [_row(deal, title, photos, gname, rname) for deal, title, photos, gname, rname in rows]
 
 
+def _photo_access_trigger(deal: Deal, has_report: bool) -> str | None:
+    """D-80: основание, по которому модератору показываются ФОТО из переписки, или None.
+
+    Текст транскрипта модератор видит всегда (D-21, это уже в проде). Фото — строже: доступ к
+    приватным изображениям двух людей без повода не пройдёт проверку минимизации (ст. 5 ч. 5) и
+    станет самым тяжёлым фактом в любом разбирательстве. Поводов ровно три, и каждый означает,
+    что кто-то попросил разобраться: открытый спор, открытый пост-спор (D-59), жалоба по этой
+    сделке. Возвращаем ИМЯ повода, а не булев флаг — оно уходит в журнал доступа.
+    """
+    if deal.status == DealStatus.DISPUTED:
+        return "dispute"
+    if deal.post_dispute_opened_at is not None and deal.post_dispute_resolved_at is None:
+        return "post_dispute"
+    if has_report:
+        return "report"
+    return None
+
+
 async def get_deal_detail(
     sm: async_sessionmaker[AsyncSession], *, deal_id: int
-) -> tuple[AdminDealRow, list[ChatMessage]]:
-    """One deal + its full chat transcript (oldest-first, evidence order). 404 if unknown."""
+) -> tuple[AdminDealRow, list[ChatMessage], str | None]:
+    """One deal + its full chat transcript (oldest-first, evidence order) + фото-триггер (D-80).
+    404 if unknown."""
     async with sm() as session:
         row = (await session.execute(_base_select().where(Deal.id == deal_id))).first()
         if row is None:
@@ -125,4 +147,45 @@ async def get_deal_detail(
                 )
             ).all()
         )
-    return _row(deal, title, photos, gname, rname), messages
+        has_report = bool(
+            await session.scalar(
+                select(UserReport.id).where(UserReport.source_deal_id == deal_id).limit(1)
+            )
+        )
+    return _row(deal, title, photos, gname, rname), messages, _photo_access_trigger(
+        deal, has_report
+    )
+
+
+async def remove_message_photo(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    *,
+    message_id: int,
+    moderator_id: int,
+) -> str | None:
+    """Модераторское удаление ФОТО из сообщения (D-80). Возвращает удалённый ключ или None.
+
+    Строка сообщения, подпись и метаданные остаются: иммутабельность транскрипта — это про
+    сообщение, а не про бинарник (D-25/D-21). Без этого пути неисполнимы ни ст. 21 152-ФЗ, ни
+    требование изображённого по ст. 152.1, ни обязанность прекратить оборот запрещёнки — то
+    есть «удалить нельзя никому и никогда» превращается из достоинства в дефект.
+
+    Идемпотентно: повторный вызов на уже удалённом фото — не ошибка. Порядок «сначала строка,
+    потом объект» тот же, что в ретеншне: осиротевший объект подберёт свип, а строка с ключом
+    на несуществующий объект даёт модератору 404 вместо улики и снаружи неотличима от нормы.
+    """
+    async with sm() as session:
+        msg = await session.get(ChatMessage, message_id)
+        if msg is None:
+            raise AppError("not_found", "Сообщение не найдено.", 404)
+        key = msg.image_key
+        if key is None:
+            return None
+        msg.image_key = None
+        msg.image_removed_at = datetime.now(UTC)
+        msg.image_removed_by = moderator_id
+        await session.commit()
+    with suppress(Exception):
+        await storage.delete(key)
+    return key

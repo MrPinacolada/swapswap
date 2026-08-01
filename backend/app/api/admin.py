@@ -13,6 +13,7 @@ from typing import Annotated
 import jwt
 from fastapi import APIRouter, Header, Query, Request, Response
 
+from app.api.deals import build_chat_message_read
 from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep, StorageDep, admin_revoked_key
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -38,7 +39,7 @@ from app.schemas.admin import (
     UserReportResolveIn,
 )
 from app.schemas.billing import AdminAdjustIn, AdminAdjustOut
-from app.schemas.deal import ChatMessageRead, DealRead
+from app.schemas.deal import DealRead
 from app.schemas.feedback import AdminFeedbackItem, FeedbackStatusIn
 from app.schemas.item import (
     ItemModerationActionResult,
@@ -288,16 +289,59 @@ async def list_deals(
 
 @router.get("/deals/{deal_id}", response_model=AdminDealDetail)
 async def get_deal(
-    deal_id: int, _mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+    deal_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
 ) -> AdminDealDetail:
     """One deal + the full chat transcript, so the moderator resolves on evidence (D-21) before
-    POST /admin/deals/{id}/resolve."""
-    row, messages = await admin_service.get_deal_detail(sm, deal_id=deal_id)
+    POST /admin/deals/{id}/resolve.
+
+    D-80: текст транскрипта отдаётся всегда, ФОТО — только при поводе (спор / открытый
+    пост-спор / жалоба по этой сделке). Без повода кадры приходят в состоянии `hidden` и
+    presigned-ссылка не выписывается вовсе: «не показали» и «не выдали ссылку» — разные вещи,
+    и защищает только вторая.
+    """
+    row, messages, trigger = await admin_service.get_deal_detail(sm, deal_id=deal_id)
+    photos = sum(1 for m in messages if m.image_key is not None)
+    if photos:
+        # Журнал доступа к приватным изображениям (ст. 19 ч. 2 + ПП-1119): кто, когда, что, по
+        # какому поводу. Полноценная таблица аудита на альфе избыточна — модератор один, — но
+        # «кто и когда смотрел переписку двух людей» должно восстанавливаться.
+        #
+        # ⚠️ Вход в CRM по общему паролю (D-50), поэтому в журнале окажется учётка, а не
+        # человек. Пока модератор ровно один (владелец) это приемлемо; при втором нужны
+        # индивидуальные учётки, иначе персонификация доступа фиктивна.
+        _log.info(
+            "admin: deal %s transcript read by moderator %s (photos=%d, trigger=%s)",
+            deal_id, mod.id, photos, trigger or "none",
+        )
     base = _deal_item(row, storage)
     return AdminDealDetail(
         **base.model_dump(),
-        messages=[ChatMessageRead.model_validate(m) for m in messages],
+        photo_access_trigger=trigger,
+        messages=[
+            build_chat_message_read(m, storage=storage, photo_visible=trigger is not None)
+            for m in messages
+        ],
     )
+
+
+@router.delete("/chat-messages/{message_id}/photo", status_code=204, response_class=Response)
+async def remove_chat_photo(
+    message_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+) -> Response:
+    """Удалить ФОТО из сообщения чата, оставив само сообщение (D-80).
+
+    Единственный путь физически убрать изображение. Пользователю такой кнопки нет: она позволила
+    бы отправителю стереть улику раньше, чем получатель успеет пожаловаться. Идемпотентно —
+    повтор на уже удалённом фото тоже 204.
+    """
+    key = await admin_service.remove_message_photo(
+        sm, storage, message_id=message_id, moderator_id=mod.id
+    )
+    _log.info(
+        "admin: chat photo removed by moderator %s (message=%s, had_object=%s)",
+        mod.id, message_id, key is not None,
+    )
+    return Response(status_code=204)
 
 
 # ---- User reports (D-63, Play UGC): CRM queue + verdicts -------------------------------------
@@ -339,6 +383,8 @@ async def list_user_reports(
             reporter_count=r.reporter_count,
             resolved_at=r.resolved_at,
             resolution=r.resolution,
+            source_deal_id=r.source_deal_id,
+            source_message_id=r.source_message_id,
         )
         for r in rows
     ]

@@ -24,17 +24,30 @@ const REASONS: { key: UserReportReason; label: string }[] = [
   { key: 'OTHER', label: 'Другое' },
 ];
 
+/** D-80: из чата жалуются на КАДР, а не на человека вообще — добавляем причину первой строкой.
+ *  На публичном профиле её нет: там она была бы бессмысленна, а модератору важно различать
+ *  «неприемлемое фото в переписке» и «неприемлемый профиль» (жалоба с картинкой идёт вперёд
+ *  очереди). Причина НЕ предвыбирается: предвыбор — это подсказка ответа, он портит и данные
+ *  очереди, и ощущение («приложение решило за меня, что это домогательство»). */
+const CHAT_REASON: { key: UserReportReason; label: string } = {
+  key: 'INAPPROPRIATE_CONTENT',
+  label: 'Неприемлемое фото или сообщение',
+};
+
 const NOTE_MAX = 280;
 
 interface Props {
   busy: boolean;
+  /** Открыта из чата сделки — список причин получает «неприемлемое фото или сообщение». */
+  chatContext?: boolean;
   onSubmit: (reason: UserReportReason, note?: string) => void;
 }
 
 export const ReportUserSheet = forwardRef<BottomSheetModal, Props>(function ReportUserSheet(
-  { busy, onSubmit },
+  { busy, chatContext = false, onSubmit },
   ref,
 ) {
+  const reasons = chatContext ? [CHAT_REASON, ...REASONS] : REASONS;
   const insets = useSafeAreaInsets();
   const [reason, setReason] = useState<UserReportReason | null>(null);
   const [note, setNote] = useState('');
@@ -65,7 +78,7 @@ export const ReportUserSheet = forwardRef<BottomSheetModal, Props>(function Repo
       <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.lg }]}>
         <Text style={styles.title}>Пожаловаться</Text>
         <Text style={styles.body}>Жалобу рассмотрит модератор. Что случилось?</Text>
-        {REASONS.map((r) => (
+        {reasons.map((r) => (
           <Pressable
             key={r.key}
             style={[styles.option, reason === r.key && styles.optionActive]}

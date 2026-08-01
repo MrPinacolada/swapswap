@@ -145,9 +145,11 @@ async def test_chat_purge_window_and_idempotent(sm: async_sessionmaker[AsyncSess
         s.add(old)
         await s.flush()
         s.add(ChatMessage(deal_id=old.id, sender_id=g, text="привет"))
-    n = await retention.purge_chats(sm, days=90, batch=100)
+    storage = MemoryStorageProvider()
+    n = await retention.purge_chats(sm, storage, days=90, hard_max_days=365, batch=100)
     assert n == 1
-    assert await retention.purge_chats(sm, days=90, batch=100) == 0  # idempotent (no messages left)
+    # idempotent (no messages left)
+    assert await retention.purge_chats(sm, storage, days=90, hard_max_days=365, batch=100) == 0
 
 
 # ───────────────────────────── phone pseudonymization (D-32) ─────────────────────────────
@@ -312,7 +314,9 @@ async def test_chat_purge_admin_giver_dispute(sm: async_sessionmaker[AsyncSessio
         deal.disputed_at = now - timedelta(days=91)  # disputed + resolved long ago
         assert deal.receiver_confirmed_at is None and deal.cancelled_at is None  # the H3 shape
         s.add(ChatMessage(deal_id=deal.id, sender_id=g, text="спор о передаче"))
-    n = await retention.purge_chats(sm, days=90, batch=100)
+    n = await retention.purge_chats(
+        sm, MemoryStorageProvider(), days=90, hard_max_days=365, batch=100
+    )
     assert n == 1  # purged via the disputed_at fallback anchor (was 0 before the fix)
 
 

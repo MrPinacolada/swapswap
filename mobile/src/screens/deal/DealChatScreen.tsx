@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
@@ -18,7 +19,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import { getChat, sendChat } from '../../api/chat';
+import { getChat, sendChat, sendChatPhoto } from '../../api/chat';
+import { reportUser } from '../../api/users';
+import type { UserReportReason } from '../../api/users';
+import type { PhotoFile } from '../../api/items';
 import {
   cancelDeal,
   disputeDeal,
@@ -28,6 +32,10 @@ import {
   receiverConfirm,
 } from '../../api/deals';
 import { ChatBubble } from '../../components/deals/ChatBubble';
+import { ChatPhotoActionsSheet } from '../../components/deals/ChatPhotoActionsSheet';
+import { ChatPhotoSourceSheet } from '../../components/deals/ChatPhotoSourceSheet';
+import { ChatPhotoViewer } from '../../components/deals/ChatPhotoViewer';
+import { ReportUserSheet } from '../../components/profile/ReportUserSheet';
 import { DealActionBar } from '../../components/deals/DealActionBar';
 import { PartnerSheet } from '../../components/deals/PartnerSheet';
 import { PostDisputeSheet } from '../../components/deals/PostDisputeSheet';
@@ -35,9 +43,18 @@ import type { PartnerSheetHandle } from '../../components/deals/PartnerSheet';
 import { ConditionConfirmSheet } from '../../components/deals/ConditionConfirmSheet';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { Img } from '../../components/ui/Img';
+import {
+  loadHidden,
+  loadRevealedAt,
+  newClientMessageId,
+  resetRevealed,
+  saveHidden,
+  saveRevealedAt,
+} from '../../lib/chatPhotoState';
 import { cancelCopy, dealRole, dealStatusLabel, isChatWritable, statusChip } from '../../lib/deal';
 import { trustLine } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
+import { pickChatPhotos } from '../../lib/pickChatPhoto';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { usePoints } from '../../store/points';
@@ -52,6 +69,24 @@ type Nav = NativeStackNavigationProp<RootStackParamList, 'DealChat'>;
 function mergeNewest(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
   if (list.some((m) => m.id === msg.id)) return list;
   return [msg, ...list];
+}
+
+/** Оптимистичный пузырь фото (D-80). Отрицательный id — гарантированно свободный (серверные
+ *  всегда положительные), по нему же строка заменяется на серверную после ответа. Без него экран
+ *  замирает на секунды аплоада, и человек жмёт отправку второй раз. */
+function optimisticPhoto(uri: string, tempId: number): ChatMessage {
+  return {
+    id: tempId,
+    sender_id: -1, // не системное; настоящий sender подставится вместе с серверной строкой
+    text: null,
+    created_at: new Date().toISOString(),
+    image_status: 'ready',
+    image_url: null,
+    image_w: null,
+    image_h: null,
+    image_blurhash: null,
+    pending: { uri, failed: false },
+  };
 }
 
 export function DealChatScreen() {
@@ -95,7 +130,25 @@ export function DealChatScreen() {
   const [inputHeight, setInputHeight] = useState(44);
   const [sending, setSending] = useState(false);
   const [busy, setBusy] = useState(false);
+  // D-80. `revealedAt` — когда впервые раскрыли кадр в этой сделке: всё, что пришло ПОЗЖЕ,
+  // показывается сразу, а история остаётся свёрнутой по одному. `revealedIds` — раскрытые
+  // вручную. `hidden` — убранные с глаз. Остальное — что сейчас открыто поверх экрана.
+  const [revealedAt, setRevealedAt] = useState<string | null>(null);
+  const [revealedIds, setRevealedIds] = useState<Set<number>>(new Set());
+  const [hidden, setHidden] = useState<Set<number>>(new Set());
+  const [viewer, setViewer] = useState<ChatMessage | null>(null);
+  const [actionsFor, setActionsFor] = useState<ChatMessage | null>(null);
+  const [reportFor, setReportFor] = useState<ChatMessage | null>(null);
+  const [reporting, setReporting] = useState(false);
+  // Файлы отправляемых кадров: ключ — временный id пузыря. Нужны для повтора после ошибки, и
+  // client_message_id живёт здесь же — он обязан пережить ретрай, иначе сервер не распознает
+  // повтор и создаст второе сообщение.
+  const outbox = useRef(new Map<number, { file: PhotoFile; clientId: string }>());
+  const tempId = useRef(-1);
   const loadingMore = useRef(false);
+  const photoSourceRef = useRef<BottomSheetModal>(null);
+  const photoActionsRef = useRef<BottomSheetModal>(null);
+  const reportRef = useRef<BottomSheetModal>(null);
   const disputeRef = useRef<BottomSheetModal>(null);
   const cancelRef = useRef<BottomSheetModal>(null);
   const conditionRef = useRef<BottomSheetModal>(null); // D-54: «Вещь как на фото?»
@@ -115,6 +168,17 @@ export function DealChatScreen() {
     getDealPartner(deal.id)
       .then((p) => alive && setPartner(p))
       .catch(() => alive && setPartner(null));
+    return () => {
+      alive = false;
+    };
+  }, [deal.id]);
+
+  // D-80: локальное состояние показа кадров. Пока не загрузилось — считаем «не раскрывала»,
+  // то есть деградируем в сторону защиты, а не наоборот.
+  useEffect(() => {
+    let alive = true;
+    void loadRevealedAt(deal.id).then((v) => alive && setRevealedAt(v));
+    void loadHidden(deal.id).then((v) => alive && setHidden(v));
     return () => {
       alive = false;
     };
@@ -174,6 +238,118 @@ export function DealChatScreen() {
       })
       .finally(() => setSending(false));
   }, [deal.id, text, sending, showToast]);
+
+  /** Отправить один кадр. Общий путь для первой попытки и для ретрая — поэтому client_message_id
+   *  берётся из outbox, а не генерируется здесь: повтор обязан прийти с тем же идентификатором. */
+  const uploadPhoto = useCallback(
+    (localId: number) => {
+      const entry = outbox.current.get(localId);
+      if (!entry) return;
+      setMessages((cur) =>
+        (cur ?? []).map((m) =>
+          m.id === localId && m.pending ? { ...m, pending: { ...m.pending, failed: false } } : m,
+        ),
+      );
+      sendChatPhoto(deal.id, entry.file, entry.clientId)
+        .then((saved) => {
+          outbox.current.delete(localId);
+          // Заменяем временный пузырь серверной строкой на его месте — порядок в ленте не
+          // прыгает. Если WS-эхо уже добавило ту же строку, второй копии не появится.
+          setMessages((cur) => {
+            const list = (cur ?? []).filter((m) => m.id !== localId);
+            return list.some((m) => m.id === saved.id) ? list : [saved, ...list];
+          });
+        })
+        .catch(() => {
+          setMessages((cur) =>
+            (cur ?? []).map((m) =>
+              m.id === localId && m.pending ? { ...m, pending: { ...m.pending, failed: true } } : m,
+            ),
+          );
+        });
+    },
+    [deal.id],
+  );
+
+  const onPickPhotos = useCallback(
+    (source: 'gallery' | 'camera') => {
+      photoSourceRef.current?.dismiss();
+      void pickChatPhotos(source)
+        .then(({ photos, skippedBig }) => {
+          if (skippedBig) showToast('Фото слишком большое. Нужно до 8 МБ.');
+          for (const file of photos) {
+            const localId = tempId.current--;
+            outbox.current.set(localId, { file, clientId: newClientMessageId() });
+            setMessages((cur) => [optimisticPhoto(file.uri, localId), ...(cur ?? [])]);
+            uploadPhoto(localId);
+          }
+        })
+        .catch(() => showToast('Не получилось открыть фото.'));
+    },
+    [showToast, uploadPhoto],
+  );
+
+  const onReveal = useCallback(
+    (msg: ChatMessage) => {
+      haptics.tick();
+      setRevealedIds((cur) => new Set(cur).add(msg.id));
+      // Отметку времени ставим ОДИН раз — на первом раскрытии. Дальше она уже не двигается,
+      // иначе каждый тап задирал бы порог и «показывать новые сразу» никогда бы не наступало.
+      setRevealedAt((cur) => {
+        if (cur) return cur;
+        const now = new Date().toISOString();
+        void saveRevealedAt(deal.id, now);
+        return now;
+      });
+    },
+    [deal.id],
+  );
+
+  const onHidePhoto = useCallback(() => {
+    const msg = actionsFor;
+    photoActionsRef.current?.dismiss();
+    if (!msg) return;
+    if (msg.pending) {
+      // Неотправленный кадр не «скрывают», а убирают совсем — на сервере его нет.
+      outbox.current.delete(msg.id);
+      setMessages((cur) => (cur ?? []).filter((m) => m.id !== msg.id));
+      return;
+    }
+    setHidden((cur) => {
+      const next = new Set(cur).add(msg.id);
+      void saveHidden(deal.id, next);
+      return next;
+    });
+  }, [actionsFor, deal.id]);
+
+  const onSubmitReport = useCallback(
+    (reason: UserReportReason, note?: string) => {
+      const msg = reportFor;
+      const target = partner?.id;
+      if (!msg || target == null) return;
+      setReporting(true);
+      reportUser(target, reason, note, msg.id)
+        .then(() => {
+          reportRef.current?.dismiss();
+          setReportFor(null);
+          showToast('Жалоба отправлена модератору. Фото скрыто.');
+          // Сворачиваем ленту обратно: следующие кадры от этого собеседника снова откроются
+          // только по тапу. Точечный ответ на «сначала бирка, потом непристойность».
+          setRevealedAt(null);
+          setRevealedIds(new Set());
+          void resetRevealed(deal.id);
+          // Перезапрашиваем страницу — сервер уже отдаёт этот кадр как hidden.
+          getChat(deal.id)
+            .then((page) => setMessages(page))
+            .catch(() => undefined);
+        })
+        .catch((e: unknown) => {
+          showToast(e instanceof ApiClientError ? e.message : 'Жалоба не отправилась.');
+        })
+        .finally(() => setReporting(false));
+    },
+    [deal.id, partner?.id, reportFor, showToast],
+  );
 
   const runAction = useCallback(
     (fn: (id: number) => Promise<Deal>) => {
@@ -288,9 +464,39 @@ export function DealChatScreen() {
             data={messages}
             inverted
             keyExtractor={(m) => String(m.id)}
-            renderItem={({ item }) => (
-              <ChatBubble msg={item} mine={item.sender_id != null && item.sender_id === userId} />
-            )}
+            renderItem={({ item }) => {
+              const mine = item.pending != null || (item.sender_id != null && item.sender_id === userId);
+              return (
+                <ChatBubble
+                  msg={item}
+                  mine={mine}
+                  // Кадр показан, если: он мой, его раскрыли вручную, или он пришёл уже после
+                  // того, как собеседник был принят (см. revealedAt).
+                  revealed={
+                    revealedIds.has(item.id) ||
+                    (revealedAt != null && item.created_at > revealedAt)
+                  }
+                  locallyHidden={hidden.has(item.id)}
+                  onReveal={() => onReveal(item)}
+                  onUnhide={(m) =>
+                    setHidden((cur) => {
+                      const next = new Set(cur);
+                      next.delete(m.id);
+                      void saveHidden(deal.id, next);
+                      return next;
+                    })
+                  }
+                  onOpen={setViewer}
+                  onLongPress={(m) => {
+                    haptics.tick();
+                    Keyboard.dismiss();
+                    setActionsFor(m);
+                    photoActionsRef.current?.present();
+                  }}
+                  onRetry={(m) => uploadPhoto(m.id)}
+                />
+              );
+            }}
             contentContainerStyle={styles.list}
             onEndReached={loadMore}
             onEndReachedThreshold={0.4}
@@ -336,6 +542,20 @@ export function DealChatScreen() {
 
         {writable ? (
           <View style={[styles.inputRow, { paddingBottom: insets.bottom + 8 }]}>
+            {/* Клавиатуру гасим ДО шторки: на этом экране лист уже презентился под ней и был
+                не виден (owner 2026-07-25, #10). Повторять ту же ошибку на фото нельзя. */}
+            <Pressable
+              onPress={() => {
+                Keyboard.dismiss();
+                haptics.tick();
+                photoSourceRef.current?.present();
+              }}
+              style={styles.attach}
+              accessibilityRole="button"
+              accessibilityLabel="Отправить фото"
+            >
+              <Ionicons name="image-outline" size={22} color={color.muted} />
+            </Pressable>
             <TextInput
               style={[styles.input, { height: inputHeight }]}
               value={text}
@@ -428,6 +648,40 @@ export function DealChatScreen() {
           if (partner) nav.navigate('PublicProfile', { userId: partner.id });
         }}
       />
+
+      {/* D-80 — фото в чате */}
+      <ChatPhotoSourceSheet
+        ref={photoSourceRef}
+        onCamera={() => onPickPhotos('camera')}
+        onGallery={() => onPickPhotos('gallery')}
+      />
+      <ChatPhotoActionsSheet
+        ref={photoActionsRef}
+        mine={actionsFor?.pending != null || actionsFor?.sender_id === userId}
+        onHide={onHidePhoto}
+        onReport={() => {
+          photoActionsRef.current?.dismiss();
+          setReportFor(actionsFor);
+          reportRef.current?.present();
+        }}
+      />
+      <ChatPhotoViewer
+        msg={viewer}
+        onClose={() => setViewer(null)}
+        onReport={(m) => {
+          setViewer(null);
+          setReportFor(m);
+          reportRef.current?.present();
+        }}
+      />
+      <ReportUserSheet
+        ref={reportRef}
+        busy={reporting}
+        // Из чата предлагаем ещё одну причину — «неприемлемое фото или сообщение». На профиле её
+        // нет: там жалуются на человека, а не на кадр, и модератору важно различать.
+        chatContext
+        onSubmit={onSubmitReport}
+      />
     </View>
   );
 }
@@ -496,6 +750,9 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: color.ink,
   },
+  // Кнопка фото слева от поля: 44×44 — ровно высота кнопки отправки, поэтому ряд остаётся
+  // однострочным, а авто-рост инпута (44–120) не съезжает.
+  attach: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   send: {
     width: 44,
     height: 44,

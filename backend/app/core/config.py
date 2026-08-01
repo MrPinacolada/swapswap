@@ -188,6 +188,28 @@ class Settings(BaseSettings):
     avatar_max_bytes: int = 5 * 1024 * 1024
     avatar_max_dimension: int = 512
 
+    # ── Фото в чате сделки (D-80) ───────────────────────────────────────────────────────────
+    # Killswitch: выключает ТОЛЬКО отправку. Уже отправленные фото продолжают отдаваться и
+    # пуржиться по расписанию — иначе выключение флага молча ломает историю живых сделок.
+    # Порядок раскатки: бэк с флагом off → OTA с рендером → флаг on (старый клиент не умеет
+    # рисовать сообщение без текста).
+    chat_photos_enabled: bool = False
+    # 1600, а не 1200 как у карточки вещи: доминирующий сценарий — бирка с составом и дефект
+    # крупным планом. На витрине важна лёгкость, здесь — читаемость мелкого (UX-гейт D-80).
+    chat_photo_max_dimension: int = 1600
+    chat_photo_max_bytes: int = 8 * 1024 * 1024  # тот же потолок, что у фото вещи
+    # Ручка чата не была лимитирована ВООБЩЕ (долг с закрытия Sprint 5). Вешать на неё
+    # 8-мегабайтный аплоад нельзя: это и счёт за хранилище, и способ травли — завалить
+    # картинками. Три окна: час / сутки-на-сделку / бурст под мультивыбор.
+    chat_photo_user_per_hour: int = 20
+    chat_photo_deal_per_day: int = 40  # потолок на сделку = оба участника по 20
+    chat_photo_burst_per_min: int = 5  # мультивыбор проходит залпом, шестое ждёт
+    chat_photo_dedup_ttl_sec: int = 86_400  # ретрай по сотовой сети не должен задваивать
+    # Автопроверки содержимого фото на входе НЕТ (owner-decided 2026-08-01, D-80). Личное
+    # сообщение — не публикация, и приватные мессенджеры живут в сторах без фильтрации картинок;
+    # у нас вдобавок нет случайного мэтчинга — чат открывается только после принятой заявки.
+    # Защита постфактум: жалоба на сообщение, скрытие кадра до вердикта, блокировка, бан.
+
     # Neuromoderation (D-05/D-29). `neuro_provider` is the kill-switch: "stub" (dev/test
     # default + revert target) | "gemini" (Google, FOREIGN/trans-border) | "anthropic" (Claude
     # vision, FOREIGN/trans-border). For anthropic, leave neuro_endpoint/neuro_model_id at the
@@ -463,6 +485,17 @@ class Settings(BaseSettings):
     # Retention workers (D-32, Sprint 8). Tunable, no migration.
     photo_purge_days: int = 7  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)
     chat_purge_days: int = 90  # delete chat N days after deal terminal (COMPLETED/CANCELLED)
+    # Фото чата живут ВТРОЕ меньше текста (D-80, ст. 5 ч. 7): доказательная ценность
+    # исчерпывается вместе с окном пост-спора, а держать лица и интерьеры квартир столько же,
+    # сколько «встретимся в 18:00», нечем оправдать.
+    chat_photo_purge_days: int = 30
+    # Второй эшелон: put в S3 прошёл, коммит не случился (или процесс убит между ними).
+    # Компенсирующий delete в except этого не переживает. Порог по возрасту обязателен —
+    # иначе свип удалит фото, которое прямо сейчас загружается.
+    chat_photo_orphan_days: int = 40  # chat_photo_purge_days + фора
+    # Сделка, зависшая в DISPUTED, не пуржится НИКОГДА: якорь purge — только терминальные
+    # статусы, а SLA модерации сверху не ограничен. Абсолютный потолок по возрасту сделки.
+    chat_hard_max_days: int = 365
     phone_pseudonymize_days: int = 30  # pseudonymize phone N days after account deletion
     phone_hash_ttl_days: int = 365  # keep the salted hash 12 months for anti-fraud, then purge
     phone_hash_salt: str = ""  # SECRET — HMAC salt for phone pseudonymization (prod-guarded)

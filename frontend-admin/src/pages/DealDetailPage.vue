@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { getDeal, resolveDeal, resolvePostDispute } from '../api/deals'
+import { getDeal, removeChatPhoto, resolveDeal, resolvePostDispute } from '../api/deals'
 import { DEAL_STATUS, fmtDate } from '../lib/format'
 import { toast } from '../stores/toast'
 import type { AdminDealDetail } from '../types'
@@ -68,6 +68,38 @@ function author(senderId: number | null): string {
   if (deal.value && senderId === deal.value.giver.id) return deal.value.giver.name ?? 'Отдающий'
   return deal.value?.receiver.name ?? 'Забирающий'
 }
+
+/** D-80: почему фото вообще показаны. Формулировка утвердительная — модератор должен видеть не
+ *  «фото не грузятся», а на каком основании он их смотрит (и что этот просмотр в журнале). */
+const TRIGGER_LABEL: Record<string, string> = {
+  dispute: 'открыт спор',
+  post_dispute: 'открыт пост-спор',
+  report: 'есть жалоба по этой сделке',
+}
+
+// Якорь из жалобы (?msg=123): подсвечиваем нужное сообщение и прокручиваем к нему, иначе
+// модератор ищет кадр глазами в переписке на восемьдесят реплик.
+const anchorId = Number(route.query.msg) || null
+
+async function removePhoto(messageId: number): Promise<void> {
+  if (
+    !confirm(
+      'Удалить фото из этого сообщения? Само сообщение и подпись останутся — на месте кадра ' +
+        'будет отметка об удалении. Действие необратимо.',
+    )
+  )
+    return
+  busy.value = true
+  try {
+    await removeChatPhoto(messageId)
+    toast.ok('Фото удалено')
+    await load()
+  } catch (e) {
+    toast.err(e)
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
@@ -90,18 +122,50 @@ function author(senderId: number | null): string {
     </div>
 
     <h2 class="chat-title">Переписка</h2>
+    <!-- D-80: почему фото видны (или почему нет). Каждый такой просмотр пишется в журнал —
+         говорим об этом прямо, чтобы доступ к чужой переписке не выглядел рутиной. -->
+    <p class="access muted">
+      <template v-if="deal.photo_access_trigger">
+        Фото открыты: {{ TRIGGER_LABEL[deal.photo_access_trigger] ?? deal.photo_access_trigger }}.
+        Просмотр записан в журнал.
+      </template>
+      <template v-else>
+        Фото скрыты: по этой сделке нет ни спора, ни жалобы. Они откроются, когда появится повод.
+      </template>
+    </p>
     <div class="card chat">
       <div v-if="!deal.messages.length" class="empty">Сообщений нет.</div>
       <div
         v-for="m in deal.messages"
         :key="m.id"
         class="msg"
-        :class="{ sys: m.sender_id === null, mine: m.sender_id === deal.giver.id }"
+        :class="{
+          sys: m.sender_id === null,
+          mine: m.sender_id === deal.giver.id,
+          anchor: m.id === anchorId,
+        }"
       >
         <div class="who">
           {{ author(m.sender_id) }}<span class="ts muted"> · {{ fmtDate(m.created_at) }}</span>
+          <span v-if="m.id === anchorId" class="badge danger anchor-tag">жалоба на это</span>
         </div>
-        <div class="txt">{{ m.text }}</div>
+
+        <template v-if="m.image_status === 'ready' && m.image_url">
+          <!-- Прямая presigned-ссылка на наш S3, без проксирования через админку. no-referrer:
+               подпись живёт в query, и она не должна утечь в Referer при переходе. -->
+          <a :href="m.image_url" target="_blank" rel="noreferrer noopener">
+            <img :src="m.image_url" class="shot" alt="Фото из переписки" />
+          </a>
+          <button class="btn ghost tiny" type="button" :disabled="busy" @click="removePhoto(m.id)">
+            Удалить фото
+          </button>
+        </template>
+        <div v-else-if="m.image_status === 'hidden'" class="stub">
+          Фото есть, но показывать его нет основания.
+        </div>
+        <div v-else-if="m.image_status === 'removed'" class="stub">Изображение удалено.</div>
+
+        <div v-if="m.text" class="txt">{{ m.text }}</div>
       </div>
     </div>
 
@@ -203,6 +267,41 @@ function author(senderId: number | null): string {
   font-size: 12px;
   font-weight: 700;
   margin-bottom: 3px;
+}
+.access {
+  margin: -6px 0 12px;
+  font-size: 13px;
+}
+/* Кадр в транскрипте — миниатюра: модератор просматривает переписку, а не листает галерею.
+   Полный размер — по клику, в новой вкладке. */
+.shot {
+  display: block;
+  max-width: 240px;
+  max-height: 200px;
+  border-radius: var(--r-md);
+  object-fit: cover;
+  margin: 4px 0 6px;
+}
+.stub {
+  margin: 4px 0 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  color: var(--muted);
+  font-size: 13px;
+}
+.tiny {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+/* Сообщение, на которое пожаловались: обводка, а не заливка — заливка спорит с «моё/чужое». */
+.msg.anchor {
+  outline: 2px solid var(--danger);
+  outline-offset: 2px;
+}
+.anchor-tag {
+  margin-left: 8px;
+  font-weight: 600;
 }
 .ts {
   font-weight: 400;

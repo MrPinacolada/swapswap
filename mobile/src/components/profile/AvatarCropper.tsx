@@ -192,12 +192,12 @@ export function AvatarCropper({ uri, imageW, imageH, onCancel, onDone }: Props) 
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#000' },
+  root: { flex: 1, backgroundColor: color.photoBackdrop },
   bar: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 20, paddingTop: 14, alignItems: 'center', gap: 14 },
-  hint: { color: 'rgba(255,255,255,0.72)', fontFamily: font.medium, fontSize: 13 },
+  hint: { color: `${color.white}B8`, fontFamily: font.medium, fontSize: 13 }, // 72%
   btns: { flexDirection: 'row', alignItems: 'center', gap: 12, alignSelf: 'stretch' },
   cancel: { flex: 1, minHeight: 54, alignItems: 'center', justifyContent: 'center' },
-  cancelText: { color: 'rgba(255,255,255,0.92)', fontFamily: font.semibold, fontSize: 16 },
+  cancelText: { color: `${color.white}EB`, fontFamily: font.semibold, fontSize: 16 }, // 92%
   done: { flex: 1, minHeight: 54, borderRadius: 13, backgroundColor: color.primary, alignItems: 'center', justifyContent: 'center' },
   donePressed: { opacity: 0.85 },
   doneText: { color: color.white, fontFamily: font.semibold, fontSize: 16 },

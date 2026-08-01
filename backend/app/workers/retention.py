@@ -5,7 +5,9 @@ via Settings (no migration). The anchors (Item.terminal_at, Deal.cancelled_at, U
 are stamped by the lifecycle listener / account-deletion, so the clocks are precise.
 
 - purge_item_photos: delete S3 objects 7d after item terminal, then clear Item.photos (idem).
+- purge_chat_photos: снять фото чата (D-80) через 30д — ВТРОЕ раньше текста, ст. 5 ч. 7.
 - purge_chats: delete ChatMessage 90d after the deal reached COMPLETED/CANCELLED.
+- purge_orphan_chat_photos: свип `chat/` — объект лёг в S3, строка не появилась.
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
 - cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window.
@@ -34,6 +36,7 @@ from app.models.item import Item
 from app.models.pickup_request import PickupRequest
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
+from app.models.user_report import UserReport
 from app.services.storage import StorageProvider, make_storage
 
 _log = logging.getLogger("swap.retention")
@@ -79,24 +82,152 @@ async def purge_item_photos(
     return purged
 
 
-async def purge_chats(sm: async_sessionmaker[AsyncSession], *, days: int, batch: int) -> int:
+def _chat_purge_predicate(cutoff: datetime, hard_cutoff: datetime) -> Any:
+    """Условие «переписку этой сделки пора чистить» (D-80). Общее для текста и для фото —
+    отличаются только окна.
+
+    Две ветки через OR.
+
+    Обычная: сделка терминальна, якорь старше `cutoff`, и НЕ действует legal hold. Hold —
+    это открытый пост-спор (D-59) или неразобранная жалоба по сделке: пока идёт разбирательство,
+    автоматическое удаление приостанавливается (ст. 6 ч. 1 п. 7 — обработка для осуществления
+    законных интересов). Иначе жалоба на фото приводила бы к тому, что улика исчезает по
+    расписанию раньше, чем модератор до неё дошёл.
+
+    Абсолютный потолок: всё старше `hard_cutoff` по created_at, БЕЗ оглядки на hold. Это
+    сознательное решение, а не дыра в hold'е: сделка, зависшая в споре на год, — не идущее
+    разбирательство, а брошенная строка, и вечно хранить в ней лица и интерьеры квартир нечем
+    оправдать. Без этой ветки якоря у зависшего DISPUTED нет вообще и он не пуржится никогда.
+    """
+    open_report = exists().where(
+        UserReport.source_deal_id == Deal.id, UserReport.resolved_at.is_(None)
+    )
+    normal = and_(
+        Deal.status.in_(_DEAL_TERMINAL),
+        # QS-H3 (B-65): спор, решённый в пользу ОТДАЮЩЕГО, закрывается в COMPLETED, где и
+        # receiver_confirmed_at, и cancelled_at пусты — двухаргументный coalesce не попадал, и
+        # самая чувствительная (читанная модератором) переписка не пуржилась никогда.
+        # disputed_at на этом пути стоит всегда, поэтому третий аргумент закрывает дыру.
+        func.coalesce(Deal.receiver_confirmed_at, Deal.cancelled_at, Deal.disputed_at) < cutoff,
+        or_(
+            Deal.post_dispute_opened_at.is_(None),
+            Deal.post_dispute_resolved_at.is_not(None),
+        ),
+        ~open_report,
+    )
+    return or_(normal, Deal.created_at < hard_cutoff)
+
+
+async def purge_chat_photos(
+    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, *, settings: Settings
+) -> int:
+    """D-80: фото чата живут ВТРОЕ меньше текста (30 дней против 90).
+
+    Отдельный проход, а не часть `purge_chats`, по требованию ст. 5 ч. 7: доказательная
+    ценность кадра исчерпывается вместе с окном пост-спора, и держать лица, интерьеры квартир и
+    номера подъездов столько же, сколько «встретимся в 18:00», нечем оправдать.
+
+    Строка сообщения остаётся (её унесёт `purge_chats` на 90-м дне) — на месте фото появляется
+    отметка «изображение недоступно», как при удалении модератором. Различить можно по
+    `image_removed_by`: NULL — срок хранения, id — модератор.
+
+    Порядок: СНАЧАЛА строки, ПОТОМ объекты. Наоборот нельзя: упав между шагами, получим строку
+    с ключом на несуществующий объект — у модератора улика превращается в 404, а снаружи это
+    неотличимо от нормы, и следующий проход рассинхронизацию уже не увидит. Обратная ошибка
+    (объект без строки) восстановима свипом сирот.
+    """
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(days=settings.chat_photo_purge_days)
+    hard_cutoff = now - timedelta(days=settings.chat_hard_max_days)
+    async with sm() as session, session.begin():
+        rows = (
+            await session.execute(
+                select(ChatMessage.id, ChatMessage.image_key)
+                .join(Deal, Deal.id == ChatMessage.deal_id)
+                .where(
+                    ChatMessage.image_key.is_not(None),
+                    _chat_purge_predicate(cutoff, hard_cutoff),
+                )
+                .limit(settings.photo_purge_batch_size)
+            )
+        ).all()
+        if not rows:
+            return 0
+        await session.execute(
+            update(ChatMessage)
+            .where(ChatMessage.id.in_([mid for mid, _ in rows]))
+            .values(image_key=None, image_removed_at=now, image_removed_by=None)
+        )
+    for _mid, key in rows:  # storage.delete идемпотентен (нет ключа → no-op)
+        try:
+            await storage.delete(key)
+        except Exception:  # noqa: BLE001 — best-effort; остаток подберёт свип сирот
+            _log.warning("retention: failed to delete chat photo %s", key)
+    return len(rows)
+
+
+async def purge_orphan_chat_photos(
+    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, *, days: int, batch: int
+) -> int:
+    """Второй эшелон для `chat/` (D-80): объект лёг в S3, а строка не появилась.
+
+    Компенсирующий `delete` в обработчике ошибок этого не покрывает — процесс может умереть
+    между put и коммитом. Порог по возрасту обязателен: без него свип удалит кадр, который
+    прямо сейчас загружается. Существование проверяем ОДНИМ запросом на пачку, а не запросом
+    на объект.
+    """
     cutoff = datetime.now(UTC) - timedelta(days=days)
+    stale = [
+        key
+        for key, modified in await storage.list_keys("chat/")
+        if (modified if modified.tzinfo is not None else modified.replace(tzinfo=UTC)) < cutoff
+    ]
+    purged = 0
+    for start in range(0, len(stale), batch):
+        chunk = stale[start : start + batch]
+        async with sm() as session:
+            known = set(
+                (
+                    await session.scalars(
+                        select(ChatMessage.image_key).where(ChatMessage.image_key.in_(chunk))
+                    )
+                ).all()
+            )
+        for key in chunk:
+            if key in known:
+                continue
+            try:
+                await storage.delete(key)
+                purged += 1
+            except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
+                _log.warning("retention: failed to purge orphan %s", key)
+    return purged
+
+
+async def purge_chats(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    *,
+    days: int,
+    hard_max_days: int,
+    batch: int,
+) -> int:
+    """Удалить переписку терминальных сделок. Условие — в `_chat_purge_predicate` (legal hold +
+    абсолютный потолок, D-80).
+
+    Строки уносят с собой ключи ещё живых фото (сделка могла закрыться позже, чем прошли 30
+    дней фото-окна, — тогда фото уже сняты; но в терминальную сделку можно попасть и позже).
+    Ключи собираются ДО удаления и объекты сносятся ПОСЛЕ коммита: иначе они переживут
+    удалённую переписку навсегда, и опубликованная Политика начнёт врать.
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    hard_cutoff = datetime.now(UTC) - timedelta(days=hard_max_days)
     async with sm() as session, session.begin():
         deal_ids = (
             await session.scalars(
                 select(Deal.id)
                 .where(
-                    Deal.status.in_(_DEAL_TERMINAL),
-                    # QS-H3 (B-65): a dispute resolved for the GIVER (admin_resolve outcome=giver)
-                    # → COMPLETED with BOTH receiver_confirmed_at AND cancelled_at NULL, so the old
-                    # 2-arg coalesce never matched → the (moderator-read, most sensitive) dispute
-                    # chat was NEVER purged (152-ФЗ hole). disputed_at is always set on that path
-                    # (the deal was DISPUTED first) → the final fallback makes every terminal deal
-                    # have a non-null purge anchor.
-                    func.coalesce(
-                        Deal.receiver_confirmed_at, Deal.cancelled_at, Deal.disputed_at
-                    )
-                    < cutoff,
+                    _chat_purge_predicate(cutoff, hard_cutoff),
                     Deal.id.in_(select(ChatMessage.deal_id.distinct())),  # still has messages
                 )
                 .limit(batch)
@@ -104,10 +235,27 @@ async def purge_chats(sm: async_sessionmaker[AsyncSession], *, days: int, batch:
         ).all()
         if not deal_ids:
             return 0
+        keys = [
+            k
+            for k in (
+                await session.scalars(
+                    select(ChatMessage.image_key).where(
+                        ChatMessage.deal_id.in_(deal_ids), ChatMessage.image_key.is_not(None)
+                    )
+                )
+            ).all()
+            if k is not None
+        ]
         result = await session.execute(
             delete(ChatMessage).where(ChatMessage.deal_id.in_(deal_ids))
         )
-        return cast("CursorResult[Any]", result).rowcount or 0
+        deleted = cast("CursorResult[Any]", result).rowcount or 0
+    for key in keys:
+        try:
+            await storage.delete(key)
+        except Exception:  # noqa: BLE001 — best-effort; остаток подберёт свип сирот
+            _log.warning("retention: failed to delete chat photo %s", key)
+    return deleted
 
 
 async def pseudonymize_phones(sm: async_sessionmaker[AsyncSession], *, settings: Settings) -> int:
@@ -280,8 +428,21 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         batch=settings.photo_purge_batch_size,
     )
     geo = await purge_precise_geo(SessionFactory, days=settings.photo_purge_days)
+    # Фото — ДО текста: у них своё, втрое более короткое окно (D-80). Если бы текст уходил
+    # первым, строки унесли бы ключи, и отдельный фото-проход стал бы декорацией.
+    chat_photos = await purge_chat_photos(SessionFactory, storage, settings=settings)
     chats = await purge_chats(
-        SessionFactory, days=settings.chat_purge_days, batch=settings.retention_batch_size
+        SessionFactory,
+        storage,
+        days=settings.chat_purge_days,
+        hard_max_days=settings.chat_hard_max_days,
+        batch=settings.retention_batch_size,
+    )
+    chat_orphans = await purge_orphan_chat_photos(
+        SessionFactory,
+        storage,
+        days=settings.chat_photo_orphan_days,
+        batch=settings.retention_batch_size,
     )
     phones = await pseudonymize_phones(SessionFactory, settings=settings)
     swipes = await cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days)
@@ -299,6 +460,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "photos": photos, "geo": geo, "chats": chats, "phones": phones,
         "swipe_lefts": swipes, "analytics": analytics_rows, "tryon_src_orphans": tryon_src,
         "feedback": feedback_rows, "pickup_requests": pickup_rows,
+        "chat_photos": chat_photos, "chat_photo_orphans": chat_orphans,
     }
     _log.info("retention pass: %s", result)
     return result

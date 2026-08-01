@@ -53,6 +53,10 @@ class AdminDealDetail(AdminDealListItem):
     """Deal + the full chat transcript, so the moderator resolves the dispute on evidence (D-21)."""
 
     messages: list[ChatMessageRead]
+    # D-80: повод, по которому модератору показаны ФОТО из переписки («dispute» / «post_dispute»
+    # / «report»), либо None — тогда кадры приходят скрытыми. CRM показывает это явно, чтобы
+    # модератор видел не «фото сломались», а «оснований смотреть нет».
+    photo_access_trigger: str | None = None
 
 
 # ---- User reports (D-63, Play UGC) -----------------------------------------------------------
@@ -80,6 +84,9 @@ class AdminUserReportItem(BaseModel):
     reporter_count: int
     resolved_at: datetime | None
     resolution: UserReportResolution | None
+    # D-80: якорь жалобы из чата. Оба поля null у обычной жалобы с профиля.
+    source_deal_id: int | None = None
+    source_message_id: int | None = None
 
 
 class UserReportResolveIn(BaseModel):

@@ -4,23 +4,30 @@ dispute, deal chat, and the My Deals list. «Хочу забрать» (request)
 
 from __future__ import annotations
 
+import logging
+import re
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, File, Form, Response, UploadFile
 
 from app.api.deps import (
     ActiveUser,
     BearerToken,
     CurrentUser,
+    RedisDep,
     SessionDep,
     SessionmakerDep,
     StorageDep,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.ratelimit import Window, enforce
+from app.models.chat_message import ChatMessage
 from app.models.enums import DealSettledBy, DealStatus
 from app.schemas.deal import (
+    CHAT_TEXT_MAX,
     ChatMessageCreate,
     ChatMessageRead,
     CounterpartyProfile,
@@ -32,9 +39,12 @@ from app.schemas.deal import (
 )
 from app.services import analytics, chat_service, deal_service, push_service
 from app.services.deal_service import DealActionView
+from app.services.images import blurhash_for, probe_size, process_image, read_upload_capped
+from app.services.storage import StorageProvider, storage_key
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/deals", tags=["deals"])
+_log = logging.getLogger("swap.deals")
 
 
 def _post_dispute_available(
@@ -291,15 +301,66 @@ async def cancel(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRe
     return _to_read(view)
 
 
+def build_chat_message_read(
+    msg: ChatMessage, *, storage: StorageProvider, photo_visible: bool
+) -> ChatMessageRead:
+    """ORM-строка → контракт, с разрешением состояния фото (D-80).
+
+    `photo_visible` считает ВЫЗЫВАЮЩИЙ, и правила у него разные: участнику кадр не показывают,
+    пока по нему висит неразобранная жалоба; модератору — наоборот, показывают именно тогда,
+    когда есть спор или жалоба, и не показывают просто так (минимизация, ст. 5 ч. 5).
+
+    Порядок веток важен: `removed` проверяется первым. Там объекта уже нет физически, и
+    «скрыто до вердикта» на его месте было бы неправдой.
+    """
+    if msg.image_removed_at is not None:
+        status: Literal["none", "ready", "hidden", "removed"] = "removed"
+    elif msg.image_key is None:
+        status = "none"
+    elif not photo_visible:
+        status = "hidden"
+    else:
+        status = "ready"
+    return ChatMessageRead(
+        id=msg.id,
+        sender_id=msg.sender_id,
+        text=msg.text,
+        created_at=msg.created_at,
+        image_status=status,
+        # Ссылка выдаётся ТОЛЬКО в состоянии ready: в hidden/removed её не должно быть даже в
+        # теле ответа — иначе «скрыли» означает лишь «не нарисовали», а объект остаётся в одном
+        # HTTP-запросе от того, кто читает JSON.
+        image_url=storage.url(msg.image_key) if status == "ready" and msg.image_key else None,
+        image_w=msg.image_w,
+        image_h=msg.image_h,
+        image_blurhash=msg.image_blurhash,
+    )
+
+
 @router.get("/{deal_id}/chat", response_model=list[ChatMessageRead])
 async def chat_history(
-    deal_id: int, user: CurrentUser, session: SessionDep, cursor: int | None = None, limit: int = 30
+    deal_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    cursor: int | None = None,
+    limit: int = 30,
 ) -> list[ChatMessageRead]:
-    """Newest-first cursor page. Participants only (404 otherwise); readable in any status."""
+    """Newest-first cursor page. Participants only (404 otherwise); readable in any status.
+
+    Presigned-ссылки пересчитываются на каждый ответ — клиенту достаточно перезапросить
+    страницу, когда подпись протухла на долго открытом экране (отдельной ручки обновления нет).
+    """
     msgs = await chat_service.list_messages(
         session, user_id=user.id, deal_id=deal_id, cursor=cursor, limit=limit
     )
-    return [ChatMessageRead.model_validate(m) for m in msgs]
+    blocked = await chat_service.blocked_message_ids(
+        session, [m.id for m in msgs if m.image_key is not None]
+    )
+    return [
+        build_chat_message_read(m, storage=storage, photo_visible=m.id not in blocked)
+        for m in msgs
+    ]
 
 
 @router.post("/{deal_id}/chat", response_model=ChatMessageRead, status_code=201)
@@ -313,6 +374,19 @@ async def chat_send(
     message = ChatMessageRead(
         id=posted.id, sender_id=posted.sender_id, text=posted.text, created_at=posted.created_at
     )
+    await _broadcast_message(posted, message)
+    return message
+
+
+_CLIENT_MSG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+async def _broadcast_message(
+    posted: chat_service.PostedMessage, message: ChatMessageRead
+) -> None:
+    """Persist-before-broadcast: строка уже закоммичена, теперь фанаут обоим участникам.
+    Форма события не менялась с D-25 (`deal:message` + вложенный ChatMessageRead) — клиент
+    мержит по id, и фото приезжает тем же путём, что текст, без второй ветки рендера."""
     event = {
         "type": "deal:message",
         "deal_id": posted.deal_id,
@@ -320,4 +394,128 @@ async def chat_send(
     }
     await manager.send_to_user(posted.giver_id, event)
     await manager.send_to_user(posted.receiver_id, event)
+
+
+@router.post("/{deal_id}/chat/photo", response_model=ChatMessageRead, status_code=201)
+async def chat_send_photo(
+    deal_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    sm: SessionmakerDep,
+    redis: RedisDep,
+    storage: StorageDep,
+    token: BearerToken,
+    response: Response,
+    photo: Annotated[UploadFile, File()],
+    client_message_id: Annotated[str, Form()],
+    caption: Annotated[str | None, Form()] = None,
+) -> ChatMessageRead:
+    """Отправить фото в чат сделки (D-80).
+
+    Однофазная загрузка (multipart), а не «получи ссылку → залей сам в S3». Двухфазная схема
+    отвергнута BA-гейтом по блокирующей причине: presigned PUT снимает серверный EXIF/GPS-strip
+    и проверку формата декодером, а фото из чата снимается дома или у подъезда — это самая
+    GPS-нагруженная поверхность продукта. Плюс она потребовала бы таблицу заявленных ключей с
+    проверкой владения, иначе клиент подставит чужой ключ.
+
+    Порядок шагов выбран так, чтобы отказ не стоил ни памяти, ни бюджета: сначала дешёвая
+    проверка участия и статуса, потом дедуп, потом квоты, и только потом чтение тела.
+    """
+    settings = get_settings()
+    if not settings.chat_photos_enabled:
+        raise AppError("feature_disabled", "Отправка фото пока недоступна.", 422)
+    if not _CLIENT_MSG_ID_RE.match(client_message_id):
+        raise AppError("bad_client_message_id", "Некорректный идентификатор сообщения.", 422)
+
+    await chat_service.assert_can_write(session, user_id=user.id, deal_id=deal_id)
+
+    # Идемпотентность (паттерн D-26 M-1): фото уходит по сотовой сети, и потерянный ответ здесь
+    # вероятнее, чем у текста. Ключ скоупится user+deal — клиентский id не должен адресовать
+    # чужую строку. Победитель держит маркер «в процессе», после коммита пишет туда id.
+    dedup_key = f"chat:photo:dedup:{user.id}:{deal_id}:{client_message_id}"
+    fresh = await redis.set(
+        dedup_key, "pending", ex=settings.chat_photo_dedup_ttl_sec, nx=True
+    )
+    if not fresh:
+        prior = await redis.get(dedup_key)
+        prior_str = prior.decode() if isinstance(prior, bytes) else str(prior or "")
+        if prior_str.isdigit():
+            existing = await session.get(ChatMessage, int(prior_str))
+            if existing is not None and existing.deal_id == deal_id:
+                blocked = await chat_service.blocked_message_ids(session, [existing.id])
+                response.status_code = 200
+                return build_chat_message_read(
+                    existing, storage=storage, photo_visible=existing.id not in blocked
+                )
+        raise AppError("upload_in_progress", "Фото ещё отправляется.", 409)
+
+    key: str | None = None
+    try:
+        await enforce(
+            redis,
+            [
+                Window(
+                    f"rl:chat-photo:user:{user.id}", settings.chat_photo_user_per_hour, 3600
+                ),
+                Window(
+                    f"rl:chat-photo:deal:{deal_id}", settings.chat_photo_deal_per_day, 86_400
+                ),
+                Window(
+                    f"rl:chat-photo:burst:{user.id}", settings.chat_photo_burst_per_min, 60
+                ),
+            ],
+        )
+
+        raw = await read_upload_capped(photo, settings.chat_photo_max_bytes)
+        if len(raw) > settings.chat_photo_max_bytes:
+            raise AppError("photo_too_large", "Фото слишком большое. Нужно до 8 МБ.", 422)
+        # Содержимое кадра НЕ проверяется (owner-decided, D-80): личное сообщение — не
+        # публикация. Валидация здесь чисто техническая — формат по декодеру, размер, EXIF.
+        clean, content_type, ext = process_image(raw, settings.chat_photo_max_dimension)
+        width, height = probe_size(clean)
+        key = storage_key(ext, "chat")
+        await storage.put(key, clean, content_type)
+
+        cleaned_caption = (caption or "").strip() or None
+        if cleaned_caption is not None and len(cleaned_caption) > CHAT_TEXT_MAX:
+            raise AppError("caption_too_long", f"Подпись: до {CHAT_TEXT_MAX} символов.", 422)
+
+        posted = await chat_service.post_photo_message(
+            sm,
+            user_id=user.id,
+            deal_id=deal_id,
+            image_key=key,
+            image_w=width,
+            image_h=height,
+            image_blurhash=blurhash_for(clean),
+            caption=cleaned_caption,
+            session_id=analytics.session_hash(token),
+        )
+    except Exception:
+        # Компенсация: объект уже мог лечь в S3, а строка не появиться (сделка успела закрыться,
+        # упала БД). Без этого он останется сиротой — вторым эшелоном его подберёт свип, но
+        # платить сутки хранения за предсказуемую ошибку незачем.
+        if key is not None:
+            with suppress(Exception):
+                await storage.delete(key)
+        # Дедуп-ключ снимаем, иначе ретрай после сетевой ошибки упрётся в 409 на сутки.
+        with suppress(Exception):
+            await redis.delete(dedup_key)
+        raise
+
+    with suppress(Exception):
+        await redis.set(dedup_key, str(posted.id), ex=settings.chat_photo_dedup_ttl_sec)
+
+    message = ChatMessageRead(
+        id=posted.id,
+        sender_id=posted.sender_id,
+        text=posted.text,
+        created_at=posted.created_at,
+        image_status="ready",
+        image_url=storage.url(key) if key else None,
+        image_w=posted.image_w,
+        image_h=posted.image_h,
+        image_blurhash=posted.image_blurhash,
+    )
+    await _broadcast_message(posted, message)
     return message

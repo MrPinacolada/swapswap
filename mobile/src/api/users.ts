@@ -85,6 +85,9 @@ export type UserReportReason =
   | 'INAPPROPRIATE_PROFILE'
   | 'SPAM'
   | 'FAKE_ACCOUNT'
+  /** D-80: жалоба на КОНКРЕТНОЕ сообщение чата — предлагается только из чата, на профиле её
+   *  в списке нет (там жалуются на человека, а не на кадр). */
+  | 'INAPPROPRIATE_CONTENT'
   | 'OTHER';
 
 /** Идемпотентно (204 и на повтор). После блока: его вещи уходят из ленты (в обе стороны),
@@ -101,14 +104,23 @@ export function getBlockedUsers(): Promise<BlockedUser[]> {
   return api<BlockedUser[]>('/users/me/blocked');
 }
 
-/** Жалоба уходит в человеческую CRM-очередь (без автосанкций). note обязателен при OTHER. */
+/** Жалоба уходит в человеческую CRM-очередь (без автосанкций). note обязателен при OTHER.
+ *
+ * D-80: `sourceMessageId` привязывает жалобу к сообщению чата. Это не косметика — пока такая
+ * жалоба не разобрана, фото этого сообщения перестаёт отдаваться обоим участникам (у модератора
+ * оно остаётся видимым). Без якоря модератор ищет нужный кадр глазами в длинном транскрипте. */
 export function reportUser(
   userId: number,
   reason: UserReportReason,
   note?: string,
+  sourceMessageId?: number,
 ): Promise<void> {
   return api<void>(`/users/${userId}/report`, {
     method: 'POST',
-    body: JSON.stringify({ reason, note: note ?? null }),
+    body: JSON.stringify({
+      reason,
+      note: note ?? null,
+      source_message_id: sourceMessageId ?? null,
+    }),
   });
 }

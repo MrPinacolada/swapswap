@@ -82,6 +82,10 @@ class UserReportIn(BaseModel):
 
     reason: UserReportReason
     note: str | None = Field(default=None, max_length=280)
+    # D-80: якорь на конкретное сообщение чата (жалоба из чата, не с профиля). Модератор
+    # открывает транскрипт сразу на нужном кадре, а фото этого сообщения перестаёт отдаваться
+    # участникам до вердикта.
+    source_message_id: int | None = None
 
 
 class TryOnConsentIn(BaseModel):

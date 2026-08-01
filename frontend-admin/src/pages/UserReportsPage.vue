@@ -17,6 +17,7 @@ const REASON: Record<UserReportReason, string> = {
   HARASSMENT: 'Оскорбления',
   SCAM_NO_SHOW: 'Обман / не пришёл',
   INAPPROPRIATE_PROFILE: 'Неприемлемый профиль',
+  INAPPROPRIATE_CONTENT: 'Неприемлемое фото или сообщение',
   SPAM: 'Спам',
   FAKE_ACCOUNT: 'Фейковый аккаунт',
   OTHER: 'Другое',
@@ -128,7 +129,22 @@ async function resolve(r: AdminUserReportItem, resolution: UserReportResolution)
           </div>
         </td>
         <td><span class="badge grey">{{ REASON[r.reason] }}</span></td>
-        <td class="note muted">{{ r.note ?? '—' }}</td>
+        <td class="note muted">
+          {{ r.note ?? '—' }}
+          <!-- D-80: жалоба из чата ведёт прямо на нужное сообщение. Без этой ссылки модератор
+               открывает сделку и ищет кадр глазами — а именно он исчезнет по ретеншну раньше
+               остальной переписки. -->
+          <RouterLink
+            v-if="r.source_deal_id"
+            class="anchor-link"
+            :to="{
+              path: `/deals/${r.source_deal_id}`,
+              query: r.source_message_id ? { msg: String(r.source_message_id) } : {},
+            }"
+          >
+            Открыть сообщение в сделке #{{ r.source_deal_id }} →
+          </RouterLink>
+        </td>
         <td class="muted">{{ fmtDate(r.created_at) }}</td>
         <td>
           <span v-if="r.resolution" class="badge" :class="r.resolution === 'BANNED' ? 'danger' : 'grey'">
@@ -172,6 +188,13 @@ async function resolve(r: AdminUserReportItem, resolution: UserReportResolution)
 .note {
   max-width: 260px;
   white-space: pre-wrap;
+}
+.anchor-link {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
 }
 .count {
   margin-left: 6px;

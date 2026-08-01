@@ -62,6 +62,14 @@ def blurhash_for(clean: bytes) -> str | None:
         return None
 
 
+def probe_size(clean: bytes) -> tuple[int, int]:
+    """(width, height) уже обработанного кадра. Нужны, чтобы пузырь чата занял правильное место
+    ДО загрузки картинки и лента не прыгала (D-80). Считается по готовым байтам, а не по
+    исходнику: после ресайза размеры другие."""
+    with Image.open(io.BytesIO(clean)) as img:
+        return img.size
+
+
 def process_image(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
     """Returns (clean_bytes, content_type, ext). Raises InvalidImage on anything off."""
     try:

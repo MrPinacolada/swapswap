@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -110,8 +111,22 @@ class ChatMessageRead(BaseModel):
 
     id: int
     sender_id: int | None  # None = platform system message (D-25)
-    text: str
+    # D-80: None у сообщения, состоящего из одного фото. Старые клиенты этого не ждут — поэтому
+    # отправка фото стоит за `chat_photos_enabled` и включается ПОСЛЕ раскатки OTA.
+    text: str | None
     created_at: datetime
+    # ── Вложенное фото (D-80) ───────────────────────────────────────────────────────────────
+    # `image_status` — единственное поле, по которому клиент выбирает, что рисовать:
+    #   none    — обычное текстовое сообщение;
+    #   ready   — фото есть, `image_url` presigned и живёт `presigned_url_ttl_sec`;
+    #   hidden  — по сообщению есть неразобранная жалоба: не показываем НИКОМУ из участников до
+    #             вердикта (объект при этом жив — он улика, и модератор его видит);
+    #   removed — модератор удалил объект; строка осталась, на её месте отметка об удалении.
+    image_status: Literal["none", "ready", "hidden", "removed"] = "none"
+    image_url: str | None = None
+    image_w: int | None = None
+    image_h: int | None = None
+    image_blurhash: str | None = None
 
 
 class ReceiverConfirmIn(BaseModel):

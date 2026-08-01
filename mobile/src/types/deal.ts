@@ -33,12 +33,27 @@ export interface Deal {
   post_dispute_available: boolean;
 }
 
-/** One chat message (D-25). `sender_id` null = platform system message. Immutable. */
+/** Состояние приложенного фото (D-80). Единственное поле, по которому клиент выбирает рендер:
+ *  `none` — обычное текстовое сообщение;
+ *  `ready` — кадр есть, `image_url` живёт около часа (presigned);
+ *  `hidden` — по сообщению висит неразобранная жалоба, кадр не показываем никому из участников;
+ *  `removed` — объект удалён (модератором или по сроку хранения), сообщение осталось. */
+export type ChatImageStatus = 'none' | 'ready' | 'hidden' | 'removed';
+
+/** One chat message (D-25). `sender_id` null = platform system message. Immutable.
+ *  D-80: `text` может быть null — сообщение из одного фото. */
 export interface ChatMessage {
   id: number;
   sender_id: number | null;
-  text: string;
+  text: string | null;
   created_at: string;
+  image_status: ChatImageStatus;
+  image_url: string | null;
+  image_w: number | null;
+  image_h: number | null;
+  image_blurhash: string | null;
+  /** Только локально: оптимистичный пузырь до ответа сервера. На сервере такого поля нет. */
+  pending?: { uri: string; failed: boolean };
 }
 
 /** Trust-profile of the requester, carried on the deal:requested WS event (D-13). `deal_count`

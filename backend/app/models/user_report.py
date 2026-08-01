@@ -37,6 +37,16 @@ class UserReport(Base, IdCreatedMixin):
     source_deal_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("deals.id", ondelete="SET NULL")
     )
+    # D-80: якорь на КОНКРЕТНОЕ сообщение чата. Без него модератор получает жалобу «на
+    # человека» и ищет нужный кадр глазами в транскрипте из восьмидесяти сообщений — а именно
+    # этот кадр исчезнет по ретеншну раньше остальных. SET NULL по той же логике, что
+    # `source_deal_id`: пурж переписки не должен уносить жалобу на человека.
+    #
+    # Пока жалоба не разобрана (`resolved_at IS NULL`), фото этого сообщения не отдаётся
+    # НИКОМУ из участников — только модератору. Это не удаление: объект жив и остаётся уликой.
+    source_message_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("chat_messages.id", ondelete="SET NULL"), index=True
+    )
     # Moderator verdict (one-shot; replay → 409 already_resolved). NULL = open, in the queue.
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolved_by: Mapped[int | None] = mapped_column(

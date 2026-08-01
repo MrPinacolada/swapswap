@@ -285,6 +285,12 @@ class UserReportReason(enum.StrEnum):
     INAPPROPRIATE_PROFILE = "INAPPROPRIATE_PROFILE"
     SPAM = "SPAM"
     FAKE_ACCOUNT = "FAKE_ACCOUNT"
+    # D-80: жалоба на КОНКРЕТНОЕ сообщение чата (несёт `source_message_id`). Предлагается
+    # только из чата — в списке причин на публичном профиле её нет: там жалуются на человека,
+    # а не на кадр. Смысл отдельного значения — триаж: жалоба с живой картинкой должна прыгать
+    # в начало очереди, в отличие от SCAM_NO_SHOW. Авто-эскалации по числу жалоб по-прежнему
+    # нет (D-63: защита от бригейдинга), значение влияет только на сортировку.
+    INAPPROPRIATE_CONTENT = "INAPPROPRIATE_CONTENT"
     OTHER = "OTHER"
 
 

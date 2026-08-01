@@ -23,6 +23,8 @@ from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.models.chat_message import ChatMessage
+from app.models.deal import Deal
 from app.models.enums import UserReportReason, UserReportResolution
 from app.models.user import User
 from app.models.user_block import UserBlock
@@ -119,6 +121,25 @@ async def validate_report(
     return cleaned
 
 
+async def validate_report_message(
+    session: AsyncSession, *, reporter_id: int, target_id: int, message_id: int
+) -> ChatMessage:
+    """D-80: жалоба на КОНКРЕТНОЕ сообщение чата. Возвращает сообщение (для `source_deal_id`).
+
+    Три условия, и все три отвечают одним 404, а не разными кодами: сообщение существует,
+    жалующийся — участник той сделки, и автор сообщения именно тот, на кого жалуются. Разные
+    коды позволили бы перебором выяснять, какие id сообщений существуют и кто их писал; тот же
+    анти-энум, что у сделок в D-25.
+    """
+    msg = await session.get(ChatMessage, message_id)
+    if msg is None or msg.sender_id != target_id:
+        raise AppError("not_found", "Сообщение не найдено.", 404)
+    deal = await session.get(Deal, msg.deal_id)
+    if deal is None or reporter_id not in (deal.giver_id, deal.receiver_id):
+        raise AppError("not_found", "Сообщение не найдено.", 404)
+    return msg
+
+
 async def create_report(
     session: AsyncSession,
     *,
@@ -126,10 +147,19 @@ async def create_report(
     target_id: int,
     reason: UserReportReason,
     note: str | None,
+    source_deal_id: int | None = None,
+    source_message_id: int | None = None,
 ) -> None:
     """Append a report row for the CRM queue (inputs already validated by validate_report)."""
     session.add(
-        UserReport(reporter_id=reporter_id, reported_user_id=target_id, reason=reason, note=note)
+        UserReport(
+            reporter_id=reporter_id,
+            reported_user_id=target_id,
+            reason=reason,
+            note=note,
+            source_deal_id=source_deal_id,
+            source_message_id=source_message_id,
+        )
     )
     await session.commit()
 
@@ -156,6 +186,10 @@ class UserReportRow:
     reporter_count: int
     resolved_at: datetime | None
     resolution: UserReportResolution | None
+    # D-80: жалоба из чата несёт якорь на сделку и на конкретное сообщение — модератор
+    # открывает транскрипт сразу на нужном кадре, а не ищет его глазами.
+    source_deal_id: int | None
+    source_message_id: int | None
 
 
 async def list_reports(
@@ -211,6 +245,8 @@ async def list_reports(
             reporter_count=count,
             resolved_at=report.resolved_at,
             resolution=report.resolution,
+            source_deal_id=report.source_deal_id,
+            source_message_id=report.source_message_id,
         )
         for report, r_name, r_avatar, t_name, t_avatar, count in rows
     ]

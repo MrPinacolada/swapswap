@@ -242,17 +242,43 @@ async def report_user(
     note = await user_block_service.validate_report(
         session, reporter_id=user.id, target_id=user_id, reason=body.reason, note=body.note
     )
-    cooldown_key = f"user-report:cooldown:{user.id}:{user_id}"
+    source_deal_id: int | None = None
+    if body.source_message_id is not None:
+        msg = await user_block_service.validate_report_message(
+            session,
+            reporter_id=user.id,
+            target_id=user_id,
+            message_id=body.source_message_id,
+        )
+        source_deal_id = msg.deal_id
+    # Дедуп: по паре (жалоба на человека) ИЛИ по сообщению (жалоба на кадр).
+    #
+    # Разводить обязательно (D-80). Окно пары молча глотает повторную жалобу без новой строки —
+    # а для фото строка не косметика: именно она скрывает кадр до вердикта. Пожаловалась вчера
+    # на этого человека, сегодня он прислал непристойность — по старому правилу жалоба
+    # растворилась бы в 204, и фото осталось бы на экране. Ключ по сообщению сохраняет
+    # анти-флуд (дважды на один кадр — тихий 204) и не даёт вчерашней жалобе глушить сегодняшнюю.
+    cooldown_key = (
+        f"user-report:msg:{body.source_message_id}:{user.id}"
+        if body.source_message_id is not None
+        else f"user-report:cooldown:{user.id}:{user_id}"
+    )
     first = await redis.set(cooldown_key, "1", ex=86_400, nx=True)
     if not first:
-        return Response(status_code=204)  # повтор пары в окне — тихий 204 без новой строки
+        return Response(status_code=204)  # повтор в окне — тихий 204 без новой строки
     try:
         await enforce_user_report_quota(redis, _settings, user_id=user.id)
     except UserReportQuotaExceeded:
         await redis.delete(cooldown_key)
         raise
     await user_block_service.create_report(
-        session, reporter_id=user.id, target_id=user_id, reason=body.reason, note=note
+        session,
+        reporter_id=user.id,
+        target_id=user_id,
+        reason=body.reason,
+        note=note,
+        source_deal_id=source_deal_id,
+        source_message_id=body.source_message_id,
     )
     return Response(status_code=204)
 

@@ -27,3 +27,10 @@ export function resolvePostDispute(
 export function resolveDeal(dealId: number, outcome: 'giver' | 'receiver'): Promise<unknown> {
   return api(`/admin/deals/${dealId}/resolve?outcome=${outcome}`, { method: 'POST' })
 }
+
+/** D-80: удалить ФОТО из сообщения чата, оставив само сообщение. Единственный способ физически
+ * убрать изображение — у пользователя такой кнопки нет (она позволила бы отправителю стереть
+ * улику раньше, чем получатель успеет пожаловаться). Идемпотентно. */
+export function removeChatPhoto(messageId: number): Promise<unknown> {
+  return api(`/admin/chat-messages/${messageId}/photo`, { method: 'DELETE' })
+}

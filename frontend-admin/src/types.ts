@@ -93,15 +93,30 @@ export interface AdminDealListItem {
   post_dispute_outcome: string | null
 }
 
+/** D-80: состояние приложенного фото. `hidden` тут почти не встречается — модератору кадр
+ *  показывают именно тогда, когда по нему идёт разбирательство; `removed` = объект удалён
+ *  (модератором или по сроку хранения), строка осталась уликой. */
+export type ChatImageStatus = 'none' | 'ready' | 'hidden' | 'removed'
+
 export interface ChatMessage {
   id: number
   sender_id: number | null
-  text: string
+  /** null у сообщения из одного фото (D-80). */
+  text: string | null
   created_at: string
+  image_status: ChatImageStatus
+  image_url: string | null
+  image_w: number | null
+  image_h: number | null
+  image_blurhash: string | null
 }
 
 export interface AdminDealDetail extends AdminDealListItem {
   messages: ChatMessage[]
+  /** D-80: основание, по которому показаны ФОТО из переписки («dispute» / «post_dispute» /
+   *  «report»), либо null — тогда кадры приходят скрытыми. Без повода смотреть приватные
+   *  изображения двух людей нельзя (минимизация, ст. 5 ч. 5). */
+  photo_access_trigger: string | null
 }
 
 // ── D-63: жалобы на пользователей (зеркало backend/app/schemas/admin.py) ───────────────────
@@ -112,6 +127,8 @@ export type UserReportReason =
   | 'INAPPROPRIATE_PROFILE'
   | 'SPAM'
   | 'FAKE_ACCOUNT'
+  // D-80: жалоба на конкретное сообщение чата — приходит только из чата, несёт якорь.
+  | 'INAPPROPRIATE_CONTENT'
   | 'OTHER'
 
 export type UserReportResolution = 'DISMISSED' | 'WARNED' | 'BANNED'
@@ -133,6 +150,9 @@ export interface AdminUserReportItem {
   reporter_count: number
   resolved_at: string | null
   resolution: UserReportResolution | null
+  // D-80: якорь жалобы из чата. Оба null у обычной жалобы с профиля.
+  source_deal_id: number | null
+  source_message_id: number | null
 }
 
 // ── D-72: обратная связь «Написать нам» (зеркало backend/app/schemas/feedback.py) ───────────
