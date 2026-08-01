@@ -13,13 +13,19 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Onboarding'>;
 
 /** Owner-supplied copy (2026-07-25). The wallet card mirrors the landing PointsSection: an
  * ILLUSTRATIVE ledger (give ⇄ take), not the viewer's real balance — the example rows make that
- * self-evident, and «30 дарим на старте» states the real signup bonus (D-01, alpha=30). */
+ * self-evident, and «20 дарим на старте» states the real signup bonus (D-01, alpha=20).
+ *
+ * ⚠️ Число ЗАХАРДКОЖЕНО и обязано совпадать с `signup_bonus_points` в backend/app/core/config.py.
+ * Оно уже расходилось: конфиг ушёл с 30 на 20 (owner-directed, коммит e782751), а этот экран,
+ * лендинг и ToS остались на старых числах — приложение обещало новичку 30, начислялось 20
+ * (owner заметил 2026-07-31). Значение env-overridable (SIGNUP_BONUS_POINTS), то есть способно
+ * разъехаться и без деплоя. При следующей правке бонуса пройти по всем четырём поверхностям. */
 const LEDGER = [
-  { label: 'Бонус за старт', amount: 30, kind: 'give' as const },
+  { label: 'Бонус за старт', amount: 20, kind: 'give' as const },
   { label: 'Отдала пальто', amount: 15, kind: 'give' as const },
   { label: 'Взяла кофту', amount: -7, kind: 'take' as const },
 ];
-const BALANCE = LEDGER.reduce((s, r) => s + r.amount, 0); // 38
+const BALANCE = LEDGER.reduce((s, r) => s + r.amount, 0); // 28
 
 const RULES = [
   'Отдала вещь — получила баллы',
@@ -55,7 +61,7 @@ function WalletCard() {
         ))}
       </View>
       <Text style={styles.walletFoot}>
-        <Text style={styles.walletFootBold}>30</Text> дарим на старте, первую вещь берёшь сразу
+        <Text style={styles.walletFootBold}>20</Text> дарим на старте, первую вещь берёшь сразу
       </Text>
     </View>
   );
