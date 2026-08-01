@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useState } from 'react';
@@ -97,6 +98,16 @@ export function LooksScreen() {
               >
                 <View style={styles.cardStage}>
                   <LookStage items={item.items} compact />
+                  {/* Метка купленной примерки. Поле tryon_result_url приходило с бэка и раньше,
+                      но экран его не показывал: человек выходил из шторки и по списку не мог
+                      понять, что оплаченный результат никуда не делся. В инциденте 2026-08-01
+                      это стоило двух повторных попыток и испуга, что деньги пропали. */}
+                  {item.tryon_result_url ? (
+                    <View style={styles.doneBadge} pointerEvents="none">
+                      <Ionicons name="sparkles" size={11} color={color.onAccent} />
+                      <Text style={styles.doneBadgeText}>Примерен</Text>
+                    </View>
+                  ) : null}
                 </View>
                 <Text style={styles.cardTitle} numberOfLines={1}>
                   {item.title ?? 'Без названия'}
@@ -144,7 +155,23 @@ const styles = StyleSheet.create({
     ...shadow.card,
   },
   cardPressed: { opacity: 0.85 },
-  cardStage: { alignItems: 'center', paddingVertical: 6 },
+  cardStage: { alignItems: 'center', paddingVertical: 6, position: 'relative' },
+  /* Метка на сцене образа, а не под названием: список — это стопка карточек с наклоном, и
+     значок ищут глазом на самой картинке. Роза-заливка с ink-текстом, как чип «Примерка» в
+     шторке вещи, чтобы одно и то же состояние выглядело одинаково в двух местах. */
+  doneBadge: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    backgroundColor: color.accent,
+  },
+  doneBadgeText: { fontFamily: font.semibold, fontSize: 11, color: color.onAccent },
   cardTitle: { fontFamily: font.bold, fontSize: 15, color: color.ink, paddingHorizontal: 4 },
   cardCount: {
     fontFamily: font.regular,

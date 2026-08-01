@@ -49,6 +49,23 @@ class AnalyticsBatchIn(BaseModel):
     platform: str | None = Field(default=None, max_length=20)
 
 
+def _rejected_value(ev: ClientEventIn, reason: str) -> str:
+    """Что именно не понравилось — короткой безопасной строкой для лога.
+
+    Берём ТОЛЬКО поля из allowlist'ов (имя экрана, цель тапа, тип события, версия схемы): это
+    служебные идентификаторы, не ПД. Непечатаемые символы схлопываем и режем длину — значение
+    пришло от клиента, а логи выдаются наружу ручкой /admin/logs/dump (дисциплина D-60).
+    """
+    props = ev.props or {}
+    raw = {
+        "unknown_screen": props.get("screen"),
+        "unknown_tap_target": props.get("target"),
+        "unknown_event_type": ev.type,
+        "unsupported_schema_v": props.get("schema_v"),
+    }.get(reason)
+    return "".join(c if c.isprintable() else " " for c in str(raw))[:40]
+
+
 def _validate_event(ev: ClientEventIn) -> str | None:
     """Бизнес-уровень: причина дропа или None (событие валидно)."""
     if ev.type not in analytics.CLIENT_EVENT_ALLOWLIST:
@@ -79,7 +96,14 @@ async def ingest_batch(
     for ev in body.events:
         reason = _validate_event(ev)
         if reason is not None:
-            _log.warning("[analytics user=%s] drop %s: %s", user.id, ev.type, reason)
+            # Печатаем и САМО отвергнутое значение, иначе дроп неотлаживаем: «unknown_screen»
+            # без имени экрана жил незамеченным, пока список не разъехался с навигацией по
+            # целой фиче (D-66, найдено 2026-08-01). Значение приходит от клиента, поэтому
+            # чистится как в pickup: переносы строк дорисовали бы в дамп фальшивую строку лога.
+            _log.warning(
+                "[analytics user=%s] drop %s: %s (%s)",
+                user.id, ev.type, reason, _rejected_value(ev, reason),
+            )
             continue
         # Идемпотентность ретраев: первый видевший client_event_id выигрывает.
         fresh = await redis.set(

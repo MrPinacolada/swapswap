@@ -87,10 +87,18 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
     }
 )
 # Реальные route-имена из mobile RootNavigator/TabNavigator (не свободный текст).
+#
+# ⚠️ Список ОБЯЗАН совпадать с mobile/src/navigation/types.ts: App.tsx шлёт `route.name` как есть,
+# и всё, чего тут нет, молча выбрасывается. Сверен 2026-08-01 — до сверки список был устаревшим
+# в обе стороны: экраны гардероба (D-66) не принимались вообще, а «MyInterests» и «Settings» в
+# приложении не существуют и не могли прийти ни разу. То есть по самой развиваемой части продукта
+# экранной аналитики не было.
 CLIENT_SCREENS = frozenset(
     {
-        "Feed", "Give", "Favorites", "Profile", "MyItems", "MyInterests",
-        "PublicProfile", "DealChat", "EventDetail", "Onboarding", "Settings",
+        "Feed", "Give", "Favorites", "Profile", "MyItems",
+        "PublicProfile", "DealChat", "EventDetail", "Onboarding",
+        # D-66: гардероб, образы и композер.
+        "Wardrobe", "Looks", "LookComposer",
     }
 )
 # CTA-таргеты, утверждённые PM-гейтом (нейтральные функциональные; никаких report/block,
