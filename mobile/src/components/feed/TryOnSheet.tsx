@@ -28,6 +28,7 @@ import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
+import { WaitingLine } from '../ui/WaitingLine';
 
 export interface TryOnSheetHandle {
   open: (item: FeedItem) => void;
@@ -53,6 +54,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
   const [item, setItem] = useState<FeedItem | null>(null);
   const [stage, setStage] = useState<Stage>('idle');
   const [resultUri, setResultUri] = useState<string | null>(null);
+  // Ссылка на результат уже есть, а пикселей ещё нет. Взводится ТОЛЬКО после свежего расчёта:
+  // при восстановлении из кэша считать нечего, и держать там оверлей «Накладываем вещь…» значило
+  // бы врать. Снимается по onLoad картинки.
+  const [awaitingPaint, setAwaitingPaint] = useState(false);
   const [remaining, setRemaining] = useState<number | null>(null);
   // Bug #3: ошибка рендерится ИНЛАЙН в шторке — toast монтируется под BottomSheetModal
   // (portal host рисуется поверх) и был физически невидим: любая ошибка выглядела как
@@ -174,6 +179,9 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       const body = await assetToJpegFile(res.assets[0]);
       const out = await runTryOn(item.id, body);
       track('client:tryon_viewed'); // D-60: результат реально показан юзеру (сервер знает вызов)
+      // Порядок важен: взводим ДО setResultUri, иначе между сменой ссылки и ререндером
+      // проскакивает кадр с фото вещи под уже снятым оверлеем.
+      setAwaitingPaint(true);
       setResultUri(out.result_url);
       setRemaining(out.remaining_today);
       setStage('done');
@@ -189,6 +197,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         at: Date.now(),
       });
     } catch (e) {
+      setAwaitingPaint(false); // ошибка → пикселей не будет, оверлей снимаем
       // D-55: пустой баланс — не ошибка, а zero-состояние с кассой (где она разрешена).
       if (e instanceof ApiClientError && e.code === 'tryon_no_credits') {
         setNoCredits(true);
@@ -231,7 +240,21 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
     }
   }, [pack]);
 
+  // Страховка от вечного оверлея: onLoad может не прийти совсем — presigned-ссылка протухла,
+  // сеть оборвалась, картинка битая. Тогда через 12с показываем что есть, а не крутим спиннер
+  // поверх результата, который уже не появится.
+  useEffect(() => {
+    if (!awaitingPaint) return;
+    const t = setTimeout(() => setAwaitingPaint(false), 12_000);
+    return () => clearTimeout(t);
+  }, [awaitingPaint]);
+
   const hero = resultUri ?? item?.photos[0] ?? null;
+  // Пока результат НЕ отрисован, экран обязан вести себя как «ещё считаем». Ссылка приходит
+  // раньше пикселей: между `setResultUri` и первым кадром на месте героя лежит фото ВЕЩИ, и
+  // expo-image кросс-фейдит с него на результат — человек видит чужую картинку, потом моргание
+  // (owner 2026-08-01). Поэтому ждём onLoad, а не приход URL.
+  const showingResult = resultUri != null && !awaitingPaint;
 
   return (
     <BottomSheetModal
@@ -254,28 +277,39 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
         {item == null ? null : (
           <>
             <Text style={styles.title} numberOfLines={1}>
-              {resultUri ? 'Вот как это на тебе' : 'Примерить эту вещь'}
+              {showingResult ? 'Вот как это на тебе' : 'Примерить эту вещь'}
             </Text>
             <View style={styles.heroWrap}>
               {hero ? (
                 // Пинч-зум результата примерки (owner): разглядеть посадку двумя пальцами.
                 <PinchZoom style={styles.hero}>
-                  <Img uri={hero} style={StyleSheet.absoluteFill} recyclingKey={`tryon-${item.id}`} />
+                  {/* recyclingKey меняется вместе с ИСТОЧНИКОМ. При неизменном ключе expo-image
+                      переиспользует вьюху и кросс-фейдит (transition=180) с фото вещи прямо на
+                      результат — то самое моргание. Разные ключи = разные вьюхи, перехода между
+                      чужими кадрами нет. */}
+                  <Img
+                    uri={hero}
+                    style={StyleSheet.absoluteFill}
+                    recyclingKey={`tryon-${item.id}-${resultUri ? 'result' : 'source'}`}
+                    onLoad={awaitingPaint ? () => setAwaitingPaint(false) : undefined}
+                  />
                 </PinchZoom>
               ) : (
                 <View style={[styles.hero, styles.heroEmpty]} />
               )}
-              {resultUri ? (
+              {showingResult ? (
                 <View style={styles.chip} pointerEvents="none">
                   <Ionicons name="sparkles" size={13} color={color.onAccent} />
                   <Text style={styles.chipText}>Примерка</Text>
                 </View>
               ) : null}
-              {stage === 'busy' ? (
+              {stage === 'busy' || awaitingPaint ? (
                 <View style={styles.busy} pointerEvents="none">
                   <ActivityIndicator color={color.white} />
+                  {/* Верхняя строка стабильна: она говорит, ЧТО происходит, и подменять её
+                      приятностями нельзя. Крутится только нижняя. */}
                   <Text style={styles.busyText}>Накладываем вещь…</Text>
-                  <Text style={styles.busySub}>Обычно до пары минут — можно не закрывать.</Text>
+                  <WaitingLine style={styles.busySub} />
                 </View>
               ) : null}
             </View>

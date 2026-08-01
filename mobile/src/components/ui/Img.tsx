@@ -17,6 +17,9 @@ interface Props {
   recyclingKey?: string;
   /** D-64 perf: "high" для фото верхней карточки деки — качается раньше соседей по очереди. */
   priority?: 'low' | 'normal' | 'high';
+  /** Кадр реально отрисован. Нужен там, где до появления картинки нельзя снимать лоадер:
+   *  ссылка приходит раньше пикселей, и без этого сигнала экран показывает ПРЕДЫДУЩЕЕ фото. */
+  onLoad?: () => void;
 }
 
 /**
@@ -33,6 +36,7 @@ export function Img({
   blurhash,
   recyclingKey,
   priority,
+  onLoad,
 }: Props) {
   // Presigned-ссылки (аватары/чат/примерка) меняют query-подпись при каждой выдаче — без
   // стабильного cacheKey диск-кэш считает их «новыми» и перекачивает. Ключ = URL без query:
@@ -49,6 +53,7 @@ export function Img({
       recyclingKey={recyclingKey}
       priority={priority}
       placeholder={blurhash ? { blurhash } : null}
+      onLoad={onLoad ? () => onLoad() : undefined}
     />
   );
 }

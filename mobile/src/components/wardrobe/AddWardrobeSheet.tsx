@@ -205,9 +205,11 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
             }}
             style={styles.importRow}
             accessibilityRole="button"
-            accessibilityLabel="Добавить из Моя одежда"
+            accessibilityLabel="Добавить из понравившегося"
           >
-            <Text style={styles.importRowText}>Из «Моя одежда» — они уже сфотканы</Text>
+            {/* Источник сменён с «Моя одежда» на лайки (owner 2026-08-01): выложенное на отдачу
+                в гардеробе не место — вещь уходит другому человеку. */}
+            <Text style={styles.importRowText}>Из понравившегося в ленте</Text>
           </Pressable>
         ) : null}
 

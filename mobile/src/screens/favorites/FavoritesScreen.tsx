@@ -72,7 +72,7 @@ export function FavoritesScreen() {
     () => [
       { key: 'saved' as const, label: 'Сохранённые' },
       { key: 'deals' as const, label: 'Сделки', badge: pendingCount },
-      { key: 'missed' as const, label: 'Пропущенные' },
+      { key: 'missed' as const, label: 'Мимо' },
     ],
     [pendingCount],
   );

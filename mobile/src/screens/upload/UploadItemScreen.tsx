@@ -32,7 +32,7 @@ import { cityCenter, resolveCity } from '../../lib/cityCenters';
 import { haptics } from '../../lib/haptics';
 import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
-import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
+import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
@@ -56,6 +56,9 @@ export function UploadItemScreen() {
   const profileName = useProfile((s) => s.name);
   const geoRef = useRef<BottomSheetModal>(null);
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
+  // uri кадра, который сейчас поворачивается (или null). Строка, а не boolean: спиннер должен
+  // висеть на СВОЁМ превью, а не на всех сразу.
+  const [rotating, setRotating] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
   const [catId, setCatId] = useState<number | null>(null);
@@ -164,6 +167,22 @@ export function UploadItemScreen() {
   // detect повторно не гоняем (он best-effort и уже отработал / не нужен для удаления).
   const removePhoto = (uri: string) => {
     setPhotos((prev) => prev.filter((p) => p.uri !== uri));
+  };
+
+  // Owner 2026-08-01: снятое боком нечем было поправить — приходилось перефотографировать.
+  // Поворот на 90° по часовой, кадр заменяется НА СВОЁМ МЕСТЕ: первое фото идёт обложкой, и
+  // подмена порядка утащила бы вещь в ленту не тем кадром.
+  const rotatePhoto = async (uri: string) => {
+    if (rotating) return; // перекодирование не мгновенное; второй тап дал бы гонку и дубль
+    setRotating(uri);
+    try {
+      const turned = await rotateJpeg(uri);
+      setPhotos((prev) => prev.map((p) => (p.uri === uri ? turned : p)));
+    } catch {
+      // Не вышло повернуть — оставляем как было. Кадр валиден, вещь публикуется, ругаться не на что.
+    } finally {
+      setRotating(null);
+    }
   };
 
   const promptForName = () => {
@@ -277,12 +296,12 @@ export function UploadItemScreen() {
             (в паре с хард-баром нейромодерации по качеству кадра). */}
         <View style={styles.guide}>
           <Text style={styles.guideTitle}>Что можно отдавать</Text>
+          <Text style={styles.guideBody}>Чистые, постиранные вещи в хорошем состоянии.</Text>
+          {/* Требования к кадру вынесены под свой заголовок (owner 2026-08-01): раньше они шли
+              одной строкой в общем списке и читались как пожелание, а не как условие. */}
+          <Text style={[styles.guideTitle, styles.guideTitleNext]}>Фото</Text>
           <Text style={styles.guideBody}>
-            Чистые, постиранные вещи в хорошем состоянии — то, что отдала бы подруге.
-          </Text>
-          <Text style={styles.guideBody}>Фото: хороший свет, простой фон, вещь целиком.</Text>
-          <Text style={styles.guideBody}>
-            Нельзя: нижнее бельё и носки — даже новые (гигиена).
+            Только один предмет в кадре · вещь целиком · простой светлый фон · хороший свет
           </Text>
         </View>
 
@@ -309,6 +328,22 @@ export function UploadItemScreen() {
                     accessibilityLabel="Удалить фото"
                   >
                     <Ionicons name="close" size={15} color={color.white} />
+                  </Pressable>
+                  {/* Поворот — в НИЖНЕМ углу, по диагонали от крестика: две кнопки в одном углу
+                      превью 84px попадают под один палец, и вместо поворота человек удалит кадр. */}
+                  <Pressable
+                    onPress={() => void rotatePhoto(p.uri)}
+                    hitSlop={8}
+                    disabled={rotating != null}
+                    style={styles.thumbRotate}
+                    accessibilityRole="button"
+                    accessibilityLabel="Повернуть фото на 90 градусов"
+                  >
+                    {rotating === p.uri ? (
+                      <ActivityIndicator size="small" color={color.white} />
+                    ) : (
+                      <Ionicons name="refresh" size={15} color={color.white} />
+                    )}
                   </Pressable>
                 </View>
               ))}
@@ -541,6 +576,9 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   guideTitle: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
+  /* Отбивка второго заголовка от абзаца выше: в контейнере gap 4, и без неё «Фото» слипалось
+     с предыдущей строкой в сплошной блок. */
+  guideTitleNext: { marginTop: 6 },
   guideBody: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.ink },
   drop: {
     minHeight: 168,
@@ -570,6 +608,19 @@ const styles = StyleSheet.create({
   thumbWrap: { width: 88, height: 88 },
   thumb: { width: 88, height: 88, borderRadius: radius.lg },
   // #2: крестик в углу превью — тёмный кружок с белым ×, поверх фото (не вылезает за плитку).
+  /* Тот же кружок, что у крестика, но в НИЖНЕМ ЛЕВОМ углу: по диагонали, чтобы удаление и
+     поворот не ловились одним пальцем на превью 84px. */
+  thumbRotate: {
+    position: 'absolute',
+    bottom: 4,
+    left: 4,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(31,25,30,0.78)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   thumbRemove: {
     position: 'absolute',
     top: 4,

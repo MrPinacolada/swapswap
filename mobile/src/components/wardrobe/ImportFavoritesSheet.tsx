@@ -11,16 +11,16 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import { getMyItems } from '../../api/items';
+import { getFavorites } from '../../api/favorites';
 import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { Item } from '../../types/item';
+import type { FavoriteItem, FavoriteState } from '../../types/favorite';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
 
-export interface ImportMyItemsHandle {
+export interface ImportFavoritesHandle {
   open: () => void;
 }
 
@@ -28,21 +28,38 @@ interface Props {
   onAdded: (item: WardrobeItem) => void;
 }
 
-// Statuses the from-feed endpoint refuses (wardrobe_service._NOT_ADDABLE) — hide to avoid dead taps.
-const NOT_ADDABLE = new Set<Item['status']>(['PENDING', 'NEEDS_REVIEW', 'REJECTED']);
+/**
+ * Состояния, которых в списке быть не должно.
+ *  · `mine` — СВОЯ вещь, выложенная на отдачу. Именно из-за них лист и переписан: гардероб
+ *    показывал то, что человек раздаёт, и владелец справедливо спросил, зачем оно там, если
+ *    вещь уходит (owner 2026-08-01).
+ *  · `pending` — вещь ещё на модерации, ручка from-feed её отвергнет: мёртвый тап.
+ */
+const HIDDEN_STATES = new Set<FavoriteState>(['mine', 'pending']);
 
-/** One-time importer (wardrobe.md §5): the user's own feed items are already photographed, so pull
- * them into the wardrobe with a single tap each — closes the first few garments with zero shots.
- * A garment you already GAVE away (HANDED_OVER) can't be re-added — it's shown «Отдана» with an ×
- * to clear it from the list (it's no longer yours to keep). Tap adds, «Готово» closes. */
-export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(function ImportMyItemsSheet(
-  { onAdded },
-  ref,
-) {
+/** Уже ушла: добавлять нечего, но кадр в списке лайков ещё лежит. Показываем плашкой с ×. */
+const isGone = (f: FavoriteItem) => f.state === 'gone';
+
+/**
+ * Импорт в гардероб из ПОНРАВИВШЕГОСЯ в ленте (owner 2026-08-01).
+ *
+ * Раньше лист тянул собственные вещи пользователя (`getMyItems`) — то есть выложенное на отдачу.
+ * Это и было странностью: вещь уходит другому человеку, а приложение предлагало держать её в
+ * своём гардеробе. Лайкнутого при этом в гардеробе не было вовсе, хотя ручка `from-feed` на бэке
+ * существовала — не хватало только источника.
+ *
+ * Теперь источник — лайки. Смысл гардероба становится цельным: свои фото плюс то, что хочется,
+ * и на этом можно собирать образы («посмотреть, как впишется» из лендинга).
+ *
+ * Вещь, которую уже забрали, добавить нельзя — она показана «Уже ушла» с ×, чтобы убрать её из
+ * списка. Тап добавляет, «Готово» закрывает.
+ */
+export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
+  function ImportFavoritesSheet({ onAdded }, ref) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
   const showToast = useToast((s) => s.show);
-  const [items, setItems] = useState<Item[] | null>(null);
+  const [items, setItems] = useState<FavoriteItem[] | null>(null);
   const [added, setAdded] = useState<Set<number>>(new Set());
   const [dismissed, setDismissed] = useState<Set<number>>(new Set());
   const [pendingId, setPendingId] = useState<number | null>(null);
@@ -56,8 +73,10 @@ export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(functio
         setDismissed(new Set());
         setPendingId(null);
         sheet.current?.present();
-        getMyItems()
-          .then((its) => setItems(its.filter((i) => !NOT_ADDABLE.has(i.status) && i.photos.length > 0)))
+        getFavorites()
+          .then((favs) =>
+            setItems(favs.filter((f) => !HIDDEN_STATES.has(f.state) && f.photos.length > 0)),
+          )
           .catch(() => setItems([]));
       },
     }),
@@ -72,12 +91,12 @@ export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(functio
   );
 
   const add = useCallback(
-    (item: Item) => {
-      if (added.has(item.id) || pendingId != null) return;
-      setPendingId(item.id);
-      addFeedItemToWardrobe(item.id)
+    (item: FavoriteItem) => {
+      if (added.has(item.item_id) || pendingId != null) return;
+      setPendingId(item.item_id);
+      addFeedItemToWardrobe(item.item_id)
         .then((wi) => {
-          setAdded((prev) => new Set(prev).add(item.id));
+          setAdded((prev) => new Set(prev).add(item.item_id));
           showToast('Добавлено в гардероб');
           onAdded(wi);
         })
@@ -110,7 +129,7 @@ export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(functio
     [insets.bottom, addedCount],
   );
 
-  const visible = items?.filter((i) => !dismissed.has(i.id)) ?? null;
+  const visible = items?.filter((i) => !dismissed.has(i.item_id)) ?? null;
 
   return (
     <BottomSheetModal
@@ -127,8 +146,8 @@ export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(functio
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.title}>Из «Моя одежда»</Text>
-        <Text style={styles.hint}>Они уже сфотканы — добавь в гардероб одним касанием.</Text>
+        <Text style={styles.title}>Из понравившегося</Text>
+        <Text style={styles.hint}>Что ты лайкнула в ленте. Добавь в гардероб одним касанием.</Text>
 
         {visible == null ? (
           <View style={styles.center}>
@@ -136,34 +155,36 @@ export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(functio
           </View>
         ) : visible.length === 0 ? (
           <View style={styles.center}>
-            <Text style={styles.emptyText}>Пока нет вещей, которые можно перенести.</Text>
+            <Text style={styles.emptyText}>
+              Пока пусто. Лайкни что-нибудь в ленте — оно появится здесь.
+            </Text>
           </View>
         ) : (
           <View style={styles.grid}>
             {visible.map((it) => {
-              const given = it.status === 'HANDED_OVER';
-              const done = added.has(it.id);
-              const loading = pendingId === it.id;
+              const gone = isGone(it);
+              const done = added.has(it.item_id);
+              const loading = pendingId === it.item_id;
               return (
-                <View key={it.id} style={styles.tile}>
+                <View key={it.item_id} style={styles.tile}>
                   <Pressable
                     style={styles.photoWrap}
                     onPress={() => add(it)}
-                    disabled={given || done || loading}
+                    disabled={gone || done || loading}
                     accessibilityRole="button"
-                    accessibilityLabel={given ? `${it.title} — отдана` : it.title}
-                    accessibilityState={{ disabled: given || done }}
+                    accessibilityLabel={gone ? `${it.title} — уже ушла` : it.title}
+                    accessibilityState={{ disabled: gone || done }}
                   >
                     <Img
                       uri={it.photos[0]}
                       style={StyleSheet.absoluteFill}
                       contentFit="cover"
-                      recyclingKey={`import-${it.id}`}
+                      recyclingKey={`import-${it.item_id}`}
                     />
-                    {given ? (
+                    {gone ? (
                       <View style={styles.gone} pointerEvents="none">
                         <View style={styles.goneBand}>
-                          <Text style={styles.goneText}>Отдана</Text>
+                          <Text style={styles.goneText}>Уже ушла</Text>
                         </View>
                       </View>
                     ) : (
@@ -177,10 +198,10 @@ export const ImportMyItemsSheet = forwardRef<ImportMyItemsHandle, Props>(functio
                       </View>
                     ) : null}
                   </Pressable>
-                  {given ? (
+                  {gone ? (
                     <Pressable
                       style={styles.dismiss}
-                      onPress={() => dismiss(it.id)}
+                      onPress={() => dismiss(it.item_id)}
                       hitSlop={8}
                       accessibilityRole="button"
                       accessibilityLabel="Убрать из списка"

@@ -13,8 +13,8 @@ import type { AddWardrobeHandle } from '../../components/wardrobe/AddWardrobeShe
 import { AddWardrobeSheet } from '../../components/wardrobe/AddWardrobeSheet';
 import type { WardrobeFilter } from '../../components/wardrobe/WardrobeFilterChips';
 import { WardrobeFilterChips } from '../../components/wardrobe/WardrobeFilterChips';
-import type { ImportMyItemsHandle } from '../../components/wardrobe/ImportMyItemsSheet';
-import { ImportMyItemsSheet } from '../../components/wardrobe/ImportMyItemsSheet';
+import type { ImportFavoritesHandle } from '../../components/wardrobe/ImportFavoritesSheet';
+import { ImportFavoritesSheet } from '../../components/wardrobe/ImportFavoritesSheet';
 import type { WardrobeItemHandle } from '../../components/wardrobe/WardrobeItemSheet';
 import { WardrobeItemSheet } from '../../components/wardrobe/WardrobeItemSheet';
 import { WardrobeTile } from '../../components/wardrobe/WardrobeTile';
@@ -54,7 +54,7 @@ export function WardrobeScreen() {
   const [filter, setFilter] = useState<WardrobeFilter>('ALL');
   const addRef = useRef<AddWardrobeHandle>(null);
   const detailRef = useRef<WardrobeItemHandle>(null);
-  const importRef = useRef<ImportMyItemsHandle>(null);
+  const importRef = useRef<ImportFavoritesHandle>(null);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Ids deleted this session — filtered out of every (re)fetch so an in-flight poll that predates
   // the delete can't momentarily resurrect the row (the poll replaces the whole list wholesale).
@@ -195,7 +195,7 @@ export function WardrobeScreen() {
             </Text>
             <View style={styles.emptyActions}>
               <Button label="Сфотографировать" onPress={openAdd} />
-              <Button label="Добавить из «Моя одежда»" variant="ghost" onPress={openImport} />
+              <Button label="Добавить из понравившегося" variant="ghost" onPress={openImport} />
             </View>
           </View>
         ) : (
@@ -299,7 +299,7 @@ export function WardrobeScreen() {
 
       <AddWardrobeSheet ref={addRef} onAdded={onAdded} onImportPress={openImport} />
       <WardrobeItemSheet ref={detailRef} onChanged={onChanged} onDeleted={onDeleted} />
-      <ImportMyItemsSheet ref={importRef} onAdded={onAdded} />
+      <ImportFavoritesSheet ref={importRef} onAdded={onAdded} />
     </Screen>
   );
 }

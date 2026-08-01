@@ -22,6 +22,23 @@ export async function assetToJpegFile(asset: ImagePicker.ImagePickerAsset): Prom
 }
 
 /**
+ * Повернуть уже подготовленный кадр на 90° по часовой (owner 2026-08-01: снятое боком нечем было
+ * поправить, приходилось перефотографировать).
+ *
+ * Возвращает НОВЫЙ файл — manipulator пишет результат отдельно, исходный остаётся в кэше и
+ * подчищается системой. Каждый поворот это ещё одно JPEG-перекодирование, поэтому compress выше
+ * (0.92 против 0.85 при выборе): человек может крутить кадр несколько раз подряд, и потери не
+ * должны копиться. Практически это неважно — бэк всё равно пере-кодирует и режет до 1200px.
+ */
+export async function rotateJpeg(uri: string): Promise<PhotoFile> {
+  const ctx = ImageManipulator.manipulate(uri);
+  ctx.rotate(90);
+  const rendered = await ctx.renderAsync();
+  const saved = await rendered.saveAsync({ compress: 0.92, format: SaveFormat.JPEG });
+  return { uri: saved.uri, name: 'photo.jpg', type: 'image/jpeg' };
+}
+
+/**
  * Pick up to `remaining` library photos, each re-encoded to a clean JPEG `file://` (handles iOS
  * HEIC → JPEG, resizes only if very large, guarantees a real file part for the multipart upload).
  * Over-8-МБ assets are skipped (flagged), a single unreadable asset never aborts the batch. Shared

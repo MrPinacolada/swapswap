@@ -38,6 +38,7 @@ import { onWsMessage } from '../../ws/socket';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
 import { PinchZoom } from '../ui/PinchZoom';
+import { WaitingLine } from '../ui/WaitingLine';
 
 export interface LookTryOnHandle {
   /** `serverResult` — персистентный результат из LookRead (переживает рестарт приложения):
@@ -406,19 +407,27 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
             {stage === 'busy' ? (
               <View style={styles.busy} pointerEvents="none">
                 <ActivityIndicator color={color.white} />
+                {/* Счётчик втянут в строку прогресса, а не живёт отдельной: он говорит то же
+                    самое («идём по цепочке»), а четыре текстовых строки в оверлее ожидания —
+                    уже стена (owner 2026-08-01). */}
                 <Text style={styles.busyText} accessibilityLiveRegion="polite">
                   {stepText}
+                  {progress != null ? (
+                    <Text style={styles.busyCounter}>
+                      {'  '}
+                      {progress.step} из {progress.total}
+                    </Text>
+                  ) : null}
                 </Text>
-                {progress != null ? (
-                  <Text style={styles.busyCounter}>
-                    {progress.step} из {progress.total}
-                  </Text>
-                ) : null}
                 <Text style={styles.busyNote}>
                   {accepted?.promo
                     ? 'Промо: эта примерка бесплатная.'
                     : 'Спишется 1 примерка образа — если образ соберётся целиком.'}
                 </Text>
+                {/* Приятности идут ПОСЛЕ прогресса и оговорки про списание: те две несут смысл,
+                    эта скрашивает ожидание. Порядок обратный — и человек читает украшение
+                    вместо того, что ему нужно знать. */}
+                <WaitingLine style={styles.busyWait} />
                 <Text style={styles.busyNote}>
                   Обычно это пара минут. Можно закрыть — как соберём, шторка откроется сама.
                 </Text>
@@ -582,6 +591,17 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
     textAlign: 'center',
+  },
+  /* Строка ожидания — самая тихая в оверлее: она украшение, а не сообщение. Отбита сверху,
+     чтобы не слипаться с оговоркой про списание, которую читают всерьёз. */
+  busyWait: {
+    marginTop: 6,
+    color: color.onDeepMuted,
+    fontFamily: font.regular,
+    fontSize: 12,
+    lineHeight: 17,
+    textAlign: 'center',
+    opacity: 0.85,
   },
   error: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
   partialNote: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
