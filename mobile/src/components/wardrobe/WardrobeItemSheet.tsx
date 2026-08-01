@@ -120,7 +120,7 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
 
   const onDelete = useCallback(() => {
     if (!item) return;
-    Alert.alert('Убрать вещь из гардероба?', 'Её фото удалится. Это не отменить.', [
+    Alert.alert('Убрать вещь из гардероба?', 'Фото будет удалено. Это не отменить.', [
       { text: 'Отмена', style: 'cancel' },
       {
         text: 'Убрать',
