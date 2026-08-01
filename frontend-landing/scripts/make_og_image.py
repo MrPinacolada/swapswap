@@ -22,7 +22,10 @@ FONTS = ROOT / "mobile/node_modules/@expo-google-fonts"
 UNBOUNDED = FONTS / "unbounded/800ExtraBold/Unbounded_800ExtraBold.ttf"
 GOLOS_BOLD = FONTS / "golos-text/700Bold/GolosText_700Bold.ttf"
 GOLOS_MED = FONTS / "golos-text/500Medium/GolosText_500Medium.ttf"
-OUT = ROOT / "frontend-landing/public/og-image.png"
+# Имя файла с датой — НЕ прихоть: Telegram, WhatsApp и VK кэшируют превью по URL и держат его
+# неделями, `?v=2` пробивает не всегда. Меняешь картинку — меняешь имя файла и ссылку в
+# index.html, иначе по чатам ещё месяц ходит старая (SEO-гейт 2026-08-01).
+OUT = ROOT / "frontend-landing/public/og-cover-2026-08.png"
 
 W, H = 1200, 630
 
@@ -39,8 +42,11 @@ PAD = 88
 # ── тексты ──────────────────────────────────────────────────────────────────────────────────
 # Держать синхронно с <title>/og:* в index.html и с H1 лендинга. Две строки максимум: третья
 # роняет кегль до нечитаемого в ленте мессенджера.
-HEADLINE = ("Отдай, что не носишь.", "Забери, что понравится.")
-CHIPS = ("Казань", "Бесплатно")
+HEADLINE = ("Отдай, что не носишь", "Забери, что понравится")
+# Первый чип делает две работы: снимает ожидание «сдам туда диван» (продукт только про одежду)
+# и не врёт про гео. Три города обещать нельзя — в Москве лента пустая; «пока в Казани» тоже
+# неправда, приложение открывается в 30 городах. Правда посередине.
+CHIPS = ("Одежда · Казань", "Бесплатно")
 
 
 def fit(path: Path, text: str, max_w: int, start: int) -> ImageFont.FreeTypeFont:

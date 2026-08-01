@@ -11,24 +11,38 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#9b3a57" />
 
-    <!-- SEO-тексты — гейт content-marketer 2026-07-16 (семантика: «отдать вещи даром» первичный). -->
-    <title>Отдать вещи даром: бесплатное приложение SWAP</title>
+    <!-- SEO-тексты — гейт content-marketer 2026-08-01. Ведущий запрос сменён с «отдать вещи
+         даром» на «отдать ОДЕЖДУ даром»: продукт только про гардероб, а широкий запрос тащил
+         людей, которым надо деть диван и микроволновку — они уходили со страницы. В той выдаче
+         вдобавок стоят Дару-дар, «Отдам даром» ВК и Авито, там одностраничнику ловить нечего.
+         «Скачай APK» убрано: слово техническое и пугающее для нашей аудитории, приложение уже
+         не только Android, и оно ловило интент «скачать взломанную сборку». -->
+    <title>Отдать одежду даром: бесплатное приложение SWAP</title>
     <meta
       name="description"
-      content="Отдавай ненужные вещи даром в своём районе и копи баллы активности. Бесплатное приложение дарения в Казани. Скачай APK прямо сейчас."
+      content="Отдай одежду, которую не носишь, и забери что-то рядом с домом. Обмен одеждой без денег и комиссий, за баллы активности. Больше всего вещей в Казани."
     />
     <link rel="canonical" href="https://swapswap.ru/" />
 
     <!-- Open Graph (рост сарафанный — превью в WhatsApp/Telegram критично) -->
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://swapswap.ru/" />
-    <meta property="og:title" content="SWAP — отдай вещи даром, забери что-то классное у соседей" />
-    <!-- «Тиндер» — только в og:description (legal-гейт 2026-07-17: тело/OG ок, title/ASO — нет). -->
+    <meta property="og:site_name" content="SWAP" />
+    <!-- Бренд уехал в og:site_name: мессенджер и так рисует домен и картинку с вордмарком, а
+         заголовок превью — самая заметная строка, тратить её на повтор имени незачем. Тут H1
+         лендинга дословно: превью читает тот, кому ссылку прислала подруга, ему нужен не
+         запрос, а голос. -->
+    <meta property="og:title" content="Отдай, что не носишь. Забери, что понравится" />
+    <!-- «Тиндер» — только в og:description (legal-гейт 2026-07-17: тело/OG ок, title/ASO — нет).
+         Примерка есть только здесь: в поиске она приводит людей, которым нужна примерочная, а
+         не раздача вещей, зато в превью это единственная строка, которую конкурент про себя не
+         напишет. «Даром» привязано к вещам, а не к примерке: бесплатных примерок три. -->
     <meta
       property="og:description"
-      content="Тиндер для одежды: свайпай вещи в своём районе, отдавай даром, копи баллы. Пока в Казани. Бесплатно."
+      content="Тиндер для одежды: свайпай вещи рядом, примерь на себе, отдай то, что не носишь. Вещи даром, без комиссий."
     />
-    <meta property="og:image" content="https://swapswap.ru/og-image.png" />
+    <meta property="og:image" content="https://swapswap.ru/og-cover-2026-08.png" />
+    <meta property="og:image:alt" content="SWAP. Отдай, что не носишь. Забери, что понравится" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:locale" content="ru_RU" />
@@ -42,10 +56,10 @@
         "@type": "MobileApplication",
         "name": "SWAP",
         "url": "https://swapswap.ru/",
-        "operatingSystem": "Android",
+        "operatingSystem": "Android, iOS",
         "applicationCategory": "LifestyleApplication",
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
-        "description": "Приложение для отдачи ненужных вещей даром через свайп-ленту с экономикой баллов активности."
+        "description": "Приложение для обмена одеждой рядом с домом: отдай то, что не носишь, и забери что-то себе. Без денег и комиссий, за баллы активности. Вещь можно примерить на себе прямо в приложении."
       }
     </script>
     <script type="application/ld+json">
@@ -55,7 +69,7 @@
         "name": "SWAP",
         "url": "https://swapswap.ru",
         "logo": "https://swapswap.ru/apple-touch-icon.png",
-        "description": "Приложение для бесплатного дарения ненужных вещей через свайп-ленту",
+        "description": "Сервис бесплатного обмена одеждой по-соседски: отдать то, что не носишь, и забрать что-то рядом с домом.",
         "contactPoint": {
           "@type": "ContactPoint",
           "email": "support@swapswap.ru",
