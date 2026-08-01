@@ -6,7 +6,9 @@ import HeroSection from '../components/HeroSection.vue'
 import MarqueeStrip from '../components/MarqueeStrip.vue'
 import StepsSection from '../components/StepsSection.vue'
 import PointsSection from '../components/PointsSection.vue'
-import TryonSection from '../components/TryonSection.vue'
+// Примерка отдельной секцией больше не стоит: она слита с гардеробом (owner 2026-07-31) —
+// это одна мысль, «твои вещи в телефоне, и любую можно примерить». Резали же исходный
+// SafetySection потому, что он мешал ТРИ разные: примерку, гардероб и офлайн-забор.
 import WardrobeSection from '../components/WardrobeSection.vue'
 import PickupSection from '../components/PickupSection.vue'
 import InstallSection from '../components/InstallSection.vue'
@@ -72,13 +74,15 @@ let splashPlayed = window.location.pathname !== '/'
   <HeroSection />
   <StepsSection />
   <PointsSection />
-  <TryonSection />
+  <!-- Выездной сбор идёт сразу за блоком баллов (owner 2026-07-31), а не после установки, как
+       ставили гейты. Гейты боялись, что услуга уведёт человека с бесплатной установки APK на
+       дорогой выезд; здесь эта защита снята сознательно. Взамен работает соседство по смыслу:
+       блок баллов только что объяснил правило («баллы приходят, когда отдаёшь»), и сразу за ним
+       стоит исключение из него — «за эти вещи баллов не будет, их выкладывает аккаунт SWAP».
+       Исключение читается вплотную к правилу, а не через две секции после него. -->
+  <PickupSection />
   <WardrobeSection />
   <InstallSection />
-  <!-- Выездной сбор стоит ПОСЛЕ установки: тот, кто дочитал сюда, установку уже пропустил,
-       и услуга ловит его вместо потери. Раньше — уводила бы с бесплатной установки на
-       дорогой выезд (гейты 2026-07-31). -->
-  <PickupSection />
   <FaqSection />
   <CtaSection />
   <MarqueeStrip :items="marquee" reverse />
