@@ -133,7 +133,7 @@ iOS-бандле — публиковать нельзя, это 2.3.1 (скры
 - **runtimeVersion = версия приложения** (сейчас `0.1.0`). Канал OTA = `production`.
 - **Орфанинг старых установок при бампе версии.** Как только выпускаешь билд `0.1.1`, его runtimeVersion становится `0.1.1`. OTA на канал `production` теперь целится в `0.1.1`. Установки `0.1.0` **перестают получать OTA**, пока не обновятся до нового билда из стора. То есть после бампа версии живут ДВЕ линии; если надо чинить обе — публикуй OTA под обе runtimeVersion.
 - **OTA сейчас на EAS Update CDN** (`u.expo.dev/6fad9bac-...` в app.json). Заметки в `app.json._otaNotes` про self-hosted RF-OTA (`expo-open-ota`) и про **code-signing (D-16)** — это **TODO, ещё не сделано**. До code-signing компрометация OTA-хоста = произвольный JS у юзеров; включить перед серьёзным ростом.
-- **Android APK раздаётся с профиля `local`** (`extends: preview`) → канал **`preview`**, а не `production`. Значит **прод-OTA на раздаваемый Android НЕ прилетает.** Чтобы Android получал те же фичи: либо собирать APK с `channel: production`, либо дублировать `eas update` в канал `preview`. iOS через TestFlight/App Store сидит на `production` — там всё ок.
+- **Все раздаваемые сборки сидят на канале `production`.** iOS (профиль `production-ios`, distribution `store`) — и TestFlight, и App Store: это одна линия, OTA прилетает в обе. Android APK собирается профилем `local`, который `extends: preview`, но **явно переопределяет `channel` на `production`** (`eas.json`), поэтому прод-OTA долетает и до него. ⚠️ Раньше здесь было написано обратное («Android на `preview`, прод-OTA не долетает») — это устарело и проверено 2026-08-01 по `eas build:list`. Канал определяется полем `channel` профиля, а не тем, от кого профиль наследуется.
 
 ---
 
