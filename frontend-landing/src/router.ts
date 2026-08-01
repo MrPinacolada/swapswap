@@ -15,6 +15,8 @@ type MetaTitle = string | ((to: RouteLocationNormalized) => string | null)
 
 const DEFAULT_TITLE = document.title // canonical marketing title from index.html
 const ORIGIN = 'https://swapswap.ru'
+// Идентификатор счётчика VK Ads — тот же, что в сниппете в index.html.
+const TMR_ID = '3784172'
 // index.html ships the home description; per-route overrides (SEO-гейт 2026-07-16).
 const DEFAULT_DESCRIPTION =
   document.querySelector<HTMLMetaElement>('meta[name="description"]')?.content ?? ''
@@ -106,6 +108,11 @@ router.afterEach((to) => {
   if (description) description.content = routeDescription(to)
   const ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]')
   if (ogUrl) ogUrl.content = `${ORIGIN}${to.path === '/' ? '/' : to.path}`
+
+  // VK Ads / Top.Mail.Ru: счётчик в index.html срабатывает один раз, при загрузке документа.
+  // У нас SPA — без этой досылки все переходы (/pricing, /faq, /privacy, /pay) считались бы
+  // как одна страница, и статистика по разделам была бы пустой.
+  window._tmr?.push({ id: TMR_ID, type: 'pageView', start: Date.now(), url: window.location.href })
 })
 
 export default router

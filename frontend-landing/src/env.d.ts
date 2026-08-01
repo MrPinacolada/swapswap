@@ -20,3 +20,20 @@ declare module '*.vue' {
   const component: DefineComponent<Record<string, unknown>, Record<string, unknown>, unknown>
   export default component
 }
+
+/** VK Ads / Top.Mail.Ru counter. Очередь создаётся сниппетом в index.html ДО загрузки их
+ *  скрипта: пушим в неё, а библиотека разбирает очередь, когда подгрузится. Опционально —
+ *  при заблокированном счётчике (блокировщик рекламы) переменной может не быть вовсе, и
+ *  падать из-за этого лендинг не должен. */
+interface TmrEvent {
+  id: string
+  type: string
+  start?: number
+  url?: string
+}
+
+// Без обёртки `declare global`: файл не модуль (нет import/export), объявления и так глобальные,
+// а внутри не-модуля `declare global` не применяется — Window остаётся без поля.
+interface Window {
+  _tmr?: TmrEvent[]
+}
