@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { reachGoal } from '../lib/tmr'
 import { ApiError, submitPickupRequest, type PickupItemsEstimate } from '../lib/api'
 import { isTopModal, popModal, pushModal } from '../lib/modalStack'
 import { useLegalModal } from '../lib/useLegalModal'
@@ -148,6 +149,9 @@ async function submit() {
       controller.signal,
     )
     ticket.value = out.ticket
+    // Цель шлём здесь, а не в обработчике клика: засчитывать надо принятую заявку, иначе в
+    // статистику попадут отвалы по валидации и капче, и VK будет учиться на них.
+    reachGoal('pickup_request')
     // Форма заменяется экраном успеха, сфокусированная кнопка исчезает из DOM — без явного
     // переноса фокус падает на body и следующий Tab уходит на страницу ЗА модалкой.
     await nextTick()

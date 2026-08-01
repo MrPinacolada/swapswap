@@ -2,6 +2,7 @@
 import MarkerText from './MarkerText.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_READY } from '../lib/apk'
+import { reachGoal } from '../lib/tmr'
 import { APP_STORE_URL, APP_STORE_READY } from '../lib/stores'
 
 const { open } = useLegalModal()
@@ -22,7 +23,12 @@ const { open } = useLegalModal()
       <!-- Две платформы рядом: Android — живой путь (чёрная primary), iOS — обводка.
            QS-L25: нет ссылки → честный disabled «Скоро в App Store», а не мёртвый линк. -->
       <div class="cta__actions">
-        <a v-if="APK_READY" :href="APK_URL" class="btn btn--primary cta__btn">Скачать APK</a>
+        <a
+          v-if="APK_READY"
+          :href="APK_URL"
+          class="btn btn--primary cta__btn"
+          @click="reachGoal('download_click')"
+        >Скачать APK</a>
         <span v-else class="btn btn--primary cta__btn cta__btn--soon" aria-disabled="true">Скоро будет доступно</span>
 
         <a

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import InstallSteps from './InstallSteps.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_VERSION, APK_BUILD_DATE, APK_SHA256, APK_READY, isUpdateVisit } from '../lib/apk'
+import { reachGoal } from '../lib/tmr'
 import { STORES, ANY_STORE_READY } from '../lib/stores'
 
 const { open } = useLegalModal()
@@ -121,6 +122,7 @@ const fromUpdate = ref(isUpdateVisit())
             v-if="APK_READY"
             :href="APK_URL"
             class="btn btn--ghost install__btn"
+            @click="reachGoal('download_click')"
           >Скачать APK</a>
           <span
             v-else

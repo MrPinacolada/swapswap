@@ -27,9 +27,12 @@ declare module '*.vue' {
  *  падать из-за этого лендинг не должен. */
 interface TmrEvent {
   id: string
+  /** 'pageView' — просмотр страницы, 'reachGoal' — целевое действие. */
   type: string
   start?: number
   url?: string
+  /** Имя цели для type: 'reachGoal' (см. src/lib/tmr.ts). */
+  goal?: string
 }
 
 // Без обёртки `declare global`: файл не модуль (нет import/export), объявления и так глобальные,
