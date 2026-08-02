@@ -2,7 +2,7 @@
 import MarkerText from './MarkerText.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_READY } from '../lib/apk'
-import { reachGoal } from '../lib/tmr'
+import { reachGoal } from '../lib/analytics'
 import { APP_STORE_URL, APP_STORE_READY } from '../lib/stores'
 
 const { open } = useLegalModal()

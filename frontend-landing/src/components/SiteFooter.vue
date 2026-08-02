@@ -61,7 +61,8 @@ const SOCIALS: { label: string; url: string }[] = [
 @media (max-width: 520px) {
   .ft { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
 }
-.ft__socials { margin-top: clamp(0.9rem, 2vw, 1.4rem); }
+/* Соцссылки — в свой слой, чтобы слово не накрывало их даже визуально. */
+.ft__socials { margin-top: clamp(0.9rem, 2vw, 1.4rem); position: relative; z-index: 1; }
 .ft__top { display: flex; flex-wrap: wrap; gap: 1.2rem 2rem; justify-content: space-between; align-items: baseline; }
 .ft__nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.6rem; }
 .ft__link {
@@ -76,7 +77,11 @@ const SOCIALS: { label: string; url: string }[] = [
 }
 .ft__link:hover { color: var(--primary-deep); text-decoration-color: var(--primary-deep); }
 .ft__geo { color: var(--muted); font-size: var(--step--1); }
-.ft__markwrap { margin-top: clamp(1rem, 3vw, 2rem); line-height: 0.74; }
+/* Вордмарк — декорация (aria-hidden), и он НИКОГДА не должен ловить мышь. При line-height 0.74
+   глифы вылезают за свою строку вверх, накрывают ссылки над собой, и курсор превращается в
+   текстовую балку, а клик уходит в никуда (owner 2026-08-02). pointer-events снимает этот класс
+   багов целиком, не полагаясь на то, что отступы сошлись. */
+.ft__markwrap { margin-top: clamp(1rem, 3vw, 2rem); line-height: 0.74; pointer-events: none; }
 .ft__mark {
   display: block;
   font-family: var(--font-display);

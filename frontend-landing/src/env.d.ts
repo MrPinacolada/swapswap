@@ -31,7 +31,7 @@ interface TmrEvent {
   type: string
   start?: number
   url?: string
-  /** Имя цели для type: 'reachGoal' (см. src/lib/tmr.ts). */
+  /** Имя цели для type: 'reachGoal' (см. src/lib/analytics.ts). */
   goal?: string
 }
 
@@ -39,4 +39,6 @@ interface TmrEvent {
 // а внутри не-модуля `declare global` не применяется — Window остаётся без поля.
 interface Window {
   _tmr?: TmrEvent[]
+  /** Яндекс.Метрика. Сниппет в index.html создаёт функцию-очередь до загрузки tag.js. */
+  ym?: (id: number, action: string, ...args: unknown[]) => void
 }

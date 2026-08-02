@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { reachGoal } from '../lib/tmr'
+import { reachGoal } from '../lib/analytics'
 import { ApiError, submitPickupRequest, type PickupItemsEstimate } from '../lib/api'
 import { isTopModal, popModal, pushModal } from '../lib/modalStack'
 import { useLegalModal } from '../lib/useLegalModal'
