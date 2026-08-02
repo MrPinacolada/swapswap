@@ -3,6 +3,9 @@ import { items } from '../data/items'
 import { MARQUEE_WORDS } from '../data/marquee'
 import HeroRibbon from './HeroRibbon.vue'
 import MarqueeStrip from './MarqueeStrip.vue'
+// «и iPhone» показываем ТОЛЬКО когда ссылка на App Store реально прописана (VITE_APP_STORE_URL).
+// Иначе строка обещала бы то, чего на странице нет: ниже в этом случае стоит «Скоро в App Store».
+import { APP_STORE_READY } from '../lib/stores'
 
 // Слова ленты — общий модуль с футерной MarqueeStrip (owner 2026-07-19: наборы не должны
 // разъезжаться), история выбора слов — в data/marquee.ts.
@@ -36,7 +39,10 @@ const marquee = MARQUEE_WORDS
         </p>
         <div class="hero__cta">
           <a href="#download" class="btn btn--primary">Скачать приложение</a>
-          <p class="hero__micro">Бесплатно · Android · ~60 МБ. <a href="#install">Как установить ↓</a></p>
+          <p class="hero__micro">
+            Бесплатно · Android<template v-if="APP_STORE_READY"> и iPhone</template>.
+            <a href="#install">Как установить ↓</a>
+          </p>
         </div>
       </div>
     </div>
@@ -143,17 +149,39 @@ const marquee = MARQUEE_WORDS
 @media (max-width: 880px) {
   .mark__w { font-size: clamp(2.7rem, 13vw, 5rem); }
   .hero__copy { max-width: 100%; }
-  /* Stack instead of layer: content anchored near the top, ribbon a short full-width strip below
-     the CTA and above the word-marquee — never overlapping the primary button (gate §5). */
-  .hero__content { top: clamp(80px, 13vh, 128px); transform: none; }
-  .hero__ribbon {
+  /* На узком экране блоки не накладываются, а идут потоком — колонкой. Раньше и текст, и лента
+     были position:absolute с фиксированными отступами, поэтому на длинной копии они наезжали
+     друг на друга: микро-строка под кнопкой ложилась поверх карточек (owner 2026-08-02).
+     Абсолютным позиционированием высоту контента не измерить, поэтому лечится только потоком. */
+  .hero {
+    height: auto;
+    min-height: 100svh;
+    display: flex;
+    flex-direction: column;
+  }
+  .hero__content {
+    position: static;
+    order: 1;
     top: auto;
-    bottom: clamp(56px, 11vh, 96px);
-    left: 0;
-    right: 0;
-    height: clamp(178px, 30vh, 240px);
+    transform: none;
+    padding-top: clamp(64px, 10vh, 112px);
+  }
+  .hero__ribbon {
+    position: static;
+    order: 2;
+    top: auto;
+    bottom: auto;
+    left: auto;
+    right: auto;
+    height: clamp(178px, 28vh, 240px);
+    margin-top: clamp(16px, 3vh, 32px);
     transform: none;
   }
+  /* Скрим гасил ленту ПОД текстом; в потоке они не перекрываются, и он только мутит кадры. */
+  .hero__scrim { display: none; }
+  /* Маркиза прижимается к низу экрана, но уже как элемент потока — на длинной копии она
+     уезжает вниз вместе с содержимым, а не режет его. */
+  .hero__marq { position: static; order: 3; margin-top: auto; }
 }
 
 /* Short viewports: compact the block so the centred group never collides with the marquee. */

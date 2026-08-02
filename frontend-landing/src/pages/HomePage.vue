@@ -88,7 +88,7 @@ let splashPlayed = window.location.pathname !== '/'
   <MarqueeStrip :items="marquee" reverse />
 
   <div class="dock">
-    <a href="#download" class="btn btn--primary btn--block">Забрать APK · бесплатно</a>
+    <a href="#download" class="btn btn--primary btn--block">Скачать приложение · бесплатно</a>
   </div>
 
   <LegalModal v-model:slug="activeSlug" />

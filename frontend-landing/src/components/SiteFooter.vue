@@ -1,5 +1,14 @@
 <script setup lang="ts">
 import { FOOTER_DOC_LIST } from '../lib/legalDocs'
+
+/** Соцсети. Текстом, без логотипов: логотипы платформ — чужие товарные знаки со своими
+ *  брендбуками. Ссылки без utm/igsh-хвостов — те приходят из QR-шаринга, живут недолго
+ *  и в постоянной ссылке только мусор. */
+const SOCIALS: { label: string; url: string }[] = [
+  { label: 'Telegram', url: 'https://t.me/swapswap_app' },
+  { label: 'ВКонтакте', url: 'https://vk.ru/swapswap_app' },
+  { label: 'Instagram', url: 'https://www.instagram.com/swapswap_app' },
+]
 </script>
 
 <template>
@@ -20,6 +29,20 @@ import { FOOTER_DOC_LIST } from '../lib/legalDocs'
       </nav>
       <p class="ft__geo">Казань · дальше едем</p>
     </div>
+    <div class="container ft__socials">
+      <nav class="ft__nav" aria-label="Мы в соцсетях">
+        <a
+          v-for="s in SOCIALS"
+          :key="s.url"
+          :href="s.url"
+          class="ft__link"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {{ s.label }}
+        </a>
+      </nav>
+    </div>
     <div class="ft__markwrap" aria-hidden="true">
       <span class="ft__mark">swapswap</span>
     </div>
@@ -38,6 +61,7 @@ import { FOOTER_DOC_LIST } from '../lib/legalDocs'
 @media (max-width: 520px) {
   .ft { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
 }
+.ft__socials { margin-top: clamp(0.9rem, 2vw, 1.4rem); }
 .ft__top { display: flex; flex-wrap: wrap; gap: 1.2rem 2rem; justify-content: space-between; align-items: baseline; }
 .ft__nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.6rem; }
 .ft__link {
@@ -59,7 +83,11 @@ import { FOOTER_DOC_LIST } from '../lib/legalDocs'
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: -0.04em;
-  font-size: clamp(3.4rem, 1rem + 16vw, 13rem);
+  /* Ширина «SWAPSWAP» в Unbounded 800 с трекингом −0.04em = 7.62em (замерено по шрифту).
+     Значит кегль обязан быть не больше (доступная ширина ÷ 7.62), иначе слово вылезает за
+     экран — что и происходило на телефоне (owner 2026-08-02). 11.5vw даёт запас на гуттеры
+     при любой ширине; clamp остаётся верхней границей для широких экранов. */
+  font-size: min(clamp(3.4rem, 1rem + 16vw, 13rem), 11.5vw);
   color: var(--ink);
   white-space: nowrap;
   padding-inline: var(--gutter);
