@@ -346,7 +346,50 @@ async def test_cancel_beyond_quota_penalised(
     async with sm() as s:
         g = await s.get(User, giver)
         assert g is not None
-        assert g.rating_penalty == get_settings().giver_cancel_penalty  # ровно за сверхквотную
+        # Дискретного штрафа у отдающей больше нет вовсе (амендмент D-22 → 0.0): сдерживает не
+        # он, а знаменатель — сверхквотная сделка идёт туда полным весом.
+        assert g.rating_penalty == 0.0
+        not_exempt = await s.scalar(
+            select(func.count())
+            .select_from(Deal)
+            .where(Deal.cancelled_by == giver, Deal.rating_exempt.is_(False))
+        )
+        assert not_exempt == 1
+
+
+async def test_honest_cancel_never_costs_more_than_ghosting(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Отдающей честная отмена не должна обходиться дороже молчания.
+
+    Раньше было ровно наоборот: «Отменить» стоило 0.1, а пропасть на 72 часа — ноль (T5 бьёт
+    только по получательнице), при том что вещь всё это время висела вне ленты. Продукт платил
+    тому, кто ведёт себя хуже. Тест сравнивает два исхода на одинаковых сделках."""
+    cid = await _category(sm)  # одна на обе сделки: ключ категории уникален
+
+    async def _deal(tag: str) -> tuple[int, int]:
+        giver = await _user(sm, f"+793000_x{tag}1")
+        taker = await _user(sm, f"+793000_x{tag}2")
+        item = await _item(sm, giver, cid, price=7)
+        await _grant(sm, taker, 9)
+        did = (await _request(api, item, taker)).json()["id"]
+        assert (await _accept(api, did, giver)).status_code == 200
+        return giver, did
+
+    # (а) хозяйка честно отменяет
+    giver_a, deal_a = await _deal("a")
+    assert (await api.post(f"/deals/{deal_a}/cancel", headers=_auth(giver_a))).status_code == 200
+    # (б) хозяйка молчит 72 часа → T5
+    giver_b, deal_b = await _deal("b")
+    await _backdate(sm, deal_b, accepted=_hours_ago(73))
+    assert len(await deal_service.sweep_agreed_timeouts(sm, hours=72)) == 1
+
+    async with sm() as s:
+        a = await s.get(User, giver_a)
+        b = await s.get(User, giver_b)
+        assert a is not None and b is not None
+        assert a.rating_penalty <= b.rating_penalty  # честность не дороже молчания
+        assert a.rating >= b.rating
 
 
 async def test_counterparty_cancel_leaves_my_rating_clean(
@@ -451,6 +494,31 @@ async def test_cascade_agreed_releases_hold(
         assert deal is not None and deal.status == DealStatus.CANCELLED
 
 
+async def test_cannot_withdraw_handed_over_item(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Отданную вещь снять нельзя — иначе успешная передача задним числом станет провалом.
+
+    activated_at остаётся (вещь в знаменателе 72ч-метрики), а статус перестаёт быть HANDED_OVER
+    и она выпадает из числителя. Тот же баг, который чинили с другого конца, — просто через
+    другую дверь."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_h1", price=7, grant=9)
+    await _giver_confirm(api, deal_id, giver)
+    assert (
+        await api.post(f"/deals/{deal_id}/receiver-confirm", headers=_auth(taker))
+    ).status_code == 200
+    async with sm() as s:
+        item_id = (await s.get(Deal, deal_id)).item_id  # type: ignore[union-attr]
+        row = await s.get(Item, item_id)
+        assert row is not None and row.status == ItemStatus.HANDED_OVER
+
+    r = await api.delete(f"/items/{item_id}", headers=_auth(giver))
+    assert r.status_code == 409 and r.json()["error"] == "item_handed_over"
+    async with sm() as s:
+        row = await s.get(Item, item_id)
+        assert row is not None and row.status == ItemStatus.HANDED_OVER  # числитель цел
+
+
 async def test_cascade_disputed_blocks_delete_423(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
@@ -465,6 +533,50 @@ async def test_cascade_disputed_blocks_delete_423(
 
 
 # --- reminders (Valkey-NX, highest-passed, no backfill) ---------------------------------
+
+
+async def test_agreed_reminders_reach_both_sides(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """AGREED-сделку окликают ОБЕ стороны, и ключ дедупа не сталкивается с обычной лестницей.
+
+    До этого за все 72 часа до T5 не приходило ни одного напоминания: due_reminders брала только
+    GIVER_CONFIRMED. Молчаливый таймаут был единственным наказанием без предупреждения — потому
+    пропасть и было выгоднее, чем честно нажать «Отменить»."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_r1")
+    redis: Redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        tps = [24, 60]
+        await _backdate(sm, deal_id, accepted=_hours_ago(25))
+        due = await deal_service.due_agreed_reminders(sm, redis, timepoints=tps)
+        assert [d.timepoint for d in due] == [24]
+        assert due[0].giver_id == giver and due[0].receiver_id == taker  # обеим сторонам
+        # повтор сразу → NX-дедуп
+        assert await deal_service.due_agreed_reminders(sm, redis, timepoints=tps) == []
+        # 61ч → отдаём только САМЫЙ поздний пройденный, без досылки пропущенных
+        await _backdate(sm, deal_id, accepted=_hours_ago(61))
+        due2 = await deal_service.due_agreed_reminders(sm, redis, timepoints=tps)
+        assert [d.timepoint for d in due2] == [60]
+        # ключи не пересекаются с обычной лестницей: та по этой сделке молчит (статус не тот)
+        assert await deal_service.due_reminders(sm, redis, timepoints=tps) == []
+    finally:
+        await redis.aclose()
+
+
+async def test_agreed_reminders_skip_withdrawn_item(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Снятая вещь не должна порождать окриков «вы ещё не встретились»."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_r2")
+    async with sm() as s:
+        item_id = (await s.get(Deal, deal_id)).item_id  # type: ignore[union-attr]
+    assert (await api.delete(f"/items/{item_id}", headers=_auth(giver))).status_code == 204
+    await _backdate(sm, deal_id, accepted=_hours_ago(25))
+    redis: Redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        assert await deal_service.due_agreed_reminders(sm, redis, timepoints=[24, 60]) == []
+    finally:
+        await redis.aclose()
 
 
 async def test_reminders_nx_and_highest_passed(

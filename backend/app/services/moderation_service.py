@@ -342,6 +342,12 @@ async def process_item_moderation(
         declared = item.declared_condition
         title = item.title
         description = item.description
+        # Заметка о состоянии тоже уезжает на скрин: до 2026-08-03 она не проверялась ничем,
+        # кроме длины, а рендерится прямо на карточке в ленте (owner: «я думал, она проходит
+        # модерацию как фотка с названием» — не проходила).
+        condition_note = item.condition_note
+        # Снимок номера прохода: с ним вернёмся к строке после долгого вызова провайдера.
+        epoch = item.moderation_epoch
         prev_meta = dict(item.moderation_meta or {})
         # B-53 clarify pass: the owner already picked which item (validated at resubmit) —
         # the main reading runs FOCUSED on it and the multi-item axis is closed by code.
@@ -350,12 +356,14 @@ async def process_item_moderation(
 
     # B-40: cheap Haiku text screen FIRST — prohibited text (banned goods, contacts-to-bypass,
     # selling-for-money, toxic) → REJECT before the pricier vision call. Fail-open in the helper.
-    text_result = await moderate_item_text(settings, title=title, description=description)
+    text_result = await moderate_item_text(
+        settings, title=title, description=description, condition_note=condition_note
+    )
     if not text_result.approved:
         reject = ModerationResult(
             approved=False, reason=RejectionReason.PROHIBITED, meta={"text": text_result.meta}
         )
-        await _apply_verdict(sm, item_id, owner_id, reject, threshold, text_result.meta, 0)
+        await _apply_verdict(sm, item_id, owner_id, reject, threshold, text_result.meta, 0, epoch)
         return
 
     # ── the ladder (B-53): Tier 0 main → Tier 1 retries → Tier 2 one focused re-reading ──
@@ -690,7 +698,9 @@ async def process_item_moderation(
                 return  # raced / duplicate job — another writer owns this item now
             result = tail
 
-    await _apply_verdict(sm, item_id, owner_id, result, threshold, text_result.meta, calls)
+    await _apply_verdict(
+        sm, item_id, owner_id, result, threshold, text_result.meta, calls, epoch
+    )
 
 
 async def _apply_verdict(
@@ -701,6 +711,7 @@ async def _apply_verdict(
     threshold: float,
     text_meta: dict[str, Any],
     vision_calls: int,
+    epoch: int,
 ) -> None:
     """The single write path for every ladder outcome. MERGES moderation_meta (never overwrite —
     the append-only `attempts` history and the clarify block must survive re-passes, B-53 gate)
@@ -710,6 +721,12 @@ async def _apply_verdict(
         item = await session.get(Item, item_id, with_for_update=True)
         if item is None or item.status != ItemStatus.PENDING:
             return  # raced / already processed
+        if item.moderation_epoch != epoch:
+            # Вердикт от ПРОШЛОГО прохода: пока он считался, владелец успел переотправить вещь
+            # с другими фото. Статуса для этой проверки не хватает — PENDING не токен, второй
+            # заход в него неотличим от первого, и без эпохи сюда прилетала бы цена, состояние и
+            # качество кадра, посчитанные по снимкам, которых на вещи уже нет.
+            return
         prev = dict(item.moderation_meta or {})
         meta: dict[str, Any] = {**prev, **_audit_meta(result)}
         meta["text"] = text_meta

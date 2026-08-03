@@ -10,6 +10,8 @@ import { Img } from '../ui/Img';
 const BADGE: Partial<Record<FavoriteState, { label: string; bg: string; fg: string }>> = {
   pending: { label: 'На рассмотрении', bg: color.surfaceSunk, fg: color.muted },
   reserved: { label: 'Забронировано', bg: color.surfaceSunk, fg: color.muted },
+  // Не приглушаем и не пишем «Отдано»: вещь никуда не делась, хозяйка её обновляет.
+  paused: { label: 'Обновляется', bg: color.surfaceSunk, fg: color.muted },
   gone: { label: 'Отдано', bg: color.surfaceSunk, fg: color.muted },
   mine: { label: 'Ты запросила', bg: color.accentTint, fg: color.accentDeep },
 };

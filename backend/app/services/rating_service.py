@@ -7,7 +7,8 @@ AGREED (`accepted_at IS NOT NULL`) involving the user as giver OR receiver, МИ
 до встречи не по его вине (см. `excused` ниже — правило владельца 2026-08-03), и `completed`
 = those that reached COMPLETED. Floor 4.0 while the denominator is < 3 (cold-start, no
 stigma). `rating_penalty` is the running sum of D-22 discrete penalties (fraud −1.0, cancel
-−0.1/−0.05), kept on the user so a completion-driven recompute never erases a past penalty.
+−0.05 у получательницы, 0 у отдающей после амендмента D-81), kept on the user so a
+completion-driven recompute never erases a past penalty.
 
 Почему знаменатель вообще пришлось трогать: дискретный штраф за отмену — это 0.1, а вот
 попадание в знаменатель без попадания в completed стоит куда дороже и НАВСЕГДА. У женщины с

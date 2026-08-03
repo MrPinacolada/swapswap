@@ -427,6 +427,8 @@ function statusNote(state: FavoriteItem['state']): string {
       return 'Вещь ещё на проверке. Загляни попозже.';
     case 'reserved':
       return 'Эту вещь уже забронировали.';
+    case 'paused':
+      return 'Хозяйка обновляет вещь — скоро вернётся.';
     case 'gone':
       return 'Эту вещь уже отдали.';
     case 'mine':

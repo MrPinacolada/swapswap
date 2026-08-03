@@ -88,6 +88,57 @@ async def _status(sm: async_sessionmaker[AsyncSession], item_id: int) -> ItemSta
         return item.status
 
 
+class _SlowProvider:
+    """Провайдер, который «думает» — за время его работы владелец успевает переотправить вещь."""
+
+    def __init__(self, result: ModerationResult, on_call: Any) -> None:
+        self._result = result
+        self._on_call = on_call
+
+    async def moderate(self, **_: Any) -> ModerationResult:
+        await self._on_call()  # имитируем правку, случившуюся ПОКА считался вердикт
+        return self._result
+
+
+async def test_stale_verdict_is_dropped_after_resubmit(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Вердикт прошлого прохода не применяется к вещи, которую успели переотправить.
+
+    Раньше единственной защитой был статус PENDING — а он не токен: второй заход в него
+    неотличим от первого. Вердикт по СТАРЫМ фото садился на строку с новыми (цена, состояние,
+    качество кадра — всё от снимков, которых уже нет), а вторая задача выходила молча, потому
+    что статус к тому моменту был уже не PENDING. Новые фото не проверял никто."""
+    item_id = await _pending_item(sm, base_price=6)
+
+    async def _resubmit_meanwhile() -> None:
+        # Владелец меняет фото: вещь заново входит в PENDING → номер прохода растёт.
+        async with sm() as s, s.begin():
+            item = await s.get(Item, item_id, with_for_update=True)
+            assert item is not None
+            item.photos = ["items/new.jpg"]
+            item.moderation_epoch += 1
+
+    slow = _SlowProvider(
+        ModerationResult(
+            approved=True,
+            condition=ItemCondition.NEW,
+            confidence_category=0.99,
+            confidence_condition=0.99,
+        ),
+        _resubmit_meanwhile,
+    )
+    await process_item_moderation(sm, item_id, slow)
+
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        # Устаревший вердикт выброшен: вещь осталась ждать проверки новых фото.
+        assert item.status == ItemStatus.PENDING
+        assert item.condition is None
+        assert item.price_points is None
+
+
 async def test_stub_approves_active_good_with_price(sm: async_sessionmaker[AsyncSession]) -> None:
     item_id = await _pending_item(sm, base_price=6)
     await process_item_moderation(sm, item_id, StubModerationProvider())
@@ -681,14 +732,20 @@ async def test_text_moderation_fails_open_on_error(monkeypatch: pytest.MonkeyPat
 
 
 def test_text_prompt_is_data_minimized() -> None:
-    """Only the listing title + description feed the prompt — no user identifier."""
+    """Only the listing title + description + condition note feed the prompt — no user identifier.
+
+    Заметка о состоянии добавлена 2026-08-03: до этого она не проверялась ничем, кроме длины,
+    хотя рендерится прямо на карточке в ленте — то есть была каналом «валидное фото + любой
+    текст». Здесь же закреплено, что вместе с ней в промпт не уехало ничего лишнего."""
     body = _TEXT_PROMPT.format(
         open="<<<U>>>",
         close="<<<E>>>",
         title="Куртка Zara",
         description="звоните +79990001122",
+        condition_note="отдам за 500р, пиши в тг",
     )
     assert "Куртка Zara" in body and "звоните" in body
+    assert "отдам за 500р" in body  # заметка реально доезжает до модератора
     # B-56: user text is fenced as DATA between per-request nonce markers (injection-hardening).
     assert "<<<U>>>" in body and "<<<E>>>" in body
     for leaked in ("user_id", "phone_hash", "district", "avatar", "owner_id"):

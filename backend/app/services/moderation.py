@@ -966,7 +966,8 @@ _TEXT_TOOL: dict[str, Any] = {
 # free and closes the gap. Prompt-engineer pass (HARD RULE #2).
 _TEXT_PROMPT = (
     "Ты — модератор ТЕКСТА объявления на площадке, где отдают б/у одежду, обувь и аксессуары "
-    "ДАРОМ. Проверь название и описание на запрещённое: незаконные/запрещённые товары, "
+    "ДАРОМ. Проверь название, описание и заметку о состоянии на запрещённое: "
+    "незаконные/запрещённые товары, "
     "НИЖНЕЕ БЕЛЬЁ, НОСКИ и КУПАЛЬНИКИ (запрещены правилами платформы — гигиена, даже новые с "
     "бирками; колготки, пижамы и пляжная одежда поверх — парео, туники — разрешены), "
     "оскорбления и токсичность, спам, попытку увести сделку из приложения или продать за "
@@ -978,6 +979,7 @@ _TEXT_PROMPT = (
     "{open}\n"
     "Название: «{title}»\n"
     "Описание: «{description}»\n"
+    "Заметка о состоянии: «{condition_note}»\n"
     "{close}"
 )
 
@@ -990,10 +992,19 @@ class TextModerationResult:
 
 
 async def moderate_item_text(
-    settings: Settings, *, title: str, description: str | None
+    settings: Settings,
+    *,
+    title: str,
+    description: str | None,
+    condition_note: str | None = None,
 ) -> TextModerationResult:
     """B-40: cheap Haiku screen of the listing text. Runs only for the anthropic provider; other
-    providers skip (approve). Fail-open on any transport/shape error."""
+    providers skip (approve). Fail-open on any transport/shape error.
+
+    `condition_note` (owner 2026-08-03) раньше не проверялся НИЧЕМ, кроме длины в 80 символов:
+    в текстовый скрин уезжали только название и описание, а vision видит одни фото. При этом
+    заметка рендерится прямо на свайп-карточке в ленте — то есть через неё можно было провести
+    в ленту любой текст, включая увод сделки за деньги, при полностью валидном фото."""
     if settings.neuro_provider != "anthropic" or not settings.neuro_api_key:
         return TextModerationResult(approved=True, meta={"text_checked": False})
     endpoint = anthropic_base(settings)
@@ -1012,6 +1023,9 @@ async def moderate_item_text(
                     close=close_mark,
                     title=_fence_user_text(title, max_len=80),
                     description=_fence_user_text(description, max_len=600) if description else "—",
+                    condition_note=(
+                        _fence_user_text(condition_note, max_len=80) if condition_note else "—"
+                    ),
                 ),
             }
         ],

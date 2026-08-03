@@ -6,11 +6,19 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import SIZE_SCALE_MEMBERS, ItemCondition, ItemSize, ItemStatus
+from app.models.deal import Deal
+from app.models.enums import (
+    LIVE_DEAL_STATUSES,
+    SIZE_SCALE_MEMBERS,
+    ItemCondition,
+    ItemSize,
+    ItemStatus,
+)
 from app.models.item import Item
 from app.models.user import User
 from app.services import analytics
@@ -33,7 +41,12 @@ def validate_size(category: Category, size: ItemSize | None) -> None:
 
 def _stamp_pending(item: Item) -> None:
     """B-53: mark when this PENDING run started — the stuck-PENDING sweeper keys off it (an old
-    item resubmitted today must not be swept by its ancient created_at)."""
+    item resubmitted today must not be swept by its ancient created_at).
+
+    Здесь же растёт `moderation_epoch` — номер прохода. Вызывается ровно там, где вещь входит в
+    PENDING (публикация и переотправка), поэтому это единственное место, где счётчик обязан
+    сдвинуться. Вердикт сверит его под локом и выбросится, если пришёл от прошлого прохода."""
+    item.moderation_epoch = (item.moderation_epoch or 0) + 1
     item.moderation_meta = {
         **(item.moderation_meta or {}),
         "pending_since": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -133,6 +146,20 @@ async def resubmit_item(
     # (bounded injection/spend, B-53 security gate).
     if item.status not in (ItemStatus.REJECTED, ItemStatus.NEEDS_REVIEW):
         raise AppError("not_rejected", "Эту вещь нельзя загрузить заново.", 409)
+    # Правило владельца 2026-08-03: менять можно только вещь, которая НЕ в сделке.
+    # Спрашиваем СДЕЛКИ, а не статус вещи: статус умеет врать — ночной автоскрыватель
+    # (workers/feed_ranking) выбирал ACTIVE, а обновлял по id, и заявка, прилетевшая между
+    # выборкой и апдейтом, затиралась в NEEDS_REVIEW прямо под живой сделкой. Дальше эта строка
+    # проходила сюда по статусу, resubmit обнулял ей цену — и все три пути возврата ломались:
+    # отмена отдавала 404, таймаут-свип молча выходил на каждом прогоне, а снятие вещи
+    # пропускало RELEASE. Баллы получательницы замерзали навсегда.
+    live_deal = await session.scalar(
+        select(Deal.id).where(Deal.item_id == item.id, Deal.status.in_(LIVE_DEAL_STATUSES))
+    )
+    if live_deal is not None:
+        raise AppError(
+            "item_in_deal", "Вещь уже в сделке — сейчас её лучше не менять.", 409
+        )
     if item.resubmit_count >= max_resubmits:
         raise AppError(
             "resubmit_limit",
@@ -182,7 +209,9 @@ async def resubmit_item(
     item.status = ItemStatus.PENDING
     item.rejected_reason = None
     item.condition = None
-    item.price_points = None
+    # Цену НЕ обнуляем: новый вердикт её всё равно перезапишет, а пока вещь на перепроверке
+    # None протекал наружу как «0 баллов» — у всех, кто сохранил вещь («Сохранённые» берут
+    # `price_points or 0`). Плюс на None спотыкались денежные пути возврата.
     _stamp_pending(item)
     # D-60: resubmit отдельно от item_uploaded — иначе числитель модерации (item_moderated:*)
     # систематически больше знаменателя загрузок и воронка врёт.

@@ -410,7 +410,6 @@ async def test_delete_item_with_requested_deal_cascades(
         assert row is not None
         assert row.status == ItemStatus.WITHDRAWN
         assert row.terminal_at is not None  # ретеншн заберёт фото и точные координаты
-        assert row.needs_handoff is False
         deal = (await s.scalars(select(Deal).where(Deal.item_id == item))).one()
         assert deal.status == DealStatus.CANCELLED
         assert deal.cancelled_by == giver
@@ -419,6 +418,55 @@ async def test_delete_item_with_requested_deal_cascades(
     assert (await api.get(f"/items/{item}", headers=_auth(giver))).status_code == 404
     mine = await api.get("/items/mine", headers=_auth(giver))
     assert [i["id"] for i in mine.json()] == []
+
+
+async def test_resubmit_blocked_while_deal_is_live(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Вещь в живой сделке править нельзя (правило владельца 2026-08-03) — и проверяется это по
+    СДЕЛКАМ, а не по статусу вещи.
+
+    Статус умеет врать: ночной автоскрыватель выбирал ACTIVE, а обновлял по id без предиката, и
+    заявка, прилетевшая между выборкой и апдейтом, затиралась в NEEDS_REVIEW прямо под живой
+    сделкой. Здесь эта гонка воспроизведена руками — правкой статуса в обход. Раньше resubmit
+    пускал такую строку (проверки на сделку в нём не было вообще) и обнулял ей цену, после чего
+    все три пути возврата ломались и баллы получательницы замерзали навсегда."""
+    giver = await _user(sm, "+791000271")
+    taker = await _user(sm, "+791000272")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid)
+    await _grant(sm, taker, 9)
+    deal_id = (await _request(api, item, taker)).json()["id"]
+    assert (await api.post(f"/deals/{deal_id}/accept", headers=_auth(giver))).status_code == 200
+
+    # Имитируем последствие гонки: статус вещи разъехался с реальностью, сделка жива.
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item)
+        assert row is not None
+        row.status = ItemStatus.NEEDS_REVIEW
+
+    from app.core.errors import AppError
+    from app.services.item_service import resubmit_item
+
+    async with sm() as s:
+        try:
+            await resubmit_item(
+                s,
+                item_id=item,
+                owner_id=giver,
+                photos_raw=None,
+                storage=None,  # type: ignore[arg-type]  # до работы с хранилищем не доходит
+                max_dim=1200,
+                max_resubmits=3,
+                title="Другое название",
+            )
+        except AppError as exc:
+            assert exc.error == "item_in_deal", exc.error
+        else:
+            raise AssertionError("resubmit пустил вещь с живой сделкой")
+    async with sm() as s:
+        row = await s.get(Item, item)
+        assert row is not None and row.price_points is not None  # цену не обнулили
 
 
 async def test_delete_item_ok_when_no_deal(

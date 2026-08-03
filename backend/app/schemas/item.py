@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import enum
 from datetime import datetime
 from typing import Any
 
@@ -10,19 +9,6 @@ from pydantic import BaseModel, ConfigDict
 
 from app.models.enums import ItemCondition, ItemSize, ItemStatus, ItemType
 from app.services.moderation import RejectionReason
-
-
-class HandoffChoice(enum.StrEnum):
-    """§6 off-ramp owner reply. keep = leave it up; remove = withdraw (D-23 cascade);
-    charity = record the «benefit intent» (no real transfer yet — D-51)."""
-
-    keep = "keep"
-    remove = "remove"
-    charity = "charity"
-
-
-class HandoffResponse(BaseModel):
-    choice: HandoffChoice
 
 
 class ItemRead(BaseModel):
@@ -73,8 +59,6 @@ class ItemRead(BaseModel):
     created_at: datetime
     # §6 off-ramp (D-51): a live, unanswered charity/keep/remove offer on this item → the MyItems
     # card renders the prompt. Surfaced on the item itself so the card works even if the WS push was
-    # missed (BA: MyItems must reflect needs_handoff independently of delivery).
-    needs_handoff: bool = False
 
 
 class FeedItemRead(BaseModel):

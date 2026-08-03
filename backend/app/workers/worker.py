@@ -19,7 +19,6 @@ from app.workers.deal_timeout import run_deal_timeouts
 from app.workers.events_expiry import run_event_sweep
 from app.workers.feed_ranking import (
     heal_feed_counters_cron,
-    offer_handoff_cron,
     recompute_feed_scores,
 )
 from app.workers.look_tryon import run_look_tryon
@@ -60,8 +59,6 @@ class WorkerSettings:
         cron(run_retention, hour=3, minute=0),
         # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
         cron(heal_feed_counters_cron, hour=3, minute=15),
-        # §6 off-ramp (D-51): offer the charity/keep/remove choice on unclaimed items, daily 03:30.
-        cron(offer_handoff_cron, hour=3, minute=30),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
         cron(sweep_stuck_pending, minute={0, 30}),
         # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —

@@ -136,6 +136,33 @@ async def test_favorite_nonexistent_404(
     assert (await _fav(api, 999999, taker)).status_code == 404
 
 
+async def test_favorite_of_remoderated_item_is_paused_not_gone(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Вещь на (пере)проверке — «Обновляется», а НЕ «Отдано», и с настоящей ценой.
+
+    Раньше PENDING/NEEDS_REVIEW проваливались в `gone`: хозяйка поправила фото, а всем, кто
+    сохранил вещь, показывали «Отдано» и «0 баллов» (цена обнулялась на переотправке, а витрина
+    берёт `price_points or 0`). Спрос, накопленный за сутки, стирался одной правкой."""
+    giver = await _user(sm, "+792000091")
+    taker = await _user(sm, "+792000092")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid)
+    await _grant(sm, taker, 9)
+    await _fav(api, item, taker)
+
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item)
+        assert row is not None
+        row.status = ItemStatus.NEEDS_REVIEW  # автоскрытие увело вещь на ручную проверку
+
+    r = await api.get("/favorites", headers=_auth(taker))
+    assert r.status_code == 200, r.text
+    card = next(row for row in r.json() if row["item_id"] == item)
+    assert card["state"] == "paused"
+    assert card["price_points"] > 0  # цена настоящая, а не обнулённая
+
+
 async def test_favorite_list_badge_states(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:

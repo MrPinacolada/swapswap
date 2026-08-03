@@ -76,7 +76,6 @@ function toggleProps(id: number): void {
       <option value="tryon_succeeded" />
       <option value="tryon_failed" />
       <option value="event_seen" />
-      <option value="charity_handoff" />
       <option value="client:session_end" />
       <option value="client:screen_view" />
       <option value="client:feed_opened" />

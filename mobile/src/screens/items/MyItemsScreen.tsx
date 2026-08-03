@@ -1,25 +1,28 @@
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
-import { deleteItem, getMyItems, resubmitItem, respondHandoff } from '../../api/items';
+import { deleteItem, getMyItems, resubmitItem } from '../../api/items';
 import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { MyItemCard } from '../../components/items/MyItemCard';
 import { MyItemSkeleton } from '../../components/items/MyItemSkeleton';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
+import { Segmented } from '../../components/ui/Segmented';
+import type { MyItemsTab } from '../../lib/myItemGroups';
+import { groupMyItems, ownerActionCount } from '../../lib/myItemGroups';
 import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { useDeals } from '../../store/deals';
 import { useToast } from '../../store/toast';
-import { color, space } from '../../theme';
+import { color, font, space } from '../../theme';
 import type { Category, CategoryCatalog } from '../../types/category';
-import type { HandoffChoice, Item } from '../../types/item';
+import type { Item } from '../../types/item';
 
 export function MyItemsScreen() {
   // B-12: a pushed root screen (from Профиль / the upload done-state), not a tab.
@@ -39,6 +42,9 @@ export function MyItemsScreen() {
   const [pickedCat, setPickedCat] = useState<Record<number, Category>>({});
 
   const [refreshing, setRefreshing] = useState(false);
+  // Владелец 2026-08-03: «все в кучу — отданное, не пройденное модерацией и все такое».
+  // Два сегмента, внутри «В работе» — заголовки-группы (см. lib/myItemGroups).
+  const [tab, setTab] = useState<MyItemsTab>('work');
 
   const load = useCallback(() => {
     getMyItems()
@@ -190,37 +196,27 @@ export function MyItemsScreen() {
     nav.navigate('Tabs', { screen: 'Favorites' });
   }, [nav]);
 
-  // D-51 §6 off-ramp: owner replies to the charity/keep/remove offer. Backend 409s if a favorite/
-  // request landed after the offer → re-surface. Charity copy is truthful (no transfer happened yet).
-  const onHandoff = useCallback(
-    (item: Item, choice: HandoffChoice) => {
-      setBusyItemId(item.id);
-      respondHandoff(item.id, choice)
-        .then(() => {
-          if (choice === 'charity') showToast('Записали. Свяжемся, когда заработает передача.');
-          else if (choice === 'remove') {
-            setItems((cur) => (cur ?? []).filter((it) => it.id !== item.id));
-            showToast('Убрали из ленты.');
-            return;
-          }
-          load(); // keep / charity → reflect the new state
-        })
-        .catch((e: unknown) => {
-          const code = (e as { code?: string } | null)?.code;
-          showToast(
-            code === 'someone_responded'
-              ? 'Кажется, кто-то откликнулся! Вещь снова в ленте.'
-              : 'Не получилось. Попробуй ещё раз.',
-          );
-          load(); // resync — the offer may have been consumed
-        })
-        .finally(() => setBusyItemId(null));
-    },
-    [showToast, load],
+  // Тот же приём с сентинелом-заголовком, что на «Сделках»: пустые группы не рендерятся, при
+  // одной группе заголовков нет вовсе — иначе подпись висела бы над единственным списком.
+  const rows = useMemo<(Item | { header: string })[]>(() => {
+    const groups = groupMyItems(items ?? [], tab);
+    if (groups.length < 2) return groups[0]?.rows ?? [];
+    return groups.flatMap((g) => [{ header: g.title }, ...g.rows]);
+  }, [items, tab]);
+
+  const segments = useMemo(
+    () => [
+      { key: 'work' as const, label: 'В работе', badge: ownerActionCount(items ?? []) },
+      { key: 'history' as const, label: 'История' },
+    ],
+    [items],
   );
 
   const renderItem = useCallback(
-    ({ item }: { item: Item }) => (
+    ({ item, index }: { item: Item | { header: string }; index: number }) =>
+      'header' in item ? (
+        <Text style={[styles.groupHeader, index > 0 && styles.groupHeaderNext]}>{item.header}</Text>
+      ) : (
       <MyItemCard
         item={item}
         busy={busyItemId === item.id}
@@ -228,7 +224,6 @@ export function MyItemsScreen() {
         onClarify={onClarify}
         onDelete={onDelete}
         onOpenDeals={onOpenDeals}
-        onHandoff={onHandoff}
         onOpenCategoryPicker={onOpenCategoryPicker}
         onCommitCategory={onCommitCategory}
         pickedCategoryName={pickedCat[item.id]?.name ?? null}
@@ -242,7 +237,6 @@ export function MyItemsScreen() {
       onClarify,
       onDelete,
       onOpenDeals,
-      onHandoff,
       onOpenCategoryPicker,
       onCommitCategory,
       pickedCat,
@@ -268,10 +262,24 @@ export function MyItemsScreen() {
           onCta={() => nav.navigate('Tabs', { screen: 'Give' })}
         />
       ) : (
+        <>
+        <View style={styles.segmentWrap}>
+          <Segmented options={segments} value={tab} onChange={setTab} />
+        </View>
         <FlatList
-          data={items}
-          keyExtractor={(it) => String(it.id)}
+          data={rows}
+          keyExtractor={(it) => ('header' in it ? `h:${it.header}` : String(it.id))}
           renderItem={renderItem}
+          ListEmptyComponent={
+            <EmptyState
+              title={tab === 'history' ? 'Здесь пока пусто' : 'Все вещи в истории'}
+              body={
+                tab === 'history'
+                  ? 'Сюда попадут вещи, которые нашли нового хозяина.'
+                  : 'Сейчас ни одна вещь не ждёт твоего участия.'
+              }
+            />
+          }
           contentContainerStyle={styles.list}
           // iOS: инпут уточнения внутри карточки (MyItemCard) не должен нырять под клавиатуру
           automaticallyAdjustKeyboardInsets
@@ -279,6 +287,7 @@ export function MyItemsScreen() {
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={color.primary} />
           }
         />
+        </>
       )}
 
       <ConfirmSheet
@@ -311,4 +320,8 @@ export function MyItemsScreen() {
 
 const styles = StyleSheet.create({
   list: { padding: space.gutter, gap: 12 },
+  segmentWrap: { paddingHorizontal: space.gutter, paddingTop: 4, paddingBottom: 12 },
+  // Тонкая подпись группы, а не «бэнд»: тот же вес, что у заголовков на «Сделках».
+  groupHeader: { fontFamily: font.medium, fontSize: 13, color: color.muted, paddingBottom: 2 },
+  groupHeaderNext: { paddingTop: 10 },
 });

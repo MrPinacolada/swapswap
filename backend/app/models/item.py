@@ -93,20 +93,21 @@ class Item(Base, IdCreatedMixin):
         Boolean, default=False, server_default="false", nullable=False
     )
     moderation_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    # §6 off-ramp (D-51, feed-algorithm.md §6). Durable (NOT Valkey) so the days-long human decision
-    # survives restarts. `needs_handoff` = a live, unanswered offer (single idempotency gate — the
-    # worker only flags rows where it's still false). `handoff_offered_at` anchors the re-offer
-    # cooldown; `handoff_offer_count` caps re-asking (never a verdict-by-attrition); `handoff_offer_
-    # version` records WHICH copy the owner saw at tap-time (legal: prove informed intent).
-    # `charity_intent_at` is the recorded «benefit intent» the future partner epic will query.
-    needs_handoff: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default="false", nullable=False
+    # Номер ПРОХОДА модерации. Растёт на каждом входе вещи в PENDING; вердикт сверяет его под
+    # локом и выбрасывается при расхождении.
+    # Зачем: единственным признаком «это всё ещё мой предмет» был статус PENDING, а он не токен —
+    # второй заход в него неотличим от первого. Две правки фото подряд дают две задачи; первая
+    # возвращается с вердиктом по СТАРЫМ фото и применяет его к строке с новыми (цена, состояние,
+    # качество кадра — всё от снимков, которых уже нет), а вторая молча выходит, потому что
+    # статус уже не PENDING. Новые фото не проверял никто.
+    # Секундного `pending_since` для этого мало: две правки в одну секунду дают одинаковый штамп.
+    moderation_epoch: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
     )
-    handoff_offered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    handoff_offer_count: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
-    handoff_offer_version: Mapped[str | None] = mapped_column(String(16))
+    # Записанное «намерение передать в благотворительность» (D-51). Сам off-ramp снят с продукта
+    # 2026-08-03 (владелец: «убирать, если не юзаем») — предложение больше не показывается и не
+    # ставится воркером, новых CHARITY_PENDING не появляется. Колонка остаётся ради уже
+    # проставленных намерений: это след решения живого человека, стирать его нечем.
     charity_intent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Feed ranking Layer 2 (§3 C): 0..1 photo-presentation quality from the neuro pass — how well
     # the best shot showcases the item to a swiper (frame/focus/light/background), NOT the item's

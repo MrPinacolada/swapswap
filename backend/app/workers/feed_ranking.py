@@ -26,7 +26,6 @@ from app.models.enums import ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.services import feed_ranking
-from app.ws.manager import manager
 
 
 async def flush_impressions(session: AsyncSession, r: Redis) -> int:
@@ -138,7 +137,13 @@ async def autohide_rejected(session: AsyncSession, *, settings: Any = None) -> i
     ]
     if hide_ids:
         await session.execute(
-            update(Item).where(Item.id.in_(hide_ids)).values(status=ItemStatus.NEEDS_REVIEW)
+            # Предикат по статусу в САМОМ UPDATE обязателен: выборка выше — снимок, и заявка,
+            # закоммиченная между SELECT и UPDATE, иначе была бы затёрта (PENDING_ACCEPTANCE →
+            # NEEDS_REVIEW при живой сделке). Дальше по этой лжи ехало всё: resubmit пускал вещь
+            # по статусу и обнулял ей цену под замороженными баллами получательницы.
+            update(Item)
+            .where(Item.id.in_(hide_ids), Item.status == ItemStatus.ACTIVE)
+            .values(status=ItemStatus.NEEDS_REVIEW)
         )
     return len(hide_ids)
 
@@ -198,61 +203,6 @@ async def heal_feed_counters_cron(
     async with SessionFactory() as session, session.begin():
         healed = await heal_feed_counters(session)
     return {"counters_healed": healed}
-
-
-# §6 off-ramp (D-51): the copy version the owner sees at offer-time. Stored on the item so the
-# future real-transfer epic can prove WHICH offer text an owner acted on. Bump on any copy change.
-HANDOFF_OFFER_VERSION = "v1"
-
-
-async def offer_handoff(
-    session: AsyncSession, *, now: datetime | None = None, settings: Any = None
-) -> list[tuple[int, int]]:
-    """§6 off-ramp: flag unclaimed items so the owner can be offered the charity/keep/remove choice.
-    Eligible = ACTIVE, zero response (favorite_count == 0 AND request_count == 0 — both monotonic,
-    never decremented below a real signal), no live offer, under the re-ask cap, and a full
-    `handoff_offer_days` window elapsed since the LATER of activation / last offer (cooldown). Only
-    FLAGS + stamps (never removes — that's the owner's explicit tap). Returns (item_id, owner_id)
-    for the best-effort WS fan-out. Durable idempotency: re-runs only re-flag rows still false."""
-    s = settings or get_settings()
-    at = now or datetime.now(UTC)
-    cutoff = at - timedelta(days=s.handoff_offer_days)
-    rows = (
-        await session.execute(
-            select(Item.id, Item.owner_id).where(
-                Item.status == ItemStatus.ACTIVE,
-                Item.favorite_count == 0,
-                Item.request_count == 0,
-                Item.needs_handoff.is_(False),
-                Item.handoff_offer_count < s.handoff_offer_max_count,
-                Item.activated_at.isnot(None),
-                # cooldown anchored to max(activated_at, handoff_offered_at) (offered ≥ activated)
-                func.coalesce(Item.handoff_offered_at, Item.activated_at) <= cutoff,
-            )
-        )
-    ).all()
-    if rows:
-        await session.execute(
-            update(Item)
-            .where(Item.id.in_([row.id for row in rows]))
-            .values(
-                needs_handoff=True,
-                handoff_offered_at=at,
-                handoff_offer_count=Item.handoff_offer_count + 1,
-                handoff_offer_version=HANDOFF_OFFER_VERSION,
-            )
-        )
-    return [(row.id, row.owner_id) for row in rows]
-
-
-async def offer_handoff_cron(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
-    """Nightly cron entry (ctx unused). Flag eligible items, then best-effort WS to each owner."""
-    _ = ctx
-    async with SessionFactory() as session, session.begin():
-        offers = await offer_handoff(session)
-    for item_id, owner_id in offers:
-        await manager.send_to_user(owner_id, {"type": "item:handoff_offer", "item_id": item_id})
-    return {"handoff_offered": len(offers)}
 
 
 async def recompute_feed_scores(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:

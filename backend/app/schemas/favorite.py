@@ -16,7 +16,8 @@ class FavoriteItemRead(BaseModel):
     category_name: str
     distance_bucket: str
     # available → «Хочу забрать»; pending → «На рассмотрении»; reserved → «Забронировано»;
-    # gone → «Отдано»; mine → у тебя активная сделка (показывается в «Активные сделки»).
+    # paused → хозяйка обновляет вещь, она вернётся; gone → «Отдано»;
+    # mine → у тебя активная сделка (показывается в «Активные сделки»).
     state: str
     # B-55: obfuscated pickup zone («примерно здесь»), shown in the detail sheet. The true point is
     # NEVER sent — only the circle (approx_* set iff has_precise_location; centre shifted off it).

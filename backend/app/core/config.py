@@ -151,7 +151,19 @@ class Settings(BaseSettings):
     # тюнить по метрике «% открытых/удовлетворённых» (PM: >30% удовлетворённых = красный флаг).
     post_dispute_window_hours: int = 72
     deal_reminder_hours: list[int] = [4, 24, 48, 71]  # receiver reminder ladder (D-26 M-1)
-    giver_cancel_penalty: float = 0.1  # T4a giver-cancel after accept (D-22)
+    # Лестница напоминаний по AGREED — обеим сторонам, отсчёт от accepted_at (owner 2026-08-03).
+    # До этого за все 72 часа до T5 человека не окликали ни разу, и молчаливый таймаут был
+    # единственным наказанием в продукте, прилетающим без предупреждения. Второе значение
+    # намеренно близко к 72: это последний окрик перед авто-закрытием.
+    deal_agreed_reminder_hours: list[int] = [24, 60]
+    # АМЕНДМЕНТ к owner-locked D-22 (owner 2026-08-03): было 0.1. Стимул был перевёрнут —
+    # честно нажать «Отменить» стоило хозяйке 0.1, а просто пропасть на 72 часа не стоило НИЧЕГО
+    # (T5 штрафует только получательницу), при том что вещь всё это время висела вне ленты и
+    # физически не могла попасть в 72ч-метрику. Продукт платил тому, кто ведёт себя хуже.
+    # Ноль — это и есть «уровень молчания» для отдающей стороны. Сдерживание не пропало: сверх
+    # квоты честных отмен сделка идёт в знаменатель рейтинга полным весом, а это, как показал
+    # разбор D-81, и есть основной рычаг (дискретные штрафы там — 6% ущерба).
+    giver_cancel_penalty: float = 0.0  # T4a giver-cancel after accept (D-22, амендмент D-81)
     receiver_cancel_penalty: float = 0.05  # T4b receiver-cancel (D-22)
     # D-54 (owner-directed): получатель при «Я забрала» отвечает «состояние соответствует фото?»
     # «Нет» = штраф рейтингу отдающего (фото врут — руки нет). Сеттлмент НЕ трогается (никакого
@@ -484,10 +496,7 @@ class Settings(BaseSettings):
     feed_w_pers: float = 12.0
     feed_pers_cache_ttl: int = 120
     # §6 off-ramp (D-51). Offer only AFTER the score-side staleness penalty has fully ramped
-    # (handoff_offer_days == feed_stale_full_h/24 = 7d), so it never reads as «giving up» before the
     # deck itself did. Cap re-asking at 2 (repeated re-offers forever ARE a verdict by attrition).
-    handoff_offer_days: int = 7
-    handoff_offer_max_count: int = 2
 
     # Retention workers (D-32, Sprint 8). Tunable, no migration.
     photo_purge_days: int = 7  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)

@@ -1,4 +1,4 @@
-import type { FeedItem, HandoffChoice, Item, ItemCondition } from '../types/item';
+import type { FeedItem, Item, ItemCondition } from '../types/item';
 import { api, apiForm } from './client';
 
 export interface PhotoFile {
@@ -103,13 +103,4 @@ export function resubmitItem(
  * 423-blocks only on DISPUTED. Returns 204 → void. */
 export function deleteItem(id: number): Promise<void> {
   return api<void>(`/items/${id}`, { method: 'DELETE' });
-}
-
-/** D-51 §6 off-ramp: reply to the charity/keep/remove offer on an unclaimed item. 409 if a favorite/
- * request arrived after the offer (`someone_responded`) or the offer was already handled. */
-export function respondHandoff(id: number, choice: HandoffChoice): Promise<void> {
-  return api<void>(`/items/${id}/handoff`, {
-    method: 'POST',
-    body: JSON.stringify({ choice }),
-  });
 }

@@ -64,11 +64,9 @@ export interface Item {
   created_at: string;
   // D-51 §6 off-ramp: a live charity/keep/remove offer on this unclaimed item → the card shows the
   // prompt. Reflected on the item so it works even if the WS push was missed.
-  needs_handoff: boolean;
 }
 
 /** D-51 §6: the owner's reply to the off-ramp offer. */
-export type HandoffChoice = 'keep' | 'remove' | 'charity';
 
 /** Feed card — NO raw lat/lon (privacy, D-03). */
 export interface FeedItem {

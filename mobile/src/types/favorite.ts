@@ -1,7 +1,15 @@
 import type { ItemCondition } from './item';
 
 /** Mirrors backend schemas/favorite.py. `state` drives the card badge + button (D-18). */
-export type FavoriteState = 'available' | 'pending' | 'reserved' | 'gone' | 'mine';
+/** `paused` — хозяйка обновляет вещь, она вернётся. Раньше такая вещь падала в `gone`, и
+ *  сохранившим показывали «Отдано» + «0 баллов»: одна переотправка стирала накопленный спрос. */
+export type FavoriteState =
+  | 'available'
+  | 'pending'
+  | 'reserved'
+  | 'paused'
+  | 'gone'
+  | 'mine';
 
 export interface FavoriteItem {
   item_id: number;

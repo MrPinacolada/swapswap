@@ -152,6 +152,12 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
             state = "pending"
         elif item.status == ItemStatus.RESERVED:
             state = "reserved"
+        elif item.status in (ItemStatus.PENDING, ItemStatus.NEEDS_REVIEW):
+            # Вещь на (пере)проверке — она НЕ ушла. Раньше проваливалась в `gone`, и человеку,
+            # который её сохранил, показывали «Отдано» и «0 баллов»: хозяйка поправила фото, а
+            # трое сохранивших вычеркнули вещь. Спрос, накопленный за сутки, стирался одной
+            # переотправкой (owner 2026-08-03).
+            state = "paused"
         else:  # HANDED_OVER / REJECTED
             state = "gone"
         views.append(

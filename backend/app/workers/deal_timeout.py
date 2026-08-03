@@ -38,6 +38,28 @@ _REMINDER_TEXT: dict[int, str] = {
 }
 
 
+# Напоминания по AGREED — РАЗНЫЕ по ролям (owner 2026-08-03). T5 через 72 часа штрафует только
+# получательницу, поэтому обещать хозяйке те же последствия было бы враньём; ей вместо этого
+# говорим то, что правда её касается: вещь всё это время не видна другим.
+# Порог мягкости отмены здесь не называется — ни числом, ни стадией (см. cancelCopy в мобилке).
+_AGREED_REMINDER_RECEIVER: dict[int, str] = {
+    24: "Вы договорились про «{title}», но ещё не встретились. Напиши пару слов в чат.",
+    60: (
+        "Вы так и не встретились. Если планы изменились — лучше отменить сейчас, "
+        "это почти ничего не стоит. Если сделка закроется сама по времени, "
+        "это отразится на твоём показателе надёжности."
+    ),
+}
+_AGREED_REMINDER_GIVER: dict[int, str] = {
+    24: "Вы договорились про «{title}», но ещё не встретились. Напиши пару слов в чат.",
+    60: (
+        "Вы так и не встретились. Если передумала отдавать или встретиться не выходит — "
+        "отмени, сейчас это почти ничего не стоит. Ждать молча хуже всего: "
+        "всё это время вещь не видна другим."
+    ),
+}
+
+
 async def _fanout_cancelled(v: DealActionView) -> None:
     payload = {"type": "deal:cancelled", "deal_id": v.deal_id, "item_id": v.item_id}
     await manager.send_to_user(v.giver_id, payload)
@@ -80,9 +102,28 @@ async def run_deal_timeouts(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) ->
             {"type": "deal:reminder", "deal_id": r.deal_id, "timepoint": r.timepoint, "text": text},
         )
 
+    agreed_reminders = await deal_service.due_agreed_reminders(
+        sm, redis, timepoints=_settings.deal_agreed_reminder_hours
+    )
+    for a in agreed_reminders:
+        for uid, table in (
+            (a.receiver_id, _AGREED_REMINDER_RECEIVER),
+            (a.giver_id, _AGREED_REMINDER_GIVER),
+        ):
+            await manager.send_to_user(
+                uid,
+                {
+                    "type": "deal:reminder",
+                    "deal_id": a.deal_id,
+                    "timepoint": a.timepoint,
+                    "text": table.get(a.timepoint, "").format(title=a.item_title),
+                },
+            )
+
     return {
         "request_timeouts": len(t1c),
         "agreed_timeouts": len(t5),
         "giver_confirmed_timeouts": len(t6),
         "reminders": len(reminders),
+        "agreed_reminders": len(agreed_reminders),
     }

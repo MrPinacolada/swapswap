@@ -4,7 +4,6 @@ fields). Static paths (/feed, /mine) are declared before /{item_id}."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
@@ -39,7 +38,7 @@ from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.schemas.deal import DealRead
-from app.schemas.item import FeedItemRead, HandoffChoice, HandoffResponse, ItemRead
+from app.schemas.item import FeedItemRead, ItemRead
 from app.services import (
     analytics,
     deal_service,
@@ -52,7 +51,6 @@ from app.services import (
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.images import read_upload_capped
 from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
-from app.services.points_service import atomic
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
 
@@ -668,16 +666,9 @@ async def get_item(
     ):
         raise AppError("not_found", "Вещь не найдена.", 404)
     read = _to_read(item, storage)
-    # M1 (security gate): `needs_handoff` is an OWNER-only signal (an unclaimed item about to be
-    # offered off-ramp). Never expose it to a non-owner viewing the public ACTIVE detail — it'd leak
-    # «эту вещь никто не хочет». `/items/mine` (owner-scoped) is the only place it stays truthful.
-    # QS-L9 (B-65): the moderation-workflow fields are owner-only for the same reason —
-    # resubmits_left/suggested_group/rejected_reason_code/clarify_options reveal a stranger's
-    # private rejection/resubmit history (e.g. `resubmits_left:0` ⇒ «дважды реджектили до аппрува»).
     if item.owner_id != user.id:
         read = read.model_copy(
             update={
-                "needs_handoff": False,
                 "resubmits_left": None,
                 "suggested_group": None,
                 "suggested_category_key": None,  # PR-3: owner-only (QS-L9, same reasoning)
@@ -703,46 +694,3 @@ async def delete_item(item_id: int, user: CurrentUser, sm: SessionmakerDep) -> R
     return Response(status_code=204)
 
 
-@router.post("/{item_id}/handoff", status_code=204, response_class=Response)
-async def respond_handoff(
-    item_id: int, body: HandoffResponse, user: CurrentUser, sm: SessionmakerDep
-) -> Response:
-    """§6 off-ramp reply (D-51). Race-guarded: a favorite/request landing AFTER the offer clears the
-    flag and 409s («кто-то откликнулся»), never applying a stale choice. keep → back to normal
-    ACTIVE (cooldown holds); charity → CHARITY_PENDING + intent stamp (no real transfer yet, D-51);
-    remove → the D-23 cascade delete. Idempotent — replaying a resolved offer 409s (no re-apply)."""
-    responded = do_remove = False
-    async with atomic(sm) as session:
-        item = await session.get(Item, item_id, with_for_update=True)
-        if item is None or item.owner_id != user.id:
-            raise AppError("not_found", "Вещь не найдена.", 404)
-        if not item.needs_handoff:
-            raise AppError("no_offer", "Это предложение уже обработано.", 409)  # replay / resolved
-        item.needs_handoff = False  # consume the live offer (commit on txn exit)
-        if item.status != ItemStatus.ACTIVE or item.favorite_count > 0 or item.request_count > 0:
-            responded = True  # a response arrived after the offer → re-surface, ignore the choice
-        elif body.choice == HandoffChoice.charity:
-            item.status = ItemStatus.CHARITY_PENDING
-            item.charity_intent_at = datetime.now(UTC)  # the recorded intent (future partner epic)
-        elif body.choice == HandoffChoice.remove:
-            do_remove = True  # withdraw via the D-23 executor, after this txn
-            # QS-L13 (B-65): keep the offer LIVE until the cascade actually deletes the item. The
-            # cascade runs in its own txn after this one commits; if it fails, the owner can just
-            # retry «убрать» (no stuck 409, no wait for the nightly re-offer). The cascade removes
-            # the flag together with the row, so there's nothing to clean up on success.
-            item.needs_handoff = True
-        # keep → nothing else; handoff_offered_at stays so the re-offer cooldown measures from it
-        if not responded:
-            # D-60: исход off-ramp'а (D-51) — second-order сигнал ликвидности. Только реально
-            # применённый выбор (responded-гонка не считается).
-            analytics.emit(
-                session, "charity_handoff", item_id=item.id, props={"choice": body.choice.value}
-            )
-    if responded:
-        raise AppError("someone_responded", "Кажется, кто-то откликнулся!", 409)
-    if do_remove:
-        receivers, favoriters = await deal_service.cascade_delete_item(
-            sm, owner_id=user.id, item_id=item_id
-        )
-        await _fanout_withdrawn(receivers, favoriters, item_id)
-    return Response(status_code=204)

@@ -724,6 +724,24 @@ class ReminderDue:
     timepoint: int
 
 
+@dataclass(frozen=True)
+class AgreedReminderDue:
+    """Напоминание по AGREED-сделке, где встреча ещё не случилась (owner 2026-08-03).
+
+    Раньше за все 72 часа до T5 человека не окликали НИ РАЗУ: `due_reminders` брала только
+    GIVER_CONFIRMED. Молчаливый таймаут был единственным наказанием в продукте, прилетающим без
+    предупреждения, — и именно поэтому пропасть было выгоднее, чем честно нажать «Отменить».
+
+    Уходит ОБЕИМ сторонам, но тексты у них разные: T5 штрафует только получательницу, поэтому
+    обещать хозяйке те же последствия было бы враньём."""
+
+    deal_id: int
+    receiver_id: int
+    giver_id: int
+    item_title: str
+    timepoint: int
+
+
 async def _has_free_cancel(session: AsyncSession, user_id: int) -> bool:
     """Осталась ли у пользователя квота честных отмен в скользящем окне (owner 2026-08-03).
 
@@ -864,6 +882,14 @@ async def cascade_delete_item(
             raise AppError("not_found", "Вещь не найдена.", 404)
         if item.status == ItemStatus.WITHDRAWN:  # идемпотентность: повтор не пишет второй RELEASE
             return (), ()
+        if item.status == ItemStatus.HANDED_OVER:
+            # Снятие уже ОТДАННОЙ вещи корёжит метрику №1 с другого конца: activated_at остаётся
+            # (вещь в знаменателе), а статус перестаёт быть HANDED_OVER — и она выпадает из
+            # ЧИСЛИТЕЛЯ. То есть успешная передача задним числом превращается в провал. Раньше
+            # это не стреляло только потому, что строка удалялась физически и уходила из обоих.
+            raise AppError(
+                "item_handed_over", "Эту вещь уже забрали — её нельзя убрать.", 409
+            )
         live = list(
             await session.scalars(
                 select(Deal)
@@ -915,9 +941,6 @@ async def cascade_delete_item(
         was_active = item.activated_at is not None
         from_status = item.status.value
         item.status = ItemStatus.WITHDRAWN
-        # QS-L13 держал флаг живым «до физического удаления». Удаления больше нет — не снять его
-        # значит залипнуть навсегда: повторный /handoff пройдёт guard и вернёт ложное 409.
-        item.needs_handoff = False
         analytics.emit(
             session, "item_withdrawn", item_id=item_id,
             props={
@@ -1084,6 +1107,47 @@ async def sweep_giver_confirmed_timeouts(
             )
         )
     return [v for did in ids if (v := await _timeout_giver_confirmed(sm, did, cutoff)) is not None]
+
+
+async def due_agreed_reminders(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    *,
+    timepoints: list[int],
+    ttl_sec: int = 7 * 86_400,
+) -> list[AgreedReminderDue]:
+    """Напоминания по AGREED-сделкам, где встреча ещё не состоялась. Отсчёт от `accepted_at`.
+
+    Ключ дедупа НАМЕРЕННО с префиксом `agreed:`: обычная лестница напоминаний живёт на
+    `reminder:{deal_id}:{tp}`, у той же сделки те же timepoint'ы (24/48) встречаются и там —
+    без префикса напоминания глушили бы друг друга."""
+    now = datetime.now(UTC)
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(Deal.id, Deal.receiver_id, Deal.giver_id, Deal.accepted_at, Item.title)
+                .join(Item, Item.id == Deal.item_id)
+                .where(
+                    Deal.status == DealStatus.AGREED,
+                    Deal.disputed_at.is_(None),
+                    Item.status != ItemStatus.WITHDRAWN,
+                )
+            )
+        ).all()
+    due: list[AgreedReminderDue] = []
+    for deal_id, receiver_id, giver_id, accepted_at, title in rows:
+        if accepted_at is None:
+            continue
+        elapsed_h = (now - accepted_at).total_seconds() / 3600
+        passed = sorted(tp for tp in timepoints if elapsed_h >= tp)
+        if not passed:
+            continue
+        highest = passed[-1]
+        if await redis.set(f"reminder:agreed:{deal_id}:{highest}", "1", ex=ttl_sec, nx=True):
+            for tp in passed[:-1]:  # прошедшие раньше — гасим без досылки (D-26 M-1)
+                await redis.set(f"reminder:agreed:{deal_id}:{tp}", "1", ex=ttl_sec, nx=True)
+            due.append(AgreedReminderDue(deal_id, receiver_id, giver_id, title, highest))
+    return due
 
 
 async def due_reminders(
