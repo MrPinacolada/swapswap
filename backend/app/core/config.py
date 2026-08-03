@@ -158,6 +158,13 @@ class Settings(BaseSettings):
     # денежного рычага получателю — иначе враньё ради возврата). Между cancel 0.05 и fraud 1.0.
     condition_mismatch_penalty: float = 0.15
     agreed_timeout_penalty: float = 0.05  # T5 backstop, receiver unconditional (D-22)
+    # Квота честных отмен (owner 2026-08-03). Своя отмена до встречи не идёт в знаменатель
+    # рейтинга, пока их не больше квоты за окно; сверх квоты считается полностью и получает
+    # дискретный штраф, как раньше. Так закрывается развилка «не наказывать за живую жизнь» vs
+    # «не дать серийной отвальщице держать ★5.0»: одним знаменателем её не решить, нужен порог.
+    # ⚠️ Число подобрано, не выведено — тюнить по факту, когда наберётся статистика отмен.
+    free_cancels_quota: int = 2
+    free_cancels_window_days: int = 30
 
     # Storage (Sprint 2, D-06: Timeweb S3 prod, MinIO dev, memory in tests). TWO buckets: item-card
     # + event-cover photos live in a bucket-level-PUBLIC bucket (direct URL, no presign); avatars /

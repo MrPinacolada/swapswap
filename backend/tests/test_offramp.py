@@ -143,16 +143,23 @@ async def test_handoff_charity_sets_intent_and_leaves_feed(
     assert all(row["id"] != item for row in feed.json())  # out of the deck (not ACTIVE)
 
 
-async def test_handoff_remove_deletes_item(
+async def test_handoff_remove_withdraws_item(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
+    """Off-ramp «убрать» уводит вещь в WITHDRAWN, а не удаляет строку (иначе провал вымывается
+    из знаменателя 72ч-метрики). И снимает needs_handoff — раньше флаг гасило само удаление,
+    без этого повторный /handoff вернул бы ложное 409 «кто-то откликнулся»."""
     owner = await _user(sm, "+79994000041")
     cid = await _category(sm)
     item = await _item(sm, owner, cid, needs_handoff=True, activated_days_ago=8)
     r = await api.post(f"/items/{item}/handoff", json={"choice": "remove"}, headers=_auth(owner))
     assert r.status_code == 204
     async with sm() as s:
-        assert await s.get(Item, item) is None  # D-23 cascade delete
+        row = await s.get(Item, item)
+        assert row is not None
+        assert row.status == ItemStatus.WITHDRAWN
+        assert row.needs_handoff is False
+        assert row.activated_at is not None  # знаменатель метрики цел — ради этого всё и делалось
 
 
 async def test_handoff_race_guard_when_someone_responded(

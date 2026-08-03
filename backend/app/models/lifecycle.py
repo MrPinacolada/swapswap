@@ -26,7 +26,10 @@ from app.models.enums import DealStatus, ItemStatus
 from app.models.item import Item
 from app.services.feed_ranking import freshness_seed
 
-_ITEM_TERMINAL = (ItemStatus.HANDED_OVER, ItemStatus.REJECTED)
+# WITHDRAWN — терминал: вещи больше нет, держать её фото и точные координаты незачем. Отличие от
+# CHARITY_PENDING (который намеренно НЕ терминал, см. докстринг ItemStatus) осознанное: там вещь
+# ещё предстоит физически передать партнёру, здесь — хозяйка её просто убрала.
+_ITEM_TERMINAL = (ItemStatus.HANDED_OVER, ItemStatus.REJECTED, ItemStatus.WITHDRAWN)
 
 
 @event.listens_for(Session, "before_flush")

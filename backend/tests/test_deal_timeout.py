@@ -17,7 +17,13 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import DealStatus, ItemCondition, ItemStatus, PointsTxType
+from app.models.enums import (
+    DealCancelReason,
+    DealStatus,
+    ItemCondition,
+    ItemStatus,
+    PointsTxType,
+)
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction as PT
 from app.models.user import User
@@ -178,6 +184,52 @@ async def test_t5_agreed_backstop(api: httpx.AsyncClient, sm: async_sessionmaker
     assert await _count(sm, taker, PointsTxType.RELEASE) == 1  # exactly one RELEASE
 
 
+async def test_withdrawn_item_survives_t5_sweep(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Снятие вещи с живой AGREED → свип T5 через 72ч НЕ пишет второй RELEASE.
+
+    Условие мержа, а не косметика. Ключи разные (`:cascade` против `:timeout`), поэтому дедуп
+    журнала здесь не спасает: без защиты баллы напечатались бы из воздуха в append-only журнале,
+    где откатить это уже нечем. И ломалось бы не в момент мержа, а тихо, через трое суток,
+    в воркере, без единого действия пользователя."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_w1", price=7, grant=9)
+    async with sm() as s:
+        item_id = (await s.get(Deal, deal_id)).item_id  # type: ignore[union-attr]
+    assert (await api.delete(f"/items/{item_id}", headers=_auth(giver))).status_code == 204
+    await _backdate(sm, deal_id, accepted=_hours_ago(73))
+
+    assert await deal_service.sweep_agreed_timeouts(sm, hours=72) == []
+    async with sm() as s:
+        assert await get_balance(s, taker) == 9  # ровно один возврат, не два
+        row = await s.get(Item, item_id)
+        assert row is not None and row.status == ItemStatus.WITHDRAWN  # не воскресла в ACTIVE
+    assert await _count(sm, taker, PointsTxType.RELEASE) == 1
+
+
+async def test_withdrawn_item_never_auto_settles(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Снятие вещи после «Я отдала» → авто-зачёт T6 НЕ начисляет CREDIT и НЕ ставит HANDED_OVER.
+
+    Без защиты снятая вещь попадала бы в ЧИСЛИТЕЛЬ 72ч-ликвидности — точная инверсия того, ради
+    чего WITHDRAWN и заводился."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_w2", price=7, grant=9)
+    await _giver_confirm(api, deal_id, giver)
+    async with sm() as s:
+        item_id = (await s.get(Deal, deal_id)).item_id  # type: ignore[union-attr]
+    assert (await api.delete(f"/items/{item_id}", headers=_auth(giver))).status_code == 204
+    await _backdate(sm, deal_id, giver_confirmed=_hours_ago(73))
+
+    assert await deal_service.sweep_giver_confirmed_timeouts(sm, hours=72) == []
+    async with sm() as s:
+        assert await get_balance(s, giver) == 0  # фантомного CREDIT нет
+        row = await s.get(Item, item_id)
+        assert row is not None and row.status == ItemStatus.WITHDRAWN
+        t = await s.get(User, taker)
+        assert t is not None and t.rating_penalty == 0.0  # получательница ни при чём (D-23)
+
+
 async def test_t5_frozen_on_disputed(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_2")
     await _backdate(sm, deal_id, accepted=_hours_ago(73))
@@ -236,6 +288,12 @@ async def test_t6_after_t3_no_double_credit(
 
 
 async def test_cancel_t4a_giver(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    """Первая честная отмена до встречи — в пределах квоты: без штрафа и мимо знаменателя.
+
+    Раньше здесь ожидался −0.1 безусловно. Владелец 2026-08-03: наказывать за то, что живая
+    жизнь один раз не сложилась, нельзя — но и совсем без предела нельзя, иначе серийная
+    отвальщица держит ★5.0. Отсюда квота: сверхквотные отмены штрафуются как прежде
+    (см. test_cancel_beyond_quota_penalised)."""
     giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_6", price=7, grant=9)
     r = await api.post(f"/deals/{deal_id}/cancel", headers=_auth(giver))
     assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
@@ -243,7 +301,12 @@ async def test_cancel_t4a_giver(api: httpx.AsyncClient, sm: async_sessionmaker) 
         assert await get_balance(s, taker) == 9  # released
         assert await get_balance(s, giver) == 0  # no CREDIT
         g = await s.get(User, giver)
-        assert g is not None and g.rating_penalty == 0.1  # giver-cancel −0.1 (D-22)
+        assert g is not None and g.rating_penalty == 0.0
+        deal = await s.get(Deal, deal_id)
+        assert deal is not None
+        assert deal.cancelled_by == giver
+        assert deal.cancel_reason == DealCancelReason.USER_CANCEL_PRE_MEET
+        assert deal.rating_exempt is True
 
 
 async def test_cancel_t4a_receiver(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
@@ -252,7 +315,52 @@ async def test_cancel_t4a_receiver(api: httpx.AsyncClient, sm: async_sessionmake
     assert r.status_code == 200
     async with sm() as s:
         t = await s.get(User, taker)
-        assert t is not None and t.rating_penalty == 0.05  # receiver-cancel −0.05
+        assert t is not None and t.rating_penalty == 0.0  # в пределах квоты
+        deal = await s.get(Deal, deal_id)
+        assert deal is not None and deal.cancelled_by == taker
+
+
+async def test_cancel_beyond_quota_penalised(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Сверх квоты отмена снова стоит рейтинга — иначе «бесплатно всегда» = ★5.0 у той,
+    кто сорвала сорок сделок."""
+    quota = get_settings().free_cancels_quota
+    giver = await _user(sm, "+793000_q1")
+    cid = await _category(sm)
+    seen: list[bool] = []
+    for i in range(quota + 1):
+        taker = await _user(sm, f"+793000_q2{i}")
+        item = await _item(sm, giver, cid, price=7)
+        await _grant(sm, taker, 9)
+        deal_id = (await _request(api, item, taker)).json()["id"]
+        await api.post(f"/deals/{deal_id}/accept", headers=_auth(giver))
+        assert (
+            await api.post(f"/deals/{deal_id}/cancel", headers=_auth(giver))
+        ).status_code == 200
+        async with sm() as s:
+            deal = await s.get(Deal, deal_id)
+            assert deal is not None
+            seen.append(deal.rating_exempt)
+    assert seen == [True] * quota + [False]  # квота исчерпана ровно на (quota+1)-й
+    async with sm() as s:
+        g = await s.get(User, giver)
+        assert g is not None
+        assert g.rating_penalty == get_settings().giver_cancel_penalty  # ровно за сверхквотную
+
+
+async def test_counterparty_cancel_leaves_my_rating_clean(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Чужая отмена не идёт в МОЙ знаменатель. Раньше сорванная сделка засчитывалась обеим
+    сторонам, и человек с 7 отданными вещами и 3 чужими отвалами читался троечником."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_q3", price=7, grant=9)
+    assert (await api.post(f"/deals/{deal_id}/cancel", headers=_auth(giver))).status_code == 200
+    async with sm() as s:
+        t = await s.get(User, taker)
+        assert t is not None
+        assert t.rating_penalty == 0.0
+        assert t.rating == 4.0  # холодный старт, а не просадка за чужой поступок
 
 
 async def test_cancel_t4b_receiver_ok(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
@@ -280,7 +388,15 @@ async def test_cancel_idempotent_single_penalty(
     assert r2.status_code == 200 and r2.json()["status"] == "CANCELLED"
     async with sm() as s:
         g = await s.get(User, giver)
-        assert g is not None and g.rating_penalty == 0.1  # NOT 0.2 — idempotent (D-26 M-4)
+        # В пределах квоты штрафа нет вовсе; инвариант идемпотентности проверяем по журналу
+        # и по тому, что вторая отмена не съела вторую единицу квоты.
+        assert g is not None and g.rating_penalty == 0.0
+        n_exempt = await s.scalar(
+            select(func.count())
+            .select_from(Deal)
+            .where(Deal.cancelled_by == giver, Deal.rating_exempt.is_(True))
+        )
+        assert n_exempt == 1
     assert await _count(sm, taker, PointsTxType.RELEASE) == 1
 
 
@@ -308,9 +424,11 @@ async def test_cascade_delete_with_requested_deal(
     r = await api.delete(f"/items/{item}", headers=_auth(giver))
     assert r.status_code == 204
     async with sm() as s:
-        assert await s.get(Item, item) is None  # gone
-        n = await s.scalar(select(func.count()).select_from(Deal).where(Deal.item_id == item))
-        assert n == 0  # deal cascade-deleted
+        row = await s.get(Item, item)
+        assert row is not None and row.status == ItemStatus.WITHDRAWN  # строка живёт (метрика)
+        deal = (await s.scalars(select(Deal).where(Deal.item_id == item))).one()
+        assert deal.status == DealStatus.CANCELLED  # закрыта явно, а не унесена каскадом FK
+        assert deal.cancel_reason == DealCancelReason.OWNER_WITHDREW
     assert await _count(sm, taker, PointsTxType.RELEASE) == 0  # no hold existed → no journal
 
 
@@ -323,11 +441,14 @@ async def test_cascade_agreed_releases_hold(
     r = await api.delete(f"/items/{item_id}", headers=_auth(giver))
     assert r.status_code == 204
     async with sm() as s:
-        assert await s.get(Item, item_id) is None
+        row = await s.get(Item, item_id)
+        assert row is not None and row.status == ItemStatus.WITHDRAWN
         assert await get_balance(s, taker) == 9  # HOLD released by cascade
         assert await get_balance(s, giver) == 0  # no CREDIT
         t = await s.get(User, taker)
         assert t is not None and t.rating_penalty == 0.0  # cascade not the receiver's fault
+        deal = await s.get(Deal, deal_id)
+        assert deal is not None and deal.status == DealStatus.CANCELLED
 
 
 async def test_cascade_disputed_blocks_delete_423(

@@ -99,6 +99,14 @@ class ItemStatus(enum.StrEnum):
     ISOLATED from HANDED_OVER (which feeds the 72h-liquidity metric — no peer match happened here)
     and from REJECTED (the resubmit path). NOT a photo-purge terminal (the future partner epic still
     needs the photos/pickup point to execute a real handoff). No real transfer yet — intent only.
+
+    WITHDRAWN — хозяйка сняла вещь («убрать»). Терминальный, из ленты и из всех пользовательских
+    витрин уходит. Заведён вместо ФИЗИЧЕСКОГО удаления строки, которым это раньше делалось: при
+    `session.delete(item)` вещь пропадала и из ЗНАМЕНАТЕЛЯ 72ч-метрики ликвидности (она считается
+    как `count(*) FROM items WHERE activated_at IS NOT NULL`), то есть каждый развалившийся кейс,
+    закрытый через «убрать вещь», метрику не ухудшал, а улучшал. Строка обязана пережить снятие,
+    чтобы провал остался виден. Логика та же, что у CHARITY_PENDING: изолирован от HANDED_OVER
+    (передачи не было) и от REJECTED (это не отказ модерации и пересдача сюда не ведёт).
     """
 
     PENDING = "PENDING"
@@ -109,6 +117,7 @@ class ItemStatus(enum.StrEnum):
     HANDED_OVER = "HANDED_OVER"
     REJECTED = "REJECTED"
     CHARITY_PENDING = "CHARITY_PENDING"
+    WITHDRAWN = "WITHDRAWN"
 
 
 class ItemCondition(enum.StrEnum):
@@ -160,6 +169,34 @@ class DealSettledBy(enum.StrEnum):
     RECEIVER = "RECEIVER"
     AUTO = "AUTO"
     ADMIN = "ADMIN"
+
+
+class DealCancelReason(enum.StrEnum):
+    """ПОЧЕМУ сделка закрылась в CANCELLED. Заведено потому, что раньше все пути отмены оставляли
+    В БАЗЕ НЕОТЛИЧИМЫЕ строки (`accepted_at NOT NULL` + `status=CANCELLED` + `disputed_at NULL`),
+    и предикат рейтинга физически не мог отделить честную отмену от 72ч-молчания. Пишется во всех
+    ветках, где ставится `status = CANCELLED`; на строках, закрытых до появления поля, NULL.
+
+    GIVER_DECLINE — хозяйка отклонила заявку до принятия (accepted_at NULL, в рейтинг не входит).
+    INSUFFICIENT_BALANCE — на принятии у получательницы не хватило баллов (баланс просел, пока
+        заявка ждала). Тоже до accepted_at, но это не чей-то поступок — отделяем ради телеметрии.
+    REQUEST_TIMEOUT — заявка протухла за окно принятия, T1c (accepted_at NULL, тоже мимо рейтинга).
+    USER_CANCEL_PRE_MEET — кто-то нажал «Отменить» из AGREED, до «Я отдала» (T4a).
+    USER_CANCEL_POST_CONFIRM — получательница отменила ПОСЛЕ «Я отдала» (T4b); физическое
+        действие с той стороны уже было, поэтому такая сделка считается всегда.
+    AGREED_TIMEOUT — 72ч обоюдного молчания, T5. Никто не нажал — амнистии нет ни у кого.
+    DISPUTE_RECEIVER — спор решён в пользу получательницы (T8).
+    OWNER_WITHDREW — хозяйка сняла вещь с живой сделкой (D-23). Инициатор известен, поэтому
+        обрабатывается как её собственная отмена, а не как «само рассосалось»."""
+
+    GIVER_DECLINE = "GIVER_DECLINE"
+    INSUFFICIENT_BALANCE = "INSUFFICIENT_BALANCE"
+    REQUEST_TIMEOUT = "REQUEST_TIMEOUT"
+    USER_CANCEL_PRE_MEET = "USER_CANCEL_PRE_MEET"
+    USER_CANCEL_POST_CONFIRM = "USER_CANCEL_POST_CONFIRM"
+    AGREED_TIMEOUT = "AGREED_TIMEOUT"
+    DISPUTE_RECEIVER = "DISPUTE_RECEIVER"
+    OWNER_WITHDREW = "OWNER_WITHDREW"
 
 
 class PostDisputeOutcome(enum.StrEnum):

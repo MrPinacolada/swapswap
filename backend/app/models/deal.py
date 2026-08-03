@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, Text, text
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Index, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
-from app.models.enums import DealSettledBy, DealStatus, PostDisputeOutcome
+from app.models.enums import DealCancelReason, DealSettledBy, DealStatus, PostDisputeOutcome
 
 
 class Deal(Base, IdCreatedMixin):
@@ -43,6 +43,23 @@ class Deal(Base, IdCreatedMixin):
     disputed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Terminal anchor for the chat-purge clock (D-32), auto-stamped on → CANCELLED.
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # КТО закрыл сделку и ПОЧЕМУ. До этих полей все отмены выглядели в базе одинаково, и
+    # знаменатель рейтинга не мог отличить «контрагентка передумала» от «оба промолчали 72ч».
+    # cancelled_by = NULL означает «никто не нажимал» (таймаут/система) — такую сделку
+    # не амнистируем никому.
+    cancelled_by: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    cancel_reason: Mapped[DealCancelReason | None] = mapped_column(
+        Enum(DealCancelReason, name="deal_cancel_reason")
+    )
+    # Замороженное на момент отмены решение «эта отмена не идёт в знаменатель ТОГО, КТО ОТМЕНИЛ»
+    # (квота честных отмен, см. deal_service). Решение считается один раз и хранится, а не
+    # пересчитывается на лету: иначе рейтинг человека менялся бы задним числом от того, что он
+    # сделал ПОЗЖЕ, и объяснить это было бы невозможно.
+    rating_exempt: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
     # D-59: кем и когда сделка закрыта в COMPLETED. settled_at — ЧЕСТНЫЙ момент сеттлмента
     # (receiver_confirmed_at на T6-пути штампуется, хотя кнопку никто не жал — модератору
     # пост-спора нужна правда). NULL = закрыта до фичи (пост-спор недоступен — окно всё равно

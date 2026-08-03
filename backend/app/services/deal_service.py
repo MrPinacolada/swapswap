@@ -25,6 +25,7 @@ from app.core.errors import AppError
 from app.models.deal import Deal
 from app.models.enums import (
     LIVE_DEAL_STATUSES,
+    DealCancelReason,
     DealSettledBy,
     DealStatus,
     ItemStatus,
@@ -218,6 +219,7 @@ async def accept(
         await _lock_user(session, deal.receiver_id)
         if await get_balance(session, deal.receiver_id) < price:
             deal.status = DealStatus.CANCELLED
+            deal.cancel_reason = DealCancelReason.INSUFFICIENT_BALANCE
             item.status = ItemStatus.ACTIVE
             await session.flush()
             return _view(deal, insufficient=True)
@@ -257,6 +259,8 @@ async def decline(
         if deal.status != DealStatus.REQUESTED:
             raise AppError("deal_not_requested", "Запрос уже принят — используй отмену.", 409)
         deal.status = DealStatus.CANCELLED
+        deal.cancelled_by = giver_id
+        deal.cancel_reason = DealCancelReason.GIVER_DECLINE
         item = await session.get(Item, deal.item_id)
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
             item.status = ItemStatus.ACTIVE
@@ -455,6 +459,7 @@ async def admin_resolve(
                 related_deal_id=deal.id,
             )
             deal.status = DealStatus.CANCELLED
+            deal.cancel_reason = DealCancelReason.DISPUTE_RECEIVER
             item.status = ItemStatus.ACTIVE
             # Confirmed fraud by the giver («Я отдала» was a lie): penalty + temp-ban (D-22).
             await rating_service.apply_penalty(
@@ -719,6 +724,27 @@ class ReminderDue:
     timepoint: int
 
 
+async def _has_free_cancel(session: AsyncSession, user_id: int) -> bool:
+    """Осталась ли у пользователя квота честных отмен в скользящем окне (owner 2026-08-03).
+
+    Считаем УЖЕ АМНИСТИРОВАННЫЕ отмены, а не все подряд: сверхквотные отмены квоту не «добивают»,
+    иначе человек, один раз перебравший лимит, не смог бы отменить по-человечески уже никогда.
+
+    Зачем квота вообще: одним знаменателем развилку не решить. Если своя отмена не считается
+    никогда — та, кто сорвала сорок сделок, держит ★5.0; если считается всегда — наказан любой,
+    у кого один раз не сложилось, а это ровно то, на что жаловался владелец. Порог разделяет
+    «живая жизнь» и «поведение»."""
+    since = datetime.now(UTC) - timedelta(days=_settings.free_cancels_window_days)
+    used = await session.scalar(
+        select(func.count()).where(
+            Deal.cancelled_by == user_id,
+            Deal.rating_exempt.is_(True),
+            Deal.cancelled_at >= since,
+        )
+    )
+    return (used or 0) < _settings.free_cancels_quota
+
+
 async def cancel(
     sm: async_sessionmaker[AsyncSession], *, user_id: int, deal_id: int
 ) -> DealActionView:
@@ -761,25 +787,52 @@ async def cancel(
         )
         deal.status = DealStatus.CANCELLED
         item.status = ItemStatus.ACTIVE
+        deal.cancelled_by = user_id
+        pre_meet = prev == DealStatus.AGREED
+        deal.cancel_reason = (
+            DealCancelReason.USER_CANCEL_PRE_MEET
+            if pre_meet
+            else DealCancelReason.USER_CANCEL_POST_CONFIRM
+        )
+        # Квота честных отмен (owner 2026-08-03) действует ТОЛЬКО до «Я отдала»: после того как
+        # одна сторона физически отдала вещь, амнистии нет ни у кого. Решение замораживается в
+        # строке — иначе рейтинг человека менялся бы задним числом от его будущих поступков.
+        deal.rating_exempt = pre_meet and await _has_free_cancel(session, user_id)
         analytics.emit(  # D-60: телеметрия отвала между accepted и completed
             session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
-            props={"by": "giver" if user_id == deal.giver_id else "receiver"},
+            props={
+                "by": "giver" if user_id == deal.giver_id else "receiver",
+                "reason": deal.cancel_reason.value,
+                "exempt": deal.rating_exempt,
+            },
         )
         if user_id == deal.giver_id:
-            await rating_service.apply_penalty(
-                session, user_id=deal.giver_id, amount=_settings.giver_cancel_penalty
-            )
+            if not deal.rating_exempt:
+                await rating_service.apply_penalty(
+                    session,
+                    user_id=deal.giver_id,
+                    amount=_settings.giver_cancel_penalty,
+                    recompute_now=False,
+                )
             chat_service.add_system_message(session, deal.id, _MSG_CANCEL_GIVER)
         else:
-            await rating_service.apply_penalty(
-                session, user_id=deal.receiver_id, amount=_settings.receiver_cancel_penalty
-            )
+            if not deal.rating_exempt:
+                await rating_service.apply_penalty(
+                    session,
+                    user_id=deal.receiver_id,
+                    amount=_settings.receiver_cancel_penalty,
+                    recompute_now=False,
+                )
             msg = (
                 _MSG_CANCEL_RECEIVER_CONFIRMED
                 if prev == DealStatus.GIVER_CONFIRMED
                 else _MSG_CANCEL_RECEIVER_AGREED
             )
             chat_service.add_system_message(session, deal.id, msg)
+        # Пересчёт ОБЕИМ: сделка уходит из знаменателя контрагента всегда (он её не отменял), а из
+        # знаменателя отменившего — если хватило квоты. Раньше здесь пересчитывался только тот,
+        # кто нажал, потому что чужая отмена рейтинг второй стороны не двигала.
+        await _recompute_ratings(session, deal.giver_id, deal.receiver_id)
         favoriters = tuple(
             await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
         )
@@ -789,16 +842,28 @@ async def cancel(
 
 async def cascade_delete_item(
     sm: async_sessionmaker[AsyncSession], *, owner_id: int, item_id: int
-) -> tuple[int, ...]:
-    """Owner withdraws their item (D-23 full cascade; single executor — D-26). A DISPUTED live
-    deal blocks (423). Otherwise auto-cancel REQUESTED (no journal) + AGREED/GIVER_CONFIRMED
-    (RELEASE, NO penalty — not the receiver's fault), then delete the item. Deal + chat rows go
-    via cascade-FK; the append-only ledger (no FK) stays. Returns affected receiver ids for the
-    deal:cancelled / item:gone fanout."""
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Owner withdraws their item (D-23; single executor — D-26). A DISPUTED live deal blocks
+    (423). Otherwise auto-cancel REQUESTED (no journal) + AGREED/GIVER_CONFIRMED (RELEASE, NO
+    penalty — not the receiver's fault) и вещь переводится в WITHDRAWN.
+
+    Раньше здесь стоял `session.delete(item)`, и Deal + chat улетали по каскадному FK. Это
+    молча ломало метрику №1: 72ч-ликвидность считается как `count(*) FROM items WHERE
+    activated_at IS NOT NULL`, поэтому снятая вещь исчезала из ЗНАМЕНАТЕЛЯ — каждый
+    развалившийся кейс, закрытый снятием, улучшал график вместо того, чтобы его ухудшать.
+    Теперь строки живут, а сделки закрываются штатно, как обычная отмена.
+
+    Строки `Favorite` сносим явно: раньше их уносил тот же FK, и сохранившаяся ссылка на снятую
+    вещь показала бы человеку «Эту вещь уже отдали» — прямую ложь.
+
+    Возвращает (получатели живых сделок, те, у кого вещь была в избранном) — обоим нужен свой
+    сигнал в сокет."""
     async with atomic(sm) as session:
         item = await session.get(Item, item_id, with_for_update=True)
         if item is None or item.owner_id != owner_id:
             raise AppError("not_found", "Вещь не найдена.", 404)
+        if item.status == ItemStatus.WITHDRAWN:  # идемпотентность: повтор не пишет второй RELEASE
+            return (), ()
         live = list(
             await session.scalars(
                 select(Deal)
@@ -822,10 +887,49 @@ async def cascade_delete_item(
                     related_item_id=item_id,
                     related_deal_id=d.id,
                 )
+            # Закрываем сделку ЯВНО и через ORM-объект: раньше её уносил FK, а теперь без этого
+            # она осталась бы «живой» — и через 72 часа таймаут-свипы дописали бы второй RELEASE
+            # (ключ `:timeout` не совпадает с `:cascade`, дедуп не спасёт) или CREDIT за
+            # неотданную вещь. Через ORM — чтобы сработал before_flush и проставил cancelled_at
+            # (якорь ретеншна чатов); на Core-UPDATE листенер не срабатывает.
+            d.status = DealStatus.CANCELLED
+            d.cancelled_by = owner_id
+            d.cancel_reason = DealCancelReason.OWNER_WITHDREW
+            # Снятие вещи расходует квоту честных отмен хозяйки наравне с «Отменить»: иначе
+            # «убрать вещь» осталось бы бесплатным обходом любого ограничения в один тап.
+            d.rating_exempt = await _has_free_cancel(session, owner_id)
+            chat_service.add_system_message(session, d.id, _MSG_CANCEL_GIVER)
+            analytics.emit(  # D-60: единственный терминальный путь, который раньше был невидим
+                session, "deal_cancelled", item_id=item_id, deal_id=d.id,
+                props={
+                    "by": "item_withdrawn",
+                    "reason": DealCancelReason.OWNER_WITHDREW.value,
+                    "exempt": d.rating_exempt,
+                },
+            )
             affected.append(d.receiver_id)
-        await session.delete(item)  # Deal + chat cascade-FK away
+        favoriters = tuple(
+            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == item_id))
+        )
+        await session.execute(delete(Favorite).where(Favorite.item_id == item_id))
+        was_active = item.activated_at is not None
+        from_status = item.status.value
+        item.status = ItemStatus.WITHDRAWN
+        # QS-L13 держал флаг живым «до физического удаления». Удаления больше нет — не снять его
+        # значит залипнуть навсегда: повторный /handoff пройдёт guard и вернёт ложное 409.
+        item.needs_handoff = False
+        analytics.emit(
+            session, "item_withdrawn", item_id=item_id,
+            props={
+                "from_status": from_status,
+                "cancelled_deals": len(live),
+                "had_activation": was_active,
+            },
+        )
+        for receiver_id in affected:
+            await _recompute_ratings(session, owner_id, receiver_id)
         await session.flush()
-        return tuple(affected)
+        return tuple(affected), favoriters
 
 
 async def _timeout_request(
@@ -837,6 +941,7 @@ async def _timeout_request(
         if deal is None or deal.status != DealStatus.REQUESTED or deal.created_at >= cutoff:
             return None  # raced or not actually expired (TOCTOU re-check under lock)
         deal.status = DealStatus.CANCELLED
+        deal.cancel_reason = DealCancelReason.REQUEST_TIMEOUT
         analytics.emit(  # D-60
             session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
             props={"by": "request_timeout"},
@@ -865,6 +970,11 @@ async def _timeout_agreed(
         item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             return None
+        if item.status == ItemStatus.WITHDRAWN:
+            # Вещь снята — её сделки уже закрыты каскадом с ключом `:cascade`. Второй RELEASE
+            # пошёл бы по ключу `:timeout`, дедуп бы не сработал, и баллы напечатались бы из
+            # воздуха в append-only журнале, где это не откатывается.
+            return None
         await apply_ledger_entry(
             session,
             user_id=deal.receiver_id,
@@ -875,6 +985,10 @@ async def _timeout_agreed(
             related_deal_id=deal.id,
         )
         deal.status = DealStatus.CANCELLED
+        # cancelled_by СОЗНАТЕЛЬНО остаётся NULL: кнопку никто не нажал. Такая сделка считается
+        # обеим сторонам — молчание не должно быть дешевле честной отмены (иначе продукт платит
+        # тому, кто ведёт себя хуже).
+        deal.cancel_reason = DealCancelReason.AGREED_TIMEOUT
         item.status = ItemStatus.ACTIVE
         analytics.emit(  # D-60
             session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
@@ -908,6 +1022,11 @@ async def _timeout_giver_confirmed(
             return None
         item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
+            return None
+        if item.status == ItemStatus.WITHDRAWN:
+            # Без этой защиты T6 через 72 часа записал бы CREDIT отдающей и поставил снятой вещи
+            # HANDED_OVER — то есть загнал бы её в ЧИСЛИТЕЛЬ 72ч-ликвидности. Точная инверсия
+            # того, ради чего вообще заводился WITHDRAWN.
             return None
         await _settle_to_giver(
             session, deal, item, item.price_points,
@@ -989,6 +1108,10 @@ async def due_reminders(
                     Deal.status == DealStatus.GIVER_CONFIRMED,
                     Deal.receiver_confirmed_at.is_(None),
                     Deal.disputed_at.is_(None),
+                    # Раньше защитой служил сам JOIN — строки Item не существовало. Теперь она
+                    # есть, и без фильтра получателю капали бы пуши «Подтверди получение "…"»
+                    # по вещи, которую хозяйка убрала.
+                    Item.status != ItemStatus.WITHDRAWN,
                 )
             )
         ).all()

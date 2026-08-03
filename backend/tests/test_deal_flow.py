@@ -15,7 +15,13 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import DealStatus, ItemCondition, ItemStatus, PointsTxType
+from app.models.enums import (
+    DealCancelReason,
+    DealStatus,
+    ItemCondition,
+    ItemStatus,
+    PointsTxType,
+)
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction as PT
 from app.models.user import User
@@ -386,6 +392,11 @@ async def test_concurrent_accept_single_hold(
 async def test_delete_item_with_requested_deal_cascades(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
+    """Снятие вещи с живой заявкой закрывает сделку, но СТРОКУ ВЕЩИ ОСТАВЛЯЕТ.
+
+    Раньше здесь стоял `assert ... is None`: вещь удалялась физически. Это молча ломало метрику
+    №1 — 72ч-ликвидность считает `count(*) FROM items WHERE activated_at IS NOT NULL`, поэтому
+    снятая вещь исчезала из ЗНАМЕНАТЕЛЯ, и каждый развалившийся кейс улучшал график."""
     giver = await _user(sm, "+791000241")
     taker = await _user(sm, "+791000242")
     cid = await _category(sm)
@@ -395,7 +406,19 @@ async def test_delete_item_with_requested_deal_cascades(
     r = await api.delete(f"/items/{item}", headers=_auth(giver))
     assert r.status_code == 204
     async with sm() as s:
-        assert await s.get(Item, item) is None  # cascaded away
+        row = await s.get(Item, item)
+        assert row is not None
+        assert row.status == ItemStatus.WITHDRAWN
+        assert row.terminal_at is not None  # ретеншн заберёт фото и точные координаты
+        assert row.needs_handoff is False
+        deal = (await s.scalars(select(Deal).where(Deal.item_id == item))).one()
+        assert deal.status == DealStatus.CANCELLED
+        assert deal.cancelled_by == giver
+        assert deal.cancel_reason == DealCancelReason.OWNER_WITHDREW
+    # Вещь снята → её больше не видно ни владелице, ни по прямой ссылке.
+    assert (await api.get(f"/items/{item}", headers=_auth(giver))).status_code == 404
+    mine = await api.get("/items/mine", headers=_auth(giver))
+    assert [i["id"] for i in mine.json()] == []
 
 
 async def test_delete_item_ok_when_no_deal(
@@ -407,7 +430,10 @@ async def test_delete_item_ok_when_no_deal(
     r = await api.delete(f"/items/{item}", headers=_auth(owner))
     assert r.status_code == 204
     async with sm() as s:
-        assert await s.get(Item, item) is None
+        row = await s.get(Item, item)
+        assert row is not None and row.status == ItemStatus.WITHDRAWN
+    # Идемпотентность: повторное снятие не падает и ничего не дублирует.
+    assert (await api.delete(f"/items/{item}", headers=_auth(owner))).status_code == 204
 
 
 async def test_delete_item_not_owner_404(

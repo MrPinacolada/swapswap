@@ -6,6 +6,7 @@ import {
   isMyTurn,
   isTerminalDeal,
   requestCountdownLabel,
+  roleChip,
   statusChip,
 } from '../../lib/deal';
 import { color, font, radius } from '../../theme';
@@ -18,22 +19,36 @@ import { Img } from '../ui/Img';
 export function DealRow({
   deal,
   userId,
+  showRole,
   onPress,
   onPressPhoto,
 }: {
   deal: Deal;
   userId: number | null;
+  /** Рисовать ли пилюлю «Отдаю»/«Забираю». Решает СПИСОК, а не строка: под заголовком секции
+   *  «Отдаю» пилюля в каждой строке — повтор заголовка и лишняя обрезка названия. Нужна там, где
+   *  заголовок роль не называет: «Завершённые» (обе роли вперемешку) и список без заголовков. */
+  showRole: boolean;
   onPress: (deal: Deal) => void;
   // #3: tap the photo → item sheet (works regardless of `navigable`); the rest → chat/accept.
   onPressPhoto: (deal: Deal) => void;
 }) {
   const myTurn = isMyTurn(deal, userId);
   const requested = deal.status === 'REQUESTED';
-  const giverRequested = requested && dealRole(deal, userId) === 'giver';
+  const role = dealRole(deal, userId);
+  const giverRequested = requested && role === 'giver';
+  // Роль строки: до этого по «Джинсы · Твой ход» было не понять, отдать вещь или забрать —
+  // giver/receiver не рендерились вообще (жалоба владельца 2026-08-03). Пилюля стоит ПЕРЕД
+  // названием: слева она собирается в вертикальную колонку и читается одним взглядом на весь
+  // список. Название ужимается (оно и так в одну строку, полное — в шторке вещи по тапу на фото).
+  const pill = showRole && role ? roleChip(role) : null;
   // B-37: a finished deal (COMPLETED/CANCELLED) stays in the list, dimmed, with a colour chip;
   // still tappable → its read-only chat (the «receipt»).
   const terminal = isTerminalDeal(deal.status);
-  const chip = terminal ? statusChip(deal.status) : null;
+  // Спор получает чип наравне с завершёнными, хотя сделка ещё жива: простым серым текстом он
+  // выглядел таким же рядовым ожиданием, как «Ждём получателя», и событие терялось. Палитра
+  // остаётся нейтральной (statusChip: surfaceSunk/ink) — спор выделяем, но не красим в тревогу.
+  const chip = terminal || deal.status === 'DISPUTED' ? statusChip(deal.status) : null;
   // REQUESTED has no chat yet (opens at AGREED). Giver can tap to re-surface the accept-card;
   // the receiver's row is informational (just waiting).
   const navigable = !requested || giverRequested;
@@ -64,9 +79,19 @@ export function DealRow({
         style={({ pressed }) => [styles.rest, pressed && navigable ? styles.pressed : null]}
       >
         <View style={styles.body}>
-          <Text style={[styles.title, terminal && styles.titleDim]} numberOfLines={1}>
-            {deal.item_title ?? 'Вещь'}
-          </Text>
+          <View style={styles.titleRow}>
+            {/* Пилюля НЕ гаснет на завершённых: приглушение в этой строке носят содержимое
+                (фото, название), а чипы держат полную силу — статус-чип рядом ведёт себя так же.
+                Выцветший пилюля читался сбоем отрисовки, а её текст на 55% проваливал контраст. */}
+            {pill ? (
+              <View style={[styles.rolePill, { borderColor: pill.border }]}>
+                <Text style={[styles.rolePillText, { color: pill.fg }]}>{pill.label}</Text>
+              </View>
+            ) : null}
+            <Text style={[styles.title, terminal && styles.titleDim]} numberOfLines={1}>
+              {deal.item_title ?? 'Вещь'}
+            </Text>
+          </View>
           {giverRequested ? (
             <View style={styles.requestedRow}>
               <View style={styles.turnChip}>
@@ -115,7 +140,12 @@ const styles = StyleSheet.create({
   thumb: { width: 52, height: 52, borderRadius: radius.sm, backgroundColor: color.surfaceSunk },
   thumbEmpty: { borderWidth: 1, borderColor: color.line },
   body: { flex: 1, gap: 5 },
-  title: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  // flexShrink (не flex) — короткое название хватается по тексту и не растягивает строку;
+  // длинное ужимается под пилюлю и обрезается многоточием, а не выталкивает её за край.
+  title: { fontFamily: font.semibold, fontSize: 16, color: color.ink, flexShrink: 1 },
+  rolePill: { borderRadius: radius.pill, borderWidth: 1, paddingVertical: 1, paddingHorizontal: 8 },
+  rolePillText: { fontFamily: font.semibold, fontSize: 12 },
   status: { fontFamily: font.medium, fontSize: 13, color: color.muted },
   requestedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   turnChip: {

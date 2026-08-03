@@ -41,7 +41,11 @@ from app.services.storage import StorageProvider, make_storage
 
 _log = logging.getLogger("swap.retention")
 
-_ITEM_TERMINAL = (ItemStatus.HANDED_OVER, ItemStatus.REJECTED)
+# WITHDRAWN обязан быть здесь: раньше снятая вещь удалялась физически, и чистить было нечего.
+# Без него фото снятых вещей остались бы в ПУБЛИЧНОМ бакете навсегда (свипа сирот для префикса
+# `items/` нет), а точные lat/lon (фактически домашний район хозяйки, D-43) — в базе бессрочно.
+# Это был бы регресс по 152-ФЗ относительно сегодняшнего дня, а не унаследованная дыра.
+_ITEM_TERMINAL = (ItemStatus.HANDED_OVER, ItemStatus.REJECTED, ItemStatus.WITHDRAWN)
 _DEAL_TERMINAL = (DealStatus.COMPLETED, DealStatus.CANCELLED)
 
 

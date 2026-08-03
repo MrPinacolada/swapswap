@@ -73,6 +73,18 @@ def _client_ip(request: Request) -> str:
     return client_ip(request, _settings)
 
 
+async def _fanout_withdrawn(
+    receivers: tuple[int, ...], favoriters: tuple[int, ...], item_id: int
+) -> None:
+    """Разослать снятие вещи. Две РАЗНЫЕ аудитории и два разных смысла: у получателя развалилась
+    сделка, у избранщика просто пропала карточка из «Сохранённых». `item:available` слать нельзя —
+    вещь не вернулась в ленту, её больше нет."""
+    for uid in receivers:
+        await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
+    for uid in favoriters:
+        await manager.send_to_user(uid, {"type": "item:withdrawn", "item_id": item_id})
+
+
 def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
     # B-53: surface the machine-readable reject reason + tap-chip labels + attempts-left so the
     # owner's card can branch (clarify chips on AMBIGUOUS_MULTIPLE) — clients never see raw meta.
@@ -629,7 +641,12 @@ async def report_item(
 @router.get("/mine", response_model=list[ItemRead])
 async def my_items(user: CurrentUser, session: SessionDep, storage: StorageDep) -> list[ItemRead]:
     rows = await session.scalars(
-        select(Item).where(Item.owner_id == user.id).order_by(Item.id.desc())
+        # WITHDRAWN отфильтрован: снятая вещь — это то, что хозяйка убрала, и возвращать ей
+        # мёртвую карточку без единого действия незачем. Раньше фильтра не требовалось, потому
+        # что строка удалялась физически.
+        select(Item)
+        .where(Item.owner_id == user.id, Item.status != ItemStatus.WITHDRAWN)
+        .order_by(Item.id.desc())
     )
     return [_to_read(item, storage) for item in rows]
 
@@ -642,7 +659,13 @@ async def get_item(
     # (PENDING/REJECTED/RESERVED/HANDED_OVER) is visible only to its owner. 404 otherwise
     # so ids can't be enumerated to confirm a hidden item exists.
     item = await session.get(Item, item_id)
-    if item is None or (item.status != ItemStatus.ACTIVE and item.owner_id != user.id):
+    # WITHDRAWN — 404 ВСЕМ, включая владелицу: правило «не-ACTIVE видно владельцу» иначе открыло
+    # бы ей снятую вещь по старому пушу или дип-линку, со всем owner-набором полей.
+    if (
+        item is None
+        or item.status == ItemStatus.WITHDRAWN
+        or (item.status != ItemStatus.ACTIVE and item.owner_id != user.id)
+    ):
         raise AppError("not_found", "Вещь не найдена.", 404)
     read = _to_read(item, storage)
     # M1 (security gate): `needs_handoff` is an OWNER-only signal (an unclaimed item about to be
@@ -669,12 +692,14 @@ async def get_item(
 
 @router.delete("/{item_id}", status_code=204, response_class=Response)
 async def delete_item(item_id: int, user: CurrentUser, sm: SessionmakerDep) -> Response:
-    """Owner withdraws their item (D-23 full cascade, Sprint 6). A DISPUTED live deal blocks
-    (423); otherwise live REQUESTED/AGREED/GIVER_CONFIRMED deals auto-cancel (RELEASE, no
-    penalty) and the item is deleted. Affected receivers get a deal:cancelled nudge."""
-    affected = await deal_service.cascade_delete_item(sm, owner_id=user.id, item_id=item_id)
-    for uid in affected:
-        await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
+    """Owner withdraws their item (D-23, Sprint 6). A DISPUTED live deal blocks (423); otherwise
+    live REQUESTED/AGREED/GIVER_CONFIRMED deals auto-cancel (RELEASE, no penalty) и вещь уходит
+    в WITHDRAWN — строка ОСТАЁТСЯ, иначе снятие вымывало бы провалы из знаменателя 72ч-метрики.
+    Получатели живых сделок и те, у кого вещь была в избранном, получают свой сигнал."""
+    receivers, favoriters = await deal_service.cascade_delete_item(
+        sm, owner_id=user.id, item_id=item_id
+    )
+    await _fanout_withdrawn(receivers, favoriters, item_id)
     return Response(status_code=204)
 
 
@@ -716,7 +741,8 @@ async def respond_handoff(
     if responded:
         raise AppError("someone_responded", "Кажется, кто-то откликнулся!", 409)
     if do_remove:
-        affected = await deal_service.cascade_delete_item(sm, owner_id=user.id, item_id=item_id)
-        for uid in affected:
-            await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
+        receivers, favoriters = await deal_service.cascade_delete_item(
+            sm, owner_id=user.id, item_id=item_id
+        )
+        await _fanout_withdrawn(receivers, favoriters, item_id)
     return Response(status_code=204)

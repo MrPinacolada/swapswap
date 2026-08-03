@@ -68,7 +68,12 @@ async def delete_account(
             update(Item)
             .where(
                 Item.owner_id == user_id,
-                Item.status.not_in([ItemStatus.HANDED_OVER, ItemStatus.REJECTED]),
+                # WITHDRAWN исключён: он уже терминален, а перезапись его в REJECTED затёрла бы
+                # факт «хозяйка сама сняла» причиной «не прошла проверку» — и в метрике, и в
+                # причине отказа. terminal_at на нём уже стоит, ретеншн вещь и так заберёт.
+                Item.status.not_in(
+                    [ItemStatus.HANDED_OVER, ItemStatus.REJECTED, ItemStatus.WITHDRAWN]
+                ),
             )
             .values(status=ItemStatus.REJECTED, rejected_reason="Владелец удалил аккаунт.")
         )

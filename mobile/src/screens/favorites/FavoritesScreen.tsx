@@ -31,7 +31,7 @@ import { PushPrePrompt } from '../../components/push/PushPrePrompt';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { Segmented } from '../../components/ui/Segmented';
-import { isTerminalDeal } from '../../lib/deal';
+import { dealRole, isTerminalDeal } from '../../lib/deal';
 import { requestPushPermission } from '../../lib/registerForPush';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
@@ -261,28 +261,58 @@ export function FavoritesScreen() {
     [],
   );
 
-  // B-37: active deals on top, then a «Завершённые» divider, then dimmed terminal ones (same list,
-  // no separate «История» tab — ux gate). Terminal kept in the backend's newest-first order.
-  const dealRows = useMemo<(Deal | { divider: true })[]>(() => {
+  // Владелец 2026-08-03: «в табе сделок свалены все сделки подряд… делить надо по Забираю и
+  // Отдаю». Решение владельца против рекомендации ux-гейта (тот предлагал резать по срочности —
+  // «Твой ход» / «Пока ждём»): роль — то, как владелец сам держит эти сделки в голове. Срочность
+  // при этом не теряется, её несут чипы в строке («Твой ход», «Хотят забрать» + отсчёт).
+  //
+  // «Отдаю» первой: отдача — ядро продукта и она двигает главную метрику (вещь у нового хозяина
+  // за 72 ч). Завершённые остаются ОТДЕЛЬНОЙ секцией, а не разъезжаются по ролям: истории
+  // десятки строк, и раскиданная по двум группам она утопила бы живые сделки под своими хвостами.
+  //
+  // Осознанно НЕ SectionList и НЕ вложенный сегмент внутри вкладки: на экране уже висит
+  // горизонтальный swipe между «Сохранённые/Сделки/Мимо» (B-48), второй конкурирующий жест его
+  // сломает, а саб-таб с пустой половиной при 0–5 сделках выглядит поломкой. Поэтому расширяем
+  // уже работавший приём с сентинелом (B-37): было 2 бакета, стало 3.
+  const dealRows = useMemo<(Deal | { header: string })[]>(() => {
     const all = deals ?? [];
-    const active = all.filter((d) => !isTerminalDeal(d.status));
-    const terminal = all.filter((d) => isTerminalDeal(d.status));
-    return terminal.length ? [...active, { divider: true }, ...terminal] : active;
-  }, [deals]);
+    const live = all.filter((d) => !isTerminalDeal(d.status));
+    const groups = [
+      { title: 'Отдаю', rows: live.filter((d) => dealRole(d, userId) === 'giver') },
+      { title: 'Забираю', rows: live.filter((d) => dealRole(d, userId) === 'receiver') },
+      { title: 'Завершённые', rows: all.filter((d) => isTerminalDeal(d.status)) },
+    ].filter((g) => g.rows.length > 0);
+    // Заголовок — разделитель, а не украшение: пока группа одна, делить нечего и подписывать
+    // нечего. Пустые группы не рендерятся — без заглушек вида «здесь пока пусто».
+    if (groups.length < 2) return groups[0]?.rows ?? [];
+    return groups.flatMap((g) => [{ header: g.title }, ...g.rows]);
+  }, [deals, userId]);
+
+  // Пилюля роли в строке нужна там, где заголовок роль НЕ называет: в «Завершённых» (обе роли
+  // вперемешку) и когда группа всего одна, то есть заголовков нет вовсе. Под «Отдаю»/«Забираю»
+  // она повторяла бы заголовок в каждой строке и заодно съедала ширину у названия вещи.
+  const roleInRow = useMemo(() => {
+    const live = (deals ?? []).filter((d) => !isTerminalDeal(d.status));
+    const roles = new Set(live.map((d) => dealRole(d, userId)));
+    const headerless = roles.size < 2 && live.length === (deals ?? []).length;
+    return (deal: Deal) => headerless || isTerminalDeal(deal.status);
+  }, [deals, userId]);
 
   const renderDealRow = useCallback(
-    ({ item }: { item: Deal | { divider: true } }) =>
-      'divider' in item ? (
-        <Text style={styles.dealDivider}>Завершённые</Text>
+    ({ item, index }: { item: Deal | { header: string }; index: number }) =>
+      'header' in item ? (
+        // Первый заголовок стоит вплотную к сегментам — лишний воздух сверху только у следующих.
+        <Text style={[styles.dealHeader, index > 0 && styles.dealHeaderNext]}>{item.header}</Text>
       ) : (
         <DealRow
           deal={item}
           userId={userId}
+          showRole={roleInRow(item)}
           onPress={openDeal}
           onPressPhoto={(d) => dealItemRef.current?.open(d)}
         />
       ),
-    [userId, openDeal],
+    [userId, openDeal, roleInRow],
   );
 
   const renderMissed = useCallback(
@@ -351,7 +381,7 @@ export function FavoritesScreen() {
         ) : (
           <FlatList
             data={dealRows}
-            keyExtractor={(item) => ('divider' in item ? 'divider' : String(item.id))}
+            keyExtractor={(item) => ('header' in item ? `h:${item.header}` : String(item.id))}
             renderItem={renderDealRow}
             contentContainerStyle={styles.list}
             refreshControl={refreshControl}
@@ -402,7 +432,8 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   segmentWrap: { paddingHorizontal: space.gutter, paddingBottom: 12 },
   list: { padding: space.gutter, paddingTop: 4, gap: 12 },
-  // B-37: thin sentence-case label between active and finished deals (not a full section header).
-  dealDivider: { fontFamily: font.medium, fontSize: 13, color: color.muted, paddingTop: 6, paddingBottom: 2 },
+  // Тонкая подпись группы, а не «бэнд» энтерпрайз-CRM: тот же вес, что был у B-37-разделителя.
+  dealHeader: { fontFamily: font.medium, fontSize: 13, color: color.muted, paddingBottom: 2 },
+  dealHeaderNext: { paddingTop: 10 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });
