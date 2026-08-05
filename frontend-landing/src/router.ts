@@ -36,6 +36,8 @@ function routeDescription(to: RouteLocationNormalized): string {
     return 'Цены SWAP: отдавать и забирать вещи бесплатно. Платная функция одна — виртуальная примерка: разовые пакеты без подписки, первые примерки бесплатны.'
   if (to.path.startsWith('/pay'))
     return 'Пакеты виртуальных примерок SWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
+  if (to.path === '/zaberem')
+    return 'Бесплатно приедем и заберём ненужную одежду в Казани. Сами сфотографируем и отдадим тем, кому она нужна. Оставь заявку — перезвоним и договоримся о времени.'
   return DEFAULT_DESCRIPTION
 }
 
@@ -79,6 +81,13 @@ const router = createRouter({
       path: '/pay/success',
       component: () => import('./pages/PaySuccessPage.vue'),
       meta: { title: 'Оплата' satisfies MetaTitle },
+    },
+    // Посадочная под Яндекс.Директ на выездной сбор вещей (D-78). Отдельный маршрут, а не
+    // якорь на главной: там фикс-док «Скачать приложение» перехватывает оплаченный клик.
+    {
+      path: '/zaberem',
+      component: () => import('./pages/PickupLandingPage.vue'),
+      meta: { title: 'Заберём вещи' satisfies MetaTitle },
     },
     { path: '/oferta', redirect: '/legal/oferta' },
     { path: '/:pathMatch(.*)*', redirect: '/' },

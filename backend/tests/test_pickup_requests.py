@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -876,3 +877,87 @@ async def test_captcha_5xx_still_fails_open(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
     assert await CaptchaService(s).verify("token", "1.2.3.4") is True
+
+
+# ---- сигнал владельцу о новой заявке ---------------------------------------------------------
+
+
+@pytest.fixture
+def tg_ops(api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Настроенный служебный чат + перехват Bot API. Зависит от `api`, чтобы тестовый клиент
+    успел собраться на настоящем httpx.AsyncClient до подмены (паттерн фикстуры `yandex`)."""
+    s = get_settings()
+    monkeypatch.setattr(s, "tg_bot_token", "tok-123")
+    monkeypatch.setattr(s, "tg_ops_chat_id", "555")
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    transport = httpx.MockTransport(handler)
+    orig = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: orig(transport=transport, **kw))
+    return sent
+
+
+async def test_new_request_pings_owner_without_a_byte_of_pd(
+    api: httpx.AsyncClient, tg_ops: list[dict[str, Any]]
+) -> None:
+    """Владелец узнаёт о заявке, не открывая CRM, — иначе оплаченный лид лежит до тех пор, пока
+    о нём не вспомнят. Но Telegram зарубежный, поэтому в сообщении не должно быть ни имени, ни
+    телефона, ни района, ни комментария, ни даже города: город — свободный текст из публичной
+    формы, и туда физически можно вписать адрес."""
+    r = await api.post("/pickup-requests", json=_body())
+    assert r.status_code == 201, r.text
+    assert len(tg_ops) == 1
+    assert tg_ops[0]["chat_id"] == "555"
+    text = tg_ops[0]["text"]
+    assert r.json()["ticket"] in text
+    assert "до 5 вещей" in text  # объём — закрытый enum, пользовательских байтов в нём нет
+    for pd in ("Мария", "9001112233", "Вахитовский", "Вещей много", "Казань"):
+        assert pd not in text, f"ПД «{pd}» уехали в Telegram"
+
+
+async def test_silent_drops_and_dedup_stay_silent(
+    api: httpx.AsyncClient, tg_ops: list[dict[str, Any]]
+) -> None:
+    """Honeypot, тайминг и дедуп отдают такой же 201 — но будить владельца им нечем. Иначе бот
+    становится усилителем ровно того спама, от которого эти пути и отбиваются."""
+    assert (await api.post("/pickup-requests", json=_body(hp_website="x"))).status_code == 201
+    assert (await api.post("/pickup-requests", json=_body(form_open_ms=10))).status_code == 201
+    assert tg_ops == []
+
+    await api.post("/pickup-requests", json=_body())  # настоящая — один пинг
+    await api.post("/pickup-requests", json=_body())  # повторный тап того же номера — тишина
+    assert len(tg_ops) == 1
+
+
+async def test_no_ops_chat_configured_means_no_telegram_call(
+    api: httpx.AsyncClient, tg_ops: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Пустой TG_OPS_CHAT_ID — не «отправить в никуда», а не ходить в Telegram вовсе."""
+    monkeypatch.setattr(get_settings(), "tg_ops_chat_id", "")
+    assert (await api.post("/pickup-requests", json=_body())).status_code == 201
+    assert tg_ops == []
+
+
+async def test_dead_telegram_does_not_cost_the_request(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Заявка уже в базе к моменту отправки сигнала. Упавший Telegram не повод отдать человеку
+    ошибку и заставить его жать «Отправить» второй раз."""
+    s = get_settings()
+    monkeypatch.setattr(s, "tg_bot_token", "tok-123")
+    monkeypatch.setattr(s, "tg_ops_chat_id", "555")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route to telegram")
+
+    transport = httpx.MockTransport(handler)
+    orig = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: orig(transport=transport, **kw))
+
+    r = await api.post("/pickup-requests", json=_body())
+    assert r.status_code == 201, r.text
+    assert await _count(sm) == 1

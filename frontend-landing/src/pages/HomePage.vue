@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { ref } from 'vue'
 import { MARQUEE_WORDS } from '../data/marquee'
 import SplashScreen from '../components/SplashScreen.vue'
 import HeroSection from '../components/HeroSection.vue'
@@ -16,6 +16,7 @@ import FaqSection from '../components/FaqSection.vue'
 import CtaSection from '../components/CtaSection.vue'
 import LegalModal from '../components/LegalModal.vue'
 import { useLegalModal } from '../lib/useLegalModal'
+import { useReveal } from '../lib/useReveal'
 
 const { activeSlug } = useLegalModal()
 
@@ -24,36 +25,7 @@ const marquee = MARQUEE_WORDS
 
 const showSplash = ref(!splashPlayed)
 
-let io: IntersectionObserver | null = null
-
-onMounted(() => {
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const els = Array.from(document.querySelectorAll<HTMLElement>('.reveal'))
-  if (reduce || !('IntersectionObserver' in window)) {
-    els.forEach((el) => el.classList.add('is-in'))
-    return
-  }
-  io = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (e.isIntersecting) {
-          ;(e.target as HTMLElement).style.transitionDelay =
-            `${Math.min(Number((e.target as HTMLElement).dataset.i ?? 0) * 60, 240)}ms`
-          e.target.classList.add('is-in')
-          io?.unobserve(e.target)
-        }
-      }
-    },
-    { rootMargin: '0px 0px -10% 0px', threshold: 0.08 },
-  )
-  els.forEach((el) => {
-    const sibs = Array.from(el.parentElement?.querySelectorAll(':scope > .reveal') ?? [])
-    el.dataset.i = String(sibs.indexOf(el))
-    io!.observe(el)
-  })
-})
-
-onBeforeUnmount(() => io?.disconnect())
+useReveal()
 
 function onSplashDone() {
   splashPlayed = true

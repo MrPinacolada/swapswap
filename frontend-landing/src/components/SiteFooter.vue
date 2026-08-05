@@ -1,14 +1,25 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
 import { FOOTER_DOC_LIST } from '../lib/legalDocs'
 
 /** Соцсети. Текстом, без логотипов: логотипы платформ — чужие товарные знаки со своими
  *  брендбуками. Ссылки без utm/igsh-хвостов — те приходят из QR-шаринга, живут недолго
  *  и в постоянной ссылке только мусор. */
-const SOCIALS: { label: string; url: string }[] = [
+const SOCIALS: { label: string; url: string; hideOnAds?: boolean }[] = [
   { label: 'Telegram', url: 'https://t.me/swapswap_app' },
   { label: 'ВКонтакте', url: 'https://vk.ru/swapswap_app' },
-  { label: 'Instagram', url: 'https://www.instagram.com/swapswap_app' },
+  // Ссылку на ресурс Meta модерация РФ-рекламы читает как часть посадочной, на которую
+  // ведёт объявление, — а футер общий на весь сайт (owner 2026-08-05: «прячем на этой
+  // странице»). На органических страницах ссылка остаётся.
+  { label: 'Instagram', url: 'https://www.instagram.com/swapswap_app', hideOnAds: true },
 ]
+
+const route = useRoute()
+const AD_ROUTES = new Set(['/zaberem'])
+const socials = computed(() =>
+  AD_ROUTES.has(route.path) ? SOCIALS.filter((s) => !s.hideOnAds) : SOCIALS,
+)
 </script>
 
 <template>
@@ -32,7 +43,7 @@ const SOCIALS: { label: string; url: string }[] = [
     <div class="container ft__socials">
       <nav class="ft__nav" aria-label="Мы в соцсетях">
         <a
-          v-for="s in SOCIALS"
+          v-for="s in socials"
           :key="s.url"
           :href="s.url"
           class="ft__link"

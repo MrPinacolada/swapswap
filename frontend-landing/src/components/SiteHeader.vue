@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import BrandMark from './BrandMark.vue'
 
 const route = useRoute()
+
+// Посадочная под платный трафик (/zaberem) держит ровно одно целевое действие — заявку на
+// выезд. Шапочные «Скачать» и якоря на секции главной здесь конкурируют с ним за клик,
+// который мы оплатили, и уводят человека с оплаченного действия на другое. Логотип остаётся:
+// куда он попал и кто мы — вопрос доверия, а не навигации.
+const focused = computed(() => route.path === '/zaberem')
 
 // Section anchors live on the home page only; router-links with a hash work from
 // any route (scrollBehavior handles the offset + smooth scroll on arrival).
@@ -21,12 +28,16 @@ function onBrandClick(e: MouseEvent) {
       <RouterLink to="/" class="hdr__brand" aria-label="SWAP, на главную" @click="onBrandClick">
         <BrandMark />
       </RouterLink>
-      <nav class="hdr__nav" aria-label="Основная навигация">
+      <nav v-if="!focused" class="hdr__nav" aria-label="Основная навигация">
         <RouterLink :to="{ path: '/', hash: '#how' }">Как это работает</RouterLink>
         <RouterLink :to="{ path: '/', hash: '#points' }">Баллы</RouterLink>
         <RouterLink :to="{ path: '/', hash: '#faq' }">Вопросы</RouterLink>
       </nav>
-      <RouterLink :to="{ path: '/', hash: '#download' }" class="btn btn--primary hdr__cta">
+      <RouterLink
+        v-if="!focused"
+        :to="{ path: '/', hash: '#download' }"
+        class="btn btn--primary hdr__cta"
+      >
         Скачать
       </RouterLink>
     </div>

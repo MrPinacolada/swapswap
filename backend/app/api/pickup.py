@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 from starlette.requests import Request
 
 from app.api.deps import RedisDep, SessionDep
@@ -34,8 +34,9 @@ from app.core.ratelimit import (
     enforce_pickup_no_captcha_quota,
     enforce_pickup_quota,
 )
+from app.models.enums import PickupItemsEstimate
 from app.schemas.pickup import PickupRequestCreatedOut, PickupRequestIn
-from app.services import pickup_service
+from app.services import pickup_service, tg_bot_service
 from app.services.captcha_service import CaptchaFailed, CaptchaService
 
 router = APIRouter(prefix="/pickup-requests", tags=["pickup"])
@@ -48,6 +49,14 @@ _captcha = CaptchaService(_settings)
 # Ниже этого порога форму заполнил не человек: четыре поля + телефон за три секунды не вводятся.
 _MIN_FORM_MS = 3_000
 
+# Человеческие подписи объёма для служебного сигнала владельцу. Ключи — закрытый enum, поэтому
+# в сообщение физически не может попасть ни байта пользовательского текста (см. _notify_ops).
+_ESTIMATE_RU = {
+    PickupItemsEstimate.UP_TO_5: "до 5 вещей",
+    PickupItemsEstimate.FROM_6_TO_15: "6-15 вещей",
+    PickupItemsEstimate.MORE_THAN_15: "больше 15",
+}
+
 
 def _log_safe(value: str) -> str:
     """Город — свободный текст из НЕаутентифицированной формы, а логи выдаются наружу ручкой
@@ -58,7 +67,11 @@ def _log_safe(value: str) -> str:
 
 @router.post("", status_code=201, response_model=PickupRequestCreatedOut)
 async def create_pickup_request(
-    body: PickupRequestIn, request: Request, session: SessionDep, redis: RedisDep
+    body: PickupRequestIn,
+    request: Request,
+    session: SessionDep,
+    redis: RedisDep,
+    background: BackgroundTasks,
 ) -> PickupRequestCreatedOut:
     """Оставить заявку на выездной сбор вещей. Без авторизации, всегда 201."""
     ip = client_ip(request, _settings)
@@ -129,5 +142,20 @@ async def create_pickup_request(
         _log_safe(body.city),
         body.items_estimate.value,
         captcha_unavailable,
+    )
+    # Сигнал владельцу — ПОСЛЕ ответа (BackgroundTasks), не внутри запроса: у Bot API таймаут
+    # 10 секунд, и подвисший Telegram не должен держать человека на кнопке «Отправляем…».
+    # Стоит только здесь, на пути реального создания: honeypot, тайминг и дедуп выходят выше и
+    # ничего не будят — иначе бот стал бы усилителем того же спама, от которого мы отбиваемся.
+    #
+    # В тексте НЕТ ни одного пользовательского байта: номер обращения генерируем мы, объём —
+    # закрытый enum. Имя, телефон, район и комментарий за границу РФ не уезжают (152-ФЗ), их
+    # владелец читает в CRM.
+    background.add_task(
+        tg_bot_service.notify_ops,
+        _settings,
+        f"Новая заявка на выезд: {ref}\n"
+        f"Объём: {_ESTIMATE_RU[body.items_estimate]}\n"
+        f"Имя и телефон — в CRM, раздел «Заявки».",
     )
     return PickupRequestCreatedOut(ticket=ref)
