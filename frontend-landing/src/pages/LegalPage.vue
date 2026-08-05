@@ -28,7 +28,7 @@ async function load(slug: string) {
     const data = await fetchLegalDocument(slug, controller.signal)
     doc.value = data
     blocks.value = parseMarkdown(data.body)
-    document.title = `${data.title} — SWAP`
+    document.title = `${data.title} — SWAPSWAP`
   } catch (e) {
     if ((e as Error)?.name === 'AbortError') return
     error.value = e instanceof Error ? e.message : 'Что-то пошло не так. Попробуйте позже.'

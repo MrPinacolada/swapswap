@@ -57,7 +57,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="splash" :class="[`is-${phase}`, { 'is-ready': ready }]" :style="{ '--splash-delay': DELAY_MS + 'ms' }" role="status" aria-label="Загрузка SWAP">
+  <div class="splash" :class="[`is-${phase}`, { 'is-ready': ready }]" :style="{ '--splash-delay': DELAY_MS + 'ms' }" role="status" aria-label="Загрузка SWAPSWAP">
     <!-- Two doors carrying the hero field; the seam between them is the cut. -->
     <div class="splash__pane splash__pane--top" aria-hidden="true"></div>
     <div class="splash__pane splash__pane--bottom" aria-hidden="true"></div>

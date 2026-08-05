@@ -25,7 +25,7 @@ function onBrandClick(e: MouseEvent) {
 <template>
   <header class="hdr">
     <div class="container hdr__row">
-      <RouterLink to="/" class="hdr__brand" aria-label="SWAP, на главную" @click="onBrandClick">
+      <RouterLink to="/" class="hdr__brand" aria-label="SWAPSWAP, на главную" @click="onBrandClick">
         <BrandMark />
       </RouterLink>
       <nav v-if="!focused" class="hdr__nav" aria-label="Основная навигация">

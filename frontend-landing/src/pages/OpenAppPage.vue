@@ -24,7 +24,7 @@ onMounted(() => {
 
 <template>
   <main class="open">
-    <h1 class="open__title">Открываем SWAP…</h1>
+    <h1 class="open__title">Открываем SWAPSWAP…</h1>
     <a class="btn btn--primary" href="swap://">Открыть приложение</a>
     <p v-if="failed" class="open__fallback">
       Ничего не произошло? Возможно, приложение не установлено —

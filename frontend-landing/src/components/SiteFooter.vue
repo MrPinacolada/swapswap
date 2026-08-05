@@ -58,7 +58,7 @@ const socials = computed(() =>
       <span class="ft__mark">swapswap</span>
     </div>
     <div class="container ft__legal">
-      <span>© 2026 SWAP · 18+</span>
+      <span>© 2026 SWAPSWAP · 18+</span>
       <span>Данные хранятся в России, 152-ФЗ</span>
     </div>
   </footer>

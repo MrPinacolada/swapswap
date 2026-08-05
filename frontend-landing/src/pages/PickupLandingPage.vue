@@ -240,7 +240,7 @@ onUnmounted(() => ld?.remove())
           <p>
             <RouterLink to="/legal/privacy">Политика конфиденциальности</RouterLink> ·
             <RouterLink to="/legal/tos">Пользовательское соглашение</RouterLink> ·
-            <RouterLink to="/">О приложении SWAP</RouterLink>
+            <RouterLink to="/">О приложении SWAPSWAP</RouterLink>
           </p>
         </footer>
       </div>

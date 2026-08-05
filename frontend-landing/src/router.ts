@@ -25,17 +25,17 @@ function routeDescription(to: RouteLocationNormalized): string {
   if (to.path.startsWith('/legal/')) {
     const label = legalLabel(String(to.params.slug))
     return label
-      ? `${label} сервиса SWAP — приложения для дарения ненужных вещей. Официальная редакция документа.`
+      ? `${label} сервиса SWAPSWAP — приложения для дарения ненужных вещей. Официальная редакция документа.`
       : DEFAULT_DESCRIPTION
   }
   if (to.path === '/delete-account')
-    return 'Как удалить аккаунт SWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
+    return 'Как удалить аккаунт SWAPSWAP и персональные данные: из приложения или по запросу на support@swapswap.ru.'
   if (to.path === '/pricing')
     // Без конкретной цены: мета-описание статично, а прайс живёт в конфиге бэка — числом здесь
     // оно неизбежно протухнет (scripts/check_prices.py ловит такие вторые источники правды).
-    return 'Цены SWAP: отдавать и забирать вещи бесплатно. Платная функция одна — виртуальная примерка: разовые пакеты без подписки, первые примерки бесплатны.'
+    return 'Цены SWAPSWAP: отдавать и забирать вещи бесплатно. Платная функция одна — виртуальная примерка: разовые пакеты без подписки, первые примерки бесплатны.'
   if (to.path.startsWith('/pay'))
-    return 'Пакеты виртуальных примерок SWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
+    return 'Пакеты виртуальных примерок SWAPSWAP: оплата картой или СБП через ЮKassa, зачисление на аккаунт по номеру телефона.'
   if (to.path === '/zaberem')
     return 'Бесплатно приедем и заберём ненужную одежду в Казани. Сами сфотографируем и отдадим тем, кому она нужна. Оставь заявку — перезвоним и договоримся о времени.'
   return DEFAULT_DESCRIPTION
@@ -107,7 +107,7 @@ const router = createRouter({
 router.afterEach((to) => {
   const raw = to.meta.title as MetaTitle | undefined
   const title = typeof raw === 'function' ? raw(to) : raw
-  document.title = title ? `${title} — SWAP` : DEFAULT_TITLE
+  document.title = title ? `${title} — SWAPSWAP` : DEFAULT_TITLE
 
   // Canonical всегда указывает на текущий маршрут нашего домена (SEO-гейт: был чужой swap.app).
   const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')

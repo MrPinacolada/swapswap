@@ -106,7 +106,7 @@ onBeforeUnmount(() => {
         aria-label="Экран баланса в приложении: 28 баллов активности: бонус за старт +20, отдала пальто +15, взяла кофту −7"
       >
         <div class="wallet__head">
-          <span class="wallet__brand">SWAP</span>
+          <span class="wallet__brand">SWAPSWAP</span>
           <span class="wallet__chip">твой баланс</span>
         </div>
         <div class="wallet__balance">

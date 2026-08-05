@@ -91,13 +91,13 @@ async function submitCode(): Promise<void> {
   try {
     const out = await verifyCode(phone.value.replace(/[\s()-]/g, ''), code.value.trim())
     if (out.reactivation_required) {
-      error.value = 'Аккаунт был удалён. Восстанови его в приложении SWAP, потом возвращайся.'
+      error.value = 'Аккаунт был удалён. Восстанови его в приложении SWAPSWAP, потом возвращайся.'
       return
     }
     if (out.consent_required || out.is_new_user) {
       // Покупают примерки существующие пользователи; регистрация — в приложении.
       error.value =
-        'Сначала заверши регистрацию в приложении SWAP — потом здесь можно будет докупить примерки.'
+        'Сначала заверши регистрацию в приложении SWAPSWAP — потом здесь можно будет докупить примерки.'
       return
     }
     setPayToken(out.access_token)
@@ -132,7 +132,7 @@ async function pay(): Promise<void> {
       <header class="page__head">
         <h1 class="page__title">Пакеты виртуальных примерок</h1>
         <p class="pay__lead">
-          Виртуальная примерка в приложении SWAP: выбираешь вещь из ленты — и видишь её на
+          Виртуальная примерка в приложении SWAPSWAP: выбираешь вещь из ленты — и видишь её на
           своём фото. Пакеты зачисляются на твой аккаунт по номеру телефона и суммируются
           с бесплатными примерками.
         </p>
@@ -142,7 +142,7 @@ async function pay(): Promise<void> {
 
       <!-- Шаг 1: телефон -->
       <form v-if="step === 'phone'" class="pay__card" @submit.prevent="submitPhone">
-        <label class="pay__label" for="pay-phone">Номер телефона аккаунта SWAP</label>
+        <label class="pay__label" for="pay-phone">Номер телефона аккаунта SWAPSWAP</label>
         <input
           id="pay-phone"
           v-model="phone"
