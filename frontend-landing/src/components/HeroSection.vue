@@ -19,7 +19,7 @@ const marquee = MARQUEE_WORDS
 
     <!-- eyebrow + giant wordmark + copy grouped as one vertically-centred block (no top/bottom split). -->
     <div class="hero__content">
-      <span class="eyebrow hero__eyebrow">Тиндер для одежды - бесплатное приложение для обмена одеждой</span>
+      <span class="eyebrow hero__eyebrow">Тиндер для твоего гардероба - бесплатное приложение для обмена одеждой</span>
 
       <div class="mark" aria-label="swapswap">
         <span class="mark__w mark__w--a">SWAP</span>
