@@ -36,6 +36,7 @@ Item · Interest · Deal — см. [DECISIONS.md → Машины состоян
 - [feed-algorithm.md](feed-algorithm.md) — ранжирование ленты (слои, веса, auto-hide, exploration).
 - [deal-flow.md](deal-flow.md) — жизненный цикл сделки (таймауты, отмены, начисления).
 - [analytics.md](analytics.md) — аналитика: события D-34, все метрики + пороги, SQL-шпаргалка, пробелы, план клиентских событий с мобилки.
+- [kids-layer-spec.md](kids-layer-spec.md) — **СПЕКА, НЕ ЗАКОДЕНО** (D-83): SWAP Kids как слой приложения + детский каталог (игрушки, книги, дробная одежда) + вторая ветка нейромодерации. Готова к постройке.
 
 ## ADR
 

@@ -2,7 +2,7 @@
 import MarkerText from './MarkerText.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_READY } from '../lib/apk'
-import { reachGoal } from '../lib/analytics'
+import { reachDownloadGoal } from '../lib/analytics'
 import { APP_STORE_URL, APP_STORE_READY } from '../lib/stores'
 
 const { open } = useLegalModal()
@@ -27,7 +27,7 @@ const { open } = useLegalModal()
           v-if="APK_READY"
           :href="APK_URL"
           class="btn btn--primary cta__btn"
-          @click="reachGoal('download_click')"
+          @click="reachDownloadGoal('download_apk')"
         >Скачать APK</a>
         <span v-else class="btn btn--primary cta__btn cta__btn--soon" aria-disabled="true">Скоро будет доступно</span>
 
@@ -36,6 +36,7 @@ const { open } = useLegalModal()
           :href="APP_STORE_URL"
           class="btn cta__btn cta__btn--ios"
           rel="noopener"
+          @click="reachDownloadGoal('download_app_store')"
         >
           <svg class="cta__apple" viewBox="0 0 384 512" width="20" height="20" aria-hidden="true" focusable="false">
             <!-- Apple glyph: Font Awesome Free brands (CC BY 4.0, fontawesome.com) -->

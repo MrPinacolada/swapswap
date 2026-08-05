@@ -2,11 +2,17 @@
 // deploy, no code edits. UX-гейт 2026-07-19: массив, не хардкод-2 — RuStore
 // появляется в списке сам, как только владелец пропишет VITE_RUSTORE_URL.
 
+import type { Goal } from './analytics'
+
 export interface StoreBadge {
   id: 'google-play' | 'app-store' | 'rustore'
   name: string
   /** Empty string → the badge renders disabled as «Скоро в …» (QS-L25 pattern). */
   url: string
+  /** Цель Метрики для клика по бейджу. Живёт ЗДЕСЬ, рядом с самим бейджем, а не мапой по `id`
+   *  в компоненте: бейджи рендерятся циклом, и мапа разъехалась бы с массивом на первом же
+   *  новом сторе — клики по нему просто перестали бы считаться, без единой ошибки. */
+  goal: Goal
 }
 
 const read = (key: string): string =>
@@ -19,9 +25,16 @@ export const APP_STORE_URL = read('VITE_APP_STORE_URL')
 export const APP_STORE_READY: boolean = APP_STORE_URL !== ''
 
 export const STORES: StoreBadge[] = [
-  { id: 'google-play', name: 'Google Play', url: read('VITE_GOOGLE_PLAY_URL') },
-  { id: 'app-store', name: 'App Store', url: APP_STORE_URL },
-  ...(rustoreUrl ? [{ id: 'rustore' as const, name: 'RuStore', url: rustoreUrl }] : []),
+  {
+    id: 'google-play',
+    name: 'Google Play',
+    url: read('VITE_GOOGLE_PLAY_URL'),
+    goal: 'download_google_play',
+  },
+  { id: 'app-store', name: 'App Store', url: APP_STORE_URL, goal: 'download_app_store' },
+  ...(rustoreUrl
+    ? [{ id: 'rustore' as const, name: 'RuStore', url: rustoreUrl, goal: 'download_rustore' as const }]
+    : []),
 ]
 
 /** ≥1 живая сторовая ссылка — переключает секцию из «APK — рабочий путь» в «сторы — главный путь». */

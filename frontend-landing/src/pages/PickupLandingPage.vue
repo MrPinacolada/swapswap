@@ -167,7 +167,9 @@ onUnmounted(() => ld?.remove())
         <div id="zayavka" class="zb__formcol">
           <div class="zb__sheet reveal">
             <h2 class="zb__formH">Оставить заявку</h2>
-            <PickupRequestForm />
+            <!-- source="landing": шлёт `pickup_request_zaberem` в дополнение к общей цели —
+                 на неё оптимизируется кампания в Директе. -->
+            <PickupRequestForm source="landing" />
           </div>
         </div>
       </div>

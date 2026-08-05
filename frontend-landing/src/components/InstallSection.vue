@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import InstallSteps from './InstallSteps.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_VERSION, APK_BUILD_DATE, APK_SHA256, APK_READY, isUpdateVisit } from '../lib/apk'
-import { reachGoal } from '../lib/analytics'
+import { reachDownloadGoal } from '../lib/analytics'
 import { STORES, ANY_STORE_READY } from '../lib/stores'
 
 const { open } = useLegalModal()
@@ -31,7 +31,13 @@ const fromUpdate = ref(isUpdateVisit())
                когда владелец даст ссылки (пересобирать официальный арт нельзя — ux-гейт п.4). -->
           <div class="stores">
             <template v-for="s in STORES" :key="s.id">
-              <a v-if="s.url" :href="s.url" class="store-btn" rel="noopener">
+              <a
+                v-if="s.url"
+                :href="s.url"
+                class="store-btn"
+                rel="noopener"
+                @click="reachDownloadGoal(s.goal)"
+              >
                 <span class="store-btn__icon" aria-hidden="true">
                   <!-- Apple glyph: Font Awesome Free brands (CC BY 4.0, fontawesome.com) -->
                   <svg v-if="s.id === 'app-store'" viewBox="0 0 384 512" width="22" height="22" focusable="false">
@@ -122,7 +128,7 @@ const fromUpdate = ref(isUpdateVisit())
             v-if="APK_READY"
             :href="APK_URL"
             class="btn btn--ghost install__btn"
-            @click="reachGoal('download_click')"
+            @click="reachDownloadGoal('download_apk')"
           >Скачать APK</a>
           <span
             v-else

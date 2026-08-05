@@ -130,9 +130,10 @@ onBeforeUnmount(() => {
           </header>
 
           <div class="pk__body">
-            <!-- show-intro: в окне вокруг формы нет ни строки текста, и «пока только Казань»
-                 сказать больше негде. На /zaberem этот факт стоит в шапке страницы. -->
-            <PickupRequestForm show-intro @busy="busy = $event">
+            <!-- source="modal": вводная строка (в окне вокруг формы нет ни строки текста, и
+                 «пока только Казань» сказать больше негде) + цель заявки БЕЗ уточняющей
+                 `pickup_request_zaberem` — это органический вход, не оплаченный. -->
+            <PickupRequestForm source="modal" @busy="busy = $event">
               <template #done-actions>
                 <button type="button" class="btn btn--primary pk__doneBtn" @click="close">
                   Готово
