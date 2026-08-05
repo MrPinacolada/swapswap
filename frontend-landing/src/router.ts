@@ -104,7 +104,7 @@ const router = createRouter({
   },
 })
 
-router.afterEach((to) => {
+router.afterEach((to, from) => {
   const raw = to.meta.title as MetaTitle | undefined
   const title = typeof raw === 'function' ? raw(to) : raw
   document.title = title ? `${title} — SWAPSWAP` : DEFAULT_TITLE
@@ -120,7 +120,14 @@ router.afterEach((to) => {
   // Счётчики в index.html срабатывают один раз, при загрузке документа. У нас SPA — без этой
   // досылки все переходы (/pricing, /faq, /privacy, /pay) считались бы одной страницей, и
   // статистика по разделам была бы пустой.
-  trackPageView()
+  //
+  // НО первую навигацию досылать нельзя: `afterEach` срабатывает и на ней, а просмотр этой же
+  // страницы уже отправил `ym(..., 'init', ...)` из index.html. Отладка Метрики показывала два
+  // PageView с одним URL подряд (owner 2026-08-05). Это не косметика: визит с одним просмотром
+  // считается отказом, с двумя — уже нет, то есть страница выглядела вовлекающей на ровном
+  // месте. Ровно та цифра, по которой судят о качестве трафика из Директа.
+  // На первой навигации `from` — стартовая локация роутера, у неё пустой `matched`.
+  if (from.matched.length > 0) trackPageView()
 })
 
 export default router

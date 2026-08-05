@@ -60,6 +60,22 @@ class PickupRequest(Base, IdCreatedMixin):
     captcha_unavailable: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    # ── Метрика: серверная выгрузка конверсий (D-84) ─────────────────────────────────────────
+    # ClientID счётчика Яндекс.Метрики, снятый на форме. Нужен, чтобы отправить конверсию С
+    # СЕРВЕРА, а не из браузера: клиентская цель не уходит у людей с блокировщиками, а при
+    # оплате за конверсии Директ показывает объявление ровно до тех пор, пока видит конверсии.
+    # То есть блокировщик у посетительницы тихо душит кампанию.
+    #
+    # Это НЕ персональные данные в смысле имени и телефона, но это идентификатор браузера, и
+    # хранится он рядом с ними. Поэтому: ретеншн общий со строкой заявки (уходит вместе с ней),
+    # в логи не пишется, наружу не отдаётся — в admin-схеме его нет.
+    # Пусто → конверсию выгрузить нечем (счётчик был заблокирован или не успел ответить).
+    ym_client_id: Mapped[str | None] = mapped_column(String(32))
+    # Когда конверсия ушла в Метрику. Единственная защита от повторной выгрузки: воркер берёт
+    # только строки с NULL. Дедуп получается ТОЧНЫМ — одна строка в базе даёт одну конверсию,
+    # потому что повторная заявка с того же телефона строки не создаёт (см. api/pickup.py).
+    conversion_uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Якорь ретеншна: ставится при COMPLETED/DECLINED (workers/retention.purge_pickup_requests).
