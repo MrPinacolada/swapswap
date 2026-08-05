@@ -47,76 +47,31 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from brand import (
+    ACCENT_DEEP,
+    BG,
+    GOLOS_BOLD,
+    GOLOS_MED,
+    INK,
+    MARK,
+    MARK_LINE_STEP,
+    MARK_OFFSET,
+    MARK_TRACKING,
+    MUTED,
+    UNBOUNDED,
+    fit,
+    fit_mark,
+    tracked,
+    tracked_width,
+)
+
 HERE = Path(__file__).parent
-FONTS = Path("/Users/bob/work/swapswap/mobile/node_modules/@expo-google-fonts")
-UNBOUNDED = FONTS / "unbounded/800ExtraBold/Unbounded_800ExtraBold.ttf"
-GOLOS_BOLD = FONTS / "golos-text/700Bold/GolosText_700Bold.ttf"
-GOLOS_MED = FONTS / "golos-text/500Medium/GolosText_500Medium.ttf"
-
-# Токены DESIGN.md.
-BG = (244, 235, 239)  # #f4ebef — пудрово-розовая бумага (НЕ крем)
-INK = (39, 33, 40)  # #272128
-ACCENT_DEEP = (168, 66, 95)  # #a8425f
-MUTED = (107, 94, 100)  # #6b5e64
-
-# Метрики вордмарка — с лендинга (.mark__w), не подбирать заново.
-MARK = "SWAP"
-MARK_TRACKING = -0.045  # em
-MARK_LINE_STEP = 0.84  # em, line-height
-MARK_OFFSET = 0.16  # em, сдвиг нижней строки вправо
 
 HEAD = ("Отдай, что не носишь.", "Забери, что понравится.")
 SUB = "Бесплатное приложение · Android и iPhone"
 
 # Доля ширины, которую ВК гарантированно показывает на мобиле (центральная часть кадра).
 SAFE_RATIO = 1196 / 1590
-
-
-def _tracked_width(font: ImageFont.FreeTypeFont, text: str, tracking_px: float) -> int:
-    """Ширина строки с межбуквенным интервалом. Хвостовой интервал после последнего глифа не
-    считаем — иначе справа появляется фантомный отступ и марка кажется съехавшей."""
-    return round(sum(font.getlength(ch) for ch in text) + tracking_px * (len(text) - 1))
-
-
-def _tracked(
-    d: ImageDraw.ImageDraw,
-    xy: tuple[int, int],
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    fill: tuple[int, int, int],
-    tracking_px: float,
-) -> None:
-    """PIL не умеет letter-spacing — рисуем по глифам. Без этого вордмарк расползается и
-    перестаёт совпадать с лендингом."""
-    x, y = xy
-    for ch in text:
-        d.text((round(x), y), ch, font=font, fill=fill)
-        x += font.getlength(ch) + tracking_px
-
-
-def fit_mark(max_w: int, max_h: int, start: int) -> ImageFont.FreeTypeFont:
-    """Наибольший кегль, при котором ЛОКАП вордмарка (две строки + сдвиг + трекинг) влезает."""
-    size = start
-    while size > 12:
-        f = ImageFont.truetype(str(UNBOUNDED), size)
-        w = _tracked_width(f, MARK, size * MARK_TRACKING) + round(size * MARK_OFFSET)
-        b = f.getbbox(MARK)
-        h = round(size * MARK_LINE_STEP) + (b[3] - b[1])
-        if w <= max_w and h <= max_h:
-            return f
-        size -= 1
-    return ImageFont.truetype(str(UNBOUNDED), 12)
-
-
-def fit(path: Path, text: str, max_w: int, start: int) -> ImageFont.FreeTypeFont:
-    size = start
-    while size > 10:
-        f = ImageFont.truetype(str(path), size)
-        b = f.getbbox(text)
-        if b[2] - b[0] <= max_w:
-            return f
-        size -= 1
-    return ImageFont.truetype(str(path), 10)
 
 
 def render(w: int, h: int, name: str) -> None:
@@ -134,7 +89,7 @@ def render(w: int, h: int, name: str) -> None:
     track = ms * MARK_TRACKING
     offset = round(ms * MARK_OFFSET)
     mb = mark_font.getbbox(MARK)
-    mark_w = _tracked_width(mark_font, MARK, track) + offset
+    mark_w = tracked_width(mark_font, MARK, track) + offset
     line_step = round(ms * MARK_LINE_STEP)
     mark_h = line_step + (mb[3] - mb[1])
 
@@ -176,8 +131,8 @@ def render(w: int, h: int, name: str) -> None:
     # оказывалась выше марки, и лого читалось провисшим (owner 2026-08-03).
     head_center = (head_top + head_bottom) // 2
     mark_y = head_center - mark_h // 2
-    _tracked(d, (mark_x, mark_y - mb[1]), MARK, mark_font, INK, track)
-    _tracked(d, (mark_x + offset, mark_y + line_step - mb[1]), MARK, mark_font, ACCENT_DEEP, track)
+    tracked(d, (mark_x, mark_y - mb[1]), MARK, mark_font, INK, track)
+    tracked(d, (mark_x + offset, mark_y + line_step - mb[1]), MARK, mark_font, ACCENT_DEEP, track)
 
     # Страховка от того самого дефекта: ничего не вылезает за безопасную зону и за холст.
     assert safe_x0 >= 0 and safe_x1 <= w, "безопасная зона вне холста"

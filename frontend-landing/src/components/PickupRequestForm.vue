@@ -84,6 +84,42 @@ const done = ref<HTMLElement | null>(null)
 let openedAt = 0
 let controller: AbortController | null = null
 
+// Окно, внутри которого повторная отправка НЕ считается новой конверсией. Ровно серверный
+// `pickup_dedup_hours` (24ч): в этом окне бэк возвращает ту же заявку, а не создаёт новую.
+const GOAL_DEDUP_MS = 24 * 60 * 60 * 1000
+const GOAL_SENT_KEY = 'swap.pickupGoalSentAt'
+
+/**
+ * Уже отправляли цель за последние сутки?
+ *
+ * Зачем. Сервер отвечает ОДИНАКОВО на новую заявку и на повторную с того же номера — это
+ * сознательное свойство (иначе форма превращается в оракул «есть ли у вас такой телефон»,
+ * см. api/pickup.py). Клиент разницы не видит и без этой проверки шлёт цель оба раза.
+ *
+ * Пока Директ платил за клики, это была погрешность статистики. С оплатой ЗА КОНВЕРСИИ это
+ * деньги: человек отправил, не понял, дошло ли, перезагрузил страницу, отправил ещё раз — и мы
+ * платим за одного лида дважды. Новой строки в CRM при этом не появляется.
+ *
+ * Ошибаемся в безопасную сторону: если хранилище недоступно (приватный режим), цель уходит.
+ * Лучше лишний раз посчитать, чем потерять настоящую конверсию.
+ */
+function goalAlreadySent(): boolean {
+  try {
+    const raw = window.localStorage.getItem(GOAL_SENT_KEY)
+    return raw !== null && Date.now() - Number(raw) < GOAL_DEDUP_MS
+  } catch {
+    return false
+  }
+}
+
+function markGoalSent(): void {
+  try {
+    window.localStorage.setItem(GOAL_SENT_KEY, String(Date.now()))
+  } catch {
+    /* приватный режим — просто не дедуплицируем */
+  }
+}
+
 const nameError = computed(() => (name.value.trim() ? null : 'Напиши, как к тебе обращаться'))
 const phoneError = computed(() => {
   const digits = phone.value.replace(/\D/g, '')
@@ -133,8 +169,11 @@ async function submit() {
     // Автоцель Метрики «отправка формы» этого не умеет — она срабатывает на сам submit, то есть
     // и на опечатку в телефоне, и на непройденную капчу, и на 429. Директ учился бы на людях,
     // которые заявку так и не оставили.
-    reachGoal('pickup_request')
-    if (props.source === 'landing') reachGoal('pickup_request_zaberem')
+    if (!goalAlreadySent()) {
+      markGoalSent()
+      reachGoal('pickup_request')
+      if (props.source === 'landing') reachGoal('pickup_request_zaberem')
+    }
     // Форма заменяется экраном успеха, сфокусированная кнопка исчезает из DOM — без явного
     // переноса фокус падает на body и следующий Tab уходит мимо.
     await nextTick()
