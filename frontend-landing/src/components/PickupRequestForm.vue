@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { reachGoal } from '../lib/analytics'
+import { metrikaClientId, reachGoal } from '../lib/analytics'
 import { ApiError, submitPickupRequest, type PickupItemsEstimate } from '../lib/api'
 import { useLegalModal } from '../lib/useLegalModal'
 import YandexCaptcha from './YandexCaptcha.vue'
@@ -84,6 +84,12 @@ const done = ref<HTMLElement | null>(null)
 let openedAt = 0
 let controller: AbortController | null = null
 
+// D-84: ClientID запрашиваем ЗАРАНЕЕ, на монтировании, а не в момент отправки. Счётчик может
+// быть заблокирован, и тогда колбэк не придёт никогда — ждать его на клике значило бы задержать
+// отправку заявки на секунду с лишним ради аналитики. Не успели — уходит null, и конверсию
+// просто не выгрузим.
+const ymClientId = ref<string | null>(null)
+
 // СНЯТО 2026-08-05: здесь стояла защита от повторной отправки цели через localStorage на 24ч.
 // Идея была верная (не платить дважды за одного лида при оплате за конверсии), реализация —
 // негодная: ключ переживал перезагрузки и «очистку кеша», из-за чего цель молча не уходила
@@ -135,6 +141,7 @@ async function submit() {
         captcha_unavailable: captchaBroken.value || !SITEKEY,
         hp_website: hpWebsite.value,
         form_open_ms: Date.now() - openedAt,
+        ym_client_id: ymClientId.value ?? undefined,
       },
       controller.signal,
     )
@@ -174,6 +181,9 @@ async function submit() {
 
 onMounted(() => {
   openedAt = Date.now()
+  void metrikaClientId().then((id) => {
+    ymClientId.value = id
+  })
 })
 
 onBeforeUnmount(() => controller?.abort())

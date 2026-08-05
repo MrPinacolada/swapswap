@@ -132,6 +132,7 @@ async def create_pickup_request(
         items_estimate=body.items_estimate,
         comment=body.comment,
         captcha_unavailable=captcha_unavailable,
+        ym_client_id=body.ym_client_id,
     )
     await session.commit()
     # Город и объём — не ПД и нужны для «куда ехать и на чём»; имени, телефона, района и

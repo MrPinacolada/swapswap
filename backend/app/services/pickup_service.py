@@ -57,6 +57,7 @@ async def create_request(
     items_estimate: PickupItemsEstimate,
     comment: str | None,
     captcha_unavailable: bool,
+    ym_client_id: str | None = None,
 ) -> str:
     """Сохранить заявку (status=NEW). Commit — за вызывающим. Возвращает public_ref."""
     for attempt in range(_REF_ATTEMPTS):
@@ -75,6 +76,7 @@ async def create_request(
                         items_estimate=items_estimate,
                         comment=comment,
                         captcha_unavailable=captcha_unavailable,
+                        ym_client_id=ym_client_id,
                     )
                 )
                 await session.flush()

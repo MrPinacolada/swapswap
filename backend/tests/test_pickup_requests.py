@@ -439,7 +439,10 @@ async def test_list_matches_user_by_phone(sm: async_sessionmaker[AsyncSession]) 
 async def test_status_forward_path(sm: async_sessionmaker[AsyncSession]) -> None:
     rid = await _seed(sm, phone="+79001110001")
     await pickup_service.set_status(sm, request_id=rid, status=PickupRequestStatus.CONTACTED)
-    when = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
+    # Дата ОТ ТЕКУЩЕГО ВРЕМЕНИ, а не литерал. Здесь стояло `datetime(2026, 8, 5, 12, 0)`, и
+    # 2026-08-05 в 12:00 UTC тест начал падать сам по себе: сервис запрещает назначать визит в
+    # прошлом (`visit_date_past`). Мина срабатывает молча и выглядит как поломка соседней правки.
+    when = datetime.now(UTC).replace(microsecond=0) + timedelta(days=3)
     await pickup_service.set_status(
         sm, request_id=rid, status=PickupRequestStatus.SCHEDULED, scheduled_for=when
     )
@@ -649,7 +652,9 @@ async def test_admin_status_forward_path(
     assert (
         await api.post(url, json={"status": "CONTACTED"}, headers=_auth(mod))
     ).status_code == 204
-    visit = "2026-08-05T12:00:00+00:00"
+    # Не литерал — см. комментарий у test_status_forward_path: визит в прошлом отбивается 422.
+    visit_at = datetime.now(UTC).replace(microsecond=0) + timedelta(days=3)
+    visit = visit_at.isoformat()
     assert (
         await api.post(
             url, json={"status": "SCHEDULED", "scheduled_for": visit}, headers=_auth(mod)
@@ -661,7 +666,7 @@ async def test_admin_status_forward_path(
     async with sm() as s:
         row = await s.get(PickupRequest, rid)
     assert row is not None and row.status is PickupRequestStatus.COMPLETED
-    assert row.scheduled_for == datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
+    assert row.scheduled_for == visit_at
     assert row.contacted_at is not None and row.resolved_at is not None
     # Закрытая заявка уходит из открытой очереди сама, без отдельного фильтра.
     assert (await api.get("/admin/pickup-requests", headers=_auth(mod))).json() == []
@@ -961,3 +966,153 @@ async def test_dead_telegram_does_not_cost_the_request(
     r = await api.post("/pickup-requests", json=_body())
     assert r.status_code == 201, r.text
     assert await _count(sm) == 1
+
+
+# ---- D-84: серверная выгрузка конверсий в Метрику ---------------------------------------------
+
+
+@pytest.fixture
+def metrika_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "metrika_offline_conversions_enabled", True)
+    monkeypatch.setattr(s, "metrika_counter_id", "111239095")
+    monkeypatch.setattr(s, "metrika_oauth_token", "tok-secret")
+    monkeypatch.setattr(s, "metrika_conversion_target", "pickup_request_server")
+
+
+async def test_client_id_stored_and_garbage_dropped(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """ClientID сохраняется; мусор молча превращается в NULL, а НЕ роняет заявку 422.
+
+    Значение приходит от неаутентифицированного клиента и едет в CSV стороннего API — запятая
+    или перевод строки дорисовали бы в выгрузку лишнюю колонку. Но заявка важнее аналитики,
+    поэтому кривой идентификатор просто отбрасывается."""
+    r = await api.post("/pickup-requests", json=_body(ym_client_id="1785949533265"))
+    assert r.status_code == 201, r.text
+    bad = await api.post(
+        "/pickup-requests",
+        json=_body(phone="+79002223344", ym_client_id="17859,evil\nrow"),
+    )
+    assert bad.status_code == 201, bad.text
+
+    rows = await _rows(sm)
+    assert rows[0].ym_client_id == "1785949533265"
+    assert rows[1].ym_client_id is None
+    assert all(r.conversion_uploaded_at is None for r in rows)
+
+
+async def test_upload_sends_csv_and_stamps_rows(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    metrika_on: None,
+) -> None:
+    await api.post("/pickup-requests", json=_body(ym_client_id="111"))
+    await api.post("/pickup-requests", json=_body(phone="+79002223355", ym_client_id="222"))
+    await api.post("/pickup-requests", json=_body(phone="+79002223366"))  # без ClientID
+
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("Authorization")
+        seen["body"] = request.content.decode()
+        return httpx.Response(200, json={"uploading": {"id": 1}})
+
+    transport = httpx.MockTransport(handler)
+    orig = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: orig(transport=transport, **kw))
+
+    from app.workers.metrika_conversions import upload_pickup_conversions
+
+    assert await upload_pickup_conversions(sm) == 2
+
+    assert "counter/111239095/offline_conversions/upload" in seen["url"]
+    assert "client_id_type=CLIENT_ID" in seen["url"]
+    assert seen["auth"] == "OAuth tok-secret"
+    body = seen["body"]
+    assert "ClientId,Target,DateTime,Price,Currency" in body
+    assert "111,pickup_request_server," in body
+    assert "222,pickup_request_server," in body
+
+    rows = await _rows(sm)
+    stamped = [r for r in rows if r.conversion_uploaded_at is not None]
+    assert len(stamped) == 2
+    # Заявка без ClientID остаётся неотправленной навсегда — выгружать её нечем.
+    assert [r for r in rows if r.ym_client_id is None][0].conversion_uploaded_at is None
+
+
+async def test_upload_is_idempotent_second_run_sends_nothing(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    metrika_on: None,
+) -> None:
+    """Штамп `conversion_uploaded_at` — единственная защита от повторной оплаты конверсии."""
+    await api.post("/pickup-requests", json=_body(ym_client_id="333"))
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(handler)
+    orig = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: orig(transport=transport, **kw))
+
+    from app.workers.metrika_conversions import upload_pickup_conversions
+
+    assert await upload_pickup_conversions(sm) == 1
+    assert await upload_pickup_conversions(sm) == 0
+    assert calls["n"] == 1
+
+
+async def test_upload_failure_leaves_rows_in_queue(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    metrika_on: None,
+) -> None:
+    """Сбой Метрики НЕ штампует строку: конверсия уедет следующим прогоном, а не потеряется."""
+    await api.post("/pickup-requests", json=_body(ym_client_id="444"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="oops")
+
+    transport = httpx.MockTransport(handler)
+    orig = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: orig(transport=transport, **kw))
+
+    from app.workers.metrika_conversions import upload_pickup_conversions
+
+    assert await upload_pickup_conversions(sm) == 0
+
+    def ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: orig(transport=httpx.MockTransport(ok), **kw)
+    )
+    assert await upload_pickup_conversions(sm) == 1
+
+
+async def test_upload_disabled_by_default_never_calls_yandex(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Флаг выключен → в Яндекс не ходим вовсе. Включать только после проверки тарификации."""
+    await api.post("/pickup-requests", json=_body(ym_client_id="555"))
+    called = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called["n"] += 1
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(handler)
+    orig = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: orig(transport=transport, **kw))
+
+    from app.workers.metrika_conversions import upload_pickup_conversions
+
+    assert await upload_pickup_conversions(sm) == 0
+    assert called["n"] == 0

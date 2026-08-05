@@ -39,6 +39,12 @@ class PickupRequestIn(BaseModel):
     captcha_unavailable: bool = False
     # Honeypot: поле скрыто стилями, человек его не видит. Заполнено → тихий дроп.
     hp_website: str | None = Field(default=None, max_length=200)
+
+    # D-84: ClientID счётчика Метрики, снятый на форме — по нему конверсия выгружается С СЕРВЕРА
+    # (клиентская цель не уходит у людей с блокировщиками). Значение приходит от НЕдоверенного
+    # клиента и едет в CSV для стороннего API, поэтому валидатор ниже пропускает только цифры:
+    # запятая или перевод строки в этом поле дорисовали бы в выгрузку лишнюю колонку/строку.
+    ym_client_id: str | None = Field(default=None, max_length=32)
     # Миллисекунды с монтирования формы. Человек физически не заполнит четыре поля за 3с.
     form_open_ms: int | None = Field(default=None, ge=0)
 
@@ -58,6 +64,16 @@ class PickupRequestIn(BaseModel):
         # Нормализуем ЗДЕСЬ: дальше телефон едет в дедуп и в LEFT JOIN на users — сравнение
         # строк, поэтому «8900…» и «+7900…» обязаны стать одной строкой.
         return normalize_phone(v)
+
+    @field_validator("ym_client_id")
+    @classmethod
+    def _ym_client_id(cls, v: str | None) -> str | None:
+        """ClientID Метрики — десятичное число строкой. Мусор молча превращаем в None: заявка
+        важнее аналитики, ронять её из-за кривого идентификатора нельзя."""
+        if v is None:
+            return None
+        text = v.strip()
+        return text if text.isdigit() and len(text) <= 32 else None
 
     @field_validator("district", "comment")
     @classmethod

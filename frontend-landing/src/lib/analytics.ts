@@ -73,6 +73,42 @@ export function reachDownloadGoal(path: Goal): void {
   reachGoal(path)
 }
 
+/**
+ * ClientID счётчика Метрики — идентификатор браузера, по которому конверсию можно отправить
+ * ПОЗЖЕ и С СЕРВЕРА (D-84).
+ *
+ * Зачем. Цель из браузера не уходит у людей с блокировщиками, а Директ на оплате за конверсии
+ * откручивает ровно пока их видит. Заявка при этом лежит у нас в базе и совершенно настоящая —
+ * сервер и отправит её сам, если знает, к какому визиту привязать.
+ *
+ * Никогда не бросает и никогда не висит: `getClientID` — колбэчный API, и если счётчик
+ * заблокирован, `ym` остаётся заглушкой-очередью и колбэк не вызовется ВООБЩЕ. Поэтому таймаут
+ * обязателен, а не «на всякий случай». Нет идентификатора — значит нет, форма отправится без
+ * него: заявка важнее аналитики.
+ */
+export function metrikaClientId(timeoutMs = 1500): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (typeof window.ym !== 'function') return resolve(null)
+    let done = false
+    const finish = (v: string | null) => {
+      if (!done) {
+        done = true
+        resolve(v)
+      }
+    }
+    const timer = window.setTimeout(() => finish(null), timeoutMs)
+    try {
+      window.ym(YM_ID, 'getClientID', (id: string) => {
+        window.clearTimeout(timer)
+        finish(typeof id === 'string' && /^\d{1,32}$/.test(id) ? id : null)
+      })
+    } catch {
+      window.clearTimeout(timer)
+      finish(null)
+    }
+  })
+}
+
 /** Просмотр страницы при переходе внутри SPA. Первую загрузку считают сами сниппеты. */
 export function trackPageView(): void {
   const url = window.location.href

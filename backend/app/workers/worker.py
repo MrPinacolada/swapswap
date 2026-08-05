@@ -22,6 +22,7 @@ from app.workers.feed_ranking import (
     recompute_feed_scores,
 )
 from app.workers.look_tryon import run_look_tryon
+from app.workers.metrika_conversions import run_pickup_conversion_upload
 from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
 from app.workers.wardrobe import remove_background
@@ -64,6 +65,10 @@ class WorkerSettings:
         # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —
         # оферта п. 2.5 обещает зачисление «не позднее 1 часа», и это единственная страховка.
         cron(reconcile_payments, minute=set(range(2, 60, 5))),
+        # D-84: серверная выгрузка конверсий по заявкам на выезд. Каждые 10 минут — Директу на
+        # оплате за конверсии нужен свежий сигнал, иначе он перестаёт откручивать; при этом
+        # чаще незачем, заявок единицы. Выключено флагом, пока не проверен приём в Директе.
+        cron(run_pickup_conversion_upload, minute=set(range(7, 60, 10))),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns
