@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.models.category import Category
 from app.models.deal import Deal
 from app.models.enums import (
     LIVE_DEAL_STATUSES,
@@ -569,19 +570,29 @@ async def admin_resolve_post_dispute(
 
 async def list_deals(
     session: AsyncSession, *, user_id: int, active_only: bool
-) -> list[tuple[Deal, str, str | None]]:
+) -> list[tuple[Deal, str, str | None, str]]:
     """My deals as giver or receiver, newest-first. `active_only` → AGREED/GIVER_CONFIRMED/
-    DISPUTED (the My Deals tab); otherwise full history. Returns (deal, item_title, photo_key)."""
+    DISPUTED (the My Deals tab); otherwise full history.
+
+    Returns (deal, item_title, photo_key, group_key). `group_key` — D-83 §5.3: клиент делит
+    список сделок на слои ЗАГОЛОВКАМИ секций. Именно группировка, не фильтрация: спрятанная
+    сделка стоит человеку рейтинга (`_timeout_agreed` ниже — AGREED без движения 72 ч →
+    CANCELLED + получателю −0.05, см. D-22). Оба джойна внутренние: `Item.category_id` и
+    `Category.id` — NOT NULL с FK, строка без категории существовать не может."""
     stmt = (
-        select(Deal, Item.title, Item.photos)
+        select(Deal, Item.title, Item.photos, Category.group_key)
         .join(Item, Item.id == Deal.item_id)
+        .join(Category, Category.id == Item.category_id)
         .where(or_(Deal.giver_id == user_id, Deal.receiver_id == user_id))
     )
     if active_only:
         stmt = stmt.where(Deal.status.in_(_ACTIVE_STATUSES))
     stmt = stmt.order_by(Deal.id.desc())
     rows = (await session.execute(stmt)).all()
-    return [(deal, title, photos[0] if photos else None) for deal, title, photos in rows]
+    return [
+        (deal, title, photos[0] if photos else None, group_key)
+        for deal, title, photos, group_key in rows
+    ]
 
 
 @dataclass(frozen=True)

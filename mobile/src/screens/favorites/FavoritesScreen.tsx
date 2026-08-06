@@ -23,6 +23,7 @@ import type { AcceptCardHandle } from '../../components/deals/AcceptCard';
 import { DealItemSheet } from '../../components/deals/DealItemSheet';
 import type { DealItemHandle } from '../../components/deals/DealItemSheet';
 import { DealRow } from '../../components/deals/DealRow';
+import { KidsWordmark } from '../../components/kids/KidsIdentity';
 import { FavoriteCard } from '../../components/favorites/FavoriteCard';
 import { FavoriteDetailSheet } from '../../components/favorites/FavoriteDetailSheet';
 import type { FavoriteDetailHandle } from '../../components/favorites/FavoriteDetailSheet';
@@ -273,46 +274,75 @@ export function FavoritesScreen() {
   // Осознанно НЕ SectionList и НЕ вложенный сегмент внутри вкладки: на экране уже висит
   // горизонтальный swipe между «Сохранённые/Сделки/Мимо» (B-48), второй конкурирующий жест его
   // сломает, а саб-таб с пустой половиной при 0–5 сделках выглядит поломкой. Поэтому расширяем
-  // уже работавший приём с сентинелом (B-37): было 2 бакета, стало 3.
-  const dealRows = useMemo<(Deal | { header: string })[]>(() => {
+  // уже работавший приём с сентинелом (B-37): было 2 бакета, стало 3, теперь 4.
+  //
+  // D-83 §5.3: детские сделки идут ОДНОЙ своей секцией, а не удваивают «Отдаю»/«Забираю» по
+  // слоям — 2×2 живых заголовка над четырьмя строками читаются как таблица, а не как список.
+  // Роль внутри детской секции несёт пилюля в строке (тот же приём, что в «Завершённых»).
+  //
+  // ГРУППИРОВКА, А НЕ ФИЛЬТРАЦИЯ — это условие, а не стилистика. Сделка вне текущего слоя всё
+  // равно тикает: AGREED без движения 72 ч гасится воркером, и получатель ловит −0.05 рейтинга
+  // (D-22). Спрятать сделку = выписать человеку штраф за бездействие, которого он не совершал.
+  const { dealRows, showRoleIn } = useMemo(() => {
     const all = deals ?? [];
     const live = all.filter((d) => !isTerminalDeal(d.status));
+    const isKids = (d: Deal) => d.item_group_key === 'KIDS';
+    // namesRole — называет ли заголовок роль сам. Где называет, пилюля в строке была бы
+    // повтором и съела бы ширину у названия вещи.
     const groups = [
-      { title: 'Отдаю', rows: live.filter((d) => dealRole(d, userId) === 'giver') },
-      { title: 'Забираю', rows: live.filter((d) => dealRole(d, userId) === 'receiver') },
-      { title: 'Завершённые', rows: all.filter((d) => isTerminalDeal(d.status)) },
+      {
+        title: 'Отдаю',
+        namesRole: true,
+        rows: live.filter((d) => !isKids(d) && dealRole(d, userId) === 'giver'),
+      },
+      {
+        title: 'Забираю',
+        namesRole: true,
+        rows: live.filter((d) => !isKids(d) && dealRole(d, userId) === 'receiver'),
+      },
+      { title: 'SWAP Kids', kids: true, namesRole: false, rows: live.filter(isKids) },
+      { title: 'Завершённые', namesRole: false, rows: all.filter((d) => isTerminalDeal(d.status)) },
     ].filter((g) => g.rows.length > 0);
     // Заголовок — разделитель, а не украшение: пока группа одна, делить нечего и подписывать
     // нечего. Пустые группы не рендерятся — без заглушек вида «здесь пока пусто».
-    if (groups.length < 2) return groups[0]?.rows ?? [];
-    return groups.flatMap((g) => [{ header: g.title }, ...g.rows]);
-  }, [deals, userId]);
-
-  // Пилюля роли в строке нужна там, где заголовок роль НЕ называет: в «Завершённых» (обе роли
-  // вперемешку) и когда группа всего одна, то есть заголовков нет вовсе. Под «Отдаю»/«Забираю»
-  // она повторяла бы заголовок в каждой строке и заодно съедала ширину у названия вещи.
-  const roleInRow = useMemo(() => {
-    const live = (deals ?? []).filter((d) => !isTerminalDeal(d.status));
-    const roles = new Set(live.map((d) => dealRole(d, userId)));
-    const headerless = roles.size < 2 && live.length === (deals ?? []).length;
-    return (deal: Deal) => headerless || isTerminalDeal(deal.status);
+    const headed = groups.length >= 2;
+    const roleIds = new Set(
+      groups.filter((g) => !headed || !g.namesRole).flatMap((g) => g.rows.map((d) => d.id)),
+    );
+    return {
+      dealRows: headed
+        ? groups.flatMap<Deal | { header: string; kids?: boolean }>((g) => [
+            { header: g.title, kids: g.kids },
+            ...g.rows,
+          ])
+        : ((groups[0]?.rows ?? []) as (Deal | { header: string; kids?: boolean })[]),
+      showRoleIn: (d: Deal) => roleIds.has(d.id),
+    };
   }, [deals, userId]);
 
   const renderDealRow = useCallback(
-    ({ item, index }: { item: Deal | { header: string }; index: number }) =>
+    ({ item, index }: { item: Deal | { header: string; kids?: boolean }; index: number }) =>
       'header' in item ? (
         // Первый заголовок стоит вплотную к сегментам — лишний воздух сверху только у следующих.
-        <Text style={[styles.dealHeader, index > 0 && styles.dealHeaderNext]}>{item.header}</Text>
+        // Детская секция подписана вордмарком: слой уже имеет свой визуал в ленте и на загрузке,
+        // и подписывать его нейтральным серым — значит рассказать про слой, но не показать его.
+        item.kids ? (
+          <View style={[styles.dealHeaderKids, index > 0 && styles.dealHeaderNext]}>
+            <KidsWordmark size={14} />
+          </View>
+        ) : (
+          <Text style={[styles.dealHeader, index > 0 && styles.dealHeaderNext]}>{item.header}</Text>
+        )
       ) : (
         <DealRow
           deal={item}
           userId={userId}
-          showRole={roleInRow(item)}
+          showRole={showRoleIn(item)}
           onPress={openDeal}
           onPressPhoto={(d) => dealItemRef.current?.open(d)}
         />
       ),
-    [userId, openDeal, roleInRow],
+    [userId, openDeal, showRoleIn],
   );
 
   const renderMissed = useCallback(
@@ -434,6 +464,9 @@ const styles = StyleSheet.create({
   list: { padding: space.gutter, paddingTop: 4, gap: 12 },
   // Тонкая подпись группы, а не «бэнд» энтерпрайз-CRM: тот же вес, что был у B-37-разделителя.
   dealHeader: { fontFamily: font.medium, fontSize: 13, color: color.muted, paddingBottom: 2 },
+  // Детская подпись — вордмарк вместо текста. Кегль 14 против 13 у соседей: держим ту же
+  // тихую высоту строки, отличается только цвет. Громкость берём цветом, а не размером.
+  dealHeaderKids: { alignSelf: 'flex-start', paddingBottom: 2 },
   dealHeaderNext: { paddingTop: 10 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 });

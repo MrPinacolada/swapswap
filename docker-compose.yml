@@ -40,10 +40,18 @@ services:
       retries: 20
 
   # One-shot: apply migrations BEFORE api/worker start, so neither races the schema.
+  #
+  # Сид каталога идёт ТЕМ ЖЕ шагом (2026-08-06). Раньше `python -m app.seed` был ручной командой,
+  # которой не было ни в compose, ни в deploy-инструкции: код знал про новую категорию, а база —
+  # нет, и заметить это можно было только по пустому месту в пикере. Категории — это справочные
+  # данные, живущие в коде (`category_service.CATEGORY_SEED`), и выкатываться они обязаны вместе
+  # с ним. Сид — идемпотентный upsert по `key`, повтор на каждом деплое безвреден; УДАЛЕНИЯ он
+  # не делает никогда — ретирование ключа это отдельная миграция (D-56/D-71), потому что там
+  # нужен перемап FK у живых вещей.
   migrate:
     <<: *backend-image
     restart: "no"
-    command: ["alembic", "upgrade", "head"]
+    command: ["sh", "-c", "alembic upgrade head && python -m app.seed"]
     depends_on:
       postgres:
         condition: service_healthy

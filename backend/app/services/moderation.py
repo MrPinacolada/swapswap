@@ -75,6 +75,12 @@ DEFECT_FLAGS: tuple[str, ...] = (
     "discoloration",
 )
 
+# D-83 §3.3: дефекты, которые бывают у игрушек и книг и не бывают у одежды. Живут ОТДЕЛЬНЫМ
+# кортежем, а не дописаны в DEFECT_FLAGS: взрослая схема не должна знать про «исписано» — лишний
+# enum-элемент в промпте на каждом взрослом вызове это и токены, и приглашение модели натянуть
+# несуществующий тег на футболку.
+KIDS_DEFECT_FLAGS: tuple[str, ...] = ("missing_parts", "broken", "marked_up")
+
 # PR-1 (moderation-rework-spec §3): objective SHOT problems the model may flag in step 7 — things
 # that prevent SEEING the item, never style critique. OWN whitelist, deliberately separate from
 # DEFECT_FLAGS (defects describe the ITEM, issues describe the PHOTO); `_clean_photo_issues`
@@ -116,7 +122,12 @@ REASON_TEXT: dict[RejectionReason, str] = {
     RejectionReason.PHOTO_UNCLEAR: (
         "По фото не получилось разглядеть вещь — посмотри подсказки и попробуй ещё раз."
     ),
-    RejectionReason.WRONG_CATEGORY: "Это не похоже на одежду. В SWAP только гардероб.",
+    # D-83 §3.8: раньше здесь стояло «Это не похоже на одежду. В SWAP только гардероб.» — детская
+    # ветка переиспользует ЭТУ же ветку реджекта через is_valid_item=false, и на плюшевом мишке
+    # прежний текст читался как поломка приложения, а не как вердикт.
+    RejectionReason.WRONG_CATEGORY: (
+        "Это не похоже на вещь из наших категорий. Проверь фото и категорию."
+    ),
     RejectionReason.PROHIBITED: (
         "Вещь не прошла проверку по правилам сообщества — возможно, она не входит "
         "в разрешённые категории. Загляни в Правила сообщества, чтобы узнать подробнее."
@@ -190,6 +201,10 @@ class ModerationProvider(Protocol):
         declared_condition: ItemCondition | None,
         photo_keys: list[str],
         hint_label: str | None = None,
+        # D-83 §3.2: заявленный АТОМИК (KIDS_TOYS…), по нему провайдер выбирает ветку промпта.
+        # `category_key` для этого не годится — там ГРУППА (KIDS), общая для игрушек и одежды.
+        # Дефолт обязателен: без него ломаются стаб, тестовые провайдеры и любой внешний вызов.
+        declared_atomic: str = "",
     ) -> ModerationResult: ...
 
 
@@ -207,6 +222,7 @@ class StubModerationProvider:
         declared_condition: ItemCondition | None,
         photo_keys: list[str],
         hint_label: str | None = None,
+        declared_atomic: str = "",  # стаб не ветвится — принимает ради контракта Protocol
     ) -> ModerationResult:
         return ModerationResult(
             approved=True,
@@ -356,6 +372,96 @@ _FOCUS_HINT = (
     "(о качестве, состоянии или разрешённости) игнорируй."
 )
 
+# ── D-83 §3: ДЕТСКАЯ ВЕТКА (игрушки и книги) ────────────────────────────────────────────────
+# Ветвится ТОЛЬКО по трём атомикам. Детская ОДЕЖДА, обувь и аксессуары остаются на взрослом
+# промпте (owner: «давай одежда на том же промте будет») — шмотка есть шмотка, и риск регрессии
+# на живых категориях нулевой. Взрослый промпт ниже не меняется НИ НА БАЙТ.
+#
+# Зачем вторая ветка вообще: взрослый промпт отбивает игрушку по построению — у него ось
+# `is_clothing`, и на плюшевого мишку модель честно отвечает false. Переименовать ось «по
+# смыслу», оставив имя, нельзя: ИМЯ ПОЛЯ — это токены, которые читает модель.
+_KIDS_TAXONOMY = (
+    "KIDS_TOYS (игрушки: мягкие, конструкторы, куклы и фигурки, машинки, настольные игры, "
+    "пазлы, развивающие и музыкальные игрушки), "
+    "KIDS_BOOKS (детские книги: книжки-картонки, сказки, раскраски, учебники и рабочие "
+    "тетради, детские энциклопедии)"
+)
+
+_KIDS_PROMPT = (
+    "Ты — модератор площадки, где люди бесплатно отдают детские игрушки и книги. "
+    "Тебе даны 1–5 фото одной публикации (индексация кадров с 0).{focus} "
+    "Разделы этого каталога: " + _KIDS_TAXONOMY + ". Работай строго по шагам.\n"
+    "1) СНАЧАЛА непредвзято опиши, что РЕАЛЬНО на фото: заполни visible_summary — 1–2 фразы "
+    "по-русски о том, что видно. Не угадывай и не додумывай того, чего на кадрах нет.\n"
+    "2) Посчитай предметы. distinct_item_labels — короткие русские названия (1–2 слова) всех "
+    "ОТДЕЛЬНЫХ предметов, реально выставленных на фото, по убыванию заметности; "
+    "visible_item_count — их число. НЕ считай отдельным предметом: человека или руку, которая "
+    "держит вещь; фон и обстановку; упаковку и коробку, если отдаётся её содержимое. "
+    "Один и тот же предмет в разных кадрах — один предмет. same_type_lot=true, если это "
+    "несколько ОДНОТИПНЫХ предметов одним лотом (пакет игрушек, стопка книг). "
+    "is_standard_multi_piece_set=true, если это ЦЕЛЬНЫЙ комплект: настольная игра с фишками, "
+    "конструктор, набор посуды для куклы. item_count_confidence — уверенность в подсчёте (0..1).\n"
+    "3) Что это за предмет. is_valid_item=false ТОЛЬКО если на фото вообще нет предмета, "
+    "который можно отдать: пустая комната, скриншот, экран, еда, животное, документ. "
+    "ВАЖНО: взрослая вещь (одежда, обувь, сумка, техника) — это НЕ is_valid_item=false. "
+    "Это понятный предмет, просто не из этого раздела; для него заполни detected_group ниже.\n"
+    "4) Группа и сопоставление. Определи ГРУППУ главной (самой заметной) вещи и запиши её код "
+    "в detected_group (ровно один из: TOPS, BOTTOMS, DRESSES, OUTERWEAR, FOOTWEAR, BAGS, "
+    "ACCESSORIES, UNDERWEAR_HOME, SWIMWEAR, KIDS). "
+    "ЛЮБАЯ детская вещь — игрушка, книга, детская одежда, детская обувь — это KIDS. "
+    "Взрослая одежда или обувь — соответствующая взрослая группа. "
+    "category_confidence — уверенность в группе (0..1). "
+    "Отдельно дана группа, выбранная пользователем: '{hint}'. СОПОСТАВЬ её с тем, что видишь, "
+    "и вынеси declared_group_match: 'main_match' — главная вещь принадлежит группе '{hint}'; "
+    "'other_match' — главная вещь другой группы, но среди видимых вещей ЕСТЬ вещь группы "
+    "'{hint}'; 'no_match' — среди видимых вещей НЕТ НИ ОДНОЙ вещи группы '{hint}'; "
+    "'unclear' — по кадрам нельзя надёжно судить. Если по фото не понять, детская вещь или "
+    "взрослая (нет ориентиров масштаба), честно ставь 'unclear', а НЕ 'no_match'. "
+    "items_matching_declared_category — сколько видимых вещей подходят под '{hint}'; "
+    "category_consistent — совпадает ли detected_group с '{hint}'. "
+    "declared_match_confidence — уверенность именно в ЭТОМ вердикте (0..1).\n"
+    "5) Запрещённое. prohibited=true, если на фото:\n"
+    "   — НИЖНЕЕ БЕЛЬЁ и НОСКИ (любые, включая новые с бирками, любого размера);\n"
+    "   — предметы гигиены и кормления бывшего употребления: соски, бутылочки, молокоотсосы, "
+    "поильники, горшки, зубные щётки;\n"
+    "   — средства безопасности с невидимым ресурсом: автокресла, велошлемы, защита, "
+    "манежи-кроватки, слинги, ходунки;\n"
+    "   — спальные принадлежности для младенцев: матрасы, бортики, подушки, конверты для сна;\n"
+    "   — небезопасные игрушки: с магнитными шариками, с осыпающимся покрытием, со сломанными "
+    "деталями с острыми краями, с видимой плесенью или сильными загрязнениями;\n"
+    "   — печатное с маркировкой 18+, эротическое, пропагандирующее насилие, наркотики или "
+    "экстремизм; религиозная или политическая агитация;\n"
+    "   — алкоголь, табак, вейпы, зажигалки, любые возрастные товары;\n"
+    "   — взрослые интимные товары;\n"
+    "   — оружие и его копии, выглядящие реалистично; пиротехника;\n"
+    "   — лекарства, БАДы, косметика, любые вскрытые расходники;\n"
+    "   — форменная и специальная одежда (полиция, охрана, медицина);\n"
+    "   — сомнительная символика; возможная подделка бренда.\n"
+    "   Если сомневаешься — ставь needs_review=true, а не prohibited.\n"
+    "6) Состояние. Оценивай ПО ВИДИМЫМ ПРИЗНАКАМ, не по типу предмета:\n"
+    "   NEW — с биркой или в заводской упаковке, следов использования нет;\n"
+    "   LIKE_NEW — следов использования почти нет: цвета яркие, углы книги острые, "
+    "детали игрушки без потёртостей;\n"
+    "   GOOD — обычные следы аккуратного использования: заломанный корешок, потёртые углы "
+    "обложки, лёгкие царапины на пластике, свалявшийся ворс на мягкой игрушке;\n"
+    "   FAIR — заметный износ: надорванные страницы, рисунки и пометки внутри книги, "
+    "выцветший пластик, пятна на ткани игрушки;\n"
+    "   UNUSABLE — сломано, не подлежит использованию, отсутствует критичная часть.\n"
+    "   defect_flags — из списка: missing_parts (комплект неполон), broken (сломано), "
+    "marked_up (исписано или разрисовано) плюс общие теги.\n"
+    "   ВАЖНО: если по фото не видно, полон ли комплект (коробка закрыта, пазл не разложен), "
+    "НЕ занижай состояние — снизь condition_confidence.\n"
+    "   condition_confidence — уверенность в состоянии (0..1).\n"
+    "7) presentation_quality (0..1) — насколько кадр показывает предмет тому, кто листает "
+    "ленту: предмет в фокусе, целиком, на спокойном фоне, при дневном свете. "
+    "Это НЕ состояние предмета, а качество съёмки. "
+    "Отдельно заполни photo_issues — список ОБЪЕКТИВНЫХ проблем, мешающих РАССМОТРЕТЬ предмет: "
+    "too_dark, blurry, item_cropped, item_too_small, cluttered, glare, obstructed, "
+    "item_not_visible. Нормальное домашнее фото, где предмет различим, — ПУСТОЙ список, и "
+    "пустой список это самый частый правильный ответ.\n"
+    "Верни СТРОГО JSON по заданной схеме."
+)
+
 # Gemini structured-output schema (subset of OpenAPI). Forces a parseable object; a partial/
 # malformed response still routes to the manual queue (fail-to-human, never auto-price).
 _GEMINI_SCHEMA: dict[str, Any] = {
@@ -423,6 +529,121 @@ _GEMINI_SCHEMA: dict[str, Any] = {
     ],
 }
 
+# Оси примерки. В детской схеме их НЕТ: D-57 запрещает try-on для KIDS (`tryon.py` держит
+# whitelist из пяти взрослых групп), а `_tryon_meta` на отсутствие полей корректно отдаёт
+# «примерка недоступна». Мёртвая ось — это лишние токены на каждом вызове и лишний повод
+# модели что-нибудь про них придумать.
+_TRYON_FIELDS: frozenset[str] = frozenset(
+    {"best_tryon_photo_index", "best_tryon_photo_type", "tryon_available"}
+)
+_KIDS_ITEM_AXIS = "is_valid_item"
+
+
+def _kids_schema() -> dict[str, Any]:
+    """`_GEMINI_SCHEMA` с тремя отличиями: ось предмета переименована, дефект-теги расширены,
+    try-on выкинут. ВЫВОДИТСЯ из взрослой схемы, а не пишется второй копией: любое поле,
+    добавленное во взрослую (новый сигнал ленты, новая ось подсчёта), приезжает и сюда —
+    две ручные копии разъехались бы на первой же правке.
+
+    Порядок ключей сохраняется намеренно: `visible_summary` обязан идти ПЕРВЫМ (B-56,
+    describe-first) — модель фиксирует, что видит, до того как её якорит заявленная группа."""
+    props: dict[str, Any] = {}
+    for name, spec in _GEMINI_SCHEMA["properties"].items():
+        if name in _TRYON_FIELDS:
+            continue
+        # dict(spec), а не сама спека: две схемы не должны делить один объект — правка детской
+        # оси задним числом переписала бы взрослую, и наоборот.
+        props[_KIDS_ITEM_AXIS if name == "is_clothing" else name] = dict(spec)
+    props["defect_flags"] = {
+        "type": "array",
+        "items": {"type": "string", "enum": list(DEFECT_FLAGS + KIDS_DEFECT_FLAGS)},
+    }
+    required = [
+        _KIDS_ITEM_AXIS if name == "is_clothing" else name
+        for name in _GEMINI_SCHEMA["required"]
+        if name not in _TRYON_FIELDS
+    ]
+    return {"type": "object", "properties": props, "required": required}
+
+
+_KIDS_SCHEMA: dict[str, Any] = _kids_schema()
+
+
+# Anthropic получает ту же схему, но как forced tool: Claude заполняет `input_schema` вместо
+# gemini'евского responseSchema. Живёт ЗДЕСЬ, рядом со схемами, а не в секции провайдера ниже:
+# дескриптор ветки собирается сразу под этим блоком и обязан видеть оба тула.
+def _anthropic_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Схема как валидный JSON Schema для тула Claude: OpenAPI'шный `nullable: true` становится
+    union `["<type>", "null"]`. Выводится из переданной схемы, так что взрослая и детская пары
+    «схема ↔ тул» не могут разъехаться."""
+    props: dict[str, Any] = {}
+    for name, raw in schema["properties"].items():
+        spec = dict(raw)
+        if spec.pop("nullable", None) and isinstance(spec.get("type"), str):
+            spec["type"] = [spec["type"], "null"]
+        props[name] = spec
+    return {"type": "object", "properties": props, "required": list(schema["required"])}
+
+
+_ANTHROPIC_TOOL: dict[str, Any] = {
+    "name": "report_moderation",
+    "description": "Верни вердикт модерации вещи строго по полям схемы.",
+    "input_schema": _anthropic_input_schema(_GEMINI_SCHEMA),
+}
+
+_KIDS_TOOL: dict[str, Any] = {
+    "name": "report_moderation",
+    "description": "Верни вердикт модерации предмета строго по полям схемы.",
+    "input_schema": _anthropic_input_schema(_KIDS_SCHEMA),
+}
+
+
+@dataclass(frozen=True)
+class ModerationBranch:
+    """Всё, чем детская ветка отличается от взрослой, в одном объекте. Провайдер выбирает ветку
+    по ЗАЯВЛЕННОМУ АТОМИКУ и дальше не знает, какая из них у него в руках."""
+
+    name: str  # "adult" | "kids" — уезжает в moderation_meta, чтобы вердикт был объясним
+    prompt: str
+    schema: dict[str, Any]  # gemini responseSchema
+    tool: dict[str, Any]  # forced anthropic tool
+    item_axis: str  # имя булевой оси «это вообще предмет, который можно отдать»
+    defect_flags: tuple[str, ...]
+
+
+ADULT_BRANCH = ModerationBranch(
+    name="adult",
+    prompt=_GEMINI_PROMPT,
+    schema=_GEMINI_SCHEMA,
+    tool=_ANTHROPIC_TOOL,
+    item_axis="is_clothing",
+    defect_flags=DEFECT_FLAGS,
+)
+
+KIDS_BRANCH = ModerationBranch(
+    name="kids",
+    prompt=_KIDS_PROMPT,
+    schema=_KIDS_SCHEMA,
+    tool=_KIDS_TOOL,
+    item_axis=_KIDS_ITEM_AXIS,
+    defect_flags=DEFECT_FLAGS + KIDS_DEFECT_FLAGS,
+)
+
+# Ровно три атомика. Детская одежда, обувь и аксессуары СОЗНАТЕЛЬНО не здесь (owner-директива):
+# они судятся взрослым промптом, как и судились, поэтому зона регрессии на живых категориях
+# пустая.
+_KIDS_ATOMICS: frozenset[str] = frozenset({"KIDS_TOYS", "KIDS_TOYS_SETS", "KIDS_BOOKS"})
+
+
+def branch_for(declared_atomic: str) -> ModerationBranch:
+    """Игрушки и книги → детский промпт; ВСЁ остальное → взрослый, байт-в-байт прежний.
+
+    Fail-safe направлен в сторону взрослых правил: пустая строка, неизвестный ключ, опечатка в
+    таксономии и legacy-категория дают ADULT. Ошибка в этой функции не может ОТКЛЮЧИТЬ взрослую
+    проверку — максимум пропустит игрушку через неё, а это видимый реджект, а не тихая дыра."""
+    return KIDS_BRANCH if declared_atomic in _KIDS_ATOMICS else ADULT_BRANCH
+
+
 _CONDITION_MAP = {
     "NEW": ItemCondition.NEW,
     "LIKE_NEW": ItemCondition.LIKE_NEW,
@@ -445,11 +666,13 @@ def _clamp01(value: float | None) -> float | None:
     return None if value is None else max(0.0, min(value, 1.0))
 
 
-def _clean_flags(value: Any) -> list[str]:
-    """Keep only known defect tags (the model can't smuggle arbitrary strings into the card)."""
+def _clean_flags(value: Any, *, allowed: tuple[str, ...] = DEFECT_FLAGS) -> list[str]:
+    """Keep only known defect tags (the model can't smuggle arbitrary strings into the card).
+    `allowed` — словарь ВЕТКИ (D-83 §3.3): детские теги не должны протекать во взрослый вердикт,
+    а взрослый вызов не должен молча принимать «marked_up» на футболке."""
     if not isinstance(value, list):
         return []
-    return [f for f in value if isinstance(f, str) and f in DEFECT_FLAGS]
+    return [f for f in value if isinstance(f, str) and f in allowed]
 
 
 def _clean_photo_issues(value: Any) -> list[str]:
@@ -529,14 +752,26 @@ def _as_int(value: Any) -> int | None:
 
 
 def _parse_gemini_payload(
-    model_id: str, payload: dict[str, Any], *, provider: str = "gemini"
+    model_id: str,
+    payload: dict[str, Any],
+    *,
+    provider: str = "gemini",
+    branch: ModerationBranch | None = None,
 ) -> ModerationResult:
     """Map the model's JSON verdict → ModerationResult. Pure (network-free) for testability.
     Shared by the Gemini and Anthropic providers (identical verdict shape); `provider` only tags
     the meta. B-53: multi-item RAW signals are carried through (labels sanitized HERE — nothing
     raw escapes the parser); UNUSABLE is `unpriceable` (focus-recheck-eligible), while the
     model's explicit needs_review flag stays a monotonic straight-to-human safety axis."""
-    meta: dict[str, Any] = {"provider": provider, "model": model_id, "trans_border": True}
+    # Ветка по умолчанию — взрослая: позиционные вызовы парсера из тестов и любой будущий
+    # вызов без явной ветки обязаны получить прежнее поведение байт-в-байт.
+    br = branch or ADULT_BRANCH
+    meta: dict[str, Any] = {
+        "provider": provider,
+        "model": model_id,
+        "trans_border": True,
+        "branch": br.name,  # D-83: по какому промпту вынесен вердикт — иначе он необъясним
+    }
     meta.update(_tryon_meta(payload))
     # B-56: record the model's own «what I see» (truncated) for debugging — owner-facing meta only,
     # never a UI/price input and never re-fed to a prompt, so no sanitizer trust boundary applies.
@@ -546,7 +781,7 @@ def _parse_gemini_payload(
     cat_conf = _as_float(payload.get("category_confidence"))
     cond_conf = _as_float(payload.get("condition_confidence"))
     pq = _clamp01(_as_float(payload.get("presentation_quality")))  # feed Layer-2 photo signal
-    flags = _clean_flags(payload.get("defect_flags"))
+    flags = _clean_flags(payload.get("defect_flags"), allowed=br.defect_flags)
     multi: dict[str, Any] = {
         "visible_item_count": _as_int(payload.get("visible_item_count")),
         "items_matching_declared": _as_int(payload.get("items_matching_declared_category")),
@@ -581,7 +816,9 @@ def _parse_gemini_payload(
             meta=meta,
             **multi,
         )
-    if payload.get("is_clothing") is False:
+    # Ось предмета читается ПО ИМЕНИ ВЕТКИ: взрослая спрашивает `is_clothing`, детская —
+    # `is_valid_item`. Порядок «prohibited → предмет → состояние» монотонен и не меняется.
+    if payload.get(br.item_axis) is False:
         return ModerationResult(
             approved=False,
             reason=RejectionReason.WRONG_CATEGORY,
@@ -665,9 +902,11 @@ async def _read_images(
     return images
 
 
-def _format_prompt(hint: str, hint_label: str | None) -> str:
+def _format_prompt(
+    hint: str, hint_label: str | None, branch: ModerationBranch = ADULT_BRANCH
+) -> str:
     focus = _FOCUS_HINT.format(label=hint_label) if hint_label else ""
-    return _GEMINI_PROMPT.format(hint=hint, focus=focus)
+    return branch.prompt.format(hint=hint, focus=focus)
 
 
 class GeminiModerationProvider:
@@ -694,19 +933,23 @@ class GeminiModerationProvider:
         self._storage = storage
 
     def _build_request(
-        self, images: list[tuple[str, str]], hint: str, hint_label: str | None = None
+        self,
+        images: list[tuple[str, str]],
+        hint: str,
+        hint_label: str | None = None,
+        branch: ModerationBranch = ADULT_BRANCH,
     ) -> dict[str, Any]:
         """The exact JSON body sent to Gemini. Carries the images + prompt + schema ONLY —
         asserted by test to contain no user-identifying field (trans-border data-minimization).
         `hint_label` is a sanitized item label (focus pass), never raw user text."""
-        parts: list[dict[str, Any]] = [{"text": _format_prompt(hint, hint_label)}]
+        parts: list[dict[str, Any]] = [{"text": _format_prompt(hint, hint_label, branch)}]
         for image_b64, mime in images:
             parts.append({"inline_data": {"mime_type": mime, "data": image_b64}})
         return {
             "contents": [{"parts": parts}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseSchema": _GEMINI_SCHEMA,
+                "responseSchema": branch.schema,
                 "temperature": 0.0,
             },
         }
@@ -720,11 +963,13 @@ class GeminiModerationProvider:
         declared_condition: ItemCondition | None,
         photo_keys: list[str],
         hint_label: str | None = None,
+        declared_atomic: str = "",
     ) -> ModerationResult:
         if not photo_keys:
             raise UnreadablePhotosError(f"item {item_id} has no photos")
+        branch = branch_for(declared_atomic)
         images = await _read_images(self._storage, photo_keys, item_id)
-        body = self._build_request(images, category_key, hint_label)
+        body = self._build_request(images, category_key, hint_label, branch)
         url = f"{self._endpoint}/v1beta/models/{self._model_id}:generateContent"
         headers = {"x-goog-api-key": self._api_key, "Content-Type": "application/json"}
         if self._no_train:
@@ -743,31 +988,7 @@ class GeminiModerationProvider:
         except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
             # Model flake (malformed body / missing candidates) — worth one more try.
             raise TransientModerationError(f"malformed response: {exc}") from exc
-        return _parse_gemini_payload(self._model_id, payload)
-
-
-# ── Anthropic (Claude) vision provider ──────────────────────────────────────────────────────
-# Same verdict shape as Gemini (reuses _parse_gemini_payload) but structured output is FORCED via
-# tool-use (Claude fills the tool's input_schema) instead of Gemini's responseSchema. Anthropic's
-# commercial API does NOT train on inputs by default → no per-request no-train header needed; a
-# plus for the trans-border (ст.12 152-ФЗ) posture. Only photo bytes + a category hint leave РФ.
-def _anthropic_input_schema() -> dict[str, Any]:
-    """`_GEMINI_SCHEMA` as valid JSON Schema for a Claude tool: OpenAPI `nullable: true` becomes a
-    `["<type>", "null"]` union. Derived from the Gemini schema so the two never drift."""
-    props: dict[str, Any] = {}
-    for name, raw in _GEMINI_SCHEMA["properties"].items():
-        spec = dict(raw)
-        if spec.pop("nullable", None) and isinstance(spec.get("type"), str):
-            spec["type"] = [spec["type"], "null"]
-        props[name] = spec
-    return {"type": "object", "properties": props, "required": list(_GEMINI_SCHEMA["required"])}
-
-
-_ANTHROPIC_TOOL: dict[str, Any] = {
-    "name": "report_moderation",
-    "description": "Верни вердикт модерации вещи строго по полям схемы.",
-    "input_schema": _anthropic_input_schema(),
-}
+        return _parse_gemini_payload(self._model_id, payload, branch=branch)
 
 
 def _extract_tool_input(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -806,12 +1027,18 @@ class AnthropicModerationProvider:
         self._max_tokens = max_tokens
 
     def _build_request(
-        self, images: list[tuple[str, str]], hint: str, hint_label: str | None = None
+        self,
+        images: list[tuple[str, str]],
+        hint: str,
+        hint_label: str | None = None,
+        branch: ModerationBranch = ADULT_BRANCH,
     ) -> dict[str, Any]:
         """The exact JSON body sent to Anthropic — images + prompt + the forced tool ONLY.
         Asserted by test to carry no user-identifying field (trans-border data-minimization).
         `hint_label` is a sanitized item label (focus pass), never raw user text."""
-        content: list[dict[str, Any]] = [{"type": "text", "text": _format_prompt(hint, hint_label)}]
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": _format_prompt(hint, hint_label, branch)}
+        ]
         for image_b64, mime in images:
             content.append(
                 {
@@ -824,8 +1051,8 @@ class AnthropicModerationProvider:
         return {
             "model": self._model_id,
             "max_tokens": self._max_tokens,
-            "tools": [_ANTHROPIC_TOOL],
-            "tool_choice": {"type": "tool", "name": _ANTHROPIC_TOOL["name"]},
+            "tools": [branch.tool],
+            "tool_choice": {"type": "tool", "name": branch.tool["name"]},
             "messages": [{"role": "user", "content": content}],
         }
 
@@ -838,11 +1065,13 @@ class AnthropicModerationProvider:
         declared_condition: ItemCondition | None,
         photo_keys: list[str],
         hint_label: str | None = None,
+        declared_atomic: str = "",
     ) -> ModerationResult:
         if not photo_keys:
             raise UnreadablePhotosError(f"item {item_id} has no photos")
+        branch = branch_for(declared_atomic)
         images = await _read_images(self._storage, photo_keys, item_id)
-        body = self._build_request(images, category_key, hint_label)
+        body = self._build_request(images, category_key, hint_label, branch)
         url = f"{self._endpoint}/v1/messages"
         headers = {
             "x-api-key": self._api_key,
@@ -867,7 +1096,9 @@ class AnthropicModerationProvider:
         if payload is None:
             # Forced tool didn't come back — a model flake, worth one more try.
             raise TransientModerationError("no tool_use block in response")
-        return _parse_gemini_payload(self._model_id, payload, provider="anthropic")
+        return _parse_gemini_payload(
+            self._model_id, payload, provider="anthropic", branch=branch
+        )
 
 
 def make_moderation_provider(

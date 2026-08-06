@@ -76,7 +76,8 @@ EOF
 
 ```bash
 docker compose up -d --build
-# порядок: postgres(healthy) → migrate(alembic upgrade head, exit 0) → backend + worker + landing + admin
+# порядок: postgres(healthy) → migrate(alembic upgrade head + сид каталога, exit 0)
+#          → backend + worker + landing + admin
 docker compose ps                 # backend/worker/landing/admin = up, migrate = exited(0)
 docker compose logs -f backend    # «Application startup complete» без ValueError прод-гарда
 ```
@@ -107,7 +108,15 @@ curl -s https://api.swap.<домен>/health            # {"status":"ok"}
 ## Эксплуатация
 
 - **Миграции при апдейте:** `git pull && docker compose up -d --build` — сервис `migrate` прогонит
-  `alembic upgrade head` до старта backend/worker.
+  `alembic upgrade head`, следом засидит каталог категорий, и только потом стартуют backend/worker.
+- **Каталог категорий** приезжает сидом (`python -m app.seed`), а не миграцией: это справочные
+  данные, живущие в коде (`category_service.CATEGORY_SEED`). Сид — идемпотентный upsert по `key`,
+  гоняется на каждом деплое. **Удалений он не делает никогда** — ретирование ключа это отдельная
+  миграция (см. D-56/D-71), там нужен перемап FK у уже опубликованных вещей.
+  ⚠️ В **боевом** деплое (Coolify, из Dockerfile) миграции и сид гоняет `backend/docker/start-api.sh`
+  — CMD образа, см. OPS-MIGRATE в `docs/BUGFIXES.md`. Здесь, в compose-варианте, за это отвечает
+  сервис `migrate`: `backend` переопределяет CMD на голый uvicorn и `start-api.sh` не выполняет.
+  Разово: `docker compose run --rm migrate python -m app.seed`.
 - **Бэкапы:** `docker compose exec postgres pg_dump -U swap swap | gzip > backup.sql.gz` (по cron).
   Timeweb S3 сам реплицирует объекты; ledger + чаты — в Postgres.
 - **152-ФЗ:** compute (VPS) + storage (Timeweb S3) + БД — всё в РФ, no trans-border, **кроме**

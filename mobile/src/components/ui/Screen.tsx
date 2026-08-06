@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,8 +13,16 @@ interface Props {
   onClose?: () => void;
   /** Trailing control in the title row (no onBack/onClose), e.g. the feed filter trigger (D-42). */
   headerRight?: ReactNode;
-  /** Small node rendered right AFTER the title text (e.g. the SWAP Kids chip on the feed). */
+  /** Node rendered right AFTER the title text — e.g. the SWAP Kids wordmark (D-83 §5.2). Works
+   * with and without nav affordances: айдентика слоя нужна и на «Моей одежде», а она с ‹. */
   titleAccessory?: ReactNode;
+  /** Делает кластер заголовка кнопкой и дорисовывает шеврон-раскрытие. Переключение слоя живёт
+   * ЗДЕСЬ, а не в шапке отдельным контролом: D-58 — сегмент в шапке владелец завернул как
+   * «слишком бросается в глаза», пилюлю завернул ux-гейт. Заголовок уже есть, новых элементов
+   * не появляется — растёт только его роль. */
+  onTitlePress?: () => void;
+  /** Подсказка экранного диктора к нажимаемому заголовку («Открывает выбор ленты»). */
+  titlePressHint?: string;
   /** Full-bleed layer UNDER header + content (e.g. the Kids-mode backdrop image). */
   background?: ReactNode;
   children: ReactNode;
@@ -25,11 +34,61 @@ export function Screen({
   onClose,
   headerRight,
   titleAccessory,
+  onTitlePress,
+  titlePressHint,
   background,
   children,
 }: Props) {
   const insets = useSafeAreaInsets();
   const hasNav = onBack != null || onClose != null;
+  // Кластер нужен, когда рядом с заголовком что-то живёт. Без него остаётся ровно та разметка,
+  // что была: голый <Text> — чтобы десяток экранов с простым `title` ничего не заметил.
+  const hasCluster = titleAccessory != null || onTitlePress != null;
+
+  const clusterInner = (
+    <>
+      {/* Слова выравниваются ПО БАЗОВОЙ ЛИНИИ, а не по центру строки: заголовок и вордмарк
+          набраны разным кеглем (21 и 16), и центрирование двух line-box'ов разной высоты
+          ставит их буквы на разные уровни — «Отдать вещь SWAP Kids» ехало заметно. */}
+      <View style={styles.titleWords}>
+        {title != null ? (
+          <Text style={[styles.title, styles.titleHug]} numberOfLines={1}>
+            {title}
+          </Text>
+        ) : null}
+        {titleAccessory}
+      </View>
+      {onTitlePress != null ? (
+        // Каретка — часть типографики заголовка, а не приклеенная рядом кнопка: тот же ink,
+        // кегль под высоту прописной, вплотную. Владелец выбрал её из трёх снятых форм
+        // (2026-08-06); залитая плашка вокруг шеврона читалась цветным пятном при заголовке.
+        <Ionicons name="chevron-down" size={20} color={color.ink} style={styles.caret} />
+      ) : null}
+    </>
+  );
+  const cluster = (
+    <View style={styles.titleCluster}>
+      {onTitlePress != null ? (
+        // Нажимаемая часть ОБНИМАЕТ содержимое, а не растягивается по строке: у растянутой
+        // кнопки тап по пустому месту справа от заголовка открывал бы шит — цель невидима и
+        // огромна. Растягивается внешний кластер, он же и держит вёрстку строки.
+        <Pressable
+          onPress={onTitlePress}
+          // Кластер невысокий (26pt), вертикальные отступы принадлежат строке — без hitSlop
+          // цель не дотягивает до 44pt.
+          hitSlop={{ top: 14, bottom: 14, left: 8, right: 12 }}
+          accessibilityRole="button"
+          accessibilityHint={titlePressHint}
+          style={({ pressed }) => [styles.titleTap, pressed && styles.titleTapPressed]}
+        >
+          {clusterInner}
+        </Pressable>
+      ) : (
+        clusterInner
+      )}
+    </View>
+  );
+
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       {background}
@@ -46,10 +105,8 @@ export function Screen({
               <View style={styles.back} />
             </Pressable>
           ) : null}
-          {title != null ? (
-            <Text style={[styles.title, styles.titleInRow]} numberOfLines={1}>
-              {title}
-            </Text>
+          {title != null || hasCluster ? (
+            cluster
           ) : (
             <View style={styles.titleFill} />
           )}
@@ -68,15 +125,10 @@ export function Screen({
             headerRight ?? null
           )}
         </View>
-      ) : title != null ? (
-        headerRight != null ? (
+      ) : title != null || hasCluster ? (
+        headerRight != null || hasCluster ? (
           <View style={styles.titleRow}>
-            <View style={styles.titleCluster}>
-              <Text style={[styles.title, styles.titleHug]} numberOfLines={1}>
-                {title}
-              </Text>
-              {titleAccessory}
-            </View>
+            {cluster}
             {headerRight}
           </View>
         ) : (
@@ -114,11 +166,17 @@ const styles = StyleSheet.create({
     paddingBottom: space.md,
     gap: 12,
   },
-  // The gutter comes from `header`, so the title drops its own padding inside the row.
-  titleInRow: { flex: 1, paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 },
-  // Title hugs its text so a titleAccessory (chip) can sit right next to it; the cluster flexes.
+  // Title hugs its text so a titleAccessory (wordmark) can sit right next to it; the cluster flexes.
+  // Отступы приходят от строки (`header` / `titleRow`), поэтому здесь они обнуляются.
   titleHug: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, flexShrink: 1 },
-  titleCluster: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  titleCluster: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  // flexShrink — чтобы длинный заголовок ужимался внутри строки, а не выталкивал шеврон.
+  titleTap: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  titleTapPressed: { opacity: 0.55 },
+  // Слова заголовка: по базовой линии друг с другом; сам блок центрируется в строке.
+  titleWords: { flexDirection: 'row', alignItems: 'baseline', gap: 10, flexShrink: 1 },
+  // Гэп кластера (8) для каретки великоват — она должна читаться частью заголовка.
+  caret: { marginLeft: -2 },
   titleFill: { flex: 1 },
   navBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   // ‹ — bottom+left borders on a square rotated 45° point the corner left.

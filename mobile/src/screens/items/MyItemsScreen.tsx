@@ -8,6 +8,7 @@ import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { deleteItem, getMyItems, resubmitItem } from '../../api/items';
 import { CategoryPicker } from '../../components/category/CategoryPicker';
+import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 import { MyItemCard } from '../../components/items/MyItemCard';
 import { MyItemSkeleton } from '../../components/items/MyItemSkeleton';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
@@ -19,6 +20,7 @@ import { groupMyItems, ownerActionCount } from '../../lib/myItemGroups';
 import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { useDeals } from '../../store/deals';
+import { useFeedMode } from '../../store/feedMode';
 import { useToast } from '../../store/toast';
 import { color, font, space } from '../../theme';
 import type { Category, CategoryCatalog } from '../../types/category';
@@ -33,6 +35,9 @@ export function MyItemsScreen() {
   // can't burn a second non-refundable resubmit attempt).
   const [busyItemId, setBusyItemId] = useState<number | null>(null);
   const showToast = useToast((s) => s.show);
+  // D-83 §5.2: айдентика слоя. Список вещей ОБЩИЙ — детское и взрослое лежат вместе, слой красит
+  // только хром (§5.4: спрятанная вещь = потерянная вещь).
+  const kids = useFeedMode((s) => s.kids);
   const confirmRef = useRef<BottomSheetModal>(null);
   const pendingDelete = useRef<Item | null>(null);
   // D-44: category catalog (for the picker + resolving the suggested-group label), the open picker
@@ -246,7 +251,12 @@ export function MyItemsScreen() {
   );
 
   return (
-    <Screen title="Моя одежда" onBack={() => nav.goBack()}>
+    <Screen
+      title="Моя одежда"
+      onBack={() => nav.goBack()}
+      background={<KidsBackdrop active={kids} strength={0.4} />}
+      titleAccessory={kids ? <KidsWordmark size={16} /> : null}
+    >
       {items === null ? (
         <View style={styles.list}>
           <MyItemSkeleton />

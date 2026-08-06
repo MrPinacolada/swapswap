@@ -21,6 +21,11 @@ interface Props {
   selectedId?: number | null;
   /** D-44: open straight into this type-group on show (category-mismatch recovery). */
   scrollToGroup?: string | null;
+  /** D-83: ДОМАШНЯЯ группа слоя. Отличается от `scrollToGroup` поведением «назад»: из неё назад
+   * НЕКУДА — пикер закрывается (✕), а не вываливает список всех групп. Список групп в этом
+   * режиме недостижим намеренно (owner 2026-08-06): слой так слой. Категория из другого слоя
+   * всё ещё находится поиском — он ищет по всему каталогу. */
+  rootGroup?: string | null;
   onSelect: (category: Category) => void;
   onClose: () => void;
 }
@@ -40,12 +45,25 @@ export function CategoryPicker({
   catalog,
   selectedId,
   scrollToGroup,
+  rootGroup,
   onSelect,
   onClose,
 }: Props) {
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
-  const [activeGroup, setActiveGroup] = useState<string | null>(null);
+  // `undefined` = пользователь ещё не переключал группу сам → показываем вычисленную.
+  const [picked, setPicked] = useState<string | null | undefined>(undefined);
+  // Сброс при ОТКРЫТИИ считается на рендере, а не в `onShow`. Раньше был `onShow`, и он
+  // прилетал уже ПОСЛЕ первого кадра: пикер успевал показать список всех групп и только потом
+  // прыгал в нужную — то самое «моргнул на взрослых и переключился на детские».
+  const [wasVisible, setWasVisible] = useState(visible);
+  if (visible !== wasVisible) {
+    setWasVisible(visible);
+    if (visible) {
+      setQuery('');
+      setPicked(undefined);
+    }
+  }
 
   const byGroup = useMemo(() => {
     const map = new Map<string, Category[]>();
@@ -66,9 +84,25 @@ export function CategoryPicker({
     );
   }, [q, catalog]);
 
+  // Куда открыться: явная подсказка D-44 → группа уже выбранной категории (чтобы галочка была
+  // видна) → домашняя группа слоя. Считается на рендере, поэтому первый же кадр правильный.
+  const selectedGroup =
+    selectedId != null
+      ? (catalog?.categories.find((c) => c.id === selectedId)?.group_key ?? null)
+      : null;
+  const activeGroup =
+    picked !== undefined ? picked : (scrollToGroup ?? selectedGroup ?? rootGroup ?? null);
+
   const groupLabel = catalog?.groups.find((g) => g.key === activeGroup)?.name ?? 'Категория';
   const inGroup = activeGroup != null && q.length === 0;
   const searching = q.length > 0;
+  const kidsCopy = rootGroup === 'KIDS';
+  // Из домашней группы слоя назад НЕКУДА: она и есть корень, кнопка слева — закрытие (✕).
+  // Раньше «назад» отсюда высыпал список всех групп, и слой выглядел дырявым. Обычная группа
+  // (без `rootGroup`) ведёт себя как прежде: ‹ возвращает к списку групп.
+  const atLayerRoot = rootGroup != null && activeGroup === rootGroup;
+  const leftIsBack = inGroup && !atLayerRoot;
+  const onLeft = () => (leftIsBack ? setPicked(null) : onClose());
 
   const select = (c: Category) => {
     onSelect(c);
@@ -99,28 +133,17 @@ export function CategoryPicker({
       animationType="slide"
       presentationStyle="fullScreen"
       onRequestClose={onClose}
-      onShow={() => {
-        setQuery('');
-        // Повторное открытие с уже выбранной категорией заходит сразу в её группу — выбор виден
-        // (checkmark-строка), а не дефолтный список групп. Явный scrollToGroup (D-44 recovery)
-        // важнее вычисленного.
-        const selectedGroup =
-          selectedId != null
-            ? (catalog?.categories.find((c) => c.id === selectedId)?.group_key ?? null)
-            : null;
-        setActiveGroup(scrollToGroup ?? selectedGroup);
-      }}
     >
       <View style={styles.root}>
         <View style={[styles.topBar, { paddingTop: insets.top + space.sm }]}>
           <Pressable
-            onPress={inGroup ? () => setActiveGroup(null) : onClose}
+            onPress={onLeft}
             hitSlop={10}
             style={styles.iconBtn}
             accessibilityRole="button"
-            accessibilityLabel={inGroup ? 'Назад' : 'Закрыть'}
+            accessibilityLabel={leftIsBack ? 'Назад' : 'Закрыть'}
           >
-            <Ionicons name={inGroup ? 'chevron-back' : 'close'} size={22} color={color.ink} />
+            <Ionicons name={leftIsBack ? 'chevron-back' : 'close'} size={22} color={color.ink} />
           </Pressable>
           <Text style={styles.title} numberOfLines={1}>
             {inGroup ? groupLabel : 'Категория'}
@@ -134,7 +157,7 @@ export function CategoryPicker({
             style={styles.search}
             value={query}
             onChangeText={setQuery}
-            placeholder="Найди: джинсы, платье…"
+            placeholder={kidsCopy ? 'Найди: комбинезон, конструктор…' : 'Найди: джинсы, платье…'}
             placeholderTextColor={color.muted}
             autoCorrect={false}
             returnKeyType="search"
@@ -156,7 +179,9 @@ export function CategoryPicker({
             <View style={styles.center}>
               <Text style={styles.emptyTitle}>Ничего не нашлось</Text>
               <Text style={styles.emptyBody}>
-                Попробуй другое слово — например «куртка» или «сумка».
+                {kidsCopy
+                  ? 'Попробуй другое слово — например «кофта» или «кубики».'
+                  : 'Попробуй другое слово — например «куртка» или «сумка».'}
               </Text>
             </View>
           ) : (
@@ -185,7 +210,7 @@ export function CategoryPicker({
             {catalog.groups.map((g) => (
               <Pressable
                 key={g.key}
-                onPress={() => setActiveGroup(g.key)}
+                onPress={() => setPicked(g.key)}
                 style={({ pressed }) => [styles.groupRow, pressed ? styles.pressed : null]}
                 accessibilityRole="button"
                 accessibilityLabel={g.name}

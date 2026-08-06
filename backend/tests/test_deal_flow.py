@@ -548,6 +548,33 @@ async def test_my_deals_requested_row_carries_created_at(
     assert deals[0]["created_at"]  # populated on the list endpoint
 
 
+async def test_my_deals_row_carries_item_group_key(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """D-83 §5.3: GET /deals отдаёт type-group вещи, чтобы клиент разложил сделки по слоям
+    ЗАГОЛОВКАМИ секций. Обе стороны видят одно и то же значение — слой у сделки один, ролей две.
+
+    Именно группировка, не фильтрация: сделка вне видимого слоя всё равно тикает и через 72 ч
+    гасится по T5 со штрафом получателю (D-22). Поле — подпись, а не выключатель."""
+    giver = await _user(sm, "+791000421")
+    taker = await _user(sm, "+791000422")
+    async with sm() as s, s.begin():
+        c = Category(key="KIDS_TOPS", name="Детский верх", base_price_points=3, group_key="KIDS")
+        s.add(c)
+        await s.flush()
+        cid = c.id
+    item = await _item(sm, giver, cid, price=3)
+    await _grant(sm, taker, 9)
+    await _request(api, item, taker)
+
+    for uid in (giver, taker):
+        resp = await api.get("/deals", headers=_auth(uid))
+        assert resp.status_code == 200
+        rows = resp.json()
+        assert len(rows) == 1
+        assert rows[0]["item_group_key"] == "KIDS"
+
+
 # --- counterparty profile in a deal (D-40) --------------------------------------------
 
 

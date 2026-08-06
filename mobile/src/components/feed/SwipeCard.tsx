@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { pointsLabel } from '../../lib/format';
-import { conditionLabel, defectLabel, distanceLabel, sizeBadge } from '../../lib/itemText';
+import { conditionLabel, defectChips, distanceLabel, sizeBadge } from '../../lib/itemText';
 import { canTryOnGroup } from '../../lib/tryon';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
@@ -39,6 +39,9 @@ export function SwipeCard({ item, photoIndex = 0, active = false, onOwnerFrame }
   const count = item.photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
   const photo = item.photos[idx];
+  // Незнакомые теги выпадают внутри `defectChips` — клиент переживает вокабуляр, о котором
+  // ещё не слышал (бэк ездит независимо, магазина нет).
+  const defects = defectChips(item.defect_flags);
 
   // First-session hint: fade two chevrons in the tap zones, then out (R-7). No persistence.
   const hint = useSharedValue(0);
@@ -167,11 +170,11 @@ export function SwipeCard({ item, photoIndex = 0, active = false, onOwnerFrame }
           ) : null}
         </View>
         {/* B-05: neuro defect tags + optional note — factual context before a personal pickup. */}
-        {item.defect_flags.length > 0 ? (
+        {defects.length > 0 ? (
           <View style={styles.row}>
-            {item.defect_flags.map((f) => (
-              <View key={f} style={styles.defectChip}>
-                <Text style={styles.defectText}>{defectLabel[f] ?? f}</Text>
+            {defects.map((label) => (
+              <View key={label} style={styles.defectChip}>
+                <Text style={styles.defectText}>{label}</Text>
               </View>
             ))}
           </View>

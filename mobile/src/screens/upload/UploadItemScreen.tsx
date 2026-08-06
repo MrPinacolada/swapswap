@@ -23,6 +23,7 @@ import { detectVision } from '../../api/vision';
 import { updateDistrict } from '../../api/users';
 import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { GeoPicker } from '../../components/feed/GeoPicker';
+import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 // Type-only import (erased at runtime → does NOT load the map module). The component itself is
 // required lazily below so Expo Go never imports react-native-yamap-plus (which crashes on import).
 import type { PickupPoint } from '../../components/upload/PickupLocationPicker';
@@ -34,6 +35,7 @@ import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
+import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
@@ -55,6 +57,10 @@ export function UploadItemScreen() {
   const setDistrict = useProfile((s) => s.setDistrict);
   const profileName = useProfile((s) => s.name);
   const geoRef = useRef<BottomSheetModal>(null);
+  // D-83 §5.2/§5.4: загрузка ОБЩАЯ, разный только вход. Слой красит хром и открывает пикер на
+  // детской группе — он ничего не запрещает: «разбираю шкаф целиком» остаётся главным сценарием,
+  // и там в одной стопке и своё, и детское.
+  const kids = useFeedMode((s) => s.kids);
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
   // uri кадра, который сейчас поворачивается (или null). Строка, а не boolean: спиннер должен
   // висеть на СВОЁМ превью, а не на всех сразу.
@@ -284,7 +290,13 @@ export function UploadItemScreen() {
       ? (catalog?.groups.find((g) => g.key === detectedGroup)?.name ?? null)
       : null;
   return (
-    <Screen title="Отдать вещь">
+    <Screen
+      title="Отдать вещь"
+      // Паттерн приглушён: здесь текст лежит ПРЯМО на фоне (подписи формы — `color.muted`,
+      // запас по контрасту небольшой), в отличие от ленты, где поверх лежат непрозрачные карточки.
+      background={<KidsBackdrop active={kids} strength={0.4} />}
+      titleAccessory={kids ? <KidsWordmark size={16} /> : null}
+    >
       {/* automaticallyAdjustKeyboardInsets — iOS-only: клавиатура не накрывает инпуты формы
           (Android ужимается сам через adjustResize). */}
       <ScrollView
@@ -296,7 +308,12 @@ export function UploadItemScreen() {
             (в паре с хард-баром нейромодерации по качеству кадра). */}
         <View style={styles.guide}>
           <Text style={styles.guideTitle}>Что можно отдавать</Text>
-          <Text style={styles.guideBody}>Чистые, постиранные вещи в хорошем состоянии.</Text>
+          {/* D-83: в детском слое едут ещё игрушки и книги — «постиранные» про них не работает. */}
+          <Text style={styles.guideBody}>
+            {kids
+              ? 'Чистую одежду, целые игрушки и книги в хорошем состоянии.'
+              : 'Чистые, постиранные вещи в хорошем состоянии.'}
+          </Text>
           {/* Требования к кадру вынесены под свой заголовок (owner 2026-08-01): раньше они шли
               одной строкой в общем списке и читались как пожелание, а не как условие. */}
           <Text style={[styles.guideTitle, styles.guideTitleNext]}>Фото</Text>
@@ -369,17 +386,19 @@ export function UploadItemScreen() {
         {/* B-34: «Название» first — «назови → опиши» (ux gate). Own labelled section, kept distinct
             from the condition note below (B-21: they used to read as unlabeled twins). */}
         <Text style={styles.label}>Название</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Например: джинсы Zara, тёмно-синие"
-          placeholderTextColor={color.muted}
-          value={title}
-          onChangeText={(t) => {
-            titleTouched.current = true; // D-67: user edited → a later suggestion must not overwrite
-            setTitle(t);
-          }}
-          maxLength={60}
-        />
+        <View style={styles.inputBox}>
+          <TextInput
+            style={styles.inputText}
+            placeholder={kids ? 'Например: комбинезон Reima, 92 см' : 'Например: джинсы Zara, тёмно-синие'}
+            placeholderTextColor={color.muted}
+            value={title}
+            onChangeText={(t) => {
+              titleTouched.current = true; // D-67: правка руками → подсказка её не перезатрёт
+              setTitle(t);
+            }}
+            maxLength={60}
+          />
+        </View>
 
         {/* B-05/B-34: condition after the title; the note stays glued directly under it. Photos
             remain visible above (ScrollView), so condition is still judged while the image is fresh
@@ -411,14 +430,16 @@ export function UploadItemScreen() {
         </View>
         {/* Optional note — a sub-field of «Состояние», directly under the criteria (kept glued).
             B-28: dropped the «(необязательно)» suffix — it overflowed the input + ellipsised. */}
-        <TextInput
-          style={styles.input}
-          placeholder="Добавить заметку о состоянии"
-          placeholderTextColor={color.muted}
-          value={note}
-          onChangeText={setNote}
-          maxLength={80}
-        />
+        <View style={styles.inputBox}>
+          <TextInput
+            style={styles.inputText}
+            placeholder="Добавить заметку о состоянии"
+            placeholderTextColor={color.muted}
+            value={note}
+            onChangeText={setNote}
+            maxLength={80}
+          />
+        </View>
 
         <Text style={styles.label}>Категория</Text>
         <Pressable
@@ -534,6 +555,10 @@ export function UploadItemScreen() {
         // D-67: land straight on the auto-detected group until a category is chosen (then the
         // picker uses the selected category's own group). Reuses the D-44 recovery prop.
         scrollToGroup={catId == null ? detectedGroup : null}
+        // D-83: домашняя группа слоя — пикер открывается на «Детском», и «назад» оттуда
+        // закрывает пикер, а не высыпает список всех групп. Остальные категории на месте, вход
+        // к ним явный («Все категории» в конце списка).
+        rootGroup={kids ? 'KIDS' : null}
         onSelect={(c) => {
           setCatId(c.id);
           setSize(null); // D-52: the size scale changes with the category → clear the pick
@@ -645,16 +670,27 @@ const styles = StyleSheet.create({
   },
   hint: { fontSize: 13, fontFamily: font.regular, color: color.muted },
   detectRow: { flexDirection: 'row', alignItems: 'center', gap: 8 }, // D-67 «определяем…» row
-  input: {
+  // Коробка инпута — на ОБЁРТКЕ, а не на самом TextInput. Когда рамка, фон и вертикальные
+  // отступы висели на инпуте, плейсхолдер на iOS уезжал вниз и обрезался рамкой: iOS кладёт
+  // плейсхолдер по метрикам шрифта внутрь фрейма, и на кастомном шрифте (Golos) с 14pt
+  // вертикального падинга он не помещался. Замеряно: текст сидел на 91% высоты бокса вместо
+  // 50%, нижняя половина букв срезана. Тот же приём уже работает у поиска в CategoryPicker.
+  inputBox: {
     backgroundColor: color.surface,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: color.line,
     paddingHorizontal: 16,
     paddingVertical: 14,
+  },
+  // Инпут внутри коробки — голая строка текста: своих отступов нет, дрейфовать плейсхолдеру
+  // некуда. `padding: 0` обязателен — иначе iOS добавляет собственные инсеты.
+  inputText: {
+    padding: 0,
     fontSize: 16,
+    lineHeight: 20,
     fontFamily: font.regular,
-    letterSpacing: 0, // RN iOS: a custom fontFamily without explicit letterSpacing bloats the placeholder tracking
+    letterSpacing: 0, // RN iOS: кастомный fontFamily без явного letterSpacing раздувает трекинг
     color: color.ink,
   },
   label: { fontSize: 14, fontFamily: font.semibold, color: color.ink },

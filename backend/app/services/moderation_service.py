@@ -390,6 +390,9 @@ async def process_item_moderation(
                 declared_condition=declared,
                 photo_keys=photo_keys,
                 hint_label=label_hint,
+                # D-83 §3.2: атомик выбирает ВЕТКУ промпта внутри провайдера. `category_key` для
+                # этого не годится — там группа (KIDS), одна на игрушки и на детскую одежду.
+                declared_atomic=declared_atomic,
             )
 
         return await call_with_retries(one, retries=retries)
@@ -580,12 +583,21 @@ async def process_item_moderation(
         if suggested_group is not None:
             # M-1 (security-gate): KIDS-гард и на этой оси — РЕДЖЕКТ остаётся, ЧИП гасится
             # (платформа не подталкивает к взрослой цене; unclear-вердикт обходит M0 с его гардом).
-            chip = None if "KIDS" in (declared_group, suggested_group) else suggested_group
+            cross_layer = "KIDS" in (declared_group, suggested_group)
+            chip = None if cross_layer else suggested_group
             return replace(
                 base,
                 approved=False,
                 reason=RejectionReason.CATEGORY_MISMATCH,
-                meta={**base.meta, "suggested_group": chip},
+                # D-83 §3.8: бесплатная телеметрия — отличить «перепутала юбку с шортами» от
+                # «принесла взрослое пальто в детский слой». Новый RejectionReason ради этого не
+                # заводим: `rejected_reason_code` на мобилке — закрытый union, а `mismatch_kind` —
+                # свободная строка, лишний ключ старым клиентам безвреден.
+                meta={
+                    **base.meta,
+                    "suggested_group": chip,
+                    **({"mismatch_kind": "wrong_layer"} if cross_layer else {}),
+                },
             )
 
         # ── атомарная ось (PR-3, spec §4.6): кейс А — заявлено «Юбки», на фото шорты (та же

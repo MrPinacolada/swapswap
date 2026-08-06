@@ -6,13 +6,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, {
-  Easing,
-  ReduceMotion,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from 'react-native-reanimated';
 
 import { getCategories } from '../../api/categories';
 import { removeFavorite } from '../../api/favorites';
@@ -22,7 +15,9 @@ import { updateLocation } from '../../api/users';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
 import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
+import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
 import { EventBanner } from '../../components/events/EventBanner';
+import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
@@ -41,7 +36,7 @@ import { useProfile } from '../../store/profile';
 import { useCredits } from '../../store/credits';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
-import { color, dur, easeOut, font, radius, space } from '../../theme';
+import { color, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
 import type { FeedItem, ItemCondition } from '../../types/item';
 
@@ -49,42 +44,6 @@ import type { FeedItem, ItemCondition } from '../../types/item';
 // survives FeedScreen remounts (tab switches) but resets on a cold start. Persisted-once
 // (across launches) waits on a storage layer — not a dependency yet (best-effort, D-03).
 let geoPrePromptShown = false;
-
-// «SWAP Kids» рядом с «Рядом» (owner: не чип, а текст размером заголовка, каждая буква — свой
-// цвет ИЗ фонового паттерна; палитра сэмплирована с ассета PIL'ом).
-// Пер-буквенная раскраска (owner-тюнинг): горчичный только на S и i, в WAP не использовать
-// (сливается). Тона — палитра фона, but углублённые (owner: пастель «блеклая» для текста):
-// тот же хью, больше насыщенности, меньше светлоты.
-const KIDS_LETTERS: [string, string | null][] = [
-  ['S', '#C7901B'], // горчичный
-  ['W', '#F4707E'], // лосось
-  ['A', '#3FAEB0'], // мята
-  ['P', '#6F6E6C'], // серый
-  [' ', null],
-  ['K', '#F4707E'],
-  ['i', '#C7901B'], // горчичный
-  ['d', '#3FAEB0'],
-  ['s', '#6F6E6C'],
-];
-
-function KidsWordmark() {
-  return (
-    <Text style={styles.kidsWordmark} numberOfLines={1}>
-      {KIDS_LETTERS.map(([ch, c], i) => (
-        <Text key={i} style={c ? { color: c } : undefined}>
-          {ch}
-        </Text>
-      ))}
-    </Text>
-  );
-}
-
-// SWAP Kids: owner-ассет фона детской ленты (Rainbow_Space_Pattern_01 — бесшовный тайл,
-// ужат до 1600px и объявлен @2x → тайл 800pt). Живёт ПОД шапкой и контентом
-// (Screen.background), появляется/уходит плавным фейдом. resizeMode="repeat" — бесшовная
-// укладка без масштабирования.
-const KIDS_BG = require('../../assets/kids-bg.jpg');
-const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
 
 export function FeedScreen() {
   const [items, setItems] = useState<FeedItem[] | null>(null);
@@ -100,6 +59,7 @@ export function FeedScreen() {
   const geoRef = useRef<BottomSheetModal>(null);
   const prePromptRef = useRef<BottomSheetModal>(null);
   const filterRef = useRef<FeedFilterHandle>(null);
+  const layerRef = useRef<BottomSheetModal>(null); // D-83 §5.1: выбор слоя из заголовка
   const tryOnRef = useRef<TryOnSheetHandle>(null);
   // D-55 PR-M1: нудж бота в деке живёт только когда ТОЧНО знаем, что бот не подключён.
   const tgLinked = useTelegram((s) => s.linked);
@@ -353,24 +313,20 @@ export function FeedScreen() {
   // #23: from the end-of-deck «ты всё пересмотрела» → jump to the «Отдать» tab (demand→supply).
   const onGive = useCallback(() => navigation.navigate('Give'), [navigation]);
 
-  // Плавный переход фона Kids-режима (owner): картинка всегда в дереве, opacity анимируется.
-  const kidsBgOpacity = useSharedValue(kids ? 1 : 0);
-  useEffect(() => {
-    kidsBgOpacity.value = withTiming(kids ? 1 : 0, {
-      duration: dur.d3,
-      easing: EASE,
-      reduceMotion: ReduceMotion.System,
-    });
-  }, [kids, kidsBgOpacity]);
-  const kidsBgStyle = useAnimatedStyle(() => ({ opacity: kidsBgOpacity.value }));
-
   return (
     <Screen
-      title="Лента"
-      background={
-        <Animated.Image source={KIDS_BG} resizeMode="repeat" style={[styles.kidsBg, kidsBgStyle]} />
-      }
+      // В детском слое вордмарк САМ становится заголовком, а не приписывается к «Ленте»:
+      // «Лента SWAP Kids» — это два названия одного места, и на узких экранах первое из них
+      // всё равно уезжало в многоточие. Куда ты попала, при этом видно: таб внизу подписан
+      // «Лента», так что слово из шапки не теряется.
+      title={kids ? undefined : 'Лента'}
+      background={<KidsBackdrop active={kids} />}
       titleAccessory={kids ? <KidsWordmark /> : null}
+      onTitlePress={() => {
+        track('client:tap', { target: 'kids_layer_open' });
+        layerRef.current?.present();
+      }}
+      titlePressHint="Открывает выбор ленты"
       headerRight={
         <Pressable
           onPress={() => {
@@ -466,6 +422,7 @@ export function FeedScreen() {
           load(); // refresh the feed for the chosen city
         }}
       />
+      <KidsLayerSheet ref={layerRef} kids={kids} onPick={switchKids} />
       <FeedFilterSheet
         ref={filterRef}
         kids={kids}
@@ -484,18 +441,6 @@ export function FeedScreen() {
 }
 
 const styles = StyleSheet.create({
-  kidsBg: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    width: undefined,
-    height: undefined,
-    pointerEvents: 'none',
-  },
-  // Как заголовок «Рядом» (type.screen), цвета букв задаются пер-спаном в KidsWordmark.
-  kidsWordmark: { fontFamily: font.display, fontSize: 21, lineHeight: 26, letterSpacing: -0.6 },
   trigger: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   triggerDot: {
     position: 'absolute',

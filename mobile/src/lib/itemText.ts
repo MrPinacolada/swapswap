@@ -33,7 +33,23 @@ export const defectLabel: Record<string, string> = {
   stretched: 'растянуто',
   pet_smell: 'след питомца',
   discoloration: 'выцвело',
+  // D-83: теги детской ветки модерации (игрушки и книги) — у одежды их не бывает.
+  missing_parts: 'комплект неполный',
+  broken: 'сломано',
+  marked_up: 'есть пометки',
 };
+
+/**
+ * Подписи дефектов для карточки. Незнакомый тег МОЛЧА выпадает.
+ *
+ * Раньше здесь был `defectLabel[f] ?? f`, и неизвестный тег печатался сырым ключом — то есть
+ * при первом же расширении словаря на бэке получательница увидела бы на карточке «missing_parts»
+ * латиницей. Бэк — источник правды по вокабуляру, но он ездит НЕЗАВИСИМО от мобилки (магазина
+ * нет, обновления идут OTA), поэтому клиент обязан переживать тег, о котором ещё не слышал.
+ */
+export function defectChips(flags: string[]): string[] {
+  return flags.map((f) => defectLabel[f]).filter((label): label is string => label != null);
+}
 
 export interface ChipStyle {
   label: string;

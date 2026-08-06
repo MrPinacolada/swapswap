@@ -30,6 +30,11 @@ class DealRead(BaseModel):
     disputed_at: datetime | None = None
     item_title: str | None = None
     item_photo_url: str | None = None
+    # D-83 §5.3: type-group вещи (KIDS / TOPS / …) — по нему клиент делит список сделок на слои
+    # ЗАГОЛОВКАМИ секций. Ровно как `item_title`: только в списочном эндпоинте, на ответах действий
+    # None (там контекст вещи у клиента уже есть). Скрывать по этому полю НЕЛЬЗЯ — сделка вне
+    # видимого слоя молча доживёт до T5-таймаута и получатель поймает −0.05 ни за что.
+    item_group_key: str | None = None
     # Populated by the list endpoint (joined Deal.created_at) so a REQUESTED row can show the
     # «осталось ~Xч» accept-window countdown (D-39); None on action responses (client has context).
     created_at: datetime | None = None

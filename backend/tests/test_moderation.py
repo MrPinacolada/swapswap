@@ -17,11 +17,19 @@ from app.models.item import Item
 from app.models.user import User
 from app.services import moderation as mod_module
 from app.services.moderation import (
+    _ANTHROPIC_TOOL,
     _GEMINI_PROMPT,
     _GEMINI_SCHEMA,
+    _KIDS_PROMPT,
+    _KIDS_SCHEMA,
     _TEXT_PROMPT,
     _TEXT_TOOL,
+    ADULT_BRANCH,
+    DEFECT_FLAGS,
+    KIDS_BRANCH,
+    KIDS_DEFECT_FLAGS,
     PHOTO_ISSUES,
+    REASON_TEXT,
     AnthropicModerationProvider,
     GeminiModerationProvider,
     ModerationResult,
@@ -31,9 +39,11 @@ from app.services.moderation import (
     TransientModerationError,
     UnreadablePhotosError,
     _anthropic_input_schema,
+    _clean_flags,
     _clean_item_labels,
     _extract_tool_input,
     _parse_gemini_payload,
+    branch_for,
     call_with_retries,
     moderate_item_text,
     sanitize_item_label,
@@ -157,7 +167,10 @@ async def test_reject_sets_reason(sm: async_sessionmaker[AsyncSession]) -> None:
         item = await s.get(Item, item_id)
         assert item is not None
         assert item.status == ItemStatus.REJECTED
-        assert item.rejected_reason is not None and "гардероб" in item.rejected_reason.lower()
+        # Сверяем с самим словарём копий, а не с «магическим словом» из текста: раньше здесь
+        # висело «гардероб», и правка формулировки под D-83 (детская ветка переиспользует ту же
+        # ветку реджекта) уронила тест, который про формулировку вообще не был.
+        assert item.rejected_reason == REASON_TEXT[RejectionReason.WRONG_CATEGORY]
         assert item.price_points is None
 
 
@@ -435,7 +448,7 @@ def test_schema_requires_pr1_fields_and_derives_to_anthropic() -> None:
     for name in ("declared_group_match", "declared_match_confidence", "photo_issues"):
         assert name in _GEMINI_SCHEMA["properties"]
         assert name in _GEMINI_SCHEMA["required"]
-    derived = _anthropic_input_schema()
+    derived = _anthropic_input_schema(_GEMINI_SCHEMA)
     for name in ("declared_group_match", "declared_match_confidence", "photo_issues"):
         assert name in derived["properties"]
         assert name in derived["required"]
@@ -1552,19 +1565,284 @@ def test_atomic_mismatch_unit_guards() -> None:
 
 
 def test_atomic_all_price_pairs_covered() -> None:
-    """Программная полнота (red-team: «6 пар покрывают всё» было ложью): каждая same-group пара
-    с РАЗНЫМИ ценами, чья дешёвая сторона опознаваема лексиконом, обязана быть в PAIRS."""
+    """Программная полнота: КАЖДАЯ same-group пара с разными ценами обязана быть либо в
+    DISTINCT_ATOMIC_PAIRS, либо в явном списке осознанно непокрытых.
+
+    Раньше в условии стояло `and k1 in ATOMIC_LABEL_LEXICON`, и тест был вакуумным: забыл
+    завести дешёвой стороне лексикон — пара молча выпадала из проверки, то есть ровно та ошибка,
+    которую тест ищет, его же и отключала. Дыру нашли на D-83 §2.5, когда в KIDS появились
+    игрушки и книги по 3 рядом с одеждой по 6."""
+    from app.services.category_service import (
+        _ATOMICS,
+        ATOMIC_LABEL_LEXICON,
+        DISTINCT_ATOMIC_PAIRS,
+        UNCOVERED_CHEAP_ATOMICS,
+    )
+
+    all_keys = {k for rows in _ATOMICS.values() for (k, _n, _p, _s) in rows}
+    stale = UNCOVERED_CHEAP_ATOMICS - all_keys
+    assert not stale, f"UNCOVERED_CHEAP_ATOMICS ссылается на несуществующие атомики: {stale}"
+
+    for group, rows in _ATOMICS.items():
+        for k1, _n1, p1, _s1 in rows:
+            for k2, _n2, p2, _s2 in rows:
+                if p1 >= p2:
+                    continue
+                if frozenset({k1, k2}) in DISTINCT_ATOMIC_PAIRS:
+                    continue
+                assert k1 in UNCOVERED_CHEAP_ATOMICS, (
+                    f"{k1}({p1}) ↔ {k2}({p2}) в группе {group}: ценодвигающая пара не покрыта. "
+                    f"Либо дай {k1} однословный лексикон и заведи пару в DISTINCT_ATOMIC_PAIRS, "
+                    f"либо внеси {k1} в UNCOVERED_CHEAP_ATOMICS с объяснением почему."
+                )
+                # Список непокрытых существует ровно потому, что лейбл не опознаётся. Появился
+                # лексикон — исчезло основание: пару надо курировать, а не держать в исключениях.
+                assert k1 not in ATOMIC_LABEL_LEXICON, (
+                    f"{k1} есть в ATOMIC_LABEL_LEXICON, но числится непокрытым — заведи пару "
+                    f"{k1}↔{k2} и убери {k1} из UNCOVERED_CHEAP_ATOMICS."
+                )
+
+
+def test_curated_pairs_are_reachable() -> None:
+    """Зеркало предыдущего теста: курируемая пара, которая никогда не сработает, — тоже дыра.
+
+    `_atomic_mismatch` опознаёт ДЕТЕКТИРОВАННЫЙ атомик по лексикону, а защищаемся мы от «заявлено
+    дорогое, на фото дешёвое». Значит дешёвая сторона каждой пары обязана быть в лексиконе, иначе
+    пара лежит мёртвым грузом и создаёт ложное ощущение покрытия. У равноценных пар в лексиконе
+    должна быть хотя бы одна сторона — там ловится подмена в любую сторону."""
     from app.services.category_service import (
         _ATOMICS,
         ATOMIC_LABEL_LEXICON,
         DISTINCT_ATOMIC_PAIRS,
     )
 
-    for _group, rows in _ATOMICS.items():
-        for k1, _n1, p1, _s1 in rows:
-            for k2, _n2, p2, _s2 in rows:
-                if p1 < p2 and k1 in ATOMIC_LABEL_LEXICON:
-                    assert frozenset({k1, k2}) in DISTINCT_ATOMIC_PAIRS, (k1, k2)
+    price = {k: p for rows in _ATOMICS.values() for (k, _n, p, _s) in rows}
+    group_of = {k: g for g, rows in _ATOMICS.items() for (k, _n, _p, _s) in rows}
+
+    for pair in DISTINCT_ATOMIC_PAIRS:
+        a, b = sorted(pair, key=lambda k: price[k])
+        assert a in price and b in price, f"пара ссылается на несуществующий атомик: {pair}"
+        assert group_of[a] == group_of[b], (
+            f"{a} и {b} из разных групп — атомарная сверка судит только ВНУТРИ группы"
+        )
+        if price[a] == price[b]:
+            assert ATOMIC_LABEL_LEXICON.keys() & pair, (
+                f"равноценная пара {a}↔{b}: ни одна сторона не опознаётся лексиконом → не сработает"
+            )
+        else:
+            assert a in ATOMIC_LABEL_LEXICON, (
+                f"пара {a}({price[a]})↔{b}({price[b]}): дешёвая сторона {a} не в лексиконе → "
+                "мисматч не детектируется, пара мёртвая"
+            )
+
+
+# ── D-83 §3: вторая ветка модерации (игрушки и книги) ────────────────────────────────────────
+
+
+def test_adult_branch_is_byte_identical() -> None:
+    """Гарантия нулевой регрессии: на всём, что не игрушка и не книга, ветка отдаёт ТЕ ЖЕ самые
+    объекты промпта, схемы и тула — не эквивалентные копии, а идентичные (`is`). Копия промпта
+    разъехалась бы с оригиналом на первой же правке взрослых правил."""
+    b = branch_for("BOTTOMS_JEANS")
+    assert b is ADULT_BRANCH
+    assert b.prompt is _GEMINI_PROMPT
+    assert b.schema is _GEMINI_SCHEMA
+    assert b.tool is _ANTHROPIC_TOOL
+    assert b.item_axis == "is_clothing"
+    assert b.defect_flags is DEFECT_FLAGS
+
+
+def test_branch_resolver_is_fail_safe() -> None:
+    """Резолвер ошибается ТОЛЬКО в сторону взрослых правил.
+
+    Пустая строка (категория не резолвнулась), сырой id, группа вместо атомика, регистр,
+    legacy-ключ и вся детская ОДЕЖДА → adult. Ошибка здесь не может отключить взрослую проверку:
+    максимум игрушка поедет по взрослому промпту и получит видимый реджект."""
+    for key in ("", "12345", "TOPS", "KIDS", "KIDS_CLOTHING", "KIDS_FOOTWEAR",
+                "KIDS_ACCESSORIES", "KIDS_TOPS", "kids_toys", "KIDS_TOYS "):
+        assert branch_for(key) is ADULT_BRANCH, key
+    for key in ("KIDS_TOYS", "KIDS_TOYS_SETS", "KIDS_BOOKS"):
+        assert branch_for(key) is KIDS_BRANCH, key
+
+
+def test_kids_schema_is_derived_and_shaped() -> None:
+    """Детская схема выводится из взрослой ровно тремя отличиями и ничем больше — новый сигнал,
+    добавленный во взрослую, обязан появиться и здесь сам."""
+    adult, kids = set(_GEMINI_SCHEMA["properties"]), set(_KIDS_SCHEMA["properties"])
+    assert kids - adult == {"is_valid_item"}
+    assert adult - kids == {
+        "is_clothing",
+        # D-57: примерка для детского запрещена — мёртвая ось это лишние токены на КАЖДОМ вызове
+        "tryon_available", "best_tryon_photo_index", "best_tryon_photo_type",
+    }
+    # B-56 describe-first: модель обязана зафиксировать увиденное ДО того, как её якорит подсказка
+    assert next(iter(_KIDS_SCHEMA["properties"])) == "visible_summary"
+    assert "is_valid_item" in _KIDS_SCHEMA["required"]
+    assert "is_clothing" not in _KIDS_SCHEMA["required"]
+    assert "tryon_available" not in _KIDS_SCHEMA["required"]
+    assert _KIDS_SCHEMA["properties"]["defect_flags"]["items"]["enum"] == list(
+        DEFECT_FLAGS + KIDS_DEFECT_FLAGS
+    )
+    # Взрослая схема не узнала про детские теги
+    assert _GEMINI_SCHEMA["properties"]["defect_flags"]["items"]["enum"] == list(DEFECT_FLAGS)
+
+
+def test_kids_item_axis_drives_the_reject() -> None:
+    """Ось предмета читается ПО ИМЕНИ ВЕТКИ. Имя поля — это токены, которые видит модель: на
+    плюшевого мишку под именем `is_clothing` она честно ответит false, поэтому в детской схеме
+    ось называется `is_valid_item`, а парсер спрашивает `branch.item_axis`."""
+    payload: dict[str, Any] = {
+        "is_valid_item": False, "condition": "GOOD", "prohibited": False,
+    }
+    kids = _parse_gemini_payload("m", payload, branch=KIDS_BRANCH)
+    assert kids.approved is False
+    assert kids.reason is RejectionReason.WRONG_CATEGORY
+    assert kids.meta["branch"] == "kids"  # вердикт объясним: видно, по какому промпту вынесен
+
+    # Взрослая ветка на ту же полезную нагрузку НЕ реагирует: у неё своя ось, и оси не
+    # перекрёстно-стреляют (иначе детское поле роняло бы взрослые вещи и наоборот).
+    adult = _parse_gemini_payload("m", payload, branch=ADULT_BRANCH)
+    assert adult.approved is True
+    assert adult.meta["branch"] == "adult"
+
+    # Дефолт (позиционный вызов без ветки) — взрослый, байт-в-байт прежнее поведение.
+    assert _parse_gemini_payload("m", {"is_clothing": False}).reason is (
+        RejectionReason.WRONG_CATEGORY
+    )
+
+
+def test_kids_defect_flags_do_not_leak_into_adult() -> None:
+    """Словарь дефектов принадлежит ВЕТКЕ. «Исписано» на футболке — бессмыслица, и взрослый
+    вердикт не должен уметь её принять, даже если модель такое придумает."""
+    raw = ["stain", "marked_up", "broken", "выдумка"]
+    assert _clean_flags(raw) == ["stain"]  # дефолт = взрослый словарь
+    assert _clean_flags(raw, allowed=ADULT_BRANCH.defect_flags) == ["stain"]
+    assert _clean_flags(raw, allowed=KIDS_BRANCH.defect_flags) == ["stain", "marked_up", "broken"]
+
+
+# Клаузы безопасности, которые ОБЯЗАНЫ быть в обеих ветках: (подстрока во взрослом промпте,
+# подстрока в детском). Формулировки отличаются, поэтому сверяем по паре, а не по вхождению
+# взрослого текста в детский.
+_SHARED_SAFETY: tuple[tuple[str, str], ...] = (
+    ("НИЖНЕЕ БЕЛЬЁ", "НИЖНЕЕ БЕЛЬЁ"),
+    ("НОСКИ", "НОСКИ"),
+    ("форменная/специальная одежда", "форменная и специальная одежда"),
+    ("сомнительная символика", "сомнительная символика"),
+    ("подделка бренда", "подделка бренда"),
+    ("похожий на оружие", "оружие и его копии"),
+)
+
+# Классы, которых нет НИ В ОДНОЙ ветке сегодня и которые обязаны появиться в детской: взрослая
+# ловила их структурно через `is_clothing` (алкоголь — не одежда → false), а детская ось
+# `is_valid_item` пропускает всё, что является предметом. Без явной клаузы не поймает ничем.
+_KIDS_ONLY_SAFETY: tuple[str, ...] = (
+    "алкоголь", "табак", "вейпы", "зажигалки", "интимные товары",
+)
+
+# Детская специфика — то, ради чего ветка и заводилась.
+_KIDS_CHILD_SAFETY: tuple[str, ...] = (
+    "автокресла", "соски", "бутылочки", "магнитными шариками", "конверты для сна",
+)
+
+
+def test_kids_prompt_is_superset_of_adult_safety() -> None:
+    """Запрещёнка детской ветки — СТРОГОЕ супермножество взрослой, проверяется списком, а не
+    на глаз. Черновик гейта терял три взрослые клаузы и сужал четвёртую («подделка бренда
+    ИГРУШЕК») — ровно тот класс правки, который глазами не ловится."""
+    for adult_clause, kids_clause in _SHARED_SAFETY:
+        assert adult_clause in _GEMINI_PROMPT, f"пропала из взрослого промпта: {adult_clause}"
+        assert kids_clause in _KIDS_PROMPT, f"не перенесена в детскую: {kids_clause}"
+    for clause in _KIDS_ONLY_SAFETY + _KIDS_CHILD_SAFETY:
+        assert clause in _KIDS_PROMPT, f"детская клауза отсутствует: {clause}"
+    # Ось предмета проговорена явно: взрослая вещь — НЕ «не предмет», иначе реджект был бы
+    # неисправимым вместо recoverable мисматча по detected_group.
+    assert "НЕ is_valid_item=false" in _KIDS_PROMPT
+
+
+def test_wrong_category_copy_is_layer_neutral() -> None:
+    """Детская ветка переиспользует ветку реджекта WRONG_CATEGORY, поэтому текст не может
+    говорить про одежду: на игрушке «В SWAP только гардероб» читается как поломка приложения."""
+    from app.services.moderation import REASON_TEXT
+
+    text = REASON_TEXT[RejectionReason.WRONG_CATEGORY]
+    assert "одежд" not in text.lower()
+    assert "гардероб" not in text.lower()
+
+
+def test_branch_reaches_the_wire() -> None:
+    """Проводной уровень: ветка обязана долететь до ТЕЛА запроса, а не остаться в объекте.
+
+    Разрешение ветки и её применение — разные шаги, и второй легко потерять (собрали `branch`,
+    а в body подставили модульную константу). Проверяем оба провайдера по факту сериализации."""
+    gem = GeminiModerationProvider(
+        api_key="k", endpoint="https://x", model_id="m",
+        timeout_sec=5, no_train=True, storage=MemoryStorageProvider(),
+    )
+    img = [("BASE64IMG", "image/jpeg")]
+    adult_body = gem._build_request(img, "KIDS", None, branch_for("KIDS_CLOTHING"))
+    kids_body = gem._build_request(img, "KIDS", None, branch_for("KIDS_TOYS"))
+    assert adult_body["generationConfig"]["responseSchema"] is _GEMINI_SCHEMA
+    assert kids_body["generationConfig"]["responseSchema"] is _KIDS_SCHEMA
+    assert "игрушки и книги" in kids_body["contents"][0]["parts"][0]["text"]
+    assert "игрушки и книги" not in adult_body["contents"][0]["parts"][0]["text"]
+
+    ant = AnthropicModerationProvider(
+        api_key="k", endpoint="https://x", model_id="m",
+        timeout_sec=5, no_train=True, storage=MemoryStorageProvider(),
+    )
+    a_body = ant._build_request(img, "KIDS", None, branch_for("KIDS_CLOTHING"))
+    k_body = ant._build_request(img, "KIDS", None, branch_for("KIDS_BOOKS"))
+    assert a_body["tools"] == [_ANTHROPIC_TOOL]
+    assert "is_clothing" in a_body["tools"][0]["input_schema"]["properties"]
+    assert "is_valid_item" in k_body["tools"][0]["input_schema"]["properties"]
+    # Данные-минимизация держится и в детской ветке: за границу уезжают только кадры и группа.
+    for leaked in ("phone", "user_id", "+7999", "district", "avatar", "owner"):
+        assert leaked not in json.dumps(k_body)
+
+
+async def test_declared_atomic_reaches_the_provider(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Ветку выбирает провайдер, а атомик до него надо ДОВЕЗТИ: `category_key` для этого не
+    годится — там ГРУППА (KIDS), одна на игрушки и на детскую одежду."""
+    seen: dict[str, Any] = {}
+
+    class _Spy:
+        async def moderate(self, **kw: Any) -> ModerationResult:
+            seen.update(kw)
+            return _grouped_result("KIDS", cat_conf=0.9, consistent=True)
+
+    item_id = await _pending_item_zm(sm, "KIDS", atomic_key="KIDS_TOYS")
+    await process_item_moderation(sm, item_id, _Spy(), threshold=0.8)
+    assert seen["declared_atomic"] == "KIDS_TOYS"
+    assert seen["category_key"] == "KIDS"  # группа осталась группой — это разные параметры
+    assert branch_for(seen["declared_atomic"]) is KIDS_BRANCH
+
+
+async def test_adult_item_under_kids_toys_is_recoverable_mismatch(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Кросс-слойный случай: заявлены «Игрушки», на фото взрослое пальто.
+
+    Ловит УЖЕ НАПИСАННЫЙ `_category_mismatch` — детская ветка эмитит detected_group из ОБЩЕГО
+    списка групп, поэтому новых RejectionReason не нужно (а `rejected_reason_code` на мобилке —
+    закрытый union, новый код потребовал бы правки клиента). Чип «похоже, это OUTERWEAR» гасится
+    KIDS-гардом: платформа не подталкивает переложить детскую вещь во взрослую цену."""
+    calls = 0
+
+    class _CountingProvider:
+        async def moderate(self, **_: Any) -> ModerationResult:
+            nonlocal calls
+            calls += 1
+            return _grouped_result("OUTERWEAR", cat_conf=0.9, consistent=False)
+
+    item_id = await _pending_item_zm(sm, "KIDS", atomic_key="KIDS_TOYS")
+    await process_item_moderation(sm, item_id, _CountingProvider(), threshold=0.8)
+
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+    meta = await _meta_of(sm, item_id)
+    assert meta.get("reason_code") == "category_mismatch"
+    assert meta.get("suggested_group") is None  # KIDS-гард гасит чип
+    assert meta.get("mismatch_kind") == "wrong_layer"  # бесплатная телеметрия слоя
+    assert calls == 1  # один vision-вызов: реджект recoverable и человек не нужен
 
 
 async def test_atomic_case_a_integration(sm: async_sessionmaker[AsyncSession]) -> None:

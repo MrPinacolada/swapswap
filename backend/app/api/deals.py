@@ -137,6 +137,7 @@ async def my_deals(
             disputed_at=deal.disputed_at,
             item_title=title,
             item_photo_url=storage.url(photo) if photo else None,
+            item_group_key=group_key,  # D-83 §5.3: слой для секций списка сделок
             created_at=deal.created_at,  # D-39: drives the REQUESTED-row «осталось ~Xч» countdown
             settled_by=deal.settled_by,
             post_dispute_opened_at=deal.post_dispute_opened_at,
@@ -150,7 +151,7 @@ async def my_deals(
                 deal.post_dispute_resolved_at,
             ),
         )
-        for deal, title, photo in rows
+        for deal, title, photo, group_key in rows
     ]
 
 
