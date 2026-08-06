@@ -23,6 +23,18 @@ export interface EventAdminRead {
 
 export type ItemCondition = 'NEW' | 'LIKE_NEW' | 'GOOD' | 'FAIR'
 
+/** Зеркалит `ItemStatus` бэка (app/models/enums.py) — источник правды там. */
+export type ItemStatus =
+  | 'PENDING'
+  | 'ACTIVE'
+  | 'NEEDS_REVIEW'
+  | 'PENDING_ACCEPTANCE'
+  | 'RESERVED'
+  | 'HANDED_OVER'
+  | 'REJECTED'
+  | 'CHARITY_PENDING'
+  | 'WITHDRAWN'
+
 export interface ModerationQueueItem {
   id: number
   title: string
@@ -270,4 +282,41 @@ export interface AnalyticsEventRow {
   item_id: number | null
   deal_id: number | null
   props: Record<string, unknown> | null
+}
+
+/** D-85: один вердикт нейромодерации для разбора глазами. Зеркалит `NeuroAuditItem` бэка. */
+export interface NeuroAuditItem {
+  id: number
+  title: string
+  status: ItemStatus
+  photos: string[]
+  created_at: string
+  // цена и откуда она взялась
+  category_name: string
+  group_key: string
+  base_price_points: number
+  condition: ItemCondition | null
+  declared_condition: ItemCondition | null
+  price_points: number | null
+  condition_factor: number | null
+  // что сказала модель
+  branch: string | null
+  visible_summary: string | null
+  detected_group: string | null
+  declared_group_match: string | null
+  reason_code: string | null
+  mismatch_kind: string | null
+  rejected_reason: string | null
+  confidence_category: number | null
+  confidence_condition: number | null
+  confidence_declared_match: number | null
+  defect_flags: string[]
+  photo_issues: string[]
+  item_labels: string[]
+  visible_item_count: number | null
+  // как дорого дался вердикт
+  vision_calls: number | null
+  fallback: string | null
+  resubmit_count: number
+  meta: Record<string, unknown>
 }

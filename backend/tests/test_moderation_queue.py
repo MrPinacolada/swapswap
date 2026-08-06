@@ -4,6 +4,7 @@ same compute_price_points as the auto path."""
 from __future__ import annotations
 
 import httpx
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import create_access_token
@@ -152,3 +153,98 @@ async def test_manual_approve_not_found_404(
         headers=_auth(mod),
     )
     assert r.status_code == 404
+
+
+# ── D-85: разбор вердиктов нейронки (админка) ────────────────────────────────────────────────
+
+
+async def _judged(
+    sm: async_sessionmaker[AsyncSession],
+    owner_id: int,
+    category_id: int,
+    *,
+    status: ItemStatus,
+    branch: str,
+    condition: ItemCondition | None = None,
+    price: int | None = None,
+) -> int:
+    async with sm() as s, s.begin():
+        item = Item(
+            owner_id=owner_id, category_id=category_id, photos=["items/x.jpg"],
+            title="Вещь", status=status, condition=condition, price_points=price,
+            declared_condition=ItemCondition.NEW,
+            moderation_meta={
+                "branch": branch, "visible_summary": "На фото плюшевый мишка",
+                "confidence_category": 0.9, "confidence_condition": 0.5, "vision_calls": 1,
+                "multiple_items": {"labels": ["Мишка"], "visible_item_count": 1},
+            },
+        )
+        s.add(item)
+        await s.flush()
+        return item.id
+
+
+async def test_audit_shows_price_arithmetic_and_model_words(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Панель существует ради ЦЕНЫ: золотой набор (D-83 фаза 3) закрыл безопасность и воронку,
+    но состояние сверять было не с чем. Поэтому в ответе обязаны быть все три звена расчёта
+    (база, множитель, итог) и собственные слова модели — по отдельности они бесполезны."""
+    mod = await _moderator(sm, "+79991110101")
+    owner = await _user(sm, "+79991110102")
+    cid = await _category(sm, key="KIDS_TOYS_AUDIT", base=6)
+    item_id = await _judged(
+        sm, owner, cid, status=ItemStatus.ACTIVE, branch="kids",
+        condition=ItemCondition.GOOD, price=7,
+    )
+
+    r = await api.get("/admin/moderation/audit", headers=_auth(mod))
+    assert r.status_code == 200
+    row = next(x for x in r.json() if x["id"] == item_id)
+
+    # цена читается как «6 × 1.15 = 7», а не как голое «7»
+    assert row["base_price_points"] == 6
+    assert row["condition_factor"] == pytest.approx(1.15)
+    assert row["price_points"] == 7
+    # расхождение «человек заявил NEW ↔ модель сказала GOOD» видно без раскопок в сырой мете
+    assert row["declared_condition"] == "NEW"
+    assert row["condition"] == "GOOD"
+    # собственные слова модели + разложенные оси
+    assert row["visible_summary"] == "На фото плюшевый мишка"
+    assert row["branch"] == "kids"
+    assert row["item_labels"] == ["Мишка"]
+    assert row["vision_calls"] == 1
+    assert row["photos"] and row["photos"][0]  # presigned/public URL, не сырой ключ
+
+
+async def test_audit_filters_by_branch_and_skips_unjudged(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Фильтр по ветке — главный инструмент разбора: детская ветка новая, взрослая обкатана.
+    PENDING-вещь в выдачу не попадает: она ещё ничего не сказала, разбирать нечего."""
+    mod = await _moderator(sm, "+79991110111")
+    owner = await _user(sm, "+79991110112")
+    cid = await _category(sm, key="KIDS_TOYS_AUDIT2", base=6)
+    kids_id = await _judged(sm, owner, cid, status=ItemStatus.ACTIVE, branch="kids",
+                            condition=ItemCondition.GOOD, price=7)
+    adult_id = await _judged(sm, owner, cid, status=ItemStatus.ACTIVE, branch="adult",
+                             condition=ItemCondition.GOOD, price=7)
+    async with sm() as s, s.begin():  # ещё не судили — meta пуста
+        s.add(Item(owner_id=owner, category_id=cid, photos=["a.jpg"], title="x",
+                   status=ItemStatus.PENDING))
+
+    kids = await api.get("/admin/moderation/audit?branch=kids", headers=_auth(mod))
+    ids = [x["id"] for x in kids.json()]
+    assert kids_id in ids and adult_id not in ids
+
+    every = await api.get("/admin/moderation/audit", headers=_auth(mod))
+    assert all(x["meta"] for x in every.json())  # без вердикта в выдачу не попал никто
+
+
+async def test_audit_is_moderator_only(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Панель показывает фото чужих вещей и внутренние поля модели — обычному юзеру нельзя."""
+    plain = await _user(sm, "+79991110121")
+    r = await api.get("/admin/moderation/audit", headers=_auth(plain))
+    assert r.status_code == 403

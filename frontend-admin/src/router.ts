@@ -11,6 +11,7 @@ export const router = createRouter({
     { path: '/events/new', component: () => import('./pages/EventFormPage.vue') },
     { path: '/events/:id', component: () => import('./pages/EventFormPage.vue') },
     { path: '/moderation', component: () => import('./pages/ModerationPage.vue') },
+    { path: '/neuro-audit', component: () => import('./pages/NeuroAuditPage.vue') },
     { path: '/deals', component: () => import('./pages/DealsPage.vue') },
     { path: '/deals/:id', component: () => import('./pages/DealDetailPage.vue') },
     { path: '/user-reports', component: () => import('./pages/UserReportsPage.vue') },

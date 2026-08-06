@@ -31,6 +31,7 @@ function logout(): void {
       <div class="brand">SWAP · CRM</div>
       <RouterLink class="nav-link" to="/events">Эвенты</RouterLink>
       <RouterLink class="nav-link" to="/moderation">Модерация вещей</RouterLink>
+      <RouterLink class="nav-link" to="/neuro-audit">Вердикты нейронки</RouterLink>
       <RouterLink class="nav-link" to="/deals">Споры</RouterLink>
       <RouterLink class="nav-link" to="/user-reports">Жалобы</RouterLink>
       <RouterLink class="nav-link" to="/feedback">Обратная связь</RouterLink>

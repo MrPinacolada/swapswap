@@ -902,6 +902,85 @@ class QueueItemView:
     created_at: datetime
 
 
+@dataclass(frozen=True)
+class NeuroAuditView:
+    """Разобранная нейромодерацией вещь — всё, что нужно, чтобы вердикт можно было ОСПОРИТЬ
+    глазами (D-85). Читается только на чтение, ничего не меняет."""
+
+    id: int
+    title: str
+    status: ItemStatus
+    photos: list[str]
+    created_at: datetime
+    # цена и как она получилась
+    category_name: str
+    group_key: str
+    base_price_points: int
+    condition: ItemCondition | None
+    declared_condition: ItemCondition | None
+    price_points: int | None
+    # что сказала модель
+    meta: dict[str, Any]
+    defect_flags: list[str]
+    rejected_reason: str | None
+    resubmit_count: int
+
+
+async def list_neuro_audit(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    limit: int,
+    offset: int,
+    branch: str | None = None,
+    status: ItemStatus | None = None,
+    group_key: str | None = None,
+) -> list[NeuroAuditView]:
+    """Свежие вердикты нейромодерации, новыми вперёд.
+
+    ЗАЧЕМ. Золотой набор (D-83 фаза 3) проверил безопасность и воронку, но НЕ цену: у кадров не
+    было эталонного состояния, сверять было не с чем. Владелец решил закрывать эту ось
+    наблюдением на проде — значит нужна поверхность, где видно фото, назначенные баллы и
+    рассуждение модели рядом. Отсюда и выборка: все РАЗОБРАННЫЕ вещи, а не очередь к человеку.
+
+    Берём только те, у кого есть `moderation_meta` — вещь в PENDING ещё ничего не сказала."""
+    async with sm() as session:
+        stmt = (
+            select(Item, Category.name, Category.group_key, Category.base_price_points)
+            .join(Category, Category.id == Item.category_id)
+            .where(Item.moderation_meta.is_not(None))
+        )
+        if branch:
+            # JSONB ->> по ключу; у старых вердиктов (до D-83) ветки нет — они не детские.
+            stmt = stmt.where(Item.moderation_meta["branch"].astext == branch)
+        if status is not None:
+            stmt = stmt.where(Item.status == status)
+        if group_key:
+            stmt = stmt.where(Category.group_key == group_key)
+        stmt = stmt.order_by(Item.id.desc()).offset(offset).limit(limit)
+        rows = (await session.execute(stmt)).all()
+
+    return [
+        NeuroAuditView(
+            id=it.id,
+            title=it.title,
+            status=it.status,
+            photos=list(it.photos or []),
+            created_at=it.created_at,
+            category_name=cat_name,
+            group_key=grp,
+            base_price_points=base,
+            condition=it.condition,
+            declared_condition=it.declared_condition,
+            price_points=it.price_points,
+            meta=dict(it.moderation_meta or {}),
+            defect_flags=list(it.defect_flags or []),
+            rejected_reason=it.rejected_reason,
+            resubmit_count=it.resubmit_count,
+        )
+        for it, cat_name, grp, base in rows
+    ]
+
+
 async def list_review_queue(
     sm: async_sessionmaker[AsyncSession], *, limit: int, offset: int
 ) -> list[QueueItemView]:

@@ -58,3 +58,9 @@ minio-data/
 
 # Simulator screenshots
 mobile/.shots/
+
+# --- Золотой набор фото для детской ветки модерации (D-83 фаза 3) ---
+# Кадры реальных вещей: тяжёлые и близкие к ПД. В репозитории живёт только договорённость.
+golden/*
+!golden/README.md
+!golden/LICENSES.md

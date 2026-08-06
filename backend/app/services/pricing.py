@@ -24,3 +24,13 @@ def compute_price_points(base_price_points: int, condition: ItemCondition) -> in
     """round(base × factor), half-up, integer-only."""
     num, den = _CONDITION_FACTOR[condition]
     return (2 * base_price_points * num + den) // (2 * den)
+
+
+def condition_factor(condition: ItemCondition) -> float:
+    """Множитель состояния как число — ТОЛЬКО для показа человеку (админка D-85).
+
+    В расчёте цены float не участвует и участвовать не должен (CLAUDE.md №5): там точные
+    рациональные и целочисленная арифметика выше. Здесь он нужен, чтобы модератор видел не
+    голый результат, а откуда он взялся: «база 6 × 1.15 = 7»."""
+    num, den = _CONDITION_FACTOR[condition]
+    return num / den

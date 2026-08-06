@@ -8,7 +8,7 @@ from __future__ import annotations
 import hmac
 import logging
 import time
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
 from fastapi import APIRouter, Header, Query, Request, Response
@@ -24,6 +24,7 @@ from app.models.enums import (
     DealStatus,
     FeedbackKind,
     FeedbackStatus,
+    ItemStatus,
     PickupRequestStatus,
     PostDisputeOutcome,
 )
@@ -46,6 +47,7 @@ from app.schemas.item import (
     ManualApproveIn,
     ManualRejectIn,
     ModerationQueueItem,
+    NeuroAuditItem,
 )
 from app.schemas.pickup import (
     AdminPickupMatchedUser,
@@ -63,6 +65,7 @@ from app.services import (
 )
 from app.services.admin_service import AdminDealRow
 from app.services.deal_service import DealActionView, DisputeOutcome
+from app.services.pricing import condition_factor
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
 
@@ -155,6 +158,78 @@ async def moderation_queue(
         )
         for v in views
     ]
+
+
+def _f(meta: dict[str, Any], key: str) -> float | None:
+    v = meta.get(key)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+@router.get("/moderation/audit", response_model=list[NeuroAuditItem])
+async def neuro_audit(
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    page: int = 1,
+    limit: int = 20,
+    branch: str | None = Query(None, pattern="^(adult|kids)$"),
+    status: ItemStatus | None = None,
+    group_key: str | None = None,
+) -> list[NeuroAuditItem]:
+    """D-85: свежие вердикты нейромодерации — фото, баллы и рассуждение модели рядом.
+
+    Только чтение. Разбор вердикта здесь ничего не меняет: чинить цену задним числом нельзя
+    в принципе (`Item.price_points` — снимок на публикации, журнал баллов append-only, D-07),
+    поэтому панель существует, чтобы НАКАПЛИВАТЬ основания для правки промпта, а не чтобы
+    подкручивать отдельные вещи."""
+    limit = min(max(limit, 1), 50)
+    views = await moderation_service.list_neuro_audit(
+        sm,
+        limit=limit,
+        offset=max(page - 1, 0) * limit,
+        branch=branch,
+        status=status,
+        group_key=group_key,
+    )
+    out: list[NeuroAuditItem] = []
+    for v in views:
+        m = v.meta
+        multi = m.get("multiple_items") or {}
+        out.append(
+            NeuroAuditItem(
+                id=v.id,
+                title=v.title,
+                status=v.status,
+                photos=[storage.url(k) for k in v.photos],
+                created_at=v.created_at,
+                category_name=v.category_name,
+                group_key=v.group_key,
+                base_price_points=v.base_price_points,
+                condition=v.condition,
+                declared_condition=v.declared_condition,
+                price_points=v.price_points,
+                condition_factor=condition_factor(v.condition) if v.condition else None,
+                branch=m.get("branch"),
+                visible_summary=m.get("visible_summary"),
+                detected_group=m.get("detected_group") or m.get("suggested_group"),
+                declared_group_match=m.get("declared_group_match"),
+                reason_code=m.get("reason_code"),
+                mismatch_kind=m.get("mismatch_kind"),
+                rejected_reason=v.rejected_reason,
+                confidence_category=_f(m, "confidence_category"),
+                confidence_condition=_f(m, "confidence_condition"),
+                confidence_declared_match=_f(m, "declared_match_confidence"),
+                defect_flags=v.defect_flags,
+                photo_issues=[x for x in (m.get("photo_issues") or []) if isinstance(x, str)],
+                item_labels=[x for x in (multi.get("labels") or []) if isinstance(x, str)],
+                visible_item_count=multi.get("visible_item_count"),
+                vision_calls=m.get("vision_calls"),
+                fallback=m.get("fallback"),
+                resubmit_count=v.resubmit_count,
+                meta=m,
+            )
+        )
+    return out
 
 
 @router.post("/moderation/items/{item_id}/approve", response_model=ItemModerationActionResult)

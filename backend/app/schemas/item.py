@@ -116,6 +116,58 @@ class ModerationQueueItem(BaseModel):
     created_at: datetime
 
 
+class NeuroAuditItem(BaseModel):
+    """Один вердикт нейромодерации для разглядывания человеком (D-85, админка).
+
+    Золотой набор (D-83 фаза 3) закрыл безопасность и воронку, но НЕ цену: у тестовых кадров не
+    было эталонного состояния. Ось решено закрывать наблюдением на проде — для этого нужно
+    видеть рядом три вещи: САМО ФОТО, назначенные БАЛЛЫ и то, ЧТО МОДЕЛЬ УВИДЕЛА.
+
+    Поля разложены плоско, а не отдан сырой `moderation_meta`: ключи там появлялись по мере
+    роста лестницы, и заставлять глаз выкапывать `visible_summary` из тридцати JSON-полей —
+    ровно тот способ, которым такие панели перестают открывать. Сырая мета всё же приложена
+    последним полем, для случаев «а что там ещё было»."""
+
+    id: int
+    title: str
+    status: ItemStatus
+    photos: list[str]  # presigned/public URLs
+    created_at: datetime
+
+    # ── цена и ОТКУДА она взялась ────────────────────────────────────────────────────────────
+    category_name: str
+    group_key: str
+    base_price_points: int
+    condition: ItemCondition | None  # то, что решила модель (или модератор вручную)
+    declared_condition: ItemCondition | None  # то, что заявил человек при загрузке
+    price_points: int | None
+    # D-02: множитель состояния. Отдаётся отдельно, чтобы в интерфейсе читалось «6 × 1.15 = 7»,
+    # а не просто «7»: неверная цена видна только вместе с арифметикой.
+    condition_factor: float | None
+
+    # ── что сказала модель ───────────────────────────────────────────────────────────────────
+    branch: str | None  # "adult" | "kids" | None у вердиктов до D-83
+    visible_summary: str | None  # describe-first: собственными словами модели, ДО подсказки
+    detected_group: str | None
+    declared_group_match: str | None
+    reason_code: str | None
+    mismatch_kind: str | None
+    rejected_reason: str | None  # текст, который увидел человек
+    confidence_category: float | None
+    confidence_condition: float | None
+    confidence_declared_match: float | None
+    defect_flags: list[str]
+    photo_issues: list[str]
+    item_labels: list[str]
+    visible_item_count: int | None
+
+    # ── как дорого дался вердикт ─────────────────────────────────────────────────────────────
+    vision_calls: int | None
+    fallback: str | None  # почему ушло к человеку (model_flagged / provider_flagged / …)
+    resubmit_count: int
+    meta: dict[str, Any]  # сырьё целиком — на случай «а что там ещё»
+
+
 class ManualApproveIn(BaseModel):
     condition: ItemCondition  # moderator sets it explicitly (drives the price, D-02)
     category_id: int  # confirm or correct the submitted category
