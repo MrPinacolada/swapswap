@@ -229,10 +229,10 @@ export function UploadItemScreen() {
       if (e instanceof ApiClientError && e.code === 'profile_name_required') {
         promptForName(); // серверный бэкстоп пре-флайта (имя могли стереть с другого устройства)
       } else if (e instanceof ApiClientError && e.code === 'trans_border_consent_required') {
-        Alert.alert(
-          'Нужно согласие на проверку фото',
-          'Фото вещей проверяет автоматический сервис модерации, и данные могут обрабатываться за рубежом. Включи это согласие в настройках профиля, чтобы публиковать вещи.',
-        );
+        // Ничего не показываем: карточку согласия уже поднял <TransBorderConsentHost/> (её
+        // открывает api/client по коду ошибки). Здесь раньше был алерт, звавший «включить в
+        // настройках профиля» — экрана с таким переключателем не существует, и человек,
+        // снявший галку на гейте, запирался без единого пути назад (owner 2026-08-06).
       } else if (e instanceof ApiClientError && e.code === 'geo_consent_required') {
         // The pin is optional — drop it and let the user publish with a city-level location instead.
         setPin(null);

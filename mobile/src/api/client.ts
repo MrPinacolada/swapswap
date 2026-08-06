@@ -43,6 +43,16 @@ export function setAuthExpiredHandler(handler: (() => void) | null): void {
   onAuthExpired = handler;
 }
 
+/** Отказ по недостающему согласию Цели 4 (фото вещи → зарубежный модератор). Прилетает с трёх
+ * ручек и с разными кодами статуса (публикация — 422, примерки — 403), поэтому ловится ЗДЕСЬ, а
+ * не в трёх местах: любой вызывающий получает свою ошибку как раньше, но карточка согласия
+ * поднимается сама. Хост регистрирует обработчик, как и остальные (см. setAuthExpiredHandler). */
+let onTransBorderConsentMissing: (() => void) | null = null;
+
+export function setTransBorderConsentHandler(handler: (() => void) | null): void {
+  onTransBorderConsentMissing = handler;
+}
+
 /** B-07: single-flight access refresh, registered by the auth store. Returns a fresh access token
  * (and persists the rotated refresh) or null when the session can't be revived. */
 let refreshHandler: (() => Promise<string | null>) | null = null;
@@ -57,6 +67,9 @@ function handleResponseError(data: unknown, status: number, statusText: string):
   // A deleted account can never recover its session — log out before surfacing the error.
   if (status === 403 && code === 'account_deleted') {
     onAccountDeleted?.();
+  }
+  if (code === 'trans_border_consent_required') {
+    onTransBorderConsentMissing?.();
   }
   throw new ApiClientError(code, e.message ?? statusText, status);
 }

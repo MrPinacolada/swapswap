@@ -26,6 +26,7 @@ from app.schemas.user import (
     TelegramConsentIn,
     TgLinkStatusOut,
     TgLinkTokenOut,
+    TransBorderConsentIn,
     TryOnConsentIn,
     UserRead,
     UserReportIn,
@@ -407,6 +408,28 @@ async def submit_tryon_consent(
     first tap «Примерить» (body photo → foreign provider = sensitive trans-border). Appends an
     audit row + flips User.tryon_consent; afterwards POST /tryon is allowed."""
     await auth_service.grant_tryon_consent(
+        sm,
+        user_id=user.id,
+        platform=body.platform,
+        doc_hash_pp=legal_service.document_hash("privacy"),
+    )
+    async with sm() as session:
+        refreshed = await session.get(User, user.id)
+        if refreshed is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
+        return _user_read(refreshed, storage=storage, deals_done=deals_done)
+
+
+@router.post("/users/me/trans-border-consent", response_model=UserRead)
+async def submit_trans_border_consent(
+    body: TransBorderConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+) -> UserRead:
+    """Точечное согласие Цели 4, выдаваемое ПОСЛЕ отказа: 403 trans_border_consent_required на
+    публикации/примерке показывает в приложении карточку с невыставленной галкой, и её включение
+    приходит сюда. Не трогает остальные цели (в отличие от POST /users/me/consent, который
+    перезаписывает все разом) — снятое на старте согласие иначе было не вернуть."""
+    await auth_service.grant_trans_border_consent(
         sm,
         user_id=user.id,
         platform=body.platform,

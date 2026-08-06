@@ -226,6 +226,49 @@ async def test_upload_allowed_with_trans_border_consent(
     assert r.status_code == 201, r.text
 
 
+async def test_point_of_use_grant_unblocks_upload_and_keeps_other_purposes(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Отказ → выдача Цели 4 точечной ручкой → публикация проходит, а ГЕО не откатывается.
+
+    Ровно та ловушка, ради которой ручка и заведена: единственный существовавший путь (POST
+    /users/me/consent) перезаписывает все цели сразу, и клиент, не знающий текущего geo_pd,
+    отозвал бы его вместе с точками самовывоза."""
+    uid = await _user(sm, "+79992220012", trans_border=False)
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.geo_consent = True  # гео уже выдано на гейте — не должно пострадать
+
+    cid = await _category(sm)
+    blocked = await api.post(
+        "/items",
+        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
+        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
+        headers=_auth(uid),
+    )
+    assert blocked.json()["error"] == "trans_border_consent_required"
+
+    granted = await api.post(
+        "/users/me/trans-border-consent", json={"platform": "android"}, headers=_auth(uid)
+    )
+    assert granted.status_code == 200, granted.text
+
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None
+        assert u.trans_border_consent is True
+        assert u.geo_consent is True  # ← вся суть теста
+
+    r = await api.post(
+        "/items",
+        files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
+        data={"category_id": str(cid), "title": "Кофта", "declared_condition": "GOOD"},
+        headers=_auth(uid),
+    )
+    assert r.status_code == 201, r.text
+
+
 # ───────────────────────────── legal document API (D-14) ─────────────────────────────
 
 

@@ -95,6 +95,13 @@ class TryOnConsentIn(BaseModel):
     platform: str | None = None  # 'android' | 'ios' | 'web'
 
 
+class TransBorderConsentIn(BaseModel):
+    """Точечное согласие Цели 4 (фото вещи → зарубежный модератор), выдаётся в момент отказа на
+    публикации/примерке. Флагов нет — сам вызов и есть утвердительное действие; platform — аудит."""
+
+    platform: str | None = None  # 'android' | 'ios' | 'web'
+
+
 class TelegramConsentIn(BaseModel):
     """Point-of-use согласие на Telegram-канал (D-55 PR-B2 / D-65 FR-6), сабмитится с
     consent-чекпойнта перед подключением бота. Грант эндпоинта = утвердительное действие."""

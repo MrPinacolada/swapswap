@@ -246,6 +246,46 @@ async def grant_tryon_consent(
         analytics.emit(session, "tryon_consent_granted", props={"platform": platform})
 
 
+async def grant_trans_border_consent(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    platform: str | None = None,
+    doc_hash_pp: str | None = None,
+) -> None:
+    """Точечное согласие Цели 4 (фото вещи → зарубежный модератор), выданное В МОМЕНТ отказа.
+
+    Зачем отдельная ручка, а не повторный POST /users/me/consent: тот перезаписывает ВСЕ цели
+    разом, и отправка `geo_pd=false` (клиент не знает текущего значения) молча отозвала бы
+    геосогласие вместе с точками самовывоза. Здесь остальные флаги переносятся из БД, а меняется
+    ровно тот, из-за которого пришёл отказ.
+
+    До этого вернуть снятую на старте галку было НЕЧЕМ: гейт согласий больше не показывался, а
+    алерт при публикации звал в настройки профиля, где такого экрана нет (owner 2026-08-06).
+    Зеркало grant_tryon_consent: флип быстрого гейта + append-only строка аудита."""
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id)
+        if user is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=user.consent_version or get_settings().consent_version,
+                phone_pd=True,  # contract basis (ст.6 ч.1 п.5) — always logged true
+                geo_pd=user.geo_consent,
+                trans_border=True,
+                age18=True,  # gated at registration; a using account has accepted it
+                tos=True,
+                tryon=user.tryon_consent,
+                telegram=user.telegram_consent,
+                doc_hash_pp=doc_hash_pp,
+                platform=platform,
+            )
+        )
+        user.trans_border_consent = True
+        analytics.emit(session, "trans_border_consent_granted", props={"platform": platform})
+
+
 async def grant_telegram_consent(
     sm: async_sessionmaker[AsyncSession],
     *,

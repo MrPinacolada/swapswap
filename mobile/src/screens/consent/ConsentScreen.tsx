@@ -22,9 +22,10 @@ function consentPlatform(): ConsentIn['platform'] {
 /**
  * 152-ФЗ consent gate — POST-login (B-08). RootNavigator shows it only while `consentRequired`,
  * so it survives reloads until consent is recorded and never re-appears for a consented user.
- * `age18` + `tos` are required (CTA disabled until both checked); `geo_pd` / `trans_border` are
- * optional; `phone_pd` stays visible for transparency but no longer gates (phone = contract basis).
- * On success it submits to POST /users/me/consent and clears the gate via the auth store.
+ * `age18` is the only checkbox that gates the CTA; `geo_pd` / `trans_border` are optional;
+ * `phone_pd` stays visible for transparency but no longer gates (phone = contract basis); `tos`
+ * уехал на экран входа (см. `submit`). On success it submits to POST /users/me/consent and clears
+ * the gate via the auth store.
  */
 export function ConsentGate() {
   const insets = useSafeAreaInsets();
@@ -39,7 +40,7 @@ export function ConsentGate() {
   // Resolve the live legal version once; the server validates it on submit.
   useEffect(() => void loadVersion(), [loadVersion]);
 
-  const canContinue = flags.age18 && flags.tos;
+  const canContinue = flags.age18;
 
   const submit = async () => {
     setBusy(true);
@@ -51,7 +52,11 @@ export function ConsentGate() {
         geo_pd: flags.geo_pd,
         trans_border: flags.trans_border,
         age18: flags.age18,
-        tos: flags.tos,
+        // Условия принимаются НА ЭКРАНЕ ВХОДА («Продолжая, ты принимаешь…», PhoneScreen), поэтому
+        // отдельной галки здесь нет (owner 2026-08-06) — до этого экрана человек уже не дошёл бы,
+        // не приняв их. Бэк по-прежнему требует tos=true (`tos_required`), и это правда: акцепт
+        // состоялся действием, а не молчанием. Ссылки на оба документа живут на экране входа.
+        tos: true,
         platform: consentPlatform(),
       });
       setConsentRequired(false); // RootNavigator advances to Onboarding/Tabs reactively
@@ -115,20 +120,6 @@ export function ConsentGate() {
             onToggle={(v) => setFlag('age18', v)}
             label="Мне исполнилось 18 лет"
           />
-          <View style={styles.divider} />
-
-          <ConsentCheckbox
-            checked={flags.tos}
-            onToggle={(v) => setFlag('tos', v)}
-            label="Принимаю условия"
-            links={
-              <>
-                <LegalLink slug="tos" label="Пользовательское соглашение" />
-                <Text style={styles.inlineSep}>и</Text>
-                <LegalLink slug="community-rules" label="Правила сообщества" />
-              </>
-            }
-          />
         </View>
 
         {/* Каналы отзыва — только реально существующие (pd-consent §7.2): email или удаление
@@ -160,7 +151,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   divider: { height: 1, backgroundColor: color.line, marginVertical: 6 },
-  inlineSep: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
   footer: {
     fontFamily: font.regular,
     fontSize: 13,

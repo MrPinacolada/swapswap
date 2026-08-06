@@ -12,6 +12,7 @@ import { View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
 import { AppToast } from './src/components/ui/AppToast';
@@ -87,6 +88,9 @@ export default function App() {
               {/* D-49: first-time offline-swap announcement overlay — separate from the ceremony host
                   (ux-gate), same sibling mount so its <Modal> floats above the tabs. */}
               <EventAnnouncementHost />
+              {/* Возврат согласия Цели 4 по 403/422 с любого экрана: сосед навигатора, чтобы
+                  форма отдачи под ним оставалась живой (иначе фото и текст пропадают). */}
+              <TransBorderConsentHost />
               {/* Toast-хост — сосед НАВИГАТОРА, не табов: тосты с рут-стековых экранов
                   (PublicProfile «Жалоба отправлена», DealChat…) раньше рисовались ПОД ними. */}
               <AppToast />

@@ -7,11 +7,12 @@ import { getLegalDocuments } from '../api/legal';
 const FALLBACK_VERSION = '1.0'; // TODO: drop once the legal API is reliably reachable pre-login.
 
 /** The five consent flags the user toggled on the gate, submitted to POST /users/me/consent
- * after login (B-08). `age18` / `tos` are required-to-proceed; `geo_pd` / `trans_border` are
- * optional (D-28); `phone_pd` stays visible for transparency but is audit-only (phone = contract
- * basis ст.6 ч.1 п.5). ALL five start unchecked — ст.9 152-ФЗ requires an explicit affirmative
- * action for every consent purpose; the «по желанию» tag marks the two optional ones, and the
- * CTA gates only on age18 + tos. */
+ * after login (B-08). `age18` is required-to-proceed; `geo_pd` / `trans_border` are optional
+ * (D-28); `phone_pd` stays visible for transparency but is audit-only (phone = contract basis
+ * ст.6 ч.1 п.5). `tos` больше не галка — условия принимаются на экране входа, и гейт шлёт
+ * `tos: true` константой (см. ConsentScreen.submit); поле осталось в форме запроса, потому что
+ * бэк по-прежнему требует его в теле. Остальные стартуют невыбранными — ст.9 152-ФЗ требует
+ * явного действия под каждую цель; «по желанию» помечает две необязательные. */
 export interface ConsentFlags {
   phone_pd: boolean;
   geo_pd: boolean;

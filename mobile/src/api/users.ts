@@ -124,3 +124,14 @@ export function reportUser(
     }),
   });
 }
+
+/** Цель 4 point-of-use consent — выдаётся ПОСЛЕ отказа (403/422 trans_border_consent_required),
+ * когда карточка согласия поднялась прямо на месте. Не трогает остальные цели, в отличие от
+ * `submitConsent`: тот перезаписывает все разом, а текущего `geo_pd` клиент не знает и молча
+ * отозвал бы его. Возвращает обновлённого User. */
+export function grantTransBorderConsent(platform?: string | null): Promise<User> {
+  return api<User>('/users/me/trans-border-consent', {
+    method: 'POST',
+    body: JSON.stringify({ platform: platform ?? null }),
+  });
+}
