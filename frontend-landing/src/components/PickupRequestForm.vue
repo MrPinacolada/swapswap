@@ -115,6 +115,29 @@ function setBusy(value: boolean) {
   emit('busy', value)
 }
 
+// Микроконверсия «начал заполнять». НЕ ref: в шаблоне не участвует, а лишняя реактивность тут
+// означала бы лишний рендер на первом же нажатии клавиши.
+let startSent = false
+
+/**
+ * Первый ввод в форму → цель. Слушатель ОДИН, на самой форме: `input` всплывает, поэтому его
+ * ловят и текстовые поля, и радио-группа, и textarea. Вешать по обработчику на каждое поле —
+ * это шесть мест, где однажды забудут флаг, и цена клика превратится в цену нажатия клавиши.
+ *
+ * `startSent` гарантирует ровно одно срабатывание за жизнь компонента, каким бы путём ни
+ * пришёл ввод. Компонент живёт до успеха: на экране успеха форма из DOM исчезает целиком.
+ *
+ * Honeypot исключён: его заполняют только боты, и платить за них обучением алгоритма незачем.
+ * (Настоящие боты обычно проставляют value напрямую и события не порождают, но полагаться на
+ * это нельзя — проверка стоит одну строку.)
+ */
+function markStart(e: Event) {
+  if (startSent) return
+  if ((e.target as HTMLElement | null)?.closest('.hp')) return
+  startSent = true
+  reachGoal(props.source === 'landing' ? 'pickup_form_start_zaberem' : 'pickup_form_start')
+}
+
 async function submit() {
   showErrors.value = true
   if (!valid.value || busy.value) {
@@ -203,7 +226,7 @@ onBeforeUnmount(() => controller?.abort())
       <slot name="done-actions" />
     </div>
 
-    <form v-else class="pkf__form" novalidate @submit.prevent="submit">
+    <form v-else class="pkf__form" novalidate @input="markStart" @submit.prevent="submit">
       <p v-if="props.source === 'modal'" class="pkf__sub">
         Приезжаем пока только по Казани. Сначала перезвоним и обо всём договоримся, время
         встречи выбираешь ты.
