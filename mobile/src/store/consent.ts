@@ -36,6 +36,12 @@ interface ConsentState {
   setFlag: (key: keyof ConsentFlags, value: boolean) => void;
   /** Pull the live legal version; called from the consent screen mount handler, not an effect body. */
   loadVersion: () => Promise<void>;
+  /** Забыть проставленные галки. Дёргает auth-стор на выходе из сессии: стор живёт в памяти
+   * приложения, а не в аккаунте, и без сброса СЛЕДУЮЩИЙ человек на этом устройстве открывал бы
+   * гейт с уже отмеченными целями — то есть «согласие» за него поставил бы предыдущий владелец
+   * телефона. Ст.9 152-ФЗ требует утвердительного действия под каждую цель от того, чьи это
+   * данные (owner поймал на симуляторе 2026-08-06). */
+  reset: () => void;
 }
 
 /** All five docs share one version in the alpha; take it from the first document. */
@@ -47,6 +53,7 @@ export const useConsent = create<ConsentState>((set) => ({
   flags: initialConsent,
   version: FALLBACK_VERSION,
   setFlag: (key, value) => set((s) => ({ flags: { ...s.flags, [key]: value } })),
+  reset: () => set({ flags: initialConsent }),
   loadVersion: async () => {
     try {
       const docs = await getLegalDocuments();

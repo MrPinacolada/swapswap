@@ -11,6 +11,8 @@ import {
   setRefreshHandler,
 } from '../api/client';
 import type { TokenOut } from '../types/auth';
+import { useConsent } from './consent';
+import { useOnboarding } from './onboarding';
 
 const RT_KEY = 'swap.refresh_token';
 // License gate (B-07): THIS_DEVICE_ONLY disables iCloud Keychain sync, so a РФ user's session
@@ -62,6 +64,9 @@ export const useAuth = create<AuthState>((set) => ({
   setSession: (token) => {
     setAccessToken(token.access_token);
     void saveRefresh(token.refresh_token);
+    // Свежезарегистрированный номер обязан увидеть онбординг, что бы устройство ни помнило:
+    // флаг там один на установку, и первый прошедший его человек гасил его для всех следующих.
+    if (token.is_new_user) useOnboarding.getState().reset();
     set({
       accessToken: token.access_token,
       refreshToken: token.refresh_token,
@@ -74,6 +79,13 @@ export const useAuth = create<AuthState>((set) => ({
   signOut: () => {
     setAccessToken(null);
     void clearRefresh(); // a dead refresh must not survive logout (license + security gate)
+    // Следующим на этом устройстве может войти кто угодно — телефон передают, аккаунт заводят
+    // заново. Дешевле показать онбординг ещё раз тому, кто его уже видел, чем не показать
+    // человеку, который приложение видит впервые.
+    useOnboarding.getState().reset();
+    // И галки согласий: они живут в памяти приложения, а не в аккаунте. Без сброса гейт
+    // открывался бы следующему уже отмеченным — согласие за него дал бы предыдущий владелец.
+    useConsent.getState().reset();
     set({
       accessToken: null,
       refreshToken: null,
