@@ -42,7 +42,14 @@ export function ServiceBadge({ compact = false }: { compact?: boolean }): React.
   const insets = useSafeAreaInsets();
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
-      <BottomSheetBackdrop {...props} appearsOnIndex={0} disappearsOnIndex={-1} />
+      // pressBehavior задан явно: шторка открывается поверх другой, и «ткнуть мимо» — первое, что
+      // человек пробует, чтобы вернуться назад. Молчащий тап читается как зависание.
+      <BottomSheetBackdrop
+        {...props}
+        appearsOnIndex={0}
+        disappearsOnIndex={-1}
+        pressBehavior="close"
+      />
     ),
     [],
   );
@@ -67,8 +74,15 @@ export function ServiceBadge({ compact = false }: { compact?: boolean }): React.
         </Text>
       </Pressable>
 
+      {/* stackBehavior по умолчанию — 'switch': открывая эту шторку, gorhom ЗАКРЫВАЕТ ту, из
+          которой её позвали. А зовут её как раз изнутри двух других шторок (карточка участника
+          сделки, шит избранного) — и на симуляторе это выглядело так: тап по ярлыку схлопывает
+          карточку собеседника и не показывает ничего. Объяснения нет, да ещё и потерян экран, на
+          котором человек был. 'push' кладёт шторку ПОВЕРХ родительской и возвращает её при
+          закрытии. */}
       <BottomSheetModal
         ref={sheet}
+        stackBehavior="push"
         enableDynamicSizing
         backdropComponent={renderBackdrop}
         backgroundStyle={styles.sheetBg}
