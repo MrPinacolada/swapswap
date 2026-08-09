@@ -198,6 +198,7 @@ async def deal_partner(
         name_instrumental=cases.get("instrumental"),
         avatar_url=storage.url(p.avatar_key) if p.avatar_key else None,
         rating=p.rating,
+        is_seed=p.is_seed,  # D-86: перед личной встречей человек должен знать, кто приедет
         deal_count=p.deal_count,
         is_deleted=p.is_deleted,
     )
@@ -359,8 +360,7 @@ async def chat_history(
         session, [m.id for m in msgs if m.image_key is not None]
     )
     return [
-        build_chat_message_read(m, storage=storage, photo_visible=m.id not in blocked)
-        for m in msgs
+        build_chat_message_read(m, storage=storage, photo_visible=m.id not in blocked) for m in msgs
     ]
 
 
@@ -369,9 +369,7 @@ async def chat_send(
     deal_id: int, body: ChatMessageCreate, user: CurrentUser, sm: SessionmakerDep
 ) -> ChatMessageRead:
     """Send a message. Participants only; writable while the deal is live (D-25)."""
-    posted = await chat_service.post_message(
-        sm, user_id=user.id, deal_id=deal_id, text=body.text
-    )
+    posted = await chat_service.post_message(sm, user_id=user.id, deal_id=deal_id, text=body.text)
     message = ChatMessageRead(
         id=posted.id, sender_id=posted.sender_id, text=posted.text, created_at=posted.created_at
     )
@@ -382,9 +380,7 @@ async def chat_send(
 _CLIENT_MSG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
-async def _broadcast_message(
-    posted: chat_service.PostedMessage, message: ChatMessageRead
-) -> None:
+async def _broadcast_message(posted: chat_service.PostedMessage, message: ChatMessageRead) -> None:
     """Persist-before-broadcast: строка уже закоммичена, теперь фанаут обоим участникам.
     Форма события не менялась с D-25 (`deal:message` + вложенный ChatMessageRead) — клиент
     мержит по id, и фото приезжает тем же путём, что текст, без второй ветки рендера."""
@@ -434,9 +430,7 @@ async def chat_send_photo(
     # вероятнее, чем у текста. Ключ скоупится user+deal — клиентский id не должен адресовать
     # чужую строку. Победитель держит маркер «в процессе», после коммита пишет туда id.
     dedup_key = f"chat:photo:dedup:{user.id}:{deal_id}:{client_message_id}"
-    fresh = await redis.set(
-        dedup_key, "pending", ex=settings.chat_photo_dedup_ttl_sec, nx=True
-    )
+    fresh = await redis.set(dedup_key, "pending", ex=settings.chat_photo_dedup_ttl_sec, nx=True)
     if not fresh:
         prior = await redis.get(dedup_key)
         prior_str = prior.decode() if isinstance(prior, bytes) else str(prior or "")
@@ -455,15 +449,9 @@ async def chat_send_photo(
         await enforce(
             redis,
             [
-                Window(
-                    f"rl:chat-photo:user:{user.id}", settings.chat_photo_user_per_hour, 3600
-                ),
-                Window(
-                    f"rl:chat-photo:deal:{deal_id}", settings.chat_photo_deal_per_day, 86_400
-                ),
-                Window(
-                    f"rl:chat-photo:burst:{user.id}", settings.chat_photo_burst_per_min, 60
-                ),
+                Window(f"rl:chat-photo:user:{user.id}", settings.chat_photo_user_per_hour, 3600),
+                Window(f"rl:chat-photo:deal:{deal_id}", settings.chat_photo_deal_per_day, 86_400),
+                Window(f"rl:chat-photo:burst:{user.id}", settings.chat_photo_burst_per_min, 60),
             ],
         )
 

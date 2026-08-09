@@ -9,6 +9,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { dealsLabel } from '../../lib/format';
+import { ServiceBadge } from '../ui/ServiceBadge';
 import { color, font, space } from '../../theme';
 import type { CounterpartyProfile } from '../../types/deal';
 import { Button } from '../ui/Button';
@@ -70,6 +71,12 @@ export const PartnerSheet = forwardRef<
 
               {deleted ? (
                 <Text style={styles.note}>Этот участник удалил аккаунт.</Text>
+              ) : partner.is_seed ? (
+                // D-86: пометка вместо строки доверия. Здесь она нужнее всего — карточка
+                // открывается прямо перед личной встречей, и «кто именно приедет» не деталь.
+                // Рейтинг профиля платформы не показываем: «Будь первой, кто оставит хорошее
+                // впечатление» — голос живого новичка, к сервису он неприменим.
+                <ServiceBadge />
               ) : (
                 <>
                   {newcomer ? (

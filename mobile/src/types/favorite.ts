@@ -35,4 +35,6 @@ export interface FavoriteItem {
   owner_id: number | null;
   owner_name: string | null;
   owner_avatar_url: string | null;
+  /** D-86: сервисный профиль платформы. */
+  owner_is_seed: boolean;
 }

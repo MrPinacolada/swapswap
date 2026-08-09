@@ -560,22 +560,23 @@ async def feed(
         # D-60: знаменатель конверсии «лента→свайп» (D-34 №2) — раньше не эмитился вовсе. Только
         # первая страница (= «открытие ленты», не пагинация). session_id — закрытие carry-over S9+.
         analytics.emit(
-            session, "feed_loaded",
+            session,
+            "feed_loaded",
             session_id=analytics.session_hash(token),
             props={"feed_mode": "kids" if groups == ["KIDS"] else "all"},
         )
         await session.commit()
     # Play-P0 (UGC): владелица карточки — батч-запросом (не меняем форму кортежей ranked/explore).
     # public_hidden (#41 opt-out) → поля None, пилюли на карточке нет.
-    owners: dict[int, tuple[str | None, str | None]] = {}
+    owners: dict[int, tuple[str | None, str | None, bool]] = {}
     if rows:
         owner_rows = await session.execute(
-            select(User.id, User.name, User.avatar_url).where(
+            select(User.id, User.name, User.avatar_url, User.is_seed).where(
                 User.id.in_({item.owner_id for item, _n, _g in rows}),
                 User.public_hidden.is_(False),
             )
         )
-        owners = {uid: (name, avatar) for uid, name, avatar in owner_rows}
+        owners = {uid: (name, avatar, seed) for uid, name, avatar, seed in owner_rows}
     return [
         FeedItemRead(
             id=item.id,
@@ -593,10 +594,11 @@ async def feed(
             group_key=group_key or None,
             tryon_photo_ok=item_service.tryon_photo_ok(item),
             owner_id=item.owner_id if item.owner_id in owners else None,
-            owner_name=owners.get(item.owner_id, (None, None))[0],
+            owner_name=owners.get(item.owner_id, (None, None, False))[0],
+            owner_is_seed=owners.get(item.owner_id, (None, None, False))[2],
             owner_avatar_url=(
                 storage.url(avatar_key)
-                if (avatar_key := owners.get(item.owner_id, (None, None))[1])
+                if (avatar_key := owners.get(item.owner_id, (None, None, False))[1])
                 else None
             ),
         )
@@ -692,5 +694,3 @@ async def delete_item(item_id: int, user: CurrentUser, sm: SessionmakerDep) -> R
     )
     await _fanout_withdrawn(receivers, favoriters, item_id)
     return Response(status_code=204)
-
-

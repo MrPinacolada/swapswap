@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_ttl_min: int = 30
     refresh_token_ttl_days: int = 30
+    # D-86: срок доступа к посевному аккаунту, выданного из CRM. Час — рабочая сессия «залил
+    # партию вещей, ответил в чатах»; больше не нужно, а переминтовать CRM умеет в один клик.
+    # Refresh для посевных не выдаётся вовсе: долгоживущего секрета к чужому аккаунту в
+    # localStorage админки быть не должно.
+    seed_token_ttl_min: int = 60
 
     # SMS auth (D-11 decided: прод-шлюз — SigmaSMS, flash call primary + SMS-фолбэк каскадом
     # на стороне провайдера; dev mode returns the code to the client)
@@ -628,7 +633,9 @@ class Settings(BaseSettings):
                 )
             # D-05/D-37: if an egress proxy is configured it must be a real http(s) URL (the CONNECT
             # control channel). Prefer a WireGuard-peer address so the backend↔box leg is encrypted.
-            if self.egress_proxy_url and not self.egress_proxy_url.startswith(("http://", "https://")):
+            if self.egress_proxy_url and not self.egress_proxy_url.startswith(
+                ("http://", "https://")
+            ):
                 raise ValueError("EGRESS_PROXY_URL must start with http:// or https://.")
             # QS-M4: the OTP is the sole auth factor — never ship a <6-digit code to a live gateway.
             if self.sms_code_length < 4:
@@ -636,9 +643,13 @@ class Settings(BaseSettings):
             # D-06: prod must use real Timeweb S3 (not memory, not the MinIO dev creds/buckets) and
             # a real public URL base — otherwise card photos silently vanish on restart / 404.
             if self.storage_backend != "s3":
-                raise ValueError("STORAGE_BACKEND must be 's3' in production (Timeweb Object Storage).")  # noqa: E501
+                raise ValueError(
+                    "STORAGE_BACKEND must be 's3' in production (Timeweb Object Storage)."
+                )  # noqa: E501
             if self.s3_secret_key == "minioadmin" or self.s3_access_key == "minioadmin":  # noqa: S105
-                raise ValueError("S3_ACCESS_KEY / S3_SECRET_KEY must be real Timeweb creds in prod.")  # noqa: E501
+                raise ValueError(
+                    "S3_ACCESS_KEY / S3_SECRET_KEY must be real Timeweb creds in prod."
+                )  # noqa: E501
             if not self.s3_public_bucket or not self.s3_private_bucket:
                 raise ValueError("S3_PUBLIC_BUCKET and S3_PRIVATE_BUCKET must be set in prod.")
             if not self.s3_public_url_base.startswith("https://"):

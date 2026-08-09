@@ -267,9 +267,7 @@ async def decline(
             item.status = ItemStatus.ACTIVE
         analytics.emit(session, "deal_declined", item_id=deal.item_id, deal_id=deal.id)  # D-60
         favoriters = tuple(
-            await session.scalars(
-                select(Favorite.user_id).where(Favorite.item_id == deal.item_id)
-            )
+            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
         )
         await session.flush()
         return _view(deal, favoriter_ids=favoriters)
@@ -349,8 +347,11 @@ async def giver_confirm(
         deal.giver_confirmed_at = datetime.now(UTC)
         # D-60: воронка giver_confirmed→completed (D-34 №4) — раньше шаг не эмитился вовсе.
         analytics.emit(
-            session, "giver_confirmed",
-            session_id=session_id, item_id=deal.item_id, deal_id=deal.id,
+            session,
+            "giver_confirmed",
+            session_id=session_id,
+            item_id=deal.item_id,
+            deal_id=deal.id,
         )
         await session.flush()
         return _view(deal)
@@ -385,8 +386,12 @@ async def receiver_confirm(
             raise AppError("not_found", "Вещь не найдена.", 404)
         price = item.price_points
         await _settle_to_giver(
-            session, deal, item, price,
-            mark_receiver_confirmed=True, settled_by=DealSettledBy.RECEIVER,
+            session,
+            deal,
+            item,
+            price,
+            mark_receiver_confirmed=True,
+            settled_by=DealSettledBy.RECEIVER,
         )
         # D-54: руки честнее фото — «состояние хуже» бьёт по рейтингу отдающего (дискретный
         # D-22-штраф, кумулятивный в User.rating_penalty). Телеметрия обоих исходов даёт
@@ -446,8 +451,12 @@ async def admin_resolve(
         price = item.price_points
         if outcome == "giver":
             await _settle_to_giver(
-                session, deal, item, price,
-                mark_receiver_confirmed=False, settled_by=DealSettledBy.ADMIN,
+                session,
+                deal,
+                item,
+                price,
+                mark_receiver_confirmed=False,
+                settled_by=DealSettledBy.ADMIN,
             )
         else:
             await apply_ledger_entry(
@@ -633,12 +642,11 @@ class PartnerView:
     avatar_key: str | None
     rating: float
     deal_count: int
+    is_seed: bool  # D-86: сервисный профиль платформы
     is_deleted: bool
 
 
-async def get_partner(
-    session: AsyncSession, *, user_id: int, deal_id: int
-) -> PartnerView:
+async def get_partner(session: AsyncSession, *, user_id: int, deal_id: int) -> PartnerView:
     """The counterparty's public profile for a deal I'm in (D-40). 404 if the deal doesn't exist,
     I'm not a participant (anti-enumeration), or the status doesn't expose it (REQUESTED/CANCELLED).
     Soft-deleted partner → name/avatar null + is_deleted (D-33). Strict field whitelist."""
@@ -661,6 +669,7 @@ async def get_partner(
         avatar_key=None if deleted else other.avatar_url,
         rating=other.rating,
         deal_count=deal_count,
+        is_seed=other.is_seed,  # D-86: и удалённый, и живой сервисный профиль помечены одинаково
         is_deleted=deleted,
     )
 
@@ -828,7 +837,10 @@ async def cancel(
         # строке — иначе рейтинг человека менялся бы задним числом от его будущих поступков.
         deal.rating_exempt = pre_meet and await _has_free_cancel(session, user_id)
         analytics.emit(  # D-60: телеметрия отвала между accepted и completed
-            session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
+            session,
+            "deal_cancelled",
+            item_id=deal.item_id,
+            deal_id=deal.id,
             props={
                 "by": "giver" if user_id == deal.giver_id else "receiver",
                 "reason": deal.cancel_reason.value,
@@ -898,9 +910,7 @@ async def cascade_delete_item(
             # (вещь в знаменателе), а статус перестаёт быть HANDED_OVER — и она выпадает из
             # ЧИСЛИТЕЛЯ. То есть успешная передача задним числом превращается в провал. Раньше
             # это не стреляло только потому, что строка удалялась физически и уходила из обоих.
-            raise AppError(
-                "item_handed_over", "Эту вещь уже забрали — её нельзя убрать.", 409
-            )
+            raise AppError("item_handed_over", "Эту вещь уже забрали — её нельзя убрать.", 409)
         live = list(
             await session.scalars(
                 select(Deal)
@@ -909,9 +919,7 @@ async def cascade_delete_item(
             )
         )
         if any(d.status == DealStatus.DISPUTED for d in live):
-            raise AppError(
-                "item_locked", "Вещь участвует в споре — сначала заверши его.", 423
-            )
+            raise AppError("item_locked", "Вещь участвует в споре — сначала заверши его.", 423)
         affected: list[int] = []
         for d in live:
             if d.status in (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED) and item.price_points:
@@ -937,7 +945,10 @@ async def cascade_delete_item(
             d.rating_exempt = await _has_free_cancel(session, owner_id)
             chat_service.add_system_message(session, d.id, _MSG_CANCEL_GIVER)
             analytics.emit(  # D-60: единственный терминальный путь, который раньше был невидим
-                session, "deal_cancelled", item_id=item_id, deal_id=d.id,
+                session,
+                "deal_cancelled",
+                item_id=item_id,
+                deal_id=d.id,
                 props={
                     "by": "item_withdrawn",
                     "reason": DealCancelReason.OWNER_WITHDREW.value,
@@ -953,7 +964,9 @@ async def cascade_delete_item(
         from_status = item.status.value
         item.status = ItemStatus.WITHDRAWN
         analytics.emit(
-            session, "item_withdrawn", item_id=item_id,
+            session,
+            "item_withdrawn",
+            item_id=item_id,
             props={
                 "from_status": from_status,
                 "cancelled_deals": len(live),
@@ -977,7 +990,10 @@ async def _timeout_request(
         deal.status = DealStatus.CANCELLED
         deal.cancel_reason = DealCancelReason.REQUEST_TIMEOUT
         analytics.emit(  # D-60
-            session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
+            session,
+            "deal_cancelled",
+            item_id=deal.item_id,
+            deal_id=deal.id,
             props={"by": "request_timeout"},
         )
         item = await session.get(Item, deal.item_id)
@@ -1025,7 +1041,10 @@ async def _timeout_agreed(
         deal.cancel_reason = DealCancelReason.AGREED_TIMEOUT
         item.status = ItemStatus.ACTIVE
         analytics.emit(  # D-60
-            session, "deal_cancelled", item_id=deal.item_id, deal_id=deal.id,
+            session,
+            "deal_cancelled",
+            item_id=deal.item_id,
+            deal_id=deal.id,
             props={"by": "agreed_timeout"},
         )
         await rating_service.apply_penalty(
@@ -1063,8 +1082,12 @@ async def _timeout_giver_confirmed(
             # того, ради чего вообще заводился WITHDRAWN.
             return None
         await _settle_to_giver(
-            session, deal, item, item.price_points,
-            mark_receiver_confirmed=True, settled_by=DealSettledBy.AUTO,
+            session,
+            deal,
+            item,
+            item.price_points,
+            mark_receiver_confirmed=True,
+            settled_by=DealSettledBy.AUTO,
         )
         chat_service.add_system_message(session, deal.id, _MSG_T6)
         await session.flush()
@@ -1078,9 +1101,7 @@ async def sweep_request_timeouts(
     async with sm() as session:
         ids = list(
             await session.scalars(
-                select(Deal.id).where(
-                    Deal.status == DealStatus.REQUESTED, Deal.created_at < cutoff
-                )
+                select(Deal.id).where(Deal.status == DealStatus.REQUESTED, Deal.created_at < cutoff)
             )
         )
     return [v for did in ids if (v := await _timeout_request(sm, did, cutoff)) is not None]

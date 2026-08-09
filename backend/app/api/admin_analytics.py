@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter
-from sqlalchemy import CompoundSelect, func, select, text, union_all
+from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, union_all
 
 from app.api.deps import ModeratorUser, SessionDep
 from app.models.analytics_event import AnalyticsEvent
@@ -27,6 +27,7 @@ from app.models.enums import ItemStatus
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
+from app.models.user import User
 from app.schemas.admin_analytics import (
     DayCount,
     EventRow,
@@ -53,35 +54,89 @@ def _lower_type() -> Any:
     return func.lower(AnalyticsEvent.event_type)
 
 
-def _activity() -> CompoundSelect[tuple[int, datetime]]:
-    """Union активности с реальным user_id — сырьё DAU/WAU."""
+# ── D-86: посевная активность отделена от органической ──────────────────────────────────────
+# Владелец публикует с посевных аккаунтов вещи, собранные на выездном расхламлении, и сам же
+# доводит по ним сделки. Считать это вместе с настоящими пользователями — значит мерить самого
+# себя: в первые дни метрика ликвидности показала бы под сотню процентов, а когда пойдут живые
+# вещи, «упала» бы втрое, хотя ничего не сломалось (PM-гейт).
+#
+# Фильтруем по ВЛАДЕЛЬЦУ вещи и сделки, а не по признаку в самом событии. Причина важная:
+# поток `analytics_events` анонимен и `user_id` в нём нет by design (D-60), а мест отправки —
+# полсотни. Проп на каждом из них означал бы, что новое событие однажды забудут пометить, и
+# загрязнение будет необратимым (постфактум чинить нечем). Джойн на владельца через `item_id`/
+# `deal_id` не забывается никогда, потому что не требует ничего помнить.
+#
+# Непокрытый остаток — события без вещи и сделки (sms_*, bot_*, client:*). Для посевного
+# аккаунта они физически невозможны: входа по SMS у него нет, бота нет, приложения нет.
+def _organic_only() -> Any:
+    seed_items = select(Item.id).join(User, User.id == Item.owner_id).where(User.is_seed.is_(True))
+    seed_deals = select(Deal.id).join(User, User.id == Deal.giver_id).where(User.is_seed.is_(True))
+    return and_(
+        or_(AnalyticsEvent.item_id.is_(None), AnalyticsEvent.item_id.notin_(seed_items)),
+        or_(AnalyticsEvent.deal_id.is_(None), AnalyticsEvent.deal_id.notin_(seed_deals)),
+    )
+
+
+def _not_seed_actor(col: Any, include_seed: bool) -> Any:
+    """Условие «действие совершил не посевной аккаунт» для операционных таблиц.
+
+    Отдельно от `_organic_only`, потому что там фильтр идёт через `item_id`/`deal_id` события,
+    а здесь колонка с user_id есть прямо в таблице — лишний подзапрос был бы данью симметрии.
+    """
+    if include_seed:
+        return true()
+    return col.notin_(select(User.id).where(User.is_seed.is_(True)))
+
+
+def _activity(include_seed: bool = False) -> CompoundSelect[tuple[int, datetime]]:
+    """Union активности с реальным user_id — сырьё DAU/WAU.
+
+    Посевные аккаунты по умолчанию исключены: иначе владелец, заливающий партию вещей, сам себе
+    рисует DAU, и «сколько людей сегодня пользовалось» перестаёт значить что-либо.
+    """
+
+    def ok(col: Any) -> Any:
+        return _not_seed_actor(col, include_seed)
+
     return union_all(
-        select(Favorite.user_id.label("uid"), Favorite.created_at.label("at")),
-        select(SwipeLeft.user_id, SwipeLeft.created_at),
-        select(Item.owner_id, Item.created_at),
-        select(ChatMessage.sender_id, ChatMessage.created_at).where(
-            ChatMessage.sender_id.is_not(None)
+        select(Favorite.user_id.label("uid"), Favorite.created_at.label("at")).where(
+            ok(Favorite.user_id)
         ),
-        select(Deal.receiver_id, Deal.created_at),
+        select(SwipeLeft.user_id, SwipeLeft.created_at).where(ok(SwipeLeft.user_id)),
+        select(Item.owner_id, Item.created_at).where(ok(Item.owner_id)),
+        select(ChatMessage.sender_id, ChatMessage.created_at).where(
+            ChatMessage.sender_id.is_not(None), ok(ChatMessage.sender_id)
+        ),
+        select(Deal.receiver_id, Deal.created_at).where(ok(Deal.receiver_id)),
     )
 
 
 async def _event_count(
-    session: SessionDep, event_type: str, since: datetime, *, distinct_col: Any | None = None
+    session: SessionDep,
+    event_type: str,
+    since: datetime,
+    *,
+    distinct_col: Any | None = None,
+    include_seed: bool = False,
 ) -> int:
     agg = func.count(func.distinct(distinct_col)) if distinct_col is not None else func.count()
-    v = await session.scalar(
-        select(agg).where(_lower_type() == event_type, AnalyticsEvent.created_at >= since)
-    )
+    where = [_lower_type() == event_type, AnalyticsEvent.created_at >= since]
+    if not include_seed:
+        where.append(_organic_only())
+    v = await session.scalar(select(agg).where(*where))
     return int(v or 0)
 
 
 @router.get("/summary", response_model=SummaryOut)
-async def summary(_mod: ModeratorUser, session: SessionDep) -> SummaryOut:
+async def summary(
+    _mod: ModeratorUser, session: SessionDep, include_seed: bool = False
+) -> SummaryOut:
+    """`include_seed=false` (по умолчанию) — только органика. Смотреть надо именно её:
+    метрика, в которую входит собственный посев, льстит и потом пугает падением."""
     now = datetime.now(UTC)
     since_7d, since_14d = now - timedelta(days=7), now - timedelta(days=14)
 
-    act = _activity().subquery()
+    act = _activity(include_seed).subquery()
     day = func.date(func.timezone(_TZ, act.c.at))
     dau_rows = (
         await session.execute(
@@ -106,10 +161,14 @@ async def summary(_mod: ModeratorUser, session: SessionDep) -> SummaryOut:
     )
 
     swipes_take = await session.scalar(
-        select(func.count()).select_from(Favorite).where(Favorite.created_at >= since_7d)
+        select(func.count())
+        .select_from(Favorite)
+        .where(Favorite.created_at >= since_7d, _not_seed_actor(Favorite.user_id, include_seed))
     )
     swipes_skip = await session.scalar(
-        select(func.count()).select_from(SwipeLeft).where(SwipeLeft.created_at >= since_7d)
+        select(func.count())
+        .select_from(SwipeLeft)
+        .where(SwipeLeft.created_at >= since_7d, _not_seed_actor(SwipeLeft.user_id, include_seed))
     )
 
     liq = (
@@ -122,7 +181,11 @@ async def summary(_mod: ModeratorUser, session: SessionDep) -> SummaryOut:
                     Item.terminal_at <= Item.activated_at + text("interval '72 hours'"),
                 )
                 .label("done"),
-            ).where(Item.activated_at.is_not(None), Item.activated_at >= since_14d)
+            ).where(
+                Item.activated_at.is_not(None),
+                Item.activated_at >= since_14d,
+                _not_seed_actor(Item.owner_id, include_seed),
+            )
         )
     ).one()
     activated, handed = int(liq[0] or 0), int(liq[1] or 0)
@@ -136,15 +199,29 @@ async def summary(_mod: ModeratorUser, session: SessionDep) -> SummaryOut:
         swipes_7d_take=int(swipes_take or 0),
         swipes_7d_skip=int(swipes_skip or 0),
         deals_7d_requested=await _event_count(
-            session, "deal_requested", since_7d, distinct_col=AnalyticsEvent.deal_id
+            session,
+            "deal_requested",
+            since_7d,
+            distinct_col=AnalyticsEvent.deal_id,
+            include_seed=include_seed,
         ),
         deals_7d_accepted=await _event_count(
-            session, "deal_accepted", since_7d, distinct_col=AnalyticsEvent.deal_id
+            session,
+            "deal_accepted",
+            since_7d,
+            distinct_col=AnalyticsEvent.deal_id,
+            include_seed=include_seed,
         ),
         deals_7d_completed=await _event_count(
-            session, "deal_completed", since_7d, distinct_col=AnalyticsEvent.deal_id
+            session,
+            "deal_completed",
+            since_7d,
+            distinct_col=AnalyticsEvent.deal_id,
+            include_seed=include_seed,
         ),
-        items_7d_uploaded=await _event_count(session, "item_uploaded", since_7d),
+        items_7d_uploaded=await _event_count(
+            session, "item_uploaded", since_7d, include_seed=include_seed
+        ),
         liquidity_14d_activated=activated,
         liquidity_14d_handed_over_72h=handed,
         liquidity_14d_pct=round(handed / activated * 100, 1) if activated else None,
@@ -153,12 +230,18 @@ async def summary(_mod: ModeratorUser, session: SessionDep) -> SummaryOut:
 
 @router.get("/timeseries", response_model=list[TimeseriesRow])
 async def timeseries(
-    _mod: ModeratorUser, session: SessionDep, days: int = 14, event_type: str | None = None
+    _mod: ModeratorUser,
+    session: SessionDep,
+    days: int = 14,
+    event_type: str | None = None,
+    include_seed: bool = False,
 ) -> list[TimeseriesRow]:
     days = min(max(days, 1), 90)
     since = datetime.now(UTC) - timedelta(days=days)
     day = _msk_day(AnalyticsEvent.created_at)
     where = [AnalyticsEvent.created_at >= since]
+    if not include_seed:
+        where.append(_organic_only())
     if event_type:
         where.append(_lower_type() == event_type.lower())
     rows = (
@@ -173,13 +256,15 @@ async def timeseries(
 
 
 @router.get("/funnels", response_model=FunnelsOut)
-async def funnels(_mod: ModeratorUser, session: SessionDep, days: int = 14) -> FunnelsOut:
+async def funnels(
+    _mod: ModeratorUser, session: SessionDep, days: int = 14, include_seed: bool = False
+) -> FunnelsOut:
     days = min(max(days, 1), 90)
     since = datetime.now(UTC) - timedelta(days=days)
     iid, did = AnalyticsEvent.item_id, AnalyticsEvent.deal_id
 
     async def cnt(t: str, dc: Any | None = None) -> int:
-        return await _event_count(session, t, since, distinct_col=dc)
+        return await _event_count(session, t, since, distinct_col=dc, include_seed=include_seed)
 
     # Знаменатель модерации — только item_uploaded (create); resubmit-попытки отдельным событием
     # (BA-gate: иначе числитель item_moderated:* > знаменателя и воронка врёт). DISTINCT item_id

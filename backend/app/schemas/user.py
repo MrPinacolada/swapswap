@@ -46,6 +46,11 @@ class PublicProfileRead(BaseModel):
     name: str | None
     avatar_url: str | None  # presigned in the endpoint; null when deleted / no photo
     rating: float
+    # D-86: сервисный профиль платформы — вещи, собранные на выездном расхламлении. Флаг
+    # ПУБЛИЧНЫЙ намеренно: человек должен видеть, с кем имеет дело, до того как договорится о
+    # встрече. Скрытую подмену личности завернули legal-гейт (ст. 152.1 ГК, impersonation в
+    # правилах App Store) и PM-гейт.
+    is_seed: bool = False
     deal_count: int  # COMPLETED deals — same source as CounterpartyProfile
     is_deleted: bool
     items_count: int  # ACTIVE items → drives the profile's empty/non-empty state

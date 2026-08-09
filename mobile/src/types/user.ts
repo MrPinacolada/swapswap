@@ -34,6 +34,8 @@ export interface PublicProfile {
   avatar_url: string | null;
   rating: number;
   deal_count: number;
+  /** D-86: сервисный профиль платформы (вещи с выездного расхламления). */
+  is_seed: boolean;
   is_deleted: boolean;
   items_count: number;
 }

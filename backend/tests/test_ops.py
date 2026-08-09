@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
+from app.core.redis import WORKER_BEAT_KEY, WORKER_BEAT_TTL_SEC
 from app.core.security import create_access_token
 from app.models.user import User
 from app.services import ops_service
@@ -69,7 +70,11 @@ async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> N
         "tryon",
         "tg_bot",
         "payments",
+        "worker",
     }
+    # Вне прода молчащий воркер — норма (локально его обычно нет), иначе красный чек приучал бы
+    # игнорировать ровно тот сигнал, ради которого он и заведён.
+    assert body["checks"]["worker"] == "skip"
     # conftest держит провайдеров выключенными → AI-пробы неприменимы и НЕ роняют монитор.
     assert body["checks"]["neuro"] == "skip" and body["checks"]["tryon"] == "skip"
     # Касса выключена по умолчанию → чек зависших платежей неприменим (аудит 2.2).
@@ -591,22 +596,13 @@ async def test_worker_billing_off_turns_monitor_red(
     """Приём денег включён, страховка выключена — это 503, даже пока ничего не зависло."""
     r = _flap_client()
     try:
-        await r.set(ops_service._WORKER_BILLING_KEY, "off")
+        await r.set(WORKER_BEAT_KEY, "off")
         resp = await api.get("/health/deep")
         assert resp.status_code == 503
         assert resp.json()["checks"]["payments"] == "no_reconcile"
+        assert resp.json()["checks"]["worker"] == "ok"  # пульс есть, дело в конфиге
     finally:
         await r.aclose()
-
-
-@pytest.mark.asyncio
-async def test_silent_worker_turns_monitor_red(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None
-) -> None:
-    """Отпечатка нет вовсе — воркер мёртв. С ним мертвы и сверка, и модерация."""
-    resp = await api.get("/health/deep")
-    assert resp.status_code == 503
-    assert resp.json()["checks"]["payments"] == "no_worker"
 
 
 @pytest.mark.asyncio
@@ -616,7 +612,7 @@ async def test_worker_billing_on_is_green(
     """Конфиги сошлись, зависших нет — монитор молчит."""
     r = _flap_client()
     try:
-        await r.set(ops_service._WORKER_BILLING_KEY, "on")
+        await r.set(WORKER_BEAT_KEY, "on")
         resp = await api.get("/health/deep")
         assert resp.status_code == 200, resp.text
         assert resp.json()["checks"]["payments"] == "ok"
@@ -624,15 +620,55 @@ async def test_worker_billing_on_is_green(
         await r.aclose()
 
 
-@pytest.mark.asyncio
-async def test_worker_marks_its_own_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Крон обязан отметиться ДО раннего выхода — иначе выключенный воркер неотличим от
-    мёртвого, а именно выключенный нас и подвёл."""
-    from app.workers import billing_reconcile
+# ── Пульс воркера ───────────────────────────────────────────────────────────────────────────
+# 09.08 воркер два часа крутился в краш-петле (прод-гард требовал переменную, которой ему не
+# выдали) — 121 перезапуск, стоят модерация, ранжирование ленты и таймауты сделок. Монитор был
+# зелёным: у фонового слоя не было ни одного чека, а снаружи API отвечает.
 
-    assert await billing_reconcile.reconcile_payments({}) == 0  # касса в тестах выключена
+
+@pytest.mark.asyncio
+async def test_dead_worker_turns_monitor_red_in_prod(
+    api: httpx.AsyncClient,
+    http_probes_ok: None,
+    ai_probes: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Молчащий воркер в проде — авария сама по себе, независимо от кассы (она тут выключена)."""
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    resp = await api.get("/health/deep")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["checks"]["worker"] == "fail"
+    assert body["checks"]["payments"] == "skip"  # касса off → сверке нечего сверять
+
+
+@pytest.mark.asyncio
+async def test_live_worker_is_green_in_prod(
+    api: httpx.AsyncClient,
+    http_probes_ok: None,
+    ai_probes: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "environment", "production")
     r = _flap_client()
     try:
-        assert await r.get(ops_service._WORKER_BILLING_KEY) == "off"
+        await r.set(WORKER_BEAT_KEY, "off")  # значение неважно, важен сам факт пульса
+        resp = await api.get("/health/deep")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["checks"]["worker"] == "ok"
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_cron_writes_beat() -> None:
+    """Пульс ставится БЕЗУСЛОВНО: у крона нет ранних выходов, иначе он однажды соврёт молча."""
+    from app.workers.heartbeat import worker_heartbeat
+
+    assert await worker_heartbeat({}) == "off"  # касса в тестах выключена
+    r = _flap_client()
+    try:
+        assert await r.get(WORKER_BEAT_KEY) == "off"
+        assert 0 < await r.ttl(WORKER_BEAT_KEY) <= WORKER_BEAT_TTL_SEC
     finally:
         await r.aclose()

@@ -13,6 +13,7 @@ import {
   reportUser,
 } from '../../api/users';
 import { FeedCard } from '../../components/feed/FeedCard';
+import { ServiceBadge } from '../../components/ui/ServiceBadge';
 import { ItemPreviewSheet } from '../../components/items/ItemPreviewSheet';
 import type { ItemPreviewHandle } from '../../components/items/ItemPreviewSheet';
 import { ReportUserSheet } from '../../components/profile/ReportUserSheet';
@@ -121,7 +122,14 @@ export function PublicProfileScreen() {
       <Text style={styles.name} numberOfLines={1}>
         {name}
       </Text>
-      {profile && !deleted ? (
+      {/* D-86: пометка ЗАМЕЩАЕТ строку доверия, а не встаёт рядом. Иначе под именем оказывались
+          два meta-блока сразу — «Сервисный профиль SWAP» и «Новый участник», — и человеку
+          предлагалось примирить две несовместимые модели того, с кем он имеет дело (ux-гейт).
+          Рейтинг и счётчик сделок у профиля платформы не показываем: копирайт «Будь первой, кто
+          оставит хорошее впечатление» написан голосом живого новичка и здесь просто нелеп. */}
+      {profile?.is_seed ? (
+        <ServiceBadge />
+      ) : profile && !deleted ? (
         <Text style={styles.trust}>{trustLine(profile.rating, profile.deal_count)}</Text>
       ) : null}
       {!deleted && (items?.length ?? 0) > 0 ? <Text style={styles.section}>Отдаёт сейчас</Text> : null}

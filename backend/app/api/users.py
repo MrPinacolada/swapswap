@@ -126,9 +126,9 @@ async def public_profile(
     deleted = target.deleted_at is not None
     deal_count = await rating_service.count_completed_deals(session, user_id=user_id)
     items_count = await session.scalar(
-        select(func.count()).select_from(Item).where(
-            Item.owner_id == user_id, Item.status == ItemStatus.ACTIVE
-        )
+        select(func.count())
+        .select_from(Item)
+        .where(Item.owner_id == user_id, Item.status == ItemStatus.ACTIVE)
     )
     return PublicProfileRead(
         id=target.id,
@@ -137,6 +137,7 @@ async def public_profile(
         avatar_url=(None if deleted or not target.avatar_url else storage.url(target.avatar_url)),
         rating=target.rating,
         deal_count=deal_count,
+        is_seed=target.is_seed,  # D-86: пометка «сервисный профиль»
         is_deleted=deleted,
         items_count=int(items_count or 0),
     )
@@ -204,9 +205,7 @@ async def my_blocked(
     Feeds the settings screen «Заблокированные»; avatar presigned here."""
     rows = await user_block_service.list_blocked(session, blocker_id=user.id)
     return [
-        BlockedUserRead(
-            id=uid, name=name, avatar_url=storage.url(avatar) if avatar else None
-        )
+        BlockedUserRead(id=uid, name=name, avatar_url=storage.url(avatar) if avatar else None)
         for uid, name, avatar in rows
     ]
 
@@ -369,9 +368,7 @@ async def upload_avatar(
 
 
 @router.delete("/users/me/avatar", response_model=UserRead)
-async def delete_avatar(
-    user: CurrentUser, session: SessionDep, storage: StorageDep
-) -> UserRead:
+async def delete_avatar(user: CurrentUser, session: SessionDep, storage: StorageDep) -> UserRead:
     """Remove the profile photo (B-04) → back to the initials fallback."""
     old = user.avatar_url
     user.avatar_url = None

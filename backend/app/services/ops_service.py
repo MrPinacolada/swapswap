@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.core.egress import foreign_client
 from app.core.errors import AppError
+from app.core.redis import WORKER_BEAT_KEY as _WORKER_BEAT_KEY
 from app.services import billing_service, tg_bot_service
 from app.services.moderation import CANARY_MODEL, anthropic_base
 
@@ -74,10 +75,7 @@ _FLAP_GRACE_SEC = 900
 _FLAP_KEY = "ops:flap:{check}"
 _FLAP_TTL_SEC = 86_400
 
-# Отпечаток воркера: как У НЕГО настроена касса. Пишет крон сверки (workers/billing_reconcile)
-# перед ранним выходом, раз в 5 минут; TTL 30 минут = шесть пропусков подряд. Нужен потому, что
-# API не видит env воркера, а именно там живёт единственная страховка от потерянного вебхука.
-_WORKER_BILLING_KEY = "ops:worker:billing"
+# Пульс воркера — имя ключа и TTL живут в core/redis.py, потому что пишет их другой процесс.
 
 # Имя сервиса для фильтра: под Coolify имена контейнеров произвольные (coolify.name), поэтому
 # вместо fixed-allowlist — строгая валидация символов (инъекция в LogQL невозможна: ввод идёт
@@ -365,8 +363,8 @@ async def _payments_ok(redis: Redis, sm: async_sessionmaker[AsyncSession], s: Se
     РАЗДЕЛЬНО (в Coolify это разные ресурсы), и 02–09.08 они разъехались: во всех десяти
     рестартах недели API поднимался с `billing=on`, а воркер — с `billing=off`. Снаружи это
     невидимо и безвредно ровно до первого потерянного вебхука: приём денег живой, а
-    единственная страховка от «списали и не начислили» молча выключена. Отпечаток воркера —
-    `_WORKER_BILLING_KEY`, его пишет крон сверки перед своим ранним выходом.
+    единственная страховка от «списали и не начислили» молча выключена. Значение пульса воркера
+    (`workers/heartbeat`) как раз и несёт его собственное состояние кассы.
     """
     if not (s.billing_enabled and s.yookassa_shop_id):
         return "skip"  # касса выключена — платежей быть не может
@@ -379,21 +377,39 @@ async def _payments_ok(redis: Redis, sm: async_sessionmaker[AsyncSession], s: Se
         # стоять именно это, а не «сверка настроена не так».
         _log.warning("health: зависших платежей (PENDING >30 мин): %s", stuck)
         return f"stuck:{stuck}"
-    try:
-        beat = await redis.get(_WORKER_BILLING_KEY)
-    except Exception:  # noqa: BLE001 — Valkey проверяется своим чеком
-        return "ok"
-    if isinstance(beat, bytes):
-        beat = beat.decode()
-    if beat is None:
-        # Крон ходит раз в 5 минут, ключ живёт 30 — тишина означает мёртвый воркер, а с ним
-        # мертвы и модерация, и все прочие кроны.
-        _log.warning("health: воркер не отмечался — сверка платежей не идёт")
-        return "no_worker"
-    if beat != "on":
+    if await _worker_beat(redis) == "off":
         _log.warning("health: касса включена в API, но у воркера billing=off — сверки нет")
         return "no_reconcile"
+    # Пульса нет вовсе — про это отдельный чек `worker`, дублировать красный незачем.
     return "ok"
+
+
+async def _worker_beat(redis: Redis) -> str | None:
+    """Последнее значение пульса воркера или None, если он молчит."""
+    try:
+        beat = await redis.get(_WORKER_BEAT_KEY)
+    except Exception:  # noqa: BLE001 — Valkey краснит свой чек
+        return None
+    return beat.decode() if isinstance(beat, bytes) else beat
+
+
+async def _worker_ok(redis: Redis, s: Settings) -> str:
+    """Жив ли ARQ-воркер. Единственный чек фонового слоя — и появился он дорого.
+
+    09.08 воркер два часа крутился в краш-петле (прод-гард требовал переменную, которой ему не
+    выдали): 121 перезапуск, стоят модерация, ранжирование ленты, таймауты сделок и истечение
+    заявок. Монитор при этом был зелёным — снаружи API отвечает, а на фоновый слой не смотрел
+    никто. Вещи просто копились в PENDING, и узнать об этом можно было только по жалобе.
+
+    Вне прода молчание — норма: локально и в тестах воркера обычно нет вовсе, и красный чек там
+    был бы шумом, который приучит игнорировать этот же чек в проде.
+    """
+    if await _worker_beat(redis) is not None:
+        return "ok"
+    if s.environment != "production":
+        return "skip"
+    _log.warning("health: воркер не отмечался — фоновые задачи не идут")
+    return "fail"
 
 
 async def deep_health(
@@ -413,13 +429,14 @@ async def deep_health(
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("health cache read failed", exc_info=True)
 
-    db_r, vk_r, land_r, adm_r, tg_r, pay_r = await asyncio.gather(
+    db_r, vk_r, land_r, adm_r, tg_r, pay_r, wrk_r = await asyncio.gather(
         _db_ok(sm),
         _valkey_ok(redis),
         _http_ok(s.health_landing_url),
         _http_ok(s.health_admin_url),
         _tg_bot_ok(s),
         _payments_ok(redis, sm, s),
+        _worker_ok(redis, s),
     )
     checks = {
         "db": "ok" if db_r else "fail",
@@ -428,6 +445,7 @@ async def deep_health(
         "admin": "ok" if adm_r else "fail",
         "tg_bot": tg_r,
         "payments": pay_r,
+        "worker": wrk_r,
     }
     try:
         await redis.set(_CACHE_KEY, json.dumps({"checks": checks}), ex=_CACHE_TTL_SEC)

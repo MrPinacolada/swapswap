@@ -52,6 +52,7 @@ class FavoriteItemView:
     owner_name: str | None
     owner_avatar_key: str | None
     owner_public_hidden: bool
+    owner_is_seed: bool  # D-86: сервисный профиль платформы
 
 
 async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> int | None:
@@ -134,6 +135,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 User.name,
                 User.avatar_url,
                 User.public_hidden,
+                User.is_seed,
             )
             .join(Favorite, Favorite.item_id == Item.id)
             .join(Category, Category.id == Item.category_id)
@@ -143,7 +145,9 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
         )
     ).all()
     views: list[FavoriteItemView] = []
-    for item, category_name, group_key, owner_name, owner_avatar_key, owner_hidden in rows:
+    for row in rows:
+        item, category_name, group_key = row[0], row[1], row[2]
+        owner_name, owner_avatar_key, owner_hidden, owner_seed = row[3], row[4], row[5], row[6]
         if item.id in my_live:
             state = "mine"
         elif item.status == ItemStatus.ACTIVE:
@@ -179,6 +183,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 owner_name=owner_name,
                 owner_avatar_key=owner_avatar_key,
                 owner_public_hidden=owner_hidden,
+                owner_is_seed=owner_seed,
             )
         )
     return views

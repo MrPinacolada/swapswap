@@ -167,6 +167,11 @@ FROM items i
 JOIN users u ON u.id = i.owner_id
 WHERE i.activated_at IS NOT NULL
   AND i.activated_at >= now() - interval '14 days'
+  -- D-86: посев не входит в метрику №1. Вещи, собранные владельцем на выездном расхламлении,
+  -- он же и раздаёт, поэтому вместе с органикой они мерили бы его самого: в первые дни
+  -- ликвидность была бы под сотню процентов, а с приходом живых вещей «упала» бы втрое —
+  -- при том что ничего не сломалось. Смотреть надо органику (PM-гейт).
+  AND u.is_seed = false
 GROUP BY u.city, cohort_day
 ORDER BY cohort_day DESC, liquidity_pct DESC NULLS LAST;
 """

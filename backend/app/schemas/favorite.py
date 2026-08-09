@@ -35,3 +35,5 @@ class FavoriteItemRead(BaseModel):
     owner_id: int | None = None
     owner_name: str | None = None
     owner_avatar_url: str | None = None
+    # D-86: сервисный профиль платформы — та же пометка, что на карточке ленты.
+    owner_is_seed: bool = False

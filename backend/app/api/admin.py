@@ -12,13 +12,25 @@ from typing import Annotated, Any
 
 import jwt
 from fastapi import APIRouter, Header, Query, Request, Response
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deals import build_chat_message_read
-from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep, StorageDep, admin_revoked_key
+from app.api.deps import (
+    ModeratorUser,
+    RedisDep,
+    SessionmakerDep,
+    StorageDep,
+    admin_revoked_key,
+    seed_token_key,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
-from app.core.security import create_admin_access_token, decode_access_payload
+from app.core.security import (
+    create_admin_access_token,
+    create_seed_access_token,
+    decode_access_payload,
+)
 from app.models.enums import (
     CreditWallet,
     DealStatus,
@@ -54,13 +66,16 @@ from app.schemas.pickup import (
     AdminPickupRequestItem,
     PickupStatusIn,
 )
+from app.schemas.seed import SeedAccountCreate, SeedAccountItem, SeedTokenOut
 from app.services import (
+    account_service,
     admin_service,
     billing_service,
     deal_service,
     feedback_service,
     moderation_service,
     pickup_service,
+    seed_service,
     user_block_service,
 )
 from app.services.admin_service import AdminDealRow
@@ -120,7 +135,7 @@ async def resolve_deal(
 async def resolve_post_dispute(
     deal_id: int, outcome: PostDisputeOutcome, _mod: ModeratorUser, sm: SessionmakerDep
 ) -> DealRead:
-    """D-59: вердикт по пост-спору авто-закрытой сделки. `rejected` → только штамп; 
+    """D-59: вердикт по пост-спору авто-закрытой сделки. `rejected` → только штамп;
     `fraud_confirmed` → DEBIT обманщику (пол на нуле) + RELEASE получателю + D-22 штраф/бан.
     Сделка остаётся COMPLETED, Item — HANDED_OVER. Идемпотентен."""
     view = await deal_service.admin_resolve_post_dispute(sm, deal_id=deal_id, outcome=outcome)
@@ -386,7 +401,10 @@ async def get_deal(
         # индивидуальные учётки, иначе персонификация доступа фиктивна.
         _log.info(
             "admin: deal %s transcript read by moderator %s (photos=%d, trigger=%s)",
-            deal_id, mod.id, photos, trigger or "none",
+            deal_id,
+            mod.id,
+            photos,
+            trigger or "none",
         )
     base = _deal_item(row, storage)
     return AdminDealDetail(
@@ -414,7 +432,9 @@ async def remove_chat_photo(
     )
     _log.info(
         "admin: chat photo removed by moderator %s (message=%s, had_object=%s)",
-        mod.id, message_id, key is not None,
+        mod.id,
+        message_id,
+        key is not None,
     )
     return Response(status_code=204)
 
@@ -436,9 +456,7 @@ async def list_user_reports(
     name + presigned avatar for triage."""
     limit = min(max(limit, 1), 50)
     offset = max(page - 1, 0) * limit
-    rows = await user_block_service.list_reports(
-        sm, resolved=resolved, limit=limit, offset=offset
-    )
+    rows = await user_block_service.list_reports(sm, resolved=resolved, limit=limit, offset=offset)
     return [
         AdminUserReportItem(
             id=r.id,
@@ -614,7 +632,10 @@ async def adjust_credits(
     # начислили бы дважды. Кто сделал коррекцию — видно в логе billing_service.
     _log.info(
         "admin: коррекция баланса mod=%s user=%s %+d ticket=%s",
-        mod.id, body.user_id, body.amount, body.ticket,
+        mod.id,
+        body.user_id,
+        body.amount,
+        body.ticket,
     )
     balance = await billing_service.admin_adjust(
         sm,
@@ -625,3 +646,154 @@ async def adjust_credits(
         wallet=wallet,
     )
     return AdminAdjustOut(user_id=body.user_id, wallet=body.wallet, balance=balance)
+
+
+# ---- D-86: посевные («сервисные») аккаунты -------------------------------------------------
+# Владелец собирает вещи на выездном расхламлении и публикует их все с одного аккаунта; в ленте
+# это выглядит так, будто отдаёт один человек. Посевные дают разнообразие, оставаясь честными:
+# флаг `is_seed` ВИДЕН пользователю — приложение рисует пометку «сервисный профиль».
+#
+# Здесь ТОЛЬКО то, чего нельзя сделать пользовательской ручкой. Имя, био, аватар и точка на
+# карте правятся обычными `/users/me*` через seed-токен: там живут склонение падежей, валидация
+# города и конвейер картинок с EXIF-strip, и второй копии у них быть не должно.
+
+
+def _seed_item(
+    user: User, storage: StorageProvider, counts: tuple[int, int, int, int]
+) -> SeedAccountItem:
+    return SeedAccountItem(
+        id=user.id,
+        # Слаг ТОЛЬКО из служебного телефона. Если аккаунт помечен посевным в обход формы
+        # (миграция, ручной UPDATE), в `phone` лежит настоящий номер — и подстановка его
+        # сюда вывела бы телефон человека в список CRM. Пусто честнее.
+        slug=(
+            user.phone.removeprefix(seed_service.SEED_PHONE_PREFIX)
+            if seed_service.is_seed_phone(user.phone)
+            else ""
+        ),
+        name=user.name,
+        bio=user.bio,
+        avatar_url=storage.url(user.avatar_url) if user.avatar_url else None,
+        city=user.city,
+        district=user.district,
+        lat=user.lat,
+        lon=user.lon,
+        rating=user.rating,
+        disabled_at=user.seed_disabled_at,
+        created_at=user.created_at,
+        items_active=counts[0],
+        items_total=counts[1],
+        deals_live=counts[2],
+        deals_done=counts[3],
+    )
+
+
+@router.get("/seed-accounts", response_model=list[SeedAccountItem])
+async def list_seed_accounts(
+    _mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+) -> list[SeedAccountItem]:
+    async with sm() as session:
+        rows = await seed_service.list_all(session)
+    return [_seed_item(u, storage, (a, t, live, done)) for u, a, t, live, done in rows]
+
+
+@router.post("/seed-accounts", response_model=SeedAccountItem, status_code=201)
+async def create_seed_account(
+    body: SeedAccountCreate, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+) -> SeedAccountItem:
+    """Завести посевной аккаунт. Дальше профиль и аватар — через seed-токен обычными ручками."""
+    async with sm() as session, session.begin():
+        user = await seed_service.create(
+            session, _settings, slug=body.slug, name=body.name, city=body.city, bio=body.bio
+        )
+        created = _seed_item(user, storage, (0, 0, 0, 0))
+    _log.info(
+        "admin: заведён посевной аккаунт mod=%s seed=%s slug=%s", mod.id, created.id, body.slug
+    )
+    return created
+
+
+@router.post("/seed-accounts/{seed_id}/pause", response_model=SeedAccountItem)
+async def pause_seed_account(
+    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+) -> SeedAccountItem:
+    """Пауза: новые токены не выдаются и публиковать нельзя. Уже опубликованные вещи и живые
+    сделки НЕ трогаются — иначе оборвались бы договорённости с реальными людьми."""
+    return await _set_seed_disabled(seed_id, mod, sm, storage, disabled=True)
+
+
+@router.post("/seed-accounts/{seed_id}/resume", response_model=SeedAccountItem)
+async def resume_seed_account(
+    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+) -> SeedAccountItem:
+    return await _set_seed_disabled(seed_id, mod, sm, storage, disabled=False)
+
+
+async def _set_seed_disabled(
+    seed_id: int,
+    mod: User,
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    *,
+    disabled: bool,
+) -> SeedAccountItem:
+    async with sm() as session, session.begin():
+        user = await seed_service.set_disabled(session, seed_id, disabled=disabled)
+        counts = next(
+            (
+                (a, t, live, done)
+                for u, a, t, live, done in await seed_service.list_all(session)
+                if u.id == seed_id
+            ),
+            (0, 0, 0, 0),
+        )
+        item = _seed_item(user, storage, counts)
+    _log.info(
+        "admin: посевной аккаунт %s mod=%s seed=%s",
+        "на паузе" if disabled else "снят с паузы",
+        mod.id,
+        seed_id,
+    )
+    return item
+
+
+@router.delete("/seed-accounts/{seed_id}", status_code=204, response_class=Response)
+async def delete_seed_account(
+    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+) -> Response:
+    """Полное сворачивание. Переиспользует общий `delete_account`: он же отдаёт 409 при живой
+    сделке и форсит открытые вещи в REJECTED — для удаления это верно, для паузы нет."""
+    async with sm() as session:
+        await seed_service.get_seed(session, seed_id)  # 404, если это не посевной аккаунт
+    await account_service.delete_account(sm, user_id=seed_id, storage=storage)
+    _log.info("admin: удалён посевной аккаунт mod=%s seed=%s", mod.id, seed_id)
+    return Response(status_code=204)
+
+
+@router.post("/seed-accounts/{seed_id}/token", response_model=SeedTokenOut)
+async def issue_seed_token(
+    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, redis: RedisDep
+) -> SeedTokenOut:
+    """Выдать доступ к посевному аккаунту. Дальше CRM ходит ОБЫЧНЫМИ ручками приложения.
+
+    Именно поэтому здесь нет ни одной копии пользовательской логики: публикация вещи, чат и
+    правка профиля идут ровно тем же путём, что с телефона, — со всеми проверками, квотами,
+    нейромодерацией и конвейером картинок. Дубликат этого кода однажды разъехался бы с
+    оригиналом, и расхождение вылезло бы уже на живых пользователях.
+
+    Ограничения (BA-гейт): только `is_seed`, только не на паузе, только access без refresh,
+    и РОВНО ОДИН живой токен на аккаунт — новая выдача мгновенно убивает предыдущий. Иначе
+    «короткий срок жизни» обесценивается тихим перевыпуском в фоне, а копии доступа копятся.
+    """
+    async with sm() as session:
+        user = await seed_service.get_seed(session, seed_id)
+        if user.seed_disabled_at is not None:
+            raise AppError("seed_paused", "Аккаунт на паузе — снимите паузу.", 409)
+        token = create_seed_access_token(
+            user.id, token_version=user.token_version, moderator_id=mod.id
+        )
+    ttl = _settings.seed_token_ttl_min * 60
+    await redis.set(seed_token_key(user.id), decode_access_payload(token)["jti"], ex=ttl)
+    # Токен в лог не пишем никогда — только факт выдачи и кому.
+    _log.info("admin: выдан доступ к посевному аккаунту mod=%s seed=%s", mod.id, seed_id)
+    return SeedTokenOut(access_token=token, expires_in=ttl)

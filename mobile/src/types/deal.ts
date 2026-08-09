@@ -98,5 +98,8 @@ export interface CounterpartyProfile {
   avatar_url: string | null;
   rating: number;
   deal_count: number;
+  /** D-86: сервисный профиль. Здесь важнее всего — карточка открывается прямо перед личной
+   * встречей, и не знать, что приедет представитель сервиса, человек не должен. */
+  is_seed: boolean;
   is_deleted: boolean;
 }

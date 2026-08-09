@@ -20,6 +20,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
+import { ServiceBadge } from '../ui/ServiceBadge';
 import { runTryOn } from '../../api/tryon';
 import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import { pointsLabel } from '../../lib/format';
@@ -327,7 +328,11 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                     <Text style={styles.ownerName} numberOfLines={1}>
                       {item.owner_name ?? 'Профиль'}
                     </Text>
-                    <Text style={styles.ownerSub}>Профиль отдающего</Text>
+                    {item.owner_is_seed ? (
+                      <ServiceBadge compact />
+                    ) : (
+                      <Text style={styles.ownerSub}>Профиль отдающего</Text>
+                    )}
                   </View>
                   <Ionicons name="chevron-forward" size={20} color={color.muted} />
                 </Pressable>

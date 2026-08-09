@@ -105,6 +105,9 @@ class CounterpartyProfile(BaseModel):
     name_dative: str | None = None
     name_genitive: str | None = None
     name_instrumental: str | None = None
+    # D-86: сервисный профиль. Здесь это важнее всего: карточка контрагента показывается ровно
+    # перед личной встречей, и не знать, что приедет представитель сервиса, человек не должен.
+    is_seed: bool = False
     avatar_url: str | None  # presigned in the endpoint
     rating: float
     deal_count: int

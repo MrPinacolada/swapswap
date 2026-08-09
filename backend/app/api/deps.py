@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -40,6 +41,77 @@ def admin_revoked_key(jti: str) -> str:
     return f"admin:revoked:{jti}"
 
 
+def seed_token_key(user_id: int) -> str:
+    """D-86: jti ЕДИНСТВЕННОГО живого доступа к посевному аккаунту.
+
+    Не денайлист, а наоборот — «кто сейчас действующий». Новая выдача перезаписывает ключ, и
+    предыдущий токен умирает в ту же секунду. Денайлист копил бы отозванные jti и позволял
+    держать пять параллельных доступов к одному аккаунту; здесь их всегда ровно один.
+    """
+    return f"seed:tok:{user_id}"
+
+
+# Куда посевному токену нельзя. Он выпущен для одного: публиковать вещи, вести сделки и чаты,
+# править собственный профиль — то есть делать ровно то, что делает человек в приложении.
+#
+# Всё остальное — это либо распоряжение аккаунтом как объектом (удалить себя, переписать
+# согласия), либо чужая зона (админка, касса, вход). Разрешать их значит превращать
+# «доступ к посевному профилю» в универсальный ключ, а он лежит в localStorage админки.
+_SEED_FORBIDDEN_PREFIXES = ("/admin", "/auth", "/billing")
+_SEED_FORBIDDEN_PATHS = (
+    "/users/me/consent",
+    "/users/me/tryon-consent",
+    "/users/me/trans-border-consent",
+    "/users/me/telegram-consent",
+    "/users/me/telegram-link-token",
+    "/users/me/telegram-link",
+)
+
+
+def _seed_path_allowed(method: str, path: str) -> bool:
+    if path.startswith(_SEED_FORBIDDEN_PREFIXES) or path in _SEED_FORBIDDEN_PATHS:
+        return False
+    # Самоудаление посевного аккаунта идёт только из CRM (`DELETE /admin/seed-accounts/{id}`),
+    # где есть проверка на живые сделки и атрибуция модератора.
+    return not (method == "DELETE" and path == "/users/me")
+
+
+async def _enforce_seed_token(
+    request: Request, redis: Redis, user: User, payload: dict[str, object]
+) -> None:
+    """Проверки, применимые ТОЛЬКО к доступу, выданному из CRM на посевной аккаунт.
+
+    Живут здесь, а не в отдельной зависимости и не в middleware, по одной причине: через
+    `get_current_user` проходит каждый аутентифицированный запрос, и «новый роут забыл повесить
+    проверку» тут невозможно по построению.
+    """
+    moderator_id = payload.get("seed")
+    jti = payload.get("jti")
+
+    # Аккаунт мог перестать быть посевным (или им и не был, если токен подделан по форме).
+    if not user.is_seed:
+        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
+    if user.seed_disabled_at is not None:
+        raise AppError("seed_paused", "Посевной аккаунт на паузе.", 403)
+    if not isinstance(jti, str) or await redis.get(seed_token_key(user.id)) != jti:
+        # Токен вытеснен более поздней выдачей — либо это старая вкладка CRM, либо утёкшая копия.
+        raise AppError("unauthorized", "Доступ к аккаунту перевыдан. Обнови страницу.", 401)
+    if not _seed_path_allowed(request.method, request.url.path):
+        raise AppError("forbidden", "Это действие недоступно из админки.", 403)
+
+    # Аудит. Токен в лог не попадает никогда — только кто, от чьего имени и куда. Без этой
+    # строки действие посевного аккаунта неотличимо от действия живого человека, а объясняться
+    # придётся именно по конкретному сообщению в чате или по конкретной вещи.
+    if request.method != "GET":
+        logging.getLogger("swap.seed").info(
+            "seed action mod=%s seed=%s %s %s",
+            moderator_id,
+            user.id,
+            request.method,
+            request.url.path,
+        )
+
+
 def _bearer_jti(authorization: str | None) -> str | None:
     """Best-effort jti from a bearer access token (None if absent/invalid — the token was already
     validated by get_current_user, so this only reads the claim)."""
@@ -63,15 +135,27 @@ def bearer_token(authorization: Annotated[str | None, Header()] = None) -> str |
 BearerToken = Annotated[str | None, Depends(bearer_token)]
 
 
+def get_redis() -> Redis:
+    """Valkey client (rate-limit, ephemeral). Overridable in tests with a per-test client.
+
+    Объявлен ДО `get_current_user`: `Depends(get_redis)` резолвится в момент определения
+    функции, а не вызова, поэтому порядок в файле здесь значимый.
+    """
+    return _redis
+
+
 async def get_current_user(
+    request: Request,
     authorization: Annotated[str | None, Header()] = None,
     session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
 ) -> User:
     """Resolve the bearer access token to a User. 401 on any problem."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise AppError("unauthorized", "Нужна авторизация.", 401)
     token = authorization[7:].strip()
     try:
+        payload = decode_access_payload(token)
         user_id, tv = decode_access_claims(token)
     except jwt.InvalidTokenError as exc:
         raise AppError("unauthorized", "Сессия истекла, войди заново.", 401) from exc
@@ -85,6 +169,9 @@ async def get_current_user(
     # tokens (revoked via the M10 jti denylist) and legacy tokens → the check is skipped for them.
     if tv is not None and tv != user.token_version:
         raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
+    # D-86: доступ, выданный модератором на посевной аккаунт, живёт по своим правилам.
+    if payload.get("seed") is not None:
+        await _enforce_seed_token(request, redis, user, payload)
     return user
 
 
@@ -94,11 +181,6 @@ async def get_active_user(user: User = Depends(get_current_user)) -> User:
     if user.banned_until is not None and user.banned_until > datetime.now(UTC):
         raise AppError("account_banned", "Аккаунт временно ограничен из-за нарушения.", 403)
     return user
-
-
-def get_redis() -> Redis:
-    """Valkey client (rate-limit, ephemeral). Overridable in tests with a per-test client."""
-    return _redis
 
 
 async def get_moderator(

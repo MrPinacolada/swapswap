@@ -89,6 +89,9 @@ class FeedItemRead(BaseModel):
     owner_id: int | None = None
     owner_name: str | None = None
     owner_avatar_url: str | None = None
+    # D-86: пилюля владелицы получает пометку «сервисный профиль» — первое место, где человек
+    # видит, кто отдаёт вещь.
+    owner_is_seed: bool = False
 
 
 class MissedItemRead(FeedItemRead):

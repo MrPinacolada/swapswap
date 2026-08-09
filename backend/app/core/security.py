@@ -26,6 +26,7 @@ def _create_token(
     *,
     jti: str | None = None,
     token_version: int | None = None,
+    seed_by: int | None = None,
 ) -> str:
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
@@ -38,6 +39,8 @@ def _create_token(
         payload["jti"] = jti  # QS-M10: id for server-side revocation (admin logout)
     if token_version is not None:
         payload["tv"] = token_version  # QS-L1: a token_version bump revokes outstanding access
+    if seed_by is not None:
+        payload["seed"] = seed_by  # D-86: id модератора, выпустившего доступ к посевному аккаунту
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -60,6 +63,31 @@ def create_admin_access_token(user_id: int) -> str:
     POST /admin/logout can revoke it server-side before the 12h TTL lapses."""
     return _create_token(
         user_id, "access", timedelta(minutes=settings.admin_session_ttl_min), jti=uuid.uuid4().hex
+    )
+
+
+def create_seed_access_token(user_id: int, *, token_version: int, moderator_id: int) -> str:
+    """D-86: доступ к посевному («сервисному») аккаунту, выданный модератором из CRM.
+
+    Обычный `access`-токен по типу и форме — иначе пришлось бы учить все пользовательские ручки
+    новому типу, а смысл фичи ровно в том, чтобы посевной аккаунт ходил ТЕМ ЖЕ путём, что и
+    приложение. Отличают его два клейма:
+
+    `seed` — id модератора, который токен выпустил. По нему `get_current_user` включает
+    отдельный набор проверок (аккаунт правда посевной, не на паузе, токен не отозван) и пишет
+    аудит: без этого клейма действие от имени посевного аккаунта неотличимо от действия человека.
+
+    `jti` — для ротации: новая выдача затирает предыдущий jti в Valkey, и старый токен умирает
+    сразу, а не доживает свой срок. `tv` даёт второй, независимый рубильник — bump_token_version
+    гасит все выданные токены аккаунта разом.
+    """
+    return _create_token(
+        user_id,
+        "access",
+        timedelta(minutes=settings.seed_token_ttl_min),
+        jti=uuid.uuid4().hex,
+        token_version=token_version,
+        seed_by=moderator_id,
     )
 
 

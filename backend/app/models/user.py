@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, Integer, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,6 +15,13 @@ from app.models.base import Base, IdCreatedMixin
 
 class User(Base, IdCreatedMixin):
     __tablename__ = "users"
+    __table_args__ = (
+        # D-86: посевной аккаунт не может быть модератором. Инвариант на уровне БД, а не в
+        # сервисе: посевному выдаётся токен доступа из CRM, и если он окажется модератором,
+        # этот токен откроет весь /admin/* — то есть один недосмотр в галочке превращается в
+        # полную выдачу админских прав. Такое стерегут ограничением, а не дисциплиной.
+        CheckConstraint("NOT (is_seed AND is_moderator)", name="ck_users_seed_not_moderator"),
+    )
 
     # 80 chars to hold the pseudonymized form `pseudo:{hmac_sha256_hex}` after deletion (D-32).
     phone: Mapped[str] = mapped_column(String(80), unique=True, index=True)
@@ -42,6 +49,25 @@ class User(Base, IdCreatedMixin):
     is_moderator: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # D-86: посевной («сервисный») аккаунт — от его имени владелец публикует вещи, собранные на
+    # услуге выездного расхламления. Заводится ТОЛЬКО из CRM, входа по SMS у него нет: телефон
+    # хранится в формате `seed:{slug}`, который не проходит `normalize_phone` (все буквы
+    # вырезаются, остаток не матчит E.164) — то есть /auth/* для него структурно недостижим.
+    #
+    # Почему не «просто фейковый номер»: e164-похожий плейсхолдер однажды достанется реальному
+    # абоненту, он войдёт по SMS и получит чужой аккаунт с живыми сделками (находка BA-гейта).
+    #
+    # ⚠️ Флаг ВИДЕН пользователю: приложение рисует по нему пометку «сервисный профиль».
+    # Скрытая подмена личности завёрнута legal-гейтом (ст. 152.1 ГК за чужие лица на аватарах +
+    # impersonation в правилах App Store) и PM-гейтом (одна вскрывшаяся подмена на альфе в
+    # полсотни человек стоит доверия ко всему продукту).
+    is_seed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # Пауза посевного аккаунта: новые токены не выдаются и публиковать нельзя, но уже ACTIVE-вещи и
+    # живые сделки донашиваются штатно. Именно поэтому это НЕ `deleted_at`: удаление форсит
+    # открытые вещи в REJECTED и оборвало бы договорённости с реальными людьми.
+    seed_disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     city: Mapped[str | None] = mapped_column(String(80))
     district: Mapped[str | None] = mapped_column(String(120))
     lat: Mapped[float | None] = mapped_column(Float)

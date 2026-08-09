@@ -320,3 +320,116 @@ export interface NeuroAuditItem {
   resubmit_count: number
   meta: Record<string, unknown>
 }
+
+// ── D-86: посевные («сервисные») аккаунты ───────────────────────────────────────────────────
+// Зеркало backend/app/schemas/seed.py. Контракт дублируется вручную: общего пакета нет,
+// правим обе стороны в одном PR.
+
+export interface SeedAccountItem {
+  id: number
+  slug: string
+  name: string | null
+  bio: string | null
+  avatar_url: string | null
+  city: string | null
+  district: string | null
+  lat: number | null
+  lon: number | null
+  rating: number
+  /** Не null = аккаунт на паузе: доступ не выдаётся, публиковать нельзя. */
+  disabled_at: string | null
+  created_at: string
+  items_active: number
+  items_total: number
+  /** Живые сделки. Пока их больше нуля, аккаунт нельзя удалить (бэк отдаст 409). */
+  deals_live: number
+  deals_done: number
+}
+
+export interface SeedTokenOut {
+  access_token: string
+  expires_in: number
+}
+
+/** Профиль посевного аккаунта глазами обычной ручки `/users/me` (D-86). Подмножество UserRead —
+ *  берём только то, что редактируется из сессии CRM. */
+export interface SeedProfile {
+  id: number
+  name: string | null
+  bio: string | null
+  avatar_url: string | null
+  city: string | null
+  district: string | null
+}
+
+// ── D-86: работа от имени посевного аккаунта ────────────────────────────────────────────────
+// Подмножества пользовательских контрактов приложения — CRM ходит теми же ручками, что телефон,
+// поэтому тут зеркалятся ItemRead / DealRead / ChatMessageRead / CategoryRead, а не свои схемы.
+
+export interface SeedCategoryCatalog {
+  groups: { key: string; name: string }[]
+  categories: SeedCategory[]
+}
+
+export interface SeedCategory {
+  id: number
+  key: string
+  name: string
+  group_key: string | null
+  base_price_points: number
+}
+
+export type SeedItemStatus =
+  | 'PENDING'
+  | 'NEEDS_REVIEW'
+  | 'ACTIVE'
+  | 'PENDING_ACCEPTANCE'
+  | 'RESERVED'
+  | 'HANDED_OVER'
+  | 'REJECTED'
+  | 'WITHDRAWN'
+
+export interface SeedItem {
+  id: number
+  title: string
+  photos: string[]
+  status: SeedItemStatus
+  price_points: number | null
+  rejected_reason: string | null
+  created_at: string
+}
+
+export type SeedDealStatus =
+  | 'REQUESTED'
+  | 'AGREED'
+  | 'GIVER_CONFIRMED'
+  | 'DISPUTED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+
+export interface SeedDeal {
+  id: number
+  item_id: number
+  item_title: string | null
+  item_photo_url: string | null
+  giver_id: number
+  receiver_id: number
+  status: SeedDealStatus
+  created_at: string
+}
+
+export interface SeedIncoming {
+  deal_id: number
+  item_id: number
+  item_title: string
+  created_at: string
+  requester: { id: number; name: string | null; avatar_url: string | null; rating: number; deal_count: number }
+}
+
+export interface SeedChatMessage {
+  id: number
+  sender_id: number | null
+  text: string | null
+  created_at: string
+  image_url: string | null
+}

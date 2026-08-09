@@ -17,12 +17,20 @@ export const router = createRouter({
     { path: '/user-reports', component: () => import('./pages/UserReportsPage.vue') },
     { path: '/feedback', component: () => import('./pages/FeedbackPage.vue') },
     { path: '/pickup-requests', component: () => import('./pages/PickupRequestsPage.vue') },
+    { path: '/seed-accounts', component: () => import('./pages/SeedAccountsPage.vue') },
+    // D-86: работа от имени посевного аккаунта. Открывается в отдельной вкладке и живёт по своим
+    // правилам — токен приходит во фрагменте адреса, а не из сессии админки (см. SeedSessionPage).
+    { path: '/seed-session/:id', component: () => import('./pages/SeedSessionPage.vue') },
     { path: '/analytics', component: () => import('./pages/AnalyticsPage.vue') },
     { path: '/analytics/events', component: () => import('./pages/AnalyticsEventsPage.vue') },
   ],
 })
 
 router.beforeEach((to) => {
+  // D-86: сессия посевного аккаунта не пользуется токеном админки — она приносит свой во
+  // фрагменте адреса. Гонять её через гард бессмысленно: он проверяет не тот доступ и выкинул
+  // бы вкладку на /login ровно в тот момент, когда владелец вышел из CRM в соседней.
+  if (to.path.startsWith('/seed-session/')) return true
   const isLogin = to.path === '/login'
   if (!isLogin && !auth.isAuthed) return { path: '/login' }
   if (isLogin && auth.isAuthed) return { path: '/events' }

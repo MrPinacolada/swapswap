@@ -21,6 +21,7 @@ from app.workers.feed_ranking import (
     heal_feed_counters_cron,
     recompute_feed_scores,
 )
+from app.workers.heartbeat import worker_heartbeat
 from app.workers.look_tryon import run_look_tryon
 from app.workers.metrika_conversions import run_pickup_conversion_upload
 from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
@@ -50,6 +51,10 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
     functions = [moderate_item, remoderate_item, remove_background, run_look_tryon]
     cron_jobs = [
+        # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
+        # два часа крутился в краш-петле, а монитор был зелёным). Первым в списке намеренно:
+        # это единственный крон, который ничего не делает и потому не может не отработать.
+        cron(worker_heartbeat, minute=set(range(60))),
         # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
         cron(run_deal_timeouts, minute=set(range(0, 60, 5))),
         # D-49: auto-end published events past ends_at, every 5 minutes.

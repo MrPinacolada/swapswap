@@ -1,0 +1,105 @@
+import { api, apiForm } from './client'
+import type {
+  SeedCategoryCatalog,
+  SeedChatMessage,
+  SeedDeal,
+  SeedIncoming,
+  SeedItem,
+  SeedProfile,
+} from '../types'
+
+// D-86: внутри сессии CRM ходит ОБЫЧНЫМИ ручками приложения — теми же, что телефон. Отдельных
+// «админских» копий нет намеренно: в `PATCH /users/me` живут склонение имени в падежи и
+// валидация города, в загрузке аватара — EXIF-strip и ресайз. Вторая копия однажды разъедется,
+// и первым симптомом будет «Написать Марина» вместо «Марине» на живом экране.
+
+export function getSeedProfile(): Promise<SeedProfile> {
+  return api<SeedProfile>('/users/me')
+}
+
+export function updateSeedProfile(body: {
+  name?: string
+  bio?: string
+  district?: string
+}): Promise<SeedProfile> {
+  return api<SeedProfile>('/users/me', { method: 'PATCH', body: JSON.stringify(body) })
+}
+
+export function uploadSeedAvatar(file: File): Promise<SeedProfile> {
+  const form = new FormData()
+  form.append('file', file)
+  return apiForm<SeedProfile>('/users/me/avatar', 'POST', form)
+}
+
+export function deleteSeedAvatar(): Promise<SeedProfile> {
+  return api<SeedProfile>('/users/me/avatar', { method: 'DELETE' })
+}
+
+// ── Вещи ────────────────────────────────────────────────────────────────────────────────────
+
+/** D-44: ручка отдаёт КАТАЛОГ (группы + атомарные категории), а не плоский список — так
+ *  устроен и пикер в приложении. Здесь нужен только плоский срез для выпадающего списка. */
+export function listCategories(): Promise<SeedCategoryCatalog> {
+  return api<SeedCategoryCatalog>('/categories')
+}
+
+export function listMyItems(): Promise<SeedItem[]> {
+  return api<SeedItem[]>('/items/mine')
+}
+
+/** Публикация идёт РОВНО тем же `POST /items`, что и с телефона: та же суточная квота, тот же
+ *  ресайз с EXIF-strip, та же постановка в нейромодерацию. Вещь появится в ленте только после
+ *  вердикта — как у обычного человека, без привилегий (BA-гейт). */
+export function createItem(body: {
+  photos: File[]
+  category_id: number
+  title: string
+  declared_condition: string
+  description?: string
+}): Promise<SeedItem> {
+  const form = new FormData()
+  for (const f of body.photos) form.append('photos', f)
+  form.append('category_id', String(body.category_id))
+  form.append('title', body.title)
+  form.append('declared_condition', body.declared_condition)
+  if (body.description) form.append('description', body.description)
+  return apiForm<SeedItem>('/items', 'POST', form)
+}
+
+export function deleteItem(id: number): Promise<unknown> {
+  return api(`/items/${id}`, { method: 'DELETE' })
+}
+
+// ── Сделки и чат ────────────────────────────────────────────────────────────────────────────
+
+export function listIncoming(): Promise<SeedIncoming[]> {
+  return api<SeedIncoming[]>('/deals/incoming')
+}
+
+export function listDeals(): Promise<SeedDeal[]> {
+  return api<SeedDeal[]>('/deals')
+}
+
+export function acceptDeal(id: number): Promise<SeedDeal> {
+  return api<SeedDeal>(`/deals/${id}/accept`, { method: 'POST' })
+}
+
+export function declineDeal(id: number): Promise<SeedDeal> {
+  return api<SeedDeal>(`/deals/${id}/decline`, { method: 'POST' })
+}
+
+/** «Я отдала» — половина двухфазного подтверждения передачи. Вторую половину жмёт получатель. */
+export function giverConfirm(id: number): Promise<SeedDeal> {
+  return api<SeedDeal>(`/deals/${id}/giver-confirm`, { method: 'POST' })
+}
+
+export function listChat(dealId: number): Promise<SeedChatMessage[]> {
+  return api<SeedChatMessage[]>(`/deals/${dealId}/chat`)
+}
+
+export function sendChat(dealId: number, text: string): Promise<SeedChatMessage> {
+  return api<SeedChatMessage>(`/deals/${dealId}/chat`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  })
+}

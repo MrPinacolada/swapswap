@@ -103,6 +103,7 @@ def _clear_rate_limits() -> None:
         "feedback:*",  # D-72: per-user daily feedback quota (ids collide across per-test schemas)
         "tg:*",  # D-73: TG-фолбэк — тикеты/cooldown/дедуп апдейтов (телефоны совпадают в тестах)
         "ops:*",  # D-74: кэш /health/deep — иначе degraded-тест ест кэш ok-теста
+        "seed:*",  # D-86: jti живого доступа к посевному аккаунту (id повторяются между тестами)
         "chat:*",  # D-80: дедуп client_message_id при отправке фото в чат
     ):
         for key in client.scan_iter(match=pattern):

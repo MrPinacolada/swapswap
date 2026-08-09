@@ -91,4 +91,7 @@ export interface FeedItem {
   owner_id: number | null;
   owner_name: string | null;
   owner_avatar_url: string | null;
+  /** D-86: сервисный профиль платформы — вещи, собранные на выездном расхламлении. Пометка
+   * ПУБЛИЧНАЯ: человек должен видеть, с кем имеет дело, до того как договорится о встрече. */
+  owner_is_seed: boolean;
 }
