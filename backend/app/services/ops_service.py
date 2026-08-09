@@ -50,6 +50,35 @@ _AI_FAIL_CACHE_TTL_SEC = 30
 # них слишком туго: медленный ответ Anthropic давал ложную тревогу (инцидент 29.07, 14:04).
 _AI_PROBE_TIMEOUT = 15.0
 
+# ОДИНОЧНЫЙ сетевой обрыв до чужого хоста больше не будит монитор.
+#
+# За неделю 02–09.08 `/health/deep` отдал 59 пятьсот-третьих — и ни один не означал, что SWAP
+# лежит: 28 таймаутов до api.telegram.org, один ConnectError туда же и один ReadTimeout до
+# fashn. Четыре ложные тревоги в сутки — это не «монитор строгий», это монитор, которому
+# перестают верить, и тогда настоящую аварию читают как очередной шум.
+#
+# Мягкий ТОЛЬКО статус `unreachable` и только у заграничных проб: он означает ровно «не
+# дозвонились», а такое из РФ-хоста случается само по себе. Все остальные статусы краснеют
+# мгновенно, как и раньше, — `auth` (токен отозван), `not_set`/`mismatch`/`no_callbacks`
+# (вебхук настроен неверно, бот молча глухой), `errors`/`backlog`, `low`/`no_credits` (деньги
+# кончаются), `stuck:N` (платежи висят), `fail` у своей инфраструктуры. Это поломки на нашей
+# стороне: сами они не рассосутся, ждать их бессмысленно.
+_SOFT_CHECKS = frozenset({"tg_bot", "neuro", "tryon"})
+_SOFT_STATUS = "unreachable"
+# 15 минут = три интервала бесплатного UptimeRobot. Все 30 инцидентов недели были одиночными
+# (проба падала и следующая же проходила), так что грейс срезал бы их полностью и при этом
+# разбудил бы на настоящем обрыве с задержкой максимум в три опроса.
+_FLAP_GRACE_SEC = 900
+# Момент первого обрыва живёт в Valkey, а не в памяти процесса: иначе рестарт (а их было 10 за
+# неделю) обнулял бы отсчёт и удержание никогда не дозревало до тревоги.
+_FLAP_KEY = "ops:flap:{check}"
+_FLAP_TTL_SEC = 86_400
+
+# Отпечаток воркера: как У НЕГО настроена касса. Пишет крон сверки (workers/billing_reconcile)
+# перед ранним выходом, раз в 5 минут; TTL 30 минут = шесть пропусков подряд. Нужен потому, что
+# API не видит env воркера, а именно там живёт единственная страховка от потерянного вебхука.
+_WORKER_BILLING_KEY = "ops:worker:billing"
+
 # Имя сервиса для фильтра: под Coolify имена контейнеров произвольные (coolify.name), поэтому
 # вместо fixed-allowlist — строгая валидация символов (инъекция в LogQL невозможна: ввод идёт
 # в exact-match строку без метасимволов). `all` = все стримы.
@@ -194,9 +223,7 @@ async def _tg_bot_ok(s: Settings) -> str:
         return "skip"  # kill-switch: пустой токен = бота нет, монитор не будим
     try:
         async with httpx.AsyncClient(timeout=_TG_PROBE_TIMEOUT) as client:
-            resp = await client.get(
-                f"https://api.telegram.org/bot{s.tg_bot_token}/getWebhookInfo"
-            )
+            resp = await client.get(f"https://api.telegram.org/bot{s.tg_bot_token}/getWebhookInfo")
     except httpx.HTTPError as e:
         _log.warning("health: tg probe failed: %s", type(e).__name__)
         return "unreachable"
@@ -247,11 +274,11 @@ async def _ai_health(redis: Redis, s: Settings) -> tuple[dict[str, str], dict[st
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("ai health cache read failed", exc_info=True)
 
-    (egress_r, egress_ms), (neuro_r, neuro_ms), ((fashn_r, fashn_total), fashn_ms) = (
-        await asyncio.gather(
-            _timed(_egress_ok(s)), _timed(_neuro_ok(s)), _timed(_fashn_credits(s))
-        )
-    )
+    (
+        (egress_r, egress_ms),
+        (neuro_r, neuro_ms),
+        ((fashn_r, fashn_total), fashn_ms),
+    ) = await asyncio.gather(_timed(_egress_ok(s)), _timed(_neuro_ok(s)), _timed(_fashn_credits(s)))
     checks = {"egress": egress_r, "neuro": neuro_r, "tryon": fashn_r}
     balances = {} if fashn_total is None else {"fashn_credits": fashn_total}
     ok = _all_ok(checks)
@@ -261,7 +288,12 @@ async def _ai_health(redis: Redis, s: Settings) -> tuple[dict[str, str], dict[st
     _log.log(
         logging.INFO if ok else logging.WARNING,
         "health ai: egress=%s(%dms) neuro=%s(%dms) tryon=%s(%dms)",
-        egress_r, egress_ms, neuro_r, neuro_ms, fashn_r, fashn_ms,
+        egress_r,
+        egress_ms,
+        neuro_r,
+        neuro_ms,
+        fashn_r,
+        fashn_ms,
     )
     try:
         await redis.set(
@@ -281,12 +313,60 @@ def _all_ok(checks: dict[str, str]) -> bool:
     return all(v in ("ok", "skip") for v in checks.values())
 
 
-async def _payments_ok(sm: async_sessionmaker[AsyncSession], s: Settings) -> str:
+async def _soften(redis: Redis, checks: dict[str, str]) -> dict[str, str]:
+    """Вид чеков ДЛЯ ВЕРДИКТА: свежая недоступность чужого хоста ещё не авария (см. _SOFT_*).
+
+    Наружу отдаются исходные `checks` — в теле ответа всегда правда, `unreachable` там виден и
+    при коде 200. Меняется только то, что решает 200/503.
+
+    Возврат в `ok` сбрасывает отсчёт. Значит перемежающийся отказ (обрыв → успех → обрыв) в
+    тревогу не дозреет — ловим удержание, а не мигание. Осознанный размен: настоящая поломка
+    бота приходит не как `unreachable`, а как `auth`/`not_set`/`errors`, и они жёсткие.
+
+    Valkey недоступен → грейс просто не применяется; его собственный чек в этот момент и так
+    красный, так что 503 уйдёт по делу.
+    """
+    verdict = dict(checks)
+    now = int(time.time())
+    for name, status in checks.items():
+        key = _FLAP_KEY.format(check=name)
+        try:
+            if name not in _SOFT_CHECKS or status != _SOFT_STATUS:
+                if status in ("ok", "skip"):
+                    await redis.delete(key)
+                continue
+            first = await redis.get(key)
+            if first is None:
+                await redis.set(key, now, ex=_FLAP_TTL_SEC)
+                first_ts = now
+            else:
+                first_ts = int(first)
+            held = now - first_ts
+            if held < _FLAP_GRACE_SEC:
+                verdict[name] = "ok"
+                _log.warning(
+                    "health: %s=%s, грейс (%dс из %d)", name, status, held, _FLAP_GRACE_SEC
+                )
+            else:
+                _log.warning("health: %s=%s держится %dс — будим монитор", name, status, held)
+        except Exception:  # noqa: BLE001 — отслеживание best-effort, монитор важнее грейса
+            _log.debug("health flap tracking failed: %s", name, exc_info=True)
+    return verdict
+
+
+async def _payments_ok(redis: Redis, sm: async_sessionmaker[AsyncSession], s: Settings) -> str:
     """Зависшие платежи — тихая потеря денег, поэтому у неё есть монитор (аудит 2.2).
 
     PENDING старше 30 минут означает, что вебхук не доехал И крон-сверка тоже не справилась
     (она ходит каждые 5 минут). Оферта п. 2.5 обещает зачисление «не позднее 1 часа» — до этой
     границы монитор успевает разбудить владельца.
+
+    Сверх того проверяем, что сверке вообще есть кем работать. Конфиг API и воркера задаётся
+    РАЗДЕЛЬНО (в Coolify это разные ресурсы), и 02–09.08 они разъехались: во всех десяти
+    рестартах недели API поднимался с `billing=on`, а воркер — с `billing=off`. Снаружи это
+    невидимо и безвредно ровно до первого потерянного вебхука: приём денег живой, а
+    единственная страховка от «списали и не начислили» молча выключена. Отпечаток воркера —
+    `_WORKER_BILLING_KEY`, его пишет крон сверки перед своим ранним выходом.
     """
     if not (s.billing_enabled and s.yookassa_shop_id):
         return "skip"  # касса выключена — платежей быть не может
@@ -295,8 +375,24 @@ async def _payments_ok(sm: async_sessionmaker[AsyncSession], s: Settings) -> str
     except Exception:  # noqa: BLE001 — БД уже проверяется своим чеком
         return "fail"
     if stuck:
+        # Конкретный ущерб важнее латентного риска: если деньги уже висят, в статусе должно
+        # стоять именно это, а не «сверка настроена не так».
         _log.warning("health: зависших платежей (PENDING >30 мин): %s", stuck)
         return f"stuck:{stuck}"
+    try:
+        beat = await redis.get(_WORKER_BILLING_KEY)
+    except Exception:  # noqa: BLE001 — Valkey проверяется своим чеком
+        return "ok"
+    if isinstance(beat, bytes):
+        beat = beat.decode()
+    if beat is None:
+        # Крон ходит раз в 5 минут, ключ живёт 30 — тишина означает мёртвый воркер, а с ним
+        # мертвы и модерация, и все прочие кроны.
+        _log.warning("health: воркер не отмечался — сверка платежей не идёт")
+        return "no_worker"
+    if beat != "on":
+        _log.warning("health: касса включена в API, но у воркера billing=off — сверки нет")
+        return "no_reconcile"
     return "ok"
 
 
@@ -313,7 +409,7 @@ async def deep_health(
             data = json.loads(cached)
             ai_checks, balances = await _ai_health(redis, s)
             checks = {**data["checks"], **ai_checks}
-            return _all_ok(checks), checks, balances
+            return _all_ok(await _soften(redis, checks)), checks, balances
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("health cache read failed", exc_info=True)
 
@@ -323,7 +419,7 @@ async def deep_health(
         _http_ok(s.health_landing_url),
         _http_ok(s.health_admin_url),
         _tg_bot_ok(s),
-        _payments_ok(sm, s),
+        _payments_ok(redis, sm, s),
     )
     checks = {
         "db": "ok" if db_r else "fail",
@@ -339,7 +435,7 @@ async def deep_health(
         _log.debug("health cache write failed", exc_info=True)
     ai_checks, balances = await _ai_health(redis, s)
     checks = {**checks, **ai_checks}
-    return _all_ok(checks), checks, balances
+    return _all_ok(await _soften(redis, checks)), checks, balances
 
 
 class LokiUnavailable(AppError):
@@ -389,9 +485,7 @@ async def _loki_page(
     return rows
 
 
-async def dump_logs(
-    s: Settings, service: str, frm: datetime, to: datetime
-) -> AsyncIterator[str]:
+async def dump_logs(s: Settings, service: str, frm: datetime, to: datetime) -> AsyncIterator[str]:
     """Построчный дамп `<iso> [service] line` за период, страницами, до _DUMP_MAX_LINES."""
     query = '{service=~".+"}' if service == "all" else '{service="' + service + '"}'
     start_ns = int(frm.timestamp() * 1_000_000_000)

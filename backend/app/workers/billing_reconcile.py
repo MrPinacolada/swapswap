@@ -17,10 +17,30 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
+from app.core.redis import redis
 from app.services import billing_service, tg_bot_service
 from app.ws.manager import manager
 
 _log = logging.getLogger("swap.billing")
+
+# Отпечаток для монитора (читает ops_service._payments_ok — держать имена в паре). TTL 30 минут
+# при кроне раз в 5: шесть пропусков подряд означают, что воркера нет.
+_WORKER_BILLING_KEY = "ops:worker:billing"
+_WORKER_BILLING_TTL_SEC = 1800
+
+
+async def _mark_config(enabled: bool) -> None:
+    """Сообщить монитору, как касса настроена ЗДЕСЬ, в воркере.
+
+    Конфиг API и воркера задаётся раздельно, и 02–09.08 они разъехались: все десять рестартов
+    недели дали `billing=on` в API и `billing=off` в воркере. То есть деньги принимались, а
+    сверка зависших платежей — единственное, что спасает при потерянном вебхуке, — не работала.
+    Заметить это можно было только вручную сравнив две строки старта в логах.
+
+    Пишем ДО раннего выхода: именно выключенный воркер и надо уметь увидеть.
+    """
+    with contextlib.suppress(Exception):  # монитор не повод ронять крон
+        await redis.set(_WORKER_BILLING_KEY, "on" if enabled else "off", ex=_WORKER_BILLING_TTL_SEC)
 
 
 async def reconcile_payments(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> int:
@@ -28,7 +48,9 @@ async def reconcile_payments(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -
     протоколом arq.WorkerCoroutine — переименование ломает проверку типов."""
     del ctx
     s = get_settings()
-    if not (s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key):
+    enabled = bool(s.billing_enabled and s.yookassa_shop_id and s.yookassa_secret_key)
+    await _mark_config(enabled)
+    if not enabled:
         return 0
     sm = SessionFactory
     credited = await billing_service.reconcile_pending_payments(sm, s)

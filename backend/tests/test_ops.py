@@ -6,6 +6,7 @@ import time
 
 import httpx
 import pytest
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -59,7 +60,15 @@ async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> N
     body = r.json()
     assert body["status"] == "ok"
     assert set(body["checks"]) == {
-        "db", "valkey", "landing", "admin", "egress", "neuro", "tryon", "tg_bot", "payments",
+        "db",
+        "valkey",
+        "landing",
+        "admin",
+        "egress",
+        "neuro",
+        "tryon",
+        "tg_bot",
+        "payments",
     }
     # conftest держит провайдеров выключенными → AI-пробы неприменимы и НЕ роняют монитор.
     assert body["checks"]["neuro"] == "skip" and body["checks"]["tryon"] == "skip"
@@ -344,6 +353,121 @@ async def test_deaf_bot_turns_monitor_red(
     assert r.json()["checks"]["tg_bot"] == "not_set"
 
 
+# ── Грейс на мигание чужих хостов ───────────────────────────────────────────────────────────
+# За неделю 02–09.08 `/health/deep` отдал 59 пятьсот-третьих, и ни один не значил, что SWAP
+# лежит: 29 таймаутов до api.telegram.org и один до fashn. Монитор, который врёт четыре раза
+# в сутки, перестают читать — и вместе с ложными тревогами теряется настоящая.
+
+
+def _flap_client() -> Redis:
+    """Свой клиент: у фикстуры `api` он спрятан внутри, а тесту нужно потрогать метку обрыва."""
+    return Redis.from_url(get_settings().redis_url, decode_responses=True)
+
+
+@pytest.fixture
+def tg_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unreachable(s: object) -> str:
+        return "unreachable"
+
+    monkeypatch.setattr(ops_service, "_tg_bot_ok", unreachable)
+
+
+@pytest.mark.asyncio
+async def test_tg_blip_does_not_page(
+    api: httpx.AsyncClient,
+    http_probes_ok: None,
+    ai_probes: dict[str, object],
+    tg_unreachable: None,
+) -> None:
+    """Свежий обрыв до Telegram — код 200, но в теле честное `unreachable`: деградацию видно,
+    монитор не будим."""
+    r = await api.get("/health/deep")
+    assert r.status_code == 200, r.text
+    assert r.json()["checks"]["tg_bot"] == "unreachable"
+
+
+@pytest.mark.asyncio
+async def test_tg_held_unreachable_pages(
+    api: httpx.AsyncClient,
+    http_probes_ok: None,
+    ai_probes: dict[str, object],
+    tg_unreachable: None,
+) -> None:
+    """Держится дольше грейса — это уже авария, а не сетевое мигание."""
+    r = _flap_client()
+    try:
+        await r.set(
+            ops_service._FLAP_KEY.format(check="tg_bot"),
+            int(time.time()) - ops_service._FLAP_GRACE_SEC - 1,
+        )
+        assert (await api.get("/health/deep")).status_code == 503
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tg_recovery_resets_grace(
+    api: httpx.AsyncClient,
+    http_probes_ok: None,
+    ai_probes: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Успешная проба стирает отсчёт, и следующий обрыв начинает грейс заново.
+
+    Без этого давняя метка однажды покраснела бы монитор на ровном месте: сеть моргнула утром,
+    моргнула вечером — и вечерний обрыв считался бы «держится двенадцать часов»."""
+    state = {"tg": "unreachable"}
+
+    async def probe(s: object) -> str:
+        return state["tg"]
+
+    monkeypatch.setattr(ops_service, "_tg_bot_ok", probe)
+    r = _flap_client()
+    key = ops_service._FLAP_KEY.format(check="tg_bot")
+    try:
+        assert (await api.get("/health/deep")).status_code == 200
+        # Состарим метку: без восстановления следующий же запрос дал бы 503.
+        await r.set(key, int(time.time()) - ops_service._FLAP_GRACE_SEC - 1)
+
+        state["tg"] = "ok"
+        await r.delete(ops_service._CACHE_KEY)  # чеки кэшируются 20с — иначе прочтём старое
+        assert (await api.get("/health/deep")).status_code == 200
+        assert await r.get(key) is None, "восстановление обязано стереть отсчёт"
+
+        state["tg"] = "unreachable"
+        await r.delete(ops_service._CACHE_KEY)
+        assert (await api.get("/health/deep")).status_code == 200
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_revoked_token_pages_immediately(
+    api: httpx.AsyncClient,
+    http_probes_ok: None,
+    ai_probes: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Грейс — только для `unreachable`. Отозванный токен сам не починится, ждать его нечего."""
+
+    async def auth(s: object) -> str:
+        return "auth"
+
+    monkeypatch.setattr(ops_service, "_tg_bot_ok", auth)
+    assert (await api.get("/health/deep")).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_tryon_blip_does_not_page(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """fashn за тем же туннелем и мигает так же — один ReadTimeout за неделю уже стоил тревоги."""
+    ai_probes["fashn"] = ("unreachable", None)
+    r = await api.get("/health/deep")
+    assert r.status_code == 200, r.text
+    assert r.json()["checks"]["tryon"] == "unreachable"
+
+
 @pytest.mark.asyncio
 async def test_logs_dump_requires_moderator(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
@@ -445,3 +569,70 @@ async def test_health_deep_flags_stuck_payments(
     r = await api.get("/health/deep")
     assert r.status_code == 503
     assert r.json()["checks"]["payments"] == "stuck:3"
+
+
+# ── Касса в API против кассы в воркере ──────────────────────────────────────────────────────
+# 02–09.08 конфиги разъехались во всех десяти рестартах недели: API поднимался с `billing=on`,
+# воркер — с `billing=off`. Деньги принимались, а сверка зависших платежей не работала. Увидеть
+# это можно было только вручную сличив две строки старта в логах — теперь видит монитор.
+
+
+@pytest.fixture
+def billing_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+
+
+@pytest.mark.asyncio
+async def test_worker_billing_off_turns_monitor_red(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None
+) -> None:
+    """Приём денег включён, страховка выключена — это 503, даже пока ничего не зависло."""
+    r = _flap_client()
+    try:
+        await r.set(ops_service._WORKER_BILLING_KEY, "off")
+        resp = await api.get("/health/deep")
+        assert resp.status_code == 503
+        assert resp.json()["checks"]["payments"] == "no_reconcile"
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_silent_worker_turns_monitor_red(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None
+) -> None:
+    """Отпечатка нет вовсе — воркер мёртв. С ним мертвы и сверка, и модерация."""
+    resp = await api.get("/health/deep")
+    assert resp.status_code == 503
+    assert resp.json()["checks"]["payments"] == "no_worker"
+
+
+@pytest.mark.asyncio
+async def test_worker_billing_on_is_green(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None
+) -> None:
+    """Конфиги сошлись, зависших нет — монитор молчит."""
+    r = _flap_client()
+    try:
+        await r.set(ops_service._WORKER_BILLING_KEY, "on")
+        resp = await api.get("/health/deep")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["checks"]["payments"] == "ok"
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_worker_marks_its_own_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Крон обязан отметиться ДО раннего выхода — иначе выключенный воркер неотличим от
+    мёртвого, а именно выключенный нас и подвёл."""
+    from app.workers import billing_reconcile
+
+    assert await billing_reconcile.reconcile_payments({}) == 0  # касса в тестах выключена
+    r = _flap_client()
+    try:
+        assert await r.get(ops_service._WORKER_BILLING_KEY) == "off"
+    finally:
+        await r.aclose()

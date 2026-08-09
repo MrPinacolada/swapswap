@@ -117,6 +117,35 @@ async def test_batch_dedups_and_drops_business_invalid(
         assert await _rows(sm, t) == []
 
 
+async def test_kids_layer_and_consent_gate_are_accepted(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Разъезд списков — не гипотеза, а факт из логов прода 02–09.08: шесть открытий слоя Kids
+    и заход на экран согласий выброшены с `unknown_*`. Мобилка шлёт их сама, значит принимать
+    обязан бэк — иначе метрики по свежей фиче нет вообще, а её отсутствие читается как «фичей
+    не пользуются»."""
+    uid = await _user(sm, "+79996001007")
+    headers, _token = _auth(uid)
+    body = {
+        "launch_id": "launch-0007-gggg",
+        "events": [
+            {
+                "type": "client:tap",
+                "client_event_id": "evt-kids-000001",
+                "props": {"target": "kids_layer_open"},
+            },
+            {
+                "type": "client:screen_view",
+                "client_event_id": "evt-consent-0001",
+                "props": {"screen": "ConsentGate"},
+            },
+        ],
+    }
+    assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
+    assert len(await _rows(sm, "client:tap")) == 1
+    assert len(await _rows(sm, "client:screen_view")) == 1
+
+
 async def test_batch_structural_invalid_is_422(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
@@ -157,9 +186,7 @@ async def test_admin_analytics_moderator_only_and_normalizes_case(
     ts = (await api.get("/admin/analytics/timeseries?days=7", headers=mh)).json()
     assert {r["event_type"] for r in ts} >= {"item_moderated:needs_review", "item_uploaded"}
 
-    events = (
-        await api.get("/admin/analytics/events?event_type=ITEM_UPLOADED", headers=mh)
-    ).json()
+    events = (await api.get("/admin/analytics/events?event_type=ITEM_UPLOADED", headers=mh)).json()
     assert len(events) == 1 and events[0]["item_id"] == 11
 
     assert (await api.get("/admin/analytics/liquidity", headers=mh)).status_code == 200
@@ -176,9 +203,7 @@ async def test_sms_sent_and_feed_loaded_emitted(
         return "123456", 60
 
     monkeypatch.setattr(auth_api.SmsService, "request_code", _fake_request_code)
-    assert (
-        await api.post("/auth/request-code", json={"phone": "+79996001006"})
-    ).status_code == 200
+    assert (await api.post("/auth/request-code", json={"phone": "+79996001006"})).status_code == 200
     assert len(await _rows(sm, "sms_sent")) == 1
 
     uid = await _user(sm, "+79996001007")

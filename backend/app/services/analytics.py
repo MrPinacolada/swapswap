@@ -23,8 +23,20 @@ _FORBIDDEN_PROP_KEYS = frozenset(
 # Особенно страхует tryon_*-события от случайной ссылки на приватное фото (photo/image/url).
 # «ip» сознательно НЕ в списке (ложится на swipes_skip); IP и так никогда не кладём в props.
 _FORBIDDEN_PROP_SUBSTRINGS = (
-    "phone", "email", "lat", "lon", "geo", "district", "url",
-    "photo", "image", "avatar", "token", "device", "address", "name",
+    "phone",
+    "email",
+    "lat",
+    "lon",
+    "geo",
+    "district",
+    "url",
+    "photo",
+    "image",
+    "avatar",
+    "token",
+    "device",
+    "address",
+    "name",
 )
 # Легитимные ключи, случайно попадающие под подстроки: geo_pd — булев флаг согласия (не гео),
 # platform — android/ios (ловится подстрокой «lat»: p-lat-form).
@@ -93,21 +105,42 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
 # в обе стороны: экраны гардероба (D-66) не принимались вообще, а «MyInterests» и «Settings» в
 # приложении не существуют и не могли прийти ни разу. То есть по самой развиваемой части продукта
 # экранной аналитики не было.
+# Сверка 09.08 по логам прода: за неделю дропнулось `unknown_screen (ConsentGate)`. Экран
+# согласий стоит в самом начале воронки, и без него не видно, сколько людей отваливается ДО
+# согласия — то есть ровно тот шаг, который дороже всего.
 CLIENT_SCREENS = frozenset(
     {
-        "Feed", "Give", "Favorites", "Profile", "MyItems",
-        "PublicProfile", "DealChat", "EventDetail", "Onboarding",
+        "Feed",
+        "Give",
+        "Favorites",
+        "Profile",
+        "MyItems",
+        "PublicProfile",
+        "DealChat",
+        "EventDetail",
+        "Onboarding",
         # D-66: гардероб, образы и композер.
-        "Wardrobe", "Looks", "LookComposer",
+        "Wardrobe",
+        "Looks",
+        "LookComposer",
+        "ConsentGate",
     }
 )
 # CTA-таргеты, утверждённые PM-гейтом (нейтральные функциональные; никаких report/block,
 # payment-CTA и чужих профилей — trust-рамка).
 CLIENT_TAP_TARGETS = frozenset(
     {
-        "upload_start", "filter_open", "event_banner", "chat_open", "tryon_open",
+        "upload_start",
+        "filter_open",
+        "event_banner",
+        "chat_open",
+        "tryon_open",
         "look_tryon_open",  # §4.1: пилюля «Примерить» в композере образа (та же trust-рамка)
         "profile_open",
+        # Переключатель слоя SWAP Kids. Мобилка шлёт его с релиза слоя (FeedScreen), а список
+        # не обновили — за неделю 02–09.08 шесть открытий слоя выброшено. Нейтральный
+        # функциональный CTA, в trust-рамку укладывается.
+        "kids_layer_open",
     }
 )
 # Известные версии схемы props per event (BA-gate schema_v): незнакомая версия → дроп события.

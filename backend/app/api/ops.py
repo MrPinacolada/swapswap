@@ -25,7 +25,12 @@ async def health_deep(
     """Одна точка для аптайм-монитора (бесплатный UptimeRobot = один монитор на всё): 200 = живо,
     503 = что-то лежит ИЛИ скоро ляжет; что именно — в теле. Кроме инфраструктуры (БД, Valkey,
     лендинг, админка) проверяет AI-контур: KZ-туннель, Anthropic (канарейка) и остаток кредитов
-    fashn. Публичный, но лёгкий: инфра-пробы кэшируются 20с, AI — 300с."""
+    fashn. Публичный, но лёгкий: инфра-пробы кэшируются 20с, AI — 300с.
+
+    ⚠️ 200 НЕ значит «все чеки зелёные»: свежая недоступность заграничного хоста (Telegram,
+    fashn, Anthropic) держится в грейсе 15 минут и краснит монитор только если не проходит
+    (`_SOFT_CHECKS` в ops_service). В теле такой чек всё равно виден как `unreachable` — при
+    ручном разборе смотреть `checks`, а не только код."""
     ok, checks, balances = await ops_service.deep_health(redis, sm, _settings)
     response.status_code = 200 if ok else 503
     return {"status": "ok" if ok else "degraded", "checks": checks, "balances": balances}
