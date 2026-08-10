@@ -94,10 +94,20 @@ export function useRealtime(): void {
           // Анимация шла, а строка сделки не переходила в «Договорились» до перезагрузки.
           useDeals.getState().bumpList();
           break;
-        case 'deal:declined':
-          showToast('Эту вещь пока не отдают. Загляни в ленту за другими.');
+        case 'deal:declined': {
+          // Тост прилетает по сокету на ЛЮБОЙ экран — человек может быть в ленте, в чате, в
+          // профиле. «Эту вещь» там указывает в пустоту, поэтому вещь называем (owner
+          // 2026-08-10). Сервер шлёт название там, где вещь и так загружена; на идемпотентном
+          // повторе его нет — тогда формулировка без указания на конкретный предмет.
+          const declinedTitle = String(msg.item_title ?? '').trim();
+          showToast(
+            declinedTitle
+              ? `«${declinedTitle}» пока не отдают. Загляни в ленту за другими.`
+              : 'По одной из твоих заявок отказ. Загляни в ленту за другими.',
+          );
           useDeals.getState().bumpList(); // REQUESTED-строка получателя умерла — обновить список
           break;
+        }
         case 'deal:giver_confirmed':
           // Маша подтвердила «Я отдала» → arm the receiver's «Я забрала»
           pushStatus(dealId, 'GIVER_CONFIRMED');

@@ -84,6 +84,11 @@ class DealActionView:
     disputed_at: datetime | None = None
     insufficient: bool = False
     favoriter_ids: tuple[int, ...] = ()
+    # Название вещи для WS-события отказа. Заполняется ТОЛЬКО там, где вещь и так загружена
+    # (`decline`), — тост «Эту вещь пока не отдают» прилетает на любой экран, и без названия
+    # «эту» не на что указывать (owner 2026-08-10). Опционально: на идемпотентном повторе и в
+    # остальных действиях вещь не грузится, и клиент падает на общую формулировку.
+    item_title: str | None = None
     # #13: the giver's CREDIT (= item.price_points) on a settled deal, surfaced on the
     # deal:completed WS payload so the client shows the +N «Вещь дома» ceremony deterministically
     # (role + amount from the frame) instead of a race-prone balance diff. 0 for non-settle events.
@@ -106,10 +111,12 @@ def _view(
     insufficient: bool = False,
     favoriter_ids: tuple[int, ...] = (),
     credit: int = 0,
+    item_title: str | None = None,
 ) -> DealActionView:
     return DealActionView(
         deal_id=deal.id,
         item_id=deal.item_id,
+        item_title=item_title,
         giver_id=deal.giver_id,
         receiver_id=deal.receiver_id,
         status=deal.status,
@@ -270,7 +277,7 @@ async def decline(
             await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
         )
         await session.flush()
-        return _view(deal, favoriter_ids=favoriters)
+        return _view(deal, favoriter_ids=favoriters, item_title=item.title if item else None)
 
 
 async def _recompute_ratings(session: AsyncSession, user_a: int, user_b: int) -> None:

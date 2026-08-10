@@ -20,7 +20,6 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
-import { ServiceBadge } from '../ui/ServiceBadge';
 import { runTryOn } from '../../api/tryon';
 import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import { pointsLabel } from '../../lib/format';
@@ -328,11 +327,12 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                     <Text style={styles.ownerName} numberOfLines={1}>
                       {item.owner_name ?? 'Профиль'}
                     </Text>
-                    {item.owner_is_seed ? (
-                      <ServiceBadge compact />
-                    ) : (
-                      <Text style={styles.ownerSub}>Профиль отдающего</Text>
-                    )}
+                    {/* D-86: пометки «сервисный профиль» здесь НЕТ намеренно (owner 2026-08-10).
+                        Строка — часть кнопки перехода в профиль, и пометка на ней дублировала
+                        то, что человек увидит через одно нажатие, забирая внимание у цены и
+                        состояния вещи. Раскрытие живёт в профиле и в карточке участника сделки —
+                        там, где оно меняет решение. */}
+                    <Text style={styles.ownerSub}>Профиль отдающего</Text>
                   </View>
                   <Ionicons name="chevron-forward" size={20} color={color.muted} />
                 </Pressable>
@@ -352,8 +352,10 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 />
               ) : null}
 
-              {/* Try-on note — компактно, без ряда (вход теперь бейджем на фото, owner). Idle —
-                  подсказка, что делает бейдж; done — остаток примерок; не-студийное фото — дисклеймер. */}
+              {/* Try-on note — только СОСТОЯНИЯ, без объяснения механики (owner 2026-08-10):
+                  done — остаток примерок, не-студийное фото — дисклеймер о точности.
+                  Подсказки «что делает бейдж» здесь нет намеренно: вход в примерку — бейдж на
+                  самом фото, и абзац под карточкой объяснял кнопку, которой рядом не видно. */}
               {available && canTryOnGroup(item.group_key) ? (
                 stage === 'done' && remaining != null ? (
                   <Text style={styles.tryonNote}>
@@ -364,10 +366,6 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 ) : item.tryon_photo_ok === false ? (
                   <Text style={styles.tryonNote}>
                     Фото вещи не студийное — примерка может быть неточной.
-                  </Text>
-                ) : stage === 'idle' ? (
-                  <Text style={styles.tryonNote}>
-                    «Примерить» — загрузи своё фото в полный рост, увидишь, как сядет.
                   </Text>
                 ) : null
               ) : null}

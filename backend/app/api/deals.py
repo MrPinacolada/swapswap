@@ -232,7 +232,15 @@ async def decline(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
     view = await deal_service.decline(sm, giver_id=user.id, deal_id=deal_id)
     await manager.send_to_user(
         view.receiver_id,
-        {"type": "deal:declined", "deal_id": view.deal_id, "item_id": view.item_id},
+        # item_title — чтобы тост у получателя назвал вещь: он прилетает на ЛЮБОЙ экран, и без
+        # названия «эту вещь» указывает в пустоту (owner 2026-08-10). На идемпотентном повторе
+        # приходит null, и клиент падает на общую формулировку.
+        {
+            "type": "deal:declined",
+            "deal_id": view.deal_id,
+            "item_id": view.item_id,
+            "item_title": view.item_title,
+        },
     )
     # item back in the feed → clear the stale badge for everyone who favorited it.
     for uid in view.favoriter_ids:

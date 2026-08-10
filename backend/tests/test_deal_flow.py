@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -332,6 +333,33 @@ async def test_decline_returns_item_no_penalty(
         assert it is not None and it.status == ItemStatus.ACTIVE
         n = await s.scalar(select(func.count()).select_from(PT).where(PT.user_id == taker))
         assert n == 1  # only the signup grant — no RELEASE written
+
+
+async def test_decline_ws_names_the_item(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Тост об отказе прилетает получателю на ЛЮБОЙ экран, поэтому событие обязано нести
+    название: без него «Эту вещь пока не отдают» указывает в пустоту (owner 2026-08-10).
+    Без этого теста поле однажды тихо исчезнет из payload'а, и заметит это только человек."""
+    from app.ws.manager import manager
+
+    sent: list[tuple[int, dict[str, object]]] = []
+
+    async def _record(user_id: int, payload: dict[str, object]) -> None:
+        sent.append((user_id, payload))
+
+    monkeypatch.setattr(manager, "send_to_user", _record)
+    giver = await _user(sm, "+791000091")
+    taker = await _user(sm, "+791000092")
+    item = await _item(sm, giver, await _category(sm))
+    await _grant(sm, taker, 9)
+    deal_id = (await _request(api, item, taker)).json()["id"]
+    sent.clear()  # интересует только веер отказа, не заявки
+
+    assert (await _decline(api, deal_id, giver)).status_code == 200
+    declined = [p for (u, p) in sent if p.get("type") == "deal:declined" and u == taker]
+    assert len(declined) == 1
+    assert declined[0]["item_title"] == "Платье"
 
 
 async def test_decline_then_rerequest(
