@@ -43,7 +43,6 @@ from brand import (
     GOLOS_BOLD,
     GOLOS_MED,
     INK,
-    MARK_LINE_STEP,
     MUTED,
     draw_wordmark,
     fit,

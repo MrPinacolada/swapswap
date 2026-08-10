@@ -1,0 +1,4 @@
+.env
+.wordstat-cache.json
+__pycache__/
+.ruff_cache/

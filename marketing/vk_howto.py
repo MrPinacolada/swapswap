@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 import brand
 from brand import (
@@ -45,54 +45,18 @@ OUT = HERE / "vk"
 # свитером в колоде лендинга (frontend-landing/src/data/items.ts).
 PHOTOS = HERE / "photos"
 
-GOLOS_SEMI = brand.FONTS / "golos-text/600SemiBold/GolosText_600SemiBold.ttf"
-GOLOS_REG = brand.FONTS / "golos-text/400Regular/GolosText_400Regular.ttf"
+GOLOS_SEMI = brand.GOLOS_SEMI
+GOLOS_REG = brand.GOLOS_REG
 
 S = 1080  # квадрат: в сетке ВК из двух фото обе половины одинаковой высоты
 PAD = 72
 
 
-def f(path: Path, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(str(path), size)
-
-
-def rounded_photo(src: Path, box: tuple[int, int], radius: int) -> Image.Image:
-    """Фото, обрезанное по центру под box и скруглённое. Обрезаем, а не жмём: вещь на растянутом
-    кадре читается как чужой сток."""
-    im = Image.open(src).convert("RGB")
-    tw, th = box
-    scale = max(tw / im.width, th / im.height)
-    im = im.resize((round(im.width * scale), round(im.height * scale)), Image.LANCZOS)
-    left = (im.width - tw) // 2
-    top = (im.height - th) // 2
-    im = im.crop((left, top, left + tw, top + th))
-    mask = Image.new("L", box, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, tw - 1, th - 1), radius=radius, fill=255)
-    out = Image.new("RGB", box, brand.SURFACE)
-    out.paste(im, (0, 0), mask)
-    return out
-
-
-def chip(
-    d: ImageDraw.ImageDraw,
-    xy: tuple[int, int],
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    bg: tuple[int, int, int],
-    fg: tuple[int, int, int],
-    *,
-    padx: int = 34,
-    pady: int = 20,
-    anchor: str = "center",
-) -> tuple[int, int]:
-    """Пилюля. anchor="center" — xy это центр, "lt" — левый верхний угол."""
-    b = font.getbbox(text)
-    tw, th = b[2] - b[0], b[3] - b[1]
-    w, h = tw + padx * 2, th + pady * 2
-    x, y = (xy[0], xy[1]) if anchor == "lt" else (xy[0] - w // 2, xy[1] - h // 2)
-    d.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=bg)
-    d.text((x + padx - b[0], y + pady - b[1]), text, font=font, fill=fg)
-    return w, h
+# Примитивы карточки живут в brand.py: их использует ещё и direct_app.py, а две копии одного
+# скругления однажды разъедутся (та же причина, по которой туда переехал вордмарк).
+f = brand.font
+rounded_photo = brand.rounded_photo
+chip = brand.chip
 
 
 def mark(d: ImageDraw.ImageDraw, x: int, y: int, size: int) -> None:

@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 from brand import (
     ACCENT_DEEP,
@@ -58,7 +58,6 @@ from brand import (
     MARK_OFFSET,
     MARK_TRACKING,
     MUTED,
-    UNBOUNDED,
     fit,
     fit_mark,
     tracked,

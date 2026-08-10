@@ -6,6 +6,7 @@ import type {
   SeedIncoming,
   SeedItem,
   SeedProfile,
+  SeedVisionHint,
 } from '../types'
 
 // D-86: внутри сессии CRM ходит ОБЫЧНЫМИ ручками приложения — теми же, что телефон. Отдельных
@@ -45,6 +46,20 @@ export function listCategories(): Promise<SeedCategoryCatalog> {
 
 export function listMyItems(): Promise<SeedItem[]> {
   return api<SeedItem[]>('/items/mine')
+}
+
+/** D-67: подсказка по первому фото — группа и название. Тот же `POST /vision/detect`, который
+ *  зовёт телефон, и тот же `flow=feed`: у ручки нет ни побочных эффектов, ни записи в базу.
+ *
+ *  Вызывающий обязан относиться к ответу как к ПОДСКАЗКЕ: подставлять только в пустое поле,
+ *  которого не касался человек, и глотать любую ошибку. Сервер отвечает 200 с пустыми полями
+ *  почти на всё (нет согласия, битый кадр, выключенный провайдер) — единственное, что реально
+ *  прилетит ошибкой, это 429 на суточной квоте. */
+export function detectVision(photo: File): Promise<SeedVisionHint> {
+  const form = new FormData()
+  form.append('flow', 'feed')
+  form.append('photo', photo)
+  return apiForm<SeedVisionHint>('/vision/detect', 'POST', form)
 }
 
 /** Публикация идёт РОВНО тем же `POST /items`, что и с телефона: та же суточная квота, тот же

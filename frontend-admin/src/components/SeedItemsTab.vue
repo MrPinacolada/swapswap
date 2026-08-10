@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { createItem, deleteItem, listCategories, listMyItems } from '../api/seedSession'
+import { createItem, deleteItem, detectVision, listCategories, listMyItems } from '../api/seedSession'
 import SeedThumb from './SeedThumb.vue'
 import { toast } from '../stores/toast'
 import type {
@@ -60,6 +60,9 @@ function statusOf(s: SeedItemStatus): { label: string; cls: string } {
 
 const MAX_PHOTOS = 5
 const MAX_BYTES = 8 * 1024 * 1024
+// D-83: детский слой — это ОДНА группа каталога, дробление отклонено. Ключ нужен и здесь, и в
+// подсказке нейромодуля, поэтому лежит константой, а не строкой в трёх местах.
+const KIDS = 'KIDS'
 
 const items = ref<SeedItem[]>([])
 const cats = ref<SeedCategory[]>([])
@@ -70,6 +73,28 @@ const busy = ref(false)
 const shots = ref<{ file: File; url: string }[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const catQuery = ref('')
+
+// D-83: РЕЖИМ формы, ровно как `useFeedMode` в приложении. Не фильтр и не галочка «это детское»:
+// на телефоне мама «живёт» в детском слое, и переключатель меняет и каталог, и тексты. Здесь то
+// же самое — иначе детские категории тонут среди полусотни взрослых, а памятка «что можно
+// отдавать» врёт (в детском слое едут ещё игрушки и книги).
+const kids = ref(false)
+
+// D-67: подсказка нейромодуля по первому фото. Три состояния, потому что «идёт распознавание» и
+// «не распозналось» человек должен различать: молчащий спиннер читается как зависшая форма.
+const detecting = ref(false)
+const hint = ref<string | null>(null)
+// Нейромодуль увидел детскую вещь, а форма стоит во взрослом слое. САМИ НЕ ПЕРЕКЛЮЧАЕМ: это
+// догадка по фото, а режим меняет и каталог, и памятку — молча увести человека в другой слой
+// хуже, чем спросить. Предлагаем одним нажатием.
+const suggestKids = ref(false)
+// Название подставляем ТОЛЬКО в пустое поле, которого человек не касался (fill-only-if-empty,
+// как в мобильной форме). Иначе поздний ответ затрёт то, что модератор уже вписал руками.
+const titleTouched = ref(false)
+// Номер попытки: ответ на позапрошлое фото не должен перебивать текущее состояние формы.
+let detectSeq = 0
+let detectTimer: number | undefined
+
 const form = ref({
   category_id: 0,
   title: '',
@@ -91,9 +116,16 @@ const catName = computed(() => Object.fromEntries(cats.value.map((c) => [c.id, c
 // Порядок ровно тот, что прислал сервер: группы в порядке `catalog.groups`, атомики внутри —
 // по `sort_order`. Пересортировка по алфавиту (как было раньше) ставит списки CRM и приложения
 // в разном порядке, и модератор ищет «Джинсы» не там, где привык.
+// Детский режим ЗАПИРАЕТ каталог на группе KIDS — так же ведёт себя пикер приложения с
+// `rootGroup='KIDS'`. Взрослый режим показывает ВСЁ, включая детское: на телефоне он тоже
+// ничего не прячет, и «переключил обратно — половина каталога пропала» было бы сюрпризом.
+const visibleCats = computed(() =>
+  kids.value ? cats.value.filter((c) => c.group_key === KIDS) : cats.value,
+)
+
 const grouped = computed(() =>
   groups.value
-    .map((g) => ({ ...g, list: cats.value.filter((c) => c.group_key === g.key) }))
+    .map((g) => ({ ...g, list: visibleCats.value.filter((c) => c.group_key === g.key) }))
     .filter((g) => g.list.length > 0),
 )
 const norm = (s: string): string => s.trim().toLowerCase()
@@ -102,9 +134,18 @@ const norm = (s: string): string => s.trim().toLowerCase()
 const found = computed<SeedCategory[] | null>(() => {
   const q = norm(catQuery.value)
   if (!q) return null
-  return cats.value.filter(
+  return visibleCats.value.filter(
     (c) => norm(c.name).includes(q) || norm(groupName.value[c.group_key] ?? '').includes(q),
   )
+})
+
+// Смена режима не должна оставить выбранной категорию, которой в новом каталоге нет: иначе в
+// детском режиме тихо публикуются «Джинсы» из взрослого списка. Поиск тоже сбрасываем — он
+// набран под прошлый слой.
+watch(kids, () => {
+  catQuery.value = ''
+  suggestKids.value = false // предложение принято или отвергнуто — в обоих случаях оно отжило
+  if (!visibleCats.value.some((c) => c.id === form.value.category_id)) form.value.category_id = 0
 })
 
 // D-52: размер опционален и живёт на КАТЕГОРИИ. Нет шкалы — шага размера просто нет на экране.
@@ -151,11 +192,61 @@ function dropShots(): void {
   for (const s of shots.value) URL.revokeObjectURL(s.url)
   shots.value = []
 }
-onBeforeUnmount(dropShots)
+onBeforeUnmount(() => {
+  dropShots()
+  // Таймер потолка переживает уход со страницы и дёрнет ref размонтированного компонента.
+  window.clearTimeout(detectTimer)
+})
+
+/** D-67: одно распознавание по ПЕРВОМУ фото свежей формы — как в мобильной загрузке.
+ *
+ *  Best-effort целиком: любая ошибка глотается, и человек просто заполняет руками. Название
+ *  подставляем только в пустое нетронутое поле, группу — в поиск категории, потому что открыть
+ *  `<select>` на нужной группе из кода нельзя, а фильтр по имени группы здесь уже работает.
+ *
+ *  Потолок в 6 секунд обязателен: без него медленный ответ оставляет надпись «распознаём» на
+ *  экране навсегда, и форма читается как зависшая. */
+function runDetect(photo: File): void {
+  const seq = ++detectSeq
+  detecting.value = true
+  hint.value = null
+  suggestKids.value = false
+  window.clearTimeout(detectTimer)
+  detectTimer = window.setTimeout(() => {
+    if (detectSeq === seq) detecting.value = false
+  }, 6000)
+
+  detectVision(photo)
+    .then((res) => {
+      if (detectSeq !== seq) return // ответ на прошлое фото — состояние формы уже другое
+      if (res.title && !titleTouched.value && form.value.title.trim() === '') {
+        form.value.title = res.title
+      }
+      if (res.group_key === KIDS && !kids.value) {
+        // Противоречие «подсказка про детское при переключателе на взрослом» разрешаем кнопкой,
+        // а не молчанием: каталог сузится, памятка станет верной, и всё это по одному нажатию.
+        suggestKids.value = true
+        hint.value = 'Похоже на детскую вещь.'
+      } else if (res.group_key) {
+        const name = groupName.value[res.group_key]
+        // В детском режиме каталог и так заперт на KIDS — подсказка группой там лишний шум.
+        if (name && !kids.value && form.value.category_id === 0) catQuery.value = name
+        if (name) hint.value = `Похоже на «${name}» — проверь категорию`
+      }
+      if (!res.title && !res.group_key) hint.value = 'Не удалось распознать — заполни руками'
+    })
+    .catch(() => {
+      hint.value = null // 429 на суточной квоте или сеть: молча, это лишь подсказка
+    })
+    .finally(() => {
+      if (detectSeq === seq) detecting.value = false
+    })
+}
 
 function onFiles(e: Event): void {
   const input = e.target as HTMLInputElement
   const picked = Array.from(input.files ?? [])
+  const wasEmpty = shots.value.length === 0
   // Повторный выбор ДОПОЛНЯЕТ подборку, а не затирает её: партию с расхламления снимают
   // заходами, и «выбрал ещё два — потерял первые три» здесь стоило бы целой пересъёмки.
   const heavy = picked.filter((f) => f.size > MAX_BYTES).length
@@ -166,6 +257,11 @@ function onFiles(e: Event): void {
   shots.value = [...shots.value, ...fit.map((f) => ({ file: f, url: URL.createObjectURL(f) }))]
   // Сбрасываем инпут, иначе повторный выбор ТОГО ЖЕ файла не вызовет change.
   input.value = ''
+
+  // Распознаём только на ПЕРВОМ фото пустой формы. Каждый вызов — платный запрос к vision и
+  // единица суточной квоты; добор второго и третьего кадра к той же вещи ничего нового о ней
+  // не скажет.
+  if (wasEmpty && fit.length) runDetect(fit[0])
 
   if (heavy) toast.err(new Error('Каждое фото — до 8 МБ, крупные пропущены.'))
   else if (dropped) toast.err(new Error(`Можно прикрепить до ${MAX_PHOTOS} фото — лишние убраны.`))
@@ -191,6 +287,13 @@ async function submit(): Promise<void> {
     })
     items.value = [created, ...items.value]
     dropShots()
+    // Форма снова свежая: следующее первое фото обязано снова уйти на распознавание, а подсказка
+    // от прошлой вещи не должна висеть над новой.
+    detectSeq += 1
+    detecting.value = false
+    hint.value = null
+    suggestKids.value = false
+    titleTouched.value = false
     // Категорию и состояние ОСТАВЛЯЕМ — партию заливают однотипную. Размер и заметка у каждой
     // вещи свои, их держать нельзя: уедут на следующую вещь молча.
     form.value = { ...form.value, title: '', condition_note: '', size: null, description: '' }
@@ -219,12 +322,34 @@ async function remove(it: SeedItem): Promise<void> {
 
 <template>
   <section class="card">
-    <h2>Загрузить вещь</h2>
+    <div class="head">
+      <h2>Загрузить вещь</h2>
+      <!-- D-83: слой выбирается ДО съёмки, как режим ленты в приложении. Переключатель, а не
+           галочка «детское» у категории: он меняет и каталог, и памятку. -->
+      <div class="layer" role="group" aria-label="Слой каталога">
+        <button type="button" class="chip" :class="{ on: !kids }" @click="kids = false">
+          Взрослое
+        </button>
+        <button type="button" class="chip" :class="{ on: kids }" @click="kids = true">
+          Детское
+        </button>
+      </div>
+    </div>
 
     <!-- Памятка из мобильной формы. Она прямой драйвер отказов PHOTO_UNCLEAR: партия, снятая
          кучей на тёмном фоне, сжигает суточную квоту в 30 загрузок на пересдачах. -->
     <div class="memo">
-      <p><b>Что можно отдавать.</b> Чистую одежду, целые игрушки и книги в хорошем состоянии.</p>
+      <!-- Текст РАЗНЫЙ по слоям (D-83): в детском едут ещё игрушки и книги, и «постиранные»
+           про них не работает. Раньше здесь стоял детский вариант всегда — то есть во взрослом
+           слое памятка звала нести игрушки. -->
+      <p>
+        <b>Что можно отдавать.</b>
+        {{
+          kids
+            ? 'Чистую одежду, целые игрушки и книги в хорошем состоянии.'
+            : 'Чистые, постиранные вещи в хорошем состоянии.'
+        }}
+      </p>
       <p>
         <b>Фото.</b> Только один предмет в кадре · вещь целиком · простой светлый фон · хороший
         свет
@@ -246,6 +371,17 @@ async function remove(it: SeedItem): Promise<void> {
         До {{ MAX_PHOTOS }} фото, каждое до 8 МБ. Первое станет обложкой. Проверку проходит каждая
         вещь — как с телефона.
       </span>
+      <!-- D-67: состояние подсказки. Показываем и «не удалось» тоже: молчание неотличимо от
+           зависшей формы, а модератор ждёт подстановки и не начинает печатать сам. -->
+      <p v-if="detecting" class="detect detect--busy">
+        Смотрим фото — подставим название и категорию…
+      </p>
+      <p v-else-if="hint" class="detect">
+        {{ hint }}
+        <button v-if="suggestKids" type="button" class="link" @click="kids = true">
+          Переключить на детское
+        </button>
+      </p>
       <div v-if="shots.length" class="shots">
         <div v-for="(s, i) in shots" :key="s.url" class="shot">
           <img :src="s.url" alt="" />
@@ -263,7 +399,8 @@ async function remove(it: SeedItem): Promise<void> {
         id="it-title"
         v-model="form.title"
         maxlength="60"
-        placeholder="Например: джинсы Zara, тёмно-синие"
+        :placeholder="kids ? 'Например: комбинезон Reima, 92 см' : 'Например: джинсы Zara, тёмно-синие'"
+        @input="titleTouched = true"
       />
     </div>
 
@@ -566,6 +703,49 @@ h2 {
   flex-wrap: wrap;
   gap: 6px;
 }
+/* Заголовок и переключатель слоя в одну строку: слой выбирают ОДИН раз на партию, и место
+   рядом с заголовком читается как «режим экрана», а не как ещё одно поле формы. */
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.head h2 {
+  margin: 0;
+}
+.layer {
+  display: flex;
+  gap: 6px;
+}
+
+/* Подсказка нейромодуля. Живёт под полем фото, а не под названием: она объясняет, почему поля
+   вот-вот заполнятся сами, и должна попасться на глаза ДО того, как модератор начнёт печатать. */
+.detect {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.detect--busy {
+  color: var(--primary);
+}
+/* Действие внутри подсказки: кнопка, а не ссылка — никуда не ведёт, меняет состояние формы.
+   Подчёркивание оставляем, иначе в строке текста она читается как обычные слова. */
+.detect .link {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: var(--primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.detect .link:hover {
+  color: var(--primary-deep, var(--primary));
+}
+
 .chip {
   padding: 6px 12px;
   border: 1px solid var(--line);

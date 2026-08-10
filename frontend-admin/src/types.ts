@@ -373,6 +373,14 @@ export interface SeedSizeOption {
   label: string
 }
 
+/** D-67: подсказка по фото. Каждое поле независимо nullable — это ПРЕДПОЛОЖЕНИЕ, а не вердикт.
+ *  Сервер сам «падает в пустое» (нет согласия на транс-бордер, битое фото, выключенный
+ *  провайдер → 200 с null), поэтому отсутствие подсказки неотличимо от выключенной функции. */
+export interface SeedVisionHint {
+  group_key: string | null
+  title: string | null
+}
+
 export interface SeedCategoryCatalog {
   groups: { key: string; name: string }[]
   categories: SeedCategory[]

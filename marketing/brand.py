@@ -31,12 +31,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 FONTS = Path(__file__).resolve().parents[1] / "mobile/node_modules/@expo-google-fonts"
 UNBOUNDED = FONTS / "unbounded/800ExtraBold/Unbounded_800ExtraBold.ttf"
 GOLOS_BOLD = FONTS / "golos-text/700Bold/GolosText_700Bold.ttf"
 GOLOS_MED = FONTS / "golos-text/500Medium/GolosText_500Medium.ttf"
+GOLOS_SEMI = FONTS / "golos-text/600SemiBold/GolosText_600SemiBold.ttf"
+GOLOS_REG = FONTS / "golos-text/400Regular/GolosText_400Regular.ttf"
 
 # Токены DESIGN.md.
 BG = (244, 235, 239)  # #f4ebef — пудрово-розовая бумага (НЕ крем)
@@ -149,3 +151,53 @@ def draw_wordmark(
     line_step = round(font.size * MARK_LINE_STEP)
     tracked(d, (x, y - bbox[1]), MARK, font, top, track)
     tracked(d, (x + offset, y + line_step - bbox[1]), MARK, font, bottom, track)
+
+
+# ── Примитивы карточки ленты ────────────────────────────────────────────────────────────────
+# Жили в vk_howto.py, вынесены, когда карточка понадобилась второму генератору (direct_app.py).
+# Причина та же, по которой сюда переехал вордмарк: карточка ленты — узнаваемый объект продукта,
+# и две её копии однажды разъедутся скруглением или пилюлей баллов. После переноса SHA-256
+# картинок ВК сверены — не изменились.
+
+
+def font(path: Path, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(path), size)
+
+
+def rounded_photo(src: Path, box: tuple[int, int], radius: int) -> Image.Image:
+    """Фото, обрезанное по центру под box и скруглённое. Обрезаем, а не жмём: вещь на растянутом
+    кадре читается как чужой сток."""
+    im = Image.open(src).convert("RGB")
+    tw, th = box
+    scale = max(tw / im.width, th / im.height)
+    im = im.resize((round(im.width * scale), round(im.height * scale)), Image.LANCZOS)
+    left = (im.width - tw) // 2
+    top = (im.height - th) // 2
+    im = im.crop((left, top, left + tw, top + th))
+    mask = Image.new("L", box, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, tw - 1, th - 1), radius=radius, fill=255)
+    out = Image.new("RGB", box, SURFACE)
+    out.paste(im, (0, 0), mask)
+    return out
+
+
+def chip(
+    d: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    fnt: ImageFont.FreeTypeFont,
+    bg: tuple[int, int, int],
+    fg: tuple[int, int, int],
+    *,
+    padx: int = 34,
+    pady: int = 20,
+    anchor: str = "center",
+) -> tuple[int, int]:
+    """Пилюля. anchor="center" — xy это центр, "lt" — левый верхний угол."""
+    b = fnt.getbbox(text)
+    tw, th = b[2] - b[0], b[3] - b[1]
+    w, h = tw + padx * 2, th + pady * 2
+    x, y = (xy[0], xy[1]) if anchor == "lt" else (xy[0] - w // 2, xy[1] - h // 2)
+    d.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=bg)
+    d.text((x + padx - b[0], y + pady - b[1]), text, font=fnt, fill=fg)
+    return w, h
