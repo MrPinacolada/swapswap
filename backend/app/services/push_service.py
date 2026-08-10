@@ -31,9 +31,7 @@ async def notify(
     payload = PushPayload(event_type=event_type, entity_id=entity_id)  # no-PD by schema
     async with sm() as session:
         tokens = (
-            await session.scalars(
-                select(DeviceToken).where(DeviceToken.user_id.in_(ids))
-            )
+            await session.scalars(select(DeviceToken).where(DeviceToken.user_id.in_(ids)))
         ).all()
     for tok in tokens:
         try:

@@ -113,9 +113,7 @@ async def handle_update(redis: Redis, s: Settings, update: dict[str, Any]) -> st
     сжигаем тикет атомарным GETDEL только в момент обработки контакта (матч ИЛИ мисматч).
     """
     upd_id = update.get("update_id")
-    if upd_id is not None and not await redis.set(
-        f"tg:update:{upd_id}", "1", ex=_DAY_SEC, nx=True
-    ):
+    if upd_id is not None and not await redis.set(f"tg:update:{upd_id}", "1", ex=_DAY_SEC, nx=True):
         return None  # FR-8: ретрай Telegram — уже обработан
     msg = update.get("message")
     if not isinstance(msg, dict):

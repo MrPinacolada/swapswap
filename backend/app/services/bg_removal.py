@@ -86,9 +86,7 @@ class OnnxU2NetBgRemovalProvider:
             norm = (pred - lo) / (hi - lo) if hi > lo else np.zeros_like(pred, dtype=np.float32)
             mask_arr = (norm * 255).astype("uint8")
 
-            mask = Image.fromarray(mask_arr, mode="L").resize(
-                orig_size, Image.Resampling.LANCZOS
-            )
+            mask = Image.fromarray(mask_arr, mode="L").resize(orig_size, Image.Resampling.LANCZOS)
             cutout = Image.new("RGBA", orig_size, (0, 0, 0, 0))
             cutout.paste(orig, (0, 0), mask)  # mask as alpha → transparent background
 
@@ -101,12 +99,14 @@ class OnnxU2NetBgRemovalProvider:
             if bbox is not None:
                 pad_x = round((bbox[2] - bbox[0]) * 0.04)
                 pad_y = round((bbox[3] - bbox[1]) * 0.04)
-                cutout = cutout.crop((
-                    max(bbox[0] - pad_x, 0),
-                    max(bbox[1] - pad_y, 0),
-                    min(bbox[2] + pad_x, cutout.width),
-                    min(bbox[3] + pad_y, cutout.height),
-                ))
+                cutout = cutout.crop(
+                    (
+                        max(bbox[0] - pad_x, 0),
+                        max(bbox[1] - pad_y, 0),
+                        min(bbox[2] + pad_x, cutout.width),
+                        min(bbox[3] + pad_y, cutout.height),
+                    )
+                )
 
         out = io.BytesIO()
         cutout.save(out, format="PNG")

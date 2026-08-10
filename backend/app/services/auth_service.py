@@ -58,9 +58,7 @@ async def get_or_create_user(
     OR a stale version (→ the mobile ConsentGate fires)."""
     async with atomic(sm) as session:
         await session.execute(
-            pg_insert(User)
-            .values(phone=phone)
-            .on_conflict_do_nothing(index_elements=["phone"])
+            pg_insert(User).values(phone=phone).on_conflict_do_nothing(index_elements=["phone"])
         )
         row = (
             await session.execute(

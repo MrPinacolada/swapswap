@@ -102,7 +102,10 @@ async def ingest_batch(
             # чистится как в pickup: переносы строк дорисовали бы в дамп фальшивую строку лога.
             _log.warning(
                 "[analytics user=%s] drop %s: %s (%s)",
-                user.id, ev.type, reason, _rejected_value(ev, reason),
+                user.id,
+                ev.type,
+                reason,
+                _rejected_value(ev, reason),
             )
             continue
         # Идемпотентность ретраев: первый видевший client_event_id выигрывает.

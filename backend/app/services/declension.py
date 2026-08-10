@@ -7,6 +7,7 @@ warm, grammatical copy in the signature moments and deal surfaces («Напис�
 a wrong case (owner decision D-48). Pure local ruleset — no network, no trans-border. The stored
 forms are derived PD → they are cleared on account deletion alongside the name.
 """
+
 from __future__ import annotations
 
 from pytrovich.detector import PetrovichGenderDetector
@@ -40,8 +41,7 @@ def decline_name(name: str | None) -> dict[str, str] | None:
         return None
     try:
         out = {
-            key: _maker.make(NamePart.FIRSTNAME, gender, case, fn)
-            for key, case in _CASES.items()
+            key: _maker.make(NamePart.FIRSTNAME, gender, case, fn) for key, case in _CASES.items()
         }
     except Exception:
         return None

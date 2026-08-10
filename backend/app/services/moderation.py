@@ -63,6 +63,7 @@ class PermanentModerationError(Exception):
 class UnreadablePhotosError(Exception):
     """No photo could be read from storage (after retries) — no LLM call was made."""
 
+
 # B-05: defect axis shown to the receiver (descriptive, NOT a price input). Vocabulary is fixed so
 # the model can't invent tags and the mobile card can map each to a label.
 DEFECT_FLAGS: tuple[str, ...] = (
@@ -240,8 +241,16 @@ class StubModerationProvider:
 # «Низ/BOTTOMS» → same group → not a mismatch). No DB coupling here (provider stays user-data-free);
 # keep in sync with category_service.CATEGORY_GROUPS.
 _GROUP_KEYS: tuple[str, ...] = (
-    "TOPS", "BOTTOMS", "DRESSES", "OUTERWEAR", "FOOTWEAR",
-    "BAGS", "ACCESSORIES", "UNDERWEAR_HOME", "SWIMWEAR", "KIDS",
+    "TOPS",
+    "BOTTOMS",
+    "DRESSES",
+    "OUTERWEAR",
+    "FOOTWEAR",
+    "BAGS",
+    "ACCESSORIES",
+    "UNDERWEAR_HOME",
+    "SWIMWEAR",
+    "KIDS",
 )
 _TAXONOMY = (
     "TOPS (верх: футболки, рубашки, свитеры, худи, топы), BOTTOMS (низ: джинсы, брюки, юбки, "
@@ -1104,9 +1113,7 @@ class AnthropicModerationProvider:
         if payload is None:
             # Forced tool didn't come back — a model flake, worth one more try.
             raise TransientModerationError("no tool_use block in response")
-        return _parse_gemini_payload(
-            self._model_id, payload, provider="anthropic", branch=branch
-        )
+        return _parse_gemini_payload(self._model_id, payload, provider="anthropic", branch=branch)
 
 
 def make_moderation_provider(
@@ -1184,6 +1191,7 @@ def anthropic_base(settings: Settings) -> str:
     if not endpoint or "googleapis.com" in endpoint:
         return "https://api.anthropic.com"
     return endpoint
+
 
 _TEXT_TOOL: dict[str, Any] = {
     "name": "report_text_moderation",

@@ -180,7 +180,10 @@ async function enter(r: SeedAccountItem): Promise<void> {
     <p>Посевных аккаунтов пока нет.</p>
     <button class="btn" type="button" @click="openForm">Завести аккаунт</button>
   </div>
-  <table v-else-if="rows.length" class="table">
+  <!-- Скроллится таблица, а не документ: три nowrap-кнопки в строке действий шире вьюпорта
+       на узком экране, и без этой обёртки вбок уезжала вся страница. -->
+  <div v-else-if="rows.length" class="scroll">
+  <table class="table">
     <thead>
       <tr>
         <th>Город</th>
@@ -242,6 +245,7 @@ async function enter(r: SeedAccountItem): Promise<void> {
       </tr>
     </tbody>
   </table>
+  </div>
 </template>
 
 <style scoped>
@@ -302,6 +306,9 @@ async function enter(r: SeedAccountItem): Promise<void> {
   margin-left: 18px;
 }
 
+.scroll {
+  overflow-x: auto;
+}
 .empty {
   display: flex;
   flex-direction: column;

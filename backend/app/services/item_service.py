@@ -157,9 +157,7 @@ async def resubmit_item(
         select(Deal.id).where(Deal.item_id == item.id, Deal.status.in_(LIVE_DEAL_STATUSES))
     )
     if live_deal is not None:
-        raise AppError(
-            "item_in_deal", "Вещь уже в сделке — сейчас её лучше не менять.", 409
-        )
+        raise AppError("item_in_deal", "Вещь уже в сделке — сейчас её лучше не менять.", 409)
     if item.resubmit_count >= max_resubmits:
         raise AppError(
             "resubmit_limit",

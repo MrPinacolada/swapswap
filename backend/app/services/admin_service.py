@@ -152,8 +152,10 @@ async def get_deal_detail(
                 select(UserReport.id).where(UserReport.source_deal_id == deal_id).limit(1)
             )
         )
-    return _row(deal, title, photos, gname, rname), messages, _photo_access_trigger(
-        deal, has_report
+    return (
+        _row(deal, title, photos, gname, rname),
+        messages,
+        _photo_access_trigger(deal, has_report),
     )
 
 

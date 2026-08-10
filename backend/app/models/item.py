@@ -101,9 +101,7 @@ class Item(Base, IdCreatedMixin):
     # качество кадра — всё от снимков, которых уже нет), а вторая молча выходит, потому что
     # статус уже не PENDING. Новые фото не проверял никто.
     # Секундного `pending_since` для этого мало: две правки в одну секунду дают одинаковый штамп.
-    moderation_epoch: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=text("0")
-    )
+    moderation_epoch: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     # Записанное «намерение передать в благотворительность» (D-51). Сам off-ramp снят с продукта
     # 2026-08-03 (владелец: «убирать, если не юзаем») — предложение больше не показывается и не
     # ставится воркером, новых CHARITY_PENDING не появляется. Колонка остаётся ради уже

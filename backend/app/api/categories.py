@@ -21,9 +21,7 @@ router = APIRouter(tags=["categories"])
 
 @router.get("/categories", response_model=CategoryCatalog)
 async def categories(session: SessionDep) -> CategoryCatalog:
-    rows = await session.scalars(
-        select(Category).order_by(Category.sort_order, Category.key)
-    )
+    rows = await session.scalars(select(Category).order_by(Category.sort_order, Category.key))
     # D-52: per-scale chip lists so the mobile picker/filter render sizes without hardcoding them.
     size_scales = {
         scale.value: [SizeOptionRead(code=code, label=label) for code, label in options]

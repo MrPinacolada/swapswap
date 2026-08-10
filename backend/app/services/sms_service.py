@@ -173,9 +173,7 @@ class SmsService:
         # фиксированный и никуда не отправляется (у ревьюера нет РФ-номера, звонок не дойдёт).
         # Рейт-лимиты, TTL, кап попыток и лок-аут — общие; оба env пусты = выключено (дефолт).
         # Код не утекает: dev_code в ответе отдаётся только при sms_dev_mode (в prod off).
-        demo = bool(
-            s.demo_login_phone and s.demo_login_code and phone == s.demo_login_phone
-        )
+        demo = bool(s.demo_login_phone and s.demo_login_code and phone == s.demo_login_phone)
         if demo:
             code = s.demo_login_code
         else:

@@ -57,7 +57,10 @@ button {
 }
 .shell {
   display: grid;
-  grid-template-columns: 232px 1fr;
+  /* minmax(0, …), а не голый 1fr: у `1fr` минимум равен min-content, и одна строка с nowrap-
+     кнопками («Войти как / Пауза / Удалить аккаунт») раздувала дорожку шире вьюпорта — на 1024
+     весь документ уезжал вбок на 14px. */
+  grid-template-columns: 232px minmax(0, 1fr);
   min-height: 100vh;
 }
 .sidebar {
@@ -106,6 +109,7 @@ button {
   padding: 28px clamp(20px, 4vw, 44px);
   max-width: 1120px;
   width: 100%;
+  margin-inline: auto;
 }
 .page-head {
   display: flex;
@@ -199,11 +203,16 @@ textarea {
 }
 
 /* — Cards / tables — */
+/* Отступ объявлен ЗДЕСЬ, а не в конце файла: у `.card.empty` (AnalyticsPage, DealDetailPage)
+   своё значение той же специфичности (0,1,0), и решает порядок в файле — дописанное ниже
+   перебило бы его. Страницы со scoped-стилями (`.card.form` 24px, `.card.item` 14px и прочие)
+   не задеты: Vue компилирует их в `.item[data-v-…]` = (0,2,0). */
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-card);
+  padding: 18px 20px;
 }
 .table {
   width: 100%;

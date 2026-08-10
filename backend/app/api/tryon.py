@@ -222,13 +222,17 @@ async def list_tryon_results(
     """
     limit = min(max(limit, 1), 50)
     rows = (
-        await session.execute(
-            select(TryOnResult)
-            .where(TryOnResult.user_id == user.id)
-            .order_by(TryOnResult.created_at.desc())
-            .limit(limit)
+        (
+            await session.execute(
+                select(TryOnResult)
+                .where(TryOnResult.user_id == user.id)
+                .order_by(TryOnResult.created_at.desc())
+                .limit(limit)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [
         TryOnResultOut(
             id=row.id,

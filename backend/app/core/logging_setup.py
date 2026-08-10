@@ -20,7 +20,14 @@ _FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 # За сутки это дало 16 МБ и упёрло дамп в кап 100k строк (owner, 2026-07-30). Пол уровня для
 # шумных чужих логгеров: свои «swap.*» уходят в DEBUG, чужие остаются читаемыми.
 _NOISE_FLOOR_WARNING = (
-    "botocore", "boto3", "s3transfer", "urllib3", "httpcore", "PIL", "asyncio", "aiobotocore",
+    "botocore",
+    "boto3",
+    "s3transfer",
+    "urllib3",
+    "httpcore",
+    "PIL",
+    "asyncio",
+    "aiobotocore",
 )
 # Эти на INFO полезны (одна строка на запрос: «HTTP Request: POST … 200»), но не в DEBUG.
 _NOISE_FLOOR_INFO = ("httpx", "arq")

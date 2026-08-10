@@ -58,9 +58,7 @@ async def _assert_safe_output_url(url: str) -> None:
         if get_settings().egress_proxy_url:
             return  # резолвит KZ-прокси — см. докстринг
         try:
-            infos = await asyncio.get_running_loop().getaddrinfo(
-                host, 443, type=socket.SOCK_STREAM
-            )
+            infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
         except OSError as exc:  # не резолвится → результат всё равно не скачать
             raise TryOnError() from exc
         for info in infos:
@@ -69,6 +67,7 @@ async def _assert_safe_output_url(url: str) -> None:
         return
     if _is_forbidden_ip(ip):
         raise TryOnError()
+
 
 # D-57: группы, где виртуальная примерка осмысленна и разрешена (зеркалится мобильным
 # lib/tryon.ts FIT_GROUPS). Детское — owner-запрет (примерка детской вещи на взрослом фото
@@ -225,9 +224,7 @@ class FashnTryOnProvider:
             await _assert_safe_output_url(output_url)
             # Bug #3: хост результата в лог — мгновенно видно, режет ли его squid-ACL на KZ-прокси
             # (fashn может отдавать output не с *.fashn.ai — тогда домен надо добавить в ACL).
-            _log.info(
-                "tryon: job %s output host=%s", job_id, urlsplit(output_url).hostname
-            )
+            _log.info("tryon: job %s output host=%s", job_id, urlsplit(output_url).hostname)
             try:
                 img = await client.get(output_url)
                 img.raise_for_status()

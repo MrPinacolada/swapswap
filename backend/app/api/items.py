@@ -9,7 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 from redis.asyncio import Redis
 from sqlalchemy import exists, func, select, tuple_, union_all
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import (
     ActiveUser,
@@ -44,6 +44,7 @@ from app.services import (
     deal_service,
     feed_ranking,
     item_service,
+    ops_notify,
     push_service,
     swipe_service,
     user_block_service,
@@ -308,6 +309,40 @@ async def resubmit_item(
     return _to_read(item, storage)
 
 
+async def _notify_ops_on_seed_request(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    view: deal_service.DealRequestView,
+    *,
+    user_id: int,
+) -> None:
+    """D-88: сигнал оператору, если вещь отдаёт ПОСЕВНОЙ аккаунт.
+
+    Проверка «сторона — посевная» живёт ЗДЕСЬ, в одном месте на событие, а не россыпью
+    `if is_seed` по роутерам: одна забытая ветка = молча непришедшее уведомление, и заметить
+    это можно только по сгоревшей сделке.
+    """
+    async with sm() as session:
+        giver = await session.get(User, view.giver_id)
+    if giver is None or not giver.is_seed:
+        return
+    await ops_notify.send(
+        sm,
+        redis,
+        _settings,
+        event=ops_notify.OpsEvent.SEED_DEAL_REQUESTED,
+        entity_id=view.deal_id,
+        payload={
+            "item_title": view.item_title,
+            "item_id": view.item_id,
+            "seed_name": giver.name,
+            "deadline_msk": ops_notify.deadline_msk(
+                view.created_at, _settings.deal_request_timeout_hours
+            ),
+        },
+    )
+
+
 @router.post("/{item_id}/request", response_model=DealRead)
 async def request_item(
     item_id: int,
@@ -349,6 +384,10 @@ async def request_item(
     await push_service.notify(
         sm, user_ids=[view.giver_id], event_type="deal:requested", entity_id=view.deal_id
     )
+    # D-88: у посевного аккаунта (D-86) нет ни устройства, ни сокета — заявка видна, только пока
+    # открыта вкладка CRM, а окно на ответ 6 часов. Сообщение обезличенное: наше название вещи,
+    # наше имя профиля и дедлайн; «кто хочет забрать» смотрится в CRM, внутри РФ-контура.
+    await _notify_ops_on_seed_request(sm, redis, view, user_id=user.id)
     return DealRead(
         id=view.deal_id,
         item_id=view.item_id,

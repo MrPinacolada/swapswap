@@ -41,6 +41,8 @@ function logout(): void {
       <RouterLink class="nav-link" to="/pickup-requests">Заявки на вывоз</RouterLink>
       <RouterLink class="nav-link" to="/seed-accounts">Посевные аккаунты</RouterLink>
       <RouterLink class="nav-link" to="/analytics">Аналитика</RouterLink>
+      <RouterLink class="nav-link" to="/notify-targets">Уведомления</RouterLink>
+      <RouterLink class="nav-link" to="/passkeys">Ключи входа</RouterLink>
       <div class="nav-spacer" />
       <button type="button" class="nav-link logout" @click="logout">Выйти</button>
     </nav>

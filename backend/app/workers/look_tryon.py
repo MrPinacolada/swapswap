@@ -106,8 +106,13 @@ async def process_look_tryon(
     try:
         try:
             await _process_look_tryon(
-                sm, storage, user_id=user_id, look_id=look_id, body_key=body_key,
-                plan=plan, charge=token,
+                sm,
+                storage,
+                user_id=user_id,
+                look_id=look_id,
+                body_key=body_key,
+                plan=plan,
+                charge=token,
             )
         except Exception:
             # Аудит 2.5: компенсация ВНЕ цикла шагов. Внутри `_process_look_tryon` возврат делался
@@ -154,7 +159,10 @@ async def _process_look_tryon(
     started = time.monotonic()
     _log.info(
         "look_tryon start user=%s look=%s steps=%s charge=%s",
-        user_id, look_id, total, charge or "promo",
+        user_id,
+        look_id,
+        total,
+        charge or "promo",
     )
 
     model_bytes: bytes | None = None

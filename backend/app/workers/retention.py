@@ -250,9 +250,7 @@ async def purge_chats(
             ).all()
             if k is not None
         ]
-        result = await session.execute(
-            delete(ChatMessage).where(ChatMessage.deal_id.in_(deal_ids))
-        )
+        result = await session.execute(delete(ChatMessage).where(ChatMessage.deal_id.in_(deal_ids)))
         deleted = cast("CursorResult[Any]", result).rowcount or 0
     for key in keys:
         try:
@@ -315,9 +313,7 @@ async def pseudonymize_phones(sm: async_sessionmaker[AsyncSession], *, settings:
 async def cleanup_swipe_lefts(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
     cutoff = datetime.now(UTC) - timedelta(days=days)
     async with sm() as session, session.begin():
-        result = await session.execute(
-            delete(SwipeLeft).where(SwipeLeft.created_at < cutoff)
-        )
+        result = await session.execute(delete(SwipeLeft).where(SwipeLeft.created_at < cutoff))
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
@@ -428,7 +424,9 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     settings = get_settings()
     storage: StorageProvider = ctx.get("storage") or make_storage(settings)
     photos = await purge_item_photos(
-        SessionFactory, storage, days=settings.photo_purge_days,
+        SessionFactory,
+        storage,
+        days=settings.photo_purge_days,
         batch=settings.photo_purge_batch_size,
     )
     geo = await purge_precise_geo(SessionFactory, days=settings.photo_purge_days)
@@ -461,10 +459,17 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         max_age_days=settings.pickup_request_max_age_days,
     )
     result = {
-        "photos": photos, "geo": geo, "chats": chats, "phones": phones,
-        "swipe_lefts": swipes, "analytics": analytics_rows, "tryon_src_orphans": tryon_src,
-        "feedback": feedback_rows, "pickup_requests": pickup_rows,
-        "chat_photos": chat_photos, "chat_photo_orphans": chat_orphans,
+        "photos": photos,
+        "geo": geo,
+        "chats": chats,
+        "phones": phones,
+        "swipe_lefts": swipes,
+        "analytics": analytics_rows,
+        "tryon_src_orphans": tryon_src,
+        "feedback": feedback_rows,
+        "pickup_requests": pickup_rows,
+        "chat_photos": chat_photos,
+        "chat_photo_orphans": chat_orphans,
     }
     _log.info("retention pass: %s", result)
     return result

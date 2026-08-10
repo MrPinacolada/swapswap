@@ -26,7 +26,7 @@ import logging
 from fastapi import APIRouter, BackgroundTasks
 from starlette.requests import Request
 
-from app.api.deps import RedisDep, SessionDep
+from app.api.deps import RedisDep, SessionDep, SessionmakerDep
 from app.core.config import get_settings
 from app.core.ratelimit import (
     RateLimited,
@@ -36,7 +36,7 @@ from app.core.ratelimit import (
 )
 from app.models.enums import PickupItemsEstimate
 from app.schemas.pickup import PickupRequestCreatedOut, PickupRequestIn
-from app.services import pickup_service, tg_bot_service
+from app.services import ops_notify, pickup_service
 from app.services.captcha_service import CaptchaFailed, CaptchaService
 
 router = APIRouter(prefix="/pickup-requests", tags=["pickup"])
@@ -70,6 +70,7 @@ async def create_pickup_request(
     body: PickupRequestIn,
     request: Request,
     session: SessionDep,
+    sm: SessionmakerDep,
     redis: RedisDep,
     background: BackgroundTasks,
 ) -> PickupRequestCreatedOut:
@@ -152,11 +153,21 @@ async def create_pickup_request(
     # В тексте НЕТ ни одного пользовательского байта: номер обращения генерируем мы, объём —
     # закрытый enum. Имя, телефон, район и комментарий за границу РФ не уезжают (152-ФЗ), их
     # владелец читает в CRM.
+    # D-88: тот же фанаут, что у сигналов по посевным аккаунтам. Второй параллельный транспорт
+    # строить нельзя: часть сигналов уходила бы в env-чат, часть в таблицу адресатов, и при
+    # смене оператора половина терялась бы молча. `ops_notify` сам падает обратно на env-чат,
+    # если включённых целей нет, — поведение до появления таблицы сохраняется.
     background.add_task(
-        tg_bot_service.notify_ops,
+        ops_notify.send,
+        sm,
+        redis,
         _settings,
-        f"Новая заявка на выезд: {ref}\n"
-        f"Объём: {_ESTIMATE_RU[body.items_estimate]}\n"
-        f"Имя и телефон — в CRM, раздел «Заявки».",
+        event=ops_notify.OpsEvent.PICKUP_REQUESTED,
+        entity_id=ref,
+        payload={
+            "public_ref": ref,
+            "city": _log_safe(body.city),
+            "items_estimate": _ESTIMATE_RU[body.items_estimate],
+        },
     )
     return PickupRequestCreatedOut(ticket=ref)

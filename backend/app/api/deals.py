@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Form, Response, UploadFile
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import (
     ActiveUser,
@@ -26,6 +29,7 @@ from app.core.errors import AppError
 from app.core.ratelimit import Window, enforce
 from app.models.chat_message import ChatMessage
 from app.models.enums import DealSettledBy, DealStatus
+from app.models.user import User
 from app.schemas.deal import (
     CHAT_TEXT_MAX,
     ChatMessageCreate,
@@ -37,7 +41,7 @@ from app.schemas.deal import (
     PostDisputeIn,
     ReceiverConfirmIn,
 )
-from app.services import analytics, chat_service, deal_service, push_service
+from app.services import analytics, chat_service, deal_service, ops_notify, push_service
 from app.services.deal_service import DealActionView
 from app.services.images import blurhash_for, probe_size, process_image, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
@@ -266,10 +270,20 @@ async def receiver_confirm(
 
 
 @router.post("/{deal_id}/dispute", response_model=DealRead)
-async def dispute(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+async def dispute(
+    deal_id: int, user: CurrentUser, sm: SessionmakerDep, redis: RedisDep
+) -> DealRead:
     """«Есть проблема» (T7). Either participant; freezes timers; routes to moderation."""
     view = await deal_service.dispute(sm, user_id=user.id, deal_id=deal_id)
     await _broadcast(view, "deal:disputed", sm)
+    await _notify_ops_seed_side(
+        sm,
+        redis,
+        event=ops_notify.OpsEvent.SEED_DEAL_DISPUTED,
+        deal_id=view.deal_id,
+        giver_id=view.giver_id,
+        receiver_id=view.receiver_id,
+    )
     return _to_read(view)
 
 
@@ -364,9 +378,51 @@ async def chat_history(
     ]
 
 
+async def _notify_ops_seed_side(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    *,
+    event: ops_notify.OpsEvent,
+    deal_id: int,
+    giver_id: int,
+    receiver_id: int,
+    sender_id: int | None = None,
+) -> None:
+    """D-88: сигнал оператору, если одна из сторон сделки — ПОСЕВНОЙ аккаунт (D-86).
+
+    Проверка живёт здесь, одной точкой на событие: разбросанные по роутерам `if is_seed` —
+    это гарантированная забытая ветка и молча непришедшее уведомление. Сообщение обезличено,
+    текст переписки в него не попадает — только факт и номер сделки.
+    """
+    async with sm() as session:
+        giver = await session.get(User, giver_id)
+        receiver = await session.get(User, receiver_id)
+    seed = next((u for u in (giver, receiver) if u is not None and u.is_seed), None)
+    if seed is None:
+        return
+    # Своё же сообщение из CRM будить оператора не должно.
+    if sender_id is not None and sender_id == seed.id:
+        return
+    await ops_notify.send(
+        sm,
+        redis,
+        get_settings(),
+        event=event,
+        # Чат шумит: дедупим по сделке+часу, иначе каждая реплика — отдельный интеррапт.
+        entity_id=f"{deal_id}:{int(time.time()) // 3600}"
+        if event is ops_notify.OpsEvent.SEED_DEAL_MESSAGE
+        else deal_id,
+        payload={"deal_id": deal_id, "seed_name": seed.name},
+    )
+
+
 @router.post("/{deal_id}/chat", response_model=ChatMessageRead, status_code=201)
 async def chat_send(
-    deal_id: int, body: ChatMessageCreate, user: CurrentUser, sm: SessionmakerDep
+    deal_id: int,
+    body: ChatMessageCreate,
+    user: CurrentUser,
+    sm: SessionmakerDep,
+    redis: RedisDep,
 ) -> ChatMessageRead:
     """Send a message. Participants only; writable while the deal is live (D-25)."""
     posted = await chat_service.post_message(sm, user_id=user.id, deal_id=deal_id, text=body.text)
@@ -374,6 +430,15 @@ async def chat_send(
         id=posted.id, sender_id=posted.sender_id, text=posted.text, created_at=posted.created_at
     )
     await _broadcast_message(posted, message)
+    await _notify_ops_seed_side(
+        sm,
+        redis,
+        event=ops_notify.OpsEvent.SEED_DEAL_MESSAGE,
+        deal_id=posted.deal_id,
+        giver_id=posted.giver_id,
+        receiver_id=posted.receiver_id,
+        sender_id=posted.sender_id,
+    )
     return message
 
 

@@ -96,9 +96,7 @@ async def sweep_stuck_pending(ctx: dict[str, Any], *_args: Any, **_kwargs: Any) 
         # the lock, a row a concurrent _apply_verdict committed is excluded by the WHERE, and one
         # it's mid-flight on is skipped (retried next run) rather than clobbered.
         rows = await session.scalars(
-            select(Item)
-            .where(Item.status == ItemStatus.PENDING)
-            .with_for_update(skip_locked=True)
+            select(Item).where(Item.status == ItemStatus.PENDING).with_for_update(skip_locked=True)
         )
         for item in rows:
             meta = dict(item.moderation_meta or {})
@@ -122,9 +120,7 @@ async def sweep_stuck_pending(ctx: dict[str, Any], *_args: Any, **_kwargs: Any) 
     return {"swept": swept, "wardrobe_bg": bg_swept}
 
 
-async def sweep_stuck_wardrobe_bg(
-    sm: async_sessionmaker[AsyncSession], *, minutes: int
-) -> int:
+async def sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession], *, minutes: int) -> int:
     """Гардероб (D-66): застрявший bg-removal → FAILED, чтобы у юзера появился «Повторить»
     вместо вечного скелетона. Тот же fail-closed-принцип, что и вещи в sweep_stuck_pending."""
     cutoff = datetime.now(UTC) - timedelta(minutes=minutes)

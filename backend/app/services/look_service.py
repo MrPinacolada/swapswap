@@ -116,9 +116,7 @@ async def set_item(
     if wi is None or wi.user_id != user_id:
         raise AppError("not_found", "Вещь не найдена.", 404)
 
-    existing = list(
-        await session.scalars(select(LookItem).where(LookItem.look_id == look_id))
-    )
+    existing = list(await session.scalars(select(LookItem).where(LookItem.look_id == look_id)))
     same = next((li for li in existing if li.wardrobe_item_id == wardrobe_item_id), None)
     if same is not None and same.slot == slot:
         return look  # already there — no-op
@@ -129,9 +127,7 @@ async def set_item(
     if same is not None:
         to_remove.append(same)
     if slot != LookSlot.ACCESSORY:
-        occupant = next(
-            (li for li in existing if li.slot == slot and li is not same), None
-        )
+        occupant = next((li for li in existing if li.slot == slot and li is not same), None)
         if occupant is not None:
             to_remove.append(occupant)
 
@@ -147,11 +143,7 @@ async def set_item(
         )
 
     if slot == LookSlot.ACCESSORY:
-        remaining = [
-            li
-            for li in existing
-            if li.slot == LookSlot.ACCESSORY and li not in to_remove
-        ]
+        remaining = [li for li in existing if li.slot == LookSlot.ACCESSORY and li not in to_remove]
         if len(remaining) >= max_accessories:
             raise AppError(
                 "look_accessories_full", f"В образе уже {max_accessories} аксессуаров.", 422

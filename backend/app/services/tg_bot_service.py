@@ -103,6 +103,29 @@ async def _send(
     await _api(s, "sendMessage", payload)
 
 
+async def send_ops(s: Settings, chat_id: int, text: str) -> str | None:
+    """D-88: служебное сообщение в КОНКРЕТНЫЙ чат. Возвращает описание ошибки или None.
+
+    В отличие от `_api`, ошибку не проглатывает, а отдаёт наверх — недоставка обязана быть
+    видна в CRM. Молчащий канал читается как «событий не было», и владелец перестаёт открывать
+    админку ровно тогда, когда уведомления перестали доходить.
+
+    ⚠️ Инвариант тот же, что у `notify_ops`: ПД в `text` быть не должно ни при каких условиях.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=_SEND_TIMEOUT) as client:
+            resp = await client.post(
+                f"https://api.telegram.org/bot{s.tg_bot_token}/sendMessage",
+                json={"chat_id": chat_id, "text": text},
+            )
+        if resp.status_code == 200:
+            return None
+        # 403 = бот заблокирован или выкинут из группы. Ретраить нечего, надо чинить руками.
+        return f"Telegram ответил {resp.status_code}"
+    except httpx.HTTPError as e:
+        return f"сеть недоступна ({type(e).__name__})"
+
+
 async def notify_ops(s: Settings, text: str) -> None:
     """Служебный сигнал владельцу в его чат (`tg_ops_chat_id`). Не рассылка и не уведомление
     пользователя: адресат один и это мы сами.
@@ -213,9 +236,7 @@ async def unlink(sm: async_sessionmaker[AsyncSession], user_id: int) -> None:
             analytics.emit(session, "tg_unlinked", props={"reason": "user"})
 
 
-async def _active_chat_id(
-    sm: async_sessionmaker[AsyncSession], user_id: int
-) -> int | None:
+async def _active_chat_id(sm: async_sessionmaker[AsyncSession], user_id: int) -> int | None:
     """Куда писать проактивно. Согласие проверяется ЗДЕСЬ, а не только на выдаче deep-link
     токена: (1) привязка теперь может появиться автоматически после входа через бота — без
     согласия на уведомления; (2) юзер, снявший галку в профиле, но оставшийся привязанным,
@@ -399,9 +420,7 @@ async def handle_update(
     if route is None or not bot_enabled(s):
         return (False, None)
     upd_id = update.get("update_id")
-    if upd_id is not None and not await redis.set(
-        f"tg:update:{upd_id}", "1", ex=_DAY_SEC, nx=True
-    ):
+    if upd_id is not None and not await redis.set(f"tg:update:{upd_id}", "1", ex=_DAY_SEC, nx=True):
         return (True, None)  # ретрай Telegram — уже обработан
 
     if route == "callback":
@@ -548,9 +567,7 @@ async def _handle_balance(
     async with sm() as session:
         link = await _user_by_chat(session, chat_id)
     if link is None:
-        await _send(
-            s, chat_id, "Чат не привязан. Открой Профиль → Telegram в приложении SWAP."
-        )
+        await _send(s, chat_id, "Чат не привязан. Открой Профиль → Telegram в приложении SWAP.")
         return None
     balance, look_balance = await billing_service.get_balances(sm, s, link.user_id)
     line = (

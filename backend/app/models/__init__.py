@@ -1,6 +1,7 @@
 """Import all models so Base.metadata is fully populated (Alembic autogenerate, tests)."""
 
 from app.models import lifecycle  # noqa: F401 — registers the before_flush anchor listener
+from app.models.admin_passkey import AdminPasskey
 from app.models.analytics_event import AnalyticsEvent
 from app.models.base import Base
 from app.models.category import Category
@@ -18,6 +19,7 @@ from app.models.enums import (
     ItemStatus,
     ItemType,
     LookSlot,
+    OpsNotifyTargetKind,
     PaymentStatus,
     PickupItemsEstimate,
     PickupRequestStatus,
@@ -35,6 +37,7 @@ from app.models.feedback import Feedback
 from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.ops_notify_target import OpsNotifyTarget
 from app.models.payment import Payment
 from app.models.pickup_request import PickupRequest
 from app.models.points_transaction import PointsTransaction
@@ -49,6 +52,7 @@ from app.models.user_report import UserReport
 from app.models.wardrobe_item import WardrobeItem
 
 __all__ = [
+    "AdminPasskey",
     "AnalyticsEvent",
     "Base",
     "BgStatus",
@@ -71,6 +75,8 @@ __all__ = [
     "ItemType",
     "Look",
     "LookItem",
+    "OpsNotifyTarget",
+    "OpsNotifyTargetKind",
     "LookSlot",
     "Payment",
     "PaymentStatus",

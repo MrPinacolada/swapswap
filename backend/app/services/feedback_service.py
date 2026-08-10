@@ -37,9 +37,7 @@ async def create_feedback(
     platform: FeedbackPlatform | None,
 ) -> int:
     """Persist one feedback row (status defaults to NEW). Caller commits. Returns the new id."""
-    fb = Feedback(
-        user_id=user_id, kind=kind, text=text, app_version=app_version, platform=platform
-    )
+    fb = Feedback(user_id=user_id, kind=kind, text=text, app_version=app_version, platform=platform)
     session.add(fb)
     await session.flush()
     return fb.id

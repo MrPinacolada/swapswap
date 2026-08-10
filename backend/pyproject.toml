@@ -21,6 +21,8 @@ dependencies = [
     "pytrovich>=0.2.0",
     "blurhash>=1.1.5",
     "onnxruntime>=1.27.0",
+    # Второй фактор входа в CRM (WebAuthn/passkey). BSD-3, лицензионный гейт пройден.
+    "webauthn>=2.5",
 ]
 
 [dependency-groups]

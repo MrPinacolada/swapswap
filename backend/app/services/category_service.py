@@ -195,8 +195,15 @@ ATOMIC_TO_GROUP: dict[str, str] = {
 # GET /categories). APPAREL leads with the RU number + letter suffix (ux gate: number-first); shoes/
 # kids-shoe = plain number; kids height = «N см». Order follows SIZE_SCALE_MEMBERS (ascending).
 _APPAREL_LETTER: dict[str, str] = {
-    "40": "XXS", "42": "XS", "44": "S", "46": "M", "48": "L",
-    "50": "XL", "52": "XXL", "54": "3XL", "56": "4XL",
+    "40": "XXS",
+    "42": "XS",
+    "44": "S",
+    "46": "M",
+    "48": "L",
+    "50": "XL",
+    "52": "XXL",
+    "54": "3XL",
+    "56": "4XL",
 }
 
 

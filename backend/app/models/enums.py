@@ -63,6 +63,18 @@ class PaymentStatus(enum.StrEnum):
     REFUNDED = "REFUNDED"
 
 
+class OpsNotifyTargetKind(enum.StrEnum):
+    """D-88: тип адресата служебных уведомлений оператора.
+
+    MODERATOR — конкретный человек-модератор; чат резолвится через telegram_links в момент
+    отправки, поэтому цель переживает перелинковку чата. CHAT — служебная группа с ботом:
+    не завязана на личный аккаунт и переживает уход человека.
+    """
+
+    MODERATOR = "MODERATOR"
+    CHAT = "CHAT"
+
+
 class TelegramLinkState(enum.StrEnum):
     """D-65 FR-2: состояние привязки Telegram-чата.
 

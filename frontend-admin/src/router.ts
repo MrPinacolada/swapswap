@@ -18,6 +18,8 @@ export const router = createRouter({
     { path: '/feedback', component: () => import('./pages/FeedbackPage.vue') },
     { path: '/pickup-requests', component: () => import('./pages/PickupRequestsPage.vue') },
     { path: '/seed-accounts', component: () => import('./pages/SeedAccountsPage.vue') },
+    { path: '/passkeys', component: () => import('./pages/PasskeysPage.vue') },
+    { path: '/notify-targets', component: () => import('./pages/NotifyTargetsPage.vue') },
     // D-86: работа от имени посевного аккаунта. Открывается в отдельной вкладке и живёт по своим
     // правилам — токен приходит во фрагменте адреса, а не из сессии админки (см. SeedSessionPage).
     { path: '/seed-session/:id', component: () => import('./pages/SeedSessionPage.vue') },

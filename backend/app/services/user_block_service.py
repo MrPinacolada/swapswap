@@ -275,7 +275,5 @@ async def resolve_report(
             await session.execute(
                 update(User)
                 .where(User.id == report.reported_user_id)
-                .values(
-                    banned_until=datetime.now(UTC) + timedelta(days=_settings.fraud_ban_days)
-                )
+                .values(banned_until=datetime.now(UTC) + timedelta(days=_settings.fraud_ban_days))
             )

@@ -25,6 +25,7 @@ async def read_upload_capped(file: UploadFile, max_bytes: int) -> bytes:
     caller still owns the 422 copy (`if len(raw) > max_bytes`)."""
     return await file.read(max_bytes + 1)
 
+
 _MAX_PIXELS = 50_000_000  # decompression-bomb ceiling
 Image.MAX_IMAGE_PIXELS = _MAX_PIXELS
 

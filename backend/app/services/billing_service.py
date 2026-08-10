@@ -599,7 +599,8 @@ async def _settle_payment(
         # значит выдать товар за деньги, которых нет (ревью D-76). Статус ставим терминальный.
         _log.error(
             "billing: платёж %s зачислению не подлежит — по нему уже возвращено %s коп.",
-            payment.id, payment.refunded_kop,
+            payment.id,
+            payment.refunded_kop,
         )
         payment.status = PaymentStatus.REFUNDED
         return None
@@ -607,7 +608,9 @@ async def _settle_payment(
     if api_rub != payment.amount_rub:
         _log.error(
             "billing: amount mismatch payment=%s api=%s snapshot=%s",
-            payment.id, api_rub, payment.amount_rub,
+            payment.id,
+            api_rub,
+            payment.amount_rub,
         )
         # Не зачисляем и просим доставить ещё раз: молчаливое 200 хоронило платёж в PENDING.
         raise WebhookRetry(f"amount mismatch payment={payment.id}")
@@ -701,7 +704,10 @@ async def _process_refund(
         if clawback < share:
             _log.warning(
                 "billing: refund %s снимает %s из %s (потрачено раньше возврата) payment=%s",
-                refund_id, clawback, share, payment.id,
+                refund_id,
+                clawback,
+                share,
+                payment.id,
             )
         _, applied = await _apply(
             session,
@@ -724,7 +730,10 @@ async def _process_refund(
             _log.error(
                 "billing: возврат %s пришёл по НЕЗАЧИСЛЕННОМУ платежу %s (%s из %s коп.) — "
                 "пакет не начисляем, разбирать вручную",
-                refund_id, payment.id, payment.refunded_kop, amount_kop,
+                refund_id,
+                payment.id,
+                payment.refunded_kop,
+                amount_kop,
             )
             payment.status = PaymentStatus.REFUNDED
         elif payment.refunded_kop >= amount_kop:

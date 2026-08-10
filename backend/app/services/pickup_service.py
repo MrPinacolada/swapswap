@@ -88,9 +88,7 @@ async def create_request(
     raise AppError("pickup_ref_exhausted", "Не получилось отправить. Попробуй ещё раз.", 500)
 
 
-async def find_recent_by_phone(
-    session: AsyncSession, *, phone: str, hours: int
-) -> str | None:
+async def find_recent_by_phone(session: AsyncSession, *, phone: str, hours: int) -> str | None:
     """public_ref ОТКРЫТОЙ заявки с этого номера за последние N часов, иначе None.
 
     Дедуп по БД, а не по Valkey: повторный тап и сетевой ретрай — это ровно та ситуация, где

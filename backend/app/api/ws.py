@@ -47,8 +47,10 @@ async def ws_endpoint(websocket: WebSocket, token: str | None = Query(default=No
     async with SessionFactory() as session:
         user = await session.get(User, user_id)
     now = datetime.now(UTC)
-    if user is None or user.deleted_at is not None or (
-        user.banned_until is not None and user.banned_until > now
+    if (
+        user is None
+        or user.deleted_at is not None
+        or (user.banned_until is not None and user.banned_until > now)
     ):
         await websocket.close(code=4001)
         return

@@ -4,6 +4,7 @@ source of truth; frontend-admin mirrors these."""
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -19,9 +20,33 @@ class AdminLoginIn(BaseModel):
 
 class AdminTokenOut(BaseModel):
     """A moderator access token (12h). The CRM stores it and sends it as the bearer; all /admin/*
-    stay gated by is_moderator server-side."""
+    stay gated by is_moderator server-side.
 
-    access_token: str
+    D-87: когда у учётки заведён passkey, пароль сам по себе сессии больше не даёт — приходит
+    `mfa_required=true` и короткий `pending_token`, которым можно только подтвердить ключ."""
+
+    access_token: str | None = None
+    mfa_required: bool = False
+    pending_token: str | None = None
+
+
+class PasskeyOut(BaseModel):
+    id: int
+    label: str
+    # Ключ синхронизируется в облако или живёт в железе. Разница не косметическая: несинхро-
+    # низированный умирает вместе с устройством, поэтому показывается человеку, а не только логу.
+    backed_up: bool
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+class PasskeyRegisterFinishIn(BaseModel):
+    label: str = Field(min_length=1, max_length=60)
+    credential: dict[str, Any]
+
+
+class PasskeyVerifyFinishIn(BaseModel):
+    credential: dict[str, Any]
 
 
 class AdminDealParticipant(BaseModel):
@@ -94,3 +119,39 @@ class UserReportResolveIn(BaseModel):
     fraud_ban_days); replay of a resolved report → 409 already_resolved."""
 
     resolution: UserReportResolution
+
+
+# ── D-88: адресаты служебных уведомлений в Telegram ────────────────────────────────────────
+
+
+class OpsNotifyCandidate(BaseModel):
+    """Кандидат в адресаты. `can_add=false` у не-модератора — интерфейс показывает его, но с
+    объяснением, а не прячет: «я же знаю, что он привязал бота» иначе читается как поломка."""
+
+    user_id: int
+    name: str | None
+    is_moderator: bool
+    can_add: bool
+
+
+class OpsNotifyTargetOut(BaseModel):
+    id: int
+    kind: str
+    user_id: int | None
+    name: str | None
+    enabled: bool
+    # Привязка могла умереть после добавления (юзер нажал /stop, снял галку, перелинковал чат).
+    # Проверяется на чтении, а не хранится: иначе список врёт о живости канала.
+    deliverable: bool
+    last_sent_at: datetime | None
+    last_error: str | None
+    last_error_at: datetime | None
+    created_at: datetime
+
+
+class OpsNotifyTargetCreate(BaseModel):
+    user_id: int
+
+
+class OpsNotifyTargetPatch(BaseModel):
+    enabled: bool

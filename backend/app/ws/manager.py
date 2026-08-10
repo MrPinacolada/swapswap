@@ -53,9 +53,7 @@ class ConnectionManager:
         through Valkey (so it reaches the socket wherever it lives, incl. from the worker);
         otherwise it is delivered to this process's sockets directly (tests / single-process)."""
         if self._publisher is not None:
-            await self._publisher.publish(
-                _FANOUT_CHANNEL, json.dumps({"u": user_id, "m": message})
-            )
+            await self._publisher.publish(_FANOUT_CHANNEL, json.dumps({"u": user_id, "m": message}))
         else:
             await self._deliver_local(user_id, message)
 

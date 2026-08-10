@@ -6,18 +6,22 @@ the DB per request). Surfaces: dispute resolution (Sprint 5) + the manual modera
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 import time
 from typing import Annotated, Any
 
 import jwt
 from fastapi import APIRouter, Header, Query, Request, Response
+from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deals import build_chat_message_read
 from app.api.deps import (
     ModeratorUser,
     RedisDep,
+    SessionDep,
     SessionmakerDep,
     StorageDep,
     admin_revoked_key,
@@ -28,8 +32,10 @@ from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.security import (
     create_admin_access_token,
+    create_admin_pending_token,
     create_seed_access_token,
     decode_access_payload,
+    decode_admin_pending,
 )
 from app.models.enums import (
     CreditWallet,
@@ -37,9 +43,13 @@ from app.models.enums import (
     FeedbackKind,
     FeedbackStatus,
     ItemStatus,
+    OpsNotifyTargetKind,
     PickupRequestStatus,
     PostDisputeOutcome,
+    TelegramLinkState,
 )
+from app.models.ops_notify_target import OpsNotifyTarget
+from app.models.telegram_link import TelegramLink
 from app.models.user import User
 from app.schemas.admin import (
     AdminDealDetail,
@@ -49,6 +59,13 @@ from app.schemas.admin import (
     AdminReportParticipant,
     AdminTokenOut,
     AdminUserReportItem,
+    OpsNotifyCandidate,
+    OpsNotifyTargetCreate,
+    OpsNotifyTargetOut,
+    OpsNotifyTargetPatch,
+    PasskeyOut,
+    PasskeyRegisterFinishIn,
+    PasskeyVerifyFinishIn,
     UserReportResolveIn,
 )
 from app.schemas.billing import AdminAdjustIn, AdminAdjustOut
@@ -74,6 +91,9 @@ from app.services import (
     deal_service,
     feedback_service,
     moderation_service,
+    ops_notify,
+    ops_notify_admin,
+    passkey_service,
     pickup_service,
     seed_service,
     user_block_service,
@@ -314,7 +334,106 @@ async def admin_login(
         # A real password but a missing/non-moderator admin_user_id is a config error, not the
         # caller's fault — but never mint a token that wouldn't pass the is_moderator gate anyway.
         raise AppError("admin_misconfigured", "Админ-пользователь не настроен.", 403)
+    # D-87: заведён хотя бы один ключ — пароль сам по себе сессии больше не даёт. Проверяем
+    # НАЛИЧИЕ ключей, а не флаг: иначе выключенный рубильник при заведённых ключах молча
+    # откатывал бы вход к одному фактору.
+    async with sm() as session:
+        has_keys = await passkey_service.count_keys(session, _settings.admin_user_id) > 0
+    if has_keys:
+        return AdminTokenOut(
+            mfa_required=True,
+            pending_token=create_admin_pending_token(_settings.admin_user_id),
+        )
     return AdminTokenOut(access_token=create_admin_access_token(_settings.admin_user_id))
+
+
+# ---- D-87: passkey как второй фактор ---------------------------------------------------------
+
+
+async def _pending_admin_id(authorization: str | None, redis: Redis) -> int:
+    """Владелец промежуточного токена (пароль принят, ключ ещё нет). Отдельный тип токена →
+    ни одна обычная ручка его не примет; здесь он единственно и годится."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise AppError("unauthorized", "Начни вход заново.", 401)
+    try:
+        payload = decode_admin_pending(authorization[7:].strip())
+    except jwt.InvalidTokenError as exc:
+        raise AppError("unauthorized", "Начни вход заново.", 401) from exc
+    jti = payload.get("jti")
+    # Промежуточный токен одноразовый: погашённый при успехе jti нельзя предъявить второй раз.
+    if isinstance(jti, str) and await redis.exists(admin_revoked_key(jti)):
+        raise AppError("unauthorized", "Начни вход заново.", 401)
+    return int(payload["sub"])
+
+
+@router.post("/passkeys/verify/begin")
+async def passkey_verify_begin(
+    sm: SessionmakerDep,
+    redis: RedisDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    user_id = await _pending_admin_id(authorization, redis)
+    async with sm() as session:
+        opts: dict[str, Any] = json.loads(
+            await passkey_service.authentication_options(session, redis, _settings, user_id=user_id)
+        )
+    return opts
+
+
+@router.post("/passkeys/verify/finish", response_model=AdminTokenOut)
+async def passkey_verify_finish(
+    body: PasskeyVerifyFinishIn,
+    sm: SessionmakerDep,
+    redis: RedisDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> AdminTokenOut:
+    user_id = await _pending_admin_id(authorization, redis)
+    async with sm() as session, session.begin():
+        await passkey_service.authenticate_finish(
+            session, redis, _settings, user_id=user_id, credential=body.credential
+        )
+    # Гасим промежуточный токен: он сделал ровно одно дело и больше не должен работать.
+    payload = decode_admin_pending((authorization or "")[7:].strip())
+    jti, exp = payload.get("jti"), payload.get("exp")
+    if isinstance(jti, str) and isinstance(exp, int):
+        await redis.set(admin_revoked_key(jti), "1", ex=max(1, exp - int(time.time())))
+    return AdminTokenOut(access_token=create_admin_access_token(user_id, with_passkey=True))
+
+
+@router.get("/passkeys", response_model=list[PasskeyOut])
+async def passkeys_list(user: ModeratorUser, session: SessionDep) -> list[PasskeyOut]:
+    keys = await passkey_service.list_keys(session, user.id)
+    return [PasskeyOut.model_validate(k, from_attributes=True) for k in keys]
+
+
+@router.post("/passkeys/register/begin")
+async def passkey_register_begin(
+    user: ModeratorUser, session: SessionDep, redis: RedisDep
+) -> dict[str, Any]:
+    opts: dict[str, Any] = json.loads(
+        await passkey_service.registration_options(
+            session, redis, _settings, user_id=user.id, user_name=user.name or "SWAP admin"
+        )
+    )
+    return opts
+
+
+@router.post("/passkeys/register/finish", response_model=PasskeyOut, status_code=201)
+async def passkey_register_finish(
+    body: PasskeyRegisterFinishIn, user: ModeratorUser, session: SessionDep, redis: RedisDep
+) -> PasskeyOut:
+    key = await passkey_service.register_finish(
+        session, redis, _settings, user_id=user.id, credential=body.credential, label=body.label
+    )
+    await session.commit()
+    return PasskeyOut.model_validate(key, from_attributes=True)
+
+
+@router.delete("/passkeys/{key_id}", status_code=204, response_class=Response)
+async def passkey_delete(key_id: int, user: ModeratorUser, session: SessionDep) -> Response:
+    await passkey_service.delete_key(session, _settings, user_id=user.id, key_id=key_id)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.post("/logout", status_code=204, response_class=Response)
@@ -797,3 +916,104 @@ async def issue_seed_token(
     # Токен в лог не пишем никогда — только факт выдачи и кому.
     _log.info("admin: выдан доступ к посевному аккаунту mod=%s seed=%s", mod.id, seed_id)
     return SeedTokenOut(access_token=token, expires_in=ttl)
+
+
+# ---- D-88: адресаты служебных уведомлений в Telegram -----------------------------------------
+
+
+async def _target_out(session: AsyncSession, t: OpsNotifyTarget) -> OpsNotifyTargetOut:
+    """Живость канала считается на ЧТЕНИИ, а не хранится: привязка могла умереть после
+    добавления (человек нажал /stop, снял галку в профиле, перелинковал чат к другому
+    аккаунту), и список, который об этом молчит, врёт о работоспособности канала."""
+    name: str | None = None
+    deliverable = t.kind == OpsNotifyTargetKind.CHAT and t.chat_id is not None
+    if t.user_id is not None:
+        user = await session.get(User, t.user_id)
+        name = user.name if user else None
+        link = await session.get(TelegramLink, t.user_id)
+        deliverable = bool(
+            user
+            and user.is_moderator
+            and user.telegram_consent
+            and link
+            and link.state == TelegramLinkState.ACTIVE
+            and link.chat_id
+        )
+    return OpsNotifyTargetOut(
+        id=t.id,
+        kind=t.kind.value,
+        user_id=t.user_id,
+        name=name,
+        enabled=t.enabled,
+        deliverable=deliverable,
+        last_sent_at=t.last_sent_at,
+        last_error=t.last_error,
+        last_error_at=t.last_error_at,
+        created_at=t.created_at,
+    )
+
+
+@router.get("/notify-targets", response_model=list[OpsNotifyTargetOut])
+async def notify_targets_list(_mod: ModeratorUser, session: SessionDep) -> list[OpsNotifyTargetOut]:
+    rows = list(await session.scalars(select(OpsNotifyTarget).order_by(OpsNotifyTarget.id)))
+    return [await _target_out(session, t) for t in rows]
+
+
+@router.get("/notify-targets/candidates", response_model=list[OpsNotifyCandidate])
+async def notify_target_candidates(
+    _mod: ModeratorUser, session: SessionDep, q: str | None = None
+) -> list[OpsNotifyCandidate]:
+    """Поиск по людям с живой привязкой бота. Не-модераторы показываются, но с `can_add=false`
+    и объяснением в интерфейсе — прятать их значило бы делать вид, что поиск сломан."""
+    found = await ops_notify_admin.search_candidates(session, q=q)
+    return [
+        OpsNotifyCandidate(user_id=u.id, name=u.name, is_moderator=is_mod, can_add=is_mod)
+        for u, is_mod in found
+    ]
+
+
+@router.post("/notify-targets", response_model=OpsNotifyTargetOut, status_code=201)
+async def notify_target_add(
+    body: OpsNotifyTargetCreate, user: ModeratorUser, session: SessionDep
+) -> OpsNotifyTargetOut:
+    target = await ops_notify_admin.add_moderator_target(
+        session, user_id=body.user_id, created_by=user.id
+    )
+    out = await _target_out(session, target)
+    await session.commit()
+    return out
+
+
+@router.patch("/notify-targets/{target_id}", response_model=OpsNotifyTargetOut)
+async def notify_target_patch(
+    target_id: int, body: OpsNotifyTargetPatch, _mod: ModeratorUser, session: SessionDep
+) -> OpsNotifyTargetOut:
+    target = await ops_notify_admin.get_target(session, target_id)
+    target.enabled = body.enabled
+    out = await _target_out(session, target)
+    await session.commit()
+    return out
+
+
+@router.delete("/notify-targets/{target_id}", status_code=204, response_class=Response)
+async def notify_target_delete(
+    target_id: int, _mod: ModeratorUser, session: SessionDep
+) -> Response:
+    target = await ops_notify_admin.get_target(session, target_id)
+    await session.delete(target)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/notify-targets/test", status_code=200)
+async def notify_target_test(
+    _mod: ModeratorUser, sm: SessionmakerDep, redis: RedisDep
+) -> dict[str, int]:
+    """Отправить тестовое сообщение по всем включённым целям.
+
+    Не формальность: без этой кнопки первую проверку канала делает боевая заявка — то есть
+    выясняется, что уведомления не доходят, ровно в тот момент, когда они были нужны."""
+    sent = await ops_notify.send(
+        sm, redis, _settings, event=ops_notify.OpsEvent.TEST, entity_id=0, payload={}
+    )
+    return {"sent": sent}

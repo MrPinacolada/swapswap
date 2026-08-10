@@ -72,6 +72,7 @@ _LADDER_DEADLINE_SEC = 150.0  # wall-clock guard; hitting it → human, never a 
 class _BudgetExceeded(Exception):
     """Per-pass vision-call cap hit — fail-to-human (never fail-open)."""
 
+
 # B-05: a user-declared condition more than one rank above the neuro assessment is a material
 # overstatement → price at the neuro level (tolerant policy, owner-locked). ≤1 rank → honor the
 # declaration (photo lighting reads a level worse; we don't punish plausible estimation error).
@@ -178,9 +179,7 @@ def _atomics_of_label(label: str) -> set[str]:
     """Токен-матч model-emitted лейбла на курируемый лексикон: «Джинсовые шорты» → {BOTTOMS_SHORTS}
     (токен «джинсовые» ≠ слову «джинсы» — прилагательное не матчится, red-team кейс)."""
     tokens = re.split(r"[ \-]+", label.casefold())
-    return {
-        key for key, words in ATOMIC_LABEL_LEXICON.items() if any(t in words for t in tokens)
-    }
+    return {key for key, words in ATOMIC_LABEL_LEXICON.items() if any(t in words for t in tokens)}
 
 
 def _atomic_mismatch(
@@ -710,9 +709,7 @@ async def process_item_moderation(
                 return  # raced / duplicate job — another writer owns this item now
             result = tail
 
-    await _apply_verdict(
-        sm, item_id, owner_id, result, threshold, text_result.meta, calls, epoch
-    )
+    await _apply_verdict(sm, item_id, owner_id, result, threshold, text_result.meta, calls, epoch)
 
 
 async def _apply_verdict(
@@ -1052,9 +1049,7 @@ async def manual_approve(
         }
         # D-60: терминальный вердикт ручной очереди — вещь больше не «зависает» в review для
         # аналитики. Без actor-id в props (legal-gate): аудит модератора живёт в moderation_meta.
-        analytics.emit(
-            session, "item_moderated:active", item_id=item.id, props={"manual": True}
-        )
+        analytics.emit(session, "item_moderated:active", item_id=item.id, props={"manual": True})
         payload = _moderated_payload(item)
         owner_id = item.owner_id
     return owner_id, payload
@@ -1085,8 +1080,10 @@ async def manual_reject(
         }
         # D-60: терминальный вердикт ручной очереди (см. manual_approve). reason_code не ПД.
         analytics.emit(
-            session, "item_moderated:rejected",
-            item_id=item.id, props={"manual": True, "reason_code": reason.value},
+            session,
+            "item_moderated:rejected",
+            item_id=item.id,
+            props={"manual": True, "reason_code": reason.value},
         )
         payload = _moderated_payload(item)
         owner_id = item.owner_id

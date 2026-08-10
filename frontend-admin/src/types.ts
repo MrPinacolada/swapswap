@@ -366,18 +366,32 @@ export interface SeedProfile {
 // Подмножества пользовательских контрактов приложения — CRM ходит теми же ручками, что телефон,
 // поэтому тут зеркалятся ItemRead / DealRead / ChatMessageRead / CategoryRead, а не свои схемы.
 
+export type SeedSizeScale = 'APPAREL' | 'SHOE' | 'KIDS_HEIGHT' | 'KIDS_SHOE'
+
+export interface SeedSizeOption {
+  code: string
+  label: string
+}
+
 export interface SeedCategoryCatalog {
   groups: { key: string; name: string }[]
   categories: SeedCategory[]
+  /** D-52: шкала → её чипы по возрастанию. Размеры НИКОГДА не хардкодятся на клиенте. */
+  size_scales: Record<string, SeedSizeOption[]>
 }
 
 export interface SeedCategory {
   id: number
   key: string
   name: string
-  group_key: string | null
+  group_key: string
   base_price_points: number
+  sort_order: number
+  /** D-52: null = у категории нет размерной оси, шаг размера не показываем. */
+  size_scale: SeedSizeScale | null
 }
+
+export type SeedItemCondition = 'NEW' | 'LIKE_NEW' | 'GOOD' | 'FAIR'
 
 export type SeedItemStatus =
   | 'PENDING'
@@ -397,6 +411,12 @@ export interface SeedItem {
   price_points: number | null
   rejected_reason: string | null
   created_at: string
+  // Всё это `/items/mine` отдавал и раньше — просто не было описано в типе, поэтому модератор
+  // не видел в таблице, что именно отправил.
+  category_id: number
+  condition: SeedItemCondition | null
+  condition_note: string | null
+  size: string | null
 }
 
 export type SeedDealStatus =
@@ -432,4 +452,38 @@ export interface SeedChatMessage {
   text: string | null
   created_at: string
   image_url: string | null
+}
+
+// D-87: ключ входа в CRM (WebAuthn). `backed_up` — не косметика: несинхронизированный ключ
+// умирает вместе с устройством, и человек должен это видеть до того, как разобьёт телефон.
+export interface PasskeyRow {
+  id: number
+  label: string
+  backed_up: boolean
+  created_at: string
+  last_used_at: string | null
+}
+
+// ── D-88: адресаты служебных уведомлений в Telegram ────────────────────────────────────────
+
+export interface OpsNotifyCandidate {
+  user_id: number
+  name: string | null
+  is_moderator: boolean
+  /** false у не-модератора: он привязывал бота под свои коды входа, а не под операционку. */
+  can_add: boolean
+}
+
+export interface OpsNotifyTarget {
+  id: number
+  kind: string
+  user_id: number | null
+  name: string | null
+  enabled: boolean
+  /** Живость канала считается на чтении: привязка могла умереть после добавления. */
+  deliverable: boolean
+  last_sent_at: string | null
+  last_error: string | null
+  last_error_at: string | null
+  created_at: string
 }

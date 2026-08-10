@@ -55,6 +55,10 @@ export function createItem(body: {
   category_id: number
   title: string
   declared_condition: string
+  condition_note?: string
+  /** D-52: код из `size_scales`, НИКОГДА не собранный строкой. Не отправляем, если не выбран:
+   *  размер на категории без шкалы — это 422 `size_not_applicable`. */
+  size?: string
   description?: string
 }): Promise<SeedItem> {
   const form = new FormData()
@@ -62,6 +66,8 @@ export function createItem(body: {
   form.append('category_id', String(body.category_id))
   form.append('title', body.title)
   form.append('declared_condition', body.declared_condition)
+  if (body.condition_note) form.append('condition_note', body.condition_note)
+  if (body.size) form.append('size', body.size)
   if (body.description) form.append('description', body.description)
   return apiForm<SeedItem>('/items', 'POST', form)
 }

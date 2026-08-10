@@ -94,12 +94,9 @@ def _look_to_read(
         id=look.id,
         title=look.title,
         items=[
-            LookItemRead(slot=li.slot, item=_to_read(wi, storage, given_ids))
-            for li, wi in members
+            LookItemRead(slot=li.slot, item=_to_read(wi, storage, given_ids)) for li, wi in members
         ],
-        tryon_result_url=(
-            storage.url(look.tryon_result_key) if look.tryon_result_key else None
-        ),
+        tryon_result_url=(storage.url(look.tryon_result_key) if look.tryon_result_key else None),
         tryon_failed_slot=LookSlot(look.tryon_failed_slot) if look.tryon_failed_slot else None,
     )
 
@@ -254,9 +251,7 @@ async def create_look(
 
 
 @router.get("/looks", response_model=list[LookRead])
-async def list_looks(
-    user: CurrentUser, session: SessionDep, storage: StorageDep
-) -> list[LookRead]:
+async def list_looks(user: CurrentUser, session: SessionDep, storage: StorageDep) -> list[LookRead]:
     looks = await look_service.list_looks(session, user_id=user.id)
     members = await look_service.members_for(session, [look.id for look in looks])
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
@@ -419,9 +414,7 @@ async def start_look_tryon(
                 # Бесплатный лук исчерпан → кошелёк LOOK (D-55): SPEND −1 в своей быстрой
                 # транзакции (advisory-лок — миллисекунды); пустой баланс → 402 look_no_credits.
                 request_key = uuid.uuid4().hex
-                await billing_service.spend(
-                    sm, settings, user.id, request_key, CreditWallet.LOOK
-                )
+                await billing_service.spend(sm, settings, user.id, request_key, CreditWallet.LOOK)
                 charge = f"spend:{request_key}"
         # Маркер идемпотентности возврата — ОДИН НА ЗАПУСК, а не на всю жизнь лука: флаг
         # ставится воркером при возврате, и без сброса второй прогон того же лука остался бы

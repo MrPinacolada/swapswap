@@ -29,8 +29,8 @@ async function parse(res: Response): Promise<unknown> {
   return text ? JSON.parse(text) : null
 }
 
-function fail(data: unknown, res: Response): never {
-  if (res.status === 401) onUnauthorized?.()
+function fail(data: unknown, res: Response, silent401 = false): never {
+  if (res.status === 401 && !silent401) onUnauthorized?.()
   const e = (data ?? {}) as { error?: string; message?: string }
   throw new ApiError(e.error ?? 'http_error', e.message ?? res.statusText, res.status)
 }
@@ -39,14 +39,20 @@ function authHeaders(base: Record<string, string> = {}): Record<string, string> 
   return token ? { ...base, Authorization: `Bearer ${token}` } : base
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = authHeaders({
+/** `bearer` — явный токен вместо сессионного (D-87: промежуточный токен второго фактора).
+ *  Заодно глушит глобальный обработчик 401: на шаге проверки ключа сессии ещё нет, а дефолтный
+ *  обработчик дёрнул бы auth.logout() и вычистил localStorage — то есть выкинул бы человека
+ *  из соседней вкладки CRM из-за протухшего промежуточного токена в этой. */
+export async function api<T>(path: string, init: RequestInit & { bearer?: string } = {}): Promise<T> {
+  const { bearer, ...rest } = init
+  const headers = {
     'Content-Type': 'application/json',
     ...((init.headers as Record<string, string> | undefined) ?? {}),
-  })
-  const res = await fetch(`${BASE}${path}`, { ...init, headers })
+    ...(bearer ? { Authorization: `Bearer ${bearer}` } : authHeaders()),
+  }
+  const res = await fetch(`${BASE}${path}`, { ...rest, headers })
   const data = await parse(res)
-  if (!res.ok) fail(data, res)
+  if (!res.ok) fail(data, res, bearer != null)
   return data as T
 }
 

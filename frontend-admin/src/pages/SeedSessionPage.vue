@@ -167,17 +167,22 @@ function leave(): void {
 
 <template>
   <div class="seed">
+    <!-- Шапка полноширинная, а содержимое внутри неё живёт в той же колонке, что карточки:
+         иначе «Вы работаете от имени…» стоит у левого края экрана, а карточки — по центру, и
+         связь между ними читается как «контент уехал». -->
     <header class="bar">
-      <div class="who">
-        <span class="tag">Вы работаете от имени</span>
-        <strong>{{ profile?.name ?? '…' }}</strong>
-        <span v-if="profile?.city" class="city">{{ profile.city }}</span>
-      </div>
-      <div class="right">
-        <span v-if="!dead" class="clock" :class="{ soon: expiring }" role="timer">
-          {{ mmss }}
-        </span>
-        <button class="btn small ghost invert" type="button" @click="leave">Выйти</button>
+      <div class="bar__inner">
+        <div class="who">
+          <span class="tag">Вы работаете от имени</span>
+          <strong>{{ profile?.name ?? '…' }}</strong>
+          <span v-if="profile?.city" class="city">{{ profile.city }}</span>
+        </div>
+        <div class="right">
+          <span v-if="!dead" class="clock" :class="{ soon: expiring }" role="timer">
+            {{ mmss }}
+          </span>
+          <button class="btn small ghost invert" type="button" @click="leave">Выйти</button>
+        </div>
       </div>
     </header>
 
@@ -280,19 +285,29 @@ function leave(): void {
   min-height: 100vh;
   background: var(--ink);
   color: var(--on-deep);
+  /* Одна ширина на шапку и на колонку карточек — иначе они разъезжаются. 880, а не прежние
+     720: в таблицу вещей добавились категория, состояние и размер. */
+  --seed-col: 880px;
 }
 .bar {
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
+  padding: 14px 0;
+  background: var(--ink);
+  border-bottom: 1px solid rgba(244, 239, 228, 0.18);
+}
+.bar__inner {
+  /* Тот же бокс, что у `.body`: max-width со СВОИМ горизонтальным padding — иначе шапка встаёт
+     на 24px левее карточек, ровно на ширину их внутреннего отступа. */
+  max-width: var(--seed-col);
+  margin: 0 auto;
+  padding-inline: 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding: 14px 24px;
-  background: var(--ink);
-  border-bottom: 1px solid rgba(244, 239, 228, 0.18);
 }
 .who {
   display: flex;
@@ -332,7 +347,7 @@ function leave(): void {
 }
 
 .body {
-  max-width: 720px;
+  max-width: var(--seed-col);
   margin: 0 auto;
   padding: 26px 24px 60px;
   display: flex;

@@ -38,9 +38,7 @@ class ClientLogsIn(BaseModel):
 
 
 @router.post("/client-logs", status_code=204, response_class=Response)
-async def ingest_client_logs(
-    body: ClientLogsIn, user: CurrentUser, redis: RedisDep
-) -> Response:
+async def ingest_client_logs(body: ClientLogsIn, user: CurrentUser, redis: RedisDep) -> Response:
     # Антифлуд: щедро для честного крашлупа, тесно для спамера (30 POST'ов/час на юзера).
     await enforce(redis, [Window(f"rl:clientlog:{user.id}", 30, 3600)])
     meta = f"user={user.id} v={body.app_version or '?'} {body.platform or '?'}"

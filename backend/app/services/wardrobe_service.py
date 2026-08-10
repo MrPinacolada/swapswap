@@ -138,9 +138,7 @@ async def add_feed_item(
 
 async def list_items(session: AsyncSession, *, user_id: int) -> list[WardrobeItem]:
     rows = await session.scalars(
-        select(WardrobeItem)
-        .where(WardrobeItem.user_id == user_id)
-        .order_by(WardrobeItem.id.desc())
+        select(WardrobeItem).where(WardrobeItem.user_id == user_id).order_by(WardrobeItem.id.desc())
     )
     return list(rows)
 

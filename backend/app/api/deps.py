@@ -18,6 +18,7 @@ from app.core.errors import AppError
 from app.core.redis import redis as _redis
 from app.core.security import decode_access_claims, decode_access_payload
 from app.models.user import User
+from app.services import passkey_service
 from app.services.storage import StorageProvider, make_storage
 from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
 from app.workers.enqueue import (
@@ -112,6 +113,18 @@ async def _enforce_seed_token(
         )
 
 
+def _bearer_amr(authorization: str | None) -> list[str]:
+    """D-87: пройденные факторы из bearer'а (пусто, если их нет). Токен уже провалидирован
+    в get_current_user — здесь только читается клейм."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return []
+    try:
+        amr = decode_access_payload(authorization[7:].strip()).get("amr")
+    except jwt.InvalidTokenError:
+        return []
+    return amr if isinstance(amr, list) else []
+
+
 def _bearer_jti(authorization: str | None) -> str | None:
     """Best-effort jti from a bearer access token (None if absent/invalid — the token was already
     validated by get_current_user, so this only reads the claim)."""
@@ -187,9 +200,15 @@ async def get_moderator(
     authorization: Annotated[str | None, Header()] = None,
     user: User = Depends(get_current_user),
     redis: Redis = Depends(get_redis),
+    session: AsyncSession = Depends(get_session),
 ) -> User:
     """A signed-in moderator (D-24). Role lives in the DB (User.is_moderator), read per
-    request — not encoded in the JWT — so revocation is immediate. 403 otherwise."""
+    request — not encoded in the JWT — so revocation is immediate. 403 otherwise.
+
+    D-87: здесь же — и второй фактор. Именно здесь, а не на префиксе `/admin`: через эту
+    зависимость ходят и `admin.py`, и `admin_analytics.py`, и `ops.py` с `GET /admin/logs/dump`,
+    роутер которого лежит ВНЕ admin-префикса. Гейт на пути оставил бы дамп логов однофакторным.
+    """
     if not user.is_moderator:
         raise AppError("forbidden", "Недостаточно прав.", 403)
     # QS-M10 (B-65): honour a server-side revocation — a /admin/logout denylists the token's jti, so
@@ -197,7 +216,27 @@ async def get_moderator(
     jti = _bearer_jti(authorization)
     if jti is not None and await redis.exists(admin_revoked_key(jti)):
         raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
+    await _require_passkey_factor(authorization, user, session)
     return user
+
+
+async def _require_passkey_factor(
+    authorization: str | None, user: User, session: AsyncSession
+) -> None:
+    """D-87. Гейт СПИТ, пока у учётки ноль ключей — даже при включённом рубильнике.
+
+    Это не послабление, а единственная защита от локаута: включить `WEBAUTHN_REQUIRED=true`
+    раньше, чем заведён первый ключ, иначе значит закрыть админку навсегда, включая ручки, через
+    которые ключ заводится. Порядок раскатки: выкатить с флагом → завести ДВА ключа → включить.
+    """
+    s = get_settings()
+    if not s.webauthn_required:
+        return
+    if await passkey_service.count_keys(session, user.id) == 0:
+        return
+    if "webauthn" not in _bearer_amr(authorization):
+        # 401, а не 403: это «войди заново, теперь с ключом», а не «тебе сюда нельзя».
+        raise AppError("passkey_required", "Нужен вход с ключом. Войди заново.", 401)
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:

@@ -70,9 +70,9 @@ CONDITIONS = [ItemCondition.NEW, ItemCondition.GOOD, ItemCondition.FAIR]
 
 async def _user(session: AsyncSession, phone: str, district: str) -> User:
     await session.execute(
-        pg_insert(User).values(phone=phone, district=district).on_conflict_do_nothing(
-            index_elements=["phone"]
-        )
+        pg_insert(User)
+        .values(phone=phone, district=district)
+        .on_conflict_do_nothing(index_elements=["phone"])
     )
     user = await session.scalar(select(User).where(User.phone == phone))
     if user is None:  # unreachable after the upsert, but keeps ruff/mypy honest (no assert)
@@ -194,7 +194,9 @@ async def main() -> None:
         )
         session.add_all(
             [
-                ChatMessage(deal_id=deal.id, sender_id=neighbour.id, text="Привет! Заберёшь сегодня?"),
+                ChatMessage(
+                    deal_id=deal.id, sender_id=neighbour.id, text="Привет! Заберёшь сегодня?"
+                ),
                 ChatMessage(deal_id=deal.id, sender_id=me.id, text="Да, ближе к вечеру подойду"),
             ]
         )
