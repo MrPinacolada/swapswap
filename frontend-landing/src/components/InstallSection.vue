@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import InstallSteps from './InstallSteps.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_VERSION, APK_BUILD_DATE, APK_SHA256, APK_READY, isUpdateVisit } from '../lib/apk'
-import { reachDownloadGoal } from '../lib/analytics'
+import { reachDownloadGoal, reachInstallView } from '../lib/analytics'
 import { STORES, ANY_STORE_READY } from '../lib/stores'
 
 const { open } = useLegalModal()
@@ -13,10 +13,42 @@ const { open } = useLegalModal()
 // Баннер живёт в APK-панели: сторы обновляют себя сами (ux-гейт 2026-07-19).
 const fromUpdate = ref(isUpdateVisit())
 
+// Микроконверсия под платный трафик (`install_view`): «долистал до кнопок установки». Зачем
+// вообще — в analytics.ts рядом с целью.
+//
+// ЗАДЕРЖКА, а не голое пересечение: секция пролетает в вьюпорте у любого, кто гонит страницу
+// вниз к футеру, и без выдержки целью стал бы скролл, а не интерес.
+//
+// `rootMargin`, а не `threshold`: секция выше экрана телефона, и порог «видно 40% секции»
+// не наступил бы там НИКОГДА — цель молча не срабатывала бы ровно на том трафике, ради
+// которого заведена. Сжатый снизу root даёт «верх секции поднялся выше 3/4 экрана».
+const root = ref<HTMLElement | null>(null)
+let io: IntersectionObserver | null = null
+let dwell = 0
+
+onMounted(() => {
+  if (!('IntersectionObserver' in window) || !root.value) return
+  io = new IntersectionObserver(
+    ([e]) => {
+      if (!e.isIntersecting) return window.clearTimeout(dwell)
+      dwell = window.setTimeout(() => {
+        io?.disconnect()
+        reachInstallView()
+      }, 1000)
+    },
+    { rootMargin: '0px 0px -25% 0px' },
+  )
+  io.observe(root.value)
+})
+
+onBeforeUnmount(() => {
+  io?.disconnect()
+  window.clearTimeout(dwell)
+})
 </script>
 
 <template>
-  <section id="install" class="section">
+  <section id="install" ref="root" class="section">
     <div class="container">
       <div class="install">
         <div class="install__pitch reveal">
