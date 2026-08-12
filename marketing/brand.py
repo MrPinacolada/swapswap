@@ -31,10 +31,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 FONTS = Path(__file__).resolve().parents[1] / "mobile/node_modules/@expo-google-fonts"
 UNBOUNDED = FONTS / "unbounded/800ExtraBold/Unbounded_800ExtraBold.ttf"
+UNBOUNDED_BOLD = FONTS / "unbounded/700Bold/Unbounded_700Bold.ttf"  # маркиза (MarqueeStrip.vue)
 GOLOS_BOLD = FONTS / "golos-text/700Bold/GolosText_700Bold.ttf"
 GOLOS_MED = FONTS / "golos-text/500Medium/GolosText_500Medium.ttf"
 GOLOS_SEMI = FONTS / "golos-text/600SemiBold/GolosText_600SemiBold.ttf"
@@ -50,6 +51,10 @@ LINE = (230, 214, 220)  # #e6d6dc
 SURFACE_SUNK = (236, 224, 229)  # #ece0e5 — утопленная плашка (плейсхолдер, нейтральный чип)
 PRIMARY_DEEP = (155, 58, 87)  # #9b3a57 — заливка под БЕЛЫЙ текст (пилюля баллов на карточке)
 ACCENT_TINT = (243, 221, 228)  # #f3dde4 — светлая роза «беру», текст на ней ACCENT_DEEP
+ACCENT = (210, 113, 142)  # #d2718e — роза «беру», заливка (маркиза), текст на ней = ink
+ON_DEEP = (244, 239, 228)  # #f4efe4 — текст на глубокой розе (drenched-блок)
+ON_DEEP_MUTED = (214, 185, 196)  # #d6b9c4 — приглушённый светлый на розе
+ON_DEEP_ACCENT = (245, 198, 166)  # #f5c6a6 — персиковый акцент на розе, крупный/bold
 GIVE_DEEP = (47, 94, 78)  # #2f5e4e — зелёный ТОЛЬКО «отдаю», для текста на GIVE_TINT
 GIVE_TINT = (227, 233, 227)  # #e3e9e3
 WHITE = (255, 255, 255)
@@ -201,3 +206,143 @@ def chip(
     d.rounded_rectangle((x, y, x + w, y + h), radius=h // 2, fill=bg)
     d.text((x + padx - b[0], y + pady - b[1]), text, font=fnt, fill=fg)
     return w, h
+
+
+# ── Колода карточек (наклонённая карточка + призрак + тень) ─────────────────────────────────
+# Жила в direct_app.py, вынесена, когда колода понадобилась второму генератору (booklet.py).
+# Тот же прецедент, что с вордмарком и chip/rounded_photo: две копии наклона и тени однажды
+# разъедутся, а колода — узнаваемый объект бренда. После переноса SHA-256 картинок direct-app
+# сверены — не изменились.
+#
+# Геометрия — доли от ширины карточки, снятые с эталона 470×600 в `vk_howto.swipe_card` (он, в
+# свою очередь, с `SwipeCard.tsx`). Держим долями: карточка в кадрах разного размера, и
+# скругление, пересчитанное «на глаз», сразу перестаёт быть той же карточкой.
+CARD_RATIO = 600 / 470  # высота / ширина
+CARD_RADIUS = 36 / 470
+CARD_INSET = 14 / 470
+PHOTO_RADIUS = 26 / 470
+PHOTO_STRIP = 0.25  # доля ВЫСОТЫ карточки, которую фото не занимает (150/600)
+TITLE_UP = 118 / 600  # отступ базовой линии заголовка от низа карточки
+META_UP = 68 / 600
+TEXT_X = 28 / 470
+PILL_XY = 40 / 470
+TITLE_PT = 34 / 470
+META_PT = 27 / 470
+# Пилюля баллов — ЕДИНСТВЕННОЕ намеренное отступление от эталона карточки (owner 2026-08-10:
+# «сделай чип поменьше»): в приложении 30pt/34/20 при ширине 470 — верно для карточки на весь
+# экран, но в кадре, где карточка — объект, та же доля делает баллы вторым заголовком.
+PILL_PT = 23 / 470
+PILL_PADX = 25 / 470
+PILL_PADY = 14 / 470
+
+TILT = -5.0  # наклон верхней карточки, градусы
+GHOST_TILT = 7.0  # вторая карточка колоды — в другую сторону, иначе стопка читается как брак
+
+
+def render_card(cw: int, photo_path: Path, title: str, meta: str, points: str) -> Image.Image:
+    """Карточка ленты как отдельный слой RGBA — её потом наклоняют, поэтому фон прозрачный."""
+    ch = round(cw * CARD_RATIO)
+    card = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    d = ImageDraw.Draw(card)
+    d.rounded_rectangle((0, 0, cw - 1, ch - 1), radius=round(cw * CARD_RADIUS), fill=(*SURFACE, 255))
+
+    inset = round(cw * CARD_INSET)
+    photo = rounded_photo(
+        photo_path,
+        (cw - 2 * inset, ch - round(ch * PHOTO_STRIP)),
+        round(cw * PHOTO_RADIUS),
+    )
+    card.paste(photo, (inset, inset))
+
+    # Пилюля баллов — primary-deep под белый текст, ровно как на карточке в приложении.
+    chip(
+        d,
+        (round(cw * PILL_XY), round(cw * PILL_XY)),
+        points,
+        font(GOLOS_BOLD, round(cw * PILL_PT)),
+        PRIMARY_DEEP,
+        WHITE,
+        padx=round(cw * PILL_PADX),
+        pady=round(cw * PILL_PADY),
+        anchor="lt",
+    )
+
+    tx = round(cw * TEXT_X)
+    title_f = font(GOLOS_SEMI, round(cw * TITLE_PT))
+    meta_f = font(GOLOS_REG, round(cw * META_PT))
+    d.text((tx, ch - round(ch * TITLE_UP)), title, font=title_f, fill=INK)
+    d.text((tx, ch - round(ch * META_UP)), meta, font=meta_f, fill=MUTED)
+
+    # Подпись под фото НЕ переносится и не ужимается — она должна совпадать с карточкой в
+    # приложении. Значит единственная защита от вылета за край это упасть здесь: длинное имя
+    # района иначе молча уедет под скругление, и заметить это можно только глазами на готовой
+    # картинке. Тот же урок, что с обрезанной буквой в вордмарке (README).
+    limit = cw - 2 * tx
+    for fnt, text, what in ((title_f, title, "название"), (meta_f, meta, "подпись")):
+        b = fnt.getbbox(text)
+        assert b[2] - b[0] <= limit, f"{what} «{text}» шире карточки ({b[2] - b[0]} > {limit})"
+    return card
+
+
+def render_ghost(cw: int) -> Image.Image:
+    """Пустая карточка «следующей в колоде». Только силуэт с контуром: любое содержимое на ней
+    спорит с верхней за взгляд, а нужна она ровно для одного — сказать, что вещь не последняя."""
+    ch = round(cw * CARD_RATIO)
+    ghost = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    ImageDraw.Draw(ghost).rounded_rectangle(
+        (0, 0, cw - 1, ch - 1),
+        radius=round(cw * CARD_RADIUS),
+        fill=(*SURFACE, 255),
+        outline=(*LINE, 255),
+        width=max(2, round(cw * 0.004)),
+    )
+    return ghost
+
+
+def place(base: Image.Image, layer: Image.Image, angle: float, cx: int, cy: int) -> tuple[int, int, int, int]:
+    """Кладёт слой с наклоном и мягкой тенью, центром в (cx, cy). Возвращает bbox наклонённого.
+
+    Тень рисуется по АЛЬФЕ повёрнутого слоя, а не прямоугольником: у наклонённой карточки углы
+    уходят за габарит, и прямоугольная тень торчала бы из-под неё уголками.
+    """
+    rot = layer.rotate(angle, resample=Image.BICUBIC, expand=True)
+    blur = max(6, round(layer.width * 0.045))
+    m = blur * 3  # поле под размытие: без него тень обрезается по краю своего холста
+    drop = round(layer.width * 0.028)
+
+    shadow = Image.new("RGBA", (rot.width + 2 * m, rot.height + 2 * m), (0, 0, 0, 0))
+    shadow.paste(Image.new("RGBA", rot.size, (58, 40, 48, 78)), (m, m), rot.split()[3])
+    shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
+
+    x0, y0 = cx - rot.width // 2, cy - rot.height // 2
+    base.alpha_composite(shadow, (x0 - m, y0 - m + drop))
+    base.alpha_composite(rot, (x0, y0))
+    return x0, y0, x0 + rot.width, y0 + rot.height
+
+
+def deck(
+    base: Image.Image,
+    cw: int,
+    cx: int,
+    cy: int,
+    photo_path: Path,
+    title: str,
+    meta: str,
+    points: str,
+    back: tuple[Path, str, str, str] | None = None,
+    back_offset: float = 0.13,
+) -> tuple[int, int, int, int]:
+    """Колода: вторая карточка позади, основная поверх. Возвращает общий bbox (для вылетов).
+
+    По умолчанию сзади призрак-силуэт (так в direct-app: содержимое второй карточки спорило бы
+    с верхней за взгляд). `back=(фото, название, подпись, баллы)` кладёт назад НАСТОЯЩУЮ
+    карточку — из неё видны угол фото и чип баллов, и колода читается как живая лента
+    (owner 2026-08-11, буклет). `back_offset` — сдвиг задней влево в долях ширины: живой
+    карточке нужен больший, чем призраку, иначе её чип баллов режется фронтовой пополам и
+    выглядит браком, а не выглядывающей вещью.
+    """
+    gw = round(cw * 0.93)
+    layer = render_ghost(gw) if back is None else render_card(gw, *back)
+    g = place(base, layer, GHOST_TILT, cx - round(cw * back_offset), cy - round(cw * 0.06))
+    c = place(base, render_card(cw, photo_path, title, meta, points), TILT, cx, cy)
+    return min(g[0], c[0]), min(g[1], c[1]), max(g[2], c[2]), max(g[3], c[3])

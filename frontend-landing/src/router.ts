@@ -65,6 +65,13 @@ const router = createRouter({
       component: () => import('./pages/OpenAppPage.vue'),
       meta: { title: 'Открыть приложение' satisfies MetaTitle },
     },
+    // Посадочная QR «с компа на телефон»: скан ведёт сюда, страница по userAgent разводит
+    // iOS → App Store, Android → #download. QR на сайте показываются только десктопу.
+    {
+      path: '/get',
+      component: () => import('./pages/GetAppPage.vue'),
+      meta: { title: 'Скачать приложение' satisfies MetaTitle },
+    },
     // Публичная витрина цен: ЮKassa требует видимый прайс без авторизации (и людям так честнее).
     {
       path: '/pricing',

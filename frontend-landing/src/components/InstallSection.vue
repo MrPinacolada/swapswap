@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import InstallSteps from './InstallSteps.vue'
+import QrGetCode from './QrGetCode.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_VERSION, APK_BUILD_DATE, APK_SHA256, APK_READY, isUpdateVisit } from '../lib/apk'
 import { reachDownloadGoal, reachInstallView } from '../lib/analytics'
@@ -101,6 +102,14 @@ onBeforeUnmount(() => {
               </span>
             </template>
           </div>
+
+          <!-- QR «с компа на телефон» (ux-гейт 2026-08-12): десктопный юзер иначе упирается в
+               пересылку ссылки самому себе. Скан → /get, ОС определяет сам телефон. На
+               мобильных не рендерится (внутри компонента isMobileLike). -->
+          <QrGetCode placement="install" class="install__qr">
+            <p class="install__qr-lead">Со своего компьютера?</p>
+            <p class="install__qr-hint">Наведи камеру телефона на код - без пересылки ссылки себе</p>
+          </QrGetCode>
 
           <!-- Мостик-якорь (ux-гейт Q1): пока ни один стор не жив, а APK готов — секция не должна
                читаться как «всё недоступно»; единственный рабочий путь называется явно. -->
@@ -265,6 +274,10 @@ onBeforeUnmount(() => {
 .install__legal:hover { text-decoration-color: var(--primary-deep); }
 
 /* Плашка пермишнов (перенос из Safety) — тот же тихий вид, что была там. */
+.install__qr { margin-top: 1.6rem; }
+.install__qr-lead { font-weight: 700; }
+.install__qr-hint { margin-top: 0.25rem; font-size: var(--step--1); color: var(--muted); max-width: 28ch; }
+
 .install__perm {
   margin-top: 1.1rem;
   display: flex;

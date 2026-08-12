@@ -16,9 +16,12 @@
 | `direct_creatives.py` | Пять изображений для объявлений Яндекс.Директа на `/zaberem` → в `direct/`.                                      |
 | `direct_app.py`       | Объявления Директа на ПРИЛОЖЕНИЕ (Telegram-каналы Казани): два сюжета × пять пропорций → в `direct-app/`.        |
 | `vk_howto.py`         | Картинки к обсуждениям ВК: карточка ленты, экран баланса, шкала состояния, плакат про шкаф → в `vk/`.            |
+| `booklet.py`          | Двусторонний буклет A6 для кафе Казани (300 dpi, вылеты 2 мм, QR с `utm_content` на сторону) → в `booklet/`.     |
+| `logo.py`             | Вордмарк PNG: прозрачный `logo.png` (≈2500px) + стикер `logo-sticker.png` (белая обводка ~30px).                 |
 | `wordstat.py`         | Семантика под Директ: затравки → длинный хвост через Wordstat API, стоп-лист, минус-фразы → в `keywords/`.       |
 | `keywords/`           | Готовые к вставке списки фраз. Собираются прогоном, руками не правятся — см. `keywords/README.md`.               |
 | `photos/`             | Товарные кадры для генераторов. Лежат рядом, а не тянутся по сети: скрипт обязан работать офлайн.                |
+| `qr-code.svg`         | Стилизованный QR владельца (точки, лого, swapswap.ru БЕЗ UTM). В буклете не используется — ассет.                |
 
 Запуск (PIL стоит в venv бэкенда, отдельного окружения заводить не нужно):
 
@@ -27,6 +30,7 @@ cd marketing && ../backend/.venv/bin/python vk_cover.py
 cd marketing && ../backend/.venv/bin/python direct_creatives.py
 cd marketing && ../backend/.venv/bin/python direct_app.py
 cd marketing && ../backend/.venv/bin/python vk_howto.py
+cd marketing && ../backend/.venv/bin/python booklet.py     # нужен qrcode: cd backend && uv pip install qrcode
 cd marketing && ../backend/.venv/bin/python wordstat.py expand
 ```
 
@@ -42,7 +46,9 @@ cd marketing && ../backend/.venv/bin/python wordstat.py expand
 
 **Карточка ленты — тоже общий примитив** (`rounded_photo`, `chip`, `font` в `brand.py`). По ней
 продукт узнают так же, как по логотипу, и две копии её скругления однажды разъедутся. Перенос из
-`vk_howto.py` тоже проверен побайтно.
+`vk_howto.py` тоже проверен побайтно. Колода целиком (`render_card`, `render_ghost`, `place`,
+`deck` — наклон, призрак, мягкая тень) переехала туда же из `direct_app.py`, когда понадобилась
+`booklet.py`; SHA-256 всех готовых картинок после переноса сверены — не изменились.
 
 ## Правила, которые стоили ошибок
 

@@ -59,22 +59,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
-import brand
 from brand import (
     ACCENT_DEEP,
     BG,
+    CARD_RATIO,
     GOLOS_BOLD,
     GOLOS_MED,
-    GOLOS_REG,
-    GOLOS_SEMI,
     INK,
-    LINE,
     MUTED,
-    PRIMARY_DEEP,
-    SURFACE,
-    WHITE,
+    deck,
     draw_wordmark,
     fit,
     fit_lines,
@@ -89,33 +84,6 @@ OUT = HERE / "direct-app"
 # Доля кадра, внутри которой держим всё смысловое: Директ подрезает картинку под пропорции
 # конкретного блока, и прижатое к краю теряется первым.
 SAFE = 0.88
-
-# ── Геометрия карточки ──────────────────────────────────────────────────────────────────────
-# Доли от ширины карточки, снятые с эталона 470×600 в `vk_howto.swipe_card` (он, в свою очередь,
-# с `SwipeCard.tsx`). Держим долями, а не числами: карточка здесь крупнее в три раза, и
-# скругление, пересчитанное «на глаз», сразу перестаёт быть той же карточкой.
-CARD_RATIO = 600 / 470  # высота / ширина
-CARD_RADIUS = 36 / 470
-CARD_INSET = 14 / 470
-PHOTO_RADIUS = 26 / 470
-PHOTO_STRIP = 0.25  # доля ВЫСОТЫ карточки, которую фото не занимает (150/600)
-TITLE_UP = 118 / 600  # отступ базовой линии заголовка от низа карточки
-META_UP = 68 / 600
-TEXT_X = 28 / 470
-PILL_XY = 40 / 470
-TITLE_PT = 34 / 470
-META_PT = 27 / 470
-# Пилюля баллов — ЕДИНСТВЕННОЕ намеренное отступление от эталона карточки (owner 2026-08-10:
-# «сделай чип поменьше»). В приложении она 30pt с полями 34/20 при ширине 470, и это верно для
-# экрана, где карточка на весь экран. Здесь карточка — объект в кадре, и та же доля превращает
-# баллы во второй заголовок, спорящий с настоящим. Уменьшено примерно на четверть.
-PILL_PT = 23 / 470
-PILL_PADX = 25 / 470
-PILL_PADY = 14 / 470
-
-TILT = -5.0  # наклон верхней карточки, градусы
-GHOST_TILT = 7.0  # вторая карточка колоды — в другую сторону, иначе стопка читается как брак
-
 
 @dataclass(frozen=True)
 class Ad:
@@ -161,95 +129,6 @@ ADS = (
 )
 
 
-def render_card(cw: int, ad: Ad) -> Image.Image:
-    """Карточка ленты как отдельный слой RGBA — её потом наклоняют, поэтому фон прозрачный."""
-    ch = round(cw * CARD_RATIO)
-    card = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    d = ImageDraw.Draw(card)
-    d.rounded_rectangle((0, 0, cw - 1, ch - 1), radius=round(cw * CARD_RADIUS), fill=(*SURFACE, 255))
-
-    inset = round(cw * CARD_INSET)
-    photo = brand.rounded_photo(
-        PHOTOS / ad.photo,
-        (cw - 2 * inset, ch - round(ch * PHOTO_STRIP)),
-        round(cw * PHOTO_RADIUS),
-    )
-    card.paste(photo, (inset, inset))
-
-    # Пилюля баллов — primary-deep под белый текст, ровно как на карточке в приложении.
-    brand.chip(
-        d,
-        (round(cw * PILL_XY), round(cw * PILL_XY)),
-        ad.points,
-        brand.font(GOLOS_BOLD, round(cw * PILL_PT)),
-        PRIMARY_DEEP,
-        WHITE,
-        padx=round(cw * PILL_PADX),
-        pady=round(cw * PILL_PADY),
-        anchor="lt",
-    )
-
-    tx = round(cw * TEXT_X)
-    title = brand.font(GOLOS_SEMI, round(cw * TITLE_PT))
-    meta = brand.font(GOLOS_REG, round(cw * META_PT))
-    d.text((tx, ch - round(ch * TITLE_UP)), ad.title, font=title, fill=INK)
-    d.text((tx, ch - round(ch * META_UP)), ad.meta, font=meta, fill=MUTED)
-
-    # Подпись под фото НЕ переносится и не ужимается — она должна совпадать с карточкой в
-    # приложении. Значит единственная защита от вылета за край это упасть здесь: длинное имя
-    # района иначе молча уедет под скругление, и заметить это можно только глазами на готовом
-    # объявлении. Тот же урок, что с обрезанной буквой в вордмарке (README).
-    limit = cw - 2 * tx
-    for fnt, text, what in ((title, ad.title, "название"), (meta, ad.meta, "подпись")):
-        b = fnt.getbbox(text)
-        assert b[2] - b[0] <= limit, f"{ad.slug}: {what} «{text}» шире карточки ({b[2] - b[0]} > {limit})"
-    return card
-
-
-def render_ghost(cw: int) -> Image.Image:
-    """Пустая карточка «следующей в колоде». Только силуэт с контуром: любое содержимое на ней
-    спорит с верхней за взгляд, а нужна она ровно для одного — сказать, что вещь не последняя."""
-    ch = round(cw * CARD_RATIO)
-    ghost = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    ImageDraw.Draw(ghost).rounded_rectangle(
-        (0, 0, cw - 1, ch - 1),
-        radius=round(cw * CARD_RADIUS),
-        fill=(*SURFACE, 255),
-        outline=(*LINE, 255),
-        width=max(2, round(cw * 0.004)),
-    )
-    return ghost
-
-
-def place(base: Image.Image, layer: Image.Image, angle: float, cx: int, cy: int) -> tuple[int, int, int, int]:
-    """Кладёт слой с наклоном и мягкой тенью, центром в (cx, cy). Возвращает bbox наклонённого.
-
-    Тень рисуется по АЛЬФЕ повёрнутого слоя, а не прямоугольником: у наклонённой карточки углы
-    уходят за габарит, и прямоугольная тень торчала бы из-под неё уголками.
-    """
-    rot = layer.rotate(angle, resample=Image.BICUBIC, expand=True)
-    blur = max(6, round(layer.width * 0.045))
-    m = blur * 3  # поле под размытие: без него тень обрезается по краю своего холста
-    drop = round(layer.width * 0.028)
-
-    shadow = Image.new("RGBA", (rot.width + 2 * m, rot.height + 2 * m), (0, 0, 0, 0))
-    shadow.paste(Image.new("RGBA", rot.size, (58, 40, 48, 78)), (m, m), rot.split()[3])
-    shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
-
-    x0, y0 = cx - rot.width // 2, cy - rot.height // 2
-    base.alpha_composite(shadow, (x0 - m, y0 - m + drop))
-    base.alpha_composite(rot, (x0, y0))
-    return x0, y0, x0 + rot.width, y0 + rot.height
-
-
-def deck(base: Image.Image, cw: int, ad: Ad, cx: int, cy: int) -> tuple[int, int, int, int]:
-    """Колода: призрак позади, карточка поверх. Возвращает общий bbox — по нему считаем вылеты."""
-    gw = round(cw * 0.93)
-    g = place(base, render_ghost(gw), GHOST_TILT, cx - round(cw * 0.13), cy - round(cw * 0.06))
-    c = place(base, render_card(cw, ad), TILT, cx, cy)
-    return min(g[0], c[0]), min(g[1], c[1]), max(g[2], c[2]), max(g[3], c[3])
-
-
 def _text_block(
     d: ImageDraw.ImageDraw, ad: Ad, x: int, y: int, col: int, start: int
 ) -> tuple[int, int, int]:
@@ -288,7 +167,7 @@ def render_tall(
     _, _, mark_w, mark_h, _ = mark_metrics(mark)
 
     cw = round(w * card)
-    box = deck(base, cw, ad, round(w * 0.64), round(h * cy))
+    box = deck(base, cw, round(w * 0.64), round(h * cy), PHOTOS / ad.photo, ad.title, ad.meta, ad.points)
 
     d = ImageDraw.Draw(base)
     draw_wordmark(d, mark, pad, pad)
@@ -323,7 +202,7 @@ def render_wide(w: int, h: int, ad: Ad, name: str) -> None:
     pad = round(h * (1 - SAFE) / 2)
 
     cw = round(h * 0.70 / CARD_RATIO)
-    box = deck(base, cw, ad, round(w * 0.27), h // 2)
+    box = deck(base, cw, round(w * 0.27), h // 2, PHOTOS / ad.photo, ad.title, ad.meta, ad.points)
 
     d = ImageDraw.Draw(base)
     x0 = box[2] + round(w * 0.045)

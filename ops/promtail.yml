@@ -1,6 +1,19 @@
-# D-74: promtail собирает stdout/stderr ВСЕХ контейнеров compose-проекта через docker_sd
-# (сокет read-only) и шлёт в Loki. Лейбл `service` = имя compose-сервиса (backend, worker,
-# landing, admin, postgres, valkey) — по нему фильтрует дамп-роут бэка.
+# D-74: promtail собирает stdout/stderr контейнеров через docker_sd (сокет read-only) и шлёт
+# в Loki. Лейбл `service` — канонические имена (backend, worker, landing, admin, postgres,
+# valkey) — по нему фильтрует дамп-роут бэка (`GET /admin/logs/dump?service=…`).
+#
+# ⚠️ ПОСЛЕ ПЕРЕЕЗДА НА COOLIFY (инцидент 2026-08-11, суточный дамп 88k строк):
+#   1. compose-service у куилифаевских ресурсов — это UUID ресурса, а не человеческое имя →
+#      фильтр `?service=backend` переставал находить что-либо. Лечится статическим маппингом
+#      UUID → имя (ниже). UUID стабилен при редеплое; меняется ТОЛЬКО если ресурс пересоздать
+#      с нуля — тогда в дампе появится неизвестный uuid, а сервис из него пропадёт: взять
+#      новый uuid из `docker ps` (или из самого дампа) и поправить здесь + в Coolify.
+#   2. docker_sd видит ВЕСЬ сервер, включая чужие проекты (их Celery/Redis/nginx приезжали в
+#      наш дамп) → в конце стоит `action: keep`: всё, что не смаппилось в известный список,
+#      НЕ попадает в Loki. Меньше шума, меньше чужих ПД в нашем контуре.
+#
+# Этот файл — эталон в репо; рабочая копия вставляется в конфиг ресурса `logs` в Coolify UI
+# (compose с сервера сам не подтягивается — см. docs/operations/monitoring.md, «Деплой»).
 server:
   http_listen_port: 9080
   grpc_listen_port: 0
@@ -17,13 +30,46 @@ scrape_configs:
       - host: unix:///var/run/docker.sock
         refresh_interval: 10s
     relabel_configs:
+      # Локальный compose-стенд: сервис уже называется по-человечески.
       - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
         target_label: service
-      # Coolify: compose-service там — uuid ресурса; человекочитаемое имя приложения лежит в
-      # лейбле coolify.name — если он есть, он выигрывает (иначе фильтр дампа по service мимо).
-      - source_labels: ["__meta_docker_container_label_coolify_name"]
-        regex: "(.+)"
+      # Coolify: UUID ресурса → каноническое имя. Соответствия сняты с прод-дампа 2026-08-11
+      # (кто есть кто определялся по содержимому логов + размеру index.html у nginx'ов).
+      - source_labels: ["service"]
+        regex: "dfk3s7x1t86ed3xdc0x4p8fi"
         target_label: service
+        replacement: backend
+      - source_labels: ["service"]
+        regex: "f6dmyawmon8779oz6bf38ool"
+        target_label: service
+        replacement: worker
+      - source_labels: ["service"]
+        regex: "v10ou0u9fc4bhgpakt1wt6gw"
+        target_label: service
+        replacement: landing
+      - source_labels: ["service"]
+        regex: "w3pvjo2ekz97vmqyruwdxl8k"
+        target_label: service
+        replacement: admin
+      - source_labels: ["service"]
+        regex: "jcaeuxfotrrcge58npbkl9df"
+        target_label: service
+        replacement: postgres
+      - source_labels: ["service"]
+        regex: "sux6sdm7gljv9apkhfg804t9"
+        target_label: service
+        replacement: valkey
+      # Свой же стек логов: контейнеры зовутся loki-<uuid>/promtail-<uuid> — стрижём суффикс,
+      # их warn'ы полезны в общем дампе (`service=all`).
+      - source_labels: ["service"]
+        regex: "(loki|promtail)-[a-z0-9]+"
+        target_label: service
+        replacement: "$1"
+      # Всё, что не опозналось (чужие проекты, панель Coolify, coredns, ботосканы чужих
+      # nginx) — не собираем вовсе. traefik оставлен: его ошибки — это наш edge.
+      - source_labels: ["service"]
+        regex: "backend|worker|landing|admin|postgres|valkey|loki|promtail|traefik"
+        action: keep
       - source_labels: ["__meta_docker_container_name"]
         regex: "/(.*)"
         target_label: container

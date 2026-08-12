@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import MarkerText from './MarkerText.vue'
+import QrGetCode from './QrGetCode.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_READY } from '../lib/apk'
 import { reachDownloadGoal } from '../lib/analytics'
@@ -51,6 +52,13 @@ const { open } = useLegalModal()
           Скоро в App Store
         </span>
       </div>
+
+      <!-- QR «с компа на телефон» (ux-гейт 2026-08-12): hero-CTA и хедер ведут ИМЕННО сюда
+           (#download), так что десктопный юзер приземляется здесь — дубль QR тут важнее, чем
+           кажется. Компакт-вариант, на мобильных не рендерится. -->
+      <QrGetCode placement="cta" class="cta__qr">
+        <p class="cta__qr-hint">Или наведи камеру телефона на код</p>
+      </QrGetCode>
 
       <p class="cta__micro">
         Android — APK ~60 МБ<template v-if="APP_STORE_READY"> · iPhone — App Store</template> · 18+.
@@ -114,6 +122,9 @@ const { open } = useLegalModal()
 .cta__apple { flex: none; margin-top: -0.12em; /* оптическая посадка яблока по базовой линии */ }
 /* QS-L25: no APK/store configured → disabled «soon» state, never an inert '#' link. */
 .cta__btn--soon { opacity: 0.55; pointer-events: none; }
+.cta__qr { margin-top: 1.6rem; }
+.cta__qr-hint { font-size: var(--step--1); color: var(--muted); }
+
 .cta__micro { margin-top: 1rem; font-size: var(--step--1); color: var(--muted); max-width: 46ch; line-height: 1.5; }
 .cta__micro a { color: var(--primary-deep); }
 .cta__legal {
