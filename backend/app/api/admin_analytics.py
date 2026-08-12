@@ -20,15 +20,20 @@ from fastapi import APIRouter
 from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, union_all
 
 from app.api.deps import ModeratorUser, SessionDep
+from app.core.config import get_settings
 from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
-from app.models.enums import ItemStatus
+from app.models.enums import CreditWallet, ItemStatus, TryonCreditType
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.models.look import Look
 from app.models.swipe_left import SwipeLeft
+from app.models.tryon_credit import TryonCredit
 from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_analytics import (
+    AudienceOut,
     DayCount,
     EventRow,
     FunnelsOut,
@@ -225,6 +230,132 @@ async def summary(
         liquidity_14d_activated=activated,
         liquidity_14d_handed_over_72h=handed,
         liquidity_14d_pct=round(handed / activated * 100, 1) if activated else None,
+    )
+
+
+def _real_user_conds() -> list[Any]:
+    """«Пользователь» для блока «Люди» = живой обычный аккаунт.
+
+    Исключаются: посевные (это сам владелец, D-86), модераторы (владелец в CRM), удалённые
+    (D-33) и демо-аккаунт Apple-ревью (если настроен) — иначе «всего пользователей» считает
+    нас самих, и цифра врёт ровно там, где владелец хочет правду.
+    """
+    conds: list[Any] = [
+        User.is_seed.is_(False),
+        User.is_moderator.is_(False),
+        User.deleted_at.is_(None),
+    ]
+    demo = get_settings().demo_login_phone
+    if demo:
+        conds.append(User.phone != demo)
+    return conds
+
+
+def _real_user_ids() -> Any:
+    return select(User.id).where(*_real_user_conds())
+
+
+@router.get("/audience", response_model=AudienceOut)
+async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
+    """Люди и адопция гардероба/примерки. Считается по операционным таблицам (не по анонимным
+    событиям): регистрация = строка User, примерка = журнал TryonCredit / результат на Look."""
+    now = datetime.now(UTC)
+    since_7d, since_14d = now - timedelta(days=7), now - timedelta(days=14)
+    real = _real_user_conds()
+    uids = _real_user_ids()
+
+    users_total = int(
+        await session.scalar(select(func.count()).select_from(User).where(*real)) or 0
+    )
+    users_new_7d = int(
+        await session.scalar(
+            select(func.count()).select_from(User).where(*real, User.created_at >= since_7d)
+        )
+        or 0
+    )
+    day = _msk_day(User.created_at)
+    series_rows = (
+        await session.execute(
+            select(day.label("day"), func.count())
+            .where(*real, User.created_at >= since_14d)
+            .group_by(day)
+            .order_by(day)
+        )
+    ).all()
+    today = str((await session.scalar(select(func.date(func.timezone(_TZ, func.now()))))) or "")
+    series = [DayCount(day=str(d), count=int(c)) for d, c in series_rows]
+    users_new_today = next((r.count for r in series if r.day == today), 0)
+
+    # Примерка вещи: журнал кредитов. Итог = SPEND − SPEND_REVERT (ревертнутая примерка не
+    # состоялась: fashn упал, единицу вернули). Пользователи — по факту хотя бы одного SPEND.
+    tc = TryonCredit
+    spend_users, spends = (
+        await session.execute(
+            select(func.count(func.distinct(tc.user_id)), func.count()).where(
+                tc.wallet == CreditWallet.TRYON,
+                tc.type == TryonCreditType.SPEND,
+                tc.user_id.in_(uids),
+            )
+        )
+    ).one()
+    reverts = int(
+        await session.scalar(
+            select(func.count()).where(
+                tc.wallet == CreditWallet.TRYON,
+                tc.type == TryonCreditType.SPEND_REVERT,
+                tc.user_id.in_(uids),
+            )
+        )
+        or 0
+    )
+    paid_users = int(
+        await session.scalar(
+            select(func.count(func.distinct(tc.user_id))).where(
+                tc.type == TryonCreditType.PURCHASE, tc.user_id.in_(uids)
+            )
+        )
+        or 0
+    )
+
+    # Примерка образа: результат хранится на самом Look (persist всегда, и бесплатная тоже) —
+    # journal здесь не нужен, а бесплатная первая примерка иначе потерялась бы.
+    look_tryon_users, look_tryon_total = (
+        await session.execute(
+            select(func.count(func.distinct(Look.user_id)), func.count()).where(
+                Look.tryon_result_key.is_not(None), Look.user_id.in_(uids)
+            )
+        )
+    ).one()
+
+    wardrobe_users, wardrobe_items_total = (
+        await session.execute(
+            select(func.count(func.distinct(WardrobeItem.user_id)), func.count()).where(
+                WardrobeItem.user_id.in_(uids)
+            )
+        )
+    ).one()
+    look_users, looks_total = (
+        await session.execute(
+            select(func.count(func.distinct(Look.user_id)), func.count()).where(
+                Look.user_id.in_(uids)
+            )
+        )
+    ).one()
+
+    return AudienceOut(
+        users_total=users_total,
+        users_new_today=users_new_today,
+        users_new_7d=users_new_7d,
+        users_series=series,
+        tryon_item_users=int(spend_users or 0),
+        tryon_item_total=max(int(spends or 0) - reverts, 0),
+        tryon_look_users=int(look_tryon_users or 0),
+        tryon_look_total=int(look_tryon_total or 0),
+        tryon_paid_users=paid_users,
+        wardrobe_users=int(wardrobe_users or 0),
+        wardrobe_items_total=int(wardrobe_items_total or 0),
+        look_users=int(look_users or 0),
+        looks_total=int(looks_total or 0),
     )
 
 

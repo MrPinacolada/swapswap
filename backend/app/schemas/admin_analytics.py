@@ -30,6 +30,25 @@ class SummaryOut(BaseModel):
     liquidity_14d_pct: float | None
 
 
+class AudienceOut(BaseModel):
+    """Люди и адопция гардероба/примерки. «Пользователь» здесь = живой обычный аккаунт:
+    без посевных (is_seed), без модераторов, без удалённых и без демо-аккаунта Apple-ревью."""
+
+    users_total: int
+    users_new_today: int
+    users_new_7d: int
+    users_series: list[DayCount]  # регистрации по дням, 14 дней, MSK
+    tryon_item_users: int  # людей с ≥1 примеркой вещи
+    tryon_item_total: int  # всего примерок вещей (SPEND − SPEND_REVERT, кошелёк TRYON)
+    tryon_look_users: int  # людей с ≥1 примеркой образа
+    tryon_look_total: int  # образов с сохранённым результатом примерки
+    tryon_paid_users: int  # людей, купивших хотя бы один пакет (PURCHASE)
+    wardrobe_users: int  # людей с ≥1 вещью в гардеробе
+    wardrobe_items_total: int
+    look_users: int  # людей, собравших ≥1 образ
+    looks_total: int
+
+
 class TimeseriesRow(BaseModel):
     day: str  # YYYY-MM-DD (MSK)
     event_type: str  # уже lower()-нормализован

@@ -231,3 +231,105 @@ async def test_retention_purges_only_session_rows(sm: async_sessionmaker[AsyncSe
     async with sm() as s:
         left = list((await s.scalars(select(AnalyticsEvent.event_type))).all())
     assert left == ["item_uploaded"]  # агрегатная строка живёт (D-34), псевдонимная — упокоена
+
+
+# ── /admin/analytics/audience: люди + адопция гардероба/примерки ─────────────────────────────
+
+
+async def test_audience_counts_real_users_and_adoption(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """«Всего пользователей» не считает посевных/модераторов/удалённых; примерки и гардероб
+    считаются по операционным таблицам и только по живым обычным аккаунтам."""
+    from datetime import UTC, datetime
+
+    from app.models.enums import (
+        BgStatus,
+        CreditWallet,
+        TryonCreditType,
+        WardrobeDisplayMode,
+        WardrobeSourceType,
+    )
+    from app.models.look import Look
+    from app.models.tryon_credit import TryonCredit
+    from app.models.wardrobe_item import WardrobeItem
+
+    mod = await _user(sm, "+79990000201", moderator=True)
+    alive = await _user(sm, "+79990000202")
+    other = await _user(sm, "+79990000203")
+    async with sm() as s, s.begin():
+        s.add(User(phone="+79990000204", district="Хамовники", is_seed=True))
+        s.add(User(phone="+79990000205", district="Хамовники", deleted_at=datetime.now(UTC)))
+        # alive: примерка вещи (2 списания, одно ревертнуто) + купленный пакет
+        s.add_all(
+            [
+                TryonCredit(
+                    user_id=alive,
+                    wallet=CreditWallet.TRYON,
+                    type=TryonCreditType.SPEND,
+                    amount=-1,
+                    idempotency_key="spend:a",
+                ),
+                TryonCredit(
+                    user_id=alive,
+                    wallet=CreditWallet.TRYON,
+                    type=TryonCreditType.SPEND,
+                    amount=-1,
+                    idempotency_key="spend:b",
+                ),
+                TryonCredit(
+                    user_id=alive,
+                    wallet=CreditWallet.TRYON,
+                    type=TryonCreditType.SPEND_REVERT,
+                    amount=1,
+                    idempotency_key="spend:b:revert",
+                ),
+                TryonCredit(
+                    user_id=alive,
+                    wallet=CreditWallet.TRYON,
+                    type=TryonCreditType.PURCHASE,
+                    amount=10,
+                    idempotency_key="purchase:p1",
+                ),
+            ]
+        )
+        # alive: гардероб из 2 вещей, 2 лука (один с результатом примерки), other: 1 вещь
+        for uid, key in ((alive, "w1"), (alive, "w2"), (other, "w3")):
+            s.add(
+                WardrobeItem(
+                    user_id=uid,
+                    source_type=WardrobeSourceType.OWN,
+                    original_photo_key=key,
+                    bg_status=BgStatus.PENDING,
+                    display_mode=WardrobeDisplayMode.AUTO,
+                )
+            )
+        s.add(Look(user_id=alive, title="с примеркой", tryon_result_key="looks/r1.png"))
+        s.add(Look(user_id=alive, title="без примерки"))
+
+    headers, _ = _auth(mod)
+    r = await api.get("/admin/analytics/audience", headers=headers)
+    assert r.status_code == 200
+    a = r.json()
+
+    # 2 живых обычных (alive, other): посевной, удалённый и модератор не в счёте
+    assert a["users_total"] == 2
+    assert a["users_new_7d"] == 2
+    assert sum(row["count"] for row in a["users_series"]) == 2
+
+    assert a["tryon_item_users"] == 1
+    assert a["tryon_item_total"] == 1  # 2 SPEND − 1 REVERT
+    assert a["tryon_paid_users"] == 1
+    assert a["tryon_look_users"] == 1
+    assert a["tryon_look_total"] == 1
+    assert a["wardrobe_users"] == 2
+    assert a["wardrobe_items_total"] == 3
+    assert a["look_users"] == 1
+    assert a["looks_total"] == 2
+
+
+async def test_audience_moderator_only(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    plain = await _user(sm, "+79990000206")
+    headers, _ = _auth(plain)
+    r = await api.get("/admin/analytics/audience", headers=headers)
+    assert r.status_code == 403

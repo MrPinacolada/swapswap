@@ -243,6 +243,24 @@ export interface AnalyticsSummary {
   liquidity_14d_pct: number | null
 }
 
+/** Люди + адопция гардероба/примерки. «Пользователь» = живой обычный аккаунт
+ *  (без посевных, модераторов, удалённых и демо-аккаунта ревью) — зеркало AudienceOut. */
+export interface AnalyticsAudience {
+  users_total: number
+  users_new_today: number
+  users_new_7d: number
+  users_series: AnalyticsDayCount[]
+  tryon_item_users: number
+  tryon_item_total: number
+  tryon_look_users: number
+  tryon_look_total: number
+  tryon_paid_users: number
+  wardrobe_users: number
+  wardrobe_items_total: number
+  look_users: number
+  looks_total: number
+}
+
 export interface AnalyticsTimeseriesRow {
   day: string
   event_type: string

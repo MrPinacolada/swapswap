@@ -1,25 +1,29 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import { getFunnels, getLiquidity, getSummary } from '../api/analytics'
+import { getAudience, getFunnels, getLiquidity, getSummary } from '../api/analytics'
 import LineChart from '../components/charts/LineChart.vue'
 import FunnelBars from '../components/charts/FunnelBars.vue'
 import { toast } from '../stores/toast'
-import type { AnalyticsFunnels, AnalyticsSummary, LiquidityRow } from '../types'
+import type { AnalyticsAudience, AnalyticsFunnels, AnalyticsSummary, LiquidityRow } from '../types'
 
 // D-60: дашборд. Порядок блоков — PM-гейт: ликвидность (метрика №1) первой, потом воронки,
 // SMS/лента — агрегатные ratio (не entity-joined воронки — визуально отдельным блоком), DAU.
+// Owner 2026-08-12: + блок «Люди» (регистрации), + «Гардероб и примерка» (адопция), + пояснялка
+// под каждой цифрой — страница обязана читаться без словаря.
 const summary = ref<AnalyticsSummary | null>(null)
 const funnels = ref<AnalyticsFunnels | null>(null)
 const liquidity = ref<LiquidityRow[]>([])
+const audience = ref<AnalyticsAudience | null>(null)
 const loading = ref(true)
 
 onMounted(async () => {
   try {
-    ;[summary.value, funnels.value, liquidity.value] = await Promise.all([
+    ;[summary.value, funnels.value, liquidity.value, audience.value] = await Promise.all([
       getSummary(),
       getFunnels(),
       getLiquidity(),
+      getAudience(),
     ])
   } catch (e) {
     toast.err(e)
@@ -61,6 +65,9 @@ function cohortCell(city: string, day: string): LiquidityRow | undefined {
 const dauPoints = computed(
   () => summary.value?.dau_series.map((d) => ({ day: d.day, value: d.count })) ?? [],
 )
+const regPoints = computed(
+  () => audience.value?.users_series.map((d) => ({ day: d.day, value: d.count })) ?? [],
+)
 
 function ratioPct(num: number, den: number): string {
   return den ? `${Math.round((num / den) * 100)}%` : '—'
@@ -86,11 +93,20 @@ function ratioPct(num: number, den: number): string {
           {{ summary.liquidity_14d_handed_over_72h }} из {{ summary.liquidity_14d_activated }}
           вещей нашли дом за 72ч
         </div>
+        <p class="hint">
+          Метрика №1. Из вещей, прошедших модерацию за последние 14 дней — какая доля нашла
+          нового хозяина в первые 72 часа. Зелёная от 60%, красная ниже 40%.
+        </p>
       </div>
       <div class="card kpi">
         <div class="kpi-label">DAU сегодня</div>
         <div class="kpi-value">{{ summary.dau_today }}</div>
         <div class="muted">вчера {{ summary.dau_yesterday }} · за 7 дней {{ summary.wau_7d }}</div>
+        <p class="hint">
+          Сколько разных людей сегодня сделали хоть одно действие: свайп, загрузка вещи,
+          сообщение, сделка. Просто открыть приложение — не считается. Посевные аккаунты
+          исключены.
+        </p>
       </div>
       <div class="card kpi">
         <div class="kpi-label">Свайпы · 7 дней</div>
@@ -98,6 +114,10 @@ function ratioPct(num: number, den: number): string {
         <div class="muted">
           беру {{ summary.swipes_7d_take }} · мимо {{ summary.swipes_7d_skip }}
         </div>
+        <p class="hint">
+          Движения в ленте за 7 дней: «беру» — свайп вправо (заявка + холд баллов), «мимо» —
+          влево.
+        </p>
       </div>
       <div class="card kpi">
         <div class="kpi-label">Сделки · 7 дней</div>
@@ -106,18 +126,88 @@ function ratioPct(num: number, den: number): string {
           заявок {{ summary.deals_7d_requested }} · принято {{ summary.deals_7d_accepted }} ·
           загрузок {{ summary.items_7d_uploaded }}
         </div>
+        <p class="hint">
+          Крупная цифра — вещи, реально переданные из рук в руки за 7 дней. Рядом — сколько
+          было заявок «Хочу забрать» и сколько из них хозяйки приняли.
+        </p>
       </div>
     </div>
+
+    <!-- Люди: регистрации (owner 2026-08-12: «не понимаю, сколько юзеров зарегалось») -->
+    <template v-if="audience">
+      <div class="kpi-row">
+        <div class="card kpi hero-kpi">
+          <div class="kpi-label">Всего пользователей</div>
+          <div class="kpi-value">{{ audience.users_total }}</div>
+          <div class="muted">
+            новых за 7 дней {{ audience.users_new_7d }} · сегодня {{ audience.users_new_today }}
+          </div>
+          <p class="hint">
+            Живые обычные аккаунты за всё время. Не считаются: наши посевные, модераторы,
+            удалённые и демо-аккаунт для ревью Apple. Регистрация = первый вход по SMS.
+          </p>
+        </div>
+        <div class="card kpi wide">
+          <div class="kpi-label">Регистрации по дням · 14 дней</div>
+          <LineChart :points="regPoints" />
+          <p class="hint">Сколько новых людей пришло каждый день, время московское.</p>
+        </div>
+      </div>
+
+      <!-- Гардероб и примерка: адопция фич (owner: «сколько воспользовались примеркой и луком») -->
+      <div class="card block">
+        <h2>Гардероб и примерка <span class="muted tz">за всё время</span></h2>
+        <div class="ratio-row">
+          <div class="ratio">
+            <div class="kpi-label">Примерка вещи</div>
+            <div class="ratio-value">{{ audience.tryon_item_users }} чел</div>
+            <div class="muted">{{ audience.tryon_item_total }} примерок</div>
+          </div>
+          <div class="ratio">
+            <div class="kpi-label">Примерка образа</div>
+            <div class="ratio-value">{{ audience.tryon_look_users }} чел</div>
+            <div class="muted">{{ audience.tryon_look_total }} образов с результатом</div>
+          </div>
+          <div class="ratio">
+            <div class="kpi-label">Гардероб</div>
+            <div class="ratio-value">{{ audience.wardrobe_users }} чел</div>
+            <div class="muted">{{ audience.wardrobe_items_total }} вещей добавлено</div>
+          </div>
+          <div class="ratio">
+            <div class="kpi-label">Собрали образ</div>
+            <div class="ratio-value">{{ audience.look_users }} чел</div>
+            <div class="muted">{{ audience.looks_total }} образов</div>
+          </div>
+          <div class="ratio">
+            <div class="kpi-label">Платили за примерки</div>
+            <div class="ratio-value">{{ audience.tryon_paid_users }} чел</div>
+            <div class="muted">купили хотя бы один пакет</div>
+          </div>
+        </div>
+        <p class="hint">
+          «Чел» — сколько разных людей попробовали фичу хотя бы раз за всё время (посевные и
+          демо не считаются). Примерка вещи — кнопка «Примерить» на карточке вещи, включая
+          бесплатные welcome-примерки. Примерка образа — из гардероба, первая бесплатная.
+          Неудавшиеся примерки с возвратом единицы в счёт не идут.
+        </p>
+      </div>
+    </template>
 
     <!-- Тренд ликвидности + DAU -->
     <div class="two-col">
       <div class="card block">
         <h2>Ликвидность по дням активации <span class="muted tz">UTC-когорты</span></h2>
         <LineChart :points="liqTrend" suffix="%" stroke="var(--give-deep)" />
+        <p class="hint">
+          Каждая точка — вещи, прошедшие модерацию в этот день: какой % из них ушёл за 72 часа.
+          Дни здесь по UTC (это исторический формат метрики №1), поэтому на стыке суток может
+          чуть расходиться с карточкой сверху.
+        </p>
       </div>
       <div class="card block">
         <h2>DAU <span class="muted tz">{{ summary.tz }}</span></h2>
         <LineChart :points="dauPoints" />
+        <p class="hint">Активные люди по дням за 14 дней (что считается действием — см. карточку «DAU сегодня»).</p>
       </div>
     </div>
 
@@ -159,6 +249,10 @@ function ratioPct(num: number, den: number): string {
           </tbody>
         </table>
       </div>
+      <p class="hint">
+        Строка — город, столбец — день, когда вещь прошла модерацию. В клетке: процент вещей
+        этого дня, ушедших за 72 часа, и «сколько из скольких». Точка = день без активаций.
+      </p>
     </div>
 
     <!-- Воронки (entity-joined — честный dropoff) -->
@@ -166,6 +260,11 @@ function ratioPct(num: number, den: number): string {
       <div class="card block">
         <h2>Вещь: загрузка → вердикт <span class="muted tz">{{ funnels.days }} дн · по item_id</span></h2>
         <FunnelBars :stages="funnels.items" bar-color="var(--accent-deep)" />
+        <p class="hint">
+          Судьба загруженных вещей: сколько прошло нейромодерацию в ленту, сколько отклонено,
+          сколько ушло на ручную проверку. Считается по конкретным вещам, поэтому проценты
+          честные.
+        </p>
       </div>
       <div class="card block">
         <h2>Сделка: заявка → передача <span class="muted tz">{{ funnels.days }} дн · по deal_id</span></h2>
@@ -175,6 +274,10 @@ function ratioPct(num: number, den: number): string {
             {{ s.label }}: {{ s.count }}
           </span>
         </div>
+        <p class="hint">
+          Путь заявки: «Хочу забрать» → хозяйка согласилась → вещь передана. Плашки ниже —
+          почему сделки отвалились (отказ хозяйки, отмена или таймаут, спор).
+        </p>
       </div>
     </div>
 
@@ -195,6 +298,11 @@ function ratioPct(num: number, den: number): string {
           </div>
         </div>
       </div>
+      <p class="hint">
+        Это НЕ воронки: числитель и знаменатель между собой не связаны (SMS-отправка не
+        привязана к конкретному входу, «открытие ленты» — страница из многих вещей). Грубый
+        ориентир «в какую сторону движется», а не точный процент.
+      </p>
     </div>
   </template>
   <div v-else class="card empty">Не удалось загрузить аналитику. Обнови страницу.</div>
@@ -225,6 +333,24 @@ function ratioPct(num: number, den: number): string {
   line-height: 1.1;
   letter-spacing: -0.5px;
   margin-bottom: 4px;
+}
+/* Пояснялка (owner 2026-08-12): всегда видима, не тултип — страница читается без словаря. */
+.hint {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  max-width: 68ch;
+}
+.kpi.wide {
+  grid-column: span 2;
+}
+@media (max-width: 720px) {
+  .kpi.wide {
+    grid-column: auto;
+  }
 }
 /* Пороговая подсветка метрики №1 (PM: ≥60 / 40–60 / <40) */
 .hero-kpi.good .kpi-value {

@@ -1,5 +1,6 @@
 import { api } from './client'
 import type {
+  AnalyticsAudience,
   AnalyticsEventRow,
   AnalyticsFunnels,
   AnalyticsSummary,
@@ -9,6 +10,10 @@ import type {
 
 export function getSummary(): Promise<AnalyticsSummary> {
   return api<AnalyticsSummary>('/admin/analytics/summary')
+}
+
+export function getAudience(): Promise<AnalyticsAudience> {
+  return api<AnalyticsAudience>('/admin/analytics/audience')
 }
 
 export function getTimeseries(days = 14, eventType?: string): Promise<AnalyticsTimeseriesRow[]> {
