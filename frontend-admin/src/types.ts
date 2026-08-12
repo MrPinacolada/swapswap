@@ -245,6 +245,16 @@ export interface AnalyticsSummary {
 
 /** Люди + адопция гардероба/примерки. «Пользователь» = живой обычный аккаунт
  *  (без посевных, модераторов, удалённых и демо-аккаунта ревью) — зеркало AudienceOut. */
+export interface AnalyticsAcquisitionRow {
+  source: string | null
+  medium: string | null
+  campaign: string | null
+  content: string | null
+  clicks_14d: number
+  users_total: number
+  users_14d: number
+}
+
 export interface AnalyticsAudience {
   users_total: number
   users_new_today: number
@@ -259,6 +269,8 @@ export interface AnalyticsAudience {
   wardrobe_items_total: number
   look_users: number
   looks_total: number
+  acquisition: AnalyticsAcquisitionRow[]
+  users_unattributed: number
 }
 
 export interface AnalyticsTimeseriesRow {

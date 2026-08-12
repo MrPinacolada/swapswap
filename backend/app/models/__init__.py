@@ -1,6 +1,7 @@
 """Import all models so Base.metadata is fully populated (Alembic autogenerate, tests)."""
 
 from app.models import lifecycle  # noqa: F401 — registers the before_flush anchor listener
+from app.models.acquisition_click import AcquisitionClick
 from app.models.admin_passkey import AdminPasskey
 from app.models.analytics_event import AnalyticsEvent
 from app.models.base import Base
@@ -53,6 +54,7 @@ from app.models.wardrobe_item import WardrobeItem
 
 __all__ = [
     "AdminPasskey",
+    "AcquisitionClick",
     "AnalyticsEvent",
     "Base",
     "BgStatus",

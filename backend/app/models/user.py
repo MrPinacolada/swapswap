@@ -105,6 +105,15 @@ class User(Base, IdCreatedMixin):
     wardrobe_tryon_used: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    # Атрибуция регистрации (owner 2026-08-12): UTM последнего клика «скачать» с того же IP
+    # на лендинге в окне 72ч (см. AcquisitionClick). Штампуется ОДИН раз при создании юзера;
+    # NULL = источник не опознан (органика/оффлайн без QR/не сматчилось). Атрибуция примерная
+    # (IP-матчинг), для решений «какая реклама приводит людей», не для биллинга.
+    acq_source: Mapped[str | None] = mapped_column(String(64))
+    acq_medium: Mapped[str | None] = mapped_column(String(64))
+    acq_campaign: Mapped[str | None] = mapped_column(String(64))
+    acq_content: Mapped[str | None] = mapped_column(String(64))
+
     # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
     # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
     public_hidden: Mapped[bool] = mapped_column(

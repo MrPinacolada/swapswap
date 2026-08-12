@@ -191,6 +191,52 @@ function ratioPct(num: number, den: number): string {
           Неудавшиеся примерки с возвратом единицы в счёт не идут.
         </p>
       </div>
+
+      <!-- Откуда пришли: UTM-мост «клик на лендинге → регистрация» (owner 2026-08-12) -->
+      <div class="card block">
+        <h2>Откуда пришли <span class="muted tz">клики за 14 дн · регистрации за всё время</span></h2>
+        <div class="cohort-scroll">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Источник</th>
+                <th>Кампания</th>
+                <th>Метка</th>
+                <th>Клики «скачать»</th>
+                <th>Регистраций</th>
+                <th>за 14 дн</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(r, i) in audience.acquisition" :key="i">
+                <td><strong>{{ r.source ?? 'без метки' }}</strong></td>
+                <td>{{ r.campaign ?? '—' }}</td>
+                <td>{{ r.content ?? '—' }}</td>
+                <td>{{ r.clicks_14d }}</td>
+                <td><strong>{{ r.users_total }}</strong></td>
+                <td>{{ r.users_14d }}</td>
+              </tr>
+              <tr>
+                <td class="muted" colspan="4">не удалось опознать источник</td>
+                <td><strong>{{ audience.users_unattributed }}</strong></td>
+                <td class="muted">—</td>
+              </tr>
+              <tr v-if="!audience.acquisition.length">
+                <td class="muted" colspan="6">Кликов с метками пока нет.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="hint">
+          Как это работает: клик «Скачать» (или скан QR) на лендинге записывается с UTM-метками
+          и хэшем IP; когда человек регистрируется в приложении, ищем его IP среди кликов за
+          последние 72 часа — совпало, значит источник его. Атрибуция ПРИМЕРНАЯ: если несколько
+          человек сидят за одним IP оператора, возможны ошибки. «Без метки» — клик с лендинга
+          без UTM (пришёл сам: закладка, прямой заход, поиск без рекламы). «Не удалось опознать» —
+          зарегистрировался, но клика с его IP не нашли (например, поставил APK по прямой ссылке
+          от знакомых, или между кликом и регистрацией прошло больше 72 часов).
+        </p>
+      </div>
     </template>
 
     <!-- Тренд ликвидности + DAU -->

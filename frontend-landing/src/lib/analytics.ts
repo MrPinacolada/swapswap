@@ -18,6 +18,8 @@
  * ⚠️ Обоих счётчиков нет в политике обработки ПД: она описана про приложение, про сайт и куки
  * там не сказано ничего.
  */
+import { sendAcquisition } from './acquisition'
+
 const TMR_ID = '3784172'
 const YM_ID = 111239095
 
@@ -100,6 +102,10 @@ export function reachGoal(goal: Goal): void {
 export function reachDownloadGoal(path: Goal): void {
   reachGoal('download_click')
   reachGoal(path)
+  // Мост «реклама → регистрация»: тот же клик уходит на наш бэк с UTM визита (fire-and-forget,
+  // см. lib/acquisition.ts). Здесь, а не в компонентах: это единственная общая точка всех
+  // кнопок скачивания, и новая кнопка получит атрибуцию автоматически.
+  sendAcquisition(path)
 }
 
 /** Флаг модульного уровня, а не состояние компонента: секция установки въезжает в вьюпорт при

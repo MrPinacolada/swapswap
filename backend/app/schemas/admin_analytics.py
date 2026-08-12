@@ -30,6 +30,19 @@ class SummaryOut(BaseModel):
     liquidity_14d_pct: float | None
 
 
+class AcquisitionRow(BaseModel):
+    """Одна UTM-связка: сколько кликов «скачать» она дала за 14 дней и сколько регистраций
+    сматчилось с ней (IP-мост, окно 72ч — атрибуция примерная). source=None = без метки."""
+
+    source: str | None
+    medium: str | None
+    campaign: str | None
+    content: str | None
+    clicks_14d: int
+    users_total: int
+    users_14d: int
+
+
 class AudienceOut(BaseModel):
     """Люди и адопция гардероба/примерки. «Пользователь» здесь = живой обычный аккаунт:
     без посевных (is_seed), без модераторов, без удалённых и без демо-аккаунта Apple-ревью."""
@@ -47,6 +60,8 @@ class AudienceOut(BaseModel):
     wardrobe_items_total: int
     look_users: int  # людей, собравших ≥1 образ
     looks_total: int
+    acquisition: list[AcquisitionRow]  # разбивка «откуда пришли», клики + регистрации
+    users_unattributed: int  # регистраций без опознанного источника
 
 
 class TimeseriesRow(BaseModel):

@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { detectPlatform } from '../lib/device'
 import { APP_STORE_URL, APP_STORE_READY } from '../lib/stores'
 import { reachDownloadGoal } from '../lib/analytics'
+import { sendAcquisition } from '../lib/acquisition'
 
 /**
  * /get — посадочная QR-кода «с компа на телефон»: человек видит сайт на десктопе, сканирует
@@ -19,6 +20,9 @@ const state = ref<'detecting' | 'ios' | 'desktop'>('detecting')
 
 onMounted(() => {
   const p = detectPlatform()
+  // Приземление QR — это и есть «клик» офлайн-канала: шлём с UTM из URL (captureUtm в main.ts
+  // уже положил их в sessionStorage) до любых редиректов. keepalive переживает уход в стор.
+  sendAcquisition(`get_${p}`)
   if (p === 'ios' && APP_STORE_READY) {
     state.value = 'ios'
     // Авто-редирект и есть «пошёл ставить» — считаем как клик по бейджу App Store, иначе

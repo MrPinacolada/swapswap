@@ -37,6 +37,7 @@ from app.models.pickup_request import PickupRequest
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.models.user_report import UserReport
+from app.services import acquisition_service
 from app.services.storage import StorageProvider, make_storage
 
 _log = logging.getLogger("swap.retention")
@@ -448,6 +449,9 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     )
     phones = await pseudonymize_phones(SessionFactory, settings=settings)
     swipes = await cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days)
+    # Клики атрибуции (UTM + хэш IP): окно матчинга 72ч, дальше держать незачем —
+    # псевдонимизированные ПД без цели (см. acquisition_service.RETENTION_DAYS).
+    acq_clicks = await acquisition_service.cleanup_clicks(SessionFactory)
     analytics_rows = await purge_session_analytics(
         SessionFactory, days=settings.analytics_session_retention_days
     )
@@ -460,6 +464,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     )
     result = {
         "photos": photos,
+        "acq_clicks": acq_clicks,
         "geo": geo,
         "chats": chats,
         "phones": phones,

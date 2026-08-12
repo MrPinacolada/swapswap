@@ -21,6 +21,7 @@ from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, unio
 
 from app.api.deps import ModeratorUser, SessionDep
 from app.core.config import get_settings
+from app.models.acquisition_click import AcquisitionClick
 from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
@@ -33,6 +34,7 @@ from app.models.tryon_credit import TryonCredit
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_analytics import (
+    AcquisitionRow,
     AudienceOut,
     DayCount,
     EventRow,
@@ -342,6 +344,58 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
         )
     ).one()
 
+    # «Откуда пришли»: регистрации по acq_* (IP-мост, окно 72ч) + клики «скачать» за 14 дней
+    # по тем же UTM-связкам. Сливаются по ключу (source, medium, campaign, content), чтобы
+    # владелец видел «метка → кликов → регистраций» одной строкой.
+    key_cols = (User.acq_source, User.acq_medium, User.acq_campaign, User.acq_content)
+    reg_rows = (
+        await session.execute(
+            select(
+                *key_cols,
+                func.count().label("total"),
+                func.count().filter(User.created_at >= since_14d).label("recent"),
+            )
+            .where(*real, User.acq_source.is_not(None))
+            .group_by(*key_cols)
+        )
+    ).all()
+    ac = AcquisitionClick
+    click_rows = (
+        await session.execute(
+            select(ac.utm_source, ac.utm_medium, ac.utm_campaign, ac.utm_content, func.count())
+            .where(ac.created_at >= since_14d)
+            .group_by(ac.utm_source, ac.utm_medium, ac.utm_campaign, ac.utm_content)
+        )
+    ).all()
+    merged: dict[tuple[str | None, ...], dict[str, int]] = {}
+    for src, med, camp, cont, total, recent in reg_rows:
+        merged[(src, med, camp, cont)] = {
+            "users_total": int(total),
+            "users_14d": int(recent or 0),
+            "clicks_14d": 0,
+        }
+    for src, med, camp, cont, clicks in click_rows:
+        row = merged.setdefault(
+            (src, med, camp, cont), {"users_total": 0, "users_14d": 0, "clicks_14d": 0}
+        )
+        row["clicks_14d"] = int(clicks)
+    acquisition = sorted(
+        (
+            AcquisitionRow(
+                source=k[0], medium=k[1], campaign=k[2], content=k[3],
+                clicks_14d=v["clicks_14d"], users_total=v["users_total"], users_14d=v["users_14d"],
+            )
+            for k, v in merged.items()
+        ),
+        key=lambda r: (-r.users_total, -r.clicks_14d),
+    )
+    users_unattributed = int(
+        await session.scalar(
+            select(func.count()).select_from(User).where(*real, User.acq_source.is_(None))
+        )
+        or 0
+    )
+
     return AudienceOut(
         users_total=users_total,
         users_new_today=users_new_today,
@@ -356,6 +410,8 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
         wardrobe_items_total=int(wardrobe_items_total or 0),
         look_users=int(look_users or 0),
         looks_total=int(looks_total or 0),
+        acquisition=acquisition,
+        users_unattributed=users_unattributed,
     )
 
 

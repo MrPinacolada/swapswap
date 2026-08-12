@@ -20,12 +20,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 
-from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep
-from app.core.ratelimit import Window, enforce
-from app.services import analytics
+from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep, SessionmakerDep
+from app.core.config import get_settings
+from app.core.ratelimit import Window, client_ip, enforce
+from app.services import acquisition_service, analytics
 
 router = APIRouter(tags=["analytics"])
 _log = logging.getLogger("swap.client")
@@ -131,3 +132,34 @@ async def ingest_batch(
     if accepted:
         await session.commit()
     return Response(status_code=204)
+
+
+class AcquisitionIn(BaseModel):
+    """UTM клика «скачать» на лендинге (мост «реклама → регистрация», см. acquisition_service).
+    Все поля опциональны: клик без меток тоже интересен как «органика с лендинга»."""
+
+    utm_source: str | None = Field(default=None, max_length=64)
+    utm_medium: str | None = Field(default=None, max_length=64)
+    utm_campaign: str | None = Field(default=None, max_length=64)
+    utm_content: str | None = Field(default=None, max_length=64)
+    platform: str | None = Field(default=None, max_length=32)
+
+
+@router.post("/analytics/acquisition", status_code=204, response_class=Response)
+async def acquisition(
+    body: AcquisitionIn, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> Response:
+    """Публичный (pre-auth: юзера ещё нет). Rate-limit по IP — от мусорных вставок."""
+    ip = client_ip(request, get_settings())
+    await enforce(redis, [Window(key=f"rl:acq:{ip}", limit=30, window_sec=60)])
+    await acquisition_service.record_click(
+        sm,
+        ip=ip,
+        utm_source=body.utm_source,
+        utm_medium=body.utm_medium,
+        utm_campaign=body.utm_campaign,
+        utm_content=body.utm_content,
+        platform=body.platform,
+    )
+    return Response(status_code=204)
+

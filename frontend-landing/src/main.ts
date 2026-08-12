@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
+import { captureUtm } from './lib/acquisition'
 
 // Self-hosted fonts (bundled, no CDN — 152-ФЗ + скорость)
 // Display: Unbounded (bold geometric grotesque). Body/UI: Golos Text (humanist).
@@ -16,6 +17,9 @@ import unbounded800LatinUrl from '@fontsource/unbounded/files/unbounded-latin-80
 
 import './styles/tokens.css'
 import './styles/base.css'
+
+// UTM визита — в sessionStorage ДО работы роутера (мост «реклама → регистрация»).
+captureUtm()
 
 const fontPreload = document.createElement('link')
 fontPreload.rel = 'preload'

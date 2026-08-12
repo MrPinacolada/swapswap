@@ -333,3 +333,66 @@ async def test_audience_moderator_only(api: httpx.AsyncClient, sm: async_session
     headers, _ = _auth(plain)
     r = await api.get("/admin/analytics/audience", headers=headers)
     assert r.status_code == 403
+
+
+# ── UTM-атрибуция: клик лендинга → регистрация (owner 2026-08-12) ────────────────────────────
+
+
+async def test_acquisition_click_matches_new_user(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """POST /analytics/acquisition пишет клик с хэшем IP; match_registration штампует UTM в
+    нового юзера с тем же IP; /audience показывает связку «клики + регистрации»."""
+    from app.services import acquisition_service
+
+    r = await api.post(
+        "/analytics/acquisition",
+        json={
+            "utm_source": "offline",
+            "utm_medium": "flyer",
+            "utm_campaign": "cafe_kazan",
+            "utm_content": "front",
+            "platform": "get_android",
+        },
+    )
+    assert r.status_code == 204
+
+    uid = await _user(sm, "+79990000301")
+    # ASGI-транспорт httpx даёт клиенту 127.0.0.1 — тот же IP, что записал эндпоинт выше.
+    await acquisition_service.match_registration(sm, uid, "127.0.0.1")
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None
+        assert u.acq_source == "offline"
+        assert u.acq_campaign == "cafe_kazan"
+        assert u.acq_content == "front"
+
+    # Повторный матч не перезаписывает: источник — свойство прихода, не последнего клика.
+    await api.post("/analytics/acquisition", json={"utm_source": "search"})
+    await acquisition_service.match_registration(sm, uid, "127.0.0.1")
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.acq_source == "offline"
+
+    mod = await _user(sm, "+79990000302", moderator=True)
+    headers, _ = _auth(mod)
+    a = (await api.get("/admin/analytics/audience", headers=headers)).json()
+    rows = {(x["source"], x["content"]): x for x in a["acquisition"]}
+    row = rows[("offline", "front")]
+    assert row["users_total"] == 1
+    assert row["clicks_14d"] == 1
+    # Второй клик (search) без регистраций тоже виден.
+    assert rows[("search", None)]["clicks_14d"] == 1
+    assert rows[("search", None)]["users_total"] == 0
+
+
+async def test_acquisition_no_click_leaves_user_unattributed(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    from app.services import acquisition_service
+
+    uid = await _user(sm, "+79990000303")
+    await acquisition_service.match_registration(sm, uid, "10.99.99.99")  # кликов с этого IP нет
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.acq_source is None

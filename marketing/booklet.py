@@ -47,6 +47,7 @@ from PIL import Image, ImageDraw
 
 from brand import (
     ACCENT,
+    marquee_band,
     ACCENT_DEEP,
     ACCENT_TINT,
     BG,
@@ -155,7 +156,7 @@ def render_front(variant: str) -> Image.Image:
     # Только нижняя: верхнюю владелец посмотрел и снял (2026-08-11) — фронт душило.
     band_h = round(9 * MM)
     band_top = H - BLEED - band_h
-    marquee_band(base, band_top, band_h + BLEED, ACCENT, INK, text_cy=band_top + band_h // 2)
+    marquee_band(base, band_top, band_h + BLEED, ACCENT, INK, fpx=pt(9), gap=pt(7), text_cy=band_top + band_h // 2)
 
     # Колода — центр кадра, чуть вправо: наклонённая карточка и есть сообщение.
     cw = round(TRIM_W * 0.49)
@@ -215,43 +216,6 @@ def render_front(variant: str) -> Image.Image:
     return base
 
 
-MARQUEE = ("Даром", "Своп", "Вторая жизнь вещей", "Круговорот вещей", "Рядом с домом", "Без денег")
-
-
-def marquee_band(
-    base: Image.Image, y0: int, bh: int, bg: tuple[int, int, int], fg: tuple[int, int, int], text_cy: int | None = None
-) -> None:
-    """Лента слов, как MarqueeStrip на лендинге: Unbounded Bold, капс, разделитель «/».
-
-    Полоса на всю ширину С ВЫЛЕТОМ и стартует за левым краем: маркиза — движущаяся лента, и
-    обрезанные по краям слова говорят «она продолжается», а слова, аккуратно влезшие в кадр,
-    превращают её в обычный заголовок. Разделитель — тем же цветом на 55% к фону (opacity
-    .55 из .marq__sep пересчитана в смешение: на бумаге альфы нет).
-    """
-    d = ImageDraw.Draw(base)
-    d.rectangle((0, y0, W, y0 + bh), fill=bg)
-    hair = tuple(round(i * 0.12 + b * 0.88) for i, b in zip(INK, bg))
-    d.rectangle((0, y0, W, y0 + 2), fill=hair)
-    d.rectangle((0, y0 + bh - 2, W, y0 + bh), fill=hair)
-
-    f = font(UNBOUNDED_BOLD, pt(9))
-    sep_fill = tuple(round(a * 0.55 + b * 0.45) for a, b in zip(fg, bg))
-    words = [w.upper() for w in MARQUEE]
-    x, i = -pt(14), 0  # старт за краем — лента «едет», а не свёрстана
-    # Центр текста — по ВИДИМОЙ части полосы: у полосы с вылетом геометрический центр ниже
-    # линии реза, и без поправки слова после обрезки сидят не по центру.
-    cy = text_cy if text_cy is not None else y0 + bh // 2
-    while x < W:
-        w = words[i % len(words)]
-        b = f.getbbox(w)
-        d.text((x, cy - (b[3] - b[1]) // 2 - b[1]), w, font=f, fill=fg)
-        x += b[2] - b[0] + pt(7)
-        sb = f.getbbox("/")
-        d.text((x, cy - (sb[3] - sb[1]) // 2 - sb[1]), "/", font=f, fill=sep_fill)
-        x += sb[2] - sb[0] + pt(7)
-        i += 1
-
-
 STEPS = (
     "Свайпай вещи Казани в ленте",
     "Зацепило - жми «Хочу забрать»",
@@ -280,7 +244,7 @@ def render_back(variant: str) -> Image.Image:
     # Лента — внизу, зеркально фронту (owner 2026-08-11: сверху снята на обеих сторонах).
     band_h = round(9 * MM)
     band_top = H - BLEED - band_h
-    marquee_band(base, band_top, band_h + BLEED, ACCENT, INK, text_cy=band_top + band_h // 2)
+    marquee_band(base, band_top, band_h + BLEED, ACCENT, INK, fpx=pt(9), gap=pt(7), text_cy=band_top + band_h // 2)
 
     head = font(GOLOS_BOLD, pt(21))
     hb = head.getbbox("Как это работает")

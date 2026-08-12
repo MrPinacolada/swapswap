@@ -346,3 +346,47 @@ def deck(
     g = place(base, layer, GHOST_TILT, cx - round(cw * back_offset), cy - round(cw * 0.06))
     c = place(base, render_card(cw, photo_path, title, meta, points), TILT, cx, cy)
     return min(g[0], c[0]), min(g[1], c[1]), max(g[2], c[2]), max(g[3], c[3])
+
+
+# ── Маркиза (лента слов, как MarqueeStrip на лендинге) ──────────────────────────────────────
+# Жила в booklet.py, вынесена, когда понадобилась второму генератору (direct_tg.py).
+MARQUEE = ("Даром", "Своп", "Вторая жизнь вещей", "Круговорот вещей", "Рядом с домом", "Без денег")
+
+
+def marquee_band(
+    base: Image.Image,
+    y0: int,
+    bh: int,
+    bg: tuple[int, int, int],
+    fg: tuple[int, int, int],
+    *,
+    fpx: int,
+    gap: int,
+    text_cy: int | None = None,
+) -> None:
+    """Лента слов: Unbounded Bold, капс, разделитель «/». Полоса на всю ширину холста и
+    стартует за левым краем: маркиза — движущаяся лента, обрезанные по краям слова говорят
+    «она продолжается». `fpx` — кегль, `gap` — зазор вокруг разделителя (старт = −2·gap).
+    `text_cy` — центр текста по ВИДИМОЙ части полосы (у полосы с вылетом под нож
+    геометрический центр ниже линии реза)."""
+    W = base.width
+    d = ImageDraw.Draw(base)
+    d.rectangle((0, y0, W, y0 + bh), fill=bg)
+    hair = tuple(round(i * 0.12 + b_ * 0.88) for i, b_ in zip(INK, bg))
+    d.rectangle((0, y0, W, y0 + 2), fill=hair)
+    d.rectangle((0, y0 + bh - 2, W, y0 + bh), fill=hair)
+
+    f = font(UNBOUNDED_BOLD, fpx)
+    sep_fill = tuple(round(a * 0.55 + b_ * 0.45) for a, b_ in zip(fg, bg))
+    words = [w.upper() for w in MARQUEE]
+    x, i = -2 * gap, 0
+    cy = text_cy if text_cy is not None else y0 + bh // 2
+    while x < W:
+        w = words[i % len(words)]
+        bb = f.getbbox(w)
+        d.text((x, cy - (bb[3] - bb[1]) // 2 - bb[1]), w, font=f, fill=fg)
+        x += bb[2] - bb[0] + gap
+        sb = f.getbbox("/")
+        d.text((x, cy - (sb[3] - sb[1]) // 2 - sb[1]), "/", font=f, fill=sep_fill)
+        x += sb[2] - sb[0] + gap
+        i += 1

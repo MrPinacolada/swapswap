@@ -21,7 +21,7 @@ from app.schemas.auth import (
     TokenOut,
     VerifyIn,
 )
-from app.services import analytics, auth_service, tg_bot_service
+from app.services import acquisition_service, analytics, auth_service, tg_bot_service
 from app.services.sms_service import DevSmsProvider, SigmaSmsProvider, SmsProvider, SmsService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -90,7 +90,9 @@ async def request_code(
 
 
 @router.post("/verify", response_model=TokenOut)
-async def verify(body: VerifyIn, sm: SessionmakerDep, redis: RedisDep) -> TokenOut:
+async def verify(
+    body: VerifyIn, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> TokenOut:
     # Authenticate first; 152-ФЗ consent is captured post-login (B-08) via POST /users/me/consent.
     await _sms_service(redis).verify_code(body.phone, body.code)
     # QS-L3 (B-65, D-33 gate): a verified phone that maps to a SOFT-DELETED account is NOT logged in
@@ -115,6 +117,11 @@ async def verify(body: VerifyIn, sm: SessionmakerDep, redis: RedisDep) -> TokenO
         signup_bonus=_settings.signup_bonus_points,
         consent_version=_settings.consent_version,
     )
+    # Атрибуция «с какой рекламы пришла» (owner 2026-08-12): для НОВОГО юзера ищем клик
+    # «скачать» с того же IP на лендинге за 72ч (см. acquisition_service — почему только IP и
+    # почему это примерно). Ошибки глотаются внутри — аналитика не повод сломать вход.
+    if is_new:
+        await acquisition_service.match_registration(sm, user_id, client_ip(request, _settings))
     # Вошёл через Telegram-бота (D-73) → бот уже подтвердил и номер, и владение чатом: привязку
     # делаем сами, без второго танца с deep-link (owner 2026-07-30). Согласия на уведомления это
     # не даёт — до галки в профиле бот молчит (_active_chat_id), бонус тоже ждёт её.
