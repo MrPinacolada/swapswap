@@ -17,6 +17,31 @@ const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content'] as 
 
 type Utm = Partial<Record<(typeof UTM_KEYS)[number], string>>
 
+/** Реферер → источник: соцсети и поиск видны и без UTM (браузер сам говорит, откуда пришёл).
+ *  Telegram/WhatsApp реферер НЕ шлют — их трафик без метки неотличим от прямого захода, это
+ *  ограничение веба, а не наше: к ссылкам в постах ТГ всегда дописывать utm_source. */
+const REFERRER_SOURCES: [RegExp, string][] = [
+  [/(^|\.)vk\.com$|(^|\.)vkontakte\.ru$/, 'vk'],
+  [/instagram\.com$/, 'instagram'],
+  [/(^|\.)t\.me$|telegram\.org$/, 'telegram'],
+  [/(^|\.)ok\.ru$/, 'ok'],
+  [/(^|\.)dzen\.ru$/, 'dzen'],
+  [/(^|\.)ya\.ru$|yandex\./, 'yandex'],
+  [/google\./, 'google'],
+]
+
+function referrerUtm(): Utm | null {
+  try {
+    if (!document.referrer) return null
+    const host = new URL(document.referrer).hostname.toLowerCase()
+    if (!host || host === window.location.hostname) return null
+    const known = REFERRER_SOURCES.find(([re]) => re.test(host))
+    return { utm_source: (known?.[1] ?? host).slice(0, 64), utm_medium: 'referral' }
+  } catch {
+    return null
+  }
+}
+
 /** Вызывается один раз при загрузке страницы (main.ts), ДО того как роутер что-то сделает. */
 export function captureUtm(): void {
   try {
@@ -26,7 +51,16 @@ export function captureUtm(): void {
       const v = params.get(k)?.trim()
       if (v) utm[k] = v.slice(0, 64)
     }
-    if (Object.keys(utm).length) sessionStorage.setItem(KEY, JSON.stringify(utm))
+    if (Object.keys(utm).length) {
+      sessionStorage.setItem(KEY, JSON.stringify(utm))
+      return
+    }
+    // Без меток — пробуем реферер, но НЕ затираем уже сохранённые метки этого визита:
+    // явный UTM всегда честнее догадки по рефереру.
+    if (!sessionStorage.getItem(KEY)) {
+      const ref = referrerUtm()
+      if (ref) sessionStorage.setItem(KEY, JSON.stringify(ref))
+    }
   } catch {
     /* sessionStorage может быть недоступен (private mode) — просто без атрибуции */
   }
