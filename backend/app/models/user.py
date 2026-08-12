@@ -114,6 +114,14 @@ class User(Base, IdCreatedMixin):
     acq_campaign: Mapped[str | None] = mapped_column(String(64))
     acq_content: Mapped[str | None] = mapped_column(String(64))
 
+    # Баннер «сердечко ≠ заявка» (gates 2026-08-12): показан ли обучающий баннер после первого
+    # успешного свайпа вправо. Server-side, а не AsyncStorage — «once ever» должен пережить
+    # переустановку/второе устройство и не сгорать на общем девайсе (прецедент бага в
+    # mobile store/onboarding.ts). NULL = ещё не видел → мобилка покажет на ближайшем свайпе
+    # вправо (в т.ч. старым юзерам). Backfill миграции: у кого уже была заявка получателем
+    # (deals.receiver_id) — считаем «видел», флоу они очевидно поняли.
+    favorite_hint_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
     # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
     public_hidden: Mapped[bool] = mapped_column(

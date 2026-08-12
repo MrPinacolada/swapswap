@@ -276,3 +276,64 @@ async def test_favorite_hidden_item_is_404_idor(
     # favorite_count → self-boost the feed score (feed-ranking gate). Clean 422, not the IDOR 404.
     self_fav = await _fav(api, pending, owner)
     assert self_fav.status_code == 422 and self_fav.json()["error"] == "self_favorite"
+
+
+async def test_favorite_hint_flag_idempotent_seen(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Баннер «сердечко ≠ заявка» (gates 2026-08-12): свежий юзер видит favorite_hint_seen=false
+    в /users/me; POST /users/me/favorite-hint-seen идемпотентно флипает флаг и пишет РОВНО ОДНО
+    аналитическое событие favorite_hint_shown (ретраи клиента не инфлируют показы)."""
+    from app.models.analytics_event import AnalyticsEvent
+
+    uid = await _user(sm, "+79990040001")
+
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["favorite_hint_seen"] is False
+
+    assert (await api.post("/users/me/favorite-hint-seen", headers=_auth(uid))).status_code == 204
+    assert (await api.post("/users/me/favorite-hint-seen", headers=_auth(uid))).status_code == 204
+
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.json()["favorite_hint_seen"] is True
+    async with sm() as s:
+        n = await s.scalar(
+            select(func.count())
+            .select_from(AnalyticsEvent)
+            .where(AnalyticsEvent.event_type == "favorite_hint_shown")
+        )
+        assert n == 1
+
+
+async def test_favorite_hint_backfill_predicate(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Backfill миграции b7d4e2f8a913: «видел» ставится тому, кто уже подавал заявку
+    ПОЛУЧАТЕЛЕМ (deals.receiver_id), но НЕ тому, кто только отдавал (giver_id) — отдающий
+    сторону «Хочу забрать» не проходил, баннер ему всё ещё нужен (BA edge #9). Гоняем тот же
+    SQL, что в миграции, на живых строках."""
+    from sqlalchemy import text as sa_text
+
+    from app.models.deal import Deal
+
+    giver = await _user(sm, "+79990040002")
+    receiver = await _user(sm, "+79990040003")
+    bystander = await _user(sm, "+79990040004")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid)
+    async with sm() as s, s.begin():
+        s.add(Deal(item_id=item, giver_id=giver, receiver_id=receiver))
+
+    async with sm() as s, s.begin():
+        await s.execute(
+            sa_text(
+                "UPDATE users SET favorite_hint_seen_at = now() "
+                "WHERE EXISTS (SELECT 1 FROM deals WHERE deals.receiver_id = users.id)"
+            )
+        )
+    async with sm() as s:
+        seen = {
+            uid: (await s.get(User, uid)).favorite_hint_seen_at is not None
+            for uid in (giver, receiver, bystander)
+        }
+    assert seen == {giver: False, receiver: True, bystander: False}

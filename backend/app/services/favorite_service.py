@@ -103,6 +103,21 @@ async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> 
     return item.owner_id if first_interest else None
 
 
+async def mark_hint_seen(session: AsyncSession, *, user_id: int) -> None:
+    """Баннер «сердечко ≠ заявка» показан (gates 2026-08-12). Ставится в момент ПОКАЗА, а не
+    закрытия — убитое на баннере приложение не должно перезапускать обучение. Идемпотентно
+    (WHERE IS NULL); аналитика пишется только на реальный флип, чтобы ретраи клиента не
+    инфлировали показы."""
+    flipped = await session.scalar(
+        update(User)
+        .where(User.id == user_id, User.favorite_hint_seen_at.is_(None))
+        .values(favorite_hint_seen_at=func.now())
+        .returning(User.id)
+    )
+    if flipped is not None:
+        analytics.emit(session, "favorite_hint_shown")
+
+
 async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:
     """Remove a favorite. Idempotent (no error if absent). Decrement the count only if a row was
     actually removed (floored at 0)."""

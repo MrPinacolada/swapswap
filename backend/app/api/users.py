@@ -35,6 +35,7 @@ from app.schemas.user import (
 from app.services import (
     account_service,
     auth_service,
+    favorite_service,
     item_service,
     legal_service,
     rating_service,
@@ -72,6 +73,7 @@ def _user_read(user: User, *, storage: StorageProvider, deals_done: int) -> User
         tryon_consent=user.tryon_consent,
         telegram_consent=user.telegram_consent,
         public_hidden=user.public_hidden,
+        favorite_hint_seen=user.favorite_hint_seen_at is not None,
     )
 
 
@@ -395,6 +397,15 @@ async def submit_consent(
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
         deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
         return _user_read(refreshed, storage=storage, deals_done=deals_done)
+
+
+@router.post("/users/me/favorite-hint-seen", status_code=204, response_class=Response)
+async def favorite_hint_seen(user: CurrentUser, session: SessionDep) -> Response:
+    """Баннер «сердечко ≠ заявка» показан (gates 2026-08-12). Клиент шлёт в момент ПОКАЗА,
+    не закрытия. Идемпотентен: повтор — no-op (см. favorite_service.mark_hint_seen)."""
+    await favorite_service.mark_hint_seen(session, user_id=user.id)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.post("/users/me/tryon-consent", response_model=UserRead)

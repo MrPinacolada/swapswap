@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { useEffect } from 'react';
-import { Easing, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -9,12 +9,63 @@ import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
 import { FeedScreen } from '../screens/feed/FeedScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
+import { useFavoritesSignal } from '../store/favorites';
 import { useProfile } from '../store/profile';
 import { color, dur, easeOut, font } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
 import type { TabParamList } from './types';
 
 const Tab = createBottomTabNavigator<TabParamList>();
+
+/** D-89 (owner 2026-08-12): сердце на табе бьётся, пока юзер после баннера «сердечко ≠ заявка»
+ * не зашёл в «Избранное» — дисмисс баннера пульс не гасит, это второй слой сигнала. Ритм
+ * сердцебиения (быстрое сжатие → мягкий спад → пауза), роза «беру» вместо muted, чтобы глаз
+ * зацепился. Гаснет фокусом таба (FavoritesScreen стопает флаг). Reduce-motion → без анимации,
+ * вместо неё статичная accent-точка (сигнал не теряется). */
+function FavoritesTabIcon({ color: c, focused }: { color: string; focused: boolean }) {
+  const pulse = useFavoritesSignal((s) => s.hintPulse);
+  const reduceMotion = useReducedMotion();
+  const [scale] = useState(() => new Animated.Value(1));
+  const beating = pulse && !focused;
+
+  useEffect(() => {
+    if (!beating || reduceMotion) {
+      scale.setValue(1);
+      return;
+    }
+    // Кардио-ритм «тук-тук»: два быстрых удара (второй сильнее) + диастола. Цикл ~1с ≈ 60 bpm —
+    // читается именно как сердцебиение, а не как generic-пульс (owner 2026-08-12).
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(scale, { toValue: 1.14, duration: 100, useNativeDriver: true }), // тук
+        Animated.timing(scale, { toValue: 1, duration: 90, useNativeDriver: true }),
+        Animated.timing(scale, { toValue: 1.26, duration: 110, useNativeDriver: true }), // ТУК
+        Animated.timing(scale, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
+          useNativeDriver: true,
+        }),
+        Animated.delay(520),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [beating, reduceMotion, scale]);
+
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>
+      {/* Пока бьётся — ЗАЛИТОЕ сердце цветом активного таба (tabBarActiveTintColor), как будто
+          раздел уже «зовёт»: свой accent тут давал радугу в таб-баре (owner). */}
+      <Ionicons
+        name={beating || focused ? 'heart' : 'heart-outline'}
+        size={24}
+        color={beating ? color.primaryDeep : c}
+      />
+      {beating && reduceMotion ? <View style={styles.pulseDot} /> : null}
+    </Animated.View>
+  );
+}
 
 // Dev-only initial tab for the simulator loop. Guard against a stale env value (e.g. a removed
 // «Upload»/«MyItems» tab) — an unknown initialRouteName would crash the navigator.
@@ -84,9 +135,7 @@ export function TabNavigator() {
           component={FavoritesScreen}
           options={{
             title: 'Избранное',
-            tabBarIcon: ({ color: c, focused }) => (
-              <Ionicons name={focused ? 'heart' : 'heart-outline'} size={24} color={c} />
-            ),
+            tabBarIcon: ({ color: c, focused }) => <FavoritesTabIcon color={c} focused={focused} />,
           }}
         />
         {/* B-12: «Отдать» — a normal tab (consistent with its siblings: instant switch, no slide,
@@ -123,4 +172,16 @@ export function TabNavigator() {
 const styles = StyleSheet.create({
   // «Отдать» label — pinned give-green, matching the global tabBarLabelStyle metrics.
   giveLabel: { fontFamily: font.medium, fontSize: 11, color: color.give, textAlign: 'center' },
+  // D-89 reduce-motion фолбэк: статичная точка вместо пульса (паттерн triggerDot из FeedScreen).
+  pulseDot: {
+    position: 'absolute',
+    top: -1,
+    right: -3,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: color.primaryDeep, // в тон активного таба, не радужный accent
+    borderWidth: 1.5,
+    borderColor: color.surface,
+  },
 });

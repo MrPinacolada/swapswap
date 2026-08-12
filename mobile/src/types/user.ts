@@ -23,6 +23,10 @@ export interface User {
   telegram_consent: boolean;
   /** #41: the user's own opt-out state for the public profile — the settings toggle reflects it. */
   public_hidden: boolean;
+  /** Баннер «сердечко ≠ заявка» (gates 2026-08-12): false → показать после первого успешного
+   * свайпа вправо. Optional: старый бэк поля не шлёт — undefined трактуем как «видел»
+   * (fail-safe: лучше не показать, чем показывать каждому при рассинхроне релизов). */
+  favorite_hint_seen?: boolean;
 }
 
 /** #41: another participant's public profile (GET /users/{id}/public) — mirrors backend

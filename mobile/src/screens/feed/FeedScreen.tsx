@@ -12,6 +12,7 @@ import { removeFavorite } from '../../api/favorites';
 import { getFeed } from '../../api/items';
 import { reclaimMissed, swipeLeft, swipeRight } from '../../api/swipes';
 import { updateLocation } from '../../api/users';
+import { FavoriteHintBanner } from '../../components/feed/FavoriteHintBanner';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
 import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
@@ -30,6 +31,7 @@ import { conditionLabel } from '../../lib/itemText';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
@@ -292,12 +294,30 @@ export function FeedScreen() {
       });
   }, [kids, filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
 
+  // Баннер «сердечко ≠ заявка» (gates 2026-08-12): once-ever после первого УСПЕШНОГО свайпа
+  // вправо (ack сервера, не жест — оптимистичный офлайн-свайп сжёг бы показ впустую). Гейт по
+  // серверному флагу из /users/me; store.markFavoriteHintSeen синхронно гасит его локально,
+  // так что rapid-свайпы до прихода второго ack показ не задваивают.
+  const [hintVisible, setHintVisible] = useState(false);
+  const hideHint = useCallback(() => setHintVisible(false), []);
+  const openFavorites = useCallback(() => navigation.navigate('Favorites'), [navigation]);
+
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip') => {
       // take = «в избранное» (favorite); skip = «мимо». Both are fire-and-forget + idempotent.
       countSwipe(dir); // D-60: счётчик эпизода, уедет одним client:session_end при уходе в фон
       const call = dir === 'take' ? swipeRight(item.id) : swipeLeft(item.id);
-      call.catch(() => showToast('Нет связи. Попробуй ещё раз.'));
+      call
+        .then(() => {
+          const profile = useProfile.getState();
+          if (dir !== 'take' || !profile.loaded || profile.favoriteHintSeen) return;
+          profile.markFavoriteHintSeen();
+          setHintVisible(true);
+          // D-89: второй слой сигнала — сердце на табе бьётся, пока юзер не зайдёт в
+          // «Избранное»; дисмисс баннера его не гасит.
+          useFavoritesSignal.getState().startHintPulse();
+        })
+        .catch(() => showToast('Нет связи. Попробуй ещё раз.'));
     },
     [showToast],
   );
@@ -362,6 +382,15 @@ export function FeedScreen() {
       {/* D-49: offline-swap announcement banner — its own Feed slot (never AppToast's band). Also
           self-syncs /events/active + enqueues the first-time overlay on Feed mount / foreground. */}
       <EventBanner />
+
+      {/* Floating от верха экрана поверх шапки (полоса AppToast, owner): absolute от корня
+          Screen + insets.top внутри компонента. НЕ layout-слот — вставка в поток посреди
+          сессии дёрнула бы деку под пальцем. */}
+      <FavoriteHintBanner
+        visible={hintVisible}
+        onClose={hideHint}
+        onOpenFavorites={openFavorites}
+      />
 
       {items === null ? (
         <FeedSkeleton />

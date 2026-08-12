@@ -71,6 +71,12 @@ export function deleteAccount(): Promise<void> {
   return api<void>('/users/me', { method: 'DELETE' });
 }
 
+/** Баннер «сердечко ≠ заявка» показан (gates 2026-08-12). Идемпотентен; шлётся в момент
+ * показа fire-and-forget — обучение не должно зависеть от сети. */
+export function markFavoriteHintSeen(): Promise<void> {
+  return api<void>('/users/me/favorite-hint-seen', { method: 'POST' });
+}
+
 // ── Play-P0 (D-63): блокировка + жалоба на пользователя ─────────────────────────────────────
 
 export interface BlockedUser {

@@ -117,6 +117,8 @@ export function FavoritesScreen() {
       loadFavorites();
       loadDeals();
       loadMissed();
+      // D-89: юзер дошёл до избранного — пульс сердца на табе сделал своё, гасим насовсем.
+      useFavoritesSignal.getState().stopHintPulse();
     }, [loadFavorites, loadDeals, loadMissed]),
   );
 

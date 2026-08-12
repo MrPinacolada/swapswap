@@ -33,6 +33,9 @@ class UserRead(BaseModel):
     telegram_consent: bool
     # #41: the user's own opt-out state for the public profile (so the settings toggle reflects it).
     public_hidden: bool
+    # Баннер «сердечко ≠ заявка» (gates 2026-08-12): false → мобилка показывает обучающий баннер
+    # после первого успешного свайпа вправо и репортит POST /users/me/favorite-hint-seen.
+    favorite_hint_seen: bool
 
 
 class PublicProfileRead(BaseModel):
