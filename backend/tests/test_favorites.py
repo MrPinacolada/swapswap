@@ -337,3 +337,35 @@ async def test_favorite_hint_backfill_predicate(
             for uid in (giver, receiver, bystander)
         }
     assert seen == {giver: False, receiver: True, bystander: False}
+
+
+async def test_favorited_item_leaves_the_feed(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """owner 2026-08-13: сохранённая вещь уходит из ЛЕНТЫ смотрящего — она уже лежит в
+    «Избранном», и подмешивать её обратно в колоду значит показывать одно и то же после
+    каждого перезапуска. У остальных вещь в ленте остаётся (лайк ничего не резервирует, D-18).
+    Удаление из избранного возвращает её штатно — исключение живёт на самой записи Favorite."""
+    giver = await _user(sm, "+79990050001")
+    taker = await _user(sm, "+79990050002")
+    other = await _user(sm, "+79990050003")
+    async with sm() as s, s.begin():
+        c = Category(key="COATS", name="Пальто", base_price_points=9, group_key="OUTERWEAR")
+        s.add(c)
+        await s.flush()
+        cid = c.id
+    item = await _item(sm, giver, cid)
+
+    def ids(r: httpx.Response) -> list[int]:
+        return [row["id"] for row in r.json()]
+
+    assert item in ids(await api.get("/items/feed", headers=_auth(taker)))
+
+    assert (await _fav(api, item, taker)).status_code == 204
+    assert item not in ids(await api.get("/items/feed", headers=_auth(taker)))
+    # чужое избранное на ленту не влияет
+    assert item in ids(await api.get("/items/feed", headers=_auth(other)))
+
+    r = await api.delete(f"/favorites/{item}", headers=_auth(taker))
+    assert r.status_code == 204
+    assert item in ids(await api.get("/items/feed", headers=_auth(taker)))

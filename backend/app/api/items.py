@@ -491,8 +491,15 @@ async def feed(
         raw_shown = await redis.smembers(_explore_shown_key(user.id))  # type: ignore[misc]
         shown_explore_ids = {int(x) for x in raw_shown}
     # Hide left-swiped items (permanent skip). Non-ACTIVE items (PENDING_ACCEPTANCE /
-    # RESERVED) are excluded by the status filter; favorites stay visible by design (D-18).
+    # RESERVED) are excluded by the status filter.
     skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
+    # Своё избранное тоже вон из ленты (owner 2026-08-13, D-90). D-18 говорит «вещь остаётся в
+    # ленте у всех» про ДРУГИХ смотрящих — лайк ничего не резервирует; на самого сохранившего это
+    # не распространяется. Пока распространялось, колода после перезапуска показывала одно и то
+    # же, а лайкнутую вещь можно было свайпнуть влево — она получала «мимо» и при этом оставалась
+    # в избранном (два противоречащих состояния на одну вещь).
+    # Удаление из избранного и undo свайпа стирают саму запись, поэтому вещь штатно возвращается.
+    saved = exists().where((Favorite.user_id == user.id) & (Favorite.item_id == Item.id))
     # D-63: a block in EITHER direction hides the pair's items from each other — symmetric and
     # silent (who blocked whom never surfaces). Applies to every feed query (ranked + explore).
     blocked = user_block_service.pair_blocked_clause(user.id, Item.owner_id)
@@ -501,6 +508,7 @@ async def feed(
         Item.owner_id != user.id,
         Item.district.in_(districts),
         ~skipped,
+        ~saved,
         ~blocked,
         # QS-H2: exclude already-shown page-1 explore ids (see above).
         *([Item.id.notin_(shown_explore_ids)] if shown_explore_ids else []),

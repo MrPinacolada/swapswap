@@ -2,6 +2,7 @@ import * as Updates from 'expo-updates';
 import { Platform } from 'react-native';
 
 import { api } from '../api/client';
+import { isDirectDistribution } from './distribution';
 import { isNewer } from './version';
 
 /**
@@ -11,6 +12,10 @@ import { isNewer } from './version';
  * обновление целится в конкретный runtimeVersion, и в момент выпуска 0.1.1 все установки 0.1.0
  * оказываются отрезаны от обновлений навсегда и молча. Магазин бы сказал «доступно обновление» —
  * у нас этого некому сделать.
+ *
+ * Только для APK с лендинга (канал обновлений `production`). В сборке для Google Play баннер
+ * молчит: там обновления раздаёт магазин, а самообновление мимо него запрещено политикой
+ * Device and Network Abuse (см. lib/distribution.ts).
  *
  * Почему без новых зависимостей: баннер обязан долететь ДО ТЕХ, КТО УЖЕ УСТАНОВИЛ приложение,
  * то есть по OTA. Любой новый нативный модуль (expo-application, expo-constants) требовал бы
@@ -29,6 +34,9 @@ export interface AndroidVersion {
  */
 export async function checkAndroidUpdate(): Promise<AndroidVersion | null> {
   if (Platform.OS !== 'android') return null; // iOS обновляется через TestFlight/App Store
+  // Только лендинг-APK: в Play-сборке скачивание APK из приложения — нарушение Device and
+  // Network Abuse (самообновление мимо магазина). Platform.OS каналы не различает.
+  if (!isDirectDistribution) return null;
   const current = Updates.runtimeVersion;
   if (!current) return null; // дев-режим/Expo Go — версии нет, сравнивать не с чем
   try {
