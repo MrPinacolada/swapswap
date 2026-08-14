@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { createItem, deleteItem, detectVision, listCategories, listMyItems } from '../api/seedSession'
+import {
+  createItem,
+  deleteItem,
+  detectVision,
+  listCategories,
+  listMyItems,
+  setItemGeo,
+} from '../api/seedSession'
 import SeedThumb from './SeedThumb.vue'
 import { toast } from '../stores/toast'
 import type {
@@ -102,7 +109,34 @@ const form = ref({
   condition_note: '',
   size: null as string | null,
   description: '',
+  // B-55: точка передачи одной строкой — карты пока нет, координаты вставляются руками.
+  geo: '',
 })
+
+// Правка адреса у уже опубликованной вещи. Поле всегда открывается ПУСТЫМ: точные координаты
+// наружу не отдаются даже владельцу (B-55 — в ответе живёт только смещённый круг), так что
+// править «то, что стоит» нечем. Правка перезаписывает точку целиком.
+const geoEdit = ref<{ id: number; raw: string } | null>(null)
+
+/** Пара «широта, долгота» из ОДНОЙ вставки — ровно в таком виде её отдаёт «скопировать
+ *  координаты» в Яндекс.Картах. Разделитель — запятая или пробел.
+ *
+ *  Десятичная запятая не поддерживается намеренно: «55,76 37,62» неотличимо от «55.76, 37.62»,
+ *  и угадывание здесь означало бы молча поставить вещь не туда. */
+function parseCoords(raw: string): { lat: number; lon: number } | null {
+  const m = raw.trim().match(/^(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)$/)
+  if (!m) return null
+  const lat = Number(m[1])
+  const lon = Number(m[2])
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null
+  // Грубые рамки — чтобы явную опечатку поймать до запроса. Всё остальное (свой город, согласие
+  // на гео) проверяет сервер, и второй копии этих правил здесь нет.
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null
+  return { lat, lon }
+}
+
+const geoParsed = computed(() => (form.value.geo.trim() ? parseCoords(form.value.geo) : null))
+const geoBroken = computed(() => form.value.geo.trim().length > 0 && geoParsed.value == null)
 
 // У посевного аккаунта вещей копятся сотни, а нужны почти всегда последние. Полный список
 // в один скролл — это пятнадцать тысяч пикселей и «где та, что я только что залил».
@@ -163,7 +197,10 @@ const canSubmit = computed(
     shots.value.length > 0 &&
     form.value.category_id > 0 &&
     form.value.title.trim().length >= 1 &&
-    form.value.condition != null,
+    form.value.condition != null &&
+    // Недописанные координаты не пускаем в отправку: сервер вернёт 422 уже ПОСЛЕ заливки фото,
+    // то есть партия сожжёт квоту загрузок на ошибке в одной строке.
+    !geoBroken.value,
 )
 
 /** Зеркало `sizeBadge` из mobile/src/lib/itemText.ts — код самоописателен, каталог не нужен. */
@@ -284,6 +321,8 @@ async function submit(): Promise<void> {
       condition_note: form.value.condition_note.trim() || undefined,
       size: form.value.size ?? undefined,
       description: form.value.description.trim() || undefined,
+      pin_lat: geoParsed.value?.lat,
+      pin_lon: geoParsed.value?.lon,
     })
     items.value = [created, ...items.value]
     dropShots()
@@ -294,8 +333,9 @@ async function submit(): Promise<void> {
     hint.value = null
     suggestKids.value = false
     titleTouched.value = false
-    // Категорию и состояние ОСТАВЛЯЕМ — партию заливают однотипную. Размер и заметка у каждой
-    // вещи свои, их держать нельзя: уедут на следующую вещь молча.
+    // Категорию, состояние и АДРЕС ОСТАВЛЯЕМ — партию заливают однотипную и из одного места
+    // хранения, перевставлять координаты к каждой вещи значило бы двадцать раз подряд одно и то
+    // же. Размер и заметка у каждой вещи свои, их держать нельзя: уедут на следующую вещь молча.
     form.value = { ...form.value, title: '', condition_note: '', size: null, description: '' }
     toast.ok('Отправлено на проверку — появится в ленте после вердикта')
   } catch (e) {
@@ -303,6 +343,42 @@ async function submit(): Promise<void> {
   } finally {
     busy.value = false
   }
+}
+
+function openGeo(it: SeedItem): void {
+  geoEdit.value = geoEdit.value?.id === it.id ? null : { id: it.id, raw: '' }
+}
+
+async function applyGeo(id: number, point: { lat: number; lon: number } | null): Promise<void> {
+  busy.value = true
+  try {
+    const updated = await setItemGeo(id, point?.lat ?? null, point?.lon ?? null)
+    // Ответ — целая вещь, поэтому подменяем строку целиком: так в таблице сразу верный признак
+    // адреса, без перезагрузки всего списка.
+    items.value = items.value.map((x) => (x.id === updated.id ? updated : x))
+    geoEdit.value = null
+    toast.ok(point ? 'Адрес сохранён' : 'Адрес снят')
+  } catch (e) {
+    toast.err(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveGeo(): Promise<void> {
+  const edit = geoEdit.value
+  if (!edit) return
+  const point = parseCoords(edit.raw)
+  if (!point) {
+    toast.err(new Error('Нужны две координаты через запятую: 55.7601, 37.6210'))
+    return
+  }
+  await applyGeo(edit.id, point)
+}
+
+async function clearGeo(id: number): Promise<void> {
+  if (!confirm('Снять адрес? Вещь вернётся к координатам аккаунта — весь город.')) return
+  await applyGeo(id, null)
 }
 
 async function remove(it: SeedItem): Promise<void> {
@@ -487,6 +563,31 @@ async function remove(it: SeedItem): Promise<void> {
       <span class="hint">В приложении не показывается — читает только модерация.</span>
     </div>
 
+    <!-- B-55: точка передачи. Карты здесь пока нет — координаты вставляются строкой, ровно в том
+         виде, в каком их отдаёт «скопировать координаты» в Яндекс.Картах. -->
+    <div class="field">
+      <label for="it-geo">Адрес (координаты)</label>
+      <input
+        id="it-geo"
+        v-model="form.geo"
+        :class="{ bad: geoBroken }"
+        placeholder="55.7601, 37.6210"
+        inputmode="decimal"
+        autocomplete="off"
+      />
+      <!-- Требование legal-гейта посевных аккаунтов: точка обязана быть РЕАЛЬНЫМ местом хранения
+           вещи. Имитация районов случайными координатами вводит в заблуждение живого человека,
+           который поедет забирать. -->
+      <span v-if="geoBroken" class="hint bad-text">
+        Нужны две координаты через запятую — например 55.7601, 37.6210
+      </span>
+      <span v-else class="hint">
+        Широта, долгота. Ставь реальную точку, где вещь лежит и откуда её заберут, а не случайную
+        точку района. В приложении показывается не она, а круг вокруг неё. Пусто — вещь встанет по
+        городу аккаунта. Остаётся заполненным для следующих вещей партии.
+      </span>
+    </div>
+
     <p class="lead">
       Категорию и баллы посчитает нейромодерация по фото — она же перепроверит состояние. Обычно
       меньше минуты.
@@ -507,12 +608,14 @@ async function remove(it: SeedItem): Promise<void> {
             <th />
             <th>Вещь</th>
             <th>Статус</th>
+            <th>Адрес</th>
             <th class="num">Баллы</th>
             <th />
           </tr>
         </thead>
         <tbody>
-          <tr v-for="it in shown" :key="it.id">
+          <template v-for="it in shown" :key="it.id">
+          <tr>
             <td>
               <SeedThumb :src="it.photos[0] ?? null" />
             </td>
@@ -532,6 +635,20 @@ async function remove(it: SeedItem): Promise<void> {
                 {{ statusOf(it.status).label }}
               </span>
             </td>
+            <!-- Сами координаты показать нельзя (B-55: наружу выходит только смещённый круг),
+                 поэтому колонка отвечает ровно на один вопрос — задан адрес или вещь висит по
+                 всему городу. -->
+            <td>
+              <button
+                class="btn small ghost"
+                type="button"
+                :disabled="busy"
+                :aria-expanded="geoEdit?.id === it.id"
+                @click="openGeo(it)"
+              >
+                {{ it.has_precise_location ? 'Адрес задан' : 'Задать адрес' }}
+              </button>
+            </td>
             <td class="num">{{ it.price_points ?? '—' }}</td>
             <td>
               <button class="btn small ghost" type="button" :disabled="busy" @click="remove(it)">
@@ -539,6 +656,49 @@ async function remove(it: SeedItem): Promise<void> {
               </button>
             </td>
           </tr>
+          <!-- Строка правки раскрывается ПОД вещью, а не в модалке: модератор правит адреса
+               подряд по списку и должен видеть, у какой вещи открыто поле. -->
+          <tr v-if="geoEdit?.id === it.id" class="geo-row">
+            <td :colspan="6">
+              <div class="geo-edit">
+                <input
+                  v-model="geoEdit.raw"
+                  placeholder="55.7601, 37.6210"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  aria-label="Координаты точки передачи"
+                  @keyup.enter="saveGeo"
+                />
+                <button class="btn small" type="button" :disabled="busy" @click="saveGeo">
+                  Сохранить
+                </button>
+                <button
+                  v-if="it.has_precise_location"
+                  class="btn small ghost"
+                  type="button"
+                  :disabled="busy"
+                  @click="clearGeo(it.id)"
+                >
+                  Снять адрес
+                </button>
+                <button
+                  class="btn small ghost"
+                  type="button"
+                  :disabled="busy"
+                  @click="geoEdit = null"
+                >
+                  Отмена
+                </button>
+              </div>
+              <p class="hint geo-hint">
+                Широта, долгота — реальное место, откуда вещь заберут.
+                <template v-if="it.has_precise_location">
+                  Адрес уже задан; показать его обратно нельзя, новая пара перезапишет старую.
+                </template>
+              </p>
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
     </div>
@@ -759,6 +919,36 @@ h2 {
   border-color: var(--primary);
   background: var(--primary);
   color: #fff;
+}
+
+/* — Адрес: поле в форме и строка правки под вещью — */
+/* Разбор координат идёт на каждый ввод, поэтому ошибка видна ДО отправки. Красим рамку, а не
+   только текст: подпись под полем при длинной форме легко проскроллить мимо. */
+.bad {
+  border-color: var(--danger);
+}
+.bad-text {
+  color: var(--danger);
+}
+
+.geo-row td {
+  padding-top: 0;
+}
+.geo-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* Глобальное `input { width: 100% }` из base.css выдавило бы кнопки на следующую строку. */
+.geo-edit input {
+  width: auto;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.geo-hint {
+  display: block;
+  margin: 6px 0 0;
 }
 
 /* Таблица шире карточки — скроллится она, а не страница.

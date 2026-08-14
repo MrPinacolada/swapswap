@@ -75,6 +75,9 @@ export function createItem(body: {
    *  размер на категории без шкалы — это 422 `size_not_applicable`. */
   size?: string
   description?: string
+  /** B-55: точка передачи. Обе координаты или ни одной — половина уедет в 422. */
+  pin_lat?: number
+  pin_lon?: number
 }): Promise<SeedItem> {
   const form = new FormData()
   for (const f of body.photos) form.append('photos', f)
@@ -84,7 +87,28 @@ export function createItem(body: {
   if (body.condition_note) form.append('condition_note', body.condition_note)
   if (body.size) form.append('size', body.size)
   if (body.description) form.append('description', body.description)
+  if (body.pin_lat != null && body.pin_lon != null) {
+    form.append('pin_lat', String(body.pin_lat))
+    form.append('pin_lon', String(body.pin_lon))
+  }
   return apiForm<SeedItem>('/items', 'POST', form)
+}
+
+/**
+ * B-55: поставить, сдвинуть или снять точку передачи у УЖЕ опубликованной вещи.
+ *
+ * `null, null` = снять точку: вещь возвращается к грубым координатам аккаунта, а точный адрес
+ * затирается в базе, а не остаётся лежать невидимым.
+ *
+ * Сервер валидирует ровно теми же правилами, что и публикация: обе координаты, согласие на гео и
+ * «только свой город». Последнее заодно ловит перепутанный порядок пары — Казань с широтой 49
+ * приземляется мимо города и возвращает `geo_pin_out_of_city`.
+ */
+export function setItemGeo(id: number, lat: number | null, lon: number | null): Promise<SeedItem> {
+  return api<SeedItem>(`/items/${id}/geo`, {
+    method: 'PATCH',
+    body: JSON.stringify({ lat, lon }),
+  })
 }
 
 export function deleteItem(id: number): Promise<unknown> {

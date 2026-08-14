@@ -117,9 +117,7 @@ async def _category(sm: async_sessionmaker[AsyncSession]) -> int:
         return c.id
 
 
-async def _post_item(
-    api: httpx.AsyncClient, uid: int, cid: int, **extra: str
-) -> httpx.Response:
+async def _post_item(api: httpx.AsyncClient, uid: int, cid: int, **extra: str) -> httpx.Response:
     return await api.post(
         "/items",
         files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))],
@@ -301,3 +299,142 @@ async def test_purge_precise_geo_only_old_terminal_items(
 
     # idempotent: a second pass purges nothing new
     assert await purge_precise_geo(sm, days=7) == 0
+
+
+# ─────────────────────── PATCH /items/{id}/geo — точка ПОСЛЕ публикации ───────────────────────
+# D-86: посевной аккаунт заводится с гео-фолбэком по городу («точку владелец ставит потом сам»),
+# а `POST /items` принимает пин только в момент публикации. Ручка закрывает этот разрыв и обязана
+# переиспользовать ровно ту же валидацию — иначе появится «при публикации нельзя, а правкой можно».
+
+
+async def _unpinned_item(
+    sm: async_sessionmaker[AsyncSession],
+    owner_id: int,
+    cid: int,
+    *,
+    status: ItemStatus = ItemStatus.ACTIVE,
+) -> int:
+    async with sm() as s, s.begin():
+        item = Item(
+            owner_id=owner_id,
+            category_id=cid,
+            photos=["items/x.jpg"],
+            title="Пальто",
+            status=status,
+            price_points=7,
+            district="Москва",
+            lat=55.7558,  # грубые координаты, унаследованные от владельца
+            lon=37.6173,
+            geo_pinned=False,
+        )
+        s.add(item)
+        await s.flush()
+        return item.id
+
+
+async def test_patch_geo_pins_an_already_published_item(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Основной сценарий посева: вещь уже в ленте с координатами города — ставим точный адрес."""
+    owner = await _pin_user(sm, "+79995550010")
+    cid = await _category(sm)
+    iid = await _unpinned_item(sm, owner, cid)
+
+    r = await api.patch(
+        f"/items/{iid}/geo", json={"lat": 55.7601, "lon": 37.6210}, headers=_auth(owner)
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "lat" not in body and "lon" not in body  # правка не открывает точку в ответе
+    assert body["has_precise_location"] is True and body["approx_radius_m"] == 400
+
+    async with sm() as s:
+        item = await s.get(Item, iid)
+        assert item is not None
+        assert item.geo_pinned is True and item.lat == 55.7601 and item.lon == 37.6210
+        assert item.district == "Москва"  # район не поехал — вещь осталась в своей ленте
+
+
+async def test_patch_geo_null_clears_pin_back_to_owner_coords(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Снятие точки не должно оставлять точный адрес лежать в строке: круг с карточки пропал бы,
+    а ПД остались бы в базе — их бы уже никто не показывал и никто не удалил осознанно."""
+    owner = await _pin_user(sm, "+79995550011")
+    async with sm() as s, s.begin():
+        u = await s.get(User, owner)
+        assert u is not None
+        u.lat, u.lon = 55.7000, 37.5000  # грубая точка владельца, к которой возвращаемся
+    cid = await _category(sm)
+    iid = await _active_pinned_item(sm, owner, cid, 55.7601, 37.6210)
+
+    r = await api.patch(f"/items/{iid}/geo", json={"lat": None, "lon": None}, headers=_auth(owner))
+    assert r.status_code == 200, r.text
+    assert r.json()["has_precise_location"] is False
+
+    async with sm() as s:
+        item = await s.get(Item, iid)
+        assert item is not None
+        assert item.geo_pinned is False
+        assert item.lat == 55.7000 and item.lon == 37.5000  # точный адрес затёрт, не осиротел
+
+
+async def test_patch_geo_on_someone_elses_item_404(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """404, а не 403: перебором id нельзя подтвердить, что вещь существует."""
+    owner = await _pin_user(sm, "+79995550012")
+    other = await _pin_user(sm, "+79995550013")
+    cid = await _category(sm)
+    iid = await _unpinned_item(sm, owner, cid)
+
+    r = await api.patch(
+        f"/items/{iid}/geo", json={"lat": 55.7601, "lon": 37.6210}, headers=_auth(other)
+    )
+    assert r.status_code == 404 and r.json()["error"] == "not_found"
+
+    async with sm() as s:
+        item = await s.get(Item, iid)
+        assert item is not None and item.geo_pinned is False  # чужая правка не прошла
+
+
+async def test_patch_geo_blocked_while_a_deal_is_live(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """По забронированной вещи уже есть договорённость с живым человеком — молчаливый перенос
+    места встречи увёл бы его по старому адресу."""
+    owner = await _pin_user(sm, "+79995550014")
+    cid = await _category(sm)
+    iid = await _unpinned_item(sm, owner, cid, status=ItemStatus.RESERVED)
+
+    r = await api.patch(
+        f"/items/{iid}/geo", json={"lat": 55.7601, "lon": 37.6210}, headers=_auth(owner)
+    )
+    assert r.status_code == 409 and r.json()["error"] == "geo_locked"
+
+
+async def test_patch_geo_reuses_create_validation(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Те же три правила, что на публикации: обе координаты, согласие на гео, только свой город.
+    Проверяем, что правка не стала обходным путём вокруг них."""
+    owner = await _pin_user(sm, "+79995550015", district="Москва")
+    cid = await _category(sm)
+    iid = await _unpinned_item(sm, owner, cid)
+
+    half = await api.patch(f"/items/{iid}/geo", json={"lat": 55.76}, headers=_auth(owner))
+    assert half.status_code == 422 and half.json()["error"] == "geo_pin_incomplete"
+
+    spb = await api.patch(
+        f"/items/{iid}/geo", json={"lat": 59.9391, "lon": 30.3159}, headers=_auth(owner)
+    )
+    assert spb.status_code == 422 and spb.json()["error"] == "geo_pin_out_of_city"
+
+    no_consent_owner = await _pin_user(sm, "+79995550016", geo_consent=False)
+    theirs = await _unpinned_item(sm, no_consent_owner, cid)
+    r = await api.patch(
+        f"/items/{theirs}/geo",
+        json={"lat": 55.7601, "lon": 37.6210},
+        headers=_auth(no_consent_owner),
+    )
+    assert r.status_code == 422 and r.json()["error"] == "geo_consent_required"

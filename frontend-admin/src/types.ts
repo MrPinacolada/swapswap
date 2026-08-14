@@ -455,6 +455,10 @@ export interface SeedItem {
   condition: SeedItemCondition | null
   condition_note: string | null
   size: string | null
+  // B-55: задана ли точка передачи. Сами координаты не приезжают НИКОГДА — ни владельцу, ни
+  // кому-либо ещё: наружу выходит только смещённый круг. Поэтому в CRM видно «адрес задан или
+  // нет», а не сам адрес, и правка всегда перезаписывает точку целиком.
+  has_precise_location: boolean
 }
 
 export type SeedDealStatus =

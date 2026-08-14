@@ -61,6 +61,18 @@ class ItemRead(BaseModel):
     # card renders the prompt. Surfaced on the item itself so the card works even if the WS push was
 
 
+class ItemGeoIn(BaseModel):
+    """B-55: точка передачи, задаваемая ПОСЛЕ публикации (`PATCH /items/{id}/geo`).
+
+    Обе координаты или обе `null`. `null` = снять точку и вернуться к грубым координатам владельца.
+    Значения не валидируются здесь намеренно: правила (диапазоны, согласие на гео, «только свой
+    город») живут в одном месте — `_validate_pin` в роутере, общем с публикацией.
+    """
+
+    lat: float | None = None
+    lon: float | None = None
+
+
 class FeedItemRead(BaseModel):
     """Feed card — NO raw lat/lon (privacy, D-03 / 152-ФЗ); only distance_bucket."""
 

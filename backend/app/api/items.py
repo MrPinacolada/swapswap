@@ -38,7 +38,7 @@ from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.schemas.deal import DealRead
-from app.schemas.item import FeedItemRead, ItemRead
+from app.schemas.item import FeedItemRead, ItemGeoIn, ItemRead
 from app.services import (
     analytics,
     deal_service,
@@ -741,3 +741,63 @@ async def delete_item(item_id: int, user: CurrentUser, sm: SessionmakerDep) -> R
     )
     await _fanout_withdrawn(receivers, favoriters, item_id)
     return Response(status_code=204)
+
+
+# Статусы, в которых точку двигать нельзя. PENDING_ACCEPTANCE/RESERVED — по вещи уже идёт живая
+# договорённость, и молчаливый перенос места встречи уводит реального человека по старому адресу
+# (менять его надо в чате сделки, где вторая сторона это увидит). HANDED_OVER/WITHDRAWN — вещи
+# больше нет ни в ленте, ни в обороте, менять там нечего.
+_GEO_LOCKED_STATUSES = frozenset(
+    {
+        ItemStatus.PENDING_ACCEPTANCE,
+        ItemStatus.RESERVED,
+        ItemStatus.HANDED_OVER,
+        ItemStatus.WITHDRAWN,
+    }
+)
+
+
+@router.patch("/{item_id}/geo", response_model=ItemRead)
+async def set_item_geo(
+    item_id: int,
+    body: ItemGeoIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> ItemRead:
+    """Поставить, сдвинуть или снять точку передачи у СВОЕЙ уже опубликованной вещи.
+
+    Зачем ручка: `POST /items` принимает пин только в момент публикации. Посевной аккаунт (D-86)
+    заводится с гео-фолбэком по городу и комментарием «точку владелец ставит потом сам»
+    (`seed_service.create`) — поставить её после публикации до сих пор было нечем, и вещь висела
+    в ленте с координатами всего города.
+
+    Валидация ТА ЖЕ, что на публикации, тем же `_validate_pin`: обе координаты или ни одной,
+    согласие на обработку гео, точка обязана попасть в свой город. Второй копии правил нет
+    намеренно — разъехавшись, они дали бы «при публикации нельзя, а правкой можно».
+
+    `district` не трогаем: он приходит от владельца, а пин по правилу выше и так лежит в его
+    городе, так что вещь не может уехать в чужую ленту.
+    """
+    item = await session.get(Item, item_id)
+    # 404, а не 403: чужой id не должен подтверждаться ответом (тот же приём, что в get_item).
+    if item is None or item.owner_id != user.id:
+        raise AppError("not_found", "Вещь не найдена.", 404)
+    if item.status in _GEO_LOCKED_STATUSES:
+        raise AppError(
+            "geo_locked",
+            "По этой вещи уже идёт сделка — место встречи меняйте в чате.",
+            409,
+        )
+    pin = _validate_pin(user, body.lat, body.lon)
+    if pin is None:
+        # Снятие точки — это возврат к грубым координатам владельца, ровно как у вещи,
+        # опубликованной без пина. Просто снять флаг нельзя: круг с карточки пропадёт, а точный
+        # адрес останется лежать в строке — то есть ПД, которые никто больше не показывает и
+        # никто уже не удалит осознанно.
+        item.lat, item.lon, item.geo_pinned = user.lat, user.lon, False
+    else:
+        item.lat, item.lon, item.geo_pinned = pin[0], pin[1], True
+    await session.commit()
+    await session.refresh(item)
+    return _to_read(item, storage)
