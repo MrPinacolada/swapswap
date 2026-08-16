@@ -6,6 +6,8 @@ import {
   BottomSheetScrollView,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps, BottomSheetFooterProps } from '@gorhom/bottom-sheet';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { useNavigation } from '@react-navigation/native';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import { getFavorites } from '../../api/favorites';
 import { addFeedItemToWardrobe } from '../../api/wardrobe';
+import type { TabParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FavoriteItem, FavoriteState } from '../../types/favorite';
@@ -58,6 +61,8 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   function ImportFavoritesSheet({ onAdded }, ref) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
+  // Тупик пустого списка → прямой мост в ленту (гейты §8: «доводка тупика до перехода на таб»).
+  const tabNav = useNavigation<BottomTabNavigationProp<TabParamList>>();
   const showToast = useToast((s) => s.show);
   const [items, setItems] = useState<FavoriteItem[] | null>(null);
   const [added, setAdded] = useState<Set<number>>(new Set());
@@ -158,6 +163,15 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
             <Text style={styles.emptyText}>
               Пока пусто. Лайкни что-нибудь в ленте — оно появится здесь.
             </Text>
+            {/* Раньше текст был тупиком: совет «сходи в ленту» без двери в ленту. */}
+            <Button
+              label="Открыть ленту"
+              variant="ghost"
+              onPress={() => {
+                sheet.current?.dismiss();
+                tabNav.navigate('Feed');
+              }}
+            />
           </View>
         ) : (
           <View style={styles.grid}>

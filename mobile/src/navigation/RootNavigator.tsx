@@ -14,7 +14,6 @@ import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { SplashScreen } from '../screens/SplashScreen';
 import { LookComposerScreen } from '../screens/wardrobe/LookComposerScreen';
 import { LooksScreen } from '../screens/wardrobe/LooksScreen';
-import { WardrobeScreen } from '../screens/wardrobe/WardrobeScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
 import { TabNavigator } from './TabNavigator';
@@ -66,8 +65,8 @@ export function RootNavigator() {
           <Stack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
           {/* D-72: «Написать нам» — форма обратной связи (drill-in из Профиля). */}
           <Stack.Screen name="Feedback" component={FeedbackScreen} />
-          {/* D-66: личный гардероб — drill-in из Профиля (за WARDROBE_ENABLED). */}
-          <Stack.Screen name="Wardrobe" component={WardrobeScreen} />
+          {/* D-92-амендмент: гардероб переехал отсюда в нижний бар (`TabNavigator`). Здесь его
+              больше нет — корень таба не может лежать в стеке над табами. */}
           {/* D-66 слайс-2: образы — список (drill-in из гардероба) + конструктор. */}
           <Stack.Screen name="Looks" component={LooksScreen} />
           <Stack.Screen name="LookComposer" component={LookComposerScreen} />

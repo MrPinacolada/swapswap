@@ -7,8 +7,11 @@ Thin service: the router commits and enqueues bg-removal after a fresh add / ret
 
 from __future__ import annotations
 
+import re
+import unicodedata
+
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -22,12 +25,228 @@ from app.models.enums import (
     WardrobeSourceType,
 )
 from app.models.item import Item
+from app.models.wardrobe_custom_category import WardrobeCustomCategory
+from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
 
 # Feed statuses the user could never have seen a photo for → can't snapshot into a wardrobe.
 _NOT_ADDABLE = (ItemStatus.PENDING, ItemStatus.NEEDS_REVIEW, ItemStatus.REJECTED)
+
+# D-94: имя кастомной категории уходит в Haiku-промпт детекта → NFKC + whitelist символов (буквы/
+# цифры/пробел/дефис), никакой пунктуации, zero-width и управляющих — это и анти-инъекция, и
+# защита uniq-индекса от визуально неотличимых дублей (гейт BA 2026-08-15), и опрятные бирки.
+_CUSTOM_NAME_JUNK = re.compile(r"[^\w \-]", re.UNICODE)
+
+# Разрешённые значения group_key на записи (гейт BA: раньше поле принимало любую строку ≤32).
+# 10 модераторских групп + sentinel OTHER (D-93 batch-фолбэк пишет его в БД).
+_ALLOWED_GROUP_KEYS = frozenset(
+    {
+        "TOPS",
+        "BOTTOMS",
+        "DRESSES",
+        "OUTERWEAR",
+        "FOOTWEAR",
+        "BAGS",
+        "ACCESSORIES",
+        "UNDERWEAR_HOME",
+        "SWIMWEAR",
+        "KIDS",
+        "OTHER",
+    }
+)
+
+
+def normalize_custom_name(raw: str) -> str:
+    # Порядок важен (ревью 2026-08-15): junk-вырезание ДО схлопа пробелов, иначе «Сумки ✨ лето»
+    # оставляло двойной пробел и дублировало визуально неотличимые имена мимо uniq-индекса.
+    s = unicodedata.normalize("NFKC", raw)
+    s = _CUSTOM_NAME_JUNK.sub("", s)
+    s = " ".join(s.split())
+    return s[:24].strip()
+
+
+async def list_custom_categories(
+    session: AsyncSession, *, user_id: int
+) -> list[WardrobeCustomCategory]:
+    rows = await session.scalars(
+        select(WardrobeCustomCategory)
+        .where(WardrobeCustomCategory.user_id == user_id)
+        .order_by(WardrobeCustomCategory.id)
+    )
+    return list(rows)
+
+
+async def create_custom_category(
+    session: AsyncSession, *, user_id: int, name: str, max_count: int
+) -> WardrobeCustomCategory:
+    clean = normalize_custom_name(name)
+    if not clean:
+        raise AppError(
+            "bad_category_name", "Название — буквы и цифры, до 24 символов.", 422
+        )
+    # Сериализация конкурентных созданий одного юзера (ревью 2026-08-15, паттерн points_service):
+    # без лока двойной тап/ретрай пробивал cap гонкой count-check-then-insert, а дубль имени
+    # ловил IntegrityError-500 вместо идемпотентного ответа. READ COMMITTED: SELECT'ы ПОСЛЕ
+    # ожидания лока видят всё закоммиченное конкурентом.
+    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+    # Идемпотентно: «создать ещё раз» = выбрать существующую (одна «Сумки» на юзера).
+    existing = await session.scalar(
+        select(WardrobeCustomCategory).where(
+            WardrobeCustomCategory.user_id == user_id,
+            func.lower(WardrobeCustomCategory.name) == clean.lower(),
+        )
+    )
+    if existing is not None:
+        return existing
+    count = await session.scalar(
+        select(func.count())
+        .select_from(WardrobeCustomCategory)
+        .where(WardrobeCustomCategory.user_id == user_id)
+    )
+    if (count or 0) >= max_count:
+        raise AppError("too_many_categories", f"Максимум {max_count} своих категорий.", 422)
+    cat = WardrobeCustomCategory(user_id=user_id, name=clean)
+    session.add(cat)
+    await session.flush()
+    return cat
+
+
+async def rename_custom_category(
+    session: AsyncSession, *, user_id: int, custom_category_id: int, name: str
+) -> WardrobeCustomCategory:
+    """Rename — минимум, спасающий от «билета в один конец» (cap 8 без правки, гейты 2026-08-15):
+    опечатка в имени не должна навсегда съедать слот."""
+    cat = await _owned_custom_category(session, user_id, custom_category_id)
+    clean = normalize_custom_name(name)
+    if not clean:
+        raise AppError("bad_category_name", "Название — буквы и цифры, до 24 символов.", 422)
+    # Тот же лок, что в create: гонка двух rename в одно имя пробивала dup-чек в IntegrityError.
+    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+    dup = await session.scalar(
+        select(WardrobeCustomCategory).where(
+            WardrobeCustomCategory.user_id == user_id,
+            func.lower(WardrobeCustomCategory.name) == clean.lower(),
+            WardrobeCustomCategory.id != cat.id,
+        )
+    )
+    if dup is not None:
+        raise AppError("duplicate_category", "Такая категория уже есть.", 409)
+    cat.name = clean
+    return cat
+
+
+async def delete_custom_category(
+    session: AsyncSession, storage: StorageProvider, *, user_id: int, custom_category_id: int
+) -> None:
+    """D-95 edit mode: удаление полки удаляет и ВСЕ её вещи (owner 2026-08-15 — пере-решение
+    поверх SET NULL-фолбэка) вместе с фото в хранилище; LookItem FKs CASCADE. Клиент предупреждает
+    об этом в подтверждении."""
+    cat = await _owned_custom_category(session, user_id, custom_category_id)
+    rows = await session.scalars(
+        select(WardrobeItem).where(
+            WardrobeItem.user_id == user_id,
+            WardrobeItem.custom_category_id == custom_category_id,
+        )
+    )
+    keys: set[str] = set()
+    for wi in rows:
+        keys.add(wi.original_photo_key)
+        if wi.cutout_photo_key and wi.cutout_photo_key != wi.original_photo_key:
+            keys.add(wi.cutout_photo_key)
+        await session.delete(wi)
+    await session.delete(cat)
+    for key in keys:
+        await storage.delete(key)
+
+
+# D-95: допустимые ключи ящиков в пользовательском порядке комода.
+_DRAWER_KEY_RE = re.compile(r"^(TOPS|BOTTOMS|DRESSES|FOOTWEAR|OTHER|c\d+)$")
+# D-99: ключ расцветки. Формат-валидация вместо белого списка значений СОЗНАТЕЛЬНО: палитра живёт
+# в клиенте (дизайн-токены), неизвестный ключ там падает на дефолтную расцветку — значит добавить
+# цвет можно одним OTA, без деплоя бэка. Ключ никуда не подставляется, кроме поиска по словарю
+# стилей, поэтому формат — единственное, что нужно стеречь.
+_DRAWER_COLOR_RE = re.compile(r"^[a-z][a-z0-9-]{1,15}$")
+
+
+async def get_drawer_order(session: AsyncSession, *, user_id: int) -> list[str]:
+    row = await session.get(WardrobeDrawerPref, user_id)
+    return list(row.drawer_order) if row is not None else []
+
+
+async def get_drawer_colors(session: AsyncSession, *, user_id: int) -> dict[str, str]:
+    row = await session.get(WardrobeDrawerPref, user_id)
+    return dict(row.drawer_colors or {}) if row is not None else {}
+
+
+async def set_drawer_colors(
+    session: AsyncSession, *, user_id: int, colors: dict[str, str]
+) -> dict[str, str]:
+    """D-99: расцветки ящиков — тот же контракт, что у порядка (whole-map PUT, формат-валидация,
+    кап ПОСЛЕ фильтра, advisory-lock от гонки первого сохранения). Ключи неизвестных/удалённых
+    ящиков не страшны: клиент читает словарь по своему набору ящиков и лишнее игнорирует."""
+    clean = {
+        k: v
+        for k, v in colors.items()
+        if isinstance(k, str)
+        and isinstance(v, str)
+        and _DRAWER_KEY_RE.match(k)
+        and _DRAWER_COLOR_RE.match(v)
+    }
+    clean = dict(list(clean.items())[:32])  # тот же кап, что у порядка ящиков
+    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+    row = await session.get(WardrobeDrawerPref, user_id)
+    if row is None:
+        # Порядок ещё не сохраняли (юзер сразу перекрасил ящик) — строка заводится с пустым
+        # порядком: клиент трактует его как «дефолтная раскладка», это штатное состояние.
+        session.add(WardrobeDrawerPref(user_id=user_id, drawer_order=[], drawer_colors=clean))
+    else:
+        row.drawer_colors = clean
+    return clean
+
+
+async def set_drawer_order(
+    session: AsyncSession, *, user_id: int, order: list[str]
+) -> list[str]:
+    """Сохранение порядка ящиков: whitelist-формат + дедуп по ВСЕМУ списку, кап 32 — ПОСЛЕ
+    (гейт BA: кап до фильтра молча терял валидный хвост за мусором). Кап не привязан к
+    wardrobe_max_custom_categories (8) намеренно: реальный максимум ключей ~13 (4 бакета + 8
+    полок + OTHER), запас на будущий подъём лимита. Пропавшие/лишние ключи не страшны — клиент
+    мержит сохранённый порядок с фактическим набором ящиков."""
+    clean: list[str] = []
+    for k in order:
+        if isinstance(k, str) and _DRAWER_KEY_RE.match(k) and k not in clean:
+            clean.append(k)
+    clean = clean[:32]
+    # Гонка первого сохранения (двойной PUT) без лока била в PK IntegrityError → голый 500;
+    # паттерн points_service, как у create/rename выше.
+    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+    row = await session.get(WardrobeDrawerPref, user_id)
+    if row is None:
+        session.add(WardrobeDrawerPref(user_id=user_id, drawer_order=clean))
+    else:
+        row.drawer_order = clean
+    return clean
+
+
+async def _owned_custom_category(
+    session: AsyncSession, user_id: int, custom_category_id: int
+) -> WardrobeCustomCategory:
+    cat = await session.get(WardrobeCustomCategory, custom_category_id)
+    if cat is None or cat.user_id != user_id:
+        raise AppError("not_found", "Категория не найдена.", 404)
+    return cat
+
+
+async def set_custom_category(
+    session: AsyncSession, *, user_id: int, wardrobe_item_id: int, custom_category_id: int
+) -> WardrobeItem:
+    wi = await _owned(session, user_id, wardrobe_item_id)
+    cat = await _owned_custom_category(session, user_id, custom_category_id)
+    # group_key НЕ трогаем: тонкая группа продолжает кормить примерку/слоты (D-94).
+    wi.custom_category_id = cat.id
+    return wi
 
 
 async def _own_count(session: AsyncSession, user_id: int) -> int:
@@ -52,9 +271,16 @@ async def add_own_item(
     title: str | None,
     max_own_items: int,
     max_dim: int,
+    custom_category_id: int | None = None,
 ) -> WardrobeItem:
+    # Ревью 2026-08-15: без чека мусорный group_key персистился (а >32 символов ронял 500 УЖЕ
+    # ПОСЛЕ заливки фото — сирота в S3). Тот же whitelist, что у PATCH /group.
+    if group_key is not None and group_key not in _ALLOWED_GROUP_KEYS:
+        raise AppError("bad_group", "Неизвестная группа.", 422)
     if await _own_count(session, user_id) >= max_own_items:
         raise AppError("wardrobe_full", f"В гардеробе уже {max_own_items} своих вещей.", 422)
+    if custom_category_id is not None:  # D-94: чужая/несуществующая полка → 404 до заливки фото
+        await _owned_custom_category(session, user_id, custom_category_id)
     data, content_type, ext = process_image(photo_raw, max_dim)  # raises InvalidImage on bad input
     key = storage_key(ext, "wardrobe")
     await storage.put(key, data, content_type)
@@ -64,6 +290,7 @@ async def add_own_item(
         original_photo_key=key,
         group_key=group_key,
         title=title.strip() if title else None,
+        custom_category_id=custom_category_id,
         bg_status=BgStatus.PENDING,
     )
     session.add(wi)
@@ -137,10 +364,29 @@ async def add_feed_item(
 
 
 async def list_items(session: AsyncSession, *, user_id: int) -> list[WardrobeItem]:
+    # D-95: непереставленные (sort_order NULL) первыми по новизне, затем ручной порядок.
     rows = await session.scalars(
-        select(WardrobeItem).where(WardrobeItem.user_id == user_id).order_by(WardrobeItem.id.desc())
+        select(WardrobeItem)
+        .where(WardrobeItem.user_id == user_id)
+        .order_by(
+            WardrobeItem.sort_order.isnot(None),
+            WardrobeItem.sort_order.asc(),
+            WardrobeItem.id.desc(),
+        )
     )
     return list(rows)
+
+
+async def set_items_order(session: AsyncSession, *, user_id: int, ids: list[int]) -> None:
+    """D-95: ручной порядок вещей открытого шкафа — sort_order = индекс. Чужие/несуществующие id
+    тихо игнорируются (WHERE по user_id); порядок глобален по значению, но сравнивается только
+    внутри шкафа, так что пересечения между шкафами безвредны."""
+    for idx, item_id in enumerate(ids[:300]):
+        await session.execute(
+            update(WardrobeItem)
+            .where(WardrobeItem.id == item_id, WardrobeItem.user_id == user_id)
+            .values(sort_order=idx)
+        )
 
 
 async def given_away_item_ids(session: AsyncSession, *, user_id: int) -> set[int]:
@@ -177,8 +423,20 @@ async def set_display_mode(
 async def set_group(
     session: AsyncSession, *, user_id: int, wardrobe_item_id: int, group_key: str
 ) -> WardrobeItem:
+    if group_key not in _ALLOWED_GROUP_KEYS:
+        raise AppError("bad_group", "Неизвестная группа.", 422)
     wi = await _owned(session, user_id, wardrobe_item_id)
     wi.group_key = group_key
+    # D-94: выбор базового бакета снимает вещь с кастомной «полки» — категория у вещи одна.
+    wi.custom_category_id = None
+    return wi
+
+
+async def set_title(
+    session: AsyncSession, *, user_id: int, wardrobe_item_id: int, title: str | None
+) -> WardrobeItem:
+    wi = await _owned(session, user_id, wardrobe_item_id)
+    wi.title = (title or "").strip() or None
     return wi
 
 

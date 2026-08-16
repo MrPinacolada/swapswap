@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import AppError
 from app.models.deal import Deal
 from app.models.enums import DealStatus, PointsTxType
+from app.models.item import Item
 from app.models.points_transaction import PointsTransaction as PT
 
 # QS-M13 (B-65): deal statuses in which a HOLD is still frozen (shown as «заморожено»). DISPUTED
@@ -37,10 +38,18 @@ _HELD_DEAL_STATUSES = (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED, DealStatus
 
 
 class InsufficientPoints(AppError):
-    def __init__(self, needed: int, have: int):
+    def __init__(self, needed: int, have: int, committed: int = 0):
+        # D-97 (BA-гейт): при перерасходе заявками `have` — ЭФФЕКТИВНЫЙ доступный (balance − Σ
+        # REQUESTED), и хвост объясняет расхождение с цифрой профиля; при committed=0 формат
+        # прежний (контракт «Нужно N, у тебя M» зафиксирован тестами и клиентским тостом).
+        msg = (
+            f"Нужно {needed} баллов, у тебя {have} свободно ({committed} в других заявках)."
+            if committed > 0
+            else f"Нужно {needed} баллов, у тебя {have}."
+        )
         super().__init__(
             error="insufficient_points",
-            message=f"Нужно {needed} баллов, у тебя {have}.",
+            message=msg,
             status_code=422,  # D-07: a balance-rule violation is a 422, not a generic 400
         )
 
@@ -65,12 +74,16 @@ async def get_balance(session: AsyncSession, user_id: int) -> int:
     return int(total or 0)
 
 
-async def get_balance_detail(session: AsyncSession, user_id: int) -> tuple[int, int]:
-    """Return (available, held). `available` = Σ amount (already spendable — HOLDs are
+async def get_balance_detail(session: AsyncSession, user_id: int) -> tuple[int, int, int]:
+    """Return (available, held, committed). `available` = Σ amount (already spendable — HOLDs are
     negative and not yet released). `held` = points frozen by a live Deal: a HOLD keyed to such a
     deal returns to the user on release. QS-M13 (B-65): DISPUTED belongs here — the receiver's HOLD
     stays frozen until admin_resolve (release or burn), so it must show as «заморожено», not vanish
     from the balance display. Mirrors _HELD_DEAL_STATUSES (AGREED/GIVER_CONFIRMED/DISPUTED).
+
+    `committed` (D-97) — цены живых REQUESTED-заявок юзера: холда ещё нет, из `available` они НЕ
+    вычтены, но request-гейт их резервирует (overcommit-гард). Отдаём клиенту, чтобы цифра
+    профиля не противоречила отказу «занято в других заявках» (BA-гейт 2026-08-16).
     """
     available = await get_balance(session, user_id)
     held = await session.scalar(
@@ -82,7 +95,21 @@ async def get_balance_detail(session: AsyncSession, user_id: int) -> tuple[int, 
             Deal.status.in_(_HELD_DEAL_STATUSES),
         )
     )
-    return available, int(held or 0)
+    committed = await get_committed(session, user_id)
+    return available, int(held or 0), committed
+
+
+async def get_committed(session: AsyncSession, user_id: int) -> int:
+    """D-97: Σ price_points живых REQUESTED-заявок получателя. СТРОГО status==REQUESTED, не
+    LIVE_DEAL_STATUSES: AGREED/GIVER_CONFIRMED/DISPUTED уже сидят в балансе реальным HOLD'ом —
+    сумма по _LIVE дала бы двойной вычет (BA-гейт 2026-08-16)."""
+    committed = await session.scalar(
+        select(func.coalesce(func.sum(Item.price_points), 0))
+        .select_from(Deal)
+        .join(Item, Item.id == Deal.item_id)
+        .where(Deal.receiver_id == user_id, Deal.status == DealStatus.REQUESTED)
+    )
+    return int(committed or 0)
 
 
 async def apply_ledger_entry(

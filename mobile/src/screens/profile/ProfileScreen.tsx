@@ -26,7 +26,6 @@ import { Skeleton } from '../../components/ui/Skeleton';
 import { pointsLabel } from '../../lib/format';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
-import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { usePoints } from '../../store/points';
@@ -85,6 +84,7 @@ export function ProfileScreen() {
   const signOut = useAuth((s) => s.signOut);
   const available = usePoints((s) => s.available);
   const held = usePoints((s) => s.held);
+  const committed = usePoints((s) => s.committed);
   const refresh = usePoints((s) => s.refresh);
   // B-04 public profile fields (+ B-03 city). All come from /users/me via the profile store.
   const name = useProfile((s) => s.name);
@@ -352,14 +352,29 @@ export function ProfileScreen() {
           <Text style={styles.balanceHelp}>Растут, когда твои вещи кто-то забирает.</Text>
           {/* D-14: mandatory non-monetary framing (ст. 572 ГК / ToS). Never кошелёк/счёт/деньги. */}
           <Text style={styles.balanceLegal}>{POINTS_NOT_MONEY}</Text>
-          {/* #16: the reserve read as a second, quieter number with a lock — «холд вернётся». */}
-          {available !== null && held > 0 ? (
-            <View
-              style={styles.heldPill}
-              accessibilityLabel={`${pointsLabel(held)} в резерве — вернётся после сделки`}
-            >
-              <Ionicons name="lock-closed" size={12} color="rgba(255,255,255,0.55)" />
-              <Text style={styles.heldNum}>{held}</Text>
+          {/* #16: the reserve read as a second, quieter number with a lock — «холд вернётся».
+              D-97: под ним — «занято заявками» (holds ещё нет, но request-гард эти баллы уже
+              резервирует; без цифры отказ «в других заявках» противоречил бы профилю). */}
+          {available !== null && (held > 0 || committed > 0) ? (
+            <View style={styles.pillStack} pointerEvents="none">
+              {held > 0 ? (
+                <View
+                  style={styles.heldPill}
+                  accessibilityLabel={`${pointsLabel(held)} в резерве — вернётся после сделки`}
+                >
+                  <Ionicons name="lock-closed" size={12} color="rgba(255,255,255,0.55)" />
+                  <Text style={styles.heldNum}>{held}</Text>
+                </View>
+              ) : null}
+              {committed > 0 ? (
+                <View
+                  style={styles.heldPill}
+                  accessibilityLabel={`${pointsLabel(committed)} занято твоими заявками`}
+                >
+                  <Ionicons name="hand-left" size={12} color="rgba(255,255,255,0.55)" />
+                  <Text style={styles.heldNum}>{committed}</Text>
+                </View>
+              ) : null}
             </View>
           ) : null}
           </View>
@@ -386,29 +401,10 @@ export function ProfileScreen() {
             <View style={styles.chevron} />
           </Pressable>
 
-          {/* D-66: личный гардероб — за WARDROBE_ENABLED (staged rollout). */}
-          {WARDROBE_ENABLED ? (
-            <>
-              <View style={styles.dividerContent} />
-              <Pressable
-                style={({ pressed }) => [styles.contentRow, pressed && styles.rowPressed]}
-                onPress={() => nav.navigate('Wardrobe')}
-                accessibilityRole="button"
-                accessibilityLabel="Гардероб"
-              >
-                <View style={styles.contentIcon}>
-                  <Ionicons name="file-tray-stacked-outline" size={20} color={color.primaryDeep} />
-                </View>
-                <View style={styles.rowInfo}>
-                  <Text style={styles.rowTitle}>Гардероб</Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    Свои вещи для образов
-                  </Text>
-                </View>
-                <View style={styles.chevron} />
-              </Pressable>
-            </>
-          ) : null}
+          {/* D-92-амендмент: строка «Гардероб» отсюда убрана — у гардероба теперь свой таб в нижнем
+              баре. Дублировать вход было нельзя: тап по строке профиля переключал бы весь бар, и это
+              читается как сбой навигации, а не как переход. Иконка `file-tray-stacked` уехала в таб
+              вместе с ролью, символ остался тем же. */}
         </View>
 
         {/* Настройки/поддержка — одной лёгкой плашкой (мут-иконки, 16/medium, плотнее), чтобы
@@ -649,10 +645,8 @@ const styles = StyleSheet.create({
   num: { color: color.white, fontFamily: font.display, fontSize: 52, lineHeight: 58, letterSpacing: -1 },
   numSkeleton: { backgroundColor: 'rgba(255,255,255,0.16)', marginTop: 6, marginBottom: 6 },
   // #16: the frozen reserve — a quieter second number with a lock, top-right of the drenched block.
+  pillStack: { position: 'absolute', top: 20, right: 20, gap: 6, alignItems: 'flex-end' },
   heldPill: {
-    position: 'absolute',
-    top: 20,
-    right: 20,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,

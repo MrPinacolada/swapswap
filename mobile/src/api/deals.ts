@@ -52,6 +52,12 @@ export function cancelDeal(dealId: number): Promise<Deal> {
   return api<Deal>(`/deals/${dealId}/cancel`, { method: 'POST' });
 }
 
+/** Receiver «Отменить заявку» (T1d, D-97): REQUESTED→CANCELLED без последствий — холда не было,
+ * рейтинг/квота отмен не тронуты, вещь назад в ленту. 409 deal_not_requested если уже приняли. */
+export function withdrawDeal(dealId: number): Promise<Deal> {
+  return api<Deal>(`/deals/${dealId}/withdraw`, { method: 'POST' });
+}
+
 /** My deals as giver or receiver. `active` (default) → live deals; `all` → full history. */
 export function getMyDeals(filter: 'active' | 'all' = 'active'): Promise<Deal[]> {
   return api<Deal[]>(`/deals?status_filter=${filter}`);

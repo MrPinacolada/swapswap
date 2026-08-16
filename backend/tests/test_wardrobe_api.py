@@ -210,6 +210,234 @@ async def test_toggle_display_and_group(
     assert gr.status_code == 200 and gr.json()["group_key"] == "BOTTOMS"
 
 
+async def test_set_title(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79995550042")
+    r = await api.post(
+        "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+    )
+    wid = r.json()["id"]
+
+    tr = await api.patch(
+        f"/wardrobe/items/{wid}/title",
+        headers=_auth(uid),
+        json={"title": "  Горчичная юбка  "},
+    )
+    assert tr.status_code == 200 and tr.json()["title"] == "Горчичная юбка"
+
+    # Пустая строка/пробелы = стереть название.
+    cr = await api.patch(
+        f"/wardrobe/items/{wid}/title", headers=_auth(uid), json={"title": "   "}
+    )
+    assert cr.status_code == 200 and cr.json()["title"] is None
+
+    # Чужую вещь не переименовать.
+    other = await _user(sm, "+79995550043")
+    fr = await api.patch(
+        f"/wardrobe/items/{wid}/title", headers=_auth(other), json={"title": "не моё"}
+    )
+    assert fr.status_code == 404
+
+
+async def test_custom_categories_d94(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79995550044")
+
+    # Создание с нормализацией (NFKC + whitelist + trim); «!» вычищается.
+    r = await api.post("/wardrobe/categories", headers=_auth(uid), json={"name": "  Сумки!  "})
+    assert r.status_code == 200 and r.json()["name"] == "Сумки"
+    cid = r.json()["id"]
+    # Идемпотентный дубль без регистра — возвращает существующую.
+    r2 = await api.post("/wardrobe/categories", headers=_auth(uid), json={"name": "сумки"})
+    assert r2.json()["id"] == cid
+    lr = await api.get("/wardrobe/categories", headers=_auth(uid))
+    assert [c["id"] for c in lr.json()] == [cid]
+
+    # Rename (гейт: cap без правки — билет в один конец) + 409 на дубль.
+    rr = await api.patch(
+        f"/wardrobe/categories/{cid}", headers=_auth(uid), json={"name": "Пляж"}
+    )
+    assert rr.status_code == 200 and rr.json()["name"] == "Пляж"
+    await api.post("/wardrobe/categories", headers=_auth(uid), json={"name": "Спорт"})
+    dr = await api.patch(
+        f"/wardrobe/categories/{cid}", headers=_auth(uid), json={"name": "спорт"}
+    )
+    assert dr.status_code == 409
+
+    # Вещь на полку и обратно в бакет.
+    ir = await api.post(
+        "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+    )
+    wid = ir.json()["id"]
+    pr = await api.patch(
+        f"/wardrobe/items/{wid}/custom-category",
+        headers=_auth(uid),
+        json={"custom_category_id": cid},
+    )
+    assert pr.status_code == 200 and pr.json()["custom_category_id"] == cid
+    gr = await api.patch(
+        f"/wardrobe/items/{wid}/group", headers=_auth(uid), json={"group_key": "TOPS"}
+    )
+    assert gr.json()["custom_category_id"] is None  # бакет снимает с полки
+
+    # Мусорный group_key теперь отбивается (гейт BA).
+    bg = await api.patch(
+        f"/wardrobe/items/{wid}/group", headers=_auth(uid), json={"group_key": "HACK"}
+    )
+    assert bg.status_code == 422
+
+    # Чужая/несуществующая полка → 404; чужой юзер не видит мои полки.
+    fr = await api.patch(
+        f"/wardrobe/items/{wid}/custom-category",
+        headers=_auth(uid),
+        json={"custom_category_id": 999999},
+    )
+    assert fr.status_code == 404
+    other = await _user(sm, "+79995550045")
+    ol = await api.get("/wardrobe/categories", headers=_auth(other))
+    assert ol.json() == []
+
+    # Добавление вещи сразу с полкой (форма).
+    ar = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("y.jpg", _jpeg(), "image/jpeg")},
+        data={"custom_category_id": str(cid)},
+    )
+    assert ar.status_code == 201 and ar.json()["custom_category_id"] == cid
+
+    # Мусорный/переросший group_key отбивается и на СОЗДАНИИ (ревью: раньше персистился, а >32
+    # символов ронял 500 после заливки фото — сирота в S3).
+    for bad in ("HACKED_GROUP", "X" * 40):
+        br = await api.post(
+            "/wardrobe/items",
+            headers=_auth(uid),
+            files={"photo": ("z.jpg", _jpeg(), "image/jpeg")},
+            data={"group_key": bad},
+        )
+        assert br.status_code == 422
+
+    # Нормализация: вычищенный junk-символ между словами не оставляет двойной пробел —
+    # визуально неотличимые имена дедуплицируются (ревью).
+    n1 = await api.post(
+        "/wardrobe/categories", headers=_auth(uid), json={"name": "Сумки ✨ лето"}
+    )
+    n2 = await api.post(
+        "/wardrobe/categories", headers=_auth(uid), json={"name": "Сумки лето"}
+    )
+    assert n1.json()["name"] == "Сумки лето" and n2.json()["id"] == n1.json()["id"]
+
+
+async def test_drawer_prefs_and_delete_d95(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79995550047")
+
+    # Порядок: мусор фильтруется, дубли схлопываются, валидное сохраняется и читается обратно.
+    pr = await api.put(
+        "/wardrobe/drawer-order",
+        headers=_auth(uid),
+        json={"order": ["BOTTOMS", "TOPS", "BOTTOMS", "HACK", "c12", "x" * 40]},
+    )
+    assert pr.status_code == 200 and pr.json()["order"] == ["BOTTOMS", "TOPS", "c12"]
+    gr = await api.get("/wardrobe/drawer-order", headers=_auth(uid))
+    assert gr.json()["order"] == ["BOTTOMS", "TOPS", "c12"]
+
+    # D-99 «Цвет шкафа»: словарь целиком, мусорные ключи и кривые расцветки отсеиваются,
+    # валидное читается обратно. Строка настроек уже есть (порядок сохранён выше).
+    cr_colors = await api.put(
+        "/wardrobe/drawer-colors",
+        headers=_auth(uid),
+        json={
+            "colors": {
+                "TOPS": "mauve",
+                "c12": "sage",
+                "HACK": "mauve",  # не ящик
+                "BOTTOMS": "Ярко-Розовый!",  # не формат расцветки
+            }
+        },
+    )
+    assert cr_colors.status_code == 200
+    assert cr_colors.json()["colors"] == {"TOPS": "mauve", "c12": "sage"}
+    gc = await api.get("/wardrobe/drawer-colors", headers=_auth(uid))
+    assert gc.json()["colors"] == {"TOPS": "mauve", "c12": "sage"}
+    # Порядок ящиков расцветками не затронут — это одна строка настроек, но независимые поля.
+    assert (await api.get("/wardrobe/drawer-order", headers=_auth(uid))).json()["order"] == [
+        "BOTTOMS",
+        "TOPS",
+        "c12",
+    ]
+
+    # Удаление полки удаляет и ВСЕ её вещи (owner: пере-решение поверх SET NULL); вещи вне полки
+    # остаются нетронутыми.
+    cr = await api.post("/wardrobe/categories", headers=_auth(uid), json={"name": "Пляж"})
+    cid = cr.json()["id"]
+    ir = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"custom_category_id": str(cid), "group_key": "TOPS"},
+    )
+    assert ir.json()["custom_category_id"] == cid
+    keep = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("k.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+    dr = await api.delete(f"/wardrobe/categories/{cid}", headers=_auth(uid))
+    assert dr.status_code == 204
+    lr = await api.get("/wardrobe/items", headers=_auth(uid))
+    assert [w["id"] for w in lr.json()] == [keep.json()["id"]]
+    assert (await api.get("/wardrobe/categories", headers=_auth(uid))).json() == []
+
+    # Чужую полку не удалить.
+    other = await _user(sm, "+79995550048")
+    oc = await api.post("/wardrobe/categories", headers=_auth(other), json={"name": "Своя"})
+    fr = await api.delete(f"/wardrobe/categories/{oc.json()['id']}", headers=_auth(uid))
+    assert fr.status_code == 404
+
+
+async def test_items_order_d95(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79995550049")
+    ids = []
+    for n in range(3):
+        r = await api.post(
+            "/wardrobe/items",
+            headers=_auth(uid),
+            files={"photo": (f"{n}.jpg", _jpeg(), "image/jpeg")},
+        )
+        ids.append(r.json()["id"])
+    a, b, c = ids
+    # Дефолт: новизна (id desc).
+    lr = await api.get("/wardrobe/items", headers=_auth(uid))
+    assert [w["id"] for w in lr.json()] == [c, b, a]
+    # Ручной порядок двух вещей: непереставленная (b) — первой по новизне, затем ручной порядок.
+    pr = await api.put(
+        "/wardrobe/items-order", headers=_auth(uid), json={"ids": [a, c, 999999]}
+    )
+    assert pr.status_code == 204  # чужие/битые id тихо игнорируются
+    lr2 = await api.get("/wardrobe/items", headers=_auth(uid))
+    assert [w["id"] for w in lr2.json()] == [b, a, c]
+
+
+async def test_custom_category_cap(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79995550046")
+    for i in range(8):
+        r = await api.post(
+            "/wardrobe/categories", headers=_auth(uid), json={"name": f"Полка {i}"}
+        )
+        assert r.status_code == 200
+    over = await api.post("/wardrobe/categories", headers=_auth(uid), json={"name": "Лишняя"})
+    assert over.status_code == 422
+
+
 async def test_delete_item(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
 ) -> None:
@@ -338,3 +566,31 @@ async def test_given_away_false_for_own(
 
     lr = await api.get("/wardrobe/items", headers=_auth(uid))
     assert lr.json()[0]["given_away"] is False
+
+
+async def test_drawer_colors_without_saved_order(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """D-99: юзер перекрасил ящик, ни разу не переставляя их — строки настроек ещё нет.
+    Заводим её с пустым порядком (клиент читает пустой как «раскладка по умолчанию»)."""
+    uid = await _user(sm, "+79995550052")
+    r = await api.put(
+        "/wardrobe/drawer-colors", headers=_auth(uid), json={"colors": {"FOOTWEAR": "clay"}}
+    )
+    assert r.status_code == 200 and r.json()["colors"] == {"FOOTWEAR": "clay"}
+    assert (await api.get("/wardrobe/drawer-order", headers=_auth(uid))).json()["order"] == []
+    # Повторный PUT заменяет словарь целиком (whole-map контракт, как у порядка).
+    r2 = await api.put(
+        "/wardrobe/drawer-colors", headers=_auth(uid), json={"colors": {"TOPS": "sage"}}
+    )
+    assert r2.json()["colors"] == {"TOPS": "sage"}
+
+
+async def test_drawer_colors_isolated_per_user(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Анти-IDOR: расцветки — строго свои (строка настроек ключуется user_id)."""
+    a = await _user(sm, "+79995550053")
+    b = await _user(sm, "+79995550054")
+    await api.put("/wardrobe/drawer-colors", headers=_auth(a), json={"colors": {"TOPS": "sage"}})
+    assert (await api.get("/wardrobe/drawer-colors", headers=_auth(b))).json()["colors"] == {}

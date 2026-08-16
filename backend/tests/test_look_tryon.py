@@ -128,6 +128,19 @@ def test_plan_footwear_only_is_empty() -> None:
     assert look_tryon.build_plan([(LookSlot.FOOTWEAR, shoe)]) == []
 
 
+def test_plan_dress_goes_over_top_and_bottom() -> None:
+    """D-98: платье уживается с верхом/низом, и в цепочке идёт ПОСЛЕ них — `model_image` шага N
+    это output шага N-1, поэтому платье, надетое раньше верха, оказалось бы под ним."""
+    top = _wi(1, "k-top")
+    bottom = _wi(1, "k-bottom")
+    dress = _wi(1, "k-dress")
+    plan = look_tryon.build_plan(
+        [(LookSlot.DRESS, dress), (LookSlot.TOP, top), (LookSlot.BOTTOM, bottom)]
+    )
+    assert [p.slot for p in plan] == [LookSlot.BOTTOM, LookSlot.TOP, LookSlot.DRESS]
+    assert [p.garment_key for p in plan] == ["k-bottom", "k-top", "k-dress"]
+
+
 def test_plan_dress_solo_and_cutout_preference() -> None:
     dress = _wi(1, "k-orig", cutout="k-cutout")
     plan = look_tryon.build_plan([(LookSlot.DRESS, dress)])

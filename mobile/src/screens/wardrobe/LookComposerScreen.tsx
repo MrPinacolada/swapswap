@@ -4,15 +4,15 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { Easing, FadeIn, ReduceMotion } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import {
   createLook,
   deleteLook,
+  getDrawerOrder,
   getLook,
   getWardrobe,
+  getWardrobeCategories,
   removeLookItem,
   renameLook,
   setLookItem,
@@ -27,63 +27,77 @@ import { Button } from '../../components/ui/Button';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
-import { Segmented } from '../../components/wardrobe/Segmented';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
 import { haptics } from '../../lib/haptics';
 import { track } from '../../lib/telemetry';
-import { bucketOf, type WardrobeBucket } from '../../lib/wardrobe';
+import {
+  BUCKET_LABEL,
+  bucketOf,
+  derivedSlot,
+  WARDROBE_PICKER_BUCKETS,
+  WEARABLE_SLOTS,
+} from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
-import { color, easeOut, font, radius, shadow, space } from '../../theme';
-import type { Look, LookItem, LookSlot, WardrobeItem } from '../../types/wardrobe';
+import { color, font, radius, shadow, space } from '../../theme';
+import type {
+  Look,
+  LookItem,
+  LookSlot,
+  WardrobeCustomCategory,
+  WardrobeItem,
+} from '../../types/wardrobe';
 
-const EASING_FN = Easing.bezierFn(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
+/** D-96: рулетки композера = шкафы комода юзера (вместо хардкода Верх/Низ|Платье/Обувь +
+ * аксессуар-чипов). Слот вещи выводится из group_key (`derivedSlot`), конфликт одиночных слотов
+ * (два верха из разных шкафов; платье ⟂ верх/низ) решается НЕДЕСТРУКТИВНО: побеждает более свежий
+ * выбор, проигравшая рулетка приглушается с подписью и возвращается в образ, как только победитель
+ * снят. Шкафы без надеваемых вещей («Другое», полки-аксессуарницы) — мультиселект-чипы, как
+ * раньше. Гейты PM+UX 2026-08-16: approve на этой ревизии (см. DECISIONS D-96). */
 
-type BodyMode = 'separate' | 'dress';
-
-/** Локальная композиция — что стоит в слотах ДО сохранения. Сервер трогает только «Сохранить»
- * (owner 2026-07-23: автосейв выпилен, выбор = позиция рулетки). */
-interface Composition {
-  top: WardrobeItem | null;
-  bottom: WardrobeItem | null;
-  dress: WardrobeItem | null;
-  footwear: WardrobeItem | null;
-  accessories: WardrobeItem[];
-}
-
-const EMPTY_COMP: Composition = {
-  top: null,
-  bottom: null,
-  dress: null,
-  footwear: null,
-  accessories: [],
+const SLOT_NOM: Record<string, string> = {
+  TOP: 'Верх',
+  BOTTOM: 'Низ',
+  DRESS: 'Платье',
+  OUTERWEAR: 'Верхний слой',
+  FOOTWEAR: 'Обувь',
 };
 
-function compFromLook(items: LookItem[]): Composition {
-  const one = (s: LookSlot) => items.find((li) => li.slot === s)?.item ?? null;
-  return {
-    top: one('TOP') ?? one('OUTERWEAR'),
-    bottom: one('BOTTOM'),
-    dress: one('DRESS'),
-    footwear: one('FOOTWEAR'),
-    accessories: items
-      .filter((li) => li.slot === 'ACCESSORY' || li.slot === 'BAG')
-      .map((li) => li.item),
-  };
+/** Шкаф вещи = полка ?? бакет — та же «видимая категория», что и в комоде (D-94). */
+function drawerKeyOf(it: WardrobeItem): string {
+  return it.custom_category_id != null ? `c${it.custom_category_id}` : bucketOf(it);
 }
 
-/** Effective slot map for save/stage: the hidden side of the mode toggle counts as empty. */
-function effectiveSlots(c: Composition, mode: BodyMode): Map<number, { slot: LookSlot; item: WardrobeItem }> {
-  const m = new Map<number, { slot: LookSlot; item: WardrobeItem }>();
-  if (mode === 'dress') {
-    if (c.dress) m.set(c.dress.id, { slot: 'DRESS', item: c.dress });
-  } else {
-    if (c.top) m.set(c.top.id, { slot: 'TOP', item: c.top });
-    if (c.bottom) m.set(c.bottom.id, { slot: 'BOTTOM', item: c.bottom });
+/** Шкафы, которые рендерятся чипами-мультиселектом (ни одной надеваемой вещи): «Другое» всегда
+ * (его содержимое — SWIMWEAR/бельё/детское/нераспознанное → ACCESSORY) и полки без body-вещей. */
+function chipDrawerKeys(wardrobe: WardrobeItem[], customs: WardrobeCustomCategory[]): Set<string> {
+  const wearableShelves = new Set<number>();
+  for (const it of wardrobe) {
+    if (it.custom_category_id != null && WEARABLE_SLOTS.has(derivedSlot(it.group_key)))
+      wearableShelves.add(it.custom_category_id);
   }
-  if (c.footwear) m.set(c.footwear.id, { slot: 'FOOTWEAR', item: c.footwear });
-  for (const a of c.accessories) if (!m.has(a.id)) m.set(a.id, { slot: 'ACCESSORY', item: a });
-  return m;
+  const keys = new Set<string>(['OTHER']);
+  for (const c of customs) if (!wearableShelves.has(c.id)) keys.add(`c${c.id}`);
+  return keys;
 }
+
+interface DrawerSection {
+  key: string; // 'TOPS' | ... | 'OTHER' | 'c<id>'
+  label: string;
+  items: WardrobeItem[];
+}
+
+/** Зеркало серверного `look_tryon._CHAIN_ORDER` — порядок шагов примерки «от тела наружу».
+ * ДЕРЖАТЬ В СИНХРОНЕ с бэком: превью шагов в шторке примерки строится здесь, а исполняет их
+ * воркер по своему списку; разъезд = юзеру показали не тот порядок (BA-гейт D-98).
+ * D-98: DRESS ПОСЛЕ TOP — платье надевается поверх верха/низа. */
+const CHAIN_ORDER: LookSlot[] = ['BOTTOM', 'TOP', 'DRESS', 'OUTERWEAR', 'FOOTWEAR'];
+
+/** Зеркало серверного `wardrobe_tryon_chain_max_garments` (config.py) — сервер авторитетен
+ * (422 look_tryon_too_many), клиент лишь предупреждает заранее, чтобы тап по «Примерить» не
+ * упирался в отказ. */
+const TRYON_CHAIN_MAX = 3;
 
 export function LookComposerScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -94,7 +108,22 @@ export function LookComposerScreen() {
   const lookIdRef = useRef<number | null>(routeLookId ?? null);
   const createPromise = useRef<Promise<Look> | null>(null);
 
-  const [comp, setComp] = useState<Composition | null>(routeLookId == null ? EMPTY_COMP : null);
+  // Выбор: одна вещь на рулеточный шкаф + порядок свежести (конфликт-резолв) + мультиселект
+  // аксессуаров из чип-шкафов + carryover (вещи легаси-лука, не поместившиеся в single-select
+  // рулетку). Carryover живёт в луке, пока не проиграет конфликт свежему выбору юзера — тогда
+  // сейв честно убирает его из образа (вещь остаётся в гардеробе); молча он не исчезает никогда.
+  const [picks, setPicks] = useState<Map<string, WardrobeItem> | null>(
+    routeLookId == null ? new Map() : null,
+  );
+  const [pickOrder, setPickOrder] = useState<string[]>([]);
+  const [accSel, setAccSel] = useState<WardrobeItem[]>([]);
+  const [carryover, setCarryover] = useState<WardrobeItem[]>([]);
+  // Слоты вещей ЗАГРУЖЕННОГО лука — авторитет для резолва и сейва (ревью D-96): group_key вещи
+  // мог смениться после сохранения лука (перекладка в комоде) — если резолвить восстановленное
+  // по derivedSlot, легальный серверный лук даёт мнимый конфликт, экран становится dirty при
+  // открытии, а сейв удаляет нетронутую вещь. Серверный слот дрейфа не имеет.
+  const [restoredSlots, setRestoredSlots] = useState<Map<number, LookSlot>>(new Map());
+
   // Server truth for diffing on save (id → slot) + last saved title. State (не ref) — dirty-флаг
   // читает его в рендере.
   const [serverState, setServerState] = useState<{ slots: Map<number, LookSlot>; title: string }>({
@@ -102,6 +131,8 @@ export function LookComposerScreen() {
     title: '',
   });
   const [wardrobe, setWardrobe] = useState<WardrobeItem[] | null>(null);
+  const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
+  const [drawerOrder, setDrawerOrder] = useState<string[]>([]);
   // §4.1: персистентный результат прошлой примерки из LookRead — шторка откроется сразу с ним,
   // когда её сессионный кэш пуст (например, после рестарта приложения).
   const [serverTryOn, setServerTryOn] = useState<{
@@ -109,7 +140,6 @@ export function LookComposerScreen() {
     failedSlot: LookSlot | null;
   } | null>(null);
   const [title, setTitle] = useState('');
-  const [mode, setMode] = useState<BodyMode>('separate');
   const [saving, setSaving] = useState(false);
   const [stampVisible, setStampVisible] = useState(false);
   const stampShown = useRef(false);
@@ -122,10 +152,12 @@ export function LookComposerScreen() {
   useEffect(() => {
     let alive = true;
     const pLook = routeLookId != null ? getLook(routeLookId) : Promise.resolve(null);
-    void Promise.all([getWardrobe(), pLook])
-      .then(([w, l]) => {
+    void Promise.all([getWardrobe(), getWardrobeCategories(), getDrawerOrder(), pLook])
+      .then(([w, cats, ord, l]) => {
         if (!alive) return;
         setWardrobe(w);
+        setCustoms(cats);
+        setDrawerOrder(ord.order);
         if (l != null) {
           setServerState({
             slots: new Map(l.items.map((li) => [li.item.id, li.slot])),
@@ -133,9 +165,27 @@ export function LookComposerScreen() {
           });
           if (l.tryon_result_url != null)
             setServerTryOn({ url: l.tryon_result_url, failedSlot: l.tryon_failed_slot });
-          setComp(compFromLook(l.items));
+          // Восстановление выбора по шкафам: чип-шкаф → мультиселект; рулетка → первая вещь шкафа
+          // становится позицией, остальные — carryover (легаси-луки со стопкой аксессуаров).
+          const chipKeys = chipDrawerKeys(w, cats);
+          const p = new Map<string, WardrobeItem>();
+          const order: string[] = [];
+          const acc: WardrobeItem[] = [];
+          const co: WardrobeItem[] = [];
+          for (const li of l.items) {
+            const key = drawerKeyOf(li.item);
+            if (chipKeys.has(key)) acc.push(li.item);
+            else if (!p.has(key)) {
+              p.set(key, li.item);
+              order.push(key);
+            } else co.push(li.item);
+          }
+          setPicks(p);
+          setPickOrder(order);
+          setAccSel(acc);
+          setCarryover(co);
+          setRestoredSlots(new Map(l.items.map((li) => [li.item.id, li.slot])));
           setTitle(l.title ?? '');
-          if (l.items.some((li) => li.slot === 'DRESS')) setMode('dress');
           if (l.items.some((li) => ['DRESS', 'TOP', 'BOTTOM'].includes(li.slot)))
             stampShown.current = true;
         }
@@ -148,47 +198,159 @@ export function LookComposerScreen() {
     };
   }, [routeLookId, loadAttempt]);
 
-  const itemsByBucket = useMemo(() => {
-    const map: Record<WardrobeBucket, WardrobeItem[]> = {
-      TOPS: [],
-      BOTTOMS: [],
-      DRESSES: [],
-      FOOTWEAR: [],
-      OTHER: [],
-    };
-    for (const it of wardrobe ?? []) map[bucketOf(it)].push(it);
-    return map;
-  }, [wardrobe]);
+  // D-96: секции экрана из шкафов. Порядок — UX-гейт п.3: 4 базовых рулетки фиксированно
+  // анатомически (они же — каркас образа, пустые видимы с «+ Добавить»), полки с надеваемыми
+  // вещами хвостом в юзерском порядке комода (пустые скрыты), чип-шкафы в самом низу.
+  const sections = useMemo<{ reels: DrawerSection[]; chips: DrawerSection[] } | null>(() => {
+    if (wardrobe == null) return null;
+    const chipKeys = chipDrawerKeys(wardrobe, customs);
+    const byKey = new Map<string, WardrobeItem[]>();
+    for (const it of wardrobe) {
+      const k = drawerKeyOf(it);
+      const arr = byKey.get(k);
+      if (arr) arr.push(it);
+      else byKey.set(k, [it]);
+    }
+    const reels: DrawerSection[] = WARDROBE_PICKER_BUCKETS.map((b) => ({
+      key: b,
+      label: BUCKET_LABEL[b],
+      items: byKey.get(b) ?? [],
+    }));
+    const chips: DrawerSection[] = [];
+    const rank = new Map(drawerOrder.map((k, i) => [k, i] as const));
+    const shelves = customs
+      .map((c) => ({ key: `c${c.id}`, label: c.name, items: byKey.get(`c${c.id}`) ?? [] }))
+      .filter((s) => s.items.length > 0)
+      .sort(
+        (a, b) =>
+          (rank.get(a.key) ?? Number.MAX_SAFE_INTEGER) -
+          (rank.get(b.key) ?? Number.MAX_SAFE_INTEGER),
+      );
+    for (const s of shelves) (chipKeys.has(s.key) ? chips : reels).push(s);
+    const other = byKey.get('OTHER') ?? [];
+    if (other.length > 0) chips.push({ key: 'OTHER', label: BUCKET_LABEL.OTHER, items: other });
+    return { reels, chips };
+  }, [wardrobe, customs, drawerOrder]);
+
+  // Слот вещи в композиции: серверный (для вещей загруженного лука — без дрейфа group_key),
+  // иначе производный из group_key.
+  const slotOf = useCallback(
+    (it: WardrobeItem): LookSlot => {
+      const stored = restoredSlots.get(it.id);
+      const derived = derivedSlot(it.group_key);
+      // D-98: старый композер схлопывал верхнюю одежду в слот «Верх» (отдельного слоя у него не
+      // было — `one('TOP') ?? one('OUTERWEAR')`). Теперь верх и верхняя одежда уживаются, поэтому
+      // легаси-пальто чиним на месте: иначе оно навсегда занимает слот свитера, а в цепочке
+      // примерки едет шагом «верх» — то есть ПОД платьем вместо «поверх всего».
+      if (stored === 'TOP' && derived === 'OUTERWEAR') return 'OUTERWEAR';
+      return stored ?? derived;
+    },
+    [restoredSlots],
+  );
+
+  // Конфликт-резолв недеструктивно: идём от самого свежего выбора к самому старому; одиночный
+  // слот занимает первый претендент, платье ⟂ верх/низ; проигравший ПИК остаётся в своей рулетке
+  // как «suppressed» (приглушение + подпись) и вернётся сам, когда победитель снят. Carryover
+  // (легаси-вещи, не поместившиеся в single-select рулетку) участвует САМЫМИ СТАРЫМИ записями
+  // (ревью D-96: иначе он обходил резолв — сейв ловил серверный 422 или молчаливый eviction);
+  // проигравший carryover просто выпадает из состава (сейв честно удалит его из лука — это
+  // материализация видимого образа, вещь остаётся в гардеробе). ACCESSORY/BAG — открытый слой.
+  const resolved = useMemo(() => {
+    const winners = new Map<number, { slot: LookSlot; item: WardrobeItem }>();
+    const suppressed = new Map<string, LookSlot>(); // drawerKey → слот-победитель, закрывший вход
+    if (picks == null) return { winners, suppressed };
+    const entries: { key: string | null; item: WardrobeItem }[] = [
+      ...carryover.map((item) => ({ key: null, item })),
+      ...pickOrder.flatMap((key) => {
+        const item = picks.get(key);
+        return item != null ? [{ key, item }] : [];
+      }),
+    ];
+    const claimed = new Set<LookSlot>();
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e == null) continue;
+      const slot = slotOf(e.item);
+      if (slot === 'ACCESSORY' || slot === 'BAG') {
+        winners.set(e.item.id, { slot, item: e.item });
+        continue;
+      }
+      // D-98 (owner 2026-08-16): платье больше НЕ исключает верх/низ — слоистые образы легальны
+      // (платье поверх водолазки, поверх юбки/джинсов, с пальто). Остался единственный конфликт:
+      // две вещи на один одиночный слот (два верха из разных шкафов).
+      const blockedBy: LookSlot | null = claimed.has(slot) ? slot : null;
+      if (blockedBy != null) {
+        if (e.key != null) suppressed.set(e.key, blockedBy);
+        continue;
+      }
+      claimed.add(slot);
+      winners.set(e.item.id, { slot, item: e.item });
+    }
+    return { winners, suppressed };
+  }, [picks, pickOrder, carryover, slotOf]);
+
+  // Итоговый состав образа: победители резолва + аксессуары-чипы. Чип-выбор всегда едет открытым
+  // слотом (ACCESSORY; легаси-BAG не перекладываем) — даже если у вещи в луке дрейфом остался
+  // надеваемый слот: чип-шкаф = аксессуарный слой, надеваемое мимо резолва не протаскиваем.
+  const desired = useMemo(() => {
+    const m = new Map<number, { slot: LookSlot; item: WardrobeItem }>(resolved.winners);
+    for (const it of accSel) {
+      if (m.has(it.id)) continue;
+      const r = restoredSlots.get(it.id);
+      m.set(it.id, { slot: r === 'BAG' ? 'BAG' : 'ACCESSORY', item: it });
+    }
+    return m;
+  }, [resolved, accSel, restoredSlots]);
+
+  // Toast конфликта — один раз в момент ВОЗНИКНОВЕНИЯ, с дебаунсом после устаканивания рулетки
+  // (PM/UX-гейт: не спамить на каждый tick скролла при TICK_THROTTLE_MS=60).
+  const toastedSuppressed = useRef<Map<string, LookSlot>>(new Map());
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const fresh = [...resolved.suppressed.entries()].filter(
+        ([k, by]) => toastedSuppressed.current.get(k) !== by,
+      );
+      toastedSuppressed.current = new Map(resolved.suppressed);
+      const first = fresh[0];
+      if (first == null || picks == null) return;
+      const by = first[1];
+      // D-98: конфликт остался ровно один — две вещи на одиночный слот (например, два верха из
+      // разных шкафов). Поэтому и текст один: называем слот и говорим, что осталось.
+      showToast(`${SLOT_NOM[by] ?? by} может быть только один — оставили последний выбор`);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [resolved, picks, slotOf, showToast]);
 
   // Stage renders the LIVE local composition — spins with the reels.
-  const stageItems: LookItem[] = useMemo(() => {
-    if (comp == null) return [];
-    return [...effectiveSlots(comp, mode).values()].map(({ slot, item }) => ({ slot, item }));
-  }, [comp, mode]);
+  const stageItems: LookItem[] = useMemo(
+    () => [...desired.values()].map(({ slot, item }) => ({ slot, item })),
+    [desired],
+  );
 
-  const wearable =
-    comp != null &&
-    (mode === 'dress' ? comp.dress != null : comp.top != null && comp.bottom != null);
+  const outfitOn = useMemo(() => {
+    const s = new Set([...desired.values()].map((d) => d.slot));
+    return s.has('DRESS') || (s.has('TOP') && s.has('BOTTOM'));
+  }, [desired]);
   useEffect(() => {
-    if (wearable && !stampShown.current) {
+    if (outfitOn && !stampShown.current) {
       stampShown.current = true;
       setStampVisible(true);
       haptics.arrive();
     }
-  }, [wearable]);
+  }, [outfitOn]);
 
+  // Сравнение слотов СТРОГОЕ: вещи загруженного лука несут свой серверный слот через slotOf
+  // (легаси OUTERWEAR-как-TOP и BAG не «переезжают» и не делают экран dirty), а мягкие
+  // эквивалентности в diff'е давали серверный eviction мимо клиента (ревью D-96: set нового TOP
+  // молча выбивал легаси-вещь, пропущенную по эквивалентности).
   const dirty = useMemo(() => {
-    if (comp == null) return false;
-    const desired = effectiveSlots(comp, mode);
+    if (picks == null) return false;
     if (desired.size !== serverState.slots.size) return true;
     for (const [id, { slot }] of desired) {
-      const cur = serverState.slots.get(id);
-      // OUTERWEAR в слоте «Верх» не считаем расхождением — суперсет-модель альфы.
-      if (cur == null || (cur !== slot && !(slot === 'TOP' && cur === 'OUTERWEAR') &&
-        !(slot === 'ACCESSORY' && cur === 'BAG'))) return true;
+      if (serverState.slots.get(id) !== slot) return true;
     }
     return title.trim() !== serverState.title;
-  }, [comp, mode, title, serverState]);
+  }, [picks, desired, title, serverState]);
 
   const ensureLookId = useCallback(async (): Promise<number> => {
     if (lookIdRef.current != null) return lookIdRef.current;
@@ -207,58 +369,61 @@ export function LookComposerScreen() {
   /** The explicit save: diff local composition vs server, removes first (frees DRESS⟂TOP/BOTTOM),
    * then sets, then the title. Partial failure keeps the reconciled server state so retry only
    * re-applies the rest. `stay` — тихий сейв без ухода с экрана (путь «Примерить»: бэк строит
-   * план по СЕРВЕРНОМУ луку, поэтому перед примеркой несохранённое обязано доехать). */
-  const save = useCallback(async (opts?: { stay?: boolean }): Promise<boolean> => {
-    if (comp == null || saving) return false;
-    setSaving(true);
-    // Локальные копии на время батча: каждый ответ сервера реконсилирует их, а в state они
-    // уезжают одним куском в конце (и при частичном фейле — чтобы retry доприменял остаток).
-    let slots = new Map(serverState.slots);
-    let sTitle = serverState.title;
-    try {
-      const id = await ensureLookId();
-      const desired = effectiveSlots(comp, mode);
-      // removes: на сервере есть, в композиции нет
-      for (const itemId of [...slots.keys()]) {
-        if (!desired.has(itemId)) {
-          const updated = await removeLookItem(id, itemId);
-          slots = new Map(updated.items.map((li) => [li.item.id, li.slot]));
+   * план по СЕРВЕРНОМУ луку, поэтому перед примеркой несохранённое обязано доехать). Suppressed-
+   * выборы НЕ уезжают на сервер — только победители, 422 look_dress_conflict недостижим. */
+  const save = useCallback(
+    async (opts?: { stay?: boolean }): Promise<boolean> => {
+      if (picks == null || saving) return false;
+      setSaving(true);
+      // Локальные копии на время батча: каждый ответ сервера реконсилирует их, а в state они
+      // уезжают одним куском в конце (и при частичном фейле — чтобы retry доприменял остаток).
+      let slots = new Map(serverState.slots);
+      let sTitle = serverState.title;
+      try {
+        const id = await ensureLookId();
+        // removes: на сервере есть, в композиции нет
+        for (const itemId of [...slots.keys()]) {
+          if (!desired.has(itemId)) {
+            const updated = await removeLookItem(id, itemId);
+            slots = new Map(updated.items.map((li) => [li.item.id, li.slot]));
+          }
         }
-      }
-      // sets: новое или сменившее слот (суперсет-эквивалентности пропускаем)
-      for (const [itemId, { slot }] of desired) {
-        const cur = slots.get(itemId);
-        const equivalent =
-          cur === slot ||
-          (slot === 'TOP' && cur === 'OUTERWEAR') ||
-          (slot === 'ACCESSORY' && cur === 'BAG');
-        if (!equivalent) {
-          const updated = await setLookItem(id, itemId, slot);
-          slots = new Map(updated.items.map((li) => [li.item.id, li.slot]));
+        // sets: новое или сменившее слот (строго — слоты загруженного лука не дрейфуют, slotOf)
+        for (const [itemId, { slot }] of desired) {
+          if (slots.get(itemId) !== slot) {
+            const updated = await setLookItem(id, itemId, slot);
+            slots = new Map(updated.items.map((li) => [li.item.id, li.slot]));
+          }
         }
+        const t = title.trim();
+        if (t !== sTitle) {
+          await renameLook(id, t || null);
+          sTitle = t;
+        }
+        setServerState({ slots, title: sTitle });
+        // Carryover-вещь, удалённую этим сейвом (проиграла конфликт), больше не держим локально —
+        // иначе снятие победителя «воскресит» её в составе (верификация D-96).
+        setCarryover((prev) => prev.filter((it) => slots.has(it.id)));
+        haptics.commit();
+        showToast('Образ сохранён');
+        if (!opts?.stay) {
+          allowLeave.current = true; // сейв разрешает выход мимо beforeRemove-гарда
+          nav.goBack();
+        }
+        return true;
+      } catch (e) {
+        setServerState({ slots, title: sTitle }); // частичный прогресс — не терять
+        haptics.oops();
+        showToast(
+          e instanceof ApiClientError ? e.message : 'Не получилось сохранить. Попробуй ещё раз.',
+        );
+        return false;
+      } finally {
+        setSaving(false);
       }
-      const t = title.trim();
-      if (t !== sTitle) {
-        await renameLook(id, t || null);
-        sTitle = t;
-      }
-      setServerState({ slots, title: sTitle });
-      haptics.commit();
-      showToast('Образ сохранён');
-      if (!opts?.stay) {
-        allowLeave.current = true; // сейв разрешает выход мимо beforeRemove-гарда
-        nav.goBack();
-      }
-      return true;
-    } catch (e) {
-      setServerState({ slots, title: sTitle }); // частичный прогресс — не терять
-      haptics.oops();
-      showToast(e instanceof ApiClientError ? e.message : 'Не получилось сохранить. Попробуй ещё раз.');
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }, [comp, saving, mode, title, serverState, ensureLookId, showToast, nav]);
+    },
+    [picks, saving, desired, title, serverState, ensureLookId, showToast, nav],
+  );
 
   // Зеркала для listener'ов/колбэков (мутация — строго ДО хуков, которые их читают:
   // react-hooks/immutability). dirty читают beforeRemove-гард и openTryOn.
@@ -267,20 +432,14 @@ export function LookComposerScreen() {
     dirtyRef.current = dirty;
   }, [dirty]);
 
-  // §4.1: надеваемые слоты текущей композиции в порядке цепочки (низ → верх/платье → обувь).
-  // Это и превью шагов в шторке примерки, и условие показа пилюли «Примерить» (план непуст).
+  // §4.1: надеваемые слоты итогового состава в порядке цепочки (от тела наружу). Это и превью
+  // шагов в шторке примерки, и условие показа пилюли «Примерить» (план непуст).
   const previewSlots = useMemo<LookSlot[]>(() => {
-    if (comp == null) return [];
-    const s: LookSlot[] = [];
-    if (mode === 'dress') {
-      if (comp.dress) s.push('DRESS');
-    } else {
-      if (comp.bottom) s.push('BOTTOM');
-      if (comp.top) s.push('TOP');
-    }
-    if (s.length > 0 && comp.footwear) s.push('FOOTWEAR'); // обувь без одежды — нечего надевать
+    const present = new Set([...desired.values()].map((d) => d.slot));
+    const s = CHAIN_ORDER.filter((c) => present.has(c));
+    if (s.length === 1 && s[0] === 'FOOTWEAR') return []; // обувь без одежды — нечего надевать
     return s;
-  }, [comp, mode]);
+  }, [desired]);
 
   const tryOnRef = useRef<LookTryOnHandle>(null);
   const openTryOn = useCallback(async () => {
@@ -318,18 +477,22 @@ export function LookComposerScreen() {
         // попытка при полном успехе всё равно спишется. Предупреждаем честно.
         e.preventDefault();
         const busyAction = e.data.action;
-        Alert.alert('Примерка ещё идёт', 'Если уйти, результат пропадёт — а попытка может потратиться.', [
-          { text: 'Остаться', style: 'cancel' },
-          {
-            text: 'Уйти',
-            style: 'destructive',
-            onPress: () => {
-              cleanupCorpse();
-              allowLeave.current = true;
-              nav.dispatch(busyAction);
+        Alert.alert(
+          'Примерка ещё идёт',
+          'Если уйти, результат пропадёт — а попытка может потратиться.',
+          [
+            { text: 'Остаться', style: 'cancel' },
+            {
+              text: 'Уйти',
+              style: 'destructive',
+              onPress: () => {
+                cleanupCorpse();
+                allowLeave.current = true;
+                nav.dispatch(busyAction);
+              },
             },
-          },
-        ]);
+          ],
+        );
         return;
       }
       if (!dirtyRef.current) {
@@ -385,24 +548,58 @@ export function LookComposerScreen() {
   const onAddedFromSheet = useCallback((wi: WardrobeItem) => {
     setWardrobe((prev) => [wi, ...(prev ?? []).filter((i) => i.id !== wi.id)]);
   }, []);
+  // Батч из композера: заглушек здесь нет (рулеткам нечего показать до создания вещи) — вещи
+  // просто докладываются в пул по мере готовности, тем же обработчиком, что одиночное добавление.
+  const onBatchStartNoop = useCallback(() => undefined, []);
+  const onBatchProgressFromSheet = useCallback((_key: string, wi: WardrobeItem) => {
+    setWardrobe((prev) => [wi, ...(prev ?? []).filter((i) => i.id !== wi.id)]);
+  }, []);
+  const onBatchFailNoop = useCallback(() => undefined, []);
   const openAdd = useCallback(() => addRef.current?.open(), []);
 
-  const toggleAccessory = useCallback((it: WardrobeItem) => {
-    haptics.tick();
-    setComp((prev) => {
+  // Рулетка «позиция = выбор»: обновляем пик шкафа + двигаем его в конец порядка свежести
+  // (резолв конфликтов идёт от свежего к старому).
+  const onReelSelect = useCallback((key: string, item: WardrobeItem | null) => {
+    setPicks((prev) => {
       if (prev == null) return prev;
-      const has = prev.accessories.some((a) => a.id === it.id);
-      return {
-        ...prev,
-        accessories: has
-          ? prev.accessories.filter((a) => a.id !== it.id)
-          : [...prev.accessories, it],
-      };
+      const next = new Map(prev);
+      if (item == null) next.delete(key);
+      else next.set(key, item);
+      return next;
+    });
+    setPickOrder((prev) => {
+      const rest = prev.filter((k) => k !== key);
+      return item == null ? rest : [...rest, key];
     });
   }, []);
 
+  // Аксессуарный слой в текущем составе — для клиентского капа (зеркало серверного
+  // wardrobe_max_accessories_per_look = 6; сервер авторитетен, 422 look_accessories_full —
+  // страховка). Без капа тут сейв упирался бы в 422 посреди батча (ревью D-96).
+  const MAX_ACCESSORIES = 6;
+  const accessoryCount = useMemo(
+    () =>
+      [...desired.values()].filter((d) => d.slot === 'ACCESSORY' || d.slot === 'BAG').length,
+    [desired],
+  );
+  const toggleAccessory = useCallback(
+    (it: WardrobeItem) => {
+      const on = accSel.some((a) => a.id === it.id);
+      if (!on && accessoryCount >= MAX_ACCESSORIES) {
+        haptics.oops();
+        showToast(`В образе максимум ${MAX_ACCESSORIES} аксессуаров`);
+        return;
+      }
+      haptics.tick();
+      setAccSel((prev) =>
+        prev.some((a) => a.id === it.id) ? prev.filter((a) => a.id !== it.id) : [...prev, it],
+      );
+    },
+    [accSel, accessoryCount, showToast],
+  );
+
   const noGarments = wardrobe != null && wardrobe.length === 0;
-  const loading = comp == null || wardrobe == null;
+  const loading = picks == null || sections == null;
 
   return (
     <Screen
@@ -435,7 +632,8 @@ export function LookComposerScreen() {
         </View>
       ) : loading ? (
         <View style={styles.loading}>
-          <Skeleton height={300} rounded={radius.block} />
+          {/* 312 = LookStage.frameFull.minHeight (D-98) — иначе сцена подпрыгнет после загрузки */}
+          <Skeleton height={312} rounded={radius.block} />
           <Skeleton height={128} rounded={radius.md} />
           <Skeleton height={128} rounded={radius.md} />
         </View>
@@ -469,100 +667,77 @@ export function LookComposerScreen() {
               </View>
             ) : (
               <>
-                <View style={styles.modeRow}>
-                  <Segmented<BodyMode>
-                    options={[
-                      { value: 'separate', label: 'Раздельно' },
-                      { value: 'dress', label: 'Платье' },
-                    ]}
-                    value={mode}
-                    onChange={(m) => {
-                      if (m !== mode) haptics.tick();
-                      setMode(m);
-                    }}
-                  />
-                </View>
+                {sections.reels.map((sec) => {
+                  const by = resolved.suppressed.get(sec.key) ?? null;
+                  return (
+                    <View key={sec.key}>
+                      {/* Приглушение — на обёртке рулетки, подпись-причина СНАРУЖИ (полная
+                          читаемость — ревью D-96); рулетка остаётся живой (opacity не глушит
+                          жесты). key по голове списка: prepend новой вещи ремаунтит рулетку —
+                          SlotReel держит scroll-offset и позиционируется по selectedId только
+                          на маунте, без ремаунта центр разъезжался с выбором (ревью D-96). */}
+                      <View style={by != null ? styles.reelOff : null}>
+                        <SlotReel
+                          key={`h${sec.items[0]?.id ?? 'e'}`}
+                          label={sec.label}
+                          items={sec.items}
+                          selectedId={picks.get(sec.key)?.id ?? null}
+                          emptyAction={{ label: '+ Добавить', onPress: openAdd }}
+                          onSelect={(it) => onReelSelect(sec.key, it)}
+                        />
+                      </View>
+                      {by != null ? (
+                        <Text style={styles.reelOffHint}>
+                          Не войдёт — {(SLOT_NOM[by] ?? by).toLowerCase()} уже в образе
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })}
 
-                <Animated.View
-                  key={mode}
-                  style={styles.reels}
-                  entering={FadeIn.duration(320).easing(EASING_FN).reduceMotion(ReduceMotion.System)}
-                >
-                  {mode === 'separate' ? (
-                    <>
-                      <SlotReel
-                        label="Верх"
-                        items={itemsByBucket.TOPS}
-                        selectedId={comp.top?.id ?? null}
-                        emptyAction={{ label: '+ Добавить', onPress: openAdd }}
-                        onSelect={(it) => setComp((p) => (p ? { ...p, top: it } : p))}
-                      />
-                      <SlotReel
-                        label="Низ"
-                        items={itemsByBucket.BOTTOMS}
-                        selectedId={comp.bottom?.id ?? null}
-                        emptyAction={{ label: '+ Добавить', onPress: openAdd }}
-                        onSelect={(it) => setComp((p) => (p ? { ...p, bottom: it } : p))}
-                      />
-                    </>
-                  ) : (
-                    <SlotReel
-                      label="Платье"
-                      items={itemsByBucket.DRESSES}
-                      selectedId={comp.dress?.id ?? null}
-                      emptyAction={{ label: '+ Добавить', onPress: openAdd }}
-                      onSelect={(it) => setComp((p) => (p ? { ...p, dress: it } : p))}
-                    />
-                  )}
-                </Animated.View>
-
-                <SlotReel
-                  label="Обувь"
-                  items={itemsByBucket.FOOTWEAR}
-                  selectedId={comp.footwear?.id ?? null}
-                  emptyAction={{ label: '+ Добавить', onPress: openAdd }}
-                  onSelect={(it) => setComp((p) => (p ? { ...p, footwear: it } : p))}
-                />
-
-                <View style={styles.accBlock}>
-                  <Text style={styles.accLabel}>
-                    Аксессуары{comp.accessories.length ? ` · ${comp.accessories.length}` : ''}
-                  </Text>
-                  {itemsByBucket.OTHER.length === 0 ? (
-                    <Text style={styles.accHint}>Нет вещей в этой категории</Text>
-                  ) : (
-                    <ScrollView
-                      horizontal
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={styles.accRow}
-                    >
-                      {itemsByBucket.OTHER.map((it, i) => {
-                        const on = comp.accessories.some((a) => a.id === it.id);
-                        return (
-                          <Pressable
-                            key={it.id}
-                            onPress={() => toggleAccessory(it)}
-                            style={[
-                              styles.accChip,
-                              on ? styles.accChipOn : null,
-                              { transform: [{ rotate: `${on ? -2 : i % 2 ? 1 : -1}deg` }] },
-                            ]}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: on }}
-                            accessibilityLabel={it.title ?? 'Аксессуар'}
-                          >
-                            <Img
-                              uri={it.photo}
-                              style={styles.accImg}
-                              contentFit={it.has_cutout ? 'contain' : 'cover'}
-                              recyclingKey={`acc-${it.id}`}
-                            />
-                          </Pressable>
-                        );
-                      })}
-                    </ScrollView>
-                  )}
-                </View>
+                {sections.chips.map((sec) => {
+                  const selCount = sec.items.filter((i) =>
+                    accSel.some((a) => a.id === i.id),
+                  ).length;
+                  return (
+                    <View key={sec.key} style={styles.accBlock}>
+                      <Text style={styles.accLabel}>
+                        {sec.label}
+                        {selCount ? ` · ${selCount}` : ''}
+                      </Text>
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.accRow}
+                      >
+                        {sec.items.map((it, i) => {
+                          const on = accSel.some((a) => a.id === it.id);
+                          return (
+                            <Pressable
+                              key={it.id}
+                              onPress={() => toggleAccessory(it)}
+                              style={[
+                                styles.accChip,
+                                on ? styles.accChipOn : null,
+                                { transform: [{ rotate: `${on ? -2 : i % 2 ? 1 : -1}deg` }] },
+                              ]}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: on }}
+                              accessibilityLabel={it.title ?? 'Аксессуар'}
+                            >
+                              <Img
+                                uri={it.photo}
+                                style={styles.accImg}
+                                contentFit={it.has_cutout ? 'contain' : 'cover'}
+                                recyclingKey={`acc-${it.id}`}
+                              />
+                            </Pressable>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+                  );
+                })}
               </>
             )}
           </ScrollView>
@@ -573,6 +748,16 @@ export function LookComposerScreen() {
             style={[styles.saveWrap, { paddingBottom: Math.max(insets.bottom, space.md) }]}
             pointerEvents="box-none"
           >
+            {previewSlots.length > TRYON_CHAIN_MAX ? (
+              // D-98: слоистые образы легко перебирают кап цепочки — предупреждаем ДО тапа,
+              // чтобы «Примерить» не упиралось в серверный отказ (кап не трогаем: PM оставил 3,
+              // авто-обрезка молча списала бы лук за состав, который юзер не выбирал — BA).
+              <View style={styles.capHint}>
+                <Text style={styles.capHintText}>
+                  Примерка берёт до {TRYON_CHAIN_MAX} вещей — сними лишнее
+                </Text>
+              </View>
+            ) : null}
             <View style={styles.pillRow} pointerEvents="box-none">
               {previewSlots.length > 0 ? (
                 <Pressable
@@ -608,7 +793,14 @@ export function LookComposerScreen() {
         </>
       )}
 
-      <AddWardrobeSheet ref={addRef} onAdded={onAddedFromSheet} />
+      <AddWardrobeSheet
+        ref={addRef}
+        onAdded={onAddedFromSheet}
+        onBatchStart={onBatchStartNoop}
+        onBatchProgress={onBatchProgressFromSheet}
+        onBatchFail={onBatchFailNoop}
+        onBatchEnd={onBatchStartNoop}
+      />
       <LookTryOnSheet ref={tryOnRef} />
     </Screen>
   );
@@ -640,19 +832,20 @@ const styles = StyleSheet.create({
     fontFamily: font.regular,
     color: color.ink,
   },
-  modeRow: { paddingHorizontal: space.gutter },
-  reels: { gap: 16 },
+  // Проигравшая конфликт рулетка: приглушена, но ЖИВАЯ (докрутить/сменить выбор можно — UX-гейт).
+  reelOff: { opacity: 0.45 },
+  reelOffHint: {
+    fontFamily: font.regular,
+    fontSize: 12,
+    color: color.muted,
+    paddingHorizontal: space.gutter,
+    marginTop: 6,
+  },
   accBlock: { gap: 8 },
   accLabel: {
     fontFamily: font.semibold,
     fontSize: 15,
     color: color.ink,
-    paddingHorizontal: space.gutter,
-  },
-  accHint: {
-    fontFamily: font.regular,
-    fontSize: 14,
-    color: color.muted,
     paddingHorizontal: space.gutter,
   },
   accRow: { paddingHorizontal: space.gutter, gap: 10 },
@@ -683,6 +876,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   pillRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  capHint: {
+    alignSelf: 'center',
+    marginBottom: 8,
+    backgroundColor: color.surface,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  capHintText: { fontFamily: font.medium, fontSize: 12, color: color.muted },
   tryPill: {
     minHeight: 52,
     paddingHorizontal: 20,

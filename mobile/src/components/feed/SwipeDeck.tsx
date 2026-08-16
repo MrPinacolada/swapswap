@@ -33,8 +33,6 @@ type Direction = 'take' | 'skip';
 interface Props {
   items: FeedItem[];
   onSwipe?: (item: FeedItem, dir: Direction) => void;
-  /** Reverse the most recent swipe (undo button) — the parent cancels the server-side effect. */
-  onUndo?: (item: FeedItem, dir: Direction) => void;
   /** Fired as the deck nears its end so the screen can append the next cursor page. */
   onNeedMore?: () => void;
   /** #23: turns the end-of-deck dead-end into a demand→supply bridge — jumps to «Отдать». */
@@ -284,7 +282,6 @@ const Card = forwardRef<
 export function SwipeDeck({
   items,
   onSwipe,
-  onUndo,
   onNeedMore,
   onGive,
   onTryOn,
@@ -292,10 +289,8 @@ export function SwipeDeck({
   onTgConnect,
 }: Props) {
   const [cursor, setCursor] = useState(0);
-  const [canUndo, setCanUndo] = useState(false);
   const [returning, setReturning] = useState<Direction | null>(null); // #3: a card mid-undo-return
   const dragProgress = useSharedValue(0); // #2: active card's 0→1 drag, drives the back card's breath
-  const lastSwiped = useRef<{ item: FeedItem; dir: Direction } | null>(null);
   const activeRef = useRef<CardHandle>(null);
   // D-55 PR-M1: счёт свайпов сессии деки; каждый 5-й поднимает карточку-нудж бота поверх деки.
   const swipeCount = useRef(0);
@@ -344,8 +339,6 @@ export function SwipeDeck({
         if (dir === 'take') haptics.commit();
         else haptics.tick();
         onSwipe?.(item, dir); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
-        lastSwiped.current = { item, dir };
-        setCanUndo(true);
       }
       setReturning(null); // a fresh decision cancels any pending undo-entrance
       dragProgress.value = 0; // the next stack starts at rest (#2)
@@ -358,20 +351,6 @@ export function SwipeDeck({
     },
     [items, cursor, onSwipe, dragProgress, onTgConnect],
   );
-
-  // Undo (ux gate R-6): step the cursor back so the just-swiped card returns for a re-decision,
-  // and ask the parent to reverse the server effect (un-favorite / reclaim). One level deep.
-  const onUndoPress = useCallback(() => {
-    const last = lastSwiped.current;
-    if (!last) return;
-    haptics.oops(); // gentle reversal — «мы это откатили»
-    onUndo?.(last.item, last.dir);
-    lastSwiped.current = null;
-    setCanUndo(false);
-    setReturning(last.dir); // #3: the card flies back in from the edge it left, not a teleport
-    dragProgress.value = 0;
-    setCursor((c) => Math.max(0, c - 1));
-  }, [onUndo, dragProgress]);
 
   if (!current) {
     return (
@@ -424,6 +403,10 @@ export function SwipeDeck({
         </View>
       </View>
 
+      {/* Средней кнопки «Вернуть» больше нет (owner 2026-08-14): по центру под карточкой теперь
+          сидит диск «Отдать», выглядывающий из бара, и undo сталкивался с ним лоб в лоб. Механика
+          undo-возврата карточки (returning/`fling` назад) в Card сохранена — жест может вернуться
+          другой поверхностью. */}
       <View style={styles.controls}>
         <Pressable
           onPress={() => activeRef.current?.fling('skip')}
@@ -432,20 +415,6 @@ export function SwipeDeck({
           accessibilityLabel="Пропустить"
         >
           <Ionicons name="close" size={28} color={color.ink} />
-        </Pressable>
-        <Pressable
-          onPress={onUndoPress}
-          disabled={!canUndo}
-          style={({ pressed }) => [
-            styles.actionSm,
-            styles.undoBtn,
-            !canUndo && styles.actionDisabled,
-            pressed && styles.pressed,
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel="Вернуть"
-        >
-          <Ionicons name="arrow-undo" size={22} color={color.muted} />
         </Pressable>
         <Pressable
           onPress={() => activeRef.current?.fling('take')}
@@ -494,7 +463,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 22,
+    // 96 = прежние 22 + убранная кнопка undo 52 + 22: «мимо» и «беру» стоят там же, где стояли
+    // при трёх кнопках, а центр остаётся свободным коридором под диск «Отдать», выглядывающий из
+    // бара (owner 2026-08-14: «кнопки сердца с крестиком надо развести, чтобы плюс не мешал»).
+    gap: 96,
     zIndex: 5,
   },
   action: {
@@ -505,18 +477,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...shadow.card,
   },
-  actionSm: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...shadow.card,
-  },
   skipBtn: { backgroundColor: color.surface, borderWidth: 1.5, borderColor: color.line },
-  undoBtn: { backgroundColor: color.surface, borderWidth: 1.5, borderColor: color.line },
   takeBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: color.accent },
-  actionDisabled: { opacity: 0.35 },
   pressed: { transform: [{ scale: 0.92 }] },
   endOverlay: {
     position: 'absolute',

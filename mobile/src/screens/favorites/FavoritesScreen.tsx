@@ -15,7 +15,7 @@ import {
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 
 import { ApiClientError } from '../../api/client';
-import { getIncomingRequests, getMyDeals, requestItem } from '../../api/deals';
+import { getIncomingRequests, getMyDeals, requestItem, withdrawDeal } from '../../api/deals';
 import { getFavorites, removeFavorite } from '../../api/favorites';
 import { getMissed, reclaimMissed } from '../../api/swipes';
 import { AcceptCard } from '../../components/deals/AcceptCard';
@@ -39,6 +39,7 @@ import { useChatBridge } from '../../store/chat';
 import { useDeals } from '../../store/deals';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
+import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, space } from '../../theme';
@@ -175,6 +176,7 @@ export function FavoritesScreen() {
           showToast('Заявка отправлена. Когда хозяин подтвердит — появится сделка с чатом.');
           loadFavorites();
           loadDeals();
+          void usePoints.getState().refresh(); // D-97: заявка заняла баллы → пилюля committed
         })
         .catch((e: unknown) => {
           if (e instanceof ApiClientError && e.code === 'profile_name_required') {
@@ -224,6 +226,41 @@ export function FavoritesScreen() {
         });
     },
     [loadMissed, showToast],
+  );
+
+  // T1d (D-97): отзыв своей заявки до принятия — без последствий (холда не было, рейтинг цел).
+  const onWithdraw = useCallback(
+    (deal: Deal) => {
+      Alert.alert('Отменить заявку?', 'Вещь вернётся в ленту, баллы останутся при тебе.', [
+        { text: 'Оставить', style: 'cancel' },
+        {
+          text: 'Отменить заявку',
+          style: 'destructive',
+          onPress: () => {
+            withdrawDeal(deal.id)
+              .then(() => {
+                showToast('Заявка отменена.');
+                loadDeals();
+                // Копия алерта обещает «вещь вернётся в ленту» — без бампа лента (локальный
+                // state FeedScreen) не узнала бы об этом до смены фильтра (паттерн Bug #4).
+                useFeedSignal.getState().bump();
+                // Пилюля «занято заявками» на карте баланса — освободили резерв (D-97).
+                void usePoints.getState().refresh();
+              })
+              .catch((e: unknown) => {
+                if (e instanceof ApiClientError && e.status === 409) {
+                  // Гонка: хозяйка успела принять — это уже сделка, отзыв не работает.
+                  showToast('Хозяйка уже приняла заявку — смотри в сделках.');
+                } else {
+                  showToast('Не получилось. Попробуй ещё раз.');
+                }
+                loadDeals();
+              });
+          },
+        },
+      ]);
+    },
+    [loadDeals, showToast],
   );
 
   const onAllowPush = useCallback(() => {
@@ -342,9 +379,10 @@ export function FavoritesScreen() {
           showRole={showRoleIn(item)}
           onPress={openDeal}
           onPressPhoto={(d) => dealItemRef.current?.open(d)}
+          onWithdraw={onWithdraw}
         />
       ),
-    [userId, openDeal, showRoleIn],
+    [userId, openDeal, showRoleIn, onWithdraw],
   );
 
   const renderMissed = useCallback(

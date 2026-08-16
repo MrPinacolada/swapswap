@@ -199,7 +199,9 @@ class DealCancelReason(enum.StrEnum):
     AGREED_TIMEOUT — 72ч обоюдного молчания, T5. Никто не нажал — амнистии нет ни у кого.
     DISPUTE_RECEIVER — спор решён в пользу получательницы (T8).
     OWNER_WITHDREW — хозяйка сняла вещь с живой сделкой (D-23). Инициатор известен, поэтому
-        обрабатывается как её собственная отмена, а не как «само рассосалось»."""
+        обрабатывается как её собственная отмена, а не как «само рассосалось».
+    RECEIVER_WITHDRAW — получательница отозвала СВОЮ заявку до принятия, T1d (D-97). accepted_at
+        NULL → вне рейтинга обеих сторон; холда не было → журнал пуст; квота отмен не тратится."""
 
     GIVER_DECLINE = "GIVER_DECLINE"
     INSUFFICIENT_BALANCE = "INSUFFICIENT_BALANCE"
@@ -209,6 +211,7 @@ class DealCancelReason(enum.StrEnum):
     AGREED_TIMEOUT = "AGREED_TIMEOUT"
     DISPUTE_RECEIVER = "DISPUTE_RECEIVER"
     OWNER_WITHDREW = "OWNER_WITHDREW"
+    RECEIVER_WITHDRAW = "RECEIVER_WITHDRAW"
 
 
 class PostDisputeOutcome(enum.StrEnum):

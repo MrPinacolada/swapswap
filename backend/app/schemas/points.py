@@ -13,6 +13,7 @@ class BalanceRead(BaseModel):
     balance: int  # = available; kept for the Sprint 1 client contract (Profile)
     available: int  # spendable now (Σ ledger)
     held: int  # frozen by a live Deal (AGREED / GIVER_CONFIRMED), D-18
+    committed: int  # D-97: reserved by live REQUESTED requests (no HOLD yet, but request-gated)
 
 
 class PointsTransactionRead(BaseModel):

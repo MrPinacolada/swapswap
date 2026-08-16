@@ -150,7 +150,11 @@ export function useRealtime(): void {
           }
           break;
         case 'deal:cancelled':
-          // T4a/T4b/T5/cascade → the deal ended; reflect it + refresh held points
+          // T4a/T4b/T5/cascade/T1d → the deal ended; reflect it + refresh held points.
+          // T1d (D-97): отзыв заявки получателем прилетает giver'у ЭТИМ событием — заявку надо
+          // снять и из очереди accept-карточек, иначе бейдж «Сделки N» указывает в пустоту
+          // (ревью D-97; NaN/чужой deal_id фильтр просто не найдёт — безвредно).
+          useDeals.getState().dismiss(dealId);
           pushStatus(dealId, 'CANCELLED');
           void refreshPoints();
           break;

@@ -8,9 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
-import { removeFavorite } from '../../api/favorites';
 import { getFeed } from '../../api/items';
-import { reclaimMissed, swipeLeft, swipeRight } from '../../api/swipes';
+import { swipeLeft, swipeRight } from '../../api/swipes';
 import { updateLocation } from '../../api/users';
 import { FavoriteHintBanner } from '../../components/feed/FavoriteHintBanner';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
@@ -322,13 +321,8 @@ export function FeedScreen() {
     [showToast],
   );
 
-  // Undo (ux gate R-6): reverse the last swipe's server effect. take → un-favorite; skip →
-  // reclaim from the missed window. Best-effort: the card already returned client-side.
-  const onUndo = useCallback((item: FeedItem, dir: 'take' | 'skip') => {
-    track('client:undo');
-    const call = dir === 'take' ? removeFavorite(item.id) : reclaimMissed(item.id);
-    call.catch(() => undefined);
-  }, []);
+  // Undo-кнопка деки убрана (owner 2026-08-14): центр под карточкой занял диск «Отдать» из бара.
+  // Откат «беру» остался естественным путём — удаление из избранного (D-90 возвращает вещь в ленту).
 
   // #23: from the end-of-deck «ты всё пересмотрела» → jump to the «Отдать» tab (demand→supply).
   const onGive = useCallback(() => navigation.navigate('Give'), [navigation]);
@@ -429,7 +423,6 @@ export function FeedScreen() {
         <SwipeDeck
           items={items}
           onSwipe={onSwipe}
-          onUndo={onUndo}
           onNeedMore={loadMore}
           onGive={onGive}
           onTgConnect={tgNudgeNeeded ? onTgConnect : undefined}

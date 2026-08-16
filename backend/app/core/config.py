@@ -386,6 +386,7 @@ class Settings(BaseSettings):
     # ---- Wardrobe (D-66): personal closet + look combining. Feature-flagged staged rollout. ----
     wardrobe_enabled: bool = False  # master flag (like Kids D-58), off until rollout
     wardrobe_max_own_items: int = 50  # own photographed garments per user
+    wardrobe_max_custom_categories: int = 8  # D-94: своих «полок» на юзера
     wardrobe_max_looks: int = 20
     wardrobe_max_accessories_per_look: int = 6
     # Background removal (D-66): self-host via onnxruntime + a vendored U2Net ONNX model

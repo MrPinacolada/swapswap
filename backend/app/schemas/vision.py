@@ -11,3 +11,5 @@ from pydantic import BaseModel
 class VisionDetectRead(BaseModel):
     group_key: str | None = None
     title: str | None = None
+    # D-94: id кастомной категории юзера, если Haiku счёл, что вещь по смыслу подходит на неё.
+    custom_category_id: int | None = None

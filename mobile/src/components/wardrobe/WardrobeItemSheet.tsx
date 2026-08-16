@@ -1,7 +1,9 @@
+import { Ionicons } from '@expo/vector-icons';
 import {
   BottomSheetBackdrop,
   BottomSheetModal,
   BottomSheetScrollView,
+  BottomSheetTextInput,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
@@ -11,22 +13,26 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import {
   deleteWardrobeItem,
+  getWardrobeCategories,
   retryWardrobeBgRemoval,
+  setWardrobeCustomCategory,
   setWardrobeDisplayMode,
   setWardrobeGroup,
+  setWardrobeTitle,
 } from '../../api/wardrobe';
 import {
   BUCKET_LABEL,
-  WARDROBE_BUCKETS,
+  bucketOf,
   collapseToBucket,
-  type WardrobeBucket,
+  type WardrobePickerBucket,
 } from '../../lib/wardrobe';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { WardrobeDisplayMode, WardrobeItem } from '../../types/wardrobe';
+import type { WardrobeCustomCategory, WardrobeDisplayMode, WardrobeItem } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
 import { Segmented } from './Segmented';
+import { WardrobeCategoryPicker } from './WardrobeCategoryPicker';
 
 export interface WardrobeItemHandle {
   open: (item: WardrobeItem) => void;
@@ -35,13 +41,16 @@ export interface WardrobeItemHandle {
 interface Props {
   onChanged: (item: WardrobeItem) => void;
   onDeleted: (id: number) => void;
+  /** D-94: полка создана из пикера шторки — экран дописывает её в свой фильтр-бар (ревью:
+   * раньше бирка появлялась только после следующего load()). */
+  onCategoryCreated?: (cat: WardrobeCustomCategory) => void;
 }
 
 /** Item detail (wardrobe.md §5): the «Без фона / Оригинал» toggle (only when a real cutout exists),
  * a 4-bucket re-tag, retry when bg-removal failed, and delete. Every mutation returns the fresh row
  * so the grid stays in sync. */
 export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function WardrobeItemSheet(
-  { onChanged, onDeleted },
+  { onChanged, onDeleted, onCategoryCreated },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -49,6 +58,13 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
   const showToast = useToast((s) => s.show);
   const [item, setItem] = useState<WardrobeItem | null>(null);
   const [busy, setBusy] = useState(false);
+  // Правка названия (owner 2026-08-15: haiku не всегда попадает). Инпут неконтролируемый —
+  // черновик в ref (ре-рендер на каждый символ не нужен), сохранение читает его на submit/blur.
+  const draftTitle = useRef('');
+  // D-94: кастомные «полки» юзера — рефетч на каждое открытие (могли создаться в другой точке);
+  // фейл тихий, пикер живёт на 4 базовых бакетах и том, что есть.
+  const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
+  const [groupOpen, setGroupOpen] = useState(false);
 
   useImperativeHandle(
     ref,
@@ -56,7 +72,12 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
       open: (next) => {
         setItem(next);
         setBusy(false);
+        setGroupOpen(false);
+        draftTitle.current = next.title ?? '';
         sheet.current?.present();
+        getWardrobeCategories()
+          .then(setCustoms)
+          .catch(() => undefined);
       },
     }),
     [],
@@ -102,16 +123,49 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
     [item, run],
   );
 
-  const onRetag = useCallback(
-    (bucket: WardrobeBucket) => {
+  const onPickBucket = useCallback(
+    (b: WardrobePickerBucket) => {
+      setGroupOpen(false);
       if (!item) return;
-      // Tapping the already-highlighted chip is a no-op — keep the current (possibly fine) group_key
-      // rather than downgrading it to the coarse bucket. Only a DIFFERENT bucket is a real re-tag.
-      if (collapseToBucket(item.group_key) === bucket) return;
-      void run({ ...item, group_key: bucket }, () => setWardrobeGroup(item.id, bucket));
+      // Тап по «своему» бакету НЕ загрубляет тонкую группу (гейт BA 2026-08-15: OUTERWEAR под
+      // «Верх» должен остаться OUTERWEAR — на нём живёт примерка); PATCH всё равно нужен, если
+      // снимаем вещь с кастомной полки.
+      const fineKept =
+        item.group_key != null && collapseToBucket(item.group_key) === b ? item.group_key : b;
+      if (item.custom_category_id == null && fineKept === item.group_key) return;
+      void run({ ...item, group_key: fineKept, custom_category_id: null }, () =>
+        setWardrobeGroup(item.id, fineKept),
+      );
     },
     [item, run],
   );
+
+  const onPickCustom = useCallback(
+    (id: number) => {
+      setGroupOpen(false);
+      if (!item || item.custom_category_id === id) return;
+      // group_key не трогаем: полка — поверх тонкой группы (D-94).
+      void run({ ...item, custom_category_id: id }, () => setWardrobeCustomCategory(item.id, id));
+    },
+    [item, run],
+  );
+
+  const onCreatedCategory = useCallback(
+    (cat: WardrobeCustomCategory) => {
+      setCustoms((prev) => (prev.some((c) => c.id === cat.id) ? prev : [...prev, cat]));
+      onCategoryCreated?.(cat); // бирка в фильтр-баре экрана — сразу, не после рефетча
+      onPickCustom(cat.id); // создана в процессе категоризации → сразу кладём вещь на неё
+    },
+    [onPickCustom, onCategoryCreated],
+  );
+
+  const onSaveTitle = useCallback(() => {
+    if (!item) return;
+    const next = draftTitle.current.trim() || null;
+    // Без изменений (в т.ч. второй вызов blur-после-submit) — не дёргаем сеть.
+    if (next === (item.title ?? null)) return;
+    void run({ ...item, title: next }, () => setWardrobeTitle(item.id, next));
+  }, [item, run]);
 
   const onRetry = useCallback(() => {
     if (!item) return;
@@ -144,7 +198,19 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
 
   const showingCutout =
     item != null && item.has_cutout && item.display_mode === 'AUTO' && item.bg_status === 'DONE';
-  const selectedBucket = item != null ? (collapseToBucket(item.group_key) ?? null) : null;
+  // Видимая категория вещи = кастомная полка ?? бакет группы (D-94, приоритет полки).
+  const categoryName =
+    item != null
+      ? (customs.find((c) => c.id === item.custom_category_id)?.name ??
+        BUCKET_LABEL[bucketOf(item)])
+      : '';
+  const pickerBucket =
+    item != null
+      ? (() => {
+          const b = collapseToBucket(item.group_key);
+          return b != null && b !== 'OTHER' ? b : null;
+        })()
+      : null;
 
   return (
     <BottomSheetModal
@@ -172,7 +238,27 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               />
             </View>
 
-            {item.title ? <Text style={styles.title}>{item.title}</Text> : null}
+            {/* Название — обычный инпут, как на аплоаде (owner 2026-08-15: «в других местах это
+                просто инпут»); haiku не всегда попадает, правится тут. key={item.id}: инпут
+                неконтролируемый, без ремаунта показывал бы название прошлой вещи. */}
+            <Text style={styles.label}>Название</Text>
+            <View style={styles.inputBox}>
+              <BottomSheetTextInput
+                key={item.id}
+                defaultValue={item.title ?? ''}
+                onChangeText={(t) => {
+                  draftTitle.current = t;
+                }}
+                onSubmitEditing={onSaveTitle}
+                onBlur={onSaveTitle}
+                placeholder="Например: горчичное платье"
+                placeholderTextColor={color.muted}
+                maxLength={60}
+                returnKeyType="done"
+                style={styles.inputText}
+                accessibilityLabel="Название вещи"
+              />
+            </View>
 
             {item.given_away ? (
               <Text style={styles.goneNote}>
@@ -198,25 +284,21 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               </View>
             ) : null}
 
-            <Text style={styles.label}>Категория</Text>
-            <View style={styles.chips}>
-              {WARDROBE_BUCKETS.map((b) => {
-                const on = selectedBucket === b;
-                return (
-                  <Pressable
-                    key={b}
-                    onPress={() => onRetag(b)}
-                    style={[styles.chip, on ? styles.chipOn : null]}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: on }}
-                  >
-                    <Text style={[styles.chipText, on ? styles.chipTextOn : null]}>
-                      {BUCKET_LABEL[b]}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            {/* Селект-строка как у категории на аплоаде (owner 2026-08-15) — открывает
+                полноэкранный список групп. */}
+            <Text style={styles.label}>Шкаф</Text>
+            <Pressable
+              style={styles.catField}
+              onPress={() => setGroupOpen(true)}
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel="Выбрать шкаф"
+            >
+              <Text style={styles.catFieldText} numberOfLines={1}>
+                {categoryName}
+              </Text>
+              <Ionicons name="chevron-forward" size={20} color={color.muted} />
+            </Pressable>
 
             <View style={styles.actions}>
               <Button label="Убрать из гардероба" variant="ghost" onPress={onDelete} disabled={busy} />
@@ -224,6 +306,16 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
           </>
         )}
       </BottomSheetScrollView>
+      <WardrobeCategoryPicker
+        visible={groupOpen}
+        customs={customs}
+        selectedBucket={pickerBucket}
+        selectedCustomId={item?.custom_category_id ?? null}
+        onSelectBucket={onPickBucket}
+        onSelectCustom={onPickCustom}
+        onCreated={onCreatedCategory}
+        onClose={() => setGroupOpen(false)}
+      />
     </BottomSheetModal>
   );
 });
@@ -239,25 +331,41 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: color.surfaceSunk,
   },
-  title: { fontFamily: font.display, fontSize: 20, letterSpacing: -0.5, color: color.ink },
+  // Коробка на ОБЁРТКЕ, голый инпут внутри — тот же приём, что у аплоада/поиска категорий:
+  // iOS кладёт плейсхолдер по метрикам кастомного шрифта и с падингами на инпуте срезает его.
+  inputBox: {
+    backgroundColor: color.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  inputText: {
+    padding: 0,
+    fontSize: 16,
+    lineHeight: 20,
+    fontFamily: font.regular,
+    letterSpacing: 0,
+    color: color.ink,
+  },
   goneNote: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   failRow: { gap: 4 },
   failText: { fontFamily: font.regular, fontSize: 14, color: color.muted },
   retry: { fontFamily: font.semibold, fontSize: 15, color: color.primaryDeep },
   label: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingVertical: 9,
+  // Зеркало catField с аплоада — селект-строка «значение + шеврон».
+  catField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 52,
     paddingHorizontal: 16,
-    borderRadius: radius.pill,
-    backgroundColor: color.surfaceSunk,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
     borderWidth: 1,
     borderColor: color.line,
   },
-  chipOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
-  chipText: { fontFamily: font.medium, fontSize: 14, color: color.ink },
-  chipTextOn: { fontFamily: font.semibold, color: color.onAccent },
+  catFieldText: { flex: 1, fontFamily: font.medium, fontSize: 16, color: color.ink },
   actions: { marginTop: 4 },
 });

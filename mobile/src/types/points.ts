@@ -5,6 +5,7 @@ export interface Balance {
   balance: number; // = available (Sprint 1 contract, used by Profile)
   available: number; // spendable now
   held: number; // frozen by a live deal — AGREED/GIVER_CONFIRMED (D-18)
+  committed: number; // D-97: занято живыми заявками (холда ещё нет, но request-гард резервирует)
 }
 
 export interface PointsTransaction {

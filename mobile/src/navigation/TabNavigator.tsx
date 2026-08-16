@@ -1,19 +1,25 @@
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { haptics } from '../lib/haptics';
+import { track } from '../lib/telemetry';
+import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
 import { FeedScreen } from '../screens/feed/FeedScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
+import { WardrobeScreen } from '../screens/wardrobe/WardrobeScreen';
 import { useFavoritesSignal } from '../store/favorites';
 import { useProfile } from '../store/profile';
 import { color, dur, easeOut, font } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
-import type { TabParamList } from './types';
+import type { RootStackParamList, TabParamList } from './types';
 
 const Tab = createBottomTabNavigator<TabParamList>();
 
@@ -67,22 +73,149 @@ function FavoritesTabIcon({ color: c, focused }: { color: string; focused: boole
   );
 }
 
+// ── Диск «Отдать» (Venmo-раскладка, owner 2026-08-14) ──────────────────────────────────────────
+// Референс владельца: диск сидит на верхней кромке бара, наполовину снаружи, ПОДПИСЬ остаётся в
+// баре на своём месте, вокруг диска кольцо цвета полотна — выемка, как будто бар обнимает кнопку.
+/** Диаметр видимого зелёного диска (46 → −20% → обратно +20%, owner 2026-08-14). */
+const GIVE_D = 44;
+/** Кольцо вокруг диска цветом полотна бара. */
+const GIVE_RING = 3;
+/** Внешний диаметр диска с кольцом. */
+const GIVE_OUTER = GIVE_D + GIVE_RING * 2;
+/** Просвет между кнопкой и краем впадины — то самое «парит», видимое как зазор. */
+const GIVE_NOTCH_GAP = 4;
+/** Диаметр впадины в кромке бара. */
+const GIVE_NOTCH = GIVE_OUTER + GIVE_NOTCH_GAP * 2;
+/** Подъём центра диска над кромкой бара: чуть выше геометрического центра, как в референсе. */
+const GIVE_LIFT = 2;
+/** Слот «Отдать» в баре, 0-based: Лента · Избранное · [Отдать] · … */
+const GIVE_SLOT_INDEX = 2;
+
+/**
+ * Диск живёт НЕ в баре, а абсолютом в обёртке вокруг всего навигатора. Причина техническая, и она
+ * уже дважды проверена в этом файле: ни RN, ни Android не доставляют касание в часть вью за
+ * границами родителя, поэтому у диска, торчащего из коробки таб-бара, торчащая половина была бы
+ * мёртвой зоной ровно там, куда целится палец. В полноэкранной обёртке касание работает везде.
+ *
+ * Слот таба под диском остаётся живым и НЕСЁТ ПОДПИСЬ «Отдать» — тап и по диску, и по подписи
+ * ведёт в один экран. Плюс нарисован руками (полировочный гейт: у глифа add-circle диск занимает
+ * лишь 0.812em, свой View даёт полный диаметр и контроль пропорции плюса; цвет плюса — `surface`,
+ * чисто-белый на этой бумаге даёт холодную дырку).
+ */
+function GiveDisc({ focused, onPress }: { focused: boolean; onPress: () => void }) {
+  const reduceMotion = useReducedMotion();
+  const [press] = useState(() => new Animated.Value(0));
+
+  const animate = (to: number): void => {
+    Animated.timing(press, {
+      toValue: to,
+      duration: dur.d1,
+      easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
+      useNativeDriver: true,
+    }).start();
+  };
+
+  // Reduce-motion: гасим только прозрачностью — масштаб тоже движение.
+  const scale = reduceMotion
+    ? 1
+    : press.interpolate({ inputRange: [0, 1], outputRange: [1, 0.92] });
+  const opacity = reduceMotion
+    ? press.interpolate({ inputRange: [0, 1], outputRange: [1, 0.75] })
+    : 1;
+
+  return (
+    <Pressable
+      onPressIn={() => animate(1)}
+      onPressOut={() => animate(0)}
+      onPress={() => {
+        // `tick`, не `commit`: commit занят моментом «решение приземлилось» (публикация в конце
+        // формы), вход в форму его не заслуживает.
+        haptics.tick();
+        track('client:tap', { target: 'upload_start' });
+        onPress();
+      }}
+      accessibilityRole="button"
+      accessibilityLabel="Отдать вещь"
+      accessibilityHint="Открывает форму: фото, категория, публикация"
+      hitSlop={4}
+    >
+      <Animated.View
+        style={[styles.giveDisc, focused && styles.giveDiscOn, { transform: [{ scale }], opacity }]}
+      >
+        <View style={styles.givePlusH} />
+        <View style={styles.givePlusV} />
+      </Animated.View>
+    </Pressable>
+  );
+}
+
+/** Подпись слота. Общая для всех пяти: пятый слот сжал ширину, и подпись обязана переживать и
+ *  системное укрупнение шрифта, и «Избранное» — самое длинное слово в баре. `numberOfLines` режет
+ *  многоточием вместо переноса на вторую строку (она бы уехала под край бара), `maxFontSizeMultiplier`
+ *  ставит потолок системному масштабу: на Android при типовых 1.15× подпись рвалась посередине. */
+function TabLabel({ children, color: c }: { children: React.ReactNode; color: string }) {
+  return (
+    <Text
+      style={[styles.label, { color: c }]}
+      numberOfLines={1}
+      maxFontSizeMultiplier={1.2}
+      allowFontScaling
+    >
+      {children}
+    </Text>
+  );
+}
+
 // Dev-only initial tab for the simulator loop. Guard against a stale env value (e.g. a removed
-// «Upload»/«MyItems» tab) — an unknown initialRouteName would crash the navigator.
-const VALID_TABS: readonly string[] = ['Feed', 'Favorites', 'Give', 'Profile'];
+// «Upload»/«MyItems» tab): неизвестное значение навигатор не роняет, но и не откроет — гард молча
+// откатывает на «Ленту», поэтому список надо держать в актуальном состоянии руками.
+const VALID_TABS: readonly string[] = ['Feed', 'Favorites', 'Give', 'Wardrobe', 'Profile'];
 const envTab = __DEV__ ? process.env.EXPO_PUBLIC_DEV_TAB : undefined;
 const initialTab: keyof TabParamList =
   envTab != null && VALID_TABS.includes(envTab) ? (envTab as keyof TabParamList) : 'Feed';
 
+/** Слотов в баре: пять с гардеробом, четыре без. Все слоты равные (flex:1), поэтому центр слота
+ *  «Отдать» считается в процентах: с гардеробом ровно 50%, без — 62.5%. */
+const SLOT_COUNT = WARDROBE_ENABLED ? 5 : 4;
+const GIVE_LEFT_PCT = ((GIVE_SLOT_INDEX + 0.5) / SLOT_COUNT) * 100;
+
 export function TabNavigator() {
   useRealtime(); // connect WS + route deal events into the stores
+  const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  // Диск живёт вне навигатора → фокус таба и клавиатуру приходится отслеживать руками:
+  // `tabBarHideOnKeyboard` прячет бар, но не абсолютного соседа над ним.
+  const [giveFocused, setGiveFocused] = useState(false);
+  // Парение — привилегия ГЛАВНОГО экрана (owner 2026-08-14): на ленте диск выплывает над бар,
+  // на остальных табах заплывает внутрь и стоит в своём пустом слоте как обычная иконка.
+  const [onFeed, setOnFeed] = useState(true);
+  const [keyboardUp, setKeyboardUp] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardUp(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardUp(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
   // Respect the OS "reduce motion" setting: a gentle cross-fade instead of the lateral shift.
   const reduceMotion = useReducedMotion();
+  // 0 = выплыл (лента), 1 = внутри бара. Едет на смене таба; reduce-motion — мгновенный скачок.
+  const [tuck] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    Animated.timing(tuck, {
+      toValue: onFeed ? 0 : 1,
+      duration: reduceMotion ? 0 : dur.d2,
+      easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
+      useNativeDriver: true,
+    }).start();
+  }, [onFeed, reduceMotion, tuck]);
   // B-27: lift the tab bar off the physical bottom edge. Under Android edge-to-edge (B-23, hidden
-  // system nav bar) `insets.bottom` is ~0, so a floor keeps the bar from gluing to the screen edge;
-  // on iOS/gesture-nav the floor yields to the real home-indicator inset.
+  // system nav bar) `insets.bottom` is ~0, so a floor keeps the bar from gluing to the screen edge.
+  // −10 от системного инсета (owner 2026-08-14: «нижний отступ слишком большой»): полный
+  // home-indicator-инсет iOS (34) делал бар пузатым снизу; строка иконок при этом остаётся выше
+  // зоны индикатора, наезжает на неё только пустое поле.
   const insets = useSafeAreaInsets();
-  const tabBottomPad = Math.max(insets.bottom, 12);
+  const tabBottomPad = Math.max(insets.bottom - 10, 8);
   // Load the profile once so `userId` (giver/receiver role) is available app-wide.
   useEffect(() => {
     void useProfile.getState().refresh();
@@ -96,6 +229,17 @@ export function TabNavigator() {
         // возврате на таб (react-native-screens#3550, react-navigation#12755 — «пустой профиль»).
         // Держим сцены прикреплёнными: 5 табов в памяти — приемлемая цена, анимация остаётся.
         detachInactiveScreens={false}
+        screenListeners={{
+          // Фокус «Отдать» и «мы на ленте» для диска, который живёт вне навигатора и
+          // focused-пропа не получает.
+          state: (e) => {
+            const s = e.data?.state;
+            if (!s) return;
+            const name = s.routes[s.index]?.name;
+            setGiveFocused(name === 'Give');
+            setOnFeed(name === 'Feed');
+          },
+        }}
         screenOptions={{
           headerShown: false,
           tabBarActiveTintColor: color.primaryDeep,
@@ -107,7 +251,11 @@ export function TabNavigator() {
             paddingBottom: tabBottomPad,
             paddingTop: 6,
           },
-          tabBarLabelStyle: { fontFamily: font.medium, fontSize: 11 },
+          // Бар над клавиатурой перекрывал поля ввода; попутный фикс из D-92-итераций, оставлен.
+          tabBarHideOnKeyboard: true,
+          // Подпись рисуем сами на всех слотах (а не через tabBarLabelStyle): пяти слотам нужны
+          // обрезка в одну строку и потолок системного масштаба, а они задаются только компонентом.
+          tabBarLabel: ({ color: c, children }) => <TabLabel color={c}>{children}</TabLabel>,
           // Tab switches animate so a screen doesn't just pop in: a small lateral shift + cross-fade
           // (directional, matches tab order), on our ease-out-expo curve. Reduced-motion → plain fade.
           animation: reduceMotion ? 'fade' : 'shift',
@@ -138,22 +286,48 @@ export function TabNavigator() {
             tabBarIcon: ({ color: c, focused }) => <FavoritesTabIcon color={c} focused={focused} />,
           }}
         />
-        {/* B-12: «Отдать» — a normal tab (consistent with its siblings: instant switch, no slide,
-            no back, the tab bar stays). Its content is the upload screen, and it's PERMANENTLY
-            painted in the brand's give-green (DESIGN.md: green = «отдаю») so it reads as the loop's
-            primary action. The green is pinned directly on this tab's icon + label — NOT via
-            tabBarActiveTintColor/InactiveTintColor, because RN reads those from the *focused*
-            screen and applies them to the WHOLE bar, which turned every tab green while on «Отдать». */}
+        {/* B-12: «Отдать» — обычный таб, как соседи: мгновенное переключение, без «назад», бар на
+            месте. Контент — экран загрузки, и слот НАВСЕГДА покрашен в give-зелёный (DESIGN.md:
+            зелёный = «отдаю»), чтобы читаться главным действием петли. Красим прямо на иконке и
+            подписи, НЕ через tabBarActiveTintColor: RN читает его с фокусного экрана и красил бы
+            весь бар в зелёный.
+            D-92-финал (owner 2026-08-14, после четырёх итераций с кнопкой-действием): «будет просто
+            5-й иконкой в навбаре, посередине — 2 слева 2 справа». Все леса плавающей кнопки снесены. */}
         <Tab.Screen
           name="Give"
           component={UploadItemScreen}
           options={{
             title: 'Отдать',
-            // Always give-green + a touch larger (primary action of the loop), NOT toggled by focus.
-            tabBarIcon: () => <Ionicons name="add-circle" size={27} color={color.give} />,
-            tabBarLabel: ({ children }) => <Text style={styles.giveLabel}>{children}</Text>,
+            // Слот пустой намеренно (owner 2026-08-14: «убери слово Отдать»): диск парит над баром
+            // сам по себе, а слово только увеличивало зазор между ним и строкой подписей. Слот
+            // остаётся живым — тап по пустому месту под диском тоже ведёт в форму.
+            tabBarIcon: () => null,
+            tabBarLabel: () => null,
+          }}
+          listeners={{
+            // Вход в публикацию не измерялся ниоткуда: таргет `upload_start` лежал в серверном
+            // allowlist и не эмитился ни одной строкой мобилки (находка гейтов D-92).
+            tabPress: () => track('client:tap', { target: 'upload_start' }),
           }}
         />
+        {/* D-92-амендмент: гардероб в баре. Условный рендер — при выключенном флаге бар просто
+            четырёхслотовый, без дырки. Зелёным НЕ красим: по DESIGN.md зелёный это строго «отдаю».
+            Иконка — ВЕШАЛКА (owner 2026-08-14): `file-tray-stacked` сливалась с `albums` у Ленты,
+            обе читались как «стопка чего-то». Вешалка живёт только в MaterialCommunityIcons и
+            только заливкой, парного outline у неё нет — состояние таба несёт цвет, как в барах,
+            где иконки одноконтурные. */}
+        {WARDROBE_ENABLED ? (
+          <Tab.Screen
+            name="Wardrobe"
+            component={WardrobeScreen}
+            options={{
+              title: 'Гардероб',
+              tabBarIcon: ({ color: c }) => (
+                <MaterialCommunityIcons name="hanger" size={26} color={c} />
+              ),
+            }}
+          />
+        ) : null}
         <Tab.Screen
           name="Profile"
           component={ProfileScreen}
@@ -165,13 +339,89 @@ export function TabNavigator() {
           }}
         />
       </Tab.Navigator>
+      {/* Диск «Отдать» — сестра бара, не его часть (касание за границами родителя, см. GiveDisc).
+          Под ним ВПАДИНА: круг цвета бумаги (color.bg) с центром на кромке бара. Верхняя половина
+          сливается с экраном (Screen красит фон ровно в bg) и невидима, нижняя ложится на полотно
+          бара и читается вырезом в кромке — диск парит над ней с просветом GIVE_NOTCH_GAP по
+          контуру. Чистые View, ноль нативных зависимостей — едет по OTA. Прячется с клавиатурой
+          вместе с баром. */}
+      {keyboardUp ? null : (
+        <>
+          {/* Впадина гаснет, пока диск внутри бара: вырез без парящей над ним кнопки — просто дыра. */}
+          <Animated.View
+            style={[
+              styles.giveDock,
+              {
+                left: `${GIVE_LEFT_PCT}%`,
+                bottom: 54 + tabBottomPad - GIVE_NOTCH / 2 + GIVE_LIFT,
+                opacity: tuck.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+              },
+            ]}
+            pointerEvents="none"
+          >
+            <View style={styles.giveNotch} />
+          </Animated.View>
+          <Animated.View
+            style={[
+              styles.giveDock,
+              styles.giveDockTop,
+              {
+                left: `${GIVE_LEFT_PCT}%`,
+                bottom: 54 + tabBottomPad - GIVE_OUTER / 2 + GIVE_LIFT,
+                transform: [
+                  {
+                    // Заплыв внутрь: вниз ровно на выступ над кромкой + 3dp воздуха, диск встаёт
+                    // в свой пустой слот заподлицо с соседями.
+                    translateY: tuck.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0, GIVE_OUTER / 2 + GIVE_LIFT + 3],
+                    }),
+                  },
+                ],
+              },
+            ]}
+            pointerEvents="box-none"
+          >
+            <GiveDisc
+              focused={giveFocused}
+              onPress={() => nav.navigate('Tabs', { screen: 'Give' })}
+            />
+          </Animated.View>
+        </>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  // «Отдать» label — pinned give-green, matching the global tabBarLabelStyle metrics.
-  giveLabel: { fontFamily: font.medium, fontSize: 11, color: color.give, textAlign: 'center' },
+  // Метрики подписи — бывший tabBarLabelStyle, теперь внутри TabLabel (см. его коммент).
+  label: { fontFamily: font.medium, fontSize: 11, textAlign: 'center' },
+  // Док: нулевой по ширине якорь в центре слота; тапы вокруг контента не ловит.
+  giveDock: { position: 'absolute', width: 0, alignItems: 'center', zIndex: 15, elevation: 10 },
+  giveDockTop: { zIndex: 20, elevation: 12 },
+  // Впадина в кромке бара — круг цвета БУМАГИ (bg, не surface): сверху сливается с экраном,
+  // снизу читается вырезом в полотне бара, между ней и диском остаётся просвет «парения».
+  giveNotch: {
+    width: GIVE_NOTCH,
+    height: GIVE_NOTCH,
+    borderRadius: GIVE_NOTCH / 2,
+    backgroundColor: color.bg,
+  },
+  // Диск (см. GiveDisc). Кольцо — полотно бара, дальше просвет впадины. Плюс — два absolute-бара,
+  // пропорция штриха глифовая (0.461 диаметра): 20×3 при диске 44.
+  giveDisc: {
+    width: GIVE_OUTER,
+    height: GIVE_OUTER,
+    borderRadius: GIVE_OUTER / 2,
+    borderWidth: GIVE_RING,
+    borderColor: color.surface,
+    backgroundColor: color.give,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  giveDiscOn: { backgroundColor: color.giveDeep },
+  givePlusH: { position: 'absolute', width: 20, height: 3, borderRadius: 1.5, backgroundColor: color.surface },
+  givePlusV: { position: 'absolute', width: 3, height: 20, borderRadius: 1.5, backgroundColor: color.surface },
   // D-89 reduce-motion фолбэк: статичная точка вместо пульса (паттерн triggerDot из FeedScreen).
   pulseDot: {
     position: 'absolute',

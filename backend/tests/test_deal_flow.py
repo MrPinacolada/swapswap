@@ -185,6 +185,120 @@ async def test_request_exact_balance_ok(
         assert await get_balance(s, taker) == 7  # balance unchanged
 
 
+async def test_request_overcommit_blocked_by_pending_requests(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    # D-97 (gate PM+BA): у REQUESTED холда нет, но цены живых заявок резервируются гардом —
+    # available = balance − Σ REQUESTED. Вторая заявка «в пределах баланса» больше не проходит.
+    giver_a = await _user(sm, "+791000601")
+    giver_b = await _user(sm, "+791000602")
+    taker = await _user(sm, "+791000603")
+    cid = await _category(sm)
+    item_a = await _item(sm, giver_a, cid, price=7)
+    item_b = await _item(sm, giver_b, cid, price=7)
+    await _grant(sm, taker, 10)  # хватает на одну, не на две
+
+    r1 = await _request(api, item_a, taker)
+    assert r1.status_code == 200, r1.text
+
+    r2 = await _request(api, item_b, taker)
+    assert r2.status_code == 422 and r2.json()["error"] == "insufficient_points"
+    # Эффективный остаток + пояснение про занятые заявками баллы (BA-гейт: не голая цифра,
+    # противоречащая профилю).
+    assert "3" in r2.json()["message"] and "в других заявках" in r2.json()["message"]
+    async with sm() as s:
+        it_b = await s.get(Item, item_b)
+        assert it_b is not None and it_b.status == ItemStatus.ACTIVE
+        # committed виден в балансовой детализации (профиль не противоречит тосту).
+        available, held, committed = await get_balance_detail(s, taker)
+        assert (available, held, committed) == (10, 0, 7)
+
+
+async def _withdraw(api: httpx.AsyncClient, deal_id: int, user_id: int) -> httpx.Response:
+    return await api.post(f"/deals/{deal_id}/withdraw", headers=_auth(user_id))
+
+
+async def test_withdraw_frees_commit_and_returns_item(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    # T1d (D-97): отзыв заявки получателем — без журнала, без штрафа, вещь назад в ленту,
+    # резерв overcommit-гарда освобождается.
+    giver_a = await _user(sm, "+791000611")
+    giver_b = await _user(sm, "+791000612")
+    taker = await _user(sm, "+791000613")
+    cid = await _category(sm)
+    item_a = await _item(sm, giver_a, cid, price=7)
+    item_b = await _item(sm, giver_b, cid, price=7)
+    await _grant(sm, taker, 10)
+
+    deal_a = (await _request(api, item_a, taker)).json()["id"]
+    assert (await _request(api, item_b, taker)).status_code == 422  # резерв занят
+
+    r = await _withdraw(api, deal_a, taker)
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
+    async with sm() as s:
+        deal = await s.get(Deal, deal_a)
+        assert deal is not None
+        assert deal.cancel_reason == DealCancelReason.RECEIVER_WITHDRAW
+        assert deal.cancelled_by == taker
+        it_a = await s.get(Item, item_a)
+        assert it_a is not None and it_a.status == ItemStatus.ACTIVE  # назад в ленту
+        assert await get_balance(s, taker) == 10  # журнал пуст — баллы не двигались
+    assert await _holds(sm, taker) == []
+
+    # Резерв освободился → вторая заявка проходит; та же вещь re-claimable в т.ч. тем же юзером.
+    assert (await _request(api, item_b, taker)).status_code == 200
+    assert (await _request(api, item_a, taker)).status_code == 422  # 10 − 7 < 7 — честный гард
+
+
+async def test_withdraw_only_receiver_404(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+791000621")
+    taker = await _user(sm, "+791000622")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+    deal_id = (await _request(api, item, taker)).json()["id"]
+    # Владелец отзыв не дёргает — у него decline; анти-IDOR: чужой/не-receiver видит 404.
+    r = await _withdraw(api, deal_id, giver)
+    assert r.status_code == 404
+
+
+async def test_withdraw_idempotent_preserves_foreign_reason(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    # Гонка с decline/таймаутом: поздний withdraw НЕ переписывает уже проставленную причину
+    # (идемпотентный шорткат ДО записи reason — BA-гейт).
+    giver = await _user(sm, "+791000631")
+    taker = await _user(sm, "+791000632")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+    deal_id = (await _request(api, item, taker)).json()["id"]
+    assert (await _decline(api, deal_id, giver)).status_code == 200
+
+    r = await _withdraw(api, deal_id, taker)
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
+    async with sm() as s:
+        deal = await s.get(Deal, deal_id)
+        assert deal is not None and deal.cancel_reason == DealCancelReason.GIVER_DECLINE
+
+
+async def test_withdraw_after_accept_409(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    giver = await _user(sm, "+791000641")
+    taker = await _user(sm, "+791000642")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+    deal_id = (await _request(api, item, taker)).json()["id"]
+    assert (await _accept(api, deal_id, giver)).status_code == 200
+    r = await _withdraw(api, deal_id, taker)
+    assert r.status_code == 409 and r.json()["error"] == "deal_not_requested"
+
+
 async def test_request_self_422(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     owner = await _user(sm, "+791000011")
     cid = await _category(sm)
@@ -252,35 +366,42 @@ async def test_accept_holds_and_reserves(
         deal = await s.get(Deal, deal_id)
         assert deal is not None and deal.status == DealStatus.AGREED
         assert deal.accepted_at is not None
-        available, held = await get_balance_detail(s, taker)
+        available, held, _committed = await get_balance_detail(s, taker)
         assert (available, held) == (2, 7)  # 9 − 7 held by the Deal
 
 
 async def test_accept_backstop_independent_of_request_check(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
-    # B-17 backstop (BA): the request-time check passes (9 ≥ 7 for EACH item), but after accepting
-    # the first the balance drops to 2 → the accept-time check is the hard guard that fires on the
-    # second. Regression: do NOT remove the accept check just because request now guards too.
+    # B-17 backstop (BA): the request-time check passes, but the balance DROPS while the request
+    # waits (D-97 закрывает только overcommit заявками; просадку журналом — например, админский
+    # DEBIT-штраф — ловит именно accept-time check). Regression: do NOT remove the accept check
+    # just because request now guards too.
     giver = await _user(sm, "+791000051")
     taker = await _user(sm, "+791000052")
     cid = await _category(sm)
     item_x = await _item(sm, giver, cid, price=7)
-    item_y = await _item(sm, giver, cid, price=7)
-    await _grant(sm, taker, 9)  # enough for ONE 7-item, not two
-    deal_x = (await _request(api, item_x, taker)).json()["id"]
-    deal_y = (await _request(api, item_y, taker)).json()["id"]  # both requests OK (no hold yet)
+    await _grant(sm, taker, 9)
+    deal_x = (await _request(api, item_x, taker)).json()["id"]  # 9 ≥ 7 → OK
+    async with atomic(sm) as s:  # баланс проседает, пока заявка ждёт (админ-DEBIT, D-07)
+        await apply_ledger_entry(
+            s,
+            user_id=taker,
+            tx_type=PointsTxType.DEBIT,
+            amount=-8,
+            idempotency_key=f"test-debit:{taker}",
+        )
 
-    assert (await _accept(api, deal_x, giver)).status_code == 200  # HOLD -7 → balance 2
-    r = await _accept(api, deal_y, giver)
+    r = await _accept(api, deal_x, giver)
     assert r.status_code == 422 and r.json()["error"] == "receiver_insufficient"
-    assert await _holds(sm, taker) == [-7]  # only the first item's hold
+    assert await _holds(sm, taker) == []  # no hold placed by the failed accept
     async with sm() as s:
-        it = await s.get(Item, item_y)
-        assert it is not None and it.status == ItemStatus.ACTIVE  # Y back in the feed
-        deal = await s.get(Deal, deal_y)
+        it = await s.get(Item, item_x)
+        assert it is not None and it.status == ItemStatus.ACTIVE  # X back in the feed
+        deal = await s.get(Deal, deal_x)
         assert deal is not None and deal.status == DealStatus.CANCELLED
-        assert await get_balance(s, taker) == 2  # 9 − 7 hold; untouched by the failed accept
+        assert deal.cancel_reason == DealCancelReason.INSUFFICIENT_BALANCE
+        assert await get_balance(s, taker) == 1  # 9 − 8 debit; untouched by the failed accept
 
 
 async def test_accept_not_giver_404(
@@ -388,7 +509,7 @@ async def test_request_rate_limit_429(
     giver = await _user(sm, "+791000101")
     taker = await _user(sm, "+791000102")
     cid = await _category(sm)
-    await _grant(sm, taker, 9)  # requests don't deduct → one grant covers all 3
+    await _grant(sm, taker, 21)  # D-97: живые заявки резервируют цену → нужно 3 × 7
     items = [await _item(sm, giver, cid) for _ in range(3)]
     codes = [(await _request(api, it, taker)).status_code for it in items]
     assert codes == [200, 200, 429]  # 3rd trips the burst window

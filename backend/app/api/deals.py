@@ -248,6 +248,32 @@ async def decline(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
     return _to_read(view)
 
 
+@router.post("/{deal_id}/withdraw", response_model=DealRead)
+async def withdraw(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRead:
+    """Receiver «Отменить заявку» (T1d, D-97): REQUESTED→CANCELLED, холда/штрафа/квоты нет,
+    item назад в ленту. WS — ТОЛЬКО владельцу (зеркало decline: инициатор получает REST-ответ,
+    self-echo не нужен; не _broadcast — тот шлёт обеим сторонам). Тап владельца по устаревшей
+    accept-карточке ловит 409 deal_not_requested — «Этот запрос уже не активен»."""
+    view = await deal_service.withdraw(sm, receiver_id=user.id, deal_id=deal_id)
+    # WS ТОЛЬКО на реальном переходе (ревью D-97): идемпотентный replay по сделке, закрытой
+    # ДРУГОЙ причиной (GIVER_DECLINE/таймаут/...), слал бы giver'у ложный RECEIVER_WITHDRAW —
+    # и превращал бы /withdraw в бесплатный WS-спам по любой исторической CANCELLED-сделке.
+    if view.transitioned:
+        await manager.send_to_user(
+            view.giver_id,
+            {
+                "type": "deal:cancelled",
+                "deal_id": view.deal_id,
+                "item_id": view.item_id,
+                "reason": "RECEIVER_WITHDRAW",
+            },
+        )
+        # item back in the feed → clear the stale badge for everyone who favorited it.
+        for uid in view.favoriter_ids:
+            await manager.send_to_user(uid, {"type": "item:available", "item_id": view.item_id})
+    return _to_read(view)
+
+
 @router.post("/{deal_id}/giver-confirm", response_model=DealRead)
 async def giver_confirm(
     deal_id: int, user: CurrentUser, sm: SessionmakerDep, token: BearerToken = None

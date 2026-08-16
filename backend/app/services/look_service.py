@@ -2,8 +2,9 @@
 
 A Look groups WardrobeItems into slots (TOP/BOTTOM/DRESS/OUTERWEAR/FOOTWEAR/BAG/ACCESSORY). One item
 per single slot (partial unique in the DB mirrors this); ACCESSORY is the open slot (multiple,
-capped by max_accessories). DRESS is mutually exclusive with TOP+BOTTOM in one look (wardrobe.md
-§4.1). A garment appears at most once per look — re-slotting moves it, never duplicates.
+capped by max_accessories). D-98: слоистость РАЗРЕШЕНА — платье сосуществует с верхом, низом и
+верхней одеждой (прежнее взаимоисключение DRESS ⟂ TOP/BOTTOM снято owner'ом 2026-08-16).
+A garment appears at most once per look — re-slotting moves it, never duplicates.
 
 This is the COMPOSE layer only. Trying a look on via fashn (variant A, chained calls) is a separate
 later slice, gated on the econ-review + fashn price check (wardrobe.md §4.1) — nothing here calls
@@ -110,7 +111,7 @@ async def set_item(
 ) -> Look:
     """Place a garment into a slot. Idempotent per (look, garment): if the garment is already in the
     look it MOVES to the new slot; a single slot's current occupant is evicted; ACCESSORY appends up
-    to the cap. Enforces DRESS ⟂ TOP/BOTTOM."""
+    to the cap. Одна вещь на одиночный слот — единственное структурное правило образа (D-98)."""
     look = await _owned_look(session, user_id, look_id, lock=True)
     wi = await session.get(WardrobeItem, wardrobe_item_id)
     if wi is None or wi.user_id != user_id:
@@ -131,16 +132,10 @@ async def set_item(
         if occupant is not None:
             to_remove.append(occupant)
 
-    final_slots = {li.slot for li in existing if li not in to_remove}
-    final_slots.add(slot)
-    if LookSlot.DRESS in final_slots and (
-        LookSlot.TOP in final_slots or LookSlot.BOTTOM in final_slots
-    ):
-        raise AppError(
-            "look_dress_conflict",
-            "Платье не сочетается с верхом или низом — выбери что-то одно.",
-            422,
-        )
+    # D-98 (owner 2026-08-16): взаимоисключения DRESS ⟂ TOP/BOTTOM больше НЕТ. Оно было
+    # инженерным дефолтом, принятым без owner'а (wardrobe.md §4.1 «BA-open»), и запрещало
+    # реальные слоистые образы: платье поверх водолазки, платье поверх юбки/джинсов, платье
+    # с пальто. Единственное структурное правило — одна вещь на одиночный слот.
 
     if slot == LookSlot.ACCESSORY:
         remaining = [li for li in existing if li.slot == LookSlot.ACCESSORY and li not in to_remove]

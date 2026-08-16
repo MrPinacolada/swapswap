@@ -31,14 +31,23 @@ from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.wardrobe import (
     AddFeedItemIn,
+    CreateCustomCategoryIn,
     CreateLookIn,
+    DrawerColorsIn,
+    DrawerColorsRead,
+    DrawerOrderIn,
+    DrawerOrderRead,
+    ItemsOrderIn,
     LookItemRead,
     LookRead,
     LookTryOnAccepted,
     RenameLookIn,
+    SetCustomCategoryIn,
     SetDisplayModeIn,
     SetGroupIn,
     SetLookItemIn,
+    SetTitleIn,
+    WardrobeCustomCategoryRead,
     WardrobeItemRead,
 )
 from app.services import (
@@ -76,6 +85,7 @@ def _to_read(
         item_id=wi.item_id,
         title=wi.title,
         group_key=wi.group_key,
+        custom_category_id=wi.custom_category_id,
         bg_status=wi.bg_status,
         display_mode=wi.display_mode,
         has_cutout=wardrobe_service.has_cutout(wi),
@@ -110,6 +120,7 @@ async def add_own_item(
     photo: Annotated[UploadFile, File()],
     group_key: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form()] = None,
+    custom_category_id: Annotated[int | None, Form()] = None,
 ) -> WardrobeItemRead:
     raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
@@ -123,6 +134,7 @@ async def add_own_item(
         title=title,
         max_own_items=_settings.wardrobe_max_own_items,
         max_dim=_settings.image_max_dimension,
+        custom_category_id=custom_category_id,
     )
     await session.commit()
     await enqueue_bg(wi.id)
@@ -188,6 +200,132 @@ async def set_group(
 ) -> WardrobeItemRead:
     wi = await wardrobe_service.set_group(
         session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, group_key=body.group_key
+    )
+    await session.commit()
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return _to_read(wi, storage, given_ids)
+
+
+# ---- D-94: пользовательские категории («полки») ----
+
+
+@router.get("/categories", response_model=list[WardrobeCustomCategoryRead])
+async def list_custom_categories(
+    user: CurrentUser, session: SessionDep
+) -> list[WardrobeCustomCategoryRead]:
+    cats = await wardrobe_service.list_custom_categories(session, user_id=user.id)
+    return [WardrobeCustomCategoryRead(id=c.id, name=c.name) for c in cats]
+
+
+@router.post("/categories", response_model=WardrobeCustomCategoryRead)
+async def create_custom_category(
+    body: CreateCustomCategoryIn, user: CurrentUser, session: SessionDep
+) -> WardrobeCustomCategoryRead:
+    cat = await wardrobe_service.create_custom_category(
+        session,
+        user_id=user.id,
+        name=body.name,
+        max_count=_settings.wardrobe_max_custom_categories,
+    )
+    await session.commit()
+    return WardrobeCustomCategoryRead(id=cat.id, name=cat.name)
+
+
+@router.delete("/categories/{custom_category_id}", status_code=204, response_class=Response)
+async def delete_custom_category(
+    custom_category_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> Response:
+    await wardrobe_service.delete_custom_category(
+        session, storage, user_id=user.id, custom_category_id=custom_category_id
+    )
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.put("/items-order", status_code=204, response_class=Response)
+async def set_items_order(
+    body: ItemsOrderIn, user: CurrentUser, session: SessionDep
+) -> Response:
+    await wardrobe_service.set_items_order(session, user_id=user.id, ids=body.ids)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.get("/drawer-order", response_model=DrawerOrderRead)
+async def get_drawer_order(user: CurrentUser, session: SessionDep) -> DrawerOrderRead:
+    return DrawerOrderRead(order=await wardrobe_service.get_drawer_order(session, user_id=user.id))
+
+
+@router.put("/drawer-order", response_model=DrawerOrderRead)
+async def set_drawer_order(
+    body: DrawerOrderIn, user: CurrentUser, session: SessionDep
+) -> DrawerOrderRead:
+    order = await wardrobe_service.set_drawer_order(session, user_id=user.id, order=body.order)
+    await session.commit()
+    return DrawerOrderRead(order=order)
+
+
+@router.get("/drawer-colors", response_model=DrawerColorsRead)
+async def get_drawer_colors(user: CurrentUser, session: SessionDep) -> DrawerColorsRead:
+    return DrawerColorsRead(
+        colors=await wardrobe_service.get_drawer_colors(session, user_id=user.id)
+    )
+
+
+@router.put("/drawer-colors", response_model=DrawerColorsRead)
+async def set_drawer_colors(
+    body: DrawerColorsIn, user: CurrentUser, session: SessionDep
+) -> DrawerColorsRead:
+    """D-99 «Цвет шкафа»: словарь целиком, как и порядок ящиков. Неизвестные ключи расцветок
+    клиент рисует дефолтом — палитра живёт в мобилке, бэк стережёт только формат."""
+    colors = await wardrobe_service.set_drawer_colors(session, user_id=user.id, colors=body.colors)
+    await session.commit()
+    return DrawerColorsRead(colors=colors)
+
+
+@router.patch("/categories/{custom_category_id}", response_model=WardrobeCustomCategoryRead)
+async def rename_custom_category(
+    custom_category_id: int,
+    body: CreateCustomCategoryIn,
+    user: CurrentUser,
+    session: SessionDep,
+) -> WardrobeCustomCategoryRead:
+    cat = await wardrobe_service.rename_custom_category(
+        session, user_id=user.id, custom_category_id=custom_category_id, name=body.name
+    )
+    await session.commit()
+    return WardrobeCustomCategoryRead(id=cat.id, name=cat.name)
+
+
+@router.patch("/items/{wardrobe_item_id}/custom-category", response_model=WardrobeItemRead)
+async def set_custom_category(
+    wardrobe_item_id: int,
+    body: SetCustomCategoryIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> WardrobeItemRead:
+    wi = await wardrobe_service.set_custom_category(
+        session,
+        user_id=user.id,
+        wardrobe_item_id=wardrobe_item_id,
+        custom_category_id=body.custom_category_id,
+    )
+    await session.commit()
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return _to_read(wi, storage, given_ids)
+
+
+@router.patch("/items/{wardrobe_item_id}/title", response_model=WardrobeItemRead)
+async def set_title(
+    wardrobe_item_id: int,
+    body: SetTitleIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> WardrobeItemRead:
+    wi = await wardrobe_service.set_title(
+        session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, title=body.title
     )
     await session.commit()
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))

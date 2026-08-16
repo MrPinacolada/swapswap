@@ -38,7 +38,6 @@ import { onWsMessage } from '../../ws/socket';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
 import { PinchZoom } from '../ui/PinchZoom';
-import { WaitingLine } from '../ui/WaitingLine';
 
 export interface LookTryOnHandle {
   /** `serverResult` — персистентный результат из LookRead (переживает рестарт приложения):
@@ -419,22 +418,11 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
                     </Text>
                   ) : null}
                 </Text>
-                {/* Гарантия, а не предупреждение о трате. Факт тот же, страх разный: сборка
-                    образа идёт до 70+ секунд (инцидент 2026-08-01, user=16), человек ждёт вдвое
-                    дольше обычной примерки вещи и в тишине достраивает худшее — «деньги ушли,
-                    результата нет». Экран обязан сказать про деньги первым. */}
-                <Text style={styles.busyNote}>
-                  {accepted?.promo
-                    ? 'Промо: эта примерка бесплатная.'
-                    : 'Не спишем, если образ не соберётся целиком.'}
-                </Text>
-                {/* Приятности идут ПОСЛЕ прогресса и оговорки про списание: те две несут смысл,
-                    эта скрашивает ожидание. Порядок обратный — и человек читает украшение
-                    вместо того, что ему нужно знать. */}
-                <WaitingLine style={styles.busyWait} />
-                <Text style={styles.busyNote}>
-                  Обычно это пара минут. Можно закрыть — как соберём, шторка откроется сама.
-                </Text>
+                {/* owner 2026-08-16: под строкой прогресса не остаётся НИЧЕГО. Здесь жили три
+                    текста — гарантия «не спишем», ожидательная приятность (WaitingLine) и
+                    «обычно это пара минут»; поверх собственного фото это читалось стеной поверх
+                    лица. Факты не потерялись: про списание говорит экран отказа («Попытка не
+                    потратилась»), про длительность — сам счётчик шагов. */}
               </View>
             ) : null}
           </View>
@@ -600,24 +588,6 @@ const styles = StyleSheet.create({
   },
   busyText: { color: color.white, fontFamily: font.semibold, fontSize: 15 },
   busyCounter: { color: color.onDeepMuted, fontFamily: font.semibold, fontSize: 13 },
-  busyNote: {
-    color: color.onDeepMuted,
-    fontFamily: font.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    textAlign: 'center',
-  },
-  /* Строка ожидания — самая тихая в оверлее: она украшение, а не сообщение. Отбита сверху,
-     чтобы не слипаться с оговоркой про списание, которую читают всерьёз. */
-  busyWait: {
-    marginTop: 6,
-    color: color.onDeepMuted,
-    fontFamily: font.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    textAlign: 'center',
-    opacity: 0.85,
-  },
   error: { fontFamily: font.medium, fontSize: 14, lineHeight: 20, color: color.accentDeep },
   partialNote: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
   costNote: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },

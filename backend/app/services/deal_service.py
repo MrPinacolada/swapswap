@@ -42,6 +42,7 @@ from app.services.points_service import (
     apply_ledger_entry,
     atomic,
     get_balance,
+    get_committed,
 )
 
 _settings = get_settings()
@@ -93,6 +94,10 @@ class DealActionView:
     # deal:completed WS payload so the client shows the +N «Вещь дома» ceremony deterministically
     # (role + amount from the frame) instead of a race-prone balance diff. 0 for non-settle events.
     credit: int = 0
+    # D-97: withdraw — реальный переход vs идемпотентный replay. Роутер шлёт WS владельцу ТОЛЬКО
+    # на переходе: replay по уже-CANCELLED сделке (в т.ч. закрытой ДРУГОЙ причиной — GIVER_DECLINE/
+    # REQUEST_TIMEOUT/...) не должен транслировать giver'у ложный reason=RECEIVER_WITHDRAW.
+    transitioned: bool = False
     # D-59: кем/когда закрыто + состояние пост-спора (нужно клиенту для кнопки «Вещь не получена?»).
     settled_by: DealSettledBy | None = None
     settled_at: datetime | None = None
@@ -112,6 +117,7 @@ def _view(
     favoriter_ids: tuple[int, ...] = (),
     credit: int = 0,
     item_title: str | None = None,
+    transitioned: bool = False,
 ) -> DealActionView:
     return DealActionView(
         deal_id=deal.id,
@@ -127,6 +133,7 @@ def _view(
         insufficient=insufficient,
         favoriter_ids=favoriter_ids,
         credit=credit,
+        transitioned=transitioned,
         settled_by=deal.settled_by,
         settled_at=deal.settled_at,
         post_dispute_opened_at=deal.post_dispute_opened_at,
@@ -163,9 +170,18 @@ async def request(
         # spec §5.3.1 — no balls, no grab. Read-only snapshot (no advisory lock here → no deadlock
         # risk); the accept-time check stays as the hard financial backstop for the request→accept
         # race (taker requested a 2nd item in between). Read-only → invariant #1 untouched.
+        # D-97 (gate: PM + BA, 2026-08-16): overcommit-гард — у REQUESTED холда нет, поэтому цены
+        # живых заявок резервируем этой проверкой: available = balance − Σ REQUESTED. Два
+        # параллельных request'а могут оба проскочить (TOCTOU как у B-17) — деньги всё равно
+        # защищает accept-time backstop (INSUFFICIENT_BALANCE).
         balance = await get_balance(session, user_id)
-        if balance < price:
-            raise InsufficientPoints(needed=price, have=balance)
+        committed = await get_committed(session, user_id)
+        if balance - committed < price:
+            # have клампится в 0 для сообщения: при TOCTOU-перекоммите или админ-DEBIT'е
+            # (balance < committed) отрицательное «у тебя −4 свободно» читалось бы как баг.
+            raise InsufficientPoints(
+                needed=price, have=max(balance - committed, 0), committed=committed
+            )
         deal = Deal(
             item_id=item_id,
             giver_id=item.owner_id,
@@ -278,6 +294,53 @@ async def decline(
         )
         await session.flush()
         return _view(deal, favoriter_ids=favoriters, item_title=item.title if item else None)
+
+
+async def withdraw(
+    sm: async_sessionmaker[AsyncSession], *, receiver_id: int, deal_id: int
+) -> DealActionView:
+    """Receiver «Отменить заявку» (T1d, D-97): REQUESTED → CANCELLED без последствий — холда не
+    было (журнал пуст), рейтинг не тронут (accepted_at NULL → вне знаменателя обеих сторон,
+    предикат rating_service), квота честных отмен не тратится. item → ACTIVE (назад в ленту).
+    Сиблинг decline(), НЕ ветка cancel() (у того чужая семантика: RELEASE + штрафы D-22).
+    Идемпотентный CANCELLED-шорткат стоит ДО записи причины — поздний повтор не перепишет
+    REQUEST_TIMEOUT/GIVER_DECLINE задним числом (BA-гейт 2026-08-16). Гонки с accept/decline/
+    таймаутом сериализует row-lock сделки: проигравший перечитывает статус и получает 409 или
+    идемпотентный ответ. Локи берутся Item-first (QS-L8, как в cancel/cascade_delete_item) —
+    Deal-first здесь давал зеркальный дедлок с cascade_delete_item («owner снимает вещь» vs
+    «receiver отзывает заявку» — реальная конкуренция, ревью D-97). `transitioned` во view:
+    WS владельцу шлётся только на реальном переходе, replay молчит."""
+    async with atomic(sm) as session:
+        deal = await session.get(Deal, deal_id)  # unlocked read — как в cancel (QS-L8)
+        if deal is None or deal.receiver_id != receiver_id:
+            raise AppError("not_found", "Сделка не найдена.", 404)
+        if deal.status == DealStatus.CANCELLED:
+            return _view(deal)  # idempotent — terminal/monotonic, safe without the lock
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # now lock the deal row + re-read
+        if deal.status == DealStatus.CANCELLED:  # type: ignore[comparison-overlap]  # refresh() reloaded it
+            return _view(deal)  # проигранная гонка — идемпотентно, чужую причину не переписываем
+        if deal.status != DealStatus.REQUESTED:
+            raise AppError(
+                "deal_not_requested", "Заявка уже принята — используй отмену сделки.", 409
+            )
+        deal.status = DealStatus.CANCELLED
+        deal.cancelled_by = receiver_id
+        deal.cancel_reason = DealCancelReason.RECEIVER_WITHDRAW
+        if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
+            item.status = ItemStatus.ACTIVE
+        analytics.emit(  # D-60: форма props едина с REQUEST_TIMEOUT (by + reason, BA-гейт)
+            session,
+            "deal_cancelled",
+            item_id=deal.item_id,
+            deal_id=deal.id,
+            props={"by": "receiver", "reason": deal.cancel_reason.value},
+        )
+        favoriters = tuple(
+            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
+        )
+        await session.flush()
+        return _view(deal, favoriter_ids=favoriters, transitioned=True)
 
 
 async def _recompute_ratings(session: AsyncSession, user_a: int, user_b: int) -> None:
@@ -996,12 +1059,12 @@ async def _timeout_request(
             return None  # raced or not actually expired (TOCTOU re-check under lock)
         deal.status = DealStatus.CANCELLED
         deal.cancel_reason = DealCancelReason.REQUEST_TIMEOUT
-        analytics.emit(  # D-60
+        analytics.emit(  # D-60; reason в props — единая форма REQUESTED-терминалов (BA-гейт D-97)
             session,
             "deal_cancelled",
             item_id=deal.item_id,
             deal_id=deal.id,
-            props={"by": "request_timeout"},
+            props={"by": "request_timeout", "reason": deal.cancel_reason.value},
         )
         item = await session.get(Item, deal.item_id)
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:

@@ -180,7 +180,7 @@ async def test_receiver_confirm_completes_and_credits(
         assert it is not None and it.status == ItemStatus.HANDED_OVER
         assert await get_balance(s, giver) == 7  # CREDIT minted
         # Taker: HOLD is now a permanent burn → available 2, held back to 0 (deal terminal).
-        available, held = await get_balance_detail(s, taker)
+        available, held, _committed = await get_balance_detail(s, taker)
         assert (available, held) == (2, 0)
 
 

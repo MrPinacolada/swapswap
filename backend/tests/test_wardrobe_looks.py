@@ -115,23 +115,32 @@ async def test_move_garment_dedups(
     assert items[0]["slot"] == "BOTTOM"
 
 
-async def test_dress_conflicts_with_top(
+async def test_dress_layers_with_top_and_bottom(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
 ) -> None:
+    """D-98 (owner 2026-08-16): платье уживается с верхом и низом — слоистые образы легальны
+    (платье поверх водолазки, поверх юбки). Прежнее взаимоисключение было инженерным дефолтом
+    и снято; регрессия — если 422 look_dress_conflict вернётся."""
     uid = await _user(sm, "+79996660041")
     look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
     top = await _add_own(api, uid)
     dress = await _add_own(api, uid)
+    bottom = await _add_own(api, uid)
 
     await _put(api, uid, look, top, "TOP")
     r = await _put(api, uid, look, dress, "DRESS")
-    assert r.status_code == 422 and r.json()["error"] == "look_dress_conflict"
+    assert r.status_code == 200, r.text
+    r = await _put(api, uid, look, bottom, "BOTTOM")
+    assert r.status_code == 200, r.text
+    slots = {i["slot"] for i in r.json()["items"]}
+    assert slots == {"TOP", "DRESS", "BOTTOM"}  # все три слоя живут в одном образе
 
-    # reverse direction: fresh look, DRESS first, then TOP
+    # обратный порядок: сначала платье, потом верх — тоже без конфликта
     look2 = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
     await _put(api, uid, look2, dress, "DRESS")
     r2 = await _put(api, uid, look2, top, "TOP")
-    assert r2.status_code == 422 and r2.json()["error"] == "look_dress_conflict"
+    assert r2.status_code == 200, r2.text
+    assert len(r2.json()["items"]) == 2
 
 
 async def test_accessory_cap(

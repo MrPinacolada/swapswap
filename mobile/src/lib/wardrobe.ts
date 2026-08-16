@@ -5,6 +5,8 @@
  * time — set EXPO_PUBLIC_WARDROBE_ENABLED=1 in mobile/.env and restart Metro with `-c`. When off,
  * the entry row + «В гардероб» action stay hidden (the backend routes 404 anyway).
  */
+import type { LookSlot } from '../types/wardrobe';
+
 export const WARDROBE_ENABLED = process.env.EXPO_PUBLIC_WARDROBE_ENABLED === '1';
 
 /** The coarse buckets a user tags an OWN garment with + browses by (wardrobe.md §7.5). Order = chip
@@ -14,6 +16,13 @@ export const WARDROBE_ENABLED = process.env.EXPO_PUBLIC_WARDROBE_ENABLED === '1'
  * are an emotionally-salient category and OTHER would otherwise become the largest bucket. */
 export const WARDROBE_BUCKETS = ['TOPS', 'BOTTOMS', 'DRESSES', 'FOOTWEAR', 'OTHER'] as const;
 export type WardrobeBucket = (typeof WARDROBE_BUCKETS)[number];
+
+/** D-94: бакеты, которые предлагает ПИКЕР категории (owner 2026-08-15: «всего 4, без Другое») —
+ * OTHER остаётся внутренним sentinel'ом: в него падает промах детекта, но выбрать его руками
+ * нельзя; вместо него юзер заводит свою «полку». Фильтр-бирка «Другое» показывается только при
+ * count > 0. */
+export const WARDROBE_PICKER_BUCKETS = ['TOPS', 'BOTTOMS', 'DRESSES', 'FOOTWEAR'] as const;
+export type WardrobePickerBucket = (typeof WARDROBE_PICKER_BUCKETS)[number];
 
 export const BUCKET_LABEL: Record<WardrobeBucket, string> = {
   TOPS: 'Верх',
@@ -52,12 +61,46 @@ export function collapseToBucket(group: string | null | undefined): WardrobeBuck
   }
 }
 
-/** The wardrobe filter-chip bucket a garment falls into. `?? 'OTHER'` is REQUIRED — collapseToBucket
- * returns null for a null/legacy/unknown group_key, and those garments must still land somewhere or
- * they'd vanish from every chip and the counts wouldn't sum to the total. */
+/** The wardrobe bucket a garment falls into BY ITS GROUP. `?? 'OTHER'` is REQUIRED — collapseToBucket
+ * returns null for a null/legacy/unknown group_key, and those garments must still land somewhere.
+ * D-94: это только «групповая» половина категории — видимая категория вещи = кастомная полка
+ * (custom_category_id) ?? этот бакет. Σ бакетов больше НЕ равна total: вещи на полках считаются
+ * на полках, а бирка «Другое» скрыта при нуле — это осознанный слом старого инварианта, не баг. */
 export function bucketOf(item: { group_key: string | null }): WardrobeBucket {
   return collapseToBucket(item.group_key) ?? 'OTHER';
 }
+
+/** D-96 (композер = шкафы юзера): производный боди-слот вещи из её group_key (нейродетект).
+ * Композер больше не спрашивает слот у юзера — рулетки строятся из шкафов комода, слот выводится
+ * отсюда. Ненадеваемое (сумки/аксессуары/бельё/купальники/детское/нераспознанное) — ACCESSORY:
+ * в цепочку примерки не идёт (KIDS — owner-запрет D-57). BAGS тоже ACCESSORY, не BAG: серверный
+ * BAG — одиночный слот, а ACCESSORY — открытый (мультивыбор до капа); сцена рисует их вместе.
+ * Сама fashn-категория tryon-max определяется по фото — слот нужен порядку цепочки и откату v1.6. */
+export function derivedSlot(group: string | null | undefined): LookSlot {
+  switch (group) {
+    case 'TOPS':
+      return 'TOP';
+    case 'OUTERWEAR':
+      return 'OUTERWEAR';
+    case 'BOTTOMS':
+      return 'BOTTOM';
+    case 'DRESSES':
+      return 'DRESS';
+    case 'FOOTWEAR':
+      return 'FOOTWEAR';
+    default:
+      return 'ACCESSORY';
+  }
+}
+
+/** Слоты, которые реально надеваются в цепочке примерки (§4.1, зеркало серверного _CHAIN_ORDER). */
+export const WEARABLE_SLOTS: ReadonlySet<LookSlot> = new Set<LookSlot>([
+  'TOP',
+  'BOTTOM',
+  'DRESS',
+  'OUTERWEAR',
+  'FOOTWEAR',
+]);
 
 /** §4.1 примерка образа: имена НАДЕВАЕМЫХ слотов, как их называет цепочка. OUTERWEAR — «верхний
  * слой» намеренно: склоняется чисто во всех фразах примерки («надеваем верхний слой»), в отличие

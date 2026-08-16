@@ -14,6 +14,9 @@ class WardrobeItemRead(BaseModel):
     item_id: int | None = None  # provenance (FEED_ITEM); None for OWN
     title: str | None = None
     group_key: str | None = None
+    # D-94: юзерская «полка». Имя клиент резолвит сам по GET /wardrobe/categories — ряды не тащат
+    # join.
+    custom_category_id: int | None = None
     bg_status: BgStatus
     display_mode: WardrobeDisplayMode
     has_cutout: bool  # a real cutout exists (≠ original) → the «Без фона / Оригинал» toggle is live
@@ -33,6 +36,47 @@ class SetGroupIn(BaseModel):
 
 class SetDisplayModeIn(BaseModel):
     display_mode: WardrobeDisplayMode
+
+
+class SetTitleIn(BaseModel):
+    # Ручная правка названия: авто-детект (D-67) не всегда попадает. None/пустая строка = стереть.
+    title: str | None = Field(default=None, max_length=120)
+
+
+class WardrobeCustomCategoryRead(BaseModel):
+    id: int
+    name: str
+
+
+class CreateCustomCategoryIn(BaseModel):
+    name: str = Field(min_length=1, max_length=24)
+
+
+class SetCustomCategoryIn(BaseModel):
+    custom_category_id: int
+
+
+class DrawerOrderIn(BaseModel):
+    # D-95: порядок ящиков комода; сервис фильтрует по whitelist и капу.
+    order: list[str] = Field(max_length=64)
+
+
+class DrawerOrderRead(BaseModel):
+    order: list[str]
+
+
+class DrawerColorsIn(BaseModel):
+    # D-99: расцветки ящиков комода {ключ ящика: ключ расцветки}; сервис фильтрует формат и кап.
+    colors: dict[str, str] = Field(max_length=64)
+
+
+class DrawerColorsRead(BaseModel):
+    colors: dict[str, str]
+
+
+class ItemsOrderIn(BaseModel):
+    # D-95: порядок вещей открытого шкафа (id в новом порядке).
+    ids: list[int] = Field(max_length=300)
 
 
 class LookItemRead(BaseModel):

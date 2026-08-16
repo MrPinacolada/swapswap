@@ -15,8 +15,8 @@ router = APIRouter(prefix="/points", tags=["points"])
 
 @router.get("/balance", response_model=BalanceRead)
 async def balance(user: CurrentUser, session: SessionDep) -> BalanceRead:
-    available, held = await get_balance_detail(session, user.id)
-    return BalanceRead(balance=available, available=available, held=held)
+    available, held, committed = await get_balance_detail(session, user.id)
+    return BalanceRead(balance=available, available=available, held=held, committed=committed)
 
 
 @router.get("/transactions", response_model=list[PointsTransactionRead])

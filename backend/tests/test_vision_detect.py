@@ -43,10 +43,21 @@ class _RecordingProvider:
 
     def __init__(self, det: VisionDetection | None = None) -> None:
         self.calls = 0
+        self.custom_categories: list[tuple[int, str]] = []
+        self.category_hint: str | None = None
         self._det = det or VisionDetection()
 
-    async def detect(self, *, image: bytes, mime: str) -> VisionDetection:
+    async def detect(
+        self,
+        *,
+        image: bytes,
+        mime: str,
+        custom_categories: tuple[tuple[int, str], ...] = (),
+        category_hint: str | None = None,
+    ) -> VisionDetection:
         self.calls += 1
+        self.custom_categories = list(custom_categories)
+        self.category_hint = category_hint
         return self._det
 
 
@@ -71,7 +82,11 @@ async def test_happy_path_returns_group_and_title(
         data={"flow": "feed"},
     )
     assert r.status_code == 200, r.text
-    assert r.json() == {"group_key": "BOTTOMS", "title": "Синие джинсы"}
+    assert r.json() == {
+        "group_key": "BOTTOMS",
+        "title": "Синие джинсы",
+        "custom_category_id": None,
+    }
     assert prov.calls == 1
 
 
@@ -88,7 +103,7 @@ async def test_no_consent_is_empty_and_makes_no_call(
         data={"flow": "wardrobe"},
     )
     assert r.status_code == 200
-    assert r.json() == {"group_key": None, "title": None}
+    assert r.json() == {"group_key": None, "title": None, "custom_category_id": None}
     assert prov.calls == 0  # the photo never left РФ
 
 
@@ -171,7 +186,11 @@ async def test_default_stub_provider_returns_empty(
         files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
         data={"flow": "feed"},
     )
-    assert r.status_code == 200 and r.json() == {"group_key": None, "title": None}
+    assert r.status_code == 200 and r.json() == {
+        "group_key": None,
+        "title": None,
+        "custom_category_id": None,
+    }
 
 
 # ── AnthropicVisionDetectProvider (parsing / validation, HTTP faked) ───────────────────────────

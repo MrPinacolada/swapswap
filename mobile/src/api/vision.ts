@@ -5,6 +5,8 @@ import type { PhotoFile } from './items';
 export interface VisionDetection {
   group_key: string | null;
   title: string | null;
+  // D-94: полка юзера, если Haiku счёл, что вещь по смыслу на неё ложится.
+  custom_category_id: number | null;
 }
 
 /**
@@ -14,10 +16,16 @@ export interface VisionDetection {
  * switch → null fields; only the anti-abuse day quota rejects with 429), so a caught error is just
  * «no suggestion», visually identical to the feature being off.
  */
-export function detectVision(photo: PhotoFile, flow: 'feed' | 'wardrobe'): Promise<VisionDetection> {
+export function detectVision(
+  photo: PhotoFile,
+  flow: 'feed' | 'wardrobe',
+  // D-94: имя уже выбранной юзером полки — Haiku учтёт его при подборе названия.
+  categoryHint?: string | null,
+): Promise<VisionDetection> {
   const form = new FormData();
   form.append('flow', flow);
   // RN FormData accepts a {uri,name,type} file object; TS only knows Blob (same shape as items.ts).
   form.append('photo', { uri: photo.uri, name: photo.name, type: photo.type } as unknown as Blob);
+  if (categoryHint) form.append('category_hint', categoryHint);
   return apiForm<VisionDetection>('/vision/detect', form);
 }

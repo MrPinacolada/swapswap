@@ -1,12 +1,14 @@
 import { useEffect, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
+  cancelAnimation,
   Easing,
   ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withRepeat,
   withTiming,
 } from 'react-native-reanimated';
 
@@ -14,11 +16,18 @@ import { haptics } from '../../lib/haptics';
 import { color, dur, easeOut, font, radius } from '../../theme';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Img } from '../ui/Img';
-import { Skeleton } from '../ui/Skeleton';
 
 interface Props {
-  item: WardrobeItem;
-  onPress: () => void;
+  /** null = слот партии (D-93): вещь ещё создаётся на сервере, плитка живёт на локальном кадре
+   * (overrideUri). Компонент ОДИН на весь путь «заглушка → вещь → силуэт»: раньше слот рисовался
+   * отдельным WardrobePendingVisual, и смена типа компонента на приходе вещи пересоздавала дерево
+   * с перезапуском дыхания — стык стадий был виден (owner 2026-08-15). */
+  item: WardrobeItem | null;
+  onPress?: () => void;
+  /** Батч (D-93): пока фон не вырезан, плитка показывает ЛОКАЛЬНЫЙ кадр из галереи, а не качает
+   * оригинал с сервера — то же самое изображение уже на диске, а перезагрузка по сети давала
+   * пустой кадр-моргание при переходе «заглушка → вещь» (owner 2026-08-14). */
+  overrideUri?: string;
 }
 
 const EASING = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
@@ -33,6 +42,13 @@ const TILTS = [-1.8, 1.2, -0.9, 1.6] as const;
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
+/** «Дыхание» ожидания: сам кадр мягко пульсирует прозрачностью — никакой мебели поверх фото
+ *  (owner 2026-08-15: шиммер-бар не понравился). Общий диапазон для заглушки и плитки, чтобы
+ *  переход между ними не менял картинку. Reduce-motion → статичные 0.7. */
+const BREATH_LO = 0.55;
+const BREATH_HI = 0.85;
+const BREATH_MS = 900;
+
 /** One garment in the wardrobe grid — TWO materials («Ателье»):
  *  - cutout (has_cutout + AUTO + DONE): БЕЗ коробки — прозрачный контейнер, силуэт `contain`
  *    прямо на бумаге экрана, лёгкий наклон + «земля» (тень-эллипс) под нижним краем;
@@ -41,11 +57,11 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
  * земля проявляется, в финале haptics.arrive. Reduced-motion: мгновенный свап + arrive.
  * A garment the owner GAVE away is washed with an «Отдана» band (wardrobe.md §7.4) — but stays
  * visible as a look reference. */
-export function WardrobeTile({ item, onPress }: Props) {
+export function WardrobeTile({ item, onPress, overrideUri }: Props) {
   const showingCutout =
-    item.has_cutout && item.display_mode === 'AUTO' && item.bg_status === 'DONE';
-  const pending = item.bg_status === 'PENDING';
-  const tilt = TILTS[item.id % 4] ?? TILTS[0];
+    item != null && item.has_cutout && item.display_mode === 'AUTO' && item.bg_status === 'DONE';
+  const pending = item == null || item.bg_status === 'PENDING';
+  const tilt = TILTS[(item?.id ?? 0) % 4] ?? TILTS[0];
   const reduceMotion = useReducedMotion();
 
   // reveal: 0 = полароид, 1 = свободный силуэт. Крутит сразу рамку, наклон и землю.
@@ -53,13 +69,15 @@ export function WardrobeTile({ item, onPress }: Props) {
   // settle: разовый «осадок» силуэта при церемонии (−8 → 0); в покое всегда 0.
   const settle = useSharedValue(0);
   const pressed = useSharedValue(0);
-  const prevBg = useRef(item.bg_status);
+  const prevBg = useRef(item?.bg_status);
 
   useEffect(() => {
     const was = prevBg.current;
-    prevBg.current = item.bg_status;
+    prevBg.current = item?.bg_status;
+    // Только item?.-доступы: с голым `item` в deps эффект перезапускался бы на каждом рефетче
+    // поллинга (новая ссылка при тех же значениях).
     const cutoutNow =
-      item.has_cutout && item.display_mode === 'AUTO' && item.bg_status === 'DONE';
+      !!item?.has_cutout && item?.display_mode === 'AUTO' && item?.bg_status === 'DONE';
     if (was === 'PENDING' && cutoutNow) {
       // Церемония: фон убран прямо на глазах у владельца. Reduced-motion — структурная ветка:
       // без transforms, мгновенный свап материала, но arrive остаётся (это событие, не декор).
@@ -79,7 +97,7 @@ export function WardrobeTile({ item, onPress }: Props) {
     // Пересинхронизация без церемонии (recycle в списке, тумблер «Оригинал», FAILED) — без motion.
     reveal.value = cutoutNow ? 1 : 0;
     settle.value = 0;
-  }, [item.bg_status, item.has_cutout, item.display_mode, reduceMotion, reveal, settle]);
+  }, [item?.bg_status, item?.has_cutout, item?.display_mode, reduceMotion, reveal, settle]);
 
   // PRESS: вещь чуть «снимается с вешалки» — scale 1.04 + подъём −3, земля поджимается.
   // Reduced-motion: только приглушение opacity, никаких transforms.
@@ -98,16 +116,34 @@ export function WardrobeTile({ item, onPress }: Props) {
     };
   });
 
+  // Дыхание ожидания — то же, что у заглушки партии: переход стаб → плитка не меняет картинку.
+  const breath = useSharedValue(1);
+  useEffect(() => {
+    if (!pending) {
+      cancelAnimation(breath);
+      breath.value = 1;
+      return;
+    }
+    if (reduceMotion) {
+      breath.value = 0.7;
+      return;
+    }
+    breath.value = BREATH_LO;
+    breath.value = withRepeat(withTiming(BREATH_HI, { duration: BREATH_MS, easing: EASING }), -1, true);
+    return () => cancelAnimation(breath);
+  }, [pending, reduceMotion, breath]);
+
   // Полароидный материал (заливка снизу + hairline-кант сверху) растворяется при reveal→1.
   const frameStyle = useAnimatedStyle(() => ({ opacity: 1 - reveal.value }));
 
   // Свободный силуэт «отданной» вещи моем не прямоугольной плашкой (коробки больше нет),
   // а притушив сам силуэт до 0.45 — плашка осталась бы коробкой и сломала материал.
-  const wash = showingCutout && item.given_away ? 0.45 : 1;
+  const wash = showingCutout && item?.given_away ? 0.45 : 1;
   const photoStyle = useAnimatedStyle(() => {
-    if (reduceMotion) return { opacity: wash };
+    const o = pending ? breath.value : wash;
+    if (reduceMotion) return { opacity: o };
     return {
-      opacity: wash,
+      opacity: o,
       transform: [{ rotate: `${reveal.value * tilt}deg` }, { translateY: settle.value }],
     };
   });
@@ -125,32 +161,36 @@ export function WardrobeTile({ item, onPress }: Props) {
       onPress={onPress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
+      disabled={item == null}
       accessibilityRole="button"
-      accessibilityLabel={item.title ?? 'Вещь в гардеробе'}
+      accessibilityLabel={item?.title ?? 'Вещь в гардеробе'}
     >
-      <View style={styles.photoArea}>
+      {/* Полароидный материал ОБРЕЗАЕТСЯ по карточке (photoAreaClip): без обрезки фото и чип
+          выходили за рамку (owner 2026-08-14). Свободный силуэт НЕ обрезается намеренно —
+          наклон и земля выглядывают за bounds, это материал «Ателье». */}
+      <View style={[styles.photoArea, showingCutout ? null : styles.photoAreaClip]}>
         <Animated.View style={[styles.frameFill, frameStyle]} pointerEvents="none" />
         <Animated.View style={[styles.ground, groundStyle]} pointerEvents="none" />
-        <Animated.View style={[styles.photoLayer, photoStyle]}>
+        {/* Коробка (воздух 6 со всех сторон + радиус меньше рамочного) — у ВСЕГО полароидного
+            материала, не только у пендинга: готовый «оригинал» вылезал из рамки точно так же
+            (owner 2026-08-15). Свободный силуэт остаётся на старой геометрии. */}
+        <Animated.View
+          style={[styles.photoLayer, !showingCutout && styles.photoLayerBoxed, photoStyle]}
+        >
           <Img
-            uri={item.photo}
+            // Пока фон не вырезан — локальный кадр (см. overrideUri), никакой перекачки с сервера.
+            uri={pending && overrideUri ? overrideUri : item?.photo}
             style={StyleSheet.absoluteFill}
             contentFit={showingCutout ? 'contain' : 'cover'}
             // Вырез «стоит» на земле-эллипсе, а не плавает по центру плитки.
             contentPosition={showingCutout ? 'bottom center' : undefined}
-            recyclingKey={`wardrobe-${item.id}-${item.photo}`}
+            // Ключ БЕЗ item.id: на переходе «слот → вещь» id появляется, и смена recyclingKey
+            // сбрасывала бы картинку (кадр тот же, uri не меняется — менять нечего).
+            recyclingKey={`wardrobe-${pending && overrideUri ? overrideUri : item?.photo}`}
           />
         </Animated.View>
         <Animated.View style={[styles.frameEdge, frameStyle]} pointerEvents="none" />
-        {pending ? (
-          <View style={styles.pending} pointerEvents="none">
-            <View style={styles.pendingCaption}>
-              <Text style={styles.pendingText}>убираем фон…</Text>
-            </View>
-            <Skeleton width="58%" height={8} rounded={radius.pill} style={styles.pendingShimmer} />
-          </View>
-        ) : null}
-        {item.given_away ? (
+        {item?.given_away ? (
           <View style={[styles.gone, showingCutout ? null : styles.goneWash]} pointerEvents="none">
             <View style={styles.goneBand}>
               <Text style={styles.goneText} numberOfLines={1}>
@@ -160,7 +200,13 @@ export function WardrobeTile({ item, onPress }: Props) {
           </View>
         ) : null}
       </View>
-      {item.title ? (
+      {/* Название придерживается до готовности: детект приносит его в середине пути, и его
+          появление выдавало внутренние стадии (owner 2026-08-15). Призрак держит высоту ячейки. */}
+      {pending ? (
+        <Text style={[styles.title, styles.titleGhost]} numberOfLines={1}>
+          {' '}
+        </Text>
+      ) : item?.title ? (
         <Text style={styles.title} numberOfLines={1}>
           {item.title}
         </Text>
@@ -176,6 +222,8 @@ const styles = StyleSheet.create({
   // БЕЗ overflow:hidden — наклонённый силуэт и земля выглядывают за bounds намеренно.
   // Квадрат (не 0.8): меньше вертикального воздуха → ряды плотнее, сетка читается ровной.
   photoArea: { width: '100%', aspectRatio: 1 },
+  // Полароид (пендинг/оригинал) режется по карточке: фото и чип не выходят за рамку.
+  photoAreaClip: { borderRadius: radius.lg, overflow: 'hidden' },
   // «Полароид»: surface-заливка ПОД фото + hairline-кант НАД ним (иначе cover-фото съест рамку).
   frameFill: {
     position: 'absolute',
@@ -205,6 +253,10 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
     overflow: 'hidden',
   },
+  // Полароид: фото с воздухом СО ВСЕХ сторон и радиусом заметно меньше рамки — «выползание из
+  // белого контейнера» (owner) шло от совпадающего радиуса при прижатом низе: кривая фото
+  // визуально перекрывала кривую рамки, и белый кант читался нулевым.
+  photoLayerBoxed: { top: 8, left: 8, right: 8, bottom: 8, borderRadius: radius.sm },
   // «Земля»: сплюснутый эллипс-тень под нижним краем силуэта (тон = shadow-роза #7c3350).
   ground: {
     position: 'absolute',
@@ -215,24 +267,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     backgroundColor: 'rgba(124,51,80,0.14)',
   },
-  pending: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-  },
-  pendingCaption: {
-    marginBottom: 6,
-    backgroundColor: 'rgba(39,33,40,0.55)',
-    borderRadius: radius.pill,
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-  },
-  pendingText: { color: color.white, fontFamily: font.medium, fontSize: 12 },
-  pendingShimmer: { marginBottom: 12 },
   // «Отдана»: на полароиде — серый wash + диагональная плашка как раньше; на свободном силуэте
   // wash-слоя нет (см. photoStyle), остаётся только плашка поверх.
   gone: {
@@ -267,4 +301,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
     textAlign: 'center',
   },
+  titleGhost: { opacity: 0 },
 });

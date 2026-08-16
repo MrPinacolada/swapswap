@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import {
   BottomSheetBackdrop,
   BottomSheetModal,
@@ -12,39 +13,72 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import type { PhotoFile } from '../../api/items';
 import { detectVision } from '../../api/vision';
-import { addOwnWardrobeItem } from '../../api/wardrobe';
+import { addOwnWardrobeItem, getWardrobeCategories } from '../../api/wardrobe';
 import { pickItemPhotos } from '../../lib/pickItemPhotos';
 import {
   BUCKET_LABEL,
-  WARDROBE_BUCKETS,
   collapseToBucket,
-  type WardrobeBucket,
+  type WardrobePickerBucket,
 } from '../../lib/wardrobe';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { WardrobeItem } from '../../types/wardrobe';
+import type { WardrobeCustomCategory, WardrobeItem } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
+import { WardrobeCategoryPicker } from './WardrobeCategoryPicker';
 
 export interface AddWardrobeHandle {
   open: () => void;
 }
 
+/** Заглушка партии: локальное фото уже на руках — сетка показывает его сразу, не дожидаясь
+ *  сервера (owner 2026-08-14: «сразу показывать гардероб со stub-карточками»). */
+export interface BatchStub {
+  key: string;
+  uri: string;
+}
+
 interface Props {
   /** Called with each freshly-added garment so the grid can prepend it (batch-friendly). */
   onAdded: (item: WardrobeItem) => void;
+  /** Батч §3.1: партия стартовала — сетка НЕМЕДЛЕННО показывает заглушки с локальными фото.
+   * Одним обновлением: первая версия батча копила всё до конца, и на пустом шкафу человек
+   * смотрел на empty-state с тостом «Добавляем: 8…» — «не прикольно» (owner). */
+  onBatchStart: (stubs: BatchStub[]) => void;
+  /** Вещь партии создана — её заглушка превращается в настоящую плитку НА СВОЁМ МЕСТЕ.
+   * Позиции стабильны (заглушки расходуются с головы), сетка не перестраивается — рябь
+   * первой версии шла именно от восьми prepend'ов подряд. */
+  onBatchProgress: (key: string, item: WardrobeItem) => void;
+  /** Вещь партии не создалась — заглушка тихо уходит, итог скажет тост. */
+  onBatchFail: (key: string) => void;
+  /** Партия завершена: экран переливает вещи из слотов в основной список одним обновлением.
+   * До этого момента ключи ячеек НЕ меняются — грид не перестраивается между стадиями
+   * «запрос к детекту» и «вырезка фона» (owner 2026-08-14: «начал грид перестраиваться»). */
+  onBatchEnd: () => void;
   /** Optional «Из „Мои вещи"» switch: dismisses this sheet and hands over to the import flow.
    * Rendered only until a photo is picked (owner 2026-07-23: ONE entry button, both paths inside). */
   onImportPress?: () => void;
+  /** D-94: полка создана из пикера этой шторки — экран дописывает её в свой фильтр-бар. */
+  onCategoryCreated?: (cat: WardrobeCustomCategory) => void;
 }
+
+/** Потолок одного захода мультивыбора. Не лимит шкафа (его держит сервер), а размер партии:
+ *  больше десяти вещей за проход — это уже очередь детект-вызовов на минуту с лишним. */
+const BATCH_CAP = 10;
 
 /**
  * Quick-add an OWN garment (wardrobe.md §5): photo → 4-bucket tag → title, with «Добавить и ещё»
  * for the batch loop. D-67 auto-detect (flow='wardrobe') prefills the EMPTY untouched title and
  * pre-highlights a chip; the stored group_key keeps the fine 10-value when auto-detect is confident
  * (a dress keeps its identity) — a manual chip tap overrides down to the coarse bucket.
+ *
+ * §3.1 ядра (гейты 2026-08-14): пикер отдаёт до BATCH_CAP кадров. Один кадр — прежний одиночный
+ * флоу с чипами и названием. Несколько — БАТЧ: грид-превью и одна кнопка «Добавить все», после
+ * которой шторка закрывается, а вещи по одной приземляются на сетку гардероба со своей
+ * PENDING-церемонией вырезки фона — никакого блокирующего экрана. Категорию и название каждой
+ * пытается угадать детект; промах падает в «Другое», поправить можно чипом в карточке вещи.
  */
 export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function AddWardrobeSheet(
-  { onAdded, onImportPress },
+  { onAdded, onBatchStart, onBatchProgress, onBatchFail, onBatchEnd, onImportPress, onCategoryCreated },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -52,24 +86,59 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   const showToast = useToast((s) => s.show);
 
   const [photo, setPhoto] = useState<PhotoFile | null>(null);
+  // Батч §3.1: два и больше кадров из одного захода пикера. Взаимоисключим с `photo`.
+  const [batch, setBatch] = useState<PhotoFile[]>([]);
   const [title, setTitle] = useState('');
   const [detected, setDetected] = useState<string | null>(null); // fine D-67 group (10-value)
-  const [override, setOverride] = useState<WardrobeBucket | null>(null); // manual chip tap
+  // D-94: полка, которую предложил детект (Haiku сматчил по смыслу).
+  const [detectedCustom, setDetectedCustom] = useState<number | null>(null);
+  // Ручной выбор в пикере: бакет ИЛИ полка. null = верим детекту.
+  const [override, setOverride] = useState<
+    { bucket: WardrobePickerBucket } | { customId: number } | null
+  >(null);
   const [detecting, setDetecting] = useState(false);
   const [busy, setBusy] = useState(false);
+  // D-94: полки юзера — для пикера и подписи селекта; рефетч на каждое открытие шторки.
+  const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const titleTouched = useRef(false);
   const detectSeq = useRef(0);
   const detectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const selected = override ?? collapseToBucket(detected);
+  // Эффективная категория: ручной выбор > полка от детекта > бакет от детекта. Бакет может быть
+  // и sentinel-OTHER (промах детекта, напр. сумка без полки) — выбрать его руками нельзя, но
+  // добавить вещь с ним можно, как раньше.
+  const selCustomId =
+    override != null
+      ? 'customId' in override
+        ? override.customId
+        : null
+      : detectedCustom;
+  const selBucket =
+    override != null
+      ? 'bucket' in override
+        ? override.bucket
+        : null
+      : detectedCustom != null
+        ? null
+        : collapseToBucket(detected);
+  const selLabel =
+    selCustomId != null
+      ? (customs.find((c) => c.id === selCustomId)?.name ?? null)
+      : selBucket != null
+        ? BUCKET_LABEL[selBucket]
+        : null;
 
   const reset = useCallback(() => {
     setPhoto(null);
+    setBatch([]);
     setTitle('');
     setDetected(null);
+    setDetectedCustom(null);
     setOverride(null);
     setDetecting(false);
     setBusy(false);
+    setPickerOpen(false);
     titleTouched.current = false;
     detectSeq.current += 1;
     if (detectTimer.current) clearTimeout(detectTimer.current);
@@ -81,6 +150,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       open: () => {
         reset();
         sheet.current?.present();
+        getWardrobeCategories()
+          .then(setCustoms)
+          .catch(() => undefined);
       },
     }),
     [reset],
@@ -106,6 +178,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       .then((res) => {
         if (detectSeq.current !== seq) return;
         if (res.group_key) setDetected(res.group_key);
+        if (res.custom_category_id != null) setDetectedCustom(res.custom_category_id);
         const suggested = res.title;
         if (suggested) {
           setTitle((prev) => (!titleTouched.current && prev.trim() === '' ? suggested : prev));
@@ -118,30 +191,101 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   }, []);
 
   const pick = useCallback(async () => {
-    const { photos, skippedBig, canceled } = await pickItemPhotos(1);
+    const { photos, skippedBig, canceled } = await pickItemPhotos(BATCH_CAP);
     if (canceled) return;
-    const first = photos[0];
-    if (first) {
-      setPhoto(first);
-      runDetect(first); // D-67 on the picked photo
-    } else if (skippedBig) {
-      Alert.alert('Фото слишком большое', 'Нужно фото до 8 МБ.');
-    } else {
-      Alert.alert('Не получилось открыть фото', 'Попробуй другое.');
+    if (photos.length === 0) {
+      Alert.alert(
+        skippedBig ? 'Фото слишком большие' : 'Не получилось открыть фото',
+        skippedBig ? 'Нужны фото до 8 МБ.' : 'Попробуй другие.',
+      );
+      return;
     }
-  }, [runDetect]);
+    if (skippedBig) showToast('Кадры больше 8 МБ пропущены');
+    const single = photos.length === 1 ? photos[0] : null;
+    if (single) {
+      // Одиночный флоу: селект категории, название, детект на выбранном кадре. «Заменить фото»
+      // сбрасывает подсказки ПРОШЛОГО кадра (ревью: детект нового мог fail-to-empty, и старая
+      // категория/название прилипали к чужому фото); руками введённое название сохраняем.
+      setBatch([]);
+      setPhoto(single);
+      setDetected(null);
+      setDetectedCustom(null);
+      setOverride(null);
+      if (!titleTouched.current) setTitle('');
+      runDetect(single); // D-67 on the picked photo
+    } else {
+      setPhoto(null);
+      setBatch(photos);
+    }
+  }, [runDetect, showToast]);
+
+  /**
+   * Батч: шторка закрывается СРАЗУ, вещи приземляются на сетку по одной (PENDING-церемония
+   * вырезки фона у каждой), никакого блокирующего прогресс-экрана. Детект бежит по каждому кадру:
+   * в гардеробе каждый кадр — ОТДЕЛЬНАЯ вещь, так что норма D-67 «триггер на первом фото вещи»
+   * по смыслу сохраняется (амендмент D-67 в DECISIONS); промах детекта падает в «Другое», иначе
+   * вещь без бакета не пройдёт создание.
+   *
+   * Уход с экрана посреди партии обрывает хвост (компонент размонтируется) — уже добавленное
+   * остаётся; для альфы принято, отметка в DECISIONS.
+   */
+  const submitBatch = useCallback(async () => {
+    const photos = batch;
+    if (photos.length === 0 || busy) return;
+    setBusy(true);
+    dismiss();
+    // Заглушки на сетку немедленно: локальные фото уже на руках, ждать сервер незачем.
+    const stubs = photos.map((p, i) => ({ key: `stub-${Date.now()}-${i}`, uri: p.uri }));
+    onBatchStart(stubs);
+    let ok = 0;
+    for (let i = 0; i < photos.length; i++) {
+      const p = photos[i];
+      const stub = stubs[i];
+      if (!p || !stub) continue;
+      try {
+        // Детект с потолком ожидания: медленный ответ не должен стопорить всю партию — вещь
+        // уезжает в «Другое» без названия, а не висит.
+        const hint = await Promise.race([
+          detectVision(p, 'wardrobe').catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+        ]);
+        const created = await addOwnWardrobeItem(p, {
+          groupKey: hint?.group_key ?? 'OTHER',
+          title: hint?.title ?? null,
+          // D-94: Haiku мог положить вещь сразу на полку юзера.
+          customCategoryId: hint?.custom_category_id ?? null,
+        });
+        onBatchProgress(stub.key, created);
+        ok += 1;
+      } catch {
+        onBatchFail(stub.key); // одна сорвавшаяся вещь не роняет партию — итог скажет тост
+      }
+    }
+    onBatchEnd();
+    setBusy(false);
+    reset();
+    showToast(
+      ok === photos.length
+        ? `Добавлено вещей: ${ok}`
+        : `Добавлено ${ok} из ${photos.length} — остальные не получилось`,
+    );
+  }, [batch, busy, dismiss, onBatchStart, onBatchProgress, onBatchFail, onBatchEnd, reset, showToast]);
 
   const submit = useCallback(
     async (keepOpen: boolean) => {
-      if (!photo || selected == null || busy) return;
+      if (!photo || (selCustomId == null && selBucket == null) || busy) return;
       setBusy(true);
       try {
-        // Store the fine D-67 group when the user accepted the auto-detect; a manual chip tap
-        // overrides down to the coarse bucket.
-        const groupKey = override ?? detected ?? selected;
+        // group_key ВСЕГДА пишется (гейт BA 2026-08-15: вещь без группы выпадает из слотов
+        // примерки): явный бакет → он; иначе тонкая группа детекта; полка без детекта → OTHER.
+        const groupKey =
+          override != null && 'bucket' in override
+            ? override.bucket
+            : (detected ?? selBucket ?? 'OTHER');
         const created = await addOwnWardrobeItem(photo, {
           groupKey,
           title: title.trim() || null,
+          customCategoryId: selCustomId,
         });
         onAdded(created);
         if (keepOpen) {
@@ -158,10 +302,34 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         setBusy(false);
       }
     },
-    [photo, selected, busy, override, detected, title, onAdded, reset, showToast, dismiss],
+    [photo, selCustomId, selBucket, busy, override, detected, title, onAdded, reset, showToast, dismiss],
   );
 
-  const canSubmit = photo != null && selected != null && !busy;
+  const canSubmit = photo != null && (selCustomId != null || selBucket != null) && !busy;
+
+  // Пикер: явный бакет чистит полку-подсказку детекта (юзер сказал своё слово); тап по бакету,
+  // который детект и так предлагал, = подтверждение → тонкая группа детекта сохраняется.
+  const onPickBucket = useCallback(
+    (b: WardrobePickerBucket) => {
+      setPickerOpen(false);
+      setDetectedCustom(null);
+      setOverride(detected != null && collapseToBucket(detected) === b ? null : { bucket: b });
+    },
+    [detected],
+  );
+  const onPickCustom = useCallback((id: number) => {
+    setPickerOpen(false);
+    setOverride({ customId: id });
+  }, []);
+  const onCreatedCategory = useCallback(
+    (cat: WardrobeCustomCategory) => {
+      setCustoms((prev) => (prev.some((c) => c.id === cat.id) ? prev : [...prev, cat]));
+      onCategoryCreated?.(cat); // бирка в фильтр-баре экрана — сразу, не после рефетча
+      setPickerOpen(false);
+      setOverride({ customId: cat.id });
+    },
+    [onCategoryCreated],
+  );
 
   return (
     <BottomSheetModal
@@ -174,30 +342,56 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       backgroundStyle={styles.bg}
     >
       <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.lg }]}>
-        <Text style={styles.title}>Добавить вещь</Text>
+        <Text style={styles.title}>{batch.length > 1 ? 'Добавить вещи' : 'Добавить вещь'}</Text>
 
-        <View style={styles.photoRow}>
-          {photo ? (
-            <Image source={{ uri: photo.uri }} style={styles.thumb} />
-          ) : (
-            <Pressable style={styles.drop} onPress={pick} accessibilityRole="button">
-              <View style={styles.plusH} />
-              <View style={styles.plusV} />
-            </Pressable>
-          )}
-          <View style={styles.photoMeta}>
+        {batch.length > 1 ? (
+          // §3.1 батч: лёгкий грид-превью + одна кнопка. Ни чипов, ни названий по каждой вещи —
+          // категории угадает детект, поправить можно потом в карточке.
+          <>
+            <View style={styles.batchGrid}>
+              {batch.map((p) => (
+                <Image key={p.uri} source={{ uri: p.uri }} style={styles.batchThumb} />
+              ))}
+            </View>
             <Text style={styles.photoHint}>
-              {photo ? 'Фон уберём автоматически.' : 'Сфотографируй или выбери из галереи.'}
+              Категории и названия определим сами, фон уберём. Поправить можно в карточке вещи.
             </Text>
+            <View style={styles.actions}>
+              <Button
+                label={`Добавить все (${batch.length})`}
+                onPress={() => void submitBatch()}
+                disabled={busy}
+                loading={busy}
+              />
+              <Button label="Выбрать заново" variant="ghost" onPress={() => void pick()} disabled={busy} />
+            </View>
+          </>
+        ) : (
+          <View style={styles.photoRow}>
             {photo ? (
-              <Pressable onPress={pick} hitSlop={6} accessibilityRole="button">
-                <Text style={styles.replace}>Заменить фото</Text>
+              <Image source={{ uri: photo.uri }} style={styles.thumb} />
+            ) : (
+              <Pressable style={styles.drop} onPress={pick} accessibilityRole="button">
+                <View style={styles.plusH} />
+                <View style={styles.plusV} />
               </Pressable>
-            ) : null}
+            )}
+            <View style={styles.photoMeta}>
+              {/* Честная подпись (гейты §8): пикер открывает ГАЛЕРЕЮ, камеры в гардеробе нет —
+                  «сфотографируй» обещал не то, что происходит. */}
+              <Text style={styles.photoHint}>
+                {photo ? 'Фон уберём автоматически.' : 'Выбери из галереи — можно сразу несколько.'}
+              </Text>
+              {photo ? (
+                <Pressable onPress={pick} hitSlop={6} accessibilityRole="button">
+                  <Text style={styles.replace}>Заменить фото</Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
-        </View>
+        )}
 
-        {photo == null && onImportPress != null ? (
+        {photo == null && batch.length === 0 && onImportPress != null ? (
           <Pressable
             onPress={() => {
               dismiss();
@@ -213,6 +407,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           </Pressable>
         ) : null}
 
+        {batch.length > 1 ? null : (
+          <>
         {detecting ? (
           <View style={styles.detectRow}>
             <ActivityIndicator size="small" color={color.primary} />
@@ -220,30 +416,23 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           </View>
         ) : null}
 
-        <Text style={styles.label}>Категория</Text>
-        <View style={styles.chips}>
-          {WARDROBE_BUCKETS.map((b) => {
-            const on = selected === b;
-            return (
-              <Pressable
-                key={b}
-                // Tapping the chip that auto-detect already pre-highlighted = «confirm» → keep the
-                // FINE detected group (clear override), so a dress stays DRESSES not OTHER. Tapping
-                // a DIFFERENT chip is a real override → store that coarse bucket.
-                onPress={() =>
-                  setOverride(detected && collapseToBucket(detected) === b ? null : b)
-                }
-                style={[styles.chip, on ? styles.chipOn : null]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: on }}
-              >
-                <Text style={[styles.chipText, on ? styles.chipTextOn : null]}>
-                  {BUCKET_LABEL[b]}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        {/* D-94: селект вместо чипов (owner 2026-08-15) — 4 бакета + свои полки в пикере. */}
+        <Text style={styles.label}>Шкаф</Text>
+        <Pressable
+          style={styles.catField}
+          onPress={() => setPickerOpen(true)}
+          disabled={busy}
+          accessibilityRole="button"
+          accessibilityLabel="Выбрать шкаф"
+        >
+          <Text
+            style={[styles.catFieldText, selLabel == null ? styles.catFieldPlaceholder : null]}
+            numberOfLines={1}
+          >
+            {selLabel ?? 'Выбери шкаф'}
+          </Text>
+          <Ionicons name="chevron-forward" size={20} color={color.muted} />
+        </Pressable>
 
         <Text style={styles.label}>Название</Text>
         <BottomSheetTextInput
@@ -267,7 +456,19 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
             disabled={!canSubmit}
           />
         </View>
+          </>
+        )}
       </BottomSheetView>
+      <WardrobeCategoryPicker
+        visible={pickerOpen}
+        customs={customs}
+        selectedBucket={selBucket !== 'OTHER' ? selBucket : null}
+        selectedCustomId={selCustomId}
+        onSelectBucket={onPickBucket}
+        onSelectCustom={onPickCustom}
+        onCreated={onCreatedCategory}
+        onClose={() => setPickerOpen(false)}
+      />
     </BottomSheetModal>
   );
 });
@@ -293,6 +494,15 @@ const styles = StyleSheet.create({
   plusH: { position: 'absolute', width: 16, height: 2.5, borderRadius: 2, backgroundColor: color.accentDeep },
   plusV: { position: 'absolute', width: 2.5, height: 16, borderRadius: 2, backgroundColor: color.accentDeep },
   photoMeta: { flex: 1, gap: 6 },
+  // §3.1 батч-превью: плитки в поток, пять в ряд при десяти кадрах — этого достаточно, превью
+  // здесь подтверждение «выбралось то», а не редактор.
+  batchGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  batchThumb: {
+    width: 56,
+    height: 70,
+    borderRadius: radius.sm,
+    backgroundColor: color.surfaceSunk,
+  },
   importRow: {
     paddingVertical: 10,
     paddingHorizontal: 14,
@@ -306,20 +516,20 @@ const styles = StyleSheet.create({
   detectRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   hint: { fontSize: 13, fontFamily: font.regular, color: color.muted },
   label: { fontFamily: font.semibold, fontSize: 14, color: color.ink },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingVertical: 9,
+  // Зеркало catField с аплоада — селект-строка «значение + шеврон» (та же, что в шторке вещи).
+  catField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 52,
     paddingHorizontal: 16,
-    borderRadius: radius.pill,
-    backgroundColor: color.surfaceSunk,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
     borderWidth: 1,
     borderColor: color.line,
   },
-  chipOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
-  chipText: { fontFamily: font.medium, fontSize: 14, color: color.ink },
-  chipTextOn: { fontFamily: font.semibold, color: color.onAccent },
+  catFieldText: { flex: 1, fontFamily: font.medium, fontSize: 16, color: color.ink },
+  catFieldPlaceholder: { fontFamily: font.regular, color: color.muted },
   input: {
     backgroundColor: color.surface,
     borderRadius: radius.md,

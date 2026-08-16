@@ -5,12 +5,21 @@ export type WardrobeSourceType = 'OWN' | 'FEED_ITEM';
 export type BgStatus = 'PENDING' | 'DONE' | 'FAILED';
 export type WardrobeDisplayMode = 'AUTO' | 'ORIGINAL';
 
+/** D-94: пользовательская «полка» гардероба (GET /wardrobe/categories). */
+export interface WardrobeCustomCategory {
+  id: number;
+  name: string;
+}
+
 export interface WardrobeItem {
   id: number;
   source_type: WardrobeSourceType;
   item_id: number | null; // provenance (FEED_ITEM); null for OWN
   title: string | null;
   group_key: string | null;
+  // D-94: полка ПОВЕРХ тонкой группы. Видимая категория вещи = полка ?? bucketOf(group_key);
+  // group_key при этом не теряет 10-групповую точность (примерка/слоты живут на нём).
+  custom_category_id: number | null;
   bg_status: BgStatus;
   display_mode: WardrobeDisplayMode;
   has_cutout: boolean; // a real cutout exists → the «Без фона / Оригинал» toggle is live
@@ -19,7 +28,7 @@ export interface WardrobeItem {
 }
 
 /** Look slots (D-66), mirrors backend models/enums.py LookSlot. One item per slot EXCEPT ACCESSORY
- * (multiple, capped server-side). DRESS is mutually exclusive with TOP+BOTTOM in one look. */
+ * (multiple, capped server-side). D-98: платье уживается с верхом/низом — слоистые образы. */
 export type LookSlot =
   | 'TOP'
   | 'BOTTOM'

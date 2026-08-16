@@ -24,10 +24,13 @@ from app.services import wardrobe_service
 
 # Слоты, которые надеваются на тело (порядок = порядок проходов цепочки, от тела наружу; обувь —
 # последним шагом поверх готового аутфита). BAG/ACCESSORY не примеряются.
+# D-98: DRESS стоит ПОСЛЕ TOP/BOTTOM — с отменой взаимоисключения платье может ехать поверх
+# водолазки и юбки, а `model_image` шага N — это output шага N-1: примерь платье раньше верха,
+# и верх лёг бы поверх платья. Раньше их порядок был безразличен (слоты исключали друг друга).
 _CHAIN_ORDER: tuple[LookSlot, ...] = (
     LookSlot.BOTTOM,
-    LookSlot.DRESS,
     LookSlot.TOP,
+    LookSlot.DRESS,
     LookSlot.OUTERWEAR,
     LookSlot.FOOTWEAR,
 )
@@ -52,8 +55,8 @@ class PlanStep:
 
 
 def build_plan(members: list[tuple[LookSlot, WardrobeItem]]) -> list[PlanStep]:
-    """Wearable-шаги цепочки в порядке «от тела наружу». DRESS в данных взаимоисключён с
-    TOP/BOTTOM (валидация look_service), поэтому просто сортируем по _CHAIN_ORDER."""
+    """Wearable-шаги цепочки в порядке «от тела наружу» (_CHAIN_ORDER). D-98: платье больше не
+    исключает верх/низ — слоистый образ даёт до 5 надеваемых шагов, кап режет план выше."""
     steps: list[PlanStep] = []
     for slot in _CHAIN_ORDER:
         for member_slot, wi in members:

@@ -30,8 +30,6 @@ export type RootStackParamList = {
   BlockedUsers: undefined;
   // D-72: «Написать нам» — форма обратной связи (drill-in из Профиля).
   Feedback: undefined;
-  // D-66: личный гардероб (drill-in из Профиля, за WARDROBE_ENABLED).
-  Wardrobe: undefined;
   // D-66 слайс-2: сохранённые образы (drill-in из гардероба).
   Looks: undefined;
   // D-66 слайс-2: конструктор образа (рулетки-«пейлайны» + flat-lay-сцена). lookId отсутствует =
@@ -48,7 +46,12 @@ export type FavSegment = 'saved' | 'deals' | 'missed';
 export type TabParamList = {
   Feed: undefined;
   Favorites: undefined;
-  // B-12: «Отдать» — a normal tab whose content is the upload screen, painted give-green.
+  // B-12: «Отдать» — экран загрузки живёт табом (а не пушем): мгновенное переключение, без «назад»,
+  // бар на месте. D-92-амендмент: слот ПОВЫШЕН до кнопки-действия (`tabBarButton`), но роут остался
+  // обычным табом — иначе сломался бы `navigate('Give')` из ленты (конец колоды, demand→supply).
   Give: undefined;
+  // D-92-амендмент: гардероб переехал из корневого стека в бар (Лента · Избранное · [＋] · Гардероб ·
+  // Профиль). Рендерится условно по `WARDROBE_ENABLED` — при выключенном флаге бар четырёхслотовый.
+  Wardrobe: undefined;
   Profile: undefined;
 };

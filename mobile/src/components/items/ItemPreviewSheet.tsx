@@ -15,6 +15,7 @@ import { requestItem } from '../../api/deals';
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import type { RootStackParamList } from '../../navigation/types';
+import { usePoints } from '../../store/points';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -71,6 +72,7 @@ export const ItemPreviewSheet = forwardRef<ItemPreviewHandle>(function ItemPrevi
       await requestItem(item.id);
       dismiss();
       showToast('Заявка отправлена — ждём ответа.');
+      void usePoints.getState().refresh(); // D-97: заявка заняла баллы → пилюля committed
     } catch (e) {
       if (e instanceof ApiClientError && e.code === 'profile_name_required') {
         // Owner 2026-07-24: «Хочу забрать» без имени — объясняем и ведём в профиль.

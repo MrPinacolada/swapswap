@@ -1,34 +1,84 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import LottieView, { type AnimationObject } from 'lottie-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { ListRenderItemInfo } from 'react-native';
-import Animated, { Easing, FadeInDown, ReduceMotion } from 'react-native-reanimated';
+import { Alert, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeInDown,
+  FadeInLeft,
+  FadeInRight,
+  FadeOut,
+  ReduceMotion,
+  useReducedMotion,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { getLooks, getWardrobe } from '../../api/wardrobe';
+import {
+  deleteWardrobeCategory,
+  getDrawerColors,
+  getDrawerOrder,
+  getLooks,
+  getWardrobe,
+  getWardrobeCategories,
+  setDrawerColors,
+  setDrawerOrder,
+  setWardrobeCustomCategory,
+  setWardrobeGroup,
+  setWardrobeItemsOrder,
+} from '../../api/wardrobe';
+import { useToast } from '../../store/toast';
+import { CreateCategoryDialog } from '../../components/wardrobe/CreateCategoryDialog';
+import type { DrawerColorHandle } from '../../components/wardrobe/DrawerColorSheet';
+import { DrawerColorSheet } from '../../components/wardrobe/DrawerColorSheet';
+import type { EditDrawer } from '../../components/wardrobe/DrawerEditGrid';
+import { DrawerEditGrid } from '../../components/wardrobe/DrawerEditGrid';
 import { AnimatedNumber } from '../../components/points/AnimatedNumber';
-import type { AddWardrobeHandle } from '../../components/wardrobe/AddWardrobeSheet';
+import type { AddWardrobeHandle, BatchStub } from '../../components/wardrobe/AddWardrobeSheet';
 import { AddWardrobeSheet } from '../../components/wardrobe/AddWardrobeSheet';
-import type { WardrobeFilter } from '../../components/wardrobe/WardrobeFilterChips';
-import { WardrobeFilterChips } from '../../components/wardrobe/WardrobeFilterChips';
+import type { AnimatedGridCell } from '../../components/wardrobe/WardrobeAnimatedGrid';
+import { WardrobeAnimatedGrid } from '../../components/wardrobe/WardrobeAnimatedGrid';
+import { WardrobeDrawerTile } from '../../components/wardrobe/WardrobeDrawerTile';
 import type { ImportFavoritesHandle } from '../../components/wardrobe/ImportFavoritesSheet';
 import { ImportFavoritesSheet } from '../../components/wardrobe/ImportFavoritesSheet';
 import type { WardrobeItemHandle } from '../../components/wardrobe/WardrobeItemSheet';
 import { WardrobeItemSheet } from '../../components/wardrobe/WardrobeItemSheet';
 import { WardrobeTile } from '../../components/wardrobe/WardrobeTile';
-import { Img } from '../../components/ui/Img';
+import { Img, prefetchImages } from '../../components/ui/Img';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
-import { WARDROBE_BUCKETS, bucketOf, type WardrobeBucket } from '../../lib/wardrobe';
+import batchLoaderAnim from '../../assets/lottie/wardrobe-loading.json';
+import { DEFAULT_COLORWAY_ID } from '../../lib/drawerColorways';
+import { haptics } from '../../lib/haptics';
+import {
+  BUCKET_LABEL,
+  WARDROBE_BUCKETS,
+  WARDROBE_PICKER_BUCKETS,
+  bucketOf,
+  collapseToBucket,
+  type WardrobeBucket,
+} from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { color, easeOut, font, radius, shadow, space } from '../../theme';
-import type { Look, WardrobeItem } from '../../types/wardrobe';
+import type { Look, WardrobeCustomCategory, WardrobeItem } from '../../types/wardrobe';
 
 const POLL_MS = 4000; // gentle refetch while any garment's background is still being removed
 const EASING_FN = Easing.bezierFn(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
+const BATCH_ANIM = batchLoaderAnim as unknown as AnimationObject;
+
+/** Шимер-заглушка партии (owner 2026-08-15): без фото — мерцающая карточка + строка названия,
+ *  лежит ПОД котом-прелоадером от тапа «Добавить все» до конца вырезки фона всей партии. */
+function WardrobeStubTile() {
+  return (
+    <View style={styles.stubTile}>
+      <Skeleton rounded={radius.lg} style={styles.stubPhoto} />
+      <Skeleton height={10} rounded={5} width="62%" style={styles.stubTitleLine} />
+    </View>
+  );
+}
 
 function pluralThings(n: number): string {
   const m10 = n % 10;
@@ -45,13 +95,45 @@ function pluralLooks(n: number): string {
   return 'образов';
 }
 
+/** D-95: ключ ящика комода — бакет или полка `c<id>`. */
+type DrawerKey = WardrobeBucket | `c${number}`;
+/** Ящик в сетке комода; count=null — ящик-действие «+» (новая полка). */
+interface DrawerEntry {
+  drawerKey: DrawerKey | 'create';
+  label: string;
+  count: number | null;
+}
+
 export function WardrobeScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const showToast = useToast((st) => st.show);
   const insets = useSafeAreaInsets();
   const [items, setItems] = useState<WardrobeItem[] | null>(null);
   const [looks, setLooks] = useState<Look[]>([]);
+  // D-94: полки юзера — бирки фильтра + резолв имён; создаются из «+» в баре и из пикеров.
+  const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
+  const [createOpen, setCreateOpen] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [filter, setFilter] = useState<WardrobeFilter>('ALL');
+  // D-95 (откат owner 2026-08-16): тап по ящику открывает ОТДЕЛЬНЫЙ вид с вещами только этого
+  // ящика («‹ назад» → комод). Инлайн-раскладка «на одном экране» (мульти-открытие, вещи
+  // вклиниваются за ящиком) ЗАКОМЕНЧЕНА ниже по файлу — вернуть по слову owner'а.
+  const [view, setView] = useState<'drawers' | DrawerKey>('drawers');
+  const viewRef = useRef<'drawers' | DrawerKey>('drawers');
+  // Направление сценового перехода (push = в ящик, pop = назад к комоду) — грамматика
+  // навигации: вперёд приезжает справа, назад — слева.
+  const [sceneDir, setSceneDir] = useState<'push' | 'pop' | 'none'>('none');
+  // // ИНЛАЙН-РАСКЛАДКА (закомментировано, owner 2026-08-16):
+  // const [openKeys, setOpenKeys] = useState<ReadonlySet<DrawerKey>>(new Set());
+  // const openRef = useRef<ReadonlySet<DrawerKey>>(new Set());
+  // D-95 edit mode («как иконки на айфоне»): лонгтап → перестановка/удаление ящиков; порядок
+  // хранится на сервере (PUT /wardrobe/drawer-order) и переживает переустановку.
+  const [editMode, setEditMode] = useState(false);
+  const editRef = useRef(false);
+  const [drawerOrderState, setDrawerOrderState] = useState<string[]>([]);
+  // D-99: расцветки ящиков {ключ: id расцветки}. Пишутся по «Готово» в шторке, читаются вместе
+  // с порядком (обе — пользовательская раскладка комода, одна строка настроек на бэке).
+  const [drawerColors, setDrawerColorsState] = useState<Record<string, string>>({});
+  const colorSheetRef = useRef<DrawerColorHandle>(null);
   const addRef = useRef<AddWardrobeHandle>(null);
   const detailRef = useRef<WardrobeItemHandle>(null);
   const importRef = useRef<ImportFavoritesHandle>(null);
@@ -59,16 +141,45 @@ export function WardrobeScreen() {
   // Ids deleted this session — filtered out of every (re)fetch so an in-flight poll that predates
   // the delete can't momentarily resurrect the row (the poll replaces the whole list wholesale).
   const deletedIds = useRef<Set<number>>(new Set());
+  // §4.7: вход-анимация играет один раз, на первом наполнении сетки (лочится таймером эффекта
+  // ниже) — и повторно на reveal после партии (сбрасывается в onBatchStart). Стейт, не ref:
+  // значение читается в рендере (cells) — линт react-hooks/refs.
+  const [introDone, setIntroDone] = useState(false);
 
-  const load = useCallback(() => {
+  // Seq-гард поллинга (ревью 2026-08-15): in-flight рефетч, стартовавший ДО optimistic-мутации
+  // шторки, мог лечь ПОСЛЕ её fresh-ответа и откатить сетку к до-PATCH снимку. Каждая мутация
+  // (onChanged/onAdded/onDeleted/батч) поднимает seq — устаревший ответ уходит в мусор.
+  const loadSeq = useRef(0);
+  /** `withPrefs: false` — не трогать пользовательскую раскладку комода (порядок ящиков и
+   * расцветки). Их пишет ТОЛЬКО этот экран, и до «Готово» они живут локально: рефетч на фокусе
+   * мог бы принести лишь старое серверное значение и молча стереть незакоммиченную перестановку
+   * (ревью 2026-08-16, HIGH: уйти из редактора в «Образы» и вернуться — работа терялась). */
+  const load = useCallback((opts?: { withPrefs?: boolean }) => {
+    const withPrefs = opts?.withPrefs ?? true;
+    const seq = ++loadSeq.current;
     getWardrobe()
-      .then((rows) => setItems(rows.filter((r) => !deletedIds.current.has(r.id))))
+      .then((rows) => {
+        if (seq !== loadSeq.current) return; // после запроса была мутация — ответ устарел
+        setItems(rows.filter((r) => !deletedIds.current.has(r.id)));
+      })
       // Первая загрузка упала → ЧЕСТНАЯ ошибка с «Повторить», НЕ «Собери свой первый образ»
       // (critique P1: false-empty читается как «гардероб пропал»). Фейл рефетча — тихий (данные есть).
       .catch(() => setItems((prev) => (prev == null ? (setLoadError(true), null) : prev)));
     getLooks()
       .then((ls) => setLooks(ls.filter((l) => l.items.length > 0 || (l.title ?? '') !== '')))
       .catch(() => undefined);
+    // Полки могли создаться в пикерах шторок — каждый load синхронизирует список.
+    getWardrobeCategories()
+      .then(setCustoms)
+      .catch(() => undefined);
+    if (withPrefs) {
+      getDrawerOrder()
+        .then((r) => setDrawerOrderState(r.order))
+        .catch(() => undefined);
+      getDrawerColors()
+        .then((r) => setDrawerColorsState(r.colors))
+        .catch(() => undefined);
+    }
   }, []);
 
   useEffect(() => {
@@ -77,6 +188,7 @@ export function WardrobeScreen() {
       if (pollTimer.current) clearTimeout(pollTimer.current);
     };
   }, [load]);
+
 
   // Poll while any item is still PENDING bg-removal (no WS event for wardrobe) — stops once settled.
   useEffect(() => {
@@ -90,59 +202,544 @@ export function WardrobeScreen() {
   }, [items, load]);
 
   const onAdded = useCallback((wi: WardrobeItem) => {
+    loadSeq.current += 1;
     deletedIds.current.delete(wi.id); // re-adding a previously-deleted id → allow it back
     setItems((prev) => [wi, ...(prev ?? []).filter((i) => i.id !== wi.id)]);
   }, []);
+  // Батч §3.1, третья итерация (owner 2026-08-14). Слоты СТАБИЛЬНЫ на всю партию: ключ ячейки не
+  // меняется от «заглушка» до «вещь с вырезанным фоном», поэтому грид не перестраивается между
+  // стадиями детекта и вырезки (вторая итерация меняла ключ ph→id — ячейка пересоздавалась,
+  // фото перекачивалось с сервера, грид моргал). Готовая вещь ложится В СВОЙ слот; в основной
+  // список всё переливается одним обновлением в самом конце (onBatchEnd).
+  // Четвёртая итерация (owner 2026-08-15): переливка тоже должна быть невидимой — слот-ключ
+  // закрепляется за вещью навсегда (slotKeyById), слот и вещь рисуются одним компонентом, а
+  // счётчик учитывает партию с момента тапа. См. keyExtractor / renderTile / counts.
+  const [slots, setSlots] = useState<(BatchStub & { item: WardrobeItem | null })[]>([]);
+  // Локальный кадр вещи (пока фон не вырезан — без перекачки с сервера) и вечный слот-ключ
+  // (ячейка партии не пересоздаётся на переливке — D-93/D-94). Стейт-карты, не ref'ы: читаются
+  // в рендере (cells), пишутся только в onBatchProgress.
+  const [localUris, setLocalUris] = useState<ReadonlyMap<number, string>>(new Map());
+  const [slotKeys, setSlotKeys] = useState<ReadonlyMap<number, string>>(new Map());
+  // Вторая фаза партии: id вещей, у которых после onBatchEnd ещё вырезается фон. Сет только
+  // ставится (onBatchEnd) и сбрасывается новой партией — «все вырезаны» не хранится, а
+  // ВЫЧИСЛЯЕТСЯ из items (bgCutting ниже): линт запрещает setState в эффекте поллинга.
+  const [batchBgIds, setBatchBgIds] = useState<Set<number> | null>(null);
+  // uri стаба по слот-ключу — для onBatchProgress (апдейтеры setState должны быть чистыми).
+  const stubUriByKey = useRef<Map<string, string>>(new Map());
+  const onBatchStart = useCallback((ss: BatchStub[]) => {
+    // Сброс §4.7-замка: на снятии прелоадера комод появляется каскадом FadeInDown. Партия
+    // задвигает открытый ящик (D-95): под котом — транзитный плоский грид стабов.
+    setIntroDone(false);
+    setSceneDir('none');
+    viewRef.current = 'drawers';
+    setView('drawers'); // партия возвращает на комод
+    editRef.current = false;
+    setEditMode(false); // и закрывает редактор
+    stubUriByKey.current = new Map(ss.map((s) => [s.key, s.uri]));
+    setBatchBgIds(null); // хвост прошлой партии не должен стабить её вещи в новой
+    setSlots(ss.map((s) => ({ ...s, item: null })));
+  }, []);
+  const onBatchProgress = useCallback((key: string, wi: WardrobeItem) => {
+    loadSeq.current += 1;
+    deletedIds.current.delete(wi.id);
+    const uri = stubUriByKey.current.get(key);
+    if (uri != null) setLocalUris((m) => new Map(m).set(wi.id, uri));
+    setSlotKeys((m) => new Map(m).set(wi.id, key));
+    setSlots((prev) => prev.map((s) => (s.key === key ? { ...s, item: wi } : s)));
+  }, []);
+  const onBatchFail = useCallback((key: string) => {
+    setSlots((prev) => prev.filter((s) => s.key !== key));
+  }, []);
+  const onBatchEnd = useCallback(() => {
+    setSlots((prev) => {
+      const done = prev.map((s) => s.item).filter((w): w is WardrobeItem => w != null);
+      if (done.length) {
+        const ids = new Set(done.map((w) => w.id));
+        setItems((old) => [...done, ...(old ?? []).filter((i) => !ids.has(i.id))]);
+        // Аплоад кончился, но партия «в полёте», пока у всех не вырезан фон.
+        setBatchBgIds(ids);
+      }
+      return [];
+    });
+  }, []);
+  // Готовые вырезки греем в кэш картинок ЗАРАНЕЕ (по рефетчам поллинга), чтобы reveal не качал
+  // их с сервера на глазах у юзера.
+  useEffect(() => {
+    if (batchBgIds == null || items == null) return;
+    prefetchImages(
+      items.filter((i) => batchBgIds.has(i.id) && i.bg_status !== 'PENDING').map((i) => i.photo),
+    );
+  }, [items, batchBgIds]);
+  // Вторая фаза жива, пока у кого-то из партии фон ещё PENDING; вещь, пропавшая из рефетча
+  // (удалена), считается завершённой.
+  const bgCutting = useMemo(
+    () =>
+      batchBgIds != null &&
+      (items ?? []).some((i) => batchBgIds.has(i.id) && i.bg_status === 'PENDING'),
+    [items, batchBgIds],
+  );
+  // Партия в полёте — от тапа «Добавить все» до вырезанного фона у ВСЕЙ партии (детали — у
+  // блока прелоадера ниже).
+  const batchActive = slots.length > 0 || bgCutting;
+
+  // Возврат на экран → перечитываем данные (owner 2026-08-16: счётчик образов не рос после
+  // создания образа). Экран уходит в «Образы»/композер, а там можно создать и удалить образ И
+  // добавить вещь в гардероб (AddWardrobeSheet живёт и в композере) — поэтому обновляем весь
+  // набор, а не один счётчик. Первый фокус пропускаем: он совпадает с монтированием, где load()
+  // уже отработал. Пока партия в полёте — не трогаем: её слоты живут локальным состоянием.
+  const focusedOnce = useRef(false);
+  const batchRef = useRef(false);
+  useEffect(() => {
+    batchRef.current = batchActive;
+  }, [batchActive]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!focusedOnce.current) {
+        focusedOnce.current = true;
+        return;
+      }
+      // В редакторе раскладки не рефетчим вовсе: там локальны И порядок, и расцветки, а из
+      // редактора можно уйти в «Образы» (шапка кликабельна) и вернуться (ревью, HIGH).
+      if (!batchRef.current && !editRef.current) load({ withPrefs: false });
+    }, [load]),
+  );
+
   const onChanged = useCallback((wi: WardrobeItem) => {
+    loadSeq.current += 1;
     setItems((prev) => (prev ?? []).map((i) => (i.id === wi.id ? wi : i)));
   }, []);
   const onDeleted = useCallback((id: number) => {
+    loadSeq.current += 1;
     deletedIds.current.add(id);
     setItems((prev) => (prev ?? []).filter((i) => i.id !== id));
+  }, []);
+  // D-94: полка, созданная из пикеров шторок, — сразу биркой в фильтр-бар (не ждём load()).
+  const onCategoryCreated = useCallback((cat: WardrobeCustomCategory) => {
+    setCustoms((prev) => (prev.some((c) => c.id === cat.id) ? prev : [...prev, cat]));
   }, []);
 
   const openAdd = useCallback(() => addRef.current?.open(), []);
   const openImport = useCallback(() => importRef.current?.open(), []);
   const openLooks = useCallback(() => nav.navigate('Looks'), [nav]);
 
-  // Counts drive the tag badges; the filtered `visible` list drives the grid. Both derive purely
-  // from the full `items` array (no backend) — bucketOf falls back to OTHER so counts sum to total.
-  const { counts, total } = useMemo(() => {
+  // Counts drive the tag badges; the filtered `visible` list drives the grid. Партия входит в
+  // total СРАЗУ: герой-цифра прыгает один раз в момент «Добавить все» (прямой ответ на тап) и
+  // дальше не меняется ни на детекте, ни на переливке onBatchEnd — скачок счётчика на стыке
+  // стадий выдавал внутреннюю кухню (owner 2026-08-15). Бирки тикают по мере детекта: это
+  // прогресс без границы стадий; бакет слота известен только после ответа сервера.
+  const { counts, customCounts, total } = useMemo(() => {
     const c = Object.fromEntries(WARDROBE_BUCKETS.map((b) => [b, 0])) as Record<
       WardrobeBucket,
       number
     >;
-    for (const it of items ?? []) c[bucketOf(it)] += 1;
-    return { counts: c, total: items?.length ?? 0 };
-  }, [items]);
+    // D-94: категория у вещи одна — полка ?? бакет; вещь на полке НЕ считается в бакете
+    // (Σ бакетов ≠ total — осознанный слом старого инварианта, см. bucketOf).
+    const cc: Record<number, number> = {};
+    const tally = (it: WardrobeItem) => {
+      if (it.custom_category_id != null) cc[it.custom_category_id] = (cc[it.custom_category_id] ?? 0) + 1;
+      else c[bucketOf(it)] += 1;
+    };
+    const slotIds = new Set(
+      slots.map((s) => s.item?.id).filter((id): id is number => id != null),
+    );
+    const rest = (items ?? []).filter((i) => !slotIds.has(i.id));
+    for (const s of slots) if (s.item) tally(s.item);
+    for (const it of rest) tally(it);
+    return { counts: c, customCounts: cc, total: rest.length + slots.length };
+  }, [items, slots]);
 
-  const visible = useMemo(
-    () => (filter === 'ALL' ? (items ?? []) : (items ?? []).filter((i) => bucketOf(i) === filter)),
-    [items, filter],
+  // D-95: сетка комода — 4 базовых ящика, полки, «Другое» (только непустой) и «+».
+  const drawers = useMemo<DrawerEntry[]>(() => {
+    const base = WARDROBE_PICKER_BUCKETS.map((b) => ({
+      drawerKey: b as DrawerKey,
+      label: BUCKET_LABEL[b],
+      count: counts[b] ?? 0,
+    }));
+    const shelves = customs.map((c) => ({
+      drawerKey: `c${c.id}` as DrawerKey,
+      label: c.name,
+      count: customCounts[c.id] ?? 0,
+    }));
+    const other =
+      (counts.OTHER ?? 0) > 0
+        ? [{ drawerKey: 'OTHER' as DrawerKey, label: BUCKET_LABEL.OTHER, count: counts.OTHER }]
+        : [];
+    // D-95 edit mode: сохранённый юзером порядок; известные ключи по нему, новые — в конце в
+    // дефолтном порядке (sort стабильный), «+» всегда последний.
+    const rank = new Map(drawerOrderState.map((k, i) => [k, i]));
+    const sortable = [...base, ...shelves, ...other];
+    sortable.sort((a, b) => {
+      const ai = rank.get(a.drawerKey as string);
+      const bi = rank.get(b.drawerKey as string);
+      if (ai != null && bi != null) return ai - bi;
+      if (ai != null) return -1;
+      if (bi != null) return 1;
+      return 0;
+    });
+    return [...sortable, { drawerKey: 'create' as const, label: '', count: null }];
+  }, [counts, customCounts, customs, drawerOrderState]);
+
+  type GridEntry = WardrobeItem | (BatchStub & { item: WardrobeItem | null }) | DrawerEntry;
+  // Партия — транзитный плоский грид стабов под котом; комод — только ящики; открытый ящик —
+  // отдельный вид с вещами ТОЛЬКО его категории (`c<id>` — по полке; бакет ловит вещи БЕЗ полки,
+  // категория у вещи одна — D-94).
+  const data = useMemo<GridEntry[]>(() => {
+    const slotIds = new Set(
+      slots.map((s) => s.item?.id).filter((id): id is number => id != null),
+    );
+    if (batchActive)
+      return [...slots, ...(items ?? []).filter((i) => !slotIds.has(i.id))];
+    if (view === 'drawers') return drawers;
+    const customId = /^c\d+$/.test(view) ? Number(view.slice(1)) : null;
+    return (items ?? []).filter((i) => {
+      if (slotIds.has(i.id)) return false;
+      if (customId != null) return i.custom_category_id === customId;
+      return i.custom_category_id == null && bucketOf(i) === view;
+    });
+  }, [items, view, slots, drawers, batchActive]);
+
+  /* ИНЛАЙН-РАСКЛАДКА «на одном экране» (закомментировано по слову owner 2026-08-16 — вернуть,
+     если решим снова раскладывать вещи прямо в гриде комода; мульти-открытие ящиков + вещи
+     вклиниваются сразу за своим ящиком, соседи съезжают layout-анимацией):
+  const data = useMemo<GridEntry[]>(() => {
+    ...
+    const itemsOf = (k: DrawerKey): WardrobeItem[] => { ...фильтр по полке/бакету... };
+    const list: GridEntry[] = [];
+    for (const d of drawers) {
+      list.push(d);
+      if (d.drawerKey !== 'create' && openKeys.has(d.drawerKey)) list.push(...itemsOf(d.drawerKey));
+    }
+    return list;
+  }, [items, openKeys, slots, drawers, batchActive]);
+  const toggleDrawer = useCallback((k: DrawerKey) => {
+    const next = new Set(openRef.current);
+    if (next.has(k)) next.delete(k);
+    else next.add(k);
+    openRef.current = next;
+    setOpenKeys(next);
+  }, []); */
+
+  // Открытый вид: подпись для строки «‹ назад».
+  const openLabel =
+    view === 'drawers'
+      ? ''
+      : /^c\d+$/.test(view)
+        ? (customs.find((c) => `c${c.id}` === view)?.name ?? 'Полка')
+        : BUCKET_LABEL[view as WardrobeBucket];
+
+  const goView = useCallback((v: 'drawers' | DrawerKey) => {
+    setSceneDir(v === 'drawers' ? 'pop' : 'push');
+    viewRef.current = v;
+    setView(v);
+  }, []);
+
+  // ---- D-95 edit mode ----
+  // Вход: лонгтап по ящику (только закрытый комод — открытые задвигаются здесь же).
+  const enterEdit = useCallback(() => {
+    setSceneDir('none'); // вход/выход редактора — fade, не направленный въезд
+    viewRef.current = 'drawers';
+    setView('drawers');
+    editRef.current = true;
+    setEditMode(true);
+  }, []);
+  // Актуальный порядок для exitEdit без пересоздания колбэка на каждый драг.
+  const drawerOrderStateRef = useRef<string[]>([]);
+  useEffect(() => {
+    drawerOrderStateRef.current = drawerOrderState;
+  }, [drawerOrderState]);
+  const exitEdit = useCallback(() => {
+    setSceneDir('none'); // fade-выход (залипший push/pop давал рывок вбок — owner 2026-08-16)
+    editRef.current = false;
+    setEditMode(false);
+    // Контракт сохранения (гейт BA): PUT один раз на выходе из редактора (не на каждый драг);
+    // локально порядок уже применён; фейл сети — честный Alert, порядок доедет со следующего
+    // выхода из редактора.
+    setDrawerOrder(drawerOrderStateRef.current).catch(() =>
+      Alert.alert('Порядок не сохранился', 'Проверь связь — он применится в этой сессии, но не запомнится.'),
+    );
+  }, []);
+  // Живой реордер по ходу драга: полный порядок = текущая раскладка комода без «+».
+  const onMoveDrawer = useCallback(
+    (key: string, index: number) => {
+      const keys = drawers
+        .filter((d) => d.drawerKey !== 'create')
+        .map((d) => d.drawerKey as string);
+      const from = keys.indexOf(key);
+      if (from < 0 || index === from) return;
+      keys.splice(from, 1);
+      keys.splice(Math.min(index, keys.length), 0, key);
+      setDrawerOrderState(keys);
+    },
+    [drawers],
+  );
+  const onDeleteDrawer = useCallback(
+    (key: string) => {
+      const id = Number(key.slice(1));
+      const name = customs.find((c) => c.id === id)?.name ?? 'шкаф';
+      // Owner 2026-08-15: удаление ящика удаляет и его вещи — говорим об этом прямо.
+      Alert.alert(`Удалить «${name}»?`, 'Шкаф удалится вместе со всеми вещами в нём. Это не отменить.', [
+        { text: 'Отмена', style: 'cancel' },
+        {
+          text: 'Удалить',
+          style: 'destructive',
+          onPress: () => {
+            loadSeq.current += 1;
+            deleteWardrobeCategory(id)
+              .then(() => {
+                setCustoms((prev) => prev.filter((c) => c.id !== id));
+                setItems((prev) => (prev ?? []).filter((i) => i.custom_category_id !== id));
+                setDrawerOrderState((prev) => prev.filter((k) => k !== key));
+              })
+              .catch(() => Alert.alert('Не получилось удалить', 'Попробуй ещё раз.'));
+          },
+        },
+      ]);
+    },
+    [customs],
+  );
+  const editDrawers = useMemo<EditDrawer[]>(
+    () =>
+      drawers
+        .filter((d) => d.drawerKey !== 'create')
+        .map((d) => ({
+          key: d.drawerKey as string,
+          label: d.label,
+          count: d.count ?? 0,
+          deletable: /^c\d+$/.test(d.drawerKey as string),
+          colorway: drawerColors[d.drawerKey as string],
+        })),
+    [drawers, drawerColors],
   );
 
-  const empty = items != null && items.length === 0;
+  // D-99: шестерёнка ящика → шторка расцветки. Коммит по «Готово»: оптимистично красим локально
+  // и пишем словарь целиком (контракт как у порядка ящиков); фейл — честный откат и тост, иначе
+  // юзер остался бы с цветом, которого на сервере нет.
+  const openColorway = useCallback(
+    (key: string) => {
+      const d = editDrawers.find((x) => x.key === key);
+      if (d == null) return;
+      haptics.tick();
+      colorSheetRef.current?.open({
+        key,
+        label: d.label,
+        count: d.count,
+        colorway: drawerColors[key] ?? DEFAULT_COLORWAY_ID,
+      });
+    },
+    [editDrawers, drawerColors],
+  );
+  const onSaveColorway = useCallback(
+    (key: string, colorway: string) => {
+      const prev = drawerColors;
+      const next = { ...prev, [key]: colorway };
+      setDrawerColorsState(next);
+      haptics.commit();
+      setDrawerColors(next).catch(() => {
+        setDrawerColorsState(prev);
+        showToast('Расцветка не сохранилась — проверь связь.');
+      });
+    },
+    [drawerColors, showToast],
+  );
+  // Android hardware/gesture back закрывает открытый ящик, а не выкидывает из таба (гейты BA+UX).
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        if (editRef.current) {
+          exitEdit(); // back выходит из редактора с сохранением порядка (единый контракт PUT)
+          return true;
+        }
+        if (viewRef.current !== 'drawers') {
+          setSceneDir('pop');
+          viewRef.current = 'drawers';
+          setView('drawers'); // back с открытого ящика — к комоду, из таба не выкидывает
+          return true;
+        }
+        return false;
+      });
+      return () => sub.remove();
+    }, [exitEdit]),
+  );
+
+  // Идущая партия — уже не пустой шкаф: empty-state сменяется прелоадером немедленно.
+  const empty = items != null && items.length === 0 && slots.length === 0;
   const lastLook = looks[0];
+  // Прелоадер партии: зона комода/грида под котом, в гриде шимер-стабы, пилюля добавления
+  // спрятана — второй батч поверх первого не стартануть. Состояние живёт здесь, а не в шторке,
+  // поэтому уход на другой таб/экран и возврат прелоадер переживает: табы не размонтируются,
+  // цикл загрузки в AddWardrobeSheet продолжает крутиться. Сам флаг batchActive — выше (нужен
+  // data-свитчу).
+  const reduceMotion = useReducedMotion();
+
+  // §4.7 (гейты 2026-08-14): вход-анимация играет ОДИН раз, на первом наполнении сетки. Без
+  // гейта FadeInDown перезапускался на каждой ячейке, которую виртуализация пересоздала при
+  // скролле назад, и на каждой смене фильтра — постоянное мельтешение вместо приветствия.
+  useEffect(() => {
+    // Во время партии замок не защёлкиваем: каскад должен сыграть на reveal после прелоадера.
+    if (items != null && items.length > 0 && !batchActive && !introDone) {
+      // Даём каскаду доиграть (320 + 10*36 ≈ 700мс) и запираем (setState в таймере, не в теле).
+      const t = setTimeout(() => {
+        setIntroDone(true);
+      }, 800);
+      return () => clearTimeout(t);
+    }
+  }, [items, batchActive, introDone]);
 
   // Без шахматного сдвига (owner 2026-07-23): с обрезанными разнокалиберными силуэтами
   // дополнительный вертикальный сдвиг читался как бардак, а не ритм.
-  const renderTile = useCallback(
-    ({ item, index }: ListRenderItemInfo<WardrobeItem>) => (
-      <Animated.View
-        style={styles.tileCell}
-        entering={FadeInDown.duration(320)
-          .delay(Math.min(index, 10) * 36)
-          .easing(EASING_FN)
-          .reduceMotion(ReduceMotion.System)}
-      >
-        <WardrobeTile item={item} onPress={() => detailRef.current?.open(item)} />
-      </Animated.View>
-    ),
-    [],
+  // Тап по плитке — через стабильный колбэк: чтение detailRef внутри useMemo линт считает
+  // рендер-чтением рефа, внутри useCallback — нет (тело исполняется только по событию).
+  const openDetail = useCallback((wi: WardrobeItem) => detailRef.current?.open(wi), []);
+
+  // D-95: перестановка вещи ВНУТРИ открытого шкафа (owner 2026-08-16): локальный reorder
+  // подмножества вида внутри глобального списка + PUT нового порядка (sort_order на бэке).
+  const onReorderItem = useCallback(
+    (id: number, toIndex: number) => {
+      const v = viewRef.current;
+      if (v === 'drawers') return;
+      const customId = /^c\d+$/.test(v) ? Number(v.slice(1)) : null;
+      const inView = (i: WardrobeItem) =>
+        customId != null
+          ? i.custom_category_id === customId
+          : i.custom_category_id == null && bucketOf(i) === v;
+      const prev = items ?? [];
+      const subsetIdx: number[] = [];
+      const subset: WardrobeItem[] = [];
+      prev.forEach((it, gi) => {
+        if (inView(it)) {
+          subsetIdx.push(gi);
+          subset.push(it);
+        }
+      });
+      const from = subset.findIndex((s) => s.id === id);
+      if (from < 0) return;
+      const to = Math.max(0, Math.min(toIndex, subset.length - 1));
+      if (to === from) return;
+      const arr = [...subset];
+      const [moved] = arr.splice(from, 1);
+      if (!moved) return;
+      arr.splice(to, 0, moved);
+      const next = [...prev];
+      subsetIdx.forEach((gi, j) => {
+        const val = arr[j];
+        if (val) next[gi] = val;
+      });
+      loadSeq.current += 1;
+      haptics.tick();
+      setItems(next);
+      // Молчать нельзя: порядок вещей приходит с сервера, и следующий рефетч откатит
+      // перестановку — юзер должен знать, что она не сохранилась (ревью 2026-08-16).
+      setWardrobeItemsOrder(arr.map((s) => s.id)).catch(() =>
+        showToast('Порядок не сохранился — проверь связь.'),
+      );
+    },
+    [items, showToast],
   );
 
+  // D-95 drag (owner 2026-08-16): дроп вещи на ящик = смена категории, та же семантика, что в
+  // пикере шторки: бакет сохраняет тонкую группу (collapse-guard), полка не трогает group_key.
+  const onDropItem = useCallback(
+    (id: number, drawerCellKey: string) => {
+      const k = drawerCellKey.startsWith('d:') ? drawerCellKey.slice(2) : drawerCellKey;
+      if (k === 'create') return;
+      const it = (items ?? []).find((i) => i.id === id);
+      if (!it) return;
+      const ownKey = it.custom_category_id != null ? `c${it.custom_category_id}` : bucketOf(it);
+      if (ownKey === k) return; // дроп в свой же ящик — no-op
+      loadSeq.current += 1;
+      haptics.tick();
+      const rollback = () =>
+        setItems((p) => (p ?? []).map((i) => (i.id === id ? it : i)));
+      const applyFresh = (fresh: WardrobeItem) =>
+        setItems((p) => (p ?? []).map((i) => (i.id === id ? fresh : i)));
+      if (/^c\d+$/.test(k)) {
+        const cid = Number(k.slice(1));
+        setItems((p) =>
+          (p ?? []).map((i) => (i.id === id ? { ...i, custom_category_id: cid } : i)),
+        );
+        setWardrobeCustomCategory(id, cid).then(applyFresh).catch(rollback);
+      } else {
+        const b = k as WardrobeBucket;
+        const fineKept =
+          it.group_key != null && collapseToBucket(it.group_key) === b ? it.group_key : b;
+        setItems((p) =>
+          (p ?? []).map((i) =>
+            i.id === id ? { ...i, group_key: fineKept, custom_category_id: null } : i,
+          ),
+        );
+        setWardrobeGroup(id, fineKept).then(applyFresh).catch(rollback);
+      }
+    },
+    [items],
+  );
+
+  // D-95: ячейки анимированного грида. Ящики и стабы получают intro-drop (замок §4.7 у
+  // introDone); вещи открытого ящика — spawnFromKey: грид сам «выдвигает» их из ящика и
+  // «задвигает» обратно при закрытии, двигая соседей.
+  const cells = useMemo<AnimatedGridCell[]>(
+    () =>
+      data.map((entry, i) => {
+        const introDelayMs = introDone ? undefined : Math.min(i, 10) * 36;
+        if ('drawerKey' in entry) {
+          const k = entry.drawerKey;
+          return {
+            key: `d:${k}`,
+            introDelayMs,
+            element: (
+              <WardrobeDrawerTile
+                label={entry.label}
+                count={entry.count}
+                colorway={drawerColors[k]}
+                open={false}
+                // Ложная сработка refs-правила: onPress исполняется по тапу, не в рендере
+                // (goView пишет viewRef только в обработчике; прецедент — RangeSlider).
+                 
+                onPress={() => (k === 'create' ? setCreateOpen(true) : goView(k))}
+                onLongPress={k === 'create' ? undefined : enterEdit}
+              />
+            ),
+          };
+        }
+        // Вся партия — от слота до вырезки фона — шимер-стаб БЕЗ фото под котом (D-93/D-94);
+        // гейт batchActive обязателен: batchBgIds после конца фазы не чистится (см. bgCutting).
+        const real = 'uri' in entry ? entry.item : entry;
+        const stub =
+          'uri' in entry || (batchActive && batchBgIds != null && batchBgIds.has(entry.id));
+        const key =
+          'uri' in entry ? entry.key : (slotKeys.get(entry.id) ?? String(entry.id));
+        if (stub || real == null) return { key, introDelayMs, element: <WardrobeStubTile /> };
+        // Свой ящик вещи выводится из неё самой (полка ?? бакет) — при нескольких открытых
+        // каждая вещь помечена ящиком, из которого «выпала».
+        const spawnFromKey = !batchActive
+          ? `d:${real.custom_category_id != null ? `c${real.custom_category_id}` : bucketOf(real)}`
+          : undefined;
+        return {
+          key,
+          spawnFromKey,
+          introDelayMs: spawnFromKey == null ? introDelayMs : undefined,
+          dragId: batchActive ? undefined : real.id, // D-95 drag: вещь можно утащить на ящик
+          element: (
+            <WardrobeTile
+              item={real}
+              // Пока фон не вырезан (одиночные добавления) — локальный кадр вместо серверного.
+              overrideUri={
+                real.bg_status === 'PENDING' ? localUris.get(real.id) : undefined
+              }
+              // Ложная сработка refs-правила: тап-обработчик, не рендер-чтение (см. выше).
+               
+              onPress={() => openDetail(real)}
+            />
+          ),
+        };
+      }),
+    [data, batchActive, batchBgIds, goView, enterEdit, introDone, slotKeys, localUris, openDetail, drawerColors],
+  );
+
+  // D-92-амендмент: гардероб стал корнем таба, а у корня таба нет «назад» — стрелка либо увела бы
+  // из табов, либо висела мёртвой. Looks и LookComposer остаются пушами корневого стека и свои
+  // стрелки сохраняют.
   return (
-    <Screen title="Гардероб" onBack={() => nav.goBack()}>
+    <Screen title="Гардероб">
       <View style={styles.body}>
         {items == null && loadError ? (
           <View style={styles.errorWrap}>
@@ -194,24 +791,22 @@ export function WardrobeScreen() {
               Добавь 3 вещи — свои или из ленты. Мы уберём фон, чтобы их было удобно примерять.
             </Text>
             <View style={styles.emptyActions}>
-              <Button label="Сфотографировать" onPress={openAdd} />
+              {/* Честный лейбл (гейты §8): кнопка открывает ГАЛЕРЕЮ с мультивыбором, а не камеру —
+                  «Сфотографировать» обещала не то, что происходило. */}
+              <Button label="Добавить вещи" onPress={openAdd} />
               <Button label="Добавить из понравившегося" variant="ghost" onPress={openImport} />
             </View>
           </View>
         ) : (
           <>
-            <Animated.FlatList
-              data={visible}
-              keyExtractor={(i) => String(i.id)}
-              numColumns={3}
-              renderItem={renderTile}
-              columnWrapperStyle={styles.column}
+            {/* D-95: обычный ScrollView + собственный анимированный грид (см. комментарий в
+                WardrobeAnimatedGrid — FlatList не умеет layout-анимации в колонках; §4.7-контракт
+                виртуализации для этого экрана снят осознанно). Машхед уезжает со скроллом. */}
+            <Animated.ScrollView
               contentContainerStyle={[styles.grid, { paddingBottom: insets.bottom + 132 }]}
               showsVerticalScrollIndicator={false}
-              // Машхед — обычная шапка списка: уезжает со скроллом естественно (санкционированный
-              // фолбэк спеки; scroll-collapse наезжал на заголовок экрана — owner 2026-07-23).
-              ListHeaderComponent={
-                <View style={styles.masthead}>
+            >
+              <View style={styles.masthead}>
                   <View style={styles.heroRow}>
                     <AnimatedNumber value={total} style={styles.heroNumber} />
                     <Text style={styles.heroCaption}>
@@ -258,48 +853,161 @@ export function WardrobeScreen() {
                     {looks.length ? <Text style={styles.shelfCount}>{looks.length}</Text> : null}
                     <Ionicons name="chevron-forward" size={18} color={color.muted} />
                   </Pressable>
-                  {/* Бирки full-bleed: компенсируем gutter грида, внутри у них свой. */}
-                  <View style={styles.chipsBleed}>
-                    <WardrobeFilterChips
-                      counts={counts}
-                      total={total}
-                      selected={filter}
-                      onSelect={setFilter}
+                {/* D-95: фильтр-бара нет; в виде категории тут строка «‹ Имя · N» (бар
+                    редактора живёт ВНУТРИ edit-сцены — иначе его схлоп дёргал layout). */}
+                {!editMode && !batchActive && view !== 'drawers' ? (
+                  <Pressable
+                    onPress={() => goView('drawers')}
+                    style={styles.backRow}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Назад ко всем шкафам, открыт ${openLabel}`}
+                  >
+                    <Ionicons name="chevron-back" size={20} color={color.ink} />
+                    <Text style={styles.backLabel} numberOfLines={1}>
+                      {openLabel}
+                    </Text>
+                    <Text style={styles.backCount}> · {data.length}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              {editMode ? (
+                // Редактор — такая же СЦЕНА (fade-вход/выход через тот же key-механизм ниже
+                // не нужен: свой ремаунт по editMode + entering).
+                <Animated.View
+                  key="edit"
+                  entering={FadeIn.duration(180).delay(80).reduceMotion(ReduceMotion.System)}
+                  exiting={FadeOut.duration(110).reduceMotion(ReduceMotion.System)}
+                >
+                  <View style={styles.editBar}>
+                    <Text style={styles.editHint}>Перетащи шкафы как удобно</Text>
+                    <Pressable
+                      onPress={exitEdit}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Готово"
+                    >
+                      <Text style={styles.editDone}>Готово</Text>
+                    </Pressable>
+                  </View>
+                  <DrawerEditGrid
+                    drawers={editDrawers}
+                    onMove={onMoveDrawer}
+                    onDelete={onDeleteDrawer}
+                    onColorway={openColorway}
+                  />
+                </Animated.View>
+              ) : (
+                <>
+                  {/* Сценовый переход (owner 2026-08-16, финал итераций): ДВЕ ФАЗЫ без
+                      наложений — старая сцена целиком гаснет (exiting на ОБЁРТКЕ — один снапшот,
+                      не по-ячейковый: тот дотаивал вещами поверх ящиков), новая въезжает следом
+                      с задержкой, направленно: в ящик — справа (push), к комоду — слева (pop).
+                      Мгновенный свап читался «морганием», одновременный кроссфейд — «поломкой». */}
+                  <Animated.View
+                    key={batchActive ? 'batch' : view}
+                    exiting={FadeOut.duration(110).reduceMotion(ReduceMotion.System)}
+                    entering={
+                      sceneDir === 'push'
+                        ? FadeInRight.duration(200)
+                            .delay(110)
+                            .easing(EASING_FN)
+                            .reduceMotion(ReduceMotion.System)
+                        : sceneDir === 'pop'
+                          ? FadeInLeft.duration(200)
+                              .delay(110)
+                              .easing(EASING_FN)
+                              .reduceMotion(ReduceMotion.System)
+                          : FadeIn.duration(180).delay(80).reduceMotion(ReduceMotion.System)
+                    }
+                  >
+                    <WardrobeAnimatedGrid
+                      cells={cells}
+                      onDropItem={view === 'drawers' ? onDropItem : undefined}
+                      onReorderItem={view !== 'drawers' ? onReorderItem : undefined}
                     />
-                  </View>
-                </View>
-              }
-              ListEmptyComponent={
-                filter !== 'ALL' ? (
-                  <View style={styles.catEmpty}>
-                    <Text style={styles.catEmptyText}>В этой категории пока пусто.</Text>
-                  </View>
-                ) : null
-              }
-            />
+                  </Animated.View>
+                  {!batchActive && view !== 'drawers' && data.length === 0 ? (
+                    <View style={styles.catEmpty}>
+                      <Text style={styles.catEmptyText}>В этом шкафу пока пусто.</Text>
+                    </View>
+                  ) : null}
+                </>
+              )}
+            </Animated.ScrollView>
+
+            {/* Кот-прелоадер (owner-supplied Lottie) ПОВЕРХ зоны бирок и грида — шимер-стабы
+                видны под ним. pointerEvents none: скролл и жесты проходят сквозь. Reduce-motion →
+                статичный кадр. */}
+            {batchActive ? (
+              <View
+                style={styles.batchOverlay}
+                pointerEvents="none"
+                accessibilityRole="progressbar"
+                accessibilityLabel="Раскладываем по местам"
+              >
+                <LottieView
+                  source={BATCH_ANIM}
+                  autoPlay={!reduceMotion}
+                  loop
+                  style={styles.batchLottie}
+                />
+                <Text style={styles.batchCaption}>Раскладываем по местам</Text>
+              </View>
+            ) : null}
 
             {/* Одна плавающая пилюля (owner 2026-07-23): оба пути добавления живут ВНУТРИ шторки —
-                строка «Из „Мои вещи"» показывается там до выбора фото. */}
-            <View
-              style={[styles.pillsWrap, { paddingBottom: Math.max(insets.bottom, space.md) }]}
-              pointerEvents="box-none"
-            >
-              <Pressable
-                onPress={openAdd}
-                style={({ pressed }) => [styles.pillDark, pressed ? styles.pillDarkPressed : null]}
-                accessibilityRole="button"
-                accessibilityLabel="Добавить вещь"
+                строка «Из „Мои вещи"» показывается там до выбора фото. Во время партии спрятана
+                (owner 2026-08-15) — пока грузится, второй заход не нужен. */}
+            {batchActive || editMode ? null : (
+              <View
+                style={[styles.pillsWrap, { paddingBottom: Math.max(insets.bottom, space.md) }]}
+                pointerEvents="box-none"
               >
-                <Text style={styles.pillDarkText}>+ Добавить вещь</Text>
-              </Pressable>
-            </View>
+                <Pressable
+                  onPress={openAdd}
+                  style={({ pressed }) => [
+                    styles.pillDark,
+                    pressed ? styles.pillDarkPressed : null,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Добавить вещь"
+                >
+                  <Text style={styles.pillDarkText}>+ Добавить вещь</Text>
+                </Pressable>
+              </View>
+            )}
           </>
         )}
       </View>
 
-      <AddWardrobeSheet ref={addRef} onAdded={onAdded} onImportPress={openImport} />
-      <WardrobeItemSheet ref={detailRef} onChanged={onChanged} onDeleted={onDeleted} />
+      <AddWardrobeSheet
+        ref={addRef}
+        onAdded={onAdded}
+        onBatchStart={onBatchStart}
+        onBatchProgress={onBatchProgress}
+        onBatchFail={onBatchFail}
+        onBatchEnd={onBatchEnd}
+        onImportPress={openImport}
+        onCategoryCreated={onCategoryCreated}
+      />
+      <WardrobeItemSheet
+        ref={detailRef}
+        onChanged={onChanged}
+        onDeleted={onDeleted}
+        onCategoryCreated={onCategoryCreated}
+      />
       <ImportFavoritesSheet ref={importRef} onAdded={onAdded} />
+      {/* D-99: расцветка одного ящика — открывается шестерёнкой из режима редактирования. */}
+      <DrawerColorSheet ref={colorSheetRef} onSave={onSaveColorway} />
+      {/* D-94: «+ Своя категория» из фильтр-бара — новая полка появляется биркой сразу. */}
+      <CreateCategoryDialog
+        visible={createOpen}
+        onCreated={(cat) =>
+          setCustoms((prev) => (prev.some((c) => c.id === cat.id) ? prev : [...prev, cat]))
+        }
+        onClose={() => setCreateOpen(false)}
+      />
     </Screen>
   );
 }
@@ -311,7 +1019,6 @@ const styles = StyleSheet.create({
   skel: { flex: 1 },
   // ---- masthead (шапка списка — уезжает со скроллом) ----
   masthead: { gap: 12, paddingBottom: 4, paddingTop: 2 },
-  chipsBleed: { marginHorizontal: -space.gutter },
   heroRow: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
   heroNumber: {
     fontFamily: font.display,
@@ -351,14 +1058,47 @@ const styles = StyleSheet.create({
   },
   shelfText: { flex: 1, fontFamily: font.bold, fontSize: 16, color: color.ink },
   shelfCount: { fontFamily: font.semibold, fontSize: 15, color: color.muted },
-  // ---- grid ----
+  // ---- grid (D-95: раскладку ячеек считает WardrobeAnimatedGrid, тут только рамка скролла) ----
   grid: { paddingHorizontal: space.gutter, gap: 14 },
-  column: { gap: 10 },
-  // maxWidth caps a short trailing row (1–2 items) to column width (FlatList doesn't pad it, so
-  // flex:1 cells would otherwise stretch wider).
-  tileCell: { flex: 1, maxWidth: '31.8%' },
-  catEmpty: { paddingTop: 56, alignItems: 'center' },
+  // D-95 edit mode: строка «Перетащи… · Готово» на месте бывшего фильтр-бара.
+  editBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  editHint: { fontFamily: font.regular, fontSize: 14, color: color.muted },
+  editDone: { fontFamily: font.bold, fontSize: 16, color: color.primaryDeep },
+  // D-95 (откат 2026-08-16): строка открытого ящика «‹ Имя · N».
+  backRow: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 44 },
+  backLabel: {
+    flexShrink: 1,
+    fontFamily: font.bold,
+    fontSize: 17,
+    letterSpacing: -0.3,
+    color: color.ink,
+  },
+  backCount: { fontFamily: font.semibold, fontSize: 15, color: color.muted },
+  catEmpty: { paddingTop: 40, alignItems: 'center' },
   catEmptyText: { fontFamily: font.regular, fontSize: 15, color: color.muted },
+  // ---- batch preloader (owner 2026-08-15): кот поверх зоны «бирки + грид», стабы под ним ----
+  // paddingTop ≈ высота машхеда (герой-цифра + полка образов): кот висит по центру зоны грида.
+  batchOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingTop: 150,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  batchLottie: { width: 240, height: 240 },
+  batchCaption: { fontFamily: font.semibold, fontSize: 15, color: color.muted, marginTop: -8 },
+  // Шимер-стаб партии: та же геометрия, что у плитки (квадрат фото + строка названия).
+  stubTile: { width: '100%', gap: 8 },
+  stubPhoto: { height: 'auto', aspectRatio: 1 },
+  stubTitleLine: { alignSelf: 'center' },
   // ---- floating pills ----
   pillsWrap: {
     position: 'absolute',

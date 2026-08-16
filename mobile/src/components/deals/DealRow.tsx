@@ -22,9 +22,13 @@ export function DealRow({
   showRole,
   onPress,
   onPressPhoto,
+  onWithdraw,
 }: {
   deal: Deal;
   userId: number | null;
+  /** T1d (D-97): «Отменить заявку» на строке получателя в REQUESTED — отзыв без последствий.
+   *  Подтверждение и вызов API — за экраном; строка только рисует кнопку, когда колбэк передан. */
+  onWithdraw?: (deal: Deal) => void;
   /** Рисовать ли пилюлю «Отдаю»/«Забираю». Решает СПИСОК, а не строка: под заголовком секции
    *  «Отдаю» пилюля в каждой строке — повтор заголовка и лишняя обрезка названия. Нужна там, где
    *  заголовок роль не называет: «Завершённые» (обе роли вперемешку) и список без заголовков. */
@@ -76,6 +80,9 @@ export function DealRow({
       <Pressable
         onPress={navigable ? () => onPress(deal) : undefined}
         disabled={!navigable}
+        // T1d a11y: ненавигабельная строка НЕ схлопывается в один disabled-узел — иначе
+        // VoiceOver/TalkBack не доберутся до вложенной кнопки «Отменить заявку» (ревью D-97).
+        accessible={navigable}
         style={({ pressed }) => [styles.rest, pressed && navigable ? styles.pressed : null]}
       >
         <View style={styles.body}>
@@ -110,6 +117,22 @@ export function DealRow({
               <Text style={[styles.statusChipText, { color: chip.fg }]}>
                 {dealStatusLabel(deal.status)}
               </Text>
+            </View>
+          ) : requested && role === 'receiver' && onWithdraw != null ? (
+            // T1d: у получателя на ожидающей заявке — статус + тихая кнопка отзыва. Кнопка живёт
+            // в НЕнавигабельной зоне строки (rest отключён на REQUESTED-receiver) — конфликта
+            // жестов нет.
+            <View style={styles.requestedRow}>
+              <Text style={styles.status}>Ждём ответа хозяина</Text>
+              <Pressable
+                onPress={() => onWithdraw(deal)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Отменить заявку"
+                style={({ pressed }) => [styles.withdrawChip, pressed ? styles.pressed : null]}
+              >
+                <Text style={styles.withdrawText}>Отменить</Text>
+              </Pressable>
             </View>
           ) : (
             <Text style={styles.status}>
@@ -148,6 +171,15 @@ const styles = StyleSheet.create({
   rolePillText: { fontFamily: font.semibold, fontSize: 12 },
   status: { fontFamily: font.medium, fontSize: 13, color: color.muted },
   requestedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  // T1d: тихая рамочная пилюля — действие второго плана, не конкурирует с «Твой ход».
+  withdrawChip: {
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: color.line,
+    paddingVertical: 3,
+    paddingHorizontal: 10,
+  },
+  withdrawText: { fontFamily: font.semibold, fontSize: 12, color: color.muted },
   turnChip: {
     alignSelf: 'flex-start',
     backgroundColor: color.primaryDeep,

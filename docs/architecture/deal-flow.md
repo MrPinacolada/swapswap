@@ -98,13 +98,16 @@
 ## 3. Переходы (триггер · guard · журнал · item · рейтинг)
 
 ### T1a · request → `REQUESTED` (Лена «Хочу забрать»)
-Atomic (`SELECT item FOR UPDATE`, re-check ACTIVE → иначе 409 «уже ждёт подтверждения / забрали»): Deal(REQUESTED) · **журнал: ничего** · item→PENDING_ACCEPTANCE (out-of-feed) · удалить Favorite. Soft-pre-check баланса (UX), авторитетно — на accept. WS `deal:requested`→Маше (с профилем Лены).
+Atomic (`SELECT item FOR UPDATE`, re-check ACTIVE → иначе 409 «уже ждёт подтверждения / забрали»): Deal(REQUESTED) · **журнал: ничего** · item→PENDING_ACCEPTANCE (out-of-feed) · удалить Favorite. **Жёсткий чек баллов на request (B-17 + D-97):** `balance − Σ цен живых REQUESTED-заявок Лены < P` → 422 `insufficient_points` («…N свободно (M в других заявках)») — «баллы как тормоз» срабатывает сразу, а не у Маши на принятии; заявки без холда резервируются этим гардом. Read-only (без advisory-lock, TOCTOU принят) — авторитетен по деньгам всё равно accept. WS `deal:requested`→Маше (с профилем Лены).
 
 ### T1b · `REQUESTED` → `AGREED` (Маша «Принять»)
 Guard `status==REQUESTED & current==giver`. Atomic (`advisory_lock(Лена)` + balance-check): `HOLD(−P, key=hold:deal:{id})` Лене · item PENDING_ACCEPTANCE→RESERVED · `accepted_at=now()`. **Баланс Лены < P** (потратила за время ожидания) → **422**, item→ACTIVE, Deal→CANCELLED, Маше «у получателя не хватило баллов». WS `deal:accepted`→Лене (чат открыт).
 
 ### T1c · `REQUESTED` → `CANCELLED` (Маша «Отклонить» ИЛИ таймаут окна ~6ч)
 **Без штрафа, без холда** (холда и не было). item PENDING_ACCEPTANCE→ACTIVE (назад в ленту, re-claimable любым, включая ту же Лену). WS `deal:declined`→Лене (мягко: «Маша пока не готова отдать тебе»). *Таймаут → авто-отклон (Маша не авто-коммитится на встречу), вещь не теряется — возвращается в пул.*
+
+### T1d · `REQUESTED` → `CANCELLED` (Лена «Отменить заявку», D-97)
+Guard `status==REQUESTED & current==receiver`. **Без последствий:** журнал пуст (холда не было), рейтинг цел (`accepted_at NULL` → вне знаменателя обеих сторон), квота честных отмен не тратится. `cancel_reason=RECEIVER_WITHDRAW`, item PENDING_ACCEPTANCE→ACTIVE (назад в ленту, re-claimable). Идемпотентный CANCELLED-шорткат ДО записи причины — поздний повтор не переписывает REQUEST_TIMEOUT/GIVER_DECLINE. WS `deal:cancelled`→ТОЛЬКО Маше (зеркало T1c: инициатор получает REST-ответ; accept-карточка исчезает, тап по устаревшей → 409). Отдельная функция `withdraw()` (не ветка `cancel()` — у того RELEASE+штрафы). Анти-грифинг цикла «заявка прячет вещь → отозвал → повторил» — существующий rate-limit request'а (D-04).
 
 ### T2 · `AGREED` → `GIVER_CONFIRMED` (Маша «Я отдала»)
 `status==AGREED & current==giver`; `SELECT deal FOR UPDATE` (идемпотентно). **Журнал: ничего.** `giver_confirmed_at=now()`, старт таймера T6. WS `deal:giver_confirmed`→Лене (включает её кнопку).
@@ -135,11 +138,11 @@ Guard `status==REQUESTED & current==giver`. Atomic (`advisory_lock(Лена)` + 
 
 ## 4. Поток баллов (D-07 сохранён; burn/mint — независимые ветки)
 
-Лена B, цена P, Маша M. **Во время `REQUESTED` баланс Лены не тронут** (холда нет).
+Лена B, цена P, Маша M. **Во время `REQUESTED` баланс Лены не тронут** (холда нет) — но request-гард (D-97) резервирует цены живых заявок: новые «Хочу забрать» проходят только в пределах `B − Σ REQUESTED`. `GET /points/balance` отдаёт этот резерв полем `committed`.
 
 | Путь | Журнал | Лена | Маша |
 | --- | --- | --- | --- |
-| отказ/таймаут на REQUESTED (T1c) | — | B | M |
+| отказ/таймаут на REQUESTED (T1c) / отзыв Лены (T1d) | — | B | M |
 | happy (принять→отдала→забрала) / авто-зачёт T6 / спор-за-Машу | HOLD(−P) Лене (burn) ; CREDIT(+P) Маше (mint) | B−P | M+P |
 | отмена после accept (T4a/T4b/T5) / спор-за-Лену | HOLD(−P)→RELEASE(+P) Лене | B | M |
 

@@ -4,6 +4,7 @@ import type {
   Look,
   LookSlot,
   LookTryOnAccepted,
+  WardrobeCustomCategory,
   WardrobeDisplayMode,
   WardrobeItem,
 } from '../types/wardrobe';
@@ -19,13 +20,14 @@ export function getWardrobe(): Promise<WardrobeItem[]> {
  * else the coarse bucket key (see lib/wardrobe.collapseToBucket). */
 export function addOwnWardrobeItem(
   photo: PhotoFile,
-  opts: { groupKey?: string | null; title?: string | null },
+  opts: { groupKey?: string | null; title?: string | null; customCategoryId?: number | null },
 ): Promise<WardrobeItem> {
   const form = new FormData();
   // RN FormData accepts a {uri,name,type} file object; TS only knows Blob (same as items.ts).
   form.append('photo', { uri: photo.uri, name: photo.name, type: photo.type } as unknown as Blob);
   if (opts.groupKey) form.append('group_key', opts.groupKey);
   if (opts.title) form.append('title', opts.title);
+  if (opts.customCategoryId != null) form.append('custom_category_id', String(opts.customCategoryId));
   return apiForm<WardrobeItem>('/wardrobe/items', form);
 }
 
@@ -51,6 +53,80 @@ export function setWardrobeGroup(id: number, groupKey: string): Promise<Wardrobe
   return api<WardrobeItem>(`/wardrobe/items/${id}/group`, {
     method: 'PATCH',
     body: JSON.stringify({ group_key: groupKey }),
+  });
+}
+
+/** Ручная правка названия (авто-детект не всегда попадает). null = стереть. */
+export function setWardrobeTitle(id: number, title: string | null): Promise<WardrobeItem> {
+  return api<WardrobeItem>(`/wardrobe/items/${id}/title`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title }),
+  });
+}
+
+// ---- D-94: пользовательские «полки» ----
+
+export function getWardrobeCategories(): Promise<WardrobeCustomCategory[]> {
+  return api<WardrobeCustomCategory[]>('/wardrobe/categories');
+}
+
+/** Создание идемпотентно: дубль имени (без регистра) возвращает существующую полку. */
+export function createWardrobeCategory(name: string): Promise<WardrobeCustomCategory> {
+  return api<WardrobeCustomCategory>('/wardrobe/categories', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+}
+
+/** D-95 edit mode: удалить полку — её вещи падают обратно в базовые ящики (SET NULL на бэке). */
+export function deleteWardrobeCategory(id: number): Promise<void> {
+  return api<void>(`/wardrobe/categories/${id}`, { method: 'DELETE' });
+}
+
+/** D-95: сохранённый юзером порядок ящиков комода (ключи бакетов и `c<id>` полок). */
+export function getDrawerOrder(): Promise<{ order: string[] }> {
+  return api<{ order: string[] }>('/wardrobe/drawer-order');
+}
+
+export function setDrawerOrder(order: string[]): Promise<{ order: string[] }> {
+  return api<{ order: string[] }>('/wardrobe/drawer-order', {
+    method: 'PUT',
+    body: JSON.stringify({ order }),
+  });
+}
+
+/** D-99 «Цвет шкафа»: расцветки ящиков комода — {ключ ящика: ключ расцветки}. Словарь целиком,
+ * как и порядок; неизвестный ключ расцветки клиент рисует дефолтом (палитра живёт в мобилке,
+ * поэтому новый цвет добавляется одним OTA). */
+export function getDrawerColors(): Promise<{ colors: Record<string, string> }> {
+  return api<{ colors: Record<string, string> }>('/wardrobe/drawer-colors');
+}
+
+export function setDrawerColors(
+  colors: Record<string, string>,
+): Promise<{ colors: Record<string, string> }> {
+  return api<{ colors: Record<string, string> }>('/wardrobe/drawer-colors', {
+    method: 'PUT',
+    body: JSON.stringify({ colors }),
+  });
+}
+
+/** D-95: ручной порядок вещей открытого шкафа — id в новом порядке. */
+export function setWardrobeItemsOrder(ids: number[]): Promise<void> {
+  return api<void>('/wardrobe/items-order', {
+    method: 'PUT',
+    body: JSON.stringify({ ids }),
+  });
+}
+
+/** Положить вещь на полку (group_key не трогается — тонкая группа живёт для примерки). */
+export function setWardrobeCustomCategory(
+  id: number,
+  customCategoryId: number,
+): Promise<WardrobeItem> {
+  return api<WardrobeItem>(`/wardrobe/items/${id}/custom-category`, {
+    method: 'PATCH',
+    body: JSON.stringify({ custom_category_id: customCategoryId }),
   });
 }
 
@@ -93,8 +169,8 @@ export function deleteLook(id: number): Promise<void> {
 }
 
 /** Place a garment into a slot (idempotent move; single slot evicts its occupant; ACCESSORY appends
- * up to the cap). 422 look_dress_conflict if DRESS collides with TOP/BOTTOM — the composer prevents
- * that by disabling the opposite slots, but the server is authoritative. */
+ * up to the cap). D-98: платье и верх/низ уживаются в одном образе — единственное структурное
+ * правило сервера — одна вещь на одиночный слот. */
 export function setLookItem(lookId: number, wardrobeItemId: number, slot: LookSlot): Promise<Look> {
   return api<Look>(`/wardrobe/looks/${lookId}/items`, {
     method: 'PUT',

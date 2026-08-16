@@ -1,12 +1,15 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ComponentProps } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import Animated, {
   Easing,
+  LinearTransition,
   ReduceMotion,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withDelay,
   withTiming,
 } from 'react-native-reanimated';
 import type { EntryExitAnimationFunction } from 'react-native-reanimated';
@@ -28,17 +31,23 @@ const T_ENTER = { duration: dur.d2, easing: EASING, reduceMotion: ReduceMotion.S
 const T_EXIT = { duration: 200, easing: EASING, reduceMotion: ReduceMotion.System } as const;
 const T_FADE = { duration: dur.d1, easing: EASING, reduceMotion: ReduceMotion.System } as const;
 
-/** «Toss» landing: the garment drops onto the plate and settles — one-shot, no bounce. */
-const tossIn: EntryExitAnimationFunction = () => {
-  'worklet';
-  return {
-    initialValues: { opacity: 0, transform: [{ translateY: 36 }, { scale: 0.6 }] },
-    animations: {
-      opacity: withTiming(1, T_ENTER),
-      transform: [{ translateY: withTiming(0, T_ENTER) }, { scale: withTiming(1, T_ENTER) }],
-    },
+/** «Toss» landing: the garment drops onto the plate and settles — one-shot, no bounce.
+ * D-98: задержка — стаггер слоёв «от тела наружу» (порядок = _CHAIN_ORDER примерки). */
+const makeTossIn =
+  (delay: number): EntryExitAnimationFunction =>
+  () => {
+    'worklet';
+    return {
+      initialValues: { opacity: 0, transform: [{ translateY: 36 }, { scale: 0.6 }] },
+      animations: {
+        opacity: withDelay(delay, withTiming(1, T_ENTER)),
+        transform: [
+          { translateY: withDelay(delay, withTiming(0, T_ENTER)) },
+          { scale: withDelay(delay, withTiming(1, T_ENTER)) },
+        ],
+      },
+    };
   };
-};
 
 const tossOut: EntryExitAnimationFunction = () => {
   'worklet';
@@ -51,11 +60,14 @@ const tossOut: EntryExitAnimationFunction = () => {
   };
 };
 
-/** Reduced-motion structural branch: transforms dropped, plain crossfade. */
-const fadeIn: EntryExitAnimationFunction = () => {
-  'worklet';
-  return { initialValues: { opacity: 0 }, animations: { opacity: withTiming(1, T_FADE) } };
-};
+/** Reduced-motion structural branch: transforms dropped, plain crossfade. Стаггер — хореография,
+ * при reduce-motion её нет вовсе (delay игнорируется). */
+const makeFadeIn =
+  (_delay: number): EntryExitAnimationFunction =>
+  () => {
+    'worklet';
+    return { initialValues: { opacity: 0 }, animations: { opacity: withTiming(1, T_FADE) } };
+  };
 
 const fadeOut: EntryExitAnimationFunction = () => {
   'worklet';
@@ -65,6 +77,20 @@ const fadeOut: EntryExitAnimationFunction = () => {
 function bySlot(items: LookItem[], slot: LookSlot): WardrobeItem[] {
   return items.filter((i) => i.slot === slot).map((i) => i.item);
 }
+
+/** D-98: семантическая шкала слоёв. Порядок ровно как надевают: верхняя одежда под всем (она
+ * выглядывает сбоку), низ под подолом, шов между низом и платьем, верх над низом, платье поверх
+ * верха. Отрисовкой заведует ТОЛЬКО zIndex — поток в JSX идёт в другом порядке (см. column). */
+const Z = { ground: 0, outer: 1, bottom: 2, seam: 3, top: 4, dress: 5 } as const;
+
+/** Стаггер входа «от тела наружу» — тот же порядок, что у цепочки примерки (_CHAIN_ORDER). */
+const LAYER_DELAY: Record<string, number> = {
+  BOTTOM: 0,
+  TOP: 50,
+  DRESS: 100,
+  OUTERWEAR: 145,
+  FOOTWEAR: 185,
+};
 
 /** Preset corner scatter for BAG+ACCESSORY — deterministic, no randomness. Numbers ×k in compact. */
 const ACC_POSE: { top?: number; bottom?: number; left?: number; right?: number; rotate: string }[] =
@@ -85,15 +111,37 @@ interface GarmentProps {
   reduce: boolean;
   wrapStyle?: StyleProp<ViewStyle>;
   showGivenChip: boolean;
+  /** D-98 стаггер: задержка входа по слою (0 = мгновенно). Ненулевая только на первом
+   * наполнении сцены — при добавлении одной вещи задержка читалась бы лагом. */
+  delay?: number;
+  /** Слой едет под платьем → «Отдана» переезжает в видимую нижнюю полосу хвоста. */
+  chipAnchor?: 'top' | 'bottom';
+  /** D-98 R4: «+N» на последней нарисованной мелочи — остальные не исчезают молча. */
+  badge?: string;
+  /** Плавный сдвиг слоя при смене состава (платье приехало → низ съезжает вниз). */
+  layout?: ComponentProps<typeof Animated.View>['layout'];
 }
 
 /** One garment on the stage: keyed Animated.View (toss in / drop out) around the posed cutout.
  * given_away → dimmed photo + a tiny «Отдана» chip stamped on its corner (full mode). */
-function Garment({ item, size, pose, animated, reduce, wrapStyle, showGivenChip }: GarmentProps) {
+function Garment({
+  item,
+  size,
+  pose,
+  animated,
+  reduce,
+  wrapStyle,
+  showGivenChip,
+  delay = 0,
+  chipAnchor = 'top',
+  badge,
+  layout,
+}: GarmentProps) {
   return (
     <Animated.View
-      entering={animated ? (reduce ? fadeIn : tossIn) : undefined}
+      entering={animated ? (reduce ? makeFadeIn(delay) : makeTossIn(delay)) : undefined}
       exiting={animated ? (reduce ? fadeOut : tossOut) : undefined}
+      layout={layout}
       style={wrapStyle}
     >
       <View style={pose}>
@@ -104,8 +152,13 @@ function Garment({ item, size, pose, animated, reduce, wrapStyle, showGivenChip 
           recyclingKey={`ls-${item.id}`}
         />
         {item.given_away && showGivenChip ? (
-          <View style={styles.givenChip}>
+          <View style={chipAnchor === 'bottom' ? styles.givenChipLow : styles.givenChip}>
             <Text style={styles.givenChipText}>Отдана</Text>
+          </View>
+        ) : null}
+        {badge != null ? (
+          <View style={styles.plusBadge}>
+            <Text style={styles.plusBadgeText}>{badge}</Text>
           </View>
         ) : null}
       </View>
@@ -120,13 +173,27 @@ function Ground({ width }: { width: number }) {
 
 /**
  * The «сцена»: garments composed into a deterministic flat-lay pose on a neutral surface plate —
- * dress solo, or top tucked over bottom, outerwear peeking from the left, footwear kicked to the
- * bottom-right corner, small pieces scattered at preset corners. Enter/exit is a toss landing
+ * колонна слоёв (низ → верх → платье поверх них, D-98), outerwear peeking from the left, footwear
+ * kicked to the bottom-right corner, small pieces scattered at preset corners. Enter/exit is a toss
  * (reduced motion → crossfade); the «ОБРАЗ СОБРАН» stamp ceremony fires on the stampVisible
  * rising edge and never blocks touches.
  */
 export function LookStage({ items, compact = false, stampVisible = false }: LookStageProps) {
   const reduce = useReducedMotion();
+
+  // Стаггер — только на ПЕРВОМ наполнении сцены (открыли сохранённый образ). Дальше вещи
+  // добавляют по одной, и задержка читалась бы лагом. setState в колбэке таймера — проектный
+  // паттерн (прямой setState в теле эффекта запрещён линтом).
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), 0);
+    return () => clearTimeout(t);
+  }, []);
+  const stagger = !settled && !reduce && !compact;
+  // Слои теперь не размонтируются при добавлении платья, а меняют отступ — без layout-перехода
+  // они бы щёлкнули. В compact и при reduce-motion не вешаем (спека: риск дрожания на слабых).
+  const colLayout =
+    compact || reduce ? undefined : LinearTransition.duration(220).easing(EASING);
 
   // ---- stamp ceremony (self-managed: rising edge → in → hold → out; cancel on unmount) ----
   const stampOpacity = useSharedValue(0);
@@ -175,18 +242,74 @@ export function LookStage({ items, compact = false, stampVisible = false }: Look
   const bottom = bySlot(items, 'BOTTOM')[0];
   const outerwear = bySlot(items, 'OUTERWEAR')[0];
   const footwear = bySlot(items, 'FOOTWEAR')[0];
-  const small = [...bySlot(items, 'BAG'), ...bySlot(items, 'ACCESSORY')].slice(0, 4);
+  const smallAll = [...bySlot(items, 'BAG'), ...bySlot(items, 'ACCESSORY')];
+  const small = smallAll.slice(0, 4);
 
   const dressSize = Math.round(170 * k);
   const bodySize = Math.round(150 * k);
   const footSize = Math.round(92 * k);
-  const accSize = Math.round(46 * k);
+  // D-98 R3: плотная сцена — мелочь мельче, иначе углы наезжают на колонну.
+  const pieces =
+    (top ? 1 : 0) + (dress ? 1 : 0) + (bottom ? 1 : 0) + (outerwear ? 1 : 0) + (footwear ? 1 : 0);
+  const accSize = Math.round((pieces + small.length <= 4 ? 46 : pieces + small.length <= 6 ? 42 : 38) * k);
 
-  const hasBody = dress != null || top != null || bottom != null;
+  /**
+   * D-98: КОЛОННА СЛОЁВ вместо ветки «платье соло». Порядок в потоке — TOP → DRESS → BOTTOM
+   * (платье надето поверх верха, но его подол закрывает пояс низа), порядок отрисовки — целиком
+   * на zIndex. ЭТО НЕ ОПЕЧАТКА: поток и z намеренно расходятся, «наводить порядок» нельзя.
+   * Раньше при наличии платья верх/низ/верхняя одежда не рисовались вовсе — с разрешёнными
+   * слоистыми образами это молча прятало бы вещи образа.
+   * Отступ начисляется члену колонны, только если сверху кто-то есть; сумма перекрытий держит
+   * высоту колонны ≤ 272 при любом составе (= высота старого «верх+низ»).
+   */
+  const column: {
+    slot: LookSlot;
+    item: WardrobeItem;
+    size: number;
+    dx: number;
+    rot: string;
+    mt: number;
+    z: number;
+  }[] = [];
+  if (top != null)
+    column.push({
+      slot: 'TOP',
+      item: top,
+      size: bodySize,
+      dx: Math.round((dress != null ? -14 : -8) * k),
+      rot: dress != null ? '-6deg' : '-4deg',
+      mt: 0,
+      z: Z.top,
+    });
+  if (dress != null)
+    column.push({
+      slot: 'DRESS',
+      item: dress,
+      size: dressSize,
+      dx: 0,
+      rot: '-2deg',
+      mt: top != null ? Math.round(-100 * k) : 0,
+      z: Z.dress,
+    });
+  if (bottom != null)
+    column.push({
+      slot: 'BOTTOM',
+      item: bottom,
+      size: bodySize,
+      dx: Math.round((dress != null ? 16 : 10) * k),
+      rot: dress != null ? '5deg' : '2.5deg',
+      mt: Math.round((dress != null ? -98 : top != null ? -28 : 0) * k),
+      z: Z.bottom,
+    });
+
   const colWidth = dress != null ? dressSize : bodySize;
   const animated = !compact;
   const showChip = !compact;
   const empty = items.length === 0;
+  // Шов-тень в месте контакта подола платья и хвоста низа: даже когда длинное платье закрывает
+  // юбку целиком, глаз видит два объекта, а не один силуэт (спека impeccable §5).
+  const seam = dress != null && bottom != null && !compact;
+  const hiddenSmalls = smallAll.length - small.length;
 
   return (
     <View style={[styles.frame, compact ? styles.frameCompact : styles.frameFull]}>
@@ -198,81 +321,48 @@ export function LookStage({ items, compact = false, stampVisible = false }: Look
         )
       ) : (
         <>
-          {hasBody || outerwear != null ? (
+          {column.length > 0 || outerwear != null ? (
             <View style={{ width: colWidth, alignItems: 'center' }}>
               {!compact ? <Ground width={Math.round(colWidth * 0.7)} /> : null}
-              {dress != null ? (
-                // dress solo — centred large, a light tilt
+              {outerwear != null ? (
+                // Верхняя одежда выглядывает слева и лежит под всеми слоями; если колонна пуста —
+                // она и есть колонна. Рисуется ВСЕГДА, в том числе рядом с платьем (D-98).
                 <Garment
-                  key={`g-${dress.id}`}
-                  item={dress}
-                  size={dressSize}
-                  pose={{ transform: [{ rotate: '-2deg' }] }}
+                  key={`g-${outerwear.id}`}
+                  item={outerwear}
+                  size={bodySize}
+                  pose={{ transform: [{ rotate: '-6deg' }] }}
                   animated={animated}
                   reduce={reduce}
-                  wrapStyle={styles.zBody}
+                  delay={stagger ? LAYER_DELAY.OUTERWEAR : 0}
+                  layout={colLayout}
+                  wrapStyle={
+                    column.length > 0
+                      ? [
+                          styles.outerWrap,
+                          { left: Math.round(-34 * k), top: Math.round(-6 * k) },
+                        ]
+                      : styles.zOuterSolo
+                  }
                   showGivenChip={showChip}
                 />
-              ) : (
-                <>
-                  {outerwear != null && hasBody ? (
-                    // куртка выглядывает слева, z-под топом
-                    <Garment
-                      key={`g-${outerwear.id}`}
-                      item={outerwear}
-                      size={bodySize}
-                      pose={{ transform: [{ rotate: '-6deg' }] }}
-                      animated={animated}
-                      reduce={reduce}
-                      wrapStyle={[
-                        styles.outerWrap,
-                        { left: Math.round(-34 * k), top: Math.round(-6 * k) },
-                      ]}
-                      showGivenChip={showChip}
-                    />
-                  ) : null}
-                  {outerwear != null && !hasBody ? (
-                    // только верхняя одежда — она и есть колонна
-                    <Garment
-                      key={`g-${outerwear.id}`}
-                      item={outerwear}
-                      size={bodySize}
-                      pose={{ transform: [{ rotate: '-6deg' }] }}
-                      animated={animated}
-                      reduce={reduce}
-                      wrapStyle={styles.zBody}
-                      showGivenChip={showChip}
-                    />
-                  ) : null}
-                  {top != null ? (
-                    <Garment
-                      key={`g-${top.id}`}
-                      item={top}
-                      size={bodySize}
-                      pose={{ transform: [{ translateX: Math.round(-8 * k) }, { rotate: '-4deg' }] }}
-                      animated={animated}
-                      reduce={reduce}
-                      wrapStyle={styles.zTop}
-                      showGivenChip={showChip}
-                    />
-                  ) : null}
-                  {bottom != null ? (
-                    // талия подворачивается ПОД подол топа: минус-отступ + z ниже топа
-                    <Garment
-                      key={`g-${bottom.id}`}
-                      item={bottom}
-                      size={bodySize}
-                      pose={{
-                        transform: [{ translateX: Math.round(10 * k) }, { rotate: '2.5deg' }],
-                      }}
-                      animated={animated}
-                      reduce={reduce}
-                      wrapStyle={[styles.zBottom, { marginTop: Math.round(-28 * k) }]}
-                      showGivenChip={showChip}
-                    />
-                  ) : null}
-                </>
-              )}
+              ) : null}
+              {column.map((m) => (
+                <Garment
+                  key={`g-${m.item.id}`}
+                  item={m.item}
+                  size={m.size}
+                  pose={{ transform: [{ translateX: m.dx }, { rotate: m.rot }] }}
+                  animated={animated}
+                  reduce={reduce}
+                  delay={stagger ? (LAYER_DELAY[m.slot] ?? 0) : 0}
+                  layout={colLayout}
+                  wrapStyle={{ zIndex: m.z, marginTop: m.mt }}
+                  chipAnchor={m.slot === 'BOTTOM' && dress != null ? 'bottom' : 'top'}
+                  showGivenChip={showChip}
+                />
+              ))}
+              {seam ? <View style={[styles.seam, { bottom: Math.round(46 * k) }]} /> : null}
             </View>
           ) : null}
 
@@ -291,15 +381,23 @@ export function LookStage({ items, compact = false, stampVisible = false }: Look
                 pose={{ transform: [{ rotate: '-10deg' }] }}
                 animated={animated}
                 reduce={reduce}
-                wrapStyle={styles.zBody}
+                delay={stagger ? LAYER_DELAY.FOOTWEAR : 0}
                 showGivenChip={showChip}
               />
             </View>
           ) : null}
 
           {small.map((it, i) => {
-            const p = ACC_POSE[i];
-            if (p == null) return null; // slice(0,4) guarantees a preset, но TS этого не знает
+            const preset = ACC_POSE[i];
+            if (preset == null) return null; // slice(0,4) guarantees a preset, но TS этого не знает
+            // D-98 R2: занятый угол выбывает из пула — верхний левый пресет лежит в боксе
+            // верхней одежды, нижний правый — на обуви (конфликт был и до слоёв).
+            const p =
+              i === 0 && outerwear != null
+                ? { top: 158, left: 12, rotate: '-9deg' }
+                : i === 3 && footwear != null
+                  ? { ...preset, bottom: 128 }
+                  : preset;
             return (
               <Garment
                 key={`g-${it.id}`}
@@ -308,6 +406,10 @@ export function LookStage({ items, compact = false, stampVisible = false }: Look
                 pose={{ transform: [{ rotate: p.rotate }] }}
                 animated={animated}
                 reduce={reduce}
+                delay={stagger ? 220 + 24 * i : 0}
+                // D-98 R4: то, что не поместилось, честно считается на последней мелочи —
+                // молча съедать вещи образа нельзя (та же болезнь, что «платье соло»).
+                badge={i === small.length - 1 && hiddenSmalls > 0 ? `+${hiddenSmalls}` : undefined}
                 wrapStyle={{
                   position: 'absolute',
                   top: p.top != null ? Math.round(p.top * k) : undefined,
@@ -343,16 +445,28 @@ const styles = StyleSheet.create({
   },
   frameFull: {
     borderRadius: radius.block,
-    minHeight: 300,
+    // D-98: 272 (максимальная колонна при любом составе) + 2×20 padding. Высота сцены стала
+    // константой — раньше она прыгала 300↔312 между «платьем соло» и «верх+низ».
+    minHeight: 312,
     paddingVertical: 20,
     ...shadow.card,
   },
   frameCompact: { borderRadius: radius.md, width: 86, height: 108 },
-  // z-порядок колонны: топ над низом, верхняя одежда под топом, тень в самом низу
-  zTop: { zIndex: 3 },
-  zBottom: { zIndex: 2 },
-  zBody: { zIndex: 2 },
-  outerWrap: { position: 'absolute', zIndex: 1 },
+  // z-порядок — единая шкала Z (см. верх файла); поток в JSX намеренно другой.
+  zOuterSolo: { zIndex: Z.outer },
+  outerWrap: { position: 'absolute', zIndex: Z.outer },
+  // Шов: контакт подола платья и хвоста низа. Обычная View с цветом, НЕ тень — elevation на
+  // Android переопределил бы zIndex слоёв (спека, риск 3).
+  seam: {
+    position: 'absolute',
+    alignSelf: 'center',
+    width: 105,
+    height: 12,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(124,51,80,0.10)',
+    transform: [{ scaleY: 0.5 }, { rotate: '-2deg' }],
+    zIndex: Z.seam,
+  },
   footWrap: { position: 'absolute', alignItems: 'center' },
   ground: {
     position: 'absolute',
@@ -361,7 +475,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     backgroundColor: 'rgba(124,51,80,0.14)',
     transform: [{ scaleY: 0.5 }],
-    zIndex: 0,
+    zIndex: Z.ground,
   },
   givenPhoto: { opacity: 0.45 },
   givenChip: {
@@ -375,6 +489,27 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '-16deg' }],
   },
   givenChipText: { fontFamily: font.semibold, fontSize: 10, color: color.white },
+  // Низ под платьем: чип переезжает в видимую полосу хвоста, иначе его не видно вообще.
+  givenChipLow: {
+    position: 'absolute',
+    bottom: 2,
+    right: -6,
+    backgroundColor: 'rgba(39,33,40,0.82)',
+    borderRadius: radius.pill,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    transform: [{ rotate: '-16deg' }],
+  },
+  plusBadge: {
+    position: 'absolute',
+    bottom: -6,
+    right: -8,
+    backgroundColor: 'rgba(39,33,40,0.82)',
+    borderRadius: radius.pill,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  plusBadgeText: { fontFamily: font.semibold, fontSize: 10, color: color.white },
   hint: {
     fontFamily: font.regular,
     fontSize: 15,

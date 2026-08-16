@@ -61,8 +61,18 @@ class WardrobeItem(Base, IdCreatedMixin):
     # inherits it from the source Category; OWN gets it from the 4-bucket mini-tag / auto-detect
     # (D-67).
     group_key: Mapped[str | None] = mapped_column(String(32))
+    # D-94: юзерская «полка» ПОВЕРХ тонкой группы — group_key не трогаем (примерка живёт на нём).
+    # SET NULL: удаление категории (будущее) не убивает вещь, она падает обратно в бакет.
+    custom_category_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("wardrobe_custom_categories.id", ondelete="SET NULL"),
+        index=True,
+    )
     # FEED_ITEM → snapshot of Item.title; OWN → user input or auto-detect (D-67, fill-if-empty).
     title: Mapped[str | None] = mapped_column(String(120))
+    # D-95: ручной порядок внутри шкафа (drag в открытом виде). NULL = не переставлялась —
+    # такие идут ПЕРВЫМИ по новизне (свежая вещь всплывает наверх даже в упорядоченном шкафу).
+    sort_order: Mapped[int | None] = mapped_column(Integer)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

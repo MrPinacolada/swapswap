@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -10,17 +10,28 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { haptics } from '../../lib/haptics';
-import { BUCKET_LABEL, WARDROBE_BUCKETS, type WardrobeBucket } from '../../lib/wardrobe';
+import {
+  BUCKET_LABEL,
+  WARDROBE_PICKER_BUCKETS,
+  type WardrobeBucket,
+} from '../../lib/wardrobe';
 import { color, dur, easeOut, font, radius, space } from '../../theme';
+import type { WardrobeCustomCategory } from '../../types/wardrobe';
 
-/** The persistent wardrobe browse filter: «Все» (default) or one coarse bucket. */
-export type WardrobeFilter = WardrobeBucket | 'ALL';
+/** The persistent wardrobe browse filter: «Все» (default), a coarse bucket, or a custom «полка»
+ * (`c<id>`, D-94). */
+export type WardrobeFilter = WardrobeBucket | 'ALL' | `c${number}`;
 
 interface Props {
   counts: Record<WardrobeBucket, number>;
+  /** D-94: полки юзера — свои бирки со счётчиками, после базовых. */
+  customs: WardrobeCustomCategory[];
+  customCounts: Record<number, number>;
   total: number;
   selected: WardrobeFilter;
   onSelect: (f: WardrobeFilter) => void;
+  /** «+ Свой шкаф» в конце бара (на месте вечной бирки «Другое», owner 2026-08-15). */
+  onCreate: () => void;
 }
 
 const EASING = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
@@ -90,7 +101,15 @@ function FilterChip({ label, count, active, onPress }: ChipProps) {
   );
 }
 
-export function WardrobeFilterChips({ counts, total, selected, onSelect }: Props) {
+export function WardrobeFilterChips({
+  counts,
+  customs,
+  customCounts,
+  total,
+  selected,
+  onSelect,
+  onCreate,
+}: Props) {
   const pick = (f: WardrobeFilter) => {
     if (f === selected) return;
     haptics.tick();
@@ -113,7 +132,7 @@ export function WardrobeFilterChips({ counts, total, selected, onSelect }: Props
         active={selected === 'ALL'}
         onPress={() => pick('ALL')}
       />
-      {WARDROBE_BUCKETS.map((b) => (
+      {WARDROBE_PICKER_BUCKETS.map((b) => (
         <FilterChip
           key={b}
           label={BUCKET_LABEL[b]}
@@ -122,6 +141,36 @@ export function WardrobeFilterChips({ counts, total, selected, onSelect }: Props
           onPress={() => pick(b)}
         />
       ))}
+      {customs.map((c) => (
+        <FilterChip
+          key={`c${c.id}`}
+          label={c.name}
+          count={customCounts[c.id] ?? 0}
+          active={selected === `c${c.id}`}
+          onPress={() => pick(`c${c.id}`)}
+        />
+      ))}
+      {/* «Другое» — только когда там реально что-то лежит (промахи детекта / легаси): вечная
+          бирка с нулём и была поводом D-94 (owner 2026-08-15). */}
+      {(counts.OTHER ?? 0) > 0 ? (
+        <FilterChip
+          label={BUCKET_LABEL.OTHER}
+          count={counts.OTHER ?? 0}
+          active={selected === 'OTHER'}
+          onPress={() => pick('OTHER')}
+        />
+      ) : null}
+      <Pressable
+        onPress={() => {
+          haptics.tick();
+          onCreate();
+        }}
+        style={({ pressed }) => [styles.createChip, pressed ? styles.createPressed : null]}
+        accessibilityRole="button"
+        accessibilityLabel="Свой шкаф"
+      >
+        <Text style={styles.createText}>+ Свой шкаф</Text>
+      </Pressable>
     </ScrollView>
   );
 }
@@ -149,4 +198,18 @@ const styles = StyleSheet.create({
   },
   label: { fontFamily: font.semibold, fontSize: 14 },
   count: { fontFamily: font.medium, fontSize: 14 },
+  // «+ Свой шкаф»: не бирка-фильтр, а действие — без дырочки и счётчика, пунктирный кант
+  // (как shelfEmpty), чтобы не спутать с плавающей пилюлей «+ Добавить вещь» (гейт UX).
+  createChip: {
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+    borderRadius: radius.btn,
+    borderWidth: 1,
+    borderColor: color.line,
+    borderStyle: 'dashed',
+  },
+  createPressed: { opacity: 0.55 },
+  createText: { fontFamily: font.semibold, fontSize: 14, color: color.primaryDeep },
 });

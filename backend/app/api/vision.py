@@ -15,11 +15,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
 
-from app.api.deps import CurrentUser, RedisDep, VisionDetectDep
+from app.api.deps import CurrentUser, RedisDep, SessionDep, VisionDetectDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import enforce_vision_detect_quota
 from app.schemas.vision import VisionDetectRead
+from app.services import wardrobe_service
 from app.services.images import InvalidImage, process_image
 
 router = APIRouter(prefix="/vision", tags=["vision"])
@@ -33,9 +34,11 @@ _EMPTY = VisionDetectRead()  # frozen-ish default; returned on every fail-to-emp
 async def detect(
     user: CurrentUser,
     redis: RedisDep,
+    session: SessionDep,
     provider: VisionDetectDep,
     photo: Annotated[UploadFile, File()],
     flow: Annotated[str, Form()],
+    category_hint: Annotated[str | None, Form()] = None,
 ) -> VisionDetectRead:
     if flow not in _FLOWS:  # contract violation — the only shape error we surface
         raise AppError("invalid_flow", "Неизвестный сценарий.", 422)
@@ -54,7 +57,22 @@ async def detect(
     except InvalidImage:
         return _EMPTY  # unreadable photo → manual entry, no wasted call/quota
 
+    # D-94: кастомные «полки» юзера уходят в промпт (wardrobe-флоу) — Haiku может сматчить вещь
+    # на одну из них. Имена в БД уже прошли whitelist-нормализацию; хинт нормализуем той же
+    # функцией (это тоже юзер-текст в промпте).
+    custom: list[tuple[int, str]] = []
+    if flow == "wardrobe" and _settings.wardrobe_enabled:
+        cats = await wardrobe_service.list_custom_categories(session, user_id=user.id)
+        custom = [(c.id, c.name) for c in cats]
+    hint = wardrobe_service.normalize_custom_name(category_hint) or None if category_hint else None
+
     # Count the paid Haiku call only now that we're actually going to make one (429 on the day cap).
     await enforce_vision_detect_quota(redis, _settings, user_id=user.id)
-    result = await provider.detect(image=data, mime=mime)
-    return VisionDetectRead(group_key=result.group_key, title=result.title)
+    result = await provider.detect(
+        image=data, mime=mime, custom_categories=custom, category_hint=hint
+    )
+    return VisionDetectRead(
+        group_key=result.group_key,
+        title=result.title,
+        custom_category_id=result.custom_category_id,
+    )

@@ -174,7 +174,7 @@ async def test_favorite_list_badge_states(
     item_b = await _item(sm, giver, cid)  # other requests → pending
     item_d = await _item(sm, giver, cid)  # other requests + giver accepts → reserved
     item_c = await _item(sm, giver, cid)  # taker requests + re-favorites → mine
-    await _grant(sm, other, 9)
+    await _grant(sm, other, 14)  # D-97: живые заявки резервируют цену — other просит ДВЕ по 7
     # B-17: «Хочу забрать» now needs balance ≥ price (taker requests item_c)
     await _grant(sm, taker, 9)
 
