@@ -154,14 +154,19 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
         ref={sheet}
         enableDynamicSizing
         enablePanDownToClose
+        // Android: шторка перехватывала горизонтальный жест рулетки — её собственный pan
+        // выигрывал у ScrollView'а внутри (owner 2026-08-16). Отключаем панорамирование ПО
+        // КОНТЕНТУ: тянуть шторку вниз можно за ручку, закрывать — тапом по подложке, а
+        // барабан внутри получает жесты целиком.
+        enableContentPanningGesture={false}
         backdropComponent={renderBackdrop}
         handleIndicatorStyle={styles.indicator}
         backgroundStyle={styles.bg}
       >
         <BottomSheetView style={styles.content}>
+          {/* owner 2026-08-16: под заголовком ничего не остаётся — превью и так показывает,
+              какой именно шкаф красим. */}
           <Text style={styles.title}>Расцветка</Text>
-          {/* Обещание границы действия: перекрашиваем ровно один шкаф, а не весь комод. */}
-          <Text style={styles.subtitle}>Только этот шкаф. Остальные не тронем.</Text>
 
           {drawer != null ? (
             <View style={styles.previewWrap}>
@@ -282,14 +287,6 @@ const styles = StyleSheet.create({
     letterSpacing: -0.5,
     color: color.ink,
     paddingHorizontal: space.gutter,
-  },
-  subtitle: {
-    fontFamily: font.regular,
-    fontSize: 15,
-    lineHeight: 22,
-    color: color.muted,
-    paddingHorizontal: space.gutter,
-    marginTop: 4,
   },
   previewWrap: { width: 140, alignSelf: 'center', marginTop: 12, marginBottom: 20 },
   channel: {

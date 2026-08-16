@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.models.enums import BgStatus
 from app.models.wardrobe_item import WardrobeItem
@@ -32,6 +33,7 @@ async def process_bg_removal(
     provider: BgRemovalProvider,
     storage: StorageProvider,
     wardrobe_item_id: int,
+    timeout_sec: int | None = None,
 ) -> None:
     # 1) Read the work to do WITHOUT holding a row lock across the slow inference.
     async with sm() as session:
@@ -42,11 +44,21 @@ async def process_bg_removal(
 
     original = await storage.get(original_key)
 
-    # 2) Slow CPU inference, serialized (semaphore) and outside any transaction/lock.
+    # 2) Slow CPU inference, serialized (semaphore) и вне транзакции/локов, ПОД ТАЙМАУТОМ.
+    # Прод-инцидент 2026-08-16: обычная вырезка идёт 1-2с, но одна задача уехала на 134с —
+    # семафор всё это время держал очередь, а юзер смотрел на бесконечный шимер. Настройка
+    # bg_removal_timeout_sec существовала с самого начала и НИГДЕ не применялась. Патология
+    # обязана падать быстро: FAILED → интерфейс честно показывает оригинал и даёт «повторить».
     try:
         async with _BG_SEMAPHORE:
-            cutout = await provider.remove_background(image=original)
-    except Exception:  # noqa: BLE001 — any provider failure → FAILED, UI falls back to the original
+            if timeout_sec is not None and timeout_sec > 0:
+                async with asyncio.timeout(timeout_sec):
+                    cutout = await provider.remove_background(image=original)
+            else:
+                cutout = await provider.remove_background(image=original)
+    except (Exception, asyncio.CancelledError):  # noqa: BLE001 — фейл/таймаут → FAILED, UI на оригинале
+        # CancelledError ловим намеренно: asyncio.timeout отменяет задачу изнутри, и без этого
+        # отмена ушла бы наверх, оставив вещь в PENDING навсегда (тот самый вечный шимер).
         await _mark_failed(sm, wardrobe_item_id)
         return
 
@@ -76,5 +88,9 @@ async def _mark_failed(sm: async_sessionmaker[AsyncSession], wardrobe_item_id: i
 
 async def remove_background(ctx: dict[str, Any], wardrobe_item_id: int) -> None:
     await process_bg_removal(
-        SessionFactory, ctx["bg_removal_provider"], ctx["storage"], wardrobe_item_id
+        SessionFactory,
+        ctx["bg_removal_provider"],
+        ctx["storage"],
+        wardrobe_item_id,
+        timeout_sec=get_settings().bg_removal_timeout_sec,
     )

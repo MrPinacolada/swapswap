@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 
 import pytest
@@ -137,3 +138,29 @@ async def test_onnx_provider_produces_rgba_cutout() -> None:
     with Image.open(io.BytesIO(out)) as res:
         assert res.mode == "RGBA"
         assert res.size == (240, 180)
+
+
+class _HangingProvider:
+    """Вырезка, которая «зависла» — прод-инцидент 2026-08-16 (134с вместо 1-2с)."""
+
+    async def remove_background(self, *, image: bytes) -> bytes:
+        await asyncio.sleep(30)
+        return b"never"
+
+
+async def test_timeout_marks_failed_and_frees_the_queue(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """Настройка bg_removal_timeout_sec была объявлена и НИГДЕ не применялась: патологически
+    медленная вырезка держала семафор и оставляла юзера с вечным шимером. Теперь она падает
+    в FAILED — интерфейс честно показывает оригинал и даёт «повторить»."""
+    uid = await _user(sm, "+79993331010")
+    wid = await _pending_item(sm, mem_storage, uid)
+
+    await wardrobe.process_bg_removal(sm, _HangingProvider(), mem_storage, wid, timeout_sec=1)
+
+    async with sm() as s:
+        item = await s.get(WardrobeItem, wid)
+    assert item is not None
+    assert item.bg_status is BgStatus.FAILED
+    assert item.cutout_photo_key is None  # оригинал остаётся тем, что видит юзер
