@@ -2,6 +2,7 @@ import { BottomSheetBackdrop, BottomSheetModal, BottomSheetView } from '@gorhom/
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
+import type { ImageSourcePropType } from 'react-native';
 import Animated, {
   Extrapolation,
   interpolate,
@@ -15,8 +16,10 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 
-import { DRAWER_COLORWAYS, DEFAULT_COLORWAY_ID } from '../../lib/drawerColorways';
+import { Image } from 'expo-image';
+
 import { haptics } from '../../lib/haptics';
+import { artOf, DEFAULT_ART_ID, STACK_ARTS } from '../../lib/stackArts';
 import { color, font, radius, space } from '../../theme';
 import { Button } from '../ui/Button';
 import { WardrobeDrawerTile } from './WardrobeDrawerTile';
@@ -26,7 +29,7 @@ export interface DrawerColorHandle {
 }
 
 interface Props {
-  /** Коммит по «Готово» — экран сохраняет расцветку на сервер. */
+  /** Коммит по «Готово» — экран сохраняет выбор на сервер. */
   onSave: (key: string, colorway: string) => void;
 }
 
@@ -39,14 +42,15 @@ const DETENT_DEADZONE = 0.15;
 const TICK_THROTTLE_MS = 60;
 
 /**
- * D-99 «Расцветка»: шторка выбора цвета одного ящика. Механика — та же рулетка «позиция =
- * выбор», что в композере образов (SlotReel): второй жестовый словарь в одном приложении
- * заводить нельзя. Выбор ЛОКАЛЬНЫЙ (превью перекрашивается вживую), сервер трогает только
- * «Готово» — иначе случайный свайп по барабану красил бы шкаф молча (UX-гейт 2026-08-16).
+ * D-101 «Картинка»: шторка выбора иллюстрации для одного ящика. Механика — та же рулетка
+ * «позиция = выбор», что в композере образов (SlotReel): второй жестовый словарь в одном
+ * приложении заводить нельзя. Выбор ЛОКАЛЬНЫЙ (превью меняется вживую), сервер трогает только
+ * «Готово» — иначе случайный свайп по барабану переодевал бы полку молча (UX-гейт 2026-08-16).
  *
- * Образец — не кружок и не мини-тумба: расцветка здесь это ЛЕСТНИЦА светлот, и честно её
- * показывают три полосы (фасад / корпус / глубина) с точкой-ручкой. Кружок показал бы одну
- * краску из девяти, мини-тумба на 56pt нечитаема и дублирует превью выше.
+ * Было «Расцветкой» (D-99): барабан крутил лестницы светлот, которыми красилась одна процедурная
+ * стопка. Владелец принёс готовые иллюстрации (2026-08-17) — перекрасить их нельзя, цвет вшит в
+ * тысячи контуров, поэтому выбирают теперь картинку целиком. Ручка API (`drawer_colors`) и
+ * форма хранения не тронуты: там как лежал `{ключ ящика: id}`, так и лежит.
  */
 export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
   function DrawerColorSheet({ onSave }, ref) {
@@ -56,7 +60,7 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
       label: string;
       count: number | null;
     } | null>(null);
-    const [picked, setPicked] = useState(DEFAULT_COLORWAY_ID);
+    const [picked, setPicked] = useState(DEFAULT_ART_ID);
     const scrollRef = useAnimatedRef<Animated.ScrollView>();
     const scrollX = useSharedValue(0);
     const [channelW, setChannelW] = useState(0);
@@ -72,11 +76,11 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
         open: (d) => {
           const idx = Math.max(
             0,
-            DRAWER_COLORWAYS.findIndex((c) => c.id === d.colorway),
+            STACK_ARTS.findIndex((c) => c.id === d.colorway),
           );
           initialIdx.current = idx;
           setDrawer({ key: d.key, label: d.label, count: d.count });
-          setPicked(DRAWER_COLORWAYS[idx]?.id ?? DEFAULT_COLORWAY_ID);
+          setPicked(STACK_ARTS[idx]?.id ?? DEFAULT_ART_ID);
           void AccessibilityInfo.isScreenReaderEnabled().then((v) => {
             screenReader.current = v;
           });
@@ -101,7 +105,7 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
     // Детент: центрированный образец И ЕСТЬ выбор (контракт SlotReel).
     const onDetent = (idx: number) => {
       const now = Date.now();
-      const next = DRAWER_COLORWAYS[idx];
+      const next = STACK_ARTS[idx];
       if (next == null) return;
       setPicked(next.id);
       if (now < suppressUntil.current) return;
@@ -118,12 +122,12 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
         const cand = Math.round(raw);
         if (cand !== nearest.value && Math.abs(raw - cand) < 0.5 - DETENT_DEADZONE) {
           nearest.value = cand;
-          runOnJS(onDetent)(Math.max(0, Math.min(cand, DRAWER_COLORWAYS.length - 1)));
+          runOnJS(onDetent)(Math.max(0, Math.min(cand, STACK_ARTS.length - 1)));
         }
       },
     });
 
-    // Встаём на текущую расцветку, как только канал измерен (программный скролл не тикает).
+    // Встаём на текущую картинку, как только канал измерен (программный скролл не тикает).
     const onChannelLayout = (w: number) => {
       setChannelW(w);
       if (initialIdx.current > 0) {
@@ -135,7 +139,7 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
     const assistScroll = (index: number) => {
       if (screenReader.current) {
         // Крутить барабан вслепую бессмысленно — тап выбирает сразу (путь из SlotReel).
-        const next = DRAWER_COLORWAYS[index];
+        const next = STACK_ARTS[index];
         if (next != null) setPicked(next.id);
       }
       scrollRef.current?.scrollTo({ x: index * STEP, animated: true });
@@ -147,7 +151,10 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
     }, [drawer, picked, onSave]);
 
     const sidePad = Math.max(0, (channelW - SWATCH_W) / 2);
-    const pickedName = DRAWER_COLORWAYS.find((c) => c.id === picked)?.name ?? '';
+    // Через `artOf`, а не через `find(...) ?? ''`: превью рисует неизвестный id дефолтом, и
+    // подпись обязана говорить то же самое. Точный поиск оставлял её ПУСТОЙ ровно тогда, когда
+    // набор картинок сменился — то есть в единственном случае, где она и нужна.
+    const pickedName = artOf(picked).name;
 
     return (
       <BottomSheetModal
@@ -165,8 +172,8 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
       >
         <BottomSheetView style={styles.content}>
           {/* owner 2026-08-16: под заголовком ничего не остаётся — превью и так показывает,
-              какой именно шкаф красим. */}
-          <Text style={styles.title}>Расцветка</Text>
+              какую именно полку меняем. */}
+          <Text style={styles.title}>Картинка</Text>
 
           {drawer != null ? (
             <View style={styles.previewWrap}>
@@ -190,16 +197,13 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
               scrollEventThrottle={16}
               contentContainerStyle={[styles.reel, { paddingHorizontal: sidePad }]}
             >
-              {DRAWER_COLORWAYS.map((cw, i) => (
+              {STACK_ARTS.map((art, i) => (
                 <Swatch
-                  key={cw.id}
+                  key={art.id}
                   index={i}
-                  face={cw.face}
-                  body={cw.body}
-                  cavity={cw.cavity}
-                  knob={cw.knob}
-                  name={cw.name}
-                  selected={cw.id === picked}
+                  source={art.source}
+                  name={art.name}
+                  selected={art.id === picked}
                   scrollX={scrollX}
                   reduceMotion={reduce}
                   onPress={assistScroll}
@@ -220,10 +224,7 @@ export const DrawerColorSheet = forwardRef<DrawerColorHandle, Props>(
 
 interface SwatchProps {
   index: number;
-  face: string;
-  body: string;
-  cavity: string;
-  knob: string;
+  source: ImageSourcePropType;
   name: string;
   selected: boolean;
   scrollX: SharedValue<number>;
@@ -231,20 +232,9 @@ interface SwatchProps {
   onPress: (index: number) => void;
 }
 
-/** Срез расцветки: три полосы лестницы (фасад / корпус / глубина) + точка-ручка. Полосы идут
- *  край в край — со сценой внутри чип слился бы с каналом (контраст 1.01). */
-function Swatch({
-  index,
-  face,
-  body,
-  cavity,
-  knob,
-  name,
-  selected,
-  scrollX,
-  reduceMotion,
-  onPress,
-}: SwatchProps) {
+/** Образец — сама иллюстрация в миниатюре. Абстрактный чип (кружок, полосы светлот) врал бы:
+ *  выбирают КАРТИНКУ, и по трём полоскам не угадать, стопка это свитеров или джинсы. */
+function Swatch({ index, source, name, selected, scrollX, reduceMotion, onPress }: SwatchProps) {
   const drum = useAnimatedStyle(() => {
     const d = Math.min(Math.abs(scrollX.value / STEP - index), 1);
     const borderColor = interpolateColor(d, [0, 0.5], [color.accentDeep, 'rgba(168,66,95,0)']);
@@ -265,13 +255,9 @@ function Swatch({
         style={styles.swatchPress}
         accessibilityRole="button"
         accessibilityState={{ selected }}
-        accessibilityLabel={`Расцветка ${name}`}
+        accessibilityLabel={`Картинка «${name}»`}
       >
-        <View style={[styles.stripeTop, { backgroundColor: face }]}>
-          <View style={[styles.knobDot, { backgroundColor: knob }]} />
-        </View>
-        <View style={[styles.stripeMid, { backgroundColor: body }]} />
-        <View style={[styles.stripeLow, { backgroundColor: cavity }]} />
+        <Image source={source} style={styles.swatchArt} contentFit="contain" transition={0} />
       </Pressable>
     </Animated.View>
   );
@@ -305,11 +291,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: color.surface,
   },
-  swatchPress: { flex: 1 },
-  stripeTop: { height: 24, alignItems: 'center' },
-  stripeMid: { height: 24 },
-  stripeLow: { flex: 1 },
-  knobDot: { width: 6, height: 6, borderRadius: radius.pill, marginTop: 9 },
+  swatchPress: { flex: 1, padding: 5 },
+  swatchArt: { flex: 1 },
   pickedName: {
     fontFamily: font.semibold,
     fontSize: 15,

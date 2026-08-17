@@ -51,7 +51,7 @@ import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import batchLoaderAnim from '../../assets/lottie/wardrobe-loading.json';
-import { DEFAULT_COLORWAY_ID } from '../../lib/drawerColorways';
+import { DEFAULT_ART_ID } from '../../lib/stackArts';
 import { haptics } from '../../lib/haptics';
 import {
   BUCKET_LABEL,
@@ -523,7 +523,7 @@ export function WardrobeScreen() {
         key,
         label: d.label,
         count: d.count,
-        colorway: drawerColors[key] ?? DEFAULT_COLORWAY_ID,
+        colorway: drawerColors[key] ?? DEFAULT_ART_ID,
       });
     },
     [editDrawers, drawerColors],

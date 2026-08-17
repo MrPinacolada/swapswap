@@ -21,6 +21,10 @@ import { haptics } from '../../lib/haptics';
 import { color, easeOut, radius } from '../../theme';
 import { WardrobeDrawerTile } from './WardrobeDrawerTile';
 
+/** Кнопки режима перестановки: графит с каплей сливового ink (L*21.8), контраст к фону 8.6:1.
+ *  Жил в палитре шкафов, но к рисунку отношения не имел и пережил её — это чистый UI-акцент. */
+const EDIT_CONTROL = '#3a3238';
+
 /**
  * D-95 edit mode («как перестановка иконок на айфоне», owner 2026-08-15): лонгтап по комоду
  * включает режим редактирования — ящики уменьшаются и покачиваются, у кастомных полок крестик
@@ -223,7 +227,7 @@ const DraggableDrawer = memo(function DraggableDrawer({
           accessibilityRole="button"
           accessibilityLabel={`Расцветка шкафа ${drawer.label}`}
         >
-          <Ionicons name="settings-outline" size={14} color={color.ink} />
+          <Ionicons name="settings-outline" size={14} color={color.onDeep} />
         </Pressable>
         {drawer.deletable ? (
           <Pressable
@@ -233,7 +237,7 @@ const DraggableDrawer = memo(function DraggableDrawer({
             accessibilityRole="button"
             accessibilityLabel={`Удалить шкаф ${drawer.label}`}
           >
-            <Ionicons name="close" size={14} color={color.ink} />
+            <Ionicons name="close" size={14} color={color.onDeep} />
           </Pressable>
         ) : null}
       </Animated.View>
@@ -247,15 +251,18 @@ const styles = StyleSheet.create({
   cellDragging: { zIndex: 3 },
   // Бейджи-ручки как у иконок на айфоне: маленькие круги в верхних углах, surface с кантом.
   // hitSlop 10 при 24×24 даёт фактические 44pt — минимальная цель (UX-гейт).
+  // D-100: бейджи-ручки стали ГРАФИТОМ. Раньше они были surface+line и лежали на цветной
+  // плашке ящика; плашку убрали (она и была одной из механик «детскости»), и на бумаге
+  // #fdf7f9 на #f4ebef они дали бы контраст 1.1:1 — то есть исчезли бы. Графит даёт 10.6:1 и
+  // заодно роднит их с фурнитурой шкафа: редактирование выглядит работой с мебелью, а не
+  // наклейками. Крестик НЕ красный: это аффорданс режима, а не подтверждённое удаление.
   badge: {
     position: 'absolute',
     top: -6,
     width: 24,
     height: 24,
     borderRadius: radius.pill,
-    backgroundColor: color.surface,
-    borderWidth: 1,
-    borderColor: color.line,
+    backgroundColor: EDIT_CONTROL,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 4,
