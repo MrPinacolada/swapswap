@@ -25,6 +25,22 @@ _log = logging.getLogger("swap.sms")
 
 _PHONE_RE = re.compile(r"^\+[1-9]\d{9,14}$")
 _DAY_SEC = 86_400
+# Сколько тела ответа провайдера пускаем в лог. Было 160 — и обрыв приходился ровно на
+# «The 'recipient' field is not …», то есть в логе оставался вопрос без ответа: пять суток
+# половина логинов падала на валидации Sigma, а причина не была видна (разбор дампа 2026-08-17).
+_ERR_BODY_MAX = 600
+
+
+def _mask(body: str, phone: str) -> str:
+    """Тело ошибки провайдера для лога: номер вычищен, длина ограничена.
+
+    Маскируем ДО обрезки, а не после: обрезка по сырому телу может прийтись на середину номера
+    и оставить в логе его хвост. И вычищаем обе формы записи — Sigma отвечает в своём формате, и
+    `+7XXXXXXXXXX` из нашей нормализации в её ответе может выглядеть как `7XXXXXXXXXX`.
+    """
+    for form in (phone, phone.lstrip("+")):
+        body = body.replace(form, "***")
+    return body[:_ERR_BODY_MAX]
 
 
 def normalize_phone(raw: str) -> str:
@@ -118,8 +134,7 @@ class SigmaSmsProvider:
             _log.error("sigma send failed: %s", type(exc).__name__)
             raise SmsSendFailed() from exc
         if resp.status_code != 200:
-            detail = resp.text[:160].replace(phone, "***")
-            _log.error("sigma send http %s: %s", resp.status_code, detail)
+            _log.error("sigma send http %s: %s", resp.status_code, _mask(resp.text, phone))
             raise SmsSendFailed()
         data = resp.json()
         _log.info("sigma sending accepted id=%s status=%s", data.get("id"), data.get("status"))
@@ -181,7 +196,23 @@ class SmsService:
         await self._redis.set(self._k("code", phone), code, ex=s.sms_code_ttl_sec)
         await self._redis.delete(self._k("att", phone))
         if not demo:
-            await self._provider.send(phone, code)
+            try:
+                await self._provider.send(phone, code)
+            except SmsSendFailed:
+                # Кулдаун и суточный кап взведены ВЫШЕ, до отправки — иначе гонка двух запросов
+                # прошла бы оба. Но если отправки не случилось, держать их взведёнными значит
+                # наказывать человека за нашу же поломку: в логах прода это видно как 502, а
+                # следом очередь 429 на его повторные нажатия (разбор 2026-08-17 — двое так и не
+                # вошли за три дня). Откатываем и то, и другое.
+                #
+                # Дыры в защите не открывает: перед этим стоит пер-IP окно (`rl:reqcode:ip`), а
+                # отклонённая отправка провайдеру ничего не стоит и до абонента не доходит.
+                await self._redis.delete(cd_key)
+                # Только если ключ жив: между INCR и этим откатом могли истечь сутки, и DECR
+                # создал бы счётчик со значением −1 и без TTL.
+                if await self._redis.exists(req_key):
+                    await self._redis.decr(req_key)
+                raise
         return code, s.sms_resend_cooldown_sec
 
     async def verify_code(self, phone: str, code: str) -> None:

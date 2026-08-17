@@ -95,6 +95,14 @@ async def verify(
 ) -> TokenOut:
     # Authenticate first; 152-ФЗ consent is captured post-login (B-08) via POST /users/me/consent.
     await _sms_service(redis).verify_code(body.phone, body.code)
+    # D-60: вторая половина SMS-воронки. Комментарий у `sms_sent` обещает «агрегатный ratio», но
+    # считать его было не из чего: событие о том, что код ДОШЁЛ и подошёл, не отправлялось.
+    # Из-за этого пять суток половина логинов падала на валидации провайдера, и заметно это стало
+    # только при ручном разборе дампа (2026-08-17). `sms_verified / sms_sent` — и есть та самая
+    # доходимость; она проседает и от отказов провайдера, и от недошедших звонков.
+    # Эмитим ДО ветки реактивации: код там уже принят, вход состоялся.
+    async with sm() as s, s.begin():
+        analytics.emit(s, "sms_verified")
     # QS-L3 (B-65, D-33 gate): a verified phone that maps to a SOFT-DELETED account is NOT logged in
     # outright — return a reactivation prompt + one-shot ticket. The mobile shows «Восстановить
     # аккаунт?» then POSTs /auth/reactivate (no silent reactivation — legal). After 30d the phone is

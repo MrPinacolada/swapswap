@@ -76,3 +76,41 @@ async def test_verify_without_request_is_expired() -> None:
     svc = _svc()
     with pytest.raises(SmsCodeExpired):
         await svc.verify_code(PHONE, "1234")
+
+
+class _FailingProvider:
+    """Провайдер, у которого отправка всегда падает (как 422 от Sigma на валидации)."""
+
+    async def send(self, phone: str, code: str) -> None:
+        from app.services.sms_service import SmsSendFailed
+
+        raise SmsSendFailed()
+
+
+async def test_failed_send_releases_cooldown_and_daily_cap() -> None:
+    """Разбор дампа 2026-08-17: отказ провайдера жёг кулдаун и суточный кап, и повторное
+    нажатие «получить код» получало 429 — человек наказан за нашу поломку. После правки
+    неудачная отправка откатывает оба ключа: повтор возможен сразу и кап не тратится."""
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _FailingProvider(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+    # кулдаун снят — немедленный повтор НЕ упирается в SmsRateLimited...
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+    # ...и суточный счётчик не накапливается от наших же ошибок
+    assert int(await redis.get(f"sms:req:{PHONE}") or 0) <= 1
+
+
+async def test_failed_send_does_not_strand_negative_daily_cap() -> None:
+    """Откат капа только если ключ жив: DECR по истёкшему ключу создал бы вечный «-1»."""
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _FailingProvider(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+    val = await redis.get(f"sms:req:{PHONE}")
+    assert val is None or int(val) >= 0
