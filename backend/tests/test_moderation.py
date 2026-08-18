@@ -1687,15 +1687,22 @@ def test_branch_resolver_is_fail_safe() -> None:
 
 
 def test_kids_schema_is_derived_and_shaped() -> None:
-    """Детская схема выводится из взрослой ровно тремя отличиями и ничем больше — новый сигнал,
-    добавленный во взрослую, обязан появиться и здесь сам."""
+    """Детская схема выводится из взрослой фиксированным списком отличий и ничем больше — новый
+    сигнал, добавленный во взрослую, обязан появиться и здесь сам."""
     adult, kids = set(_GEMINI_SCHEMA["properties"]), set(_KIDS_SCHEMA["properties"])
     assert kids - adult == {"is_valid_item"}
     assert adult - kids == {
         "is_clothing",
         # D-57: примерка для детского запрещена — мёртвая ось это лишние токены на КАЖДОМ вызове
         "tryon_available", "best_tryon_photo_index", "best_tryon_photo_type",
+        # D-104: у плюшевого мишки и книжки пола нет. Та же логика, что у примерки: спрашивать
+        # про мёртвую ось значит платить за токены и давать модели повод что-то придумать.
+        "target_gender", "gender_confidence",
+        # D-105: «дырка по дизайну» — понятие про одежду; у игрушек для этого свой тег `broken`.
+        "tear_kind", "tear_confidence",
     }
+    for axis in ("target_gender", "tear_kind"):
+        assert axis not in _KIDS_SCHEMA["required"]
     # B-56 describe-first: модель обязана зафиксировать увиденное ДО того, как её якорит подсказка
     assert next(iter(_KIDS_SCHEMA["properties"])) == "visible_summary"
     assert "is_valid_item" in _KIDS_SCHEMA["required"]
@@ -2209,3 +2216,296 @@ def test_parser_keeps_needs_review_on_unpriceable() -> None:
         "m", {"is_clothing": True, "condition": "UNUSABLE", "needs_review": False}
     )
     assert r2.needs_manual_review is False
+
+
+# ───────────────────────── D-104: мужские вещи не принимаем ─────────────────────────
+#
+# Директива владельца 2026-08-18, принятая ВОПРЕКИ PM-гейту (тот предлагал сначала померить долю
+# и понижать в ранжировании вместо реджекта). Тесты держат не столько сам реджект — он тривиален,
+# сколько ДОРОГОЕ направление ошибки: ложное «мужское» стоит потерянной вещи и обиженного
+# человека, а вещи — это supply, знаменатель метрики №1.
+
+
+def _gender_result(
+    gender: str | None, conf: float | None, *, detected: str | None = None
+) -> ModerationResult:
+    return ModerationResult(
+        approved=True,
+        condition=ItemCondition.GOOD,
+        confidence_category=0.95,
+        confidence_condition=0.95,
+        visible_item_count=1,
+        detected_group=detected,
+        target_gender=gender,
+        confidence_gender=conf,
+    )
+
+
+async def test_confident_menswear_is_rejected(sm: async_sessionmaker[AsyncSession]) -> None:
+    item_id = await _pending_item_in_group(sm, "FOOTWEAR")
+    result = _gender_result("MEN", 0.95, detected="FOOTWEAR")
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.REJECTED
+        meta = item.moderation_meta or {}
+        assert meta["reason_code"] == "menswear"
+        # Ось пишется в мету ВСЕГДА — иначе долю мужских загрузок нечем измерить.
+        assert meta["target_gender"] == "MEN" and meta["gender_confidence"] == 0.95
+
+
+@pytest.mark.parametrize(
+    ("gender", "conf"),
+    [
+        ("MEN", 0.70),  # ниже порога 0.85 — молчим, fail-open как у остальных не-safety осей
+        ("UNISEX", 0.99),  # джинсы, кроссовки, худи — большинство каталога
+        ("UNCLEAR", 0.99),
+        ("WOMEN", 0.99),
+        (None, None),  # заглушка и старые вердикты оси не несут
+    ],
+)
+async def test_axis_stays_silent_unless_confidently_male(
+    sm: async_sessionmaker[AsyncSession], gender: str | None, conf: float | None
+) -> None:
+    """Дорогое направление: всё, кроме уверенного «мужское», обязано доехать до ленты."""
+    item_id = await _pending_item_in_group(sm, "TOPS")
+    result = _gender_result(gender, conf, detected="TOPS")
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+@pytest.mark.parametrize("declared", ["KIDS", "TOPS"])
+async def test_kids_never_rejected_as_menswear(
+    sm: async_sessionmaker[AsyncSession], declared: str
+) -> None:
+    """Мама разбирает шкаф сына — ядро сценария продукта.
+
+    Проверяем ОБА барьера: вещь, заявленную в KIDS, и вещь, увиденную моделью как KIDS, но
+    заявленную во взрослой группе (мама выбрала «Верх» для футболки сына). Одного промпта мало:
+    детская одежда судится ВЗРОСЛОЙ веткой, поэтому «исключить детскую ветку» её бы не спасло.
+    """
+    item_id = await _pending_item_in_group(sm, declared)
+    detected = "KIDS" if declared == "TOPS" else declared
+    result = _gender_result("MEN", 0.99, detected=detected)
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        # Проверяем ПРИЧИНУ, а не статус: во втором случае (заявлен «Верх», на фото детское)
+        # вещь законно отбивает ось категории — это прежнее поведение, и оно поправимо в один
+        # тап. Недопустимо здесь ровно одно — чтобы её отбило как мужскую.
+        assert (item.moderation_meta or {}).get("reason_code") != "menswear"
+
+
+async def test_menswear_repeat_goes_to_human_not_second_reject(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Пересдача мужской вещи структурно бесполезна: вещь между попытками не меняется, а карточка
+    отказа всё равно предлагает «Исправить и отправить снова». Без этого человек молча сжёг бы
+    все попытки и упёрся в «попытки закончились»."""
+    item_id = await _pending_item_in_group(sm, "TOPS")
+    result = _gender_result("MEN", 0.95, detected="TOPS")
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+
+    async with sm() as s, s.begin():  # пересдача возвращает вещь в PENDING
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.status = ItemStatus.PENDING
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.NEEDS_REVIEW
+        assert (item.moderation_meta or {})["fallback"] == "menswear_repeat"
+
+
+async def test_menswear_kill_switch_disables_the_axis(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Правило спорное (PM-гейт был против) — откат обязан быть в одну переменную окружения."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "moderation_menswear_enabled", False)
+    item_id = await _pending_item_in_group(sm, "FOOTWEAR")
+    result = _gender_result("MEN", 0.99, detected="FOOTWEAR")
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+def test_gender_parsed_only_from_whitelist() -> None:
+    """Мусор и инъекция в поле не должны ни отбивать вещь, ни притворяться валидной осью."""
+    base = {"is_clothing": True, "condition": "GOOD", "category_confidence": 0.9}
+    ok = _parse_gemini_payload("m", {**base, "target_gender": "MEN", "gender_confidence": 0.9})
+    assert ok.target_gender == "MEN" and ok.confidence_gender == 0.9
+    for bad in ("мужское", "male", "MEN'; DROP", "", None, 5):
+        r = _parse_gemini_payload("m", {**base, "target_gender": bad})
+        assert r.target_gender is None, bad
+
+
+def test_kids_prompt_has_no_gender_axis_and_adult_protects_kids() -> None:
+    """Обход для детского живёт В ПРОМПТЕ (просьба владельца), а не только в коде."""
+    from app.services.moderation import _GEMINI_PROMPT, _KIDS_PROMPT
+
+    assert "target_gender" not in _KIDS_PROMPT  # игрушкам и книгам пол не задаём
+    assert "ДЕТСКОЕ — ВСЕГДА 'KIDS' И НИКОГДА 'MEN'" in _GEMINI_PROMPT
+    # Унисекс проговорён поимённо: без этого модель метит мужским любой оверсайз.
+    for word in ("Джинсы", "кроссовки", "худи", "оверсайз"):
+        assert word in _GEMINI_PROMPT
+
+
+# ───────────────────────── D-105: порванные вещи не принимаем ─────────────────────────
+#
+# Директива владельца 2026-08-18 после джинсов #75: дыра у шва, дефект-тег `tear`, состояние
+# FAIR — и вещь ушла в ленту, снимать пришлось руками. Тесты держат ГРАНИЦУ: рваные джинсы это
+# фасон и массовая женская вещь, отбить их ошибкой дороже, чем пропустить одну дырку.
+
+
+def _tear_result(kind: str | None, conf: float | None) -> ModerationResult:
+    return ModerationResult(
+        approved=True, condition=ItemCondition.FAIR,
+        confidence_category=0.97, confidence_condition=0.75, visible_item_count=1,
+        detected_group="BOTTOMS", tear_kind=kind, confidence_tear=conf,
+        flags=["tear"],  # тег стоит в ОБОИХ случаях — он описательный, решает не он
+    )
+
+
+async def test_real_damage_is_rejected(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Ровно случай джинсов #75: дыра у шва при честном FAIR."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    result = _tear_result("damage", 0.9)
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.REJECTED
+        meta = item.moderation_meta or {}
+        assert meta["reason_code"] == "damaged"
+        assert meta["tear_kind"] == "damage"
+
+
+@pytest.mark.parametrize(
+    ("kind", "conf"),
+    [
+        ("by_design", 0.99),  # рваные джинсы — фасон, а не порча
+        ("none", 0.99),
+        ("damage", 0.70),  # ниже порога 0.85 — fail-open, как у прочих не-safety осей
+        (None, None),  # заглушка, детская ветка и старые вердикты оси не несут
+    ],
+)
+async def test_axis_stays_silent_unless_confident_damage(
+    sm: async_sessionmaker[AsyncSession], kind: str | None, conf: float | None
+) -> None:
+    """Дорогое направление ошибки: distressed-джинсы обязаны доехать до ленты."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    result = _tear_result(kind, conf)
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+async def test_by_design_keeps_price_and_defect_tag(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Ось ОРТОГОНАЛЬНА шкале состояния (PM-гейт): фасонная дырка не двигает цену, а тег `tear`
+    остаётся — получательница должна видеть, что её ждёт."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS", base_price=6)
+    result = _tear_result("by_design", 0.95)
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.ACTIVE
+        assert item.price_points == 5  # 6 × FAIR(0.8) → 5, ровно как без оси
+        assert item.defect_flags == ["tear"]
+
+
+async def test_damaged_repeat_goes_to_human(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Пересдача тут ОСМЫСЛЕННА — крупный кадр реально переубеждает модель. Но второй такой же
+    вердикт по тем же кадрам значит, что спор не про резкость, и разнимать его должен человек."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    result = _tear_result("damage", 0.9)
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    assert await _status(sm, item_id) == ItemStatus.REJECTED
+
+    async with sm() as s, s.begin():
+        item = await s.get(Item, item_id)
+        assert item is not None
+        item.status = ItemStatus.PENDING
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.NEEDS_REVIEW
+        assert (item.moderation_meta or {})["fallback"] == "damaged_repeat"
+
+
+async def test_damaged_kill_switch(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "moderation_damaged_enabled", False)
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    result = _tear_result("damage", 0.99)
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+async def test_stains_alone_never_reject(sm: async_sessionmaker[AsyncSession]) -> None:
+    """PM-гейт: правило держится СТРОГО на сквозных дырках. Пятно и выцветание — косметика,
+    они и так двигают цену через состояние; расширение вырезало бы половину б/у гардероба
+    на площадке, где вещь отдают ДАРОМ."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    result = ModerationResult(
+        approved=True, condition=ItemCondition.FAIR,
+        confidence_category=0.97, confidence_condition=0.9, visible_item_count=1,
+        detected_group="BOTTOMS", tear_kind="none", confidence_tear=0.99,
+        flags=["stain", "discoloration"],
+    )
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    assert await _status(sm, item_id) == ItemStatus.ACTIVE
+
+
+def test_tear_kind_parsed_only_from_whitelist() -> None:
+    base = {"is_clothing": True, "condition": "GOOD", "category_confidence": 0.9}
+    ok = _parse_gemini_payload("m", {**base, "tear_kind": "damage", "tear_confidence": 0.9})
+    assert ok.tear_kind == "damage" and ok.confidence_tear == 0.9
+    for bad in ("порвано", "DAMAGE", "", None, 7):
+        assert _parse_gemini_payload("m", {**base, "tear_kind": bad}).tear_kind is None, bad
+
+
+def test_prompt_teaches_design_vs_damage() -> None:
+    """Граница живёт В ПРОМПТЕ: без неё модель метит порчей любую дырку, включая фасонную."""
+    from app.services.moderation import _GEMINI_PROMPT, _KIDS_PROMPT
+
+    assert "tear_kind" not in _KIDS_PROMPT  # у игрушек свой флаг `broken`
+    for word in ("рваные джинсы", "by_design", "у шва", "Не уверена"):
+        assert word in _GEMINI_PROMPT
+
+
+async def test_unreadable_photo_gets_reshoot_not_damage_accusation(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """BA-гейт: барьер качества кадра стоит НИЖЕ оси повреждения, а вердикт «дырка или фасон»
+    держится на мелкой детали — крае прорехи. На тёмном кадре модель выдаёт уверенное «порвано»,
+    и без гейта человек получал бы обвинение по фото, на котором ничего не разглядеть."""
+    item_id = await _pending_item_in_group(sm, "BOTTOMS")
+    result = ModerationResult(
+        approved=True, condition=ItemCondition.FAIR,
+        confidence_category=0.97, confidence_condition=0.5, visible_item_count=1,
+        detected_group="BOTTOMS", tear_kind="damage", confidence_tear=0.95,
+        photo_issues=["item_not_visible"], presentation_quality=0.2,
+    )
+    await process_item_moderation(sm, item_id, _FixedProvider(result), threshold=0.80)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        assert item.status == ItemStatus.REJECTED
+        # Поправимый отказ с подсказками по съёмке, а не «у тебя дырка».
+        assert (item.moderation_meta or {})["reason_code"] == "photo_unclear"
+
+
+def test_prompt_allows_mended_items() -> None:
+    """Зашитая дырка — починенная вещь, а не испорченная."""
+    from app.services.moderation import _GEMINI_PROMPT
+
+    assert "заштопанная" in _GEMINI_PROMPT

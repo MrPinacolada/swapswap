@@ -27,7 +27,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.deal import Deal
@@ -311,7 +311,37 @@ def _audit_meta(result: ModerationResult) -> dict[str, Any]:
     meta.setdefault("declared_group_match", result.declared_match)
     meta.setdefault("declared_match_confidence", result.confidence_declared_match)
     meta.setdefault("photo_issues", result.photo_issues)
+    # D-104: пол вещи пишем ВСЕГДА, даже когда реджект не сработал. Иначе долю мужских загрузок
+    # можно посчитать только по отбитым — то есть по тем, кого и так не пустили, — и цена
+    # правила остаётся неизвестной ровно там, где она интересна.
+    meta.setdefault("target_gender", result.target_gender)
+    meta.setdefault("gender_confidence", result.confidence_gender)
+    # D-105: пишем ВСЕГДА, включая `by_design` — по одним отбитым нельзя понять, часто ли модель
+    # путает фасон с порчей, а это и есть главный риск правила.
+    meta.setdefault("tear_kind", result.tear_kind)
+    meta.setdefault("tear_confidence", result.confidence_tear)
     return meta
+
+
+def _photo_unreadable(result: ModerationResult, settings: Settings) -> bool:
+    """Кадр не даёт РАССМОТРЕТЬ вещь: барьер PHOTO_UNCLEAR (PR-4, ужесточён owner'ом 2026-07-24).
+
+    Вынесено в функцию с D-105. Барьер стоит в лестнице ПОЗЖЕ оси повреждения, а вердикт
+    «дырка или фасон» держится на мелкой детали — крае прорехи. На тёмном или смазанном кадре
+    модель вполне выдаёт уверенное «порвано», и без этой проверки человек получал бы «у тебя
+    дырка» вместо честного «пересними»: первое звучит обвинением по кадру, на котором ничего
+    не разглядеть, второе поправимо в один тап.
+
+    Селфи-инвариант жив: одиночный мягкий флаг (glare/cluttered) при читаемом кадре — не триггер.
+    """
+    return (
+        "item_not_visible" in result.photo_issues
+        or (
+            result.presentation_quality is not None
+            and result.presentation_quality <= settings.moderation_min_presentation_quality
+        )
+        or (len(result.photo_issues) >= 2 and (result.presentation_quality or 1.0) <= 0.3)
+    )
 
 
 async def _still_pending(sm: async_sessionmaker[AsyncSession], item_id: int) -> bool:
@@ -587,6 +617,74 @@ async def process_item_moderation(
         # axis (FR-2 order) and only when we're confident enough to name the right group; an unsure
         # mismatch falls through to the assessment axis (→ low-confidence → human). ──
         base = main_r if focus is None else focus
+
+        # ── D-104: мужская вещь. Директива владельца 2026-08-18, принятая ВОПРЕКИ PM-гейту
+        # (тот предлагал сначала померить долю и понижать вещь в ранжировании вместо реджекта);
+        # расхождение записано в DECISIONS, здесь оно исполняется.
+        #
+        # Судим по `base`, то есть ПОСЛЕ разрешения мульти-оси, и это не стилистика. Раньше
+        # проверка стояла на первом чтении — и отбивала бы платье за мужскую рубашку, попавшую
+        # в тот же кадр фоном. К `base` доходят только вещи, про которые уже понятно, ЧТО именно
+        # отдают.
+        #
+        # И ДО оси категории: сменить категорию мужскому пиджаку нельзя, а карточка «выбери
+        # категорию заново» пообещала бы человеку выход, которого нет, и сожгла бы ему попытку.
+        #
+        # Порог свой и выше общего 0.80. Унисекс — 22 атомика каталога из ~35 (джинсы, кроссовки,
+        # худи, футболки, рюкзаки), и ошибаться надо в сторону «пропустили мужской свитер», а не
+        # «отбили женский оверсайз»: второе стоит того самого supply, на котором стоит метрика №1.
+        #
+        # ДЕТСКОЕ ЗАЩИЩЕНО ДВАЖДЫ. В промпте («детское — всегда KIDS и никогда MEN») и здесь, по
+        # группе — И заявленной, И увиденной. Одного промпта мало: детская одежда и обувь судятся
+        # ВЗРОСЛОЙ веткой (детская покрывает только игрушки и книги, `moderation._KIDS_ATOMICS`),
+        # так что «исключить детскую ветку» мальчиковую футболку не защитило бы вовсе. А мама,
+        # разбирающая шкаф сына, — ядро сценария продукта.
+        if (
+            settings.moderation_menswear_enabled
+            and base.target_gender == "MEN"
+            and (base.confidence_gender or 0.0) >= settings.moderation_menswear_threshold
+            and "KIDS" not in (declared_group, base.detected_group)
+        ):
+            # Анти-петля, по образцу `zero_match_repeat`. Пересдача здесь структурно бесполезна
+            # при верном вердикте — пол вещи между попытками не меняется (в отличие от D-105,
+            # где вещь можно зашить, а прореху переснять крупнее), а
+            # карточка отказа на мобиле всё равно предложит «Исправить и отправить снова». Без
+            # этого человек молча сжёг бы все попытки и упёрся в «попытки закончились».
+            if prev_meta.get("reason_code") == RejectionReason.MENSWEAR.value:
+                return _review_result(_audit_meta(base), "menswear_repeat")
+            return replace(base, approved=False, reason=RejectionReason.MENSWEAR)
+
+        # ── D-105: вещь порвана, и это не фасон. Директива владельца 2026-08-18 после того, как
+        # джинсы с дырой у шва прошли модерацию с состоянием FAIR и их пришлось снимать руками.
+        #
+        # ПОЧЕМУ ОТДЕЛЬНАЯ ОСЬ, А НЕ ДЕФЕКТ-ТЕГ `tear`. Тег описательный: он честно предупреждает
+        # получательницу и одинаково верен и на рваных джинсах, и на дыре у шва. Реджект по нему
+        # вырезал бы distressed-джинсы — массовую женскую вещь. Различать замысел и порчу тег не
+        # умеет и не должен, поэтому у решения своя ось с тремя значениями.
+        #
+        # ПОЧЕМУ НЕ ЧЕРЕЗ UNUSABLE. UNUSABLE — «негодна к передаче», он ведёт к ЧЕЛОВЕКУ и по
+        # смыслу шире (грязная, сломанная). Дыра у шва вещь негодной не делает — модель и
+        # поставила честный FAIR. Ужесточать UNUSABLE значило бы сдвинуть всю шкалу состояния,
+        # от которой считается цена (D-02), ради одного правила публикации.
+        #
+        # Порог 0.85 и «сомневаешься — by_design» в промпте: рваные джинсы носят намеренно, и
+        # отбить фасон ошибкой дороже, чем пропустить одну дырку.
+        if (
+            settings.moderation_damaged_enabled
+            and base.tear_kind == "damage"
+            and (base.confidence_tear or 0.0) >= settings.moderation_damaged_threshold
+            # Барьер качества кадра стоит НИЖЕ по лестнице, но спросить его надо здесь: иначе на
+            # тёмном или смазанном фото человек получит «у тебя дырка» вместо «пересними».
+            and not _photo_unreadable(base, settings)
+        ):
+            # Анти-петля как у пола, но повод у неё ДРУГОЙ и более частый: тут пересдача бывает
+            # осмысленной — если это фасон или дырки нет, крупный кадр реально переубеждает
+            # модель. А вот второй одинаковый вердикт по тем же кадрам значит, что спор идёт не
+            # про резкость, и разнимать его должен человек, а не третья попытка.
+            if prev_meta.get("reason_code") == RejectionReason.DAMAGED.value:
+                return _review_result(_audit_meta(base), "damaged_repeat")
+            return replace(base, approved=False, reason=RejectionReason.DAMAGED)
+
         suggested_group = _category_mismatch(base, declared_group, threshold)
         if suggested_group is not None:
             # M-1 (security-gate): KIDS-гард и на этой оси — РЕДЖЕКТ остаётся, ЧИП гасится
@@ -636,15 +734,7 @@ async def process_item_moderation(
         # окну») на КАЖДОЙ попытке, без прежних гейтов «только если состояние не оценить» и
         # «один раз за жизнь item'а» — цикл ограничивает resubmit-кап. Селфи-инвариант жив:
         # одиночный мягкий флаг (glare/cluttered) при читаемом кадре (pq выше порога) НЕ триггер.
-        severe = (
-            "item_not_visible" in base.photo_issues
-            or (
-                base.presentation_quality is not None
-                and base.presentation_quality <= settings.moderation_min_presentation_quality
-            )
-            or (len(base.photo_issues) >= 2 and (base.presentation_quality or 1.0) <= 0.3)
-        )
-        if settings.moderation_photo_unclear_enabled and severe:
+        if settings.moderation_photo_unclear_enabled and _photo_unreadable(base, settings):
             return replace(
                 base,
                 approved=False,
@@ -853,7 +943,23 @@ async def _apply_verdict(
         item.moderation_meta = meta
         # D-60: lower() — единая конвенция составных event_type (раньше NEEDS_REVIEW верхним
         # регистром коллидировал с lower-вариантом из workers/moderation.py; читать — с lower()).
-        analytics.emit(session, f"item_moderated:{item.status.value.lower()}", item_id=item.id)
+        #
+        # props появились с D-104. До них авто-путь эмитил голое событие, и по потоку аналитики
+        # нельзя было отличить «отклонено как запрещёнка» от «отклонено за плохое фото» — только
+        # прямым SQL по `items.moderation_meta`. Это слепое пятно воронки старше гендерной оси,
+        # просто на ней оно стало мешать: без reason_code и пола долю мужских загрузок не
+        # посчитать. `reason_code` и `target_gender` — атрибуты ВЕЩИ, не человека, ПД в них нет.
+        analytics.emit(
+            session,
+            f"item_moderated:{item.status.value.lower()}",
+            item_id=item.id,
+            props={
+                "reason_code": reason_code,
+                "target_gender": result.target_gender,
+                "tear_kind": result.tear_kind,
+                "fallback": meta.get("fallback"),
+            },
+        )
         payload = _moderated_payload(item)
 
     # Best-effort WS to the owner (worker is a separate process — single-process dev reaches
