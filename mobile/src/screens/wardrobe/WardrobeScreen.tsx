@@ -46,7 +46,7 @@ import { ImportFavoritesSheet } from '../../components/wardrobe/ImportFavoritesS
 import type { WardrobeItemHandle } from '../../components/wardrobe/WardrobeItemSheet';
 import { WardrobeItemSheet } from '../../components/wardrobe/WardrobeItemSheet';
 import { WardrobeTile } from '../../components/wardrobe/WardrobeTile';
-import { Img, prefetchImages } from '../../components/ui/Img';
+import { prefetchImages } from '../../components/ui/Img';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
@@ -87,13 +87,6 @@ function pluralThings(n: number): string {
   if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return 'вещи';
   return 'вещей';
 }
-function pluralLooks(n: number): string {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return 'образ';
-  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return 'образа';
-  return 'образов';
-}
 
 /** D-95: ключ ящика комода — бакет или полка `c<id>`. */
 type DrawerKey = WardrobeBucket | `c${number}`;
@@ -108,8 +101,13 @@ export function WardrobeScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const showToast = useToast((st) => st.show);
   const insets = useSafeAreaInsets();
+  // Пока лукбук не загрузился, строка НЕ утверждает «пусто»: показывает нейтральное «Образы»
+  // без счётчика и без подзаголовка-инструкции.
   const [items, setItems] = useState<WardrobeItem[] | null>(null);
-  const [looks, setLooks] = useState<Look[]>([]);
+  // null = ещё не знаем (не загрузились / упала сеть), [] = знаем, что пусто. Различать
+  // обязательно: при инициализации пустым массивом первая же неудачная загрузка показывала
+  // человеку с полным лукбуком «Собери первый образ» (impeccable 2026-08-17).
+  const [looks, setLooks] = useState<Look[] | null>(null);
   // D-94: полки юзера — бирки фильтра + резолв имён; создаются из «+» в баре и из пикеров.
   const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
@@ -133,6 +131,8 @@ export function WardrobeScreen() {
   // D-99: расцветки ящиков {ключ: id расцветки}. Пишутся по «Готово» в шторке, читаются вместе
   // с порядком (обе — пользовательская раскладка комода, одна строка настроек на бэке).
   const [drawerColors, setDrawerColorsState] = useState<Record<string, string>>({});
+  const looksKnown = looks != null;
+  const lookCount = looks?.length ?? 0;
   const colorSheetRef = useRef<DrawerColorHandle>(null);
   const addRef = useRef<AddWardrobeHandle>(null);
   const detailRef = useRef<WardrobeItemHandle>(null);
@@ -165,6 +165,8 @@ export function WardrobeScreen() {
       // Первая загрузка упала → ЧЕСТНАЯ ошибка с «Повторить», НЕ «Собери свой первый образ»
       // (critique P1: false-empty читается как «гардероб пропал»). Фейл рефетча — тихий (данные есть).
       .catch(() => setItems((prev) => (prev == null ? (setLoadError(true), null) : prev)));
+    // Ошибку глотаем тихо (данные не критичны для экрана), но НЕ выдаём молчание за ответ:
+    // `looks` остаётся null, и строка не утверждает «пусто», пока не узнала.
     getLooks()
       .then((ls) => setLooks(ls.filter((l) => l.items.length > 0 || (l.title ?? '') !== '')))
       .catch(() => undefined);
@@ -563,7 +565,6 @@ export function WardrobeScreen() {
 
   // Идущая партия — уже не пустой шкаф: empty-state сменяется прелоадером немедленно.
   const empty = items != null && items.length === 0 && slots.length === 0;
-  const lastLook = looks[0];
   // Прелоадер партии: зона комода/грида под котом, в гриде шимер-стабы, пилюля добавления
   // спрятана — второй батч поверх первого не стартануть. Состояние живёт здесь, а не в шторке,
   // поэтому уход на другой таб/экран и возврат прелоадер переживает: табы не размонтируются,
@@ -809,48 +810,61 @@ export function WardrobeScreen() {
               <View style={styles.masthead}>
                   <View style={styles.heroRow}>
                     <AnimatedNumber value={total} style={styles.heroNumber} />
-                    <Text style={styles.heroCaption}>
-                      {pluralThings(total)}
-                      {looks.length ? ` · ${looks.length} ${pluralLooks(looks.length)}` : ''}
-                    </Text>
+                    {/* Герой считает ВЕЩИ, строка ниже считает ОБРАЗЫ: один датум — один
+                        владелец. Раньше число образов печаталось дважды в пятидесяти точках друг
+                        от друга (тут и счётчиком в плашке), причём в разных контейнерах: близость
+                        говорила «связаны», рамка — «нет». */}
+                    <Text style={styles.heroCaption}>{pluralThings(total)}</Text>
                   </View>
+                  {/* ЗНАКА ЗДЕСЬ НЕТ СОЗНАТЕЛЬНО (owner 2026-08-17, после двух отказов: веер из
+                      пользовательских фото — «кринжа», Lottie-клипарт — «фигня»). Прогон
+                      impeccable + UX-гейта показал, что дело не в качестве ассета:
+                        — иконки «образа» не существует ни в одном доступном наборе, а близкие
+                          глифы заняты: `hanger` — таб гардероба, `albums` — лента, `sparkles` —
+                          метка «Примерен». Любой «стопочный» глиф воспроизводит коллизию, из-за
+                          которой уже снимали `file-tray-stacked` (сливалась с albums);
+                        — рисовать свой глиф руками запрещено (B-33);
+                        — иллюстрация в этом слоте нечитаема арифметически: у снятой Lottie 15 из
+                          23 групп рендерились мельче 2.6px, а её анимация вообще заканчивалась
+                          кадром, тождественным первому (повороты возвращались в 0 при loop=false);
+                        — и главное: одинокая ведущая иконка не окупается. В профиле такие строки
+                          живут группой по 4–6, и колонка иконок нужна, чтобы глаз скакал между
+                          соседями. Здесь строка ОДНА — сканировать не с чем, остаётся чистый
+                          декор. «Образы» — шесть однозначных букв, а плашка с шевроном уже
+                          говорит «нажимается и ведёт».
+                      Не возвращать знак, не подобрав сначала ответ на всё перечисленное. */}
                   <Pressable
-                    onPress={openLooks}
+                    onPress={() => {
+                      haptics.tick(); // единственный тап, уводящий с экрана, и он молчал
+                      openLooks();
+                    }}
                     style={({ pressed }) => [
-                      styles.shelf,
-                      looks.length === 0 ? styles.shelfEmpty : null,
-                      pressed ? styles.shelfPressed : null,
+                      styles.looksRow,
+                      pressed ? styles.looksRowPressed : null,
                     ]}
                     accessibilityRole="button"
-                    accessibilityLabel={`Образы, ${looks.length}`}
+                    accessibilityLabel={
+                      lookCount ? `Образы, ${lookCount}` : 'Собери первый образ'
+                    }
                   >
-                    {lastLook ? (
-                      <View style={styles.fan}>
-                        {lastLook.items.slice(0, 3).map((li, i) => (
-                          <Img
-                            key={li.item.id}
-                            uri={li.item.photo}
-                            style={[
-                              styles.fanImg,
-                              {
-                                transform: [{ rotate: `${(i - 1) * 6}deg` }],
-                                marginLeft: i === 0 ? 0 : -10,
-                              },
-                            ]}
-                            contentFit={li.item.has_cutout ? 'contain' : 'cover'}
-                            recyclingKey={`fan-${li.item.id}`}
-                          />
-                        ))}
-                      </View>
-                    ) : (
-                      <View style={styles.fanGhost}>
-                        <Ionicons name="shirt-outline" size={18} color={color.muted} />
-                      </View>
-                    )}
-                    <Text style={styles.shelfText}>
-                      {looks.length ? 'Образы' : 'Собери первый образ'}
-                    </Text>
-                    {looks.length ? <Text style={styles.shelfCount}>{looks.length}</Text> : null}
+                    <View style={styles.looksInfo}>
+                      <Text style={styles.looksTitle}>
+                        {lookCount || !looksKnown ? 'Образы' : 'Собери первый образ'}
+                        {/* Счётчик — идиомой подписи плитки («Обувь · 3»), которая на этом экране
+                            уже используется дважды, а не отдельным числом у правого края. */}
+                        {lookCount ? (
+                          <Text style={styles.looksCount}> · {lookCount}</Text>
+                        ) : null}
+                      </Text>
+                      {/* Подзаголовок только в пустом состоянии: он учит, что делать, и называет
+                          примерку — самую сильную причину туда идти. Раньше «пусто» показывалось
+                          гашением рамки до контраста 1.20:1, то есть невидимо. */}
+                      {lookCount || !looksKnown ? null : (
+                        <Text style={styles.looksSub} numberOfLines={1}>
+                          Верх, низ, обувь — и примерь целиком
+                        </Text>
+                      )}
+                    </View>
                     <Ionicons name="chevron-forward" size={18} color={color.muted} />
                   </Pressable>
                 {/* D-95: фильтр-бара нет; в виде категории тут строка «‹ Имя · N» (бар
@@ -1028,36 +1042,29 @@ const styles = StyleSheet.create({
     color: color.ink,
   },
   heroCaption: { fontFamily: font.semibold, fontSize: 15, color: color.muted },
-  shelf: {
+  // Геометрия — `ProfileScreen.setRow` (12/16, minHeight 52), а не своя: строка-ссылка в
+  // приложении уже имеет форму, и вторая её версия однажды разъедется с первой.
+  looksRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
+    minHeight: 52,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     backgroundColor: color.surface,
     borderRadius: radius.lg,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    ...shadow.card,
-  },
-  shelfEmpty: {
-    backgroundColor: 'transparent',
+    // Граница, а не `shadow.card`: плитки комода стоят на голой бумаге, и парящая пилюля была
+    // единственным левитирующим объектом зоны — ровно та механика, которую D-100 назвал первой
+    // из девяти «детских» и от которой сами плитки уже вычистили. Граница + заливка держат
+    // «нажимается» без левитации, как `ProfileScreen.group`.
     borderWidth: 1,
     borderColor: color.line,
-    borderStyle: 'dashed',
-    shadowOpacity: 0,
-    elevation: 0,
   },
-  shelfPressed: { opacity: 0.85 },
-  fan: { flexDirection: 'row', alignItems: 'center' },
-  fanImg: { width: 34, height: 42, borderRadius: 8 },
-  fanGhost: {
-    width: 34,
-    height: 42,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  shelfText: { flex: 1, fontFamily: font.bold, fontSize: 16, color: color.ink },
-  shelfCount: { fontFamily: font.semibold, fontSize: 15, color: color.muted },
+  looksRowPressed: { backgroundColor: color.surfaceSunk },
+  looksInfo: { flex: 1 },
+  looksTitle: { fontFamily: font.bold, fontSize: 16, color: color.ink },
+  looksCount: { fontFamily: font.semibold, color: color.muted },
+  looksSub: { fontFamily: font.medium, fontSize: 13, color: color.muted, marginTop: 2 },
   // ---- grid (D-95: раскладку ячеек считает WardrobeAnimatedGrid, тут только рамка скролла) ----
   grid: { paddingHorizontal: space.gutter, gap: 14 },
   // D-95 edit mode: строка «Перетащи… · Готово» на месте бывшего фильтр-бара.

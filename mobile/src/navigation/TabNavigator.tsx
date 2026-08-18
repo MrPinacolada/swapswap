@@ -397,8 +397,21 @@ const styles = StyleSheet.create({
   // Метрики подписи — бывший tabBarLabelStyle, теперь внутри TabLabel (см. его коммент).
   label: { fontFamily: font.medium, fontSize: 11, textAlign: 'center' },
   // Док: нулевой по ширине якорь в центре слота; тапы вокруг контента не ловит.
-  giveDock: { position: 'absolute', width: 0, alignItems: 'center', zIndex: 15, elevation: 10 },
-  giveDockTop: { zIndex: 20, elevation: 12 },
+  // `elevation` тут стоит РАДИ ПОРЯДКА НАЛОЖЕНИЯ, а не ради тени — теневых свойств
+  // (shadowColor/Opacity/Radius/Offset) в этих стилях нет, и на iOS диск не отбрасывает ничего.
+  // Но на Android `elevation` обязан нарисовать тень, отказаться нельзя, — и вокруг диска
+  // появлялся ореол, которого никто не заказывал (owner 2026-08-18, только на Android).
+  // `shadowColor: 'transparent'` гасит именно эту тень, оставляя z-порядок на месте.
+  // NB: цвет elevation-тени Android учитывает с API 28; на более старых ореол останется.
+  giveDock: {
+    position: 'absolute',
+    width: 0,
+    alignItems: 'center',
+    zIndex: 15,
+    elevation: 10,
+    shadowColor: 'transparent',
+  },
+  giveDockTop: { zIndex: 20, elevation: 12, shadowColor: 'transparent' },
   // Впадина в кромке бара — круг цвета БУМАГИ (bg, не surface): сверху сливается с экраном,
   // снизу читается вырезом в полотне бара, между ней и диском остаётся просвет «парения».
   giveNotch: {
