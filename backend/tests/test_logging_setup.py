@@ -51,21 +51,52 @@ def test_info_level_is_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_heartbeat_chatter_is_dropped_but_other_crons_survive() -> None:
     """Половина лога воркера за сутки (5669 строк из 11 471) была про минутный пульс — крон,
-    который по определению ничего не делает. Именно он выталкивал полезные записи за кап дампа."""
+    который по определению ничего не делает. Именно он выталкивал полезные записи за кап дампа.
+
+    Проверяем СКВОЗЬ ХЕНДЛЕР, а не вызовом `filter()` напрямую. Первая версия теста звала предикат
+    в лоб, зеленела — и при этом фильтр в реальности не работал вообще: он висел на логгере `arq`,
+    а фильтр логгера применяется только к записям, залогированным ЧЕРЕЗ ЭТОТ логгер. Пульс пишет
+    дочерний `arq.worker`, его записи идут через ХЕНДЛЕРЫ предков, но не через их фильтры.
+    Поймано только на живом воркере, поэтому тест теперь повторяет реальный путь записи.
+    """
+    import logging as _l
+
+    from app.workers.worker import _DropHeartbeatChatter
+
+    seen: list[str] = []
+
+    class _Collect(_l.Handler):
+        def emit(self, record: _l.LogRecord) -> None:
+            seen.append(record.getMessage())
+
+    handler = _Collect()
+    handler.addFilter(_DropHeartbeatChatter())
+    log = _l.getLogger("arq.worker")  # именно ДОЧЕРНИЙ логгер, как в arq
+    log.addHandler(handler)
+    log.setLevel(_l.INFO)
+    try:
+        log.info("  0.1s → cron:worker_heartbeat()")
+        log.info("  0.1s ← cron:worker_heartbeat ● 'on'")
+        # У остальных кронов строки старта и результата — единственный след их работы.
+        log.info("  1.2s ← cron:run_deal_timeouts ● {'agreed_timeouts': 2}")
+        log.info("  0.9s → cron:recompute_feed_scores()")
+    finally:
+        log.removeHandler(handler)
+
+    assert not any("worker_heartbeat" in m for m in seen)
+    assert len(seen) == 2, seen
+
+
+def test_heartbeat_filter_ignores_non_arq_records() -> None:
+    """Фильтр висит на КОРНЕВОМ хендлере и видит каждую строку процесса. Проверка имени логгера
+    стоит первой, чтобы не платить `getMessage()` (это %-форматирование) на всём логе."""
     import logging as _l
 
     from app.workers.worker import _DropHeartbeatChatter
 
     f = _DropHeartbeatChatter()
-
-    def rec(msg: str) -> _l.LogRecord:
-        return _l.LogRecord("arq.worker", _l.INFO, __file__, 0, msg, None, None)
-
-    assert not f.filter(rec("  0.1s → cron:worker_heartbeat()"))
-    assert not f.filter(rec("  0.1s ← cron:worker_heartbeat ● 'on'"))
-    # У остальных кронов строки старта и результата — единственный след их работы.
-    assert f.filter(rec("  1.2s ← cron:run_deal_timeouts ● {'agreed_timeouts': 2}"))
-    assert f.filter(rec("  0.9s → cron:recompute_feed_scores()"))
+    foreign = _l.LogRecord("swap.sms", _l.INFO, __file__, 0, "worker_heartbeat", None, None)
+    assert f.filter(foreign)  # чужая строка не наше дело, даже со словом внутри
 
 
 def test_arq_logger_does_not_duplicate_into_root() -> None:
@@ -82,17 +113,18 @@ def test_arq_logger_does_not_duplicate_into_root() -> None:
     arq_log = _l.getLogger("arq")
     own = _l.StreamHandler()
     arq_log.addHandler(own)  # как это делает сам arq
+    root = _l.getLogger()
     try:
         quiet_arq_logging()
         assert own not in arq_log.handlers
         assert arq_log.propagate is True
         quiet_arq_logging()  # повторный вызов не должен вешать второй фильтр
-        assert sum(type(f).__name__ == "_DropHeartbeatChatter" for f in arq_log.filters) == 1
+        for h in root.handlers:
+            assert sum(type(f).__name__ == "_DropHeartbeatChatter" for f in h.filters) == 1
     finally:
         arq_log.removeHandler(own)
-        arq_log.filters = [
-            f for f in arq_log.filters if type(f).__name__ != "_DropHeartbeatChatter"
-        ]
+        for h in root.handlers:
+            h.filters = [f for f in h.filters if type(f).__name__ != "_DropHeartbeatChatter"]
 
 
 def test_name_declension_debug_never_reaches_the_log() -> None:

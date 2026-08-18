@@ -1,12 +1,13 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { reactivate, requestCode, telegramTicket, verify } from '../../api/auth';
+import { reactivate, requestCode, verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { SwapLogo } from '../../components/ui/SwapLogo';
+import { useTelegramCodeFallback } from '../../lib/tgCodeFallback';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { color, font, radius, space } from '../../theme';
@@ -23,6 +24,15 @@ export function CodeScreen({ route }: Props) {
   // D-11: voice = OTPcall (робот диктует код), flashcall = код в последних 6 цифрах номера.
   const voice = channel === 'voice';
   const flashcall = channel === 'flashcall';
+  // Код не ушёл вовсе: провайдер был недоступен. Сессия кода в Valkey при этом ЖИВА — бэкенд
+  // пишет её ДО вызова провайдера, — поэтому телеграм-тикет здесь сработает, а поле ввода уже
+  // на экране. Ждать нечего, и звонка не будет: кнопку показываем сразу.
+  //
+  // СОСТОЯНИЕ, а не производное от параметра маршрута: канал ложится на секунды, и повторная
+  // попытка вполне может пройти. Оставь мы вычисление от `channel`, экран после удачного
+  // ресенда продолжал бы утверждать «звонок и СМС не проходят» — то есть врать ровно в тот
+  // момент, когда всё заработало.
+  const [channelDown, setChannelDown] = useState(channel === 'sms_failed');
   const [code, setCode] = useState(devCode ?? '');
   const [dev, setDev] = useState(devCode);
   const [busy, setBusy] = useState(false);
@@ -30,7 +40,9 @@ export function CodeScreen({ route }: Props) {
   // B-42: cooldown (seconds) until «отправить код снова» unlocks; seeded from the server's resend_in.
   const [seconds, setSeconds] = useState(resendIn ?? 60);
   const [resending, setResending] = useState(false);
-  const [tgBusy, setTgBusy] = useState(false);
+  // D-73: тот же флоу используется на экране НОМЕРА — там он нужен, когда код не ушёл вовсе
+  // (инцидент 18.08: провайдер лёг, до этого экрана человек просто не доходил).
+  const { tgBusy, askTgConsent } = useTelegramCodeFallback(phone, setError);
 
   useEffect(() => {
     const id = setInterval(() => setSeconds((s) => (s <= 1 ? 0 : s - 1)), 1000);
@@ -75,34 +87,6 @@ export function CodeScreen({ route }: Props) {
   };
 
   // D-73: TG-фолбэк. Шаг согласия ДО deep-link обязателен (legal-гейт: трансграничка, pre-auth —
-  // экран согласий ещё недоступен); Alert с явной кнопкой = conclusive action. Код бот пришлёт
-  // только после сверки контакта, вводится здесь вручную (149-ФЗ: без авто-логина).
-  const requestTgCode = async () => {
-    setTgBusy(true);
-    setError(null);
-    try {
-      const r = await telegramTicket({ phone });
-      await Linking.openURL(r.deep_link);
-    } catch (e) {
-      setError(
-        e instanceof ApiClientError ? e.message : 'Не получилось открыть Telegram. Попробуй ещё раз.',
-      );
-    } finally {
-      setTgBusy(false);
-    }
-  };
-
-  const askTgConsent = () => {
-    Alert.alert(
-      'Код в Telegram',
-      'Откроем чат с ботом @swap_app_bot — он попросит поделиться номером, сверит его и пришлёт код.\n\nTelegram — зарубежный сервис: продолжая, ты соглашаешься на передачу номера для сверки (подробнее — в Политике конфиденциальности).',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Открыть Telegram', onPress: () => void requestTgCode() },
-      ],
-    );
-  };
-
   // B-42: re-request the code once the cooldown elapses. The old code is invalidated server-side, so
   // we clear the input (and re-seed the dev code in SMS dev mode), then restart the timer.
   const resend = async () => {
@@ -114,6 +98,7 @@ export function CodeScreen({ route }: Props) {
       setDev(r.dev_code);
       setCode(r.dev_code ?? '');
       setSeconds(r.resend_in || 60);
+      setChannelDown(false);  // канал ожил — экран больше не должен обещать телеграм
     } catch {
       setError('Не удалось отправить код. Попробуй ещё раз.');
     } finally {
@@ -134,15 +119,35 @@ export function CodeScreen({ route }: Props) {
         <View style={styles.logo}>
           <SwapLogo />
         </View>
-        <Text style={styles.h1}>{voice || flashcall ? 'Сейчас позвоним' : 'Код из SMS'}</Text>
+        <Text style={styles.h1}>
+          {channelDown ? 'Код придёт в Telegram' : voice || flashcall ? 'Сейчас позвоним' : 'Код из SMS'}
+        </Text>
         <Text style={styles.sub}>
-          {voice
-            ? `Звоним на ${phone} — возьми трубку, робот продиктует код. Если звонка нет, через минуту придёт СМС с кодом.`
-            : flashcall
-              ? `Звоним на ${phone} — отвечать не нужно. Введи последние 4 цифры номера, с которого звонили. Если звонка нет, через минуту придёт СМС с кодом.`
-              : `Отправили на ${phone}.`}
+          {channelDown
+            ? `Звонок и СМС сейчас не проходят на ${phone}. Получи код в Telegram: это быстрее и не зависит от оператора.`
+            : voice
+              ? `Звоним на ${phone} — возьми трубку, робот продиктует код. Если звонка нет, через минуту придёт СМС с кодом.`
+              : flashcall
+                ? `Звоним на ${phone} — отвечать не нужно. Введи последние 4 цифры номера, с которого звонили. Если звонка нет, через минуту придёт СМС с кодом.`
+                : `Отправили на ${phone}.`}
         </Text>
         {dev ? <Text style={styles.dev}>dev-код: {dev}</Text> : null}
+        {/* В `sms_failed` кода у человека НЕТ, и поле ввода первым экраном — обещание, которое
+            нечем исполнить. Поэтому здесь ведёт действие, которое код добывает, а поле идёт
+            следом, для возвращения из Telegram. В остальных трёх состояниях код уже в пути
+            (или показан над полем), и порядок остаётся прежним. */}
+        {channelDown ? (
+          <>
+            <Button
+              label={tgBusy ? 'Открываем…' : 'Получить код в Telegram'}
+              onPress={askTgConsent}
+              loading={tgBusy}
+              variant={code ? 'ghost' : 'primary'}
+              style={styles.tgCta}
+            />
+            <Text style={styles.inputLabel}>Код из Telegram</Text>
+          </>
+        ) : null}
         <TextInput
           style={styles.input}
           value={code}
@@ -152,7 +157,14 @@ export function CodeScreen({ route }: Props) {
           placeholderTextColor={color.muted}
         />
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <Button label="Войти" onPress={submit} loading={busy} />
+        {/* Заливка всегда у той кнопки, которая реально двигает вперёд: пока кода нет — это
+            Telegram, как только код введён — «Войти». Двух залитых кнопок на экране не бывает. */}
+        <Button
+          label="Войти"
+          onPress={submit}
+          loading={busy}
+          variant={channelDown && !code ? 'ghost' : 'primary'}
+        />
         <Pressable
           onPress={resend}
           disabled={seconds > 0 || resending}
@@ -165,12 +177,16 @@ export function CodeScreen({ route }: Props) {
               ? 'Отправляем…'
               : seconds > 0
                 ? `Отправить код снова через ${mmss(seconds)}`
-                : 'Отправить код снова'}
+                : channelDown
+                  ? 'Попробовать звонок ещё раз'
+                  : 'Отправить код снова'}
           </Text>
         </Pressable>
-        {/* D-73: фолбэк, когда звонок/СМС не доходят (Sigma «Неудачно» у части операторов).
-            Показываем через ~30с — юзер уже понял, что звонка нет. Только для боевых каналов. */}
-        {(voice || flashcall) && seconds <= 30 ? (
+        {/* D-73: фолбэк, когда код не доходит. Два РАЗНЫХ по силе сигнала, поэтому два момента
+            показа. «Звонок не дошёл» (Sigma приняла задачу, но доставка у оператора не срослась)
+            мы узнаём только постфактум — там ждём ~30с, потому что звонок правда может идти.
+            `sms_failed` известен ДО отправки: ждать нечего, показываем сразу (инцидент 18.08). */}
+        {!channelDown && (voice || flashcall) && seconds <= 30 ? (
           <Pressable
             onPress={askTgConsent}
             disabled={tgBusy}
@@ -190,7 +206,11 @@ export function CodeScreen({ route }: Props) {
 
 const styles = StyleSheet.create({
   body: { flexGrow: 1, justifyContent: 'center', padding: space.gutter, gap: 12 },
-  logo: { alignItems: 'center', marginBottom: 12 },
+  // flexShrink: 0 обязателен. `SwapLogo` внутри тянет `adjustsFontSizeToFit`, а `body` —
+  // flex-колонка: в самом длинном состоянии (`sms_failed`: три строки подзаголовка + кнопка +
+  // поле + две ссылки) контент выдавливал вордмарк по высоте, и шрифт послушно схлопывался
+  // до нечитаемых пикселей. На экране номера контент короче, поэтому там баг не проявлялся.
+  logo: { alignItems: 'center', marginBottom: 12, flexShrink: 0 },
   h1: { fontSize: 26, fontFamily: font.bold, color: color.ink },
   sub: { fontSize: 15, fontFamily: font.regular, color: color.muted },
   dev: { fontSize: 14, color: color.accentDeep, fontFamily: font.semibold },
@@ -207,9 +227,28 @@ const styles = StyleSheet.create({
     color: color.ink,
   },
   error: { color: color.accentDeep, fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
-  resendRow: { alignSelf: 'center', paddingVertical: 4, marginTop: 2 },
+  resendRow: { alignSelf: 'center', paddingVertical: 4, marginTop: 2, minHeight: 44,
+    justifyContent: 'center' },
   tgRow: { alignSelf: 'center', paddingVertical: 6, marginTop: 4, minHeight: 44, justifyContent: 'center' },
   tgText: { fontSize: 14, fontFamily: font.semibold, color: color.primaryDeep },
-  resendWait: { fontSize: 14, fontFamily: font.medium, color: color.muted },
-  resendActive: { fontSize: 14, fontFamily: font.semibold, color: color.primaryDeep },
+  resendWait: { fontSize: 14, fontFamily: font.medium, color: color.muted, textAlign: 'center' },
+  resendActive: {
+    fontSize: 14,
+    fontFamily: font.semibold,
+    color: color.primaryDeep,
+    textAlign: 'center',
+  },
+  // Ритм ГРУППАМИ, а не равными зазорами: у `body` общий gap 12, и на нём объяснение, действие,
+  // поле и ретрай читались шестью равнозначными пунктами. Воздух перед кнопкой отделяет её от
+  // текста (она — ответ на него), воздух перед подписью открывает блок «когда вернёшься».
+  tgCta: { marginTop: 8 },
+  // Подпись над полем: источник кода сменился, и безымянное поле «0 0 0 0» перестаёт быть
+  // очевидным именно в этом состоянии.
+  inputLabel: {
+    fontSize: 14,
+    fontFamily: font.medium,
+    color: color.muted,
+    marginTop: 8,
+    marginBottom: -4,
+  },
 });

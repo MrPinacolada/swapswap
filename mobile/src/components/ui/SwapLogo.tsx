@@ -7,28 +7,41 @@ import { color, font, space } from '../../theme';
 // ExtraBold is wide, so each word auto-fits the width MINUS the stagger — the shifted bottom «P» can
 // never clip. LH above the cap height → no vertical clip; tight vertical stack via negative marginTop.
 const SIZE = 60;
-const LH = 68; // line box above cap height — no vertical clip
-const OVERLAP = -18; // pull the 2nd SWAP up for a tight stacked wordmark
-const STAGGER = Math.round(SIZE * 0.16); // landing's sw--b margin-left: 0.16em
+const LH_RATIO = 68 / 60; // line box above cap height — no vertical clip
+const OVERLAP_RATIO = -18 / 60; // pull the 2nd SWAP up for a tight stacked wordmark
+const STAGGER_RATIO = 0.16; // landing's sw--b margin-left: 0.16em
+const TRACKING_RATIO = -2.7 / 60;
+// Ширина слова «SWAP» этим шрифтом в долях кегля. ЗАМЕРЕНО по рендеру на симуляторе
+// (225pt при кегле 60), а не прикинуто: именно прикидка ширины Unbounded ExtraBold уже
+// однажды обрезала букву на баннере.
+const WORD_RATIO = 3.75
 
 export function SwapLogo() {
   const { width } = useWindowDimensions();
-  const boxW = Math.max(160, width - space.gutter * 2 - STAGGER - 2);
+  // Кегль СЧИТАЕМ, а не отдаём `adjustsFontSizeToFit`. Тот API на iOS схлопывал вордмарк до
+  // нечитаемых пикселей — воспроизведено на экране кода 2026-08-18, снимок с симулятора: с ним
+  // логотип в несколько пикселей, без него рисуется верно. Расчёт ещё и детерминирован: размер
+  // не зависит от того, сколько раз экран перерисовался.
+  const avail = Math.max(160, width - space.gutter * 2 - 2);
+  const size = Math.min(SIZE, Math.floor(avail / (WORD_RATIO + STAGGER_RATIO)));
+  const word = {
+    fontSize: size,
+    lineHeight: Math.round(size * LH_RATIO),
+    letterSpacing: size * TRACKING_RATIO,
+  };
   return (
     <View style={styles.wrap} accessibilityRole="image" accessibilityLabel="SWAP">
-      <Text
-        numberOfLines={1}
-        adjustsFontSizeToFit
-        minimumFontScale={0.6}
-        style={[styles.word, styles.a, { width: boxW }]}
-      >
+      <Text numberOfLines={1} style={[styles.word, styles.a, word]}>
         SWAP
       </Text>
       <Text
         numberOfLines={1}
-        adjustsFontSizeToFit
-        minimumFontScale={0.6}
-        style={[styles.word, styles.b, { width: boxW }]}
+        style={[
+          styles.word,
+          styles.b,
+          word,
+          { marginTop: Math.round(size * OVERLAP_RATIO), marginLeft: Math.round(size * STAGGER_RATIO) },
+        ]}
       >
         SWAP
       </Text>
@@ -38,14 +51,7 @@ export function SwapLogo() {
 
 const styles = StyleSheet.create({
   wrap: { alignItems: 'flex-start' },
-  word: {
-    fontFamily: font.display,
-    fontSize: SIZE,
-    lineHeight: LH,
-    letterSpacing: -2.7,
-    textTransform: 'uppercase',
-    textAlign: 'center',
-  },
+  word: { fontFamily: font.display, textTransform: 'uppercase' },
   a: { color: color.ink },
-  b: { color: color.accentDeep, marginTop: OVERLAP, marginLeft: STAGGER },
+  b: { color: color.accentDeep },
 });

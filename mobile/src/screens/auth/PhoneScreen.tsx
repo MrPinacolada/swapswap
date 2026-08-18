@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { requestCode } from '../../api/auth';
+import { ApiClientError } from '../../api/client';
 import { LegalLink } from '../../components/consent/LegalLink';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
@@ -40,6 +41,7 @@ export function PhoneScreen({ navigation }: Props) {
   const [digits, setDigits] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const phone = `+7${digits}`; // E.164, backend contract
   const valid = digits.length === LOCAL_LEN;
 
   const submit = async () => {
@@ -47,7 +49,6 @@ export function PhoneScreen({ navigation }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const phone = `+7${digits}`; // E.164, backend contract
       const r = await requestCode({ phone });
       navigation.navigate('Code', {
         phone,
@@ -56,7 +57,29 @@ export function PhoneScreen({ navigation }: Props) {
         channel: r.channel,
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не получилось. Попробуй ещё раз.');
+      // D-73: код не ушёл, потому что лёг КАНАЛ (инцидент 18.08 — провайдер был недоступен
+      // тридцать секунд). Ведём на экран кода отдельным состоянием, а не оставляем здесь:
+      // телеграм-выход даст код, но вводить его нужно в поле, а поле живёт там. Сессия кода
+      // в это время жива — бэкенд пишет её ДО вызова провайдера, — и кулдаун он же откатывает,
+      // поэтому `resendIn: 0` не уловка, а правда.
+      if (e instanceof ApiClientError && e.code === 'sms_send_failed') {
+        navigation.navigate('Code', {
+          phone,
+          devCode: null,
+          resendIn: 0,
+          channel: 'sms_failed',
+        });
+        return;
+      }
+      // `phone_unroutable` (номер не мобильный) сюда попадает со своим текстом с бэка и НЕ
+      // получает телеграм-выхода: он лечит недоступный канал, а не неверно введённый номер.
+      // Сырую сетевую ошибку не показываем как есть — у неё английский текст «Network request
+      // failed» (находка UX-гейта: этот catch единственный, кто её видит).
+      setError(
+        e instanceof ApiClientError
+          ? e.message
+          : 'Не получилось связаться с сервером. Проверь интернет и попробуй ещё раз.',
+      );
     } finally {
       setBusy(false);
     }

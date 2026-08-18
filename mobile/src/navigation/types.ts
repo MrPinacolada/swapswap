@@ -12,7 +12,9 @@ export type RootStackParamList = {
     phone: string;
     devCode: string | null;
     resendIn?: number;
-    channel?: 'voice' | 'flashcall' | 'dev';
+    // 'sms_failed' — код НЕ ушёл: провайдер был недоступен (инцидент 18.08). Экран открывается
+    // сразу с телеграм-выходом, без тридцатисекундного ожидания звонка, которого не будет.
+    channel?: 'voice' | 'flashcall' | 'dev' | 'sms_failed';
   };
   LegalDoc: { slug: LegalSlug };
   // B-08: consent is a post-login gate now (shown only while consent_required), not pre-login.
