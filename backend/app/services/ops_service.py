@@ -472,6 +472,36 @@ async def loki_ready(s: Settings) -> None:
         raise LokiUnavailable()
 
 
+async def list_log_services(s: Settings, frm: datetime, to: datetime) -> list[str]:
+    """Какие значения метки `service` реально есть в Loki за период.
+
+    Заведено после разбора логов 2026-08-18. Ручка дампа документировала фиксированный набор
+    имён (`backend | worker | landing | admin | postgres | valkey`), и на проде из него работало
+    ровно одно — `postgres`. Остальное отдавало ПУСТОЙ файл с кодом 200: Coolify пишет в метку
+    ID контейнера (`dfk3s7x1t86ed3xdc0x4p8fi`), а не имя сервиса, и совпасть с ожидаемым именем
+    оно не может в принципе. Молчаливый пустой ответ — худший вид поломки: выглядит как «логов
+    нет», а не как «спросили не то».
+
+    Поэтому имена больше не угадываем, а спрашиваем у Loki.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(
+                f"{s.loki_url}/loki/api/v1/label/service/values",
+                params={
+                    "start": str(int(frm.timestamp() * 1_000_000_000)),
+                    "end": str(int(to.timestamp() * 1_000_000_000)),
+                },
+            )
+    except httpx.HTTPError as e:
+        _log.warning("loki labels failed: %s", type(e).__name__)
+        raise LokiUnavailable() from e
+    if resp.status_code != 200:
+        _log.warning("loki labels http %s", resp.status_code)
+        raise LokiUnavailable()
+    return sorted(resp.json().get("data") or [])
+
+
 async def _loki_page(
     s: Settings, query: str, start_ns: int, end_ns: int
 ) -> list[tuple[int, str, str]]:
@@ -505,7 +535,10 @@ async def _loki_page(
 
 async def dump_logs(s: Settings, service: str, frm: datetime, to: datetime) -> AsyncIterator[str]:
     """Построчный дамп `<iso> [service] line` за период, страницами, до _DUMP_MAX_LINES."""
-    query = '{service=~".+"}' if service == "all" else '{service="' + service + '"}'
+    # Подстрока, а не строгое равенство. На проде метка — ID контейнера, и требовать его целиком
+    # значит заставлять человека копировать хеш из другой ручки без единой опечатки. Точное имя
+    # (`postgres`) под этот же шаблон подходит, так что прежние вызовы не ломаются.
+    query = '{service=~".+"}' if service == "all" else '{service=~".*' + re.escape(service) + '.*"}'
     start_ns = int(frm.timestamp() * 1_000_000_000)
     end_ns = int(to.timestamp() * 1_000_000_000)
     emitted = 0

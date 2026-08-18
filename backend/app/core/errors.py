@@ -37,11 +37,15 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> JSONResponse:
         # Bug #3: доменные ошибки не логировались ВООБЩЕ — 5xx (tryon_failed и т.п.) уходили
-        # клиенту молча, «логов нет» было буквально. 4xx оставляем тихими (пользовательский шум).
-        if exc.status_code >= 500:
-            _log.warning(
-                "%s %s -> %s %s", request.method, request.url.path, exc.status_code, exc.error
-            )
+        # клиенту молча, «логов нет» было буквально.
+        #
+        # 4xx раньше молчали как «пользовательский шум», и это вышло боком (разбор логов
+        # 2026-08-18): человек 11 раз подряд получил отказ на публикации вещи, ходил править
+        # профиль, грузил аватар — и ушёл, а на сервере не осталось ни строчки. Теперь пишем и
+        # их, но ТИШЕ (INFO) и БЕЗ значений полей: сам факт «на этом пути столько-то отказов с
+        # таким кодом» и есть весь нужный сигнал, а значения — это ПД (телефон, имя, текст).
+        level = _log.warning if exc.status_code >= 500 else _log.info
+        level("%s %s -> %s %s", request.method, request.url.path, exc.status_code, exc.error)
         response = _envelope(exc.error, exc.message, exc.status_code)
         retry_after = getattr(exc, "retry_after", None)  # set by RateLimited (429)
         if retry_after is not None:
@@ -60,8 +64,22 @@ def register_error_handlers(app: FastAPI) -> None:
         return _envelope(code, str(exc.detail), exc.status_code)
 
     @app.exception_handler(RequestValidationError)
-    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
-        first = exc.errors()[0] if exc.errors() else {}
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = exc.errors()
+        first = errors[0] if errors else {}
         loc = ".".join(str(p) for p in first.get("loc", []) if p != "body")
         message = f"{loc}: {first.get('msg', 'invalid request')}".strip(": ")
+        # Разбор логов 2026-08-18: половина попыток опубликовать вещь падала сюда, и причина
+        # не сохранялась НИГДЕ — этот обработчик не логировал вообще ничего. Пишем, какие поля
+        # не прошли и с каким типом ошибки.
+        #
+        # ТОЛЬКО `loc` и `type`, никогда `msg` и никогда `input`: pydantic охотно вкладывает в
+        # них само значение поля, а через эту ручку ходят телефон, имя и текст объявления —
+        # то есть в лог уехали бы ПД. Полей берём до пяти: длинный список ничего не добавляет
+        # к диагнозу, а строку раздувает.
+        fields = ",".join(
+            f"{'.'.join(str(p) for p in e.get('loc', []) if p != 'body')}={e.get('type', '?')}"
+            for e in errors[:5]
+        )
+        _log.info("%s %s -> 422 validation_error [%s]", request.method, request.url.path, fields)
         return _envelope("validation_error", message, status.HTTP_422_UNPROCESSABLE_ENTITY)

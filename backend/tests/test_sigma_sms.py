@@ -10,7 +10,12 @@ import httpx
 import pytest
 
 from app.core.config import Settings, get_settings
-from app.services.sms_service import SigmaSmsProvider, SmsSendFailed
+from app.services.sms_service import (
+    SigmaSmsProvider,
+    SmsSendFailed,
+    SmsUnroutablePhone,
+    is_routable_ru_mobile,
+)
 
 
 def _settings_copy(**over: object):  # noqa: ANN202
@@ -114,3 +119,46 @@ def test_prod_guard_dev_provider_warns() -> None:
 def test_prod_guard_unknown_provider_refuses_boot() -> None:
     with pytest.raises(ValueError, match="SMS_PROVIDER"):
         Settings(_env_file=None, **_prod(sms_provider="twilio"))  # type: ignore[arg-type]
+
+
+# ── Немаршрутизируемые номера: не тратим платный вызов и не врём про аварию (2026-08-18) ──
+
+
+@pytest.mark.parametrize(
+    ("phone", "routable"),
+    [
+        ("+79001234567", True),
+        ("+79991112233", True),
+        ("+74951234567", False),  # РФ, но городской — SMS не доедет
+        ("+12025550123", False),  # иностранный — шлюз РФ-резидент, да и лента гиперлокальна
+        ("+7900123456", False),  # на цифру короче
+        ("+790012345678", False),  # на цифру длиннее
+    ],
+)
+def test_ru_mobile_predicate(phone: str, routable: bool) -> None:
+    assert is_routable_ru_mobile(phone) is routable
+
+
+async def test_unroutable_phone_never_reaches_the_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Семь таких запросов за сутки ушли на платный шлюз и вернулись 422, а мы отдавали 502:
+    и деньги, и ложная тревога «провайдер лежит». Теперь не выходим наружу вообще."""
+    s = get_settings()
+    monkeypatch.setattr(s, "sigma_api_url", "https://example.invalid/api")
+    monkeypatch.setattr(s, "sigma_api_token", "t")
+
+    called = False
+
+    class _Boom(httpx.AsyncClient):
+        async def post(self, *a: object, **kw: object) -> httpx.Response:  # pragma: no cover
+            nonlocal called
+            called = True
+            raise AssertionError("шлюз не должен вызываться")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Boom)
+    with pytest.raises(SmsUnroutablePhone) as e:
+        await SigmaSmsProvider(s).send("+74951234567", "1234")
+    assert not called
+    assert e.value.status_code == 400  # ошибка ввода, а не авария
+    assert e.value.error == "phone_unroutable"

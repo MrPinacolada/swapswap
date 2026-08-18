@@ -503,7 +503,10 @@ async def test_logs_dump_streams_file(
         return None
 
     async def page(s: object, query: str, start_ns: int, end_ns: int) -> list[tuple[int, str, str]]:
-        assert query == '{service="backend"}'
+        # Подстрока, а не строгое равенство (2026-08-18): на проде метка — ID контейнера Coolify,
+        # и точное имя из докстринга («backend») не совпадало НИ С ЧЕМ — ручка молча отдавала
+        # пустой файл с кодом 200.
+        assert query == '{service=~".*backend.*"}'
         return [
             (1_700_000_000_000_000_000, "backend", "первая строка"),
             (1_700_000_001_000_000_000, "backend", "вторая строка"),
@@ -672,3 +675,26 @@ async def test_heartbeat_cron_writes_beat() -> None:
         assert 0 < await r.ttl(WORKER_BEAT_KEY) <= WORKER_BEAT_TTL_SEC
     finally:
         await r.aclose()
+
+
+async def test_logs_services_lists_real_labels(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Без этой ручки дамп по сервису был неюзабелен: имена в докстринге на проде не существуют,
+    а спросить, какие есть, было негде."""
+    mod = await _user(sm, "+79995551009", moderator=True)
+
+    async def ready(s: object) -> None:
+        return None
+
+    async def labels(s: object, frm: object, to: object) -> list[str]:
+        return ["dfk3s7x1t86ed3xdc0x4p8fi", "postgres"]
+
+    monkeypatch.setattr(ops_service, "loki_ready", ready)
+    monkeypatch.setattr(ops_service, "list_log_services", labels)
+    r = await api.get("/admin/logs/services", headers=_auth(mod))
+    assert r.status_code == 200, r.text
+    assert r.json() == ["dfk3s7x1t86ed3xdc0x4p8fi", "postgres"]
+
+    plain = await _user(sm, "+79995551010")
+    assert (await api.get("/admin/logs/services", headers=_auth(plain))).status_code == 403

@@ -36,6 +36,21 @@ async def health_deep(
     return {"status": "ok" if ok else "degraded", "checks": checks, "balances": balances}
 
 
+@router.get("/admin/logs/services", response_model=list[str])
+async def logs_services(
+    _mod: ModeratorUser, frm: str | None = None, to: str | None = None
+) -> list[str]:
+    """Какие значения метки `service` есть в Loki за период (дефолт — последний час).
+
+    Без неё дамп по сервису на проде был неюзабелен: Coolify пишет в метку ID контейнера, а не
+    имя сервиса, поэтому `?service=backend` молча отдавал пустой файл с кодом 200 (разбор логов
+    2026-08-18). Сначала смотрим, что есть, потом качаем.
+    """
+    _, frm_dt, to_dt = ops_service.parse_dump_params("all", frm, to)
+    await ops_service.loki_ready(_settings)
+    return await ops_service.list_log_services(_settings, frm_dt, to_dt)
+
+
 @router.get("/admin/logs/dump")
 async def logs_dump(
     _mod: ModeratorUser,
@@ -43,8 +58,13 @@ async def logs_dump(
     frm: str | None = None,
     to: str | None = None,
 ) -> StreamingResponse:
-    """Скачиваемый дамп логов за период (дефолт — последний час). `service`: all | backend |
-    worker | landing | admin | postgres | valkey. Время — ISO-8601 (`frm`/`to`)."""
+    """Скачиваемый дамп логов за период (дефолт — последний час). Время — ISO-8601 (`frm`/`to`).
+
+    `service` — `all` либо ПОДСТРОКА значения метки. Фиксированного списка имён здесь больше
+    нет: он обещал `backend | worker | landing`, а на проде работало только `postgres` —
+    остальные метки Coolify заполняет ID контейнера. Что доступно сейчас, показывает
+    `GET /admin/logs/services`.
+    """
     svc, frm_dt, to_dt = ops_service.parse_dump_params(service, frm, to)
     await ops_service.loki_ready(_settings)  # 502 сейчас, а не обрыв посреди стрима
     fname = f"swap-logs_{svc}_{frm_dt:%Y%m%d-%H%M}_{to_dt:%Y%m%d-%H%M}.txt"

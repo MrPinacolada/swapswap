@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from arq import cron
@@ -32,8 +33,42 @@ from app.ws.manager import manager
 _settings = get_settings()
 
 
+class _DropHeartbeatChatter(logging.Filter):
+    """Гасит строки arq про минутный пульс — сам пульс остаётся.
+
+    Разбор логов 2026-08-18: из 11 471 строки воркера за сутки 5669 (49%) были про
+    `worker_heartbeat`. Крон обязан ходить раз в минуту и безусловно (инцидент 09.08, D-?: два
+    часа краш-петли при зелёном мониторе), но arq пишет о КАЖДОМ его запуске старт и финиш, а
+    сам крон по определению ничего не делает. В итоге половина лога — сообщения «ничего не
+    произошло», и именно они выталкивают полезные записи за кап дампа в 100 000 строк.
+
+    Гасим по имени задачи, а не поднятием уровня всего arq: у остальных кронов (таймауты сделок,
+    ранжирование, сверка платежей) строки старта и результата — единственный след их работы.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "worker_heartbeat" not in record.getMessage()
+
+
+def quiet_arq_logging() -> None:
+    """Убрать из лога воркера дубли и минутный пульс (разбор логов 2026-08-18).
+
+    arq ставит СВОЙ хендлер со своим форматом и при этом пропагирует запись в корневой — каждое
+    событие уезжало в лог ДВАЖДЫ (за сутки 2789 строк с префиксом `arq.worker` и 2880 без него).
+    Оставляем наш: у него есть уровень, имя логгера и — важнее — фильтр маскировки секретов,
+    которого на хендлере arq нет.
+    """
+    arq_log = logging.getLogger("arq")
+    for handler in list(arq_log.handlers):
+        arq_log.removeHandler(handler)
+    arq_log.propagate = True
+    if not any(isinstance(f, _DropHeartbeatChatter) for f in arq_log.filters):
+        arq_log.addFilter(_DropHeartbeatChatter())
+
+
 async def _startup(ctx: dict[str, Any]) -> None:
     setup_logging()  # worker — отдельный процесс: свой root-конфиг (LOG_LEVEL), иначе INFO теряется
+    quiet_arq_logging()
     # Storage is shared by the moderation provider (D-29, reads photo bytes) and the
     # retention worker (D-32, deletes purged photos). Built once here.
     storage = make_storage(_settings)

@@ -396,3 +396,25 @@ async def test_acquisition_no_click_leaves_user_unattributed(
     async with sm() as s:
         u = await s.get(User, uid)
         assert u is not None and u.acq_source is None
+
+
+def test_screen_allowlist_covers_the_whole_navigation() -> None:
+    """Экран приходит АВТОМАТИЧЕСКИ из имени роута (`App.tsx`, onStateChange), поэтому список на
+    бэке обязан покрывать всю навигацию. Разъезжался он уже трижды: D-66 (гардероб), 09.08
+    (ConsentGate) и 18.08 (BlockedUsers, Feedback) — каждый раз молча, дропом в лог.
+
+    Тест читает сам навигатор, а не копию списка: копия разъедется так же, как разъехалось всё
+    остальное."""
+    import re
+    from pathlib import Path
+
+    from app.services.analytics import CLIENT_SCREENS
+
+    nav = Path(__file__).resolve().parents[2] / "mobile/src/navigation/RootNavigator.tsx"
+    if not nav.exists():  # бэкенд собирается и без мобилки рядом
+        pytest.skip("mobile/ рядом нет")
+    routes = set(re.findall(r'name="([A-Za-z]+)"', nav.read_text()))
+    routes.discard("Tabs")  # контейнер: getCurrentRoute отдаёт лист, а не его
+    routes |= {"Feed", "Favorites", "Give", "Wardrobe", "Profile"}  # вкладки
+    missing = routes - CLIENT_SCREENS
+    assert not missing, f"экраны шлются, но дропаются как unknown_screen: {sorted(missing)}"
