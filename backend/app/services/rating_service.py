@@ -53,20 +53,32 @@ def _rating_value(user_id: int) -> object:
     excused = and_(
         Deal.status == DealStatus.CANCELLED,
         Deal.disputed_at.is_(None),
-        Deal.cancelled_by.is_not(None),
         or_(
-            # Обычная отмена — до «Я отдала»: после физического действия считается всем.
+            # D-103: вещь снял МОДЕРАТОР. Единственная ветка вне guard'а по `cancelled_by`, и это
+            # намеренно. Инициатор здесь — не сторона сделки, поэтому `cancelled_by` остаётся
+            # NULL (иначе такая отмена ела бы чью-то квоту честных отмен), а общий guard читает
+            # NULL как «молчание» и штрафует ОБЕИХ — хозяйку и получательницу — за поступок
+            # администрации. Безусловна и после «Я отдала» по той же причине, что ветка
+            # OWNER_WITHDREW ниже: решения в этой сделке не принимал никто из двоих.
+            Deal.cancel_reason == DealCancelReason.MODERATOR_TAKEDOWN,
             and_(
-                Deal.giver_confirmed_at.is_(None),
-                or_(Deal.cancelled_by != user_id, Deal.rating_exempt.is_(True)),
-            ),
-            # Хозяйка сняла вещь (D-23): вторая сторона не при чём НИКОГДА, в том числе после
-            # «Я отдала» — она в этой сделке вообще ничего не решала. Без отдельной ветки её
-            # топил бы общий guard по giver_confirmed_at, и получалось бы прямое противоречие
-            # уже записанному в D-23 принципу «RELEASE без штрафа — вины получателя нет».
-            and_(
-                Deal.cancel_reason == DealCancelReason.OWNER_WITHDREW,
-                Deal.cancelled_by != user_id,
+                Deal.cancelled_by.is_not(None),
+                or_(
+                    # Обычная отмена — до «Я отдала»: после физического действия считается всем.
+                    and_(
+                        Deal.giver_confirmed_at.is_(None),
+                        or_(Deal.cancelled_by != user_id, Deal.rating_exempt.is_(True)),
+                    ),
+                    # Хозяйка сняла вещь (D-23): вторая сторона не при чём НИКОГДА, в том числе
+                    # после «Я отдала» — она в этой сделке вообще ничего не решала. Без отдельной
+                    # ветки её топил бы общий guard по giver_confirmed_at, и получалось бы прямое
+                    # противоречие уже записанному в D-23 принципу «RELEASE без штрафа — вины
+                    # получателя нет».
+                    and_(
+                        Deal.cancel_reason == DealCancelReason.OWNER_WITHDREW,
+                        Deal.cancelled_by != user_id,
+                    ),
+                ),
             ),
         ),
     )

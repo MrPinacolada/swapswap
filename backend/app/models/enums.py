@@ -201,7 +201,12 @@ class DealCancelReason(enum.StrEnum):
     OWNER_WITHDREW — хозяйка сняла вещь с живой сделкой (D-23). Инициатор известен, поэтому
         обрабатывается как её собственная отмена, а не как «само рассосалось».
     RECEIVER_WITHDRAW — получательница отозвала СВОЮ заявку до принятия, T1d (D-97). accepted_at
-        NULL → вне рейтинга обеих сторон; холда не было → журнал пуст; квота отмен не тратится."""
+        NULL → вне рейтинга обеих сторон; холда не было → журнал пуст; квота отмен не тратится.
+    MODERATOR_TAKEDOWN — модератор снял вещь из ленты (D-103). Единственная причина, где
+        инициатор НЕ участник сделки, поэтому она не сводится ни к «отменил контрагент», ни к
+        молчанию: rating_service амнистирует её обеим сторонам БЕЗУСЛОВНО, в том числе после
+        «Я отдала». `cancelled_by` при этом остаётся NULL — квоту честных отмен takedown не
+        расходует никому."""
 
     GIVER_DECLINE = "GIVER_DECLINE"
     INSUFFICIENT_BALANCE = "INSUFFICIENT_BALANCE"
@@ -212,6 +217,7 @@ class DealCancelReason(enum.StrEnum):
     DISPUTE_RECEIVER = "DISPUTE_RECEIVER"
     OWNER_WITHDREW = "OWNER_WITHDREW"
     RECEIVER_WITHDRAW = "RECEIVER_WITHDRAW"
+    MODERATOR_TAKEDOWN = "MODERATOR_TAKEDOWN"
 
 
 class PostDisputeOutcome(enum.StrEnum):
@@ -324,6 +330,30 @@ LIVE_DEAL_STATUSES = (
     DealStatus.AGREED,
     DealStatus.GIVER_CONFIRMED,
     DealStatus.DISPUTED,
+)
+
+# Вещь ВЫВЕДЕНА ИЗ ОБОРОТА: её сделки уже закрыты тем, кто её выводил, и ни один фоновый
+# обработчик не имеет права дописывать по ней ни баллы, ни статусы, ни напоминания.
+#
+# Единый источник заведён вместе с D-103 (takedown модератором). До него защита стояла ЧЕТЫРЬМЯ
+# отдельными сравнениями с WITHDRAWN (двойной RELEASE в T5, авто-CREDIT в T6 и два запроса
+# напоминаний), и takedown, у которого терминал REJECTED, обошёл бы все четыре разом: свип T6
+# дописал бы CREDIT и поставил снятой вещи HANDED_OVER, то есть загнал бы её в ЧИСЛИТЕЛЬ
+# 72ч-ликвидности. Список расширяем ТОЛЬКО терминалами, из которых вещь не возвращается в ленту.
+ITEM_OUT_OF_CIRCULATION = (ItemStatus.WITHDRAWN, ItemStatus.REJECTED)
+
+# Вещь ВИДНА пользователям прямо сейчас: она либо в ленте, либо по ней идёт договорённость,
+# которую эта же вещь и держит. Ровно этот набор модератор вправе снять (D-103) и ровно его
+# показывает список «в ленте» в CRM.
+#
+# Список РАЗРЕШЁННЫХ, а не запрещённых, сознательно: перечисление запретов пропускало бы
+# PENDING (вещь ещё на автомодерации, её вердикт пишет `_apply_verdict`), NEEDS_REVIEW (у него
+# своя очередь) и CHARITY_PENDING (обещана партнёру, из ленты вышла). Новый статус, забытый в
+# списке запретов, открывает дыру молча; забытый в списке разрешений — просто не работает.
+LIVE_ITEM_STATUSES = (
+    ItemStatus.ACTIVE,
+    ItemStatus.PENDING_ACCEPTANCE,
+    ItemStatus.RESERVED,
 )
 
 

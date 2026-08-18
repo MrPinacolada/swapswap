@@ -34,6 +34,9 @@ from pathlib import Path
 from brand import (
     ACCENT_DEEP,
     BG,
+    CARD_CUT,
+    CARD_RATIO_SHOT,
+    card_from_shot,
     GOLOS_BOLD,
     GOLOS_MED,
     GOLOS_REG,
@@ -186,22 +189,6 @@ def _band(base: Image.Image) -> int:
 #
 # ЧТО НА ФОТО — ВЕЩИ РЕАЛЬНЫХ ЮЗЕРОВ. Владелец взял риск на себя (2026-08-17), см. D-101.
 
-# Мерки карточки, снятые с эталонного кадра iPhone 16e @3x (1170×2532): сама карточка 1097×1791,
-# радиус 72px (`radius.xl` = 24pt из mobile/src/theme.ts × 3), кнопки деки «мимо»/«беру» начинаются
-# за 91px до её низа. Держим ДОЛЯМИ от ширины карточки, а не пикселями: скриншоты приходят
-# по-разному обрезанными и отмасштабированными (владелец шлёт то весь экран в 62%, то одну
-# карточку), и абсолютные числа подошли бы ровно к одному кадру из пяти.
-CARD_RATIO_SHOT = (
-    1791 / 1097
-)  # высота карточки к ширине — им же проверяем, что нашли карточку
-CARD_R_RATIO = 72 / 1097
-# Низ вырезки ВЫШЕ настоящего низа карточки. Круглые кнопки лежат в приложении ПОВЕРХ нижней
-# кромки, половиной на фоне страницы, и вырезка по настоящему краю тащит их верхние половинки —
-# полукруги, которые читаются как брак печати. На карточке остаётся всё, что описывает вещь
-# (цена, «Примерить», название, автор, размер, состояние); органы управления декой к ней
-# отношения не имеют.
-CARD_CUT = 1693 / 1791
-
 # Порядок и состав — с эталонного коллажа владельца (2026-08-17), слева направо:
 # кардиган · пальто · ПЛАТЬЕ (герой) · свитшот · свитер.
 # Первым рисуем дальние, героя последним, поэтому строки идут не в порядке следования на кадре.
@@ -214,61 +201,6 @@ FAN = (
     # читается не «забыли повернуть», а «эта — главная»: веер расходится от неё.
     ("dress-summer.webp", 1.0, 0.0, 0.0, 0.0),
 )
-
-
-def _find_card(im: Image.Image) -> tuple[int, int, int, int]:
-    """Границы карточки в кадре — сканом по фону `#f4ebef`, а не отмеренные на глаз.
-
-    По горизонтали хватает одной строки на 40% высоты: там гарантированно фото вещи. По вертикали
-    сложнее — в кадр попадают то шапка «Лента», то таб-бар, поэтому берём не первый и последний
-    не-фоновый пиксель, а САМЫЙ ДЛИННЫЙ непрерывный блок: карточка выше любого другого элемента.
-    """
-    px = im.load()
-    bg = (244, 235, 239)
-
-    def near(p: tuple[int, ...]) -> bool:
-        return all(abs(a - b) <= 12 for a, b in zip(p[:3], bg))
-
-    row = int(im.height * 0.40)
-    xs = [x for x in range(im.width) if not near(px[x, row])]
-    assert xs, "в кадре не нашлось карточки: строка на 40% высоты вся фоновая"
-    left, right = xs[0], xs[-1]
-
-    col = (left + right) // 2
-    ys = [y for y in range(im.height) if not near(px[col, y])]
-    runs, start = [], ys[0]
-    for a, b in zip(ys, ys[1:]):
-        if b - a > 15:
-            runs.append((start, a))
-            start = b
-    runs.append((start, ys[-1]))
-    top, bottom = max(runs, key=lambda r: r[1] - r[0])
-    return left, top, right, bottom
-
-
-def _card_from_shot(name: str, cw: int) -> Image.Image:
-    """Карточка ленты, вырезанная из скриншота и скруглённая по радиусу приложения."""
-    shot = Image.open(PHOTOS / "feed-shots" / name).convert("RGB")
-    left, top, right, bottom = _find_card(shot)
-    w, h = right - left, bottom - top
-    # Соотношение сторон — единственная проверка, что скан нашёл именно карточку, а не что-то
-    # другое. Без неё кривой кадр молча уехал бы в плакат обрезком.
-    assert abs(h / w - CARD_RATIO_SHOT) < 0.06, (
-        f"{name}: найден блок {w}x{h} (соотн {h / w:.3f}), а у карточки {CARD_RATIO_SHOT:.3f} — "
-        "скан зацепил не карточку"
-    )
-    card = shot.crop((left, top, right, top + round(h * CARD_CUT)))
-    scale = cw / card.width
-    card = card.resize((cw, round(card.height * scale)), Image.LANCZOS)
-    out = Image.new("RGBA", card.size, (0, 0, 0, 0))
-    mask = Image.new("L", card.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (0, 0, card.width - 1, card.height - 1),
-        radius=round(CARD_R_RATIO * cw),
-        fill=255,
-    )
-    out.paste(card, (0, 0), mask)
-    return out
 
 
 def _fan_extent() -> tuple[float, float, float, float]:
@@ -297,7 +229,7 @@ def _fan(base: Image.Image, cw: int, cx: int, cy: int) -> tuple[int, int, int, i
     """Рисует веер, возвращает общий габарит."""
     boxes = []
     for name, scale, ang, dx, dy in FAN:
-        card = _card_from_shot(name, round(cw * scale))
+        card = card_from_shot(PHOTOS / "feed-shots" / name, round(cw * scale))
         boxes.append(place(base, card, ang, cx + round(cw * dx), cy + round(cw * dy)))
     return (
         min(b[0] for b in boxes),

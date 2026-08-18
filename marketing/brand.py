@@ -35,7 +35,9 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 FONTS = Path(__file__).resolve().parents[1] / "mobile/node_modules/@expo-google-fonts"
 UNBOUNDED = FONTS / "unbounded/800ExtraBold/Unbounded_800ExtraBold.ttf"
-UNBOUNDED_BOLD = FONTS / "unbounded/700Bold/Unbounded_700Bold.ttf"  # маркиза (MarqueeStrip.vue)
+UNBOUNDED_BOLD = (
+    FONTS / "unbounded/700Bold/Unbounded_700Bold.ttf"
+)  # маркиза (MarqueeStrip.vue)
 GOLOS_BOLD = FONTS / "golos-text/700Bold/GolosText_700Bold.ttf"
 GOLOS_MED = FONTS / "golos-text/500Medium/GolosText_500Medium.ttf"
 GOLOS_SEMI = FONTS / "golos-text/600SemiBold/GolosText_600SemiBold.ttf"
@@ -48,8 +50,16 @@ INK = (39, 33, 40)  # #272128
 ACCENT_DEEP = (168, 66, 95)  # #a8425f
 MUTED = (107, 94, 100)  # #6b5e64
 LINE = (230, 214, 220)  # #e6d6dc
-SURFACE_SUNK = (236, 224, 229)  # #ece0e5 — утопленная плашка (плейсхолдер, нейтральный чип)
-PRIMARY_DEEP = (155, 58, 87)  # #9b3a57 — заливка под БЕЛЫЙ текст (пилюля баллов на карточке)
+SURFACE_SUNK = (
+    236,
+    224,
+    229,
+)  # #ece0e5 — утопленная плашка (плейсхолдер, нейтральный чип)
+PRIMARY_DEEP = (
+    155,
+    58,
+    87,
+)  # #9b3a57 — заливка под БЕЛЫЙ текст (пилюля баллов на карточке)
 ACCENT_TINT = (243, 221, 228)  # #f3dde4 — светлая роза «беру», текст на ней ACCENT_DEEP
 ACCENT = (210, 113, 142)  # #d2718e — роза «беру», заливка (маркиза), текст на ней = ink
 ON_DEEP = (244, 239, 228)  # #f4efe4 — текст на глубокой розе (drenched-блок)
@@ -114,7 +124,9 @@ def fit(path: Path, text: str, max_w: int, start: int) -> ImageFont.FreeTypeFont
     return ImageFont.truetype(str(path), 10)
 
 
-def fit_lines(path: Path, lines: tuple[str, ...], max_w: int, start: int) -> ImageFont.FreeTypeFont:
+def fit_lines(
+    path: Path, lines: tuple[str, ...], max_w: int, start: int
+) -> ImageFont.FreeTypeFont:
     """Наибольший кегль, при котором В ПИКСЕЛЯХ влезают ВСЕ строки.
 
     Не `fit(..., max(lines, key=len))`: «Заберём вещи,» и «которые жалко» — по 13 знаков, но
@@ -130,7 +142,9 @@ def fit_lines(path: Path, lines: tuple[str, ...], max_w: int, start: int) -> Ima
     return ImageFont.truetype(str(path), 10)
 
 
-def mark_metrics(font: ImageFont.FreeTypeFont) -> tuple[float, int, int, int, tuple[int, int, int, int]]:
+def mark_metrics(
+    font: ImageFont.FreeTypeFont,
+) -> tuple[float, int, int, int, tuple[int, int, int, int]]:
     """(трекинг px, сдвиг px, ширина локапа, высота локапа, bbox) для данного кегля."""
     ms = font.size
     track = ms * MARK_TRACKING
@@ -180,7 +194,9 @@ def rounded_photo(src: Path, box: tuple[int, int], radius: int) -> Image.Image:
     top = (im.height - th) // 2
     im = im.crop((left, top, left + tw, top + th))
     mask = Image.new("L", box, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, tw - 1, th - 1), radius=radius, fill=255)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, tw - 1, th - 1), radius=radius, fill=255
+    )
     out = Image.new("RGB", box, SURFACE)
     out.paste(im, (0, 0), mask)
     return out
@@ -236,15 +252,21 @@ PILL_PADX = 25 / 470
 PILL_PADY = 14 / 470
 
 TILT = -5.0  # наклон верхней карточки, градусы
-GHOST_TILT = 7.0  # вторая карточка колоды — в другую сторону, иначе стопка читается как брак
+GHOST_TILT = (
+    7.0  # вторая карточка колоды — в другую сторону, иначе стопка читается как брак
+)
 
 
-def render_card(cw: int, photo_path: Path, title: str, meta: str, points: str) -> Image.Image:
+def render_card(
+    cw: int, photo_path: Path, title: str, meta: str, points: str
+) -> Image.Image:
     """Карточка ленты как отдельный слой RGBA — её потом наклоняют, поэтому фон прозрачный."""
     ch = round(cw * CARD_RATIO)
     card = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     d = ImageDraw.Draw(card)
-    d.rounded_rectangle((0, 0, cw - 1, ch - 1), radius=round(cw * CARD_RADIUS), fill=(*SURFACE, 255))
+    d.rounded_rectangle(
+        (0, 0, cw - 1, ch - 1), radius=round(cw * CARD_RADIUS), fill=(*SURFACE, 255)
+    )
 
     inset = round(cw * CARD_INSET)
     photo = rounded_photo(
@@ -280,7 +302,9 @@ def render_card(cw: int, photo_path: Path, title: str, meta: str, points: str) -
     limit = cw - 2 * tx
     for fnt, text, what in ((title_f, title, "название"), (meta_f, meta, "подпись")):
         b = fnt.getbbox(text)
-        assert b[2] - b[0] <= limit, f"{what} «{text}» шире карточки ({b[2] - b[0]} > {limit})"
+        assert b[2] - b[0] <= limit, (
+            f"{what} «{text}» шире карточки ({b[2] - b[0]} > {limit})"
+        )
     return card
 
 
@@ -299,7 +323,9 @@ def render_ghost(cw: int) -> Image.Image:
     return ghost
 
 
-def place(base: Image.Image, layer: Image.Image, angle: float, cx: int, cy: int) -> tuple[int, int, int, int]:
+def place(
+    base: Image.Image, layer: Image.Image, angle: float, cx: int, cy: int
+) -> tuple[int, int, int, int]:
     """Кладёт слой с наклоном и мягкой тенью, центром в (cx, cy). Возвращает bbox наклонённого.
 
     Тень рисуется по АЛЬФЕ повёрнутого слоя, а не прямоугольником: у наклонённой карточки углы
@@ -343,14 +369,23 @@ def deck(
     """
     gw = round(cw * 0.93)
     layer = render_ghost(gw) if back is None else render_card(gw, *back)
-    g = place(base, layer, GHOST_TILT, cx - round(cw * back_offset), cy - round(cw * 0.06))
+    g = place(
+        base, layer, GHOST_TILT, cx - round(cw * back_offset), cy - round(cw * 0.06)
+    )
     c = place(base, render_card(cw, photo_path, title, meta, points), TILT, cx, cy)
     return min(g[0], c[0]), min(g[1], c[1]), max(g[2], c[2]), max(g[3], c[3])
 
 
 # ── Маркиза (лента слов, как MarqueeStrip на лендинге) ──────────────────────────────────────
 # Жила в booklet.py, вынесена, когда понадобилась второму генератору (direct_tg.py).
-MARQUEE = ("Даром", "Своп", "Вторая жизнь вещей", "Круговорот вещей", "Рядом с домом", "Без денег")
+MARQUEE = (
+    "Даром",
+    "Своп",
+    "Вторая жизнь вещей",
+    "Круговорот вещей",
+    "Рядом с домом",
+    "Без денег",
+)
 
 
 def marquee_band(
@@ -390,3 +425,81 @@ def marquee_band(
         d.text((x, cy - (sb[3] - sb[1]) // 2 - sb[1]), "/", font=f, fill=sep_fill)
         x += sb[2] - sb[0] + gap
         i += 1
+
+
+# ── Настоящая карточка ленты из скриншота ───────────────────────────────────────────────────
+# Жила в event_poster.py, вынесена, когда понадобилась второму генератору (banner.py). Тот же
+# прецедент, что с вордмарком, chip/rounded_photo, колодой и маркизой: две копии скана однажды
+# разъедутся, а карточка приложения — узнаваемый объект продукта. После переноса SHA-256 готового
+# плаката сверен — не изменился.
+#
+# ПОЧЕМУ НЕ `render_card`. Тот рисует НАШУ упрощённую карточку (фото, имя, цена). Когда креатив
+# показывает САМО ПРИЛОЖЕНИЕ, нужна настоящая — с «Примерить», автором, размером и состоянием;
+# дорисовать это в примитив значило бы завести вторую копию экрана ленты, которая начнёт
+# расходиться со `SwipeCard.tsx` с первой же правки (owner 2026-08-17: «прям как в апке»).
+
+# Мерки, снятые с эталонного кадра iPhone 16e @3x (1170×2532): карточка 1097×1791, радиус 72px
+# (`radius.xl` = 24pt из mobile/src/theme.ts × 3), кнопки деки начинаются за 91px до её низа.
+# Держим ДОЛЯМИ от ширины карточки: скриншоты приходят по-разному обрезанными и отмасштабированными
+# (владелец шлёт то весь экран в 62%, то одну карточку), абсолютные числа подошли бы к одному кадру.
+CARD_RATIO_SHOT = 1791 / 1097  # им же проверяем, что скан нашёл именно карточку
+CARD_R_RATIO = 72 / 1097
+# Низ вырезки ВЫШЕ настоящего низа карточки: круглые кнопки «мимо»/«беру» лежат ПОВЕРХ кромки,
+# половиной на фоне страницы, и вырезка по настоящему краю тащит их верхние половинки — полукруги,
+# которые читаются как брак печати.
+CARD_CUT = 1693 / 1791
+
+
+def find_card(im: Image.Image) -> tuple[int, int, int, int]:
+    """Границы карточки в кадре — сканом по фону `#f4ebef`, а не отмеренные на глаз.
+
+    По горизонтали хватает одной строки на 40% высоты: там гарантированно фото вещи. По вертикали
+    сложнее — в кадр попадают то шапка «Лента», то таб-бар, поэтому берём не первый и последний
+    не-фоновый пиксель, а САМЫЙ ДЛИННЫЙ непрерывный блок: карточка выше любого другого элемента.
+    """
+    px = im.load()
+    bg = BG
+
+    def near(p: tuple[int, ...]) -> bool:
+        return all(abs(a - b) <= 12 for a, b in zip(p[:3], bg))
+
+    row = int(im.height * 0.40)
+    xs = [x for x in range(im.width) if not near(px[x, row])]
+    assert xs, "в кадре не нашлось карточки: строка на 40% высоты вся фоновая"
+    left, right = xs[0], xs[-1]
+
+    col = (left + right) // 2
+    ys = [y for y in range(im.height) if not near(px[col, y])]
+    runs, start = [], ys[0]
+    for a, b in zip(ys, ys[1:]):
+        if b - a > 15:
+            runs.append((start, a))
+            start = b
+    runs.append((start, ys[-1]))
+    top, bottom = max(runs, key=lambda r: r[1] - r[0])
+    return left, top, right, bottom
+
+
+def card_from_shot(path: Path, cw: int) -> Image.Image:
+    """Карточка ленты, вырезанная из скриншота и скруглённая по радиусу приложения."""
+    shot = Image.open(path).convert("RGB")
+    left, top, right, bottom = find_card(shot)
+    w, h = right - left, bottom - top
+    # Соотношение сторон — единственная проверка, что скан нашёл именно карточку. Без неё кривой
+    # кадр молча уехал бы в макет обрезком.
+    assert abs(h / w - CARD_RATIO_SHOT) < 0.06, (
+        f"{path.name}: найден блок {w}x{h} (соотн {h / w:.3f}), а у карточки "
+        f"{CARD_RATIO_SHOT:.3f} — скан зацепил не карточку"
+    )
+    card = shot.crop((left, top, right, top + round(h * CARD_CUT)))
+    scale = cw / card.width
+    card = card.resize((cw, round(card.height * scale)), Image.LANCZOS)
+    out = Image.new("RGBA", card.size, (0, 0, 0, 0))
+    mask = Image.new("L", card.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, card.width - 1, card.height - 1),
+        radius=round(CARD_R_RATIO * cw),
+        fill=255,
+    )
+    out.paste(card, (0, 0), mask)
+    return out

@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import { approveItem, getCategories, moderationQueue, rejectItem } from '../api/moderation'
+import LiveItemsTab from '../components/LiveItemsTab.vue'
 import { toast } from '../stores/toast'
 import type {
   CategoryCatalog,
@@ -12,6 +13,11 @@ import type {
   RejectionReason,
 } from '../types'
 
+// D-103: две РАЗНЫЕ работы под одной вывеской. «Очередь» — первичный вердикт по вещи, которую
+// ещё никто не видел. «Опубликованные» — снятие той, что уже в ленте, у которой бывают живые
+// сделки и замороженные баллы. Разводить по разным страницам не стали: разбирает их один
+// человек за один заход, и жалоба одинаково часто приводит и туда, и туда.
+const tab = ref<'queue' | 'live'>('queue')
 const items = ref<ModerationQueueItem[]>([])
 const loading = ref(true)
 const busy = reactive<Record<number, boolean>>({})
@@ -105,9 +111,34 @@ function pct(v: number | null): string {
 </script>
 
 <template>
-  <div class="page-head"><h1>Модерация вещей</h1></div>
+  <div class="page-head">
+    <h1>Модерация вещей</h1>
+    <div class="tabs">
+      <button
+        class="btn small"
+        :class="tab === 'queue' ? '' : 'ghost'"
+        type="button"
+        @click="tab = 'queue'"
+      >
+        Очередь
+      </button>
+      <button
+        class="btn small"
+        :class="tab === 'live' ? '' : 'ghost'"
+        type="button"
+        @click="tab = 'live'"
+      >
+        Опубликованные
+      </button>
+    </div>
+  </div>
 
-  <div v-if="loading" class="row"><div class="spinner" /></div>
+  <!-- Условие таба навешено на существующую цепочку, а не обёрнуто в <template v-else>:
+       обёртка сдвинула бы отступы всей разметки очереди и превратила бы правку в 150 строк
+       диффа, где содержательных — четыре. -->
+  <LiveItemsTab v-if="tab === 'live'" />
+
+  <div v-else-if="loading" class="row"><div class="spinner" /></div>
   <div v-else-if="!items.length" class="empty">Очередь пуста — всё разобрано 🎉</div>
 
   <div v-else class="grid">
@@ -147,6 +178,10 @@ function pct(v: number | null): string {
 </template>
 
 <style scoped>
+.tabs {
+  display: flex;
+  gap: 8px;
+}
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));

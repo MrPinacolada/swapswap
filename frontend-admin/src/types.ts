@@ -74,6 +74,43 @@ export interface CategoryCatalog {
 
 export type RejectionReason = 'prohibited' | 'photo_unclear' | 'wrong_category'
 
+/** D-103: категория снятия ОПУБЛИКОВАННОЙ вещи. Отдельно от RejectionReason: там причины
+ *  первичного отказа с готовым текстом, здесь — рубрикатор к тексту, который пишет человек. */
+export type TakedownReason =
+  | 'prohibited_item'
+  | 'not_apparel'
+  | 'misleading'
+  | 'photo_third_party'
+  | 'points_fraud'
+  | 'spam_or_offplatform'
+  | 'other'
+
+/** Вещь, которую пользователи видят прямо сейчас (или, в режиме «снятые», видели до снятия).
+ *  `live_deals` / `giver_confirmed` — цена решения: их читают ДО нажатия, а не после жалобы. */
+export interface LiveItemRow {
+  id: number
+  title: string
+  status: ItemStatus
+  photos: string[]
+  price_points: number | null
+  category_name: string
+  owner_id: number
+  created_at: string
+  activated_at: string | null
+  live_deals: number
+  disputed: boolean
+  giver_confirmed: boolean
+  favorites: number
+}
+
+export interface TakedownResultOut {
+  id: number
+  status: ItemStatus
+  rejected_reason: string | null
+  cancelled_deals: number
+  released_points: number
+}
+
 export type DealStatus =
   | 'REQUESTED'
   | 'AGREED'

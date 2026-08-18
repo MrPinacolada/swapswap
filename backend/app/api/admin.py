@@ -73,10 +73,13 @@ from app.schemas.deal import DealRead
 from app.schemas.feedback import AdminFeedbackItem, FeedbackStatusIn
 from app.schemas.item import (
     ItemModerationActionResult,
+    LiveItemRow,
     ManualApproveIn,
     ManualRejectIn,
     ModerationQueueItem,
     NeuroAuditItem,
+    TakedownIn,
+    TakedownResultOut,
 )
 from app.schemas.pickup import (
     AdminPickupMatchedUser,
@@ -299,6 +302,122 @@ async def moderation_reject(
     return ItemModerationActionResult(
         id=item_id, status=payload["status"], rejected_reason=payload.get("rejected_reason")
     )
+
+
+@router.get("/moderation/live", response_model=list[LiveItemRow])
+async def moderation_live(
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    page: int = 1,
+    limit: int = 20,
+    q: str | None = Query(None, max_length=80),
+    taken_down: bool = False,
+) -> list[LiveItemRow]:
+    """D-103: вещи, которые пользователи видят ПРЯМО СЕЙЧАС, — очередь снятия.
+
+    Отдельно от `/moderation/queue`: там вещь ждёт первого вердикта и никому не показана, здесь
+    вердикт уже вынесен и вещь в обороте. Отдельно и от `/moderation/audit`: тот только читает —
+    цену задним числом чинить нельзя в принципе (D-85), — а здесь единственное доступное действие
+    как раз меняет мир.
+    """
+    limit = min(max(limit, 1), 50)
+    views = await moderation_service.list_live_items(
+        sm, limit=limit, offset=max(page - 1, 0) * limit, q=q, taken_down=taken_down
+    )
+    return [
+        LiveItemRow(
+            id=v.id,
+            title=v.title,
+            status=v.status,
+            photos=[storage.url(k) for k in v.photos],
+            price_points=v.price_points,
+            category_name=v.category_name,
+            owner_id=v.owner_id,
+            created_at=v.created_at,
+            activated_at=v.activated_at,
+            live_deals=v.live_deals,
+            disputed=v.disputed,
+            giver_confirmed=v.giver_confirmed,
+            favorites=v.favorites,
+        )
+        for v in views
+    ]
+
+
+@router.post("/moderation/items/{item_id}/takedown", response_model=TakedownResultOut)
+async def moderation_takedown(
+    item_id: int, body: TakedownIn, mod: ModeratorUser, sm: SessionmakerDep
+) -> TakedownResultOut:
+    """D-103: снять опубликованную вещь с причиной, которую хозяйка прочитает дословно.
+
+    Рассылка идёт ТРЁМ разным аудиториям с тремя разными смыслами, и слить их нельзя:
+    хозяйке — вердикт с причиной, получательницам оборвавшихся сделок — отмена (без текста
+    причины: он написан про хозяйку и адресован ей), тем, у кого вещь лежала в избранном, —
+    просто «карточки больше нет».
+    """
+    result = await deal_service.moderator_takedown_item(
+        sm,
+        item_id=item_id,
+        moderator_id=mod.id,
+        reason_code=body.reason.value,
+        reason_text=body.reason_text,
+        moderator_label=body.moderator_label,
+    )
+    await manager.send_to_user(
+        result.owner_id,
+        {
+            "type": "item:moderated",
+            "item_id": item_id,
+            "status": ItemStatus.REJECTED.value,
+            "rejected_reason": body.reason_text,
+            "reason_code": "moderator_takedown",
+            # Ключи, на которые смотрят карточки восстановления, шлём пустыми ЯВНО: клиент
+            # мержит payload в свою модель, и unmerged-остатки от прошлого вердикта включили бы
+            # у снятой вещи чужую ветку с чипами «какую вещь отдаёшь».
+            "clarify_options": [],
+            "photo_issues": [],
+            "suggested_group": None,
+            "suggested_category_key": None,
+            "mismatch_kind": None,
+        },
+    )
+    for uid in result.receivers:
+        await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
+    for uid in result.favoriters:
+        await manager.send_to_user(uid, {"type": "item:withdrawn", "item_id": item_id})
+    return TakedownResultOut(
+        id=item_id,
+        status=ItemStatus.REJECTED,
+        rejected_reason=body.reason_text,
+        cancelled_deals=result.cancelled_deals,
+        released_points=result.released_points,
+    )
+
+
+@router.post("/moderation/items/{item_id}/restore", response_model=ItemModerationActionResult)
+async def moderation_restore(
+    item_id: int, mod: ModeratorUser, sm: SessionmakerDep
+) -> ItemModerationActionResult:
+    """D-103: вернуть в ленту вещь, снятую по ошибке или после удовлетворённого обжалования.
+
+    Существует потому, что пересдача после takedown запрещена: без обратного хода ошибка
+    модератора становилась бы приговором, который нечем отменить (UX-гейт 2026-08-18).
+    Сделки не воскресают — вещь возвращается свободной.
+    """
+    owner_id = await deal_service.moderator_restore_item(
+        sm, item_id=item_id, moderator_id=mod.id
+    )
+    await manager.send_to_user(
+        owner_id,
+        {
+            "type": "item:moderated",
+            "item_id": item_id,
+            "status": ItemStatus.ACTIVE.value,
+            "reason_code": None,
+        },
+    )
+    return ItemModerationActionResult(id=item_id, status=ItemStatus.ACTIVE)
 
 
 # ---- Admin CRM (D-49 follow-up): shared-password login + dispute triage --------------------

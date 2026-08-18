@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import enum
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import ItemCondition, ItemSize, ItemStatus, ItemType
 from app.services.moderation import RejectionReason
@@ -197,3 +198,88 @@ class ItemModerationActionResult(BaseModel):
     status: ItemStatus
     price_points: int | None = None
     rejected_reason: str | None = None
+
+
+# ───────────── снятие опубликованной вещи модератором (D-103) ─────────────
+
+
+class TakedownReason(enum.StrEnum):
+    """Категория снятия — обязательный СТРУКТУРНЫЙ спутник свободного текста (legal-гейт
+    2026-08-18). Свободный текст один нельзя: он не даёт ни разбираемой статистики, ни
+    заранее провалидированного основания, если решение придётся защищать.
+
+    Каждый член ссылается на конкретный пункт Правил сообщества, а не на настроение модератора,
+    поэтому список и закрытый: значение, которому нечего процитировать, здесь не нужно.
+
+    PHOTO_THIRD_PARTY существует отдельной строкой сознательно: это тот случай, когда модератору
+    НЕЛЬЗЯ описывать проблему словами (иначе он перепишет в поле причины персональные данные
+    постороннего человека), и код должен уметь сказать это за него.
+    """
+
+    PROHIBITED_ITEM = "prohibited_item"  # Правила §2 — запрещённые категории
+    NOT_APPAREL = "not_apparel"  # §3 — не одежда, обувь или аксессуар
+    MISLEADING = "misleading"  # §4.1 — описание не соответствует вещи
+    PHOTO_THIRD_PARTY = "photo_third_party"  # §4.2 — посторонний человек на фото
+    POINTS_FRAUD = "points_fraud"  # §4.4 — накрутка баллов
+    SPAM_OR_OFFPLATFORM = "spam_or_offplatform"  # §4.5 / §4.8 — реклама, продажа вне площадки
+    OTHER = "other"  # прочее — только с внятным текстом
+
+
+class TakedownIn(BaseModel):
+    """Оба поля обязательны, и это не перестраховка.
+
+    Без кода у решения нет провалидированного основания. Без текста хозяйка получает голую
+    категорию и не понимает, ЧТО именно не так с её вещью, — а это единственный канал, где мы
+    ей это объясняем.
+
+    Нижняя граница текста в 10 символов отсекает «нет», «нельзя» и случайный enter. Верхняя в
+    200 — не про утечку данных (её длиной не лечат), а про жанр: в двести символов не помещается
+    обвинительное заключение, зато помещается объяснение.
+    """
+
+    reason: TakedownReason
+    reason_text: str = Field(min_length=10, max_length=200)
+    # Вход в CRM общий (D-50), поэтому в базе все модераторы — один пользователь. Ярлык не
+    # аутентификация, а подпись под решением: без неё «кто это написал» неизвестно вообще.
+    moderator_label: str | None = Field(default=None, max_length=40)
+
+    @field_validator("reason_text", "moderator_label")
+    @classmethod
+    def _tidy(cls, v: str | None) -> str | None:
+        """Схлопываем пробелы и переводы строк. Причина уезжает в `Item.rejected_reason` и
+        рендерится в мобильном `<Text>` одним абзацем — многострочный ввод там всё равно
+        склеится, но в базе останется разнобой, по которому потом не сматчить одинаковые тексты.
+        """
+        if v is None:
+            return None
+        return " ".join(v.split())
+
+
+class LiveItemRow(BaseModel):
+    """Вещь, которую пользователи видят прямо сейчас, — строка списка в CRM.
+
+    `live_deals` / `favorites` не украшение: снятие вещи с живой сделкой оборвёт договорённость
+    живых людей и вернёт холд, и модератор обязан видеть эту цену ДО нажатия, а не узнать о ней
+    из жалобы."""
+
+    id: int
+    title: str
+    status: ItemStatus
+    photos: list[str]  # presigned URLs
+    price_points: int | None
+    category_name: str
+    owner_id: int
+    created_at: datetime
+    activated_at: datetime | None
+    live_deals: int
+    disputed: bool
+    giver_confirmed: bool  # хозяйка уже нажала «Я отдала» — CREDIT при снятии не будет (G-4)
+    favorites: int
+
+
+class TakedownResultOut(BaseModel):
+    id: int
+    status: ItemStatus
+    rejected_reason: str | None
+    cancelled_deals: int
+    released_points: int

@@ -25,7 +25,9 @@ from app.core.errors import AppError
 from app.models.category import Category
 from app.models.deal import Deal
 from app.models.enums import (
+    ITEM_OUT_OF_CIRCULATION,
     LIVE_DEAL_STATUSES,
+    LIVE_ITEM_STATUSES,
     DealCancelReason,
     DealSettledBy,
     DealStatus,
@@ -803,6 +805,24 @@ _MSG_T6 = "Вещь засчитана как полученная: переда
 _MSG_CANCEL_GIVER = "Вещь больше не отдают — сделка отменена. Баллы вернулись."
 _MSG_CANCEL_RECEIVER_AGREED = "Сделка отменена."
 _MSG_CANCEL_RECEIVER_CONFIRMED = "Получение отменено — сделка отменена."
+# D-103. Отдельный текст, а не переиспользованный _MSG_CANCEL_GIVER, и это НЕ косметика
+# (UX-гейт 2026-08-18). «Вещь больше не отдают» читается как решение хозяйки — при снятии
+# модератором это прямая ложь про человека, который ничего не решал: получательница списывает
+# срыв на ненадёжность хозяйки и в следующий раз обходит её стороной. Рейтинг мы амнистируем
+# в базе, но починить впечатление может только текст.
+#
+# Причину снятия сюда НЕ подставляем ни при каких условиях (legal-гейт 2026-08-18): свободный
+# текст модератора адресован хозяйке, а чат читают двое.
+_MSG_CANCEL_TAKEDOWN = (
+    "Сделка отменена — вещь сняли с публикации по решению модерации. "
+    "Баллы вернулись, рейтинг не пострадал."
+)
+
+# Код, который уезжает в `moderation_meta.reason_code` и по которому мобилка ветвит карточку.
+# Строкой, а не членом `RejectionReason`: у того enum'а есть парный словарь REASON_TEXT с
+# заранее написанным текстом, а здесь текст пишет человек — новый член только притворялся бы,
+# что у него есть готовая формулировка, и однажды сломал бы `REASON_TEXT[reason]` по KeyError.
+_TAKEDOWN_REASON_CODE = "moderator_takedown"
 
 
 @dataclass(frozen=True)
@@ -1049,6 +1069,208 @@ async def cascade_delete_item(
         return tuple(affected), favoriters
 
 
+@dataclass(frozen=True)
+class TakedownResult:
+    """Итог снятия вещи модератором — всё, что роутеру нужно разослать и показать."""
+
+    owner_id: int
+    receivers: tuple[int, ...]
+    favoriters: tuple[int, ...]
+    released_points: int
+    cancelled_deals: int
+    from_status: str
+
+
+async def moderator_takedown_item(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    item_id: int,
+    moderator_id: int,
+    reason_code: str,
+    reason_text: str,
+    moderator_label: str | None = None,
+) -> TakedownResult:
+    """D-103: модератор снимает вещь, УЖЕ ОПУБЛИКОВАННУЮ в ленте, с причиной, которую увидит
+    хозяйка. Терминал — REJECTED (а не WITHDRAWN): у REJECTED уже есть весь пользовательский
+    аппарат — поле причины на карточке, WS `item:moderated`, ретеншн-якорь; WITHDRAWN же
+    означает «хозяйка убрала сама» и не показывает причину вообще.
+
+    Каскад дословно повторяет `cascade_delete_item` и по той же причине: вещь, ушедшая из
+    оборота с живой сделкой, обязана вернуть холд получательнице В ТОЙ ЖЕ транзакции. Отличий
+    от снятия хозяйкой ровно три, и все три — про то, что инициатор здесь НЕ участник сделки:
+
+    * `cancel_reason = MODERATOR_TAKEDOWN` + `cancelled_by = None` — квоту честных отмен
+      takedown не расходует никому. Амнистию рейтинга даёт отдельная ветка в
+      `rating_service._rating_value`: общий предикат читает `cancelled_by IS NULL` как
+      молчание и оштрафовал бы ОБЕИХ за административное решение.
+    * свой текст в чат (`_MSG_CANCEL_TAKEDOWN`) — generic перекладывает вину на хозяйку.
+    * своё событие аналитики. `item_moderated:rejected` сюда не годится: воронка модерации
+      считает стадии как COUNT(DISTINCT item_id), а снятая вещь уже дала `:active` — она
+      попала бы разом в «прошло модерацию» и в «отклонено».
+
+    Ключ идемпотентности RELEASE — `:takedown`, отдельный от `:cascade` и `:timeout`.
+    Повторный вызов на уже снятой вещи — no-op: второй RELEASE по тому же ключу не пройдёт
+    дедуп, но и лишних отмен/сообщений в чат мы не пишем.
+    """
+    async with atomic(sm) as session:
+        item = await session.get(Item, item_id, with_for_update=True)
+        if item is None:
+            raise AppError("not_found", "Вещь не найдена.", 404)
+        if item.status == ItemStatus.HANDED_OVER:
+            # Та же логика, что в cascade_delete_item: activated_at остаётся, а статус перестаёт
+            # быть HANDED_OVER — успешная передача задним числом превратилась бы в провал
+            # 72ч-метрики. Разбор уже состоявшейся передачи — это спор (D-59), не снятие.
+            raise AppError("item_handed_over", "Вещь уже передана — снять её нельзя.", 409)
+        # СПИСОК РАЗРЕШЁННЫХ, а не запрещённых. С перечислением запретов сюда проскакивали
+        # PENDING (вещь ещё на автомодерации — её судьбу решает `_apply_verdict`, и takedown
+        # затёр бы вердикт на полпути), NEEDS_REVIEW (у него своя очередь с approve/reject) и
+        # CHARITY_PENDING (вещь уже обещана в благотворительность и из ленты вышла). Запрет
+        # легко забыть дописать при новом статусе, разрешение — нет.
+        if item.status not in LIVE_ITEM_STATUSES:
+            raise AppError("item_not_live", "Вещь не опубликована в ленте — снимать нечего.", 422)
+        live = list(
+            await session.scalars(
+                select(Deal)
+                .where(Deal.item_id == item_id, Deal.status.in_(_LIVE))
+                .with_for_update()
+            )
+        )
+        if any(d.status == DealStatus.DISPUTED for d in live):
+            raise AppError("item_locked", "По вещи идёт спор — сначала заверши его.", 423)
+
+        released = 0
+        affected: list[int] = []
+        for d in live:
+            if d.status in (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED) and item.price_points:
+                await apply_ledger_entry(
+                    session,
+                    user_id=d.receiver_id,
+                    tx_type=PointsTxType.RELEASE,
+                    amount=item.price_points,
+                    idempotency_key=f"release:deal:{d.id}:takedown",
+                    related_item_id=item_id,
+                    related_deal_id=d.id,
+                )
+                released += item.price_points
+            # Через ORM-объект, а не Core-UPDATE: иначе не сработает before_flush и не
+            # проставится cancelled_at — якорь ретеншна чатов.
+            d.status = DealStatus.CANCELLED
+            d.cancelled_by = None  # снял не участник сделки; см. докстринг выше
+            d.cancel_reason = DealCancelReason.MODERATOR_TAKEDOWN
+            d.rating_exempt = True
+            chat_service.add_system_message(session, d.id, _MSG_CANCEL_TAKEDOWN)
+            analytics.emit(
+                session,
+                "deal_cancelled",
+                item_id=item_id,
+                deal_id=d.id,
+                props={
+                    "by": "moderator_takedown",
+                    "reason": DealCancelReason.MODERATOR_TAKEDOWN.value,
+                    "exempt": True,
+                },
+            )
+            affected.append(d.receiver_id)
+
+        favoriters = tuple(
+            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == item_id))
+        )
+        await session.execute(delete(Favorite).where(Favorite.item_id == item_id))
+
+        from_status = item.status.value
+        item.status = ItemStatus.REJECTED
+        item.rejected_reason = reason_text
+        # Текст и код лежат РАЗДЕЛЬНО (legal-гейт): код — провалидированная категория для
+        # аналитики и разбора, текст — то, что человек прочитает. Склеенные в одну строку они
+        # перестают быть и тем, и другим.
+        item.moderation_meta = {
+            **(item.moderation_meta or {}),
+            "reason_code": _TAKEDOWN_REASON_CODE,
+            "manual_takedown": True,
+            "takedown_reason": reason_code,
+            "takedown_from_status": from_status,
+            "moderator_id": moderator_id,
+            # Вход в CRM — общий пароль (D-50), поэтому moderator_id у всех один. Ярлык не
+            # заменяет аутентификацию, но даёт хоть какую-то атрибуцию «кто именно написал».
+            "moderator_label": moderator_label,
+        }
+        analytics.emit(
+            session,
+            "item_taken_down",
+            item_id=item_id,
+            props={
+                # Свободный текст причины в аналитику НЕ пишем (legal-гейт): в него может
+                # попасть что угодно, включая ПД третьих лиц, а props живут отдельным сроком.
+                "reason_code": reason_code,
+                "from_status": from_status,
+                "cancelled_deals": len(live),
+                "released_points": released,
+            },
+        )
+        owner_id = item.owner_id
+        for receiver_id in affected:
+            await _recompute_ratings(session, owner_id, receiver_id)
+        await session.flush()
+        return TakedownResult(
+            owner_id=owner_id,
+            receivers=tuple(affected),
+            favoriters=favoriters,
+            released_points=released,
+            cancelled_deals=len(live),
+            from_status=from_status,
+        )
+
+
+async def moderator_restore_item(
+    sm: async_sessionmaker[AsyncSession], *, item_id: int, moderator_id: int
+) -> int:
+    """D-103: вернуть в ленту вещь, снятую по ошибке (или после удовлетворённого обжалования).
+
+    Дверь назад обязана существовать. Resubmit после takedown запрещён — иначе один тап
+    отправлял бы вещь на АВТО-модерацию, которая её уже одобряла, и решение живого человека
+    перезаписывалось бы машиной. Но запрет без обратного хода превращает ошибку модератора в
+    приговор, поэтому отмена решения живёт здесь.
+
+    Восстанавливаем ТОЛЬКО вещи со следом takedown в мете. Обычный реджект (авто- или ручной из
+    очереди) сюда не пускаем: у такой вещи может не быть ни `condition`, ни `price_points` —
+    в ленте она оказалась бы с ценой NULL, а это ломает и свайп, и холд.
+
+    Фото могли уже сгореть: `terminal_at` запускает ретеншн-часы, и на 7-й день `purge_item_photos`
+    чистит объекты в S3. Восстанавливать вещь без единого кадра нельзя — она уйдёт в ленту
+    пустой карточкой, поэтому это отдельная понятная ошибка, а не молчаливый успех.
+
+    Сделки НЕ воскрешаем: они закрыты, холды возвращены, чат получил своё сообщение. Вещь
+    возвращается свободной, и договариваться по ней надо заново.
+    """
+    async with atomic(sm) as session:
+        item = await session.get(Item, item_id, with_for_update=True)
+        if item is None:
+            raise AppError("not_found", "Вещь не найдена.", 404)
+        if not (item.moderation_meta or {}).get("manual_takedown"):
+            raise AppError("not_taken_down", "Эту вещь не снимал модератор.", 422)
+        if item.status != ItemStatus.REJECTED:
+            raise AppError("item_not_taken_down", "Вещь уже не в снятом состоянии.", 422)
+        if item.price_points is None:
+            raise AppError("item_unpriced", "У вещи нет цены — вернуть её в ленту нельзя.", 422)
+        if not item.photos:
+            raise AppError(
+                "photos_purged",
+                "Фото вещи уже удалены по сроку хранения — её придётся загрузить заново.",
+                409,
+            )
+        item.status = ItemStatus.ACTIVE
+        item.rejected_reason = None
+        meta = {**(item.moderation_meta or {})}
+        meta.pop("reason_code", None)  # иначе карточка снова ветвится как «снята»
+        meta["manual_takedown"] = False
+        meta["takedown_restored_by"] = moderator_id
+        item.moderation_meta = meta
+        analytics.emit(session, "item_takedown_restored", item_id=item_id)
+        owner_id = item.owner_id
+        await session.flush()
+        return owner_id
+
+
 async def _timeout_request(
     sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
 ) -> DealActionView | None:
@@ -1090,8 +1312,9 @@ async def _timeout_agreed(
         item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             return None
-        if item.status == ItemStatus.WITHDRAWN:
-            # Вещь снята — её сделки уже закрыты каскадом с ключом `:cascade`. Второй RELEASE
+        if item.status in ITEM_OUT_OF_CIRCULATION:
+            # Вещь выведена из оборота — её сделки уже закрыты тем, кто её выводил, ключом
+            # `:cascade` (снятие хозяйкой) или `:takedown` (D-103, модератор). Второй RELEASE
             # пошёл бы по ключу `:timeout`, дедуп бы не сработал, и баллы напечатались бы из
             # воздуха в append-only журнале, где это не откатывается.
             return None
@@ -1146,10 +1369,10 @@ async def _timeout_giver_confirmed(
         item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             return None
-        if item.status == ItemStatus.WITHDRAWN:
-            # Без этой защиты T6 через 72 часа записал бы CREDIT отдающей и поставил снятой вещи
-            # HANDED_OVER — то есть загнал бы её в ЧИСЛИТЕЛЬ 72ч-ликвидности. Точная инверсия
-            # того, ради чего вообще заводился WITHDRAWN.
+        if item.status in ITEM_OUT_OF_CIRCULATION:
+            # Без этой защиты T6 через 72 часа записал бы CREDIT отдающей и поставил выведенной
+            # вещи HANDED_OVER — то есть загнал бы её в ЧИСЛИТЕЛЬ 72ч-ликвидности. Точная
+            # инверсия того, ради чего заводились и WITHDRAWN, и takedown (D-103).
             return None
         await _settle_to_giver(
             session,
@@ -1232,7 +1455,7 @@ async def due_agreed_reminders(
                 .where(
                     Deal.status == DealStatus.AGREED,
                     Deal.disputed_at.is_(None),
-                    Item.status != ItemStatus.WITHDRAWN,
+                    Item.status.not_in(ITEM_OUT_OF_CIRCULATION),
                 )
             )
         ).all()
@@ -1276,8 +1499,8 @@ async def due_reminders(
                     Deal.disputed_at.is_(None),
                     # Раньше защитой служил сам JOIN — строки Item не существовало. Теперь она
                     # есть, и без фильтра получателю капали бы пуши «Подтверди получение "…"»
-                    # по вещи, которую хозяйка убрала.
-                    Item.status != ItemStatus.WITHDRAWN,
+                    # по вещи, которую хозяйка убрала или снял модератор (D-103).
+                    Item.status.not_in(ITEM_OUT_OF_CIRCULATION),
                 )
             )
         ).all()

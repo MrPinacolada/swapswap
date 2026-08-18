@@ -24,13 +24,22 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import CONDITION_RANK, ItemCondition, ItemStatus
+from app.models.deal import Deal
+from app.models.enums import (
+    CONDITION_RANK,
+    LIVE_DEAL_STATUSES,
+    LIVE_ITEM_STATUSES,
+    DealStatus,
+    ItemCondition,
+    ItemStatus,
+)
+from app.models.favorite import Favorite
 from app.models.item import Item
 from app.services import analytics
 from app.services.category_service import (
@@ -776,6 +785,14 @@ async def _apply_verdict(
             item.status = ItemStatus.REJECTED
             reason = REASON_TEXT.get(result.reason) if result.reason else None
             item.rejected_reason = reason or "Не прошла проверку."
+        elif meta.get("manual_takedown"):
+            # D-103: вещь снял модератор, хозяйка переснялась. В ленту она вернуться не может
+            # мимо человека: автомодерация её УЖЕ одобряла — она же висела в ленте, — поэтому
+            # её «одобряю» здесь ничего не значит и просто отменило бы ручное решение. Проверка
+            # стоит ВЫШЕ ветки уверенности намеренно: сколь угодно уверенный вердикт машины не
+            # должен перебивать человека.
+            meta.setdefault("fallback", "after_takedown")
+            item.status = ItemStatus.NEEDS_REVIEW
         elif result.needs_manual_review or result.condition is None:
             # D-44: human backstop ONLY for a provider safety flag (borderline-prohibited) or an
             # unreadable/unpriceable condition (UNUSABLE) — or a ladder-exhaustion _review_result
@@ -1016,6 +1033,122 @@ def _meta_float(meta: dict[str, Any], key: str) -> float | None:
     return float(value) if isinstance(value, (int, float)) else None
 
 
+# ───────────────────────── вещи, УЖЕ опубликованные в ленте (D-103) ─────────────────────────
+
+@dataclass(frozen=True)
+class LiveItemView:
+    """Строка списка «вещи в ленте». Кроме самой вещи несёт ЦЕНУ ПОСЛЕДСТВИЙ — сколько живых
+    сделок оборвётся и сколько баллов вернётся, — потому что решение о снятии принимается по
+    этим числам, а не по фото."""
+
+    id: int
+    title: str
+    status: ItemStatus
+    photos: list[str]
+    price_points: int | None
+    category_name: str
+    owner_id: int
+    created_at: datetime
+    activated_at: datetime | None
+    live_deals: int
+    disputed: bool
+    # D-103 / G-4 (PM-гейт): хозяйка УЖЕ нажала «Я отдала». Снять такую вещь можно, но CREDIT ей
+    # не запишется — то есть она могла отдать реальную вещь и не получить за неё ничего. Флаг
+    # существует ровно затем, чтобы модератор узнал об этом ДО нажатия, а не из жалобы после.
+    giver_confirmed: bool
+    favorites: int
+
+
+async def list_live_items(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    limit: int,
+    offset: int,
+    q: str | None = None,
+    taken_down: bool = False,
+) -> list[LiveItemView]:
+    """Вещи, которые прямо сейчас видны пользователям, новыми вперёд.
+
+    `taken_down` переворачивает выборку на УЖЕ СНЯТЫЕ. Это не удобство, а условие работы
+    обжалования: на разбор у человека 14 дней (Правила §5.4), а снятая вещь тем же вечером
+    уходит из списка живых — без этого режима вернуть её через день было бы физически нечем.
+
+    Поиск по номеру и по названию: партиями работает один человек, и он ищет либо «вот эту, из
+    жалобы» (номер), либо «что-то про пуховики» (текст). ILIKE достаточно — на альфе счёт вещей
+    идёт на сотни, а полнотекстовый индекс тут был бы преждевременным.
+
+    Счётчики сделок и избранного берём подзапросами, а не отдельными раундтрипами: список
+    открывается пачкой, и N+1 на каждую строку превратил бы страницу в секунды ожидания.
+    """
+    live_deals = (
+        select(func.count())
+        .select_from(Deal)
+        .where(Deal.item_id == Item.id, Deal.status.in_(LIVE_DEAL_STATUSES))
+        .scalar_subquery()
+    )
+    disputed = (
+        select(func.count())
+        .select_from(Deal)
+        .where(Deal.item_id == Item.id, Deal.status == DealStatus.DISPUTED)
+        .scalar_subquery()
+    )
+    giver_confirmed = (
+        select(func.count())
+        .select_from(Deal)
+        .where(Deal.item_id == Item.id, Deal.status == DealStatus.GIVER_CONFIRMED)
+        .scalar_subquery()
+    )
+    favorites = (
+        select(func.count())
+        .select_from(Favorite)
+        .where(Favorite.item_id == Item.id)
+        .scalar_subquery()
+    )
+    stmt = select(Item, Category.name, live_deals, disputed, giver_confirmed, favorites).join(
+        Category, Category.id == Item.category_id
+    )
+    if taken_down:
+        # Именно по МЕТКЕ, а не по одному статусу: REJECTED — это ещё и обычные отказы
+        # автомодерации, у которых может не быть ни цены, ни состояния. Восстанавливать их
+        # нельзя, и показывать в очереди обжалований тоже незачем.
+        stmt = stmt.where(
+            Item.status == ItemStatus.REJECTED,
+            Item.moderation_meta["manual_takedown"].astext == "true",
+        )
+    else:
+        stmt = stmt.where(Item.status.in_(LIVE_ITEM_STATUSES))
+    if q:
+        term = q.strip()
+        if term.isdigit():
+            stmt = stmt.where(Item.id == int(term))
+        elif term:
+            # `escape` обязателен: без него символы `%` и `_` из пользовательского ввода
+            # становятся шаблоном, и поиск по «100%_хлопок» молча вернул бы половину ленты.
+            pattern = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            stmt = stmt.where(Item.title.ilike(f"%{pattern}%", escape="\\"))
+    stmt = stmt.order_by(Item.id.desc()).offset(offset).limit(limit)
+    async with sm() as session:
+        rows = (await session.execute(stmt)).all()
+    return [
+        LiveItemView(
+            id=it.id,
+            title=it.title,
+            status=it.status,
+            photos=list(it.photos or []),
+            price_points=it.price_points,
+            category_name=cat_name,
+            owner_id=it.owner_id,
+            created_at=it.created_at,
+            activated_at=it.activated_at,
+            live_deals=int(deals or 0),
+            disputed=bool(disp),
+            giver_confirmed=bool(gconf),
+            favorites=int(favs or 0),
+        )
+        for it, cat_name, deals, disp, gconf, favs in rows
+    ]
+
+
 async def manual_approve(
     sm: async_sessionmaker[AsyncSession],
     *,
@@ -1046,6 +1179,9 @@ async def manual_approve(
             **(item.moderation_meta or {}),
             "manual_approve": True,
             "moderator_id": moderator_id,
+            # Метку снятия гасим: человек вещь посмотрел и вернул в ленту сам. Оставь мы её —
+            # каждая следующая пересдача этой вещи вечно падала бы в ручную очередь.
+            "manual_takedown": False,
         }
         # D-60: терминальный вердикт ручной очереди — вещь больше не «зависает» в review для
         # аналитики. Без actor-id в props (legal-gate): аудит модератора живёт в moderation_meta.
@@ -1076,7 +1212,13 @@ async def manual_reject(
             **(item.moderation_meta or {}),
             "manual_reject": True,
             "moderator_id": moderator_id,
-            "reason": reason.value,
+            # Ключ именно `reason_code`. Раньше здесь стояло `reason`, и это молча ломало
+            # ВЕСЬ разбор ручного реджекта на мобиле: и `_moderated_payload`, и `_to_read`
+            # читают `reason_code`, поэтому у вещи, отклонённой человеком, карточка теряла
+            # свою ветку (подсказки по съёмке, чипы «какую вещь отдаёшь», смена категории) и
+            # сваливалась в дефолтное «Исправить и отправить снова». Ошибка невидима с обеих
+            # сторон: в базе поле есть, на клиенте просто пусто.
+            "reason_code": reason.value,
         }
         # D-60: терминальный вердикт ручной очереди (см. manual_approve). reason_code не ПД.
         analytics.emit(
