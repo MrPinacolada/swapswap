@@ -15,6 +15,7 @@ import { FeedScreen } from '../screens/feed/FeedScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
 import { WardrobeScreen } from '../screens/wardrobe/WardrobeScreen';
+import { useDeals } from '../store/deals';
 import { useFavoritesSignal } from '../store/favorites';
 import { useProfile } from '../store/profile';
 import { color, dur, easeOut, font } from '../theme';
@@ -30,6 +31,10 @@ const Tab = createBottomTabNavigator<TabParamList>();
  * вместо неё статичная accent-точка (сигнал не теряется). */
 function FavoritesTabIcon({ color: c, focused }: { color: string; focused: boolean }) {
   const pulse = useFavoritesSignal((s) => s.hintPulse);
+  // D-110: ТОЧКА, а не число. Число здесь было бы вторым счётчиком рядом с пилюлей «Сделки N»
+  // (та про входящие заявки, это про сообщения) — два разных смысла цифрами в одном месте
+  // нечитаемы. Точка отвечает на «загляни», а сколько именно и куда — говорит строка сделки.
+  const hasUnread = useDeals((s) => Object.keys(s.unread).length > 0);
   const reduceMotion = useReducedMotion();
   const [scale] = useState(() => new Animated.Value(1));
   const beating = pulse && !focused;
@@ -69,6 +74,10 @@ function FavoritesTabIcon({ color: c, focused }: { color: string; focused: boole
         color={beating ? color.primaryDeep : c}
       />
       {beating && reduceMotion ? <View style={styles.pulseDot} /> : null}
+      {/* Непрочитанное. Не гасится фокусом таба (в отличие от D-89-пульса): сообщение остаётся
+          непрочитанным, пока человек не откроет сам чат, а не список. Геометрия — та же, что у
+          pulseDot; цвет accent, чтобы отличаться от «зовущего» primaryDeep онбординг-сигнала. */}
+      {hasUnread && !beating ? <View style={styles.unreadDot} /> : null}
     </Animated.View>
   );
 }
@@ -436,6 +445,17 @@ const styles = StyleSheet.create({
   givePlusH: { position: 'absolute', width: 20, height: 3, borderRadius: 1.5, backgroundColor: color.surface },
   givePlusV: { position: 'absolute', width: 3, height: 20, borderRadius: 1.5, backgroundColor: color.surface },
   // D-89 reduce-motion фолбэк: статичная точка вместо пульса (паттерн triggerDot из FeedScreen).
+  unreadDot: {
+    position: 'absolute',
+    top: -1,
+    right: -3,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: color.accent,
+    borderWidth: 1.5,
+    borderColor: color.surface, // окантовка полотном — точка читается поверх любой иконки
+  },
   pulseDot: {
     position: 'absolute',
     top: -1,

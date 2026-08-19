@@ -128,6 +128,11 @@ async def my_deals(
     rows = await deal_service.list_deals(
         session, user_id=user.id, active_only=status_filter != "all"
     )
+    # D-110: непрочитанное — ОДИН агрегат на весь список, не запрос на строку (список сделок
+    # перезапрашивается на каждом фокусе экрана).
+    unread = await deal_service.unread_by_deal(
+        session, user_id=user.id, deal_ids=[d.id for d, _, _, _ in rows]
+    )
     return [
         DealRead(
             id=deal.id,
@@ -154,6 +159,8 @@ async def my_deals(
                 deal.post_dispute_opened_at,
                 deal.post_dispute_resolved_at,
             ),
+            unread_count=unread.get(deal.id, (0, None))[0],
+            last_message_at=unread.get(deal.id, (0, None))[1],
         )
         for deal, title, photo, group_key in rows
     ]
@@ -448,6 +455,19 @@ async def _notify_ops_seed_side(
         else deal_id,
         payload={"deal_id": deal_id, "seed_name": seed.name},
     )
+
+
+@router.post("/{deal_id}/chat/read", status_code=204, response_class=Response)
+async def mark_chat_read(deal_id: int, user: CurrentUser, session: SessionDep) -> Response:
+    """D-110: «я прочитал этот чат» — сдвигает мой водяной знак до последнего сообщения.
+
+    Идемпотентно (Notes #10): повторный вызов не откатывает знак назад (`GREATEST` в сервисе), так
+    что счётчик не уходит в минус и не залипает. Без статус-гейта — читать чат можно в любом
+    статусе сделки, ровно как `GET /chat`; без rate-limit — стоимость O(1), это не отправка фото.
+    """
+    await deal_service.mark_chat_read(session, user_id=user.id, deal_id=deal_id)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.post("/{deal_id}/chat", response_model=ChatMessageRead, status_code=201)

@@ -16,13 +16,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from redis.asyncio import Redis
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
+from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.enums import (
     ITEM_OUT_OF_CIRCULATION,
@@ -674,6 +675,74 @@ async def list_deals(
         (deal, title, photos[0] if photos else None, group_key)
         for deal, title, photos, group_key in rows
     ]
+
+
+async def unread_by_deal(
+    session: AsyncSession, *, user_id: int, deal_ids: list[int]
+) -> dict[int, tuple[int, datetime | None]]:
+    """{deal_id: (сколько непрочитано мной, время последнего сообщения)} — ОДНИМ запросом.
+
+    Один агрегат на весь список, а не запрос на строку: список сделок — горячий экран, он
+    перезапрашивается на каждом фокусе. (Соседний `list_incoming_requests` построчный чек себе
+    позволяет и это оговаривает — там список заведомо короткий; здесь повторять его нельзя.)
+
+    Роль разруливается внутри SQL через CASE, а не питоновским циклом по строкам: иначе для
+    каждой сделки пришлось бы знать, кто я в ней, ДО запроса.
+
+    Не считаются (гейт BA):
+    · системные сообщения (`sender_id IS NULL`) — иначе счётчик загорается сам собой в момент
+      accept(), ещё до того как человек написал хоть слово, и это шум, а не сигнал; про эти
+      события и так есть отдельные WS-сигналы;
+    · свои собственные — защита от «вижу непрочитанное по своей же реплике» структурная, а не
+      через порядок операций.
+    """
+    if not deal_ids:
+        return {}
+    mine = case((Deal.giver_id == user_id, Deal.giver_read_up_to), else_=Deal.receiver_read_up_to)
+    stmt = (
+        select(
+            ChatMessage.deal_id,
+            func.count()
+            .filter(
+                ChatMessage.sender_id.is_not(None),
+                ChatMessage.sender_id != user_id,
+                ChatMessage.id > mine,
+            )
+            .label("unread"),
+            func.max(ChatMessage.created_at).label("last_at"),
+        )
+        .join(Deal, Deal.id == ChatMessage.deal_id)
+        .where(ChatMessage.deal_id.in_(deal_ids))
+        .group_by(ChatMessage.deal_id)
+    )
+    rows = (await session.execute(stmt)).all()
+    return {deal_id: (int(unread or 0), last_at) for deal_id, unread, last_at in rows}
+
+
+async def mark_chat_read(session: AsyncSession, *, user_id: int, deal_id: int) -> None:
+    """Сдвинуть мой водяной знак до последнего сообщения сделки. Идемпотентно (Notes #10).
+
+    `GREATEST` — вместо лока: повторный или гоняющийся вызов не может откатить знак назад, а
+    значит счётчик не уходит в минус и не залипает. Денежной мутации тут нет, конверт уровня
+    леджера не нужен.
+
+    Гонка «сообщение партнёра прилетело между чтением истории и этим вызовом» самозаживающая:
+    либо оно попадёт в MAX(id) (тогда станет прочитанным без реального прочтения — но экран чата
+    открыт, и WS отрисует его живьём, человек ничего не теряет), либо не попадёт (останется
+    непрочитанным). Оба исхода безопасны.
+    """
+    deal = await session.get(Deal, deal_id)
+    if deal is None or user_id not in (deal.giver_id, deal.receiver_id):
+        raise AppError("deal_not_found", "Сделка не найдена.", 404)
+    newest = (
+        select(func.coalesce(func.max(ChatMessage.id), 0))
+        .where(ChatMessage.deal_id == deal_id)
+        .scalar_subquery()
+    )
+    col = Deal.giver_read_up_to if user_id == deal.giver_id else Deal.receiver_read_up_to
+    await session.execute(
+        update(Deal).where(Deal.id == deal_id).values({col: func.greatest(col, newest)})
+    )
 
 
 @dataclass(frozen=True)

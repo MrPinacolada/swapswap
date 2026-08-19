@@ -75,6 +75,15 @@ export function DealRow({
         ) : (
           <View style={[styles.thumb, styles.thumbEmpty, terminal && styles.dim]} />
         )}
+        {/* D-110: непрочитанные ЧИСЛОМ — в отличие от точки на табе. Здесь число полезно: вернувшись
+            через пару дней, человек по нему решает, в какую переписку зайти первой. Привычный по
+            мессенджерам паттерн — счётчик у превью диалога. На завершённой сделке не рисуем: там
+            чат уже «квитанция», звать в него нечего. */}
+        {deal.unread_count > 0 && !terminal ? (
+          <View style={styles.unread}>
+            <Text style={styles.unreadText}>{deal.unread_count > 9 ? '9+' : deal.unread_count}</Text>
+          </View>
+        ) : null}
       </Pressable>
       {/* Остальная строка — как раньше: открывает чат / accept-card (или неактивна). */}
       <Pressable
@@ -162,6 +171,23 @@ const styles = StyleSheet.create({
   rest: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   thumb: { width: 52, height: 52, borderRadius: radius.sm, backgroundColor: color.surfaceSunk },
   thumbEmpty: { borderWidth: 1, borderColor: color.line },
+  // Садится на угол превью, наполовину снаружи — как счётчик на аватарке в мессенджерах. Окантовка
+  // полотном отделяет его и от фото, и от карточки строки.
+  unread: {
+    position: 'absolute',
+    top: -5,
+    right: -5,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.accent,
+    borderWidth: 2,
+    borderColor: color.surface,
+  },
+  unreadText: { fontFamily: font.semibold, fontSize: 11, color: color.ink },
   body: { flex: 1, gap: 5 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   // flexShrink (не flex) — короткое название хватается по тексту и не растягивает строку;

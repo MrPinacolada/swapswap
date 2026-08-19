@@ -40,7 +40,6 @@ import {
 } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
-import { useTryOnHint } from '../../store/tryonHint';
 import { color, font, radius, shadow, space } from '../../theme';
 import type {
   Look,
@@ -106,11 +105,6 @@ export function LookComposerScreen() {
     useRoute<RouteProp<RootStackParamList, 'LookComposer'>>().params;
   const insets = useSafeAreaInsets();
   const showToast = useToast((s) => s.show);
-  // §3.7: одноразовая подсказка про примерку. Показывается, когда пилюля «Примерить» ВПЕРВЫЕ
-  // появилась на экране (состав стал пригодным), и гаснет от любого действия по ней.
-  const hintSeen = useTryOnHint((h) => h.seen);
-  const hintHydrated = useTryOnHint((h) => h.hydrated);
-  const markHintSeen = useTryOnHint((h) => h.markSeen);
 
   const lookIdRef = useRef<number | null>(routeLookId ?? null);
   const createPromise = useRef<Promise<Look> | null>(null);
@@ -467,11 +461,6 @@ export function LookComposerScreen() {
     return s;
   }, [desired]);
 
-  // §3.7: подсказка гейтится ФАКТОМ появления пилюли, а не входом на экран — рассказывать про
-  // кнопку, которой ещё нет, бессмысленно. `hydrated` защищает от моргания у того, кто подсказку
-  // уже видел: флаг читается из хранилища асинхронно.
-  const showTryOnHint = hintHydrated && !hintSeen && previewSlots.length > 0;
-
   const tryOnRef = useRef<LookTryOnHandle>(null);
   const openTryOn = useCallback(async () => {
     track('client:tap', { target: 'look_tryon_open' });
@@ -788,27 +777,11 @@ export function LookComposerScreen() {
                   Примерка берёт до {TRYON_CHAIN_MAX} вещей — сними лишнее
                 </Text>
               </View>
-            ) : showTryOnHint ? (
-              // §3.7: знакомство с флагманом. Стоит в том же слоте, что и предупреждение о капе,
-              // и уступает ему: сломанный состав важнее знакомства. Тап по подсказке гасит её —
-              // выход есть и помимо самой кнопки, но взаимодействие она не блокирует
-              // (`saveWrap` — pointerEvents="box-none", подсказка не накрывает рулетки).
-              <Pressable
-                onPress={markHintSeen}
-                style={[styles.capHint, styles.tryHint]}
-                accessibilityRole="button"
-                accessibilityLabel="Понятно"
-              >
-                <Text style={styles.tryHintText}>Здесь можно примерить образ на себе</Text>
-              </Pressable>
             ) : null}
             <View style={styles.pillRow} pointerEvents="box-none">
               {previewSlots.length > 0 ? (
                 <Pressable
-                  onPress={() => {
-                    markHintSeen(); // подсказка сделала работу — второй раз не нужна
-                    void openTryOn();
-                  }}
+                  onPress={() => void openTryOn()}
                   disabled={saving}
                   style={({ pressed }) => [
                     styles.tryPill,
@@ -934,10 +907,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   capHintText: { fontFamily: font.medium, fontSize: 12, color: color.muted },
-  // Подсказка живёт в слоте capHint, но говорит другим тоном: предупреждение о капе — про
-  // поломку (тихий muted), знакомство с фичей — приглашение, поэтому светлая роза и ink-текст.
-  tryHint: { backgroundColor: color.accentTint, borderColor: color.accentTint },
-  tryHintText: { fontFamily: font.semibold, fontSize: 12, color: color.accentDeep },
   tryPill: {
     minHeight: 52,
     paddingHorizontal: 20,

@@ -260,6 +260,37 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               />
             </View>
 
+            {/* Это НЕ кнопка формы, а вход во вторую фичу — и обе забракованные попытки
+                провалились именно потому, что его верстали кнопкой (owner 2026-08-19: сначала
+                «каша», потом «ещё хуже»). Первая разрезала блок правки пополам, вторая встречала
+                человека чёрной плитой и зажимала форму двумя полноширинными кнопками с обоих
+                концов — при том что шторку открывают ПОСМОТРЕТЬ вещь.
+                Здесь строка-действие с шевроном, клон `looksRow` из WardrobeScreen: тот же
+                смысловой класс («видимый, но не доминирующий вход»), уже принятый владельцем.
+                Ведущей иконки нет сознательно — по тому же разбору, что и там: строка одна,
+                сканировать не с чем, а плашка с шевроном и так говорит «нажимается и ведёт».
+                Подпись не декоративная: кнопка называется «собрать», а не «примерить», потому что
+                цепочка примерки не берёт сумки, аксессуары и одинокую обувь — примерку обещает
+                именно она, поэтому уезжает и в accessibilityLabel. */}
+            <Pressable
+              onPress={onBuildLook}
+              disabled={busy}
+              style={({ pressed }) => [styles.buildRow, pressed ? styles.buildRowPressed : null]}
+              accessibilityRole="button"
+              accessibilityLabel="Собрать образ с этой вещью. Потом примеришь его на своём фото"
+            >
+              <View style={styles.buildInfo}>
+                <Text style={styles.buildTitle} numberOfLines={1}>
+                  Собрать образ с этой вещью
+                </Text>
+                <Text style={styles.buildSub}>Потом примеришь его на своём фото</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={color.muted} />
+            </Pressable>
+
+            {/* Граница «действие / правка», а не декор: ниже начинаются инструменты. */}
+            <View style={styles.divider} />
+
             {/* Название — обычный инпут, как на аплоаде (owner 2026-08-15: «в других местах это
                 просто инпут»); haiku не всегда попадает, правится тут. key={item.id}: инпут
                 неконтролируемый, без ремаунта показывал бы название прошлой вещи. */}
@@ -288,16 +319,11 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               </Text>
             ) : null}
 
-            {/* Первым делом — что с вещью МОЖНО СДЕЛАТЬ, и только потом инструменты правки.
-                Рядом с «Убрать из гардероба» внизу эта кнопка читалась бы как второстепенное
-                действие при деструктивном (UX-гейт 2026-08-19). */}
-            <View style={styles.buildBlock}>
-              <Button label="Собрать образ с этой вещью" onPress={onBuildLook} disabled={busy} />
-              <Text style={styles.buildNote}>
-                Соберёшь образ — сможешь примерить его на своём фото.
-              </Text>
-            </View>
-
+            {/* Лейбл был только у «Название» и «Шкаф» — переключатель стоял безымянным. Один
+                лейбл на обе ветки (тумблер и «не вышло»): поле вещи одно и то же. */}
+            {item.has_cutout || item.bg_status === 'FAILED' ? (
+              <Text style={styles.label}>Фон</Text>
+            ) : null}
             {item.has_cutout ? (
               <Segmented<WardrobeDisplayMode>
                 options={[
@@ -399,14 +425,25 @@ const styles = StyleSheet.create({
     borderColor: color.line,
   },
   catFieldText: { flex: 1, fontFamily: font.medium, fontSize: 16, color: color.ink },
-  // Блок «что можно сделать» отбит от инструментов правки: он не элемент формы, а призыв.
-  buildBlock: { gap: 8 },
-  buildNote: {
-    fontFamily: font.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: color.muted,
-    textAlign: 'center',
+  // Клон `looksRow` (WardrobeScreen): граница + заливка вместо тени — плитки этого экрана стоят
+  // на голой бумаге, и левитирующий объект здесь был бы единственным.
+  buildRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 56,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    backgroundColor: color.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: color.line,
   },
-  actions: { marginTop: 4 },
+  buildRowPressed: { backgroundColor: color.surfaceSunk },
+  buildInfo: { flex: 1 },
+  buildTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  buildSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 2 },
+  divider: { height: 1, backgroundColor: color.line },
+  // 16 вместо 4: удаление обязано сесть в свою зону, а не читаться продолжением списка полей.
+  actions: { marginTop: space.md },
 });

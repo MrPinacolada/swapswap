@@ -27,6 +27,19 @@ interface DealsState {
    * „Договорились“»). FavoritesScreen подписан → loadDeals(). */
   listRefreshAt: number;
   bumpList: () => void;
+  /** D-110: непрочитанные сообщения по сделкам, {dealId: сколько}. Живёт здесь, а не в экране,
+   * потому что точку на табе видно с ЛЮБОГО экрана, а `/deals` тянет только «Избранное».
+   * Схема ровно как у `pending`: WS бампает живьём, серверный список сверяет.
+   *
+   * Ноль как отсутствие ключа не хранится — иначе словарь растёт мусором на каждой сделке. */
+  unread: Record<number, number>;
+  /** Сверка с сервером (GET /deals) — заменяет карту целиком, роняя всё, чего сервер не считает
+   * непрочитанным. Иначе счётчик, погашенный со второго устройства, здесь бы завис. */
+  reconcileUnread: (rows: { id: number; unread_count: number }[]) => void;
+  /** Живое входящее по WS. Экран сделок в этот момент может быть не смонтирован. */
+  bumpUnread: (dealId: number) => void;
+  /** Чат открыт/прочитан — гасим локально, не дожидаясь следующего GET /deals. */
+  clearUnread: (dealId: number) => void;
 }
 
 let seq = 0;
@@ -53,6 +66,24 @@ export const useDeals = create<DealsState>((set) => ({
       return changed ? { pending } : s;
     }),
   dismiss: (dealId) => set((s) => ({ pending: s.pending.filter((p) => p.deal_id !== dealId) })),
+  unread: {},
+  reconcileUnread: (rows) =>
+    set((s) => {
+      const next: Record<number, number> = {};
+      for (const r of rows) if (r.unread_count > 0) next[r.id] = r.unread_count;
+      const same =
+        Object.keys(next).length === Object.keys(s.unread).length &&
+        Object.entries(next).every(([k, v]) => s.unread[Number(k)] === v);
+      return same ? s : { unread: next }; // стабильная ссылка — иначе таб перерисовывается на каждом рефетче
+    }),
+  bumpUnread: (dealId) =>
+    set((s) => ({ unread: { ...s.unread, [dealId]: (s.unread[dealId] ?? 0) + 1 } })),
+  clearUnread: (dealId) =>
+    set((s) => {
+      if (!(dealId in s.unread)) return s;
+      const { [dealId]: _gone, ...rest } = s.unread;
+      return { unread: rest };
+    }),
   favTab: 'saved',
   setFavTab: (t) => set({ favTab: t }),
   listRefreshAt: 0,

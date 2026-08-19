@@ -46,6 +46,14 @@ class DealRead(BaseModel):
     post_dispute_resolved_at: datetime | None = None
     post_dispute_outcome: PostDisputeOutcome | None = None
     post_dispute_available: bool = False
+    # D-110: непрочитанное в чате сделки. Как `item_title` — заполняется ТОЛЬКО списочным
+    # эндпоинтом, на ответах действий остаётся 0/None (там контекст у клиента уже есть).
+    #
+    # ⚠️ Строго self-only: это моё непрочитанное, а не «партнёр прочитал». В `CounterpartyProfile`
+    # эти поля не попадают никогда — «прочитано» как в мессенджерах превратило бы передачу вещи
+    # между малознакомыми людьми в социальный трекинг и создало бы споры, которых сейчас нет.
+    unread_count: int = 0
+    last_message_at: datetime | None = None
 
 
 class PostDisputeIn(BaseModel):

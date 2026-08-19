@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -28,6 +28,7 @@ import {
   disputeDeal,
   getDealPartner,
   giverConfirm,
+  markChatRead,
   postDispute,
   receiverConfirm,
 } from '../../api/deals';
@@ -57,6 +58,7 @@ import { haptics } from '../../lib/haptics';
 import { pickChatPhotos } from '../../lib/pickChatPhoto';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
+import { useDeals } from '../../store/deals';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
@@ -160,6 +162,22 @@ export function DealChatScreen() {
 
   // Initial chat page + counterparty profile (D-40) — fetched in parallel on mount so the header
   // can show who you're meeting. 404 (not a participant / status doesn't expose it) → no partner band.
+  // D-110: пока этот экран в фокусе — сделка считается читаемой прямо сейчас. Флаг гасит тост и
+  // счётчик по её сообщениям (useRealtime), а отметка прочтения уезжает на сервер.
+  //
+  // Скролла до конца не требуем: список инвертированный, новейшее сообщение и так первое видимое
+  // при открытии. «Прочитано = открыл» — то же поведение, что во всех мессенджерах, которыми
+  // аудитория пользуется; попытка быть умнее оставила бы счётчик гореть там, где человек ждёт,
+  // что он погаснет.
+  useFocusEffect(
+    useCallback(() => {
+      useChatBridge.getState().setActiveDeal(deal.id);
+      useDeals.getState().clearUnread(deal.id); // гасим сразу, не дожидаясь следующего GET /deals
+      void markChatRead(deal.id).catch(() => undefined); // best-effort: сбой не ломает чтение чата
+      return () => useChatBridge.getState().setActiveDeal(null);
+    }, [deal.id]),
+  );
+
   useEffect(() => {
     let alive = true;
     getChat(deal.id)

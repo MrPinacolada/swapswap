@@ -125,22 +125,28 @@ FROM ends e
 LEFT JOIN wardrobe_sessions w ON w.session_id = e.session_id
 """
 
-# Воронка примерки образа — линия «до» для D-107. Новых событий не заводим, все уже пишутся.
-# Группируем по СМЫСЛУ шага, а не по event_type: иначе `client:tap` схлопывает разные цели в одну
-# строку, и по отчёту не понять, куда именно жали.
+# Воронка примерки ОБРАЗА — линия «до» для D-107.
+#
+# ⚠️ Первая редакция путала две разные фичи и врала (поймано на первом же прогоне 2026-08-19:
+# «примерок» вышло больше, чем нажатий на кнопку). `tryon_started`/`tryon_spend` — это примерка
+# ОДНОЙ ВЕЩИ из ленты (`/tryon`, D-55), совершенно другой продукт. Примерка образа пишет
+# `look_tryon_started` (api/wardrobe.py). Теперь считаем их отдельно и не складываем.
 TRYON_SQL = """
 SELECT CASE
-         WHEN event_type = 'client:screen_view'                       THEN '1. открыл конструктор'
-         WHEN props->>'target' = 'look_build_from_item'               THEN '0. вход из вещи (D-107)'
-         WHEN props->>'target' = 'look_tryon_open'                    THEN '2. нажал «Примерить»'
-         WHEN event_type = 'tryon_started'                            THEN '3. примерка пошла'
-         WHEN event_type = 'tryon_spend'                              THEN '4. списание'
-         ELSE                                                              '!  упёрся в лимит'
+         WHEN event_type = 'client:screen_view'            THEN 'образ 1. открыл конструктор'
+         WHEN props->>'target' = 'look_build_from_item'    THEN 'образ 0. вход из вещи (D-107)'
+         WHEN props->>'target' = 'look_tryon_open'         THEN 'образ 2. нажал «Примерить»'
+         WHEN event_type = 'look_tryon_started'            THEN 'образ 3. примерка пошла'
+         WHEN event_type = 'look_tryon_no_credits'         THEN 'образ !  упёрся в лимит'
+         WHEN event_type = 'tryon_started'                 THEN 'вещь  — примерка (другая фича)'
+         WHEN event_type = 'tryon_spend'                   THEN 'вещь  — списание (другая фича)'
+         ELSE                                                   'вещь  ! лимит (другая фича)'
        END AS step,
        count(*) AS n
 FROM analytics_events
 WHERE created_at >= now() - make_interval(days => %(days)s)
-  AND (event_type IN ('look_tryon_no_credits', 'tryon_started', 'tryon_spend')
+  AND (event_type IN ('look_tryon_started', 'look_tryon_no_credits',
+                      'tryon_started', 'tryon_spend', 'tryon_no_credits')
        OR (event_type = 'client:tap'
            AND props->>'target' IN ('look_tryon_open', 'look_build_from_item'))
        OR (event_type = 'client:screen_view' AND props->>'screen' = 'LookComposer'))
@@ -238,7 +244,7 @@ async def main() -> int:
             "эффект гардеробу не приписывать"
         )
 
-    print(f"\n═══ ПРИМЕРКА ОБРАЗА, линия «до» D-107 (за {days} дн.) ═══")
+    print(f"\n═══ ПРИМЕРКА (за {days} дн.) — «образ» и «вещь» это РАЗНЫЕ фичи ═══")
     if not tryon:
         print("  событий нет")
     else:

@@ -74,3 +74,10 @@ export function getIncomingRequests(): Promise<IncomingRequest[]> {
 export function getDealPartner(dealId: number): Promise<CounterpartyProfile> {
   return api<CounterpartyProfile>(`/deals/${dealId}/partner`);
 }
+
+/** D-110: «я прочитал этот чат» — сдвигает мой водяной знак до последнего сообщения.
+ * Идемпотентна: повторный вызов не откатывает знак назад, поэтому её безопасно звать на каждое
+ * входящее сообщение, пока экран чата в фокусе. */
+export function markChatRead(dealId: number): Promise<void> {
+  return api<void>(`/deals/${dealId}/chat/read`, { method: 'POST' });
+}

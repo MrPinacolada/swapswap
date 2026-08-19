@@ -100,7 +100,12 @@ export function FavoritesScreen() {
   const loadDeals = useCallback(() => {
     // B-37: «all» keeps finished deals (COMPLETED/CANCELLED) in the list; they sink below a divider.
     getMyDeals('all')
-      .then(setDeals)
+      .then((rows) => {
+        setDeals(rows);
+        // D-110: сервер — источник правды по непрочитанному. Сверка нужна, потому что живой бамп
+        // по WS локальный: счётчик, погашенный со второго устройства, иначе завис бы здесь.
+        useDeals.getState().reconcileUnread(rows);
+      })
       .catch(() => setDeals([]));
   }, []);
 
