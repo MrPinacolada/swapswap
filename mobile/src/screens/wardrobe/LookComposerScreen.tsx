@@ -40,6 +40,7 @@ import {
 } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
+import { useTryOnHint } from '../../store/tryonHint';
 import { color, font, radius, shadow, space } from '../../theme';
 import type {
   Look,
@@ -101,9 +102,15 @@ const TRYON_CHAIN_MAX = 3;
 
 export function LookComposerScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { lookId: routeLookId } = useRoute<RouteProp<RootStackParamList, 'LookComposer'>>().params;
+  const { lookId: routeLookId, prefillItemId } =
+    useRoute<RouteProp<RootStackParamList, 'LookComposer'>>().params;
   const insets = useSafeAreaInsets();
   const showToast = useToast((s) => s.show);
+  // §3.7: одноразовая подсказка про примерку. Показывается, когда пилюля «Примерить» ВПЕРВЫЕ
+  // появилась на экране (состав стал пригодным), и гаснет от любого действия по ней.
+  const hintSeen = useTryOnHint((h) => h.seen);
+  const hintHydrated = useTryOnHint((h) => h.hydrated);
+  const markHintSeen = useTryOnHint((h) => h.markSeen);
 
   const lookIdRef = useRef<number | null>(routeLookId ?? null);
   const createPromise = useRef<Promise<Look> | null>(null);
@@ -153,8 +160,9 @@ export function LookComposerScreen() {
     let alive = true;
     const pLook = routeLookId != null ? getLook(routeLookId) : Promise.resolve(null);
     void Promise.all([getWardrobe(), getWardrobeCategories(), getDrawerOrder(), pLook])
-      .then(([w, cats, ord, l]) => {
+      .then(([page, cats, ord, l]) => {
         if (!alive) return;
+        const w = page.items;
         setWardrobe(w);
         setCustoms(cats);
         setDrawerOrder(ord.order);
@@ -188,6 +196,24 @@ export function LookComposerScreen() {
           setTitle(l.title ?? '');
           if (l.items.some((li) => ['DRESS', 'TOP', 'BOTTOM'].includes(li.slot)))
             stampShown.current = true;
+        } else if (prefillItemId != null) {
+          // §3.7: пришли из шторки вещи — кладём её в свой шкаф, чтобы конструктор открылся не
+          // пустым. Только в драфте: у существующего лука состав авторитетен с сервера.
+          //
+          // Драфт при этом НЕ создаётся: лук рождается лениво, при первом размещении (Ателье-
+          // редизайн). Префилл — это готовый выбор, а не сохранённый лук, поэтому «трупы» из
+          // просто открытого и брошенного конструктора не появляются.
+          const seed = w.find((it) => it.id === prefillItemId);
+          if (seed != null) {
+            const key = drawerKeyOf(seed);
+            if (chipDrawerKeys(w, cats).has(key)) setAccSel([seed]);
+            else {
+              setPicks(new Map([[key, seed]]));
+              setPickOrder([key]);
+            }
+          }
+          // seed == null — вещь удалили между открытием шторки и загрузкой: молча пустой драфт,
+          // это ровно то, что было бы без префилла. Ошибку здесь показывать не за что.
         }
       })
       .catch(() => {
@@ -196,7 +222,7 @@ export function LookComposerScreen() {
     return () => {
       alive = false;
     };
-  }, [routeLookId, loadAttempt]);
+  }, [routeLookId, prefillItemId, loadAttempt]);
 
   // D-96: секции экрана из шкафов. Порядок — UX-гейт п.3: 4 базовых рулетки фиксированно
   // анатомически (они же — каркас образа, пустые видимы с «+ Добавить»), полки с надеваемыми
@@ -440,6 +466,11 @@ export function LookComposerScreen() {
     if (s.length === 1 && s[0] === 'FOOTWEAR') return []; // обувь без одежды — нечего надевать
     return s;
   }, [desired]);
+
+  // §3.7: подсказка гейтится ФАКТОМ появления пилюли, а не входом на экран — рассказывать про
+  // кнопку, которой ещё нет, бессмысленно. `hydrated` защищает от моргания у того, кто подсказку
+  // уже видел: флаг читается из хранилища асинхронно.
+  const showTryOnHint = hintHydrated && !hintSeen && previewSlots.length > 0;
 
   const tryOnRef = useRef<LookTryOnHandle>(null);
   const openTryOn = useCallback(async () => {
@@ -757,11 +788,27 @@ export function LookComposerScreen() {
                   Примерка берёт до {TRYON_CHAIN_MAX} вещей — сними лишнее
                 </Text>
               </View>
+            ) : showTryOnHint ? (
+              // §3.7: знакомство с флагманом. Стоит в том же слоте, что и предупреждение о капе,
+              // и уступает ему: сломанный состав важнее знакомства. Тап по подсказке гасит её —
+              // выход есть и помимо самой кнопки, но взаимодействие она не блокирует
+              // (`saveWrap` — pointerEvents="box-none", подсказка не накрывает рулетки).
+              <Pressable
+                onPress={markHintSeen}
+                style={[styles.capHint, styles.tryHint]}
+                accessibilityRole="button"
+                accessibilityLabel="Понятно"
+              >
+                <Text style={styles.tryHintText}>Здесь можно примерить образ на себе</Text>
+              </Pressable>
             ) : null}
             <View style={styles.pillRow} pointerEvents="box-none">
               {previewSlots.length > 0 ? (
                 <Pressable
-                  onPress={() => void openTryOn()}
+                  onPress={() => {
+                    markHintSeen(); // подсказка сделала работу — второй раз не нужна
+                    void openTryOn();
+                  }}
                   disabled={saving}
                   style={({ pressed }) => [
                     styles.tryPill,
@@ -887,6 +934,10 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   capHintText: { fontFamily: font.medium, fontSize: 12, color: color.muted },
+  // Подсказка живёт в слоте capHint, но говорит другим тоном: предупреждение о капе — про
+  // поломку (тихий muted), знакомство с фичей — приглашение, поэтому светлая роза и ink-текст.
+  tryHint: { backgroundColor: color.accentTint, borderColor: color.accentTint },
+  tryHintText: { fontFamily: font.semibold, fontSize: 12, color: color.accentDeep },
   tryPill: {
     minHeight: 52,
     paddingHorizontal: 20,

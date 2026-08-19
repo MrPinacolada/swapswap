@@ -401,7 +401,13 @@ class Settings(BaseSettings):
 
     # ---- Wardrobe (D-66): personal closet + look combining. Feature-flagged staged rollout. ----
     wardrobe_enabled: bool = False  # master flag (like Kids D-58), off until rollout
-    wardrobe_max_own_items: int = 50  # own photographed garments per user
+    wardrobe_max_own_items: int = 50  # own photographed garments per user (D-66)
+    # Потолок ВСЕГО шкафа. До §4.7 капа на импорт из ленты не было вовсе: `add_feed_item` не
+    # принимал лимита, и 50 из D-66 держали только свои фото — то есть размер ответа
+    # `GET /wardrobe/items` (и число пресайнов в нём) ничем не ограничивался. Это не продуктовый
+    # лимит, а предохранитель полезной нагрузки: он выше суммы своих фото и обычного избранного,
+    # упереться в него на альфе нельзя.
+    wardrobe_max_items: int = 200
     wardrobe_max_custom_categories: int = 8  # D-94: своих «полок» на юзера
     wardrobe_max_looks: int = 20
     wardrobe_max_accessories_per_look: int = 6

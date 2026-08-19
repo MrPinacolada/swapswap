@@ -11,6 +11,31 @@ export interface WardrobeCustomCategory {
   name: string;
 }
 
+/** §4.7: ответ `GET /wardrobe/items`. Энвелоп, а не голый массив — счётчики обязаны приезжать с
+ * сервера в момент включения пагинации (клиентское сведение из полного массива тогда молча
+ * посчитает страницу вместо шкафа). `next_cursor` пока всегда null: место занято, чтобы включение
+ * курсора осталось аддитивным и не потребовало третьей правки контракта на наполненных шкафах.
+ *
+ * `counts.by_group` — СЫРОЙ `group_key`, не бакет: коллапс десяти групп в пятёрку живёт в
+ * `lib/wardrobe.collapseToBucket`, и вторая его копия на сервере разъехалась бы с первой. Ключ ""
+ * (вещь без группы) сводится в OTHER через `bucketOf` — это он делает `?? 'OTHER'`, тогда как сам
+ * `collapseToBucket` на неизвестной строке возвращает null. Подключать эти счётчики к ящикам —
+ * только через `bucketOf`, иначе безгруппные вещи тихо выпадут из бирок. */
+export interface WardrobePage {
+  items: WardrobeItem[];
+  total: number;
+  /** Против чего считается кап на СВОИ фото (D-66, 50). Общий потолок шкафа — `limits.max_items`. */
+  own_total: number;
+  counts: {
+    /** Вещь на полке в группе НЕ считается (D-94) — Σ by_group + Σ by_category == total. */
+    by_group: Record<string, number>;
+    by_category: Record<string, number>;
+  };
+  /** Отсутствуют, если ответ собран из голого массива старого бэка (окно выката D-106). */
+  limits?: { max_items: number; max_custom_categories: number };
+  next_cursor: string | null;
+}
+
 export interface WardrobeItem {
   id: number;
   source_type: WardrobeSourceType;

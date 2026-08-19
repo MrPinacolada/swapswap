@@ -8,7 +8,7 @@ import contextlib
 import uuid
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from sqlalchemy import func, update
 from sqlalchemy.engine import CursorResult
 
@@ -47,8 +47,11 @@ from app.schemas.wardrobe import (
     SetGroupIn,
     SetLookItemIn,
     SetTitleIn,
+    WardrobeCounts,
     WardrobeCustomCategoryRead,
     WardrobeItemRead,
+    WardrobeItemsPage,
+    WardrobeLimits,
 )
 from app.services import (
     analytics,
@@ -154,6 +157,7 @@ async def add_feed_item(
         storage,
         user_id=user.id,
         item_id=body.item_id,
+        max_items=_settings.wardrobe_max_items,
         max_dim=_settings.image_max_dimension,
     )
     await session.commit()
@@ -165,13 +169,48 @@ async def add_feed_item(
     return _to_read(wi, storage, given_ids)
 
 
-@router.get("/items", response_model=list[WardrobeItemRead])
+@router.get("/items", response_model=None)
 async def list_items(
-    user: CurrentUser, session: SessionDep, storage: StorageDep
-) -> list[WardrobeItemRead]:
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    envelope: Annotated[str | None, Query()] = None,
+) -> WardrobeItemsPage | list[WardrobeItemRead]:
+    """§4.7 (D-106): энвелоп вместо голого массива — но ТОЛЬКО тому, кто его попросил.
+
+    Счётчики приезжают с сервера, потому что при включении пагинации клиентское сведение из
+    полного массива молча начнёт считать страницу вместо шкафа. Живая сетка при этом продолжает
+    считать бирки локально — ей нужны ещё не долетевшие до сервера вещи партии (см. `counts` в
+    WardrobeScreen); серверные агрегаты — источник правды для всего, что не про партию.
+
+    ФЛАГ `envelope` — ЭТО РЕМЕНЬ БЕЗОПАСНОСТИ НА ОКНО ВЫКАТА, а не настройка. Гардероб включён на
+    проде, и OTA доезжает не мгновенно (второй холодный старт, а тот, кто не открывал приложение
+    неделю, не получит её вообще). Смени форму ответа безусловно — и у всех, кто ещё на старом
+    JS, экран падает в момент деплоя бэка. Поэтому старый клиент (без флага) продолжает получать
+    ровно тот голый массив, который он умеет читать.
+
+    Убрать вместе с флагом и с ветвью в `mobile/src/api/wardrobe.ts`, когда сборок без него не
+    останется. Оба конца помечены D-106, чтобы их нашли одним грепом.
+    """
     items = await wardrobe_service.list_items(session, user_id=user.id)
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return [_to_read(wi, storage, given_ids) for wi in items]
+    rows = [_to_read(wi, storage, given_ids) for wi in items]
+    # Разбор нарочно мягкий: всё непонятное — «не просили». Объявленный `bool` отвечал 422 на
+    # `?envelope=` и `?envelope` без значения, то есть ремень безопасности сам ронял экран на
+    # пустом флаге (ревью 2026-08-19). Ручка обязана деградировать в старую форму, а не падать.
+    if (envelope or "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return rows
+    by_group, by_category, total, own_total = wardrobe_service.counts_of(items)
+    return WardrobeItemsPage(
+        items=rows,
+        total=total,
+        own_total=own_total,
+        counts=WardrobeCounts(by_group=by_group, by_category=by_category),
+        limits=WardrobeLimits(
+            max_items=_settings.wardrobe_max_items,
+            max_custom_categories=_settings.wardrobe_max_custom_categories,
+        ),
+    )
 
 
 @router.patch("/items/{wardrobe_item_id}/display-mode", response_model=WardrobeItemRead)

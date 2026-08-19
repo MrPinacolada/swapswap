@@ -6,6 +6,8 @@ import {
   BottomSheetTextInput,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,6 +28,9 @@ import {
   collapseToBucket,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
+import { haptics } from '../../lib/haptics';
+import { track } from '../../lib/telemetry';
+import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { WardrobeCustomCategory, WardrobeDisplayMode, WardrobeItem } from '../../types/wardrobe';
@@ -54,6 +59,7 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
   ref,
 ) {
   const insets = useSafeAreaInsets();
+  const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const sheet = useRef<BottomSheetModal>(null);
   const showToast = useToast((s) => s.show);
   const [item, setItem] = useState<WardrobeItem | null>(null);
@@ -158,6 +164,22 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
     },
     [onPickCustom, onCategoryCreated],
   );
+
+  /** §3.7: вторая точка входа в образ. До неё единственный путь в конструктор шёл через
+   * «Образы» → «+ Собрать образ» → пустой драфт, то есть требовал заранее знать, что фича есть.
+   *
+   * Текст ПРО ОБРАЗ, а не про примерку, и это не осторожность: цепочка примерки не берёт сумки,
+   * аксессуары и одинокую обувь (CHAIN_ORDER в LookComposerScreen), поэтому кнопка «Примерить»
+   * на такой вещи привела бы в конструктор, где примерить нечем. «Собрать образ» честна для
+   * любой вещи; примерку обещает подпись под кнопкой, а не сама кнопка.
+   */
+  const onBuildLook = useCallback(() => {
+    if (item == null) return;
+    track('client:tap', { target: 'look_build_from_item' });
+    haptics.commit(); // решение, которое приземляется, а не детент — грамматика lib/haptics
+    sheet.current?.dismiss();
+    nav.navigate('LookComposer', { prefillItemId: item.id });
+  }, [item, nav]);
 
   const onSaveTitle = useCallback(() => {
     if (!item) return;
@@ -266,6 +288,16 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               </Text>
             ) : null}
 
+            {/* Первым делом — что с вещью МОЖНО СДЕЛАТЬ, и только потом инструменты правки.
+                Рядом с «Убрать из гардероба» внизу эта кнопка читалась бы как второстепенное
+                действие при деструктивном (UX-гейт 2026-08-19). */}
+            <View style={styles.buildBlock}>
+              <Button label="Собрать образ с этой вещью" onPress={onBuildLook} disabled={busy} />
+              <Text style={styles.buildNote}>
+                Соберёшь образ — сможешь примерить его на своём фото.
+              </Text>
+            </View>
+
             {item.has_cutout ? (
               <Segmented<WardrobeDisplayMode>
                 options={[
@@ -367,5 +399,14 @@ const styles = StyleSheet.create({
     borderColor: color.line,
   },
   catFieldText: { flex: 1, fontFamily: font.medium, fontSize: 16, color: color.ink },
+  // Блок «что можно сделать» отбит от инструментов правки: он не элемент формы, а призыв.
+  buildBlock: { gap: 8 },
+  buildNote: {
+    fontFamily: font.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: color.muted,
+    textAlign: 'center',
+  },
   actions: { marginTop: 4 },
 });

@@ -261,6 +261,43 @@ async def _own_count(session: AsyncSession, user_id: int) -> int:
     return total or 0
 
 
+async def _total_count(session: AsyncSession, user_id: int) -> int:
+    total = await session.scalar(
+        select(func.count()).select_from(WardrobeItem).where(WardrobeItem.user_id == user_id)
+    )
+    return total or 0
+
+
+def counts_of(rows: list[WardrobeItem]) -> tuple[dict[str, int], dict[int, int], int, int]:
+    """Агрегаты (by_group, by_category, total, own_total) ИЗ УЖЕ ЗАГРУЖЕННЫХ строк.
+
+    Считаются на питоне, а не отдельным GROUP BY, сознательно (ревью 2026-08-19). Второй стейтмент
+    в READ COMMITTED берёт свой снапшот: коммит батча между выборкой списка и агрегатом давал
+    `total`, не равный `len(items)` В ОДНОМ И ТОМ ЖЕ ответе — а батч и поллинг списка идут
+    одновременно, это штатный флоу. Плюс лишний round-trip на каждый четырёхсекундный поллинг.
+
+    ⚠️ Верно ровно пока список отдаётся ЦЕЛИКОМ. В момент включения пагинации счётчики обязаны
+    стать SQL-агрегатом по всему шкафу — иначе они молча начнут считать страницу.
+
+    Разбивка по СЫРОМУ `group_key`: коллапс десяти групп в пятёрку живёт в клиентском
+    `lib/wardrobe.ts`, и вторая его копия здесь разъехалась бы с первой. Вещь попадает ровно в одну
+    корзину: полка приоритетнее группы (D-94). Ключ "" — вещь без группы (клиентский `bucketOf`
+    сводит такую в OTHER).
+    """
+    by_group: dict[str, int] = {}
+    by_category: dict[int, int] = {}
+    own_total = 0
+    for wi in rows:
+        if wi.source_type == WardrobeSourceType.OWN:
+            own_total += 1
+        if wi.custom_category_id is not None:
+            by_category[wi.custom_category_id] = by_category.get(wi.custom_category_id, 0) + 1
+        else:
+            key = wi.group_key or ""
+            by_group[key] = by_group.get(key, 0) + 1
+    return by_group, by_category, len(rows), own_total
+
+
 async def add_own_item(
     session: AsyncSession,
     storage: StorageProvider,
@@ -304,6 +341,7 @@ async def add_feed_item(
     *,
     user_id: int,
     item_id: int,
+    max_items: int,
     max_dim: int,
 ) -> tuple[WardrobeItem, bool]:
     """Idempotent (partial unique on user+item for FEED_ITEM): returns (item, created) so the caller
@@ -318,6 +356,26 @@ async def add_feed_item(
     )
     if existing is not None:
         return existing, False
+
+    # Кап ПОСЛЕ идемпотентной ветки: повтор той же вещи на полном шкафу обязан остаться успешным,
+    # иначе ретрай клиента превращается в ошибку на ровном месте. И ДО заливки фото (порядок как в
+    # add_own_item), чтобы отказ не оставлял сироту в S3.
+    #
+    # Кап висит ТОЛЬКО на импорте и НИКОГДА не блокирует свои фото (ревью 2026-08-19). Общий
+    # потолок на обоих путях означал бы, что человек, набравший импортом 200 чужих вещей, не может
+    # сфотографировать НИ ОДНОЙ своей при нуле своих из пятидесяти. Гардероб — про свои вещи,
+    # закрывать их чужим избранным нельзя. Отсюда потолок шкафа = max_items + max_own_items.
+    #
+    # Лок — как в create_custom_category: без него двойной тап или ретрай на таймауте пробивает
+    # count-check-then-insert гонкой (прецедент и объяснение там же).
+    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+    have = await _total_count(session, user_id)
+    if have >= max_items:
+        # Число НАСТОЯЩЕЕ, а не потолок: легаси-шкаф, набранный до появления капа, может быть
+        # больше потолка, и «уже 200» при фактических 340 не даёт понять, сколько удалять.
+        raise AppError(
+            "wardrobe_full", f"В гардеробе уже {have} вещей — больше не поместится.", 422
+        )
 
     item = await session.get(Item, item_id)
     if item is None or not item.photos:

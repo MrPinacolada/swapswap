@@ -594,3 +594,131 @@ async def test_drawer_colors_isolated_per_user(
     b = await _user(sm, "+79995550054")
     await api.put("/wardrobe/drawer-colors", headers=_auth(a), json={"colors": {"TOPS": "sage"}})
     assert (await api.get("/wardrobe/drawer-colors", headers=_auth(b))).json()["colors"] == {}
+
+
+async def test_items_envelope_counts_d106(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """§4.7: список отдаёт энвелоп с СЕРВЕРНЫМИ счётчиками.
+
+    Проверяем главный инвариант разбивки (D-94): вещь считается ровно один раз — на своей полке,
+    если она есть, иначе в группе. Значит Σ by_group + Σ by_category == total, а Σ by_group сам
+    по себе меньше total. Именно это ломается молча, когда счётчики считает клиент по странице.
+    """
+    uid = await _user(sm, "+79995550060")
+    tops = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("a.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+    await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("b.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "BOTTOMS"},
+    )
+    assert tops.status_code == 201
+    cr = await api.post("/wardrobe/categories", headers=_auth(uid), json={"name": "Спорт"})
+    cid = cr.json()["id"]
+    # Третья вещь уезжает на полку — из группы она обязана ИСЧЕЗНУТЬ, а не задвоиться.
+    shelved = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("c.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS", "custom_category_id": str(cid)},
+    )
+    assert shelved.status_code == 201
+
+    body = (await api.get("/wardrobe/items?envelope=1", headers=_auth(uid))).json()
+    assert body["total"] == 3
+    assert body["own_total"] == 3
+    assert body["counts"]["by_group"] == {"TOPS": 1, "BOTTOMS": 1}
+    assert body["counts"]["by_category"] == {str(cid): 1}
+    grouped = sum(body["counts"]["by_group"].values())
+    shelf = sum(body["counts"]["by_category"].values())
+    assert grouped + shelf == body["total"]
+    # Место под пагинацию занято и пусто — включение курсора останется аддитивным.
+    assert body["next_cursor"] is None
+    assert body["limits"]["max_items"] == get_settings().wardrobe_max_items
+
+
+async def test_items_envelope_ungrouped_uses_empty_key(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Вещь без группы едет под ключом "" — клиент сводит его в OTHER тем же collapseToBucket,
+    что и null. Без этого ключа безгруппная вещь выпала бы из разбивки, и сумма перестала бы
+    сходиться с total."""
+    uid = await _user(sm, "+79995550061")
+    r = await api.post(
+        "/wardrobe/items", headers=_auth(uid), files={"photo": ("a.jpg", _jpeg(), "image/jpeg")}
+    )
+    assert r.status_code == 201 and r.json()["group_key"] is None
+    body = (await api.get("/wardrobe/items?envelope=1", headers=_auth(uid))).json()
+    assert body["counts"]["by_group"] == {"": 1}
+    assert body["total"] == 1
+
+
+async def test_feed_import_respects_total_cap_d106(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_wardrobe: None,
+) -> None:
+    """До D-106 импорт из ленты не имел капа вообще: 50 из D-66 держали только СВОИ фото, а размер
+    ответа списка (и число пресайнов в нём) не был ограничен ничем.
+
+    Кап висит ТОЛЬКО на импорте: свои фото он не блокирует никогда (ревью 2026-08-19 — иначе
+    человек, набравший импортом полный шкаф, не смог бы сфотографировать ни одной своей вещи).
+    Идемпотентный повтор на полном шкафу тоже обязан остаться успешным, иначе ретрай клиента
+    превращается в ошибку на ровном месте.
+    """
+    monkeypatch.setattr(get_settings(), "wardrobe_max_items", 1)
+    uid = await _user(sm, "+79995550062")
+    owner = await _user(sm, "+79995550063")
+    cat = await _category(sm)
+    first = await _feed_item(sm, mem_storage, owner, cat)
+    second = await _feed_item(sm, mem_storage, owner, cat)
+
+    r1 = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": first})
+    assert r1.status_code == 201
+    r2 = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": second})
+    assert r2.status_code == 422 and r2.json()["error"] == "wardrobe_full"
+    # Повтор уже добавленной вещи на полном шкафу — успех, а не 422 (идемпотентность выше капа).
+    again = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": first})
+    assert again.status_code == 201 and again.json()["id"] == r1.json()["id"]
+    # А вот СВОЁ фото проходит: кап импорта не имеет права закрыть человеку его собственный шкаф.
+    own = await api.post(
+        "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+    )
+    assert own.status_code == 201
+
+
+async def test_items_bare_array_without_envelope_flag_d106(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Ремень безопасности окна выката: клиент, который НЕ просил энвелоп, получает ровно тот
+    голый массив, что и до D-106.
+
+    Без этого деплой бэка ронял бы экран у всех, кто ещё не получил OTA — а её не получает тот,
+    кто просто не открывал приложение. Тест умрёт вместе с флагом, когда таких сборок не останется.
+    """
+    uid = await _user(sm, "+79995550064")
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("a.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+    assert r.status_code == 201
+
+    bare = await api.get("/wardrobe/items", headers=_auth(uid))
+    assert bare.status_code == 200
+    assert isinstance(bare.json(), list)
+    assert [i["id"] for i in bare.json()] == [r.json()["id"]]
+
+    wrapped = await api.get("/wardrobe/items?envelope=1", headers=_auth(uid))
+    assert isinstance(wrapped.json(), dict)
+    # Обе формы несут ОДИН И ТОТ ЖЕ список — иначе окно выката давало бы два разных гардероба.
+    assert wrapped.json()["items"] == bare.json()

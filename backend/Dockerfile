@@ -17,6 +17,10 @@ COPY --from=deps /app/.venv /app/.venv
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
+# ВРЕМЕННО (2026-08-19): разовый замер гардероба, шаг 4 плана. Прод-БД наружу не смотрит, снять
+# числа можно только изнутри контейнера. Удалить эту строку вместе с backend/scripts/ сразу после
+# прогона — образу постоянно возить одноразовый скрипт незачем.
+COPY scripts ./scripts
 COPY docker/start-api.sh ./start-api.sh
 USER app
 EXPOSE 8000

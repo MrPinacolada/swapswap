@@ -238,6 +238,11 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     const stubs = photos.map((p, i) => ({ key: `stub-${Date.now()}-${i}`, uri: p.uri }));
     onBatchStart(stubs);
     let ok = 0;
+    // Причина остановки партии, если сервер сказал «шкаф полон». Дальше идти бессмысленно и вредно:
+    // каждая следующая итерация — это ещё один платный vision-вызов из квоты ради вещи, которую
+    // сервер всё равно не примет (ревью 2026-08-19). Раньше цикл молча доедал все двадцать кадров
+    // и показывал «Добавлено 0 из 20 — остальные не получилось», не назвав причину.
+    let stopReason: string | null = null;
     for (let i = 0; i < photos.length; i++) {
       const p = photos[i];
       const stub = stubs[i];
@@ -257,17 +262,26 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         });
         onBatchProgress(stub.key, created);
         ok += 1;
-      } catch {
+      } catch (e) {
         onBatchFail(stub.key); // одна сорвавшаяся вещь не роняет партию — итог скажет тост
+        if (e instanceof ApiClientError && e.code === 'wardrobe_full') {
+          stopReason = e.message; // текст сервера честнее нашего: он знает фактическое число
+          for (const rest of stubs.slice(i + 1)) onBatchFail(rest.key);
+          break;
+        }
       }
     }
     onBatchEnd();
     setBusy(false);
     reset();
     showToast(
-      ok === photos.length
-        ? `Добавлено вещей: ${ok}`
-        : `Добавлено ${ok} из ${photos.length} — остальные не получилось`,
+      stopReason != null
+        ? ok > 0
+          ? `Добавлено ${ok} — дальше не поместилось. ${stopReason}`
+          : stopReason
+        : ok === photos.length
+          ? `Добавлено вещей: ${ok}`
+          : `Добавлено ${ok} из ${photos.length} — остальные не получилось`,
     );
   }, [batch, busy, dismiss, onBatchStart, onBatchProgress, onBatchFail, onBatchEnd, reset, showToast]);
 

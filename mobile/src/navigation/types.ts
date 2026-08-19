@@ -36,7 +36,10 @@ export type RootStackParamList = {
   Looks: undefined;
   // D-66 слайс-2: конструктор образа (рулетки-«пейлайны» + flat-lay-сцена). lookId отсутствует =
   // draft-режим: лук создаётся на сервере лениво, при первом размещении/имени (Ателье-редизайн).
-  LookComposer: { lookId?: number };
+  // prefillItemId (D-107, §3.7): вход «Собрать образ с этой вещью» из шторки вещи — драфт
+  // открывается с этой вещью, уже положенной в её шкаф. Взаимоисключающ с lookId по смыслу:
+  // у существующего лука состав приходит с сервера, досеивать его нечем.
+  LookComposer: { lookId?: number; prefillItemId?: number };
   // D-49: an admin-published offline-swap announcement (opened from the overlay / Feed banner).
   EventDetail: { eventId: number };
 };

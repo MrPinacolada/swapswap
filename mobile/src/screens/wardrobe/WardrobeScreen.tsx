@@ -158,9 +158,12 @@ export function WardrobeScreen() {
     const withPrefs = opts?.withPrefs ?? true;
     const seq = ++loadSeq.current;
     getWardrobe()
-      .then((rows) => {
+      .then((page) => {
         if (seq !== loadSeq.current) return; // после запроса была мутация — ответ устарел
-        setItems(rows.filter((r) => !deletedIds.current.has(r.id)));
+        // Бирки продолжает считать экран, а не `page.counts`: сервер не знает про вещи партии,
+        // которые ещё летят (герой-цифра обязана прыгнуть в момент тапа — owner 2026-08-15).
+        // Серверные агрегаты станут источником правды вместе с пагинацией.
+        setItems(page.items.filter((r) => !deletedIds.current.has(r.id)));
       })
       // Первая загрузка упала → ЧЕСТНАЯ ошибка с «Повторить», НЕ «Собери свой первый образ»
       // (critique P1: false-empty читается как «гардероб пропал»). Фейл рефетча — тихий (данные есть).
