@@ -164,13 +164,18 @@ async def test_health_deep_degraded_503(
 @pytest.fixture
 def ai_probes(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     """Подменяем три сетевые пробы + считаем вызовы (для проверки кэша)."""
-    state: dict[str, object] = {"egress": "ok", "neuro": "ok", "fashn": ("ok", 420), "calls": 0}
+    state: dict[str, object] = {
+        "egress": "ok", "neuro": "ok", "fashn": ("ok", 420), "calls": 0, "neuro_calls": 0,
+    }
 
     async def egress(s: object) -> str:
         state["calls"] = int(state["calls"]) + 1  # type: ignore[call-overload]
         return str(state["egress"])
 
     async def neuro(s: object) -> str:
+        # Отдельный счётчик: у платной канарейки свой часовой кэш, и «сколько раз сходили в
+        # сеть» у неё отличается от дешёвых проб.
+        state["neuro_calls"] = int(state["neuro_calls"]) + 1  # type: ignore[call-overload]
         return str(state["neuro"])
 
     async def fashn(s: object) -> tuple[str, int | None]:
@@ -605,6 +610,62 @@ async def test_failed_ai_probe_cached_briefly_not_five_minutes(
         assert (await api.get("/health/deep")).status_code == 200
         ok_ttl = await r.ttl(_AI_CACHE_KEY)
         assert ok_ttl > 30, ok_ttl  # здоровый результат по-прежнему держится долго
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_paid_canary_survives_cheap_probe_refresh(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Дешёвые пробы перепрашиваются каждое окно, платная канарейка — нет.
+
+    Замер с прода 2026-08-20: 116 опросов монитора за 10 часов дали 116 оплаченных вызовов
+    Anthropic, потому что UptimeRobot ходит раз в ~309с, а общий кэш жил 300с и не попадал
+    НИ РАЗУ. Туннель при этом обязан проверяться с прежней частотой — он падает внезапно.
+    """
+    from redis.asyncio import Redis
+
+    from app.core.config import get_settings
+    from app.services.ops_service import _AI_CACHE_KEY
+
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        for _ in range(3):
+            assert (await api.get("/health/deep")).status_code == 200
+            # Истечение общего 300с-окна: следующий запрос идёт в сеть заново.
+            await r.delete(_AI_CACHE_KEY)
+
+        assert ai_probes["calls"] == 3, "туннель обязан перепрашиваться каждое окно"
+        assert ai_probes["neuro_calls"] == 1, "канарейка обязана сидеть в своём часовом кэше"
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_failed_canary_not_pinned_for_an_hour(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Час — только для «ok». Отказ живёт 30с, иначе один сетевой чих сделал бы монитор
+    красным на час после того, как контур давно поднялся."""
+    from redis.asyncio import Redis
+
+    from app.core.config import get_settings
+    from app.services.ops_service import _AI_CACHE_KEY, _NEURO_CACHE_KEY
+
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        ai_probes["neuro"] = "no_credits"
+        assert (await api.get("/health/deep")).status_code == 503
+        fail_ttl = await r.ttl(_NEURO_CACHE_KEY)
+        assert 0 < fail_ttl <= 30, fail_ttl
+
+        # Оба кэша: общий после отказа живёт 30с и иначе перехватит запрос до проб.
+        await r.delete(_NEURO_CACHE_KEY, _AI_CACHE_KEY)
+        ai_probes["neuro"] = "ok"
+        assert (await api.get("/health/deep")).status_code in (200, 503)
+        ok_ttl = await r.ttl(_NEURO_CACHE_KEY)
+        assert ok_ttl > 300, ok_ttl  # здоровая канарейка — на час, а не на общие 300с
     finally:
         await r.aclose()
 

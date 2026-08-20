@@ -44,6 +44,17 @@ _CACHE_TTL_SEC = 20
 # бесплатного UptimeRobot, т.е. на каждый реальный опрос приходится ровно одна проба.
 _AI_CACHE_KEY = "ops:aihealth"
 _AI_CACHE_TTL_SEC = 300
+# ...но у ПЛАТНОЙ пробы свой кэш и свой час. Дамп логов за 10 часов (2026-08-20, 09:23-19:23
+# UTC) показал: 116 опросов монитора → 116 строк «health ai:» → 116 оплаченных POST
+# /v1/messages. Из 140 вызовов Anthropic за день 116 сделал UptimeRobot и только 24 — живые
+# люди через /vision/detect. Кэш выше не попадал НИ РАЗУ: UptimeRobot ходит раз в ~309с, а
+# TTL — 300с, и каждый опрос честно промахивался.
+# Час — не «побольше на всякий случай», а разная скорость отказа. Канарейка ловит отзыв ключа
+# и исчерпание кредитов: это события масштаба дней, час задержки ничего не меняет. Туннель
+# (`egress`) и остаток fashn остаются на 300с — туннель падает внезапно и ломает модерацию
+# прямо сейчас, его надо видеть за пять минут. НЕ сводить эти TTL обратно к одному числу.
+_NEURO_CACHE_KEY = "ops:aihealth:neuro"
+_NEURO_CACHE_TTL_SEC = 3600
 # Single-flight (security review 2026-08-19, H-2): без лока КАЖДЫЙ запрос, попавший в холодное
 # AI-окно (первые секунды после рестарта, либо все 30с _AI_FAIL_CACHE_TTL_SEC после сбоя), сам
 # запускал полный раунд проб — включая ПЛАТНЫЙ Anthropic-канареечный вызов. N параллельных
@@ -182,6 +193,40 @@ async def _neuro_ok(s: Settings) -> str:
     return "fail"
 
 
+async def _neuro_cached(redis: Redis, s: Settings) -> str:
+    """`_neuro_ok` со своим часовым кэшем — см. _NEURO_CACHE_TTL_SEC.
+
+    Живёт ВНУТРИ общего single-flight-лока `_ai_health`, поэтому отдельный лок не нужен:
+    защита от N параллельных оплаченных вызовов (H-2) остаётся ровно та же.
+
+    Долго кэшируем ТОЛЬКО "ok". Любой отказ — на общие 30с (_AI_FAIL_CACHE_TTL_SEC): иначе
+    один сетевой чих залипал бы на час и монитор врал бы «neuro лежит» после того, как всё
+    давно поднялось (тот же артефакт кэша, который однажды уже прочитали как «падает на пять
+    минут»). "skip" не кэшируем вовсе — он считается без единого сетевого вызова.
+
+    В логе попадание в кэш видно как neuro=ok(0ms): реальная проба через KZ-туннель за ноль
+    миллисекунд не отвечает.
+    """
+    try:
+        cached = await redis.get(_NEURO_CACHE_KEY)
+        if cached:
+            return str(cached)
+    except Exception:  # noqa: BLE001 — кэш best-effort, лучше лишняя проба, чем 500
+        _log.debug("neuro health cache read failed", exc_info=True)
+
+    status = await _neuro_ok(s)
+    if status != "skip":
+        try:
+            await redis.set(
+                _NEURO_CACHE_KEY,
+                status,
+                ex=_NEURO_CACHE_TTL_SEC if status == "ok" else _AI_FAIL_CACHE_TTL_SEC,
+            )
+        except Exception:  # noqa: BLE001
+            _log.debug("neuro health cache write failed", exc_info=True)
+    return status
+
+
 async def _fashn_credits(s: Settings) -> tuple[str, int | None]:
     """fashn.ai отдаёт РЕАЛЬНЫЙ остаток: GET /v1/credits → {"credits":{"total":N,…}}.
     `low` (ниже health_fashn_min_credits) — предупреждение с запасом хода: примерки ещё
@@ -311,7 +356,7 @@ async def _ai_health(redis: Redis, s: Settings) -> tuple[dict[str, str], dict[st
             (neuro_r, neuro_ms),
             ((fashn_r, fashn_total), fashn_ms),
         ) = await asyncio.gather(
-            _timed(_egress_ok(s)), _timed(_neuro_ok(s)), _timed(_fashn_credits(s))
+            _timed(_egress_ok(s)), _timed(_neuro_cached(redis, s)), _timed(_fashn_credits(s))
         )
         checks = {"egress": egress_r, "neuro": neuro_r, "tryon": fashn_r}
         balances = {} if fashn_total is None else {"fashn_credits": fashn_total}
