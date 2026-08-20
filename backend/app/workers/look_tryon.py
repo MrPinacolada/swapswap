@@ -114,7 +114,14 @@ async def process_look_tryon(
                 plan=plan,
                 charge=token,
             )
-        except Exception:
+        except BaseException as exc:
+            # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
+            # наследуется от BaseException, поэтому убийство задачи по `job_timeout` ARQ или
+            # редеплой Coolify посреди цепочки проскакивали мимо этого обработчика — списание не
+            # возвращалось, `look:tryon_failed` не уходил, человек оставался без образа и без
+            # кредита. Синхронный путь (`api/tryon.py`) ловит BaseException ровно по этой причине;
+            # сюда правку не донесли.
+            #
             # Аудит 2.5: компенсация ВНЕ цикла шагов. Внутри `_process_look_tryon` возврат делался
             # только в двух ветках (ноль шагов и частичный успех), а падение на чтении фото тела,
             # на заливке результата или на записи в БД уносило списание молча: кредит потрачен,
@@ -134,8 +141,15 @@ async def process_look_tryon(
                 await manager.send_to_user(
                     user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": None}
                 )
-            # Дальше наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела удалено в
-            # finally первой попытки), а списание уже возвращено и клиент уведомлён.
+            # Обычное исключение наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела
+            # удалено в finally первой попытки), а списание уже возвращено и клиент уведомлён.
+            #
+            # А вот не-`Exception` (CancelledError, KeyboardInterrupt, SystemExit) обязан лететь
+            # дальше: проглоченная отмена означает, что задача НЕ отменилась — воркер не сможет
+            # завершиться, а `asyncio` считает такое подавление ошибкой. Компенсация к этому
+            # моменту уже сделана, так что пробрасывать безопасно.
+            if not isinstance(exc, Exception):
+                raise
     finally:
         # Лок «одна цепочка на юзера» снимаем при ЛЮБОМ исходе — иначе юзер залипнет до TTL.
         if redis is not None:
@@ -229,7 +243,9 @@ async def _process_look_tryon(
 
     # ≥1 успешный проход → сохраняем последний удачный кадр (полный или частичный результат).
     if model_bytes is None:  # невозможно при done_steps>0; страховка вместо assert (S101)
-        return
+        # ignore[unreachable]: mypy доказал недостижимость — страховку оставляем СОЗНАТЕЛЬНО,
+        # она дешевле, чем разбор молчаливой записи пустого результата в S3.
+        return  # type: ignore[unreachable]
     ext, ct = _result_meta(model_bytes)
     result_key = storage_key(ext, "tryon")
     await storage.put(result_key, model_bytes, ct)

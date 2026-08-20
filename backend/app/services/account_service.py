@@ -20,6 +20,7 @@ from app.models.item import Item
 from app.models.look import Look
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
 from app.services.storage import StorageProvider
 
 
@@ -27,6 +28,7 @@ async def delete_account(
     sm: async_sessionmaker[AsyncSession], *, user_id: int, storage: StorageProvider
 ) -> None:
     old_avatar: str | None = None
+    wardrobe_keys: list[str] = []
     async with sm() as session, session.begin():
         user = await session.get(User, user_id, with_for_update=True)
         if user is None or user.deleted_at is not None:
@@ -111,11 +113,28 @@ async def delete_account(
             if k is not None
         ]
         await session.execute(delete(TryOnResult).where(TryOnResult.user_id == user_id))
+        # Гардероб (D-66). Security review 2026-08-19 (HIGH): слова `wardrobe` в этом файле не было
+        # вовсе — и в `workers/retention.py` тоже. Фото своей одежды снимают дома, `storage.py`
+        # сам их так и классифицирует («могут включать интерьеры квартир»); при этом удаление
+        # аккаунта — soft, `User` физически не удаляется НИКОГДА, поэтому `ondelete="CASCADE"` на
+        # `wardrobe_items.user_id` не срабатывает и подобрать их было некому. Результат: интерьер
+        # квартиры удалившегося человека жил в S3 бессрочно, вопреки обещанию строкой ниже.
+        wardrobe_keys = [
+            k
+            for row in await session.execute(
+                select(WardrobeItem.original_photo_key, WardrobeItem.cutout_photo_key).where(
+                    WardrobeItem.user_id == user_id
+                )
+            )
+            for k in row
+            if k
+        ]
+        await session.execute(delete(WardrobeItem).where(WardrobeItem.user_id == user_id))
     # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
     # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.
     if old_avatar and not old_avatar.startswith("http"):
         with contextlib.suppress(Exception):
             await storage.delete(old_avatar)
-    for key in tryon_keys:
+    for key in tryon_keys + wardrobe_keys:
         with contextlib.suppress(Exception):
             await storage.delete(key)

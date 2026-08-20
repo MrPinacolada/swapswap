@@ -1116,3 +1116,50 @@ async def test_upload_disabled_by_default_never_calls_yandex(
 
     assert await upload_pickup_conversions(sm) == 0
     assert called["n"] == 0
+
+
+async def test_dedup_branch_costs_the_same_daily_budget_no_phone_oracle(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security review 2026-08-19 (M-9): ветка дедупа была БЕСПЛАТНОЙ, и разница в расходе
+    бюджета превращала публичную ручку в оракул по чужим телефонам.
+
+    Атака: отправить заявку на ЧУЖОЙ номер, затем на свой. Если свой прошёл — у чужого открытой
+    заявки не было (бюджет не тратился); если упёрся в 429 — была. Плюс в ответ на первый запрос
+    приезжал `public_ref` того человека — номер, который оператор называет при обратном звонке.
+
+    Проверяем именно неразличимость: обе ветки списывают одно и то же суточное окно, поэтому
+    наблюдаемого различия не остаётся.
+    """
+    monkeypatch.setattr(get_settings(), "pickup_ip_per_day", 2)
+
+    # 1-я: создание — тратит суточную единицу (1/2).
+    assert (await api.post("/pickup-requests", json=_body())).status_code == 201
+    # 2-я: тот же номер → ветка дедупа. Раньше была бесплатной, теперь тратит (2/2).
+    dup = await api.post("/pickup-requests", json=_body(contact_name="Маша"))
+    assert dup.status_code == 201
+    # 3-я: бюджет исчерпан ОБЕИМИ ветками одинаково → 429 независимо от того, какой номер.
+    assert (await api.post("/pickup-requests", json=_body(phone="+79990000123"))).status_code == 429
+
+    # Дедуп по-прежнему не плодит строк в очереди модератора.
+    assert await _count(sm) == 1
+
+
+async def test_repeat_tap_within_burst_window_still_returns_the_ticket(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Контроль к тесту выше — защита фикса D-78, который и поставил дедуп перед квотами.
+
+    Человек тапнул «Отправить», ответ потерялся в сети, он тапнул ещё раз. Прод-бурст — 1 запрос
+    на 5 минут, и если бы ветка дедупа списывала ЕГО, повторный тап получал бы 429 вместо тикета:
+    человек не знал бы, ушла заявка или нет. Списываем только суточное окно, бурст не трогаем.
+    """
+    monkeypatch.setattr(get_settings(), "pickup_ip_burst_per_window", 1)  # как в проде
+    monkeypatch.setattr(get_settings(), "pickup_ip_per_day", 10)
+
+    first = await api.post("/pickup-requests", json=_body())
+    assert first.status_code == 201
+    second = await api.post("/pickup-requests", json=_body())
+    assert second.status_code == 201, "повторный тап снова ловит 429 — регресс D-78"
+    assert second.json()["ticket"] == first.json()["ticket"]
+    assert await _count(sm) == 1

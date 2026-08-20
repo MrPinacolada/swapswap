@@ -27,7 +27,7 @@ import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { canTryOnGroup } from '../../lib/tryon';
-import { WARDROBE_ENABLED } from '../../lib/wardrobe';
+import { canImportFavorite, WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { PinchZoom } from '../ui/PinchZoom';
 import { useToast } from '../../store/toast';
@@ -85,6 +85,9 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
     // D-66: whether this item is already saved to the wardrobe (idempotent add → «В гардеробе ✓»).
     const [savedToWardrobe, setSavedToWardrobe] = useState(false);
     const [savingWardrobe, setSavingWardrobe] = useState(false);
+    // Вещь забрали или сняли, пока шторка открыта (404 от from-feed): строку «В гардероб» убираем,
+    // чтобы повторный тап не бил в ту же мёртвую ручку.
+    const [raceGone, setRaceGone] = useState(false);
 
     useImperativeHandle(
       ref,
@@ -97,6 +100,7 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
           setSlideIdx(0);
           setSavedToWardrobe(false);
           setSavingWardrobe(false);
+          setRaceGone(false);
           // B-14: warm all photos so the tap-nav inside the sheet is instant.
           prefetchImages(next.photos);
           sheet.current?.present();
@@ -174,13 +178,25 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
           setSavedToWardrobe(true);
           showToast('Добавлено в гардероб');
         })
-        .catch((e: unknown) =>
-          showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить в гардероб.'),
-        )
+        .catch((e: unknown) => {
+          // Страховка на гонку: вещь могли забрать или снять, пока шторка открыта. Бэк отвечает на
+          // это 404 item_not_found (security review 2026-08-19: снапшотить в гардероб можно только
+          // то, что человек реально видит), но дословное «Вещь не найдена» про карточку, которая у
+          // него прямо перед глазами, читается как поломка приложения. Переводим только этот код —
+          // остальные ответы ручки (полный гардероб, нечитаемое фото) сформулированы по-людски.
+          if (e instanceof ApiClientError && e.code === 'item_not_found') {
+            setRaceGone(true);
+            showToast('Эту вещь уже забрали.');
+            return;
+          }
+          showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить в гардероб.');
+        })
         .finally(() => setSavingWardrobe(false));
     }, [item, savedToWardrobe, savingWardrobe, showToast]);
 
-    const available = item?.state === 'available';
+    // Правило «что примет from-feed» — общее с ImportFavoritesSheet, живёт в lib/wardrobe
+    // и покрыто тестами (ревью правок 2026-08-20: две копии разошлись бы молча).
+    const available = canImportFavorite(item?.state ?? '');
 
     return (
       <BottomSheetModal
@@ -370,8 +386,13 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 ) : null
               ) : null}
 
-              {/* D-66: «В гардероб» — a save, shown for any addable state (not while PENDING). */}
-              {WARDROBE_ENABLED && item.state !== 'pending' ? (
+              {/* D-66: «В гардероб» — сохранение кадра как референса. Показываем только у доступной
+                  вещи: security review 2026-08-19 (H-1) закрыл на бэке снапшот чужой не-ACTIVE вещи,
+                  и from-feed теперь отвечает на неё 404. На забронированной/обновляемой/отданной
+                  кнопка была мёртвой — человек жал её и получал «Вещь не найдена» про карточку,
+                  которую в этот момент разглядывает. Строку прячем, а не гасим: для не-available
+                  внизу уже стоит statusNote(state), и второе объяснение рядом было бы дублем. */}
+              {WARDROBE_ENABLED && available && !raceGone ? (
                 <Pressable
                   style={styles.wardrobeRow}
                   onPress={onSaveToWardrobe}

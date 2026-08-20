@@ -79,12 +79,21 @@ async def test_verify_without_request_is_expired() -> None:
 
 
 class _FailingProvider:
-    """Провайдер, у которого отправка всегда падает (как 422 от Sigma на валидации)."""
+    """Шлюз ОТВЕТИЛ и отказал (как 422 от Sigma на валидации) — звонка точно не было."""
 
     async def send(self, phone: str, code: str) -> None:
         from app.services.sms_service import SmsSendFailed
 
-        raise SmsSendFailed()
+        raise SmsSendFailed(maybe_delivered=False)
+
+
+class _FlakyNetworkProvider:
+    """Сеть/таймаут ДО шлюза — запрос мог дойти, звонок мог уйти."""
+
+    async def send(self, phone: str, code: str) -> None:
+        from app.services.sms_service import SmsSendFailed
+
+        raise SmsSendFailed(maybe_delivered=True)
 
 
 async def test_failed_send_releases_cooldown_and_daily_cap() -> None:
@@ -104,6 +113,34 @@ async def test_failed_send_releases_cooldown_and_daily_cap() -> None:
     assert int(await redis.get(f"sms:req:{PHONE}") or 0) <= 1
 
 
+async def test_failed_send_kills_the_code_it_never_delivered() -> None:
+    """Security review 2026-08-19 (H-1) — оборотная сторона отката выше.
+
+    Код пишется в Valkey ДО вызова провайдера, а счётчик попыток тут же обнуляется. Откат
+    кулдауна и суточного капа (тест выше) без удаления кода означал: атакующий шлёт ОДИН
+    /request-code при сбоящем провайдере — и получает живой код на все 600с TTL с ПОЛНЫМ
+    бюджетом попыток, не потратив ни единицы суточного лимита. Задуманная граница «3 кода ×
+    5 попыток в сутки» схлопывалась до предела пер-IP окна. Провайдер падал в проде пять дней
+    подряд до 2026-08-17 — окно было открыто.
+    """
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _FailingProvider(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+    assert await redis.get(f"sms:code:{PHONE}") is None, "недоставленный код остался угадываемым"
+
+
+async def test_successful_send_keeps_the_code() -> None:
+    """Контроль к тесту выше: удаляем код ТОЛЬКО на провале — иначе сломали бы вход всем."""
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, DevSmsProvider(), get_settings())
+    code, _ = await svc.request_code(PHONE)
+    assert await redis.get(f"sms:code:{PHONE}") == code
+    await svc.verify_code(PHONE, code)  # не бросает
+
+
 async def test_failed_send_does_not_strand_negative_daily_cap() -> None:
     """Откат капа только если ключ жив: DECR по истёкшему ключу создал бы вечный «-1»."""
     from app.services.sms_service import SmsSendFailed
@@ -114,3 +151,59 @@ async def test_failed_send_does_not_strand_negative_daily_cap() -> None:
         await svc.request_code(PHONE)
     val = await redis.get(f"sms:req:{PHONE}")
     assert val is None or int(val) >= 0
+
+
+async def test_network_failure_keeps_the_code_the_person_may_have_heard() -> None:
+    """Ревью деплоя 2026-08-20 — обратная сторона H-1.
+
+    Убивать код на ЛЮБОМ сбое провайдера значит ломать реальный сценарий: у Sigma голосовой
+    канал, и при таймауте ДО шлюза запрос мог дойти, а робот — продиктовать код. Человек его
+    слышит, вводит верный — и получает «устарел». Поломка на ровном месте.
+
+    Различаем по причине: шлюз ответил отказом → звонка не было, код убиваем; сеть отвалилась →
+    исходим из того, что услышал.
+    """
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _FlakyNetworkProvider(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+
+    assert await redis.get(f"sms:code:{PHONE}") is not None, "код убит, хотя звонок мог дойти"
+
+
+async def test_network_failure_does_not_refund_the_daily_cap() -> None:
+    """И вот чем оплачивается предыдущий тест.
+
+    Живой код + возвращённый суточный кап — это и есть неограниченный цикл из H-1: атакующий
+    крутит /request-code, каждый раз получая свежий код с полным бюджетом попыток и не тратя
+    ничего. Поэтому на «мог дойти» кап НЕ откатываем: бюджет остаётся задуманным (3 кода в
+    сутки = 15 догадок), а не бесконечным.
+
+    Кулдаун при этом снимаем — он про «дать нажать ещё раз», а не про abuse.
+    """
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _FlakyNetworkProvider(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+
+    assert int(await redis.get(f"sms:req:{PHONE}") or 0) == 1, "кап откатили — цикл H-1 открыт"
+    assert await redis.get(f"sms:cd:{PHONE}") is None  # повтор возможен сразу
+
+
+async def test_gateway_rejection_still_refunds_everything() -> None:
+    """Контроль: при явном отказе шлюза (жалоба 2026-08-17) человек не наказан — и кулдаун, и
+    суточный кап откатываются, а бесполезный код удаляется."""
+    from app.services.sms_service import SmsSendFailed
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _FailingProvider(), get_settings())
+    with pytest.raises(SmsSendFailed):
+        await svc.request_code(PHONE)
+
+    assert await redis.get(f"sms:code:{PHONE}") is None
+    assert int(await redis.get(f"sms:req:{PHONE}") or 0) == 0
+    assert await redis.get(f"sms:cd:{PHONE}") is None

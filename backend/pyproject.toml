@@ -71,6 +71,11 @@ extend-immutable-calls = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
+# НЕ входит в strict, а ловит целый класс тихих поломок: код после `raise`/`return`, ветку с
+# невозможным условием. Добавлено 2026-08-20 после того, как вставка нового гарда в
+# `_forbid_insecure_prod` утащила ЗА `raise` цикл проверки платёжных продуктов — валидатор
+# перестал работать, ruff смолчал, тесты остались зелёными, и нашлось это только на ревью.
+warn_unreachable = true
 plugins = ["pydantic.mypy"]
 exclude = ["alembic/versions"]
 

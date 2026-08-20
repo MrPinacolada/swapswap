@@ -1,12 +1,6 @@
 /** Чистые функции lib/wardrobe.ts (ревью-неблокер 2026-07-24): бакеты фильтра-чипов и
  * лейблы слотов примерки. Регрессия здесь тихо ломает и грид гардероба, и композер. */
-import {
-  BUCKET_LABEL,
-  WARDROBE_BUCKETS,
-  bucketOf,
-  collapseToBucket,
-  tryonSlotLabel,
-} from '../wardrobe';
+import { BUCKET_LABEL, WARDROBE_BUCKETS, bucketOf, canImportFavorite, collapseToBucket, favoriteBlockedLabel, tryonSlotLabel } from '../wardrobe';
 
 describe('collapseToBucket', () => {
   it('маппит 10 модераторских групп в 5 бакетов', () => {
@@ -52,5 +46,41 @@ describe('tryonSlotLabel', () => {
 
   it('неизвестный слот проходит как есть (forward-совместимость с бэком)', () => {
     expect(tryonSlotLabel('HAT')).toBe('HAT');
+  });
+});
+
+describe('импорт из избранного в гардероб', () => {
+  // Зеркало `wardrobe_service.add_feed_item`: бэк принимает только ACTIVE-вещь не-владельца, что
+  // в терминах избранного ровно `available`. Раньше правило жило в ДВУХ компонентах разными
+  // формами и одна копия падала открыто (ревью правок 2026-08-20) — теперь оно одно и проверено.
+  const ALL_STATES = ['available', 'pending', 'reserved', 'paused', 'gone', 'mine'] as const;
+
+  it('принимает только available', () => {
+    expect(canImportFavorite('available')).toBe(true);
+    for (const s of ALL_STATES.filter((s) => s !== 'available')) {
+      expect(canImportFavorite(s)).toBe(false);
+    }
+  });
+
+  it('падает ЗАКРЫТО на неизвестном состоянии', () => {
+    // Главное свойство. Появится новое состояние на бэке — кнопка не покажется, вместо того
+    // чтобы вести человека в 404 про вещь, которую он видит перед собой. Список запрещённых
+    // (deny-list) дал бы ровно обратное, и именно так баг и выглядел.
+    expect(canImportFavorite('some_future_state')).toBe(false);
+    expect(canImportFavorite('')).toBe(false);
+  });
+
+  it('объясняет причину там, где вещь остаётся в списке', () => {
+    expect(favoriteBlockedLabel('reserved')).toBe('Забронирована');
+    expect(favoriteBlockedLabel('paused')).toBe('Обновляется');
+    expect(favoriteBlockedLabel('gone')).toBe('Уже ушла');
+  });
+
+  it('не придумывает причину для добавляемого и для скрытых состояний', () => {
+    // `available` рисуется обычной плиткой; `mine`/`pending` в импорт вообще не попадают —
+    // плашка для них означала бы, что мы их показываем.
+    expect(favoriteBlockedLabel('available')).toBeUndefined();
+    expect(favoriteBlockedLabel('mine')).toBeUndefined();
+    expect(favoriteBlockedLabel('pending')).toBeUndefined();
   });
 });

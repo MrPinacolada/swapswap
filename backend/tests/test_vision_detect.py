@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.api import vision as vision_api
 from app.api.deps import get_vision_detect_provider
 from app.core.config import get_settings
 from app.core.security import create_access_token
@@ -259,3 +260,63 @@ async def test_provider_fails_to_empty_on_transport_error(monkeypatch: pytest.Mo
     )
     det = await _provider().detect(image=b"img", mime="image/jpeg")
     assert det == VisionDetection()
+
+
+async def test_oversize_upload_is_read_capped_not_buffered(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security review 2026-08-19 (M-6): ручка читала тело голым `photo.read()` — ВСЁ в память
+    ещё до проверки размера. `read_upload_capped` написана ровно против этого паттерна и
+    используется на всех прочих путях загрузки; сюда её не подключили.
+
+    Поведение (оверсайз → пусто) не изменилось и покрыто соседним тестом — здесь проверяется, что
+    ремень ВООБЩЕ пристёгнут: без него регрессия не видна ни по одному ответу.
+    """
+    seen: list[int] = []
+    real = vision_api.read_upload_capped
+
+    async def spy(file: Any, max_bytes: int) -> bytes:
+        seen.append(max_bytes)
+        return await real(file, max_bytes)
+
+    monkeypatch.setattr(vision_api, "read_upload_capped", spy)
+    monkeypatch.setattr(get_settings(), "max_photo_bytes", 100)
+    uid = await _user(sm, "+79997770021", consent=True)
+    prov = _RecordingProvider(VisionDetection(group_key="TOPS"))
+    _use_provider(prov)
+
+    r = await api.post(
+        "/vision/detect",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", b"0" * 5000, "image/jpeg")},
+        data={"flow": "feed"},
+    )
+    assert r.status_code == 200 and r.json()["group_key"] is None
+    assert seen == [100], "чтение загрузки не проходит через потолок"
+    assert prov.calls == 0
+
+
+async def test_banned_user_cannot_drive_paid_vision_call(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Security review 2026-08-19 (M-7): каждый вызов — платный Haiku. Ручка сидела на
+    `CurrentUser`, и временно забаненный (D-22) продолжал жечь бюджет: 60 вызовов в сутки на
+    аккаунт, которому вообще запрещено действовать."""
+    from datetime import UTC, datetime, timedelta
+
+    uid = await _user(sm, "+79997770022", consent=True)
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.banned_until = datetime.now(UTC) + timedelta(days=7)
+
+    prov = _RecordingProvider(VisionDetection(group_key="TOPS"))
+    _use_provider(prov)
+    r = await api.post(
+        "/vision/detect",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"flow": "feed"},
+    )
+    assert r.status_code == 403 and r.json()["error"] == "account_banned"
+    assert prov.calls == 0

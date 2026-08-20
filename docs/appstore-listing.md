@@ -55,8 +55,11 @@ SWAP - Тиндер для одежды. Свайпай карточки вещ�
 ## App Review Information
 
 - Contact: имя/email/телефон owner'а.
-- **Demo account:** phone `+7 999 007-77-77`, code `746310` (env `DEMO_LOGIN_PHONE`/`DEMO_LOGIN_CODE`
-  на прод-бэке; код фиксированный, наружу не отправляется).
+- **Demo account:** телефон и код — в env `DEMO_LOGIN_PHONE`/`DEMO_LOGIN_CODE` на прод-бэке (Coolify UI,
+  не в git). Код фиксированный, наружу не отправляется — именно поэтому не хранить его значение
+  здесь: он не ротируется как обычный OTP, и утечка репозитория/истории даёт постоянный вход в
+  прод. Вставлять реальное значение только в поле контакта ревью в App Store Connect / Play
+  Console — не в этот файл. **Ротировать** после того, как оба ревью (Apple/Google) пройдены.
 - **Notes (EN, драфт):**
 
 ```
@@ -65,8 +68,8 @@ SWAP is a Russia-only app where people give away clothes to each other for free
 and no in-app purchases.
 
 Sign-in is phone + one-time code delivered via voice call to Russian numbers.
-Please use the demo account: enter phone +7 999 007-77-77, tap continue, then
-enter code 746310.
+Please use the demo account provided in the App Review contact notes below
+(phone + fixed code, filled in directly at submission — see the note above).
 
 "Баллы" (points) are an internal activity metric: they cannot be bought, sold,
 withdrawn or transferred.
@@ -109,7 +112,8 @@ Profile → Settings. The app UI is in Russian; distribution is Russia-only.
 ## Оставшиеся шаги до Submit
 
 1. [owner] Задеплоить прод-бэк (демо-логин уже в main; env добавлены).
-2. [owner] Проверить демо-вход на проде: `+7 999 007-77-77` / `746310` (с любого устройства).
+2. [owner] Проверить демо-вход на проде (значение — из Coolify env, см. § App Review Information
+   выше) с любого устройства.
 3. [owner] Залить скрины + тексты в ASC, заполнить privacy/rating по шпаргалкам выше.
 4. [owner] Availability=Россия, категория, контакт ревью + демо-креды.
 5. Submit for Review (билд 16 или свежее).

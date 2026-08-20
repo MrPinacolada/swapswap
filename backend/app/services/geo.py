@@ -114,29 +114,45 @@ def distance_bucket(viewer_district: str | None, item_district: str | None) -> s
 # ── B-55: Airbnb-style location obfuscation ──────────────────────────────────────────────────
 # The true pickup point is PRIVATE (never leaves the server). Others see a circle whose centre is
 # shifted a STABLE amount from the truth — true point always inside the circle, never at its centre.
-# Determinism keys off (owner_id + SNAPPED true location), NOT item_id (security-audit fix): keying
-# per-item gave each of an owner's items an INDEPENDENT offset, whose directions AVERAGE OUT to the
-# true point across items at the same home — the exact triangulation the legal gate flagged. Keying
-# on the snapped location makes all items at one true point share ONE offset (mean of coincident
-# circles = point+offset, never the point), while distinct points still differ. HMAC with a server
-# secret keeps the shift unguessable. Computed ON THE FLY (nothing stored, no drift).
-# `_DISPLAY_RADIUS_M > _OFFSET_MAX_M` guarantees the true point stays inside with margin.
+#
+# Determinism keys off owner_id ALONE. Two earlier iterations both leaked, and the reason is the
+# same each time — any input that VARIES between an owner's items yields independent samples, and
+# independent samples intersect:
+#   · keyed per item_id → offsets point in random directions and AVERAGE OUT to the true point;
+#   · keyed per (owner + snapped location) → coincident pins shared one offset, but `PATCH
+#     /items/{id}/geo` lets an owner reposition freely, and every distinct grid cell produced a
+#     FRESH independent offset. Since `_OFFSET_MIN_M`/`_OFFSET_MAX_M` are public constants, each
+#     published circle says «true point lies in a 140-260 m ANNULUS around this centre, never at
+#     the centre». Intersecting a handful of annuli collapsed the area: with ~5 items and ±60 m of
+#     pin jitter the median error was ~76 m — one or two buildings, not the advertised 400 m
+#     (security review 2026-08-19, HIGH).
+# Owner-only keying removes the varying input entirely: however many items an owner publishes,
+# from however many pins, there is exactly ONE offset vector, so there is nothing to intersect.
+#
+# Residual, accepted knowingly: a single annulus still bounds the true point to ~15 ha (vs 50 ha
+# for the honest 400 m disc), and anyone who learns ONE true point out-of-band (an actual pickup
+# meeting) can derive the owner's offset and de-obfuscate her OTHER pins exactly. That trade is
+# deliberate — it requires physical contact and mostly reveals what such contact already reveals,
+# whereas the triangulation above was passive, scalable and needed nothing but the public API.
+#
+# HMAC with a server secret keeps the shift unguessable. Computed ON THE FLY (nothing stored, no
+# drift). `_DISPLAY_RADIUS_M > _OFFSET_MAX_M` guarantees the true point stays inside with margin.
 _DISPLAY_RADIUS_M = 400
 _OFFSET_MIN_M = 140  # centre never sits ON the true point (not «almost exact»)
 _OFFSET_MAX_M = 260  # ... and never so far the true point escapes the circle
 _M_PER_DEG_LAT = 111_320.0
-# ~111 m grid: coincident «same home» pins bucket together (one shared offset), so an owner's items
-# can't be averaged back to the true point; distinct homes fall in distinct buckets.
-_SNAP_DECIMALS = 3
 
 
 def obfuscate_point(
     secret: str, owner_id: int, true_lat: float, true_lon: float
 ) -> tuple[float, float, int]:
-    """(approx_lat, approx_lon, radius_m) for the public «примерно здесь» circle. Stable per
-    (owner, snapped location) so an owner's coincident items can't be triangulated by averaging; not
-    reversible without `secret`; true point always strictly inside the circle, never centred."""
-    key = f"{owner_id}:{round(true_lat, _SNAP_DECIMALS)}:{round(true_lon, _SNAP_DECIMALS)}"
+    """(approx_lat, approx_lon, radius_m) for the public «примерно здесь» circle.
+
+    Stable per OWNER (see the note above): every pin of one owner is shifted by the same vector, so
+    her circles carry no information to triangulate against each other. Not reversible without
+    `secret`; true point always strictly inside the circle, never centred.
+    """
+    key = f"{owner_id}"
     digest = hmac.new(secret.encode(), key.encode(), hashlib.sha256).digest()
     theta = (int.from_bytes(digest[0:8], "big") / 2**64) * 2 * math.pi
     span = _OFFSET_MAX_M - _OFFSET_MIN_M

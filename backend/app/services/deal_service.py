@@ -7,6 +7,24 @@ Single-slot: the request locks the Item row (SELECT FOR UPDATE) and re-checks AC
 so two simultaneous «Хочу забрать» yield exactly one REQUESTED deal (the loser → 409);
 the partial unique `uq_deal_live_item` is the DB backstop. The HOLD is placed ONLY on
 accept (keyed by deal id), never at request.
+
+ПОРЯДОК ЛОКОВ — ЕДИНЫЙ ДЛЯ ВСЕГО МОДУЛЯ: **Item-row → Deal-row → advisory(user)**.
+
+Это не стилистика, а единственное, что удерживает модуль от дедлоков. Каждая функция, трогающая
+и сделку, и вещь, обязана брать локи в этом порядке; развёрнутая пара образует цикл, который
+Postgres разрывает, убивая одну из транзакций — то есть 500 на денежном действии.
+
+Способ соблюсти: нелоченное `session.get(Deal, deal_id)` (нужно ТОЛЬКО чтобы узнать `item_id` и
+отсеять чужого по 404), затем `get(Item, …, with_for_update=True)`, затем
+`session.refresh(deal, with_for_update=True)` — и лишь ПОСЛЕ этого все проверки статуса, потому
+что до лока прочитанный статус ничего не гарантирует.
+
+История: QS-L8 развернул порядок в семействе withdraw/cancel/cascade_delete_item, но семейство
+confirm (accept / receiver_confirm / admin_resolve / _timeout_agreed) осталось Deal-first, и пара
+«хозяйка снимает вещь» ↔ «получатель подтверждает „я забрала“» — обе кнопки живые и нажимаются
+одновременно — давала дедлок вплоть до security review 2026-08-19 (MED-4). Журналу это не
+угрожало (транзакция откатывается целиком, холд остаётся замороженным), но пользователь получал
+ошибку на самом ответственном тапе продукта.
 """
 
 from __future__ import annotations
@@ -29,6 +47,7 @@ from app.models.enums import (
     ITEM_OUT_OF_CIRCULATION,
     LIVE_DEAL_STATUSES,
     LIVE_ITEM_STATUSES,
+    AdminAuditAction,
     DealCancelReason,
     DealSettledBy,
     DealStatus,
@@ -39,7 +58,7 @@ from app.models.enums import (
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
-from app.services import analytics, chat_service, rating_service, user_block_service
+from app.services import analytics, audit_service, chat_service, rating_service, user_block_service
 from app.services.points_service import (
     InsufficientPoints,
     apply_ledger_entry,
@@ -229,16 +248,19 @@ async def accept(
     sm: async_sessionmaker[AsyncSession], *, giver_id: int, deal_id: int
 ) -> DealActionView:
     """Giver «Принять» (T1b): HOLD receiver's price + item→RESERVED + Deal→AGREED, atomic.
-    Receiver can't afford now → cancel, item→ACTIVE, flag `insufficient` (router → 422)."""
+    Receiver can't afford now → cancel, item→ACTIVE, flag `insufficient` (router → 422).
+
+    Локи — Item-first (см. «ПОРЯДОК ЛОКОВ» в шапке модуля)."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
+        deal = await session.get(Deal, deal_id)  # unlocked: нужен item_id + отсев чужого
         if deal is None or deal.giver_id != giver_id:
             raise AppError("not_found", "Сделка не найдена.", 404)
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
         if deal.status == DealStatus.AGREED:
             return _view(deal)  # idempotent: already accepted
         if deal.status != DealStatus.REQUESTED:
             raise AppError("deal_not_requested", "Этот запрос уже не активен.", 409)
-        item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             raise AppError("not_found", "Вещь не найдена.", 404)
         price = item.price_points
@@ -322,7 +344,9 @@ async def withdraw(
         item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
         await session.refresh(deal, with_for_update=True)  # now lock the deal row + re-read
         if deal.status == DealStatus.CANCELLED:  # type: ignore[comparison-overlap]  # refresh() reloaded it
-            return _view(deal)  # проигранная гонка — идемпотентно, чужую причину не переписываем
+            # ignore[unreachable]: mypy сузил тип по проверке ДО лока и не знает, что
+            # `refresh()` перечитал строку из БД — гонка здесь реальна, ветка достижима.
+            return _view(deal)  # type: ignore[unreachable]  # идемпотентно, причину не трогаем
         if deal.status != DealStatus.REQUESTED:
             raise AppError(
                 "deal_not_requested", "Заявка уже принята — используй отмену сделки.", 409
@@ -445,16 +469,17 @@ async def receiver_confirm(
     денежный рычаг — иначе враньё ради возврата; вещь он уже взял, видя её вживую). Учитывается
     только на СЕТТЛЯЩЕМ вызове (replay идемпотентен и ответ не переигрывает)."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
+        deal = await session.get(Deal, deal_id)  # unlocked: нужен item_id + отсев чужого
         if deal is None or deal.receiver_id != receiver_id:
             raise AppError("not_found", "Сделка не найдена.", 404)
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
         if deal.status == DealStatus.COMPLETED:
             return _view(deal)  # idempotent
         if deal.status == DealStatus.AGREED:
             raise AppError("giver_not_confirmed", "Сначала отдающий подтверждает передачу.", 422)
         if deal.status != DealStatus.GIVER_CONFIRMED:
             raise AppError("deal_not_confirmable", "Сейчас это действие недоступно.", 409)
-        item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             raise AppError("not_found", "Вещь не найдена.", 404)
         price = item.price_points
@@ -509,16 +534,17 @@ async def admin_resolve(
     → refund (RELEASE, distinct `:dispute` key) + CANCELLED + giver fraud penalty/ban (D-22).
     Idempotent per outcome (replay on the matching terminal status → no-op)."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
+        deal = await session.get(Deal, deal_id)  # unlocked: нужен только item_id
         if deal is None:
             raise AppError("not_found", "Сделка не найдена.", 404)
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
         if outcome == "giver" and deal.status == DealStatus.COMPLETED:
             return _view(deal)  # idempotent replay
         if outcome == "receiver" and deal.status == DealStatus.CANCELLED:
             return _view(deal)  # idempotent replay
         if deal.status != DealStatus.DISPUTED:
             raise AppError("deal_not_disputed", "Сделка не в споре.", 409)
-        item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             raise AppError("not_found", "Вещь не найдена.", 404)
         price = item.price_points
@@ -967,7 +993,8 @@ async def cancel(
         # apply_penalty is not idempotency-keyed, so a retry/double-tap that reaches it twice
         # would double-penalize. The status-guard (under the row-lock) is the single defense.
         if deal.status == DealStatus.CANCELLED:  # type: ignore[comparison-overlap]  # refresh() reloaded it
-            return _view(deal)  # a concurrent cancel won the race → idempotent, before any penalty
+            # ignore[unreachable]: см. выше — `refresh()` перечитал строку, сужение mypy неверно.
+            return _view(deal)  # type: ignore[unreachable]  # concurrent cancel won → idempotent
         if deal.status == DealStatus.GIVER_CONFIRMED and user_id == deal.giver_id:
             raise AppError("giver_cannot_cancel", "После «Я отдала» отменить нельзя.", 422)
         if deal.status not in (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED):
@@ -1158,6 +1185,7 @@ async def moderator_takedown_item(
     reason_code: str,
     reason_text: str,
     moderator_label: str | None = None,
+    moderator_ip: str | None = None,
 ) -> TakedownResult:
     """D-103: модератор снимает вещь, УЖЕ ОПУБЛИКОВАННУЮ в ленте, с причиной, которую увидит
     хозяйка. Терминал — REJECTED (а не WITHDRAWN): у REJECTED уже есть весь пользовательский
@@ -1263,6 +1291,19 @@ async def moderator_takedown_item(
             # заменяет аутентификацию, но даёт хоть какую-то атрибуцию «кто именно написал».
             "moderator_label": moderator_label,
         }
+        # D-113: снятие чужой вещи с публикации. `reason_code` — код из закрытого списка, НЕ
+        # свободный текст: сюда, как и в аналитику строкой ниже, произвольная причина не идёт,
+        # чтобы журнал со сроком 3 года не стал второй копией ПД поверх окон ретеншна.
+        audit_service.record(
+            session,
+            AdminAuditAction.ITEM_TAKEDOWN,
+            moderator_id=moderator_id,
+            moderator_ip=moderator_ip,
+            target_type="item",
+            target_id=item_id,
+            reason=f"code:{reason_code} from:{from_status}",
+            amount=len(live),
+        )
         analytics.emit(
             session,
             "item_taken_down",
@@ -1371,14 +1412,17 @@ async def _timeout_agreed(
     sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
 ) -> DealActionView | None:
     """T5 backstop: AGREED idle 72h → CANCELLED + RELEASE + receiver −0.05. Frozen if disputed
-    (re-checked under the row-lock, D-26 B-1). Lock order: deal-row → advisory (B-2)."""
+    (re-checked under the row-lock, D-26 B-1). Lock order: Item-row → deal-row → advisory (B-2)."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
-        if deal is None or deal.status != DealStatus.AGREED or deal.disputed_at is not None:
+        deal = await session.get(Deal, deal_id)  # unlocked: нужен только item_id
+        if deal is None:
+            return None
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
+        if deal.status != DealStatus.AGREED or deal.disputed_at is not None:
             return None
         if deal.accepted_at is None or deal.accepted_at >= cutoff:
             return None
-        item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             return None
         if item.status in ITEM_OUT_OF_CIRCULATION:
@@ -1424,18 +1468,19 @@ async def _timeout_giver_confirmed(
     sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
 ) -> DealActionView | None:
     """T6 auto-settle: GIVER_CONFIRMED idle 72h → COMPLETED in the giver's favour (CREDIT, item
-    HANDED_OVER, receiver neutral). Frozen if disputed (re-checked under the row-lock, B-1)."""
+    HANDED_OVER, receiver neutral). Frozen if disputed (re-checked under the row-lock, B-1).
+
+    Локи — Item-first (см. «ПОРЯДОК ЛОКОВ» в шапке модуля)."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
-        if (
-            deal is None
-            or deal.status != DealStatus.GIVER_CONFIRMED
-            or deal.disputed_at is not None
-        ):
+        deal = await session.get(Deal, deal_id)  # unlocked: нужен только item_id
+        if deal is None:
+            return None
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
+        if deal.status != DealStatus.GIVER_CONFIRMED or deal.disputed_at is not None:
             return None
         if deal.giver_confirmed_at is None or deal.giver_confirmed_at >= cutoff:
             return None
-        item = await session.get(Item, deal.item_id, with_for_update=True)
         if item is None or item.price_points is None:
             return None
         if item.status in ITEM_OUT_OF_CIRCULATION:

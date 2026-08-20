@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from redis.asyncio import Redis
@@ -36,11 +37,13 @@ def client_ip(request: Request, settings: Settings) -> str:
     explicitly enabled (never dev).
 
     ВНИМАНИЕ (ревью D-78, 2026-07-31): фолбэк на `request.client.host` в ПРОДЕ небезопасен.
-    Мы запускаем uvicorn с `--forwarded-allow-ips "*"` (docker-compose.yml), а он в этом режиме
+    Мы запускаем uvicorn с `--forwarded-allow-ips "*"` (docker/start-api.sh), а он в этом режиме
     берёт ЛЕВЫЙ хоп XFF, то есть значение, которое написал сам клиент. Поэтому при выключенном
     `trust_proxy_headers` все окна по IP становятся подменяемыми одним заголовком. Гард в
-    config.py не даёт прод-конфигурации взлететь без этого флага — фолбэк остаётся только
-    для дева, где прокси нет вовсе.
+    config.py (`_forbid_insecure_prod`) громко предупреждает при загрузке, если флаг выключен в
+    проде — НЕ фатально (security review 2026-08-19, H-6: этот докстринг раньше утверждал, что
+    гард не даёт взлететь вообще, чего не было; сам факт «хорошо звучащего» неверного комментария
+    и был первым сигналом дыры). Фолбэк остаётся только для дева, где прокси нет вовсе.
     """
     if settings.trust_proxy_headers:
         xff = request.headers.get("x-forwarded-for")
@@ -363,3 +366,91 @@ async def enforce_pickup_no_captcha_quota(redis: Redis, settings: Settings, *, i
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
     await pipe.execute()
+
+
+# --- Wardrobe cost-guards (D-66; security review 2026-08-19, H-4 / MED-3) -------------------
+# Обе ручки ниже ставят задачу в ЕДИНСТВЕННУЮ очередь ARQ, которую воркер делит с `moderate_item`.
+# Размерные потолки шкафа (`wardrobe_max_own_items` / `wardrobe_max_items`) тут не помогают: они
+# про то, сколько лежит, а не сколько раз в час это можно перезалить — DELETE освобождает место
+# мгновенно. Дневной бакет на пользователя, как у upload/report/vision.
+
+
+class WardrobeUploadQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="wardrobe_upload_quota_exceeded",
+            message="На сегодня достаточно загрузок в гардероб. Продолжишь завтра.",
+            status_code=429,
+        )
+
+
+class LookTryOnQuotaExceeded(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            error="look_tryon_quota_exceeded",
+            message="На сегодня примерок образов достаточно. Продолжишь завтра.",
+            status_code=429,
+        )
+
+
+def _wardrobe_upload_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"wardrobe:upload:{user_id}:{day}"
+
+
+def _look_tryon_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"look:tryon:{user_id}:{day}"
+
+
+async def _enforce_day_bucket(
+    redis: Redis, key: str, cap: int, exc: Callable[[], AppError]
+) -> None:
+    """Check-and-count против дневного потолка. Считаем только допущенные — отклонённая попытка
+    бюджета не тратит (тот же контракт, что у `enforce`/`enforce_upload_quota`)."""
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= cap:
+        raise exc()
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()
+
+
+async def enforce_wardrobe_upload_quota(
+    redis: Redis, settings: Settings, *, user_id: int
+) -> None:
+    """H-4: одна загрузка = один self-host ONNX-инференс на общем воркере."""
+    await _enforce_day_bucket(
+        redis,
+        _wardrobe_upload_quota_key(user_id),
+        settings.wardrobe_uploads_max_per_day,
+        WardrobeUploadQuotaExceeded,
+    )
+
+
+async def enforce_look_tryon_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """MED-3: одна цепочка = до 3 ПЛАТНЫХ вызовов fashn. Кап держится и при включённом промо —
+    в этом весь смысл: `promo_active()` снимает квоту кошелька, а расход остаётся реальным."""
+    await _enforce_day_bucket(
+        redis,
+        _look_tryon_quota_key(user_id),
+        settings.look_tryon_daily_cap,
+        LookTryOnQuotaExceeded,
+    )
+
+
+async def enforce_pickup_repeat_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
+    """Бюджет для ветки «такая заявка уже есть» (security review 2026-08-19, M-9).
+
+    Дедуп в `api/pickup.py` стоит ДО квот намеренно (ревью D-78): при обратном порядке повторный
+    тап «Отправить» ловил 429 из бурст-окна, и человек, у которого ответ потерялся в сети, не знал,
+    ушла заявка или нет. Но «до квот» означало ещё и «бесплатно», а это уже оракул: отправь чужой
+    номер, потом свой — если свой прошёл, у чужого открытой заявки НЕ было (бюджет не тратился),
+    если упёрся в 429 — была. Плюс в ответ отдавался `public_ref` того человека.
+
+    Поэтому ветка дедупа теперь списывает СУТОЧНОЕ окно — то же самое, что и создание, так что по
+    расходу бюджета две ветки неразличимы и оракул исчезает. Бурст-окно при этом НЕ трогаем: в нём
+    и живёт законный повторный тап, ради которого D-78 и переставлял порядок.
+    """
+    await enforce(redis, [Window(f"rl:pickup:ip:day:{ip}", settings.pickup_ip_per_day, 86_400)])

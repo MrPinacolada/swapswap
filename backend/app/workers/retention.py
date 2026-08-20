@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -26,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.db import SessionFactory
+from app.models.admin_audit_log import AdminAuditLog
 from app.models.analytics_event import AnalyticsEvent
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
@@ -37,6 +39,7 @@ from app.models.pickup_request import PickupRequest
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.models.user_report import UserReport
+from app.models.wardrobe_item import WardrobeItem
 from app.services import acquisition_service
 from app.services.storage import StorageProvider, make_storage
 
@@ -78,7 +81,13 @@ async def purge_item_photos(
     purged = 0
     for item_id, photos in rows:
         for key in photos:  # storage.delete is idempotent (gone key → no-op)
-            await storage.delete(key)
+            try:
+                await storage.delete(key)
+            except Exception:  # noqa: BLE001 — best-effort; остаток подберёт свип сирот.
+                # Без try/except одна икота S3 на ПЕРВОМ проходе (security review 2026-08-19,
+                # M-10) молча отменяла на сутки все следующие: pseudonymize_phones,
+                # purge_feedback, purge_pickup_requests — цепочка дальше не шла вообще.
+                _log.warning("retention: failed to delete item photo %s", key)
         async with sm() as session, session.begin():
             item = await session.get(Item, item_id, with_for_update=True)
             if item is not None and item.photos:
@@ -351,6 +360,90 @@ async def purge_precise_geo(sm: async_sessionmaker[AsyncSession], *, days: int) 
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_admin_audit(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    """D-113: журнал привилегированных действий старше окна (3 года по умолчанию).
+
+    Срок — гейт legal-advisor 2026-08-20: 3 года = общий срок исковой давности (ст. 196 ГК РФ),
+    то есть верхняя граница, за которой у записи больше нет цели — риск, что решение модератора
+    оспорят, к этому моменту закрыт. Держать дольше «на всякий случай» = хранение без цели
+    (ст. 5 ч. 7).
+
+    Якорь — `created_at` самой записи, и ТОЛЬКО он. Удаление аккаунта затронутого пользователя
+    журнал НЕ трогает (см. докстринг модели): у него своё основание обработки, а зачистка по
+    требованию субъекта противоречила бы самой цели — учёт решений оператора обязан переживать
+    попытку «замести следы» бана за мошенничество.
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        result = await session.execute(
+            delete(AdminAuditLog).where(AdminAuditLog.created_at < cutoff)
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
+async def purge_deleted_user_wardrobes(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    *,
+    batch: int,
+    grace_days: int,
+) -> int:
+    """Гардероб удалённых аккаунтов (security review 2026-08-19, HIGH).
+
+    `account_service.delete_account` теперь чистит гардероб сразу — но это не закрывает вопрос:
+
+    1. **Бэклог.** Все, кто удалился ДО правки, остались с фото в S3, а `delete_account` для них
+       выходит рано по идемпотентности (`deleted_at is not None`) и второй раз не отработает.
+       Этот проход — единственный, кто их подберёт.
+    2. **Страховка.** Удаление аккаунта — soft, `User` физически не удаляется никогда, поэтому
+       `ondelete="CASCADE"` на `wardrobe_items.user_id` не срабатывает и молчаливого «подберёт
+       база» тут нет вообще.
+
+`grace_days` — то же окно, что у псевдонимизации телефона (30 дней). Пока `/auth/reactivate`
+    способен вернуть аккаунт, его гардероб неприкосновенен: удалив шкаф на первую же ночь, мы бы
+    восстанавливали человека в пустоту, и починить это было бы нечем (ревью деплоя 2026-08-20).
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=grace_days)
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(
+                    WardrobeItem.id,
+                    WardrobeItem.original_photo_key,
+                    WardrobeItem.cutout_photo_key,
+                )
+                .join(User, User.id == WardrobeItem.user_id)
+                .where(User.deleted_at.is_not(None), User.deleted_at < cutoff)
+                .limit(batch)
+            )
+        ).all()
+    if not rows:
+        return 0
+
+    # СНАЧАЛА объекты, ПОТОМ строки — обратно порядку `purge_chat_photos`, и по своей причине.
+    # Там строка с ключом на удалённый объект превращает улику в 404 у модератора, поэтому первыми
+    # идут строки. Здесь читателя нет вовсе (аккаунт удалён), зато строка — ЕДИНСТВЕННЫЙ след,
+    # ведущий к объекту: свипа по префиксу `wardrobe/` в проекте нет (в отличие от `chat/` и
+    # `tryon-src/`). Удалив строку раньше объекта, мы бы потеряли ключ навсегда при первом же
+    # сбое S3 — и обещание «подберёт следующий прогон» стало бы ложью, потому что следующий
+    # прогон выводит ключи джойном к уже удалённым строкам.
+    purged: list[int] = []
+    for row_id, original, cutout in rows:
+        try:
+            for key in (original, cutout):
+                if key:
+                    await storage.delete(key)
+        except Exception:  # noqa: BLE001 — строку НЕ удаляем: она и есть указатель для ретрая
+            _log.warning("retention: wardrobe photo delete failed, row %s kept for retry", row_id)
+            continue
+        purged.append(row_id)
+
+    if purged:
+        async with sm() as session, session.begin():
+            await session.execute(delete(WardrobeItem).where(WardrobeItem.id.in_(purged)))
+    return len(purged)
+
+
 async def purge_orphan_tryon_src(storage: StorageProvider, *, hours: int) -> int:
     """Осиротевшие фото тела `tryon-src/` (tester MEDIUM-2): нормальный путь удаляет их
     delete-after-fetch в воркере (+компенсация при фейле enqueue), но жёсткая смерть процесса
@@ -419,48 +512,107 @@ async def purge_pickup_requests(
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+_FAILED = -1  # sentinel in `result`: this pass raised and was skipped, NOT "0 rows matched"
+
+
+async def _pass(label: str, coro: Coroutine[Any, Any, int]) -> int:
+    """Изолирует один проход от остальных (security review 2026-08-19, M-10). Раньше `run_retention`
+    была плоской последовательностью `await` без единого try/except: сбой ЛЮБОГО прохода (упавший
+    S3-запрос, таймаут БД) обрывал всю цепочку, и все проходы ПОСЛЕ него — включая
+    `pseudonymize_phones`, `purge_feedback`, `purge_pickup_requests` — в тот день не бежали вовсе,
+    без единого сигнала: `_log.info` в конце просто не выполнялся. Один изолированный сбой не
+    должен стоить суток хранения ПД сверх опубликованной политики."""
+    try:
+        return await coro
+    except Exception:
+        _log.exception("retention pass failed, skipped: %s", label)
+        return _FAILED
+
+
 async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:
-    """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts."""
+    """ARQ cron entrypoint — runs all retention passes once. Best-effort; logs counts.
+
+    Порядок между проходами всё ещё важен и сохранён (см. комментарий у chat_photos ниже) —
+    `_pass` меняет только обработку ошибок ВНУТРИ прохода, не порядок вызовов между ними.
+    """
     _ = ctx
     settings = get_settings()
     storage: StorageProvider = ctx.get("storage") or make_storage(settings)
-    photos = await purge_item_photos(
-        SessionFactory,
-        storage,
-        days=settings.photo_purge_days,
-        batch=settings.photo_purge_batch_size,
+    photos = await _pass(
+        "photos",
+        purge_item_photos(
+            SessionFactory,
+            storage,
+            days=settings.photo_purge_days,
+            batch=settings.photo_purge_batch_size,
+        ),
     )
-    geo = await purge_precise_geo(SessionFactory, days=settings.photo_purge_days)
+    geo = await _pass("geo", purge_precise_geo(SessionFactory, days=settings.photo_purge_days))
     # Фото — ДО текста: у них своё, втрое более короткое окно (D-80). Если бы текст уходил
     # первым, строки унесли бы ключи, и отдельный фото-проход стал бы декорацией.
-    chat_photos = await purge_chat_photos(SessionFactory, storage, settings=settings)
-    chats = await purge_chats(
-        SessionFactory,
-        storage,
-        days=settings.chat_purge_days,
-        hard_max_days=settings.chat_hard_max_days,
-        batch=settings.retention_batch_size,
+    chat_photos = await _pass(
+        "chat_photos", purge_chat_photos(SessionFactory, storage, settings=settings)
     )
-    chat_orphans = await purge_orphan_chat_photos(
-        SessionFactory,
-        storage,
-        days=settings.chat_photo_orphan_days,
-        batch=settings.retention_batch_size,
+    chats = await _pass(
+        "chats",
+        purge_chats(
+            SessionFactory,
+            storage,
+            days=settings.chat_purge_days,
+            hard_max_days=settings.chat_hard_max_days,
+            batch=settings.retention_batch_size,
+        ),
     )
-    phones = await pseudonymize_phones(SessionFactory, settings=settings)
-    swipes = await cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days)
+    chat_orphans = await _pass(
+        "chat_photo_orphans",
+        purge_orphan_chat_photos(
+            SessionFactory,
+            storage,
+            days=settings.chat_photo_orphan_days,
+            batch=settings.retention_batch_size,
+        ),
+    )
+    phones = await _pass("phones", pseudonymize_phones(SessionFactory, settings=settings))
+    swipes = await _pass(
+        "swipe_lefts",
+        cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days),
+    )
     # Клики атрибуции (UTM + хэш IP): окно матчинга 72ч, дальше держать незачем —
     # псевдонимизированные ПД без цели (см. acquisition_service.RETENTION_DAYS).
-    acq_clicks = await acquisition_service.cleanup_clicks(SessionFactory)
-    analytics_rows = await purge_session_analytics(
-        SessionFactory, days=settings.analytics_session_retention_days
+    acq_clicks = await _pass("acq_clicks", acquisition_service.cleanup_clicks(SessionFactory))
+    analytics_rows = await _pass(
+        "analytics",
+        purge_session_analytics(SessionFactory, days=settings.analytics_session_retention_days),
     )
-    tryon_src = await purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)
-    feedback_rows = await purge_feedback(SessionFactory, days=settings.feedback_retention_days)
-    pickup_rows = await purge_pickup_requests(
-        SessionFactory,
-        days=settings.pickup_request_retention_days,
-        max_age_days=settings.pickup_request_max_age_days,
+    tryon_src = await _pass(
+        "tryon_src_orphans", purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)
+    )
+    feedback_rows = await _pass(
+        "feedback", purge_feedback(SessionFactory, days=settings.feedback_retention_days)
+    )
+    audit_rows = await _pass(
+        "admin_audit",
+        purge_admin_audit(SessionFactory, days=settings.admin_audit_retention_days),
+    )
+    wardrobes = await _pass(
+        "wardrobes",
+        purge_deleted_user_wardrobes(
+            SessionFactory,
+            storage,
+            batch=settings.retention_batch_size,
+            # То же окно, что и у псевдонимизации телефона: пока `/auth/reactivate` может вернуть
+            # аккаунт (30 дней, `api/auth.py`), его гардероб трогать нельзя — иначе человек
+            # восстанавливается в пустой шкаф, и это необратимо.
+            grace_days=settings.phone_pseudonymize_days,
+        ),
+    )
+    pickup_rows = await _pass(
+        "pickup_requests",
+        purge_pickup_requests(
+            SessionFactory,
+            days=settings.pickup_request_retention_days,
+            max_age_days=settings.pickup_request_max_age_days,
+        ),
     )
     result = {
         "photos": photos,
@@ -473,8 +625,14 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "tryon_src_orphans": tryon_src,
         "feedback": feedback_rows,
         "pickup_requests": pickup_rows,
+        "wardrobes": wardrobes,
+        "admin_audit": audit_rows,
         "chat_photos": chat_photos,
         "chat_photo_orphans": chat_orphans,
     }
-    _log.info("retention pass: %s", result)
+    failed = [k for k, v in result.items() if v == _FAILED]
+    if failed:
+        _log.error("retention pass: %s (FAILED: %s)", result, failed)
+    else:
+        _log.info("retention pass: %s", result)
     return result

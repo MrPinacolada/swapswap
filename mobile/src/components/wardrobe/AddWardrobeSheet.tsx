@@ -65,6 +65,19 @@ interface Props {
  *  больше десяти вещей за проход — это уже очередь детект-вызовов на минуту с лишним. */
 const BATCH_CAP = 10;
 
+/** Коды, на которых партию надо ОБОРВАТЬ, а не доедать: следующие кадры упрутся в то же самое.
+ *  Каждая лишняя итерация — это ещё и vision-вызов из дневной квоты детекта ради вещи, которую
+ *  сервер всё равно не примет (security review 2026-08-19). Текст причины берём серверный: он
+ *  знает фактические числа («уже 50 своих вещей») и формулировку, согласованную с бэком. */
+const BATCH_STOP_CODES: ReadonlySet<string> = new Set([
+  'wardrobe_full', // шкаф уже полон — место посреди партии не появится
+  'account_banned', // D-22: временный бан закрывает ручку загрузки целиком (403)
+  'wardrobe_upload_quota_exceeded', // дневной кап загрузок в гардероб исчерпан (429)
+  // Аккаунт удалён (403). Клиент на этом коде и так разлогинивает глобально (api/client.ts), но
+  // без остановки цикл успевал добить оставшиеся кадры в уже мёртвую сессию (ревью 2026-08-20).
+  'account_deleted',
+]);
+
 /**
  * Quick-add an OWN garment (wardrobe.md §5): photo → 4-bucket tag → title, with «Добавить и ещё»
  * for the batch loop. D-67 auto-detect (flow='wardrobe') prefills the EMPTY untouched title and
@@ -238,10 +251,10 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     const stubs = photos.map((p, i) => ({ key: `stub-${Date.now()}-${i}`, uri: p.uri }));
     onBatchStart(stubs);
     let ok = 0;
-    // Причина остановки партии, если сервер сказал «шкаф полон». Дальше идти бессмысленно и вредно:
-    // каждая следующая итерация — это ещё один платный vision-вызов из квоты ради вещи, которую
-    // сервер всё равно не примет (ревью 2026-08-19). Раньше цикл молча доедал все двадцать кадров
-    // и показывал «Добавлено 0 из 20 — остальные не получилось», не назвав причину.
+    // Причина остановки партии (см. BATCH_STOP_CODES) — дословный текст сервера. Без него цикл
+    // молча доедал все кадры и показывал «Добавлено 0 из 10 — остальные не получилось»: человек
+    // не понимал ни что случилось, ни что делать — ждать завтра, чистить шкаф или писать в
+    // поддержку. Причина в тосте и есть ответ на этот вопрос.
     let stopReason: string | null = null;
     for (let i = 0; i < photos.length; i++) {
       const p = photos[i];
@@ -264,8 +277,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         ok += 1;
       } catch (e) {
         onBatchFail(stub.key); // одна сорвавшаяся вещь не роняет партию — итог скажет тост
-        if (e instanceof ApiClientError && e.code === 'wardrobe_full') {
-          stopReason = e.message; // текст сервера честнее нашего: он знает фактическое число
+        if (e instanceof ApiClientError && BATCH_STOP_CODES.has(e.code)) {
+          stopReason = e.message;
           for (const rest of stubs.slice(i + 1)) onBatchFail(rest.key);
           break;
         }
@@ -274,10 +287,14 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     onBatchEnd();
     setBusy(false);
     reset();
+    // Формулировка обрыва нейтральная: причин теперь три (полный шкаф, бан, дневной кап), и
+    // прежнее «дальше не поместилось» верно только для первой. Что успело загрузиться — уже на
+    // сетке и никуда не откатывается (onBatchEnd переливает готовые слоты), поэтому счётчик
+    // называем как есть.
     showToast(
       stopReason != null
         ? ok > 0
-          ? `Добавлено ${ok} — дальше не поместилось. ${stopReason}`
+          ? `Добавлено ${ok} из ${photos.length}. ${stopReason}`
           : stopReason
         : ok === photos.length
           ? `Добавлено вещей: ${ok}`

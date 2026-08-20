@@ -31,7 +31,10 @@ from app.models.wardrobe_item import WardrobeItem
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
 
-# Feed statuses the user could never have seen a photo for → can't snapshot into a wardrobe.
+# Модерационные статусы, где даже ВЛАДЕЛЕЦ не может добавить свою же вещь в гардероб — снимок
+# рано снимать: категория/состояние ещё не подтверждены (PENDING/NEEDS_REVIEW) или вещь отклонена
+# (REJECTED). Отдельно от предиката видимости в add_feed_item — тот решает «видно ли вообще»,
+# этот — «можно ли снапшотить, раз уже видно».
 _NOT_ADDABLE = (ItemStatus.PENDING, ItemStatus.NEEDS_REVIEW, ItemStatus.REJECTED)
 
 # D-94: имя кастомной категории уходит в Haiku-промпт детекта → NFKC + whitelist символов (буквы/
@@ -378,8 +381,22 @@ async def add_feed_item(
         )
 
     item = await session.get(Item, item_id)
-    if item is None or not item.photos:
+    # Тот же предикат видимости, что и в GET /items/{id} (items.py) — снапшотить в гардероб можно
+    # только то, что вообще можно УВИДЕТЬ: ACTIVE — любому, не-ACTIVE — только владельцу, WITHDRAWN
+    # — никому, включая владельца. Security review 2026-08-19 (H-1): старая проверка сверялась
+    # только с тремя модерационными статусами и пропускала RESERVED/HANDED_OVER/CHARITY_PENDING/
+    # WITHDRAWN чужих вещей — перебором item_id можно было утащить фото+заголовок снятой вещи,
+    # которую владелице самой отдаёт 404.
+    if (
+        item is None
+        or not item.photos
+        or item.status == ItemStatus.WITHDRAWN
+        or (item.status != ItemStatus.ACTIVE and item.owner_id != user_id)
+    ):
         raise AppError("item_not_found", "Вещь не найдена.", 404)
+    # Отдельно от видимости: СВОЮ ещё не одобренную вещь владелец видит (иначе бы попал в ветку
+    # выше), но добавлять в гардероб её рано — модерация может вернуть REJECTED, а состояние/
+    # категория ещё не подтверждены. Это исходное ограничение `_NOT_ADDABLE`, сохранено как есть.
     if item.status in _NOT_ADDABLE:
         raise AppError("item_not_addable", "Эту вещь пока нельзя добавить в гардероб.", 422)
 

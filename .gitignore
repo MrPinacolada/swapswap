@@ -6,6 +6,7 @@
 *.keystore
 *.jks
 *.p12
+*.p8
 *.mobileprovision
 credentials.json
 # Push / Google services (FCM, google-services Gradle plugin) — keep off RF-resident concern + git

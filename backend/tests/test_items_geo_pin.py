@@ -58,15 +58,53 @@ def test_obfuscate_true_point_inside_circle_never_centred() -> None:
         assert d >= 139.0  # never on the centre (offset min 140, minus rounding slack)
 
 
+def _offset_m(owner: int, lat: float, lon: float) -> tuple[float, float]:
+    """Вектор смещения (север, восток) в метрах: сколько опубликованный центр отстоит от правды."""
+    a_lat, a_lon, _ = obfuscate_point(_SECRET, owner, lat, lon)
+    north = (a_lat - lat) * 111_320.0
+    east = (a_lon - lon) * 111_320.0 * math.cos(math.radians(lat))
+    return round(north, 3), round(east, 3)
+
+
+def test_offset_is_identical_across_all_of_an_owners_pins_anti_triangulation() -> None:
+    """Security review 2026-08-19 (HIGH) — ядро защиты от триангуляции.
+
+    Обе прошлые схемы текли по одной причине: любой вход, МЕНЯЮЩИЙСЯ между вещами владелицы, даёт
+    независимые образцы, а независимые образцы пересекаются. Ключ по item_id → направления
+    смещений усредняются в правду. Ключ по (владелец + округлённая точка) → совпадающие пины
+    делили одно смещение, но `PATCH /items/{id}/geo` разрешает двигать пин, и каждая новая ячейка
+    сетки давала СВЕЖЕЕ смещение. А так как `_OFFSET_MIN_M`/`_OFFSET_MAX_M` — публичные константы,
+    каждый круг сообщает «правда в кольце 140-260 м, и точно не в центре». Пересечение нескольких
+    колец схлопывало область до ~76 м — это один-два подъезда, а не обещанные 400 м.
+
+    Инвариант, который это закрывает: сколько бы пинов владелица ни поставила и как бы далеко их
+    ни двигала, вектор смещения ОДИН. Пересекать нечего.
+    """
+    pins = [
+        (_LAT, _LON),
+        (_LAT + 0.0004, _LON - 0.0006),  # подвинула на пару десятков метров
+        (_LAT + 0.01, _LON + 0.01),  # другой конец района
+        (_LAT - 0.05, _LON + 0.03),  # другой конец города
+    ]
+    offsets = [_offset_m(5, lat, lon) for lat, lon in pins]
+    # Допуск в метр — это округление выдачи до 6 знаков (~6 см по долготе), а не разные смещения.
+    # Независимые образцы разошлись бы на сотни метров: диапазон самого смещения — 120 м, а
+    # направление свободное, то есть до ~520 м между двумя худшими.
+    spread = max(math.dist(a, b) for a in offsets for b in offsets)
+    assert spread < 1.0, f"пины дали независимые смещения, разброс {spread:.1f} м: {offsets}"
+
+    # Смещение всё ещё в проектном кольце и всё ещё непредсказуемо для чужого владельца.
+    north, east = offsets[0]
+    assert 139.0 <= math.hypot(north, east) <= 261.0
+    assert math.dist(_offset_m(6, _LAT, _LON), (north, east)) > 1.0  # у другой владелицы своё
+
+
 def test_obfuscate_same_owner_location_shares_offset_anti_triangulation() -> None:
-    """Security fix: keyed on (owner + snapped location), ALL of one owner's items at the SAME true
-    point share ONE circle — so averaging their centres can't cancel the offset back to the truth
-    (the triangulation attack that per-item keying enabled). A different owner, or a true point
-    >~111 m away, still gets a distinct circle."""
+    """Круг стабилен: один и тот же вход даёт один и тот же ответ (ничего не хранится, дрейфа нет),
+    а у разных владельцев на одном адресе круги разные."""
     o5 = obfuscate_point(_SECRET, 5, _LAT, _LON)[:2]
-    assert obfuscate_point(_SECRET, 5, _LAT, _LON)[:2] == o5  # coincident items → identical circle
+    assert obfuscate_point(_SECRET, 5, _LAT, _LON)[:2] == o5  # детерминизм
     assert obfuscate_point(_SECRET, 6, _LAT, _LON)[:2] != o5  # a different owner differs
-    assert obfuscate_point(_SECRET, 5, _LAT + 0.01, _LON)[:2] != o5  # a distant true point differs
 
 
 def test_obfuscate_is_secret_dependent() -> None:

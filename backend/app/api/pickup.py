@@ -33,6 +33,7 @@ from app.core.ratelimit import (
     client_ip,
     enforce_pickup_no_captcha_quota,
     enforce_pickup_quota,
+    enforce_pickup_repeat_quota,
 )
 from app.models.enums import PickupItemsEstimate
 from app.schemas.pickup import PickupRequestCreatedOut, PickupRequestIn
@@ -92,9 +93,18 @@ async def create_pickup_request(
         session, phone=body.phone, hours=_settings.pickup_dedup_hours
     )
     if existing_ref is not None:
+        # Ветка дедупа тоже ПЛАТНАЯ — по суточному окну (security review 2026-08-19, M-9). Пока
+        # она была бесплатной, разница в расходе бюджета превращала ручку в оракул «есть ли у
+        # этого номера открытая заявка»: отправь чужой номер, затем свой — прошёл свой, значит у
+        # чужого заявки не было. Бурст-окно намеренно НЕ списываем: в нём живёт законный повторный
+        # тап, ради которого D-78 и поставил дедуп перед квотами.
+        try:
+            await enforce_pickup_repeat_quota(redis, _settings, ip=ip)
+        except RateLimited:
+            _log.warning("pickup_rate_limited")  # IP в лог не пишем (D-60)
+            raise
         # Отдаём номер УЖЕ СОЗДАННОЙ заявки: человек видит тот же тикет, что и в первый раз,
-        # а второй строки в очереди модератора не появляется. Утечки тут нет — одиночный
-        # сабмит по чужому номеру неотличим от обычного создания.
+        # а второй строки в очереди модератора не появляется.
         _log.warning("pickup_drop_dedup")
         return PickupRequestCreatedOut(ticket=existing_ref)
 

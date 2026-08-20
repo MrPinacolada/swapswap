@@ -20,8 +20,9 @@ from app.models.enums import CreditWallet, PaymentStatus, TryonCreditType
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit
 from app.models.user import User
-from app.services import billing_service
+from app.services import billing_service, tg_bot_service
 from app.workers.billing_reconcile import reconcile_payments
+from app.ws.manager import manager
 
 WEBHOOK = "/billing/webhook/whsec-test-0123456789"
 
@@ -903,3 +904,199 @@ async def test_settle_refuses_payment_with_refund(
     assert await billing_service.get_balance(sm, get_settings(), uid) == (
         get_settings().tryon_welcome_credits
     )
+
+
+async def test_failed_credit_notification_does_not_abort_the_batch(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security review 2026-08-19: кредитный цикл сверки не был обёрнут, а соседний цикл
+    возвратов — был.
+
+    Зачисление к моменту уведомления УЖЕ закоммичено, отменять нечего. Но необёрнутое исключение
+    рвало сам ЦИКЛ: первый сбойный WS/Telegram означал, что все ОСТАЛЬНЫЕ плательщики батча
+    остаются молча неуведомлёнными — и навсегда, потому что на повторном прогоне их платёж уже
+    SUCCEEDED и сверка его не подхватит. Это тот самый воркер, чья работа — держать обещание
+    «зачисление не позднее часа».
+    """
+    _enable_billing(monkeypatch)
+    credited = [(101, 10, "tryon_10"), (102, 50, "tryon_50"), (103, 10, "tryon_10")]
+    notified: list[int] = []
+
+    async def fake_reconcile(*_a: Any, **_kw: Any) -> list[tuple[int, int, str]]:
+        return credited
+
+    async def no_refunds(*_a: Any, **_kw: Any) -> list[Any]:
+        return []
+
+    async def fake_balance(*_a: Any, **_kw: Any) -> int:
+        return 42
+
+    async def flaky_ws(user_id: int, _payload: dict[str, Any]) -> None:
+        if user_id == 101:  # первый в батче падает
+            raise RuntimeError("сокет отвалился")
+        notified.append(user_id)
+
+    async def dead_tg(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("telegram 502")
+
+    monkeypatch.setattr(billing_service, "reconcile_pending_payments", fake_reconcile)
+    monkeypatch.setattr(billing_service, "reconcile_refunds", no_refunds)
+    monkeypatch.setattr(billing_service, "get_balance", fake_balance)
+    monkeypatch.setattr(manager, "send_to_user", flaky_ws)
+    monkeypatch.setattr(tg_bot_service, "notify_credited", dead_tg)
+
+    assert await reconcile_payments({}) == len(credited)
+    # Сбой на первом не съел остальных: 102 и 103 уведомлены, несмотря на всегда падающий Telegram.
+    assert notified == [102, 103]
+
+
+async def test_reconcile_refuses_payment_yookassa_reports_as_refunded(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security review 2026-08-19 (MED-1): единственная находка ревью, способная стоить денег.
+
+    Сценарий детерминирован, а не гоночный. Оба вебхука потеряны (ротация секрета, лежащий бэк),
+    оператор вернул деньги в кабинете. На восстановлении крон запускает `reconcile_pending_payments`
+    РАНЬШЕ `reconcile_refunds` (см. порядок в `workers/billing_reconcile.py`). Платёж в ЮKassa —
+    `succeeded`, локальный `refunded_kop` ещё 0, потому что наш обработчик возвратов не отрабатывал.
+    Старый код видел «всё в порядке», зачислял пакет и слал «Зачислено ✅» — за деньги, которых уже
+    нет. Клавбек приезжал следом и был ограничен НЕПОТРАЧЕННЫМ остатком, так что всё, что человек
+    успевал сжечь в этом окне, оставалось бесплатным навсегда.
+
+    Лечится тем, что источником правды становится ответ ЮKassa (`refunded_amount`), а не наш
+    локальный счётчик, который к этому моменту заведомо мог отстать.
+    """
+    _enable_billing(monkeypatch)
+    uid = await _user(sm, "+79995552031")
+    async with sm() as s, s.begin():
+        s.add(
+            Payment(
+                id=f"pay-{uid}",
+                user_id=uid,
+                product_key="tryon_50",
+                amount_rub=890,
+                credits=50,
+                channel="app",
+                yookassa_id=f"yk-{uid}",
+            )
+        )
+        await s.execute(
+            update(Payment)
+            .where(Payment.id == f"pay-{uid}")
+            .values(created_at=datetime.now(UTC) - timedelta(minutes=30))
+        )
+
+    async def fetch_succeeded_but_refunded(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
+        return {
+            "id": yk_id,
+            "status": "succeeded",  # ЮKassa НЕ меняет статус на refunded — платёж прошёл
+            "amount": {"value": "890.00", "currency": "RUB"},
+            "refunded_amount": {"value": "890.00", "currency": "RUB"},  # ...но деньги вернули
+            "metadata": {},
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", fetch_succeeded_but_refunded)
+
+    welcome = get_settings().tryon_welcome_credits
+    assert await billing_service.reconcile_pending_payments(sm, get_settings()) == []
+    assert await billing_service.get_balance(sm, get_settings(), uid) == welcome, (
+        "зачислили пакет за возвращённые деньги"
+    )
+
+    # Платёж уходит в терминальный REFUNDED — иначе сверка дёргала бы его каждый прогон вечно.
+    async with sm() as s:
+        p = await s.get(Payment, f"pay-{uid}")
+        assert p is not None and p.status is PaymentStatus.REFUNDED
+
+
+async def test_reconcile_still_credits_a_clean_payment(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Контроль к тесту выше: `refunded_amount` отсутствует / нулевой — зачисляем как обычно.
+    Без этого «починка» могла бы просто перестать зачислять вообще, и тест выше был бы зелёным."""
+    _enable_billing(monkeypatch)
+    uid = await _user(sm, "+79995552032")
+    async with sm() as s, s.begin():
+        s.add(
+            Payment(
+                id=f"pay-{uid}",
+                user_id=uid,
+                product_key="tryon_10",
+                amount_rub=249,
+                credits=10,
+                channel="app",
+                yookassa_id=f"yk-{uid}",
+            )
+        )
+        await s.execute(
+            update(Payment)
+            .where(Payment.id == f"pay-{uid}")
+            .values(created_at=datetime.now(UTC) - timedelta(minutes=30))
+        )
+
+    async def fetch_clean(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
+        return {
+            "id": yk_id,
+            "status": "succeeded",
+            "amount": {"value": "249.00", "currency": "RUB"},
+            "refunded_amount": {"value": "0.00", "currency": "RUB"},  # нулевой — не помеха
+            "metadata": {},
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", fetch_clean)
+    welcome = get_settings().tryon_welcome_credits
+    assert await billing_service.reconcile_pending_payments(sm, get_settings()) == [
+        (uid, 10, "tryon_10")
+    ]
+    assert await billing_service.get_balance(sm, get_settings(), uid) == welcome + 10
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["../../me", "..", "yk 1", "yk/1", "yk?x=1", "a" * 65, "", "yk\n1"],
+)
+async def test_webhook_rejects_malformed_object_id(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch, bad_id: str
+) -> None:
+    """Security review 2026-08-19 (M-2): `object.id` приходит из ТЕЛА запроса и дальше
+    подставляется в путь исходящего вызова — `f"{api_url}/payments/{yk_id}"`.
+
+    `httpx` нормализует `..` в пути, поэтому id вида `../../me` уводил АУТЕНТИФИЦИРОВАННЫЙ запрос
+    (с merchant-кредами в заголовке) на произвольный эндпоинт кабинета ЮKassa — слепой SSRF внутрь
+    платёжного API. Проверяем, что до исходящего вызова дело вообще не доходит.
+    """
+    _enable_billing(monkeypatch)
+    called: list[str] = []
+
+    async def spy_fetch(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
+        called.append(yk_id)
+        return {"id": yk_id, "status": "succeeded", "amount": {"value": "1.00"}}
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", spy_fetch)
+    monkeypatch.setattr(billing_service, "_yk_fetch_refund", spy_fetch)
+
+    out = await billing_service.process_webhook(
+        sm, get_settings(), {"event": "payment.succeeded", "object": {"id": bad_id}}
+    )
+    assert out is None
+    assert called == [], f"кривой id {bad_id!r} доехал до исходящего запроса"
+
+
+async def test_webhook_still_accepts_a_normal_object_id(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Контроль: настоящий UUID-подобный id ЮKassa проверку проходит — иначе «защита» просто
+    выключила бы вебхук целиком, и тест выше был бы зелёным по неправильной причине."""
+    _enable_billing(monkeypatch)
+    called: list[str] = []
+
+    async def spy_fetch(s: Any, yk_id: str, **_kw: Any) -> dict[str, Any]:
+        called.append(yk_id)
+        return {"id": yk_id, "status": "pending", "amount": {"value": "1.00"}}
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", spy_fetch)
+    real_id = "2c8f4a3b-000f-5000-9000-1b68e7b15f3b"
+    await billing_service.process_webhook(
+        sm, get_settings(), {"event": "payment.succeeded", "object": {"id": real_id}}
+    )
+    assert called == [real_id]

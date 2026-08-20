@@ -116,3 +116,40 @@ export const TRYON_SLOT_LABEL: Record<string, string> = {
 export function tryonSlotLabel(slot: string): string {
   return TRYON_SLOT_LABEL[slot] ?? slot;
 }
+
+// ── Что из «Сохранённого» можно снапшотить в гардероб ────────────────────────────────────────
+// Единая точка правды для ОБОИХ экранов импорта (шторка вещи и сетка избранного). До этого
+// правило было продублировано в двух компонентах разными формами, и одна из копий падала
+// ОТКРЫТО: новое состояние с бэка не попадало ни в один список, плитка снова становилась
+// тапаемой и мёртвой — ровно тот баг, который чинили (ревью правок 2026-08-20).
+//
+// Зеркалит `wardrobe_service.add_feed_item`: бэкенд принимает только ACTIVE-вещь не-владельца,
+// а это в терминах избранного ровно `available`. Owner-ветка бэка («свою не-ACTIVE добавить
+// нельзя, но видно») отсюда недостижима — самолайк режется на добавлении в избранное.
+//
+// Список ЗАПРЕЩЁННЫХ не заводим намеренно: allow-list падает ЗАКРЫТО. Появится новое состояние
+// на бэке — кнопка просто не покажется, вместо того чтобы вести в 404.
+const IMPORTABLE_FAVORITE_STATES: ReadonlySet<string> = new Set(['available']);
+
+export function canImportFavorite(state: string): boolean {
+  return IMPORTABLE_FAVORITE_STATES.has(state);
+}
+
+/** Почему вещь нельзя забрать в гардероб — короткой плашкой на плитке.
+ *
+ * Слова взяты из бейджей `FavoriteCard`, которые человек уже видит на той же вещи: ничего
+ * нового о чужой вещи мы не раскрываем (это отдельно проверялось — H-1 закрывали на бэке,
+ * открыть её в UI было бы обидно). `undefined` = состояние вообще не показываем в импорте.
+ */
+export function favoriteBlockedLabel(state: string): string | undefined {
+  switch (state) {
+    case 'reserved':
+      return 'Забронирована';
+    case 'paused':
+      return 'Обновляется';
+    case 'gone':
+      return 'Уже ушла';
+    default:
+      return undefined;
+  }
+}

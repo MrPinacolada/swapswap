@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
@@ -137,7 +137,7 @@ class Settings(BaseSettings):
     # Feedback «Написать нам» (D-72): alpha bug/wish channel. Anti-spam daily quota (BA-gate: same
     # per-UTC-day pattern as report/upload). Retention: purge DONE rows N days after resolution.
     feedback_max_per_day: int = 10
-    feedback_retention_days: int = 180
+    feedback_retention_days: int = Field(180, ge=1)
 
     # Yandex SmartCaptcha (D-77) — защита публичных форм сайта. Выключено по умолчанию: код
     # едет в прод раньше, чем владелец заведёт платёжный аккаунт Yandex Cloud. Пустой ключ при
@@ -158,7 +158,7 @@ class Settings(BaseSettings):
     # защиту к нулю. Заметно меньше общего капа: этот путь редкий и по определению непроверенный.
     pickup_global_per_day_no_captcha: int = 20  # потолок ущерба при ботнете с ротацией IP
     pickup_dedup_hours: int = 24  # повторная заявка с того же номера → тихий 201
-    pickup_request_retention_days: int = 90
+    pickup_request_retention_days: int = Field(90, ge=1)
 
     # D-84: серверная выгрузка конверсий в Яндекс.Метрику по ClientID.
     # Мотив: клиентская цель не уходит у людей с блокировщиками, а Директ на оплате за конверсии
@@ -175,7 +175,9 @@ class Settings(BaseSettings):
     metrika_conversion_max_age_days: int = 18
     # Абсолютный потолок для заявок, не дошедших до терминального статуса (ревью D-78): без
     # него строка с чужим именем и телефоном живёт вечно, если до неё не дошли руки.
-    pickup_request_max_age_days: int = 180  # удаление N дней после терминального статуса
+    pickup_request_max_age_days: int = Field(
+        180, ge=1
+    )  # удаление N дней после терминального статуса
 
     # Deal disputes (D-22: confirmed fraud → rating penalty + temp-ban; magnitudes owner-locked,
     # ban window tunable). The penalty feeds User.rating_penalty; rating recomputes around it.
@@ -408,6 +410,17 @@ class Settings(BaseSettings):
     # лимит, а предохранитель полезной нагрузки: он выше суммы своих фото и обычного избранного,
     # упереться в него на альфе нельзя.
     wardrobe_max_items: int = 200
+    # Security review 2026-08-19 (H-4): потолки выше — про РАЗМЕР шкафа, а не про темп. DELETE
+    # освобождает место мгновенно, поэтому цикл «загрузил 8 МБ → удалил» гонял `remove_background`
+    # (self-host ONNX) без всякой границы. Очередь ARQ ОДНА и общая с `moderate_item`, воркер один,
+    # `_BG_SEMAPHORE(1)` — то есть шторм загрузок останавливает публикацию вещей на всей платформе.
+    # Дневной бакет, как у upload/report/vision; на альфе упереться нельзя (шкаф и так капнут 200).
+    wardrobe_uploads_max_per_day: int = 120
+    # Цепочка примерки образа — до 3 вызовов fashn (~36 ₽) против ~12 ₽ у одиночной примерки,
+    # у которой кап (`tryon_daily_cap`) есть с самого начала: дешёвый путь тормозился, дорогой нет.
+    # Сегодня его держит кошелёк LOOK, но `wardrobe_tryon_promo_enabled` снимает и это — оставляя
+    # единственным ограничителем in-flight лок, который воркер отпускает в `finally`.
+    look_tryon_daily_cap: int = 20
     wardrobe_max_custom_categories: int = 8  # D-94: своих «полок» на юзера
     wardrobe_max_looks: int = 20
     wardrobe_max_accessories_per_look: int = 6
@@ -428,7 +441,7 @@ class Settings(BaseSettings):
     wardrobe_tryon_chain_max_garments: int = 3
     # Ретеншн-свип осиротевших фото тела tryon-src/ (жёсткая смерть между put и enqueue):
     # цепочка живёт минуты, сутки — с запасом. Прогоняется дневным run_retention.
-    tryon_src_orphan_hours: int = 24
+    tryon_src_orphan_hours: int = Field(24, ge=1)
     wardrobe_tryon_promo_enabled: bool = False
     wardrobe_tryon_promo_days: int = 7
     wardrobe_tryon_promo_new_after: str = ""  # ISO date; only users registered after get the promo
@@ -560,29 +573,48 @@ class Settings(BaseSettings):
     # §6 off-ramp (D-51). Offer only AFTER the score-side staleness penalty has fully ramped
     # deck itself did. Cap re-asking at 2 (repeated re-offers forever ARE a verdict by attrition).
 
+    # D-113: журнал привилегированных действий. 3 года = срок исковой давности (ст. 196 ГК РФ),
+    # гейт legal-advisor 2026-08-20: это верхняя граница, за которой у записи нет цели — риск, что
+    # решение модератора оспорят, статистически закрыт. Меньше (90/365, по аналогии с чатом) —
+    # подрезает ровно то, ради чего журнал заводится: споры по бану и балансу всплывают не в
+    # первый месяц. Бессрочно — хранение без цели, ст. 5 ч. 7.
+    admin_audit_retention_days: int = Field(1095, ge=1)
+
     # Retention workers (D-32, Sprint 8). Tunable, no migration.
-    photo_purge_days: int = 7  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)
-    chat_purge_days: int = 90  # delete chat N days after deal terminal (COMPLETED/CANCELLED)
+    # `ge=1` на всех окнах ниже (security review 2026-08-19, H-3): нет семантики «0 = выключено»,
+    # а `retention.py`-предикаты — `created_at < now - N`, так что при N=0 порог = «сейчас» и
+    # удаляет ВСЁ, включая живые сделки/заявки. 0 — естественное значение, которым оператор в
+    # Coolify UI попытался бы выключить проход; вместо этого база теряет данные молча.
+    photo_purge_days: int = Field(
+        7, ge=1
+    )  # delete S3 photos N days after item terminal (HANDED_OVER/REJECTED)
+    chat_purge_days: int = Field(
+        90, ge=1
+    )  # delete chat N days after deal terminal (COMPLETED/CANCELLED)
     # Фото чата живут ВТРОЕ меньше текста (D-80, ст. 5 ч. 7): доказательная ценность
     # исчерпывается вместе с окном пост-спора, а держать лица и интерьеры квартир столько же,
     # сколько «встретимся в 18:00», нечем оправдать.
-    chat_photo_purge_days: int = 30
+    chat_photo_purge_days: int = Field(30, ge=1)
     # Второй эшелон: put в S3 прошёл, коммит не случился (или процесс убит между ними).
     # Компенсирующий delete в except этого не переживает. Порог по возрасту обязателен —
     # иначе свип удалит фото, которое прямо сейчас загружается.
-    chat_photo_orphan_days: int = 40  # chat_photo_purge_days + фора
+    chat_photo_orphan_days: int = Field(40, ge=1)  # chat_photo_purge_days + фора
     # Сделка, зависшая в DISPUTED, не пуржится НИКОГДА: якорь purge — только терминальные
     # статусы, а SLA модерации сверху не ограничен. Абсолютный потолок по возрасту сделки.
-    chat_hard_max_days: int = 365
-    phone_pseudonymize_days: int = 30  # pseudonymize phone N days after account deletion
-    phone_hash_ttl_days: int = 365  # keep the salted hash 12 months for anti-fraud, then purge
+    chat_hard_max_days: int = Field(365, ge=1)
+    phone_pseudonymize_days: int = Field(
+        30, ge=1
+    )  # pseudonymize phone N days after account deletion
+    phone_hash_ttl_days: int = Field(
+        365, ge=1
+    )  # keep the salted hash 12 months for anti-fraud, then purge
     phone_hash_salt: str = ""  # SECRET — HMAC salt for phone pseudonymization (prod-guarded)
     retention_batch_size: int = 500
     photo_purge_batch_size: int = 200
-    swipe_left_retention_days: int = 7  # physical cleanup of old left-swipes
+    swipe_left_retention_days: int = Field(7, ge=1)  # physical cleanup of old left-swipes
     # D-60 (legal): потолок хранения session-псевдонимных analytics-строк (ст.5 ч.1 п.7);
     # агрегатные записи без session_id живут без purge (D-34 by design).
-    analytics_session_retention_days: int = 365
+    analytics_session_retention_days: int = Field(365, ge=1)
 
     # Left-swipe recovery (D-31, Sprint 8). Tunable, no migration.
     swipe_missed_window_hours: int = 72
@@ -720,6 +752,22 @@ class Settings(BaseSettings):
                     "(TrustedHostMiddleware) to defend against Host-header spoofing (QS-L2).",
                     stacklevel=2,
                 )
+            # Security review 2026-08-19 (H-6): `ratelimit.client_ip()` docstring CLAIMED this
+            # guard already existed here — it didn't. Prod runs uvicorn with
+            # `--forwarded-allow-ips=*` (start-api.sh, за Traefik) — с выключенным
+            # `trust_proxy_headers` `request.client.host` берёт ЛЕВЫЙ (клиентский) хоп XFF, и
+            # каждое пер-IP окно (админ-пароль, OTP, refresh, свайпы) становится обнуляемым одним
+            # заголовком. Loud, not fatal — как TRUSTED_HOSTS выше: живое значение в Coolify UI
+            # неизвестно отсюда, а жёсткий raise рискует уронить загрузку прода вслепую.
+            if not self.trust_proxy_headers:
+                import warnings
+
+                warnings.warn(
+                    "TRUST_PROXY_HEADERS is False in production: every per-IP rate-limit window "
+                    "(admin login, OTP request/verify, refresh) becomes spoofable via "
+                    "X-Forwarded-For (H-6). Set it to true — prod runs behind Traefik/Coolify.",
+                    stacklevel=2,
+                )
             # Admin CRM shared password (D-49): if the panel is deployed, the credential must be
             # strong (it mints a moderator session). Empty = panel disabled, allowed.
             if self.admin_password and len(self.admin_password) < 16:
@@ -843,6 +891,34 @@ class Settings(BaseSettings):
                 for key, p in self.billing_products.items():
                     if p.get("credits", 0) <= 0 or p.get("price_rub", 0) <= 0:
                         raise ValueError(f"billing product {key} must have positive credits/price.")
+            # Security review 2026-08-19 (M-4). У billing-секрета гард (>=16) есть с самого начала,
+            # у телеграмных не было вовсе — при том что ЭТА пара секретов и есть вся защита ручки,
+            # через которую идёт OTP-фолбэк: подделанный `contact`-апдейт = вход в чужой аккаунт.
+            # Второй эффект короткого секрета — `_MIN_SECRET_LEN = 12` в logging_setup: значение
+            # короче порога не редактируется в логах, то есть слабый секрет ещё и утекает.
+            # Признак «бот включён» — наличие токена (отдельного флага нет; так же решает
+            # tg_bot_service). Пустой токен = бота нет, секреты не нужны.
+            if self.tg_bot_token:
+                if len(self.tg_webhook_path_secret) < 16:
+                    raise ValueError(
+                        "TG_WEBHOOK_PATH_SECRET must be set (>= 16 chars) in prod when "
+                        "TG_BOT_TOKEN is configured (openssl rand -hex 16)."
+                    )
+                if len(self.tg_webhook_header_secret) < 16:
+                    raise ValueError(
+                        "TG_WEBHOOK_HEADER_SECRET must be set (>= 16 chars) in prod when "
+                        "TG_BOT_TOKEN is configured (openssl rand -hex 16)."
+                    )
+            # D-06: публичный и приватный бакеты обязаны РАЗЛИЧАТЬСЯ, а не просто быть непустыми
+            # (security review 2026-08-19, M-6). Дев-дефолт ставит оба в `swap-dev`; если то же
+            # значение уедет в прод, всё приватное (`wardrobe/`, `chat/`, `tryon/`, аватары) ляжет
+            # в бакет с публичным чтением и станет доступным по прямой ссылке без подписи —
+            # presigned-TTL превратится в украшение.
+            if self.s3_public_bucket == self.s3_private_bucket:
+                raise ValueError(
+                    "S3_PUBLIC_BUCKET and S3_PRIVATE_BUCKET must differ in prod — private objects "
+                    "would land in the public-read bucket."
+                )
             # Push prod-guard (D-30): a real provider must be fully configured.
             if self.push_provider == "rustore" and not (
                 self.push_rustore_project_id and self.push_rustore_service_token

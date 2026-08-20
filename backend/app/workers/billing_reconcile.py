@@ -42,16 +42,24 @@ async def reconcile_payments(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -
         balance = await billing_service.get_balance(sm, s, user_id, wallet)
         # Тот же набор уведомлений, что и на пути вебхука: человек не должен догадываться,
         # что его платёж подобрали сверкой, — он просто видит зачисление.
-        await manager.send_to_user(
-            user_id,
-            {
-                "type": "billing:credited",
-                "credits": credits,
-                "balance": balance,
-                "wallet": wallet.value.lower(),
-            },
-        )
-        await tg_bot_service.notify_credited(sm, s, user_id, credits, balance, wallet)
+        #
+        # `suppress` — как в цикле возвратов ниже (security review 2026-08-19, tester-gate):
+        # зачисление УЖЕ закоммичено к этой строке, отменять его на упавшем уведомлении нечего.
+        # Без suppress один сбойный WS/telegram обрывал ЦИКЛ — платёж дозачислялся, а все
+        # ОСТАЛЬНЫЕ юзеры этого батча оставались молча неуведомлены (и на повторной сверке платёж
+        # уже SUCCEEDED, второй попытки не будет).
+        with contextlib.suppress(Exception):
+            await manager.send_to_user(
+                user_id,
+                {
+                    "type": "billing:credited",
+                    "credits": credits,
+                    "balance": balance,
+                    "wallet": wallet.value.lower(),
+                },
+            )
+        with contextlib.suppress(Exception):
+            await tg_bot_service.notify_credited(sm, s, user_id, credits, balance, wallet)
     if credited:
         _log.warning("billing: сверка дозачислила платежей: %s", len(credited))
 

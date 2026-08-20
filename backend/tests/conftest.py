@@ -105,6 +105,9 @@ def _clear_rate_limits() -> None:
         "ops:*",  # D-74: кэш /health/deep — иначе degraded-тест ест кэш ok-теста
         "seed:*",  # D-86: jti живого доступа к посевному аккаунту (id повторяются между тестами)
         "chat:*",  # D-80: дедуп client_message_id при отправке фото в чат
+        # Security review 2026-08-19 (H-4/MED-3): дневные бакеты загрузок в гардероб и примерок
+        # образа. `look_tryon:*` выше НЕ покрывает `look:tryon:*` — разные префиксы.
+        "wardrobe:*", "look:*",
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

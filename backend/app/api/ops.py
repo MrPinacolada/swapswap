@@ -3,15 +3,44 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Response
+import logging
+from typing import Annotated
+
+import jwt
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep
 from app.core.config import get_settings
+from app.core.db import get_session
+from app.core.errors import AppError
+from app.core.ratelimit import Window, client_ip, enforce
+from app.core.security import decode_access_claims
+from app.models.user import User
 from app.services import ops_service
 
 router = APIRouter(tags=["meta"])
+_log = logging.getLogger("swap.ops")
 _settings = get_settings()
+
+
+async def _is_moderator(
+    authorization: Annotated[str | None, Header()] = None,
+    session: AsyncSession = Depends(get_session),
+) -> bool:
+    """Best-effort проверка модератора для `/health/deep` (security review 2026-08-19, M-12):
+    эндпоинт обязан остаться публичным ради UptimeRobot, но детали — `checks`/`balances`
+    (включая остаток кредитов fashn — число, которым и калибруют cost-DoS) — нет. Любая проблема
+    с токеном → False, НЕ 401: анонимный вызов молча получает урезанное тело, а не отказ."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return False
+    try:
+        user_id, _tv = decode_access_claims(authorization[7:].strip())
+    except jwt.InvalidTokenError:
+        return False
+    user = await session.get(User, user_id)
+    return bool(user and user.is_moderator and user.deleted_at is None)
 
 
 # HEAD обязателен: аптайм-мониторы (UptimeRobot на бесплатном тарифе — по умолчанию) шлют HEAD,
@@ -20,19 +49,42 @@ _settings = get_settings()
 # отбросит сам, статус-код (200/503) — единственное, что монитору и нужно.
 @router.api_route("/health/deep", methods=["GET", "HEAD"])
 async def health_deep(
-    redis: RedisDep, sm: SessionmakerDep, response: Response
+    request: Request,
+    redis: RedisDep,
+    sm: SessionmakerDep,
+    response: Response,
+    is_mod: Annotated[bool, Depends(_is_moderator)],
 ) -> dict[str, object]:
     """Одна точка для аптайм-монитора (бесплатный UptimeRobot = один монитор на всё): 200 = живо,
     503 = что-то лежит ИЛИ скоро ляжет; что именно — в теле. Кроме инфраструктуры (БД, Valkey,
     лендинг, админка) проверяет AI-контур: KZ-туннель, Anthropic (канарейка) и остаток кредитов
-    fashn. Публичный, но лёгкий: инфра-пробы кэшируются 20с, AI — 300с.
+    fashn. Публичный, но лёгкий: инфра-пробы кэшируются 20с, AI — 300с (+ single-flight в
+    `ops_service._ai_health` на холодном кэше).
+
+    Рейт-лимит per-IP и урезанное тело для анонимных вызовов — security review 2026-08-19
+    (H-2/M-12): без лимита шторм запросов бил напрямую по платному Anthropic-вызову внутри AI-
+    пробы, а без гейта на деталях остаток кредитов fashn и состояние платежей мог прочитать
+    кто угодно. Статус-код остаётся публичным — это всё, что нужно монитору.
 
     ⚠️ 200 НЕ значит «все чеки зелёные»: свежая недоступность заграничного хоста (Telegram,
     fashn, Anthropic) держится в грейсе 15 минут и краснит монитор только если не проходит
     (`_SOFT_CHECKS` в ops_service). В теле такой чек всё равно виден как `unreachable` — при
     ручном разборе смотреть `checks`, а не только код."""
+    # Лимит НЕ имеет права уронить сам health-чек. `enforce` ходит в Valkey, а исключения Redis
+    # никаким глобальным хендлером не покрыты (`core/errors.py` знает только AppError и валидацию)
+    # — без этой обёртки лежащий Valkey превращал бы честный 503 с `checks.valkey = "fail"` в
+    # непрозрачный 500, то есть ручка теряла способность назвать причину ровно в тот момент,
+    # когда причина появилась. `RateLimited` — наш AppError, он пролетает наружу как задумано.
+    try:
+        await enforce(redis, [Window(f"rl:healthdeep:{client_ip(request, _settings)}", 6, 60)])
+    except AppError:
+        raise
+    except Exception:  # noqa: BLE001 — Valkey недоступен: пропускаем лимит, пробы сами покраснеют
+        _log.warning("health/deep: rate-limit недоступен (Valkey?), пропускаем окно")
     ok, checks, balances = await ops_service.deep_health(redis, sm, _settings)
     response.status_code = 200 if ok else 503
+    if not is_mod:
+        return {"status": "ok" if ok else "degraded"}
     return {"status": "ok" if ok else "degraded", "checks": checks, "balances": balances}
 
 

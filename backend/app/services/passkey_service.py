@@ -200,14 +200,19 @@ async def authenticate_finish(
 
 
 async def delete_key(session: AsyncSession, s: Settings, *, user_id: int, key_id: int) -> None:
-    """Удалить ключ. Последний при включённом рубильнике удалить нельзя: один клик иначе снимает
-    второй фактор целиком — и делает это молча, выглядя как обычная уборка."""
+    """Удалить ключ. Последний удалить нельзя: один клик иначе снимает второй фактор целиком — и
+    делает это молча, выглядя как обычная уборка.
+
+    НЕ завязано на `s.webauthn_required` (security review 2026-08-19, H-5): вход требует пасскей
+    от ПРИСУТСТВИЯ ключа (`admin.py`), а не от рубильника — `webauthn_required=False` дефолтен
+    (`.env.example`). С флагом в условии любой с админ-сессией сносил MFA насовсем, без аудита и
+    алерта, ровно тем действием, для которого рубильник и задуман как защита."""
     key = await session.scalar(
         select(AdminPasskey).where(AdminPasskey.id == key_id, AdminPasskey.user_id == user_id)
     )
     if key is None:
         raise AppError("passkey_not_found", "Ключ не найден.", 404)
-    if s.webauthn_required and await count_keys(session, user_id) <= 1:
+    if await count_keys(session, user_id) <= 1:
         raise AppError(
             "passkey_last_one",
             "Это последний ключ. Заведи второй, прежде чем удалять этот — иначе вход останется "

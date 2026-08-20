@@ -19,6 +19,7 @@ Welcome-грант — lifetime, начисляется лениво при пе
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -32,10 +33,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.models.enums import CreditWallet, PaymentStatus, TryonCreditType
+from app.models.enums import (
+    AdminAuditAction,
+    CreditWallet,
+    PaymentStatus,
+    TryonCreditType,
+)
 from app.models.payment import Payment
 from app.models.tryon_credit import TryonCredit as TC
-from app.services import analytics
+from app.services import analytics, audit_service
 
 _log = logging.getLogger("swap.billing")
 
@@ -46,6 +52,11 @@ _YK_TIMEOUT = 15.0
 # Старше этого возраста объект ЮKassa, которого нет в нашей БД, считается ЧУЖИМ (счёт из
 # кабинета, другая интеграция), а не гонкой с нашим же INSERT'ом — и не ретраится.
 _FOREIGN_OBJECT_MIN = 15.0
+# Допустимая форма id платежа/возврата ЮKassa (UUID-подобный). Единственная защита от того, что
+# значение из ТЕЛА вебхука попадёт в путь исходящего запроса как есть — см. `process_webhook`.
+# Точки в классе НЕТ намеренно: с ней сегмент `..` остался бы допустимым, а весь смысл проверки в
+# том, чтобы обход пути был невозможен по построению, а не «маловероятен».
+_YK_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 class RefundResult(NamedTuple):
@@ -592,6 +603,31 @@ async def _settle_payment(
         return None
     if status != "succeeded":
         return None  # waiting_for_capture/pending — не наш случай (capture: true)
+    # Сама ЮKassa говорит, что по платежу уже есть возврат. Это авторитетнее локальных счётчиков:
+    # `refunded_kop` заполняет НАШ обработчик возвратов, а он мог ещё не отработать — вебхуки
+    # теряются, и крон-сверка запускает `reconcile_pending_payments` РАНЬШЕ `reconcile_refunds`
+    # (workers/billing_reconcile.py). В этом окне платёж выглядел как «succeeded, локально ничего
+    # не возвращено» → зачисляли пакет и слали «Зачислено ✅» за деньги, которых уже нет; клавбек
+    # приезжал секундами позже и был ограничен НЕПОТРАЧЕННЫМ остатком, так что всё сожжённое в
+    # этом окне оставалось бесплатным (security review 2026-08-19, MED-1).
+    # Сравниваем СУММУ, а не наличие ключа: ЮKassa присылает `refunded_amount` и при нулевом
+    # возврате, а непустой словарь истинный — по факту наличия мы бы отказывали в зачислении
+    # исправным платежам (поймано контрольным тестом `..._still_credits_a_clean_payment`).
+    refunded = _amount_kop({"amount": data.get("refunded_amount") or {}})
+    if refunded:
+        _log.error(
+            "billing: платёж %s зачислению не подлежит — ЮKassa сообщает о возврате %s коп.",
+            payment.id,
+            refunded,
+        )
+        payment.status = PaymentStatus.REFUNDED
+        return None
+    # Лок ДО чтения счётчиков и перечитать строку под ним — тот же порядок, что в `_process_refund`
+    # (см. комментарий там). Без этого guard'ы ниже сверялись со снимком, взятым ДО всякого лока:
+    # обработчик возврата успевал вклиниться между чтением и `_apply`, и мы зачисляли пакет поверх
+    # уже терминального REFUNDED.
+    await _lock(session, payment.user_id)
+    await session.refresh(payment, with_for_update=True)
     if payment.status in (PaymentStatus.SUCCEEDED, PaymentStatus.REFUNDED):
         return None  # идемпотентный no-op
     if payment.refunded_kop:
@@ -616,7 +652,9 @@ async def _settle_payment(
         raise WebhookRetry(f"amount mismatch payment={payment.id}")
     payment.status = PaymentStatus.SUCCEEDED
     wallet = wallet_of(payment.product_key)
-    await _lock(session, payment.user_id)
+    # Лок уже взят выше, до чтения guard'ов. `pg_advisory_xact_lock` реентерабелен, повторный
+    # вызов был бы безвреден — но убран, чтобы порядок «лок → проверки → запись» читался одним
+    # куском и следующий редактор не решил, что до этой строки лока нет.
     await _ensure_welcome(session, s, payment.user_id)
     _, applied = await _apply(
         session,
@@ -766,7 +804,12 @@ async def process_webhook(
     Транзиентный сбой API ЮKassa → YookassaUnavailable (502) → ЮKassa ретраит вебхук сама.
     """
     obj_id = ((body.get("object") or {}).get("id")) if isinstance(body, dict) else None
-    if not isinstance(obj_id, str) or not obj_id:
+    if not isinstance(obj_id, str) or not _YK_ID_RE.fullmatch(obj_id):
+        # Формат сверяем ДО любого использования: `obj_id` приходит из ТЕЛА запроса и дальше
+        # подставляется в путь исходящего вызова — `f"{api_url}/payments/{yk_id}"`. `httpx`
+        # нормализует `..` в пути, поэтому id вида `../../me` уводил аутентифицированный запрос
+        # (с нашими merchant-кредами) на произвольный эндпоинт кабинета — слепой SSRF внутрь
+        # платёжного API (security review 2026-08-19, M-2). Реальные id ЮKassa — UUID-подобные.
         return None
     event = body.get("event")
     if isinstance(event, str):
@@ -945,6 +988,8 @@ async def admin_adjust(
     amount: int,
     ticket: str,
     wallet: CreditWallet = CreditWallet.TRYON,
+    moderator_id: int | None = None,
+    moderator_ip: str | None = None,
 ) -> int:
     """Ручная коррекция баланса модератором (аудит 2.7). Возвращает баланс после.
 
@@ -969,4 +1014,21 @@ async def admin_adjust(
         )
         if applied:
             _log.info("billing: ADMIN_ADJUST user=%s %+d ticket=%s", user_id, amount, ticket)
+            # D-113: единственное место, где модератор двигает ЧУЖИЕ деньги. Баланс до/после —
+            # требование гейта legal-advisor: одна дельта не даёт проверить, что не было двойной
+            # коррекции, а сам баланс всё равно выводится из append-only журнала кредитов.
+            # Пишем только при `applied`: повтор по тому же обращению баланс не двигает, и вторая
+            # строка в журнале означала бы действие, которого не было.
+            audit_service.record(
+                session,
+                AdminAuditAction.BILLING_ADJUST,
+                moderator_id=moderator_id,
+                moderator_ip=moderator_ip,
+                target_type="user",
+                target_id=user_id,
+                reason=f"ticket:{ticket} wallet:{wallet.value}",
+                amount=amount,
+                balance_before=balance - amount,
+                balance_after=balance,
+            )
         return balance

@@ -15,13 +15,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
 
-from app.api.deps import CurrentUser, RedisDep, SessionDep, VisionDetectDep
+from app.api.deps import ActiveUser, RedisDep, SessionDep, VisionDetectDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import enforce_vision_detect_quota
 from app.schemas.vision import VisionDetectRead
 from app.services import wardrobe_service
-from app.services.images import InvalidImage, process_image
+from app.services.images import InvalidImage, process_image, read_upload_capped
 
 router = APIRouter(prefix="/vision", tags=["vision"])
 
@@ -32,7 +32,9 @@ _EMPTY = VisionDetectRead()  # frozen-ish default; returned on every fail-to-emp
 
 @router.post("/detect", response_model=VisionDetectRead)
 async def detect(
-    user: CurrentUser,
+    # ActiveUser, не CurrentUser (security review 2026-08-19, M-7): драйвит платный Haiku-вызов
+    # (см. items.py — тот же контур уже закрыт от временно забаненных для похожих действий).
+    user: ActiveUser,
     redis: RedisDep,
     session: SessionDep,
     provider: VisionDetectDep,
@@ -47,7 +49,10 @@ async def detect(
     if not user.trans_border_consent:
         return _EMPTY
 
-    raw = await photo.read()
+    # read_upload_capped, не голый photo.read() (security review 2026-08-19, M-6): без потолка
+    # вся флотилия оверсайз-загрузок материализовалась в память ДО этой проверки — тот самый
+    # паттерн, который эта функция и была написана закрыть, но сюда её не подключили.
+    raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
         return _EMPTY  # nothing / oversize → don't process, just leave the fields blank
 

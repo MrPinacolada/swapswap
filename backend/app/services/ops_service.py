@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -43,6 +44,15 @@ _CACHE_TTL_SEC = 20
 # бесплатного UptimeRobot, т.е. на каждый реальный опрос приходится ровно одна проба.
 _AI_CACHE_KEY = "ops:aihealth"
 _AI_CACHE_TTL_SEC = 300
+# Single-flight (security review 2026-08-19, H-2): без лока КАЖДЫЙ запрос, попавший в холодное
+# AI-окно (первые секунды после рестарта, либо все 30с _AI_FAIL_CACHE_TTL_SEC после сбоя), сам
+# запускал полный раунд проб — включая ПЛАТНЫЙ Anthropic-канареечный вызов. N параллельных
+# запросов = N оплаченных вызовов, а не один. Держим TTL с запасом над `_AI_PROBE_TIMEOUT`, чтобы
+# лок не истёк раньше, чем победитель дописал кэш.
+_AI_LOCK_KEY = "ops:aihealth:lock"
+_AI_LOCK_TTL_SEC = 30
+_AI_LOCK_WAIT_SEC = 16.0
+_AI_LOCK_POLL_SEC = 0.5
 # А вот УПАВШУЮ пробу держать 300с нельзя: мы теряем и реальную длительность обрыва, и момент
 # восстановления — монитор красный ровно 5 минут, даже если KZ-бокс ожил через секунду (owner
 # диагностировал по этому сигналу «падает на 5 минут», хотя это был артефакт кэша).
@@ -272,36 +282,66 @@ async def _ai_health(redis: Redis, s: Settings) -> tuple[dict[str, str], dict[st
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("ai health cache read failed", exc_info=True)
 
-    (
-        (egress_r, egress_ms),
-        (neuro_r, neuro_ms),
-        ((fashn_r, fashn_total), fashn_ms),
-    ) = await asyncio.gather(_timed(_egress_ok(s)), _timed(_neuro_ok(s)), _timed(_fashn_credits(s)))
-    checks = {"egress": egress_r, "neuro": neuro_r, "tryon": fashn_r}
-    balances = {} if fashn_total is None else {"fashn_credits": fashn_total}
-    ok = _all_ok(checks)
-    # Латентность в лог ВСЕГДА: она отличает «мгновенный отказ» (порт не слушает, squid лежит)
-    # от «ушло в тишину» (таймаут — сеть или зависший бокс), а на здоровых прогонах даёт историю
-    # деградации перед обрывом. Одна строка на прогон пробы — при 300с кэша это ~288/сутки.
-    _log.log(
-        logging.INFO if ok else logging.WARNING,
-        "health ai: egress=%s(%dms) neuro=%s(%dms) tryon=%s(%dms)",
-        egress_r,
-        egress_ms,
-        neuro_r,
-        neuro_ms,
-        fashn_r,
-        fashn_ms,
-    )
+    # Single-flight: кэш холодный, проба стоит денег — пусть бежит только ОДИН вызывающий.
+    # Redis недоступен → set() падает как обычно (см. except ниже) и мы честно пробуем сами:
+    # деградация Valkey не должна означать «AI-контур больше не проверяем».
     try:
-        await redis.set(
-            _AI_CACHE_KEY,
-            json.dumps({"checks": checks, "balances": balances}),
-            ex=_AI_CACHE_TTL_SEC if ok else _AI_FAIL_CACHE_TTL_SEC,
-        )
+        got_lock = await redis.set(_AI_LOCK_KEY, "1", ex=_AI_LOCK_TTL_SEC, nx=True)
     except Exception:  # noqa: BLE001
-        _log.debug("ai health cache write failed", exc_info=True)
-    return checks, balances
+        got_lock = True
+    if not got_lock:
+        waited = 0.0
+        while waited < _AI_LOCK_WAIT_SEC:
+            await asyncio.sleep(_AI_LOCK_POLL_SEC)
+            waited += _AI_LOCK_POLL_SEC
+            try:
+                cached = await redis.get(_AI_CACHE_KEY)
+            except Exception:  # noqa: BLE001
+                break
+            if cached:
+                data = json.loads(cached)
+                return data["checks"], data["balances"]
+        # Победитель не дописал кэш за отведённое время (сам завис на _AI_PROBE_TIMEOUT) —
+        # отдаём "unknown", а не запускаем ВТОРОЙ платный раунд поверх зависшего первого.
+        return {"egress": "unknown", "neuro": "unknown", "tryon": "unknown"}, {}
+
+    try:
+        (
+            (egress_r, egress_ms),
+            (neuro_r, neuro_ms),
+            ((fashn_r, fashn_total), fashn_ms),
+        ) = await asyncio.gather(
+            _timed(_egress_ok(s)), _timed(_neuro_ok(s)), _timed(_fashn_credits(s))
+        )
+        checks = {"egress": egress_r, "neuro": neuro_r, "tryon": fashn_r}
+        balances = {} if fashn_total is None else {"fashn_credits": fashn_total}
+        ok = _all_ok(checks)
+        # Латентность в лог ВСЕГДА: она отличает «мгновенный отказ» (порт не слушает, squid лежит)
+        # от «ушло в тишину» (таймаут — сеть или зависший бокс), а на здоровых прогонах даёт
+        # историю деградации перед обрывом. Одна строка на прогон пробы — при 300с кэша это
+        # ~288/сутки.
+        _log.log(
+            logging.INFO if ok else logging.WARNING,
+            "health ai: egress=%s(%dms) neuro=%s(%dms) tryon=%s(%dms)",
+            egress_r,
+            egress_ms,
+            neuro_r,
+            neuro_ms,
+            fashn_r,
+            fashn_ms,
+        )
+        try:
+            await redis.set(
+                _AI_CACHE_KEY,
+                json.dumps({"checks": checks, "balances": balances}),
+                ex=_AI_CACHE_TTL_SEC if ok else _AI_FAIL_CACHE_TTL_SEC,
+            )
+        except Exception:  # noqa: BLE001
+            _log.debug("ai health cache write failed", exc_info=True)
+        return checks, balances
+    finally:
+        with contextlib.suppress(Exception):
+            await redis.delete(_AI_LOCK_KEY)
 
 
 def _all_ok(checks: dict[str, str]) -> bool:

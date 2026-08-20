@@ -18,6 +18,7 @@ import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import type { TabParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
+import { favoriteBlockedLabel } from '../../lib/wardrobe';
 import type { FavoriteItem, FavoriteState } from '../../types/favorite';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
@@ -40,8 +41,23 @@ interface Props {
  */
 const HIDDEN_STATES = new Set<FavoriteState>(['mine', 'pending']);
 
-/** Уже ушла: добавлять нечего, но кадр в списке лайков ещё лежит. Показываем плашкой с ×. */
-const isGone = (f: FavoriteItem) => f.state === 'gone';
+/**
+ * Состояния, которые бэк не примет, но из списка не убираем.
+ *
+ * `POST /wardrobe/items/from-feed` снапшотит только то, что человек реально видит, то есть
+ * ACTIVE-вещь = ровно `available` (backend wardrobe_service.add_feed_item). Так ручку закрыл
+ * security review 2026-08-19 (H-1): раньше по чужой RESERVED/HANDED_OVER утекали фото и заголовок,
+ * теперь на них 404. Плашка при этом была только у `gone`, а забронированная и обновляемая вещь
+ * выглядели добавляемыми — тап отдавал «Вещь не найдена» про кадр, который человек видит в сетке.
+ *
+ * Прячем действие, а не карточку: исчезнувший из списка лайк читается как «приложение потеряло
+ * сохранённое».
+ *
+ * САМО ПРАВИЛО живёт в `lib/wardrobe` и покрыто тестами — здесь только отрисовка. Раньше оно было
+ * продублировано тут и в `FavoriteDetailSheet` разными формами, и эта копия падала ОТКРЫТО:
+ * новое состояние с бэка не попадало ни в один список и снова давало тапаемую мёртвую плитку
+ * (ревью правок 2026-08-20).
+ */
 
 /**
  * Импорт в гардероб из ПОНРАВИВШЕГОСЯ в ленте (owner 2026-08-01).
@@ -54,8 +70,9 @@ const isGone = (f: FavoriteItem) => f.state === 'gone';
  * Теперь источник — лайки. Смысл гардероба становится цельным: свои фото плюс то, что хочется,
  * и на этом можно собирать образы («посмотреть, как впишется» из лендинга).
  *
- * Вещь, которую уже забрали, добавить нельзя — она показана «Уже ушла» с ×, чтобы убрать её из
- * списка. Тап добавляет, «Готово» закрывает.
+ * Добавить можно только доступную вещь: забронированная, обновляемая и уже ушедшая показаны
+ * плашкой без кнопки, у ушедшей есть ×, чтобы убрать её из списка. Тап добавляет, «Готово»
+ * закрывает.
  */
 export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   function ImportFavoritesSheet({ onAdded }, ref) {
@@ -67,6 +84,9 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   const [items, setItems] = useState<FavoriteItem[] | null>(null);
   const [added, setAdded] = useState<Set<number>>(new Set());
   const [dismissed, setDismissed] = useState<Set<number>>(new Set());
+  // Вещи, которые забрали, пока шит открыт (бэк ответил 404 на добавление). Держим локально:
+  // перезапрашивать всё избранное ради одной плитки незачем, а плашка нужна сразу.
+  const [raced, setRaced] = useState<Set<number>>(new Set());
   const [pendingId, setPendingId] = useState<number | null>(null);
 
   useImperativeHandle(
@@ -76,6 +96,7 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
         setItems(null);
         setAdded(new Set());
         setDismissed(new Set());
+        setRaced(new Set());
         setPendingId(null);
         sheet.current?.present();
         getFavorites()
@@ -105,9 +126,18 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
           showToast('Добавлено в гардероб');
           onAdded(wi);
         })
-        .catch((e: unknown) =>
-          showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить.'),
-        )
+        .catch((e: unknown) => {
+          // Страховка на гонку: пока шит открыт, вещь могли забрать или снять — бэк отвечает 404
+          // item_not_found (security review 2026-08-19). Дословное «Вещь не найдена» про плитку,
+          // которая перед глазами, выглядит поломкой, поэтому этот код переводим и сразу гасим
+          // плитку плашкой «Уже ушла».
+          if (e instanceof ApiClientError && e.code === 'item_not_found') {
+            setRaced((prev) => new Set(prev).add(item.item_id));
+            showToast('Эту вещь уже забрали.');
+            return;
+          }
+          showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить.');
+        })
         .finally(() => setPendingId(null));
     },
     [added, pendingId, onAdded, showToast],
@@ -176,7 +206,10 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
         ) : (
           <View style={styles.grid}>
             {visible.map((it) => {
-              const gone = isGone(it);
+              // Ушла (или проиграли гонку) — терминально, к плашке добавляется × для уборки из
+              // списка; забронированная и обновляемая ещё могут вернуться, их не выкидываем.
+              const gone = it.state === 'gone' || raced.has(it.item_id);
+              const blocked = gone ? favoriteBlockedLabel('gone') : favoriteBlockedLabel(it.state);
               const done = added.has(it.item_id);
               const loading = pendingId === it.item_id;
               return (
@@ -184,10 +217,10 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
                   <Pressable
                     style={styles.photoWrap}
                     onPress={() => add(it)}
-                    disabled={gone || done || loading}
+                    disabled={blocked != null || done || loading}
                     accessibilityRole="button"
-                    accessibilityLabel={gone ? `${it.title} — уже ушла` : it.title}
-                    accessibilityState={{ disabled: gone || done }}
+                    accessibilityLabel={blocked ? `${it.title} — ${blocked.toLowerCase()}` : it.title}
+                    accessibilityState={{ disabled: blocked != null || done }}
                   >
                     <Img
                       uri={it.photos[0]}
@@ -195,10 +228,10 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
                       contentFit="cover"
                       recyclingKey={`import-${it.item_id}`}
                     />
-                    {gone ? (
+                    {blocked ? (
                       <View style={styles.gone} pointerEvents="none">
                         <View style={styles.goneBand}>
-                          <Text style={styles.goneText}>Уже ушла</Text>
+                          <Text style={styles.goneText}>{blocked}</Text>
                         </View>
                       </View>
                     ) : (
@@ -264,7 +297,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // «Отдана»: grey wash + diagonal band (mirrors WardrobeTile) — the garment stays legible.
+  // Недоступна (ушла / забронирована / обновляется): grey wash + diagonal band (mirrors
+  // WardrobeTile) — the garment stays legible.
   gone: {
     position: 'absolute',
     top: 0,

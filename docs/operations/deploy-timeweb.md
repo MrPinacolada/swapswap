@@ -117,8 +117,11 @@ curl -s https://api.swap.<домен>/health            # {"status":"ok"}
   — CMD образа, см. OPS-MIGRATE в `docs/BUGFIXES.md`. Здесь, в compose-варианте, за это отвечает
   сервис `migrate`: `backend` переопределяет CMD на голый uvicorn и `start-api.sh` не выполняет.
   Разово: `docker compose run --rm migrate python -m app.seed`.
-- **Бэкапы:** `docker compose exec postgres pg_dump -U swap swap | gzip > backup.sql.gz` (по cron).
-  Timeweb S3 сам реплицирует объекты; ledger + чаты — в Postgres.
+- **Бэкапы:** см. [backups.md](backups.md) — там боевой путь (Coolify, по расписанию, в отдельный
+  S3-бакет) и порядок восстановления. Команда `docker compose exec postgres pg_dump …`, стоявшая
+  здесь раньше, к проду отношения не имеет: прод собирается Coolify по-ресурсно из Dockerfile, и
+  `docker-compose.yml` из репозитория до сервера **не доезжает**. Важно: бэкап базы не содержит ни
+  фото (S3), ни переменных окружения (только UI Coolify) — детали и последствия в backups.md §3.
 - **152-ФЗ:** compute (VPS) + storage (Timeweb S3) + БД — всё в РФ, no trans-border, **кроме**
   сознательного egress к AI-провайдерам (D-05, через KZ) — там trans-border-обязательства на legal.
 - **Публичность фото карточек** — это листинг-модель (как Avito): фото вещей (не людей),

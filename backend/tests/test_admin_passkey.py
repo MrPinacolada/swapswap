@@ -272,3 +272,73 @@ def test_correct_prod_config_boots() -> None:
             webauthn_origins=["https://admin.swapswap.ru"],
         ),
     )
+
+
+# ───────── прод-гарды из security review 2026-08-19 (M-4 / M-6) ─────────
+
+
+def test_prod_refuses_identical_s3_buckets() -> None:
+    """M-6: раньше проверялось только, что оба имени НЕПУСТЫ. Дев-дефолт ставит оба в `swap-dev`;
+    приехав в прод как есть, он клал бы всё приватное (`wardrobe/`, `chat/`, `tryon/`, аватары) в
+    бакет с публичным чтением — объекты стали бы доступны по прямой ссылке без подписи, а
+    presigned-TTL превратился бы в украшение."""
+    with pytest.raises(ValueError, match="must differ"):
+        Settings(
+            _env_file=None,
+            **_prod(s3_public_bucket="swap-dev", s3_private_bucket="swap-dev"),  # type: ignore[arg-type]
+        )
+
+
+def test_prod_demands_strong_tg_webhook_secrets_when_bot_is_on() -> None:
+    """M-4: эта пара секретов — ВСЯ защита ручки, через которую идёт OTP-фолбэк (подделанный
+    `contact`-апдейт = вход в чужой аккаунт). У billing-секрета гард (>=16) был с самого начала,
+    у телеграмных не было вовсе. Второй эффект короткого секрета: `_MIN_SECRET_LEN = 12` в
+    logging_setup не редактирует значения короче порога — слабый секрет ещё и утекает в логи."""
+    with pytest.raises(ValueError, match="TG_WEBHOOK_PATH_SECRET"):
+        Settings(_env_file=None, **_prod(tg_bot_token="123:ABC"))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="TG_WEBHOOK_HEADER_SECRET"):
+        Settings(
+            _env_file=None,
+            **_prod(tg_bot_token="123:ABC", tg_webhook_path_secret="p" * 16),  # type: ignore[arg-type]
+        )
+
+    # Полный набор — взлетает.
+    Settings(
+        _env_file=None,
+        **_prod(  # type: ignore[arg-type]
+            tg_bot_token="123:ABC",
+            tg_webhook_path_secret="p" * 16,
+            tg_webhook_header_secret="h" * 16,
+        ),
+    )
+
+
+def test_prod_without_a_bot_token_needs_no_tg_secrets() -> None:
+    """Контроль: бота нет — гард молчит. Иначе выкат без телеграмных переменных ронял бы прод,
+    ровно тот крэш-луп, от которого защищает `test_plain_redeploy_does_not_need_webauthn_env`."""
+    Settings(_env_file=None, **_prod())  # type: ignore[arg-type]
+
+
+def test_prod_rejects_a_broken_billing_product() -> None:
+    """Регресс-тест на ДЕФЕКТ РЕВЬЮ 2026-08-20, а не на находку ревью.
+
+    Вставка гарда про S3-бакеты утащила цикл проверки платёжных продуктов ЗА `raise` — он стал
+    недостижимым кодом. Валидатор молча перестал работать: ruff смолчал, 990 тестов остались
+    зелёными, потому что проверять его было некому. Нашлось только на ревью диффа.
+
+    Отсюда две страховки: этот тест и `warn_unreachable = true` в pyproject (mypy ловит такой
+    переезд блока автоматически — он не входит в `strict`, поэтому CI пропускал).
+    """
+    with pytest.raises(ValueError, match="positive credits/price"):
+        Settings(
+            _env_file=None,
+            **_prod(  # type: ignore[arg-type]
+                billing_enabled=True,
+                yookassa_shop_id="shop",
+                yookassa_secret_key="sk",
+                billing_webhook_path_secret="w" * 16,
+                billing_return_url="https://swapswap.ru/ok",
+                billing_products={"broken": {"credits": 0, "price_rub": 0}},
+            ),
+        )

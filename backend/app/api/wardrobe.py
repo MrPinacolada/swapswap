@@ -24,6 +24,7 @@ from app.api.deps import (
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.ratelimit import enforce_look_tryon_quota, enforce_wardrobe_upload_quota
 from app.models.enums import CreditWallet, LookSlot
 from app.models.look import Look
 from app.models.look_item import LookItem
@@ -116,15 +117,23 @@ def _look_to_read(
 
 @router.post("/items", response_model=WardrobeItemRead, status_code=201)
 async def add_own_item(
-    user: CurrentUser,
+    # ActiveUser, не CurrentUser (security review 2026-08-19, M-7): загрузка ставит в очередь
+    # self-host ONNX-инференс (удаление фона) — платную/дорогую работу по тому же принципу, что
+    # уже закрыт для примерки (tryon.py). Временно забаненный не должен продолжать её драйвить.
+    user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
+    redis: RedisDep,
     enqueue_bg: BgRemovalEnqueueDep,
     photo: Annotated[UploadFile, File()],
     group_key: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form()] = None,
     custom_category_id: Annotated[int | None, Form()] = None,
 ) -> WardrobeItemRead:
+    # H-4: до этого ручку не метрировало НИЧТО. Потолки шкафа (50/200) — про размер, а не про
+    # темп: DELETE освобождает место мгновенно, так что цикл «загрузил → удалил» гонял ONNX на
+    # общем воркере без границы и вставал в ту же очередь, что публикация вещей.
+    await enforce_wardrobe_upload_quota(redis, _settings, user_id=user.id)
     raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Нужно фото до 8 МБ.", 422)
@@ -542,6 +551,13 @@ async def start_look_tryon(
         analytics.emit(session, "look_tryon_no_credits", props={"tg_linked": tg_linked})
         await session.commit()
         raise billing_service.NoCredits(CreditWallet.LOOK)
+
+    # Дневной потолок цепочек (security review 2026-08-19, MED-3). Стоит ЗДЕСЬ, а не выше: бакет
+    # считает только допущенные, а до этой строки запрос ещё мог отвалиться на 402 — списывать
+    # бюджет за отказ нельзя (контракт `enforce`). И обязательно ДО in-flight лока, иначе отказ по
+    # капу оставил бы лок висеть на 15 минут. Промо кап НЕ снимает: `promo_active()` убирает
+    # квоту кошелька, а деньги провайдеру платятся всё те же.
+    await enforce_look_tryon_quota(redis, settings, user_id=user.id)
 
     lock_key = look_tryon.inflight_key(user.id)
     if not await redis.set(lock_key, "1", nx=True, ex=_TRYON_INFLIGHT_TTL_SEC):

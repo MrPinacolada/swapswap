@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -191,6 +192,16 @@ def test_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not look_tryon.quota_exceeded(s, used=0, promo=False)
     assert look_tryon.quota_exceeded(s, used=1, promo=False)
     assert not look_tryon.quota_exceeded(s, used=5, promo=True)  # промо обходит лимит
+
+
+async def _clear_inflight(user_id: int) -> None:
+    """Снять лок «цепочка уже идёт» (TTL 15 мин), чтобы следующий запрос в тесте упёрся в
+    проверяемый гейт, а не в него. Свой клиент к тому же Valkey — как в conftest."""
+    from redis.asyncio import Redis
+
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    await r.delete(look_tryon.inflight_key(user_id))
+    await r.aclose()
 
 
 # ---------- endpoint ----------
@@ -803,3 +814,76 @@ async def test_new_run_of_same_look_refunds_again(
         async with sm() as s:
             u = await s.get(User, uid)
             assert u is not None and u.wardrobe_tryon_used == 0  # вернули оба раза
+
+
+@pytest.mark.asyncio
+async def test_look_tryon_daily_cap_holds_even_under_promo(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Security review 2026-08-19 (MED-3): цепочка образа — до 3 ПЛАТНЫХ вызовов fashn (~36 ₽)
+    против ~12 ₽ у одиночной примерки, у которой `tryon_daily_cap` есть с самого начала. Дешёвый
+    путь тормозился, дорогой — нет.
+
+    Промо здесь обязательно: `promo_active()` заставляет `quota_exceeded` вернуть False
+    безусловно, снимая последний ограничитель — после него оставался только in-flight лок, а его
+    воркер отпускает в `finally`. Кап обязан держать и в этом режиме: промо убирает квоту
+    КОШЕЛЬКА, а деньги провайдеру платятся всё те же.
+    """
+    _promo_settings(monkeypatch, enabled=True, after="2020-01-01")
+    monkeypatch.setattr(get_settings(), "look_tryon_daily_cap", 2)
+    uid = await _user(sm, "+79990001099")
+    look_id, _ = await _look_with(sm, uid, [LookSlot.TOP])
+
+    codes = []
+    for _ in range(3):
+        r = await api.post(
+            f"/wardrobe/looks/{look_id}/tryon",
+            headers=_auth(uid),
+            files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
+        )
+        codes.append(r.status_code)
+        # In-flight лок держится 15 минут — снимаем, иначе 2-й запрос упрётся в него, а не в кап.
+        await _clear_inflight(uid)
+
+    assert codes[:2] == [202, 202], codes
+    assert codes[2] == 429
+    assert len(tryon_enqueued) == 2, "третья цепочка всё-таки ушла провайдеру"
+
+
+@pytest.mark.asyncio
+async def test_worker_refunds_when_the_job_is_cancelled_mid_chain(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security review 2026-08-19 (M-8): обработчик ловил `Exception`, а `CancelledError`
+    наследуется от `BaseException` и проходил мимо него.
+
+    Это не экзотика: так задачу убивает `job_timeout` ARQ и так же выглядит редеплой Coolify
+    посреди цепочки — то есть штатные события, а не авария. Оплаченный лук исчезал молча:
+    кредит списан, картинки нет, `look:tryon_failed` клиенту не уходит, человек смотрит в
+    спиннер до перезапуска приложения. Синхронный путь (`api/tryon.py`) ловит `BaseException`
+    ровно по этой причине — сюда правку не донесли.
+    """
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    await _set_used(sm, uid, 1)
+    storage = MemoryStorageProvider()
+    storage.store["body.jpg"] = b"body"
+    storage.store["garment-TOP"] = b"g"
+
+    async def cancelled(*_a: Any, **_kw: Any) -> None:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(look_tryon_worker, "_process_look_tryon", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        # Отмену НЕ глотаем — пробросить её обязаны (иначе сломаем механику отмены asyncio),
+        # но компенсация к этому моменту уже должна была случиться.
+        await look_tryon_worker.process_look_tryon(
+            sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
+            plan=_plan_dicts("TOP"), charge="quota",
+        )
+
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.wardrobe_tryon_used == 0, "оплаченный лук потерян при отмене"

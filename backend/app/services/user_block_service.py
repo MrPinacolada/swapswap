@@ -25,10 +25,11 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
-from app.models.enums import UserReportReason, UserReportResolution
+from app.models.enums import AdminAuditAction, UserReportReason, UserReportResolution
 from app.models.user import User
 from app.models.user_block import UserBlock
 from app.models.user_report import UserReport
+from app.services import audit_service
 
 _settings = get_settings()
 
@@ -258,6 +259,7 @@ async def resolve_report(
     report_id: int,
     moderator_id: int,
     resolution: UserReportResolution,
+    moderator_ip: str | None = None,
 ) -> None:
     """Moderator verdict, one-shot (replay of an already-resolved report → 409 — no silent
     re-judging, mirrors the D-59 no-relitigation stance). BANNED reuses the EXISTING D-22
@@ -276,4 +278,16 @@ async def resolve_report(
                 update(User)
                 .where(User.id == report.reported_user_id)
                 .values(banned_until=datetime.now(UTC) + timedelta(days=_settings.fraud_ban_days))
+            )
+            # D-113: бан — необратимое для человека действие на 30 дней; в ТУ ЖЕ транзакцию,
+            # иначе журнал разъедется с реальностью ровно в спорном случае.
+            audit_service.record(
+                session,
+                AdminAuditAction.USER_BANNED,
+                moderator_id=moderator_id,
+                moderator_ip=moderator_ip,
+                target_type="user",
+                target_id=report.reported_user_id,
+                reason=f"report:{report_id}",
+                amount=_settings.fraud_ban_days,
             )

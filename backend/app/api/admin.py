@@ -14,7 +14,7 @@ from typing import Annotated, Any
 import jwt
 from fastapi import APIRouter, Header, Query, Request, Response
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deals import build_chat_message_read
@@ -38,6 +38,7 @@ from app.core.security import (
     decode_admin_pending,
 )
 from app.models.enums import (
+    AdminAuditAction,
     CreditWallet,
     DealStatus,
     FeedbackKind,
@@ -90,6 +91,7 @@ from app.schemas.seed import SeedAccountCreate, SeedAccountItem, SeedTokenOut
 from app.services import (
     account_service,
     admin_service,
+    audit_service,
     billing_service,
     deal_service,
     feedback_service,
@@ -347,7 +349,7 @@ async def moderation_live(
 
 @router.post("/moderation/items/{item_id}/takedown", response_model=TakedownResultOut)
 async def moderation_takedown(
-    item_id: int, body: TakedownIn, mod: ModeratorUser, sm: SessionmakerDep
+    item_id: int, body: TakedownIn, mod: ModeratorUser, sm: SessionmakerDep, request: Request
 ) -> TakedownResultOut:
     """D-103: снять опубликованную вещь с причиной, которую хозяйка прочитает дословно.
 
@@ -363,6 +365,7 @@ async def moderation_takedown(
         reason_code=body.reason.value,
         reason_text=body.reason_text,
         moderator_label=body.moderator_label,
+        moderator_ip=_client_ip(request),
     )
     await manager.send_to_user(
         result.owner_id,
@@ -723,12 +726,20 @@ async def list_user_reports(
 
 @router.post("/user-reports/{report_id}/resolve", status_code=204, response_class=Response)
 async def resolve_user_report(
-    report_id: int, body: UserReportResolveIn, mod: ModeratorUser, sm: SessionmakerDep
+    report_id: int,
+    body: UserReportResolveIn,
+    mod: ModeratorUser,
+    sm: SessionmakerDep,
+    request: Request,
 ) -> Response:
     """Verdict on a user report (D-63). BANNED reuses the D-22 temp-ban: banned_until = now +
     fraud_ban_days (no new flag). One-shot — replaying a resolved report → 409 already_resolved."""
     await user_block_service.resolve_report(
-        sm, report_id=report_id, moderator_id=mod.id, resolution=body.resolution
+        sm,
+        report_id=report_id,
+        moderator_id=mod.id,
+        resolution=body.resolution,
+        moderator_ip=_client_ip(request),
     )
     return Response(status_code=204)
 
@@ -854,7 +865,7 @@ async def set_pickup_request_status(
 
 @router.post("/billing/adjust", response_model=AdminAdjustOut)
 async def adjust_credits(
-    body: AdminAdjustIn, mod: ModeratorUser, sm: SessionmakerDep
+    body: AdminAdjustIn, mod: ModeratorUser, sm: SessionmakerDep, request: Request
 ) -> AdminAdjustOut:
     """Вернуть или снять примерки по обращению в поддержку.
 
@@ -882,6 +893,8 @@ async def adjust_credits(
         amount=body.amount,
         ticket=body.ticket,
         wallet=wallet,
+        moderator_id=mod.id,
+        moderator_ip=_client_ip(request),
     )
     return AdminAdjustOut(user_id=body.user_id, wallet=body.wallet, balance=balance)
 
@@ -997,20 +1010,31 @@ async def _set_seed_disabled(
 
 @router.delete("/seed-accounts/{seed_id}", status_code=204, response_class=Response)
 async def delete_seed_account(
-    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep, request: Request
 ) -> Response:
     """Полное сворачивание. Переиспользует общий `delete_account`: он же отдаёт 409 при живой
     сделке и форсит открытые вещи в REJECTED — для удаления это верно, для паузы нет."""
     async with sm() as session:
         await seed_service.get_seed(session, seed_id)  # 404, если это не посевной аккаунт
     await account_service.delete_account(sm, user_id=seed_id, storage=storage)
+    # D-113: пишем ПОСЛЕ успешного удаления и своей транзакцией — `delete_account` управляет
+    # сессией сам, а строка журнала не должна появиться, если удаление отвалилось на 409.
+    async with sm() as session, session.begin():
+        audit_service.record(
+            session,
+            AdminAuditAction.SEED_ACCOUNT_DELETED,
+            moderator_id=mod.id,
+            moderator_ip=_client_ip(request),
+            target_type="user",
+            target_id=seed_id,
+        )
     _log.info("admin: удалён посевной аккаунт mod=%s seed=%s", mod.id, seed_id)
     return Response(status_code=204)
 
 
 @router.post("/seed-accounts/{seed_id}/token", response_model=SeedTokenOut)
 async def issue_seed_token(
-    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, redis: RedisDep
+    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, redis: RedisDep, request: Request
 ) -> SeedTokenOut:
     """Выдать доступ к посевному аккаунту. Дальше CRM ходит ОБЫЧНЫМИ ручками приложения.
 
@@ -1032,6 +1056,18 @@ async def issue_seed_token(
         )
     ttl = _settings.seed_token_ttl_min * 60
     await redis.set(seed_token_key(user.id), decode_access_payload(token)["jti"], ex=ttl)
+    # D-113: выдача доступа к чужому (пусть и служебному) аккаунту — привилегированное действие.
+    # Сам токен в журнал, как и в лог, не попадает НИКОГДА: пишем только факт, кому и кем.
+    async with sm() as session, session.begin():
+        audit_service.record(
+            session,
+            AdminAuditAction.SEED_TOKEN_ISSUED,
+            moderator_id=mod.id,
+            moderator_ip=_client_ip(request),
+            target_type="user",
+            target_id=seed_id,
+            amount=_settings.seed_token_ttl_min,
+        )
     # Токен в лог не пишем никогда — только факт выдачи и кому.
     _log.info("admin: выдан доступ к посевному аккаунту mod=%s seed=%s", mod.id, seed_id)
     return SeedTokenOut(access_token=token, expires_in=ttl)
@@ -1116,9 +1152,37 @@ async def notify_target_patch(
 
 @router.delete("/notify-targets/{target_id}", status_code=204, response_class=Response)
 async def notify_target_delete(
-    target_id: int, _mod: ModeratorUser, session: SessionDep
+    target_id: int, mod: ModeratorUser, session: SessionDep, request: Request
 ) -> Response:
+    """Удалить адресата служебных уведомлений.
+
+    Последнего ВКЛЮЧЁННОГО удалить нельзя (tester-gate 2026-08-19): один клик иначе выключает
+    ops-алертинг целиком, и отказ проявляется ТИШИНОЙ — ровно тем, что невозможно заметить.
+    Тот же гард уже стоит на пасскеях (`passkey_service.delete_key`), здесь его просто не было.
+    """
     target = await ops_notify_admin.get_target(session, target_id)
+    if target.enabled:
+        live = await session.scalar(
+            select(func.count())
+            .select_from(OpsNotifyTarget)
+            .where(OpsNotifyTarget.enabled.is_(True))
+        )
+        if (live or 0) <= 1:
+            raise AppError(
+                "notify_target_last_one",
+                "Это последний включённый адресат. Заведи второй, прежде чем удалять этот — "
+                "иначе служебные уведомления перестанут приходить совсем.",
+                409,
+            )
+    audit_service.record(
+        session,
+        AdminAuditAction.NOTIFY_TARGET_DELETED,
+        moderator_id=mod.id,
+        moderator_ip=_client_ip(request),
+        target_type="notify_target",
+        target_id=target_id,
+        reason=f"kind:{target.kind.value}",
+    )
     await session.delete(target)
     await session.commit()
     return Response(status_code=204)

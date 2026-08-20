@@ -35,6 +35,12 @@ _NOISE_FLOOR_WARNING = (
 )
 # Эти на INFO полезны (одна строка на запрос: «HTTP Request: POST … 200»), но не в DEBUG.
 _NOISE_FLOOR_INFO = ("httpx", "arq")
+# Уровень не трогаем, но маскировать ОБЯЗАНЫ (security review 2026-08-19, M-1). У `uvicorn.access`
+# СВОЙ хендлер и `propagate = False`, поэтому ни корневой фильтр, ни списки выше до него не
+# дотягивались — а он пишет строку запроса целиком, вместе с путём. Секрет вебхука у нас живёт
+# ИМЕННО в пути (`/billing/webhook/<secret>`, `/tg/webhook/<secret>`), так что оба уезжали в лог
+# дословно, оттуда в Loki, а оттуда их выдаёт наружу `GET /admin/logs/dump`.
+_REDACT_ONLY = ("uvicorn.access", "uvicorn.error", "uvicorn")
 
 # Имена настроек, значения которых НИКОГДА не должны попасть в лог (подстрока в имени поля).
 _SECRET_FIELD_HINTS = ("token", "secret", "password", "api_key", "_key")
@@ -101,7 +107,7 @@ def setup_logging() -> None:
     redact = _RedactSecrets(_known_secrets())
     for handler in logging.getLogger().handlers:
         handler.addFilter(redact)
-    for name in (*_NOISE_FLOOR_INFO, *_NOISE_FLOOR_WARNING):
+    for name in (*_NOISE_FLOOR_INFO, *_NOISE_FLOOR_WARNING, *_REDACT_ONLY):
         logging.getLogger(name).addFilter(redact)
     _log_effective_providers()
 

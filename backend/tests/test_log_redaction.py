@@ -49,3 +49,63 @@ def test_short_values_are_not_masked(monkeypatch: pytest.MonkeyPatch) -> None:
     лога превратилась бы в звёздочки."""
     monkeypatch.setattr(get_settings(), "tg_bot_token", "short")
     assert "short" not in _known_secrets()
+
+
+WEBHOOK_SECRET = "whsec-0123456789abcdef"
+
+
+class _Capture(logging.Handler):
+    """Свой хендлер прямо на логгере — как у uvicorn. `caplog` тут не годится: он ловит записи,
+    ДОШЕДШИЕ до корня, а весь смысл находки в том, что у `uvicorn.access` стоит
+    `propagate = False` и до корня (с его фильтром) запись не доходит вообще."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+def _emit_via_uvicorn_access(path: str) -> str:
+    """Записать строку доступа ровно так, как это делает uvicorn, в его же изоляции."""
+    logger = logging.getLogger("uvicorn.access")
+    cap = _Capture()
+    prev_propagate = logger.propagate
+    logger.propagate = False  # как настраивает сам uvicorn
+    logger.addHandler(cap)
+    try:
+        logger.info('%s - "%s %s HTTP/1.1" %d', "10.0.0.1", "POST", path, 200)
+    finally:
+        logger.removeHandler(cap)
+        logger.propagate = prev_propagate
+    return "\n".join(cap.lines)
+
+
+def test_webhook_path_secret_is_masked_in_uvicorn_access_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Security review 2026-08-19 (M-1): у `uvicorn.access` СВОЙ хендлер и `propagate = False`.
+
+    Ни корневой фильтр, ни списки шумных логгеров до него не дотягивались, а он печатает строку
+    запроса целиком — вместе с путём. Секрет вебхука у нас живёт ИМЕННО в пути
+    (`/billing/webhook/<secret>`), поэтому он уезжал в лог дословно, оттуда в Loki, а оттуда его
+    выдаёт наружу `GET /admin/logs/dump`. То есть секрет кассы читал любой, кто может скачать логи.
+    """
+    monkeypatch.setattr(get_settings(), "billing_webhook_path_secret", WEBHOOK_SECRET)
+    setup_logging()
+
+    text = _emit_via_uvicorn_access(f"/billing/webhook/{WEBHOOK_SECRET}")
+    assert WEBHOOK_SECRET not in text, "секрет вебхука уехал в access-лог как есть"
+    assert "/billing/webhook/" in text  # сам факт запроса виден — маскируется только значение
+
+
+def test_tg_webhook_secret_is_masked_in_uvicorn_access_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Второй вебхук того же класса: через него идёт OTP-фолбэк, и путь — половина его защиты."""
+    tg_secret = "tgsec-0123456789abcdef"
+    monkeypatch.setattr(get_settings(), "tg_webhook_path_secret", tg_secret)
+    setup_logging()
+
+    assert tg_secret not in _emit_via_uvicorn_access(f"/tg/webhook/{tg_secret}")

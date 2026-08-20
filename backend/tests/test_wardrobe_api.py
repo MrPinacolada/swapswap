@@ -154,13 +154,75 @@ async def test_add_from_feed_rejects_hidden_item(
     mem_storage: MemoryStorageProvider,
     enable_wardrobe: None,
 ) -> None:
+    """Security review 2026-08-19 (H-1): чужая ещё не одобренная вещь — 404 (не видна вообще),
+    не 422 (это код «вижу, но пока нельзя») — иначе сам факт существования id утекает."""
     owner = await _user(sm, "+79995550021")
     taker = await _user(sm, "+79995550022")
     cid = await _category(sm)
     pending = await _feed_item(sm, mem_storage, owner, cid, status=ItemStatus.PENDING)
     r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": pending})
+    assert r.status_code == 404
+    assert r.json()["error"] == "item_not_found"
+
+
+async def test_add_from_feed_owner_pending_item_is_422(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Владелец СВОЮ ещё не одобренную вещь видит (иначе не дошёл бы до этой проверки) — но
+    добавить в гардероб рано, категория/состояние ещё не подтверждены модерацией."""
+    owner = await _user(sm, "+79995550023")
+    cid = await _category(sm)
+    pending = await _feed_item(sm, mem_storage, owner, cid, status=ItemStatus.PENDING)
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(owner), json={"item_id": pending})
     assert r.status_code == 422
     assert r.json()["error"] == "item_not_addable"
+
+
+async def test_add_from_feed_rejects_withdrawn_item_even_for_owner(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Security review 2026-08-19 (H-1): WITHDRAWN раньше не входил ни в один из фильтров —
+    посторонний перебором item_id мог утащить фото+заголовок снятой вещи. 404 ВСЕМ, включая
+    владельца — тот же инвариант, что и в GET /items/{id} (items.py)."""
+    owner = await _user(sm, "+79995550024")
+    stranger = await _user(sm, "+79995550025")
+    cid = await _category(sm)
+    withdrawn = await _feed_item(sm, mem_storage, owner, cid, status=ItemStatus.WITHDRAWN)
+    for uid in (owner, stranger):
+        r = await api.post(
+            "/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": withdrawn}
+        )
+        assert r.status_code == 404
+        assert r.json()["error"] == "item_not_found"
+
+
+async def test_add_from_feed_rejects_strangers_reserved_item(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Security review 2026-08-19 (H-1): RESERVED/HANDED_OVER/CHARITY_PENDING чужой вещи —
+    404 для постороннего, но сам владелец добавить может (это не модерационный статус)."""
+    owner = await _user(sm, "+79995550026")
+    stranger = await _user(sm, "+79995550027")
+    cid = await _category(sm)
+    reserved = await _feed_item(sm, mem_storage, owner, cid, status=ItemStatus.RESERVED)
+    r = await api.post(
+        "/wardrobe/items/from-feed", headers=_auth(stranger), json={"item_id": reserved}
+    )
+    assert r.status_code == 404
+    assert r.json()["error"] == "item_not_found"
+    r_owner = await api.post(
+        "/wardrobe/items/from-feed", headers=_auth(owner), json={"item_id": reserved}
+    )
+    assert r_owner.status_code == 201, r_owner.text
 
 
 async def test_add_from_feed_unreadable_photo_is_422_not_500(
@@ -722,3 +784,86 @@ async def test_items_bare_array_without_envelope_flag_d106(
     assert isinstance(wrapped.json(), dict)
     # Обе формы несут ОДИН И ТОТ ЖЕ список — иначе окно выката давало бы два разных гардероба.
     assert wrapped.json()["items"] == bare.json()
+
+
+async def test_banned_user_cannot_drive_bg_removal(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Security review 2026-08-19 (M-7): `POST /wardrobe/items` ставит в очередь self-host
+    ONNX-инференс (удаление фона) — дорогую работу на общем воркере. Ручка сидела на
+    `CurrentUser`, так что временно забаненный (D-22) продолжал её драйвить, хотя оба входа
+    примерки от него уже закрыты. Одно слово в сигнатуре, поэтому регрессия сюда тихая.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    uid = await _user(sm, "+79995550071")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.banned_until = datetime.now(UTC) + timedelta(days=7)
+
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("a.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"] == "account_banned"
+
+
+async def test_expired_ban_can_upload_again(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Контроль: бан ВРЕМЕННЫЙ. Истёк — доступ вернулся, иначе гейт стал бы вечным."""
+    from datetime import UTC, datetime, timedelta
+
+    uid = await _user(sm, "+79995550072")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.banned_until = datetime.now(UTC) - timedelta(days=1)  # уже прошёл
+
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("a.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+    assert r.status_code == 201, r.text
+
+
+async def test_upload_has_a_daily_ceiling(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch,
+    enable_wardrobe: None,
+) -> None:
+    """Security review 2026-08-19 (H-4): ручку не метрировало НИЧТО.
+
+    Потолки шкафа (50 своих / 200 всего) — про РАЗМЕР, не про темп: DELETE освобождает место
+    мгновенно, поэтому цикл «загрузил 8 МБ → удалил» гонял `remove_background` (self-host ONNX)
+    без всякой границы. Очередь ARQ одна и общая с `moderate_item`, воркер один, семафор фона — 1,
+    так что шторм загрузок останавливал публикацию вещей у ВСЕХ пользователей платформы.
+    """
+    monkeypatch.setattr(get_settings(), "wardrobe_uploads_max_per_day", 2)
+    uid = await _user(sm, "+79995550081")
+
+    codes = []
+    for _ in range(3):
+        r = await api.post(
+            "/wardrobe/items",
+            headers=_auth(uid),
+            files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+            data={"group_key": "TOPS"},
+        )
+        codes.append(r.status_code)
+    assert codes == [201, 201, 429], codes
+
+    # Отказ бюджета не тратит и чужую квоту не трогает — обычный контракт `enforce`.
+    other = await _user(sm, "+79995550082")
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(other),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+    assert r.status_code == 201, r.text

@@ -47,6 +47,16 @@ def tg_probe_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+async def mod_headers(sm: async_sessionmaker[AsyncSession]) -> dict[str, str]:
+    """Security review 2026-08-19 (M-12): `checks`/`balances` в `/health/deep` теперь отдаются
+    только модератору — анонимный вызов (UptimeRobot) видит один `status`. Тесты, проверяющие
+    ТЕЛО ответа, должны представиться модератором; тесты, проверяющие только код (200/503),
+    этот фикстур не трогают — публичный контракт для монитора не изменился."""
+    uid = await _user(sm, "+79990000001", moderator=True)
+    return _auth(uid)
+
+
+@pytest.fixture
 def http_probes_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     async def ok(url: str) -> bool:
         return True
@@ -55,8 +65,10 @@ def http_probes_ok(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> None:
-    r = await api.get("/health/deep")
+async def test_health_deep_ok(
+    api: httpx.AsyncClient, http_probes_ok: None, mod_headers: dict[str, str]
+) -> None:
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["status"] == "ok"
@@ -79,6 +91,35 @@ async def test_health_deep_ok(api: httpx.AsyncClient, http_probes_ok: None) -> N
     assert body["checks"]["neuro"] == "skip" and body["checks"]["tryon"] == "skip"
     # Касса выключена по умолчанию → чек зависших платежей неприменим (аудит 2.2).
     assert body["checks"]["payments"] == "skip"
+
+
+@pytest.mark.asyncio
+async def test_health_deep_hides_internals_from_anonymous(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Security review 2026-08-19 (M-12). Аноним получает ВЕРДИКТ и больше ничего.
+
+    `balances.fashn_credits` — это остаток платного баланса у провайдера примерки, то самое
+    число, по которому калибруют cost-DoS (H-2); `checks.payments` показывает, когда сверка
+    платежей не идёт. Публиковать это в открытую значит подсказывать, и сколько бюджета жечь,
+    и когда именно бить. Монитору хватает статус-кода — контракт для UptimeRobot не изменился.
+    """
+    r = await api.get("/health/deep")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "ok"
+    assert "checks" not in body
+    assert "balances" not in body
+
+
+@pytest.mark.asyncio
+async def test_health_deep_rate_limited_per_ip(
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+) -> None:
+    """Security review 2026-08-19 (H-2): каждый холодный вызов бил по ПЛАТНОМУ Anthropic-вызову
+    внутри AI-пробы, а окна не было вовсе — шторм запросов = шторм оплаченных вызовов."""
+    codes = [(await api.get("/health/deep")).status_code for _ in range(10)]
+    assert 429 in codes, f"окно не сработало: {codes}"
 
 
 @pytest.mark.asyncio
@@ -105,13 +146,14 @@ async def test_health_deep_head_reports_degraded(
 
 @pytest.mark.asyncio
 async def test_health_deep_degraded_503(
-    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
+    mod_headers: dict[str, str],
 ) -> None:
     async def fail(url: str) -> bool:
         return False
 
     monkeypatch.setattr(ops_service, "_http_ok", fail)
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 503
     assert r.json()["checks"]["landing"] == "fail"
 
@@ -142,21 +184,23 @@ def ai_probes(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
 
 @pytest.mark.asyncio
 async def test_health_exposes_fashn_balance(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object],
+    mod_headers: dict[str, str],
 ) -> None:
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 200, r.text
     assert r.json()["balances"]["fashn_credits"] == 420
 
 
 @pytest.mark.asyncio
 async def test_low_fashn_credits_alert_503(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object],
+    mod_headers: dict[str, str],
 ) -> None:
     """Остаток ниже порога = 503 заранее: у владельца один монитор, «скоро кончится» обязано
     будить, пока ещё есть запас хода."""
     ai_probes["fashn"] = ("low", 12)
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 503
     body = r.json()
     assert body["checks"]["tryon"] == "low"
@@ -165,21 +209,23 @@ async def test_low_fashn_credits_alert_503(
 
 @pytest.mark.asyncio
 async def test_anthropic_out_of_credits_503(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object],
+    mod_headers: dict[str, str],
 ) -> None:
     ai_probes["neuro"] = "no_credits"
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 503
     assert r.json()["checks"]["neuro"] == "no_credits"
 
 
 @pytest.mark.asyncio
 async def test_kz_tunnel_down_503(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object],
+    mod_headers: dict[str, str],
 ) -> None:
     """Прокси лёг — приложение снаружи живое, но модерация и примерки мертвы → 503."""
     ai_probes["egress"] = "fail"
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 503
     assert r.json()["checks"]["egress"] == "fail"
 
@@ -345,7 +391,8 @@ async def test_tg_probe_revoked_token(monkeypatch: pytest.MonkeyPatch, tg_on: st
 
 @pytest.mark.asyncio
 async def test_deaf_bot_turns_monitor_red(
-    api: httpx.AsyncClient, http_probes_ok: None, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, http_probes_ok: None, monkeypatch: pytest.MonkeyPatch,
+    mod_headers: dict[str, str],
 ) -> None:
     """Вебхук не зарегистрирован → 503, а не тихое «всё хорошо»."""
 
@@ -353,7 +400,7 @@ async def test_deaf_bot_turns_monitor_red(
         return "not_set"
 
     monkeypatch.setattr(ops_service, "_tg_bot_ok", not_set)
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 503
     assert r.json()["checks"]["tg_bot"] == "not_set"
 
@@ -383,10 +430,11 @@ async def test_tg_blip_does_not_page(
     http_probes_ok: None,
     ai_probes: dict[str, object],
     tg_unreachable: None,
+    mod_headers: dict[str, str],
 ) -> None:
     """Свежий обрыв до Telegram — код 200, но в теле честное `unreachable`: деградацию видно,
     монитор не будим."""
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 200, r.text
     assert r.json()["checks"]["tg_bot"] == "unreachable"
 
@@ -464,11 +512,12 @@ async def test_revoked_token_pages_immediately(
 
 @pytest.mark.asyncio
 async def test_tryon_blip_does_not_page(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object]
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object],
+    mod_headers: dict[str, str],
 ) -> None:
     """fashn за тем же туннелем и мигает так же — один ReadTimeout за неделю уже стоил тревоги."""
     ai_probes["fashn"] = ("unreachable", None)
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 200, r.text
     assert r.json()["checks"]["tryon"] == "unreachable"
 
@@ -562,7 +611,8 @@ async def test_failed_ai_probe_cached_briefly_not_five_minutes(
 
 @pytest.mark.asyncio
 async def test_health_deep_flags_stuck_payments(
-    api: httpx.AsyncClient, http_probes_ok: None, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, http_probes_ok: None, monkeypatch: pytest.MonkeyPatch,
+    mod_headers: dict[str, str],
 ) -> None:
     """Зависший платёж = деньги списаны, примерки нет. Монитор обязан позвать владельца до
     того, как истечёт обещанный офертой час (аудит 2.2)."""
@@ -574,7 +624,7 @@ async def test_health_deep_flags_stuck_payments(
         return 3
 
     monkeypatch.setattr(ops_service.billing_service, "stale_pending_count", stuck)
-    r = await api.get("/health/deep")
+    r = await api.get("/health/deep", headers=mod_headers)
     assert r.status_code == 503
     assert r.json()["checks"]["payments"] == "stuck:3"
 
@@ -594,13 +644,14 @@ def billing_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_worker_billing_off_turns_monitor_red(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None,
+    mod_headers: dict[str, str],
 ) -> None:
     """Приём денег включён, страховка выключена — это 503, даже пока ничего не зависло."""
     r = _flap_client()
     try:
         await r.set(WORKER_BEAT_KEY, "off")
-        resp = await api.get("/health/deep")
+        resp = await api.get("/health/deep", headers=mod_headers)
         assert resp.status_code == 503
         assert resp.json()["checks"]["payments"] == "no_reconcile"
         assert resp.json()["checks"]["worker"] == "ok"  # пульс есть, дело в конфиге
@@ -610,13 +661,14 @@ async def test_worker_billing_off_turns_monitor_red(
 
 @pytest.mark.asyncio
 async def test_worker_billing_on_is_green(
-    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None
+    api: httpx.AsyncClient, http_probes_ok: None, ai_probes: dict[str, object], billing_on: None,
+    mod_headers: dict[str, str],
 ) -> None:
     """Конфиги сошлись, зависших нет — монитор молчит."""
     r = _flap_client()
     try:
         await r.set(WORKER_BEAT_KEY, "on")
-        resp = await api.get("/health/deep")
+        resp = await api.get("/health/deep", headers=mod_headers)
         assert resp.status_code == 200, resp.text
         assert resp.json()["checks"]["payments"] == "ok"
     finally:
@@ -635,10 +687,11 @@ async def test_dead_worker_turns_monitor_red_in_prod(
     http_probes_ok: None,
     ai_probes: dict[str, object],
     monkeypatch: pytest.MonkeyPatch,
+    mod_headers: dict[str, str],
 ) -> None:
     """Молчащий воркер в проде — авария сама по себе, независимо от кассы (она тут выключена)."""
     monkeypatch.setattr(get_settings(), "environment", "production")
-    resp = await api.get("/health/deep")
+    resp = await api.get("/health/deep", headers=mod_headers)
     assert resp.status_code == 503
     body = resp.json()
     assert body["checks"]["worker"] == "fail"
@@ -651,12 +704,13 @@ async def test_live_worker_is_green_in_prod(
     http_probes_ok: None,
     ai_probes: dict[str, object],
     monkeypatch: pytest.MonkeyPatch,
+    mod_headers: dict[str, str],
 ) -> None:
     monkeypatch.setattr(get_settings(), "environment", "production")
     r = _flap_client()
     try:
         await r.set(WORKER_BEAT_KEY, "off")  # значение неважно, важен сам факт пульса
-        resp = await api.get("/health/deep")
+        resp = await api.get("/health/deep", headers=mod_headers)
         assert resp.status_code == 200, resp.text
         assert resp.json()["checks"]["worker"] == "ok"
     finally:

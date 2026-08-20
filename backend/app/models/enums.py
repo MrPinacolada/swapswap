@@ -506,3 +506,22 @@ class PickupItemsEstimate(enum.StrEnum):
     UP_TO_5 = "UP_TO_5"
     FROM_6_TO_15 = "FROM_6_TO_15"
     MORE_THAN_15 = "MORE_THAN_15"
+
+
+class AdminAuditAction(enum.StrEnum):
+    """D-113: что именно сделал модератор. Значения — стабильный контракт журнала: их читают
+    глазами через годы после события, поэтому переименование = потеря смысла старых строк.
+
+    Список закрытый и намеренно узкий: сюда попадает только НЕОБРАТИМОЕ или ДЕНЕЖНОЕ — то, где
+    вопрос «кто это сделал» может встать всерьёз. Просмотры, выгрузки и одобрения модерации не
+    пишем: они обратимы, а шум обесценивает журнал (искать станет некому).
+    """
+
+    BILLING_ADJUST = "BILLING_ADJUST"  # ручная коррекция баланса примерок
+    USER_BANNED = "USER_BANNED"  # временный бан по жалобе (D-22/D-63)
+    ITEM_TAKEDOWN = "ITEM_TAKEDOWN"  # снятие вещи модератором
+    SEED_ACCOUNT_DELETED = "SEED_ACCOUNT_DELETED"  # снос посевного аккаунта (необратим)
+    # noqa: S105 — это НАЗВАНИЕ действия в журнале, а не секрет; ruff видит «TOKEN» в имени.
+    SEED_TOKEN_ISSUED = "SEED_TOKEN_ISSUED"  # noqa: S105 — выдан доступ к посевному (D-86)
+    NOTIFY_TARGET_DELETED = "NOTIFY_TARGET_DELETED"  # удалён адресат ops-алертов
+    CHAT_PHOTO_REMOVED = "CHAT_PHOTO_REMOVED"  # снятие фото из чужой переписки

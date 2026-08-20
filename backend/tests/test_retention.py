@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -20,6 +21,7 @@ from app.models.item import Item
 from app.models.user import User
 from app.models.user_consent import UserConsent
 from app.models.wardrobe_item import WardrobeItem
+from app.services import account_service
 from app.services.storage import MemoryStorageProvider
 from app.workers import retention
 from app.workers.moderation import sweep_stuck_wardrobe_bg
@@ -360,3 +362,267 @@ async def test_sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession]) -> 
     async with sm() as s:
         assert (await s.get(WardrobeItem, stuck_id)).bg_status is BgStatus.FAILED  # type: ignore[union-attr]
         assert (await s.get(WardrobeItem, fresh_id)).bg_status is BgStatus.PENDING  # type: ignore[union-attr]
+
+
+# ───────────── гарды конфигурации и изоляция проходов (security review 2026-08-19) ─────────────
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "chat_hard_max_days",
+        "chat_purge_days",
+        "chat_photo_purge_days",
+        "chat_photo_orphan_days",
+        "photo_purge_days",
+        "phone_pseudonymize_days",
+        "phone_hash_ttl_days",
+        "swipe_left_retention_days",
+        "analytics_session_retention_days",
+        "feedback_retention_days",
+        "pickup_request_retention_days",
+        "pickup_request_max_age_days",
+        "tryon_src_orphan_hours",
+    ],
+)
+def test_retention_window_rejects_zero(field: str) -> None:
+    """H-3: у окон не было нижней границы, а предикаты — `created_at < now - N`.
+
+    При N=0 порог становится «сейчас» и проход сносит ВСЁ, что попадает под остальные условия —
+    включая переписку живых сделок и необработанные заявки на вывоз. Ноль здесь особенно опасен
+    тем, что это ровно то значение, которым оператор попытался бы «выключить» проход: семантики
+    `0 = off` в модуле нет нигде. Прод-конфиг живёт в UI Coolify, где он правится руками и уже
+    однажды разъезжался между бэком и воркером.
+    """
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: 0})  # type: ignore[call-arg,arg-type]
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: -1})  # type: ignore[call-arg,arg-type]
+    assert getattr(Settings(_env_file=None, **{field: 1}), field) == 1  # type: ignore[call-arg,arg-type]
+
+
+async def test_run_retention_isolates_a_failing_pass(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M-10: `run_retention` была плоской цепочкой `await` без единого try/except.
+
+    Сбой ЛЮБОГО прохода (икота S3, таймаут БД) обрывал все следующие — включая
+    `pseudonymize_phones`, `purge_feedback`, `purge_pickup_requests`. Молча: финальный `_log.info`
+    просто не выполнялся, и в тот день ПД жили дольше опубликованной политики без единого сигнала.
+
+    Это entrypoint крона — он бежит ночью, без человека. Тестов у него не было вообще.
+    """
+    monkeypatch.setattr(retention, "SessionFactory", sm)
+    ran: list[str] = []
+
+    async def boom(*a: object, **kw: object) -> int:
+        raise RuntimeError("S3 икнул")
+
+    async def later(*a: object, **kw: object) -> int:
+        ran.append("phones")
+        return 7
+
+    monkeypatch.setattr(retention, "purge_item_photos", boom)  # ПЕРВЫЙ проход
+    monkeypatch.setattr(retention, "pseudonymize_phones", later)  # сильно ПОЗЖЕ по цепочке
+
+    result = await retention.run_retention({"storage": mem_storage})
+
+    assert ran == ["phones"], "падение первого прохода отменило последующие"
+    assert result["photos"] == retention._FAILED  # отличимо от «0 строк подошло»
+    assert result["phones"] == 7
+
+
+async def test_run_retention_reports_failure_distinctly_from_zero(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сентинел `_FAILED` (−1), а не 0: «упал» и «нечего было чистить» — разные события, и на
+    пустой базе все проходы честно возвращают 0. Если бы сбой писался нулём, ночная авария
+    выглядела бы в логе как спокойная ночь."""
+    monkeypatch.setattr(retention, "SessionFactory", sm)
+    clean = await retention.run_retention({"storage": mem_storage})
+    assert set(clean.values()) == {0}, clean
+    assert retention._FAILED not in clean.values()
+
+
+# ───────────── гардероб при удалении аккаунта (security review 2026-08-19, HIGH) ─────────────
+
+
+async def _wardrobe_photo(
+    sm: async_sessionmaker[AsyncSession], storage: MemoryStorageProvider, uid: int, tag: str
+) -> tuple[int, str, str]:
+    """Вещь гардероба с ОБОИМИ файлами в хранилище: оригинал + вырезанный силуэт."""
+    orig, cut = f"wardrobe/{tag}-orig.jpg", f"wardrobe/{tag}-cut.png"
+    await storage.put(orig, b"orig-bytes", "image/jpeg")
+    await storage.put(cut, b"cut-bytes", "image/png")
+    async with sm() as s, s.begin():
+        wi = WardrobeItem(
+            user_id=uid,
+            source_type=WardrobeSourceType.OWN,
+            original_photo_key=orig,
+            cutout_photo_key=cut,
+            bg_status=BgStatus.DONE,
+        )
+        s.add(wi)
+        await s.flush()
+        return wi.id, orig, cut
+
+
+async def test_delete_account_purges_wardrobe_photos(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """HIGH: слова `wardrobe` не было ни в `account_service`, ни в `retention` — ни разу.
+
+    Фото своей одежды снимают дома; `storage.py` сам их классифицирует как «могут включать
+    интерьеры квартир». Удаление аккаунта — SOFT, строка `User` не исчезает никогда, поэтому
+    `ondelete=CASCADE` на `wardrobe_items.user_id` не срабатывает и подобрать их было некому:
+    интерьер квартиры удалившегося человека жил в S3 бессрочно, вопреки докстрингу
+    `delete_account` («no file kept past its reference») и п. 6.8 оферты.
+    """
+    uid = await _user(sm, "+79993330200")
+    wid, orig, cut = await _wardrobe_photo(sm, mem_storage, uid, "gone")
+    assert await mem_storage.get(orig) == b"orig-bytes"
+
+    await account_service.delete_account(sm, user_id=uid, storage=mem_storage)
+
+    async with sm() as s:
+        assert await s.get(WardrobeItem, wid) is None, "строка гардероба пережила удаление"
+    assert orig not in mem_storage.store and cut not in mem_storage.store
+
+
+async def test_delete_account_leaves_other_users_wardrobe_alone(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """Контроль на слишком широкий `delete`: чистится ТОЛЬКО гардероб удаляемого."""
+    victim = await _user(sm, "+79993330201")
+    bystander = await _user(sm, "+79993330202")
+    _, v_orig, _ = await _wardrobe_photo(sm, mem_storage, victim, "victim")
+    b_id, b_orig, _ = await _wardrobe_photo(sm, mem_storage, bystander, "bystander")
+
+    await account_service.delete_account(sm, user_id=victim, storage=mem_storage)
+
+    async with sm() as s:
+        assert await s.get(WardrobeItem, b_id) is not None
+    assert await mem_storage.get(b_orig) == b"orig-bytes"
+    assert v_orig not in mem_storage.store
+
+
+async def test_retention_sweeps_wardrobes_of_already_deleted_accounts(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """Бэклог: у всех, кто удалился ДО правки, фото остались, а `delete_account` для них выходит
+    рано по идемпотентности (`deleted_at is not None`) и второй раз не отработает. Этот проход —
+    единственный, кто их подберёт; он же страховка на будущее."""
+    uid = await _user(sm, "+79993330203")
+    wid, orig, cut = await _wardrobe_photo(sm, mem_storage, uid, "backlog")
+    # Имитируем «удалён ещё до правки»: аккаунт закрыт, гардероб на месте.
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=200)
+
+    n = await retention.purge_deleted_user_wardrobes(sm, mem_storage, batch=100, grace_days=30)
+
+    assert n == 1
+    async with sm() as s:
+        assert await s.get(WardrobeItem, wid) is None
+    assert orig not in mem_storage.store and cut not in mem_storage.store
+    # Идемпотентность: повтор — no-op, как у всех проходов ретеншна.
+    assert (
+        await retention.purge_deleted_user_wardrobes(
+            sm, mem_storage, batch=100, grace_days=30
+        )
+        == 0
+    )
+
+
+async def test_retention_never_touches_a_live_users_wardrobe(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """Якорь прохода — `deleted_at`, и только он. Живой гардероб трогать нельзя ни при каких
+    окнах: у этого прохода порога по возрасту нет вовсе, так что ошибка была бы мгновенной."""
+    alive = await _user(sm, "+79993330204")
+    wid, orig, _ = await _wardrobe_photo(sm, mem_storage, alive, "alive")
+    assert (
+        await retention.purge_deleted_user_wardrobes(
+            sm, mem_storage, batch=100, grace_days=30
+        )
+        == 0
+    )
+    async with sm() as s:
+        assert await s.get(WardrobeItem, wid) is not None
+    assert await mem_storage.get(orig) == b"orig-bytes"
+
+
+async def test_wardrobe_purge_respects_the_reactivation_window(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """Ревью деплоя 2026-08-20: `/auth/reactivate` возвращает аккаунт 30 дней (пока
+    `pseudonymize_phones` не захешировал телефон). Проход же уносил бы шкаф ПЕРВОЙ ЖЕ ночью —
+    человек восстанавливался бы в пустой гардероб, и починить это было бы нечем.
+
+    Окно берём то же самое, что у псевдонимизации: пока аккаунт можно вернуть, его шкаф
+    неприкосновенен.
+    """
+    uid = await _user(sm, "+79993330205")
+    wid, orig, _ = await _wardrobe_photo(sm, mem_storage, uid, "recent")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=3)  # ещё можно восстановиться
+
+    assert await retention.purge_deleted_user_wardrobes(
+        sm, mem_storage, batch=100, grace_days=30
+    ) == 0
+    async with sm() as s:
+        assert await s.get(WardrobeItem, wid) is not None
+    assert await mem_storage.get(orig) == b"orig-bytes"
+
+    # Окно истекло — теперь уносим.
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
+    assert await retention.purge_deleted_user_wardrobes(
+        sm, mem_storage, batch=100, grace_days=30
+    ) == 1
+
+
+async def test_wardrobe_row_is_kept_when_the_photo_delete_fails(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ревью деплоя 2026-08-20: комментарий обещал «остаток подберёт следующий прогон», а это
+    было НЕПРАВДОЙ — строки удалялись первыми, и следующий прогон выводит ключи джойном к уже
+    удалённым строкам. Один сетевой сбой = фото интерьера квартиры остаётся в приватном бакете
+    навсегда, без единой ссылки на него. Свипа по префиксу `wardrobe/` в проекте нет.
+
+    Теперь строка — указатель для ретрая: не удалось снести объект, строку не трогаем.
+    """
+    uid = await _user(sm, "+79993330206")
+    wid, orig, _ = await _wardrobe_photo(sm, mem_storage, uid, "flaky")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
+
+    async def boom(key: str) -> None:
+        raise RuntimeError("S3 недоступен")
+
+    monkeypatch.setattr(mem_storage, "delete", boom)
+    assert await retention.purge_deleted_user_wardrobes(
+        sm, mem_storage, batch=100, grace_days=30
+    ) == 0
+    async with sm() as s:
+        assert await s.get(WardrobeItem, wid) is not None, "строку снесли — ключ потерян навсегда"
+
+    # S3 ожил — следующий прогон действительно подбирает остаток.
+    monkeypatch.undo()
+    assert await retention.purge_deleted_user_wardrobes(
+        sm, mem_storage, batch=100, grace_days=30
+    ) == 1
+    assert orig not in mem_storage.store
