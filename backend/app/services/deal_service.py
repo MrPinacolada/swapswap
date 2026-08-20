@@ -298,11 +298,18 @@ async def decline(
     sm: async_sessionmaker[AsyncSession], *, giver_id: int, deal_id: int
 ) -> DealActionView:
     """Giver «Отклонить» (T1c): Deal→CANCELLED, item→ACTIVE. No hold existed → no release,
-    no penalty (D-22). Returns favoriters so the router can fan out item:available."""
+    no penalty (D-22). Returns favoriters so the router can fan out item:available.
+
+    Локи — Item-first (см. «ПОРЯДОК ЛОКОВ» в шапке модуля). Здесь лок вещи был НЕЯВНЫМ: строка
+    бралась без `with_for_update`, но запись `item.status = ACTIVE` всё равно лочит её при флаше —
+    то есть фактический порядок был Deal→Item, инверсия ко всему семейству withdraw/cancel.
+    Структурный тест этого не видел, потому что искал явную форму (ревью правок 2026-08-20, M-1)."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
+        deal = await session.get(Deal, deal_id)  # unlocked: нужен item_id + отсев чужого
         if deal is None or deal.giver_id != giver_id:
             raise AppError("not_found", "Сделка не найдена.", 404)
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
         if deal.status == DealStatus.CANCELLED:
             return _view(deal)  # idempotent
         if deal.status != DealStatus.REQUESTED:
@@ -310,7 +317,6 @@ async def decline(
         deal.status = DealStatus.CANCELLED
         deal.cancelled_by = giver_id
         deal.cancel_reason = DealCancelReason.GIVER_DECLINE
-        item = await session.get(Item, deal.item_id)
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
             item.status = ItemStatus.ACTIVE
         analytics.emit(session, "deal_declined", item_id=deal.item_id, deal_id=deal.id)  # D-60
@@ -1384,10 +1390,17 @@ async def moderator_restore_item(
 async def _timeout_request(
     sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
 ) -> DealActionView | None:
-    """T1c: REQUESTED past the accept window → CANCELLED, item→ACTIVE. No journal, no penalty."""
+    """T1c: REQUESTED past the accept window → CANCELLED, item→ACTIVE. No journal, no penalty.
+
+    Локи — Item-first (см. «ПОРЯДОК ЛОКОВ» в шапке модуля): лок вещи здесь был НЕЯВНЫМ, через
+    запись `item.status = ACTIVE` при флаше (ревью правок 2026-08-20, M-1)."""
     async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id, with_for_update=True)
-        if deal is None or deal.status != DealStatus.REQUESTED or deal.created_at >= cutoff:
+        deal = await session.get(Deal, deal_id)  # unlocked: нужен только item_id
+        if deal is None:
+            return None
+        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
+        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
+        if deal.status != DealStatus.REQUESTED or deal.created_at >= cutoff:
             return None  # raced or not actually expired (TOCTOU re-check under lock)
         deal.status = DealStatus.CANCELLED
         deal.cancel_reason = DealCancelReason.REQUEST_TIMEOUT
@@ -1398,7 +1411,6 @@ async def _timeout_request(
             deal_id=deal.id,
             props={"by": "request_timeout", "reason": deal.cancel_reason.value},
         )
-        item = await session.get(Item, deal.item_id)
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
             item.status = ItemStatus.ACTIVE
         favoriters = tuple(

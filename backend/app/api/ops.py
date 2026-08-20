@@ -9,11 +9,9 @@ from typing import Annotated
 import jwt
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep
 from app.core.config import get_settings
-from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.security import decode_access_claims
@@ -26,20 +24,27 @@ _settings = get_settings()
 
 
 async def _is_moderator(
+    # СВОЯ короткоживущая сессия из фабрики, а НЕ request-scoped `Depends(get_session)`
+    # (ревью правок 2026-08-20, M-3). Request-scoped соединение держится до КОНЦА запроса — а
+    # запрос здесь теперь может простоять до 16с в ожидании single-flight плюс до 5с самих проб.
+    # Пул движка дефолтный (5 + 10 overflow = 15 соединений на весь API), окно 6/60 на IP: с трёх
+    # адресов хватает 18 параллельных вызовов с любым валидным токеном, чтобы выбрать пул и
+    # положить ВЕСЬ API. Соединение нужно ровно на один `session.get` — отпускаем сразу.
+    sm: SessionmakerDep,
     authorization: Annotated[str | None, Header()] = None,
-    session: AsyncSession = Depends(get_session),
 ) -> bool:
     """Best-effort проверка модератора для `/health/deep` (security review 2026-08-19, M-12):
     эндпоинт обязан остаться публичным ради UptimeRobot, но детали — `checks`/`balances`
     (включая остаток кредитов fashn — число, которым и калибруют cost-DoS) — нет. Любая проблема
     с токеном → False, НЕ 401: анонимный вызов молча получает урезанное тело, а не отказ."""
     if not authorization or not authorization.lower().startswith("bearer "):
-        return False
+        return False  # анонимный путь — до БД вообще не доходим
     try:
         user_id, _tv = decode_access_claims(authorization[7:].strip())
     except jwt.InvalidTokenError:
         return False
-    user = await session.get(User, user_id)
+    async with sm() as session:
+        user = await session.get(User, user_id)
     return bool(user and user.is_moderator and user.deleted_at is None)
 
 

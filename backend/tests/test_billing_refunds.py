@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -1100,3 +1102,204 @@ async def test_webhook_still_accepts_a_normal_object_id(
         sm, get_settings(), {"event": "payment.succeeded", "object": {"id": real_id}}
     )
     assert called == [real_id]
+
+
+async def test_fallback_webhook_persists_yookassa_id_so_refunds_can_find_it(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security review правок 2026-08-20 (H-1): регресс, внесённый фиксом MED-1.
+
+    Путь: вебхук `payment.succeeded` обгоняет наш собственный UPDATE `yookassa_id` (гонка, ради
+    которой fallback по `metadata.payment_id` и написан). `process_webhook` находит платёж по
+    метаданным и присваивает `payment.yookassa_id = obj_id` — в памяти, БЕЗ флаша, потому что
+    сессия создана с `autoflush=False`.
+
+    Дальше `_settle_payment` делает `session.refresh(payment, with_for_update=True)` — и refresh
+    МОЛЧА выбрасывает незафлашенное присвоение. Платёж коммитился SUCCEEDED с `yookassa_id = NULL`.
+
+    Цена именно этого поля максимальная: `_process_refund` ищет платёж ЕДИНСТВЕННЫМ лукапом по
+    `Payment.yookassa_id`. Возврат денег не нашёл бы цели ни через вебхук, ни через
+    `reconcile_refunds` — клавбека не было бы никогда, и человек остался бы с полным пакетом за
+    возвращённые деньги. Ровно то, что MED-1 закрывал.
+    """
+    _enable_billing(monkeypatch)
+    uid = await _user(sm, "+79995552041")
+    yk_id = f"yk-race-{uid}"
+    async with sm() as s, s.begin():
+        s.add(
+            Payment(
+                id=f"pay-{uid}",
+                user_id=uid,
+                product_key="tryon_10",
+                amount_rub=249,
+                credits=10,
+                channel="app",
+                yookassa_id=None,  # наш UPDATE ещё не прошёл — вебхук его обогнал
+            )
+        )
+
+    async def fetch(s_: Any, _yk: str, **_kw: Any) -> dict[str, Any]:
+        return {
+            "id": yk_id,
+            "status": "succeeded",
+            "amount": {"value": "249.00", "currency": "RUB"},
+            "metadata": {"payment_id": f"pay-{uid}"},  # fallback-путь
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", fetch)
+    out = await billing_service.process_webhook(
+        sm, get_settings(), {"event": "payment.succeeded", "object": {"id": yk_id}}
+    )
+    assert out is not None and out.credited is not None
+
+    async with sm() as s:
+        p = await s.get(Payment, f"pay-{uid}")
+        assert p is not None and p.status is PaymentStatus.SUCCEEDED
+        assert p.yookassa_id == yk_id, "yookassa_id потерян — возврат по этому платежу невозможен"
+
+    # И главное: возврат ДЕЙСТВИТЕЛЬНО находит платёж по этому id.
+    async def fetch_refund(s_: Any, _rid: str, **_kw: Any) -> dict[str, Any]:
+        return {
+            "id": "ref-1",
+            "status": "succeeded",
+            "payment_id": yk_id,
+            "amount": {"value": "249.00", "currency": "RUB"},
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_refund", fetch_refund)
+    res = await billing_service.process_webhook(
+        sm, get_settings(), {"event": "refund.succeeded", "object": {"id": "ref-1"}}
+    )
+    assert res is not None and res.refunded is not None, "возврат не нашёл платёж"
+    assert res.refunded.user_id == uid
+
+
+async def _wait_for_billing_lock_waiter(
+    sm: async_sessionmaker[AsyncSession], user_id: int, wait_sec: float = 10.0
+) -> bool:
+    """Ждёт, пока КТО-ТО реально встанет в очередь за billing-локом этого пользователя.
+
+    Не `sleep` наугад: спрашиваем сам Postgres. Ungranted-запись в `pg_locks` — это факт
+    «бэкенд стоит и ждёт», а не догадка по таймингу, поэтому тест не становится флейким под
+    нагрузкой (медленная машина = дольше поллим, а не другой вердикт).
+
+    Ключ двухаргументного `pg_advisory_xact_lock(int4, int4)` виден как пара (classid, objid),
+    так что сверяем ИМЕННО наш `_LOCK_CLASS` и наш user_id, а не «какой-нибудь advisory-лок».
+    """
+    q = text(
+        "SELECT classid, objid FROM pg_locks "
+        "WHERE locktype = 'advisory' AND NOT granted "
+        "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    )
+    want = (billing_service._LOCK_CLASS, user_id)
+    deadline = time.monotonic() + wait_sec
+    async with sm() as probe:
+        while time.monotonic() < deadline:
+            rows = (await probe.execute(q)).all()
+            if want in {(int(c), int(o)) for c, o in rows}:
+                return True
+            await probe.rollback()
+            await asyncio.sleep(0.05)
+    return False
+
+
+async def test_settle_takes_the_user_lock_before_reading_its_guards(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ревью правок 2026-08-20: вторая половина фикса MED-1, не покрытая НИЧЕМ.
+
+    Фикс состоял из двух частей. Первую — «источник правды по возврату это ответ ЮKassa, а не
+    наш счётчик» — ловит `test_reconcile_refuses_to_credit_a_payment_yookassa_says_was_refunded`.
+    Вторую — «advisory-лок берётся ДО чтения guard'ов, и строка платежа перечитывается под ним»
+    — не ловило ничего: `_lock` + `refresh(with_for_update=True)` можно было вырезать из
+    `_settle_payment` целиком, и все 997 тестов оставались зелёными.
+
+    Сценарий ровно тот, из-за которого правка и появилась, и он НЕ гипотетический — обе
+    половинки живые и идут разными путями (вебхук зачисления / вебхук возврата, а то и вовсе
+    крон-сверка в другом воркере):
+
+    1. Приходит `payment.succeeded`. Мы спрашиваем ЮKassa — «succeeded, возвратов нет». Снимок
+       честный: на тот момент их и правда не было.
+    2. Ровно в это окно оператор возвращает деньги в кабинете. Обработчик возврата берёт
+       billing-лок пользователя, проставляет платежу терминальный REFUNDED и коммитит.
+    3. Зачисление просыпается. Его guard'ы (`payment.status`, `payment.refunded_kop`) читались
+       бы из снимка, взятого на шаге 1 — то есть из «PENDING, ничего не возвращено». Пакет
+       ложится ПОВЕРХ возврата: человек получает 50 примерок за деньги, которых уже нет, и
+       клавбек этого уже не догонит (он ограничен непотраченным остатком).
+
+    Держим лок руками, как `test_deal_lock_order` держит строку вещи: `_process_refund` берёт
+    этот же лок самым первым шагом, поэтому holder — его честный дублёр, зато интерливинг задан
+    жёстко и без гонки за то, кто успеет первым.
+
+    Тест с зубами по обеим половинкам:
+    · убрать `await _lock(...)` → зачисление никуда не встаёт, ждать в `pg_locks` некого →
+      падает `assert await _wait_for_billing_lock_waiter(...)`;
+    · убрать `await session.refresh(payment, with_for_update=True)` → встать-то встанет, но
+      проснётся со старым снимком PENDING и зачислит → падает `assert out is None`.
+    """
+    _enable_billing(monkeypatch)
+    uid = await _user(sm, "+79995552042")
+    pid, yk_id = f"pay-{uid}", f"yk-lock-{uid}"
+    async with sm() as s, s.begin():
+        s.add(
+            Payment(
+                id=pid,
+                user_id=uid,
+                product_key="tryon_50",
+                amount_rub=890,
+                credits=50,
+                channel="app",
+                yookassa_id=yk_id,
+            )
+        )
+
+    async def fetch(_s: Any, _yk: str, **_kw: Any) -> dict[str, Any]:
+        # Ответ снят ДО возврата — поэтому проверка `refunded_amount` (первая половина MED-1)
+        # здесь честно пропускает платёж, и всё держится ровно на локе.
+        return {
+            "id": yk_id,
+            "status": "succeeded",
+            "amount": {"value": "890.00", "currency": "RUB"},
+            "refunded_amount": {"value": "0.00", "currency": "RUB"},
+            "metadata": {},
+        }
+
+    monkeypatch.setattr(billing_service, "_yk_fetch_payment", fetch)
+
+    async with sm() as holder, holder.begin():
+        # holder = обработчик возврата на своём первом шаге.
+        await billing_service._lock(holder, uid)
+
+        task = asyncio.create_task(
+            billing_service.process_webhook(
+                sm, get_settings(), {"event": "payment.succeeded", "object": {"id": yk_id}}
+            )
+        )
+        assert await _wait_for_billing_lock_waiter(sm, uid), (
+            "зачисление не встало в очередь за billing-локом пользователя — значит guard'ы "
+            "читаются без лока и обработчик возврата вклинится между проверкой и начислением "
+            "(MED-1)"
+        )
+        assert not task.done(), "зачисление проехало мимо лока"
+
+        # Возврат дописывает то же, что пишет `_process_refund` по НЕЗАЧИСЛЕННОМУ платежу:
+        # деньги вернули целиком, снимать пока нечего, статус — терминальный.
+        await holder.execute(
+            update(Payment)
+            .where(Payment.id == pid)
+            .values(status=PaymentStatus.REFUNDED, refunded_kop=890 * 100)
+        )
+    # Выход из holder.begin() = коммит и освобождение лока → зачисление просыпается.
+
+    out = await asyncio.wait_for(task, timeout=15)
+    assert out is None, "пакет зачислен поверх уже возвращённого платежа"
+
+    welcome = get_settings().tryon_welcome_credits
+    assert await billing_service.get_balance(sm, get_settings(), uid) == welcome, (
+        "примерки за возвращённые деньги"
+    )
+    async with sm() as s:
+        p = await s.get(Payment, pid)
+        assert p is not None and p.status is PaymentStatus.REFUNDED, (
+            "терминальный REFUNDED затёрт зачислением"
+        )

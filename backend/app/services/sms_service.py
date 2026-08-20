@@ -189,8 +189,19 @@ class SigmaSmsProvider:
             # прод пять дней до 2026-08-17.
             _log.error("sigma send http %s: %s", resp.status_code, _mask(resp.text, phone))
             raise SmsSendFailed(maybe_delivered=False)
-        data = resp.json()
-        _log.info("sigma sending accepted id=%s status=%s", data.get("id"), data.get("status"))
+        # Шлюз ответил 200 — отправка ПРИНЯТА, звонок пошёл. Тело нужно ровно для одной строки в
+        # логе, поэтому его разбор не имеет права ломать успешный сценарий.
+        #
+        # Раньше `resp.json()` стоял голым (ревью правок 2026-08-20): 200 с не-JSON телом поднимал
+        # `JSONDecodeError`, а он НЕ `SmsSendFailed` — значит развилка kill/keep в `request_code`
+        # не отрабатывала вовсе. Получался худший из исходов сразу: код оставался жить (как при
+        # успехе), но кулдаун и суточный кап сгорали (как при отказе), а человек видел 500.
+        try:
+            data = resp.json()
+        except Exception:  # noqa: BLE001 — любой мусор в теле: отправка всё равно принята
+            _log.warning("sigma sending accepted, но тело ответа не разобрать")
+        else:
+            _log.info("sigma sending accepted id=%s status=%s", data.get("id"), data.get("status"))
 
 
 class SmsRateLimited(AppError):

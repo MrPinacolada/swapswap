@@ -660,17 +660,46 @@ async def get_deal(
 
 @router.delete("/chat-messages/{message_id}/photo", status_code=204, response_class=Response)
 async def remove_chat_photo(
-    message_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep
+    message_id: int,
+    mod: ModeratorUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    request: Request,
 ) -> Response:
     """Удалить ФОТО из сообщения чата, оставив само сообщение (D-80).
 
     Единственный путь физически убрать изображение. Пользователю такой кнопки нет: она позволила
     бы отправителю стереть улику раньше, чем получатель успеет пожаловаться. Идемпотентно —
     повтор на уже удалённом фото тоже 204.
+
+    D-113 (ревью правок 2026-08-20): значение `CHAT_PHOTO_REMOVED` в enum'е и в миграции было, а
+    писать его было некому — ручка ограничивалась `_log.info`, который Loki старит за 30 дней.
+    Из всего набора привилегированных действий именно это — залезание в ЧУЖУЮ переписку и
+    необратимое удаление объекта из неё — сильнее прочих требует ответа на вопрос «кто это
+    сделал», и ровно оно оставалось вне журнала.
     """
     key = await admin_service.remove_message_photo(
         sm, storage, message_id=message_id, moderator_id=mod.id
     )
+    # Пишем ПОСЛЕ успешного удаления и своей транзакцией — по той же причине, что и снос
+    # посевного аккаунта выше: `remove_message_photo` держит сессию сам, и записи в его
+    # транзакцию из роутера не подсунуть. `key is None` означает «фото уже не было» (повтор,
+    # ретеншн успел раньше) — строки не пишем: журнал обязан идти за ФАКТОМ, а не за запросом,
+    # иначе при разборе спора три идемпотентных повтора выглядят как три удаления.
+    if key is not None:
+        async with sm() as session, session.begin():
+            audit_service.record(
+                session,
+                AdminAuditAction.CHAT_PHOTO_REMOVED,
+                moderator_id=mod.id,
+                moderator_ip=_client_ip(request),
+                target_type="chat_message",
+                target_id=message_id,
+                # `reason` намеренно ПУСТОЙ. Соблазн положить сюда подпись к фото, текст
+                # сообщения или ключ объекта велик, но журнал живёт 3 года — это была бы вторая
+                # копия тех же ПД поверх уже принятых окон (чат 90 дней, фото чата 30), то есть
+                # ровно то, ради чего фото и удаляют. Только идентификаторы.
+            )
     _log.info(
         "admin: chat photo removed by moderator %s (message=%s, had_object=%s)",
         mod.id,

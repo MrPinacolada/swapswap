@@ -846,6 +846,18 @@ async def process_webhook(
                 # а не хороним платёж (крон-сверка добьёт, если повторы не помогут).
                 raise WebhookRetry(f"unknown payment {obj_id}")
             payment.yookassa_id = obj_id
+            # ФЛАШ ОБЯЗАТЕЛЕН (security review правок 2026-08-20, H-1). Сессия создаётся с
+            # `autoflush=False` (core/db.py), а `_settle_payment` ниже делает
+            # `session.refresh(payment, with_for_update=True)` — refresh истекает состояние объекта
+            # и перечитывает строку из БД, МОЛЧА выбрасывая незафлашенное присвоение.
+            #
+            # Цена потери именно этого поля максимальная: платёж коммитится SUCCEEDED с
+            # `yookassa_id = NULL`, а `_process_refund` ищет платёж ЕДИНСТВЕННЫМ лукапом по
+            # `Payment.yookassa_id`. Возврат денег такому платежу не найдёт цели ни через вебхук,
+            # ни через `reconcile_refunds` — клавбека не будет никогда, и человек останется с
+            # полным пакетом примерок за возвращённые деньги. Ровно тот исход, который правка
+            # MED-1 и закрывала.
+            await session.flush()
         credited = await _settle_payment(session, s, payment, data)
         return WebhookOutcome(credited=credited) if credited is not None else None
 

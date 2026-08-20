@@ -104,6 +104,59 @@ async def test_send_non_200_raises_send_failed(monkeypatch: pytest.MonkeyPatch) 
         await SigmaSmsProvider(_settings_copy(sigma_api_token="x")).send("+79991234567", "123456")
 
 
+# ── H-1 / жалоба 2026-08-17: тип сбоя → судьба кода (ревью правок 2026-08-20) ──
+
+
+def _mock_httpx(monkeypatch: pytest.MonkeyPatch, handler: object) -> None:
+    """Подменить транспорт httpx, не трогая остальной клиент (таймаут, заголовки, URL)."""
+    transport = httpx.MockTransport(handler)  # type: ignore[arg-type]
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: orig_client(transport=transport, **kw))
+
+
+async def test_non_200_marks_the_code_as_undelivered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Шлюз ОТВЕТИЛ и отказал — значит звонка не было и код никто не услышал: его обязан убить
+    вызывающий (`request_code`), иначе живой код с полным бюджетом попыток висит в Valkey и
+    сбоящий провайдер превращается в неограниченный перебор — это и есть H-1.
+
+    Ревью правок 2026-08-20: само отображение «тип сбоя → флаг» не проверял НИКТО.
+    `test_send_non_200_raises_send_failed` смотрит только на ТИП исключения и остаётся зелёным
+    при любом значении флага, а тесты `test_sms_service.py` бьют выше провайдера — через фейки,
+    которые флаг ЗАХАРДКОЖИВАЮТ сами и потому подтверждают лишь собственную заглушку.
+    """
+    _mock_httpx(monkeypatch, lambda _req: httpx.Response(401, text="Invalid token"))
+    with pytest.raises(SmsSendFailed) as e:
+        await SigmaSmsProvider(_settings_copy(sigma_api_token="x")).send("+79991234567", "123456")
+    assert e.value.maybe_delivered is False
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        httpx.ConnectError("connection refused"),
+        httpx.ReadTimeout("timed out"),
+    ],
+    ids=["connect-error", "read-timeout"],
+)
+async def test_network_failure_keeps_the_code_alive(
+    monkeypatch: pytest.MonkeyPatch, exc: httpx.HTTPError
+) -> None:
+    """Сеть оборвалась ДО ответа — мы не знаем, дошёл ли запрос: звонок мог уйти, человек мог код
+    услышать. Убивать код здесь значит показывать «код устарел» тому, кто ввёл верный, — жалоба
+    2026-08-17. Поэтому `maybe_delivered=True`, код доживает свой TTL.
+
+    Сетевого сбоя в файле не было вовсе, покрыта была только ветка ответа шлюза.
+    """
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        raise exc
+
+    _mock_httpx(monkeypatch, handler)
+    with pytest.raises(SmsSendFailed) as e:
+        await SigmaSmsProvider(_settings_copy(sigma_api_token="x")).send("+79991234567", "123456")
+    assert e.value.maybe_delivered is True
+
+
 def test_prod_guard_sigma_requires_token() -> None:
     with pytest.raises(ValueError, match="SIGMA_API_TOKEN"):
         Settings(_env_file=None, **_prod(sms_provider="sigma", sigma_api_token=""))  # type: ignore[arg-type]
@@ -162,3 +215,29 @@ async def test_unroutable_phone_never_reaches_the_gateway(
     assert not called
     assert e.value.status_code == 400  # ошибка ввода, а не авария
     assert e.value.error == "phone_unroutable"
+
+
+async def test_accepted_send_survives_an_unparsable_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """200 + мусор в теле = отправка ПРИНЯТА. Разбор тела не имеет права ломать успех.
+
+    Ревью правок 2026-08-20: `resp.json()` стоял голым, и 200 с не-JSON телом поднимал
+    `JSONDecodeError`. Он НЕ `SmsSendFailed`, поэтому развилка kill/keep в `request_code` не
+    отрабатывала вовсе — получался худший исход сразу: код оставался жить (как при успехе), а
+    кулдаун и суточный кап сгорали (как при отказе). Человек при этом видел 500.
+
+    Тело нужно ровно для одной строки в логе — цена его разбора не может быть выше цены отправки.
+    """
+    _mock_httpx(monkeypatch, lambda _req: httpx.Response(200, text="<html>502 Bad Gateway</html>"))
+    provider = SigmaSmsProvider(_settings_copy())
+    await provider.send("+79991234567", "1234")  # не бросает — это и есть проверка
+
+
+async def test_accepted_send_with_a_normal_body_still_works(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Контроль: обычный JSON-ответ по-прежнему проходит той же веткой."""
+    _mock_httpx(
+        monkeypatch, lambda _req: httpx.Response(200, json={"id": "snd-1", "status": "queued"})
+    )
+    provider = SigmaSmsProvider(_settings_copy())
+    await provider.send("+79991234567", "1234")

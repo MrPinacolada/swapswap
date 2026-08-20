@@ -5,6 +5,7 @@
  * time — set EXPO_PUBLIC_WARDROBE_ENABLED=1 in mobile/.env and restart Metro with `-c`. When off,
  * the entry row + «В гардероб» action stay hidden (the backend routes 404 anyway).
  */
+import type { FavoriteState } from '../types/favorite';
 import type { LookSlot } from '../types/wardrobe';
 
 export const WARDROBE_ENABLED = process.env.EXPO_PUBLIC_WARDROBE_ENABLED === '1';
@@ -117,39 +118,71 @@ export function tryonSlotLabel(slot: string): string {
   return TRYON_SLOT_LABEL[slot] ?? slot;
 }
 
-// ── Что из «Сохранённого» можно снапшотить в гардероб ────────────────────────────────────────
-// Единая точка правды для ОБОИХ экранов импорта (шторка вещи и сетка избранного). До этого
-// правило было продублировано в двух компонентах разными формами, и одна из копий падала
-// ОТКРЫТО: новое состояние с бэка не попадало ни в один список, плитка снова становилась
-// тапаемой и мёртвой — ровно тот баг, который чинили (ревью правок 2026-08-20).
+// ── Что из «Сохранённого» видно и что можно снапшотить в гардероб ────────────────────────────
+// Единая точка правды для ОБОИХ экранов импорта (шторка вещи и сетка избранного) и сразу для
+// ТРЁХ решений по одному состоянию: показывать ли плитку, можно ли её тапнуть, что написать на
+// плашке. До этого правило было размазано: allow-list здесь + ДВА deny-list'а в
+// `ImportFavoritesSheet` (свой `HIDDEN_STATES` и гейт тапа по наличию подписи). Deny-list падает
+// ОТКРЫТО: новое состояние с бэка (`charity_pending`) не попадало ни в один список, и плитка
+// снова становилась тапаемой и мёртвой — ровно тот баг, который чинили (ревью правок 2026-08-20).
 //
 // Зеркалит `wardrobe_service.add_feed_item`: бэкенд принимает только ACTIVE-вещь не-владельца,
 // а это в терминах избранного ровно `available`. Owner-ветка бэка («свою не-ACTIVE добавить
 // нельзя, но видно») отсюда недостижима — самолайк режется на добавлении в избранное.
 //
-// Список ЗАПРЕЩЁННЫХ не заводим намеренно: allow-list падает ЗАКРЫТО. Появится новое состояние
-// на бэке — кнопка просто не покажется, вместо того чтобы вести в 404.
-const IMPORTABLE_FAVORITE_STATES: ReadonlySet<string> = new Set(['available']);
-
-export function canImportFavorite(state: string): boolean {
-  return IMPORTABLE_FAVORITE_STATES.has(state);
+// Таблица ТОТАЛЬНА по `FavoriteState` (`Record<...>`): добавили состояние в union на клиенте —
+// сборка падает здесь и заставляет решить про него все три вопроса. Молча «просочиться» новая
+// константа не может, поэтому параметры хелперов остаются `string`: по проводу приходит что
+// угодно, а union — это лишь вера клиента, и на неё гейт опираться не должен.
+interface FavoriteImportRule {
+  /** Показывать ли вещь в шторке импорта вообще. */
+  readonly listed: boolean;
+  /** ALLOW-LIST: можно ли забрать вещь в гардероб. Отдельным полем, а НЕ «раз нет плашки, значит
+   * можно»: производное правило означало бы, что подпись держит гейт, и снятие ненужной подписи
+   * (у `mine`/`pending` её никто не видит — они не в списке) молча открывало бы тап. */
+  readonly importable: boolean;
+  /** Почему нельзя, короткой плашкой на плитке; `null` только у забираемого. Слова взяты из
+   * бейджей `FavoriteCard`, которые человек уже видит на той же вещи: ничего нового о чужой вещи
+   * не раскрываем (H-1 закрывали на бэке, открыть её в UI было бы обидно). */
+  readonly blocked: string | null;
 }
 
-/** Почему вещь нельзя забрать в гардероб — короткой плашкой на плитке.
- *
- * Слова взяты из бейджей `FavoriteCard`, которые человек уже видит на той же вещи: ничего
- * нового о чужой вещи мы не раскрываем (это отдельно проверялось — H-1 закрывали на бэке,
- * открыть её в UI было бы обидно). `undefined` = состояние вообще не показываем в импорте.
- */
-export function favoriteBlockedLabel(state: string): string | undefined {
-  switch (state) {
-    case 'reserved':
-      return 'Забронирована';
-    case 'paused':
-      return 'Обновляется';
-    case 'gone':
-      return 'Уже ушла';
-    default:
-      return undefined;
-  }
+const FAVORITE_IMPORT: Record<FavoriteState, FavoriteImportRule> = {
+  available: { listed: true, importable: true, blocked: null },
+  // Ещё могут вернуться — из списка не выкидываем: исчезнувший лайк читается как «приложение
+  // потеряло сохранённое». Прячем действие, а не карточку.
+  reserved: { listed: true, importable: false, blocked: 'Забронирована' },
+  paused: { listed: true, importable: false, blocked: 'Обновляется' },
+  gone: { listed: true, importable: false, blocked: 'Уже ушла' },
+  // СВОЯ вещь, выложенная на отдачу: гардероб показывал то, что человек раздаёт, и владелец
+  // справедливо спросил, зачем оно там, если вещь уходит (owner 2026-08-01).
+  mine: { listed: false, importable: false, blocked: 'Твоя вещь' },
+  // На модерации — ручка from-feed её отвергнет: мёртвый тап.
+  pending: { listed: false, importable: false, blocked: 'На модерации' },
+};
+
+/** Состояние, которого клиент не знает (бэк уехал вперёд). Плитку оставляем — лайк не должен
+ * пропасть, — но тап закрыт и подпись есть: без подписи плитка выглядела бы добавляемой. */
+const UNKNOWN_FAVORITE: FavoriteImportRule = { listed: true, importable: false, blocked: 'Недоступна' };
+
+function favoriteImportRule(state: string): FavoriteImportRule {
+  return FAVORITE_IMPORT[state as FavoriteState] ?? UNKNOWN_FAVORITE;
+}
+
+/** Можно ли забрать вещь в гардероб. ЕДИНСТВЕННЫЙ гейт тапабельности на обоих экранах: падает
+ * ЗАКРЫТО, поэтому неизвестное состояние становится незатапываемым само, без правки клиента. */
+export function canImportFavorite(state: string): boolean {
+  return favoriteImportRule(state).importable;
+}
+
+/** Показывать ли вещь в шторке импорта (`mine`/`pending` — нет). */
+export function isFavoriteImportListed(state: string): boolean {
+  return favoriteImportRule(state).listed;
+}
+
+/** Почему вещь нельзя забрать — короткой плашкой на плитке; `null` = можно забрать. ТОЛЬКО
+ * подпись: гейт тапа берётся из `canImportFavorite`. Что эти двое не разъехались по строкам
+ * таблицы, проверяет тест — иначе вернётся либо мёртвый тап, либо плашка с работающей кнопкой. */
+export function favoriteBlockedLabel(state: string): string | null {
+  return favoriteImportRule(state).blocked;
 }

@@ -1,6 +1,7 @@
 /** Чистые функции lib/wardrobe.ts (ревью-неблокер 2026-07-24): бакеты фильтра-чипов и
  * лейблы слотов примерки. Регрессия здесь тихо ломает и грид гардероба, и композер. */
-import { BUCKET_LABEL, WARDROBE_BUCKETS, bucketOf, canImportFavorite, collapseToBucket, favoriteBlockedLabel, tryonSlotLabel } from '../wardrobe';
+import type { FavoriteState } from '../../types/favorite';
+import { BUCKET_LABEL, WARDROBE_BUCKETS, bucketOf, canImportFavorite, collapseToBucket, favoriteBlockedLabel, isFavoriteImportListed, tryonSlotLabel } from '../wardrobe';
 
 describe('collapseToBucket', () => {
   it('маппит 10 модераторских групп в 5 бакетов', () => {
@@ -52,8 +53,22 @@ describe('tryonSlotLabel', () => {
 describe('импорт из избранного в гардероб', () => {
   // Зеркало `wardrobe_service.add_feed_item`: бэк принимает только ACTIVE-вещь не-владельца, что
   // в терминах избранного ровно `available`. Раньше правило жило в ДВУХ компонентах разными
-  // формами и одна копия падала открыто (ревью правок 2026-08-20) — теперь оно одно и проверено.
-  const ALL_STATES = ['available', 'pending', 'reserved', 'paused', 'gone', 'mine'] as const;
+  // формами и обе копии падали открыто (ревью правок 2026-08-20) — теперь оно одно и проверено.
+
+  // Список состояний выведен из типа, а не написан руками: `satisfies` уронит ЭТОТ файл, если в
+  // `FavoriteState` появится состояние, которого тут нет. Голый литерал молча остался бы неполным,
+  // и «проверили все состояния» превратилось бы в «проверили те, про которые вспомнили».
+  const ALL_STATES = Object.keys({
+    available: 0,
+    pending: 0,
+    reserved: 0,
+    paused: 0,
+    gone: 0,
+    mine: 0,
+  } satisfies Record<FavoriteState, 0>) as FavoriteState[];
+
+  // Состояние, которого клиент не знает: бэк уехал вперёд (например `charity_pending`).
+  const FUTURE_STATE = 'charity_pending';
 
   it('принимает только available', () => {
     expect(canImportFavorite('available')).toBe(true);
@@ -63,24 +78,45 @@ describe('импорт из избранного в гардероб', () => {
   });
 
   it('падает ЗАКРЫТО на неизвестном состоянии', () => {
-    // Главное свойство. Появится новое состояние на бэке — кнопка не покажется, вместо того
-    // чтобы вести человека в 404 про вещь, которую он видит перед собой. Список запрещённых
-    // (deny-list) дал бы ровно обратное, и именно так баг и выглядел.
-    expect(canImportFavorite('some_future_state')).toBe(false);
+    // Главное свойство. Появится новое состояние на бэке — тап не сработает, вместо того чтобы
+    // вести человека в 404 про вещь, которую он видит перед собой. Список запрещённых (deny-list)
+    // дал бы ровно обратное, и именно так баг и выглядел.
+    expect(canImportFavorite(FUTURE_STATE)).toBe(false);
     expect(canImportFavorite('')).toBe(false);
+  });
+
+  it('плашка и гейт не разъезжаются ни на одном состоянии', () => {
+    // Гейт тапа и подпись — два РАЗНЫХ поля таблицы, заполненных руками, и разъехаться они могут
+    // в обе стороны: плитка с плашкой «Забронирована» и работающей кнопкой (importable забыли
+    // снять) или мёртвый тап без объяснения (подпись забыли поставить). Проверяем на всех
+    // известных состояниях И на неизвестном — именно неизвестное и разъезжалось.
+    for (const s of [...ALL_STATES, FUTURE_STATE, '']) {
+      expect(favoriteBlockedLabel(s) === null).toBe(canImportFavorite(s));
+    }
   });
 
   it('объясняет причину там, где вещь остаётся в списке', () => {
     expect(favoriteBlockedLabel('reserved')).toBe('Забронирована');
     expect(favoriteBlockedLabel('paused')).toBe('Обновляется');
     expect(favoriteBlockedLabel('gone')).toBe('Уже ушла');
+    // Неизвестное состояние: нейтральная подпись вместо пустоты — без неё плитка выглядела бы
+    // добавляемой (значок «+»), хотя тап уже закрыт.
+    expect(favoriteBlockedLabel(FUTURE_STATE)).toBe('Недоступна');
   });
 
-  it('не придумывает причину для добавляемого и для скрытых состояний', () => {
-    // `available` рисуется обычной плиткой; `mine`/`pending` в импорт вообще не попадают —
-    // плашка для них означала бы, что мы их показываем.
-    expect(favoriteBlockedLabel('available')).toBeUndefined();
-    expect(favoriteBlockedLabel('mine')).toBeUndefined();
-    expect(favoriteBlockedLabel('pending')).toBeUndefined();
+  it('не придумывает причину для добавляемого', () => {
+    expect(favoriteBlockedLabel('available')).toBeNull();
+  });
+
+  it('прячет из шторки только свои вещи и то, что на модерации', () => {
+    // Второй бывший deny-list (локальный `HIDDEN_STATES` компонента). Неизвестное состояние
+    // ПОКАЗЫВАЕМ: исчезнувший лайк читается как «приложение потеряло сохранённое», а мёртвого
+    // тапа больше нет — его закрыл allow-list выше.
+    expect(isFavoriteImportListed('mine')).toBe(false);
+    expect(isFavoriteImportListed('pending')).toBe(false);
+    for (const s of ALL_STATES.filter((s) => s !== 'mine' && s !== 'pending')) {
+      expect(isFavoriteImportListed(s)).toBe(true);
+    }
+    expect(isFavoriteImportListed(FUTURE_STATE)).toBe(true);
   });
 });

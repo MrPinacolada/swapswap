@@ -383,6 +383,11 @@ async def test_sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession]) -> 
         "pickup_request_retention_days",
         "pickup_request_max_age_days",
         "tryon_src_orphan_hours",
+        # Ревью правок 2026-08-20: окно журнала модератора (D-113) приехало ПОСЛЕ H-3 и в этот
+        # список никто не дописал. `purge_admin_audit` устроен так же (`created_at < now - N`),
+        # то есть при N=0 первый же ночной прогон сносит журнал целиком — а он append-only и
+        # восстановлению не подлежит.
+        "admin_audit_retention_days",
     ],
 )
 def test_retention_window_rejects_zero(field: str) -> None:
@@ -393,6 +398,29 @@ def test_retention_window_rejects_zero(field: str) -> None:
     тем, что это ровно то значение, которым оператор попытался бы «выключить» проход: семантики
     `0 = off` в модуле нет нигде. Прод-конфиг живёт в UI Coolify, где он правится руками и уже
     однажды разъезжался между бэком и воркером.
+    """
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: 0})  # type: ignore[call-arg,arg-type]
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: -1})  # type: ignore[call-arg,arg-type]
+    assert getattr(Settings(_env_file=None, **{field: 1}), field) == 1  # type: ignore[call-arg,arg-type]
+
+
+@pytest.mark.parametrize("field", ["wardrobe_uploads_max_per_day", "look_tryon_daily_cap"])
+def test_daily_cap_rejects_zero(field: str) -> None:
+    """Ревью правок 2026-08-20: у дневных капов гардероба и примерки образа нет нижней границы.
+
+    Это H-3 наоборот. Там ноль СНОСИЛ данные, здесь — глушит фичу: `_enforce_day_bucket`
+    сравнивает `счётчик >= cap`, и при cap<=0 условие истинно ещё до первого инкремента, то есть
+    429 приходит на КАЖДЫЙ запрос, включая самый первый за сутки. Гардероб и примерка перестают
+    работать у всех разом, а выглядит это как «сервис лежит», не как «сработал лимит».
+
+    Ноль здесь особенно вероятен: семантики `0 = без ограничения` в модуле нет нигде, но ровно
+    его впишет оператор, желая «выключить кап». Прод-конфиг живёт в UI Coolify и правится руками.
+
+    Отдельный тест, а не строка в `test_retention_window_rejects_zero`: у окон ретеншна и у
+    квотных капов совпадает только запрет нуля, а последствия и мотивировка разные — слив их в
+    один список, мы бы потеряли объяснение, ради которого гард и стоит.
     """
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{field: 0})  # type: ignore[call-arg,arg-type]
@@ -626,3 +654,58 @@ async def test_wardrobe_row_is_kept_when_the_photo_delete_fails(
         sm, mem_storage, batch=100, grace_days=30
     ) == 1
     assert orig not in mem_storage.store
+
+
+async def test_run_retention_actually_invokes_every_pass(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Крон обязан ДЁРГАТЬ каждый проход, а не просто иметь ключ в результате.
+
+    Ревью правок 2026-08-20 (P1-5): если отвязать `purge_admin_audit` и
+    `purge_deleted_user_wardrobes` от `run_retention`, оставив их ключи в возвращаемом словаре с
+    нулями, набор остаётся зелёным. Существующий `..._reports_failure_distinctly_from_zero`
+    сверяет ЗНАЧЕНИЯ (`set(values) == {0}`), а не факт вызова, поэтому молчит.
+
+    Цена молчания: единственный проход, подбирающий бэклог гардеробов уже удалённых аккаунтов
+    (находка HIGH), тихо не бежит; журнал аудита копится сверх трёх лет — хранение без цели,
+    ст. 5 ч. 7.
+
+    Проверяем именно ВЫЗОВ: подменяем каждый проход счётчиком.
+    """
+    monkeypatch.setattr(retention, "SessionFactory", sm)
+    called: list[str] = []
+
+    def _spy(name: str, value: int = 0):  # noqa: ANN202 — локальная фабрика заглушек
+        async def _fake(*_a: object, **_kw: object) -> int:
+            called.append(name)
+            return value
+
+        return _fake
+
+    passes = {
+        "purge_item_photos": "photos",
+        "purge_precise_geo": "geo",
+        "purge_chat_photos": "chat_photos",
+        "purge_chats": "chats",
+        "purge_orphan_chat_photos": "chat_photo_orphans",
+        "pseudonymize_phones": "phones",
+        "cleanup_swipe_lefts": "swipe_lefts",
+        "purge_session_analytics": "analytics",
+        "purge_orphan_tryon_src": "tryon_src_orphans",
+        "purge_feedback": "feedback",
+        "purge_pickup_requests": "pickup_requests",
+        "purge_admin_audit": "admin_audit",
+        "purge_deleted_user_wardrobes": "wardrobes",
+    }
+    for attr, label in passes.items():
+        monkeypatch.setattr(retention, attr, _spy(label))
+
+    result = await retention.run_retention({"storage": mem_storage})
+
+    missing = sorted(set(passes.values()) - set(called))
+    assert missing == [], f"крон не вызвал проходы: {missing}"
+    # И результат обязан нести ключ на каждый — иначе сбой прохода потеряется в отчёте.
+    for label in passes.values():
+        assert label in result, f"{label} нет в результате run_retention"

@@ -18,8 +18,8 @@ import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import type { TabParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import { favoriteBlockedLabel } from '../../lib/wardrobe';
-import type { FavoriteItem, FavoriteState } from '../../types/favorite';
+import { canImportFavorite, favoriteBlockedLabel, isFavoriteImportListed } from '../../lib/wardrobe';
+import type { FavoriteItem } from '../../types/favorite';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
 import { Img } from '../ui/Img';
@@ -31,33 +31,6 @@ export interface ImportFavoritesHandle {
 interface Props {
   onAdded: (item: WardrobeItem) => void;
 }
-
-/**
- * Состояния, которых в списке быть не должно.
- *  · `mine` — СВОЯ вещь, выложенная на отдачу. Именно из-за них лист и переписан: гардероб
- *    показывал то, что человек раздаёт, и владелец справедливо спросил, зачем оно там, если
- *    вещь уходит (owner 2026-08-01).
- *  · `pending` — вещь ещё на модерации, ручка from-feed её отвергнет: мёртвый тап.
- */
-const HIDDEN_STATES = new Set<FavoriteState>(['mine', 'pending']);
-
-/**
- * Состояния, которые бэк не примет, но из списка не убираем.
- *
- * `POST /wardrobe/items/from-feed` снапшотит только то, что человек реально видит, то есть
- * ACTIVE-вещь = ровно `available` (backend wardrobe_service.add_feed_item). Так ручку закрыл
- * security review 2026-08-19 (H-1): раньше по чужой RESERVED/HANDED_OVER утекали фото и заголовок,
- * теперь на них 404. Плашка при этом была только у `gone`, а забронированная и обновляемая вещь
- * выглядели добавляемыми — тап отдавал «Вещь не найдена» про кадр, который человек видит в сетке.
- *
- * Прячем действие, а не карточку: исчезнувший из списка лайк читается как «приложение потеряло
- * сохранённое».
- *
- * САМО ПРАВИЛО живёт в `lib/wardrobe` и покрыто тестами — здесь только отрисовка. Раньше оно было
- * продублировано тут и в `FavoriteDetailSheet` разными формами, и эта копия падала ОТКРЫТО:
- * новое состояние с бэка не попадало ни в один список и снова давало тапаемую мёртвую плитку
- * (ревью правок 2026-08-20).
- */
 
 /**
  * Импорт в гардероб из ПОНРАВИВШЕГОСЯ в ленте (owner 2026-08-01).
@@ -73,6 +46,16 @@ const HIDDEN_STATES = new Set<FavoriteState>(['mine', 'pending']);
  * Добавить можно только доступную вещь: забронированная, обновляемая и уже ушедшая показаны
  * плашкой без кнопки, у ушедшей есть ×, чтобы убрать её из списка. Тап добавляет, «Готово»
  * закрывает.
+ *
+ * ЧТО видно и ЧТО тапается решает `lib/wardrobe` (одна таблица, покрыта тестами) — здесь только
+ * отрисовка. Раньше правило было размазано, и обе здешние копии — локальный `HIDDEN_STATES` и
+ * гейт тапа «есть ли плашка» — были deny-list'ами, то есть падали ОТКРЫТО: новое состояние с
+ * бэка не попадало ни в один список, и плитка снова становилась тапаемой и мёртвой (тап отдавал
+ * «Вещь не найдена» про кадр, который человек видит в сетке) — ревью правок 2026-08-20.
+ *
+ * Фон: `POST /wardrobe/items/from-feed` снапшотит только то, что человек реально видит, то есть
+ * ACTIVE-вещь = ровно `available`. Так ручку закрыл security review 2026-08-19 (H-1): раньше по
+ * чужой RESERVED/HANDED_OVER утекали фото и заголовок, теперь на них 404.
  */
 export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   function ImportFavoritesSheet({ onAdded }, ref) {
@@ -101,7 +84,7 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
         sheet.current?.present();
         getFavorites()
           .then((favs) =>
-            setItems(favs.filter((f) => !HIDDEN_STATES.has(f.state) && f.photos.length > 0)),
+            setItems(favs.filter((f) => isFavoriteImportListed(f.state) && f.photos.length > 0)),
           )
           .catch(() => setItems([]));
       },
@@ -209,7 +192,10 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
               // Ушла (или проиграли гонку) — терминально, к плашке добавляется × для уборки из
               // списка; забронированная и обновляемая ещё могут вернуться, их не выкидываем.
               const gone = it.state === 'gone' || raced.has(it.item_id);
-              const blocked = gone ? favoriteBlockedLabel('gone') : favoriteBlockedLabel(it.state);
+              // Тапабельность — ТОЛЬКО по allow-list'у: неизвестное состояние с бэка закрывается
+              // само. Плашка — отдельным вопросом, она лишь объясняет причину.
+              const canAdd = !gone && canImportFavorite(it.state);
+              const blocked = canAdd ? null : favoriteBlockedLabel(gone ? 'gone' : it.state);
               const done = added.has(it.item_id);
               const loading = pendingId === it.item_id;
               return (
@@ -217,10 +203,10 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
                   <Pressable
                     style={styles.photoWrap}
                     onPress={() => add(it)}
-                    disabled={blocked != null || done || loading}
+                    disabled={!canAdd || done || loading}
                     accessibilityRole="button"
                     accessibilityLabel={blocked ? `${it.title} — ${blocked.toLowerCase()}` : it.title}
-                    accessibilityState={{ disabled: blocked != null || done }}
+                    accessibilityState={{ disabled: !canAdd || done }}
                   >
                     <Img
                       uri={it.photos[0]}

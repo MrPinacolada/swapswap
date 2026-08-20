@@ -132,9 +132,21 @@ async def test_every_dual_lock_site_takes_the_item_first() -> None:
     for i, (pos, name) in enumerate(starts):
         end = starts[i + 1][0] if i + 1 < len(starts) else len(src)
         body = src[pos:end]
-        item_lock = re.search(r"get\(\s*Item[^)]*with_for_update=True", body, re.S)
+        # Лок вещи бывает ЯВНЫЙ (`get(Item, …, with_for_update=True)`) и НЕЯВНЫЙ — присваивание
+        # `item.<attr> = …`, которое всё равно возьмёт лок строки при флаше. Первая версия теста
+        # искала только явный и потому пропустила `decline` и `_timeout_request`: там вещь
+        # читалась без лока, но писалась — фактический порядок был Deal→Item (ревью правок
+        # 2026-08-20, M-1). Учитываем обе формы, иначе тест снова даст ложное «всё хорошо».
+        item_lock = re.search(
+            r"get\(\s*Item[^)]*with_for_update=True|select\(\s*Item\b[^;]*?with_for_update\(\)"
+            r"|^\s*item\.\w+\s*=",
+            body,
+            re.S | re.M,
+        )
         deal_lock = re.search(
-            r"get\(\s*Deal[^)]*with_for_update=True|refresh\(\s*deal,\s*with_for_update=True",
+            r"get\(\s*Deal[^)]*with_for_update=True"
+            r"|refresh\(\s*deal,\s*with_for_update=True"
+            r"|select\(\s*Deal\b[^;]*?with_for_update\(\)",
             body,
             re.S,
         )

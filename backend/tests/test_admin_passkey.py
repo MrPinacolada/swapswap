@@ -170,6 +170,29 @@ async def test_cannot_delete_the_last_key_while_required(
     assert ok.status_code == 204, ok.text
 
 
+async def test_cannot_delete_the_last_key_with_the_flag_off(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H-5, ревью правок 2026-08-20. Тест выше был единственным на этот гард — и САМ включал
+    `webauthn_required`, то есть проверял ветку, которой в проде нет: флаг дефолтно False
+    (`.env.example`), а второй фактор включается ПРИСУТСТВИЕМ ключа (см. `/admin/login`).
+    С флагом в условии гард на проде спал, и любой с админ-сессией снимал MFA одним кликом —
+    молча, без аудита, ровно тем действием, которое выглядит как уборка старых ключей.
+
+    Поэтому здесь флаг НЕ трогаем: конфигурация ровно прод-дефолтная.
+    """
+    mod = await _setup(sm, monkeypatch, "+79994440011")
+    key_id = await _key(sm, mod, b"i")
+    assert get_settings().webauthn_required is False  # прод-дефолт, не подкручен фикстурой
+
+    r = await api.delete(f"/admin/passkeys/{key_id}", headers=_admin(mod, with_passkey=True))
+    assert r.status_code == 409 and r.json()["error"] == "passkey_last_one"
+
+    # И ключ действительно на месте, а не «409 после удаления».
+    rows = await api.get("/admin/passkeys", headers=_admin(mod, with_passkey=True))
+    assert [row["id"] for row in rows.json()] == [key_id]
+
+
 async def test_keys_list_shows_backed_up_flag(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
