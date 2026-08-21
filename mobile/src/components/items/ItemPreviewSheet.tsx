@@ -7,7 +7,7 @@ import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -16,6 +16,7 @@ import { pointsLabel } from '../../lib/format';
 import { conditionLabel, distanceLabel } from '../../lib/itemText';
 import type { RootStackParamList } from '../../navigation/types';
 import { usePoints } from '../../store/points';
+import { confirmDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -77,10 +78,14 @@ export const ItemPreviewSheet = forwardRef<ItemPreviewHandle>(function ItemPrevi
       if (e instanceof ApiClientError && e.code === 'profile_name_required') {
         // Owner 2026-07-24: «Хочу забрать» без имени — объясняем и ведём в профиль.
         dismiss();
-        Alert.alert('Как тебя зовут?', e.message, [
-          { text: 'В профиль', onPress: () => nav.navigate('Tabs', { screen: 'Profile' }) },
-          { text: 'Отмена', style: 'cancel' },
-        ]);
+        void confirmDialog({
+          title: 'Как тебя зовут?',
+          body: e.message,
+          confirmLabel: 'В профиль',
+          danger: false,
+        }).then((go) => {
+          if (go) nav.navigate('Tabs', { screen: 'Profile' });
+        });
         return;
       }
       showToast(e instanceof ApiClientError ? e.message : 'Не получилось. Попробуй ещё раз.');

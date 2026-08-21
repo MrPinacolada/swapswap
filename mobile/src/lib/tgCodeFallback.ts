@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Alert, Linking } from 'react-native';
+import { Linking } from 'react-native';
 
 import { telegramTicket } from '../api/auth';
 import { ApiClientError } from '../api/client';
+import { confirmDialog } from '../store/dialog';
 
 /**
  * D-73: телеграм-выход, когда код не доехал. Один флоу на два экрана входа.
@@ -41,14 +42,14 @@ export function useTelegramCodeFallback(phone: string, onError: (message: string
    * (149-ФЗ: без авто-логина). Текст не менять без legal-гейта.
    */
   const askTgConsent = () => {
-    Alert.alert(
-      'Код в Telegram',
-      'Откроем чат с ботом @swap_app_bot — он попросит поделиться номером, сверит его и пришлёт код.\n\nTelegram — зарубежный сервис: продолжая, ты соглашаешься на передачу номера для сверки (подробнее — в Политике конфиденциальности).',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        { text: 'Открыть Telegram', onPress: () => void open() },
-      ],
-    );
+    void confirmDialog({
+      title: 'Код в Telegram',
+      body: 'Откроем чат с ботом @swap_app_bot — он попросит поделиться номером, сверит его и пришлёт код.\n\nTelegram — зарубежный сервис: продолжая, ты соглашаешься на передачу номера для сверки (подробнее — в Политике конфиденциальности).',
+      confirmLabel: 'Открыть Telegram',
+      danger: false,
+    }).then((yes) => {
+      if (yes) void open();
+    });
   };
 
   return { tgBusy, askTgConsent };

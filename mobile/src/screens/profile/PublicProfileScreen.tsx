@@ -3,7 +3,7 @@ import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { UserReportReason } from '../../api/users';
 import {
@@ -22,6 +22,7 @@ import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { trustLine } from '../../lib/format';
 import type { RootStackParamList } from '../../navigation/types';
+import { confirmDialog } from '../../store/dialog';
 import { useFeedSignal } from '../../store/feed';
 import { useToast } from '../../store/toast';
 import { color, font, space } from '../../theme';
@@ -61,26 +62,20 @@ export function PublicProfileScreen() {
   );
 
   const confirmBlock = useCallback(() => {
-    Alert.alert(
-      'Заблокировать?',
-      'Вы перестанете видеть вещи и профили друг друга. Текущие сделки и их чаты продолжат работать. Разблокировать можно в своём профиле.',
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Заблокировать',
-          style: 'destructive',
-          onPress: () => {
-            blockUser(userId)
-              .then(() => {
-                bumpFeed(); // его вещи должны уйти из ленты без ручного рефреша
-                showToast('Пользователь заблокирован.');
-                nav.goBack();
-              })
-              .catch(() => showToast('Не получилось. Попробуй ещё раз.'));
-          },
-        },
-      ],
-    );
+    void confirmDialog({
+      title: 'Заблокировать?',
+      body: 'Вы перестанете видеть вещи и профили друг друга. Текущие сделки и их чаты продолжат работать. Разблокировать можно в своём профиле.',
+      confirmLabel: 'Заблокировать',
+    }).then((yes) => {
+      if (!yes) return;
+      return blockUser(userId)
+        .then(() => {
+          bumpFeed(); // его вещи должны уйти из ленты без ручного рефреша
+          showToast('Пользователь заблокирован.');
+          nav.goBack();
+        })
+        .catch(() => showToast('Не получилось. Попробуй ещё раз.'));
+    });
   }, [userId, showToast, bumpFeed, nav]);
 
   useEffect(() => {

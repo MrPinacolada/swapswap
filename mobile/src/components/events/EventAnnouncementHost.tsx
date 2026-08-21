@@ -95,7 +95,11 @@ export function EventAnnouncementHost() {
         accessibilityLabel={`Офлайн-своп: ${current.title}. Коснись, чтобы закрыть.`}
       >
         <Pressable
-          style={styles.close}
+          // top живёт здесь, а не в styles.close: кнопка позиционирована абсолютно, а вертикальный
+          // отступ шторки задан через paddingTop — padding абсолютное позиционирование не двигает,
+          // поэтому при `top: 0` крестик прижимался к самой кромке и залезал на иконки статус-бара
+          // (поймано на симуляторе 2026-08-21).
+          style={[styles.close, { top: insets.top }]}
           onPress={dismiss}
           hitSlop={12}
           accessibilityRole="button"
@@ -147,7 +151,6 @@ const styles = StyleSheet.create({
   close: {
     position: 'absolute',
     right: space.gutter,
-    top: 0,
     width: 44,
     height: 44,
     alignItems: 'center',

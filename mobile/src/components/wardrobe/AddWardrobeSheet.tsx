@@ -7,7 +7,7 @@ import {
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -20,6 +20,7 @@ import {
   collapseToBucket,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
+import { notifyDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { WardrobeCustomCategory, WardrobeItem } from '../../types/wardrobe';
@@ -207,10 +208,10 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     const { photos, skippedBig, canceled } = await pickItemPhotos(BATCH_CAP);
     if (canceled) return;
     if (photos.length === 0) {
-      Alert.alert(
-        skippedBig ? 'Фото слишком большие' : 'Не получилось открыть фото',
-        skippedBig ? 'Нужны фото до 8 МБ.' : 'Попробуй другие.',
-      );
+      void notifyDialog({
+        title: skippedBig ? 'Фото слишком большие' : 'Не получилось открыть фото',
+        body: skippedBig ? 'Нужны фото до 8 МБ.' : 'Попробуй другие.',
+      });
       return;
     }
     if (skippedBig) showToast('Кадры больше 8 МБ пропущены');

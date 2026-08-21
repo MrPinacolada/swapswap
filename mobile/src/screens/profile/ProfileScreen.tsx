@@ -4,7 +4,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
 import { getMyItems } from '../../api/items';
@@ -28,6 +28,7 @@ import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
+import { confirmDialog } from '../../store/dialog';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useTelegram } from '../../store/telegram';
@@ -142,6 +143,17 @@ export function ProfileScreen() {
     tgSheetRef.current?.dismiss();
     void connectTelegram('profile', showToast);
   }, [showToast]);
+  const onSignOutPress = useCallback(() => {
+    void confirmDialog({
+      title: 'Выйти из аккаунта?',
+      body: 'Чтобы вернуться, понадобится код по SMS на этот же номер. Вещи, баллы и сделки останутся на месте.',
+      confirmLabel: 'Выйти',
+      cancelLabel: 'Остаться',
+    }).then((yes) => {
+      if (yes) signOut();
+    });
+  }, [signOut]);
+
   const onTgRowPress = useCallback(() => {
     if (tgLinked === true && !tgNotify) {
       void enableTelegramNotifications(showToast);
@@ -149,20 +161,20 @@ export function ProfileScreen() {
     }
     if (tgLinked === true) {
       // Отвязка (FR-7) — с явным подтверждением, без сюрпризов.
-      Alert.alert('Отключить Telegram?', 'Бот перестанет присылать уведомления.', [
-        { text: 'Оставить', style: 'cancel' },
-        {
-          text: 'Отключить',
-          style: 'destructive',
-          onPress: () =>
-            void unlinkTelegram()
-              .then(() => {
-                useTelegram.getState().markLinked(false);
-                showToast('Telegram отключён');
-              })
-              .catch(() => showToast('Не удалось отключить. Попробуй ещё раз.')),
-        },
-      ]);
+      void confirmDialog({
+        title: 'Отключить Telegram?',
+        body: 'Бот перестанет присылать уведомления.',
+        confirmLabel: 'Отключить',
+        cancelLabel: 'Оставить',
+      }).then((yes) => {
+        if (!yes) return;
+        return unlinkTelegram()
+          .then(() => {
+            useTelegram.getState().markLinked(false);
+            showToast('Telegram отключён');
+          })
+          .catch(() => showToast('Не удалось отключить. Попробуй ещё раз.'));
+      });
     } else {
       void connectTelegram('profile', showToast);
     }
@@ -528,7 +540,11 @@ export function ProfileScreen() {
           />
         </View>
 
-        <Button label="Выйти" variant="ghost" onPress={signOut} />
+        {/* S-02 (QA-отчёт 2026-08-20): выход был в один тап, без вопроса. Цена промаха здесь выше
+            обычной — обратно пускает ТОЛЬКО код по SMS, а это платный звонок с капом 3 в сутки на
+            номер (sms_max_requests_per_day): случайный тап мог оставить человека без входа до
+            завтра. Рядом, на отключении Telegram, подтверждение стояло с самого начала. */}
+        <Button label="Выйти" variant="ghost" onPress={onSignOutPress} />
 
         {/* Destructive, so it sits last and quiet (muted text-link, away from thumb-reach). */}
         <Pressable

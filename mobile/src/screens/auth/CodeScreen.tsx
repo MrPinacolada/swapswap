@@ -1,6 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { reactivate, requestCode, verify } from '../../api/auth';
 import { ApiClientError } from '../../api/client';
@@ -10,6 +10,7 @@ import { SwapLogo } from '../../components/ui/SwapLogo';
 import { useTelegramCodeFallback } from '../../lib/tgCodeFallback';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
+import { confirmDialog } from '../../store/dialog';
 import { color, font, radius, space } from '../../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Code'>;
@@ -61,21 +62,17 @@ export function CodeScreen({ route }: Props) {
       // confirm we redeem the one-shot ticket, which restores the account with forced re-consent.
       if (token.reactivation_required && token.reactivation_ticket) {
         const ticket = token.reactivation_ticket;
-        Alert.alert(
-          'Восстановить аккаунт?',
-          'Этот номер был привязан к удалённому аккаунту. Восстановим историю сделок и баллы — нужно будет заново принять условия.',
-          [
-            { text: 'Отмена', style: 'cancel' },
-            {
-              text: 'Восстановить',
-              onPress: () => {
-                reactivate({ ticket })
-                  .then(setSession)
-                  .catch(() => setError('Не удалось восстановить аккаунт. Попробуй ещё раз.'));
-              },
-            },
-          ],
-        );
+        void confirmDialog({
+          title: 'Восстановить аккаунт?',
+          body: 'Этот номер был привязан к удалённому аккаунту. Восстановим историю сделок и баллы — нужно будет заново принять условия.',
+          confirmLabel: 'Восстановить',
+          danger: false, // восстановление — созидательное действие, не удаление
+        }).then((yes) => {
+          if (!yes) return;
+          return reactivate({ ticket })
+            .then(setSession)
+            .catch(() => setError('Не удалось восстановить аккаунт. Попробуй ещё раз.'));
+        });
         return;
       }
       setSession(token);

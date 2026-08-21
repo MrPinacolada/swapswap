@@ -5,7 +5,6 @@ import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   RefreshControl,
   StyleSheet,
@@ -36,6 +35,7 @@ import { dealRole, isTerminalDeal } from '../../lib/deal';
 import { requestPushPermission } from '../../lib/registerForPush';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
+import { confirmDialog } from '../../store/dialog';
 import { useDeals } from '../../store/deals';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
@@ -186,10 +186,14 @@ export function FavoritesScreen() {
         .catch((e: unknown) => {
           if (e instanceof ApiClientError && e.code === 'profile_name_required') {
             // Owner 2026-07-24: «Хочу забрать» без имени — ведём в профиль, а не просто тостим.
-            Alert.alert('Как тебя зовут?', e.message, [
-              { text: 'В профиль', onPress: () => nav.navigate('Tabs', { screen: 'Profile' }) },
-              { text: 'Отмена', style: 'cancel' },
-            ]);
+            void confirmDialog({
+              title: 'Как тебя зовут?',
+              body: e.message,
+              confirmLabel: 'В профиль',
+              danger: false,
+            }).then((go) => {
+              if (go) nav.navigate('Tabs', { screen: 'Profile' });
+            });
           } else {
             showToast(e instanceof ApiClientError ? e.message : 'Не получилось. Попробуй ещё раз.');
           }
@@ -236,12 +240,13 @@ export function FavoritesScreen() {
   // T1d (D-97): отзыв своей заявки до принятия — без последствий (холда не было, рейтинг цел).
   const onWithdraw = useCallback(
     (deal: Deal) => {
-      Alert.alert('Отменить заявку?', 'Вещь вернётся в ленту, баллы останутся при тебе.', [
-        { text: 'Оставить', style: 'cancel' },
-        {
-          text: 'Отменить заявку',
-          style: 'destructive',
-          onPress: () => {
+      void confirmDialog({
+        title: 'Отменить заявку?',
+        body: 'Вещь вернётся в ленту, баллы останутся при тебе.',
+        confirmLabel: 'Отменить заявку',
+        cancelLabel: 'Оставить',
+      }).then((yes) => {
+        if (yes) {
             withdrawDeal(deal.id)
               .then(() => {
                 showToast('Заявка отменена.');
@@ -261,9 +266,8 @@ export function FavoritesScreen() {
                 }
                 loadDeals();
               });
-          },
-        },
-      ]);
+        }
+      });
     },
     [loadDeals, showToast],
   );

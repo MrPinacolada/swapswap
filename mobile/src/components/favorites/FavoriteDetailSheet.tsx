@@ -279,7 +279,8 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                   <View style={styles.tryonBusyOverlay} pointerEvents="none">
                     <ActivityIndicator color={color.white} />
                     <Text style={styles.tryonBusyText}>Подбираем образ…</Text>
-                    <Text style={styles.tryonBusySub}>Обычно до пары минут — можно не закрывать.</Text>
+                    {/* Тот же текст, что в WaitingLine, и по той же причине (TestFlight 19.08). */}
+                    <Text style={styles.tryonBusySub}>Обычно до пары минут — экран можно не сторожить.</Text>
                   </View>
                 ) : null}
               </View>

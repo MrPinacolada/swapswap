@@ -3,7 +3,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import LottieView, { type AnimationObject } from 'lottie-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   FadeIn,
@@ -29,6 +29,7 @@ import {
   setWardrobeGroup,
   setWardrobeItemsOrder,
 } from '../../api/wardrobe';
+import { confirmDialog, notifyDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { CreateCategoryDialog } from '../../components/wardrobe/CreateCategoryDialog';
 import type { DrawerColorHandle } from '../../components/wardrobe/DrawerColorSheet';
@@ -457,10 +458,13 @@ export function WardrobeScreen() {
     editRef.current = false;
     setEditMode(false);
     // Контракт сохранения (гейт BA): PUT один раз на выходе из редактора (не на каждый драг);
-    // локально порядок уже применён; фейл сети — честный Alert, порядок доедет со следующего
+    // локально порядок уже применён; фейл сети — честный диалог, порядок доедет со следующего
     // выхода из редактора.
     setDrawerOrder(drawerOrderStateRef.current).catch(() =>
-      Alert.alert('Порядок не сохранился', 'Проверь связь — он применится в этой сессии, но не запомнится.'),
+      notifyDialog({
+        title: 'Порядок не сохранился',
+        body: 'Проверь связь — он применится в этой сессии, но не запомнится.',
+      }),
     );
   }, []);
   // Живой реордер по ходу драга: полный порядок = текущая раскладка комода без «+».
@@ -482,23 +486,21 @@ export function WardrobeScreen() {
       const id = Number(key.slice(1));
       const name = customs.find((c) => c.id === id)?.name ?? 'шкаф';
       // Owner 2026-08-15: удаление ящика удаляет и его вещи — говорим об этом прямо.
-      Alert.alert(`Удалить «${name}»?`, 'Шкаф удалится вместе со всеми вещами в нём. Это не отменить.', [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Удалить',
-          style: 'destructive',
-          onPress: () => {
-            loadSeq.current += 1;
-            deleteWardrobeCategory(id)
-              .then(() => {
-                setCustoms((prev) => prev.filter((c) => c.id !== id));
-                setItems((prev) => (prev ?? []).filter((i) => i.custom_category_id !== id));
-                setDrawerOrderState((prev) => prev.filter((k) => k !== key));
-              })
-              .catch(() => Alert.alert('Не получилось удалить', 'Попробуй ещё раз.'));
-          },
-        },
-      ]);
+      void confirmDialog({
+        title: `Удалить «${name}»?`,
+        body: 'Шкаф удалится вместе со всеми вещами в нём. Это не отменить.',
+        confirmLabel: 'Удалить',
+      }).then((yes) => {
+        if (!yes) return;
+        loadSeq.current += 1;
+        return deleteWardrobeCategory(id)
+          .then(() => {
+            setCustoms((prev) => prev.filter((c) => c.id !== id));
+            setItems((prev) => (prev ?? []).filter((i) => i.custom_category_id !== id));
+            setDrawerOrderState((prev) => prev.filter((k) => k !== key));
+          })
+          .catch(() => notifyDialog({ title: 'Не получилось удалить', body: 'Попробуй ещё раз.' }));
+      });
     },
     [customs],
   );

@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
+import { AppDialog } from './src/components/ui/AppDialog';
 import { AppToast } from './src/components/ui/AppToast';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
@@ -94,6 +95,10 @@ export default function App() {
               {/* Toast-хост — сосед НАВИГАТОРА, не табов: тосты с рут-стековых экранов
                   (PublicProfile «Жалоба отправлена», DealChat…) раньше рисовались ПОД ними. */}
               <AppToast />
+              {/* Единственный диалог подтверждения (замена системного Alert.alert). Монтируется
+                  ПОСЛЕ тоста: если диалог спрашивает «удалить?», а сверху прилетает тост, вопрос
+                  должен остаться читаемым. */}
+              <AppDialog />
               <StatusBar style="dark" />
             </NavigationContainer>
           </BottomSheetModalProvider>

@@ -46,14 +46,18 @@ export const TgConnectSheet = forwardRef<BottomSheetModal, { onConnect: () => vo
           </View>
           <Text style={styles.title}>Уведомления в Telegram</Text>
           <Text style={styles.body}>
-            Бот напишет, когда тебя выберут, ответят в сделке или зачислится пополнение — быстрее,
-            чем открывать приложение. За подключение — +2 примерки 🎁
+            {/* Обещать «когда тебя выберут» и «ответят в сделке» было НЕПРАВДОЙ: бот умеет ровно
+                две нотификации — notify_credited и notify_no_credits (backend/app/services/
+                tg_bot_service.py, вызовы только из billing / tryon / wardrobe / reconcile). Про
+                сделки он не пишет ничего, так что человек подключал канал, который по обещанному
+                поводу молчал бы всегда. Найдено при разборе замечаний QA 21.08. */}
+            Бот напишет, когда зачислится пополнение или закончатся примерки - быстрее, чем
+            открывать приложение. За подключение - +2 примерки 🎁
           </Text>
+          {/* Сноски про техметку тут больше нет: она дублировала consent-текст, который человек
+              видит СЛЕДУЮЩИМ шагом в диалоге «Подключить Telegram?» (lib/telegram.ts). Само
+              согласие никуда не делось — убран только повтор (owner 2026-08-21). */}
           <Button label="Подключить" onPress={onConnect} style={styles.cta} />
-          <Text style={styles.note}>
-            Передаём только техметку чата и факт события — без имени, номера и переписки.
-            Отключается в профиле в любой момент.
-          </Text>
         </BottomSheetView>
       </BottomSheetModal>
     );
@@ -81,11 +85,4 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   cta: { alignSelf: 'stretch', marginTop: 6 },
-  note: {
-    fontFamily: font.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    color: color.muted,
-    textAlign: 'center',
-  },
 });

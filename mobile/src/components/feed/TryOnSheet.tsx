@@ -7,7 +7,15 @@ import {
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import * as ImagePicker from 'expo-image-picker';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  AppState,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -255,13 +263,19 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
   // expo-image кросс-фейдит с него на результат — человек видит чужую картинку, потом моргание
   // (owner 2026-08-01). Поэтому ждём onLoad, а не приход URL.
   const showingResult = resultUri != null && !awaitingPaint;
+  const { height: winH } = useWindowDimensions();
 
   return (
     <BottomSheetModal
       ref={sheet}
-      snapPoints={['86%']}
-      // gorhom v5: без этого dynamic sizing добавляет второй snap по контенту (баг «в потолок»).
-      enableDynamicSizing={false}
+      // Высота ИДЁТ ПО КОНТЕНТУ, с потолком в 86% экрана. Раньше здесь стоял фиксированный
+      // snapPoints={['86%']} — и после того, как фото получило потолок высоты, под коротким
+      // состоянием (ошибка / первый вход) оставалась пустая простыня в треть экрана.
+      // Прежний запрет на dynamic sizing («gorhom v5 добавляет второй snap по контенту, баг
+      // в потолок») относился к случаю, когда динамика соседствует с snapPoints. Без snapPoints
+      // конфликта нет — так же сделан AppDialog.
+      enableDynamicSizing
+      maxDynamicContentSize={Math.round(winH * 0.86)}
       enablePanDownToClose
       onDismiss={() => {
         openRef.current = false;
@@ -279,7 +293,12 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
             <Text style={styles.title} numberOfLines={1}>
               {showingResult ? 'Вот как это на тебе' : 'Примерить эту вещь'}
             </Text>
-            <View style={styles.heroWrap}>
+            {/* Потолок высоты фото. Без него герой (aspectRatio 3/4) съедал почти всю шторку в
+                86%, и на пути с ошибкой всё полезное — текст отказа, подсказка, «Примерить на
+                себе» и остаток примерок — выдавливалось к самой кромке экрана, счётчик упирался
+                в зону home-indicator (поймано на симуляторе 2026-08-21). Пропорция сохраняется,
+                пока помещается; на высоких экранах ничего не меняется. */}
+            <View style={[styles.heroWrap, { maxHeight: Math.round(winH * 0.42) }]}>
               {hero ? (
                 // Пинч-зум результата примерки (owner): разглядеть посадку двумя пальцами.
                 <PinchZoom style={styles.hero}>

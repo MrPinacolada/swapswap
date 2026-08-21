@@ -9,7 +9,7 @@ import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
@@ -31,6 +31,7 @@ import {
 import { haptics } from '../../lib/haptics';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
+import { confirmDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { WardrobeCustomCategory, WardrobeDisplayMode, WardrobeItem } from '../../types/wardrobe';
@@ -196,12 +197,12 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
 
   const onDelete = useCallback(() => {
     if (!item) return;
-    Alert.alert('Убрать вещь из гардероба?', 'Фото будет удалено. Это не отменить.', [
-      { text: 'Отмена', style: 'cancel' },
-      {
-        text: 'Убрать',
-        style: 'destructive',
-        onPress: () => {
+    void confirmDialog({
+      title: 'Убрать вещь из гардероба?',
+      body: 'Фото будет удалено. Это не отменить.',
+      confirmLabel: 'Убрать',
+    }).then((yes) => {
+      if (yes) {
           const id = item.id;
           setBusy(true);
           deleteWardrobeItem(id)
@@ -213,9 +214,8 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               showToast(e instanceof ApiClientError ? e.message : 'Не получилось убрать.'),
             )
             .finally(() => setBusy(false));
-        },
-      },
-    ]);
+      }
+    });
   }, [item, onDeleted, dismiss, showToast]);
 
   const showingCutout =

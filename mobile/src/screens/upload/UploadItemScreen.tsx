@@ -5,7 +5,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Image,
   Pressable,
   ScrollView,
@@ -35,6 +34,7 @@ import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
+import { confirmDialog, notifyDialog } from '../../store/dialog';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
@@ -150,7 +150,7 @@ export function UploadItemScreen() {
   const pick = async () => {
     const remaining = MAX_PHOTOS - photos.length;
     if (remaining <= 0) {
-      Alert.alert('Уже 5 фото', 'Можно прикрепить до 5 фото — этого достаточно.');
+      void notifyDialog({ title: 'Уже 5 фото', body: 'Можно прикрепить до 5 фото — этого достаточно.' });
       return;
     }
     // B-29 multi-select + HEIC→JPEG encode live in the shared helper (reused by B-39 resubmit).
@@ -163,9 +163,12 @@ export function UploadItemScreen() {
       if (wasEmpty && first) runDetect(first); // D-67: detect on the first photo only
     }
     if (skippedBig) {
-      Alert.alert('Некоторые фото слишком большие', 'Каждое фото — до 8 МБ, крупные пропущены.');
+      void notifyDialog({
+        title: 'Некоторые фото слишком большие',
+        body: 'Каждое фото — до 8 МБ, крупные пропущены.',
+      });
     } else if (!added.length) {
-      Alert.alert('Не получилось открыть фото', 'Попробуй другие фото.');
+      void notifyDialog({ title: 'Не получилось открыть фото', body: 'Попробуй другие фото.' });
     }
   };
 
@@ -192,14 +195,14 @@ export function UploadItemScreen() {
   };
 
   const promptForName = () => {
-    Alert.alert(
-      'Как тебя зовут?',
-      'Получатели должны видеть, кто отдаёт вещь. Добавь имя в профиле — и возвращайся.',
-      [
-        { text: 'В профиль', onPress: () => nav.navigate('Tabs', { screen: 'Profile' }) },
-        { text: 'Отмена', style: 'cancel' },
-      ],
-    );
+    void confirmDialog({
+      title: 'Как тебя зовут?',
+      body: 'Получатели должны видеть, кто отдаёт вещь. Добавь имя в профиле — и возвращайся.',
+      confirmLabel: 'В профиль',
+      danger: false, // переход в профиль — не деструктив
+    }).then((go) => {
+      if (go) nav.navigate('Tabs', { screen: 'Profile' });
+    });
   };
 
   // The actual publish. Callable straight from «Отдать даром» (user already has a city) or right
@@ -236,12 +239,15 @@ export function UploadItemScreen() {
       } else if (e instanceof ApiClientError && e.code === 'geo_consent_required') {
         // The pin is optional — drop it and let the user publish with a city-level location instead.
         setPin(null);
-        Alert.alert(
-          'Нужно согласие на геолокацию',
-          'Чтобы отметить место на карте, включи согласие на геолокацию в настройках. Пока опубликуем вещь без точки — она привяжется к твоему городу.',
-        );
+        void notifyDialog({
+          title: 'Нужно согласие на геолокацию',
+          body: 'Чтобы отметить место на карте, включи согласие на геолокацию в настройках. Пока опубликуем вещь без точки — она привяжется к твоему городу.',
+        });
       } else {
-        Alert.alert('Не получилось загрузить', e instanceof Error ? e.message : 'Попробуй ещё раз.');
+        void notifyDialog({
+          title: 'Не получилось загрузить',
+          body: e instanceof Error ? e.message : 'Попробуй ещё раз.',
+        });
       }
     } finally {
       setBusy(false);

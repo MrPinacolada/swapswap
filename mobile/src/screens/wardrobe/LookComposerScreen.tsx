@@ -3,7 +3,7 @@ import type { RouteProp } from '@react-navigation/native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
 import {
@@ -39,6 +39,7 @@ import {
   WEARABLE_SLOTS,
 } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
+import { confirmDialog, showDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { color, font, radius, shadow, space } from '../../theme';
 import type {
@@ -474,7 +475,7 @@ export function LookComposerScreen() {
   }, [save, previewSlots, serverTryOn]);
 
   // Гард выхода живёт в beforeRemove (critique P1): ловит И хедер-кнопку, И iOS edge-свайп, И
-  // Android hardware back — раньше жест молча уносил несохранённый образ мимо Alert'а.
+  // Android hardware back — раньше жест молча уносил несохранённый образ мимо диалога.
   const serverRef = useRef(serverState);
   useEffect(() => {
     serverRef.current = serverState;
@@ -497,22 +498,17 @@ export function LookComposerScreen() {
         // попытка при полном успехе всё равно спишется. Предупреждаем честно.
         e.preventDefault();
         const busyAction = e.data.action;
-        Alert.alert(
-          'Примерка ещё идёт',
-          'Если уйти, результат пропадёт — а попытка может потратиться.',
-          [
-            { text: 'Остаться', style: 'cancel' },
-            {
-              text: 'Уйти',
-              style: 'destructive',
-              onPress: () => {
-                cleanupCorpse();
-                allowLeave.current = true;
-                nav.dispatch(busyAction);
-              },
-            },
-          ],
-        );
+        void confirmDialog({
+          title: 'Примерка ещё идёт',
+          body: 'Если уйти, результат пропадёт — а попытка может потратиться.',
+          confirmLabel: 'Уйти',
+          cancelLabel: 'Остаться',
+        }).then((leave) => {
+          if (!leave) return;
+          cleanupCorpse();
+          allowLeave.current = true;
+          nav.dispatch(busyAction);
+        });
         return;
       }
       if (!dirtyRef.current) {
@@ -521,19 +517,27 @@ export function LookComposerScreen() {
       }
       e.preventDefault();
       const action = e.data.action;
-      Alert.alert('Сохранить образ?', 'Есть несохранённые изменения.', [
-        {
-          text: 'Не сохранять',
-          style: 'destructive',
-          onPress: () => {
-            cleanupCorpse();
-            allowLeave.current = true;
-            nav.dispatch(action);
-          },
-        },
-        { text: 'Сохранить', onPress: () => void save() },
-        { text: 'Отмена', style: 'cancel' },
-      ]);
+      // Порядок кнопок задаёт AppDialog (опасное → утвердительное), здесь только состав.
+      // Третьей кнопки «Отмена» тут нет намеренно (owner 2026-08-21): она значила «остаться на
+      // экране», а у шторки для этого уже есть свайп вниз и тап по фону — оба дают null, на
+      // который ветка ниже не реагирует, то есть человек просто остаётся. Отдельная кнопка была
+      // третьим способом сделать ровно то же самое. Уход уже отменён через e.preventDefault().
+      void showDialog({
+        title: 'Сохранить образ?',
+        body: 'Есть несохранённые изменения.',
+        actions: [
+          { id: 'discard', label: 'Не сохранять', tone: 'danger' },
+          { id: 'save', label: 'Сохранить' },
+        ],
+      }).then((choice) => {
+        if (choice === 'discard') {
+          cleanupCorpse();
+          allowLeave.current = true;
+          nav.dispatch(action);
+        } else if (choice === 'save') {
+          void save();
+        }
+      });
     });
   }, [nav, save, cleanupCorpse]);
 
@@ -548,21 +552,19 @@ export function LookComposerScreen() {
       return;
     }
     const id = lookIdRef.current;
-    Alert.alert('Удалить образ?', 'Вещи в гардеробе останутся.', [
-      { text: 'Отмена', style: 'cancel' },
-      {
-        text: 'Удалить',
-        style: 'destructive',
-        onPress: () => {
-          deleteLook(id)
-            .then(() => {
-              allowLeave.current = true;
-              nav.goBack();
-            })
-            .catch(() => showToast('Не получилось удалить.'));
-        },
-      },
-    ]);
+    void confirmDialog({
+      title: 'Удалить образ?',
+      body: 'Вещи в гардеробе останутся.',
+      confirmLabel: 'Удалить',
+    }).then((yes) => {
+      if (!yes) return;
+      deleteLook(id)
+        .then(() => {
+          allowLeave.current = true;
+          nav.goBack();
+        })
+        .catch(() => showToast('Не получилось удалить.'));
+    });
   }, [nav, showToast]);
 
   const onAddedFromSheet = useCallback((wi: WardrobeItem) => {

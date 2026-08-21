@@ -346,7 +346,11 @@ export function SwipeDeck({
       // D-55 PR-M1 (owner): после каждого 5-го свайпа — карточка «подключи бота» поверх деки.
       if (onTgConnect) {
         swipeCount.current += 1;
-        if (swipeCount.current % 5 === 0) setTgNudgeUp(true);
+        // Каждый 10-й, не 5-й (owner 2026-08-21). Нудж пока НЕ настоящая карточка колоды —
+        // он лежит в её слоте, но не участвует в стопке и не двигает `dragProgress`, поэтому
+        // сбивает общую анимацию. Пока это так, показывать его реже. Настоящее решение —
+        // отдельная сущность рекламных карточек, живущих в деке (см. docs/TECHDEBT.md).
+        if (swipeCount.current % 10 === 0) setTgNudgeUp(true);
       }
     },
     [items, cursor, onSwipe, dragProgress, onTgConnect],
@@ -407,9 +411,14 @@ export function SwipeDeck({
           сидит диск «Отдать», выглядывающий из бара, и undo сталкивался с ним лоб в лоб. Механика
           undo-возврата карточки (returning/`fling` назад) в Card сохранена — жест может вернуться
           другой поверхностью. */}
+      {/* Кнопки НЕ прячутся, когда наверху нудж бота (owner 2026-08-21: «иначе моргающие кнопки
+          ещё хуже») — они просто начинают действовать на ту карточку, которая реально на экране.
+          Лайкнуть вещь под ноджем нельзя: человек её не видит, и «беру» вслепую — это заявка,
+          которой он не делал. Поэтому оба контрола здесь значат ровно то же, что свайп самой
+          карточки в любую сторону: убрать её. */}
       <View style={styles.controls}>
         <Pressable
-          onPress={() => activeRef.current?.fling('skip')}
+          onPress={() => (tgNudgeUp ? setTgNudgeUp(false) : activeRef.current?.fling('skip'))}
           style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
           accessibilityRole="button"
           accessibilityLabel="Пропустить"
@@ -417,7 +426,7 @@ export function SwipeDeck({
           <Ionicons name="close" size={28} color={color.ink} />
         </Pressable>
         <Pressable
-          onPress={() => activeRef.current?.fling('take')}
+          onPress={() => (tgNudgeUp ? setTgNudgeUp(false) : activeRef.current?.fling('take'))}
           style={({ pressed }) => [styles.action, styles.takeBtn, pressed && styles.pressed]}
           accessibilityRole="button"
           accessibilityLabel="Беру"

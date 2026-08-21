@@ -107,7 +107,10 @@ export function EventDetailScreen() {
           </View>
         ) : (
           <View style={styles.trust}>
-            <Ionicons name="shield-checkmark-outline" size={16} color={color.give} />
+            {/* 20, как у «времени» и «места» ниже: иконки образуют один левый столбец, и размер
+                держится по столбцу, а не по кеглю своей строки. На 16 щит визуально проваливался
+                — поймано тестировщицей в TestFlight 19.08 («иконка отличается по размеру»). */}
+            <Ionicons name="shield-checkmark-outline" size={20} color={color.give} />
             <Text style={styles.trustText}>Организатор — команда SWAP</Text>
           </View>
         )}

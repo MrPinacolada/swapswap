@@ -4,6 +4,7 @@ import {
   BottomSheetView,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
+import { Ionicons } from '@expo/vector-icons';
 import { forwardRef, useCallback } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -46,9 +47,12 @@ export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPr
       backgroundStyle={styles.bg}
     >
       <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.lg }]}>
+        {/* Колокольчик был нарисован двумя View — купол и точка, без основания, — и не читался
+            как колокольчик (TestFlight 19.08: «иконка не читается, колокольчик не распознан»).
+            Берём тот же примитив, что и весь остальной проект (Ionicons, 44 файла), и ту же
+            обёртку-диск, что у TgConnectSheet. */}
         <View style={styles.bell}>
-          <View style={styles.bellBody} />
-          <View style={styles.bellClapper} />
+          <Ionicons name="notifications-outline" size={26} color={color.accentDeep} />
         </View>
         <Text style={styles.title}>Не пропусти ответ</Text>
         <Text style={styles.body}>
@@ -66,7 +70,7 @@ const styles = StyleSheet.create({
   bg: { backgroundColor: color.bg },
   indicator: { backgroundColor: color.line, width: 40 },
   content: { paddingHorizontal: space.gutter, paddingTop: space.sm, gap: 10, alignItems: 'stretch' },
-  // A simple bell glyph in the accent-tint disc, same figure rhythm as GeoPrePrompt's pin.
+  // Диск под иконку — та же фигура, что у TgConnectSheet.
   bell: {
     width: 52,
     height: 52,
@@ -75,22 +79,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 2,
-  },
-  bellBody: {
-    width: 18,
-    height: 18,
-    borderTopLeftRadius: 9,
-    borderTopRightRadius: 9,
-    borderWidth: 3,
-    borderBottomWidth: 0,
-    borderColor: color.accentDeep,
-  },
-  bellClapper: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: color.accentDeep,
-    marginTop: 1,
   },
   title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.6, color: color.ink },
   body: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted, marginBottom: 4 },
