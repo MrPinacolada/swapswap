@@ -135,7 +135,15 @@ function rejectWithError(
  * raw Blob) so FastAPI still sees a real file (filename in the part = treated as UploadFile).
  * Content-Type is left unset on purpose so XHR derives the multipart boundary from the body.
  */
-export function apiForm<T>(path: string, form: FormData, retried = false): Promise<T> {
+export function apiForm<T>(
+  path: string,
+  form: FormData,
+  retried = false,
+  // Потолок ожидания. Дефолт покрывает худший легитимный путь (аплоад + примерка), но вызовы,
+  // у которых на экране висит собственный индикатор, обязаны ставить свой — иначе индикатор и
+  // запрос расходятся во времени (owner-баг 2026-08-21, автоопределение при загрузке вещи).
+  timeoutMs = 120_000,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${BASE_URL}${path}`);
@@ -158,7 +166,7 @@ export function apiForm<T>(path: string, form: FormData, retried = false): Promi
         refreshHandler().then(
           (fresh) => {
             if (fresh) {
-              apiForm<T>(path, form, true).then(resolve, reject);
+              apiForm<T>(path, form, true, timeoutMs).then(resolve, reject);
             } else {
               onAuthExpired?.();
               rejectWithError(data, status, xhr.statusText, reject);
@@ -173,9 +181,9 @@ export function apiForm<T>(path: string, form: FormData, retried = false): Promi
     };
     xhr.onerror = () =>
       reject(new ApiClientError('network_error', 'Нет связи. Попробуй ещё раз.', 0));
-    // Bug #3 (H2): без лимита XHR (OkHttp) висит бесконечно — «просто грузит». 120s покрывает
-    // худший легитимный путь (upload фото + try-on ~60s бюджета бэка + сеть) с запасом.
-    xhr.timeout = 120_000;
+    // Bug #3 (H2): без лимита XHR (OkHttp) висит бесконечно — «просто грузит». Дефолтные 120s
+    // покрывают худший легитимный путь (upload фото + try-on ~60s бюджета бэка + сеть) с запасом.
+    xhr.timeout = timeoutMs;
     xhr.ontimeout = () =>
       reject(new ApiClientError('timeout', 'Слишком долго — попробуй ещё раз.', 0));
     xhr.send(form);

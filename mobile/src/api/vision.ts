@@ -16,6 +16,13 @@ export interface VisionDetection {
  * switch → null fields; only the anti-abuse day quota rejects with 429), so a caught error is just
  * «no suggestion», visually identical to the feature being off.
  */
+/**
+ * Своя граница ожидания вместо дефолтных 120с у `apiForm`. Автоопределение — ОДИН vision-вызов
+ * по одному фото; если оно не уложилось в полминуты, подсказки не будет, и человек впишет
+ * название сам — ровно то, что он сделал бы и так. Держать ради этого спиннер две минуты нельзя.
+ */
+const DETECT_TIMEOUT_MS = 30_000;
+
 export function detectVision(
   photo: PhotoFile,
   flow: 'feed' | 'wardrobe',
@@ -27,5 +34,5 @@ export function detectVision(
   // RN FormData accepts a {uri,name,type} file object; TS only knows Blob (same shape as items.ts).
   form.append('photo', { uri: photo.uri, name: photo.name, type: photo.type } as unknown as Blob);
   if (categoryHint) form.append('category_hint', categoryHint);
-  return apiForm<VisionDetection>('/vision/detect', form);
+  return apiForm<VisionDetection>('/vision/detect', form, false, DETECT_TIMEOUT_MS);
 }

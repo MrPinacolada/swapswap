@@ -54,12 +54,31 @@ if (devToken) {
   setAccessToken(devToken);
 }
 
+/**
+ * ТОЛЬКО ДЛЯ ДЕВА: подержать сплэш N миллисекунд, чтобы его можно было посмотреть на симуляторе.
+ *
+ * Зачем ручка вообще: при dev-автологине восстанавливать нечего, `hydrated` истинен с первого
+ * кадра, и SplashScreen не рендерится НИКОГДА — то есть открывашку нельзя увидеть в деве без
+ * правки кода (и её потом легко забыть откатить).
+ *
+ * Двойная защита от протечки в прод: `__DEV__` (в прод-сборке false) И отсутствие переменной в
+ * прод-окружении (перед `eas update` .env подменяется прод-набором, см. releasing.md). Ноль или
+ * пусто = ручка выключена, поведение ровно прежнее.
+ *
+ * Пользоваться: EXPO_PUBLIC_DEV_SPLASH_MS=4000 в mobile/.env + перезапуск Metro с `-c`
+ * (EXPO_PUBLIC_* впекаются в бандл на сборке, без сброса кэша значение не подхватится).
+ */
+const devSplashMs = __DEV__ ? Number(process.env.EXPO_PUBLIC_DEV_SPLASH_MS ?? '') || 0 : 0;
+const devSplashHold = devToken != null && devSplashMs > 0;
+
 export const useAuth = create<AuthState>((set) => ({
   accessToken: devToken,
   refreshToken: null,
   isNewUser: false,
   signedIn: devToken != null,
-  hydrated: devToken != null, // dev auto-login is already a live session; nothing to restore
+  // dev auto-login is already a live session; nothing to restore — если только не держим сплэш
+  // намеренно ради осмотра (devSplashHold, только __DEV__).
+  hydrated: devToken != null && !devSplashHold,
   consentRequired: false, // dev auto-login bypasses consent; real value comes from TokenOut/users/me
   setSession: (token) => {
     setAccessToken(token.access_token);
@@ -148,6 +167,24 @@ function syncConsentFromServer(): void {
     .catch(() => undefined);
 }
 
+/**
+ * Сколько сплэш имеет право держать человека, пока оживает сессия (owner-баг 2026-08-21).
+ *
+ * `refreshTokens` ходит через `postNoAuth` с таймаутом 15с. На медленном интернете это значило
+ * до пятнадцати секунд голого спиннера на розовом фоне — владелец описал это как «открываю,
+ * вижу лоадер, закрываю, открываю — грузит норм»: приложение не висло, оно молчало так долго,
+ * что его успевали убить. На втором запуске DNS и TLS уже прогреты, и оживление успевает.
+ *
+ * Полторы секунды с запасом покрывают нормальную сеть (обычный refresh — сотни миллисекунд),
+ * а на плохой человек попадает в приложение и видит ленту, а не спиннер.
+ */
+const SPLASH_MAX_WAIT_MS = 1500;
+
+// Dev-осмотр открывашки: отпускаем сплэш по таймеру. Ни одной строчки в прод-сборке (__DEV__).
+if (devSplashHold) {
+  setTimeout(() => useAuth.setState({ hydrated: true }), devSplashMs);
+}
+
 // Cold-start session restore (B-07): not a dev build → if a refresh token is stored, revive the
 // session so a returning user lands straight in the app instead of the phone screen.
 if (!devToken) {
@@ -157,28 +194,46 @@ if (!devToken) {
       useAuth.setState({ hydrated: true });
       return;
     }
-    try {
-      const out = await refreshTokens({ refresh_token: rt });
-      setAccessToken(out.access_token);
-      await saveRefresh(out.refresh_token);
-      useAuth.setState({
-        accessToken: out.access_token,
-        refreshToken: out.refresh_token,
-        signedIn: true,
-        hydrated: true,
-      });
-      syncConsentFromServer(); // B-08 fix: гейт согласия обязан пережить перезапуск
-    } catch (e) {
-      if (isSessionDead(e)) {
-        await clearRefresh();
-        useAuth.setState({ hydrated: true });
-        return;
+
+    // Оживление НЕ отменяется по таймауту, а доводится в фоне — и это принципиально.
+    // /auth/refresh РОТИРУЕТ refresh-токен: если оборвать запрос после того, как сервер уже
+    // выдал новый, старый станет мёртвым, а нового мы не сохраним — и живая тридцатидневная
+    // сессия превратится в разлогин. Поэтому ниже мы перестаём ЖДАТЬ, но не перестаём слушать.
+    const revive = (async () => {
+      try {
+        const out = await refreshTokens({ refresh_token: rt });
+        setAccessToken(out.access_token);
+        await saveRefresh(out.refresh_token);
+        useAuth.setState({
+          accessToken: out.access_token,
+          refreshToken: out.refresh_token,
+          signedIn: true,
+          hydrated: true,
+        });
+        syncConsentFromServer(); // B-08 fix: гейт согласия обязан пережить перезапуск
+      } catch (e) {
+        if (isSessionDead(e)) {
+          await clearRefresh();
+          useAuth.setState({ hydrated: true, signedIn: false, accessToken: null, refreshToken: null });
+          return;
+        }
+        // Транзиент (нет сети / VPN-чёрная дыра / 5xx): сессия жива — входим в приложение без
+        // access; первый же 401 поднимет refresh, когда сеть вернётся. Раньше тут стирался
+        // refresh-токен и юзера выкидывало на логин навсегда (owner-баг 2026-07-19).
+        useAuth.setState({ refreshToken: rt, signedIn: true, hydrated: true });
+        syncConsentFromServer(); // сейчас, скорее всего, упадёт (сети нет) — не страшно
       }
-      // Транзиент (нет сети / VPN-чёрная дыра / 5xx): сессия жива — входим в приложение без
-      // access; первый же 401 поднимет refresh, когда сеть вернётся. Раньше тут стирался
-      // refresh-токен и юзера выкидывало на логин навсегда (owner-баг 2026-07-19).
+    })();
+
+    await Promise.race([
+      revive,
+      new Promise((resolve) => setTimeout(resolve, SPLASH_MAX_WAIT_MS)),
+    ]);
+
+    // Не дождались — впускаем с тем, что есть. Токен на руках, значит сессия по нашим сведениям
+    // жива; если сервер решит иначе, первый же 401 отправит на телефонный экран штатным путём.
+    if (!useAuth.getState().hydrated) {
       useAuth.setState({ refreshToken: rt, signedIn: true, hydrated: true });
-      syncConsentFromServer(); // сейчас, скорее всего, упадёт (сети нет) — не страшно, см. хелпер
     }
   })();
 }

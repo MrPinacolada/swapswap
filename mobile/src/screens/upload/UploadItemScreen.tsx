@@ -29,13 +29,13 @@ import type { PickupPoint } from '../../components/upload/PickupLocationPicker';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { cityCenter, resolveCity } from '../../lib/cityCenters';
-import { haptics } from '../../lib/haptics';
 import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, notifyDialog } from '../../store/dialog';
 import { useFeedMode } from '../../store/feedMode';
+import { useItemSent } from '../../store/itemSent';
 import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
@@ -78,7 +78,6 @@ export function UploadItemScreen() {
   const [detectedGroup, setDetectedGroup] = useState<string | null>(null);
   const titleTouched = useRef(false);
   const detectSeq = useRef(0);
-  const detectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // B-05: user-declared condition (no default — forces a deliberate choice, UX-1) + optional note.
   const [condition, setCondition] = useState<ItemCondition | null>(null);
   const [note, setNote] = useState('');
@@ -100,7 +99,6 @@ export function UploadItemScreen() {
     setPin(null);
     // D-67: invalidate any in-flight detect + clear its transient state for the next item.
     detectSeq.current += 1;
-    if (detectTimer.current) clearTimeout(detectTimer.current);
     setDetecting(false);
     setDetectedGroup(null);
     titleTouched.current = false;
@@ -109,14 +107,17 @@ export function UploadItemScreen() {
   // D-67: one auto-detect on the FIRST photo of a fresh form. Fill-only-if-empty — applies the
   // title only to an untouched, empty field (functional setState reads the live value, not a stale
   // closure) and remembers the group to pre-open the picker. Any failure is swallowed (the endpoint
-  // fails-to-empty). The spinner has a ~6s ceiling so a slow call never traps the hint on screen.
+  // fails-to-empty).
+  //
+  // Раньше у спиннера был отдельный потолок в 6с «чтобы медленный вызов не запер подсказку». Он
+  // врал: индикатор гас, а запрос шёл дальше (у apiForm было 120с), и название появлялось в поле
+  // секундами позже, будто само по себе — owner 2026-08-21: «лоадер пропадает сильно раньше, чем
+  // в инпуте появится название». Теперь индикатор привязан к запросу, а от зависания защищает
+  // сам запрос (DETECT_TIMEOUT_MS в api/vision.ts). Подсказка не блокирует форму, так что честное
+  // ожидание ничего не стоит: остальные поля заполняются параллельно.
   const runDetect = (photo: PhotoFile) => {
     const seq = (detectSeq.current += 1);
     setDetecting(true);
-    if (detectTimer.current) clearTimeout(detectTimer.current);
-    detectTimer.current = setTimeout(() => {
-      if (detectSeq.current === seq) setDetecting(false);
-    }, 6000);
     detectVision(photo, 'feed')
       .then((res) => {
         if (detectSeq.current !== seq) return; // superseded (reset / newer trigger)
@@ -138,11 +139,10 @@ export function UploadItemScreen() {
       .catch(() => undefined);
   }, []);
 
-  // D-67: on unmount, invalidate any in-flight detect + clear its spinner timer.
+  // D-67: on unmount, invalidate any in-flight detect (его результат уже некуда применять).
   useEffect(
     () => () => {
       detectSeq.current += 1;
-      if (detectTimer.current) clearTimeout(detectTimer.current);
     },
     [],
   );
@@ -223,7 +223,9 @@ export function UploadItemScreen() {
       });
       // Owner-directed (#5): без промежуточного экрана «Проверяем» — сразу в «Мои вещи», где
       // карточка PENDING уже живёт и сама обновится вердиктом (WS item:moderated / focus-refetch).
-      haptics.commit(); // «улетело» — peak `moment` остаётся зарезервирован за людьми
+      // Хаптику даёт сам экран благодарности — здесь она была бы вторым ударом подряд.
+      // peak `moment` остаётся зарезервирован за двумя социальными пиками.
+      useItemSent.getState().show({ title: title.trim() || null, photo: photos[0]?.uri ?? null });
       nav.navigate('MyItems');
       resetForm();
     } catch (e) {

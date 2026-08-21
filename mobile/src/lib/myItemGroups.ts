@@ -41,6 +41,16 @@ export function groupMyItems(items: Item[], tab: MyItemsTab): MyItemGroup[] {
   const live = items.filter((i) => !isHistoryItem(i));
   const groups: MyItemGroup[] = [
     { title: 'Нужен твой ответ', rows: live.filter(needsOwnerAction) },
+    // «Проверяем» подняли со ЧЕТВЁРТОГО места на второе (owner 2026-08-21). Порядок задавался
+    // «по убыванию срочности», и по этой мерке вещь на модерации несрочная — делать с ней
+    // нечего. Но на этот экран попадают СРАЗУ ПОСЛЕ загрузки, и тогда единственное, что человек
+    // ищет, — только что отданная вещь. Внизу списка её не видно без прокрутки, и это читается
+    // как «не загрузилось». Выше остаётся только «Нужен твой ответ»: там конечное число попыток
+    // на исправление, её уступать нельзя.
+    {
+      title: 'Проверяем',
+      rows: live.filter((i) => i.status === 'PENDING' || i.status === 'NEEDS_REVIEW'),
+    },
     {
       title: 'В сделке',
       rows: live.filter(
@@ -50,10 +60,6 @@ export function groupMyItems(items: Item[], tab: MyItemsTab): MyItemGroup[] {
     {
       title: 'В ленте',
       rows: live.filter((i) => i.status === 'ACTIVE' && !needsOwnerAction(i)),
-    },
-    {
-      title: 'Проверяем',
-      rows: live.filter((i) => i.status === 'PENDING' || i.status === 'NEEDS_REVIEW'),
     },
     // Отклонённая вещь без попыток — отдельная группа, а не хвост «нужен ответ»: действие там
     // другое (залить заново отдельной вещью), и мешать их значит обещать починку, которой нет.

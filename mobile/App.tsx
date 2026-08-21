@@ -14,6 +14,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
+import { ItemSentHost } from './src/components/moment/ItemSentHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
 import { AppDialog } from './src/components/ui/AppDialog';
 import { AppToast } from './src/components/ui/AppToast';
@@ -89,6 +90,9 @@ export default function App() {
               {/* D-49: first-time offline-swap announcement overlay — separate from the ceremony host
                   (ux-gate), same sibling mount so its <Modal> floats above the tabs. */}
               <EventAnnouncementHost />
+              {/* Благодарность за отданную вещь — сосед церемонии, а не её третий вид: та
+                  заведена под два пика воронки и по мандату ux-гейта видами не обрастает. */}
+              <ItemSentHost />
               {/* Возврат согласия Цели 4 по 403/422 с любого экрана: сосед навигатора, чтобы
                   форма отдачи под ним оставалась живой (иначе фото и текст пропадают). */}
               <TransBorderConsentHost />

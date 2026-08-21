@@ -65,6 +65,12 @@ import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { ChatMessage, CounterpartyProfile, Deal } from '../../types/deal';
 
+/** Вертикальные поля бублика ввода — живут на обёртке (см. комментарий у inputWrap). */
+const INPUT_PAD_V = 11;
+/** Границы РОСТА ТЕКСТА (без полей): одна строка ↔ примерно пять. */
+const INPUT_MIN_H = 22;
+const INPUT_MAX_H = 98;
+
 type Nav = NativeStackNavigationProp<RootStackParamList, 'DealChat'>;
 
 /** Merge a message newest-first, de-duplicated by id (WS echo + POST response converge). */
@@ -129,7 +135,8 @@ export function DealChatScreen() {
   // B-36: controlled composer height. iOS renders an empty `multiline` TextInput at its maxHeight
   // when height is left to min/max only; driving it from onContentSizeChange (clamped) fixes that
   // and gives proper auto-grow. 44 = one line (matches the send button).
-  const [inputHeight, setInputHeight] = useState(44);
+  // Высота ТЕКСТА (без полей бублика — они на обёртке). Стартуем с одной строки.
+  const [inputHeight, setInputHeight] = useState(INPUT_MIN_H);
   const [sending, setSending] = useState(false);
   const [busy, setBusy] = useState(false);
   // D-80. `revealedAt` — когда впервые раскрыли кадр в этой сделке: всё, что пришло ПОЗЖЕ,
@@ -471,7 +478,12 @@ export function DealChatScreen() {
       <KeyboardAvoidingView
         style={[styles.flex, { paddingBottom: Math.max(kbHeight - insets.bottom, 0) }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={insets.top + 8}
+        // 0, а НЕ insets.top: KeyboardAvoidingView считает отступ от СВОЕЙ абсолютной позиции на
+        // экране (`frame.y`), а он и так уже включает верхний инсет, нашу шапку и полосу вещи —
+        // обе рисуются ВЫШЕ этого компонента. Прежние `insets.top + 8` учитывали верх второй раз,
+        // и поле ввода вставало над клавиатурой с полосой пустоты (owner на живом iPhone,
+        // 2026-08-21). Оффсет нужен только когда KAV оборачивает и шапку тоже.
+        keyboardVerticalOffset={0}
       >
         {messages === null ? (
           <View style={styles.center}>
@@ -574,18 +586,29 @@ export function DealChatScreen() {
             >
               <Ionicons name="image-outline" size={22} color={color.muted} />
             </Pressable>
-            <TextInput
-              style={[styles.input, { height: inputHeight }]}
-              value={text}
-              onChangeText={setText}
-              onContentSizeChange={(e) =>
-                setInputHeight(Math.min(120, Math.max(44, e.nativeEvent.contentSize.height)))
-              }
-              placeholder="Сообщение…"
-              placeholderTextColor={color.muted}
-              multiline
-              maxLength={2000}
-            />
+            {/* Бублик и его вертикальные поля живут на ОБЁРТКЕ, а не на самом TextInput.
+                Раньше поля стояли на поле ввода, а высота задавалась вручную из
+                `contentSize.height` — и это ненадёжно: iOS и Android считают contentSize
+                по-разному (включает вертикальные поля или нет), поэтому воздух вокруг текста
+                съедало и нижняя строка почти ложилась на рамку (owner на живом iPhone,
+                2026-08-21). С обёрткой contentSize — это ровно высота ТЕКСТА, одинаково на
+                обеих платформах, а отступы рисует контейнер. */}
+            <View style={styles.inputWrap}>
+              <TextInput
+                style={[styles.input, { height: inputHeight }]}
+                value={text}
+                onChangeText={setText}
+                onContentSizeChange={(e) =>
+                  setInputHeight(
+                    Math.min(INPUT_MAX_H, Math.max(INPUT_MIN_H, e.nativeEvent.contentSize.height)),
+                  )
+                }
+                placeholder="Сообщение…"
+                placeholderTextColor={color.muted}
+                multiline
+                maxLength={2000}
+              />
+            </View>
             <Pressable
               onPress={onSend}
               disabled={!text.trim() || sending}
@@ -753,17 +776,23 @@ const styles = StyleSheet.create({
     borderTopColor: color.line,
     backgroundColor: color.bg,
   },
-  input: {
+  inputWrap: {
     flex: 1,
-    // B-36: height is controlled via `inputHeight` state (onContentSizeChange, clamped 44–120) — no
-    // min/maxHeight here, which on iOS made an empty multiline input render at the max.
+    justifyContent: 'center',
     backgroundColor: color.surface,
     borderWidth: 1,
     borderColor: color.line,
     borderRadius: radius.lg,
     paddingHorizontal: 14,
-    paddingTop: 11,
-    paddingBottom: 11,
+    paddingVertical: INPUT_PAD_V,
+  },
+  input: {
+    // B-36: высота управляется состоянием `inputHeight` (onContentSizeChange) — без min/maxHeight,
+    // которые на iOS раздували пустое многострочное поле до максимума. Вертикальных полей здесь
+    // НЕТ намеренно: они на обёртке, иначе contentSize перестаёт быть высотой текста.
+    padding: 0,
+    textAlignVertical: 'top', // Android: иначе многострочный текст жмётся к центру
+    includeFontPadding: false, // Android: лишние поля строки сбивают выравнивание в бублике
     fontFamily: font.regular,
     fontSize: 15,
     color: color.ink,
