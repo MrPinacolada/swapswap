@@ -1250,7 +1250,7 @@ async def test_resubmit_changes_category(sm: async_sessionmaker[AsyncSession]) -
         await s.flush()
         item_id, uid, new_cat = item.id, user.id, c2.id
     async with sm() as s, s.begin():
-        it = await resubmit_item(
+        it, _ = await resubmit_item(
             s, item_id=item_id, owner_id=uid, photos_raw=None,
             storage=MemoryStorageProvider(), max_dim=1200, max_resubmits=2, category_id=new_cat,
         )

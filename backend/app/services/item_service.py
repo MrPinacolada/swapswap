@@ -14,6 +14,7 @@ from app.models.category import Category
 from app.models.deal import Deal
 from app.models.enums import (
     LIVE_DEAL_STATUSES,
+    LIVE_ITEM_STATUSES,
     SIZE_SCALE_MEMBERS,
     ItemCondition,
     ItemSize,
@@ -39,17 +40,25 @@ def validate_size(category: Category, size: ItemSize | None) -> None:
         raise AppError("size_invalid_for_category", "Этот размер не подходит категории.", 422)
 
 
-def _stamp_pending(item: Item) -> None:
+def _stamp_pending(item: Item, *, kind: str = "full") -> None:
     """B-53: mark when this PENDING run started — the stuck-PENDING sweeper keys off it (an old
     item resubmitted today must not be swept by its ancient created_at).
 
     Здесь же растёт `moderation_epoch` — номер прохода. Вызывается ровно там, где вещь входит в
     PENDING (публикация и переотправка), поэтому это единственное место, где счётчик обязан
-    сдвинуться. Вердикт сверит его под локом и выбросится, если пришёл от прошлого прохода."""
+    сдвинуться. Вердикт сверит его под локом и выбросится, если пришёл от прошлого прохода.
+
+    D-107: `kind` — во сколько обойдётся ЭТОТ проход. `full` — лестница целиком (до 6
+    vision-вызовов). `text` — только дешёвый текстовый скрин: фото и категория те же, что у
+    действующего одобрения, значит перечитывать снимки нечем и незачем. Пишется здесь, а не
+    вычисляется воркером, ровно по той же причине, по которой здесь живёт эпоха: это атрибут
+    ПРОХОДА, и он обязан быть свежим для каждого входа в PENDING, иначе воркер прочитает
+    решение от прошлого захода."""
     item.moderation_epoch = (item.moderation_epoch or 0) + 1
     item.moderation_meta = {
         **(item.moderation_meta or {}),
         "pending_since": datetime.now(UTC).isoformat(timespec="seconds"),
+        "pass_kind": kind,
     }
 
 
@@ -129,23 +138,53 @@ async def resubmit_item(
     max_resubmits: int,
     title: str | None = None,
     description: str | None = None,
+    condition_note: str | None = None,
     clarify_label: str | None = None,
     category_id: int | None = None,
     size: ItemSize | None = None,
-) -> Item:
-    """B-53: photos are now OPTIONAL (the clarify flow fixes TEXT, not photos), and the owner may
-    update title/description (validated by the router with the same rules as create). The item is
-    REJECTED/NEEDS_REVIEW — out of the feed — so text edits here don't reopen the deferred B-39
-    Phase-2 debate about editing ACTIVE items. `clarify_label` (sanitized at the API) closes the
-    multi-item axis structurally: the ladder's next pass runs focused on it."""
+    keep_photo_idx: list[int] | None = None,
+) -> tuple[Item, list[str]]:
+    """B-53: photos are OPTIONAL (the clarify flow fixes TEXT, not photos), and the owner may
+    update title/description (validated by the router with the same rules as create).
+    `clarify_label` (sanitized at the API) closes the multi-item axis structurally: the ladder's
+    next pass runs focused on it.
+
+    D-107 (B-39 Phase 2, гейты PM+BA+ux 2026-08-21): сюда же въехало РЕДАКТИРОВАНИЕ живой вещи —
+    ACTIVE попал в allow-list. Отдельного `PATCH /items/{id}` не заводили сознательно: весь
+    дорого выстраданный аппарат — порядок локов, `moderation_epoch`, запрос по живым сделкам,
+    восстановление категории (D-44) и ре-валидация размера (D-52) — живёт здесь, и вторая копия
+    разъехалась бы багами (см. историю на проверке живой сделки ниже).
+
+    ACTIVE безопасен для правки ровно потому, что на нём структурно не может быть чужого HOLD'а:
+    «Хочу забрать» в той же залоченной транзакции уводит вещь в PENDING_ACCEPTANCE
+    (`deal_service.request`), а холд ставится ещё позже, на accept. Сделочные статусы в
+    allow-list не входят, и запрос по `LIVE_DEAL_STATUSES` ниже добивает гонку.
+
+    Возвращает `(item, orphaned_photo_keys)` — ключи, выпавшие из набора. Удалять их ОБЯЗАН
+    вызывающий, ПОСЛЕ коммита: до 2026-08-21 замена фото не удаляла старые кадры никогда, а
+    `purge_item_photos` подбирает только то, что лежит в массиве на момент терминала — то есть
+    подменённые снимки людей оставались в публичном бакете навсегда.
+    """
     item = await session.get(Item, item_id, with_for_update=True)
     if item is None or item.owner_id != owner_id:
         raise AppError("not_found", "Вещь не найдена.", 404)
-    # Resubmit from REJECTED or NEEDS_REVIEW (owner re-photographs instead of waiting on the
-    # manual queue, D-27). Same shared counter either way — the clarify tap consumes it too
-    # (bounded injection/spend, B-53 security gate).
-    if item.status not in (ItemStatus.REJECTED, ItemStatus.NEEDS_REVIEW):
-        raise AppError("not_rejected", "Эту вещь нельзя загрузить заново.", 409)
+    # ACTIVE — правка живой вещи (D-107). REJECTED/NEEDS_REVIEW — восстановление после отказа
+    # (владелец переснимает, не дожидаясь ручной очереди, D-27).
+    if item.status not in (ItemStatus.ACTIVE, ItemStatus.REJECTED, ItemStatus.NEEDS_REVIEW):
+        raise AppError(
+            "item_not_editable",
+            "Эту вещь сейчас нельзя изменить."
+            if item.status in LIVE_ITEM_STATUSES
+            else "Эту вещь нельзя загрузить заново.",
+            409,
+        )
+    # Восстановление после отказа тратит попытку, правка живой вещи — нет. Счётчик заведён как
+    # анти-инъекционный лимит на ОТКЛОНЁННУЮ вещь (B-53, security gate) — clarify-тап потому и
+    # расходует его, хотя меняет только текст. Списывать эти же три попытки за «поправила
+    # описание» значит оставить хозяйку без бюджета ровно тогда, когда вещь реально отклонят.
+    # Трату на правку живой вещи ограничивает суточная квота загрузок (она общая на create +
+    # resubmit), а не этот счётчик.
+    recovery = item.status in (ItemStatus.REJECTED, ItemStatus.NEEDS_REVIEW)
     # D-103: вещь снял МОДЕРАТОР. Пересдачу тут НЕ запрещаем, хотя соблазн есть: карточка
     # отказа на мобиле общая для всех реджектов, и её кнопка «Исправить и отправить снова»
     # никуда не денется — запрет превратил бы её в вечное «Не получилось, попробуй ещё раз»
@@ -165,7 +204,7 @@ async def resubmit_item(
     )
     if live_deal is not None:
         raise AppError("item_in_deal", "Вещь уже в сделке — сейчас её лучше не менять.", 409)
-    if item.resubmit_count >= max_resubmits:
+    if recovery and item.resubmit_count >= max_resubmits:
         raise AppError(
             "resubmit_limit",
             "Попытки для этой вещи закончились. Загрузи её заново отдельным фото — "
@@ -173,6 +212,7 @@ async def resubmit_item(
             422,
         )
 
+    category_changed = category_id is not None and category_id != item.category_id
     if category_id is not None and category_id != item.category_id:
         # D-44: category-mismatch recovery — the owner re-picks the right category and resubmits.
         # Validated like create_item; the next moderation pass re-checks the new group.
@@ -193,12 +233,49 @@ async def resubmit_item(
             or item.size not in SIZE_SCALE_MEMBERS[final_category.size_scale]
         ):
             item.size = None
-    if photos_raw:
-        item.photos, item.photo_blurhashes = await _store_photos(storage, photos_raw, max_dim)
+    # D-107: состав фото собирается из ДВУХ частей — какие из уже загруженных кадров владелица
+    # оставляет (`keep_photo_keys`, порядок её) плюс что доснимала сейчас. Клиент не может
+    # переслать нам обратно то, что уже лежит в S3: у него на руках только URL'ы, а пикер отдаёт
+    # локальные файлы. Полная замена набора (старое поведение) осталась частным случаем —
+    # `keep_photo_keys=[]` с новыми фото.
+    #
+    # Оставленные кадры называются ИНДЕКСАМИ, а не ключами: наружу ключи не уезжают никогда —
+    # в `ItemRead.photos` лежат presigned-URL'ы, — и клиенту их попросту неоткуда взять. Заодно
+    # индекс невозможно подобрать: он ограничен собственным набором вещи, тогда как ключ пришлось
+    # бы фильтровать, чтобы в карточку не подставили чужой подсмотренный кадр.
+    old_keys = list(item.photos)
+    if keep_photo_idx is not None or photos_raw:
+        kept = (
+            list(
+                dict.fromkeys(old_keys[i] for i in keep_photo_idx if 0 <= i < len(old_keys))
+            )  # порядок владелицы, без дублей: первый кадр — обложка
+            if keep_photo_idx is not None
+            else ([] if photos_raw else old_keys)
+        )
+        # Блюрхэши выровнены по индексу с ключами (D-64) — переносим ровно те, что остались.
+        # Массив бывает и короче ключей (легаси-строка до D-64), поэтому индекс проверяем.
+        old_hashes = list(item.photo_blurhashes or [])
+        kept_hashes: list[str | None] = [
+            old_hashes[old_keys.index(k)] if old_keys.index(k) < len(old_hashes) else None
+            for k in kept
+        ]
+        added_keys, added_hashes = (
+            await _store_photos(storage, photos_raw, max_dim) if photos_raw else ([], [])
+        )
+        if not kept and not added_keys:
+            raise AppError("photos_required", "Нужно хотя бы одно фото вещи.", 422)
+        item.photos = kept + added_keys
+        item.photo_blurhashes = kept_hashes + added_hashes
+    orphaned = [k for k in old_keys if k not in item.photos]
+    photos_changed = list(item.photos) != old_keys
     if title is not None:
         item.title = title
     if description is not None:
         item.description = description
+    # Заметка о состоянии — такой же пользовательский текст, как название: рендерится на карточке
+    # в ленте и проходит текстовый скрин (B-40). Без неё в правке поле экрана было бы мёртвым.
+    if condition_note is not None:
+        item.condition_note = condition_note or None
     if clarify_label is not None:
         # Structural clarify (B-53): recorded for the ladder AND appended to the description so
         # the choice is user-visible and re-screened by the B-40 text check.
@@ -210,21 +287,55 @@ async def resubmit_item(
         suffix = f"Отдаю: {clarify_label}"
         if suffix.casefold() not in (item.description or "").casefold():
             item.description = f"{item.description}\n{suffix}" if item.description else suffix
-    item.resubmit_count += 1
+    # D-107 «умный пасс» (решение владельца 2026-08-21). Дешёвый текстовый проход положен ровно
+    # тогда, когда перечитывать снимки НЕЧЕМ: вещь пришла из ленты (значит действующее одобрение
+    # у неё есть), фото те же и категория та же. Любое из трёх не сошлось — полная лестница.
+    #
+    # Условие «пришла из ленты» здесь не про удобство, а про дыру: без него владелица вещи,
+    # отклонённой ЗА ФОТО, правила бы одно слово в описании и проезжала в ленту мимо зрения
+    # модели. Отказ снимается только тем, что его вызвало.
+    #
+    # Состояние и цена обязаны уже стоять на строке: быстрый проход их не выводит, а переносит.
+    # У вещи из ленты они есть всегда (без них `_apply_verdict` увёл бы её к человеку), но на
+    # легаси-строке могут и не оказаться — тогда честнее сходить лестницей, чем вернуть в ленту
+    # вещь без цены.
+    fast = (
+        not recovery
+        and not photos_changed
+        and not category_changed
+        and item.condition is not None
+        and item.price_points is not None
+    )
+    if recovery:
+        item.resubmit_count += 1
     item.status = ItemStatus.PENDING
     item.rejected_reason = None
-    item.condition = None
+    if not fast:
+        item.condition = None
     # Цену НЕ обнуляем: новый вердикт её всё равно перезапишет, а пока вещь на перепроверке
     # None протекал наружу как «0 баллов» — у всех, кто сохранил вещь («Сохранённые» берут
     # `price_points or 0`). Плюс на None спотыкались денежные пути возврата.
-    _stamp_pending(item)
+    # На быстром проходе состояние тоже остаётся: оно описывает СНИМКИ, а снимки не менялись —
+    # обнулить его значило бы заставить воркер выводить заново то, что уже выведено.
+    _stamp_pending(item, kind="text" if fast else "full")
     # D-60: resubmit отдельно от item_uploaded — иначе числитель модерации (item_moderated:*)
     # систематически больше знаменателя загрузок и воронка врёт.
+    #
+    # `source` разводит внутри одного события правку живой вещи и восстановление после отказа:
+    # без метки добровольные правки попадали бы в числитель воронки «отказ → пересдача →
+    # результат», под которую эта воронка и строилась, и её конверсия стала бы нечитаемой.
     analytics.emit(
-        session, "item_resubmitted", item_id=item.id, props={"attempt": item.resubmit_count}
+        session,
+        "item_resubmitted",
+        item_id=item.id,
+        props={
+            "attempt": item.resubmit_count,
+            "source": "reject_recovery" if recovery else "owner_edit",
+            "pass_kind": "text" if fast else "full",
+        },
     )
     await session.flush()
-    return item
+    return item, orphaned
 
 
 def tryon_photo_ok(item: Item) -> bool | None:

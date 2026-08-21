@@ -115,6 +115,7 @@ CLIENT_SCREENS = frozenset(
         "Favorites",
         "Profile",
         "MyItems",
+        "EditItem",  # D-107: правка вещи — отдельный роут поверх «Моих вещей»
         "PublicProfile",
         "DealChat",
         "EventDetail",

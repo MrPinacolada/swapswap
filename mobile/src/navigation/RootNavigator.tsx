@@ -7,6 +7,7 @@ import { DealChatScreen } from '../screens/deal/DealChatScreen';
 import { EventDetailScreen } from '../screens/events/EventDetailScreen';
 import { FeedbackScreen } from '../screens/feedback/FeedbackScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
+import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
@@ -59,6 +60,7 @@ export function RootNavigator() {
           {/* B-12: «Загрузить» merged into the «Отдать» tab; «Мои вещи» is a drill-in pushed from
               Профиль (and from the upload done-state) with a ‹ back. */}
           <Stack.Screen name="MyItems" component={MyItemsScreen} />
+        <Stack.Screen name="EditItem" component={UploadItemScreen} />
           {/* #41: another participant's public profile — pushed from the accept-card / partner sheet. */}
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
           {/* Play-P0 (D-63): список блокировок — drill-in из Профиля. */}

@@ -1,7 +1,6 @@
-import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
@@ -11,7 +10,6 @@ import { CategoryPicker } from '../../components/category/CategoryPicker';
 import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 import { MyItemCard } from '../../components/items/MyItemCard';
 import { MyItemSkeleton } from '../../components/items/MyItemSkeleton';
-import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { Segmented } from '../../components/ui/Segmented';
@@ -21,6 +19,8 @@ import { MAX_PHOTOS, pickItemPhotos } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
 import { useDeals } from '../../store/deals';
 import { useFeedMode } from '../../store/feedMode';
+import { confirmDialog } from '../../store/dialog';
+import { anchoredMenu, type MenuAnchor } from '../../store/menu';
 import { useToast } from '../../store/toast';
 import { color, font, space } from '../../theme';
 import type { Category, CategoryCatalog } from '../../types/category';
@@ -38,8 +38,6 @@ export function MyItemsScreen() {
   // D-83 §5.2: айдентика слоя. Список вещей ОБЩИЙ — детское и взрослое лежат вместе, слой красит
   // только хром (§5.4: спрятанная вещь = потерянная вещь).
   const kids = useFeedMode((s) => s.kids);
-  const confirmRef = useRef<BottomSheetModal>(null);
-  const pendingDelete = useRef<Item | null>(null);
   // D-44: category catalog (for the picker + resolving the suggested-group label), the open picker
   // target, and the per-item pending pick (select-then-commit — the CTA on the card sends it).
   const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
@@ -174,25 +172,45 @@ export function MyItemsScreen() {
     [catalog],
   );
 
-  // B-39: kebab «Удалить» → confirm sheet → delete (backend cascade-releases any live request).
-  const onDelete = useCallback((item: Item) => {
-    pendingDelete.current = item;
-    confirmRef.current?.present();
-  }, []);
-
-  const confirmDelete = useCallback(() => {
-    const item = pendingDelete.current;
-    if (!item) return;
-    setBusy(true);
-    deleteItem(item.id)
-      .then(() => {
-        confirmRef.current?.dismiss();
+  // D-107: «•••» → меню у самой кнопки. Раньше кебаб УДАЛЯЛ одним тапом, хотя иконка обещает
+  // выбор — владелец 2026-08-21: «должно вылезать две опции».
+  //
+  // «Редактировать» не показываем, пока вещь на проверке: бэкенд правку в PENDING отклоняет
+  // (вердикт уже считается по этим снимкам), и пункт был бы кнопкой, ведущей в ошибку.
+  const onMenu = useCallback(
+    async (item: Item, anchor: MenuAnchor) => {
+      if (busy) return; // удаление уже в полёте — второе меню поверх него ничего не даст
+      const actions = [
+        ...(item.status === 'PENDING'
+          ? []
+          : [{ id: 'edit', label: 'Редактировать', icon: 'create-outline' }]),
+        { id: 'delete', label: 'Убрать вещь', tone: 'danger' as const, icon: 'trash-outline' },
+      ];
+      const picked = await anchoredMenu({ anchor, actions });
+      if (picked === 'edit') {
+        nav.navigate('EditItem', { itemId: item.id });
+        return;
+      }
+      if (picked !== 'delete') return;
+      const yes = await confirmDialog({
+        title: 'Убрать вещь?',
+        body: 'Она пропадёт из ленты, и вернуть её будет нельзя. Если кто-то уже просил её, заявка отменится и баллы вернутся.',
+        confirmLabel: 'Да, убрать',
+      });
+      if (!yes) return;
+      setBusy(true);
+      try {
+        await deleteItem(item.id);
         setItems((cur) => (cur ?? []).filter((it) => it.id !== item.id));
-        showToast('Вещь удалена.');
-      })
-      .catch(() => showToast('Не получилось удалить. Попробуй ещё раз.'))
-      .finally(() => setBusy(false));
-  }, [showToast]);
+        showToast('Вещь убрана.');
+      } catch {
+        showToast('Не получилось убрать. Попробуй ещё раз.');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [nav, showToast, busy],
+  );
 
   // B-39: a card already in a deal funnels to «Сделки» (no destructive action here — the deal-cancel
   // flow owns that). Jump the «Избранное» segment (B-35 pattern) + navigate to the tab.
@@ -227,7 +245,7 @@ export function MyItemsScreen() {
         busy={busyItemId === item.id}
         onResubmit={onResubmit}
         onClarify={onClarify}
-        onDelete={onDelete}
+        onMenu={onMenu}
         onOpenDeals={onOpenDeals}
         onOpenCategoryPicker={onOpenCategoryPicker}
         onCommitCategory={onCommitCategory}
@@ -240,7 +258,7 @@ export function MyItemsScreen() {
       busyItemId,
       onResubmit,
       onClarify,
-      onDelete,
+      onMenu,
       onOpenDeals,
       onOpenCategoryPicker,
       onCommitCategory,
@@ -299,16 +317,6 @@ export function MyItemsScreen() {
         />
         </>
       )}
-
-      <ConfirmSheet
-        ref={confirmRef}
-        title="Удалить вещь?"
-        body="Это действие нельзя отменить. Фото и описание будут удалены."
-        primaryLabel="Да, удалить"
-        cancelLabel="Отмена"
-        onConfirm={confirmDelete}
-        busy={busy}
-      />
 
       <CategoryPicker
         visible={catPicker != null}

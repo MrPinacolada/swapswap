@@ -16,6 +16,17 @@ import { Img } from '../ui/Img';
 /** A deal card in the «Сделки» segment. «Твой ход» chip when waiting on the current user; for a
  * pending request (B-16) the giver sees «Хотят забрать» (tap → re-open accept-card), the receiver
  * «Ждём ответа хозяина» (no chat yet → not navigable). Otherwise a muted status; tap → the chat. */
+/** Тихая плашка для состояний ожидания: форма как у всех, вес — самый низкий в списке. */
+const QUIET_CHIP = { bg: color.surfaceSunk, fg: color.muted };
+
+function StatusChip({ palette, label }: { palette: { bg: string; fg: string }; label: string }) {
+  return (
+    <View style={[styles.statusChip, { backgroundColor: palette.bg }]}>
+      <Text style={[styles.statusChipText, { color: palette.fg }]}>{label}</Text>
+    </View>
+  );
+}
+
 export function DealRow({
   deal,
   userId,
@@ -49,10 +60,15 @@ export function DealRow({
   // B-37: a finished deal (COMPLETED/CANCELLED) stays in the list, dimmed, with a colour chip;
   // still tappable → its read-only chat (the «receipt»).
   const terminal = isTerminalDeal(deal.status);
-  // Спор получает чип наравне с завершёнными, хотя сделка ещё жива: простым серым текстом он
-  // выглядел таким же рядовым ожиданием, как «Ждём получателя», и событие терялось. Палитра
-  // остаётся нейтральной (statusChip: surfaceSunk/ink) — спор выделяем, но не красим в тревогу.
-  const chip = terminal || deal.status === 'DISPUTED' ? statusChip(deal.status) : null;
+  // Статус в строке ВСЕГДА чип — форма у всех состояний одна, важность несёт цвет (owner
+  // 2026-08-21). Раньше плашку получали только завершённые и спор, а «Договорились», «Ждём
+  // получателя» и «Ждём ответа хозяина» шли простым серым текстом. Правило было «чип = событие,
+  // текст = ожидание», но спор — тоже ожидание, и плашку ему выдали намеренно, чтобы не
+  // потерялся. С таким исключением система снаружи читается как случайная.
+  //
+  // Тихая палитра живёт ЗДЕСЬ, а не в `statusChip`: ту же функцию читает шапка чата
+  // (DealChatScreen), и правка там перекрасила бы заодно её.
+  const chip = terminal || deal.status === 'DISPUTED' ? statusChip(deal.status) : QUIET_CHIP;
   // REQUESTED has no chat yet (opens at AGREED). Giver can tap to re-surface the accept-card;
   // the receiver's row is informational (just waiting).
   const navigable = !requested || giverRequested;
@@ -121,18 +137,12 @@ export function DealRow({
             <View style={styles.turnChip}>
               <Text style={styles.turnText}>Твой ход</Text>
             </View>
-          ) : chip ? (
-            <View style={[styles.statusChip, { backgroundColor: chip.bg }]}>
-              <Text style={[styles.statusChipText, { color: chip.fg }]}>
-                {dealStatusLabel(deal.status)}
-              </Text>
-            </View>
           ) : requested && role === 'receiver' && onWithdraw != null ? (
             // T1d: у получателя на ожидающей заявке — статус + тихая кнопка отзыва. Кнопка живёт
             // в НЕнавигабельной зоне строки (rest отключён на REQUESTED-receiver) — конфликта
             // жестов нет.
             <View style={styles.requestedRow}>
-              <Text style={styles.status}>Ждём ответа хозяина</Text>
+              <StatusChip palette={chip} label="Ждём ответа хозяина" />
               <Pressable
                 onPress={() => onWithdraw(deal)}
                 hitSlop={8}
@@ -144,9 +154,10 @@ export function DealRow({
               </Pressable>
             </View>
           ) : (
-            <Text style={styles.status}>
-              {requested ? 'Ждём ответа хозяина' : dealStatusLabel(deal.status)}
-            </Text>
+            <StatusChip
+              palette={chip}
+              label={requested ? 'Ждём ответа хозяина' : dealStatusLabel(deal.status)}
+            />
           )}
         </View>
         {navigable ? <Text style={styles.chevron}>›</Text> : null}
@@ -195,7 +206,6 @@ const styles = StyleSheet.create({
   title: { fontFamily: font.semibold, fontSize: 16, color: color.ink, flexShrink: 1 },
   rolePill: { borderRadius: radius.pill, borderWidth: 1, paddingVertical: 1, paddingHorizontal: 8 },
   rolePillText: { fontFamily: font.semibold, fontSize: 12 },
-  status: { fontFamily: font.medium, fontSize: 13, color: color.muted },
   requestedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   // T1d: тихая рамочная пилюля — действие второго плана, не конкурирует с «Твой ход».
   withdrawChip: {

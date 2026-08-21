@@ -333,10 +333,10 @@ swapswap/
 ### Перечисления (enums)
 
 - `ItemType`: `GIVEAWAY` (активен в MVP) · `BARTER`, `SALE` (зарезервированы, §10 ТЗ — Этап 3)
-- `ItemStatus`: `PENDING` (на нейромодерации) → `ACTIVE` → `RESERVED` → `HANDED_OVER` / `REJECTED`
+- `ItemStatus`: `PENDING` (на нейромодерации) → `ACTIVE` → `PENDING_ACCEPTANCE` (кто-то попросил, отдающий решает) → `RESERVED` → `HANDED_OVER` / `REJECTED` / `NEEDS_REVIEW` / `WITHDRAWN` / `CHARITY_PENDING`. Полный перечень с историей — `models/enums.py`.
 - `ItemCondition`: `NEW`, `GOOD`, `FAIR` (определяется нейромодулем)
-- `InterestStatus`: `ACTIVE`, `CHOSEN`, `REJECTED`, `CANCELLED`
-- `DealStatus`: `AGREED` → `HANDED_OVER` / `CANCELLED`
+- ~~`InterestStatus`~~ — **удалён вместе с моделью `Interest` (пивот D-18).** Роль заявки играет `Deal`; см. `DealStatus` ниже.
+- `DealStatus`: `REQUESTED` (заявка ждёт ответа отдающего) → `AGREED` (принята, здесь ставится `HOLD`) → `GIVER_CONFIRMED` → `HANDED_OVER` / `CANCELLED` / `DISPUTED`
 - `PointsTxType`: `SIGNUP_BONUS`, `HOLD`, `RELEASE`, `CREDIT` (+ `DEBIT` зарезервирован под админ/штрафы — **не в success-path MVP**, D-07). Знаки: SIGNUP_BONUS/RELEASE/CREDIT > 0, HOLD < 0.
 - `EventStatus` (D-49): `DRAFT` (в CRM, невидим) → `PUBLISHED` (виден юзерам своего города до `ends_at`) → `ENDED` (авто-переход воркером) / `CANCELLED` (админ). Terminal без обратных переходов.
 
@@ -345,8 +345,8 @@ swapswap/
 - `User` — `id`, `phone` (уникальный, верификация по SMS), `name`, `avatar_url`, `rating` (надёжность, влияет на выбор получателя), `city`, `district`, `lat`/`lon`, `created_at`. **Баланс баллов — НЕ поле**, вычисляется из `PointsTransaction`.
 - `Category` — `id`, `name`, `base_price_points` (×3-шкала, D-02). Финальная цена = `round(base × condition_factor)`, не от пользователя.
 - `Item` — `id`, `owner_id` → User, `type` (ItemType), `category_id` → Category, `condition` (от нейромодуля), `price_points` (= `round(base_price_points × condition_factor)`, снимок на момент публикации после модерации, D-02), `photos` (ссылки S3, массив), `title`, `description`, `status` (ItemStatus), `district`/`lat`/`lon`, `moderation_meta` (JSON: ответ нейромодуля), `created_at`.
-- `Interest` — `id`, `item_id` → Item, `user_id` → User, `status` (InterestStatus), `created_at`. Связан с `HOLD`-транзакцией. Partial unique index `(item_id, user_id) WHERE status IN ('ACTIVE','CHOSEN')` — разрешает re-interest после CANCELLED/REJECTED.
-- `Deal` — `id`, `item_id`, `giver_id`, `receiver_id`, `status` (DealStatus), `created_at`. Подтверждение передачи триггерит `CREDIT` отдающему (HOLD получателя = его дебет) + апдейт рейтингов (D-07). Unique: `[item_id]` (одна сделка на вещь).
+- ~~`Interest`~~ — **модели нет.** Пивот D-18 заменил её парой «`Favorite` (свайп вправо, без денег) + `Deal(REQUESTED)` («Хочу забрать»)». Партиал-уникальность живой сделки на вещь — `uq_deal_live_item`.
+- `Deal` — `id`, `item_id`, `giver_id`, `receiver_id`, `status` (DealStatus), `accepted_at`, `created_at`. Это и есть «заявка»: создаётся на «Хочу забрать» в статусе `REQUESTED`. Подтверждение передачи триггерит `CREDIT` отдающему (HOLD получателя = его дебет) + апдейт рейтингов (D-07). Unique: `[item_id]` (одна сделка на вещь).
 - `PointsTransaction` — `id`, `user_id` → User, `type` (PointsTxType), `amount` (+/–, integer), `related_item_id?`, `related_interest_id?`, `created_at`. **Append-only журнал, единственный источник баланса.**
 - `ChatMessage` — `id`, `deal_id` → Deal, `sender_id` → User, `text`, `created_at`.
 - `Event` (D-49, **admin-only** анонс офлайн-свопа) — `id`, `title`, `description?`, `city` (таргет по городу), `address` + `lat`/`lon` (**точные — публичная площадка, БЕЗ D-43-обфускации**, в отличие от Item), `starts_at`/`ends_at`, `cover_image?` (S3), `status` (EventStatus), `published_at?`/`cancelled_at?`, `created_by` → User (модератор, CRM-аудит), `updated_at`. Создаёт только модератор (CRM); юзер видит как анонс, не создаёт.
@@ -360,12 +360,21 @@ swapswap/
 
 1. **Баланс никогда не хранится «голым числом».** `balance(user) = Σ PointsTransaction.amount`. Журнал append-only, рассинхрон исключён.
 2. **Цена вещи — из категории × состояние, не от пользователя.** `Item.price_points = round(Category.base_price_points × condition_factor)` (D-02: ×3-шкала + множители состояния NEW 1.6 / GOOD 1.15 / FAIR 0.8). Категория и состояние подтверждаются нейромодулем → точность состояния высоко-ставочна (двигает цену).
-3. **Поток баллов на заявке (свайп вправо):**
-   - Свайп вправо → `Interest(ACTIVE)` + `HOLD` на `price_points` (баллы заморожены).
-   - Нельзя свайпнуть вправо при нехватке баллов → UI: «нужно N баллов, у тебя M».
-   - Отдающий выбрал другого → `RELEASE` (холд возвращается), `Interest → REJECTED`.
-   - Отдающий выбрал этого → `Interest → CHOSEN`, создаётся `Deal(AGREED)`.
+3. **Поток баллов на заявке (D-18 — ЧИТАТЬ ВНИМАТЕЛЬНО, схема менялась):**
+   > ⚠️ Модели `Interest` в коде НЕТ, и свайп вправо холда НЕ ставит. Прежняя редакция этого
+   > пункта («свайп вправо → `Interest(ACTIVE)` + `HOLD`») пережила пивот D-18 и 2026-08-21
+   > увела в неверную сторону целый субагент-гейт. Источник правды — `services/deal_service.py`.
+   - Свайп вправо → `Favorite`. Ни холда, ни заявки: это закладка, а не намерение забрать.
+   - «Хочу забрать» → `Deal(REQUESTED)` + `Item → PENDING_ACCEPTANCE` в одной залоченной
+     транзакции (вещь уходит из ленты, слот один — кто первый). **Холда здесь тоже нет**, но
+     цена резервируется овер-коммит-гардом: `balance − Σ живых REQUESTED ≥ price` (D-97).
+   - Отдающий принял → `HOLD` (−price_points), `Deal → AGREED`, `Item → RESERVED`. **Вот
+     единственное место, где баллы замораживаются.**
+   - Отдающий отклонил / истёк таймаут → `Item → ACTIVE`, вещь возвращается в ленту.
+   - Отмена после AGREED → `RELEASE` (холд возвращается).
    - Подтверждение передачи → `HOLD` получателя **остаётся** его постоянным дебетом (без отдельной DEBIT-строки), отдающему пишется `CREDIT` (+price_points), `Item → HANDED_OVER`, рейтинги обновляются (D-07).
+   - Следствие, важное для правок: **у вещи в статусе `ACTIVE` чужих замороженных баллов быть
+     не может** — именно поэтому её разрешено редактировать (D-107).
 4. **Начисление за отдачу — только после подтверждённой передачи** (`CREDIT`), НЕ за факт загрузки (иначе зальют фейки ради баллов).
 5. **Стартовый бонус** (`SIGNUP_BONUS`) при первой верификации — **9 баллов** (D-01, ×3 вслед за ценами), ровно один раз на номер за всю жизнь.
 6. **Атомарность.** Любая мутация баланса (hold/release/credit) — в одной serializable БД-транзакции с `pg_advisory_xact_lock(user_id)` + пересчётом баланса в локе + `idempotency_key ON CONFLICT DO NOTHING` + сменой статуса связанной сущности. Никаких частичных применений (D-07).
@@ -376,7 +385,7 @@ swapswap/
 ## Realtime / WebSocket архитектура
 
 1. Один WS-эндпоинт `/ws`, JWT в handshake → валидация → подключение в персональную комнату `user:{id}`.
-2. Сервер → клиент: `interest:new` (отдающему «N человек хотят вещь»), `interest:chosen` (получателю «тебя выбрали»), `deal:message` (сообщение чата), `item:moderated` (результат нейромодерации).
+2. Сервер → клиент: `deal:requested` (отдающему «тебя просят отдать вещь»), `deal:accepted` / `deal:cancelled`, `deal:message` (сообщение чата), `item:moderated` (результат нейромодерации), `item:withdrawn`. Событий `interest:*` не существует — они из доD-18-й схемы.
 3. Чат сделки: комната `deal:{dealId}`, оба участника. Сообщения **persist в БД до broadcast**.
 4. Typing-индикатор — ephemeral (Valkey), не persist, авто-истечение 3s на клиенте.
 5. Транспорт — WebSocket; для мобилы фолбэк на polling статусов через REST при разрыве.

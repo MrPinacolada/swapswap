@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { revealLead, statusChip } from '../../lib/itemText';
 import { color, font, radius, shadow } from '../../theme';
+import type { MenuAnchor } from '../../store/menu';
 import type { Item } from '../../types/item';
 import { Button } from '../ui/Button';
 import { Chip } from '../ui/Chip';
@@ -14,7 +15,10 @@ interface Props {
   busy?: boolean; // B-53: per-card busy while a resubmit/clarify request is in flight
   onResubmit: (item: Item) => void;
   onClarify: (item: Item, label: string) => void;
-  onDelete: (item: Item) => void;
+  // D-107: «•••» открывает МЕНЮ (правка/удаление), а не удаляет сразу. Родитель владеет и
+  // меню, и подтверждением; карточка сообщает, по какой вещи нажали и ГДЕ стоит кнопка —
+  // меню всплывает вплотную к ней, а не у нижнего края экрана.
+  onMenu: (item: Item, anchor: MenuAnchor) => void;
   onOpenDeals: () => void;
   // D-44 category-mismatch recovery (select-then-commit: pick in the picker, then the CTA sends).
   onOpenCategoryPicker?: (item: Item) => void;
@@ -27,7 +31,7 @@ interface Props {
 }
 
 /**
- * B-39 (Phase 1): the card is no longer a dead end. A «•••» → delete (with confirm in the parent)
+ * B-39 (Phase 1): the card is no longer a dead end. A «•••» → menu (edit / delete, D-107)
  * on any non-deal status; a prominent «Исправить и отправить снова» on REJECTED (soft nudge on
  * NEEDS_REVIEW) that re-photographs via the existing resubmit; a «смотреть в «Сделках»» link for
  * items already in a deal (no destructive action here — the deal-cancel flow owns that).
@@ -54,7 +58,7 @@ export function MyItemCard({
   busy,
   onResubmit,
   onClarify,
-  onDelete,
+  onMenu,
   onOpenDeals,
   onOpenCategoryPicker,
   onCommitCategory,
@@ -71,6 +75,10 @@ export function MyItemCard({
     item.status === 'ACTIVE' ||
     item.status === 'NEEDS_REVIEW' ||
     item.status === 'REJECTED';
+
+  // Замер кебаба — источник координат для меню. `measureInWindow` в обработчике, а не заранее:
+  // список прокручивается, и позиция, снятая при монтировании, к моменту тапа уже неверна.
+  const kebabRef = useRef<View>(null);
 
   // B-53 clarify state (select-then-commit — the CTA commits, a chip tap only selects).
   const [selected, setSelected] = useState<string | null>(null);
@@ -109,10 +117,15 @@ export function MyItemCard({
         </View>
         {manageable ? (
           <Pressable
-            onPress={() => onDelete(item)}
+            ref={kebabRef}
+            onPress={() =>
+              kebabRef.current?.measureInWindow((x, y, width, height) =>
+                onMenu(item, { x, y, width, height }),
+              )
+            }
             hitSlop={10}
             accessibilityRole="button"
-            accessibilityLabel="Удалить вещь"
+            accessibilityLabel="Действия с вещью"
             style={styles.kebab}
           >
             <Ionicons name="ellipsis-horizontal" size={20} color={color.muted} />

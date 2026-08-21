@@ -4,6 +4,7 @@ fields). Static paths (/feed, /mine) are declared before /{item_id}."""
 from __future__ import annotations
 
 import json
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
@@ -57,6 +58,7 @@ from app.ws.manager import manager
 
 router = APIRouter(prefix="/items", tags=["items"])
 _settings = get_settings()
+_log = logging.getLogger("swap.items")
 
 # QS-L10 (B-65): hard ceiling on repeated feed-filter query values (category_ids/groups/…).
 _MAX_FILTER_VALUES = 50
@@ -270,14 +272,20 @@ async def resubmit_item(
     photos: Annotated[list[UploadFile], File()] = [],  # noqa: B006 — FastAPI Form default
     title: Annotated[str | None, Form()] = None,
     description: Annotated[str | None, Form()] = None,
+    condition_note: Annotated[str | None, Form()] = None,
     clarify_label: Annotated[str | None, Form()] = None,
     category_id: Annotated[int | None, Form()] = None,
     size: Annotated[ItemSize | None, Form()] = None,  # D-52: re-declare on a category-recovery
+    keep_photo_idx: Annotated[list[int] | None, Form()] = None,  # D-107
 ) -> ItemRead:
     """B-53: photos are optional (the AMBIGUOUS_MULTIPLE clarify flow fixes TEXT, not photos).
     `clarify_label` — the tapped chip or the manual «Другая вещь…» input; sanitized here (same
     trust boundary as model labels) before it can reach a prompt. D-44: `category_id` — the
-    CATEGORY_MISMATCH recovery (owner re-picks the right category)."""
+    CATEGORY_MISMATCH recovery (owner re-picks the right category).
+
+    D-107: этой же ручкой правится ЖИВАЯ вещь из «Моих вещей». `keep_photo_idx` — ПОЗИЦИИ уже
+    загруженных кадров, которые владелица оставляет (ключи наружу не уезжают вовсе — в ответе
+    лежат presigned-URL'ы); вместе с `photos` они составляют новый набор."""
     _require_trans_border_consent(user)
     await enforce_upload_quota(redis, _settings, user_id=user.id)
     raws = await _read_photos(photos) if photos else None
@@ -290,7 +298,7 @@ async def resubmit_item(
                 "Попробуй назвать вещь проще — например «синяя блузка».",
                 422,
             )
-    item = await item_service.resubmit_item(
+    item, orphaned = await item_service.resubmit_item(
         session,
         item_id=item_id,
         owner_id=user.id,
@@ -300,11 +308,25 @@ async def resubmit_item(
         max_resubmits=_settings.item_max_resubmits,
         title=_validate_title(title) if title is not None else None,
         description=_validate_description(description) if description is not None else None,
+        condition_note=(
+            _validate_condition_note(condition_note) or "" if condition_note is not None else None
+        ),
         clarify_label=clean_label,
         category_id=category_id,
         size=size,  # D-52
+        keep_photo_idx=keep_photo_idx,
     )
     await session.commit()
+    # D-107: кадры, выпавшие из набора, — ПОСЛЕ коммита и best-effort. До 2026-08-21 они не
+    # удалялись никогда: `purge_item_photos` подбирает только то, что лежит в массиве на момент
+    # терминала, а подменённого снимка там уже нет. Чужие фото копились в публичном бакете
+    # бессрочно. Падение удаления не должно валить сохранение — вещь уже уехала на проверку,
+    # а мусорный ключ хуже потерянной правки не станет.
+    for key in orphaned:
+        try:
+            await storage.delete(key)
+        except Exception:  # noqa: BLE001
+            _log.warning("failed to delete replaced item photo", extra={"key": key})
     await enqueue(item.id)
     return _to_read(item, storage)
 

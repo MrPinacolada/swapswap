@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -16,7 +17,7 @@ import {
 
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
-import { createItem } from '../../api/items';
+import { createItem, getItem, resubmitItem } from '../../api/items';
 import type { PhotoFile } from '../../api/items';
 import { detectVision } from '../../api/vision';
 import { updateDistrict } from '../../api/users';
@@ -33,10 +34,11 @@ import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos';
 import type { RootStackParamList } from '../../navigation/types';
-import { confirmDialog, notifyDialog } from '../../store/dialog';
+import { confirmDialog, notifyDialog, showDialog } from '../../store/dialog';
 import { useFeedMode } from '../../store/feedMode';
 import { useItemSent } from '../../store/itemSent';
 import { useProfile } from '../../store/profile';
+import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
@@ -50,8 +52,26 @@ const PickupLocationPicker: typeof import('../../components/upload/PickupLocatio
       require('../../components/upload/PickupLocationPicker').PickupLocationPicker
     : null;
 
+/**
+ * D-107: экран работает в ДВУХ режимах — загрузка новой вещи и правка уже существующей. Разводит
+ * их единственный параметр роута `itemId`, который приходит только с `EditItem`.
+ *
+ * Почему один экран, а не копия: форма отдачи — это и есть полный набор полей вещи, и вторая её
+ * версия разъехалась бы с первой на первой же правке (так уже было с `resubmit` на бэке). Но
+ * роут ОТДЕЛЬНЫЙ, а не тот же инстанс таба «Отдать»: иначе открытая правка молча затирала бы
+ * недописанный черновик новой вещи, а это потеря данных без единой ошибки на экране.
+ *
+ * Чего в режиме правки нет намеренно: рамки «что можно отдавать» (человек уже опубликовал вещь,
+ * объяснять заново — значит держать его за новичка), автоопределения по фото (категория уже
+ * выбрана, подсказка поверх верного выбора только путает), точки передачи (её правит своя ручка, а
+ * подставить в форму нечем — бэкенд не отдаёт настоящие координаты никому, включая владелицу) и
+ * церемонии «Спасибо, что отдаёшь» (она про отдачу, а не про исправленную запятую).
+ */
 export function UploadItemScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const route = useRoute<RouteProp<RootStackParamList, 'EditItem'>>();
+  const editItemId = route.params?.itemId ?? null;
+  const editing = editItemId != null;
   // B-55: anchor the pickup map on the user's own city (not a hardcoded Moscow) when no pin is set.
   const district = useProfile((s) => s.district);
   const setDistrict = useProfile((s) => s.setDistrict);
@@ -61,6 +81,7 @@ export function UploadItemScreen() {
   // детской группе — он ничего не запрещает: «разбираю шкаф целиком» остаётся главным сценарием,
   // и там в одной стопке и своё, и детское.
   const kids = useFeedMode((s) => s.kids);
+  const showToast = useToast((s) => s.show);
   const [photos, setPhotos] = useState<PhotoFile[]>([]);
   // uri кадра, который сейчас поворачивается (или null). Строка, а не boolean: спиннер должен
   // висеть на СВОЁМ превью, а не на всех сразу.
@@ -86,6 +107,21 @@ export function UploadItemScreen() {
   const [pin, setPin] = useState<PickupPoint | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // D-107 (правка). `kept` — уже загруженные кадры, которые остаются: {url — чтобы показать,
+  // idx — чтобы назвать бэкенду позицию}. Ключей у клиента нет, в `Item.photos` лежат URL'ы.
+  // Держим отдельным списком от `photos`, а не пытаемся выдать удалённый кадр за локальный файл:
+  // у него нет ни файла для отправки, ни возможности повернуть его на устройстве.
+  const [kept, setKept] = useState<{ url: string; idx: number }[]>([]);
+  const [loading, setLoading] = useState(editing);
+  // Снимок «как было» для гарда несохранённого. Сравниваем ЗНАЧЕНИЯ, а не факт касания полей:
+  // человек, открывший правку и передумавший, ничего не терял и вопроса заслуживать не должен.
+  // Стейтом, а не ref'ом: снимок читается ПРИ РЕНДЕРЕ (из него считается `dirty`), а ref для
+  // этого не годится — его изменение не вызывает перерисовку, и кнопка отставала бы на шаг.
+  const [baseline, setBaseline] = useState<string | null>(null);
+  // А вот «выпусти без вопросов» — ровно ref: читается только внутри обработчика ухода, и
+  // обязан быть виден СРАЗУ, до следующего рендера, иначе gоBack сразу после сохранения снова
+  // упрётся в вопрос «сохранить изменения?».
+  const bypassGuard = useRef(false);
 
   // Reset to a blank form — supports batch decluttering («Добавить ещё вещь»), the core upload
   // journey the UX gate flagged (people empty a wardrobe in one sitting, not one item per session).
@@ -139,6 +175,62 @@ export function UploadItemScreen() {
       .catch(() => undefined);
   }, []);
 
+  // D-107: подтягиваем вещь и раскладываем её по полям формы. Состояние кладём в стейт, хотя
+  // менять его нельзя: оно показывается выбранным (человек должен видеть, из чего посчитана цена).
+  useEffect(() => {
+    if (editItemId == null) return;
+    let alive = true;
+    getItem(editItemId)
+      .then((it) => {
+        if (!alive) return;
+        setKept(it.photos.map((url, idx) => ({ url, idx })));
+        setTitle(it.title);
+        setCatId(it.category_id);
+        // Показываем ДЕЙСТВУЮЩЕЕ состояние — то, из которого посчитаны баллы. Заявленное наружу
+        // не отдаётся вовсе, да и менять его нельзя: оно якорь анти-фарма (B-05).
+        setCondition(it.condition);
+        setNote(it.condition_note ?? '');
+        setSize(it.size ?? null);
+        titleTouched.current = true; // подсказка автоопределения тут не работает вовсе
+        setBaseline(JSON.stringify({
+          title: it.title,
+          catId: it.category_id,
+          note: it.condition_note ?? '',
+          size: it.size ?? null,
+          keep: it.photos.map((_, idx) => idx),
+          added: 0,
+        }));
+      })
+      .catch(() => {
+        if (!alive) return;
+        void notifyDialog({
+          title: 'Не получилось открыть вещь',
+          body: 'Попробуй ещё раз чуть позже.',
+        }).then(() => nav.goBack());
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [editItemId, nav]);
+
+  // Что сейчас в форме — в том же виде, в каком снят `initial`. Строкой, а не объектом: сравнение
+  // должно быть по значению, иначе любой ререндер выглядел бы как правка.
+  const snapshot = JSON.stringify({
+    title,
+    catId,
+    note,
+    size,
+    keep: kept.map((k) => k.idx),
+    added: photos.length,
+  });
+  const dirty = editing && baseline != null && snapshot !== baseline;
+  // Правку можно сохранить не всегда: можно убрать все кадры и не добавить ни одного, или
+  // стереть название. Тогда на выходе предлагать «Сохранить» нечестно — кнопка была бы мёртвой.
+  const savable = photos.length + kept.length > 0 && title.trim().length > 0 && catId != null;
+
   // D-67: on unmount, invalidate any in-flight detect (его результат уже некуда применять).
   useEffect(
     () => () => {
@@ -148,7 +240,7 @@ export function UploadItemScreen() {
   );
 
   const pick = async () => {
-    const remaining = MAX_PHOTOS - photos.length;
+    const remaining = MAX_PHOTOS - photos.length - kept.length;
     if (remaining <= 0) {
       void notifyDialog({ title: 'Уже 5 фото', body: 'Можно прикрепить до 5 фото — этого достаточно.' });
       return;
@@ -157,10 +249,12 @@ export function UploadItemScreen() {
     const { photos: added, skippedBig, canceled } = await pickItemPhotos(remaining);
     if (canceled) return;
     if (added.length) {
-      const wasEmpty = photos.length === 0;
+      const wasEmpty = photos.length === 0 && kept.length === 0;
       const first = added[0];
-      setPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS));
-      if (wasEmpty && first) runDetect(first); // D-67: detect on the first photo only
+      setPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS - kept.length));
+      // D-67: автоопределение только на ПЕРВОМ кадре чистой формы. В правке его нет вовсе —
+      // категория уже выбрана, и подсказка поверх верного выбора только сбивает.
+      if (wasEmpty && first && !editing) runDetect(first);
     }
     if (skippedBig) {
       void notifyDialog({
@@ -256,6 +350,87 @@ export function UploadItemScreen() {
     }
   };
 
+  // D-107: сохранение правки. Отдельно от `publish` намеренно — общего у них только форма:
+  // тут нет ни города, ни имени профиля (вещь уже опубликована), ни церемонии, ни сброса формы.
+  const save = async () => {
+    if (editItemId == null || catId == null || !savable) return;
+    setBusy(true);
+    try {
+      await resubmitItem(editItemId, {
+        photos: photos.length ? photos : undefined,
+        title: title.trim(),
+        conditionNote: note.trim(),
+        categoryId: catId,
+        size: size ?? undefined,
+        keepPhotoIdx: kept.map((k) => k.idx),
+      });
+      bypassGuard.current = true; // правка сохранена — гард на выходе больше не нужен
+      showToast('Сохранили. Проверим и вернём в ленту.');
+      nav.goBack();
+    } catch (e) {
+      if (e instanceof ApiClientError && e.code === 'item_not_editable') {
+        // Второй тап на плохой сети либо заявка, прилетевшая, пока экран был открыт. И то и
+        // другое — не сбой: правка уже уехала или вещь занята, а не «попробуй ещё раз».
+        void notifyDialog({
+          title: 'Эту вещь сейчас не изменить',
+          body: e.message || 'Возможно, правка уже отправлена или вещь ждёт ответа.',
+        });
+      } else if (e instanceof ApiClientError && e.code === 'trans_border_consent_required') {
+        // Карточку согласия уже поднял <TransBorderConsentHost/> (её открывает api/client).
+      } else {
+        void notifyDialog({
+          title: 'Не получилось сохранить',
+          body: e instanceof Error ? e.message : 'Попробуй ещё раз.',
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Гард на выход с несохранённым — тот же паттерн, что в конструкторе образов: две кнопки,
+  // без третьей «Отмена» (свайп и «назад» уже значат «остаться», третья строка дублировала бы жест).
+  useEffect(() => {
+    if (!editing) return;
+    const unsub = nav.addListener('beforeRemove', (e) => {
+      if (bypassGuard.current || !dirty || busy) return;
+      e.preventDefault();
+      // ВАЖНО: не `confirmDialog`. Тот сводит всё, кроме подтверждения, к `false` — и свайп по
+      // шторке стал бы неотличим от нажатия «Не сохранять», то есть жест закрытия ВЫБРАСЫВАЛ бы
+      // правки. Здесь три исхода: сохранить, уйти, остаться; закрытие жестом — всегда «остаться».
+      void showDialog(
+        savable
+          ? {
+              title: 'Сохранить изменения?',
+              body: 'Есть несохранённые правки.',
+              actions: [
+                { id: 'save', label: 'Сохранить' },
+                { id: 'discard', label: 'Не сохранять', tone: 'danger' },
+              ],
+            }
+          : {
+              // Сохранять нечего: без фото или без названия вещь не примут. Предлагать
+              // «Сохранить» здесь значит подсунуть кнопку, которая ничего не сделает.
+              title: 'Уйти без сохранения?',
+              body: 'Вещь осталась без фото или без названия — так её не сохранить.',
+              actions: [{ id: 'discard', label: 'Уйти', tone: 'danger' }],
+            },
+      ).then((id) => {
+        if (id === 'save') {
+          void save();
+          return;
+        }
+        if (id === 'discard') {
+          bypassGuard.current = true;
+          nav.dispatch(e.data.action);
+        }
+        // null — закрыли жестом или «назад»: остаёмся на экране, правки целы.
+      });
+    });
+    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- save/dirty пересоздаются каждый рендер
+  }, [nav, editing, dirty, busy, savable]);
+
   // B-55 (owner-directed): giving needs a city — the item inherits it, and without one it lands in
   // no feed. If the user has no city yet: derive it from the map pin they dropped (its city becomes
   // theirs), else open the city sheet and publish once they pick. The feed gates on a city too.
@@ -285,8 +460,13 @@ export function UploadItemScreen() {
     await publish();
   };
 
+  // В правке состояние не выбирают — требовать его в готовности формы значит запереть «Сохранить»
+  // на вещи, которую ещё не оценила модерация (у PENDING/REJECTED состояния попросту нет).
   const ready =
-    photos.length > 0 && title.trim().length > 0 && catId != null && condition != null;
+    photos.length + kept.length > 0 &&
+    title.trim().length > 0 &&
+    catId != null &&
+    (editing || condition != null);
   // D-52: the chosen category's size axis (null = one-size → no step). `size` stays OUT of `ready`
   // — it's optional (ux: forcing it kills upload conversion); «Не важно» is a valid end state.
   const sizeScale = catalog?.categories.find((c) => c.id === catId)?.size_scale ?? null;
@@ -299,12 +479,21 @@ export function UploadItemScreen() {
       : null;
   return (
     <Screen
-      title="Отдать вещь"
+      title={editing ? 'Редактировать вещь' : 'Отдать вещь'}
+      onBack={editing ? () => nav.goBack() : undefined}
       // Паттерн приглушён: здесь текст лежит ПРЯМО на фоне (подписи формы — `color.muted`,
       // запас по контрасту небольшой), в отличие от ленты, где поверх лежат непрозрачные карточки.
       background={<KidsBackdrop active={kids} strength={0.4} />}
       titleAccessory={kids ? <KidsWordmark size={16} /> : null}
     >
+      {/* D-107: пока вещь едет с сервера, показываем ожидание, а не пустую форму: пустые поля
+          на экране «Редактировать» читаются как «правки уже потерялись». */}
+      {loading ? (
+        <View style={styles.loading}>
+          <ActivityIndicator size="large" color={color.primary} />
+        </View>
+      ) : (
+      <>
       {/* automaticallyAdjustKeyboardInsets — iOS-only: клавиатура не накрывает инпуты формы
           (Android ужимается сам через adjustResize). */}
       <ScrollView
@@ -314,6 +503,7 @@ export function UploadItemScreen() {
       >
         {/* Owner 2026-07-24: рамка ожиданий ДО съёмки — что сюда несут и каким должно быть фото
             (в паре с хард-баром нейромодерации по качеству кадра). */}
+        {editing ? null : (
         <View style={styles.guide}>
           <Text style={styles.guideTitle}>Что можно отдавать</Text>
           {/* D-83: в детском слое едут ещё игрушки и книги — «постиранные» про них не работает. */}
@@ -329,8 +519,9 @@ export function UploadItemScreen() {
             Только один предмет в кадре · вещь целиком · простой светлый фон · хороший свет
           </Text>
         </View>
+        )}
 
-        {photos.length === 0 ? (
+        {photos.length === 0 && kept.length === 0 ? (
           <Pressable onPress={pick} style={styles.drop}>
             <View style={styles.dropPlus}>
               <View style={styles.plusH} />
@@ -342,6 +533,23 @@ export function UploadItemScreen() {
         ) : (
           <>
             <View style={styles.thumbs}>
+              {/* D-107: уже загруженные кадры идут первыми — первый из них обложка, и порядок
+                  на экране обязан совпадать с тем, что уедет на бэк. Поворота у них нет: файла
+                  на устройстве не существует, крутить нечего. */}
+              {kept.map((k) => (
+                <View key={k.url} style={styles.thumbWrap}>
+                  <Image source={{ uri: k.url }} style={styles.thumb} />
+                  <Pressable
+                    onPress={() => setKept((prev) => prev.filter((x) => x.idx !== k.idx))}
+                    hitSlop={8}
+                    style={styles.thumbRemove}
+                    accessibilityRole="button"
+                    accessibilityLabel="Убрать фото"
+                  >
+                    <Ionicons name="close" size={15} color={color.white} />
+                  </Pressable>
+                </View>
+              ))}
               {photos.map((p) => (
                 <View key={p.uri} style={styles.thumbWrap}>
                   <Image source={{ uri: p.uri }} style={styles.thumb} />
@@ -372,14 +580,16 @@ export function UploadItemScreen() {
                   </Pressable>
                 </View>
               ))}
-              {photos.length < 5 ? (
+              {photos.length + kept.length < MAX_PHOTOS ? (
                 <Pressable onPress={pick} style={styles.addTile}>
                   <View style={styles.plusH} />
                   <View style={styles.plusV} />
                 </Pressable>
               ) : null}
             </View>
-            <Text style={styles.hint}>{photos.length} из 5 · до 8 МБ каждое</Text>
+            <Text style={styles.hint}>
+              {photos.length + kept.length} из {MAX_PHOTOS} · до 8 МБ каждое
+            </Text>
           </>
         )}
 
@@ -412,6 +622,19 @@ export function UploadItemScreen() {
             remain visible above (ScrollView), so condition is still judged while the image is fresh
             (UX-2). Always-visible criteria, no default selection. */}
         <Text style={styles.label}>Состояние</Text>
+        {/* D-107: в правке состояние ТОЛЬКО показываем. Заявленное состояние — якорь анти-фарма
+            (B-05: модель сверяет его со снимком и умеет понизить), а через него — цена вещи.
+            Дать его перебирать значит дать подбирать баллы, пока не выпадет цифра побольше;
+            это отдельное решение по экономике, и в этот эпик оно не входит. */}
+        {editing ? (
+          <View style={styles.condStatic}>
+            <Ionicons name="pricetag-outline" size={18} color={color.muted} />
+            <Text style={styles.condStaticText}>
+              {conditionOptions.find((o) => o.value === condition)?.title ??
+                'Определим по фото после проверки'}
+            </Text>
+          </View>
+        ) : (
         <View style={styles.conditions}>
           {conditionOptions.map((opt) => {
             const selected = condition === opt.value;
@@ -436,6 +659,7 @@ export function UploadItemScreen() {
             );
           })}
         </View>
+        )}
         {/* Optional note — a sub-field of «Состояние», directly under the criteria (kept glued).
             B-28: dropped the «(необязательно)» suffix — it overflowed the input + ellipsised. */}
         <View style={styles.inputBox}>
@@ -511,7 +735,7 @@ export function UploadItemScreen() {
 
         {/* B-55: optional pickup point. Hidden until the Yandex MapKit key is configured (Expo Go
             has no native map). Label is «Место передачи», never «адрес» — we never show an address. */}
-        {MAPS_ENABLED ? (
+        {MAPS_ENABLED && !editing ? (
           <>
             <Text style={styles.label}>Место передачи</Text>
             <Pressable
@@ -551,10 +775,16 @@ export function UploadItemScreen() {
         ) : null}
 
         <Text style={styles.framing}>
-          Категорию и баллы посчитает приложение по фото — оно же перепроверит состояние. Обычно
-          меньше минуты.
+          {editing
+            ? 'Пока проверяем правки, вещь ненадолго пропадёт из ленты. Обычно это меньше минуты.'
+            : 'Категорию и баллы посчитает приложение по фото — оно же перепроверит состояние. Обычно меньше минуты.'}
         </Text>
-        <Button label="Отдать даром" onPress={submit} disabled={!ready} loading={busy} />
+        <Button
+          label={editing ? 'Сохранить' : 'Отдать даром'}
+          onPress={editing ? save : submit}
+          disabled={!ready}
+          loading={busy}
+        />
       </ScrollView>
       <CategoryPicker
         visible={catOpen}
@@ -593,6 +823,8 @@ export function UploadItemScreen() {
           void publish();
         }}
       />
+      </>
+      )}
     </Screen>
   );
 }
@@ -718,7 +950,20 @@ const styles = StyleSheet.create({
   sizeChipText: { fontFamily: font.medium, fontSize: 14, color: color.ink },
   sizeChipTextOn: { fontFamily: font.semibold, color: color.onAccent },
   sizeHint: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 2 },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   conditions: { gap: 8 },
+  // Состояние в режиме правки: строка-факт, а не выбор. Приглушённая, без рамки-радио — иначе
+  // читалась бы как выключенный переключатель, то есть как «сломалось».
+  condStatic: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 48,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    backgroundColor: color.surfaceSunk,
+  },
+  condStaticText: { fontFamily: font.medium, fontSize: 15, color: color.ink },
   condRow: {
     flexDirection: 'row',
     alignItems: 'center',

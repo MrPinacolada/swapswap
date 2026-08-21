@@ -84,18 +84,32 @@ export function resubmitItem(
     photos?: PhotoFile[];
     title?: string;
     description?: string;
+    conditionNote?: string; // D-107: заметка о состоянии — такой же правимый текст, как название
     clarifyLabel?: string;
     categoryId?: number; // D-44: category-mismatch recovery
     size?: string; // D-52: re-declare size on a category-recovery (scale may change)
+    // D-107: ПОЗИЦИИ уже загруженных кадров, которые остаются, в нужном порядке (первый —
+    // обложка). Позиции, а не ключи: ключей у клиента нет вовсе, в `Item.photos` лежат URL'ы.
+    // `undefined` — набор не трогаем; `[]` вместе с новыми фото — полная замена.
+    keepPhotoIdx?: number[];
   },
 ): Promise<Item> {
   const form = new FormData();
   if (opts.photos?.length) appendPhotos(form, opts.photos);
   if (opts.title != null) form.append('title', opts.title);
   if (opts.description != null) form.append('description', opts.description);
+  if (opts.conditionNote != null) form.append('condition_note', opts.conditionNote);
   if (opts.clarifyLabel != null) form.append('clarify_label', opts.clarifyLabel);
   if (opts.categoryId != null) form.append('category_id', String(opts.categoryId));
   if (opts.size != null) form.append('size', opts.size);
+  // Повторяющееся поле — так же, как фильтры ленты шлют category_ids/conditions. Пустой список
+  // осмыслен («не оставляем ни одного старого кадра»), но пустое поле FormData не отправит и
+  // бэкенд прочитает молчание как «набор не трогаем». Поэтому шлём заведомо несуществующую
+  // позицию: она отфильтруется по границам массива, а поле в запросе окажется.
+  if (opts.keepPhotoIdx != null) {
+    if (opts.keepPhotoIdx.length === 0) form.append('keep_photo_idx', '-1');
+    for (const i of opts.keepPhotoIdx) form.append('keep_photo_idx', String(i));
+  }
   return apiForm<Item>(`/items/${id}/resubmit`, form);
 }
 

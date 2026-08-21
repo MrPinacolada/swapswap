@@ -208,7 +208,7 @@ async def test_resubmit_revalidates_size(sm: async_sessionmaker[AsyncSession]) -
     # (b) APPAREL→SHOE category switch, no size arg → stale APPAREL size cleared
     b = await _rejected(apparel, ItemSize.APPAREL_44)
     async with sm() as s, s.begin():
-        it = await resubmit_item(
+        it, _ = await resubmit_item(
             s, item_id=b, owner_id=uid, photos_raw=None, storage=store,
             max_dim=1200, max_resubmits=2, category_id=shoe,
         )
@@ -217,7 +217,7 @@ async def test_resubmit_revalidates_size(sm: async_sessionmaker[AsyncSession]) -
     # (c) same-scale resubmit keeps a still-valid size
     c = await _rejected(apparel, ItemSize.APPAREL_44)
     async with sm() as s, s.begin():
-        it = await resubmit_item(
+        it, _ = await resubmit_item(
             s, item_id=c, owner_id=uid, photos_raw=None, storage=store,
             max_dim=1200, max_resubmits=2,
         )

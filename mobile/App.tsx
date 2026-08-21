@@ -16,6 +16,7 @@ import { TransBorderConsentHost } from './src/components/consent/TransBorderCons
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { ItemSentHost } from './src/components/moment/ItemSentHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
+import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
 import { AppDialog } from './src/components/ui/AppDialog';
 import { AppToast } from './src/components/ui/AppToast';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
@@ -103,6 +104,9 @@ export default function App() {
                   ПОСЛЕ тоста: если диалог спрашивает «удалить?», а сверху прилетает тост, вопрос
                   должен остаться читаемым. */}
               <AppDialog />
+              {/* Меню у кнопки «•••» (D-107). Ниже диалога: из меню выбирают действие, а
+                  подтверждение этого действия обязано лечь ПОВЕРХ него. */}
+              <AnchoredMenu />
               <StatusBar style="dark" />
             </NavigationContainer>
           </BottomSheetModalProvider>

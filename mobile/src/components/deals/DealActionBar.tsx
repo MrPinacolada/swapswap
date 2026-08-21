@@ -62,18 +62,23 @@ export function DealActionBar({
   const showCancel = canCancel(deal, role);
   // Secondary actions on ONE row (were stacked → ate vertical space, B-20). Low-weight links, never
   // co-equal with the primary button (UX gate).
+  const linkRow = (
+    <View style={styles.linkRow}>
+      {showCancel ? (
+        <>
+          <LinkRow label="Отменить сделку" onPress={onCancel} disabled={busy} destructive />
+          <Text style={styles.linkSep}>·</Text>
+        </>
+      ) : null}
+      <LinkRow label="Есть проблема" onPress={onDispute} disabled={busy} />
+    </View>
+  );
+  // Разделитель нужен, только когда над ссылками что-то есть. Сам по себе он встал бы вплотную
+  // к верхней границе панели — две горизонтальные линии подряд с пустотой между ними.
   const links = (
     <View style={styles.links}>
       <View style={styles.divider} />
-      <View style={styles.linkRow}>
-        {showCancel ? (
-          <>
-            <LinkRow label="Отменить сделку" onPress={onCancel} disabled={busy} destructive />
-            <Text style={styles.linkSep}>·</Text>
-          </>
-        ) : null}
-        <LinkRow label="Есть проблема" onPress={onDispute} disabled={busy} />
-      </View>
+      {linkRow}
     </View>
   );
 
@@ -91,16 +96,13 @@ export function DealActionBar({
     );
   }
   if (status === 'AGREED' && role === 'receiver') {
-    return (
-      <View style={styles.bar}>
-        <Text style={styles.lead}>
-          {who
-            ? `Договорились. Как только ${who} отдаст — подтвердишь, что забрала.`
-            : 'Договорились. Как только вещь отдадут, ты подтвердишь, что забрала.'}
-        </Text>
-        {links}
-      </View>
-    );
+    // Без ведущей строки (owner 2026-08-21). Это единственное состояние, где у человека НЕТ
+    // действия: отдающий ещё не отметил передачу, и получателю остаётся ждать. Строка
+    // «договорились, потом подтвердишь» пересказывала системное сообщение, которое уже висит
+    // в самом чате двумя экранами выше, и занимала полосу над клавиатурой ради нуля новой
+    // информации. Ссылки остаются: отменить сделку и пожаловаться можно ровно отсюда, другого
+    // входа к ним нет.
+    return <View style={styles.bar}>{linkRow}</View>;
   }
   if (status === 'GIVER_CONFIRMED' && role === 'receiver') {
     const lead =

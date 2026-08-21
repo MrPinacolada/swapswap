@@ -391,6 +391,10 @@ async def process_item_moderation(
         # the main reading runs FOCUSED on it and the multi-item axis is closed by code.
         selected = (prev_meta.get("multiple_items") or {}).get("user_selected_item")
         hint: str | None = selected if isinstance(selected, str) else None
+        # D-107: вид прохода проставлен на входе в PENDING (`item_service._stamp_pending`) и
+        # относится ровно к этой эпохе. "text" — фото и категория те же, что у действующего
+        # одобрения; читать снимки заново нечем.
+        text_only_pass = prev_meta.get("pass_kind") == "text"
 
     # B-40: cheap Haiku text screen FIRST — prohibited text (banned goods, contacts-to-bypass,
     # selling-for-money, toxic) → REJECT before the pricier vision call. Fail-open in the helper.
@@ -402,6 +406,13 @@ async def process_item_moderation(
             approved=False, reason=RejectionReason.PROHIBITED, meta={"text": text_result.meta}
         )
         await _apply_verdict(sm, item_id, owner_id, reject, threshold, text_result.meta, 0, epoch)
+        return
+
+    # D-107: правка живой вещи, где снимки и категория не тронуты. Текст только что проверен —
+    # это ЕДИНСТВЕННОЕ, что изменилось, — и вещь возвращается в ленту без единого vision-вызова.
+    # Состояние и цену не пересчитываем: они выведены из этих же снимков и остались на строке.
+    if text_only_pass:
+        await _apply_text_only_approval(sm, item_id, owner_id, text_result.meta, epoch)
         return
 
     # ── the ladder (B-53): Tier 0 main → Tier 1 retries → Tier 2 one focused re-reading ──
@@ -809,6 +820,76 @@ async def process_item_moderation(
             result = tail
 
     await _apply_verdict(sm, item_id, owner_id, result, threshold, text_result.meta, calls, epoch)
+
+
+async def _apply_text_only_approval(
+    sm: async_sessionmaker[AsyncSession],
+    item_id: int,
+    owner_id: int,
+    text_meta: dict[str, Any],
+    epoch: int,
+) -> None:
+    """D-107 «умный пасс»: вещь вернулась в ленту после правки одного текста.
+
+    Сознательно НЕ трогает ничего, что выведено из снимков — `condition`, `price_points`,
+    `defect_flags`, `presentation_quality`. Снимки те же, значит и выводы по ним те же;
+    пересчитывать их здесь было бы не экономией, а вторым источником правды о цене.
+
+    Дисциплина записи — та же, что у `_apply_verdict`: лок на строке, вещь обязана быть в
+    PENDING, эпоха обязана совпасть. Без сверки эпохи одобрение прилетело бы поверх правки,
+    которую владелица успела отправить, пока шёл текстовый скрин.
+    """
+    payload: dict[str, Any] | None = None
+    async with sm() as session, session.begin():
+        item = await session.get(Item, item_id, with_for_update=True)
+        if item is None or item.status != ItemStatus.PENDING:
+            return  # raced / already processed
+        if item.moderation_epoch != epoch:
+            return  # вердикт от прошлого прохода
+        prev = dict(item.moderation_meta or {})
+        meta: dict[str, Any] = {**prev}
+        meta["text"] = text_meta
+        meta["vision_calls"] = 0
+        meta["reason_code"] = None
+        meta.pop("fallback", None)
+        # Подсказки прошлого ОТКАЗА на живой вещи висеть не должны — тот же довод, что в
+        # `_apply_verdict`: иначе карточка покажет «скорее всего это Шорты» у вещи, которая
+        # уже в ленте под своей категорией.
+        for stale_key in ("suggested_group", "suggested_category_key", "mismatch_kind"):
+            meta.pop(stale_key, None)
+        item.status = ItemStatus.ACTIVE
+        item.rejected_reason = None
+        attempts = list(prev.get("attempts") or [])
+        attempts.append(
+            {
+                "n": item.resubmit_count,
+                "status": item.status.value,
+                "reason_code": None,
+                "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "pass": "text_only",
+            }
+        )
+        meta["attempts"] = attempts
+        item.moderation_meta = meta
+        # Пол и вид повреждения — атрибуты ВЕЩИ, выведенные прошлым vision-проходом. Тащим их
+        # из меты, иначе быстрые проходы копились бы в воронке как строки с пустым полом и
+        # доля мужских загрузок поехала бы вниз на ровном месте (D-104/D-105).
+        analytics.emit(
+            session,
+            "item_moderated:active",
+            item_id=item.id,
+            props={
+                "reason_code": None,
+                "target_gender": prev.get("target_gender"),
+                "tear_kind": prev.get("tear_kind"),
+                "fallback": None,
+                "pass_kind": "text",
+            },
+        )
+        payload = _moderated_payload(item)
+
+    if payload is not None:
+        await manager.send_to_user(owner_id, payload)
 
 
 async def _apply_verdict(
