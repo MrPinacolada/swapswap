@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getItem } from '../../api/items';
 import { pointsLabel } from '../../lib/format';
+import { MAPS_ENABLED } from '../../lib/maps';
 import { conditionLabel } from '../../lib/itemText';
 import type { RootStackParamList } from '../../navigation/types';
 import { useProfile } from '../../store/profile';
@@ -22,6 +23,13 @@ import type { Item } from '../../types/item';
 import { SegmentBar } from '../feed/SegmentBar';
 import { Button } from '../ui/Button';
 import { Img, prefetchImages } from '../ui/Img';
+
+// B-55: lazy — PickupZoneMap статически тянет react-native-yamap-plus, чей barrel роняет Expo Go
+// на импорте. Требуем только когда карты включены (dev-client + ключ); в Expo Go — null.
+const PickupZoneMap: typeof import('../favorites/PickupZoneMap').PickupZoneMap | null = MAPS_ENABLED
+  ? // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('../favorites/PickupZoneMap').PickupZoneMap
+  : null;
 
 export interface DealItemHandle {
   open: (deal: Deal) => void;
@@ -156,12 +164,37 @@ export const DealItemSheet = forwardRef<DealItemHandle>(function DealItemSheet(_
               ) : null}
             </View>
 
-            {item?.condition ? (
+            {/* Район рядом с состоянием: в СДЕЛКЕ вопрос «где вещь» — рабочий, по нему
+                договариваются о встрече, а шторка не показывала о месте ничего (owner
+                2026-08-21). `district` приходит с getItem и до сих пор не показывался нигде. */}
+            {item?.condition || item?.district ? (
               <View style={styles.chips}>
-                <View style={styles.chip}>
-                  <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>
-                </View>
+                {item?.condition ? (
+                  <View style={styles.chip}>
+                    <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>
+                  </View>
+                ) : null}
+                {item?.district ? (
+                  <View style={styles.chip}>
+                    <Ionicons name="location-outline" size={13} color={color.muted} />
+                    <Text style={styles.chipText}>{item.district}</Text>
+                  </View>
+                ) : null}
               </View>
+            ) : null}
+
+            {/* B-55/D-43: зона «примерно здесь» — тот же компонент и те же условия, что в шторке
+                избранного. Центр круга сдвинут сервером, точный адрес не отдаётся никогда, в том
+                числе внутри сделки: место встречи участники согласуют в чате. */}
+            {PickupZoneMap &&
+            item?.has_precise_location &&
+            item.approx_lat != null &&
+            item.approx_lon != null ? (
+              <PickupZoneMap
+                approxLat={item.approx_lat}
+                approxLon={item.approx_lon}
+                radiusM={item.approx_radius_m ?? 400}
+              />
             ) : null}
 
             {counterpartyId != null ? (
@@ -209,7 +242,15 @@ const styles = StyleSheet.create({
   },
   priceText: { color: color.onAccent, fontFamily: font.bold, fontSize: 14 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { backgroundColor: color.surfaceSunk, borderRadius: radius.pill, paddingVertical: 6, paddingHorizontal: 12 },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: color.surfaceSunk,
+    borderRadius: radius.pill,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
   chipText: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   // Profile tap-through — a neutral row (contact-utility idiom, like the wardrobe row).
   ownerRow: {
