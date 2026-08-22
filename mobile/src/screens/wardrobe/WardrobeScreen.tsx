@@ -46,6 +46,7 @@ import type { ImportFavoritesHandle } from '../../components/wardrobe/ImportFavo
 import { ImportFavoritesSheet } from '../../components/wardrobe/ImportFavoritesSheet';
 import type { WardrobeItemHandle } from '../../components/wardrobe/WardrobeItemSheet';
 import { WardrobeItemSheet } from '../../components/wardrobe/WardrobeItemSheet';
+import { track } from '../../lib/telemetry';
 import { WardrobeTile } from '../../components/wardrobe/WardrobeTile';
 import { prefetchImages } from '../../components/ui/Img';
 import { Button } from '../../components/ui/Button';
@@ -434,6 +435,10 @@ export function WardrobeScreen() {
         : BUCKET_LABEL[view as WardrobeBucket];
 
   const goView = useCallback((v: 'drawers' | DrawerKey) => {
+    // D-115: вход в ящик — шаг карты поведения между «открыл гардероб» и «что-то сделал с
+    // вещью». Без него из 21% сессий с гардеробом не видно, дошли ли люди дальше комода.
+    // Само название ящика не шлём: это уже профиль вкусов, а не навигация.
+    if (v !== 'drawers') track('client:tap', { target: 'wardrobe_drawer_open' });
     setSceneDir(v === 'drawers' ? 'pop' : 'push');
     viewRef.current = v;
     setView(v);

@@ -138,6 +138,25 @@ export function giverConfirm(id: number): Promise<SeedDeal> {
   return api<SeedDeal>(`/deals/${id}/giver-confirm`, { method: 'POST' })
 }
 
+/**
+ * Отмена живой сделки посевным аккаунтом.
+ *
+ * Без неё флоу обрывался на самом больном месте: человек принял вещь и пропал, а закрыть сделку
+ * из админки нечем — вещь висит в RESERVED, у получателя ЗАМОРОЖЕНЫ баллы, и всё это стоит до
+ * срабатывания воркера-таймаута. Отмена возвращает баллы (RELEASE) и вещь в ленту.
+ */
+export function cancelDeal(id: number): Promise<SeedDeal> {
+  return api<SeedDeal>(`/deals/${id}/cancel`, { method: 'POST' })
+}
+
+/**
+ * «Есть проблема» (T7) от лица посевного: замораживает таймеры и уводит сделку к модератору.
+ * Нужна там, где отмена не годится — человек не пришёл, ведёт себя странно, спорит о состоянии.
+ */
+export function disputeDeal(id: number): Promise<SeedDeal> {
+  return api<SeedDeal>(`/deals/${id}/dispute`, { method: 'POST' })
+}
+
 export function listChat(dealId: number): Promise<SeedChatMessage[]> {
   return api<SeedChatMessage[]>(`/deals/${dealId}/chat`)
 }

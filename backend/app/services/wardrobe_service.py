@@ -28,6 +28,7 @@ from app.models.item import Item
 from app.models.wardrobe_custom_category import WardrobeCustomCategory
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
+from app.services import analytics
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
 
@@ -312,6 +313,7 @@ async def add_own_item(
     max_own_items: int,
     max_dim: int,
     custom_category_id: int | None = None,
+    source: str | None = None,
 ) -> WardrobeItem:
     # Ревью 2026-08-15: без чека мусорный group_key персистился (а >32 символов ронял 500 УЖЕ
     # ПОСЛЕ заливки фото — сирота в S3). Тот же whitelist, что у PATCH /group.
@@ -335,6 +337,16 @@ async def add_own_item(
     )
     session.add(wi)
     await session.flush()
+    # D-115: до этого гардероб не эмитил НИ ОДНОГО события — ни на бэке, ни на клиенте. То есть
+    # нельзя было ответить даже на «сколько вещей реально завели» иначе как прямым SQL по
+    # таблице, и уж точно нельзя было отличить источник. Пишем ФАКТ создания, а не намерение:
+    # клиентский тап живёт в батче телеметрии и теряется при выгрузке, серверная строка — нет.
+    # `source` приходит с клиента и на строку вещи не сохраняется: он про поведение, не про вещь.
+    analytics.emit(
+        session,
+        "wardrobe_item_added",
+        props={"source": source, "group_key": group_key, "kind": "own"},
+    )
     return wi
 
 

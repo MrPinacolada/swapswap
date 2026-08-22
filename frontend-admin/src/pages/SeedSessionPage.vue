@@ -411,6 +411,38 @@ h2 {
   margin: 0;
 }
 
+/* Телефон. Экран посевного — единственный, с которого работают «в поле»: заводят вещи и
+   отвечают людям, стоя у стеллажа. До этого мобильных правил здесь не было ни одного, и 24px
+   боковых отступов вместе с крупной шапкой съедали половину узкого экрана. */
+@media (max-width: 720px) {
+  .bar__inner,
+  .body {
+    padding-inline: 14px;
+  }
+  .body {
+    padding-top: 18px;
+    padding-bottom: 40px;
+    gap: 14px;
+  }
+  /* Вкладки — одна прокручиваемая строка, а не перенос: три раздела в две строки выглядят как
+     список, и перестают читаться как переключатель. */
+  .tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tabs > * {
+    white-space: nowrap;
+  }
+  /* Таймер и «Выйти» уходят под имя, а не жмутся в одну строку с ним. */
+  .bar__inner {
+    gap: 8px;
+  }
+  .who strong {
+    font-size: 16px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .clock {
     transition: none;

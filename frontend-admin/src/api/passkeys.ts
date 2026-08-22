@@ -45,3 +45,16 @@ export function verifyFinish(
     body: JSON.stringify({ credential }),
   })
 }
+
+/**
+ * Выключить ключ, не удаляя. Пока рабочих ключей ноль, вход снова идёт по одному паролю — это и
+ * есть способ зайти на устройстве, где ключа нет.
+ */
+export function disablePasskey(id: number): Promise<PasskeyRow> {
+  return api<PasskeyRow>(`/admin/passkeys/${id}/disable`, { method: 'POST' })
+}
+
+/** Вернуть ключ в строй. */
+export function enablePasskey(id: number): Promise<PasskeyRow> {
+  return api<PasskeyRow>(`/admin/passkeys/${id}/enable`, { method: 'POST' })
+}

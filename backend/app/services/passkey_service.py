@@ -42,20 +42,31 @@ def _challenge_key(purpose: str, user_id: int) -> str:
     return _CHALLENGE_KEY.format(purpose=purpose, user_id=user_id)
 
 
-async def list_keys(session: AsyncSession, user_id: int) -> list[AdminPasskey]:
-    rows = await session.scalars(
-        select(AdminPasskey)
-        .where(AdminPasskey.user_id == user_id)
-        .order_by(AdminPasskey.created_at)
-    )
+async def list_keys(
+    session: AsyncSession, user_id: int, *, only_enabled: bool = False
+) -> list[AdminPasskey]:
+    """`only_enabled` — для ПРОВЕРКИ входа. Список в интерфейсе показывает и выключенные: иначе
+    выключенный ключ пропадал бы с глаз, и включить его обратно было бы нечем."""
+    q = select(AdminPasskey).where(AdminPasskey.user_id == user_id)
+    if only_enabled:
+        q = q.where(AdminPasskey.disabled_at.is_(None))
+    rows = await session.scalars(q.order_by(AdminPasskey.created_at))
     return list(rows)
 
 
 async def count_keys(session: AsyncSession, user_id: int) -> int:
-    """Сколько ключей у админ-учётки. От этого зависит, спит гейт или работает: ноль ключей —
-    гейт спит ВСЕГДА, даже при включённом флаге. Это единственная защита от того, чтобы
-    включённый раньше времени рубильник запер владельца снаружи."""
-    rows = await session.scalars(select(AdminPasskey.id).where(AdminPasskey.user_id == user_id))
+    """Сколько РАБОЧИХ ключей у админ-учётки. От этого зависит, спит гейт или работает: ноль
+    ключей — гейт спит ВСЕГДА, даже при включённом флаге. Это единственная защита от того, чтобы
+    включённый раньше времени рубильник запер владельца снаружи.
+
+    Выключенные не считаются намеренно — в этом весь смысл выключателя: владелец гасит ключ на
+    том устройстве, где он есть, и заходит по паролю на другом. Считать их здесь значило бы
+    оставить гейт включённым и запереть человека ровно тем действием, которым он открывается."""
+    rows = await session.scalars(
+        select(AdminPasskey.id).where(
+            AdminPasskey.user_id == user_id, AdminPasskey.disabled_at.is_(None)
+        )
+    )
     return len(list(rows))
 
 
@@ -145,9 +156,9 @@ async def authentication_options(
     session: AsyncSession, redis: Redis, s: Settings, *, user_id: int
 ) -> str:
     """Опции для `navigator.credentials.get()`."""
-    keys = await list_keys(session, user_id)
+    keys = await list_keys(session, user_id, only_enabled=True)
     if not keys:
-        raise AppError("webauthn_no_keys", "У этой учётки нет ключей.", 400)
+        raise AppError("webauthn_no_keys", "У этой учётки нет рабочих ключей.", 400)
     challenge = await _store_challenge(redis, s, "auth", user_id)
     options = webauthn.generate_authentication_options(
         rp_id=s.webauthn_rp_id,
@@ -167,9 +178,14 @@ async def authenticate_finish(
         raise AppError("webauthn_verify_failed", "Ключ не распознан.", 400)
     credential_id = base64url_to_bytes(raw_id)
 
+    # Выключенный ключ отсекается ЗДЕСЬ, а не только списком allow_credentials в челлендже:
+    # тот список — подсказка браузеру, а не защита. Аутентификатор волен подписать чем угодно,
+    # что у него есть, и без этого условия выключенный ключ продолжал бы пускать внутрь.
     key = await session.scalar(
         select(AdminPasskey).where(
-            AdminPasskey.user_id == user_id, AdminPasskey.credential_id == credential_id
+            AdminPasskey.user_id == user_id,
+            AdminPasskey.credential_id == credential_id,
+            AdminPasskey.disabled_at.is_(None),
         )
     )
     if key is None:
@@ -196,6 +212,27 @@ async def authenticate_finish(
     key.sign_count = verified.new_sign_count
     key.backed_up = verified.credential_backed_up
     key.last_used_at = datetime.now(UTC)
+    return key
+
+
+async def set_key_enabled(
+    session: AsyncSession, *, user_id: int, key_id: int, enabled: bool
+) -> AdminPasskey:
+    """Выключить ключ или включить обратно (owner 2026-08-22).
+
+    Выключение ПОСЛЕДНЕГО рабочего ключа разрешено — в этом и смысл: гейт входа спит, пока
+    рабочих ключей ноль, и владелец заходит по паролю на устройстве, где ключа нет. Удаление
+    последнего по-прежнему запрещено (`delete_key`), и разница не косметическая: удалённый ключ
+    не вернуть, выключенный виден в списке и включается одним тапом. Цену этого шага называет
+    интерфейс, а сам факт пишется в журнал привилегированных действий.
+    """
+    key = await session.scalar(
+        select(AdminPasskey).where(AdminPasskey.id == key_id, AdminPasskey.user_id == user_id)
+    )
+    if key is None:
+        raise AppError("passkey_not_found", "Ключ не найден.", 404)
+    key.disabled_at = None if enabled else datetime.now(UTC)
+    await session.flush()
     return key
 
 

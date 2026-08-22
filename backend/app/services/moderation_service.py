@@ -391,7 +391,7 @@ async def process_item_moderation(
         # the main reading runs FOCUSED on it and the multi-item axis is closed by code.
         selected = (prev_meta.get("multiple_items") or {}).get("user_selected_item")
         hint: str | None = selected if isinstance(selected, str) else None
-        # D-107: вид прохода проставлен на входе в PENDING (`item_service._stamp_pending`) и
+        # D-114: вид прохода проставлен на входе в PENDING (`item_service._stamp_pending`) и
         # относится ровно к этой эпохе. "text" — фото и категория те же, что у действующего
         # одобрения; читать снимки заново нечем.
         text_only_pass = prev_meta.get("pass_kind") == "text"
@@ -408,7 +408,7 @@ async def process_item_moderation(
         await _apply_verdict(sm, item_id, owner_id, reject, threshold, text_result.meta, 0, epoch)
         return
 
-    # D-107: правка живой вещи, где снимки и категория не тронуты. Текст только что проверен —
+    # D-114: правка живой вещи, где снимки и категория не тронуты. Текст только что проверен —
     # это ЕДИНСТВЕННОЕ, что изменилось, — и вещь возвращается в ленту без единого vision-вызова.
     # Состояние и цену не пересчитываем: они выведены из этих же снимков и остались на строке.
     if text_only_pass:
@@ -829,7 +829,7 @@ async def _apply_text_only_approval(
     text_meta: dict[str, Any],
     epoch: int,
 ) -> None:
-    """D-107 «умный пасс»: вещь вернулась в ленту после правки одного текста.
+    """D-114 «умный пасс»: вещь вернулась в ленту после правки одного текста.
 
     Сознательно НЕ трогает ничего, что выведено из снимков — `condition`, `price_points`,
     `defect_flags`, `presentation_quality`. Снимки те же, значит и выводы по ним те же;

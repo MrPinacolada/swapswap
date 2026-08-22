@@ -39,6 +39,60 @@ export async function rotateJpeg(uri: string): Promise<PhotoFile> {
 }
 
 /**
+ * Снять ОДИН кадр камерой (D-115, вариант «А» — системная камера).
+ *
+ * Почему один, а не серия: `launchCameraAsync` открывает системное приложение камеры и
+ * закрывается после кадра — серия из него получается только повторным вызовом по кругу, где
+ * каждая вещь стоит трёх тапов (затвор → «оставить» → «снять ещё»). Настоящая серия — это своя
+ * камера на `expo-camera`, отдельная зависимость и новая нативная сборка; отложено владельцем в
+ * бэклог осознанно, а не забыто.
+ *
+ * Отказ в разрешении возвращается РАЗЛИЧИМО. `once` — человек отказал, но спросить можно снова;
+ * `blocked` — переспрашивать система больше не даст (iOS после первого «нет», Android после
+ * «больше не спрашивать»), и единственный выход — настройки телефона. До сих пор в проекте это
+ * не различали нигде: и аватар, и фото в чат на отказе просто молчат. Для аватара это терпимо,
+ * для основного способа завести вещь — тупик без выхода.
+ */
+export interface CameraShot {
+  photo: PhotoFile | null;
+  /** null — разрешение есть. */
+  denied: 'once' | 'blocked' | null;
+  /** Кадр вышел тяжелее 8 МБ и не отправляется. */
+  tooBig: boolean;
+  canceled: boolean;
+}
+
+export async function shootItemPhoto(): Promise<CameraShot> {
+  const perm = await ImagePicker.requestCameraPermissionsAsync();
+  if (!perm.granted) {
+    return {
+      photo: null,
+      denied: perm.canAskAgain ? 'once' : 'blocked',
+      tooBig: false,
+      canceled: false,
+    };
+  }
+  const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 });
+  if (res.canceled) return { photo: null, denied: null, tooBig: false, canceled: true };
+  const asset = res.assets[0];
+  if (!asset) return { photo: null, denied: null, tooBig: false, canceled: true };
+  if (asset.fileSize != null && asset.fileSize > MAX_PHOTO_BYTES) {
+    return { photo: null, denied: null, tooBig: true, canceled: false };
+  }
+  try {
+    return {
+      photo: await assetToJpegFile(asset),
+      denied: null,
+      tooBig: false,
+      canceled: false,
+    };
+  } catch {
+    // Нечитаемый кадр — не отказ и не отмена: вызывающий скажет «не получилось, попробуй ещё».
+    return { photo: null, denied: null, tooBig: false, canceled: false };
+  }
+}
+
+/**
  * Pick up to `remaining` library photos, each re-encoded to a clean JPEG `file://` (handles iOS
  * HEIC → JPEG, resizes only if very large, guarantees a real file part for the multipart upload).
  * Over-8-МБ assets are skipped (flagged), a single unreadable asset never aborts the batch. Shared

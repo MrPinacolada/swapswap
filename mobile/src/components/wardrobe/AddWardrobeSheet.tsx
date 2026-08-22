@@ -7,20 +7,21 @@ import {
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiClientError } from '../../api/client';
 import type { PhotoFile } from '../../api/items';
 import { detectVision } from '../../api/vision';
+import { track } from '../../lib/telemetry';
 import { addOwnWardrobeItem, getWardrobeCategories } from '../../api/wardrobe';
-import { pickItemPhotos } from '../../lib/pickItemPhotos';
+import { pickItemPhotos, rotateJpeg, shootItemPhoto } from '../../lib/pickItemPhotos';
 import {
   BUCKET_LABEL,
   collapseToBucket,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
-import { notifyDialog } from '../../store/dialog';
+import { confirmDialog, notifyDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { WardrobeCustomCategory, WardrobeItem } from '../../types/wardrobe';
@@ -112,6 +113,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   >(null);
   const [detecting, setDetecting] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  /** D-115: источник ОДИНОЧНОГО кадра. Батч всегда 'batch', его помнить незачем. */
+  const [photoSource, setPhotoSource] = useState<'camera' | 'gallery_single'>('gallery_single');
   // D-94: полки юзера — для пикера и подписи селекта; рефетч на каждое открытие шторки.
   const [customs, setCustoms] = useState<WardrobeCustomCategory[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -162,6 +166,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     ref,
     () => ({
       open: () => {
+        // D-115: знаменатель воронки заведения. Без него «сняли камерой N раз» не с чем
+        // сравнить: непонятно, это N из N открывших шторку или N из тысячи.
+        track('client:tap', { target: 'wardrobe_add_open' });
         reset();
         sheet.current?.present();
         getWardrobeCategories()
@@ -216,11 +223,18 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     }
     if (skippedBig) showToast('Кадры больше 8 МБ пропущены');
     const single = photos.length === 1 ? photos[0] : null;
+    // Источник разводим на три значения, а не два: партия из галереи и одиночный кадр — разные
+    // пути в коде и разное поведение, под одним ярлыком «галерея» число не прочитать.
+    track('client:tap', {
+      target: 'wardrobe_add_photo',
+      source: single ? 'gallery_single' : 'batch',
+    });
     if (single) {
       // Одиночный флоу: селект категории, название, детект на выбранном кадре. «Заменить фото»
       // сбрасывает подсказки ПРОШЛОГО кадра (ревью: детект нового мог fail-to-empty, и старая
       // категория/название прилипали к чужому фото); руками введённое название сохраняем.
       setBatch([]);
+      setPhotoSource('gallery_single');
       setPhoto(single);
       setDetected(null);
       setDetectedCustom(null);
@@ -232,6 +246,76 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       setBatch(photos);
     }
   }, [runDetect, showToast]);
+
+  /** Один кадр камерой (D-115). Дальше — тот же одиночный флоу, что у выбранного из галереи:
+   *  детект, шкаф, название. Отдельной формы у камеры нет намеренно — быстрый ввод не должен
+   *  превращаться в анкету. */
+  const shoot = useCallback(async () => {
+    const { photo: shot, denied, tooBig, canceled } = await shootItemPhoto();
+    if (canceled) return;
+    if (denied === 'blocked') {
+      // Тупик: система больше не спросит. Единственный выход — настройки, и его надо ДАТЬ,
+      // а не сообщить о проблеме и оставить человека с ней наедине.
+      const go = await confirmDialog({
+        title: 'Нет доступа к камере',
+        body: 'Телефон больше не спросит про камеру — доступ включается в настройках. Или добавь фото из галереи.',
+        confirmLabel: 'Открыть настройки',
+        cancelLabel: 'Из галереи',
+        danger: false,
+      });
+      if (go) void Linking.openSettings();
+      else void pick();
+      return;
+    }
+    if (denied === 'once') {
+      // Отказ, который система разрешает переспросить (Android до «больше не спрашивать»).
+      // Переспрашивать тут же, вторым системным окном подряд, — травля: человек только что
+      // сказал «нет». Система спросит СНОВА сама, при следующем тапе по «Снять фото», — и это
+      // и есть «переспрашивать, когда надо». А прямо сейчас человеку нужен не спор о доступе,
+      // а способ всё-таки завести вещь, поэтому предлагаем галерею одним тапом.
+      const toGallery = await confirmDialog({
+        title: 'Нужен доступ к камере',
+        body: 'Без него снять вещь не получится. Можно добавить фото из галереи.',
+        confirmLabel: 'Выбрать из галереи',
+        cancelLabel: 'Не сейчас',
+        danger: false,
+      });
+      if (toGallery) void pick();
+      return;
+    }
+    if (tooBig || !shot) {
+      void notifyDialog({
+        title: tooBig ? 'Кадр слишком большой' : 'Не получилось снять',
+        body: tooBig ? 'Нужен кадр до 8 МБ.' : 'Попробуй ещё раз.',
+      });
+      return;
+    }
+    track('client:tap', { target: 'wardrobe_add_photo', source: 'camera' });
+    setBatch([]);
+    setPhotoSource('camera');
+    setPhoto(shot);
+    setDetected(null);
+    setDetectedCustom(null);
+    setOverride(null);
+    if (!titleTouched.current) setTitle('');
+    runDetect(shot);
+  }, [runDetect, pick]);
+
+  /** Поворот кадра на 90°. В ленте он есть с августа («снятое боком нечем было поправить»), в
+   *  гардеробе его не было — при галерее это не болело, человек видел превью до выбора. С
+   *  камерой кривой кадр становится обычным делом, а переснимать ради поворота — то самое, на
+   *  что владелец уже жаловался. */
+  const rotate = useCallback(async () => {
+    if (!photo || rotating) return;
+    setRotating(true);
+    try {
+      setPhoto(await rotateJpeg(photo.uri));
+    } catch {
+      // Не вышло повернуть — кадр валиден, вещь добавляется, ругаться не на что.
+    } finally {
+      setRotating(false);
+    }
+  }, [photo, rotating]);
 
   /**
    * Батч: шторка закрывается СРАЗУ, вещи приземляются на сетку по одной (PENDING-церемония
@@ -273,6 +357,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           title: hint?.title ?? null,
           // D-94: Haiku мог положить вещь сразу на полку юзера.
           customCategoryId: hint?.custom_category_id ?? null,
+          source: 'batch',
         });
         onBatchProgress(stub.key, created);
         ok += 1;
@@ -318,6 +403,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           groupKey,
           title: title.trim() || null,
           customCategoryId: selCustomId,
+          source: photoSource,
         });
         onAdded(created);
         if (keepOpen) {
@@ -334,7 +420,20 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         setBusy(false);
       }
     },
-    [photo, selCustomId, selBucket, busy, override, detected, title, onAdded, reset, showToast, dismiss],
+    [
+      photo,
+      photoSource,
+      selCustomId,
+      selBucket,
+      busy,
+      override,
+      detected,
+      title,
+      onAdded,
+      reset,
+      showToast,
+      dismiss,
+    ],
   );
 
   const canSubmit = photo != null && (selCustomId != null || selBucket != null) && !busy;
@@ -399,47 +498,86 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
             </View>
           </>
         ) : (
-          <View style={styles.photoRow}>
+          <View style={photo ? styles.photoRow : styles.photoCol}>
             {photo ? (
-              <Image source={{ uri: photo.uri }} style={styles.thumb} />
-            ) : (
-              <Pressable style={styles.drop} onPress={pick} accessibilityRole="button">
-                <View style={styles.plusH} />
-                <View style={styles.plusV} />
-              </Pressable>
-            )}
-            <View style={styles.photoMeta}>
-              {/* Честная подпись (гейты §8): пикер открывает ГАЛЕРЕЮ, камеры в гардеробе нет —
-                  «сфотографируй» обещал не то, что происходит. */}
-              <Text style={styles.photoHint}>
-                {photo ? 'Фон уберём автоматически.' : 'Выбери из галереи — можно сразу несколько.'}
-              </Text>
-              {photo ? (
-                <Pressable onPress={pick} hitSlop={6} accessibilityRole="button">
-                  <Text style={styles.replace}>Заменить фото</Text>
+              <View style={styles.thumbWrap}>
+                <Image source={{ uri: photo.uri }} style={styles.thumb} />
+                {/* Поворот — на самом превью, как в ленте: кадр с камеры часто выходит боком. */}
+                <Pressable
+                  onPress={() => void rotate()}
+                  hitSlop={8}
+                  disabled={rotating || busy}
+                  style={styles.thumbRotate}
+                  accessibilityRole="button"
+                  accessibilityLabel="Повернуть фото на 90 градусов"
+                >
+                  {rotating ? (
+                    <ActivityIndicator size="small" color={color.white} />
+                  ) : (
+                    <Ionicons name="refresh" size={15} color={color.white} />
+                  )}
                 </Pressable>
-              ) : null}
+              </View>
+            ) : null}
+            <View style={styles.photoMeta}>
+              {photo ? (
+                <>
+                  <Text style={styles.photoHint}>Фон уберём автоматически.</Text>
+                  <Pressable onPress={pick} hitSlop={6} accessibilityRole="button">
+                    <Text style={styles.replace}>Заменить фото</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  {/* Один явный путь плюс две тихие двери — а НЕ три равновесных варианта.
+                      Три захода в это упирались: стопка широких кнопок, сетка плиток, список
+                      строк-карточек. Форма менялась, ошибка оставалась одна: три элемента
+                      одинакового веса читаются как нерешённый вопрос, а человек уже ответил на
+                      него тапом по «Добавить вещь». Шторке нечего переспрашивать — ей надо
+                      назвать один очевидный ответ.
+
+                      Главная — галерея: она берёт до десяти кадров одним заходом, а наполнение
+                      шкафа и есть узкое место продукта (медиана 2 вещи на человека). Камера
+                      добавляет по одной и служит другому сценарию — «вещи передо мной, фото
+                      ещё нет», поэтому стоит рядом, а не вместо.
+
+                      Первой редакцией альтернативы были текстовыми ссылками, и владелец
+                      справедливо сказал: «веса совсем нет». Камера у нас не сноска. Контурные
+                      кнопки в половину ширины дают ей настоящий тач-таргет и настоящий вес, но
+                      иерархию не ломают: заливка против контура читается мгновенно и
+                      однозначно. */}
+                  <Button label="Выбрать из галереи" onPress={() => void pick()} />
+                  <View style={styles.altRow}>
+                    <Button
+                      label="Снять фото"
+                      variant="ghost"
+                      onPress={() => void shoot()}
+                      style={styles.altBtn}
+                    />
+                    {onImportPress != null ? (
+                      <Button
+                        label="Из ленты"
+                        variant="ghost"
+                        onPress={() => {
+                          dismiss();
+                          onImportPress();
+                        }}
+                        style={styles.altBtn}
+                      />
+                    ) : null}
+                  </View>
+                </>
+              )}
             </View>
           </View>
         )}
 
-        {photo == null && batch.length === 0 && onImportPress != null ? (
-          <Pressable
-            onPress={() => {
-              dismiss();
-              onImportPress();
-            }}
-            style={styles.importRow}
-            accessibilityRole="button"
-            accessibilityLabel="Добавить из понравившегося"
-          >
-            {/* Источник сменён с «Моя одежда» на лайки (owner 2026-08-01): выложенное на отдачу
-                в гардеробе не место — вещь уходит другому человеку. */}
-            <Text style={styles.importRowText}>Из понравившегося в ленте</Text>
-          </Pressable>
-        ) : null}
 
-        {batch.length > 1 ? null : (
+        {/* Форма показывается ТОЛЬКО когда кадр есть. Пустые «Шкаф», «Название» и две
+            неактивные кнопки под ними висели тут и раньше, но с появлением второго источника
+            экран стал столбиком из шести кнопок подряд. Заполнять форму всё равно нечего:
+            `canSubmit` требует фото. Сначала кадр — потом всё остальное. */}
+        {batch.length > 1 || photo == null ? null : (
           <>
         {detecting ? (
           <View style={styles.detectRow}>
@@ -511,21 +649,29 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: space.gutter, paddingTop: 6, gap: 12 },
   title: { fontFamily: font.display, fontSize: 20, letterSpacing: -0.5, color: color.ink },
   photoRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  photoCol: { gap: 10 },
+  thumbWrap: { width: 96, height: 120 },
   thumb: { width: 96, height: 120, borderRadius: radius.md, backgroundColor: color.surfaceSunk },
-  drop: {
-    width: 96,
-    height: 120,
-    borderRadius: radius.md,
-    borderWidth: 2,
-    borderColor: color.primarySoft,
-    borderStyle: 'dashed',
-    backgroundColor: color.surface,
+  // Кружок поворота в нижнем левом углу превью — та же геометрия, что у кадра в ленте, чтобы
+  // жест не пришлось выучивать заново.
+  thumbRotate: {
+    position: 'absolute',
+    bottom: 4,
+    left: 4,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(31,25,30,0.78)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  plusH: { position: 'absolute', width: 16, height: 2.5, borderRadius: 2, backgroundColor: color.accentDeep },
-  plusV: { position: 'absolute', width: 2.5, height: 16, borderRadius: 2, backgroundColor: color.accentDeep },
-  photoMeta: { flex: 1, gap: 6 },
+  photoMeta: { flex: 1, gap: 8 },
+  // Плитка источника: та же высота, что у превью кадра (120), поэтому смена состояния
+  // «выбери источник» → «кадр выбран» не двигает ничего ниже.
+  // Альтернативы — контурные кнопки в половину ширины под залитой главной. Вес есть, иерархия
+  // цела: заливка против контура читается однозначно, и ряд из двух не спорит с одной широкой.
+  altRow: { flexDirection: 'row', gap: 10 },
+  altBtn: { flex: 1 },
   // §3.1 батч-превью: плитки в поток, пять в ряд при десяти кадрах — этого достаточно, превью
   // здесь подтверждение «выбралось то», а не редактор.
   batchGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -535,14 +681,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     backgroundColor: color.surfaceSunk,
   },
-  importRow: {
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: radius.md,
-    backgroundColor: color.surfaceSunk,
-    alignItems: 'center',
-  },
-  importRowText: { fontFamily: font.semibold, fontSize: 14, color: color.primaryDeep },
   photoHint: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   replace: { fontFamily: font.semibold, fontSize: 14, color: color.primaryDeep },
   detectRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

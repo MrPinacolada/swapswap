@@ -115,6 +115,11 @@ def _look_to_read(
     )
 
 
+# D-115: закрытый набор источников. Свободную строку с клиента в аналитику пускать нельзя —
+# props уходят в общую таблицу, и «что угодно» там означает и мусор, и потенциальную утечку.
+_ADD_SOURCES = frozenset({"camera", "gallery_single", "batch"})
+
+
 @router.post("/items", response_model=WardrobeItemRead, status_code=201)
 async def add_own_item(
     # ActiveUser, не CurrentUser (security review 2026-08-19, M-7): загрузка ставит в очередь
@@ -129,6 +134,10 @@ async def add_own_item(
     group_key: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form()] = None,
     custom_category_id: Annotated[int | None, Form()] = None,
+    # D-115: откуда кадр — camera | gallery_single | batch. Нигде не хранится, уходит только в
+    # аналитику: без него «завели вещь» неотличимо по источнику, а весь смысл работы над
+    # наполнением (§3.1 wardrobe-core) в том, какой источник реально работает.
+    source: Annotated[str | None, Form()] = None,
 ) -> WardrobeItemRead:
     # H-4: до этого ручку не метрировало НИЧТО. Потолки шкафа (50/200) — про размер, а не про
     # темп: DELETE освобождает место мгновенно, так что цикл «загрузил → удалил» гонял ONNX на
@@ -147,6 +156,7 @@ async def add_own_item(
         max_own_items=_settings.wardrobe_max_own_items,
         max_dim=_settings.image_max_dimension,
         custom_category_id=custom_category_id,
+        source=source if source in _ADD_SOURCES else None,
     )
     await session.commit()
     await enqueue_bg(wi.id)

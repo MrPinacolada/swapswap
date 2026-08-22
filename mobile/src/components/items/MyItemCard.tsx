@@ -15,7 +15,7 @@ interface Props {
   busy?: boolean; // B-53: per-card busy while a resubmit/clarify request is in flight
   onResubmit: (item: Item) => void;
   onClarify: (item: Item, label: string) => void;
-  // D-107: «•••» открывает МЕНЮ (правка/удаление), а не удаляет сразу. Родитель владеет и
+  // D-114: «•••» открывает МЕНЮ (правка/удаление), а не удаляет сразу. Родитель владеет и
   // меню, и подтверждением; карточка сообщает, по какой вещи нажали и ГДЕ стоит кнопка —
   // меню всплывает вплотную к ней, а не у нижнего края экрана.
   onMenu: (item: Item, anchor: MenuAnchor) => void;
@@ -31,7 +31,7 @@ interface Props {
 }
 
 /**
- * B-39 (Phase 1): the card is no longer a dead end. A «•••» → menu (edit / delete, D-107)
+ * B-39 (Phase 1): the card is no longer a dead end. A «•••» → menu (edit / delete, D-114)
  * on any non-deal status; a prominent «Исправить и отправить снова» on REJECTED (soft nudge on
  * NEEDS_REVIEW) that re-photographs via the existing resubmit; a «смотреть в «Сделках»» link for
  * items already in a deal (no destructive action here — the deal-cancel flow owns that).

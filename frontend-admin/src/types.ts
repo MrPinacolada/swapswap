@@ -541,6 +541,8 @@ export interface PasskeyRow {
   backed_up: boolean
   created_at: string
   last_used_at: string | null
+  /** null — ключ работает; дата — выключен и во входе не участвует. */
+  disabled_at: string | null
 }
 
 // ── D-88: адресаты служебных уведомлений в Telegram ────────────────────────────────────────

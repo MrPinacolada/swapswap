@@ -38,6 +38,8 @@ class PasskeyOut(BaseModel):
     backed_up: bool
     created_at: datetime
     last_used_at: datetime | None
+    # None — ключ работает; дата — выключен и в проверке входа не участвует.
+    disabled_at: datetime | None
 
 
 class PasskeyRegisterFinishIn(BaseModel):

@@ -1137,6 +1137,13 @@ DRAFT ──publish──▶ PUBLISHED ──(воркер, ends_at прошёл
 
 ### 10.2 Таблицы
 
+> ⚠️ **Чего здесь нет:** таблиц гардероба и образов — `wardrobe_items`, `looks`, `look_items`,
+> `wardrobe_custom_categories`, `wardrobe_drawer_prefs`, `tryon_credits`, `tryon_results`. Слой
+> построен и выкачен под флагом, но в этот раздел не заводился. Контракт ручек — §14.20, модель и
+> продуктовая рамка — [docs/architecture/wardrobe.md](docs/architecture/wardrobe.md). Раздел
+> называется «полная модель данных», поэтому пробел отмечен явно, а не оставлен молча.
+
+
 #### `users` — пользователь (`backend/app/models/user.py`)
 
 Идентификация по телефону (верификация по SMS). Баланс баллов — не поле, а сумма транзакций.
@@ -1584,7 +1591,11 @@ Namespaced-коды, префикс несёт шкалу (`APPAREL_44` vs `SHOE
 
 **Отдать (Give / UploadItemScreen).** Форма публикации (заголовок экрана «Отдать вещь»), контент таба «Отдать» (mobile/src/screens/upload/UploadItemScreen.tsx). Поля: фото (мультивыбор, до 5 шт, до 8 МБ каждое, HEIC→JPEG в хелпере `pickItemPhotos`); название (до 60 символов); состояние (радио NEW/GOOD/FAIR — заявляется пользователем, `conditionOptions`, без дефолта) + заметка (до 80 символов); категория (`CategoryPicker`); размер (D-52, показывается только для категорий с осью размера, «Не важно» — валидный конец); опциональное «Место передачи» на карте (`PickupLocationPicker`, лениво, только при `MAPS_ENABLED`; в Expo Go скрыто). Кнопка «Отдать даром» → `createItem` → `haptics.commit()` → переход на `MyItems`. Обрабатываются `trans_border_consent_required` и `geo_consent_required` (последний — публикует без пина, привязка к городу). Если у пользователя нет города — деривация из пина (`resolveCity`) или `GeoPicker`. Пояснение под формой: категорию, баллы и перепроверку состояния делает нейромодуль по фото.
 
-**Мои вещи (MyItems).** Push-экран с `‹ back`, список `MyItemCard` (`getMyItems`), pull-to-refresh + рефреш по фокусу (статусы меняются out-of-band: вердикт модерации, прогресс сделки) (mobile/src/screens/items/MyItemsScreen.tsx). Действия карточки: переотправка с новыми фото (`resubmitItem` с photos, B-39); уточнение текстом (`resubmitItem` с `clarifyLabel`, B-53); удаление через `ConfirmSheet` (`deleteItem`, бэк каскадно освобождает заявку); переход в «Сделки»; off-ramp D-51 (`respondHandoff`: charity/keep/remove); восстановление при несовпадении категории (D-44) через общий `CategoryPicker` с пред-скроллом к предложенной модератором группе (`suggested_group`/`suggested_category_key`).
+**Мои вещи (MyItems).** Push-экран с `‹ back`, список `MyItemCard` (`getMyItems`), pull-to-refresh + рефреш по фокусу (статусы меняются out-of-band: вердикт модерации, прогресс сделки) (mobile/src/screens/items/MyItemsScreen.tsx). Действия карточки: кебаб «•••» открывает **меню у самой кнопки** (`AnchoredMenu`, D-114) с двумя пунктами — «Редактировать» (кроме PENDING: правку в этом статусе бэк отклоняет) и «Убрать вещь» (подтверждение через `confirmDialog`, бэк каскадно освобождает заявку). До D-114 кебаб удалял одним тапом, хотя иконка обещала выбор. Дальше: переотправка с новыми фото (`resubmitItem` с photos, B-39); уточнение текстом (`resubmitItem` с `clarifyLabel`, B-53); переход в «Сделки»; off-ramp D-51 (`respondHandoff`: charity/keep/remove); восстановление при несовпадении категории (D-44) через общий `CategoryPicker` с пред-скроллом к предложенной модератором группе (`suggested_group`/`suggested_category_key`).
+
+**Гардероб (Wardrobe, D-66 и далее).** Собственный таб нижней панели (D-92), рендерится по флагу `WARDROBE_ENABLED`. Экран — комод: сетка ящиков с дрилл-ином (D-95), режим редактирования, ручной порядок и расцветки (D-99…D-101), честный empty-state (пустой шкаф не показывается вместо ошибки загрузки — «false-empty читается как „гардероб пропал"»). Добавление — одна шторка `AddWardrobeSheet` с ТРЕМЯ источниками и явной иерархией (D-115): залитая «Выбрать из галереи» (мультивыбор пачкой до 10, самый быстрый способ наполнить шкаф — а наполнение и есть узкое место фичи) плюс две контурные в половину ширины, «Снять фото» (системная камера, один кадр за вызов) и «Из ленты» (импорт понравившегося). Форма (превью, шкаф, название) показывается только когда кадр есть. Отказ в разрешении камеры различается на «можно переспросить» и «система больше не спросит» — во втором случае диалог с выходом в `Linking.openSettings()`. Поворот кадра — `rotateJpeg`, как в ленте. Образы — `LooksScreen` + `LookComposerScreen` (рулетки-слоты, не drag-canvas, решение D-66) с примеркой образа. Продуктовая часть и дорожная карта — [docs/architecture/wardrobe-core.md](docs/architecture/wardrobe-core.md).
+
+**Правка вещи (EditItem, D-114).** Тот же `UploadItemScreen`, но ОТДЕЛЬНЫМ роутом стека с параметром `itemId` — не тем же смонтированным инстансом таба «Отдать», иначе открытая правка затирала бы недописанный черновик новой вещи. Форма заполняется вещью (`getItem`); заголовок «Редактировать вещь», CTA «Сохранить». В режиме правки НЕТ: рамки «что можно отдавать», авто-определения по фото (категория уже выбрана), точки передачи (у неё своя ручка, а подставить пин нечем — бэк не отдаёт точные координаты никому, включая владелицу) и церемонии «Спасибо, что отдаёшь». Состояние показывается, но не редактируется (`declared_condition` иммутабелен с B-05, это якорь анти-фарма и через него цена). Набор фото правится позициями: кадры можно убирать и досниматься, уходит `keep_photo_idx` + новые файлы. Выход с несохранённым перехватывает `beforeRemove` → `showDialog` с тремя исходами (сохранить / уйти / остаться): `confirmDialog` тут не годится, у него закрытие жестом неотличимо от «не сохранять», то есть свайп выбрасывал бы правки. Сохранение → `resubmitItem` → тост → назад.
 
 **Сделка + чат (DealChat).** Push-экран с параметром `deal` (mobile/src/screens/deal/DealChatScreen.tsx). Шапка-идентичность контрагента (D-40: аватар, имя, `trustLine`) → `PartnerSheet` → `PublicProfile`; отдельная полоса-контекст вещи; чип статуса. Чат — инвертированный `FlatList` с курсорной подгрузкой (`getChat`), отправка `sendChat`; сообщения мёржатся по id (WS-эхо + POST-ответ). Realtime — прямая подписка на `useChatBridge` (новое сообщение / смена статуса / reminder для этой сделки). Подтверждение передачи ДВУХФАЗНОЕ через `DealActionBar` по (status, role): отдающая жмёт «Я отдала» (`giverConfirm`), получатель — «Я забрала», что открывает `ConditionConfirmSheet` («Вещь как на фото?», D-54) → `receiverConfirm(id, ok)`. Переходы статусов AGREED → GIVER_CONFIRMED → COMPLETED (+ CANCELLED/DISPUTED). Отмена/спор — через `ConfirmSheet`; в закрытой сделке для получателя доступен пост-спор `PostDisputeSheet` (D-59) строго по серверному `post_dispute_available`. Смена статуса дёргает `refreshPoints`.
 
@@ -1610,7 +1621,9 @@ Namespaced-коды, префикс несёт шкалу (`APPAREL_44` vs `SHOE
 
 **Гео и категории.** `GeoPicker` — bottom-sheet ручного выбора города (`getCities` top-30 РФ, `updateDistrict`), императивно через ref (mobile/src/components/feed/GeoPicker.tsx). `CategoryPicker` — полноэкранный `Modal` (не sheet, чтобы обойти класс жест-багов), двухшаговый: type-группы (по замыслу ~10, из `catalog.groups`) крупной типографикой → атомарные категории группы; поиск короткозамыкает на плоский кросс-групповой результат; выбор селектит+закрывает (D-44) (mobile/src/components/category/CategoryPicker.tsx).
 
-**Сделочные шиты/бар.** `AcceptCard` — accept-гейт отдающей (D-18/D-39), императивный: показывает trust-профиль заявителя, «Принять» (`acceptDeal` — ставит HOLD/резерв) / «Отклонить» (`declineDeal`); dismiss = отложить (заявка остаётся строкой в «Сделках»); строка профиля → `PublicProfile` (mobile/src/components/deals/AcceptCard.tsx). `DealActionBar` — липкий бар действий, ведомый (status, role): лиды с именем контрагента, кнопки «Я отдала»/«Я забрала», вторичные «Отменить сделку»/«Есть проблема» ниже разделителя; для GIVER_CONFIRMED у отдающей — инфо про автозачёт баллов через 72ч (mobile/src/components/deals/DealActionBar.tsx). Через DealChat используются также `ChatBubble`, `PartnerSheet`, `ConditionConfirmSheet`, `PostDisputeSheet`, `ConfirmSheet`.
+**Сделочные шиты/бар.** `AcceptCard` — accept-гейт отдающей (D-18/D-39), императивный: показывает trust-профиль заявителя, «Принять» (`acceptDeal` — ставит HOLD/резерв) / «Отклонить» (`declineDeal`); dismiss = отложить (заявка остаётся строкой в «Сделках»); строка профиля → `PublicProfile` (mobile/src/components/deals/AcceptCard.tsx). `DealActionBar` — липкий бар действий, ведомый (status, role): лиды с именем контрагента, кнопки «Я отдала»/«Я забрала», вторичные «Отменить сделку»/«Есть проблема» ниже разделителя; у AGREED-получателя ведущей строки НЕТ вовсе (owner 2026-08-21) — это единственное состояние без действия, и «договорились, потом подтвердишь» пересказывало системное сообщение из самого чата, занимая полосу над клавиатурой; разделитель там тоже снят, иначе остались бы две горизонтальные линии подряд; для GIVER_CONFIRMED у отдающей — инфо про автозачёт баллов через 72ч (mobile/src/components/deals/DealActionBar.tsx). Через DealChat используются также `ChatBubble`, `PartnerSheet`, `ConditionConfirmSheet`, `PostDisputeSheet`, `ConfirmSheet`.
+
+**Окна: три языка, не взаимозаменяемые.** `AppDialog` — единственный ВОПРОС приложения (замена системного `Alert.alert`): шторка gorhom, порядок кнопок задаётся один раз внутри (опасное → утвердительное → выход), любое закрытие мимо кнопок = отмена (mobile/src/components/ui/AppDialog.tsx + store/dialog.ts). `AnchoredMenu` (D-114) — ВЫБОР ДЕЙСТВИЯ у нажатой кнопки: RN `<Modal>`, всплывает вплотную к «•••» по замеру `measureInWindow` в момент тапа (список прокручивается, координаты с монтирования врут), у нижнего края разворачивается вверх; геометрия считается до первого кадра из собственных стилей, замер по `onLayout` дал бы видимый прыжок; порядок пунктов авторский (сортировка вопроса вытолкнула бы деструктив над частым безопасным); поверхность чисто белая с лёгким затемнением фона — `surface` совпадает с цветом карточки под ним, а фирменная тень розовая, то есть цвета страницы (mobile/src/components/ui/AnchoredMenu.tsx + store/menu.ts). `AppToast` — сообщение без вопроса. Деструктив в меню набран токеном `danger`, а не розой: роза означает «беру».
 
 **Событие-баннер.** `EventBanner` — слим-строка в слоте ленты (D-49): показывает `active[0]`, тап → `EventDetail`; сам синхронизирует `/events/active` (`refresh(true)`) и ставит первый показ полноэкранного оверлея при маунте/возврате в foreground (mobile/src/components/events/EventBanner.tsx).
 
@@ -1952,7 +1965,7 @@ Store-URL (`stores.ts`): `VITE_GOOGLE_PLAY_URL`, `VITE_APP_STORE_URL`, `VITE_RUS
 | Метод | Путь | Назначение | Auth |
 |---|---|---|---|
 | POST | `/items` | Публикация вещи (multipart: `photos`, `category_id`, `title`, `declared_condition`, опц. `description`/`condition_note`/`size`/`pin_lat`/`pin_lon`) → статус PENDING + постановка в нейромодерацию; требует trans-border consent (иначе 422); daily upload-quota (201) | CurrentUser |
-| POST | `/items/{item_id}/resubmit` | Повторная отправка отклонённой вещи (фото опциональны; `clarify_label`/`title`/`description`/`category_id`/`size` для recovery-флоу); требует trans-border consent | CurrentUser |
+| POST | `/items/{item_id}/resubmit` | Две роли в одной ручке (D-114): **восстановление** после отказа (REJECTED/NEEDS_REVIEW) и **правка живой вещи** (ACTIVE). Фото опциональны; `title`/`description`/`condition_note`/`category_id`/`size`/`clarify_label`; `keep_photo_idx` — ПОЗИЦИИ уже загруженных кадров, которые остаются (ключи наружу не отдаются, в ответе presigned-URL'ы). Живая сделка → 409 `item_in_deal`; статус вне allow-list → 409 `item_not_editable`. Попытку (`resubmit_count`) тратит только восстановление. Требует trans-border consent | CurrentUser |
 | POST | `/items/{item_id}/request` | «Хочу забрать» (T1a, D-18): создать сделку REQUESTED (без холда — холд при accept отдающей); rate-limit; возвращает `DealRead` | ActiveUser |
 | GET | `/items/feed` | Свайп-лента (cursor-пагинация: `cursor`, `limit` clamp 1..50); фильтры `category_ids`, `groups`, `conditions`, `sizes`, `include_worn`; гео-скоуп по району; ранжирование feed_ranking (при `feed_ranking_enabled`) | CurrentUser |
 | POST | `/items/{item_id}/report` | Пожаловаться на ACTIVE-вещь → авто-ремодерация при пороге уникальных репортеров; своя/не-ACTIVE вещь → 404; daily report-quota (204) | ActiveUser |
@@ -2143,6 +2156,41 @@ Store-URL (`stores.ts`): `VITE_GOOGLE_PLAY_URL`, `VITE_APP_STORE_URL`, `VITE_RUS
 - **Воркер-originated напоминания/офферы:** `deal:reminder` — напоминание о таймере сделки получателю (`backend/app/workers/deal_timeout.py`); `item:handoff_offer` — off-ramp-предложение владельцу застоявшейся вещи (`backend/app/workers/feed_ranking.py`).
 
 Доставка сокетам, удерживаемым другим процессом (worker-originated события), идёт через Valkey-fanout в `backend/app/ws/manager.py`.
+
+### 14.20. Гардероб и образы — `/wardrobe` (`backend/app/api/wardrobe.py`)
+
+> Целый роутер, которого в этом справочнике не было: гардероб построен и выкачен под флагом
+> (`wardrobe_enabled` на бэке, `EXPO_PUBLIC_WARDROBE_ENABLED` на мобиле), а §14 объявлен полным.
+> Продуктовая часть — [docs/architecture/wardrobe.md](docs/architecture/wardrobe.md) (спека фазы 1)
+> и [docs/architecture/wardrobe-core.md](docs/architecture/wardrobe-core.md) (что построено, что
+> заносим, замер на проде). Здесь — только контракт.
+
+| Метод | Путь | Назначение | Auth |
+|---|---|---|---|
+| POST | `/wardrobe/items` | Своя вещь: multipart `photo` + опц. `group_key`/`title`/`custom_category_id`/`source` (D-115: `camera` \| `gallery_single` \| `batch`, нигде не хранится, уходит только в аналитику). Фото — СНИМОК в приватный префикс `wardrobe/`, не ссылка на `Item.photos`; ставит задачу вырезки фона. Капы: 50 своих вещей (422 `wardrobe_full`), дневная квота загрузок (429) | ActiveUser |
+| POST | `/wardrobe/items/from-feed` | Импорт понравившейся вещи из ленты (идемпотентно: повтор возвращает существующую строку). Общий кап 200 вещей | ActiveUser |
+| GET | `/wardrobe/items` | Список. По `?envelope=1` (D-106) — энвелоп с серверными счётчиками по шкафам и бакетам; без флага голый массив, чтобы деплой не ронял экран у не получивших OTA | CurrentUser |
+| PATCH | `/wardrobe/items/{id}/display-mode` | Тумблер «с фоном / без фона» (`AUTO` \| `ORIGINAL`, D-66) | CurrentUser |
+| PATCH | `/wardrobe/items/{id}/group` | Смена бакета (whitelist групп) | CurrentUser |
+| PATCH | `/wardrobe/items/{id}/custom-category` | Перенос вещи на пользовательскую полку (D-94) | CurrentUser |
+| PATCH | `/wardrobe/items/{id}/title` | Правка названия | CurrentUser |
+| DELETE | `/wardrobe/items/{id}` | Удаление вещи из шкафа (204) | CurrentUser |
+| POST | `/wardrobe/items/{id}/retry-bg-removal` | Ручной повтор вырезки фона; кап `bg_removal_max_retries` | CurrentUser |
+| GET · POST · PATCH · DELETE | `/wardrobe/categories[/{id}]` | Пользовательские полки (D-94), кап 8 | CurrentUser |
+| PUT | `/wardrobe/items-order` | Ручной порядок вещей (D-99…D-101) | CurrentUser |
+| GET · PUT | `/wardrobe/drawer-order` · `/wardrobe/drawer-colors` | Порядок и расцветки ящиков комода (D-95, D-99) | CurrentUser |
+| POST · GET | `/wardrobe/looks` | Создать образ / список. Кап 20 образов | CurrentUser |
+| GET · PATCH · DELETE | `/wardrobe/looks/{id}` | Карточка образа, правка, удаление | CurrentUser |
+| PUT | `/wardrobe/looks/{id}/items` | Состав слотов образа (кап 6 аксессуаров на образ) | CurrentUser |
+| DELETE | `/wardrobe/looks/{id}/items/{wardrobe_item_id}` | Убрать вещь из образа | CurrentUser |
+| POST | `/wardrobe/looks/{id}/tryon` | Примерка ОБРАЗА (отдельно от примерки одной вещи из ленты, `/tryon`): платная, `TryOnCredit`, идемпотентный возврат кредита при неудаче | ActiveUser |
+
+**Вырезка фона** — self-host ONNX на CPU в ARQ-воркере (`workers/wardrobe.py`), 0 ₽ и ноль
+трансбордера. Провал не фатален: `bg_status=FAILED`, интерфейс честно показывает оригинал и даёт
+«повторить». С D-115 провал эмитит `wardrobe_bg_failed` — единственный измеримый признак качества
+исходника (домашний кадр на ковре режется хуже галерейного).
+
+---
 
 ## 15. Аутентификация и онбординг
 
@@ -2371,9 +2419,9 @@ ARQ-cron **раз в сутки в 03:00 UTC** (`backend/app/workers/worker.py`:
 
 **Guard (`backend/app/services/analytics.py`):** `emit()` вставляет строку в транзакцию вызывающего (событие коммитится только если бизнес-действие закоммитилось) и **бросает `ValueError`, если в `props` есть ПД-ключ**. Блок-лист двухэшелонный: точные ключи (`phone/name/lat/lon/avatar_url/text/email/district/user_id`) + подстроки (`phone/email/lat/lon/geo/district/url/photo/image/avatar/token/device/address/name`); исключения — `geo_pd`, `platform`.
 
-**Серверные события (реально эмитятся в коде, `services/api/workers`):** `sms_sent`, `sms_verified`, `feed_loaded`, `swipe_right`, `item_uploaded`, `item_resubmitted`, `item_moderated:{active|rejected|needs_review}`, `item_reported_recheck:{outcome}`, `deal_requested`, `deal_accepted`, `giver_confirmed`, `deal_completed`, `deal_declined`, `deal_cancelled`, `deal_disputed`, `deal_condition_ok`, `deal_condition_mismatch`, `tryon_started/succeeded/failed`, `tryon_consent_granted`, `event_seen`, `charity_handoff`, `post_dispute_opened`, `post_dispute_resolved`, `account_reactivated`.
+**Серверные события (реально эмитятся в коде, `services/api/workers`):** `sms_sent`, `sms_verified`, `feed_loaded`, `swipe_right`, `item_uploaded`, `item_resubmitted`, `item_moderated:{active|rejected|needs_review}`, `item_reported_recheck:{outcome}`, `deal_requested`, `deal_accepted`, `giver_confirmed`, `deal_completed`, `deal_declined`, `deal_cancelled`, `deal_disputed`, `deal_condition_ok`, `deal_condition_mismatch`, `tryon_started/succeeded/failed`, `tryon_consent_granted`, `event_seen`, `charity_handoff`, `post_dispute_opened`, `post_dispute_resolved`, `account_reactivated`, `wardrobe_item_added` (D-115: props `source` = camera | gallery_single | batch, `group_key`, `kind`), `wardrobe_bg_failed` (D-115: провал вырезки фона — единственный измеримый признак качества исходника; источник на строке вещи не хранится, поэтому линия читается по тренду, а не поимённо).
 
-**Клиентский канал (`backend/app/api/analytics.py`, D-60):** `POST /analytics/batch` (JWT + Valkey rate-limit **60/час**, батч ≤50). Структурная невалидность → 422 на батч; бизнес-невалидность одного события (тип не в allowlist / незнакомый screen/target / `schema_v` / ПД-ключ) → тихий дроп события + 204 (старый APK не роняет батч). Идемпотентность — `client_event_id` + Valkey `SET NX EX 48h`. `session_id` считает сервер (`session_hash`); `item_id/deal_id` от клиента не принимаются. Allowlist клиентских типов: `client:session_end/screen_view/feed_opened/deck_exhausted/kids_mode_toggled/tap/tryon_viewed/undo`.
+**Клиентский канал (`backend/app/api/analytics.py`, D-60):** `POST /analytics/batch` (JWT + Valkey rate-limit **60/час**, батч ≤50). Структурная невалидность → 422 на батч; бизнес-невалидность одного события (тип не в allowlist / незнакомый screen/target / `schema_v` / ПД-ключ) → тихий дроп события + 204 (старый APK не роняет батч). Идемпотентность — `client_event_id` + Valkey `SET NX EX 48h`. `session_id` считает сервер (`session_hash`); `item_id/deal_id` от клиента не принимаются. Allowlist клиентских типов: `client:session_end/screen_view/feed_opened/deck_exhausted/kids_mode_toggled/tap/tryon_viewed/undo`. Значения `target` у `client:tap` тоже в allowlist (`CLIENT_TAP_TARGETS`): `upload_start`, `filter_open`, `event_banner`, `chat_open`, `tryon_open`, `look_tryon_open`, `profile_open`, `kids_layer_open`, `look_build_from_item`, `wardrobe_add_open`, `wardrobe_add_photo`, `wardrobe_drawer_open`. **Новое значение обязано попасть в этот список на бэке**, иначе событие тихо дропается и результат неотличим от «фичу не трогали» — на этом уже потеряли неделю событий по слою Kids.
 
 **5 воронок ликвидности (D-34):** (1) sms_sent→verified; (2) feed_loaded→swipe_right(favorite); (3) deal_requested→accepted; (4) giver_confirmed→completed; (5) item_uploaded→active/rejected/needs_review. **72ч-когорта ликвидности** считается SQL (`liquidity_cohort_sql` в `services/analytics.py`) поверх прод-таблиц (`users.city` + `Item.activated_at` / `Item.terminal_at` + `status='HANDED_OVER'`), не из потока событий.
 
@@ -2469,7 +2517,9 @@ Sprint 1–8 = MVP (все 🟢 closed, оба обязательных sign-off
 | D-63 | Блокировка + жалоба на пользователя (`user_blocks`/`user_reports`) + владелица на свайп-карточке (Play UGC-compliance) |
 | D-64 | Foreign Edge: GeoDNS + KZ-релей для VPN-юзеров РФ — **LIVE 2026-07-17** |
 | D-65 | Telegram-бот: уведомления (фаза 1) + платежи на лендинге (фаза 2); **кодинг фазы 1 on hold** по owner'у |
-| D-66 | Гардероб: комбинирование образов + self-host bg-removal (`rembg`+`isnet`, 0₽/0 trans-border) — *spec, код on hold* |
+| D-66 | Гардероб: комбинирование образов + self-host bg-removal (`rembg`+`isnet`, 0₽/0 trans-border) — **построен и выкачен под флагом** (`wardrobe_enabled` / `EXPO_PUBLIC_WARDROBE_ENABLED`); пометка «код on hold» устарела |
+| D-114 | Редактирование вещи из «Моих вещей»: `ACTIVE` в allow-list `resubmit`; ре-модерация на каждое сохранение, но её цена зависит от правки (фото и категория не тронуты → только дешёвый текст-скрин, вещь возвращается в ленту за секунды); дешёвый проход возможен ТОЛЬКО из ленты, иначе отказ за фото снимался бы правкой слова; бюджет `resubmit_count` на правку живой вещи не тратится; кебаб «•••» → меню {Редактировать, Убрать вещь}. Заодно закрыта утечка фото-сирот в S3 (замена кадров не удаляла старые ключи НИКОГДА) |
+| D-115 | Камера в гардеробе — системная (один кадр за вызов), вариант «А». Серия на `expo-camera` (один тап на вещь) осознанно в бэклоге: новая зависимость + нативная сборка, по OTA не долетает. Заодно: различимый отказ в разрешении с выходом в настройки (в проекте не было нигде), поворот кадра в гардеробе, первая аналитика на добавление вещи |
 
 ### 16.8 Ключевые числовые пороги системы (`config.py`)
 

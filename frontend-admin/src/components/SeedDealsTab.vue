@@ -3,7 +3,9 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 
 import {
   acceptDeal,
+  cancelDeal,
   declineDeal,
+  disputeDeal,
   giverConfirm,
   listChat,
   listDeals,
@@ -102,6 +104,26 @@ async function send(): Promise<void> {
   }
 }
 
+/**
+ * Обе кнопки ниже необратимы и видны живому человеку на том конце, поэтому спрашиваем.
+ *
+ * Про рейтинг в вопросе сказано не для строгости: отмена отдающей стороной списывает рейтинг
+ * (`giver_cancel_penalty`), если не сработала квота честных отмен, а рейтинг посевного видят
+ * реальные люди на карточке заявки. Молча тратить его нельзя.
+ */
+async function askCancel(d: SeedDeal): Promise<void> {
+  const what = d.item_title ?? `вещь #${d.item_id}`
+  const msg = `Отменить сделку по «${what}»?\n\nБаллы вернутся получателю, вещь — в ленту. Рейтинг аккаунта может просесть: отмена со стороны отдающей штрафуется, если не сработала квота честных отмен.`
+  if (!confirm(msg)) return
+  await act(d.id, cancelDeal, 'Сделка отменена, баллы вернулись')
+}
+
+async function askDispute(d: SeedDeal): Promise<void> {
+  const what = d.item_title ?? `вещь #${d.item_id}`
+  if (!confirm(`Открыть спор по «${what}»? Сделка замрёт и уйдёт к модератору.`)) return
+  await act(d.id, disputeDeal, 'Спор открыт, сделка у модератора')
+}
+
 async function act(
   dealId: number,
   fn: (id: number) => Promise<SeedDeal>,
@@ -184,6 +206,25 @@ async function act(
             >
               Я отдала
             </button>
+            <!-- Отмена и спор — выходы из застрявшей сделки. До этого их не было вовсе, и
+                 пропавший получатель держал вещь и свои баллы до таймаута. -->
+            <button
+              v-if="d.status === 'AGREED'"
+              class="btn small ghost"
+              type="button"
+              :disabled="busy === d.id"
+              @click="askCancel(d)"
+            >
+              Отменить
+            </button>
+            <button
+              class="btn small ghost"
+              type="button"
+              :disabled="busy === d.id"
+              @click="askDispute(d)"
+            >
+              Есть проблема
+            </button>
           </div>
         </div>
 
@@ -253,6 +294,26 @@ h2 {
 .deal__actions {
   display: flex;
   gap: 8px;
+}
+/* Телефон: в строке сделки теперь до четырёх кнопок (чат, «Я отдала», отмена, спор) — без
+   переноса они выдавливали заголовок вещи в нечитаемый огрызок. Кнопки уходят на свою строку и
+   тянутся во всю ширину: попасть пальцем в узкую «Отменить» рядом с «Я отдала» — так и
+   отменяют не то. */
+@media (max-width: 720px) {
+  .req__actions,
+  .deal__actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .req__actions > *,
+  .deal__actions > * {
+    flex: 1 1 auto;
+    min-height: 40px;
+  }
+  .deal__title {
+    min-width: 0;
+    flex-basis: 100%;
+  }
 }
 .deal__head {
   display: flex;

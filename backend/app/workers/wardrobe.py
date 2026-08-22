@@ -20,6 +20,7 @@ from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.models.enums import BgStatus
 from app.models.wardrobe_item import WardrobeItem
+from app.services import analytics
 from app.services.bg_removal import BgRemovalProvider
 from app.services.storage import StorageProvider, storage_key
 
@@ -84,6 +85,12 @@ async def _mark_failed(sm: async_sessionmaker[AsyncSession], wardrobe_item_id: i
         item = await session.get(WardrobeItem, wardrobe_item_id, with_for_update=True)
         if item is not None and item.bg_status == BgStatus.PENDING:
             item.bg_status = BgStatus.FAILED
+            # D-115: провал вырезки — единственный измеримый признак КАЧЕСТВА исходника. Источник
+            # кадра на строке не хранится, так что привязать провал к камере поимённо нельзя —
+            # но линия по дням отвечает на главный вопрос: подскочила ли доля провалов после
+            # выката камеры. Домашний кадр на ковре режется хуже галерейного, и если это станет
+            # массовым, увидим здесь, а не по жалобам.
+            analytics.emit(session, "wardrobe_bg_failed")
 
 
 async def remove_background(ctx: dict[str, Any], wardrobe_item_id: int) -> None:

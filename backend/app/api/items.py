@@ -276,14 +276,14 @@ async def resubmit_item(
     clarify_label: Annotated[str | None, Form()] = None,
     category_id: Annotated[int | None, Form()] = None,
     size: Annotated[ItemSize | None, Form()] = None,  # D-52: re-declare on a category-recovery
-    keep_photo_idx: Annotated[list[int] | None, Form()] = None,  # D-107
+    keep_photo_idx: Annotated[list[int] | None, Form()] = None,  # D-114
 ) -> ItemRead:
     """B-53: photos are optional (the AMBIGUOUS_MULTIPLE clarify flow fixes TEXT, not photos).
     `clarify_label` — the tapped chip or the manual «Другая вещь…» input; sanitized here (same
     trust boundary as model labels) before it can reach a prompt. D-44: `category_id` — the
     CATEGORY_MISMATCH recovery (owner re-picks the right category).
 
-    D-107: этой же ручкой правится ЖИВАЯ вещь из «Моих вещей». `keep_photo_idx` — ПОЗИЦИИ уже
+    D-114: этой же ручкой правится ЖИВАЯ вещь из «Моих вещей». `keep_photo_idx` — ПОЗИЦИИ уже
     загруженных кадров, которые владелица оставляет (ключи наружу не уезжают вовсе — в ответе
     лежат presigned-URL'ы); вместе с `photos` они составляют новый набор."""
     _require_trans_border_consent(user)
@@ -317,7 +317,7 @@ async def resubmit_item(
         keep_photo_idx=keep_photo_idx,
     )
     await session.commit()
-    # D-107: кадры, выпавшие из набора, — ПОСЛЕ коммита и best-effort. До 2026-08-21 они не
+    # D-114: кадры, выпавшие из набора, — ПОСЛЕ коммита и best-effort. До 2026-08-21 они не
     # удалялись никогда: `purge_item_photos` подбирает только то, что лежит в массиве на момент
     # терминала, а подменённого снимка там уже нет. Чужие фото копились в публичном бакете
     # бессрочно. Падение удаления не должно валить сохранение — вещь уже уехала на проверку,

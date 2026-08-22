@@ -26,7 +26,7 @@ export type RootStackParamList = {
   // B-12: «Мои вещи» is a drill-in pushed from Профиль (with a ‹ back); «Загрузить» merged into the
   // «Отдать» tab itself (a normal tab, not a pushed screen), so it isn't a root route.
   MyItems: undefined;
-  // D-107: правка вещи. ТОТ ЖЕ экран, что и загрузка, но отдельным роутом в стеке, а не
+  // D-114: правка вещи. ТОТ ЖЕ экран, что и загрузка, но отдельным роутом в стеке, а не
   // тем же смонтированным инстансом таба «Отдать»: иначе открытая правка молча затирала бы
   // недописанный черновик НОВОЙ вещи, и человек терял бы её без единой ошибки на экране.
   EditItem: { itemId: number };

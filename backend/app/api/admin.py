@@ -551,6 +551,48 @@ async def passkey_register_finish(
     return PasskeyOut.model_validate(key, from_attributes=True)
 
 
+@router.post("/passkeys/{key_id}/disable", response_model=PasskeyOut)
+async def passkey_disable(
+    key_id: int, user: ModeratorUser, session: SessionDep, request: Request
+) -> PasskeyOut:
+    """Выключить ключ, не удаляя (owner 2026-08-22).
+
+    Задача, которую это решает: пасскей — второй фактор, и гейт входа смотрит на НАЛИЧИЕ рабочих
+    ключей. Первый же заведённый ключ запирал вход на всех остальных устройствах — пароль сам по
+    себе сессии не даёт, а пройти челлендж там нечем. Владелец гасит ключ на устройстве, где он
+    есть, заходит по паролю на втором и заводит там свой.
+
+    Выключение последнего рабочего ключа РАЗРЕШЕНО, в отличие от удаления последнего: иначе
+    выключатель не решал бы ту самую задачу, ради которой заведён. Это снимает второй фактор,
+    поэтому пишется в журнал привилегированных действий — обратное включение не пишем, оно
+    защиту возвращает."""
+    key = await passkey_service.set_key_enabled(
+        session, user_id=user.id, key_id=key_id, enabled=False
+    )
+    audit_service.record(
+        session,
+        AdminAuditAction.PASSKEY_DISABLED,
+        moderator_id=user.id,
+        moderator_ip=_client_ip(request),
+        target_type="admin_passkey",
+        target_id=key_id,
+        reason=f"label:{key.label}",
+    )
+    await session.commit()
+    return PasskeyOut.model_validate(key, from_attributes=True)
+
+
+@router.post("/passkeys/{key_id}/enable", response_model=PasskeyOut)
+async def passkey_enable(key_id: int, user: ModeratorUser, session: SessionDep) -> PasskeyOut:
+    """Вернуть ключ в строй. В журнал не пишем: действие ВОЗВРАЩАЕТ второй фактор, а журнал
+    заведён под то, что защиту снимает или тратит деньги."""
+    key = await passkey_service.set_key_enabled(
+        session, user_id=user.id, key_id=key_id, enabled=True
+    )
+    await session.commit()
+    return PasskeyOut.model_validate(key, from_attributes=True)
+
+
 @router.delete("/passkeys/{key_id}", status_code=204, response_class=Response)
 async def passkey_delete(key_id: int, user: ModeratorUser, session: SessionDep) -> Response:
     await passkey_service.delete_key(session, _settings, user_id=user.id, key_id=key_id)

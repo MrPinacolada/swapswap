@@ -2,7 +2,14 @@
 import { startRegistration } from '@simplewebauthn/browser'
 import { computed, onMounted, ref } from 'vue'
 
-import { deletePasskey, listPasskeys, registerBegin, registerFinish } from '../api/passkeys'
+import {
+  deletePasskey,
+  disablePasskey,
+  enablePasskey,
+  listPasskeys,
+  registerBegin,
+  registerFinish,
+} from '../api/passkeys'
 import { fmtDate } from '../lib/format'
 import { toast } from '../stores/toast'
 import type { PasskeyRow } from '../types'
@@ -57,6 +64,38 @@ async function add(): Promise<void> {
   }
 }
 
+/**
+ * Выключить ключ или вернуть в строй.
+ *
+ * Зачем это вообще: пасскей — ВТОРОЙ фактор, и вход требует его от самого факта, что рабочий
+ * ключ существует. Первый же заведённый ключ запирал вход на всех остальных устройствах: пароль
+ * сам по себе сессии не даёт, а пройти челлендж там нечем. Выключил на этом устройстве — зашёл
+ * по паролю на втором и завёл там свой.
+ *
+ * При выключении ПОСЛЕДНЕГО рабочего ключа говорим цену вслух: панель остаётся на одном пароле.
+ */
+async function toggle(r: PasskeyRow): Promise<void> {
+  const off = r.disabled_at == null
+  if (off) {
+    const lastOne = rows.value.filter((x) => x.disabled_at == null).length <= 1
+    const tail = lastOne
+      ? '\n\nЭто последний рабочий ключ: до включения обратно вход в панель будет только по паролю.'
+      : ''
+    if (!confirm(`Выключить ключ «${r.label}»? Войти им будет нельзя, но он останется в списке.${tail}`))
+      return
+  }
+  busy.value = true
+  try {
+    const next = off ? await disablePasskey(r.id) : await enablePasskey(r.id)
+    rows.value = rows.value.map((x) => (x.id === next.id ? next : x))
+    toast.ok(off ? 'Ключ выключен' : 'Ключ снова работает')
+  } catch (e) {
+    toast.err(e)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function remove(r: PasskeyRow): Promise<void> {
   if (!confirm(`Удалить ключ «${r.label}»? Войти им больше будет нельзя.`)) return
   busy.value = true
@@ -106,6 +145,7 @@ async function remove(r: PasskeyRow): Promise<void> {
         <tr>
           <th>Ключ</th>
           <th>Хранение</th>
+          <th>Статус</th>
           <th>Последний вход</th>
           <th />
         </tr>
@@ -121,11 +161,21 @@ async function remove(r: PasskeyRow): Promise<void> {
               {{ r.backed_up ? 'Синхронизируется' : 'Только на устройстве' }}
             </span>
           </td>
+          <td>
+            <span class="badge" :class="r.disabled_at ? 'grey' : 'green'">
+              {{ r.disabled_at ? 'Выключен' : 'Работает' }}
+            </span>
+          </td>
           <td class="muted small">{{ r.last_used_at ? fmtDate(r.last_used_at) : 'ещё не входили' }}</td>
           <td>
-            <button class="btn small ghost" type="button" :disabled="busy" @click="remove(r)">
-              Удалить
-            </button>
+            <div class="row-actions">
+              <button class="btn small ghost" type="button" :disabled="busy" @click="toggle(r)">
+                {{ r.disabled_at ? 'Включить' : 'Выключить' }}
+              </button>
+              <button class="btn small ghost" type="button" :disabled="busy" @click="remove(r)">
+                Удалить
+              </button>
+            </div>
           </td>
         </tr>
       </tbody>
@@ -177,5 +227,20 @@ async function remove(r: PasskeyRow): Promise<void> {
 .add h2 {
   margin: 0 0 14px;
   font-size: 16px;
+}
+.row-actions {
+  display: flex;
+  gap: 8px;
+}
+/* Телефон: две кнопки в строке ключа не должны выдавливать колонки — уходят вниз во всю ширину.
+   Промахнуться мимо «Выключить» в «Удалить» тут особенно дорого: удаление необратимо. */
+@media (max-width: 720px) {
+  .row-actions {
+    flex-wrap: wrap;
+  }
+  .row-actions > * {
+    flex: 1 1 auto;
+    min-height: 40px;
+  }
 }
 </style>

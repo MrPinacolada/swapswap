@@ -365,3 +365,82 @@ def test_prod_rejects_a_broken_billing_product() -> None:
                 billing_products={"broken": {"credits": 0, "price_rub": 0}},
             ),
         )
+
+
+# ---- Выключатель ключа (owner 2026-08-22) ------------------------------------------------
+#
+# Задача: пасскей — ВТОРОЙ фактор, и вход требует его от самого факта, что рабочий ключ есть.
+# Первый заведённый ключ запирал вход на всех остальных устройствах. Выключатель возвращает
+# вход по паролю обратимо; удаление для этого не годится — удалённый ключ не вернуть.
+
+
+async def test_disabled_key_lets_the_password_back_in(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Единственный ключ выключен — гейт снова спит, и владелец заходит со второго устройства.
+    Ради этого выключатель и заведён, поэтому выключение ПОСЛЕДНЕГО ключа разрешено."""
+    mod = await _setup(sm, monkeypatch, "+79994440101")
+    key_id = await _key(sm, mod, b"off1")
+
+    r = await api.post("/admin/login", json={"password": _PASSWORD})
+    assert r.json()["mfa_required"] is True  # пока ключ рабочий — второй фактор обязателен
+
+    r = await api.post(f"/admin/passkeys/{key_id}/disable", headers=_admin(mod, with_passkey=True))
+    assert r.status_code == 200, r.text
+    assert r.json()["disabled_at"] is not None
+
+    r = await api.post("/admin/login", json={"password": _PASSWORD})
+    body = r.json()
+    assert body["mfa_required"] is False and body["access_token"]
+
+
+async def test_enabling_the_key_brings_the_second_factor_back(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Включили обратно — гейт снова работает. Иначе выключатель был бы билетом в один конец."""
+    mod = await _setup(sm, monkeypatch, "+79994440102")
+    key_id = await _key(sm, mod, b"off2")
+    await api.post(f"/admin/passkeys/{key_id}/disable", headers=_admin(mod, with_passkey=True))
+
+    r = await api.post(f"/admin/passkeys/{key_id}/enable", headers=_admin(mod, with_passkey=True))
+    assert r.status_code == 200, r.text
+    assert r.json()["disabled_at"] is None
+
+    r = await api.post("/admin/login", json={"password": _PASSWORD})
+    assert r.json()["mfa_required"] is True
+
+
+async def test_no_challenge_path_while_every_key_is_off(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Когда рабочих ключей нет, второго шага не существует ВООБЩЕ: логин сразу отдаёт сессию,
+    pending-токена не выдаётся, и подсунуть обычную сессию в проверку ключа нельзя.
+
+    Здесь я сначала написал тест неверно — ждал 400/422, приняв сессионный токен за pending.
+    Отказ 401 и есть правильный ответ: это разные токены, и `verify/begin` не должен принимать
+    сессионный. Утверждение исправлено под поведение, а не поведение под утверждение."""
+    mod = await _setup(sm, monkeypatch, "+79994440103")
+    key_id = await _key(sm, mod, b"off3")
+    await api.post(f"/admin/passkeys/{key_id}/disable", headers=_admin(mod, with_passkey=True))
+
+    body = (await api.post("/admin/login", json={"password": _PASSWORD})).json()
+    assert body["pending_token"] is None and body["access_token"]
+
+    r = await api.post("/admin/passkeys/verify/begin", json={"pending_token": body["access_token"]})
+    assert r.status_code == 401
+
+
+async def test_disabled_key_still_listed_so_it_can_come_back(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Выключенный ключ ОСТАЁТСЯ в списке. Пропади он с глаз — включить его было бы нечем, и
+    выключатель превратился бы в удаление с лишним шагом."""
+    mod = await _setup(sm, monkeypatch, "+79994440104")
+    key_id = await _key(sm, mod, b"off4")
+    await api.post(f"/admin/passkeys/{key_id}/disable", headers=_admin(mod, with_passkey=True))
+
+    r = await api.get("/admin/passkeys", headers=_admin(mod, with_passkey=True))
+    assert r.status_code == 200, r.text
+    rows = r.json()
+    assert [k["id"] for k in rows] == [key_id]
+    assert rows[0]["disabled_at"] is not None

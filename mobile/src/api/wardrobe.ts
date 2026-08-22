@@ -57,7 +57,13 @@ function toPage(res: WardrobePage | WardrobeItem[]): WardrobePage {
  * else the coarse bucket key (see lib/wardrobe.collapseToBucket). */
 export function addOwnWardrobeItem(
   photo: PhotoFile,
-  opts: { groupKey?: string | null; title?: string | null; customCategoryId?: number | null },
+  opts: {
+    groupKey?: string | null;
+    title?: string | null;
+    customCategoryId?: number | null;
+    /** D-115: откуда кадр. Уходит только в аналитику, на вещи не хранится. */
+    source?: 'camera' | 'gallery_single' | 'batch';
+  },
 ): Promise<WardrobeItem> {
   const form = new FormData();
   // RN FormData accepts a {uri,name,type} file object; TS only knows Blob (same as items.ts).
@@ -65,6 +71,7 @@ export function addOwnWardrobeItem(
   if (opts.groupKey) form.append('group_key', opts.groupKey);
   if (opts.title) form.append('title', opts.title);
   if (opts.customCategoryId != null) form.append('custom_category_id', String(opts.customCategoryId));
+  if (opts.source) form.append('source', opts.source);
   return apiForm<WardrobeItem>('/wardrobe/items', form);
 }
 

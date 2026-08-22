@@ -84,11 +84,11 @@ export function resubmitItem(
     photos?: PhotoFile[];
     title?: string;
     description?: string;
-    conditionNote?: string; // D-107: заметка о состоянии — такой же правимый текст, как название
+    conditionNote?: string; // D-114: заметка о состоянии — такой же правимый текст, как название
     clarifyLabel?: string;
     categoryId?: number; // D-44: category-mismatch recovery
     size?: string; // D-52: re-declare size on a category-recovery (scale may change)
-    // D-107: ПОЗИЦИИ уже загруженных кадров, которые остаются, в нужном порядке (первый —
+    // D-114: ПОЗИЦИИ уже загруженных кадров, которые остаются, в нужном порядке (первый —
     // обложка). Позиции, а не ключи: ключей у клиента нет вовсе, в `Item.photos` лежат URL'ы.
     // `undefined` — набор не трогаем; `[]` вместе с новыми фото — полная замена.
     keepPhotoIdx?: number[];

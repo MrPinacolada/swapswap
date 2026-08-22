@@ -525,3 +525,7 @@ class AdminAuditAction(enum.StrEnum):
     SEED_TOKEN_ISSUED = "SEED_TOKEN_ISSUED"  # noqa: S105 — выдан доступ к посевному (D-86)
     NOTIFY_TARGET_DELETED = "NOTIFY_TARGET_DELETED"  # удалён адресат ops-алертов
     CHAT_PHOTO_REMOVED = "CHAT_PHOTO_REMOVED"  # снятие фото из чужой переписки
+    # Выключение ключа обратимо, и по букве правила выше сюда бы не попало. Но это единственное
+    # действие в панели, которое СНИМАЕТ ВТОРОЙ ФАКТОР, — ровно тот случай, когда через год
+    # спрашивают «кто и когда». Обратное включение не пишем: оно защиту возвращает, не снимает.
+    PASSKEY_DISABLED = "PASSKEY_DISABLED"

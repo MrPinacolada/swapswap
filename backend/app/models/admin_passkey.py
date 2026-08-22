@@ -36,6 +36,15 @@ class AdminPasskey(IdCreatedMixin, Base):
     backed_up: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     label: Mapped[str] = mapped_column(String(60), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Выключатель ключа (owner 2026-08-22). Не удаление: удалённый ключ нельзя вернуть, а
+    # выключенный виден в списке и включается обратно одним тапом.
+    #
+    # Зачем вообще: пасскей — ВТОРОЙ фактор, и гейт входа смотрит на НАЛИЧИЕ ключей, а не на
+    # рубильник в конфиге. Значит первый же заведённый ключ запирает вход на всех устройствах,
+    # где этого ключа нет: пароль сам по себе сессии больше не даёт, а пройти челлендж нечем.
+    # Владелец с двумя устройствами оказывался снаружи на втором. Выключение ключа на первом
+    # возвращает вход по паролю — осознанно, обратимо и с записью в журнал.
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

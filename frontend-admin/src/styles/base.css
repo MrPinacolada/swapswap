@@ -340,18 +340,63 @@ textarea {
 }
 
 @media (max-width: 720px) {
+  /* Страховка на ВСЕ таблицы разом (их 12, и все на общем классе `.table`). До неё широкая
+     таблица просто рвала вёрстку на телефоне: горизонтальный скролл был заведён лишь на шести
+     страницах из одиннадцати, остальные выпирали за экран вместе со всей страницей.
+     `display: block` — известный приём: он делает саму таблицу прокручиваемым блоком, поэтому
+     обёртку не нужно дописывать в каждый шаблон. Заголовки и ячейки не переносим — колонка
+     шириной в одно слово читается хуже, чем прокрутка. */
+  .table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .table th,
+  .table td {
+    white-space: nowrap;
+  }
+  /* Где страница уже завела свою прокручиваемую обёртку (`.scroll` в SeedAccountsPage и
+     SeedItemsTab) — таблица остаётся таблицей. Иначе получились бы два вложенных скролла: палец
+     цепляет внутренний, а внешний стоит, и человек решает, что страница залипла. */
+  .scroll > .table {
+    display: table;
+    overflow-x: visible;
+  }
   .shell {
     grid-template-columns: 1fr;
   }
+  /* Меню на телефоне — ОДНА прокручиваемая строка, а не перенос. Одиннадцать разделов в
+     перенос занимали половину экрана до первого куска контента: на каждой странице человек
+     сначала листал навигацию, и только потом видел, зачем пришёл. Липкая полоса сверху при
+     этом остаётся под рукой. */
   .sidebar {
-    position: static;
+    position: sticky;
+    top: 0;
+    z-index: 5;
     height: auto;
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
+    gap: 4px;
+    padding: 8px 12px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .nav-link {
+    white-space: nowrap;
+    padding: 8px 10px;
+  }
+  .brand {
+    padding: 4px 10px 4px 0;
+    font-size: 16px;
   }
   .nav-spacer {
     display: none;
+  }
+  .main {
+    padding: 18px 16px;
   }
   .grid-2 {
     grid-template-columns: 1fr;
