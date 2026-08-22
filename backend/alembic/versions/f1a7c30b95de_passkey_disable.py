@@ -20,15 +20,10 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # `AdminAuditAction` — enum-ТИП в самой базе, а не просто питоновский Enum. Первая редакция
-    # этой миграции добавила только колонку, и прод падал на первом же выключении ключа:
-    # `invalid input value for enum admin_audit_action: "PASSKEY_DISABLED"`. Тесты этого поймать
-    # не могли — тестовая схема создаётся из моделей заново, и тип там рождается уже со всеми
-    # значениями; на проде он живёт с прошлой миграции.
-    #
-    # ADD VALUE допустим внутри транзакции на PG12+; значение в этой же миграции не используется,
-    # поэтому отдельный autocommit-блок не нужен (тот же приём, что в a4c91e73b8d2).
-    op.execute("ALTER TYPE admin_audit_action ADD VALUE IF NOT EXISTS 'PASSKEY_DISABLED'")
+    # ⚠️ Значение enum `PASSKEY_DISABLED` заводит СЛЕДУЮЩАЯ миграция (b2d4f6081c37), а не эта.
+    # История: сначала я дописал `ALTER TYPE` сюда — но эта миграция на проде уже применилась, а
+    # применённая повторно не выполняется, и правка осталась мёртвой. Правило простое: применённую
+    # миграцию не редактируют, к ней дописывают следующую.
     op.add_column(
         "admin_passkeys",
         sa.Column("disabled_at", sa.DateTime(timezone=True), nullable=True),
