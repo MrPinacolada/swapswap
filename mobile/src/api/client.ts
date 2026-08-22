@@ -4,6 +4,7 @@
  * replay before the session is given up.
  * Backend Pydantic schemas are the source of truth; the generic <T> is the caller's job.
  */
+import { reportTransport, setConnectivityProbe } from '../store/connectivity';
 import type { ApiError } from '../types/api';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
@@ -79,7 +80,36 @@ async function parseBody(res: Response): Promise<unknown> {
   return text ? JSON.parse(text) : null;
 }
 
-export async function api<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
+/**
+ * Потолок ожидания для JSON-вызовов. Тот же, что у `postNoAuth` — это один класс запросов, и
+ * третьей константы тут заводить незачем (`apiForm` со своими 120s остаётся: там аплоад).
+ *
+ * Почему это вообще появилось (owner-фидбэк с офлайн-теста 2026-08-22, «выбрала Казань —
+ * приложение крутит лоадер и ничего не происходит»): `api()` был единственной из трёх обёрток
+ * без потолка, хотя соседи его имеют и в их комментариях прямо написано, зачем. На «полуживой»
+ * сети — TCP открылся, ответа нет — RN-овский fetch висит до сдачи ОС (Android OkHttp настроен
+ * с нулевыми таймаутами), то есть минутами. Через `api()` ходят почти все ручки приложения, так
+ * что одна недостающая строка давала вечный спиннер на любом экране сразу.
+ */
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+/** Транспортный отказ — «не доехало», в отличие от честного HTTP-ответа с ошибкой. status=0
+ * отличает их на стороне вызывающего: `e.status === 0` значит «связь», а не «сервер сказал нет». */
+function transportError(kind: 'timeout' | 'network_error'): ApiClientError {
+  reportTransport(false);
+  return kind === 'timeout'
+    ? new ApiClientError('timeout', 'Слишком долго — попробуй ещё раз.', 0)
+    : new ApiClientError('network_error', 'Нет связи. Попробуй ещё раз.', 0);
+}
+
+export async function api<T>(
+  path: string,
+  init: RequestInit = {},
+  retried = false,
+  // Свой потолок нужен вызовам, которые ЗАКОННО думают дольше (сервер ходит к внешнему API —
+  // касса, привязка Telegram). Всем остальным дефолта достаточно.
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((init.headers as Record<string, string> | undefined) ?? {}),
@@ -90,8 +120,30 @@ export async function api<T>(path: string, init: RequestInit = {}, retried = fal
   // Dev tunnel: skip ngrok-free's browser-interstitial for our JSON requests (harmless otherwise).
   if (BASE_URL.includes('ngrok')) headers['ngrok-skip-browser-warning'] = '1';
 
-  const res = await fetch(`${BASE_URL}${path}`, { ...init, headers });
-  const data = await parseBody(res);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, { ...init, headers, signal: ctrl.signal });
+  } catch (e) {
+    throw transportError(e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'network_error');
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let data: unknown;
+  try {
+    data = await parseBody(res);
+  } catch {
+    // Тело не разобралось. Почти всегда это не наш сервер, а captive portal кафе/отеля: он
+    // отвечает 200 и HTML-страницей входа. Считать это «связь есть» — ровно та ошибка, из-за
+    // которой плашки не было бы в самом частом сценарии, где она нужна.
+    throw transportError('network_error');
+  }
+  // Ответ получен и разобран — канал жив. ЛЮБОЙ ответ, включая 5xx: «сервер сломан» и «связи
+  // нет» — разные новости, и смешивать их нельзя (иначе плашка про интернет врёт про аварию).
+  reportTransport(true);
+
   if (!res.ok) {
     // B-07: an expired access token → refresh once (single-flight) and replay before giving up.
     // Без требования accessToken: после холодного старта офлайн access пуст, а живой refresh в
@@ -104,7 +156,7 @@ export async function api<T>(path: string, init: RequestInit = {}, retried = fal
       } catch {
         transient = true; // сеть/5xx на /auth/refresh — сессия НЕ мертва, не разлогиниваем
       }
-      if (fresh) return api<T>(path, init, true);
+      if (fresh) return api<T>(path, init, true, timeoutMs);
       if (!transient) onAuthExpired?.(); // дефинитивный отказ рефреша → сессия мертва
     } else if (res.status === 401 && accessToken) {
       onAuthExpired?.(); // повторный 401 после replay → session dead
@@ -157,6 +209,7 @@ export function apiForm<T>(
         data = null;
       }
       const status = xhr.status;
+      reportTransport(true); // ответ дошёл — канал жив, каким бы код ни был
       if (status >= 200 && status < 300) {
         resolve(data as T);
         return;
@@ -179,13 +232,11 @@ export function apiForm<T>(
       if (status === 401 && accessToken) onAuthExpired?.();
       rejectWithError(data, status, xhr.statusText, reject);
     };
-    xhr.onerror = () =>
-      reject(new ApiClientError('network_error', 'Нет связи. Попробуй ещё раз.', 0));
+    xhr.onerror = () => reject(transportError('network_error'));
     // Bug #3 (H2): без лимита XHR (OkHttp) висит бесконечно — «просто грузит». Дефолтные 120s
     // покрывают худший легитимный путь (upload фото + try-on ~60s бюджета бэка + сеть) с запасом.
     xhr.timeout = timeoutMs;
-    xhr.ontimeout = () =>
-      reject(new ApiClientError('timeout', 'Слишком долго — попробуй ещё раз.', 0));
+    xhr.ontimeout = () => reject(transportError('timeout'));
     xhr.send(form);
   });
 }
@@ -208,16 +259,35 @@ export async function postNoAuth<T>(path: string, body: unknown, timeoutMs = 15_
       signal: ctrl.signal,
     });
     const data = await parseBody(res);
+    reportTransport(true);
     if (!res.ok) {
       handleResponseError(data, res.status, res.statusText);
     }
     return data as T;
   } catch (e) {
-    if (e instanceof Error && e.name === 'AbortError') {
-      throw new ApiClientError('timeout', 'Слишком долго — попробуй ещё раз.', 0);
-    }
-    throw e;
+    if (e instanceof ApiClientError) throw e; // уже наша ошибка (в т.ч. из handleResponseError)
+    if (e instanceof Error && e.name === 'AbortError') throw transportError('timeout');
+    // Сырой `TypeError: Network request failed` наружу выпускать нельзя: вызывающие разбирают
+    // ошибку по `.code`/`instanceof ApiClientError`, и необёрнутая транспортная ошибка проходила
+    // мимо всех веток обработки — то есть выглядела как «ничего не случилось».
+    throw transportError('network_error');
   } finally {
     clearTimeout(timer);
   }
 }
+
+// Пробник для плашки «нет связи»: пока она висит, стор сам ходит сюда с растущим интервалом.
+// `/health` не требует токена и ничего не считает — дешевле любого прикладного вызова. Регистрация
+// здесь, а не в сторе, чтобы зависимость шла в одну сторону (client → store) и не замкнулась.
+setConnectivityProbe(async () => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8_000);
+  try {
+    const res = await fetch(`${BASE_URL}/health`, { method: 'GET', signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+});

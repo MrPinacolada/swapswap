@@ -44,6 +44,14 @@ export const radius = { sm: 12, md: 16, lg: 20, xl: 24, btn: 13, pill: 999, bloc
 
 export const space = { xs: 4, sm: 8, md: 16, lg: 24, xl: 40, gutter: 20 } as const;
 
+/**
+ * Семантическая шкала слоёв. DESIGN.md её описывает, а мобильное зеркало до сих пор не имело —
+ * отсюда россыпь сырых zIndex по восьми файлам и три жильца в одной верхней полосе без хозяина.
+ * Верх экрана делят трое, и порядок между ними — решение, а не случайность: статус связи важнее
+ * обучающей подсказки, но транзиентный тост (ответ на ДЕЙСТВИЕ человека) важнее фонового статуса.
+ */
+export const z = { deck: 5, dock: 15, dockTop: 20, hint: 40, connectivity: 45, toast: 50 } as const;
+
 export const dur = { d1: 180, d2: 320, d3: 520 } as const;
 /** ease-out-expo (matches landing --ease-out). Use as Reanimated `Easing.bezier(...easeOut)`. */
 export const easeOut = [0.16, 1, 0.3, 1] as const;
@@ -94,5 +102,5 @@ export const shadow = {
   }),
 } as const;
 
-export const theme = { color, radius, space, dur, easeOut, font, type, shadow } as const;
+export const theme = { color, radius, space, z, dur, easeOut, font, type, shadow } as const;
 export type Theme = typeof theme;

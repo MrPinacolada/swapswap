@@ -86,6 +86,7 @@ export function ProfileScreen() {
   const available = usePoints((s) => s.available);
   const held = usePoints((s) => s.held);
   const committed = usePoints((s) => s.committed);
+  const pointsFailed = usePoints((s) => s.failed);
   const refresh = usePoints((s) => s.refresh);
   // B-04 public profile fields (+ B-03 city). All come from /users/me via the profile store.
   const name = useProfile((s) => s.name);
@@ -355,8 +356,18 @@ export function ProfileScreen() {
           <ZoneLabel icon="eye-off-outline" text="Только ты" />
           <View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>Баллы активности</Text>
-          {/* B-02: skeleton while loading (null), then the real number — never a stray «—». */}
-          {available === null ? (
+          {/* B-02: скелетон, пока грузится (null), потом настоящее число.
+              Но скелетон в RN — бесконечный цикл, он не умеет закончиться сам: когда загрузка
+              упала, он пульсировал вечно и человек читал это как «приложение грузится»
+              (owner-фидбэк 2026-08-22). Отказ теперь говорит словами. */}
+          {available === null && pointsFailed ? (
+            <>
+              <Text style={styles.numUnknown}>—</Text>
+              <Pressable onPress={() => void refresh()} hitSlop={8}>
+                <Text style={styles.numRetry}>Не удалось загрузить. Повторить</Text>
+              </Pressable>
+            </>
+          ) : available === null ? (
             <Skeleton width={96} height={46} style={styles.numSkeleton} />
           ) : (
             <AnimatedNumber value={available} style={styles.num} />
@@ -660,6 +671,16 @@ const styles = StyleSheet.create({
   balanceLabel: { color: 'rgba(255,255,255,0.62)', fontFamily: font.semibold, fontSize: 13, letterSpacing: 0.3 },
   num: { color: color.white, fontFamily: font.display, fontSize: 52, lineHeight: 58, letterSpacing: -1 },
   numSkeleton: { backgroundColor: 'rgba(255,255,255,0.16)', marginTop: 6, marginBottom: 6 },
+  // Отказ на залитом блоке: цифра держит место числа (тот же кегль), подпись под ней — тише,
+  // но кликабельна. Прочерк вместо пульсации — единственная честная форма «я не знаю».
+  numUnknown: { color: 'rgba(255,255,255,0.5)', fontFamily: font.display, fontSize: 52, lineHeight: 58, letterSpacing: -1 },
+  numRetry: {
+    color: 'rgba(255,255,255,0.72)',
+    fontFamily: font.semibold,
+    fontSize: 13,
+    textDecorationLine: 'underline',
+    marginTop: 2,
+  },
   // #16: the frozen reserve — a quieter second number with a lock, top-right of the drenched block.
   pillStack: { position: 'absolute', top: 20, right: 20, gap: 6, alignItems: 'flex-end' },
   heldPill: {

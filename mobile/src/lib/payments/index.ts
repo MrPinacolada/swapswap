@@ -53,9 +53,14 @@ export function nudgeBot(_wallet: 'tryon' | 'look'): Promise<void> {
 /** Создаёт платёж (channel=app) и уводит во ВНЕШНИЙ браузер на hosted-страницу ЮKassa —
  * никакого webview с карточными полями внутри приложения. Ошибки — на вызывающем. */
 export async function startPurchase(productKey: string): Promise<void> {
-  const out = await api<{ payment_id: string; confirmation_url: string }>('/billing/payments', {
-    method: 'POST',
-    body: JSON.stringify({ product_key: productKey, channel: 'app' }),
-  });
+  const out = await api<{ payment_id: string; confirmation_url: string }>(
+    '/billing/payments',
+    { method: 'POST', body: JSON.stringify({ product_key: productKey, channel: 'app' }) },
+    false,
+    // Свой потолок: здесь наш сервер синхронно ходит в ЮKassa, и на плохой сети это законно
+    // дольше дефолтных 15с. С общим потолком касса начала бы «не открываться» там, где раньше
+    // просто дольше думала.
+    30_000,
+  );
   await Linking.openURL(out.confirmation_url);
 }

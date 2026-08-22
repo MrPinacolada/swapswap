@@ -49,10 +49,16 @@ export function MyItemsScreen() {
   // Два сегмента, внутри «В работе» — заголовки-группы (см. lib/myItemGroups).
   const [tab, setTab] = useState<MyItemsTab>('work');
 
+  /** Первая загрузка не удалась — честная ошибка, а не «Пока нет вещей». Показать человеку,
+   * что его вещей нет, когда они просто не доехали, — самая обидная из всех ложных пустот. */
+  const [loadFailed, setLoadFailed] = useState(false);
   const load = useCallback(() => {
     getMyItems()
-      .then(setItems)
-      .catch(() => setItems([]));
+      .then((list) => {
+        setLoadFailed(false);
+        setItems(list);
+      })
+      .catch(() => setItems((prev) => (prev == null ? (setLoadFailed(true), null) : prev)));
   }, []);
   useEffect(load, [load]);
 
@@ -275,7 +281,17 @@ export function MyItemsScreen() {
       background={<KidsBackdrop active={kids} strength={0.4} />}
       titleAccessory={kids ? <KidsWordmark size={16} /> : null}
     >
-      {items === null ? (
+      {items === null && loadFailed ? (
+        <EmptyState
+          title="Не получилось загрузить"
+          body="Проверь связь и попробуй ещё раз."
+          cta="Повторить"
+          onCta={() => {
+            setLoadFailed(false); // сброс тут, а не в load(): load зовётся из эффекта
+            load();
+          }}
+        />
+      ) : items === null ? (
         <View style={styles.list}>
           <MyItemSkeleton />
           <MyItemSkeleton />

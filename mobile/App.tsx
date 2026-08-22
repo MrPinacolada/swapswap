@@ -19,6 +19,7 @@ import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost
 import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
 import { AppDialog } from './src/components/ui/AppDialog';
 import { AppToast } from './src/components/ui/AppToast';
+import { OfflineChip } from './src/components/ui/OfflineChip';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { installTelemetry, trackScreen } from './src/lib/telemetry';
@@ -100,6 +101,10 @@ export default function App() {
               {/* Toast-хост — сосед НАВИГАТОРА, не табов: тосты с рут-стековых экранов
                   (PublicProfile «Жалоба отправлена», DealChat…) раньше рисовались ПОД ними. */}
               <AppToast />
+              {/* Статус связи. Сосед тоста, а не житель `Screen`: экраны без `Screen`
+                  (чат сделки, онбординг, согласие) — ровно те, где на плохой сети человек
+                  застревает дольше всего, и объяснение нужно им в первую очередь. */}
+              <OfflineChip />
               {/* Единственный диалог подтверждения (замена системного Alert.alert). Монтируется
                   ПОСЛЕ тоста: если диалог спрашивает «удалить?», а сверху прилетает тост, вопрос
                   должен остаться читаемым. */}

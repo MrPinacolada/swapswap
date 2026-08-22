@@ -3,31 +3,42 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 const emit = defineEmits<{ done: [] }>()
 
-// Two-second static hold, THEN the animation: swap gag, cut, split.
-const DELAY_MS = 1000 // задержка перед анимацией — статичный wordmark держится 2с
+// Статичная выдержка, ПОТОМ анимация: swap-гэг, разрез, разъезд.
 const SWAP_MS = 900   // swap gag
 const SETTLE_MS = 120 // beat after the gag before the cut
 const CUT_MS = 220    // cut line draws, then the split begins
 const EXIT_MS = 560   // halves part, landing revealed
 
+/**
+ * Сколько держать статичный вордмарк перед гэгом — ЗАВИСИТ от того, сколько человек уже ждал
+ * (owner-фидбэк 2026-08-22: «лендинг грузится очень долго на медленном инете»).
+ *
+ * Сплэш — компонент Vue, он появляется только после бандла. На быстрой сети это ~1с от начала
+ * загрузки, и секунда выдержки читается как бренд-момент. На 3G бандл приезжает секунд через
+ * пять, и те же 2.8 секунды церемонии поверх пятисекундного ожидания — уже не бренд-момент, а
+ * издевательство: человек всё это время смотрел на загрузочный кадр из index.html и вордмарк
+ * давно рассмотрел.
+ *
+ * Поэтому выдержка адаптивная: успели быстро — играем целиком, не успели — сразу к делу.
+ */
+function holdMs(): number {
+  const mountedAt = typeof performance !== 'undefined' ? performance.now() : 0
+  if (mountedAt > 2500) return 0   // ждали долго — гэг сразу, без паузы
+  if (mountedAt > 1200) return 400 // средне — укороченная выдержка
+  return 1000
+}
+
 const phase = ref<'swap' | 'cut' | 'exit'>('swap')
-const ready = ref(false) // wordmark stays hidden until Unbounded is loaded — kills the FOUT jump
+// Вордмарк виден сразу: верное начертание лежит в index.html инлайн-сабсетом ('SWAP Mark',
+// 868 байт на четыре глифа), ждать загрузки шрифта больше нечего. Раньше здесь был гейт с
+// таймером на 1200мс, и ровно он показывал системный шрифт на медленной сети.
+const ready = ref(true)
 const timers: number[] = []
 const html = document.documentElement
 let prevOverflow = ''
+const DELAY_MS = holdMs()
 
 onMounted(() => {
-  // Reveal the wordmark only once the display font is really loaded, so it never paints
-  // in a fallback and then swaps (the jump). The preload in main.ts makes this near-instant.
-  if (document.fonts && typeof document.fonts.load === 'function') {
-    let shown = false
-    const show = () => { if (!shown) { shown = true; ready.value = true } }
-    document.fonts.load('800 1em "Unbounded"', 'SWAP').then(show, show)
-    timers.push(window.setTimeout(show, 1200)) // safety — never hide it forever
-  } else {
-    ready.value = true
-  }
-
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   prevOverflow = html.style.overflow
   html.style.overflow = 'hidden' // lock scroll under the splash
@@ -144,7 +155,10 @@ onBeforeUnmount(() => {
 .splash.is-ready .splash__mark { opacity: 1; }
 .sw {
   display: block;
-  font-family: var(--font-display);
+  /* 'SWAP Mark' — инлайн-сабсет из index.html (4 глифа, 868 байт). Стоит ПЕРВЫМ, чтобы кадр
+     сплэша совпал с загрузочным кадром байт-в-байт по начертанию: иначе в момент mount'а Vue
+     слово перерисовалось бы другим шрифтом, и подмена стала бы видна. */
+  font-family: 'SWAP Mark', var(--font-display);
   font-weight: 800;
   text-transform: uppercase;
   line-height: 0.84;

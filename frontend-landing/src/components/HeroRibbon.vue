@@ -163,7 +163,7 @@ onBeforeUnmount(() => cleanup?.())
   <div ref="root" class="ribbon" aria-hidden="true">
     <div ref="track" class="ribbon__track">
       <article v-for="(it, i) in cards" :key="i" class="rcard">
-        <img class="rcard__img" :src="it.photo" alt="" loading="lazy" decoding="async" @load="onLoad" />
+        <img class="rcard__img" :src="it.photo" alt="" fetchpriority="high" decoding="async" @load="onLoad" />
         <div class="rcard__shade"></div>
         <span class="pill pill--points rcard__pts">{{ pointsLabel(it.points) }}</span>
         <div class="rcard__meta">

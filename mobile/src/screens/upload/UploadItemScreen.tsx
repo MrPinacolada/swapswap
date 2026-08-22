@@ -105,6 +105,9 @@ export function UploadItemScreen() {
   const [size, setSize] = useState<string | null>(null); // D-52: optional, category-conditional
   // B-55: optional precise pickup point + the full-screen map picker's visibility.
   const [pin, setPin] = useState<PickupPoint | null>(null);
+  /** Где открыть карту: своя булавка, иначе центр города. `null` = города нет, и тогда карту
+   * открывать нельзя — вместо неё поднимается выбор города (молчаливый дефолт «Москва» убран). */
+  const mapInitial = pin ?? cityCenter(district);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   // D-114 (правка). `kept` — уже загруженные кадры, которые остаются: {url — чтобы показать,
@@ -740,7 +743,16 @@ export function UploadItemScreen() {
             <Text style={styles.label}>Место передачи</Text>
             <Pressable
               style={styles.geoRow}
-              onPress={() => setPickerOpen(true)}
+              onPress={() => {
+                // Без города карту не открываем. Раньше она молча падала на дефолтную Москву:
+                // человек в Казани видел чужой город, дёргал булавку и делал вывод, что
+                // сломано. Решение принимает экран, который знает контекст, а не карта.
+                if (mapInitial == null) {
+                  geoRef.current?.present();
+                  return;
+                }
+                setPickerOpen(true);
+              }}
               accessibilityRole="button"
             >
               <View style={styles.geoIcon}>
@@ -805,8 +817,12 @@ export function UploadItemScreen() {
       />
       {PickupLocationPicker ? (
         <PickupLocationPicker
-          visible={pickerOpen}
-          initial={pin ?? cityCenter(district)}
+          visible={pickerOpen && mapInitial != null}
+          initial={mapInitial ?? { lat: 0, lon: 0 }}
+          // Живой GPS не должен перебивать уже поставленную булавку: если человек открыл карту,
+          // чтобы поправить свою точку, увозить его на текущее местоположение — значит стереть
+          // ровно то, ради чего он пришёл.
+          pinned={pin != null}
           onCancel={() => setPickerOpen(false)}
           onConfirm={(p) => {
             setPin(p);

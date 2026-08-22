@@ -11,9 +11,6 @@ import '@fontsource/golos-text/400.css'
 import '@fontsource/golos-text/500.css'
 import '@fontsource/golos-text/600.css'
 import '@fontsource/golos-text/700.css'
-// Hard-preload the wordmark face (Unbounded 800, latin = "SWAP") so the splash screen
-// never paints a fallback then jumps. Vite fingerprints this URL at build.
-import unbounded800LatinUrl from '@fontsource/unbounded/files/unbounded-latin-800-normal.woff2?url'
 
 import './styles/tokens.css'
 import './styles/base.css'
@@ -21,12 +18,14 @@ import './styles/base.css'
 // UTM визита — в sessionStorage ДО работы роутера (мост «реклама → регистрация»).
 captureUtm()
 
-const fontPreload = document.createElement('link')
-fontPreload.rel = 'preload'
-fontPreload.as = 'font'
-fontPreload.type = 'font/woff2'
-fontPreload.crossOrigin = 'anonymous' // fonts fetch in CORS-anonymous mode — match it or it double-loads
-fontPreload.href = unbounded800LatinUrl
-document.head.appendChild(fontPreload)
+// Preload вордмарка отсюда УБРАН (2026-08-22). Он создавался в JavaScript, то есть запрос за
+// шрифтом уходил только после того, как скачался и выполнился этот самый бандл — позже, чем
+// тот же шрифт запрашивает CSS. Задачу «сплэш никогда не рисует фолбэком» он не решал вовсе, а
+// на медленной сети создавал видимость решения. Настоящее решение — инлайн-сабсет из четырёх
+// глифов прямо в index.html (см. @font-face 'SWAP Mark' там же).
 
 createApp(App).use(router).mount('#app')
+
+// Отпускаем отложенные счётчики: наш бандл уже скачался и приложение нарисовано, канал свободен.
+// Обработчик и страховочный таймер — в index.html, там же объяснено, почему они отложены.
+window.dispatchEvent(new Event('swap:mounted'))

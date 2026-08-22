@@ -38,7 +38,9 @@ const modalOpen = ref(false)
 // (200 · image/jpeg). Ни с одним изображением страницы не пересекается: колода data/items.ts и
 // сгенерированный кадр примерки заняты, повтор читался бы как переиспользованный сток.
 const photo =
-  'https://images.unsplash.com/photo-1777394615575-ec1da2f97c31?w=1200&h=1200&fit=crop&q=80&auto=format'
+  // 800/q=62 вместо 1200/q=80: секция ниже сгиба, но качается в той же волне и отбирает канал
+  // у героя (см. комментарий про размеры в data/items.ts).
+  'https://images.unsplash.com/photo-1777394615575-ec1da2f97c31?w=800&h=800&fit=crop&q=62&auto=format'
 </script>
 
 <template>

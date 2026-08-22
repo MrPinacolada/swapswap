@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { color, font, radius, shadow, space } from '../../theme';
+import { useConnectivity } from '../../store/connectivity';
+import { color, font, radius, shadow, space, z } from '../../theme';
+import { OFFLINE_CHIP_H } from '../ui/OfflineChip';
 
 /**
  * Обучающий баннер «сердечко ≠ заявка» (gates 2026-08-12). Показывается один раз в жизни —
@@ -50,6 +52,9 @@ export function FavoriteHintBanner({
     };
   }, [visible, anim, hide]);
 
+  // Верхняя полоса общая: пока висит чип «Нет связи», подсказка уезжает под него.
+  const chipShown = useConnectivity((c) => c.offline || c.recovered);
+
   if (!visible) return null;
 
   // От ВЕРХНЕЙ границы экрана + небольшой отступ, поверх шапки — та же полоса, что у AppToast
@@ -60,7 +65,7 @@ export function FavoriteHintBanner({
       style={[
         styles.wrap,
         {
-          top: insets.top + 8,
+          top: insets.top + 8 + (chipShown ? OFFLINE_CHIP_H + space.sm : 0),
           opacity: anim,
           transform: [
             { translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [-12, 0] }) },
@@ -100,7 +105,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: space.gutter,
     right: space.gutter,
-    zIndex: 40, // над шапкой и декой, ниже AppToast (50) — «Нет связи» важнее подсказки
+    zIndex: z.hint, // над шапкой и декой, ниже статуса связи и тоста (см. шкалу `z` в theme)
   },
   card: {
     flexDirection: 'row',

@@ -126,6 +126,8 @@ export function FeedScreen() {
   // filter, or a racing reload) can't append/overwrite the cursor after a newer load started. Every
   // load() bumps it; each fetch captures the value at kick-off and discards its result if it changed.
   const loadSeq = useRef(0);
+  /** Первая загрузка ленты не удалась — показываем ошибку, а не «пусто» (см. `load`). */
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = useCallback(() => {
     const seq = ++loadSeq.current;
@@ -142,10 +144,17 @@ export function FeedScreen() {
         if (seq !== loadSeq.current) return; // a newer load superseded this one
         exhausted.current = first.length === 0;
         cursor.current = first.at(-1)?.id;
+        setLoadFailed(false);
         setItems(first);
       })
       .catch(() => {
-        if (seq === loadSeq.current) setItems([]);
+        // НЕ `setItems([])`. Пустой массив здесь означал «в городе нет вещей» — и экран так и
+        // писал, «В твоём городе пока тихо», при живой ленте и мёртвой сети. Это ложь про
+        // главную метрику продукта: человек делает вывод, что брать нечего, и уходит.
+        // Отказ первой загрузки — честная ошибка с «Повторить»; отказ рефетча поверх уже
+        // показанных вещей глотаем тихо, данные на экране остаются валидными.
+        if (seq !== loadSeq.current) return;
+        setItems((prev) => (prev == null ? (setLoadFailed(true), null) : prev));
       });
   }, [kids, filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
   useEffect(load, [load]); // re-runs on filter/mode change → cursor reset + refetch
@@ -386,7 +395,17 @@ export function FeedScreen() {
         onOpenFavorites={openFavorites}
       />
 
-      {items === null ? (
+      {items === null && loadFailed ? (
+        <EmptyState
+          title="Не получилось загрузить ленту"
+          body="Проверь связь и попробуй ещё раз."
+          cta="Повторить"
+          onCta={() => {
+            setLoadFailed(false); // сброс тут, а не в load(): load зовётся из эффекта
+            load();
+          }}
+        />
+      ) : items === null ? (
         <FeedSkeleton />
       ) : profileLoaded && district === null ? (
         <EmptyState

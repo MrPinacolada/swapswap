@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useConnectivity } from '../../store/connectivity';
 import { useToast } from '../../store/toast';
-import { color, font, radius, shadow, space } from '../../theme';
+import { OFFLINE_CHIP_H } from './OfflineChip';
+import { color, font, radius, shadow, space, z } from '../../theme';
 
 /** Single transient toast, mounted once at the tabs root. 'default' = error/confirmation (tap or
  * auto-dismiss). B-35 'action' variant = a distinct brand-rose nudge with a chevron; tapping runs
@@ -17,6 +19,10 @@ export function AppToast() {
   const variant = useToast((s) => s.variant);
   const onPress = useToast((s) => s.onPress);
   const clear = useToast((s) => s.clear);
+  // Верхняя полоса — общая на троих (статус связи / тост / обучающая подсказка). Пока чип
+  // «Нет связи» стоит, тост уезжает под него: иначе они физически накладываются, и переживает
+  // наложение тот, у кого zIndex больше, — то есть сообщение съедает статус.
+  const chipShown = useConnectivity((c) => c.offline || c.recovered);
   const [anim] = useState(() => new Animated.Value(0));
 
   const isAction = variant === 'action' && onPress != null;
@@ -43,7 +49,7 @@ export function AppToast() {
       style={[
         styles.wrap,
         {
-          top: insets.top + 8,
+          top: insets.top + 8 + (chipShown ? OFFLINE_CHIP_H + space.sm : 0),
           opacity: anim,
           transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [-12, 0] }) }],
         },
@@ -66,7 +72,7 @@ export function AppToast() {
 }
 
 const styles = StyleSheet.create({
-  wrap: { position: 'absolute', left: space.gutter, right: space.gutter, alignItems: 'center', zIndex: 50 },
+  wrap: { position: 'absolute', left: space.gutter, right: space.gutter, alignItems: 'center', zIndex: z.toast },
   toast: {
     backgroundColor: color.ink,
     borderRadius: radius.lg,

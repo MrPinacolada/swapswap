@@ -5,6 +5,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <!-- SVG для современных браузеров, PNG/ICO — фолбэк для тех, кто SVG-иконку не ест -->
+    <!-- Фото герой-ленты живут на четвёртом origin, и запрос к ним уходит только после mount'а
+         Vue (preload-сканер их не видит: #app пуст, <img> в шаблоне). Без этой строки DNS+TCP+TLS
+         к нему — ещё ~3 RTT, начинающиеся в самый поздний момент. -->
+    <link rel="preconnect" href="https://images.unsplash.com" crossorigin />
     <link rel="icon" type="image/svg+xml" href="/swap-logo.svg" />
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
     <link rel="icon" type="image/x-icon" sizes="48x48" href="/favicon.ico" />
@@ -82,26 +86,52 @@
          маршрутам (/pricing, /faq, /privacy…) досылает router.afterEach, иначе вся статистика
          схлопнется в одну страницу.
          Провайдер РФ-резидент (VK/Mail.ru) — трансграничной передачи не добавляет. -->
+    <!-- ЗАГРУЗКА ОБОИХ СЧЁТЧИКОВ ОТЛОЖЕНА (2026-08-22, owner-фидбэк «грузится очень долго»).
+         Замеры по проводу: mc.yandex.ru/metrika/tag.js — 111 КБ, top-fwz1.mail.ru/js/code.js —
+         19 КБ. Вместе это 130 КБ чужого JS против 83 КБ нашего (бандл 68 + CSS 15), и раньше
+         они уходили в сеть ОДНОВРЕМЕННО с бандлом, забирая у него больше половины канала. На 3G
+         это отодвигало первую отрисовку страницы примерно на полторы секунды.
+
+         Что при этом сохраняется: очередь событий. `_tmr.push` и `ym(..., 'init', ...)` работают
+         инлайн, как и раньше, — визит и его время фиксируются немедленно, скрипт лишь досылает
+         накопленное. Что теряется: посетители, закрывшие страницу ДО того, как счётчик успел
+         загрузиться. Поэтому здесь не `load` (на медленной странице он наступает слишком поздно),
+         а «первое из двух»: mount приложения или 3.5 секунды. Верхняя граница потери — визиты
+         короче ~3.5с, и это осознанный размен: страница, ради которой они уходили, теперь
+         открывается быстрее. Вернуть прежнее поведение = позвать boot() сразу. -->
+    <script type="text/javascript">
+      ;(function (w, d) {
+        var started = false
+        var queue = []
+        // Ставит скрипт в очередь на загрузку после первой отрисовки, а не наперегонки с ней.
+        w.__swapDeferScript = function (src, id) {
+          queue.push([src, id])
+        }
+        function boot() {
+          if (started) return
+          started = true
+          for (var i = 0; i < queue.length; i++) {
+            var src = queue[i][0]
+            var id = queue[i][1]
+            if (d.getElementById(id)) continue
+            var t = d.createElement('script')
+            t.type = 'text/javascript'
+            t.async = true
+            t.id = id
+            t.src = src
+            d.head.appendChild(t)
+          }
+        }
+        // Приложение смонтировалось (main.ts диспатчит это событие) — канал свободен.
+        w.addEventListener('swap:mounted', boot)
+        // Страховка: если mount почему-то не случился, счётчики всё равно поедут.
+        w.setTimeout(boot, 3500)
+      })(window, document)
+    </script>
     <script type="text/javascript">
       var _tmr = window._tmr || (window._tmr = [])
       _tmr.push({ id: '3784172', type: 'pageView', start: new Date().getTime() })
-      ;(function (d, w, id) {
-        if (d.getElementById(id)) return
-        var ts = d.createElement('script')
-        ts.type = 'text/javascript'
-        ts.async = true
-        ts.id = id
-        ts.src = 'https://top-fwz1.mail.ru/js/code.js'
-        var f = function () {
-          var s = d.getElementsByTagName('script')[0]
-          s.parentNode.insertBefore(ts, s)
-        }
-        if (w.opera == '[object Opera]') {
-          d.addEventListener('DOMContentLoaded', f, false)
-        } else {
-          f()
-        }
-      })(document, window, 'tmr-code')
+      window.__swapDeferScript('https://top-fwz1.mail.ru/js/code.js', 'tmr-code')
     </script>
     <!-- Яндекс.Метрика (111239095). В head — чтобы hit ушёл до первой отрисовки.
          SPA: этот вызов считает только ПЕРВУЮ загрузку, переходы по маршрутам досылает
@@ -111,22 +141,15 @@
          а на странице есть форма заявки на вывоз с именем и телефоном — это ПД посетителя,
          уезжающие в чужие записи. Карта кликов и остальная статистика не задеты. -->
     <script type="text/javascript">
-      ;(function (m, e, t, r, i, k, a) {
+      ;(function (m, r, i) {
         m[i] =
           m[i] ||
           function () {
             ;(m[i].a = m[i].a || []).push(arguments)
           }
         m[i].l = 1 * new Date()
-        for (var j = 0; j < document.scripts.length; j++) {
-          if (document.scripts[j].src === r) return
-        }
-        ;(k = e.createElement(t)),
-          (a = e.getElementsByTagName(t)[0]),
-          (k.async = 1),
-          (k.src = r),
-          a.parentNode.insertBefore(k, a)
-      })(window, document, 'script', 'https://mc.yandex.ru/metrika/tag.js?id=111239095', 'ym')
+        m.__swapDeferScript(r, 'ym-tag') // сам тег едет после первой отрисовки, очередь копится тут
+      })(window, 'https://mc.yandex.ru/metrika/tag.js?id=111239095', 'ym')
 
       ym(111239095, 'init', {
         ssr: true,
@@ -139,6 +162,53 @@
         trackLinks: true,
       })
     </script>
+    <!-- ═══ Загрузочный вордмарк: рисуется ДО бандла ═══════════════════════════════════════
+         Два owner-фидбэка с офлайн-теста 2026-08-22 сходятся в одну правку.
+
+         «Шрифт лоадера не тот на медленном инете». Сплэш держал вордмарк спрятанным, пока
+         не загрузится Unbounded, со страховочным таймером 1200мс — а на медленной сети шрифт
+         за 1200мс не успевал, и слово рисовалось системным. Хуже: `preload` шрифта создавался
+         в JavaScript, то есть запрос за ним уходил ТОЛЬКО ПОСЛЕ того, как скачался и выполнился
+         весь бандл. Слово «preload» там ничего не значило.
+         Здесь лежит сабсет Unbounded 800 ровно из четырёх глифов — S, W, A, P. 868 байт, внутри
+         документа, ноль сетевых запросов: верный шрифт есть на первом же кадре, на любой сети.
+
+         «Лендинг грузится очень долго». До этой правки первые ~5 секунд на 3G экран был просто
+         пуст: `#app` пустой, а сплэш — компонент Vue, он появляется только после бандла. Теперь
+         вордмарк стоит прямо в разметке и виден, как только доехал HTML (~1.3с вместо ~4.9с).
+         Vue при mount очищает `#app`, поэтому передача сплэшу происходит сама собой; кадры
+         совпадают по шрифту, кеглю и позиции, так что подмена незаметна.
+         Цвета захардкожены намеренно: этот блок обязан работать, когда основной CSS ещё в пути. -->
+    <style>
+      @font-face {
+        font-family: 'SWAP Mark';
+        src: url(data:font/woff2;base64,d09GMgABAAAAAANkAA8AAAAABngAAAMNAAGzdQAAAAAAAAAAAAAAAAAAAAAAAAAAGhYbIBwwBmA/U1RBVCoATBEICoJQgiwBNgIkAxQLDAAEIAWEKAcgG0UFyB6FcZtzykyl8p0qNCkWD88f/s5942/8OElmZQtw0/LAFwUS0Ab5ZAWUxc/n3833PiBKqkbpV+GbSiFi5BBSFxs2lc10M8l/ToCpm/pZ54FMoi2eeBcuwTCgNcAy69LCBRqPaQF1CWx1G12EoWHhScYQOQ/yDggwApAQBIMgYGA0DjkoLK+HHgM0AAIMRIhCq/0GX01WnODuelQ3OA+SX9JLmocG0gPVDDgkGqcQwgx+GPjJthLYIUdTfvmfBcof4QABpCX1BbBAIwg9AsYImKDuLVaVMICEADGkeQAJZDBG28cxksGAHoWSo1qdpgbi1W3njFOORwBAII1+gAoYgAouwQsAymfbJUU/LLp/E+mHzmujnbUaHY6lDx9i1oMHRhPps/Q2mX3LaGpijJomdvP1h+zSx2T2lcbGR4/I7MePWaugwbjlxiPjkgeYdbmg4eGVtEQZp9Z3se2mzi13NEbDFwuuUFd6zVWff/ZblNV/0Y/Kz/j8uXdZTsmEmuqSiZxHb84lIYINCjFEcFbbrvdf4P//KeVAyWChoHzsuGHXspm5xt3sKnV8TYfzYJLiPpIhepjSTwnZeQOiM4vHcEOPrlvFOnTzhLTG3OquScdy1Ylnc6QJyHqVCnB08bfnn8NvejqWFD768v3oonzcXPgVQYD49kW8yLd39Uv/qqfpdwA/WSvmAfy2+9f8O/fvj8bGbAV0UICA7uX6LOC/pxNAIK1mETn57v//OYXnakFA7YIBAVUVrWxav1xBQJ+CRooB8AYESQQ5QVL6ekDSUr0IMprUaIzRhFZQKIAgpti0UcJiYOxDHpnHZAobCysVTxBDIODVs5LwGrj1kvm4iSQiXjWFzE4ynoqXw0dlJVN48UJYqVQeXqmiRbOwySyfXlHGk7kOZ5fJLJwkZjI3lVc0X158aIU/KjCJStEjl8xJVEti4ePUQxErSpIYsdJUylEp7QVVJNSoK7xshcL8NFqYqWTr2vBqEyNKiiiCZFFEkgkShLOQiAQpkqQQdeSCJrENO6HRINROAA==) format('woff2');
+        font-weight: 800;
+        font-style: normal;
+        font-display: block;
+      }
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 900;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: #f4ebef;
+      }
+      #boot b {
+        display: block;
+        font-family: 'SWAP Mark', 'Unbounded', system-ui, sans-serif;
+        font-weight: 800;
+        text-transform: uppercase;
+        line-height: 0.84;
+        letter-spacing: -0.045em;
+        font-size: min(clamp(2.8rem, 1rem + 11vw, 9.5rem), 21vh);
+        color: #272128;
+      }
+      #boot b + b { color: #a8425f; margin-left: 0.16em; }
+    </style>
   </head>
   <body>
     <noscript
@@ -162,7 +232,10 @@
     <script>
       document.documentElement.classList.add('js')
     </script>
-    <div id="app"></div>
+    <!-- Содержимое #app — загрузочный кадр; Vue вычищает его при mount (см. #boot в head). -->
+    <div id="app">
+      <div id="boot" role="status" aria-label="Загрузка SWAPSWAP"><b>SWAP</b><b>SWAP</b></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
