@@ -4,11 +4,11 @@ source of truth; frontend-admin mirrors these."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import DealStatus, UserReportReason, UserReportResolution
+from app.models.enums import DealStatus, ItemStatus, UserReportReason, UserReportResolution
 from app.schemas.deal import ChatMessageRead
 
 
@@ -157,3 +157,88 @@ class OpsNotifyTargetCreate(BaseModel):
 
 class OpsNotifyTargetPatch(BaseModel):
     enabled: bool
+
+
+# ---- Люди (owner 2026-08-23): карточка пользователя, его вещи, бан ----------------------------
+
+
+class AdminUserListItem(BaseModel):
+    """Строка списка людей.
+
+    Телефон отдаётся целиком и намеренно: это единственный идентификатор аккаунта в продукте, и
+    человек, который пишет в поддержку, называет именно его — без номера строка списка не
+    сопоставима ни с чем. Взамен номер НИКУДА не пишется дальше: ни в журнал модератора (там
+    только `target_id`), ни в аналитику, ни в логи.
+    """
+
+    id: int
+    phone: str
+    name: str | None
+    avatar_url: str | None
+    city: str | None
+    district: str | None
+    rating: float
+    created_at: datetime
+    banned_until: datetime | None
+    is_seed: bool
+    is_moderator: bool
+    deleted_at: datetime | None
+    items_live: int
+    items_total: int
+    deals_done: int
+    # Состояние Telegram-бота, НЕ то же самое, что `telegram_consent` (там про уведомления).
+    # 'ACTIVE' — бот пишет · 'BLOCKED' — человек заблокировал бота · 'DISABLED' — отвязал сам ·
+    # null — никогда не подключал.
+    tg: Literal["ACTIVE", "BLOCKED", "DISABLED"] | None
+
+
+class AdminTelegramStats(BaseModel):
+    """Охват бота одной строкой. Три числа врозь, а не «сколько привязок»: заблокированная
+    привязка из базы не исчезает, и суммарный счётчик показывал бы охват, которого нет."""
+
+    users_total: int
+    active: int
+    blocked: int
+    disabled: int
+
+
+class AdminUserItemRow(BaseModel):
+    id: int
+    title: str | None
+    status: ItemStatus
+    price_points: int | None
+    photos: list[str]
+    created_at: datetime
+    activated_at: datetime | None
+
+
+class AdminUserDetail(AdminUserListItem):
+    """Карточка. Точных координат здесь НЕТ сознательно: `lat`/`lon` — самое чувствительное поле
+    профиля, а для разбирательства «кто это и что он делает» хватает города и района. Показывать
+    их «на всякий случай» — ровно тот случай, когда данные собираются без цели."""
+
+    bio: str | None
+    points: int
+    points_held: int
+    points_committed: int
+    deals_live: int
+    deals_disputed: int
+    consent_given_at: datetime | None
+    geo_consent: bool
+    trans_border_consent: bool
+    telegram_consent: bool
+    acq_source: str | None
+    acq_campaign: str | None
+    rating_penalty: float
+    items: list[AdminUserItemRow]
+
+
+class AdminUserBanIn(BaseModel):
+    # Срок не берётся «по умолчанию молча»: пустое поле = штатные fraud_ban_days, но интерфейс
+    # показывает это число, чтобы бан никогда не оказывался длиннее, чем человек думал.
+    days: int | None = Field(None, ge=1, le=365)
+    reason: str | None = Field(None, max_length=200)
+
+
+class AdminUserBanOut(BaseModel):
+    banned_until: datetime | None

@@ -36,6 +36,7 @@ function logout(): void {
       <RouterLink class="nav-link" to="/moderation">Модерация вещей</RouterLink>
       <RouterLink class="nav-link" to="/neuro-audit">Вердикты нейронки</RouterLink>
       <RouterLink class="nav-link" to="/deals">Споры</RouterLink>
+      <RouterLink class="nav-link" to="/users">Люди</RouterLink>
       <RouterLink class="nav-link" to="/user-reports">Жалобы</RouterLink>
       <RouterLink class="nav-link" to="/feedback">Обратная связь</RouterLink>
       <RouterLink class="nav-link" to="/pickup-requests">Заявки на вывоз</RouterLink>

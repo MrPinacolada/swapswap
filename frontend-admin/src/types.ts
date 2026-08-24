@@ -568,3 +568,68 @@ export interface OpsNotifyTarget {
   last_error_at: string | null
   created_at: string
 }
+
+// ── Люди (owner 2026-08-23): карточка пользователя, его вещи, бан ───────────────────────────
+
+export interface AdminUserListItem {
+  id: number
+  /** Телефон — единственный идентификатор аккаунта в продукте: без него строка списка не
+   *  сопоставима с человеком, который пишет в поддержку. Дальше него номер никуда не уходит. */
+  phone: string
+  name: string | null
+  avatar_url: string | null
+  city: string | null
+  district: string | null
+  rating: number
+  created_at: string
+  /** Дата в будущем = ограничен прямо сейчас; в прошлом = бан истёк; null = не банился. */
+  banned_until: string | null
+  is_seed: boolean
+  is_moderator: boolean
+  deleted_at: string | null
+  /** Сколько вещей человек предлагает СЕЙЧАС (ACTIVE / PENDING_ACCEPTANCE / RESERVED). */
+  items_live: number
+  items_total: number
+  deals_done: number
+  /** Состояние Telegram-бота. НЕ то же, что `telegram_consent`: там про уведомления, здесь про
+   *  сам канал. ACTIVE — бот пишет · BLOCKED — человек заблокировал бота · DISABLED — отвязал
+   *  сам · null — никогда не подключал. */
+  tg: 'ACTIVE' | 'BLOCKED' | 'DISABLED' | null
+}
+
+/** Охват бота. Три числа врозь, а не «сколько привязок»: заблокированная привязка из базы не
+ *  исчезает, и суммарный счётчик показывал бы охват, которого нет. */
+export interface AdminTelegramStats {
+  /** Живые люди: посевные и удалённые из знаменателя исключены. */
+  users_total: number
+  active: number
+  blocked: number
+  disabled: number
+}
+
+export interface AdminUserItemRow {
+  id: number
+  title: string | null
+  status: ItemStatus
+  price_points: number | null
+  photos: string[]
+  created_at: string
+  activated_at: string | null
+}
+
+export interface AdminUserDetail extends AdminUserListItem {
+  bio: string | null
+  points: number
+  points_held: number
+  points_committed: number
+  deals_live: number
+  deals_disputed: number
+  consent_given_at: string | null
+  geo_consent: boolean
+  trans_border_consent: boolean
+  telegram_consent: boolean
+  acq_source: string | null
+  acq_campaign: string | null
+  rating_penalty: number
+  items: AdminUserItemRow[]
+}

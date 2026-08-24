@@ -10,6 +10,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -36,12 +37,59 @@ TEST_DATABASE_URL = os.environ.get(
 )
 
 
+# Схема создаётся ОДИН раз за процесс, дальше между тестами чистятся только данные.
+_schema_ready = False
+_truncate_sql: str | None = None
+
+
+def _truncate_statement() -> str:
+    """Одна команда на все таблицы разом: так это одна транзакция и один набор блокировок,
+    а не тридцать пять по очереди. `RESTART IDENTITY` обязателен — тесты рассчитывают, что
+    счётчики id начинаются заново (см. `_clear_rate_limits`: ключи rate-limit'а строятся из
+    id пользователя и иначе сталкиваются между тестами). `CASCADE` снимает вопрос порядка
+    внешних ключей."""
+    global _truncate_sql
+    if _truncate_sql is None:
+        names = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)
+        _truncate_sql = f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE"
+    return _truncate_sql
+
+
 @pytest_asyncio.fixture
 async def sm() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Изоляция теста — очистка ДАННЫХ, а не пересоздание схемы.
+
+    Раньше здесь на каждый тест выполнялись `drop_all` + `create_all`. В схеме 35 таблиц,
+    104 индекса, 28 enum-типов и 45 внешних ключей, то есть около 210 DDL-команд за тест; при
+    937 тестах, которые ходят в базу, — под двести тысяч DDL-команд за прогон. Дело не только в
+    их числе: такой объём DDL раздувает системные каталоги (`pg_depend`, `pg_attribute`,
+    `pg_enum`) прямо ПО ХОДУ прогона, автовакуум за ним не поспевает, и каждая следующая команда
+    просматривает всё больше страниц. Прогон замедлялся сам по себе — 247с, потом 786с, потом
+    2000с, — и профилирование показывало, что в базе не выполняется вообще ничего прикладного,
+    один лишь `CREATE TABLE` / `CREATE INDEX` / `DROP TABLE`.
+
+    TRUNCATE даёт ту же изоляцию (пустые таблицы + сброшенные счётчики id) и не трогает каталоги
+    вовсе, поэтому копить нечего.
+
+    Почему НЕ «тест в транзакции с откатом», как обычно советуют: код сервисов открывает
+    СОБСТВЕННЫЕ сессии и транзакции (advisory-локи в журнале баллов, `session.begin()` внутри
+    `points_service`), и внешняя транзакция их не накрывает — половина проверяемых инвариантов
+    просто перестала бы проверяться.
+
+    Первый тест в процессе всё равно пересоздаёт схему целиком: это и стартовая чистка, и
+    страховка от изменившихся моделей. `SWAP_TEST_FULL_SCHEMA=1` возвращает старое поведение на
+    каждый тест — на случай, если понадобится исключить эту фикстуру из подозреваемых.
+    """
+    global _schema_ready
     engine: AsyncEngine = create_async_engine(TEST_DATABASE_URL)
+    full_rebuild = os.environ.get("SWAP_TEST_FULL_SCHEMA") == "1"
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
+        if _schema_ready and not full_rebuild:
+            await conn.execute(text(_truncate_statement()))
+        else:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+            _schema_ready = True
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()
 
@@ -93,8 +141,15 @@ def _clear_rate_limits() -> None:
     # (the consent happy-path test drives the real /auth/request-code path — clear so a fast
     # local re-run doesn't trip the 60s cooldown / 3-per-day cap).
     for pattern in (
-        "rl:*", "reminder:*", "sms:*", "tryon:*", "look_tryon:*",  # §4.1 in-flight-лок примерки
-        "upload:*", "feed:*", "report:*", "watched:*",
+        "rl:*",
+        "reminder:*",
+        "sms:*",
+        "tryon:*",
+        "look_tryon:*",  # §4.1 in-flight-лок примерки
+        "upload:*",
+        "feed:*",
+        "report:*",
+        "watched:*",
         "admin:*",  # QS-M10: admin-token revocation denylist
         "reactivate:*",  # QS-L3: account-reactivation tickets
         "analytics:*",  # D-60: client_event_id dedup (детерминированные id в тестах)
@@ -107,7 +162,8 @@ def _clear_rate_limits() -> None:
         "chat:*",  # D-80: дедуп client_message_id при отправке фото в чат
         # Security review 2026-08-19 (H-4/MED-3): дневные бакеты загрузок в гардероб и примерок
         # образа. `look_tryon:*` выше НЕ покрывает `look:tryon:*` — разные префиксы.
-        "wardrobe:*", "look:*",
+        "wardrobe:*",
+        "look:*",
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

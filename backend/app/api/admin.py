@@ -58,7 +58,13 @@ from app.schemas.admin import (
     AdminDealParticipant,
     AdminLoginIn,
     AdminReportParticipant,
+    AdminTelegramStats,
     AdminTokenOut,
+    AdminUserBanIn,
+    AdminUserBanOut,
+    AdminUserDetail,
+    AdminUserItemRow,
+    AdminUserListItem,
     AdminUserReportItem,
     OpsNotifyCandidate,
     OpsNotifyTargetCreate,
@@ -91,6 +97,7 @@ from app.schemas.seed import SeedAccountCreate, SeedAccountItem, SeedTokenOut
 from app.services import (
     account_service,
     admin_service,
+    admin_user_service,
     audit_service,
     billing_service,
     deal_service,
@@ -408,9 +415,7 @@ async def moderation_restore(
     модератора становилась бы приговором, который нечем отменить (UX-гейт 2026-08-18).
     Сделки не воскресают — вещь возвращается свободной.
     """
-    owner_id = await deal_service.moderator_restore_item(
-        sm, item_id=item_id, moderator_id=mod.id
-    )
+    owner_id = await deal_service.moderator_restore_item(sm, item_id=item_id, moderator_id=mod.id)
     await manager.send_to_user(
         owner_id,
         {
@@ -813,6 +818,152 @@ async def resolve_user_report(
         moderator_ip=_client_ip(request),
     )
     return Response(status_code=204)
+
+
+# ---- Люди (owner 2026-08-23): карточка, вещи, бан ---------------------------------------------
+
+
+def _user_list_item(r: admin_user_service.UserRow, storage: StorageProvider) -> AdminUserListItem:
+    """Строка списка + подписанная ссылка на аватар. Ключ хранилища наружу не отдаём: ссылка
+    живёт минуты, ключ — вечно."""
+    return AdminUserListItem(
+        id=r.id,
+        phone=r.phone,
+        name=r.name,
+        avatar_url=storage.url(r.avatar_key) if r.avatar_key else None,
+        city=r.city,
+        district=r.district,
+        rating=r.rating,
+        created_at=r.created_at,
+        banned_until=r.banned_until,
+        is_seed=r.is_seed,
+        is_moderator=r.is_moderator,
+        deleted_at=r.deleted_at,
+        items_live=r.items_live,
+        items_total=r.items_total,
+        deals_done=r.deals_done,
+        tg=r.tg,
+    )
+
+
+@router.get("/users", response_model=list[AdminUserListItem])
+async def list_users(
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    page: int = 1,
+    limit: int = 30,
+    q: str | None = Query(None, max_length=80),
+    banned: bool = False,
+    seed: bool = False,
+    tg: bool = False,
+) -> list[AdminUserListItem]:
+    """Список людей, новыми вперёд. Поиск — сразу по номеру, имени и id (см. сервис)."""
+    limit = min(max(limit, 1), 100)
+    rows = await admin_user_service.list_users(
+        sm,
+        limit=limit,
+        offset=max(page - 1, 0) * limit,
+        q=q,
+        banned_only=banned,
+        include_seed=seed,
+        tg_only=tg,
+    )
+    return [_user_list_item(r, storage) for r in rows]
+
+
+@router.get("/users/stats/telegram", response_model=AdminTelegramStats)
+async def users_telegram_stats(_mod: ModeratorUser, sm: SessionmakerDep) -> AdminTelegramStats:
+    """Сколько людей достижимы через бота. Путь с сегментом `stats/` — чтобы он не конкурировал
+    с `/users/{user_id}`: «stats» иначе попадёт в целочисленный параметр и вернёт 422."""
+    st = await admin_user_service.telegram_stats(sm)
+    return AdminTelegramStats(
+        users_total=st.users_total, active=st.active, blocked=st.blocked, disabled=st.disabled
+    )
+
+
+@router.get("/users/{user_id}", response_model=AdminUserDetail)
+async def get_user(
+    user_id: int,
+    _mod: ModeratorUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+) -> AdminUserDetail:
+    """Карточка: профиль, согласия, баллы, счётчики сделок и ВСЕ вещи человека любого статуса."""
+    full = await admin_user_service.get_user(sm, user_id)
+    items = await admin_user_service.list_user_items(sm, user_id)
+    base = _user_list_item(full.row, storage)
+    return AdminUserDetail(
+        **base.model_dump(),
+        bio=full.bio,
+        points=full.points,
+        points_held=full.points_held,
+        points_committed=full.points_committed,
+        deals_live=full.deals_live,
+        deals_disputed=full.deals_disputed,
+        consent_given_at=full.consent_given_at,
+        geo_consent=full.geo_consent,
+        trans_border_consent=full.trans_border_consent,
+        telegram_consent=full.telegram_consent,
+        acq_source=full.acq_source,
+        acq_campaign=full.acq_campaign,
+        rating_penalty=full.rating_penalty,
+        items=[
+            AdminUserItemRow(
+                id=i.id,
+                title=i.title,
+                status=i.status,
+                price_points=i.price_points,
+                photos=[storage.url(k) for k in i.photos],
+                created_at=i.created_at,
+                activated_at=i.activated_at,
+            )
+            for i in items
+        ],
+    )
+
+
+@router.post("/users/{user_id}/ban", response_model=AdminUserBanOut)
+async def ban_user(
+    user_id: int,
+    body: AdminUserBanIn,
+    mod: ModeratorUser,
+    sm: SessionmakerDep,
+    request: Request,
+) -> AdminUserBanOut:
+    """Временный бан (D-22): `banned_until = now + N дней`, по умолчанию штатные fraud_ban_days.
+
+    Границы бана — в докстринге `services/admin_user_service.py`: он отнимает ДЕЙСТВИЯ, а не вход.
+    """
+    until = await admin_user_service.set_ban(
+        sm,
+        user_id=user_id,
+        moderator_id=mod.id,
+        days=body.days if body.days is not None else get_settings().fraud_ban_days,
+        reason=body.reason,
+        moderator_ip=_client_ip(request),
+    )
+    return AdminUserBanOut(banned_until=until)
+
+
+@router.post("/users/{user_id}/unban", response_model=AdminUserBanOut)
+async def unban_user(
+    user_id: int,
+    body: AdminUserBanIn,
+    mod: ModeratorUser,
+    sm: SessionmakerDep,
+    request: Request,
+) -> AdminUserBanOut:
+    """Снять бан досрочно. Пишется в журнал наравне с самим баном — это действие УБИРАЕТ защиту."""
+    await admin_user_service.set_ban(
+        sm,
+        user_id=user_id,
+        moderator_id=mod.id,
+        days=None,
+        reason=body.reason,
+        moderator_ip=_client_ip(request),
+    )
+    return AdminUserBanOut(banned_until=None)
 
 
 # ---- Feedback «Написать нам» (D-72): CRM triage queue ----------------------------------------
