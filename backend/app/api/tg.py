@@ -34,8 +34,8 @@ async def telegram_ticket(
         [
             Window(
                 f"rl:tgticket:ip:{ip}",
-                _settings.auth_reqcode_ip_per_window,
-                _settings.auth_reqcode_ip_window_sec,
+                _settings.auth_tgticket_ip_per_window,
+                _settings.auth_tgticket_ip_window_sec,
             )
         ],
     )

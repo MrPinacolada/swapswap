@@ -488,6 +488,14 @@ class Settings(BaseSettings):
     # one host walking many victims' numbers (SMS-pumping / provider cost once a gateway lands).
     auth_reqcode_ip_per_window: int = 15
     auth_reqcode_ip_window_sec: int = 3600
+    # Свой потолок у TG-тикета, а не общий с /auth/request-code (owner-инцидент 2026-08-24).
+    # У request-code лимит защищает ДЕНЬГИ: каждый запрос — платная SMS или звонок. Тикет не
+    # стоит ничего, и сам по себе бесполезен: код уедет только тому, кто поделится с ботом
+    # СОВПАДАЮЩИМ контактом. Зато потолок в 15/час бил по живым людям вдвойне — он ниже
+    # суточного капа на номер (то есть срабатывал первым) и общий на выходной узел VPN, за
+    # которым сидят десятки человек сразу.
+    auth_tgticket_ip_per_window: int = 60
+    auth_tgticket_ip_window_sec: int = 3600
 
     # ── Feed ranking (docs/architecture/feed-algorithm.md, Layer 1) ─────────────────────────
     # Kill-switch: true → ranked by the precomputed `Item.feed_score` (worker, 5-min cron); false

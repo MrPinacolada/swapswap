@@ -29,7 +29,13 @@ _log = logging.getLogger(__name__)
 
 _TICKET_TTL_SEC = 600  # PM-гейт: TTL тикета = TTL кода (sms_code_ttl_sec)
 _TICKET_COOLDOWN_SEC = 30
-_TICKET_DAILY_CAP = 5
+# Было 5 (owner-инцидент 2026-08-24). Человек с заблокированными входящими звонками и не доходящей
+# SMS упёрся в этот кап за пару минут и полтора часа не мог войти НИКАК — телеграм был его
+# единственным каналом. Кап тут — не защита от перебора (её держит 30-секундная пауза выше) и не
+# защита номера от спама (тикет бесполезен без того, кто поделится совпадающим контактом). Он
+# страховка от бессмысленной нагрузки, и на этой роли двадцать не хуже пяти. Сам вход в эту ручку
+# уже ограничен тем, что нужна живая code-сессия, а её выдача капается отдельно в SmsService.
+_TICKET_DAILY_CAP = 20
 _DAY_SEC = 86400
 
 
@@ -38,9 +44,30 @@ class TgDisabled(AppError):
         super().__init__("tg_disabled", "Вход через Telegram сейчас недоступен.", 503)
 
 
-class TgRateLimited(AppError):
+class TgCooldown(AppError):
+    """Пауза между запросами. ОТДЕЛЬНАЯ от суточного капа сознательно.
+
+    Раньше оба отказа возвращали один код и один текст — «Слишком часто. Подожди немного». Для
+    паузы это правда, для исчерпанного суточного капа — ложь: ждать бесполезно, канал закрыт до
+    завтра. Человек честно ждал и тапал полтора часа, потому что мы ему так сказали
+    (owner-инцидент 2026-08-24). Разные состояния обязаны говорить разное.
+    """
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(
+            "tg_cooldown", f"Ещё {retry_after} сек. — и можно запросить снова.", 429
+        )
+        self.retry_after = retry_after
+
+
+class TgDailyCap(AppError):
     def __init__(self) -> None:
-        super().__init__("rate_limited", "Слишком часто. Подожди немного.", 429)
+        super().__init__(
+            "tg_daily_cap",
+            "На сегодня попытки получить код в Telegram закончились. "
+            "Попробуй ещё раз завтра или напиши нам в поддержку — поможем войти.",
+            429,
+        )
 
 
 class NoActiveCodeSession(AppError):
@@ -67,13 +94,17 @@ async def issue_ticket(redis: Redis, s: Settings, phone: str) -> tuple[str, int]
     _guard(s)
     if not await redis.exists(SmsService._k("code", phone)):
         raise NoActiveCodeSession()
-    if not await redis.set(f"tg:otpcd:{phone}", "1", ex=_TICKET_COOLDOWN_SEC, nx=True):
-        raise TgRateLimited()
+    cd_key = f"tg:otpcd:{phone}"
+    if not await redis.set(cd_key, "1", ex=_TICKET_COOLDOWN_SEC, nx=True):
+        # Отдаём СКОЛЬКО ждать, а не «подожди немного»: экран рисует обратный отсчёт и гасит
+        # кнопку, иначе человек тапает раз в четыре секунды и жжёт остальные лимиты (там же).
+        ttl = await redis.ttl(cd_key)
+        raise TgCooldown(max(1, ttl if ttl and ttl > 0 else _TICKET_COOLDOWN_SEC))
     # QS-L16-паттерн: бакет создаётся с TTL атомарно ДО инкремента — нет окна вечного ключа.
     day_key = f"tg:otpreq:{phone}"
     await redis.set(day_key, 0, ex=_DAY_SEC, nx=True)
     if int(await redis.incr(day_key)) > _TICKET_DAILY_CAP:
-        raise TgRateLimited()
+        raise TgDailyCap()
     ticket = secrets.token_urlsafe(24)  # url-safe алфавит валиден для start-payload (≤64 симв.)
     await redis.set(f"tg:otp:{ticket}", phone, ex=_TICKET_TTL_SEC)
     return f"https://t.me/{s.tg_bot_username}?start=otp_{ticket}", _TICKET_TTL_SEC

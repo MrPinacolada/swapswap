@@ -101,12 +101,61 @@ async def test_no_active_session_400(api: httpx.AsyncClient, tg_on: None) -> Non
     assert r.json()["error"] == "no_active_code_session"
 
 
+async def _drop_cooldown(phone: str = PHONE) -> None:
+    """Снять паузу между запросами, не трогая суточный счётчик, — чтобы проверять кап отдельно."""
+    r = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    await r.delete(f"tg:otpcd:{phone}")
+    await r.aclose()
+
+
 @pytest.mark.asyncio
-async def test_ticket_cooldown_429(api: httpx.AsyncClient, tg_on: None) -> None:
+async def test_ticket_cooldown_says_how_long_to_wait(api: httpx.AsyncClient, tg_on: None) -> None:
+    """Пауза и суточный кап обязаны говорить РАЗНОЕ.
+
+    Раньше оба отдавали `rate_limited` и «Слишком часто. Подожди немного». Для паузы это правда,
+    для исчерпанного капа — ложь, и человек ждал полтора часа впустую (owner-инцидент 2026-08-24).
+    """
     await _seed_code()
     await _ticket(api)
     r = await api.post("/auth/telegram-ticket", json={"phone": PHONE})
     assert r.status_code == 429
+    assert r.json()["error"] == "tg_cooldown"
+    assert "сек" in r.json()["message"]  # сколько ждать, а не «немного»
+
+
+@pytest.mark.asyncio
+async def test_daily_cap_is_a_different_answer_than_cooldown(
+    api: httpx.AsyncClient, tg_on: None
+) -> None:
+    """Кап отдаёт свой код и текст без обещания «подожди»: ждать бесполезно, канал закрыт
+    до утра."""
+    await _seed_code()
+    for _ in range(tg_code_service._TICKET_DAILY_CAP):
+        await _drop_cooldown()
+        await _ticket(api)
+    await _drop_cooldown()
+    r = await api.post("/auth/telegram-ticket", json={"phone": PHONE})
+    assert r.status_code == 429
+    assert r.json()["error"] == "tg_daily_cap"
+    assert "подожд" not in r.json()["message"].lower()
+
+
+@pytest.mark.asyncio
+async def test_cooldown_rejection_does_not_burn_daily_quota(
+    api: httpx.AsyncClient, tg_on: None
+) -> None:
+    """Отказ по паузе НЕ должен съедать суточную квоту: иначе человек, тапающий кнопку каждые
+    четыре секунды (а он тапает — кнопка это позволяла), сжигает единственный канал за минуту."""
+    await _seed_code()
+    await _ticket(api)
+    for _ in range(10):  # долбим в паузу
+        r = await api.post("/auth/telegram-ticket", json={"phone": PHONE})
+        assert r.json()["error"] == "tg_cooldown"
+
+    r2 = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    used = int(await r2.get(f"tg:otpreq:{PHONE}") or 0)
+    await r2.aclose()
+    assert used == 1  # засчитан только выданный тикет, десять отказов — нет
 
 
 @pytest.mark.asyncio

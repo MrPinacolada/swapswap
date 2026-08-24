@@ -43,7 +43,7 @@ export function CodeScreen({ route }: Props) {
   const [resending, setResending] = useState(false);
   // D-73: тот же флоу используется на экране НОМЕРА — там он нужен, когда код не ушёл вовсе
   // (инцидент 18.08: провайдер лёг, до этого экрана человек просто не доходил).
-  const { tgBusy, askTgConsent } = useTelegramCodeFallback(phone, setError);
+  const { tgBusy, askTgConsent, cooldownLeft } = useTelegramCodeFallback(phone, setError);
 
   useEffect(() => {
     const id = setInterval(() => setSeconds((s) => (s <= 1 ? 0 : s - 1)), 1000);
@@ -135,10 +135,20 @@ export function CodeScreen({ route }: Props) {
             (или показан над полем), и порядок остаётся прежним. */}
         {channelDown ? (
           <>
+            {/* Пока идёт пауза — кнопка гаснет и показывает остаток. Без этого человек тапает
+                её раз в четыре секунды и сжигает суточный лимит на канал, который у него,
+                возможно, единственный (owner-инцидент 2026-08-24). */}
             <Button
-              label={tgBusy ? 'Открываем…' : 'Получить код в Telegram'}
+              label={
+                tgBusy
+                  ? 'Открываем…'
+                  : cooldownLeft > 0
+                    ? `Можно снова через ${cooldownLeft} сек.`
+                    : 'Получить код в Telegram'
+              }
               onPress={askTgConsent}
               loading={tgBusy}
+              disabled={cooldownLeft > 0}
               variant={code ? 'ghost' : 'primary'}
               style={styles.tgCta}
             />
@@ -186,13 +196,17 @@ export function CodeScreen({ route }: Props) {
         {!channelDown && (voice || flashcall) && seconds <= 30 ? (
           <Pressable
             onPress={askTgConsent}
-            disabled={tgBusy}
+            disabled={tgBusy || cooldownLeft > 0}
             hitSlop={8}
             accessibilityRole="button"
             style={styles.tgRow}
           >
-            <Text style={styles.tgText}>
-              {tgBusy ? 'Открываем…' : 'Не дошёл звонок? Получить код в Telegram'}
+            <Text style={[styles.tgText, cooldownLeft > 0 ? styles.tgTextMuted : null]}>
+              {tgBusy
+                ? 'Открываем…'
+                : cooldownLeft > 0
+                  ? `Можно снова через ${cooldownLeft} сек.`
+                  : 'Не дошёл звонок? Получить код в Telegram'}
             </Text>
           </Pressable>
         ) : null}
@@ -227,6 +241,7 @@ const styles = StyleSheet.create({
   resendRow: { alignSelf: 'center', paddingVertical: 4, marginTop: 2, minHeight: 44,
     justifyContent: 'center' },
   tgRow: { alignSelf: 'center', paddingVertical: 6, marginTop: 4, minHeight: 44, justifyContent: 'center' },
+  tgTextMuted: { color: color.muted }, // пауза: строка гаснет, чтобы не звать тапать
   tgText: { fontSize: 14, fontFamily: font.semibold, color: color.primaryDeep },
   resendWait: { fontSize: 14, fontFamily: font.medium, color: color.muted, textAlign: 'center' },
   resendActive: {
