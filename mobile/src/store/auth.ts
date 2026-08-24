@@ -130,11 +130,27 @@ setAuthExpiredHandler(() => useAuth.getState().signOut());
 const isSessionDead = (e: unknown): boolean =>
   e instanceof ApiClientError && (e.status === 401 || e.status === 403);
 
-// B-07: single-flight access refresh. Concurrent 401s share ONE /auth/refresh call; on success the
-// rotated refresh is persisted and the new access returned (callers replay once).
-// null → сессия дефинитивно мертва; транзиентная ошибка летит наверх (client НЕ разлогинит).
+/**
+ * B-07: одиночный полёт рефреша. Параллельные 401 делят ОДИН запрос `/auth/refresh`; на успехе
+ * ротированный refresh сохраняется, а новый access возвращается ждущим (они повторяют запрос).
+ * null → сессия дефинитивно мертва; транзиентная ошибка летит наверх (client НЕ разлогинит).
+ *
+ * ⚠️ ЭТО ЕДИНСТВЕННЫЙ ПУТЬ К `/auth/refresh` В ПРИЛОЖЕНИИ. Любой второй вызов `refreshTokens`
+ * мимо этой функции — баг, и дорогой (owner-баг 2026-08-24, «начало часто выкидывать на логин»).
+ *
+ * Как это выглядело. Оживление сессии при холодном старте ходило за токеном САМО, отдельным
+ * вызовом. Сплэш при этом отпускает человека в приложение через `SPLASH_MAX_WAIT_MS`, не дождавшись
+ * ответа: на медленной сети экраны монтируются без access-токена, ловят 401 и поднимают ВТОРОЙ
+ * рефреш — с тем же самым refresh-токеном. Сервер считает повторное предъявление кражей и отзывает
+ * ВСЮ семью токенов, включая пару, выданную десятки миллисекунд назад. Живая тридцатидневная
+ * сессия превращалась в экран ввода телефона.
+ *
+ * В логах прода за 22-24 августа это 13 разлогинов на 100 успешных рефрешей: каждый девятый.
+ * Медиана разрыва между успешным рефрешем и «кражей» — полсекунды.
+ */
 let inflight: Promise<string | null> | null = null;
-setRefreshHandler(() => {
+
+function refreshOnce(): Promise<string | null> {
   inflight ??= (async (): Promise<string | null> => {
     const rt = useAuth.getState().refreshToken ?? (await loadRefresh());
     if (!rt) return null;
@@ -155,7 +171,9 @@ setRefreshHandler(() => {
     inflight = null;
   });
   return inflight;
-});
+}
+
+setRefreshHandler(refreshOnce);
 
 // B-08 fix (owner-баг 2026-07-27, consent-bypass): revive-путь несёт только токены (RefreshOut —
 // «login-only facts»), consent_required терялся → после перезапуска гейт согласия пропадал и
@@ -199,24 +217,23 @@ if (!devToken) {
     // /auth/refresh РОТИРУЕТ refresh-токен: если оборвать запрос после того, как сервер уже
     // выдал новый, старый станет мёртвым, а нового мы не сохраним — и живая тридцатидневная
     // сессия превратится в разлогин. Поэтому ниже мы перестаём ЖДАТЬ, но не перестаём слушать.
+    //
+    // Идём через `refreshOnce`, а НЕ через собственный `refreshTokens` (owner-баг 2026-08-24).
+    // Через полторы секунды сплэш впустит человека в приложение, экраны начнут стучаться в API
+    // без токена и поймают 401 — и вот тогда их рефреш обязан переиспользовать ЭТОТ запрос, а не
+    // начать свой с тем же токеном. Второй запрос сервер читает как кражу и гасит всю семью.
     const revive = (async () => {
       try {
-        const out = await refreshTokens({ refresh_token: rt });
-        setAccessToken(out.access_token);
-        await saveRefresh(out.refresh_token);
-        useAuth.setState({
-          accessToken: out.access_token,
-          refreshToken: out.refresh_token,
-          signedIn: true,
-          hydrated: true,
-        });
-        syncConsentFromServer(); // B-08 fix: гейт согласия обязан пережить перезапуск
-      } catch (e) {
-        if (isSessionDead(e)) {
-          await clearRefresh();
+        const access = await refreshOnce();
+        if (access == null) {
+          // Дефинитивный отказ — `refreshOnce` уже стёр refresh из хранилища.
           useAuth.setState({ hydrated: true, signedIn: false, accessToken: null, refreshToken: null });
           return;
         }
+        // Токены уже разложены внутри `refreshOnce`; здесь только то, что знает про старт.
+        useAuth.setState({ signedIn: true, hydrated: true });
+        syncConsentFromServer(); // B-08 fix: гейт согласия обязан пережить перезапуск
+      } catch {
         // Транзиент (нет сети / VPN-чёрная дыра / 5xx): сессия жива — входим в приложение без
         // access; первый же 401 поднимет refresh, когда сеть вернётся. Раньше тут стирался
         // refresh-токен и юзера выкидывало на логин навсегда (owner-баг 2026-07-19).
