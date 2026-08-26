@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import io
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
@@ -24,7 +24,9 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
+from app.models.enums import LookSlot
 from app.models.look import Look
+from app.models.look_item import LookItem
 from app.models.user import User
 from app.services import daily_look_service, model_presets, tryon_model
 from app.services.storage import MemoryStorageProvider
@@ -265,29 +267,40 @@ class _Renders:
 
 
 @pytest.fixture
-def renders() -> _Renders:
+def renders(api: httpx.AsyncClient) -> _Renders:
+    """Счётчик вместо общей заглушки из `conftest`. Зависимость от `api` не декоративная: она
+    задаёт порядок — сначала общая заглушка, потом эта, а не наоборот."""
     r = _Renders()
     app.dependency_overrides[get_daily_render_enqueuer] = lambda: r
     return r
 
 
-async def test_no_consent_means_no_render_and_no_spend(
+async def test_a_stock_figure_is_rendered_without_transborder_consent(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, renders: _Renders
 ) -> None:
-    """Без согласия на трансграничную передачу отрисовки нет — кадр уходит зарубежному провайдеру.
+    """D-122: на СТОКОВОЙ фигуре образ дня рисуется и без согласия на трансграничную передачу.
 
-    Раньше здесь проверялось ДРУГОЕ правило: «не выбрал фигуру — не рисуем и не тратим». Владелец
-    его снял (2026-08-26): образ дня рисуется всем, у кого он собирается, потому что картинка на
-    теле и есть то, ради чего человек заходит в гардероб. Согласие — единственное, что осталось
-    безусловным запретом, и оно не про деньги."""
+    За границу в этом случае уезжает наша собственная картинка из публичного бакета, а не
+    изображение человека, — согласие ему давать не за что.
+
+    Прежнее правило гейтило согласием любой рендер, и било оно ровно по тем, у кого своего фото и
+    нет: галочку на входе не поставил, фигуру не выбирал, рисуем мы его на средней — а картинку,
+    ради которой в гардероб и заходят, он всё равно не видел.
+
+    Здесь фигура НЕ выбрана вовсе — самый частый случай, и эффективная фигура берётся дефолтная
+    (`resolve_or_default` → M). Проверяем заодно, что рендер уходит именно на неё, а не на
+    случайный ключ."""
     uid = await _user(sm, "+79995551001")
     await _add(api, uid, "TOPS")
     # Второй верх — порог разнообразия (MIN_VARIETY): из шкафа должно собираться минимум
     # два разных образа, иначе «образ дня» превращается в единственный возможный комплект.
     await _add(api, uid, "TOPS")
     await _add(api, uid, "BOTTOMS")
-    assert (await api.get("/wardrobe/daily", headers=_auth(uid))).json()["looks"] != []
-    assert renders.jobs == []
+    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert body["looks"] != []
+    assert renders.jobs, "стоковую фигуру не отрисовали, хотя согласия она не требует"
+    assert all(j[2] == model_presets.key_of(tryon_model.DEFAULT_PRESET_ID) for j in renders.jobs)
+    assert body["looks"][0]["tryon_pending"] is True, "карточке не сказали, что кадр едет"
 
 
 async def test_renders_are_queued_once_per_day_not_once_per_open(
@@ -397,23 +410,23 @@ async def test_old_slates_take_their_rendered_frames_with_them(
     assert stale_key not in mem_storage.store, "кадр старого слейта осиротел в хранилище"
 
 
-async def test_no_transborder_consent_means_no_foreign_render(
+async def test_an_own_photo_without_consent_is_not_sent_abroad(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, renders: _Renders
 ) -> None:
-    """152-ФЗ, Цель 4: без согласия на трансграничную передачу фотографии не уезжают за границу.
+    """152-ФЗ, Цель 4: СВОЁ фото без согласия за границу не едет (D-122).
 
-    Ручная примерка проверяет это с самого начала (403 `trans_border_consent_required`), а путь
-    образа дня — новый, и проверку с соседнего не перенесли. Отличие в том, что здесь отказывать
-    некому: рендер асинхронный, и без гарда фото уехали бы МОЛЧА у человека, который согласия не
-    давал.
+    Пара к соседнему тесту про сток, и разность между ними — вся суть правила: там наружу уходит
+    наша картинка, здесь — снимок человека в полный рост, на котором он узнаваем целиком.
 
-    Слейт при этом отдаётся как обычно — просто без картинок на теле.
+    Отличие от ручной примерки в том, что здесь отказывать некому: рендер асинхронный, 403
+    вернуть не в чем, и без гарда фото уехало бы МОЛЧА. Слейт при этом отдаётся как обычно —
+    просто без картинок на теле.
     """
     uid = await _user(sm, "+79995551006")
     async with sm() as s, s.begin():
         u = await s.get(User, uid)
         assert u is not None
-        u.tryon_model_key = "models/m.jpg"
+        u.tryon_model_key = "tryon-model/mine.jpg"
         u.trans_border_consent = False
     await _add(api, uid, "TOPS")
     # Второй верх — порог разнообразия (MIN_VARIETY): из шкафа должно собираться минимум
@@ -423,39 +436,45 @@ async def test_no_transborder_consent_means_no_foreign_render(
 
     body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
     assert body["looks"] != [], "слейт обязан отдаваться и без согласия"
-    assert renders.jobs == [], "фото уехали за границу без согласия"
+    assert renders.jobs == [], "своё фото уехало за границу без согласия"
+    assert body["looks"][0]["tryon_pending"] is False, "карточка ждёт кадра, которого не будет"
 
 
 async def test_picking_a_model_after_the_slate_exists_still_renders(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, renders: _Renders
 ) -> None:
-    """Порядок событий в жизни ровно такой: человек открывает гардероб (слейт создаётся, модели
-    ещё нет), видит в ленте предложение выбрать фигуру и выбирает её — то есть УЖЕ ПОСЛЕ создания
-    слейта.
+    """Отрисовка обязана уметь стартовать НЕ на том открытии гардероба, что создало слейт.
 
-    Привязка отрисовки к признаку «слейт только что создан» это ломала: на втором запросе
-    `created` уже False, рендер не ставился, и человек, выбравший фигуру, смотрел на пустые
-    карточки до завтра. Маркер на образ снимает зависимость от порядка.
+    Привязка к признаку «слейт только что создан» это ломала: на втором запросе `created` уже
+    False, рендер не ставился, и человек до завтра смотрел на пустые карточки. Маркер на образ
+    снимает зависимость от порядка.
+
+    Порядок здесь взят самый неприятный из живых: человек загрузил СВОЁ фото, но галочку про
+    трансграничную передачу на входе не поставил (D-122 — единственный оставшийся случай, когда
+    рендер не идёт), увидел плоскую раскладку, дал согласие — и оно обязано сработать на том же
+    сегодняшнем слейте, а не на завтрашнем.
     """
     uid = await _user(sm, "+79995551007")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.tryon_model_key = "tryon-model/mine.jpg"
+        u.trans_border_consent = False
     await _add(api, uid, "TOPS")
     # Второй верх — порог разнообразия (MIN_VARIETY): из шкафа должно собираться минимум
     # два разных образа, иначе «образ дня» превращается в единственный возможный комплект.
     await _add(api, uid, "TOPS")
     await _add(api, uid, "BOTTOMS")
 
-    # 1. Открыла гардероб — слейт есть, модели нет, денег не тратим.
+    # 1. Открыла гардероб — слейт есть, но своё фото без согласия наружу не едет.
     assert (await api.get("/wardrobe/daily", headers=_auth(uid))).json()["looks"] != []
     assert renders.jobs == []
 
-    # 2. Выбрала фигуру и дала согласие — и вот теперь рендер обязан пойти.
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.tryon_model_key = "models/m.jpg"
-        u.trans_border_consent = True
+    # 2. Дала согласие — и вот теперь рендер обязан пойти по УЖЕ существующему слейту.
+    await _consent(sm, uid)
     assert (await api.get("/wardrobe/daily", headers=_auth(uid))).json()["looks"] != []
-    assert renders.jobs, "выбор модели после создания слейта не запустил отрисовку"
+    assert renders.jobs, "согласие, данное после создания слейта, не запустило отрисовку"
+    assert all(j[2] == "tryon-model/mine.jpg" for j in renders.jobs)
 
     # 3. И по-прежнему один раз, а не на каждое открытие.
     before = len(renders.jobs)
@@ -726,48 +745,6 @@ async def test_no_model_still_renders_on_the_default_figure(
     assert renders.jobs[0][2] == model_presets.key_of(tryon_model.DEFAULT_PRESET_ID)
 
 
-async def test_choosing_a_figure_drops_todays_render(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    renders: _Renders,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    """Выбрал XL — увидел XL, а не M.
-
-    Кадр, нарисованный ДО выбора фигуры (на средней), показывает не ту фигуру. Отрисовка ставится
-    только образам без кадра, поэтому без сброса он дожил бы до конца суток — ровно на том экране,
-    который и вёл человека к выбору."""
-    uid = await _user(sm, "+79995559005")
-    async with sm() as s, s.begin():
-        await s.execute(
-            text("UPDATE users SET trans_border_consent = true WHERE id = :u"), {"u": uid}
-        )
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "BOTTOMS")
-
-    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    look_id = body["looks"][0]["id"]
-    assert len(renders.jobs) == 1
-    # Воркер дошёл: кадр на месте.
-    await mem_storage.put("tryon/on-m.jpg", b"m-frame", "image/jpeg")
-    async with sm() as s, s.begin():
-        await s.execute(
-            text("UPDATE looks SET tryon_result_key = 'tryon/on-m.jpg' WHERE id = :l"),
-            {"l": look_id},
-        )
-
-    r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
-    assert r.status_code == 200, r.text
-
-    again = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    assert again["looks"][0]["id"] == look_id, "образ дня пересобрался — должен был остаться тот же"
-    assert len(renders.jobs) == 2, "отрисовка на выбранной фигуре не поставлена"
-    assert renders.jobs[1][2] == model_presets.key_of("xl")
-    assert "tryon/on-m.jpg" not in mem_storage.store, "старый кадр остался в хранилище"
-
-
 async def test_reveal_only_once_a_day_and_only_with_a_ready_frame(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
 ) -> None:
@@ -874,12 +851,25 @@ async def _consent(sm: async_sessionmaker, uid: int) -> None:
         )
 
 
+async def _forget_render_marker(look_id: int) -> None:
+    """Сделать вид, что цепочка сорвалась: маркер «отрисовка поставлена» истёк.
+
+    С D-123 это ЕДИНСТВЕННЫЙ путь, которым образ дня может заказать вторую цепочку за сутки —
+    смена фигуры сегодняшний кадр больше не трогает. Значит и упереться в дневной кап можно только
+    так, и тесты про кап обязаны ходить этой дорогой, а не прежней.
+    """
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    await redis.delete(f"look:daily_render:{look_id}")
+    await redis.aclose()
+
+
 async def _pretend_frame_arrived(sm: async_sessionmaker, uid: int, key: str) -> None:
     """Сделать вид, что воркер дошёл и кадр на месте.
 
-    Без этого смена фигуры не снимает маркер отрисовки (`drop_today_renders` возвращает только
-    образы С кадром), и следующая цепочка не встаёт — то есть тест мерил бы отсутствие воркера,
-    а не то, ради чего написан.
+    Нужен там, где проверяется поведение ПОСЛЕ прихода кадра: пока `tryon_result_key` пуст, образ
+    считается ждущим отрисовки, и тест мерил бы отсутствие воркера, а не то, ради чего написан.
     """
     async with sm() as s, s.begin():
         await s.execute(
@@ -888,93 +878,6 @@ async def _pretend_frame_arrived(sm: async_sessionmaker, uid: int, key: str) -> 
             ),
             {"k": key, "u": uid},
         )
-
-
-async def test_a_carousel_of_figures_cannot_buy_a_chain_each(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    hot_weather: None,
-    renders: _Renders,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Дневной кап на отрисовку образа дня.
-
-    Смена фигуры перезаказывает кадр, и это верно — иначе человек, выбравший XL, до конца суток
-    смотрел бы на M. Неверно было то, что перезаказам не было предела: фигур в пикере пять, тап по
-    уже выбранной клиент не блокирует, и замер дал 21 платную цепочку за 20 тапов. Каждая цепочка —
-    до трёх вызовов fashn.
-
-    Соседний ручной путь (`POST /wardrobe/looks/{id}/tryon`) закрыт `look_tryon_daily_cap` с
-    2026-08-19; сюда предохранитель не перенесли.
-
-    Считаем ЦЕПОЧКИ, а не отказы: слейт человек обязан получать как обычно, просто без новой
-    картинки — тот же принцип, что у отказа без трансграничного согласия.
-    """
-    monkeypatch.setattr(get_settings(), "daily_look_renders_max_per_day", 3)
-    uid = await _user(sm, "+79995559030")
-    await _consent(sm, uid)
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
-    await _add(api, uid, "BOTTOMS")
-
-    assert (await api.get("/wardrobe/daily", headers=_auth(uid))).status_code == 200
-    assert len(renders.jobs) == 1, "первую отрисовку не поставили — мерить нечего"
-
-    for n, preset in enumerate(("xl", "l", "s", "xs", "m")):
-        await _pretend_frame_arrived(sm, uid, f"tryon/on-{n}.jpg")
-        r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": preset})
-        assert r.status_code == 200, r.text
-        body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-        assert body["looks"], f"на {n + 1}-й смене пропал слейт — кап не должен ломать витрину"
-
-    assert len(renders.jobs) == 3, (
-        f"кап не удержал: {len(renders.jobs)} платных цепочек за шесть открытий"
-    )
-
-
-async def test_repicking_the_same_figure_costs_nothing(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    hot_weather: None,
-    renders: _Renders,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    """Повторный выбор ТОЙ ЖЕ фигуры обязан не менять ничего.
-
-    Клиент тап по уже выбранной фигуре не блокирует (`ModelPicker`), а сервер сравнения ключей не
-    делал — и повтор шёл в общий сброс: готовый кадр удалялся из хранилища, маркер снимался, и
-    следующее открытие гардероба заказывало новую цепочку платных вызовов ради картинки,
-    идентичной только что стёртой.
-    """
-    uid = await _user(sm, "+79995559031")
-    await _consent(sm, uid)
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
-    await _add(api, uid, "BOTTOMS")
-
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    await mem_storage.put("tryon/on-m.jpg", b"m-frame", "image/jpeg")
-    await _pretend_frame_arrived(sm, uid, "tryon/on-m.jpg")
-
-    # Контроль: смена фигуры на ДРУГУЮ по-прежнему перезаказывает кадр.
-    assert (
-        await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
-    ).status_code == 200
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    assert len(renders.jobs) == 2
-    await mem_storage.put("tryon/on-xl.jpg", b"xl-frame", "image/jpeg")
-    await _pretend_frame_arrived(sm, uid, "tryon/on-xl.jpg")
-
-    r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
-    assert r.status_code == 200, r.text
-    assert r.json()["chosen_preset_id"] == "xl", "повтор потерял выбранную фигуру"
-    assert "tryon/on-xl.jpg" in mem_storage.store, "повтор снёс кадр, который сам же и показывает"
-
-    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    assert body["looks"][0]["tryon_result_url"] is not None, "кадр пропал из выдачи"
-    assert len(renders.jobs) == 2, "повтор той же фигуры купил ещё одну цепочку"
 
 
 async def test_picking_the_figure_you_are_already_drawn_on_keeps_the_paid_frame(
@@ -1028,144 +931,126 @@ async def test_picking_the_figure_you_are_already_drawn_on_keeps_the_paid_frame(
     )
 
 
-async def test_going_back_to_a_figure_you_chose_by_hand_is_still_a_no_op(
+async def test_changing_the_figure_leaves_todays_frame_alone(
     api: httpx.AsyncClient,
     sm: async_sessionmaker,
     enable_wardrobe: None,
-    hot_weather: None,
     renders: _Renders,
     mem_storage: MemoryStorageProvider,
 ) -> None:
-    """Обратная сторона сравнения по эффективной фигуре: явный выбор оно не должно потерять.
+    """D-123: смена фигуры в течение суток не перерисовывает сегодняшний образ.
 
-    Человек ушёл на XL, вернулся на M — это настоящая смена, кадр обязан перезаказаться. А вот
-    второй тап по M, уже выбранной руками, обязан не стоить ничего. Раньше это держало сравнение с
-    полем; теперь — сравнение с эффективной фигурой, и его надо перепроверить на том же случае.
+    Решение владельца 2026-08-26, дословно: «человек, который увидел новую фичу на фигуре M,
+    пошёл выбрал фигуру L — увидит слейт образ всё ещё на фигуре M, и это окей. Новая фигура
+    применится в новые сутки».
+
+    Утром того же дня это чинили ровно наоборот (B-71 «выбрал XL, вижу M»): смена фигуры сбрасывала
+    кадры и заказывала новую цепочку. Вместе с тем решением ушли сброс кадров, снятие redis-маркера
+    и гард «та же фигура — ничего не делаем»; здесь заперто, что они не вернутся втихую.
+
+    Перебор всего размерного ряда не стоит НИ ОДНОЙ цепочки — раньше стоил по одной на размер.
     """
-    uid = await _user(sm, "+79995559037")
+    uid = await _user(sm, "+79995559005")
     await _consent(sm, uid)
     await _add(api, uid, "TOPS")
-    await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
+    await _add(api, uid, "TOPS")
     await _add(api, uid, "BOTTOMS")
 
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    await _pretend_frame_arrived(sm, uid, "tryon/on-default.jpg")
-
-    assert (
-        await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
-    ).status_code == 200
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    assert len(renders.jobs) == 2, "уход на XL не перезаказал кадр"
-    await mem_storage.put("tryon/on-xl.jpg", b"xl-frame", "image/jpeg")
-    await _pretend_frame_arrived(sm, uid, "tryon/on-xl.jpg")
-
-    # Возврат на M — смена: эффективная фигура сейчас XL.
-    assert (
-        await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "m"})
-    ).status_code == 200
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    assert len(renders.jobs) == 3, "возврат на M не перезаказал кадр — человек смотрит на XL"
+    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    look_id = body["looks"][0]["id"]
+    assert len(renders.jobs) == 1, "первую отрисовку не поставили — мерить нечего"
+    assert renders.jobs[0][2] == model_presets.key_of("m"), "рисовали не на средней фигуре"
     await mem_storage.put("tryon/on-m.jpg", b"m-frame", "image/jpeg")
     await _pretend_frame_arrived(sm, uid, "tryon/on-m.jpg")
 
-    # А вот повтор по ней — уже нет.
-    r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "m"})
-    assert r.status_code == 200, r.text
-    assert r.json()["chosen_preset_id"] == "m"
-    assert "tryon/on-m.jpg" in mem_storage.store, "повтор снёс кадр"
-    await api.get("/wardrobe/daily", headers=_auth(uid))
-    assert len(renders.jobs) == 3, "повтор той же фигуры купил ещё одну цепочку"
-
-
-async def test_leaving_your_own_photo_for_a_figure_reorders_the_frame(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    hot_weather: None,
-    renders: _Renders,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    """Своё фото → готовая фигура: это настоящая смена, и кадр обязан перезаказаться.
-
-    Сравнение по эффективной фигуре тут ничего не путает — ключ своего фото начинается с
-    `tryon-model/`, ключ пресета с `models/`, совпасть они не могут, — но именно эту границу
-    сравнение и проходит, поэтому она заперта: молчаливый ранний выход здесь оставил бы человека
-    смотреть на СВОЁ ЛИЦО после того, как он ушёл с личного фото на общую фигуру.
-    """
-    uid = await _user(sm, "+79995559038")
-    await _consent(sm, uid)
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
-    await _add(api, uid, "BOTTOMS")
-
-    photo = await api.post(
-        "/wardrobe/model/photo",
-        headers=_auth(uid),
-        files={"photo": ("me.jpg", _jpeg(), "image/jpeg")},
-    )
-    assert photo.status_code == 200, photo.text
-    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    assert len(renders.jobs) == 1
-    own_key = renders.jobs[0][2]
-    assert own_key.startswith("tryon-model/"), own_key
-    look_id = body["looks"][0]["id"]
-    await mem_storage.put("tryon/on-me.jpg", b"my-frame", "image/jpeg")
-    await _pretend_frame_arrived(sm, uid, "tryon/on-me.jpg")
-
-    r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "m"})
-    assert r.status_code == 200, r.text
-    assert r.json()["chosen_preset_id"] == "m"
-
-    again = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    assert again["looks"][0]["id"] == look_id
-    assert len(renders.jobs) == 2, "уход с личного фото на фигуру не перезаказал кадр"
-    assert renders.jobs[1][2] == model_presets.key_of("m")
-    assert "tryon/on-me.jpg" not in mem_storage.store, "кадр с лицом человека остался в хранилище"
-
-
-async def test_an_honest_first_session_does_not_hit_the_render_cap(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    hot_weather: None,
-    renders: _Renders,
-    mem_storage: MemoryStorageProvider,
-) -> None:
-    """Кап отрисовок обязан быть потолком от абьюза, а не стеной посреди первого знакомства.
-
-    Первая сессия выглядит так: гардероб открылся и сам заказал кадр на средней, а дальше человек
-    честно смотрит, как вещь сядет на каждой из пяти фигур, — к этому его прямо приглашает подпись
-    под лентой. Считая возврат к понравившейся, это шесть цепочек. Прежний кап в 5 отсекал ровно
-    посередине перебора, и отказ был молчаливым: `tryon_pending=false`, плоская раскладка до конца
-    суток и ни слова о причине.
-
-    Кап здесь НЕ подменяется намеренно — тест меряет то самое прод-значение.
-    """
-    uid = await _user(sm, "+79995559039")
-    await _consent(sm, uid)
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
-    await _add(api, uid, "BOTTOMS")
-
-    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    assert len(renders.jobs) == 1, "первую отрисовку не поставили — мерить нечего"
-    assert body["tryon_quota_reached"] is False
-
-    # Обход пикера. Стартуем с эффективной M, поэтому M в конце — это возврат к понравившейся.
-    for n, preset in enumerate(("xs", "s", "l", "xl", "m")):
-        await mem_storage.put(f"tryon/on-{n}.jpg", b"frame", "image/jpeg")
-        await _pretend_frame_arrived(sm, uid, f"tryon/on-{n}.jpg")
+    for preset in ("xs", "s", "m", "l", "xl"):
         r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": preset})
         assert r.status_code == 200, r.text
         slate = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-        assert slate["tryon_quota_reached"] is False, (
-            f"честный перебор фигур упёрся в кап на {preset}"
+        assert slate["looks"][0]["id"] == look_id, "образ дня пересобрался"
+        assert slate["looks"][0]["tryon_result_url"] is not None, (
+            f"кадр пропал после выбора {preset} — сегодняшний образ трогать нельзя"
         )
-        assert slate["looks"][0]["tryon_pending"] is True, f"кадр на {preset} не поехал"
 
-    assert len(renders.jobs) == 6, (
-        f"перебор пяти фигур стоил {len(renders.jobs)} цепочек — тест мерит не то, что думает"
+    assert len(renders.jobs) == 1, (
+        f"перебор фигур оплатил {len(renders.jobs) - 1} лишних цепочек: сегодняшний образ "
+        f"перерисовываться не должен"
     )
+    assert "tryon/on-m.jpg" in mem_storage.store, "готовый кадр удалён из хранилища"
+
+
+async def test_a_figure_chosen_before_the_frame_arrived_is_the_one_drawn(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    renders: _Renders,
+) -> None:
+    """Обратная сторона D-123: фича не заморожена.
+
+    «Не перерисовываем» значит «не выбрасываем ГОТОВЫЙ кадр». Если кадра ещё нет — цепочка
+    сорвалась, маркер истёк, упёрлись в дневной кап — следующее открытие гардероба честно пробует
+    снова, и вот эта попытка обязана идти на ТЕКУЩУЮ фигуру, а не на ту, что была утром. Без этого
+    человек, сменивший фигуру до прихода первого кадра, залип бы на средней навсегда.
+    """
+    uid = await _user(sm, "+79995559026")
+    await _consent(sm, uid)
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+
+    first = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    look_id = first["looks"][0]["id"]
+    assert len(renders.jobs) == 1
+    assert first["looks"][0]["tryon_result_url"] is None, "кадра ещё нет — на том и стоим"
+
+    await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
+    # Цепочка сорвалась: маркер истёк, кадра так и не появилось.
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    await redis.delete(f"look:daily_render:{look_id}")
+    await redis.aclose()
+
+    (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert len(renders.jobs) == 2, "повтор не поставлен — образ остался бы без картинки навсегда"
+    assert renders.jobs[1][2] == model_presets.key_of("xl"), (
+        "повтор поехал на прежнюю фигуру, хотя человек выбрал другую до прихода кадра"
+    )
+
+
+async def test_an_honest_day_costs_exactly_one_chain(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    renders: _Renders,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Дневной кап отрисовок (3) не имеет права мешать нормальному человеку.
+
+    До D-123 честный сценарий стоил восьми цепочек: каждая смена фигуры сбрасывала кадр, и
+    следующее открытие гардероба покупало новую. Теперь слейт один, кадр к нему один, а перебор
+    фигур не стоит ничего — сколько бы раз человек ни открывал приложение за день.
+    """
+    uid = await _user(sm, "+79995559042")
+    await _consent(sm, uid)
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+
+    for _ in range(5):  # пять заходов за утро
+        assert (await api.get("/wardrobe/daily", headers=_auth(uid))).status_code == 200
+    await mem_storage.put("tryon/on-m.jpg", b"m-frame", "image/jpeg")
+    await _pretend_frame_arrived(sm, uid, "tryon/on-m.jpg")
+    for preset in ("s", "l", "xl"):  # и перебрал фигуры
+        assert (
+            await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": preset})
+        ).status_code == 200
+    slate = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+
+    assert len(renders.jobs) == 1, (
+        f"честные сутки обошлись в {len(renders.jobs)} платных цепочек вместо одной"
+    )
+    assert slate["tryon_quota_reached"] is False, "честный человек упёрся в кап"
 
 
 async def test_the_cap_refusal_is_told_apart_from_the_consent_refusal(
@@ -1194,10 +1079,8 @@ async def test_the_cap_refusal_is_told_apart_from_the_consent_refusal(
     assert first["tryon_quota_reached"] is False, "кап отмечен там, где в него не упирались"
     assert first["looks"][0]["tryon_pending"] is True
 
-    await _pretend_frame_arrived(sm, uid, "tryon/on-m.jpg")
-    assert (
-        await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
-    ).status_code == 200
+    # Цепочка сорвалась, кадра нет — следующее открытие честно пробует снова и упирается в кап.
+    await _forget_render_marker(first["looks"][0]["id"])
 
     capped = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
     assert len(renders.jobs) == 1, "кап не удержал — мерить нечего"
@@ -1207,7 +1090,12 @@ async def test_the_cap_refusal_is_told_apart_from_the_consent_refusal(
     )
 
     # Контроль: без согласия рендера тоже нет, но кап тут ни при чём, и говорить про него нельзя.
+    # Фигура — СВОЁ фото: с D-122 только там отказ по согласию и остался.
     other = await _user(sm, "+79995559043")  # согласия НЕТ
+    async with sm() as s, s.begin():
+        u = await s.get(User, other)
+        assert u is not None
+        u.tryon_model_key = "tryon-model/hers.jpg"
     await _add(api, other, "TOPS")
     await _add(api, other, "TOPS")
     await _add(api, other, "BOTTOMS")
@@ -1253,18 +1141,20 @@ async def test_a_banned_account_cannot_drive_the_daily_render(
     assert renders.jobs == [], "забаненный оплатил цепочку"
 
 
-async def test_a_layered_look_is_cut_to_the_paid_chain_cap(
+async def test_the_cold_four_piece_set_goes_into_the_chain_whole(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, renders: _Renders
 ) -> None:
-    """Кап длины цепочки на пути образа дня.
+    """Верх + низ + верхняя одежда + обувь доезжает до провайдера ЦЕЛИКОМ (owner 2026-08-26).
 
-    План строит тот же `build_plan`, что и ручная примерка, но проверку длины делал только ручной
-    путь: там больше `wardrobe_tryon_chain_max_garments` вещей — 422, здесь молча уезжало пять
-    вызовов вместо трёх. То есть за витрину платили дороже, чем за то, что человек заказал сам.
+    Это самый частый холодный комплект, и прежний кап в три вещи его резал — молча и с хвоста,
+    то есть в мороз человек получал образ дня без куртки либо без обуви. Причём на том пути, где
+    состав собрал не он, а мы: пожаловаться было не на что, картинка просто была неполной.
+
+    Тест намеренно смотрит на ДЛИНУ ПЛАНА, уехавшую в задачу, а не на состав карточки: карточка
+    показывала все четыре вещи и до подъёма капа — резалась именно цепочка.
     """
     app.dependency_overrides[get_weather_provider] = lambda: _Weather(COLD)
-    cap = get_settings().wardrobe_tryon_chain_max_garments
-    uid = await _user(sm, "+79995559033")
+    uid = await _user(sm, "+79995559035")
     await _consent(sm, uid)
     await _add(api, uid, "TOPS")
     await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
@@ -1273,9 +1163,56 @@ async def test_a_layered_look_is_cut_to_the_paid_chain_cap(
     await _add(api, uid, "FOOTWEAR")
 
     body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert body["looks"], "слейт пуст — мерить нечего"
+    wearable = [i for i in body["looks"][0]["items"] if i["slot"] in _WEARABLE]
+    assert len(wearable) == 4, (
+        f"подбор дал {len(wearable)} надеваемых вместо четырёх — тест проверяет не то, что думает"
+    )
+    assert renders.jobs, "отрисовка не поставлена"
+    assert all(j[3] == 4 for j in renders.jobs), (
+        f"холодный комплект обрезали: длины цепочек {[j[3] for j in renders.jobs]}"
+    )
+
+
+async def test_a_five_piece_layered_look_is_still_cut_to_the_paid_chain_cap(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, renders: _Renders
+) -> None:
+    """Кап длины цепочки на пути образа дня — то, что от него осталось после подъёма 3→4.
+
+    План строит тот же `build_plan`, что и ручная примерка, но проверку длины делал только ручной
+    путь: там больше `wardrobe_tryon_chain_max_garments` вещей — 422, здесь молча уезжало пять
+    вызовов. То есть за витрину платили дороже, чем за то, что человек заказал сам.
+
+    Пять надеваемых — это слоистый образ D-98: платье поверх верха и низа, плюс верхняя одежда и
+    обувь. Кап в четыре его не покрывает и покрывать не должен (см. `config.py`), так что обрезка
+    остаётся живой веткой, а не мёртвым кодом.
+
+    Образ собран РУКАМИ, а не подбором: скелет `DRESS + TOP + BOTTOM` стоит последним в
+    предпочтениях (`outfit_service.SKELETONS`), и на шкафу, где складывается обычный верх+низ, до
+    него не доходит. Проверяем обрезку, а не вероятность выпадения скелета.
+    """
+    app.dependency_overrides[get_weather_provider] = lambda: _Weather(COLD)
+    cap = get_settings().wardrobe_tryon_chain_max_garments
+    uid = await _user(sm, "+79995559033")
+    await _consent(sm, uid)
+    by_slot = {
+        LookSlot.BOTTOM: await _add(api, uid, "BOTTOMS"),
+        LookSlot.TOP: await _add(api, uid, "TOPS"),
+        LookSlot.DRESS: await _add(api, uid, "DRESSES"),
+        LookSlot.OUTERWEAR: await _add(api, uid, "OUTERWEAR"),
+        LookSlot.FOOTWEAR: await _add(api, uid, "FOOTWEAR"),
+    }
+    async with sm() as s, s.begin():
+        look = Look(user_id=uid, daily_on=datetime.now(UTC).date())
+        s.add(look)
+        await s.flush()
+        for slot, item_id in by_slot.items():
+            s.add(LookItem(look_id=look.id, wardrobe_item_id=item_id, slot=slot))
+
+    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
     assert body["looks"], "слейт пуст — платить не за что, и тест ничего не проверяет"
     wearable = [i for i in body["looks"][0]["items"] if i["slot"] in _WEARABLE]
-    assert len(wearable) > cap, (
+    assert len(wearable) == 5 > cap, (
         f"в образе {len(wearable)} надеваемых вещей при капе {cap} — тест не про то, что проверяет"
     )
 
@@ -1283,48 +1220,6 @@ async def test_a_layered_look_is_cut_to_the_paid_chain_cap(
     assert all(j[3] == cap for j in renders.jobs), (
         f"цепочка длиннее оплаченного капа: {[j[3] for j in renders.jobs]} при капе {cap}"
     )
-
-
-async def test_changing_the_figure_mid_chain_still_reorders_the_render(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker,
-    enable_wardrobe: None,
-    hot_weather: None,
-    renders: _Renders,
-) -> None:
-    """Смена фигуры, пока первая цепочка ещё ИДЁТ.
-
-    Недостающая половина `test_choosing_a_figure_drops_todays_render`: там кадр к моменту выбора
-    уже дошёл, здесь — ещё нет, и именно этот случай был сломан. Сброс возвращал наружу только
-    образы С кадром, а по этому же списку снимался redis-маркер «отрисовка поставлена». У образа
-    без кадра маркер оставался: новая цепочка на выбранную фигуру не вставала, старая дописывала
-    кадр на средней, образ переставал быть pending — и до конца суток человек смотрел на M, выбрав
-    XL. То есть ровно та поломка, которую сброс и чинил, просто в другой момент времени.
-
-    Момент не экзотический, а самый обычный: слейт запрашивается и пикер фигур открывается в один
-    и тот же вход на экран, так что «цепочка ещё идёт» — это первый за сутки заход человека с
-    наполненным шкафом.
-    """
-    uid = await _user(sm, "+79995559034")
-    await _consent(sm, uid)
-    await _add(api, uid, "TOPS")
-    await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
-    await _add(api, uid, "BOTTOMS")
-
-    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    look_id = body["looks"][0]["id"]
-    assert len(renders.jobs) == 1, "первую отрисовку не поставили — мерить нечего"
-    # Кадра НЕТ и не будет к моменту выбора: воркер ещё в пути. Ничего не подкладываем.
-
-    r = await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
-    assert r.status_code == 200, r.text
-
-    again = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
-    assert again["looks"][0]["id"] == look_id, "образ дня пересобрался — должен был остаться тот же"
-    assert len(renders.jobs) == 2, (
-        "цепочка на выбранную фигуру не поставлена: маркер остался у образа, чей кадр ещё не дошёл"
-    )
-    assert renders.jobs[1][2] == model_presets.key_of("xl")
 
 
 async def test_the_daily_look_cannot_be_edited_or_deleted(
@@ -1510,15 +1405,12 @@ async def test_the_render_cap_says_no_picture_instead_of_a_forever_spinner(
     assert len(renders.jobs) == 1
     assert first["looks"][0]["tryon_pending"] is True, "цепочка поставлена, а карточка не ждёт"
 
-    # Кадр доехал, человек сменил фигуру — прежний кадр обесценен, нужна новая цепочка.
-    await _pretend_frame_arrived(sm, uid, "tryon/on-m.jpg")
-    assert (
-        await api.put("/wardrobe/model", headers=_auth(uid), json={"preset_id": "xl"})
-    ).status_code == 200
+    # Цепочка сорвалась, кадра так и нет — следующее открытие пробует снова и упирается в кап.
+    await _forget_render_marker(first["looks"][0]["id"])
 
     capped = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
     assert capped["looks"], "кап не должен ломать витрину — слейт человек получает как обычно"
-    assert capped["looks"][0]["tryon_result_url"] is None, "кадр на старой фигуре не сброшен"
+    assert capped["looks"][0]["tryon_result_url"] is None, "кадра нет — на том и стоим"
     assert len(renders.jobs) == 1, "кап не удержал"
     assert capped["looks"][0]["tryon_pending"] is False, (
         "упор в кап оставил карточку в вечном спиннере: клиент читает пустой кадр как «готовится»"
@@ -1542,19 +1434,26 @@ async def test_no_consent_means_the_card_stops_waiting_too(
 ) -> None:
     """Тот же вечный спиннер, но по второй причине — и её надо закрыть тем же флагом.
 
-    Без согласия на трансграничную передачу (Цель 4) рендер не ставится вовсе. Отказ намеренно
-    молчаливый: слейт отдаётся как обычно, разницу объясняет клиент. Объяснить он её мог, только
-    зная, что ждать нечего, — а до `tryon_pending` он этого не знал и крутил спиннер человеку,
-    который согласия не давал и никогда картинку не получит.
+    Своё фото без согласия на трансграничную передачу (Цель 4) наружу не едет, и рендер не
+    ставится вовсе. Отказ намеренно молчаливый: слейт отдаётся как обычно, разницу объясняет
+    клиент. Объяснить он её мог, только зная, что ждать нечего, — а до `tryon_pending` он этого не
+    знал и крутил спиннер человеку, который картинку не получит никогда.
+
+    Фигура здесь именно СВОЁ фото: на стоковой рендер идёт и без согласия (D-122), и спиннер там
+    крутится по делу.
     """
     uid = await _user(sm, "+79995559042")  # согласия НЕТ
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.tryon_model_key = "tryon-model/mine.jpg"
     await _add(api, uid, "TOPS")
     await _add(api, uid, "TOPS")
     await _add(api, uid, "BOTTOMS")
 
     body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
     assert body["looks"], body
-    assert renders.jobs == [], "рендер ушёл без согласия на трансграничную передачу"
+    assert renders.jobs == [], "своё фото ушло за границу без согласия"
     assert body["looks"][0]["tryon_result_url"] is None
     assert body["looks"][0]["tryon_pending"] is False, (
         "карточка ждёт картинку, которой без согласия не будет никогда"

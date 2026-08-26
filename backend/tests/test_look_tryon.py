@@ -297,9 +297,22 @@ async def test_tryon_nothing_wearable(
 async def test_tryon_chain_cap(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
 ) -> None:
+    """Пять надеваемых — отказ. Это слоистый образ D-98 (платье поверх верха и низа, плюс верхняя
+    одежда и обувь), и кап в четыре вещи его не берёт (owner 2026-08-26).
+
+    Четыре — берёт, и это второй assert: гард, отвергающий на единицу раньше, в тесте с одним
+    случаем неотличим от правильного, а на проде это «холодный комплект примерить нельзя»."""
     uid = await _user(sm, "+79990001004")
     look_id, _ = await _look_with(
-        sm, uid, [LookSlot.TOP, LookSlot.BOTTOM, LookSlot.OUTERWEAR, LookSlot.FOOTWEAR]
+        sm,
+        uid,
+        [
+            LookSlot.TOP,
+            LookSlot.BOTTOM,
+            LookSlot.DRESS,
+            LookSlot.OUTERWEAR,
+            LookSlot.FOOTWEAR,
+        ],
     )
     r = await api.post(
         f"/wardrobe/looks/{look_id}/tryon",
@@ -308,6 +321,18 @@ async def test_tryon_chain_cap(
     )
     assert r.status_code == 422
     assert r.json()["error"] == "look_tryon_too_many"
+
+    ok_id, _ = await _look_with(
+        sm, uid, [LookSlot.TOP, LookSlot.BOTTOM, LookSlot.OUTERWEAR, LookSlot.FOOTWEAR]
+    )
+    r = await api.post(
+        f"/wardrobe/looks/{ok_id}/tryon",
+        headers=_auth(uid),
+        files={"file": ("me.jpg", _jpeg(), "image/jpeg")},
+    )
+    assert r.json().get("error") != "look_tryon_too_many", (
+        "верх+низ+верхняя одежда+обувь отвергнуты — кап режет самый частый холодный комплект"
+    )
 
 
 @pytest.mark.asyncio
@@ -1032,67 +1057,6 @@ async def _set_model(sm: async_sessionmaker, uid: int, preset_id: str) -> str:
     return key
 
 
-@pytest.mark.asyncio
-async def test_a_chain_drawn_for_the_old_figure_does_not_overwrite_the_new_one(
-    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """«Выбрала XL, вижу M» — тот самый баг, ради которого сброс кадров и делался.
-
-    Порядок событий: цепочка на M уже идёт → человек выбирает XL → сброс обнуляет кадр и снимает
-    маркер → следующее открытие гардероба ставит цепочку на XL. Старую при этом никто не отменял:
-    она у ARQ, её шаги у fashn. Дорисовав, она записывала свой кадр в `Look.tryon_result_key` — и
-    образ переставал считаться ждущим отрисовки. Дальше как повезёт: если новая цепочка не успеет
-    занять очередь на юзера (`_SLATE_LOCK`, 24 отложенные попытки и сдаёмся), человек до конца
-    суток смотрит на фигуру, от которой отказался.
-
-    Фигура здесь меняется на ПОСЛЕДНЕМ шаге — то есть мимо проверки в цикле, которая к этому
-    моменту уже отработала. Ловит только сверка при записи, и она тут одна на всё узкое окно между
-    последним вызовом провайдера и `UPDATE`.
-
-    Проверяем самое дорогое следствие: устаревший результат не должен попасть ни в строку, ни в
-    хранилище — кадр это ПД (фигура человека в одежде), и лишним суткам он там не нужен.
-    """
-    uid = await _seed_worker_user(sm)
-    look_id = await _bare_look(sm, uid)
-    m_key = await _set_model(sm, uid, "m")
-
-    class _SwapsFigureOnTheLastStep:
-        async def run(self, **_: Any) -> bytes:
-            await _set_model(sm, uid, "xl")  # человек передумал, пока рисовался последний шаг
-            return b"frame-on-m"
-
-    monkeypatch.setattr(
-        look_tryon_worker, "make_tryon_provider", lambda _s: _SwapsFigureOnTheLastStep()
-    )
-    storage = MemoryStorageProvider()
-    storage.store[m_key] = b"figure-m"
-    storage.store["garment-TOP"] = b"g"
-
-    await look_tryon_worker.process_look_tryon(
-        sm,
-        storage,
-        user_id=uid,
-        look_id=look_id,
-        body_key=m_key,
-        plan=_plan_dicts("TOP"),
-        charge="",
-        persist_model=True,
-        expect_model_key=m_key,
-    )
-
-    async with sm() as s:
-        look = await s.get(Look, look_id)
-        assert look is not None
-        assert look.tryon_result_key is None, "кадр на отвергнутой фигуре записан поверх выбранной"
-    assert not [k for k in storage.store if k.startswith("tryon/")], (
-        "устаревший кадр остался лежать в хранилище — это ПД без строки-владельца"
-    )
-    assert "look:tryon_done" not in [e["type"] for e in ws_events], (
-        "клиенту сказали «образ готов» про фигуру, от которой он отказался"
-    )
-
-
-@pytest.mark.asyncio
 async def test_the_current_figure_still_gets_its_frame(
     sm: async_sessionmaker, ws_events: list[dict[str, Any]]
 ) -> None:
@@ -1127,40 +1091,51 @@ async def test_the_current_figure_still_gets_its_frame(
     assert xl_key in storage.store, "постоянную фигуру удалили как одноразовое фото тела"
 
 
+async def _set_own_photo(sm: async_sessionmaker, uid: int, key: str) -> str:
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.tryon_model_key = key
+    return key
+
+
 @pytest.mark.asyncio
-async def test_a_figure_change_stops_the_old_chain_from_paying_for_more_steps(
+async def test_a_withdrawn_consent_stops_the_chain_on_the_persons_own_photo(
     sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Устаревшая цепочка обязана остановиться, а не дорисовать до конца.
+    """Согласие пропало, пока цепочка шла, — следующий шаг своё фото за границу уже не отправит.
 
-    Шаг цепочки — это платный вызов fashn. Первый круг починки снял маркер у всех сегодняшних
-    образов (правильно: иначе новая цепочка не встаёт), но старая при этом продолжала идти, и
-    человек, дважды сменивший фигуру, оплачивал две-три цепочки вместо одной. Отменить задачу
-    нечем, зато можно перестать платить со следующего шага.
+    Сверка фигуры перед каждым шагом появилась вторым кругом починки, и согласие обязано читаться
+    там же и по той же причине: между постановкой задачи и её шагами проходят минуты
+    (`run_daily_look_render` умеет откладывать задачу на 20 секунд двадцать четыре раза), а решать
+    по снимку состояния на момент постановки — значит отправить наружу то, на что разрешения уже
+    нет.
 
-    Проверка стоит перед КАЖДЫМ шагом, включая первый: задача успевает пролежать в отложенной
-    очереди минуты (`run_daily_look_render`, `_SLATE_RETRY_SEC`).
+    Отзыва отдельной кнопкой в продукте нет, но `POST /users/me/consent` перезаписывает все цели
+    разом, и на бампе версии согласий человек может снять галочку. Один SELECT против
+    двадцатисекундного платного вызова — цена, которую не обсуждают.
     """
-    uid = await _seed_worker_user(sm)
+    uid = await _user(sm, "+79990002099")
     look_id = await _bare_look(sm, uid)
-    m_key = await _set_model(sm, uid, "m")
+    own_key = await _set_own_photo(sm, uid, "tryon-model/mine.jpg")
 
-    class _SwapsFigureMidChain:
-        """Провайдер, который «пока рисовал» узнаёт, что фигуру сменили."""
-
+    class _WithdrawsConsentMidChain:
         def __init__(self) -> None:
             self.calls = 0
 
         async def run(self, **_: Any) -> bytes:
             self.calls += 1
             if self.calls == 1:
-                await _set_model(sm, uid, "xl")
+                async with sm() as s, s.begin():
+                    u = await s.get(User, uid)
+                    assert u is not None
+                    u.trans_border_consent = False
             return b"frame"
 
-    provider = _SwapsFigureMidChain()
+    provider = _WithdrawsConsentMidChain()
     monkeypatch.setattr(look_tryon_worker, "make_tryon_provider", lambda _s: provider)
     storage = MemoryStorageProvider()
-    storage.store[m_key] = b"figure-m"
+    storage.store[own_key] = b"my-body"
     for slot in ("BOTTOM", "TOP", "OUTERWEAR"):
         storage.store[f"garment-{slot}"] = b"g"
 
@@ -1169,16 +1144,58 @@ async def test_a_figure_change_stops_the_old_chain_from_paying_for_more_steps(
         storage,
         user_id=uid,
         look_id=look_id,
-        body_key=m_key,
+        body_key=own_key,
         plan=_plan_dicts("BOTTOM", "TOP", "OUTERWEAR"),
+        charge="",
+        persist_model=True,
+        expect_model_key=own_key,
+    )
+
+    assert provider.calls == 1, (
+        f"после снятия согласия своё фото уехало ещё {provider.calls - 1} раз(а)"
+    )
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+        assert look is not None and look.tryon_result_key is None, (
+            "кадр со своего фото записан после снятия согласия"
+        )
+    assert not [k for k in storage.store if k.startswith("tryon/")], (
+        "кадр остался лежать в хранилище — это ПД, на которую разрешения уже нет"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stock_figure_chain_runs_without_any_consent(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """Контроль к предыдущему: на СТОКОВОЙ фигуре согласие цепочку не держит (D-122).
+
+    Гард, который останавливает всё подряд, в тестах неотличим от гарда, который останавливает
+    только запрещённое, — а на проде это «образ дня перестал рисоваться у всех, кто не поставил
+    галочку», то есть ровно тот дефект, который D-122 и снимал.
+    """
+    uid = await _user(sm, "+79990002098", consent=False)
+    look_id = await _bare_look(sm, uid)
+    m_key = await _set_model(sm, uid, "m")
+    storage = MemoryStorageProvider()
+    storage.store[m_key] = b"figure-m"
+    storage.store["garment-TOP"] = b"g"
+
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key=m_key,
+        plan=_plan_dicts("TOP"),
         charge="",
         persist_model=True,
         expect_model_key=m_key,
     )
 
-    assert provider.calls == 1, (
-        f"после смены фигуры цепочка оплатила ещё {provider.calls - 1} вызов(а) впустую"
-    )
     async with sm() as s:
         look = await s.get(Look, look_id)
-        assert look is not None and look.tryon_result_key is None
+        assert look is not None and look.tryon_result_key is not None, (
+            "стоковую фигуру не дорисовали, хотя согласия она не требует"
+        )
+    assert ws_events[-1]["type"] == "look:tryon_done"

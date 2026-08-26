@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import (
 
 from app.api.deps import (
     get_bg_removal_enqueuer,
+    get_daily_render_enqueuer,
     get_moderation_enqueuer,
     get_redis,
     get_remoderation_enqueuer,
@@ -254,6 +255,18 @@ def bg_enqueued() -> list[int]:
     return []
 
 
+@pytest.fixture
+def daily_renders() -> list[tuple[int, int, str, int, str]]:
+    """Куда падают отрисовки образа дня, поставленные ЛЮБЫМ тестом.
+
+    Заглушка общая и стоит в `api` по умолчанию именно потому, что с D-122 стоковая фигура
+    рендерится без согласия — то есть отрисовку теперь заказывает почти каждое открытие гардероба,
+    включая тесты, которые про деньги ничего не знают. Без заглушки они уходили бы в НАСТОЯЩИЙ
+    пул ARQ, а тот живёт в своём event loop и на следующем тесте отвечает «Event loop is closed».
+    """
+    return []
+
+
 @pytest_asyncio.fixture
 async def api(
     sm: async_sessionmaker[AsyncSession],
@@ -261,6 +274,7 @@ async def api(
     enqueued: list[int],
     remoderated: list[int],
     bg_enqueued: list[int],
+    daily_renders: list[tuple[int, int, str, int, str]],
 ) -> AsyncIterator[httpx.AsyncClient]:
     """ASGI client with DB session, storage (memory) and the job enqueuers overridden."""
 
@@ -277,6 +291,11 @@ async def api(
     async def _bg_enqueue(item_id: int) -> None:
         bg_enqueued.append(item_id)
 
+    async def _daily_render(
+        user_id: int, look_id: int, model_key: str, plan: list[dict[str, object]], mode: str
+    ) -> None:
+        daily_renders.append((user_id, look_id, model_key, len(plan), mode))
+
     # Fresh Valkey client bound to THIS test's event loop (the global async singleton can't be
     # reused across pytest-asyncio's per-test loops → "Event loop is closed").
     test_redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
@@ -288,6 +307,7 @@ async def api(
     app.dependency_overrides[get_moderation_enqueuer] = lambda: _enqueue
     app.dependency_overrides[get_remoderation_enqueuer] = lambda: _remoderate
     app.dependency_overrides[get_bg_removal_enqueuer] = lambda: _bg_enqueue
+    app.dependency_overrides[get_daily_render_enqueuer] = lambda: _daily_render
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield client

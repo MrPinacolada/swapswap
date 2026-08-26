@@ -2,7 +2,8 @@
 
 Решения эконом-гейта (2026-07-20) + owner 2026-07-24, зафиксированы в wardrobe.md §4.1:
 - Единица списания — ЛУК (не вызов). 1 бесплатная примерка образа (env WARDROBE_TRYON_FREE_LOOKS).
-- Кап цепочки — 3 надеваемые вещи (env WARDROBE_TRYON_CHAIN_MAX_GARMENTS): платье/верх+низ+обувь.
+- Кап цепочки — 4 надеваемые вещи (env WARDROBE_TRYON_CHAIN_MAX_GARMENTS; owner 2026-08-26,
+  было 3): верх+низ+верхняя одежда+обувь. Пятая вещь слоистого образа (D-98) режется.
 - Порядок проходов — от тела наружу: BOTTOM → TOP/DRESS → OUTERWEAR → FOOTWEAR.
 - Обувь В ЦЕПОЧКЕ (owner 2026-07-24, Try-On Max умеет shoes; кап 2→3, COGS ~36₽/лук);
   сумки/аксессуары в fashn по-прежнему не уходят.
@@ -56,7 +57,8 @@ class PlanStep:
 
 def build_plan(members: list[tuple[LookSlot, WardrobeItem]]) -> list[PlanStep]:
     """Wearable-шаги цепочки в порядке «от тела наружу» (_CHAIN_ORDER). D-98: платье больше не
-    исключает верх/низ — слоистый образ даёт до 5 надеваемых шагов, кап режет план выше."""
+    исключает верх/низ — слоистый образ даёт до 5 надеваемых шагов при капе в 4, пятый режет
+    вызывающий (`api/wardrobe`: обрезка на образе дня, 422 на ручной примерке)."""
     steps: list[PlanStep] = []
     for slot in _CHAIN_ORDER:
         for member_slot, wi in members:

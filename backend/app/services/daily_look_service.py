@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.look import Look
@@ -273,53 +273,3 @@ async def missing(session: AsyncSession, *, user_id: int) -> list[str]:
     """Каких групп не хватает, чтобы подбор заработал. Пусто — работает."""
     items = await wardrobe_service.list_items(session, user_id=user_id)
     return outfit_service.missing_for_skeleton(items)
-
-
-class DroppedRenders(NamedTuple):
-    """Что сбросила смена фигуры: чьи маркеры снимать и какие файлы удалять.
-
-    Два РАЗНЫХ списка, и разность здесь — суть, а не удобство. Файл удаляют только у образа, у
-    которого кадр уже есть. Маркер снимают у ВСЕХ сегодняшних, включая те, чей кадр ещё едет.
-    """
-
-    look_ids: list[int]
-    #: Ключи кадров. Имя не `keys`: у кортежа это читается как метод словаря, а тут список файлов.
-    frame_keys: list[str]
-
-
-async def drop_today_renders(
-    session: AsyncSession, *, user_id: int, on_date: date
-) -> DroppedRenders:
-    """Сбросить отрисовку у сегодняшних образов дня.
-
-    Зачем: человек сменил фигуру. Кадр, нарисованный ДО выбора (на средней, `resolve_or_default`),
-    показывает не ту фигуру, которую он только что выбрал, и до конца суток так и остался бы — вся
-    отрисовка ставится только тем образам, у которых кадра ещё нет. Получалось «выбрал XL, вижу M»
-    ровно на том экране, который и вёл к выбору.
-
-    ⚠️ `look_ids` — ВСЕ сегодняшние образы, а не только те, у кого кадр уже был. Раньше наружу
-    уходили только пары с непустым ключом, а вызывающий по ним же снимал redis-маркер «отрисовка
-    поставлена» — и образ, чья цепочка ещё шла, оставался с маркером. Дальше по шагам: новая
-    цепочка на выбранную фигуру не встаёт (маркер держит полчаса), старая дописывает кадр на
-    средней, образ перестаёт быть pending, и до конца суток человек смотрит на M, хотя выбрал XL.
-    Сценарий не редкий: слейт запрашивается и пикер фигур открывается в один и тот же вход на
-    экран, так что «цепочка ещё идёт» — это ровно первый за сутки заход возвращающегося человека.
-
-    Ключи возвращаются, а не удаляются здесь: файлы живут вне транзакции, и удалять их надо ПОСЛЕ
-    коммита (тот же порядок, что у `_prune` и ручного удаления образа).
-    """
-    rows = await session.execute(
-        select(Look.id, Look.tryon_result_key).where(
-            Look.user_id == user_id, Look.daily_on == on_date
-        )
-    )
-    found = rows.all()
-    if not found:
-        return DroppedRenders([], [])
-    look_ids = [lid for lid, _ in found]
-    await session.execute(
-        update(Look)
-        .where(Look.id.in_(look_ids))
-        .values(tryon_result_key=None, tryon_failed_slot=None)
-    )
-    return DroppedRenders(look_ids, [key for _, key in found if key])

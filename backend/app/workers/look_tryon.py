@@ -30,7 +30,7 @@ from app.core.db import SessionFactory
 from app.models.enums import CreditWallet
 from app.models.look import Look
 from app.models.user import User
-from app.services import analytics, billing_service, tryon_model
+from app.services import analytics, billing_service, model_presets
 from app.services.look_tryon import inflight_key
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon import make_tryon_provider
@@ -92,29 +92,40 @@ async def _refund(
         )
 
 
-async def _model_is_current(
-    sm: async_sessionmaker[AsyncSession], user_id: int, expect_key: str
-) -> bool:
-    """Всё ещё та ли фигура, на которую эту цепочку заказывали (§3.3)?
+def _render_permitted(user: User | None, body_key: str) -> bool:
+    """Можно ли ещё отдавать эту цепочку зарубежному провайдеру (D-122).
 
-    Смена фигуры сбрасывает кадры сегодняшних образов и заказывает НОВУЮ цепочку — старую при этом
-    отменить нечем: она уже у ARQ, а её шаги уже у fashn. Дальше без этой проверки шли две беды.
+    Вопрос ровно один — согласие, и задаётся он про ТУ картинку тела, с которой цепочка реально
+    работает, а не про ту фигуру, что выбрана у человека сейчас. Разница не теоретическая: он мог
+    переключиться на пресет посреди цепочки, а наружу всё это время едет его собственное фото,
+    потому что `body_key` впечатан в задачу при постановке.
 
-    Первая — деньги: старая цепочка честно дорисовывала свои платные шаги на фигуре, которую
-    человек только что отверг. Вторая хуже: она дописывала свой кадр в `Look.tryon_result_key`, и
-    если новая цепочка не успевала (её место в очереди на юзера занято, `_SLATE_LOCK`, и после 24
-    отложенных попыток она сдаётся), до конца суток человек смотрел на прежнюю фигуру. Ровно тот
-    баг «выбрала XL, вижу M», ради которого сброс кадров и делался.
+    Перечитываем на каждом шаге, а не доверяем снимку на момент постановки: между шагами проходят
+    минуты, и решать по устаревшему состоянию значит отправить за границу то, на что разрешения
+    уже нет. Один SELECT против двадцатисекундного платного вызова — цена не обсуждается.
 
-    Сравниваем ЭФФЕКТИВНУЮ фигуру (`resolve_or_default`), а не поле в базе: у того, кто фигуру не
-    выбирал, поле пустое, а рисуем мы на средней — и прямое сравнение с `None` отвергало бы каждый
-    первый рендер новичка.
+    ⚠️ Отзыва согласия отдельной кнопкой в продукте НЕТ (проверено 2026-08-26): выданное
+    `POST /users/me/trans-border-consent` только ставит `true`. Флаг всё же может уйти в `false` —
+    `POST /users/me/consent` перезаписывает все цели разом, и на бампе версии согласий человек
+    увидит экран заново и может снять галочку.
+
+    ФИГУРУ ЗДЕСЬ БОЛЬШЕ НЕ СВЕРЯЕМ (D-123). Раньше цепочка, начатая на прежней фигуре,
+    выбрасывала свой результат: смена фигуры сбрасывала сегодняшние кадры и заказывала новую
+    цепочку, а старая дописала бы кадр на отвергнутой фигуре. Теперь смена фигуры сегодняшний
+    образ не трогает вовсе, второй цепочки не бывает — и выбросить результат означало бы оставить
+    человека вообще без картинки на сутки, уже за неё заплатив.
     """
+    if user is None:
+        return False
+    return model_presets.is_preset_key(body_key) or user.trans_border_consent
+
+
+async def _render_still_permitted(
+    sm: async_sessionmaker[AsyncSession], user_id: int, body_key: str
+) -> bool:
+    """`_render_permitted` со свежим чтением юзера — для проверок между шагами цепочки."""
     async with sm() as session:
-        user = await session.get(User, user_id)
-        if user is None:
-            return False
-        return tryon_model.resolve_or_default(user, get_settings()).key == expect_key
+        return _render_permitted(await session.get(User, user_id), body_key)
 
 
 async def process_look_tryon(
@@ -224,12 +235,13 @@ async def _process_look_tryon(
         body = await storage.get(body_key)
         model_bytes, model_mime = body, _mime_for_key(body_key)
         for i, step in enumerate(plan):
-            # Фигуру сменили, пока цепочка шла — дальше платить не за что (§3.3). Проверка перед
-            # КАЖДЫМ шагом, включая первый: задача могла пролежать в отложенной очереди минуты
-            # (`run_daily_look_render`, `_SLATE_RETRY_SEC`), и за это время человек успевает не
-            # только сменить фигуру, но и передумать обратно. Один запрос к БД на шаг — против
-            # двадцатисекундного вызова fashn это не расход.
-            if expect_model_key is not None and not await _model_is_current(
+            # Фигуру сменили (или отозвали согласие под своим фото), пока цепочка шла — дальше
+            # платить и передавать не за что (§3.3, D-122). Проверка перед КАЖДЫМ шагом, включая
+            # первый: задача могла пролежать в отложенной очереди минуты (`run_daily_look_render`,
+            # `_SLATE_RETRY_SEC`), и за это время человек успевает не только сменить фигуру, но и
+            # передумать обратно. Один запрос к БД на шаг — против двадцатисекундного вызова fashn
+            # это не расход.
+            if expect_model_key is not None and not await _render_still_permitted(
                 sm, user_id, expect_model_key
             ):
                 stale = True
@@ -281,11 +293,12 @@ async def _process_look_tryon(
 
     if stale:
         # Ни кадра, ни события. `tryon_result_key` остаётся пустым — образ снова «ждёт отрисовки»,
-        # и когда истечёт redis-маркер, следующее открытие гардероба закажет цепочку заново. Слать
-        # `look:tryon_failed` нельзя: у человека прямо сейчас идёт цепочка на НОВУЮ фигуру, и
-        # «примерка не удалась» на её фоне читалось бы как поломка того, что работает.
+        # и когда истечёт redis-маркер, следующее открытие гардероба закажет цепочку заново (а при
+        # снятом согласии под своим фото — не закажет, и это тот же ответ, только с другой
+        # стороны). Слать `look:tryon_failed` нельзя: у человека прямо сейчас идёт цепочка на НОВУЮ
+        # фигуру, и «примерка не удалась» на её фоне читалось бы как поломка того, что работает.
         _log.info(
-            "look_tryon stale user=%s look=%s: фигуру сменили, цепочку бросили на шаге %s/%s",
+            "look_tryon stale user=%s look=%s: фигура/согласие сменились, бросили на шаге %s/%s",
             user_id,
             look_id,
             done_steps,
@@ -327,9 +340,7 @@ async def _process_look_tryon(
     remaining: int | None = None
     async with sm() as session, session.begin():
         user = await session.get(User, user_id)
-        if expect_model_key is not None and (
-            user is None or tryon_model.resolve_or_default(user, settings).key != expect_model_key
-        ):
+        if expect_model_key is not None and not _render_permitted(user, expect_model_key):
             # Фигуру сменили на последнем шаге — между проверкой в цикле и этой записью. Окно
             # узкое, но именно оно и решает: попадание в него значит записать кадр на отвергнутой
             # фигуре ПОВЕРХ той, которую человек только что выбрал, и до конца суток он смотрит на

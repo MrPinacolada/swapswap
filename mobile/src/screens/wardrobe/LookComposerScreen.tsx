@@ -111,7 +111,7 @@ const FLAT: LookLayout = { dx: 0, dy: 0, scale: 1, deg: 0, z: null };
 /** Зеркало серверного `wardrobe_tryon_chain_max_garments` (config.py) — сервер авторитетен
  * (422 look_tryon_too_many), клиент лишь предупреждает заранее, чтобы тап по «Примерить» не
  * упирался в отказ. */
-const TRYON_CHAIN_MAX = 3;
+const TRYON_CHAIN_MAX = 4;
 
 export function LookComposerScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -1189,9 +1189,12 @@ export function LookComposerScreen() {
             pointerEvents="box-none"
           >
             {previewSlots.length > TRYON_CHAIN_MAX ? (
-              // D-98: слоистые образы легко перебирают кап цепочки — предупреждаем ДО тапа,
-              // чтобы «Примерить» не упиралось в серверный отказ (кап не трогаем: PM оставил 3,
-              // авто-обрезка молча списала бы лук за состав, который юзер не выбирал — BA).
+              // D-98: слоистые образы всё ещё перебирают кап цепочки — предупреждаем ДО тапа,
+              // чтобы «Примерить» не упиралось в серверный отказ. Кап поднят до 4 (owner
+              // 2026-08-26), и это закрыло верх+низ+верхнюю+обувь; платье поверх верха и низа с
+              // теми же двумя — пять надеваемых, тут подсказка и остаётся нужной. Молча резать
+              // хвост на ЭТОМ пути нельзя: состав собрал человек, и списание ушло бы за не тот
+              // образ, что он выбрал (BA).
               <View style={styles.capHint}>
                 <Text style={styles.capHintText}>
                   Примерка берёт до {TRYON_CHAIN_MAX} вещей — сними лишнее
