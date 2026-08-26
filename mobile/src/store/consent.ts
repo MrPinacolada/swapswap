@@ -44,7 +44,22 @@ interface ConsentState {
   reset: () => void;
 }
 
-/** All five docs share one version in the alpha; take it from the first document. */
+/** Версия согласий, которую отправим на сервер.
+ *
+ * ⚠️ ВЕРСИИ ДОКУМЕНТОВ БОЛЬШЕ НЕ ОДИНАКОВЫ, хотя раньше здесь было написано обратное («all five
+ * docs share one version in the alpha»). С 2026-08-25 `pd-consent` — 1.1, `oferta` — 1.2, а
+ * остальные три на 1.0. Берём мы первый документ выдачи, а порядок там алфавитный
+ * (`legal_service._load` собирает через `sorted(glob)`), то есть фактически это версия
+ * `community-rules.md` — документа, который к 152-ФЗ-согласию отношения не имеет.
+ *
+ * Пока сервер держит `consent_version = "1.0"`, совпадение случайно, но работает. Любой бамп с
+ * ЛЮБОЙ стороны запирает вход всем: сервер сравнивает строго и отвечает 422 «Обновите приложение»,
+ * а обновление не помогает — версия читается отсюда, из документов, а не из сборки. Это едва не
+ * уехало в прод 27.08; со стороны бэкенда связка теперь заперта тестом
+ * (`test_the_version_the_client_will_send_matches_the_one_the_server_expects`).
+ *
+ * Правильное решение — отдавать `settings.consent_version` отдельным полем и читать его, а не
+ * угадывать по первому документу. Лежит в техдолге. */
 function pickVersion(docs: { version: string }[]): string {
   return docs[0]?.version ?? FALLBACK_VERSION;
 }

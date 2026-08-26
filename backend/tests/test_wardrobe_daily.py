@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import io
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -401,7 +401,10 @@ async def test_old_slates_take_their_rendered_frames_with_them(
     async with sm() as s, s.begin():
         lk = Look(
             user_id=uid,
-            daily_on=date.today() - timedelta(days=daily_look_service.LOOKBACK_DAYS + 1),
+            # UTC, а НЕ date.today(): подбор живёт по UTC-дате, и с местной полуночи до трёх
+            # ночи они расходятся на сутки — тест падал ровно в это окно, каждую ночь.
+            daily_on=datetime.now(UTC).date()
+            - timedelta(days=daily_look_service.LOOKBACK_DAYS + 1),
             tryon_result_key=stale_key,
         )
         s.add(lk)
@@ -1307,7 +1310,9 @@ async def test_used_up_rotation_is_not_reported_as_bad_weather(
     await _add(api, uid, "TOPS")
     await _add(api, uid, "BOTTOMS")
 
-    today = date.today()
+    # UTC-дата: сервис создаёт слейт по ней, и локальная с полуночи до трёх ночи на сутки
+    # старше — тогда UPDATE ниже не находит ни одной строки и тест врёт про ротацию.
+    today = datetime.now(UTC).date()
     shown: list[frozenset[int]] = []
     for day_back in (2, 1):
         body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()

@@ -167,8 +167,14 @@ async def test_geo_consent_withdrawal_purges_item_geo(
         s.add_all([u, c])
         await s.flush()
         item = Item(
-            owner_id=u.id, category_id=c.id, photos=["a.jpg"], title="x",
-            status=ItemStatus.ACTIVE, geo_pinned=True, lat=55.76, lon=37.62,
+            owner_id=u.id,
+            category_id=c.id,
+            photos=["a.jpg"],
+            title="x",
+            status=ItemStatus.ACTIVE,
+            geo_pinned=True,
+            lat=55.76,
+            lon=37.62,
         )
         s.add(item)
         await s.flush()
@@ -362,3 +368,32 @@ def test_prod_gemini_configured_ok() -> None:
         **_prod(neuro_provider="gemini", neuro_api_key="k", neuro_endpoint="https://x"),  # type: ignore[arg-type]
     )
     assert s.neuro_is_trans_border is True
+
+
+async def test_the_version_the_client_will_send_matches_the_one_the_server_expects(
+    api: httpx.AsyncClient,
+) -> None:
+    """Единственная связка, из-за которой бамп версии запирает вход ВСЕМ.
+
+    Клиент не хранит версию согласий в сборке: `mobile/src/store/consent.ts:pickVersion` берёт её у
+    ПЕРВОГО документа из `GET /legal/documents`, а первый там — по алфавиту (`legal_service._load`
+    собирает через `sorted(glob("*.md"))`), то есть `community-rules.md`. Сервер же сравнивает
+    присланное с `settings.consent_version` строго (`api/users.py`) и отвечает 422
+    «Обновите приложение» — обновление при этом не помогает, версия читается из документов.
+
+    Так и случилось 25-27 августа: `consent_version` подняли до 1.1, шапку `community-rules.md`
+    оставили на 1.0. Никто бы не вошёл в приложение — ни существующие, ни новые. Отловлено разбором
+    перед выкатом, потому что ни один тест этой пары не касался: соседний
+    `test_consent_version_mismatch_422` подставляет в запрос серверную версию и по построению
+    слеп.
+
+    Тест намеренно ходит через HTTP, а не читает файлы: проверять надо ровно то, что УВИДИТ клиент.
+    """
+    docs = (await api.get("/legal/documents")).json()
+    assert docs, "список документов пуст — клиенту неоткуда взять версию"
+    client_version = docs[0]["version"]
+    assert client_version == get_settings().consent_version, (
+        f"клиент пришлёт версию {client_version!r} (первый документ — {docs[0].get('slug')!r}), "
+        f"а сервер ждёт {get_settings().consent_version!r}: экран согласий станет непроходимым "
+        f"для всех, включая новые регистрации"
+    )

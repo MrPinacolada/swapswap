@@ -141,7 +141,7 @@ async def process_look_tryon(
     persist_model: bool = False,  # §3.3: модель ПОСТОЯННАЯ — не удалять после прогона
     generation_mode: str | None = None,  # §3.3: режим на вызов; None — из настроек
     expect_model_key: str
-    | None = None,  # §3.3: на какую фигуру заказывали (см. `_model_is_current`)
+    | None = None,  # §3.3: картинка тела, по которой перечитывается согласие (`_render_permitted`)
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -235,12 +235,16 @@ async def _process_look_tryon(
         body = await storage.get(body_key)
         model_bytes, model_mime = body, _mime_for_key(body_key)
         for i, step in enumerate(plan):
-            # Фигуру сменили (или отозвали согласие под своим фото), пока цепочка шла — дальше
-            # платить и передавать не за что (§3.3, D-122). Проверка перед КАЖДЫМ шагом, включая
-            # первый: задача могла пролежать в отложенной очереди минуты (`run_daily_look_render`,
-            # `_SLATE_RETRY_SEC`), и за это время человек успевает не только сменить фигуру, но и
+            # Согласие под СВОИМ фото отозвали, пока цепочка шла — дальше платить и передавать
+            # за границу не за что (§3.3, D-122). Проверка перед КАЖДЫМ шагом, включая первый:
+            # задача могла пролежать в отложенной очереди минуты (`run_daily_look_render`,
+            # `_SLATE_RETRY_SEC`), и за это время человек успевает не только снять галочку, но и
             # передумать обратно. Один запрос к БД на шаг — против двадцатисекундного вызова fashn
             # это не расход.
+            #
+            # Смена ФИГУРЫ сюда больше не относится (D-123): сегодняшний кадр она не трогает, и
+            # `_render_permitted` спрашивает про `expect_model_key` — ту картинку тела, с которой
+            # цепочка реально работает, а не про то, что выбрано у человека сейчас.
             if expect_model_key is not None and not await _render_still_permitted(
                 sm, user_id, expect_model_key
             ):
@@ -495,8 +499,9 @@ async def run_daily_look_render(
             redis=redis,
             persist_model=True,
             generation_mode=mode,
-            # На какую фигуру заказывали. Смена фигуры во время цепочки обесценивает её результат
-            # целиком — см. `_model_is_current`.
+            # Картинка тела, с которой цепочка реально работает. Воркер перечитывает по ней
+            # согласие перед каждым шагом (D-122); смена фигуры цепочку не отменяет (D-123) —
+            # см. `_render_permitted`.
             expect_model_key=model_key,
         )
     finally:

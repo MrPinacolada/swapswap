@@ -629,9 +629,11 @@ async def get_tryon_model(
 @router.put("/model", response_model=TryOnModelRead)
 async def set_tryon_model_preset(
     body: SetModelPresetIn,
-    # ActiveUser, не CurrentUser (security review 2026-08-19, M-7): смена фигуры сбрасывает кадр и
-    # заказывает новую платную цепочку. Соседи по денежному пути — `POST /wardrobe/model/photo` и
-    # оба входа примерки — под гейтом с самого начала, сюда его не перенесли.
+    # ActiveUser, не CurrentUser (security review 2026-08-19, M-7). Тогда обоснование звучало как
+    # «смена фигуры сбрасывает кадр и заказывает новую платную цепочку»; сброса больше нет
+    # (D-123), но гейт остаётся: выбранная фигура определяет, на ком и в каком режиме поедет
+    # СЛЕДУЮЩАЯ платная цепочка, и заблокированному аккаунту нечего ею управлять. Соседи по
+    # денежному пути — `POST /wardrobe/model/photo` и оба входа примерки — под гейтом изначально.
     user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
