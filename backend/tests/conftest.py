@@ -127,6 +127,65 @@ def _stub_tryon_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _stub_weather_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§3.3: погода в тестах — стаб. Патчится ИМЕННО объект в `deps`, а не настройки.
+
+    2026-08-26 суточный лимит OpenWeather (1000 вызовов) сожгли тесты: в backend/.env лежит
+    `WEATHER_PROVIDER=openweather` с боевым ключом владельца, и каждый полный прогон уносил под
+    три сотни живых запросов.
+
+    Привычный для этого файла приём — `monkeypatch.setattr(get_settings(), ...)`, как у трёх
+    соседних глушилок, — здесь ОПАЗДЫВАЕТ. `app/api/deps.py` собирает провайдер строкой уровня
+    модуля (`_weather = make_weather_provider(get_settings())`), то есть в момент импорта
+    `app.main`, задолго до первой фикстуры. К приходу фикстур настройки давно прочитаны, объект
+    давно собран, и правка настроек его уже не переберёт. Поэтому подменяем сам готовый объект.
+
+    Те несколько тестов, что ставят свой `app.dependency_overrides[get_weather_provider]`
+    (`test_wardrobe_daily.py` — жара, холод, «провайдер лёг»), продолжают работать как раньше:
+    FastAPI в `solve_dependencies` подставляет переопределённый callable ВМЕСТО
+    `get_weather_provider`, и до `deps._weather` дело не доходит вовсе.
+
+    Температура — дефолтные +14 стаба, а не `WEATHER_STUB_TEMP_C` из .env: тестам нужна величина,
+    которая не поедет вслед за чужой правкой окружения.
+    """
+    from app.api import deps
+    from app.services.weather import StubWeatherProvider
+
+    monkeypatch.setattr(deps, "_weather", StubWeatherProvider())
+
+
+@pytest.fixture(autouse=True)
+def _no_live_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Живая сеть из тестов запрещена — падаем громко, а не тихо платим.
+
+    Внешних интеграций сейчас три (нейро, fashn, погода), и каждая заглушена своей фикстурой
+    выше. Это работает ровно до четвёртой: новый провайдер приезжает без глушилки, тесты зелёные,
+    а счёт виден через сутки — так и сгорел суточный лимит погоды. Гард закрывает класс ошибок,
+    а не очередной случай.
+
+    Патчится СЕТЕВОЙ транспорт httpx. `httpx.ASGITransport`, которым фикстура `api` ходит В
+    приложение, ему не наследник, а сосед по `AsyncBaseTransport`, — внутренние запросы гард не
+    трогает. Тесты, которые сами подменяют клиента (`test_weather.py` ставит свой
+    `httpx.AsyncClient` монкипатчем), до транспорта тоже не доходят.
+
+    ⚠️ Тесту, которому нужен именно СБОЙ сети («сервис лёг → 502»), гард не подходит: `RuntimeError`
+    не `httpx.HTTPError`, и обработчик его не поймает. Такой тест перекрывает транспорт своим
+    `monkeypatch` и поднимает `httpx.ConnectError` — сокета по-прежнему нет, зато сбой того типа, на
+    который код и рассчитан. Образец — `test_ops.test_logs_dump_loki_down_502`: раньше он полагался
+    на то, что имя `loki` не резолвится, а это ровно та зависимость от чужой сети, которую гард и
+    убирает.
+    """
+
+    async def _blocked(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        raise RuntimeError(
+            f"Живая сеть в тестах запрещена: {request.method} {request.url}. "
+            "Заглуши провайдера фикстурой в conftest.py — иначе прогон жжёт чужой лимит и деньги."
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _blocked)
+
+
+@pytest.fixture(autouse=True)
 def _clear_rate_limits() -> None:
     """Rate-limit state lives in Valkey (rl:* keys). The per-test schema rebuild resets the
     user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them

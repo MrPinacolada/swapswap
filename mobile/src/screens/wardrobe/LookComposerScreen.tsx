@@ -181,12 +181,19 @@ export function LookComposerScreen() {
   useEffect(() => {
     mannequinRef.current = mannequinOn;
   }, [mannequinOn]);
+  /** D-121-зеркало: экран отпочковался от подбора на сегодня (`forkedFromDaily` ниже — он
+   *  вычисляется позже, а читают его отсюда и из таймера раскладки). */
+  const forkedRef = useRef(false);
   const toggleMannequin = useCallback(() => {
     haptics.tick();
     const next = !mannequinRef.current;
     setMannequinOn(next);
     const id = lookIdRef.current;
-    if (id != null)
+    // Отпочковались — `lookIdRef` ещё указывает на строку ПОДБОРА, и писать силуэт туда нельзя.
+    // Сервер бы принял (силуэт подбору править разрешено), и в этом вся ловушка: человек собирает
+    // свой образ, а меняется вид карточки подбора в ленте. Держим локально — `save` дошлёт новому
+    // образу, ровно как у пустого черновика.
+    if (id != null && !forkedRef.current)
       void setLookMannequin(id, next).catch(() => showToast('Не получилось сохранить'));
   }, [showToast]);
   const stampShown = useRef(false);
@@ -436,8 +443,58 @@ export function LookComposerScreen() {
     return title.trim() !== serverState.title;
   }, [picks, desired, title, serverState]);
 
-  const ensureLookId = useCallback(async (): Promise<number> => {
-    if (lookIdRef.current != null) return lookIdRef.current;
+  /** D-121: открыт подбор на сегодня, и человек тронул его состав или название. С этой секунды
+   *  экран собирает уже СВОЙ образ, а не правит подбор.
+   *
+   * ЗАЧЕМ. Сервер отвечает 400 `look_is_daily` на четыре ручки — переименование, удаление,
+   * добавление вещи и снятие вещи (`look_service._editable_look`). А конструктор — единственный
+   * экран, где подбор открывается с живыми рулетками: он образы не различал и предлагал поменять
+   * верх у того, чей состав менять нельзя. «Открыла подбор, поменяла верх, жму Примерить»
+   * упиралось в отказ, и правки терялись безвозвратно.
+   *
+   * Из двух честных выходов — запереть экран на просмотр или отпочковать копию — выбран второй.
+   * Первый отнимает ровно то, зачем в подбор и заходят: примерить его чуть иначе. Второй не
+   * отнимает ничего и ничего не стоит.
+   *
+   * ПОЧЕМУ ВЫЧИСЛЯЕТСЯ, А НЕ ВЗВОДИТСЯ ФЛАГОМ. Первая редакция отпочковывала копию событием, из
+   * `onSelect` рулетки. Так нельзя: `SlotReel` зовёт `onSelect` на КАЖДОМ пройденном делении, ещё
+   * в движении (`onDetent`), а не по остановке. То есть человек, просто листающий свой верх, чтобы
+   * посмотреть, что там есть, уже на первом делении получал «это теперь новый образ» — и получал
+   * навсегда, даже вернувшись ровно туда, откуда начал. Признак-вычисление самолечится: докрутил
+   * назад — снова подбор, и ничего не случилось.
+   *
+   * СЕРВЕРНОЙ КОПИИ ЗДЕСЬ НЕТ. `POST /looks/{id}/save` был бы хуже втройне: занимает слот в лимите
+   * образов, может отказать `looks_full` в ответ на кручение рулетки и тащит за собой ОПЛАЧЕННЫЙ
+   * кадр примерки — тот самый, который после смены состава показывает уже другой образ. Свой образ
+   * рождается там же, где у обычного черновика: при сохранении или перед примеркой (`save`).
+   *
+   * Строка подбора остаётся нетронутой при любом исходе — она же память ротации, и без неё слейт
+   * на сегодня перестанет находиться, а следующее открытие гардероба закажет второй платный
+   * рендер. */
+  const forkedFromDaily = isDaily && dirty;
+
+  /** Подбор, которого не касались: единственное состояние, где кнопка «Сохранить» кладёт к себе
+   *  серверную КОПИЮ, а корзина скрывает, а не удаляет. */
+  const dailyPristine = isDaily && !dirty;
+  useEffect(() => {
+    forkedRef.current = forkedFromDaily;
+  }, [forkedFromDaily]);
+
+  /** Оплаченный кадр примерки, который сейчас честно показывать. Состав тронули — кадр нарисован
+   *  по ПРЕЖНЕМУ, и он про другой образ; вернули как было — кадр снова про этот. Сцена от этого
+   *  на первом же делении рулетки переключается с кадра на раскладку, и это не побочный эффект, а
+   *  то, чего экрану как раз не хватало: пока стоял замороженный кадр, крутить рулетки можно было
+   *  вообще без всякого отклика. */
+  const shownTryOn = forkedFromDaily ? null : serverTryOn;
+
+  /** id образа, в который пишем. Нет — создаём (ленивое рождение черновика).
+   *
+   * `fresh` — «известный id не годится, нужен НОВЫЙ образ». Ровно один случай: отпочкование от
+   * подбора на сегодня (D-121), где `lookIdRef` указывает на строку подбора, а писать в неё
+   * нельзя. Промис создания общий, поэтому повторный вызов вернёт тот же новый образ, а не
+   * заведёт второй. */
+  const ensureLookId = useCallback(async (opts?: { fresh?: boolean }): Promise<number> => {
+    if (!opts?.fresh && lookIdRef.current != null) return lookIdRef.current;
     if (createPromise.current == null) createPromise.current = createLook(title.trim() || null);
     try {
       const l = await createPromise.current;
@@ -464,8 +521,10 @@ export function LookComposerScreen() {
   const flushLayout = useCallback(() => {
     const id = lookIdRef.current;
     // Черновик: вещей на сервере ещё нет, писать раскладку некуда. Она доедет сразу после
-    // сохранения образа — `save` дошлёт её сам.
-    if (id == null) return;
+    // сохранения образа — `save` дошлёт её сам. Отпочковавшийся подбор (D-121) — тот же черновик:
+    // `lookIdRef` пока указывает на строку подбора, и раскладка уехала бы в карточку ленты, хотя
+    // человек возит вещи в своём образе.
+    if (id == null || forkedRef.current) return;
     void setLookLayout(
       id,
       [...layoutsRef.current.entries()].map(([wardrobe_item_id, layout]) => ({
@@ -548,12 +607,33 @@ export function LookComposerScreen() {
     async (opts?: { stay?: boolean }): Promise<boolean> => {
       if (picks == null || saving) return false;
       setSaving(true);
+      // D-121: отпочкование от подбора на сегодня коммитится ЗДЕСЬ — снимком на время батча, а не
+      // заранее. Своего образа на сервере ещё нет, значит и снимать с него нечего: базой сравнения
+      // становится пустота, а не состав подбора. Не сделать этого — и сейв первым делом честно
+      // пойдёт снимать вещи подбора с только что созданного пустого образа и получит 404.
+      const forking = forkedFromDaily;
       // Локальные копии на время батча: каждый ответ сервера реконсилирует их, а в state они
       // уезжают одним куском в конце (и при частичном фейле — чтобы retry доприменял остаток).
-      let slots = new Map(serverState.slots);
-      let sTitle = serverState.title;
+      let slots = forking ? new Map<number, LookSlot>() : new Map(serverState.slots);
+      // Пустое имя базой, хотя `createLook` ниже заведёт образ сразу с набранным: лишний PATCH на
+      // этом пути дешевле, чем предположение о том, с каким именем создался образ.
+      let sTitle = forking ? '' : serverState.title;
+      // Отпочкование состоялось? Нужно только `catch`: пока образ не создан, «частичного прогресса»
+      // не существует, и записывать пустую базу в `serverState` нельзя — она бы стёрла состав
+      // подбора, и докрутить рулетку обратно к нему стало бы уже невозможно.
+      let created = !forking;
       try {
-        const id = await ensureLookId();
+        const id = await ensureLookId(forking ? { fresh: true } : undefined);
+        created = true;
+        if (forking) {
+          // Образ создан — только теперь экран перестаёт быть подбором. Раньше нельзя: упади
+          // создание на `wardrobe_looks_full`, и человек остался бы без подбора на экране, но и
+          // без своего образа, то есть без обеих кнопок сразу.
+          setIsDaily(false);
+          // Кадр подбора с собой НЕ едет: он нарисован по прежнему составу и принадлежит строке
+          // подбора (её `tryon_result_key`). Оставить — показать на новом образе картинку чужого.
+          setServerTryOn(null);
+        }
         // removes: на сервере есть, в композиции нет
         for (const itemId of [...slots.keys()]) {
           if (!desired.has(itemId)) {
@@ -594,7 +674,7 @@ export function LookComposerScreen() {
         if (!opts?.stay) leaveScreen(); // сейв разрешает выход мимо beforeRemove-гарда
         return true;
       } catch (e) {
-        setServerState({ slots, title: sTitle }); // частичный прогресс — не терять
+        if (created) setServerState({ slots, title: sTitle }); // частичный прогресс — не терять
         haptics.oops();
         showToast(
           e instanceof ApiClientError ? e.message : 'Не получилось сохранить. Попробуй ещё раз.',
@@ -604,7 +684,17 @@ export function LookComposerScreen() {
         setSaving(false);
       }
     },
-    [picks, saving, desired, title, serverState, ensureLookId, showToast, leaveScreen],
+    [
+      picks,
+      saving,
+      desired,
+      title,
+      serverState,
+      ensureLookId,
+      showToast,
+      leaveScreen,
+      forkedFromDaily,
+    ],
   );
 
 
@@ -631,12 +721,18 @@ export function LookComposerScreen() {
     track('client:tap', { target: 'look_tryon_open' });
     if (dirtyRef.current || lookIdRef.current == null) {
       // Тихий сейв перед примеркой — бэк строит план по серверному луку, не по локальным рулеткам.
+      //
+      // D-121: вот то самое место, где подбор на сегодня и ломался. Тронутый состав делал экран
+      // `dirty`, сейв шёл в те же четыре ручки, что сервер закрыл, и «Примерить» гарантированно
+      // упиралось в 400 `look_is_daily` — тупик без выхода, потому что и правки было не сохранить.
+      // Теперь `dirty` у подбора значит «отпочковались», и сейв создаёт СВОЙ образ. Нетронутый
+      // подбор сюда не заходит вовсе: `dirty` false, а сама ручка `/tryon` подбору разрешена.
       const ok = await save({ stay: true });
       if (!ok) return; // сейв уже показал тост с ошибкой
     }
     const id = lookIdRef.current;
-    if (id != null) tryOnRef.current?.open(id, previewSlots, serverTryOn);
-  }, [save, previewSlots, serverTryOn]);
+    if (id != null) tryOnRef.current?.open(id, previewSlots, shownTryOn);
+  }, [save, previewSlots, shownTryOn]);
 
   // Гард выхода живёт в beforeRemove (critique P1): ловит И хедер-кнопку, И iOS edge-свайп, И
   // Android hardware back — раньше жест молча уносил несохранённый образ мимо диалога.
@@ -647,11 +743,17 @@ export function LookComposerScreen() {
 
   const cleanupCorpse = useCallback(() => {
     // Сохранённый лук, опустевший и безымянный — удаляем на любом пути выхода.
+    //
+    // Кроме подбора на сегодня (D-121). Сервер его удалить и не даст (400 `look_is_daily`), но
+    // дело не в отказе: строка подбора — память ротации, и стереть её значит и предложить человеку
+    // заново то, от чего он отказался, и оплатить сборку нового слейта. Отпочковавшийся образ сюда
+    // тоже не попадает — пока `isDaily`, своего на сервере ещё не создано.
+    if (isDaily) return;
     const id = lookIdRef.current;
     if (id != null && serverRef.current.slots.size === 0 && serverRef.current.title === '') {
       void deleteLook(id).catch(() => undefined);
     }
-  }, []);
+  }, [isDaily]);
 
 
   useEffect(() => {
@@ -706,7 +808,10 @@ export function LookComposerScreen() {
   }, [nav, save, cleanupCorpse]);
 
   const confirmDelete = useCallback(() => {
-    if (lookIdRef.current == null) {
+    // D-121: отпочковавшийся подбор — такой же черновик, как пустой: своего образа на сервере ещё
+    // нет, а строку подбора удалять нельзя и не нужно. Значит корзина здесь значит «выбросить то,
+    // что я собрал», и делает ровно это — выходит, оставив подбор в ленте как был.
+    if (lookIdRef.current == null || forkedFromDaily) {
       // Явный отказ от драфта — без вопросов про сохранение. Мутация ref'а в отложенном колбэке:
       // прямую в теле useCallback запрещает react-compiler (react-hooks/refs).
       requestAnimationFrame(() => {
@@ -749,7 +854,7 @@ export function LookComposerScreen() {
         })
         .catch(() => showToast('Не получилось удалить.'));
     });
-  }, [nav, showToast, isDaily]);
+  }, [nav, showToast, isDaily, forkedFromDaily]);
 
   const onAddedFromSheet = useCallback((wi: WardrobeItem) => {
     setWardrobe((prev) => [wi, ...(prev ?? []).filter((i) => i.id !== wi.id)]);
@@ -807,15 +912,23 @@ export function LookComposerScreen() {
   const noGarments = wardrobe != null && wardrobe.length === 0;
   const loading = picks == null || sections == null;
 
-  /** D-119: положить образ дня к себе.
-
-   * Две дороги, и различает их ровно то, трогал ли человек состав.
+  /** D-119: положить НЕТРОНУТЫЙ подбор на сегодня к себе — серверной КОПИЕЙ.
    *
-   * Не трогал — просим сервер сделать КОПИЮ: она забирает и раскладку, и оплаченный кадр примерки
-   * (под новым ключом). Тронул — кадр показывал бы уже другой образ, поэтому идём обычным путём
-   * сохранения, который создаст НОВЫЙ образ из локального состава и без кадра. В обоих случаях
-   * строка образа дня остаётся нетронутой: слейт на сегодня обязан продолжать находиться, иначе
-   * следующее открытие гардероба закажет второй платный рендер.
+   * Одна дорога, и это правка D-121. Раньше здесь была развилка «состав тронут / не тронут», и
+   * тронутая ветка отпочковывала образ прямо тут: обнуляла `lookIdRef`, чистила `serverState` и
+   * звала `save()`. Ветка не работала. `save` в этот момент держит в замыкании ЕЩЁ СТАРЫЙ
+   * `serverState` — обнуление приезжает только следующим рендером, — поэтому первым делом честно
+   * шёл снимать вещи подбора со свежесозданного пустого образа, получал 404 и обрывал сохранение
+   * на полпути. Теперь отпочкование коммитится внутри самого `save`, локальным снимком, а сюда с
+   * `dailyPristine` доходит только нетронутый подбор — копировать всегда есть что.
+   *
+   * Копия серверная, потому что здесь она даёт то, чего локальная дать не может: раскладку и
+   * ОПЛАЧЕННЫЙ кадр примерки под новым ключом. Состав не менялся — значит кадр по-прежнему про
+   * этот образ, и терять его было бы расточительством.
+   *
+   * Строка подбора остаётся нетронутой: слейт на сегодня обязан продолжать находиться, иначе
+   * следующее открытие гардероба закажет второй платный рендер. Повторный тап безопасен —
+   * `copy_look` идемпотентен по `src_look_id` и вернёт ту же копию, а не вторую.
    */
   const saveDaily = useCallback(async () => {
     if (saving) return;
@@ -823,16 +936,6 @@ export function LookComposerScreen() {
     if (id == null) return;
     setSaving(true);
     try {
-      if (dirtyRef.current) {
-        // Состав изменён: копировать нечего, собираем заново. `ensureLookId` создаст новый образ,
-        // потому что ссылку на образ дня мы сбрасываем.
-        lookIdRef.current = null;
-        setServerState({ slots: new Map(), title: '' });
-        setIsDaily(false);
-        setSaving(false);
-        await save();
-        return;
-      }
       await saveDailyLook(id);
       haptics.commit();
       showToast('Образ сохранён');
@@ -843,7 +946,7 @@ export function LookComposerScreen() {
     } finally {
       setSaving(false);
     }
-  }, [saving, save, showToast, leaveScreen]);
+  }, [saving, showToast, leaveScreen]);
 
   return (
     <Screen
@@ -853,13 +956,21 @@ export function LookComposerScreen() {
         // D-114: было «•••» — иконка обещала выбор, а вела прямо в подтверждение удаления.
         // Действие здесь ровно одно, поэтому честнее не заводить меню из одного пункта, а
         // назвать кнопку тем, что она делает.
+        // D-121: у нетронутого подбора это действие НЕ удаление, а «убрать из ленты» — и знак
+        // обязан говорить то же, что делает кнопка. Корзина над подбором обещала стереть его
+        // насовсем, хотя строка подбора нажатие переживает намеренно (она же память ротации).
+        // Тронул состав — перед человеком снова черновик, и корзина снова корзина.
         <Pressable
           onPress={confirmDelete}
           hitSlop={10}
           accessibilityRole="button"
-          accessibilityLabel="Удалить образ"
+          accessibilityLabel={dailyPristine ? 'Скрыть образ' : 'Удалить образ'}
         >
-          <Ionicons name="trash-outline" size={21} color={color.ink} />
+          <Ionicons
+            name={dailyPristine ? 'eye-off-outline' : 'trash-outline'}
+            size={21}
+            color={color.ink}
+          />
         </Pressable>
       }
     >
@@ -894,7 +1005,7 @@ export function LookComposerScreen() {
             <View style={styles.stageWrap}>
               {/* Переключатель есть только когда есть что переключать. Открыт на «Примерке»:
                   оплаченный кадр человек должен увидеть, а не найти. */}
-              {serverTryOn != null ? (
+              {shownTryOn != null ? (
                 <View style={styles.stageSwitch}>
                   <Segmented
                     options={[
@@ -910,7 +1021,7 @@ export function LookComposerScreen() {
                 </View>
               ) : null}
 
-              {serverTryOn != null && stageView === 'tryon' ? (
+              {shownTryOn != null && stageView === 'tryon' ? (
                 <Pressable
                   onPress={() => void openTryOn()}
                   accessibilityRole="button"
@@ -920,11 +1031,11 @@ export function LookComposerScreen() {
                       `PinchZoom`, что в шторке примерки: один и тот же результат не должен требовать
                       разных жестов в зависимости от того, откуда на него смотрят. */}
                   <PinchZoom style={styles.tryonZoom}>
-                    <Img uri={serverTryOn.url} style={styles.tryonFrame} contentFit="cover" />
+                    <Img uri={shownTryOn.url} style={styles.tryonFrame} contentFit="cover" />
                   </PinchZoom>
-                  {serverTryOn.failedSlot != null ? (
+                  {shownTryOn.failedSlot != null ? (
                     <Text style={styles.tryonPartial}>
-                      Кадр частичный — {(SLOT_NOM[serverTryOn.failedSlot] ?? '').toLowerCase()}{' '}
+                      Кадр частичный — {(SLOT_NOM[shownTryOn.failedSlot] ?? '').toLowerCase()}{' '}
                       надеть не вышло
                     </Text>
                   ) : null}
@@ -973,6 +1084,20 @@ export function LookComposerScreen() {
               returnKeyType="done"
               accessibilityLabel="Название образа"
             />
+
+            {/* D-121: единственное место, где развилка объяснена ДО того, как в неё попали, и
+                единственное, где видно, что случилось после. Тостом это делать нельзя: он говорит
+                один раз, а состояние тут переключается туда-обратно вместе с рулеткой.
+
+                Почему без кнопок и без тревоги: ничего плохого не происходит. Подбор в ленте
+                остаётся как был при любом исходе, а собранное человек либо сохранит, либо нет. */}
+            {isDaily ? (
+              <Text style={styles.dailyNote}>
+                {forkedFromDaily
+                  ? 'Это уже новый образ — подбор на сегодня останется в ленте как был.'
+                  : 'Это подбор на сегодня. Поменяешь что-нибудь — получится новый образ, а подбор останется.'}
+              </Text>
+            ) : null}
 
             {noGarments ? (
               <View style={styles.emptyWrap}>
@@ -1090,28 +1215,32 @@ export function LookComposerScreen() {
                   <Text style={styles.tryPillText}>Примерить</Text>
                 </Pressable>
               ) : null}
-              {/* У образа дня кнопка ДРУГАЯ и всегда живая. Обычное сохранение здесь мертво по
-                  построению: оно активируется отличием состава от серверного, а у образа дня он
-                  совпадает. И даже нажатое, оно писало бы в саму строку образа дня, откуда в
-                  лукбук ничего не попадает. Отсюда и текст: человек кладёт образ К СЕБЕ, а не
-                  сохраняет правку. */}
+              {/* У НЕТРОНУТОГО подбора кнопка ДРУГАЯ и всегда живая. Обычное сохранение там
+                  мертво по построению: оно активируется отличием состава от серверного, а у
+                  подбора он совпадает. И даже нажатое, оно писало бы в саму строку подбора,
+                  откуда в лукбук ничего не попадает, — а сервер теперь и вовсе отвечает на такую
+                  запись 400 `look_is_daily`. Отсюда и текст: человек кладёт образ К СЕБЕ, а не
+                  сохраняет правку.
+
+                  Тронул состав — `dailyPristine` гаснет, и кнопка становится обычной: сохранять
+                  тут уже своё, и путь у него общий со всеми черновиками (D-121). */}
               <Pressable
-                onPress={() => void (isDaily ? saveDaily() : save())}
-                disabled={saving || (!isDaily && !dirty)}
+                onPress={() => void (dailyPristine ? saveDaily() : save())}
+                disabled={saving || (!dailyPristine && !dirty)}
                 style={({ pressed }) => [
                   styles.savePill,
-                  pressed && (isDaily || dirty) ? styles.savePillPressed : null,
-                  saving || (!isDaily && !dirty) ? styles.savePillDisabled : null,
+                  pressed && (dailyPristine || dirty) ? styles.savePillPressed : null,
+                  saving || (!dailyPristine && !dirty) ? styles.savePillDisabled : null,
                 ]}
                 accessibilityRole="button"
-                accessibilityLabel={isDaily ? 'Сохранить в мои образы' : 'Сохранить образ'}
+                accessibilityLabel={dailyPristine ? 'Сохранить в мои образы' : 'Сохранить образ'}
               >
                 {/* «Сохранить», а не «Сохранить в мои образы»: рядом стоит «Примерить», и длинная
                     надпись выдавливала пилюли за края экрана. Полную формулировку человек уже
                     видел кнопкой в просмотре образа, здесь она только повторяется. Для
                     скринридера метка осталась полной — там места сколько угодно. */}
                 <Text style={styles.savePillText}>
-                  {saving ? 'Сохраняю…' : isDaily ? 'Сохранить' : 'Сохранить образ'}
+                  {saving ? 'Сохраняю…' : dailyPristine ? 'Сохранить' : 'Сохранить образ'}
                 </Text>
               </Pressable>
             </View>
@@ -1176,6 +1305,16 @@ const styles = StyleSheet.create({
     color: color.muted,
     paddingTop: space.sm,
     textAlign: 'center',
+  },
+  // Пояснение к развилке подбора — тем же тихим весом, что подпись-причина под приглушённой
+  // рулеткой: это сноска к экрану, а не сообщение, которое надо прочесть прежде всего.
+  dailyNote: {
+    fontFamily: font.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: color.muted,
+    paddingHorizontal: space.gutter,
+    marginTop: -6,
   },
   titleInput: {
     marginHorizontal: space.gutter,

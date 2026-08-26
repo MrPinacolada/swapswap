@@ -1,7 +1,7 @@
 /** Чистые функции lib/wardrobe.ts (ревью-неблокер 2026-07-24): бакеты фильтра-чипов и
  * лейблы слотов примерки. Регрессия здесь тихо ломает и грид гардероба, и композер. */
 import type { FavoriteState } from '../../types/favorite';
-import { BUCKET_LABEL, WARDROBE_BUCKETS, bucketOf, canImportFavorite, collapseToBucket, favoriteBlockedLabel, isFavoriteImportListed, tryonSlotLabel } from '../wardrobe';
+import { BUCKET_LABEL, WARDROBE_BUCKETS, bucketOf, canImportFavorite, collapseToBucket, favoriteBlockedLabel, isFavoriteImportListed, tryOnFigureLine, tryonSlotLabel, wardrobeFetchFailure } from '../wardrobe';
 
 describe('collapseToBucket', () => {
   it('маппит 10 модераторских групп в 5 бакетов', () => {
@@ -118,5 +118,67 @@ describe('импорт из избранного в гардероб', () => {
       expect(isFavoriteImportListed(s)).toBe(true);
     }
     expect(isFavoriteImportListed(FUTURE_STATE)).toBe(true);
+  });
+});
+
+describe('tryOnFigureLine', () => {
+  it('не выдаёт «не выбрана» за «ничего не показываем»', () => {
+    // Главный случай. Сервер и без выбора рисует образ на средней фигуре, поэтому подпись обязана
+    // сказать про неё вслух: человек уже смотрит на чужое тело. Пустая строка тут — регрессия.
+    expect(tryOnFigureLine({ chosen_preset_id: null, chosen_url: null })).toBe(
+      'Пока показываем на средней фигуре',
+    );
+  });
+
+  it('различает готовую фигуру и своё фото', () => {
+    expect(tryOnFigureLine({ chosen_preset_id: 'l', chosen_url: 'https://s3/models/l.jpg' })).toBe(
+      'Образы показываем на этой фигуре',
+    );
+    expect(tryOnFigureLine({ chosen_preset_id: null, chosen_url: 'https://s3/tryon-model/x.jpg' })).toBe(
+      'Образы показываем на твоём фото',
+    );
+  });
+
+  it('молчит, пока модель не загружена (скелетон вместо догадки)', () => {
+    expect(tryOnFigureLine(null)).toBeNull();
+  });
+
+  it('нигде не называет размер фигуры', () => {
+    // Запрет UX-гейта: подпись про СЕБЯ «я L» — самооценка тела. Идентификаторы пресетов
+    // (`xs`…`xl`) внутренние и наружу не выходят ни в каком виде.
+    const lines = [
+      tryOnFigureLine({ chosen_preset_id: 'xs', chosen_url: 'u' }),
+      tryOnFigureLine({ chosen_preset_id: 'xl', chosen_url: 'u' }),
+      tryOnFigureLine({ chosen_preset_id: null, chosen_url: 'u' }),
+      tryOnFigureLine({ chosen_preset_id: null, chosen_url: null }),
+    ];
+    for (const line of lines) {
+      expect(line).not.toMatch(/\b(XS|S|M|L|XL)\b/i);
+    }
+  });
+});
+
+describe('wardrobeFetchFailure', () => {
+  // Дефект 2026-08-26, найденный обеими линиями проверки независимо: отказ ручки гардероба был
+  // один на все коды, и постоянный отказ носил одежду транзиентного — «не получилось, повторить».
+  // Человек жал повтор по кругу, потому что 403 сам собой не проходит.
+  it('403 — ограничение аккаунта: повтор не поможет ни сейчас, ни завтра', () => {
+    expect(wardrobeFetchFailure(403)).toBe('blocked');
+  });
+
+  it('404 — ручки на сервере нет: это про выкат, а не про человека', () => {
+    // Бэкенд старше приехавшего OTA либо серверный флаг гардероба выключен (он читается живьём, и
+    // роутер `/wardrobe/*` отвечает 404 целиком).
+    expect(wardrobeFetchFailure(404)).toBe('absent');
+  });
+
+  it('связь, таймаут и 5xx — временный отказ, и вот тут повтор честен', () => {
+    // `status === 0` — транспортный отказ `api()`: сеть или потолок ожидания.
+    for (const s of [0, 500, 502, 503, 504]) expect(wardrobeFetchFailure(s)).toBe('transient');
+  });
+
+  it('незнакомый код падает в transient — предложить повтор дешевле, чем промолчать', () => {
+    // Промолчать там, где повтор бы помог, стоит входа в фичу; лишняя кнопка стоит минуты.
+    for (const s of [400, 401, 409, 418, 429]) expect(wardrobeFetchFailure(s)).toBe('transient');
   });
 });

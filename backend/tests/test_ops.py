@@ -577,10 +577,28 @@ async def test_logs_dump_streams_file(
 
 @pytest.mark.asyncio
 async def test_logs_dump_loki_down_502(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Loki не отвечает → 502 ДО начала стрима (заголовки уже не отозвать).
+
+    Недоступность изображаем явно, а не тем, что `loki_url` (`http://loki:3100`) не резолвится с
+    машины разработчика. Так тест жил раньше и сломался о гард «живая сеть в тестах запрещена»
+    (conftest): гард поднимает `RuntimeError`, а `loki_ready` ловит только `httpx.HTTPError` — и
+    вместо 502 приезжало 500. Причём гард прав: полагаться на то, что чужое имя НЕ разрешится,
+    нельзя — в чужой сети оно однажды разрешится, и тест начнёт ходить наружу по-настоящему.
+
+    Перекрываем транспорт своим отказом: сокета всё так же нет, зато сбой ровно того типа, на
+    который рассчитан обработчик.
+    """
     mod = await _user(sm, "+79995551004", moderator=True)
-    # loki_url дефолтный (http://loki:3100) в тестах не резолвится → честный connect-fail → 502
+
+    async def _refused(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("loki недоступен", request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _refused)
+
     r = await api.get("/admin/logs/dump", headers=_auth(mod))
     assert r.status_code == 502
     assert r.json()["error"] == "loki_unavailable"

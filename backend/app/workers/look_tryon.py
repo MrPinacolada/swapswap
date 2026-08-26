@@ -30,7 +30,7 @@ from app.core.db import SessionFactory
 from app.models.enums import CreditWallet
 from app.models.look import Look
 from app.models.user import User
-from app.services import analytics, billing_service
+from app.services import analytics, billing_service, tryon_model
 from app.services.look_tryon import inflight_key
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon import make_tryon_provider
@@ -92,6 +92,31 @@ async def _refund(
         )
 
 
+async def _model_is_current(
+    sm: async_sessionmaker[AsyncSession], user_id: int, expect_key: str
+) -> bool:
+    """Всё ещё та ли фигура, на которую эту цепочку заказывали (§3.3)?
+
+    Смена фигуры сбрасывает кадры сегодняшних образов и заказывает НОВУЮ цепочку — старую при этом
+    отменить нечем: она уже у ARQ, а её шаги уже у fashn. Дальше без этой проверки шли две беды.
+
+    Первая — деньги: старая цепочка честно дорисовывала свои платные шаги на фигуре, которую
+    человек только что отверг. Вторая хуже: она дописывала свой кадр в `Look.tryon_result_key`, и
+    если новая цепочка не успевала (её место в очереди на юзера занято, `_SLATE_LOCK`, и после 24
+    отложенных попыток она сдаётся), до конца суток человек смотрел на прежнюю фигуру. Ровно тот
+    баг «выбрала XL, вижу M», ради которого сброс кадров и делался.
+
+    Сравниваем ЭФФЕКТИВНУЮ фигуру (`resolve_or_default`), а не поле в базе: у того, кто фигуру не
+    выбирал, поле пустое, а рисуем мы на средней — и прямое сравнение с `None` отвергало бы каждый
+    первый рендер новичка.
+    """
+    async with sm() as session:
+        user = await session.get(User, user_id)
+        if user is None:
+            return False
+        return tryon_model.resolve_or_default(user, get_settings()).key == expect_key
+
+
 async def process_look_tryon(
     sm: async_sessionmaker[AsyncSession],
     storage: StorageProvider,
@@ -104,6 +129,8 @@ async def process_look_tryon(
     redis: Redis | None = None,  # снятие in-flight-лока; None в юнит-тестах
     persist_model: bool = False,  # §3.3: модель ПОСТОЯННАЯ — не удалять после прогона
     generation_mode: str | None = None,  # §3.3: режим на вызов; None — из настроек
+    expect_model_key: str
+    | None = None,  # §3.3: на какую фигуру заказывали (см. `_model_is_current`)
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -118,6 +145,7 @@ async def process_look_tryon(
                 charge=token,
                 persist_model=persist_model,
                 generation_mode=generation_mode,
+                expect_model_key=expect_model_key,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -173,6 +201,7 @@ async def _process_look_tryon(
     charge: str,
     persist_model: bool = False,
     generation_mode: str | None = None,
+    expect_model_key: str | None = None,
 ) -> None:
     settings = get_settings()
     provider = make_tryon_provider(settings)
@@ -190,10 +219,21 @@ async def _process_look_tryon(
     model_mime = ""
     done_steps = 0
     failed_slot: str | None = None
+    stale = False
     try:
         body = await storage.get(body_key)
         model_bytes, model_mime = body, _mime_for_key(body_key)
         for i, step in enumerate(plan):
+            # Фигуру сменили, пока цепочка шла — дальше платить не за что (§3.3). Проверка перед
+            # КАЖДЫМ шагом, включая первый: задача могла пролежать в отложенной очереди минуты
+            # (`run_daily_look_render`, `_SLATE_RETRY_SEC`), и за это время человек успевает не
+            # только сменить фигуру, но и передумать обратно. Один запрос к БД на шаг — против
+            # двадцатисекундного вызова fashn это не расход.
+            if expect_model_key is not None and not await _model_is_current(
+                sm, user_id, expect_model_key
+            ):
+                stale = True
+                break
             # Прогресс-событие — украшение: моргнувший Valkey не повод убивать оплаченную цепочку.
             with contextlib.suppress(Exception):
                 await manager.send_to_user(
@@ -239,6 +279,20 @@ async def _process_look_tryon(
 
     duration = round(time.monotonic() - started, 1)
 
+    if stale:
+        # Ни кадра, ни события. `tryon_result_key` остаётся пустым — образ снова «ждёт отрисовки»,
+        # и когда истечёт redis-маркер, следующее открытие гардероба закажет цепочку заново. Слать
+        # `look:tryon_failed` нельзя: у человека прямо сейчас идёт цепочка на НОВУЮ фигуру, и
+        # «примерка не удалась» на её фоне читалось бы как поломка того, что работает.
+        _log.info(
+            "look_tryon stale user=%s look=%s: фигуру сменили, цепочку бросили на шаге %s/%s",
+            user_id,
+            look_id,
+            done_steps,
+            total,
+        )
+        return
+
     if done_steps == 0:
         _log.warning(
             "look_tryon failed user=%s look=%s at first step (%s)", user_id, look_id, failed_slot
@@ -272,22 +326,48 @@ async def _process_look_tryon(
 
     remaining: int | None = None
     async with sm() as session, session.begin():
-        # Персистентный указатель на результат (§4.1, owner 2026-07-24): LookRead пресайнит его
-        # заново на каждом чтении — примерка переживает рестарт приложения и обрыв WS. Лук могли
-        # удалить за время цепочки — UPDATE тогда просто не найдёт строку.
-        await session.execute(
-            update(Look)
-            .where(Look.id == look_id)
-            .values(tryon_result_key=result_key, tryon_failed_slot=failed_slot)
-        )
         user = await session.get(User, user_id)
-        if user is not None:
-            remaining = max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used)
-        analytics.emit(
-            session,
-            "look_tryon_succeeded" if full else "look_tryon_partial",
-            props={"steps_done": done_steps, "steps_total": total, "duration_sec": duration},
+        if expect_model_key is not None and (
+            user is None or tryon_model.resolve_or_default(user, settings).key != expect_model_key
+        ):
+            # Фигуру сменили на последнем шаге — между проверкой в цикле и этой записью. Окно
+            # узкое, но именно оно и решает: попадание в него значит записать кадр на отвергнутой
+            # фигуре ПОВЕРХ той, которую человек только что выбрал, и до конца суток он смотрит на
+            # старую. Проверка здесь, в одной транзакции с записью, закрывает окно целиком.
+            #
+            # ⚠️ Выбрасывать результат можно только потому, что `expect_model_key` приходит РОВНО с
+            # одного пути — образа дня, где `charge=""`. Появится платный вызывающий — здесь
+            # обязан появиться возврат списания: выкинуть оплаченный кадр молча нельзя.
+            stale = True
+        else:
+            # Персистентный указатель на результат (§4.1, owner 2026-07-24): LookRead пресайнит
+            # его заново на каждом чтении — примерка переживает рестарт приложения и обрыв WS.
+            # Лук могли удалить за время цепочки — UPDATE тогда просто не найдёт строку.
+            await session.execute(
+                update(Look)
+                .where(Look.id == look_id)
+                .values(tryon_result_key=result_key, tryon_failed_slot=failed_slot)
+            )
+            if user is not None:
+                remaining = max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used)
+            analytics.emit(
+                session,
+                "look_tryon_succeeded" if full else "look_tryon_partial",
+                props={"steps_done": done_steps, "steps_total": total, "duration_sec": duration},
+            )
+
+    if stale:
+        # Кадр уже в хранилище, а строки, которая на него сошлётся, не будет — значит он сирота с
+        # рождения, и убрать его надо здесь. Не убрали бы — подобрал бы ретеншн-свип `tryon/`, но
+        # это ПД (фигура человека в одежде), и сутки лишнего хранения ей ни к чему.
+        with contextlib.suppress(Exception):
+            await storage.delete(result_key)
+        _log.info(
+            "look_tryon stale user=%s look=%s: фигуру сменили на последнем шаге, кадр выброшен",
+            user_id,
+            look_id,
         )
+        return
 
     _log.info(
         "look_tryon %s user=%s look=%s %s/%s %.1fs",
@@ -404,6 +484,9 @@ async def run_daily_look_render(
             redis=redis,
             persist_model=True,
             generation_mode=mode,
+            # На какую фигуру заказывали. Смена фигуры во время цепочки обесценивает её результат
+            # целиком — см. `_model_is_current`.
+            expect_model_key=model_key,
         )
     finally:
         # Снимаем при ЛЮБОМ исходе: упавшая цепочка не имеет права держать очередь до TTL.

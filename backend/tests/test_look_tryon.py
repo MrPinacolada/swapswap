@@ -27,7 +27,7 @@ from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import look_tryon, tg_bot_service
+from app.services import look_tryon, model_presets, tg_bot_service
 from app.services.storage import MemoryStorageProvider
 from app.workers import look_tryon as look_tryon_worker
 from app.ws.manager import manager
@@ -1015,3 +1015,170 @@ async def test_a_one_shot_body_photo_is_still_deleted(
         charge="",
     )
     assert "tryon-src/one.jpg" not in storage.store
+
+
+# ── §3.3: смена фигуры посреди цепочки ────────────────────────────────────────────────────────
+# Цепочка образа дня идёт минуты, а фигура меняется одним тапом. Отменить уже поставленную задачу
+# нечем — значит устаревшая цепочка обязана сама понять, что рисует не то.
+
+
+async def _set_model(sm: async_sessionmaker, uid: int, preset_id: str) -> str:
+    key = model_presets.key_of(preset_id)
+    assert key is not None
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.tryon_model_key = key
+    return key
+
+
+@pytest.mark.asyncio
+async def test_a_chain_drawn_for_the_old_figure_does_not_overwrite_the_new_one(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """«Выбрала XL, вижу M» — тот самый баг, ради которого сброс кадров и делался.
+
+    Порядок событий: цепочка на M уже идёт → человек выбирает XL → сброс обнуляет кадр и снимает
+    маркер → следующее открытие гардероба ставит цепочку на XL. Старую при этом никто не отменял:
+    она у ARQ, её шаги у fashn. Дорисовав, она записывала свой кадр в `Look.tryon_result_key` — и
+    образ переставал считаться ждущим отрисовки. Дальше как повезёт: если новая цепочка не успеет
+    занять очередь на юзера (`_SLATE_LOCK`, 24 отложенные попытки и сдаёмся), человек до конца
+    суток смотрит на фигуру, от которой отказался.
+
+    Фигура здесь меняется на ПОСЛЕДНЕМ шаге — то есть мимо проверки в цикле, которая к этому
+    моменту уже отработала. Ловит только сверка при записи, и она тут одна на всё узкое окно между
+    последним вызовом провайдера и `UPDATE`.
+
+    Проверяем самое дорогое следствие: устаревший результат не должен попасть ни в строку, ни в
+    хранилище — кадр это ПД (фигура человека в одежде), и лишним суткам он там не нужен.
+    """
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    m_key = await _set_model(sm, uid, "m")
+
+    class _SwapsFigureOnTheLastStep:
+        async def run(self, **_: Any) -> bytes:
+            await _set_model(sm, uid, "xl")  # человек передумал, пока рисовался последний шаг
+            return b"frame-on-m"
+
+    monkeypatch.setattr(
+        look_tryon_worker, "make_tryon_provider", lambda _s: _SwapsFigureOnTheLastStep()
+    )
+    storage = MemoryStorageProvider()
+    storage.store[m_key] = b"figure-m"
+    storage.store["garment-TOP"] = b"g"
+
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key=m_key,
+        plan=_plan_dicts("TOP"),
+        charge="",
+        persist_model=True,
+        expect_model_key=m_key,
+    )
+
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+        assert look is not None
+        assert look.tryon_result_key is None, "кадр на отвергнутой фигуре записан поверх выбранной"
+    assert not [k for k in storage.store if k.startswith("tryon/")], (
+        "устаревший кадр остался лежать в хранилище — это ПД без строки-владельца"
+    )
+    assert "look:tryon_done" not in [e["type"] for e in ws_events], (
+        "клиенту сказали «образ готов» про фигуру, от которой он отказался"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_current_figure_still_gets_its_frame(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """Контроль к предыдущему: сверка фигуры не должна ронять НОРМАЛЬНЫЙ рендер.
+
+    Гард, который выбрасывает всё подряд, выглядит в тестах точно так же, как гард, который
+    выбрасывает только устаревшее, — но на проде это «образ дня перестал рисоваться у всех».
+    """
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    xl_key = await _set_model(sm, uid, "xl")
+    storage = MemoryStorageProvider()
+    storage.store[xl_key] = b"figure-xl"
+    storage.store["garment-TOP"] = b"g"
+
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key=xl_key,
+        plan=_plan_dicts("TOP"),
+        charge="",
+        persist_model=True,
+        expect_model_key=xl_key,
+    )
+
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+        assert look is not None and look.tryon_result_key is not None
+    assert ws_events[-1]["type"] == "look:tryon_done"
+    assert xl_key in storage.store, "постоянную фигуру удалили как одноразовое фото тела"
+
+
+@pytest.mark.asyncio
+async def test_a_figure_change_stops_the_old_chain_from_paying_for_more_steps(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Устаревшая цепочка обязана остановиться, а не дорисовать до конца.
+
+    Шаг цепочки — это платный вызов fashn. Первый круг починки снял маркер у всех сегодняшних
+    образов (правильно: иначе новая цепочка не встаёт), но старая при этом продолжала идти, и
+    человек, дважды сменивший фигуру, оплачивал две-три цепочки вместо одной. Отменить задачу
+    нечем, зато можно перестать платить со следующего шага.
+
+    Проверка стоит перед КАЖДЫМ шагом, включая первый: задача успевает пролежать в отложенной
+    очереди минуты (`run_daily_look_render`, `_SLATE_RETRY_SEC`).
+    """
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    m_key = await _set_model(sm, uid, "m")
+
+    class _SwapsFigureMidChain:
+        """Провайдер, который «пока рисовал» узнаёт, что фигуру сменили."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run(self, **_: Any) -> bytes:
+            self.calls += 1
+            if self.calls == 1:
+                await _set_model(sm, uid, "xl")
+            return b"frame"
+
+    provider = _SwapsFigureMidChain()
+    monkeypatch.setattr(look_tryon_worker, "make_tryon_provider", lambda _s: provider)
+    storage = MemoryStorageProvider()
+    storage.store[m_key] = b"figure-m"
+    for slot in ("BOTTOM", "TOP", "OUTERWEAR"):
+        storage.store[f"garment-{slot}"] = b"g"
+
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key=m_key,
+        plan=_plan_dicts("BOTTOM", "TOP", "OUTERWEAR"),
+        charge="",
+        persist_model=True,
+        expect_model_key=m_key,
+    )
+
+    assert provider.calls == 1, (
+        f"после смены фигуры цепочка оплатила ещё {provider.calls - 1} вызов(а) впустую"
+    )
+    async with sm() as s:
+        look = await s.get(Look, look_id)
+        assert look is not None and look.tryon_result_key is None

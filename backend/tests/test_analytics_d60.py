@@ -146,6 +146,44 @@ async def test_kids_layer_and_consent_gate_are_accepted(
     assert len(await _rows(sm, "client:screen_view")) == 1
 
 
+async def test_the_empty_state_compose_tap_is_not_dropped(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """`daily_empty_compose` — кнопка «Собрать» из строки «почему сегодняшнего образа нет».
+
+    Тот же класс разъезда, что у `kids_layer_open` и `wardrobe_add_open`: мобилка шлёт таргет с
+    релиза, а серверный allowlist о нём не знает — и событие пропадает молча, батч при этом 204.
+    Здесь пропажа особенно дорогая: это ЧИСЛИТЕЛЬ «ушла собирать сама, потому что нам нечего было
+    предложить», то есть единственная мера того, спасает ли пустое состояние хоть кого-то.
+
+    Отдельный таргет от `daily_compose` (обычная строка «Собрать образ самой» под непустой
+    лентой) — слить их значит потерять как раз это различие, поэтому проверяем оба сразу.
+    """
+    uid = await _user(sm, "+79996001010")
+    headers, _token = _auth(uid)
+    body = {
+        "launch_id": "launch-0010-jjjj",
+        "events": [
+            {
+                "type": "client:tap",
+                "client_event_id": "evt-empty-comp-1",
+                "props": {"target": "daily_empty_compose"},
+            },
+            {
+                "type": "client:tap",
+                "client_event_id": "evt-daily-comp-1",
+                "props": {"target": "daily_compose"},
+            },
+        ],
+    }
+    assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
+    rows = await _rows(sm, "client:tap")
+    assert {r.props["target"] for r in rows if r.props} == {
+        "daily_empty_compose",
+        "daily_compose",
+    }, "таргет пустого состояния выброшен молча"
+
+
 async def test_batch_structural_invalid_is_422(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:

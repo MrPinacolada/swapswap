@@ -8,6 +8,7 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
 - purge_chat_photos: снять фото чата (D-80) через 30д — ВТРОЕ раньше текста, ст. 5 ч. 7.
 - purge_chats: delete ChatMessage 90d after the deal reached COMPLETED/CANCELLED.
 - purge_orphan_chat_photos: свип `chat/` — объект лёг в S3, строка не появилась.
+- purge_orphan_tryon_composites: свип `tryon/` — кадр примерки без единой ссылки на него.
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
 - cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window.
@@ -35,8 +36,10 @@ from app.models.device_token import DeviceToken
 from app.models.enums import DealStatus, FeedbackStatus, ItemStatus, PickupRequestStatus
 from app.models.feedback import Feedback
 from app.models.item import Item
+from app.models.look import Look
 from app.models.pickup_request import PickupRequest
 from app.models.swipe_left import SwipeLeft
+from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_report import UserReport
 from app.models.wardrobe_item import WardrobeItem
@@ -474,6 +477,8 @@ async def purge_orphan_tryon_models(
 
     Возрастной порог всё равно нужен, но как ЗАЩИТА, а не как критерий: между `storage.put` и
     коммитом строки есть окно, и свежий, ещё не привязанный объект нельзя принимать за сироту.
+    Отсюда и своя настройка `tryon_orphan_grace_hours` — «сутки» здесь про гонку, а не про то,
+    сколько ПД разрешено лежать.
     """
     cutoff = datetime.now(UTC) - timedelta(hours=hours)
     async with sm() as session:
@@ -496,6 +501,66 @@ async def purge_orphan_tryon_models(
             purged += 1
         except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
             _log.warning("retention: failed to purge orphan model %s", key)
+    return purged
+
+
+async def purge_orphan_tryon_composites(
+    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, *, hours: int
+) -> int:
+    """Осиротевшие кадры примерки `tryon/` — самые чувствительные объекты в проекте.
+
+    Это не фото вещи и не фото тела до примерки: это ГОТОВЫЙ композит, где на фигуре человека
+    (а у своего фото — и с его лицом) надета вещь. Свипа по этому префиксу не было вовсе, хотя
+    оба соседних — `tryon-src/` и `tryon-model/` — им накрыты с самого начала.
+
+    Строка исчезает раньше файла в трёх местах, и все три глушат ошибку хранилища через
+    `contextlib.suppress`: чистка старых слейтов (`daily_look_service._prune`), сброс кадра при
+    смене фигуры (`drop_today_renders`) и ручное удаление образа. «Глушим — подберёт свип» было
+    обещанием, которое некому исполнить, и путь сюда детерминированный, а не «моргнул S3»:
+    достаточно, чтобы удаление объекта не прошло один раз, и ключ потерян навсегда — строки,
+    которая на него указывала, уже нет.
+
+    Правило — как у `purge_orphan_tryon_models`, а НЕ как у `tryon-src/`: сирота здесь тот, на
+    кого не ссылается ни одна строка, а не тот, кто просто стар. Кадр примерки живёт ровно
+    столько, сколько живёт образ, — месяцами, и по возрасту его судить нельзя.
+
+    Ссылки на кадр держат ДВЕ таблицы: `Look.tryon_result_key` (примерка образа, включая копию у
+    сохранённого образа дня — она под своим ключом, см. `look_service.copy_look`) и
+    `TryOnResult.result_key` (одиночная примерка вещи из ленты). Забыть вторую значило бы стирать
+    людям оплаченные результаты из истории примерок.
+
+    Возрастной порог — защита от гонки, а не критерий: между `storage.put` и коммитом строки есть
+    окно (`workers/look_tryon.py`, `api/tryon.py`, копия в `save_daily_look`), и свежий, ещё не
+    привязанный кадр нельзя принимать за сироту. Окно — секунды, поэтому хватает суточного порога,
+    и берётся он из `tryon_orphan_grace_hours`, а НЕ из `tryon_src_orphan_hours`: та вторая —
+    ПД-политика сырого фото тела, и укоротить её ради 152-ФЗ значило бы заодно начать стирать
+    свежие оплаченные кадры.
+
+    152-ФЗ ст. 21 и оферта п. 6.8: удалять то, что перестало быть нужным, — обещание, а не уборка.
+    """
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    async with sm() as session:
+        referenced = set(
+            (
+                await session.scalars(
+                    select(Look.tryon_result_key).where(Look.tryon_result_key.is_not(None))
+                )
+            ).all()
+        )
+        referenced |= set((await session.scalars(select(TryOnResult.result_key))).all())
+    purged = 0
+    # Префикс со слэшем не задевает соседей: `tryon-src/` и `tryon-model/` под него не подходят.
+    for key, modified in await storage.list_keys("tryon/"):
+        if key in referenced:
+            continue
+        ts = modified if modified.tzinfo is not None else modified.replace(tzinfo=UTC)
+        if ts >= cutoff:
+            continue  # свежий и ещё не привязанный — не трогаем
+        try:
+            await storage.delete(key)
+            purged += 1
+        except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
+            _log.warning("retention: failed to purge orphan tryon composite %s", key)
     return purged
 
 
@@ -624,9 +689,14 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     tryon_src = await _pass(
         "tryon_src_orphans", purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)
     )
+    # Фото фигуры и кадры примерки — на `tryon_orphan_grace_hours`, НЕ на соседней
+    # `tryon_src_orphan_hours`. Значение то же, причина разная: у сырого фото тела порог — это
+    # ПД-политика (сутки и ни часом больше), здесь — защита от окна между заливкой объекта и
+    # коммитом строки. Пока обе роли висели на одной переменной, правка ради 152-ФЗ начинала
+    # сносить свежие оплаченные кадры.
     tryon_models = await _pass(
         "tryon_model_orphans",
-        purge_orphan_tryon_models(SessionFactory, storage, hours=settings.tryon_src_orphan_hours),
+        purge_orphan_tryon_models(SessionFactory, storage, hours=settings.tryon_orphan_grace_hours),
     )
     feedback_rows = await _pass(
         "feedback", purge_feedback(SessionFactory, days=settings.feedback_retention_days)
@@ -655,6 +725,33 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
             max_age_days=settings.pickup_request_max_age_days,
         ),
     )
+    # Кадры примерки — ПОСЛЕДНИМИ, и место выбрано, а не досталось.
+    #
+    # Раньше свип стоял в середине, и обоснованием было «каждый проход обёрнут `_pass` (M-10),
+    # падение одного не уносит следующие». Изоляция там и правда есть, но она про исключение
+    # внутри прохода — а единственный реальный способ уронить цепочку здесь другой: общий бюджет
+    # времени на джобу. `WorkerSettings.job_timeout` один на всё (посчитан от лестницы
+    # модерации, не от ретеншна), и когда он истечёт, ARQ снимет джобу целиком — вместе со всем,
+    # что стоит ПОСЛЕ. `_pass` про это не знает и знать не может.
+    #
+    # А этот проход — самый долгий кандидат: он листает ВЕСЬ префикс `tryon/`, где композиты
+    # копятся месяцами, потому что судит по ссылкам, а не по возрасту. Держать за ним `feedback`,
+    # `admin_audit`, `wardrobes` и `pickup_requests` значило ставить сутки хранения чужих ПД
+    # сверх опубликованной политики в зависимость от того, сколько объектов накопилось в бакете.
+    #
+    # Переезд ничего не ломает: свип судит по ссылкам из `looks` и `tryon_results`, а этих двух
+    # таблиц не касается ни один другой проход — порядковых обязательств у него нет вообще, и
+    # место ему выбирает ровно бюджет времени. Хвост — не понижение в правах: у свипа тоже своё
+    # ПД-обязательство (152-ФЗ ст. 21, оферта п. 6.8), но он ОДИН, а за ним стояло ЧЕТЫРЕ таких
+    # же прохода. Когда времени не хватает на всех, дешевле сдвинуть на сутки один — тем более
+    # что его порог (`tryon_orphan_grace_hours`) это защита от гонки, а не обещанное человеку
+    # окно хранения, как 90 дней у заявок на вывоз или 180 у «Написать нам».
+    tryon_composites = await _pass(
+        "tryon_composite_orphans",
+        purge_orphan_tryon_composites(
+            SessionFactory, storage, hours=settings.tryon_orphan_grace_hours
+        ),
+    )
     result = {
         "photos": photos,
         "acq_clicks": acq_clicks,
@@ -665,6 +762,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "analytics": analytics_rows,
         "tryon_src_orphans": tryon_src,
         "tryon_model_orphans": tryon_models,
+        "tryon_composite_orphans": tryon_composites,
         "feedback": feedback_rows,
         "pickup_requests": pickup_rows,
         "wardrobes": wardrobes,

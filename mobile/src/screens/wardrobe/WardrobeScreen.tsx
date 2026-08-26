@@ -76,7 +76,9 @@ import {
   WARDROBE_PICKER_BUCKETS,
   bucketOf,
   collapseToBucket,
+  wardrobeFetchFailure,
   type WardrobeBucket,
+  type WardrobeFetchFailure,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
@@ -158,6 +160,23 @@ export function WardrobeScreen() {
   // §3.3: слейт дня. `null` — ещё не знаем; пустой слейт от «не загрузился» отличается именно
   // так, и лента в первом случае показывает скелет, а не пустоту.
   const [slate, setSlate] = useState<DailySlate | null>(null);
+  // ...а вот «не загрузился» от «ещё не ответил» одним `null` не отличить, и это стоило ленте
+  // вечного скелетона: любой отказ навсегда оставлял её в фальшивой загрузке. Ошибку по-прежнему
+  // НЕ показываем на весь экран — гардероб работает и без образа дня, — но лента про отказ знать
+  // обязана, и не «был ли он», а КАКОЙ: повтор помогает только моргнувшей сети.
+  const [slateFailure, setSlateFailure] = useState<WardrobeFetchFailure | null>(null);
+  /** Ответ пришёл: он же снимает признак отказа — иначе «Повторить» осталось бы висеть после
+   *  удачного повтора. */
+  const applySlate = useCallback((s: DailySlate) => {
+    setSlate(s);
+    setSlateFailure(null);
+  }, []);
+  /** Отказ на слейте: запоминаем не факт, а КОД. Все три места, где слейт запрашивается, обязаны
+   *  разбирать его одинаково — иначе на одном экране за один и тот же 403 будет и «Повторить», и
+   *  честное объяснение. Что показать из этого, решает уже лента (`dailyEmpty.ts`). */
+  const failSlate = useCallback((e: unknown) => {
+    setSlateFailure(wardrobeFetchFailure(e instanceof ApiClientError ? e.status : 0));
+  }, []);
   // §3.3: на ком рендерить образы. Отдельно от слейта: слейт зависит от выбора, а не наоборот —
   // пока модель не выбрана, рендерить не на ком, и сервер её и не рендерит.
   const [model, setModel] = useState<TryOnModel | null>(null);
@@ -209,10 +228,11 @@ export function WardrobeScreen() {
       .catch(() => undefined);
     // Слейт считается на сервере раз в день, поэтому повторный вызов дёшев и возвращает те же
     // образы — экран можно перезагружать без страха, что комплект «перекрутится» под рукой.
-    // Ошибка тихая: лента останется на скелете, а гардероб работает как обычно.
+    // Отказ не роняет экран — гардероб работает и без образа дня, — но и не притворяется
+    // загрузкой: лента узнаёт, ЧЕМ он кончился (`slateFailure`), и говорит своими словами.
     getDailySlate()
-      .then(setSlate)
-      .catch(() => undefined);
+      .then(applySlate)
+      .catch(failSlate);
     getTryOnModel()
       .then(setModel)
       .catch(() => undefined);
@@ -228,7 +248,7 @@ export function WardrobeScreen() {
         .then((r) => setDrawerColorsState(r.colors))
         .catch(() => undefined);
     }
-  }, []);
+  }, [applySlate, failSlate]);
 
   useEffect(() => {
     load();
@@ -381,11 +401,11 @@ export function WardrobeScreen() {
           setModel(m);
           return getDailySlate();
         })
-        .then(setSlate)
+        .then(applySlate)
         .catch(() => showToast('Не получилось выбрать. Попробуй ещё раз.'))
         .finally(() => setModelBusy(false));
     },
-    [showToast],
+    [applySlate, showToast],
   );
 
   const openModelGuide = useCallback(() => modelGuideRef.current?.open(), []);
@@ -454,9 +474,18 @@ export function WardrobeScreen() {
 
   const refreshSlate = useCallback(() => {
     getDailySlate()
-      .then(setSlate)
-      .catch(() => undefined);
-  }, []);
+      .then(applySlate)
+      .catch(failSlate);
+  }, [applySlate, failSlate]);
+
+  /** «Повторить» из ленты. Признак отказа снимаем СРАЗУ, до ответа: карточка возвращается в
+   *  скелетон, и тап получает видимый ответ вместо секунд тишины. Провалится ещё раз — строка с
+   *  «Повторить» вернётся сама. Вечным этот скелетон не станет: у запроса есть потолок в
+   *  пятнадцать секунд, после которого промис отвергается (`api` в `api/client.ts`). */
+  const retrySlate = useCallback(() => {
+    setSlateFailure(null);
+    refreshSlate();
+  }, [refreshSlate]);
 
   /** D-121: убрать сегодняшнее предложение из ленты (owner 2026-08-26: «главное, чтобы юзер мог
    *  убрать из ленты образ, который сделал не он»).
@@ -1004,6 +1033,8 @@ export function WardrobeScreen() {
                       Не возвращать, не подобрав сначала ответ на всё перечисленное. */}
                   <TodayStrip
                     slate={slate}
+                    slateFailure={slateFailure}
+                    onRetrySlate={retrySlate}
                     looks={looks}
                     onOpenOwnLook={(lookId: number) => nav.navigate('LookComposer', { lookId })}
                     lookCount={lookCount}
@@ -1011,7 +1042,7 @@ export function WardrobeScreen() {
                     onOpenLooks={openLooks}
                     onOpenLook={onOpenDailyLook}
                     onCompose={() => nav.navigate('LookComposer', {})}
-                    onAdd={(bucket: WardrobePickerBucket) => addRef.current?.open(bucket)}
+                    onAdd={(bucket?: WardrobePickerBucket) => addRef.current?.open(bucket)}
                     onRendered={refreshSlate}
                     model={model}
                     onPickModel={openModelPicker}
@@ -1178,8 +1209,8 @@ export function WardrobeScreen() {
           // Слейт перечитываем сразу: сервер на первом же запросе после выбора создаёт образы и
           // ставит отрисовку. Без рефетча человек смотрел бы на пикер, хотя работа уже пошла.
           getDailySlate()
-            .then(setSlate)
-            .catch(() => undefined);
+            .then(applySlate)
+            .catch(failSlate);
         }}
         onBack={openModelPicker}
       />

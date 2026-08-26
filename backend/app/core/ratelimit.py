@@ -393,6 +393,19 @@ class LookTryOnQuotaExceeded(AppError):
         )
 
 
+class DailyLookRenderQuotaExceeded(AppError):
+    """Кап отрисовок образа дня. Форма — как у соседей (429 + код), но наружу этот отказ не
+    выходит: вызывающий его гасит и отдаёт слейт без новой картинки (см. `_enqueue_renders`).
+    Исключение здесь ради одного — чтобы `_enforce_day_bucket` остался одним на все квоты."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            error="daily_look_render_quota_exceeded",
+            message="На сегодня отрисовок образа дня достаточно. Продолжишь завтра.",
+            status_code=429,
+        )
+
+
 def _wardrobe_upload_quota_key(user_id: int) -> str:
     day = int(time.time() // 86_400)  # UTC day index
     return f"wardrobe:upload:{user_id}:{day}"
@@ -435,6 +448,26 @@ async def enforce_look_tryon_quota(redis: Redis, settings: Settings, *, user_id:
         _look_tryon_quota_key(user_id),
         settings.look_tryon_daily_cap,
         LookTryOnQuotaExceeded,
+    )
+
+
+def _daily_look_render_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"look:daily_render_quota:{user_id}:{day}"
+
+
+async def enforce_daily_look_render_quota(
+    redis: Redis, settings: Settings, *, user_id: int
+) -> None:
+    """Кап на путь GET /wardrobe/daily → отрисовка. Родной брат `enforce_look_tryon_quota`: та же
+    цепочка платных вызовов fashn, только заказывает её не человек кнопкой «примерить», а витрина
+    при открытии гардероба — и перезаказывает на каждую смену фигуры. У ручного пути кап стоит с
+    2026-08-19, у витрины его не было вовсе."""
+    await _enforce_day_bucket(
+        redis,
+        _daily_look_render_quota_key(user_id),
+        settings.daily_look_renders_max_per_day,
+        DailyLookRenderQuotaExceeded,
     )
 
 

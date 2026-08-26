@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.chat_message import ChatMessage
@@ -431,6 +431,7 @@ async def test_sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession]) -> 
         "pickup_request_retention_days",
         "pickup_request_max_age_days",
         "tryon_src_orphan_hours",
+        "tryon_orphan_grace_hours",
         # Ревью правок 2026-08-20: окно журнала модератора (D-113) приехало ПОСЛЕ H-3 и в этот
         # список никто не дописал. `purge_admin_audit` устроен так же (`created_at < now - N`),
         # то есть при N=0 первый же ночной прогон сносит журнал целиком — а он append-only и
@@ -454,7 +455,17 @@ def test_retention_window_rejects_zero(field: str) -> None:
     assert getattr(Settings(_env_file=None, **{field: 1}), field) == 1  # type: ignore[call-arg,arg-type]
 
 
-@pytest.mark.parametrize("field", ["wardrobe_uploads_max_per_day", "look_tryon_daily_cap"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "wardrobe_uploads_max_per_day",
+        "look_tryon_daily_cap",
+        # §3.3: кап отрисовок образа дня. Приехал после этого теста и в список не попал, а устроен
+        # он ровно так же — при cap=0 гардероб перестал бы показывать картинку у ВСЕХ и с первого
+        # запроса, молча (упор в кап намеренно не ошибка, слейт отдаётся без кадра).
+        "daily_look_renders_max_per_day",
+    ],
+)
 def test_daily_cap_rejects_zero(field: str) -> None:
     """Ревью правок 2026-08-20: у дневных капов гардероба и примерки образа нет нижней границы.
 
@@ -522,6 +533,58 @@ async def test_run_retention_reports_failure_distinctly_from_zero(
     clean = await retention.run_retention({"storage": mem_storage})
     assert set(clean.values()) == {0}, clean
     assert retention._FAILED not in clean.values()
+
+
+async def test_the_orphan_sweep_does_not_stand_before_the_pd_passes(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Свип осиротевших кадров примерки (`tryon/`) не имеет права стоять перед ПД-проходами.
+
+    `_pass` (M-10) изолирует ИСКЛЮЧЕНИЕ внутри прохода, и это ровно та защита, которой здесь мало.
+    Единственный реальный способ уронить цепочку другой: `WorkerSettings.job_timeout` один на все
+    джобы и посчитан от лестницы модерации, а не от ретеншна. Когда он истекает, ARQ отменяет
+    корутину — а `CancelledError` это BaseException, `except Exception` его не ловит, и всё, что
+    стоит ПОСЛЕ, в ту ночь не бежит вовсе.
+
+    Именно так это здесь и воспроизведено: отмена, а не `RuntimeError`. Свип листает весь префикс
+    `tryon/`, где композиты копятся месяцами (он судит по ссылкам, а не по возрасту), то есть он
+    самый вероятный кандидат съесть остаток бюджета. За ним стояли четыре прохода со своими
+    ПД-обязательствами — `feedback`, `admin_audit`, `wardrobes`, `pickup_requests`, — и цена их
+    пропуска это сутки хранения чужих телефонов и свободного текста сверх опубликованной политики.
+    """
+    import asyncio
+
+    monkeypatch.setattr(retention, "SessionFactory", sm)
+    ran: list[str] = []
+
+    def _recorder(label: str):
+        async def _pass_body(*a: object, **kw: object) -> int:
+            ran.append(label)
+            return 0
+
+        return _pass_body
+
+    for name, label in (
+        ("purge_feedback", "feedback"),
+        ("purge_admin_audit", "admin_audit"),
+        ("purge_deleted_user_wardrobes", "wardrobes"),
+        ("purge_pickup_requests", "pickup_requests"),
+    ):
+        monkeypatch.setattr(retention, name, _recorder(label))
+
+    async def cancelled(*a: object, **kw: object) -> int:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(retention, "purge_orphan_tryon_composites", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        await retention.run_retention({"storage": mem_storage})
+
+    assert ran == ["feedback", "admin_audit", "wardrobes", "pickup_requests"], (
+        f"свип сирот съел бюджет раньше ПД-проходов, успели только {ran}"
+    )
 
 
 # ───────────── гардероб при удалении аккаунта (security review 2026-08-19, HIGH) ─────────────
@@ -736,6 +799,7 @@ async def test_run_retention_actually_invokes_every_pass(
         "cleanup_swipe_lefts": "swipe_lefts",
         "purge_session_analytics": "analytics",
         "purge_orphan_tryon_src": "tryon_src_orphans",
+        "purge_orphan_tryon_composites": "tryon_composite_orphans",
         "purge_feedback": "feedback",
         "purge_pickup_requests": "pickup_requests",
         "purge_admin_audit": "admin_audit",
@@ -781,3 +845,136 @@ async def test_orphan_model_photos_go_but_chosen_ones_stay(
     assert "tryon-model/chosen.jpg" in mem_storage.store, "выбранное фото удалено — модель пропала"
     assert "tryon-model/dropped.jpg" not in mem_storage.store
     assert "tryon-model/fresh.jpg" in mem_storage.store, "свежее ещё не привязано — не сирота"
+
+
+async def test_orphan_tryon_composites_go_but_referenced_frames_stay(
+    sm: async_sessionmaker, mem_storage: MemoryStorageProvider
+) -> None:
+    """Свип `tryon/` — самые чувствительные объекты проекта, и до сих пор их не подметал никто.
+
+    Это не фото вещи и не фото тела до примерки: это готовый кадр, где на фигуре человека надета
+    вещь, а у своего фото — ещё и с его лицом. Соседние префиксы `tryon-src/` и `tryon-model/`
+    закрыты свипами с самого начала, этот не был закрыт ничем.
+
+    Дыра детерминированная, а не «моргнул S3»: строка исчезает раньше файла в трёх местах, и все
+    три глушат ошибку хранилища через `contextlib.suppress` — чистка старых слейтов, сброс кадра
+    при смене фигуры и ручное удаление образа. Одного неудачного `delete` хватает, чтобы ключ был
+    потерян навсегда: строки, которая на него указывала, уже нет.
+
+    Правило — как у фото модели, а не как у одноразового фото тела: сирота тот, на кого не
+    ссылается ни одна строка, а не тот, кто просто стар. Кадр примерки живёт столько же, сколько
+    образ, то есть месяцами. Возраст остаётся защитой от окна между заливкой и коммитом.
+
+    Ссылок ДВЕ таблицы: образ (`Look.tryon_result_key`) и одиночная примерка вещи
+    (`TryOnResult.result_key`). Забыть вторую значит стирать людям оплаченные результаты.
+    """
+    from app.models.look import Look
+    from app.models.tryon_result import TryOnResult
+
+    old = datetime.now(UTC) - timedelta(days=30)
+    uid = await _user(sm, "+79997770101")
+    async with sm() as s, s.begin():
+        s.add(Look(user_id=uid, tryon_result_key="tryon/look.jpg"))
+        s.add(TryOnResult(user_id=uid, item_id=None, result_key="tryon/single.jpg"))
+
+    for key in ("tryon/look.jpg", "tryon/single.jpg", "tryon/lost.jpg", "tryon/just-now.jpg"):
+        await mem_storage.put(key, b"frame", "image/jpeg")
+    # Соседние префиксы обязаны остаться нетронутыми: у них свои свипы и свои правила.
+    await mem_storage.put("tryon-src/body.jpg", b"body", "image/jpeg")
+    await mem_storage.put("tryon-model/figure.jpg", b"figure", "image/jpeg")
+    for key in ("tryon/look.jpg", "tryon/single.jpg", "tryon/lost.jpg", "tryon-src/body.jpg"):
+        mem_storage.put_at[key] = old
+
+    purged = await retention.purge_orphan_tryon_composites(sm, mem_storage, hours=24)
+    assert purged == 1
+    assert "tryon/lost.jpg" not in mem_storage.store, "осиротевший кадр примерки остался лежать"
+    assert "tryon/look.jpg" in mem_storage.store, "стёрли кадр живого образа"
+    assert "tryon/single.jpg" in mem_storage.store, "стёрли оплаченный результат примерки вещи"
+    assert "tryon/just-now.jpg" in mem_storage.store, "кадр ещё заливается — не сирота"
+    assert "tryon-src/body.jpg" in mem_storage.store, "свип залез в чужой префикс"
+    assert "tryon-model/figure.jpg" in mem_storage.store, "свип залез в чужой префикс"
+
+
+async def test_a_failing_composite_sweep_does_not_take_the_passes_after_it(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Свип кадров примерки стоит в СЕРЕДИНЕ цепочки — двенадцатым из шестнадцати.
+
+    Он ходит в хранилище, то есть падает от той же икоты S3, что и соседи, а после него идут
+    четыре прохода с собственными ПД-обязательствами: `feedback` (D-72), `admin_audit` (D-113),
+    `wardrobes` (находка HIGH 2026-08-19) и `pickup_requests`. Не будь изоляции, один сбой
+    оставлял бы их всех непрогнанными на сутки — и в логе это выглядело бы как один упавший джоб.
+
+    Изоляция общая (`_pass`, M-10) и заводить её отдельно не пришлось — но новый проход внесён в
+    середину уже готовой цепочки, а такие вставки и ломают инварианты, которых никто не проверял
+    на этом конкретном месте. Поэтому проверяем именно ЭТУ вставку, а не `_pass` вообще.
+    """
+    monkeypatch.setattr(retention, "SessionFactory", sm)
+    ran: list[str] = []
+
+    async def boom(*a: object, **kw: object) -> int:
+        raise RuntimeError("S3 икнул на списке ключей")
+
+    def _spy(name: str, value: int):  # noqa: ANN202 — локальная фабрика заглушек
+        async def _fake(*_a: object, **_kw: object) -> int:
+            ran.append(name)
+            return value
+
+        return _fake
+
+    monkeypatch.setattr(retention, "purge_orphan_tryon_composites", boom)
+    monkeypatch.setattr(retention, "purge_feedback", _spy("feedback", 1))
+    monkeypatch.setattr(retention, "purge_admin_audit", _spy("admin_audit", 2))
+    monkeypatch.setattr(retention, "purge_deleted_user_wardrobes", _spy("wardrobes", 3))
+    monkeypatch.setattr(retention, "purge_pickup_requests", _spy("pickup_requests", 4))
+
+    result = await retention.run_retention({"storage": mem_storage})
+
+    assert result["tryon_composite_orphans"] == retention._FAILED
+    assert ran == ["feedback", "admin_audit", "wardrobes", "pickup_requests"], (
+        "падение свипа кадров примерки унесло проходы, идущие за ним"
+    )
+    assert result["feedback"] == 1
+    assert result["wardrobes"] == 3
+    assert result["pickup_requests"] == 4
+
+
+async def test_shortening_the_body_photo_window_does_not_eat_paid_frames(
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Две настройки, потому что причины разные.
+
+    `tryon_src_orphan_hours` — ПД-политика сырого фото тела (D-37, ст. 18 ч. 5): сутки и ни часом
+    больше, и правят её по юридическому поводу. `tryon_orphan_grace_hours` — техническая отсрочка
+    для свипов, которые ищут сироту ПО ССЫЛКАМ: окно между `storage.put` и коммитом строки.
+
+    Пока обе роли висели на одной переменной, разумная правка «пусть тело живёт не сутки, а час»
+    начинала стирать кадры примерки, залитые час назад: строка у них ещё не закоммичена, значит по
+    ссылкам они сироты, а по возрасту — уже старые. Оплачено, необратимо, без сигнала в логе.
+    """
+    monkeypatch.setattr(retention, "SessionFactory", sm)
+    st = get_settings()
+    monkeypatch.setattr(st, "tryon_src_orphan_hours", 1)  # укоротили ради 152-ФЗ
+    monkeypatch.setattr(st, "tryon_orphan_grace_hours", 24)  # окно гонки не трогали
+
+    two_hours_ago = datetime.now(UTC) - timedelta(hours=2)
+    await mem_storage.put("tryon-src/body.jpg", b"body", "image/jpeg")
+    await mem_storage.put("tryon/fresh-frame.jpg", b"frame", "image/jpeg")
+    await mem_storage.put("tryon-model/fresh-figure.jpg", b"figure", "image/jpeg")
+    for key in ("tryon-src/body.jpg", "tryon/fresh-frame.jpg", "tryon-model/fresh-figure.jpg"):
+        mem_storage.put_at[key] = two_hours_ago
+
+    result = await retention.run_retention({"storage": mem_storage})
+
+    assert result["tryon_src_orphans"] == 1
+    assert "tryon-src/body.jpg" not in mem_storage.store, "ПД-окно не сработало"
+    assert "tryon/fresh-frame.jpg" in mem_storage.store, (
+        "правка ПД-окна стёрла двухчасовой кадр примерки — за него уже заплачено"
+    )
+    assert "tryon-model/fresh-figure.jpg" in mem_storage.store, (
+        "правка ПД-окна стёрла свежее фото фигуры"
+    )

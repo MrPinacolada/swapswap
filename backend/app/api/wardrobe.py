@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
@@ -28,7 +29,12 @@ from app.api.deps import (
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.core.ratelimit import enforce_look_tryon_quota, enforce_wardrobe_upload_quota
+from app.core.ratelimit import (
+    DailyLookRenderQuotaExceeded,
+    enforce_daily_look_render_quota,
+    enforce_look_tryon_quota,
+    enforce_wardrobe_upload_quota,
+)
 from app.models.enums import CreditWallet, LookSlot, WardrobeWarmth
 from app.models.look import Look
 from app.models.look_item import LookItem
@@ -493,31 +499,89 @@ async def create_look(
     return _look_to_read(look, [], storage, given_ids)  # freshly created → no members yet
 
 
+@dataclass(frozen=True)
+class _RenderOutcome:
+    """Чем кончилась попытка заказать кадры: кому картинка едет и упёрлись ли мы в дневной кап."""
+
+    #: id образов, у которых цепочка действительно поставлена (→ `DailyLookRead.tryon_pending`).
+    pending: set[int]
+    #: Дневной кап отрисовок исчерпан (→ `DailySlateRead.tryon_quota_reached`). Отдельно от пустого
+    #: `pending`, потому что пустота бывает по трём разным причинам, а объяснить человеку надо
+    #: именно эту: она временная и сама пройдёт в полночь UTC.
+    quota_reached: bool
+
+
 async def _enqueue_renders(
     session: SessionDep,
     redis: RedisDep,
     looks: list[Look],
     source: tryon_model.ModelSource,
     render: DailyRenderEnqueuer,
-) -> None:
-    """Поставить отрисовку образов слейта — по одному разу на образ.
+) -> _RenderOutcome:
+    """Поставить отрисовку образов слейта — по одному разу на образ. Возвращает id тех, у кого
+    картинка действительно ЕДЕТ, и признак упора в дневной кап.
 
     План строится тем же `build_plan`, что у ручной примерки: расхождение означало бы, что карточка
-    и примерка рисуют разные образы.
+    и примерка рисуют разные образы. Оба денежных предохранителя ручного пути тоже здесь: длина
+    цепочки и дневной кап.
+
+    Упор в кап — не ошибка запроса: слейт человек получает как обычно, просто без новой картинки.
+    Тот же принцип, что у отказа без трансграничного согласия (см. `daily_slate`).
+
+    ⚠️ И ровно поэтому набор возвращается наружу. «Отдадим слейт без картинки» — половина решения:
+    вторая половина в том, что клиент обязан ОТЛИЧИТЬ её от «картинка едет». Он этого не умел и
+    рисовал спиннер «Образ готовится» на любой карточке с пустым кадром, то есть при упоре в кап
+    человек смотрел на вечную загрузку того, что не приедет никогда, до самой смены суток. Здесь и
+    только здесь известно, чем кончилась попытка, — отсюда `DailyLookRead.tryon_pending`.
     """
     pending = [lk for lk in looks if lk.tryon_result_key is None]
     if not pending:
-        return
+        return _RenderOutcome(set(), False)
+    enqueued: set[int] = set()
     members = await look_service.members_for(session, [lk.id for lk in pending])
     for lk in pending:
         plan = look_tryon.build_plan([(li.slot, wi) for li, wi in members.get(lk.id, [])])
         if not plan:
             continue  # нечего надевать (например, только сумка) — платить не за что
+        # Тот же кап длины цепочки, что у ручной примерки (`start_look_tryon` → 422
+        # look_tryon_too_many). Шаг цепочки — это ПЛАТНЫЙ вызов fashn, а слоистый образ (D-98:
+        # платье поверх верха и низа, плюс верхняя одежда и обувь) даёт пять шагов там, где за
+        # оплаченную примерку человек получает три. Кап стоял только на ручном пути, хотя план
+        # строит один и тот же `build_plan`.
+        #
+        # Здесь режем, а не отвергаем: образ собрали МЫ, человек его не выбирал, и отказ означал бы
+        # «предложили комплект, но показывать не будем». Режется ХВОСТ — порядок цепочки идёт от
+        # тела наружу, и обрезать голову значит надевать пальто на голое тело.
+        plan = plan[: _settings.wardrobe_tryon_chain_max_garments]
         # Маркер «уже поставлено». `nx` — атомарная защита от двух параллельных открытий экрана;
         # срок заведомо длиннее цепочки (она идёт минуты), чтобы повтор не удвоил счёт, но и не
         # вечный — иначе сорвавшийся рендер никогда бы не попробовали заново.
         if not await redis.set(_RENDER_MARK.format(look_id=lk.id), "1", nx=True, ex=1800):
+            # Маркер уже стоит — цепочку поставил предыдущий запрос, и она идёт прямо сейчас.
+            # Для клиента это «картинка едет», а не «её не будет»: карточка ждёт по делу.
+            enqueued.add(lk.id)
             continue
+        # Дневной кап — ПОСЛЕ маркера и ДО постановки. Порядок не косметика: бакет считает только
+        # допущенные, а до маркера мы ещё не знаем, будет ли новая цепочка вообще. Человек,
+        # заглянувший в гардероб пять раз за утро, доходит сюда все пять раз — проверка выше сожгла
+        # бы бюджет за четыре рендера, которых не было.
+        try:
+            await enforce_daily_look_render_quota(redis, _settings, user_id=lk.user_id)
+        except DailyLookRenderQuotaExceeded:
+            # Маркер снимаем: он значит «отрисовка поставлена», а её не поставили. Оставить —
+            # значит запретить рендер этого образа ещё на полчаса и после того, как кап перестанет
+            # быть при чём (сутки сменились, человек сменил фигуру).
+            with contextlib.suppress(Exception):
+                await redis.delete(_RENDER_MARK.format(look_id=lk.id))
+            # `enqueued` намеренно не пополняем — ни этим образом, ни теми, до кого не дошли:
+            # кап дневной и общий на юзера, остальным он откажет так же. Пустое место в наборе и
+            # есть тот самый сигнал «картинки не будет», ради которого он возвращается.
+            #
+            # А вот ПОЧЕМУ её не будет, из пустого места не следует: ровно так же выглядят «нет
+            # согласия на трансграничную передачу» и «в образе нечего надевать». Для человека это
+            # три разных новости — одна чинится тумблером в профиле, вторая не чинится никак,
+            # третья пройдёт сама в полночь UTC. Отсюда отдельный признак наружу.
+            return _RenderOutcome(enqueued, True)
         await render(
             lk.user_id,
             lk.id,
@@ -525,6 +589,8 @@ async def _enqueue_renders(
             [dict(step.__dict__) for step in plan],
             source.generation_mode,
         )
+        enqueued.add(lk.id)
+    return _RenderOutcome(enqueued, False)
 
 
 def _note_of(
@@ -559,13 +625,19 @@ async def _reset_today_renders(
     открытие гардероба нарисовало на ВЫБРАННОЙ фигуре, а не на той, что была до выбора.
 
     Снимается и redis-маркер «отрисовка уже поставлена»: без него новый рендер не встал бы в
-    очередь до истечения его срока, и человек до конца суток видел бы прежнюю фигуру."""
+    очередь до истечения его срока, и человек до конца суток видел бы прежнюю фигуру.
+
+    Маркеры снимаются со ВСЕХ сегодняшних образов, а файлы удаляются только у тех, у кого кадр
+    успел появиться — отсюда два списка вместо прежних пар. Пары молча пропускали образ, чья
+    цепочка ещё шла: файла у него нет, значит в ответ он не попадал, значит маркер оставался,
+    значит цепочка на ВЫБРАННУЮ фигуру не вставала. См. `drop_today_renders`."""
     today = datetime.now(UTC).date()
     dropped = await daily_look_service.drop_today_renders(session, user_id=user_id, on_date=today)
     await session.commit()
-    for look_id, key in dropped:
+    for key in dropped.frame_keys:
         with contextlib.suppress(Exception):
             await storage.delete(key)
+    for look_id in dropped.look_ids:
         with contextlib.suppress(Exception):
             await redis.delete(_RENDER_MARK.format(look_id=look_id))  # type: ignore[attr-defined]
 
@@ -581,7 +653,10 @@ async def get_tryon_model(
 @router.put("/model", response_model=TryOnModelRead)
 async def set_tryon_model_preset(
     body: SetModelPresetIn,
-    user: CurrentUser,
+    # ActiveUser, не CurrentUser (security review 2026-08-19, M-7): смена фигуры сбрасывает кадр и
+    # заказывает новую платную цепочку. Соседи по денежному пути — `POST /wardrobe/model/photo` и
+    # оба входа примерки — под гейтом с самого начала, сюда его не перенесли.
+    user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
     redis: RedisDep,
@@ -591,9 +666,28 @@ async def set_tryon_model_preset(
     key = model_presets.key_of(body.preset_id)
     if key is None:
         raise AppError("model_preset_unknown", "Такой фигуры нет.", 422)
+    # Та же фигура — рисовать заново нечего. Без этой проверки тап по фигуре, на которой кадр уже
+    # нарисован, шёл в `_reset_today_renders`: готовый кадр удалялся из хранилища, маркер
+    # снимался, и следующее открытие гардероба заказывало новую цепочку платных вызовов ради
+    # картинки, идентичной только что стёртой.
+    #
+    # Сравниваем с ЭФФЕКТИВНОЙ фигурой (`resolve_or_default`), а не с сырым полем в базе, и это не
+    # придирка. У человека, который фигуру ещё не выбирал, поле пустое, а кадр ему уже нарисован —
+    # на средней (M). Сравнение с полем не узнавало этот случай, то есть самый вероятный первый
+    # выбор — «M», к которому подпись под лентой прямо и приглашает («Образ показан на средней
+    # фигуре, выбери свою»), — в ранний выход не попадал: стирал оплаченный кадр и покупал точно
+    # такой же заново. Ровно тот дефект, который эта проверка и заводилась закрыть.
+    #
+    # Обратный случай при этом остаётся сменой: у своего фото ключ начинается с `tryon-model/`,
+    # эффективная фигура никогда не совпадёт с пресетом, и кадр перезакажется — как и должен.
+    same_figure = tryon_model.resolve_or_default(user, _settings).key == key
     old = user.tryon_model_key
+    # Поле пишем в ЛЮБОМ случае, даже когда рисовать нечего: до выбора `chosen_preset_id` пуст, и
+    # ранний выход без записи означал бы, что человек ткнул в M, а пикер отрисовался без отметки.
     user.tryon_model_key = key
     await session.commit()
+    if same_figure:
+        return _model_read(user, storage)
     await _drop_own_photo(storage, old)
     await _reset_today_renders(session, storage, redis, user.id)
     return _model_read(user, storage)
@@ -657,7 +751,10 @@ def _model_read(user: User, storage: StorageProvider) -> TryOnModelRead:
 
 @router.get("/daily", response_model=DailySlateRead)
 async def daily_slate(
-    user: CurrentUser,
+    # ActiveUser, не CurrentUser (security review 2026-08-19, M-7): открытие гардероба ставит
+    # платную цепочку к зарубежному провайдеру. Забаненному (D-22) закрыты оба входа ручной
+    # примерки — этот остался открыт, хотя платит из того же кармана.
+    user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
     redis: RedisDep,
@@ -679,9 +776,10 @@ async def daily_slate(
     today = datetime.now(UTC).date()
 
     orphaned: list[str] = []
-    looks, created = await daily_look_service.slate(
+    picked = await daily_look_service.slate(
         session, user_id=user.id, on_date=today, c=c, orphaned_keys=orphaned
     )
+    looks = picked.looks
     await session.commit()
 
     # D-121: человек убрал сегодняшнее предложение из ленты. Отсев стоит ЗДЕСЬ, а не в подборе:
@@ -724,14 +822,24 @@ async def daily_slate(
     # некому. Нашёл UX-гейт 2026-08-25.
     #
     # Отказ здесь не ошибка запроса: слейт человек получает как обычно, просто без картинок на
-    # теле. Разницу объясняет клиент — он видит `trans_border_consent` в профиле и предлагает
-    # включить проверку фото, а не оставляет карточки пустыми без причины.
+    # теле — и вот этого человек как раз НЕ понимает. Прежняя редакция обещала, что разницу
+    # объяснит клиент, «он видит `trans_border_consent` в профиле»: неправда, поля нет ни в
+    # `UserRead`, ни в мобильном `User`, ни строки с согласием в профиле. Ручная примерка отвечает
+    # 403 и поднимает карточку согласия на месте, а здесь отказывать некому — рендер асинхронный.
+    # Так что карточка молча показывает раскладку вещей. Открытый долг; кап (ниже) закрыл только
+    # свою треть тройки.
+    #
+    # `rendering` — те, у кого картинка ЕДЕТ. Пустой кадр и «кадр в пути» — разные состояния
+    # карточки, и различать их обязан сервер: клиент видит только пустое поле и до этой правки
+    # рисовал на нём вечный спиннер. Без согласия набор пуст целиком, и это правильно — рендера
+    # не будет, значит и ждать нечего.
+    rendering = _RenderOutcome(set(), False)
     if looks and user.trans_border_consent:
         # Фигура не выбрана — рисуем на средней (owner 2026-08-26). Раньше здесь стоял отказ, и
         # человек, не дошедший до выбора, видел карточку без картинки — то есть ровно тот, кого
         # картинка и должна была привести в гардероб. Согласие на трансграничную передачу это не
         # отменяет: без него рендер не ставится по-прежнему.
-        await _enqueue_renders(
+        rendering = await _enqueue_renders(
             session, redis, looks, tryon_model.resolve_or_default(user, _settings), render
         )
 
@@ -752,6 +860,9 @@ async def daily_slate(
         date=today,
         reveal=reveal,
         hidden=daily_hidden,
+        tryon_quota_reached=rendering.quota_reached,
+        rotation_exhausted=picked.rotation_exhausted,
+        variety_short=picked.variety_short,
         looks=[
             DailyLookRead(
                 **_look_to_read(
@@ -759,6 +870,7 @@ async def daily_slate(
                 ).model_dump(),
                 weather_badge=_badge_of(members.get(lk.id, []), snap),
                 weather_note=_note_of(members.get(lk.id, []), snap),
+                tryon_pending=lk.id in rendering.pending,
             )
             for lk in looks
         ],

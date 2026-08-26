@@ -48,6 +48,43 @@ async def _owned_look(
     return look
 
 
+async def _editable_look(
+    session: AsyncSession, user_id: int, look_id: int, *, lock: bool = False
+) -> Look:
+    """Образ, который человек вправе переделывать. Образ дня — не он (D-121).
+
+    Зеркало `set_hidden`: там скрыть можно ТОЛЬКО образ дня, здесь править можно ТОЛЬКО свой. До
+    этого гейта не было ни у одной мутирующей ручки, и дыр получилось две.
+
+    ПЕРВАЯ — удаление. Строка образа дня и есть память ротации: `_recently_shown` и
+    `_shown_combos` читают её две недели, чтобы не предлагать то же самое. Стереть строку значит
+    вернуть отвергнутый состав как новый. И дороже: следующий `GET /wardrobe/daily` не найдёт
+    сегодняшний слейт, соберёт новый и закажет новую ПЛАТНУЮ цепочку отрисовки. Корзина
+    конструктора образ дня уже различает (B-72) — но она не единственный вход: конструктор сам
+    удаляет «опустевший безымянный» образ при выходе, а состав можно опустошить вручную.
+
+    ВТОРАЯ — правка состава. Кадр примерки уже оплачен и нарисован по СТАРОМУ составу; сменив
+    вещи, человек получает карточку, где картинка и содержимое — про разные образы. Плюс та же
+    порча памяти ротации: `_shown_combos` считает состав по текущим строкам, а не по показанному.
+
+    Что делать вместо правки — есть: скрыть (`set_hidden`) или положить к себе копией
+    (`copy_look`), и копию правь сколько угодно. Поэтому здесь именно отказ, а не тихий no-op:
+    молчание выглядело бы как «сохранилось», и человек потерял бы работу, не узнав об этом.
+
+    Раскладка и манекен (`set_layout`, `set_mannequin`) НАМЕРЕННО остались открытыми: они не
+    трогают ни состав, ни оплаченный кадр — это то, как человек разложил вещи на сцене. Запрет
+    там сломал бы тумблер силуэта на образе дня и не купил бы ничего.
+    """
+    look = await _owned_look(session, user_id, look_id, lock=lock)
+    if look.daily_on is not None:
+        raise AppError(
+            "look_is_daily",
+            "Это подбор на сегодня. Его можно скрыть или сохранить к себе, но не переделать.",
+            400,
+        )
+    return look
+
+
 async def create_look(
     session: AsyncSession, *, user_id: int, title: str | None, max_looks: int
 ) -> Look:
@@ -99,7 +136,7 @@ async def members_for(
 async def rename_look(
     session: AsyncSession, *, user_id: int, look_id: int, title: str | None
 ) -> Look:
-    look = await _owned_look(session, user_id, look_id)
+    look = await _editable_look(session, user_id, look_id)
     look.title = title.strip() if title else None
     return look
 
@@ -107,8 +144,11 @@ async def rename_look(
 async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> str | None:
     """Удаляет лук; возвращает S3-ключ примерочного композита (лицо/тело юзера на кадре) —
     роут обязан best-effort удалить его из storage ПОСЛЕ commit (security-review MEDIUM:
-    likeness не живёт дольше своей ссылки, D-15-дисциплина как у delete_item)."""
-    look = await _owned_look(session, user_id, look_id)
+    likeness не живёт дольше своей ссылки, D-15-дисциплина как у delete_item).
+
+    Образ дня сюда не пускается вовсе (`_editable_look`, D-121): его строка — память ротации, и
+    удалить её значит и предложить отвергнутое заново, и оплатить сборку нового слейта."""
+    look = await _editable_look(session, user_id, look_id)
     tryon_key = look.tryon_result_key
     await session.delete(look)  # LookItem FKs CASCADE → slots free with it
     return tryon_key
@@ -148,7 +188,7 @@ async def set_item(
     """Place a garment into a slot. Idempotent per (look, garment): if the garment is already in the
     look it MOVES to the new slot; a single slot's current occupant is evicted; ACCESSORY appends up
     to the cap. Одна вещь на одиночный слот — единственное структурное правило образа (D-98)."""
-    look = await _owned_look(session, user_id, look_id, lock=True)
+    look = await _editable_look(session, user_id, look_id, lock=True)
     wi = await session.get(WardrobeItem, wardrobe_item_id)
     if wi is None or wi.user_id != user_id:
         raise AppError("not_found", "Вещь не найдена.", 404)
@@ -206,7 +246,7 @@ async def set_item(
 async def remove_item(
     session: AsyncSession, *, user_id: int, look_id: int, wardrobe_item_id: int
 ) -> Look:
-    look = await _owned_look(session, user_id, look_id, lock=True)
+    look = await _editable_look(session, user_id, look_id, lock=True)
     li = await session.scalar(
         select(LookItem).where(
             LookItem.look_id == look_id, LookItem.wardrobe_item_id == wardrobe_item_id

@@ -348,3 +348,22 @@ def test_the_puffer_yields_to_the_windbreaker_as_the_shoulder_season_warms() -> 
     assert out
     assert any(windbreaker.id in o.item_ids for o in out)
     assert all(puffer.id not in o.item_ids for o in out), "пуховик предложен при +16"
+
+
+def test_a_bigger_outfit_does_not_win_on_size_alone() -> None:
+    """Ранжирование считает СРЕДНИЙ балл участников, а не сумму.
+
+    Сумма росла просто от числа вещей: балл вещи лежит в [0, 100], а скелеты дают одну, две и три
+    базовые вещи — и слоистый образ (D-98) вставал первым при любой погоде, потому что в нём на
+    вещь больше, а не потому, что он уместнее сегодня.
+
+    Это стоило денег, а не только качества выдачи: `SLATE_SIZE` равен единице, первый образ и есть
+    тот, который заказывают у fashn, а каждая лишняя вещь в нём — лишний платный шаг цепочки.
+
+    Числа этого дня: верх 85, низ 80, платье 50. Пара «верх + низ» уместнее слоёв по любому
+    честному счёту (82.5 против 71.7), но по сумме проигрывала — 165 против 215.
+    """
+    out = generate([item("TOPS"), item("BOTTOMS"), item("DRESSES")], MILD, count=3)
+    layered = next(o for o in out if groups(o) == {"TOPS", "BOTTOMS", "DRESSES"})
+    assert groups(out[0]) == {"TOPS", "BOTTOMS"}
+    assert out[0] is not layered, "слоистый образ выиграл размером, а не уместностью"

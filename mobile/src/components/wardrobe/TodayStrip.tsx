@@ -7,12 +7,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { haptics } from '../../lib/haptics';
 import { track } from '../../lib/telemetry';
 import { onWsMessage } from '../../ws/socket';
-import { BUCKET_LABEL } from '../../lib/wardrobe';
-import type { WardrobeBucket, WardrobePickerBucket } from '../../lib/wardrobe';
+import type { WardrobeFetchFailure, WardrobePickerBucket } from '../../lib/wardrobe';
 import { weatherLine } from '../../lib/weather';
 import { color, dur, font, radius, space, type } from '../../theme';
 import type { DailyLook, DailySlate, Look, TryOnModel, WeatherBadge } from '../../types/wardrobe';
 
+import {
+  DAILY_ABSENT_STATE,
+  DAILY_EMPTY_STATE,
+  dailyEmptyFailureReason,
+  dailyEmptyNote,
+  dailyEmptyReason,
+  dailyEmptyShowsAction,
+  dailyFrameNote,
+} from './dailyEmpty';
+import type { DailyEmptyReason } from './dailyEmpty';
 import { LookStage } from './LookStage';
 import { Img } from '../ui/Img';
 import { Skeleton } from '../ui/Skeleton';
@@ -39,11 +48,21 @@ export interface LookHint {
  * есть, а погодных утверждений нет. Дать обеим одинаковый набор управления значит стереть разницу
  * между ними.
  *
- * **Четыре состояния, а не три.** Четвёртое нашёл UX-гейт: скелет набран, а образов ноль, потому
- * что всё срезала погода. Оно достижимо ровно одним путём — шкаф из одних платьев в мороз (у
- * верха, низа, обуви, сумок и аксессуаров минимум кривой выше порога отсева, они не отсеиваются
- * никогда). Сказать там «добавь низ» значило бы соврать человеку, у которого с вещами всё в
- * порядке.
+ * **У пустоты несколько причин, и каждая говорит своими словами.** Человек сам убрал предложение,
+ * шкаф не набирает скелет, из шкафа собирается один-единственный комплект, свежие составы
+ * кончились, погода срезала всё — снаружи это один и тот же пустой список, а внутри разные
+ * разговоры. Один текст на все («в шкафу нет ничего подходящего под такую погоду») врал почти
+ * всем, а тому, кто убрал карточку сам, — прямо в ответ на его действие. Выбор причины и слов
+ * вынесен в `dailyEmpty.ts` и заперт тестами; здесь остались только разметка и переходы.
+ *
+ * **Пустота и молчание — разные вещи.** `slate == null` значит «ещё не ответили» ИЛИ «запрос
+ * упал», и скелетон уместен только в первом случае: во втором он крутится вечно, потому что
+ * второго ответа не будет. Различает их `slateFailure`.
+ *
+ * **И отказы между собой тоже разные.** Моргнувшая сеть проходит сама — ей и кнопка «Повторить».
+ * Отказ забаненному (D-22) не пройдёт ни сам, ни по кнопке: там честный текст и никакой кнопки.
+ * А 404 — вообще не про человека: значит, ручки на сервере ещё нет (бэкенд старше приехавшего
+ * OTA), и на экране про это нет ни строчки — только в замере.
  */
 
 // Ширина подобрана так, чтобы за тремя образами ВИДНЕЛСЯ край карточки «Собрать самой».
@@ -85,8 +104,24 @@ export interface TodayStripProps {
   model: TryOnModel | null;
   /** Открыть экран выбора модели. Сам выбор живёт там (`ModelPickerScreen`), лента только зовёт. */
   onPickModel: () => void;
-  /** `null` — ещё грузится. Пустой слейт от «не загрузился» отличается именно так. */
+  /** `null` — ещё грузится ЛИБО запрос упал; что именно, говорит `slateFailure`. */
   slate: DailySlate | null;
+  /** Ответ на запрос слейта был, и это отказ — ЧЕМ ИМЕННО он кончился, а не просто «упал».
+   *
+   *  Признак вообще нужен затем, что без него `slate == null` значит сразу две несовместимые вещи
+   *  — «ещё не ответили» и «ответа не будет», — и лента крутила скелетон вечно: у большинства
+   *  своих образов нет (замер гардероба, первая неделя), так что мимо проходил массовый путь, а
+   *  не край. Тот же дефект владелец уже забраковал у баланса в профиле (owner-фидбэк 2026-08-22):
+   *  пульсирующий скелетон на месте того, что уже не приедет.
+   *
+   *  А `boolean`-а мало, и это вторая правка того же места: под одним «упал» лежали моргнувшая
+   *  сеть, отказ забаненному (D-22) и отсутствие ручки на сервере. Первое лечится повтором, два
+   *  других — нет, и кнопка «Повторить» звала жать её по кругу. Что делать с каждым из трёх —
+   *  решают `dailyEmptyFailureReason` и условие скелетона ниже. */
+  slateFailure?: WardrobeFetchFailure | null;
+  /** Перезапросить слейт по кнопке «Повторить». Отдельно от `onRendered`, хотя дело делают одно:
+   *  тот приходит от вебсокета сам, этот — по тапу, и путать их в замерах нельзя. */
+  onRetrySlate: () => void;
   /** Свои сохранённые образы — те же, что в лукбуке, порядком «последние первыми» (сервер отдаёт
    *  `ORDER BY id DESC`). `null` — ещё грузятся.
    *
@@ -105,23 +140,17 @@ export interface TodayStripProps {
    * смотреть не на что, ведём в конструктор. */
   onOpenLook: (lookId: number, url: string | null, hint?: LookHint) => void;
   onCompose: () => void;
-  onAdd: (bucket: WardrobePickerBucket) => void;
-}
-
-/** «Верх» и «Низ» → «в категориях «Верх» и «Низ»». Списком через «и», а не запятыми: групп
- * максимум две, и запятая тут выглядела бы как обрезанное перечисление. */
-function missingPhrase(groups: string[]): string {
-  const names = groups
-    .map((g) => BUCKET_LABEL[g as WardrobeBucket])
-    .filter(Boolean)
-    .map((n) => `«${n}»`);
-  if (names.length === 0) return '';
-  if (names.length === 1) return `в категории ${names[0]}`;
-  return `в категориях ${names.slice(0, -1).join(', ')} и ${names[names.length - 1]}`;
+  /** Открыть добавление вещи. Группа НЕОБЯЗАТЕЛЬНА: приглашение «добавь низ» знает её из
+   *  `missing_groups`, а приглашение «добавь ещё пару вещей» (порог разнообразия) — нет, там
+   *  скелет уже набран и называть нечего. Пикер, открытый на выдуманной группе, показал бы пустой
+   *  экран вместо ответа. */
+  onAdd: (bucket?: WardrobePickerBucket) => void;
 }
 
 export const TodayStrip = memo(function TodayStrip({
   slate,
+  slateFailure,
+  onRetrySlate,
   looks: ownLooks,
   onRendered,
   model,
@@ -149,7 +178,12 @@ export const TodayStrip = memo(function TodayStrip({
   // Цепочка рендера идёт минуты и заканчивается вебсокет-событием — тем же, что слушает шторка
   // примерки. Без подписки карточка оставалась бы в «Одеваем…» до следующего открытия экрана:
   // человек выбрал фигуру, подождал, и не понял, сломалось или нет.
-  const waiting = looks.some((l) => !l.tryon_result_url);
+  //
+  // Ждём ТОЛЬКО то, что действительно едет. `tryon_pending === false` — сервер сказал «кадра
+  // сегодня не будет» (упёрлись в дневной кап отрисовок, нет согласия на трансграничную передачу,
+  // надевать нечего), и ни ждать, ни держать ради этого слушателя не за чем. `undefined` —
+  // ответил сервер, который про поле ещё не знает: там ведём себя как раньше и ждём.
+  const waiting = looks.some((l) => !l.tryon_result_url && l.tryon_pending !== false);
   useEffect(() => {
     if (!waiting) return;
     return onWsMessage((msg) => {
@@ -164,19 +198,57 @@ export const TodayStrip = memo(function TodayStrip({
   // порядком «последние первыми» — тем же, каким их отдаёт сервер.
   const daily = looks[0] ?? null;
   const own = (ownLooks ?? []).slice(0, OWN_LIMIT);
+
+  // Почему на карточке раскладка вещей вместо кадра на теле — когда причину знает только сервер.
+  // Это ровно один случай из трёх: кончился дневной кап отрисовок. Остальные два молчат, и
+  // молчат по делу (см. `dailyFrameNote`).
+  const frameNote = dailyFrameNote({
+    hasFrame: daily?.tryon_result_url != null,
+    pending: daily?.tryon_pending,
+    quotaReached: slate?.tryon_quota_reached,
+  });
   const hasCards = daily != null || own.length > 0;
 
-  const seen = useRef<string | null>(null);
-  const state =
-    slate == null
+  // Причина пустоты считается ОДИН раз и одинаково для обеих веток разметки — и для строки под
+  // лентой со своими образами, и для случая, когда лента пуста целиком. Раньше её решали дважды и
+  // по-разному: гард `hidden` стоял только в первой ветке, и человек без своих образов, секунду
+  // назад убравший сегодняшний (D-121), читал «в шкафу пока нет ничего подходящего под такую
+  // погоду». Своих образов нет у большинства (замер гардероба, первая неделя), так что мимо гарда
+  // проходил как раз массовый путь.
+  //
+  // Три состояния, а не два: «ответили, и вот причина», «ответили отказом» и «ещё не ответили».
+  // Причём отказ — не одно состояние: постоянный (403 забаненному, D-22) и временный требуют
+  // разных слов и разных кнопок, а 404 не требует ничего — там `dailyEmptyFailureReason` вернёт
+  // `null`, и строки под лентой просто не будет.
+  const emptyReason: DailyEmptyReason | null =
+    daily != null
       ? null
-      : looks.length > 0
+      : slate != null
+        ? dailyEmptyReason({
+            hidden: slate.hidden,
+            missingGroups: missing,
+            varietyShort: slate.variety_short,
+            rotationExhausted: slate.rotation_exhausted,
+            hasWeather: weather != null,
+          })
+        : dailyEmptyFailureReason(slateFailure);
+
+  const seen = useRef<string | null>(null);
+  // `null` — событие НЕ шлём: слейт ещё едет, и «показ ленты» пока не состоялся. Отказы, наоборот,
+  // шлём все: как часто главная поверхность гардероба не открывается вовсе — ровно то, чего по
+  // этому ряду сейчас не видно ни в каком виде.
+  //
+  // 404 (`absent`) на экране не показывает ничего — и тем сильнее нужен в замере: это единственный
+  // след того, что перекос выката (OTA впереди бэкенда) доехал до живых людей. Молча его не видно
+  // ни в логах бэка (запрос-то приходит и честно отвечает 404), ни где-либо ещё.
+  const state =
+    emptyReason != null
+      ? DAILY_EMPTY_STATE[emptyReason]
+      : slate != null
         ? 'ready'
-        : missing.length > 0
-          ? 'deficit'
-          : weather != null
-            ? 'weather_exhausted'
-            : 'no_weather';
+        : slateFailure === 'absent'
+          ? DAILY_ABSENT_STATE
+          : null;
   useEffect(() => {
     if (state == null || seen.current === state) return;
     seen.current = state;
@@ -213,7 +285,17 @@ export const TodayStrip = memo(function TodayStrip({
         </Pressable>
       </View>
 
-      {slate == null && ownLooks == null ? (
+      {/* Скелетон — ТОЛЬКО пока ответа нет. Условие смотрит на карточки, а не на `ownLooks == null`
+          (свои образы могли приехать ПУСТЫМ списком, и человек в первую секунду читал «нечего
+          предложить» про слейт, который ещё не ответил), но одних карточек мало: `slate == null`
+          значит и «ещё едет», и «упало». Без `slateFailure` любой отказ — моргнувшая сеть, 403
+          забаненному (D-22) — давал вечную фальшивую загрузку на главном экране гардероба, и
+          именно у тех, у кого своих образов нет, то есть у большинства.
+
+          Смотрим на ЛЮБОЙ отказ, включая 404: там строки под лентой не будет вовсе (сказать
+          нечего), и без этого условия её место занял бы вечный скелетон — тот самый дефект,
+          только в третий раз. */}
+      {slate == null && slateFailure == null && !hasCards ? (
         <View style={styles.reelPad}>
           {/* Один скелетон, а не три: образ дня теперь один (SLATE_SIZE=1, owner 2026-08-26).
               Три обещали бы витрину, которой на месте не окажется. */}
@@ -240,7 +322,13 @@ export const TodayStrip = memo(function TodayStrip({
               кого он собирается, на средней фигуре, если своя не выбрана. С прежней веткой мы
               платили за кадр, который человек НИКОГДА не увидит, — причём именно тот человек,
               которого этот кадр и должен был привести в гардероб. */}
-          {daily != null && model != null && model.chosen_url == null ? (
+          {frameNote != null ? (
+            // Приглашение выбрать фигуру при этом ГЛУШИМ, и это не экономия строк. Оно обещает
+            // «примерка будет ближе к тебе», а сегодня примерки не будет вообще ни на какой
+            // фигуре: выбор всё ещё полезен, но платит он завтра, и сказанное подряд читалось бы
+            // как «сделай — и увидишь». Завтра, когда кап отпустит, приглашение вернётся само.
+            <Text style={styles.frameNote}>{frameNote}</Text>
+          ) : daily != null && model != null && model.chosen_url == null ? (
             <Invitation
               text="Образ показан на средней фигуре. Выбери свою, чтобы примерка была ближе к тебе"
               action="Выбрать"
@@ -266,37 +354,32 @@ export const TodayStrip = memo(function TodayStrip({
             <Ionicons name="add" size={17} color={color.primaryDeep} />
             <Text style={styles.composeRowText}>Собрать образ самой</Text>
           </Pressable>
-          {/* Свои образы есть, а сегодняшнего предложения нет. Тексты те же, что и когда лента
+          {/* Свои образы есть, а сегодняшнего предложения нет. Текст тот же, что и когда лента
               пуста целиком: причина одна и та же, меняется только место — строкой под лентой, а
-              не вместо неё. */}
-          {/* `hidden` — не то же самое, что «нечего показать» (D-121). Человек сам убрал карточку;
-              сказать ему после этого «в шкафу нет ничего подходящего» значило бы соврать, причём
-              сразу после его собственного действия. */}
-          {slate != null && daily == null && slate.hidden !== true ? (
-            missing.length > 0 ? (
-              <Invitation
-                text={`Пока не хватает вещей ${missingPhrase(missing)}, чтобы собрать образ на сегодня`}
-                action="Добавить"
-                a11y="Добавить вещь"
-                target="daily_add"
-                onPress={() => onAdd(missing[0] as WardrobePickerBucket)}
-              />
-            ) : (
-              <Nothing hasWeather={weather != null} onCompose={onCompose} />
-            )
+              не вместо неё. Кнопку «Собрать» здесь глушит `dailyEmptyShowsAction`: строка ручной
+              сборки стоит на сантиметр выше, и два одинаковых глагола подряд — ровно та путаница,
+              от которой этот экран уже уходил. «Добавить» и «Повторить» остаются: их выше нет, и
+              без них строка стала бы текстом без единого действия. */}
+          {emptyReason != null ? (
+            <EmptyNote
+              reason={emptyReason}
+              missing={missing}
+              onAdd={onAdd}
+              onCompose={onCompose}
+              onRetry={onRetrySlate}
+              hasComposeRow
+            />
           ) : null}
         </>
-      ) : missing.length > 0 ? (
-        <Invitation
-          text={`Пока не хватает вещей ${missingPhrase(missing)}, чтобы собрать образ`}
-          action="Добавить"
-          a11y="Добавить вещь"
-          target="daily_add"
-          onPress={() => onAdd(missing[0] as WardrobePickerBucket)}
+      ) : emptyReason != null ? (
+        <EmptyNote
+          reason={emptyReason}
+          missing={missing}
+          onAdd={onAdd}
+          onCompose={onCompose}
+          onRetry={onRetrySlate}
         />
-      ) : (
-        <Nothing hasWeather={weather != null} onCompose={onCompose} />
-      )}
+      ) : null}
     </View>
   );
 });
@@ -359,11 +442,30 @@ function Reel({
                   <Ionicons name="sparkles" size={10} color={color.onAccent} />
                 </View>
               </View>
+            ) : daily.tryon_pending === false ? (
+              // Кадра сегодня НЕ БУДЕТ, и сервер сказал это прямо (`tryon_pending`): упёрлись в
+              // дневной кап отрисовок, нет согласия на трансграничную передачу, надевать нечего.
+              // Спиннер здесь и был вечной загрузкой того, что не приедет: до самой смены суток.
+              // Показываем то, что у нас есть на самом деле — раскладку вещей, ровно как у своих
+              // образов рядом. Тот же выбор уже сделан в лукбуке (D-119) и по той же причине.
+              <View style={[styles.stage, styles.flat]}>
+                <LookStage
+                  items={daily.items}
+                  compact
+                  width={STAGE_W}
+                  mannequin={daily.mannequin}
+                />
+              </View>
             ) : (
               // Цепочка идёт от минуты до трёх. Вырезки здесь показывать нельзя (владелец их
               // забраковал), пустоту тоже: первое открытие каждый день выглядело бы сломанным.
               // Спиннер поверх скелета добавляет то единственное, чего скелету не хватает на
               // трёхминутной операции: признак, что работа ИДЁТ, а не встала.
+              //
+              // Сюда же попадает `tryon_pending === undefined` — ответ сервера, который про поле
+              // ещё не знает. Прежнее поведение: на день рассинхрона релизов честная «Одеваем…»
+              // пропала бы у всех разом, а вечный скелетон чинится флагом, которого у такого
+              // сервера всё равно нет.
               <View style={[styles.stage, styles.waiting]}>
                 <Skeleton width={STAGE_W} height={STAGE_H_PX} rounded={radius.md} />
                 <ActivityIndicator
@@ -427,9 +529,10 @@ function Invitation({
 }) {
   return (
     <View style={styles.note}>
-      {/* Приглашение, а не стена. «Шкаф слишком пуст» — главная жалоба на конкурентов; здесь
-          названа конкретная нехватка, и обещания числа образов НЕТ: счётчик, который потом не
-          сойдётся, убивает доверие не медленнее кардигана при +30. */}
+      {/* Приглашение, а не стена. «Шкаф слишком пуст» — главная жалоба на конкурентов; поэтому
+          текст называет конкретную причину и всегда даёт выход, а обещания числа образов в нём
+          НЕТ: счётчик, который потом не сойдётся, убивает доверие не медленнее кардигана при +30.
+          Сами формулировки — в `dailyEmpty.ts`. */}
       <Text style={styles.noteText}>{text}</Text>
       <Pressable
         onPress={() => {
@@ -447,31 +550,58 @@ function Invitation({
   );
 }
 
-function Nothing({ hasWeather, onCompose }: { hasWeather: boolean; onCompose: () => void }) {
+/** Строка «почему сегодняшнего образа нет». Разметка у всех причин одна — разные только слова и
+ *  куда ведёт кнопка; выбор того и другого живёт в `dailyEmpty.ts`, потому что именно текст здесь
+ *  и есть то, что может соврать, а компонент в jest не отрисовать. */
+function EmptyNote({
+  reason,
+  missing,
+  onAdd,
+  onCompose,
+  onRetry,
+  hasComposeRow,
+}: {
+  reason: DailyEmptyReason;
+  missing: string[];
+  onAdd: (bucket?: WardrobePickerBucket) => void;
+  onCompose: () => void;
+  onRetry: () => void;
+  /** Строка «Собрать образ самой» уже стоит рядом — тогда своя кнопка «Собрать» тут лишняя. */
+  hasComposeRow?: boolean;
+}) {
+  const note = dailyEmptyNote(reason, missing);
+  // Текст без кнопки. Два повода, и оба живут рядом с текстами, а не здесь: у причины может не
+  // быть рабочего выхода вовсе (ограничение аккаунта — жать было бы некуда), либо ровно такая же
+  // кнопка «Собрать» уже стоит соседней строкой.
+  if (!dailyEmptyShowsAction(note, { hasComposeRow: hasComposeRow === true })) {
+    return (
+      <View style={styles.note}>
+        <Text style={styles.noteText}>{note.text}</Text>
+      </View>
+    );
+  }
+  const press = () => {
+    switch (note.kind) {
+      case 'add':
+        return onAdd(missing[0] as WardrobePickerBucket);
+      case 'add-any':
+        // Группы нет — открываем добавление как есть. Скелет набран, не хватает вещей вообще, и
+        // выдуманная группа привела бы в пустой пикер.
+        return onAdd();
+      case 'retry':
+        return onRetry();
+      case 'compose':
+        return onCompose();
+    }
+  };
   return (
-    <View style={styles.note}>
-      <Text style={styles.noteText}>
-        {hasWeather
-          ? // Четвёртое состояние: вещи есть, скелет набран, всё срезала погода. Кнопки «добавь
-            // категорию» здесь НЕТ намеренно — предикат дефицита погоду не знает и не может
-            // назвать, чего именно не хватило. Пустота без действия честнее фальшивой кнопки.
-            'В шкафу пока нет ничего подходящего под такую погоду'
-          : 'Пока нечего предложить — собери образ сама'}
-      </Text>
-      {hasWeather ? null : (
-        <Pressable
-          onPress={() => {
-            haptics.tick();
-            onCompose();
-          }}
-          style={({ pressed }) => [styles.noteBtn, pressed ? styles.pressed : null]}
-          accessibilityRole="button"
-          accessibilityLabel="Собрать образ"
-        >
-          <Text style={styles.noteBtnText}>Собрать</Text>
-        </Pressable>
-      )}
-    </View>
+    <Invitation
+      text={note.text}
+      action={note.action}
+      a11y={note.a11y}
+      target={note.target}
+      onPress={press}
+    />
   );
 }
 
@@ -509,6 +639,9 @@ const styles = StyleSheet.create({
   card: { width: CARD_W, alignItems: 'center' },
   ownCard: { width: OWN_W, alignItems: 'center' },
   stage: { width: STAGE_W, height: STAGE_H_PX },
+  // Раскладка вещей вместо кадра на фигуре: пропорции у них разные (768×1376 против 226×284),
+  // поэтому сцену центрируем в слоте кадра, а не растягиваем — иначе ряд разъедется по низу.
+  flat: { alignItems: 'center', justifyContent: 'center' },
   ownStage: { width: OWN_W, height: STAGE_H_PX, alignItems: 'center', justifyContent: 'center' },
   // Высота слота фиксирована: подпись есть только у сегодняшней карточки, а нижний край ряда
   // обязан быть общим.
@@ -541,6 +674,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   cardNote: { ...type.micro, fontFamily: font.medium, color: color.muted, marginTop: 6 },
+  // Тихая строка под лентой, а не плашка: новость про кап — оговорка к карточке, а не событие,
+  // и рамка вокруг неё звучала бы как отказ. Тот же тон, что у погоды в шапке.
+  frameNote: { ...type.micro, color: color.muted, paddingRight: space.gutter },
   cardPressed: { opacity: 0.82 },
   // Пунктир — язык «сюда можно положить», уже занятый на этом экране плиткой «+ новый шкаф»
   // (`WardrobeDrawerTile`) и пустым слотом композера: он отличает действие от содержимого.

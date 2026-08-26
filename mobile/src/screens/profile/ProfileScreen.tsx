@@ -10,6 +10,7 @@ import { ApiClientError } from '../../api/client';
 import { getMyItems } from '../../api/items';
 import { unlinkTelegram } from '../../api/telegram';
 import { deleteAccount, removeAvatar, updateProfile, uploadAvatar } from '../../api/users';
+import { getTryOnModel, setTryOnModelPreset } from '../../api/wardrobe';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { AnimatedNumber } from '../../components/points/AnimatedNumber';
 import { AvatarCropper } from '../../components/profile/AvatarCropper';
@@ -23,9 +24,15 @@ import { ItemsIcon } from '../../components/ui/icons';
 import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
+import type { ModelPhotoHandle } from '../../components/wardrobe/ModelPhotoSheet';
+import { ModelPhotoSheet } from '../../components/wardrobe/ModelPhotoSheet';
+import type { ModelPickerHandle } from '../../components/wardrobe/ModelPickerScreen';
+import { ModelPickerScreen } from '../../components/wardrobe/ModelPickerScreen';
 import { pointsLabel } from '../../lib/format';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
+import { tryOnFigureLine, wardrobeFetchFailure, WARDROBE_ENABLED } from '../../lib/wardrobe';
+import type { WardrobeFetchFailure } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/auth';
 import { confirmDialog } from '../../store/dialog';
@@ -34,6 +41,7 @@ import { useProfile } from '../../store/profile';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
+import type { TryOnModel } from '../../types/wardrobe';
 
 /** «1 вещь / 2 вещи / 5 вещей» — RU plural for the «Мои вещи» row subtitle. */
 function pluralItems(n: number): string {
@@ -110,18 +118,48 @@ export function ProfileScreen() {
   const [cropSrc, setCropSrc] = useState<{ uri: string; w: number; h: number } | null>(null);
   // B-12: «Мои вещи» moved off the tab bar to this entry; count refreshes on focus.
   const [itemCount, setItemCount] = useState<number | null>(null);
+  // §3.3: на ком примеряем. `null` — ещё не знаем; `modelFailure` отличает «не знаем» от
+  // «не смогли узнать» — без этого различия строка вечно пульсировала бы скелетоном, ровно как
+  // баланс до правки 2026-08-22 (см. комментарий у него ниже). Хранит не факт отказа, а его код:
+  // 404 и всё остальное здесь значат разное (см. `figureAbsent` ниже).
+  const [model, setModel] = useState<TryOnModel | null>(null);
+  const [modelFailure, setModelFailure] = useState<WardrobeFetchFailure | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+  const modelPickerRef = useRef<ModelPickerHandle>(null);
+  const modelGuideRef = useRef<ModelPhotoHandle>(null);
 
   useEffect(() => {
     void refresh();
     void refreshProfile();
   }, [refresh, refreshProfile]);
 
+  /** Каталог фигур + текущий выбор. Тянем на фокусе, а не один раз на монтировании: фигуру
+   *  меняет и сам этот экран, и может поменять гардероб (там выбор всё ещё выпрыгивает сам,
+   *  пока фигуры нет), и вернуться сюда с устаревшей подписью значит показать неправду о
+   *  том, на ком человека сейчас показывают.
+   *
+   *  Флаг проверяем ЗДЕСЬ, а не только на разметке: `/wardrobe/*` за выключенным флагом отвечает
+   *  404 (`require_wardrobe_enabled`), и запрос уходил бы при каждом заходе в профиль у всех, кому
+   *  гардероб ещё не раскатан — ради строки, которой на экране нет. */
+  const loadModel = useCallback(() => {
+    if (!WARDROBE_ENABLED) return;
+    getTryOnModel()
+      .then((m) => {
+        setModel(m);
+        setModelFailure(null);
+      })
+      .catch((e: unknown) =>
+        setModelFailure(wardrobeFetchFailure(e instanceof ApiClientError ? e.status : 0)),
+      );
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       getMyItems()
         .then((its) => setItemCount(its.length))
         .catch(() => undefined);
-    }, []),
+      loadModel();
+    }, [loadModel]),
   );
 
   // D-55 PR-M1 (owner-размещение): при КАЖДОМ входе в профиль — шторка «подключи бота»,
@@ -285,6 +323,44 @@ export function ProfileScreen() {
       .finally(() => setDeleting(false));
   }, [signOut, showToast]);
 
+  /** Тап по строке фигуры. Пока каталог не доехал, открывать нечего: экран выбора без единой
+   *  фигуры выглядит поломкой, а не ожиданием. Тап в этом состоянии повторяет запрос — то же
+   *  поведение, что у «Повторить» под балансом, и та же причина: молчащая строка читается как
+   *  сломанное приложение. */
+  const onFigureRowPress = useCallback(() => {
+    if (model == null) {
+      loadModel();
+      return;
+    }
+    modelPickerRef.current?.open();
+  }, [model, loadModel]);
+
+  /** §3.3: выбор готовой фигуры. Слейт отсюда НЕ перечитываем (в отличие от гардероба): образов на
+   *  этом экране нет, а гардероб забирает и модель, и слейт своим рефетчем на фокусе. Смена фигуры
+   *  на сервере сбрасывает сегодняшние кадры (`_reset_today_renders`) — до появления этой строки
+   *  тот сброс не мог сработать ни разу, потому что менять фигуру было негде. */
+  const onPickPreset = useCallback(
+    (presetId: string) => {
+      setModelBusy(true);
+      setTryOnModelPreset(presetId)
+        .then((m: TryOnModel) => {
+          setModel(m);
+          setModelFailure(null);
+        })
+        // Сообщение сервера, если оно есть, а не глухое «попробуй ещё раз». Ручка стала
+        // `ActiveUser` (security review, M-7): забаненному (D-22) она отвечает «Аккаунт временно
+        // ограничен» — и звать его повторить тап значило бы гонять по кругу отказ, который сам
+        // собой не пройдёт. Свой текст остаётся на сеть: у неё сообщения нет.
+        .catch((e: unknown) =>
+          showToast(
+            e instanceof ApiClientError ? e.message : 'Не получилось выбрать. Попробуй ещё раз.',
+          ),
+        )
+        .finally(() => setModelBusy(false));
+    },
+    [showToast],
+  );
+
   const initial = (name?.trim()?.charAt(0) ?? '').toUpperCase();
   const itemsSub =
     itemCount === null
@@ -292,6 +368,33 @@ export function ProfileScreen() {
       : itemCount === 0
         ? 'Пока пусто — отдай первую'
         : `${itemCount} ${pluralItems(itemCount)}`;
+  // Фичи на сервере ещё нет: `/wardrobe/model` ответил 404. Клиентский флаг тут не помощник — он
+  // впекается в бандл, а OTA нередко доезжает до людей раньше деплоя бэкенда, и серверный флаг
+  // гардероба к тому же читается живьём. Тогда строка превращалась в вечно сломанную: «не удалось
+  // загрузить, нажми, чтобы повторить» — на то, чего просто ещё нет. Это не поломка и чинить
+  // человеку тут нечего, поэтому строки не показываем вовсе. Ровно так же ведёт себя лента образов
+  // при том же 404 (`dailyEmptyFailureReason`) — один перекос обязан выглядеть одинаково.
+  //
+  // Только пока фигура НЕИЗВЕСТНА: если она уже показана, упавший рефетч не повод стирать правду и
+  // тем более дёргать вёрстку исчезающей строкой.
+  const figureAbsent = model == null && modelFailure === 'absent';
+  // Подпись строки фигуры. Отказ говорит СЛОВАМИ и предлагает повтор: вечный скелетон здесь дал бы
+  // ровно тот дефект, за который его убрали у баланса (owner-фидбэк 2026-08-22). Повтор честен —
+  // сюда доходят только транзиентные отказы: `/wardrobe/model` стоит за `CurrentUser`, а не за
+  // `ActiveUser`, то есть забаненному (D-22) она отвечает как всем.
+  //
+  // Порядок важен — сначала известное состояние, потом ошибка. Упавший РЕФЕТЧ (перезаход на экран
+  // без сети) не должен стирать уже показанную правду: человек видел «показываем на твоём фото», а
+  // получил бы «не удалось загрузить», хотя ничего не изменилось и фигура на месте.
+  const figureLine =
+    tryOnFigureLine(model) ??
+    (modelFailure != null && modelFailure !== 'absent'
+      ? 'Не удалось загрузить. Нажми, чтобы повторить'
+      : null);
+  // Своё фото — приватный кадр в подписанной ссылке; готовая фигура — публичный сток. Для миниатюры
+  // разницы нет, обе лежат в `chosen_url`; важно только, что при отсутствии выбора он пуст, и тогда
+  // на месте фото стоит глиф, а не средняя фигура: показать её значило бы выдать дефолт за выбор.
+  const figureUri = model?.chosen_url ?? null;
 
   return (
     <Screen title="Профиль">
@@ -404,7 +507,9 @@ export function ProfileScreen() {
         </View>
 
         {/* Твоя одежда — контентная группа: главные адресаты (объявления + гардероб) заметным
-            блоком (owner 2026-07-25: 4 одинаковые карточки → 2 сгруппированных, контент vs настройки). */}
+            блоком (owner 2026-07-25: 4 одинаковые карточки → 2 сгруппированных, контент vs настройки).
+            С 2026-08-26 сюда же встала фигура примерки: она не «настройка приложения» вроде города
+            или уведомлений, а часть той же истории про одежду — на ком её показывать. */}
         <View style={styles.group}>
           <Pressable
             style={({ pressed }) => [styles.contentRow, pressed && styles.rowPressed]}
@@ -428,6 +533,78 @@ export function ProfileScreen() {
               баре. Дублировать вход было нельзя: тап по строке профиля переключал бы весь бар, и это
               читается как сбой навигации, а не как переход. Иконка `file-tray-stacked` уехала в таб
               вместе с ролью, символ остался тем же. */}
+
+          {/* §3.3: ПОСТОЯННЫЙ вход в выбор фигуры примерки (2026-08-26).
+
+              Чинит дыру, а не добавляет удобство. До этой строки экран выбора открывался ровно
+              там, где `chosen_url == null`: сам выпрыгивал при входе в гардероб и звал строкой под
+              лентой образов. То есть выбор был один и навсегда — промахнулся тапом по соседней
+              фигуре (а выбор там без подтверждения, и делается вслепую, до первого рендера) и
+              живёшь на чужом теле; своё фото после этого загрузить тоже нечем, второй путь входа
+              не имеет вовсе. Обещание пикера «Поменять можно когда угодно» было неправдой, а
+              серверный сброс кадров при смене модели не мог сработать ни разу.
+
+              Почему здесь, а не в гардеробе. Фигура — постоянная личная настройка, а не действие
+              над вещами, и ищут такое в профиле. В шапке гардероба круглая миниатюра человека
+              читалась бы как аватар («мой профиль» справа сверху — слишком сильная конвенция), а в
+              ленте «Твои образы» это был бы третий глагол в сантиметре от «Все образы» и «Собрать
+              образ самой» — ровно те два похожих действия рядом, от которых лента уже уходила.
+
+              Почему контентной строкой, а не в «Настройках» ниже: главное здесь — не глагол
+              «сменить», а ответ «показываем вот на ком», и его несёт миниатюра. В лёгкой строке
+              настроек (мут-глиф 19pt) картинке негде встать, а без неё строка снова про действие.
+
+              За `WARDROBE_ENABLED`, как и ВСЕ остальные поверхности гардероба (таб, слайд онбординга,
+              «В гардероб» в избранном). Флаг по умолчанию ВЫКЛЮЧЕН, раскатка поэтапная, а роутер
+              `/wardrobe/*` за выключенным флагом отвечает 404 — то есть без гейта строка стояла бы у
+              каждого, кому гардероб ещё не открыт, и вела бы в пустой экран выбора: тап, запрос,
+              404, «не удалось загрузить». Разделитель прячется вместе со строкой, иначе под
+              «Мои вещи» осталась бы висеть линия в никуда.
+
+              `figureAbsent` — тот же гейт, но по факту, а не по флагу: бандл говорит «гардероб
+              есть», а сервер отвечает 404 (перекос выката). Условие одно на строку и разделитель
+              по той же причине — линия в никуда. */}
+          {WARDROBE_ENABLED && !figureAbsent ? (
+            <>
+              <View style={styles.dividerContent} />
+              <Pressable
+                style={({ pressed }) => [styles.contentRow, pressed && styles.rowPressed]}
+                onPress={onFigureRowPress}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  figureLine ? `Фигура для примерки. ${figureLine}` : 'Фигура для примерки'
+                }
+                accessibilityHint="Открывает выбор фигуры или своего фото"
+              >
+                <View style={styles.figureThumb}>
+                  {figureUri ? (
+                    // `contain`, а не `cover`: фигуры сняты в полный рост (677×1200), и обрезка по
+                    // квадрату оставила бы от человека торс — по нему не понять ни какая это фигура,
+                    // ни своё это фото. Лучше маленький силуэт целиком, чем крупный фрагмент.
+                    <Img uri={figureUri} style={styles.figureThumbImg} contentFit="contain" />
+                  ) : (
+                    <Ionicons name="body-outline" size={20} color={color.primaryDeep} />
+                  )}
+                </View>
+                <View style={styles.rowInfo}>
+                  <Text style={styles.rowTitle}>Фигура для примерки</Text>
+                  {figureLine == null ? (
+                    <Skeleton
+                      width={170}
+                      height={11}
+                      rounded={6}
+                      style={styles.figureLineSkeleton}
+                    />
+                  ) : (
+                    <Text style={styles.rowSub} numberOfLines={2}>
+                      {figureLine}
+                    </Text>
+                  )}
+                </View>
+                <View style={styles.chevron} />
+              </Pressable>
+            </>
+          ) : null}
         </View>
 
         {/* Настройки/поддержка — одной лёгкой плашкой (мут-иконки, 16/medium, плотнее), чтобы
@@ -587,6 +764,37 @@ export function ProfileScreen() {
         />
       ) : null}
       <GeoPicker ref={geoRef} onPicked={(c) => setDistrict(c)} />
+      {/* Те же две поверхности, что живут в гардеробе, вторым экземпляром. Копия сознательная:
+          общий владелец потребовал бы поднять состояние модели над табами ради двух экранов, а
+          RN-`Modal` монтируется там, где стоит, и переиспользовать чужой экземпляр через табы
+          нельзя. Контракт пропсов у обеих один — расходиться тут нечему, кроме того, что гардероб
+          после выбора ещё перечитывает слейт (у него на экране есть что перерисовывать).
+
+          Под тем же флагом, что и строка выше: открыть их без строки нечем, а два `Modal` в дереве
+          профиля у всех, кому гардероб не раскатан, — просто мёртвый вес. */}
+      {WARDROBE_ENABLED ? (
+        <>
+          <ModelPickerScreen
+            ref={modelPickerRef}
+            presets={model?.presets ?? []}
+            chosenPresetId={model?.chosen_preset_id ?? null}
+            ownPhotoUri={model?.chosen_preset_id == null ? (model?.chosen_url ?? null) : null}
+            onPickPreset={onPickPreset}
+            onUseOwnPhoto={() => modelGuideRef.current?.open()}
+            busy={modelBusy}
+          />
+          <ModelPhotoSheet
+            ref={modelGuideRef}
+            exampleGoodUri={model?.photo_guide?.good_url}
+            exampleBadUri={model?.photo_guide?.bad_url}
+            onSaved={(m) => {
+              setModel(m);
+              setModelFailure(null);
+            }}
+            onBack={() => modelPickerRef.current?.open()}
+          />
+        </>
+      ) : null}
       <TgConnectSheet ref={tgSheetRef} onConnect={onTgSheetConnect} />
       <ConfirmSheet
         ref={deleteRef}
@@ -726,6 +934,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   rowInfo: { flex: 1 },
+  // Миниатюра фигуры вместо иконки-кружка соседней строки. Форма отличается СОЗНАТЕЛЬНО: рядом
+  // стоит значок в круге, а тут фотография, и круг обрезал бы человека в полный рост до торса.
+  // Скруглённый квадрат с полем — обычный список-паттерн «фото, а не глиф» на обеих платформах.
+  figureThumb: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.sm,
+    backgroundColor: color.surfaceSunk,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  figureThumbImg: { width: '100%', height: '100%' },
+  figureLineSkeleton: { marginTop: 5 },
   rowTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 17 },
   rowSub: { color: color.muted, fontFamily: font.medium, fontSize: 13, marginTop: 2 },
   dividerContent: { height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: 72 },
