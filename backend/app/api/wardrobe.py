@@ -667,6 +667,7 @@ async def set_tryon_model_photo(
     user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
+    redis: RedisDep,
     photo: Annotated[UploadFile, File()],
 ) -> TryOnModelRead:
     """Загрузить СВОЁ фото как модель.
@@ -676,6 +677,12 @@ async def set_tryon_model_photo(
     ретеншн-свипом через сутки (`retention.py`, осиротевшие фото тела), и выбранная модель молча
     исчезала бы у человека каждый день.
     """
+    # Тот же дневной бакет, что у добавления вещи (H-4), и заведён он был ровно от этого:
+    # 8 МБ на вход и Pillow-ресайз, который в `async def` крутится синхронно и на время работы
+    # держит весь event loop процесса. Здесь нет даже потолка шкафа — фигура ОДНА, каждая новая
+    # затирает прежнюю, то есть повторять запрос можно бесконечно и бесплатно. Ручка соседняя,
+    # пайплайн тот же, кап пропустили.
+    await enforce_wardrobe_upload_quota(redis, _settings, user_id=user.id)
     raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)

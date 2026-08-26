@@ -7,13 +7,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from PIL import Image
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api.deps import (
@@ -1530,3 +1531,45 @@ async def test_the_daily_look_can_still_be_tried_on_and_saved(
     )
     assert renamed.status_code == 200, "копия образа дня — обычный образ, её правка не запрещена"
     assert (await api.delete(f"/wardrobe/looks/{copy_id}", headers=_auth(uid))).status_code == 204
+
+
+async def test_two_simultaneous_opens_make_one_slate(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Пять одновременных `slate()` на одного человека дают ОДИН образ и один `created=True`.
+
+    Держит advisory-лок в `daily_look_service.slate`. Тестер снял его на прогоне 27.08 — и все 102
+    теста образа дня остались зелёными, потому что каждый из них ходит в ручку по одному разу.
+    Лок при этом рабочий: без него два запроса на холодном старте (мобилка легко шлёт два) видят
+    пустую историю оба, собирают ДВА разных образа на одну дату и заказывают ДВЕ платные
+    отрисовки. Человеку это «образ дня» во множественном числе, нам — двойной счёт от fashn.
+
+    Проверяется `created`, а не только число строк: без флага тест прошёл бы и на коде, который
+    собирает слейт заново на каждое открытие, — а именно на `created` висит решение «ставить ли
+    отрисовку» (`api.daily_slate`).
+
+    Вызовы идут мимо HTTP, каждый в СВОЕЙ сессии: лок транзакционный
+    (`pg_advisory_xact_lock`), и накрыть пять параллельных транзакций одной сессией нельзя — в ней
+    они выстроились бы в очередь и без него.
+    """
+    uid = await _user(sm, "+79995559100")
+    for g in ("TOPS", "TOPS", "BOTTOMS", "BOTTOMS"):
+        await _add(api, uid, g)
+    today = datetime.now(UTC).date()
+
+    async def _slate() -> daily_look_service.Slate:
+        async with sm() as s, s.begin():
+            return await daily_look_service.slate(s, user_id=uid, on_date=today, c=None)
+
+    results = await asyncio.gather(*(_slate() for _ in range(5)))
+
+    assert sum(1 for r in results if r.created) == 1, (
+        "слейт собрали больше одного раза — advisory-лок в slate() снят или не работает"
+    )
+    async with sm() as s:
+        q = select(Look).where(Look.user_id == uid, Look.daily_on == today)
+        rows = list(await s.scalars(q))
+    assert len(rows) == 1, f"на одну дату записано {len(rows)} образов дня вместо одного"
+    assert all([lk.id for lk in r.looks] == [rows[0].id] for r in results), (
+        "параллельные вызовы вернули разные образы — человек увидит разное на двух экранах"
+    )

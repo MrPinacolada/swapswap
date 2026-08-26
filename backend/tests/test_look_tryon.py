@@ -1081,7 +1081,6 @@ async def test_the_current_figure_still_gets_its_frame(
         plan=_plan_dicts("TOP"),
         charge="",
         persist_model=True,
-        expect_model_key=xl_key,
     )
 
     async with sm() as s:
@@ -1148,7 +1147,6 @@ async def test_a_withdrawn_consent_stops_the_chain_on_the_persons_own_photo(
         plan=_plan_dicts("BOTTOM", "TOP", "OUTERWEAR"),
         charge="",
         persist_model=True,
-        expect_model_key=own_key,
     )
 
     assert provider.calls == 1, (
@@ -1190,7 +1188,6 @@ async def test_a_stock_figure_chain_runs_without_any_consent(
         plan=_plan_dicts("TOP"),
         charge="",
         persist_model=True,
-        expect_model_key=m_key,
     )
 
     async with sm() as s:

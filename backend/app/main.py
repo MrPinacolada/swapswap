@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -45,10 +46,55 @@ from app.core.db import engine
 from app.core.errors import register_error_handlers
 from app.core.logging_setup import setup_logging
 from app.core.redis import redis
+from app.services import legal_service
 from app.ws.manager import manager
 
 settings = get_settings()
 setup_logging()  # app-логгеры («swap.*») до этого падали в root-дефолт → INFO терялся
+
+_log = logging.getLogger("swap.startup")
+
+
+def _check_consent_version() -> None:
+    """D-124: сверить версию, которую пришлёт клиент, с той, которую ждёт сервер.
+
+    Клиент не хранит версию согласий в сборке — `mobile/src/store/consent.ts:pickVersion` берёт её
+    у ПЕРВОГО документа из `GET /legal/documents` (первый — по алфавиту, то есть
+    `community-rules.md`). Сервер сравнивает присланное с `settings.consent_version` строго и
+    отвечает 422 «Обновите приложение», а обновление не помогает: версия читается из документов.
+    Разъехались — вход закрыт ВСЕМ, и существующим, и новым.
+
+    Ровно это едва не уехало 27.08: `CONSENT_VERSION` подняли до 1.1, шапку документа оставили на
+    1.0. Поймали разбором перед выкатом.
+
+    Почему проверки в CI мало. Тест в `test_consent.py`, который сверяет ту же пару, работает там,
+    где `CONSENT_VERSION` в окружении НЕТ, — то есть видит дефолт из `config.py`. А `Settings` идёт
+    без `env_prefix`, так что одна переменная `CONSENT_VERSION=1.1`, выставленная в Coolify, меняет
+    ответ сервера, не трогая ни одного файла в репозитории: тест остаётся зелёным, вход — запертым.
+    Единственное место, где видна фактическая пара, — старт процесса с боевым окружением.
+
+    ⚠️ ТОЛЬКО ЛОГ, НЕ `raise`. Падение на старте роняет контейнер целиком: вместо запертого экрана
+    согласий получаем мёртвый бэкенд, то есть чинить будем то же самое, но без API. Ошибка в логе
+    и так видна — ERROR при старте в Loki не теряется.
+    """
+    docs = legal_service.list_documents()
+    if not docs:
+        _log.error(
+            "СОГЛАСИЯ: список юр-документов ПУСТ — клиенту неоткуда взять версию, "
+            "экран согласий станет непроходимым для всех, включая новые регистрации"
+        )
+        return
+    client_version = docs[0].version
+    if client_version != settings.consent_version:
+        _log.error(
+            "СОГЛАСИЯ РАЗЪЕХАЛИСЬ: клиент пришлёт версию %r (первый документ — %r), а сервер ждёт "
+            "%r. Экран согласий НЕПРОХОДИМ для всех, включая новые регистрации: сервер ответит "
+            "422 consent_version_mismatch, а обновление приложения не поможет — версия читается "
+            "из документов. Чинить: привести CONSENT_VERSION и шапку документа к одному значению.",
+            client_version,
+            docs[0].slug,
+            settings.consent_version,
+        )
 
 
 @asynccontextmanager
@@ -57,6 +103,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     # timeouts) reach the socket held by THIS web process. run_fanout() subscribes for the lifetime
     # of the app. (Tests use httpx.ASGITransport, which skips lifespan → send_to_user stays in
     # process there, so the WS tests need no Valkey.)
+    _check_consent_version()
     manager.set_publisher(redis)
     fanout = asyncio.create_task(manager.run_fanout(redis))
     try:
