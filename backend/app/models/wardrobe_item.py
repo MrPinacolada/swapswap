@@ -25,7 +25,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
-from app.models.enums import BgStatus, WardrobeDisplayMode, WardrobeSourceType
+from app.models.enums import (
+    BgStatus,
+    WardrobeDisplayMode,
+    WardrobeSourceType,
+    WardrobeWarmth,
+)
 
 
 class WardrobeItem(Base, IdCreatedMixin):
@@ -67,6 +72,13 @@ class WardrobeItem(Base, IdCreatedMixin):
         BigInteger,
         ForeignKey("wardrobe_custom_categories.id", ondelete="SET NULL"),
         index=True,
+    )
+    # D-118: утепление вещи (LIGHT/MID/WARM) — второй уровень атрибутов, на нём стоит погодный
+    # подбор. NULL — тепло неизвестно: вещь заведена до D-118 либо распознавание промолчало. Это
+    # не дырка, а рабочее значение: такая вещь считается по кривой ГРУППЫ, ровно как раньше
+    # (`weather_score._warmth_delta` → 0), поэтому выкат не требует бэкфилла.
+    warmth: Mapped[WardrobeWarmth | None] = mapped_column(
+        Enum(WardrobeWarmth, name="wardrobe_warmth")
     )
     # FEED_ITEM → snapshot of Item.title; OWN → user input or auto-detect (D-67, fill-if-empty).
     title: Mapped[str | None] = mapped_column(String(120))

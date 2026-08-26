@@ -14,17 +14,23 @@ import {
   getWardrobe,
   getWardrobeCategories,
   removeLookItem,
+  hideDailyLook,
+  saveDailyLook,
   renameLook,
   setLookItem,
+  setLookLayout,
+  setLookMannequin,
 } from '../../api/wardrobe';
 import type { AddWardrobeHandle } from '../../components/wardrobe/AddWardrobeSheet';
 import { AddWardrobeSheet } from '../../components/wardrobe/AddWardrobeSheet';
 import { LookStage } from '../../components/wardrobe/LookStage';
 import type { LookTryOnHandle } from '../../components/wardrobe/LookTryOnSheet';
 import { LookTryOnSheet } from '../../components/wardrobe/LookTryOnSheet';
+import { Segmented } from '../../components/wardrobe/Segmented';
 import { SlotReel } from '../../components/wardrobe/SlotReel';
 import { Button } from '../../components/ui/Button';
 import { Img } from '../../components/ui/Img';
+import { PinchZoom } from '../../components/ui/PinchZoom';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -45,6 +51,7 @@ import { color, font, radius, shadow, space } from '../../theme';
 import type {
   Look,
   LookItem,
+  LookLayout,
   LookSlot,
   WardrobeCustomCategory,
   WardrobeItem,
@@ -95,6 +102,12 @@ interface DrawerSection {
  * D-98: DRESS ПОСЛЕ TOP — платье надевается поверх верха/низа. */
 const CHAIN_ORDER: LookSlot[] = ['BOTTOM', 'TOP', 'DRESS', 'OUTERWEAR', 'FOOTWEAR'];
 
+/** Пауза перед записью раскладки, мс. Считается от последнего жеста. */
+const LAYOUT_FLUSH_MS = 600;
+
+/** Вещь на своём автоместе. База, к которой применяется точечная правка (вынос вперёд). */
+const FLAT: LookLayout = { dx: 0, dy: 0, scale: 1, deg: 0, z: null };
+
 /** Зеркало серверного `wardrobe_tryon_chain_max_garments` (config.py) — сервер авторитетен
  * (422 look_tryon_too_many), клиент лишь предупреждает заранее, чтобы тап по «Примерить» не
  * упирался в отказ. */
@@ -144,6 +157,38 @@ export function LookComposerScreen() {
   const [title, setTitle] = useState('');
   const [saving, setSaving] = useState(false);
   const [stampVisible, setStampVisible] = useState(false);
+
+  // ---- D-119: ручная раскладка сцены ----
+  //
+  // Жесты включены ВСЕГДА, отдельного режима нет (owner 2026-08-26 снял его вместе с панелью
+  // кнопок). `layouts` — дельты по id вещи, они же источник правды для сцены. `stageView`
+  // переключает сцену между раскладкой и оплаченным кадром примерки.
+  const [layouts, setLayouts] = useState<Map<number, LookLayout>>(new Map());
+  const [stageView, setStageView] = useState<'layout' | 'tryon'>('layout');
+  // Силуэт формы — свойство ЭТОГО образа (owner 2026-08-26), а не настройка приложения. Первая
+  // редакция сделала общий тумблер, и владелец забраковал: выключив силуэт у одного образа, он
+  // получал его выключенным у всех. Значение приезжает с образом и уезжает на сервер.
+  //
+  // Локальное состояние ведёт себя оптимистично: тумблер обязан откликаться мгновенно, а запрос
+  // может идти сколько угодно. У черновика образа на сервере ещё нет — значение доедет сразу
+  // после сохранения, тем же путём, что и раскладка.
+  // Открыт образ дня. У него обычное сохранение мертво по построению (состав совпадает с
+  // серверным) и вело бы не туда: правка писалась бы в строку образа дня, а в лукбук всё равно
+  // ничего бы не попало. Поэтому здесь другая кнопка и другой путь.
+  const [isDaily, setIsDaily] = useState(false);
+  const [mannequinOn, setMannequinOn] = useState(true);
+  const mannequinRef = useRef(true);
+  useEffect(() => {
+    mannequinRef.current = mannequinOn;
+  }, [mannequinOn]);
+  const toggleMannequin = useCallback(() => {
+    haptics.tick();
+    const next = !mannequinRef.current;
+    setMannequinOn(next);
+    const id = lookIdRef.current;
+    if (id != null)
+      void setLookMannequin(id, next).catch(() => showToast('Не получилось сохранить'));
+  }, [showToast]);
   const stampShown = useRef(false);
   const addRef = useRef<AddWardrobeHandle>(null);
 
@@ -166,8 +211,21 @@ export function LookComposerScreen() {
             slots: new Map(l.items.map((li) => [li.item.id, li.slot])),
             title: l.title ?? '',
           });
-          if (l.tryon_result_url != null)
+          if (l.tryon_result_url != null) {
             setServerTryOn({ url: l.tryon_result_url, failedSlot: l.tryon_failed_slot });
+            // Оплаченный кадр открывается ПЕРВЫМ. До D-119 он доставался единственным путём — тапом
+            // по пилюле «Примерить», то есть человек, уже заплативший, чтобы увидеть своё, должен
+            // был нажать кнопку «сделать это ещё раз». Ровно те условия, что дали инцидент
+            // 2026-08-01, только на уровень глубже (гейт UX, must-fix).
+            setStageView('tryon');
+          }
+          setIsDaily(l.daily === true);
+          setMannequinOn(l.mannequin ?? true);
+          setLayouts(
+            new Map(
+              l.items.flatMap((li) => (li.layout != null ? [[li.item.id, li.layout] as const] : [])),
+            ),
+          );
           // Восстановление выбора по шкафам: чип-шкаф → мультиселект; рулетка → первая вещь шкафа
           // становится позицией, остальные — carryover (легаси-луки со стопкой аксессуаров).
           const chipKeys = chipDrawerKeys(w, cats);
@@ -344,8 +402,13 @@ export function LookComposerScreen() {
 
   // Stage renders the LIVE local composition — spins with the reels.
   const stageItems: LookItem[] = useMemo(
-    () => [...desired.values()].map(({ slot, item }) => ({ slot, item })),
-    [desired],
+    () =>
+      [...desired.values()].map(({ slot, item }) => ({
+        slot,
+        item,
+        layout: layouts.get(item.id) ?? null,
+      })),
+    [desired, layouts],
   );
 
   const outfitOn = useMemo(() => {
@@ -387,6 +450,95 @@ export function LookComposerScreen() {
     }
   }, [title]);
 
+  // ---- D-119: сохранение раскладки ----
+  //
+  // Пишем ПОСЛЕ КАЖДОГО ЖЕСТА (owner), но через короткую паузу: подряд идущие сдвиг, щипок и
+  // поворот — это одна правка в глазах человека и один запрос в сети. Пауза считается от
+  // ПОСЛЕДНЕГО жеста, поэтому «каждый раз, как закончил» соблюдается, а очередь из запросов при
+  // быстрой возне не выстраивается.
+  const layoutsRef = useRef(layouts);
+  useEffect(() => {
+    layoutsRef.current = layouts;
+  }, [layouts]);
+
+  const flushLayout = useCallback(() => {
+    const id = lookIdRef.current;
+    // Черновик: вещей на сервере ещё нет, писать раскладку некуда. Она доедет сразу после
+    // сохранения образа — `save` дошлёт её сам.
+    if (id == null) return;
+    void setLookLayout(
+      id,
+      [...layoutsRef.current.entries()].map(([wardrobe_item_id, layout]) => ({
+        wardrobe_item_id,
+        layout,
+      })),
+    ).catch(() => showToast('Раскладку не удалось сохранить'));
+  }, [showToast]);
+
+  // Ref на актуальную функцию — нужен размонтированию: таймер там надо не просто погасить, а
+  // дослать то, что он держал, иначе последний жест перед уходом с экрана пропадёт молча.
+  const flushRef = useRef(flushLayout);
+  useEffect(() => {
+    flushRef.current = flushLayout;
+  }, [flushLayout]);
+
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commitLayout = useCallback((id: number, l: LookLayout) => {
+    setLayouts((prev) => new Map(prev).set(id, l));
+    if (flushTimer.current != null) clearTimeout(flushTimer.current);
+    flushTimer.current = setTimeout(() => {
+      flushTimer.current = null;
+      flushRef.current();
+    }, LAYOUT_FLUSH_MS);
+  }, []);
+
+  /** Тап по вещи — вынести её над остальными. Счётчик, а не флаг: у вынесенных вещей выше та,
+   *  которую тронули позже, поэтому «пальто поверх кофты» и «кофта поверх пальто» — два разных
+   *  состояния, а не одно. Набор нормализуем при каждой правке (0..N по порядку): без этого
+   *  счётчик у долгоживущего образа рос бы до серверного потолка. */
+  const raiseItem = useCallback((id: number) => {
+    setLayouts((prev) => {
+      const ranked = [...prev.entries()]
+        .filter(([, l]) => l.z != null)
+        .sort((a, b) => (a[1].z ?? 0) - (b[1].z ?? 0))
+        .map(([k]) => k)
+        .filter((k) => k !== id);
+      ranked.push(id);
+      const next = new Map(prev);
+      ranked.forEach((k, i) => {
+        next.set(k, { ...(next.get(k) ?? FLAT), z: i });
+      });
+      return next;
+    });
+    if (flushTimer.current != null) clearTimeout(flushTimer.current);
+    flushTimer.current = setTimeout(() => {
+      flushTimer.current = null;
+      flushRef.current();
+    }, LAYOUT_FLUSH_MS);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (flushTimer.current == null) return;
+      clearTimeout(flushTimer.current);
+      flushRef.current();
+    },
+    [],
+  );
+
+  const allowLeave = useRef(false);
+
+  /** Уйти с экрана мимо гарда «есть несохранённое».
+   *
+   * Отдельный колбэк, а не строчка по месту, и объявлен ВЫШЕ всех, кто уходит с экрана. Правило
+   * `react-hooks/immutability` разрешает менять значение только тому хуку, который захватил его
+   * первым; стоит `save` тронуть `allowLeave` раньше — и любая другая мутация становится
+   * ошибкой линта. Один вход в мутацию решает это раз и навсегда. */
+  const leaveScreen = useCallback(() => {
+    allowLeave.current = true;
+    nav.goBack();
+  }, [nav]);
+
   /** The explicit save: diff local composition vs server, removes first (frees DRESS⟂TOP/BOTTOM),
    * then sets, then the title. Partial failure keeps the reconciled server state so retry only
    * re-applies the rest. `stay` — тихий сейв без ухода с экрана (путь «Примерить»: бэк строит
@@ -422,15 +574,24 @@ export function LookComposerScreen() {
           sTitle = t;
         }
         setServerState({ slots, title: sTitle });
+        // D-119: у черновика вещей на сервере не было, и раскладка копилась только локально.
+        // Теперь адресаты появились — дошлём её тем же сохранением, иначе она молча пропадёт.
+        if (!mannequinRef.current)
+          void setLookMannequin(id, false).catch(() => undefined);
+        if (layoutsRef.current.size > 0)
+          void setLookLayout(
+            id,
+            [...layoutsRef.current.entries()].map(([wardrobe_item_id, layout]) => ({
+              wardrobe_item_id,
+              layout,
+            })),
+          ).catch(() => undefined);
         // Carryover-вещь, удалённую этим сейвом (проиграла конфликт), больше не держим локально —
         // иначе снятие победителя «воскресит» её в составе (верификация D-96).
         setCarryover((prev) => prev.filter((it) => slots.has(it.id)));
         haptics.commit();
         showToast('Образ сохранён');
-        if (!opts?.stay) {
-          allowLeave.current = true; // сейв разрешает выход мимо beforeRemove-гарда
-          nav.goBack();
-        }
+        if (!opts?.stay) leaveScreen(); // сейв разрешает выход мимо beforeRemove-гарда
         return true;
       } catch (e) {
         setServerState({ slots, title: sTitle }); // частичный прогресс — не терять
@@ -443,8 +604,9 @@ export function LookComposerScreen() {
         setSaving(false);
       }
     },
-    [picks, saving, desired, title, serverState, ensureLookId, showToast, nav],
+    [picks, saving, desired, title, serverState, ensureLookId, showToast, leaveScreen],
   );
+
 
   // Зеркала для listener'ов/колбэков (мутация — строго ДО хуков, которые их читают:
   // react-hooks/immutability). dirty читают beforeRemove-гард и openTryOn.
@@ -452,6 +614,8 @@ export function LookComposerScreen() {
   useEffect(() => {
     dirtyRef.current = dirty;
   }, [dirty]);
+
+
 
   // §4.1: надеваемые слоты итогового состава в порядке цепочки (от тела наружу). Это и превью
   // шагов в шторке примерки, и условие показа пилюли «Примерить» (план непуст).
@@ -480,7 +644,6 @@ export function LookComposerScreen() {
   useEffect(() => {
     serverRef.current = serverState;
   }, [serverState]);
-  const allowLeave = useRef(false);
 
   const cleanupCorpse = useCallback(() => {
     // Сохранённый лук, опустевший и безымянный — удаляем на любом пути выхода.
@@ -489,6 +652,7 @@ export function LookComposerScreen() {
       void deleteLook(id).catch(() => undefined);
     }
   }, []);
+
 
   useEffect(() => {
     return nav.addListener('beforeRemove', (e) => {
@@ -552,6 +716,26 @@ export function LookComposerScreen() {
       return;
     }
     const id = lookIdRef.current;
+    // D-121: у образа дня это НЕ удаление, и корзина ведёт себя иначе. Строка образа дня — память
+    // подбора: по ней он не повторяет составы две недели. Стереть её значит разрешить предложить
+    // человеку ровно то, от чего он только что отказался. Дыра была открыта: кнопка не различала
+    // образ дня и удаляла его жёстко (нашёл UX-гейт 2026-08-26).
+    if (isDaily) {
+      void confirmDialog({
+        title: 'Скрыть образ?',
+        body: 'Он пропадёт из ленты. Завтра будет новый.',
+        confirmLabel: 'Скрыть',
+      }).then((yes) => {
+        if (!yes) return;
+        hideDailyLook(id)
+          .then(() => {
+            allowLeave.current = true;
+            nav.goBack();
+          })
+          .catch(() => showToast('Не получилось скрыть.'));
+      });
+      return;
+    }
     void confirmDialog({
       title: 'Удалить образ?',
       body: 'Вещи в гардеробе останутся.',
@@ -565,7 +749,7 @@ export function LookComposerScreen() {
         })
         .catch(() => showToast('Не получилось удалить.'));
     });
-  }, [nav, showToast]);
+  }, [nav, showToast, isDaily]);
 
   const onAddedFromSheet = useCallback((wi: WardrobeItem) => {
     setWardrobe((prev) => [wi, ...(prev ?? []).filter((i) => i.id !== wi.id)]);
@@ -623,6 +807,44 @@ export function LookComposerScreen() {
   const noGarments = wardrobe != null && wardrobe.length === 0;
   const loading = picks == null || sections == null;
 
+  /** D-119: положить образ дня к себе.
+
+   * Две дороги, и различает их ровно то, трогал ли человек состав.
+   *
+   * Не трогал — просим сервер сделать КОПИЮ: она забирает и раскладку, и оплаченный кадр примерки
+   * (под новым ключом). Тронул — кадр показывал бы уже другой образ, поэтому идём обычным путём
+   * сохранения, который создаст НОВЫЙ образ из локального состава и без кадра. В обоих случаях
+   * строка образа дня остаётся нетронутой: слейт на сегодня обязан продолжать находиться, иначе
+   * следующее открытие гардероба закажет второй платный рендер.
+   */
+  const saveDaily = useCallback(async () => {
+    if (saving) return;
+    const id = lookIdRef.current;
+    if (id == null) return;
+    setSaving(true);
+    try {
+      if (dirtyRef.current) {
+        // Состав изменён: копировать нечего, собираем заново. `ensureLookId` создаст новый образ,
+        // потому что ссылку на образ дня мы сбрасываем.
+        lookIdRef.current = null;
+        setServerState({ slots: new Map(), title: '' });
+        setIsDaily(false);
+        setSaving(false);
+        await save();
+        return;
+      }
+      await saveDailyLook(id);
+      haptics.commit();
+      showToast('Образ сохранён');
+      leaveScreen();
+    } catch (e) {
+      haptics.oops();
+      showToast(e instanceof ApiClientError ? e.message : 'Не получилось сохранить.');
+    } finally {
+      setSaving(false);
+    }
+  }, [saving, save, showToast, leaveScreen]);
+
   return (
     <Screen
       title="Образ"
@@ -670,7 +892,75 @@ export function LookComposerScreen() {
             keyboardShouldPersistTaps="handled"
           >
             <View style={styles.stageWrap}>
-              <LookStage items={stageItems} stampVisible={stampVisible} />
+              {/* Переключатель есть только когда есть что переключать. Открыт на «Примерке»:
+                  оплаченный кадр человек должен увидеть, а не найти. */}
+              {serverTryOn != null ? (
+                <View style={styles.stageSwitch}>
+                  <Segmented
+                    options={[
+                      { value: 'layout', label: 'Раскладка' },
+                      { value: 'tryon', label: 'Примерка' },
+                    ]}
+                    value={stageView}
+                    onChange={(v) => {
+                      haptics.tick();
+                      setStageView(v);
+                    }}
+                  />
+                </View>
+              ) : null}
+
+              {serverTryOn != null && stageView === 'tryon' ? (
+                <Pressable
+                  onPress={() => void openTryOn()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Примерка этого образа, открыть крупно"
+                >
+                  {/* Щипок разглядывает кадр на месте, тап открывает его во весь экран. Зум тем же
+                      `PinchZoom`, что в шторке примерки: один и тот же результат не должен требовать
+                      разных жестов в зависимости от того, откуда на него смотрят. */}
+                  <PinchZoom style={styles.tryonZoom}>
+                    <Img uri={serverTryOn.url} style={styles.tryonFrame} contentFit="cover" />
+                  </PinchZoom>
+                  {serverTryOn.failedSlot != null ? (
+                    <Text style={styles.tryonPartial}>
+                      Кадр частичный — {(SLOT_NOM[serverTryOn.failedSlot] ?? '').toLowerCase()}{' '}
+                      надеть не вышло
+                    </Text>
+                  ) : null}
+                </Pressable>
+              ) : (
+                <View>
+                  <LookStage
+                    items={stageItems}
+                    stampVisible={stampVisible}
+                    editable
+                    mannequin={mannequinOn}
+                    onLayoutChange={commitLayout}
+                    onRaise={raiseItem}
+                  />
+                  {/* Тумблер силуэта — в углу самой сцены, а не отдельной строкой под ней: он
+                      управляет тем, что нарисовано ВНУТРИ кадра, и снаружи читался бы как настройка
+                      экрана. Иконкой без подписи: подпись «Манекен» рядом с манекеном ничего не
+                      добавляет, а место занимает. */}
+                  <Pressable
+                    onPress={toggleMannequin}
+                    style={({ pressed }) => [
+                      styles.mannequinToggle,
+                      pressed ? styles.mannequinTogglePressed : null,
+                    ]}
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: mannequinOn }}
+                    accessibilityLabel="Показывать силуэт фигуры"
+                  >
+                    <Ionicons
+                      name={mannequinOn ? 'body' : 'body-outline'}
+                      size={17}
+                      color={mannequinOn ? color.primaryDeep : color.muted}
+                    />
+                  </Pressable>
+                </View>
+              )}
             </View>
 
             <TextInput
@@ -800,18 +1090,29 @@ export function LookComposerScreen() {
                   <Text style={styles.tryPillText}>Примерить</Text>
                 </Pressable>
               ) : null}
+              {/* У образа дня кнопка ДРУГАЯ и всегда живая. Обычное сохранение здесь мертво по
+                  построению: оно активируется отличием состава от серверного, а у образа дня он
+                  совпадает. И даже нажатое, оно писало бы в саму строку образа дня, откуда в
+                  лукбук ничего не попадает. Отсюда и текст: человек кладёт образ К СЕБЕ, а не
+                  сохраняет правку. */}
               <Pressable
-                onPress={() => void save()}
-                disabled={!dirty || saving}
+                onPress={() => void (isDaily ? saveDaily() : save())}
+                disabled={saving || (!isDaily && !dirty)}
                 style={({ pressed }) => [
                   styles.savePill,
-                  pressed && dirty ? styles.savePillPressed : null,
-                  !dirty || saving ? styles.savePillDisabled : null,
+                  pressed && (isDaily || dirty) ? styles.savePillPressed : null,
+                  saving || (!isDaily && !dirty) ? styles.savePillDisabled : null,
                 ]}
                 accessibilityRole="button"
-                accessibilityLabel="Сохранить образ"
+                accessibilityLabel={isDaily ? 'Сохранить в мои образы' : 'Сохранить образ'}
               >
-                <Text style={styles.savePillText}>{saving ? 'Сохраняю…' : 'Сохранить образ'}</Text>
+                {/* «Сохранить», а не «Сохранить в мои образы»: рядом стоит «Примерить», и длинная
+                    надпись выдавливала пилюли за края экрана. Полную формулировку человек уже
+                    видел кнопкой в просмотре образа, здесь она только повторяется. Для
+                    скринридера метка осталась полной — там места сколько угодно. */}
+                <Text style={styles.savePillText}>
+                  {saving ? 'Сохраняю…' : isDaily ? 'Сохранить' : 'Сохранить образ'}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -845,6 +1146,37 @@ const styles = StyleSheet.create({
   errorAction: { alignSelf: 'stretch', marginTop: 12 },
   content: { paddingTop: 4, gap: 16 },
   stageWrap: { paddingHorizontal: space.gutter },
+  stageSwitch: { paddingBottom: space.sm },
+  // Кадр примерки той же ПРОПОРЦИИ, что в ленте «Сегодня», но не во всю ширину: на всю колонку он
+  // выдавливал за экран и название образа, и рулетки, из-за чего страница читалась как одна
+  // фотография. 70 % ширины (owner: «на 30 процентов меньше») оставляют кадр главным объектом и
+  // возвращают на экран то, что под ним.
+  mannequinToggle: {
+    position: 'absolute',
+    right: 10,
+    top: 10,
+    width: 34,
+    height: 34,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: color.bg,
+  },
+  mannequinTogglePressed: { backgroundColor: color.surfaceSunk },
+  tryonZoom: { width: '70%', alignSelf: 'center' },
+  tryonFrame: {
+    width: '100%',
+    aspectRatio: 768 / 1376,
+    borderRadius: radius.block,
+    backgroundColor: color.surface,
+  },
+  tryonPartial: {
+    fontFamily: font.regular,
+    fontSize: 13,
+    color: color.muted,
+    paddingTop: space.sm,
+    textAlign: 'center',
+  },
   titleInput: {
     marginHorizontal: space.gutter,
     backgroundColor: color.surface,

@@ -105,7 +105,14 @@ class TryOnError(AppError):
 
 class TryOnProvider(Protocol):
     async def run(
-        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+        self,
+        *,
+        garment: bytes,
+        model: bytes,
+        category: str,
+        garment_mime: str,
+        model_mime: str,
+        generation_mode: str | None = None,
     ) -> bytes: ...
 
 
@@ -114,7 +121,14 @@ class StubTryOnProvider:
     the mobile flow renders SOMETHING so the loop is testable without fashn credits."""
 
     async def run(
-        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+        self,
+        *,
+        garment: bytes,
+        model: bytes,
+        category: str,
+        garment_mime: str,
+        model_mime: str,
+        generation_mode: str | None = None,
     ) -> bytes:
         return garment
 
@@ -150,7 +164,14 @@ class FashnTryOnProvider:
         return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 
     def _run_body(
-        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+        self,
+        *,
+        garment: bytes,
+        model: bytes,
+        category: str,
+        garment_mime: str,
+        model_mime: str,
+        generation_mode: str | None = None,
     ) -> dict[str, object]:
         """/v1/run request body. Try-On Max и v1.x различаются схемой inputs — держим обе, чтобы
         откат был одним env-флипом TRYON_MODEL_ID."""
@@ -163,7 +184,7 @@ class FashnTryOnProvider:
                 "inputs": {
                     "model_image": self._data_url(model, model_mime),
                     "product_image": self._data_url(garment, garment_mime),
-                    "generation_mode": self._generation_mode,
+                    "generation_mode": generation_mode or self._generation_mode,
                     "resolution": self._resolution,
                     "num_images": 1,  # явный 1 — дефолт-дрейф провайдера не умножит счёт
                 },
@@ -185,14 +206,27 @@ class FashnTryOnProvider:
         return headers
 
     async def run(
-        self, *, garment: bytes, model: bytes, category: str, garment_mime: str, model_mime: str
+        self,
+        *,
+        garment: bytes,
+        model: bytes,
+        category: str,
+        garment_mime: str,
+        model_mime: str,
+        generation_mode: str | None = None,
     ) -> bytes:
+        """`generation_mode` переопределяет режим НА ВЫЗОВ — это прямая строка расхода, а не
+        настройка качества (owner 2026-08-25). Карточки образа дня рисуются на сгенерированной
+        модели и идут в дешёвом режиме: там это иллюстрация 140×176 точек. Своё фото и
+        полноразмерная примерка идут в дорогом: человек смотрит на СЕБЯ в упор, разница видна.
+        `None` — режим из настроек."""
         body = self._run_body(
             garment=garment,
             model=model,
             category=category,
             garment_mime=garment_mime,
             model_mime=model_mime,
+            generation_mode=generation_mode,
         )
         # QS-M6: follow_redirects=False so the SSRF check on output_url can't be bypassed by a 3xx.
         # foreign_client routes through the KZ egress proxy when configured (D-37) — the SAME client

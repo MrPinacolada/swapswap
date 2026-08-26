@@ -390,18 +390,18 @@ async def purge_deleted_user_wardrobes(
 ) -> int:
     """Гардероб удалённых аккаунтов (security review 2026-08-19, HIGH).
 
-    `account_service.delete_account` теперь чистит гардероб сразу — но это не закрывает вопрос:
+        `account_service.delete_account` теперь чистит гардероб сразу — но это не закрывает вопрос:
 
-    1. **Бэклог.** Все, кто удалился ДО правки, остались с фото в S3, а `delete_account` для них
-       выходит рано по идемпотентности (`deleted_at is not None`) и второй раз не отработает.
-       Этот проход — единственный, кто их подберёт.
-    2. **Страховка.** Удаление аккаунта — soft, `User` физически не удаляется никогда, поэтому
-       `ondelete="CASCADE"` на `wardrobe_items.user_id` не срабатывает и молчаливого «подберёт
-       база» тут нет вообще.
+        1. **Бэклог.** Все, кто удалился ДО правки, остались с фото в S3, а `delete_account` для них
+           выходит рано по идемпотентности (`deleted_at is not None`) и второй раз не отработает.
+           Этот проход — единственный, кто их подберёт.
+        2. **Страховка.** Удаление аккаунта — soft, `User` физически не удаляется никогда, поэтому
+           `ondelete="CASCADE"` на `wardrobe_items.user_id` не срабатывает и молчаливого «подберёт
+           база» тут нет вообще.
 
-`grace_days` — то же окно, что у псевдонимизации телефона (30 дней). Пока `/auth/reactivate`
-    способен вернуть аккаунт, его гардероб неприкосновенен: удалив шкаф на первую же ночь, мы бы
-    восстанавливали человека в пустоту, и починить это было бы нечем (ревью деплоя 2026-08-20).
+    `grace_days` — то же окно, что у псевдонимизации телефона (30 дней). Пока `/auth/reactivate`
+        способен вернуть аккаунт, его гардероб неприкосновенен: удалив шкаф на первую же ночь, мы бы
+        восстанавливали человека в пустоту, и починить это было бы нечем (ревью деплоя 2026-08-20).
     """
     cutoff = datetime.now(UTC) - timedelta(days=grace_days)
     async with sm() as session:
@@ -459,6 +459,43 @@ async def purge_orphan_tryon_src(storage: StorageProvider, *, hours: int) -> int
                 purged += 1
             except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
                 _log.warning("retention: failed to purge orphan %s", key)
+    return purged
+
+
+async def purge_orphan_tryon_models(
+    sm: async_sessionmaker[AsyncSession], storage: StorageProvider, *, hours: int
+) -> int:
+    """Осиротевшие фото модели `tryon-model/` (§3.3).
+
+    Правило здесь ДРУГОЕ, чем у `tryon-src/`, и перепутать их дорого. Фото тела одноразовое:
+    всё, что старше пары часов, — гарантированный сирота. Фото модели ПОСТОЯННОЕ: человек выбрал
+    его один раз и пользуется месяцами, поэтому «старое» ничего не значит. Сирота тут — то, на что
+    не ссылается ни один пользователь: замена фото, переход на готовую фигуру, удаление аккаунта.
+
+    Возрастной порог всё равно нужен, но как ЗАЩИТА, а не как критерий: между `storage.put` и
+    коммитом строки есть окно, и свежий, ещё не привязанный объект нельзя принимать за сироту.
+    """
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
+    async with sm() as session:
+        referenced = set(
+            (
+                await session.scalars(
+                    select(User.tryon_model_key).where(User.tryon_model_key.is_not(None))
+                )
+            ).all()
+        )
+    purged = 0
+    for key, modified in await storage.list_keys("tryon-model/"):
+        if key in referenced:
+            continue
+        ts = modified if modified.tzinfo is not None else modified.replace(tzinfo=UTC)
+        if ts >= cutoff:
+            continue  # свежий и ещё не привязанный — не трогаем
+        try:
+            await storage.delete(key)
+            purged += 1
+        except Exception:  # noqa: BLE001 — best-effort, доберём следующим прогоном
+            _log.warning("retention: failed to purge orphan model %s", key)
     return purged
 
 
@@ -587,6 +624,10 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     tryon_src = await _pass(
         "tryon_src_orphans", purge_orphan_tryon_src(storage, hours=settings.tryon_src_orphan_hours)
     )
+    tryon_models = await _pass(
+        "tryon_model_orphans",
+        purge_orphan_tryon_models(SessionFactory, storage, hours=settings.tryon_src_orphan_hours),
+    )
     feedback_rows = await _pass(
         "feedback", purge_feedback(SessionFactory, days=settings.feedback_retention_days)
     )
@@ -623,6 +664,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "swipe_lefts": swipes,
         "analytics": analytics_rows,
         "tryon_src_orphans": tryon_src,
+        "tryon_model_orphans": tryon_models,
         "feedback": feedback_rows,
         "pickup_requests": pickup_rows,
         "wardrobes": wardrobes,

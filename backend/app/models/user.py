@@ -3,10 +3,10 @@ running sum of PointsTransaction (invariant #1)."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, Integer, String
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, Integer, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -68,6 +68,17 @@ class User(Base, IdCreatedMixin):
     # живые сделки донашиваются штатно. Именно поэтому это НЕ `deleted_at`: удаление форсит
     # открытые вещи в REJECTED и оборвало бы договорённости с реальными людьми.
     seed_disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # §3.3: модель, на которой рендерятся карточки образа дня. S3-ключ — и для своего фото, и
+    # для готовой фигуры: они лежат в одном хранилище, поэтому путь до картинки один.
+    #
+    # Отдельного флага «своё или готовая» НЕТ намеренно: он полностью выводится из ключа
+    # (`model_presets.is_preset_key` — готовые лежат под `models/`), а два источника одной истины
+    # однажды разъезжаются. От этого же ответа зависят и режим рендера (дешёвый против дорогого),
+    # и способ передачи провайдеру (ссылка против байтов) — тем более нельзя держать его копией.
+    #
+    # ⚠️ Своё фото в полный рост — ПД другого класса, чем аватар: по нему человек узнаваем целиком.
+    # Лежит в РФ-хранилище рядом с остальными фото; отдельная цель в согласии — за владельцем.
+    tryon_model_key: Mapped[str | None] = mapped_column(String(500))
     city: Mapped[str | None] = mapped_column(String(80))
     district: Mapped[str | None] = mapped_column(String(120))
     lat: Mapped[float | None] = mapped_column(Float)
@@ -129,6 +140,10 @@ class User(Base, IdCreatedMixin):
     )
     # Account deletion (ст.21, D-33): soft-delete marker. Set by DELETE /users/me; the
     # phone-pseudonymization worker anchors its 30d clock here. Auth is blocked while set.
+    # D-120: когда полноэкранный показ образа дня был в последний раз. Дата, а не флаг: экран
+    # показывается не чаще раза в сутки, и «сегодня уже видел» — это сравнение с датой. На сервере,
+    # чтобы переустановка и второй телефон не давали второй показ того же дня.
+    daily_look_revealed_on: Mapped[date | None] = mapped_column(Date)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     # Refresh-token family version (B-07). Bumped on detected refresh-token reuse (theft) → every
     # outstanding refresh for this user fails its `tv` check → forced re-login. Stateless revoke.

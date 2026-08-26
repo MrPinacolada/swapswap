@@ -1,12 +1,16 @@
 import type { PhotoFile } from './items';
 import { api, apiForm } from './client';
 import type {
+  DailySlate,
   Look,
+  LookLayout,
   LookSlot,
   LookTryOnAccepted,
   WardrobeCustomCategory,
   WardrobeDisplayMode,
   WardrobeItem,
+  WardrobeWarmth,
+  TryOnModel,
   WardrobePage,
 } from '../types/wardrobe';
 
@@ -61,6 +65,9 @@ export function addOwnWardrobeItem(
     groupKey?: string | null;
     title?: string | null;
     customCategoryId?: number | null;
+    /** D-118: утепление из авто-детекта. Не передали — вещь считается по кривой группы, как до
+     * D-118. Руками пользователь его пока не правит (см. wardrobe-core.md §3.2). */
+    warmth?: WardrobeWarmth | null;
     /** D-115: откуда кадр. Уходит только в аналитику, на вещи не хранится. */
     source?: 'camera' | 'gallery_single' | 'batch';
   },
@@ -71,6 +78,7 @@ export function addOwnWardrobeItem(
   if (opts.groupKey) form.append('group_key', opts.groupKey);
   if (opts.title) form.append('title', opts.title);
   if (opts.customCategoryId != null) form.append('custom_category_id', String(opts.customCategoryId));
+  if (opts.warmth) form.append('warmth', opts.warmth);
   if (opts.source) form.append('source', opts.source);
   return apiForm<WardrobeItem>('/wardrobe/items', form);
 }
@@ -186,6 +194,40 @@ export function retryWardrobeBgRemoval(id: number): Promise<WardrobeItem> {
 /** Looks (D-66): compose garments into slotted outfits. Every mutation returns the full Look — the
  * client replaces its in-memory copy wholesale (no partial patching). Try-on is a separate slice. */
 
+/** §3.3: слейт на сегодня. Сервер считает его один раз за день, поэтому повторный вызов
+ * возвращает те же образы — экран можно перерисовывать без страха, что комплект «перекрутится». */
+export function getDailySlate(): Promise<DailySlate> {
+  return api<DailySlate>('/wardrobe/daily');
+}
+
+/** D-120: полноэкранный показ образа дня состоялся. Зовём ПОСЛЕ того, как экран появился: на
+ *  выдаче слейта отметку ставить нельзя, иначе единственный за сутки показ сгорал бы от простого
+ *  захода в гардероб. */
+export function markDailyLookRevealed(): Promise<void> {
+  return api<void>('/wardrobe/daily/revealed', { method: 'POST' });
+}
+
+/** §3.3: каталог готовых фигур + что выбрано сейчас. */
+export function getTryOnModel(): Promise<TryOnModel> {
+  return api<TryOnModel>('/wardrobe/model');
+}
+
+/** Выбрать готовую фигуру. Прежнее СВОЁ фото сервер при этом удаляет. */
+export function setTryOnModelPreset(presetId: string): Promise<TryOnModel> {
+  return api<TryOnModel>('/wardrobe/model', {
+    method: 'PUT',
+    body: JSON.stringify({ preset_id: presetId }),
+  });
+}
+
+/** Загрузить СВОЁ фото как постоянную модель. */
+export function setTryOnModelPhoto(photo: PhotoFile): Promise<TryOnModel> {
+  const form = new FormData();
+  // RN FormData принимает {uri,name,type}; TS знает только Blob (тот же приём, что выше).
+  form.append('photo', { uri: photo.uri, name: photo.name, type: photo.type } as unknown as Blob);
+  return api<TryOnModel>('/wardrobe/model/photo', { method: 'POST', body: form });
+}
+
 export function getLooks(): Promise<Look[]> {
   return api<Look[]>('/wardrobe/looks');
 }
@@ -224,6 +266,52 @@ export function setLookItem(lookId: number, wardrobeItemId: number, slot: LookSl
 
 export function removeLookItem(lookId: number, wardrobeItemId: number): Promise<Look> {
   return api<Look>(`/wardrobe/looks/${lookId}/items/${wardrobeItemId}`, { method: 'DELETE' });
+}
+
+/** D-119: положить образ дня в «Мои образы».
+ *
+ * КОПИЯ на сервере: строка образа дня остаётся нетронутой. Обнулить у неё пометку дня было бы
+ * дешевле, но тогда слейт на сегодня перестал бы находиться и следующее открытие гардероба
+ * заказало бы второй платный рендер. Кадр примерки копируется под новым ключом. */
+export function saveDailyLook(lookId: number): Promise<Look> {
+  return api<Look>(`/wardrobe/looks/${lookId}/save`, { method: 'POST' });
+}
+
+/** D-121: убрать сегодняшнее предложение из ленты.
+ *
+ * Не удаление: строка образа дня — память подбора (по ней он не повторяет составы), и стереть её
+ * значит разрешить предложить отвергнутое заново. Нового образа взамен сервер не собирает —
+ * отрисовка платная, и «скрыл → нарисуй другой» было бы кнопкой без счётчика. */
+export function hideDailyLook(lookId: number): Promise<void> {
+  return api<void>(`/wardrobe/looks/${lookId}/hide`, { method: 'POST' });
+}
+
+/** Отмена скрытия — «Отменить» в тосте. */
+export function unhideDailyLook(lookId: number): Promise<void> {
+  return api<void>(`/wardrobe/looks/${lookId}/unhide`, { method: 'POST' });
+}
+
+/** D-119: показывать ли силуэт формы под вещами этого образа. */
+export function setLookMannequin(lookId: number, on: boolean): Promise<Look> {
+  return api<Look>(`/wardrobe/looks/${lookId}/mannequin`, {
+    method: 'PUT',
+    body: JSON.stringify({ on }),
+  });
+}
+
+/** D-119: сохранить ручную раскладку сцены — ВСЮ разом, одним запросом по «Готово».
+ *
+ * Не по вещи на жест: пока палец возит вещь, это были бы десятки запросов в секунду. Вещь, которой
+ * нет в списке, теряет раскладку, поэтому «Сложить как было» — это пустой массив, а не отдельная
+ * ручка. */
+export function setLookLayout(
+  lookId: number,
+  items: { wardrobe_item_id: number; layout: LookLayout }[],
+): Promise<Look> {
+  return api<Look>(`/wardrobe/looks/${lookId}/layout`, {
+    method: 'PUT',
+    body: JSON.stringify({ items }),
+  });
 }
 
 /** §4.1: start the look try-on chain (multipart body photo). 202 → progress and the result arrive

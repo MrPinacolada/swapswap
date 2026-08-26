@@ -164,6 +164,11 @@ def _clear_rate_limits() -> None:
         # образа. `look_tryon:*` выше НЕ покрывает `look:tryon:*` — разные префиксы.
         "wardrobe:*",
         "look:*",
+        # §3.3: кэш погоды ключуется по ГОРОДУ, а города в тестах повторяются — без уборки тест
+        # «провайдер лёг» получал бы снимок, прогретый предыдущим тестом, и проходил бы по
+        # ложной причине. Оба ключа: `weather:` (живой) и `stale:weather:` (подстилка).
+        "weather:*",
+        "stale:weather:*",
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

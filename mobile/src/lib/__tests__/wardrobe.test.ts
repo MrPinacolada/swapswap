@@ -6,7 +6,7 @@ import { BUCKET_LABEL, WARDROBE_BUCKETS, bucketOf, canImportFavorite, collapseTo
 describe('collapseToBucket', () => {
   it('маппит 10 модераторских групп в 5 бакетов', () => {
     expect(collapseToBucket('TOPS')).toBe('TOPS');
-    expect(collapseToBucket('OUTERWEAR')).toBe('TOPS'); // нет чипа «верхняя одежда»
+    expect(collapseToBucket('OUTERWEAR')).toBe('OUTERWEAR'); // своя строка с 2026-08-25
     expect(collapseToBucket('BOTTOMS')).toBe('BOTTOMS');
     expect(collapseToBucket('DRESSES')).toBe('DRESSES');
     expect(collapseToBucket('FOOTWEAR')).toBe('FOOTWEAR');

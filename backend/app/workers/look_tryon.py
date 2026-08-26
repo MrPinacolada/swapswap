@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
+from datetime import timedelta
 from typing import Any
 
 from redis.asyncio import Redis
@@ -101,6 +102,8 @@ async def process_look_tryon(
     plan: list[dict[str, Any]],  # [{wardrobe_item_id, slot, fashn_category, garment_key}]
     charge: str | bool = "",  # "" | "quota" | "spend:<key>" (bool — legacy-джобы)
     redis: Redis | None = None,  # снятие in-flight-лока; None в юнит-тестах
+    persist_model: bool = False,  # §3.3: модель ПОСТОЯННАЯ — не удалять после прогона
+    generation_mode: str | None = None,  # §3.3: режим на вызов; None — из настроек
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -113,6 +116,8 @@ async def process_look_tryon(
                 body_key=body_key,
                 plan=plan,
                 charge=token,
+                persist_model=persist_model,
+                generation_mode=generation_mode,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -166,6 +171,8 @@ async def _process_look_tryon(
     body_key: str,
     plan: list[dict[str, Any]],
     charge: str,
+    persist_model: bool = False,
+    generation_mode: str | None = None,
 ) -> None:
     settings = get_settings()
     provider = make_tryon_provider(settings)
@@ -211,6 +218,7 @@ async def _process_look_tryon(
                     category=str(step["fashn_category"]),
                     garment_mime=_mime_for_key(str(step["garment_key"])),
                     model_mime=model_mime,
+                    generation_mode=generation_mode,
                 )
             except Exception:  # noqa: BLE001 — провайдер упал: цепочка стоп, частичный результат
                 failed_slot = str(step["slot"])
@@ -220,8 +228,14 @@ async def _process_look_tryon(
             done_steps = i + 1
     finally:
         # delete-after-fetch: сырое фото тела не живёт дольше одной задачи (ст.18 ч.5 / D-37).
-        with contextlib.suppress(Exception):
-            await storage.delete(body_key)
+        #
+        # ⚠️ КРОМЕ постоянной модели (§3.3). Ручная примерка загружает кадр под каждый прогон, и
+        # удалять его обязательно. Образ дня рендерится на ВЫБРАННОЙ модели, которая живёт между
+        # прогонами: своё фото человек выбрал один раз, а готовая фигура вообще ОБЩАЯ — удалив
+        # `models/m.jpg`, мы сломали бы выбор сразу у всех, кто её выбрал.
+        if not persist_model:
+            with contextlib.suppress(Exception):
+                await storage.delete(body_key)
 
     duration = round(time.monotonic() - started, 1)
 
@@ -320,3 +334,79 @@ async def run_look_tryon(
         charge=charge,
         redis=ctx.get("redis"),  # arq-коннект — им же снимаем in-flight-лок
     )
+
+
+#: Один рендер ленты на юзера за раз (см. `run_daily_look_render`). TTL — страховка на жёсткую
+#: смерть воркера: без него залипший ключ остановил бы отрисовку до конца суток.
+_SLATE_LOCK = "look_tryon:slate:{user_id}"
+_SLATE_LOCK_TTL = 900
+
+#: Через сколько повторно проситься в очередь и сколько раз. 20с — типичная длительность одного
+#: прохода; 24 попытки дают восемь минут, чего хватает на самый длинный слейт (три образа по три
+#: вещи) с запасом. Дальше сдаёмся, и карточку подберёт обычное восстановление по маркеру.
+_SLATE_RETRY_SEC = 20
+_SLATE_MAX_ATTEMPTS = 24
+
+
+async def run_daily_look_render(
+    ctx: dict[str, Any],
+    user_id: int,
+    look_id: int,
+    model_key: str,
+    plan: list[dict[str, Any]],
+    mode: str,
+    attempt: int = 0,
+) -> None:
+    """§3.3: образ дня на выбранной модели. Без списания, модель не удаляется, режим снаружи.
+
+    **Цепочки одного юзера идут ПО ОЧЕРЕДИ, а не веером** (инцидент 2026-08-25). Лента ставит на
+    отрисовку сразу все свои образы; ARQ запускал их параллельно, и все они попадали в ОДНУ
+    внешнюю очередь fashn, где начинали мешать друг другу. Замер той ночи однозначен: один и тот
+    же кадр, та же вещь, тот же режим — **22,1с в одиночку против больше 60с втроём**. Третья
+    цепочка не уложилась в бюджет ожидания, была брошена в статусе `processing`, и fashn всё
+    равно списал за неё кредит: заплатили за результат, который выкинули.
+
+    Ждать в занятом слоте воркера нельзя (он держит всю очередь), поэтому не своя очередь —
+    это возврат в конец с отсрочкой, а не блокировка.
+    """
+    redis = ctx.get("redis")
+    lock = _SLATE_LOCK.format(user_id=user_id)
+    if redis is not None:
+        if not await redis.set(lock, str(look_id), nx=True, ex=_SLATE_LOCK_TTL):
+            if attempt >= _SLATE_MAX_ATTEMPTS:
+                _log.warning(
+                    "daily render user=%s look=%s: очередь занята %s попыток, сдаюсь",
+                    user_id,
+                    look_id,
+                    attempt,
+                )
+                return
+            await redis.enqueue_job(
+                "run_daily_look_render",
+                user_id,
+                look_id,
+                model_key,
+                plan,
+                mode,
+                attempt + 1,
+                _defer_by=timedelta(seconds=_SLATE_RETRY_SEC),
+            )
+            return
+    try:
+        await process_look_tryon(
+            SessionFactory,
+            ctx["storage"],
+            user_id=user_id,
+            look_id=look_id,
+            body_key=model_key,
+            plan=plan,
+            charge="",
+            redis=redis,
+            persist_model=True,
+            generation_mode=mode,
+        )
+    finally:
+        # Снимаем при ЛЮБОМ исходе: упавшая цепочка не имеет права держать очередь до TTL.
+        if redis is not None:
+            with contextlib.suppress(Exception):
+                await redis.delete(lock)

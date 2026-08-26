@@ -1,12 +1,19 @@
 """Photo storage behind a swappable interface (D-06: Timeweb S3 prod / MinIO dev / memory
 in tests). TWO buckets, routed by KEY PREFIX (private-by-default):
 
-- PUBLIC bucket (`items/`, `events/`) — card photos + event covers, shown to everyone. Bucket-level
-  public-read → served by a direct, stable URL (no presigning). Not PD (things / venues),
-  EXIF-stripped, moderation rejects people-photos, keys are opaque UUIDs.
+- PUBLIC bucket (`items/`, `events/`, `models/`) — card photos, event covers, готовые фигуры для
+  примерки. Bucket-level public-read → served by a direct, stable URL (no presigning). Not PD
+  (things / venues / наш сток), EXIF-stripped, moderation rejects people-photos, keys are opaque.
 - PRIVATE bucket (everything else: `avatars/`, `tryon/`, `tryon-src/`, `chat/`, `wardrobe/`) — faces
   / body photos / private chat / personal wardrobe (own-garment photos may include home interiors,
   D-66). Read ONLY through a short-TTL presigned GET URL.
+
+§3.3: граница «общее / личное» проходит здесь и тянет за собой ещё два следствия. Готовая фигура
+лежит в публичном бакете, значит у неё есть постоянный адрес — её и отдаём fashn ССЫЛКОЙ (тело
+запроса остаётся крошечным вместо ~135 КБ base64 на вызов) и рендерим в дешёвом режиме: это
+иллюстрация. Своё фото человека лежит в приватном и уходит БАЙТАМИ через наш прокси: подписанная
+ссылка означала бы, что зарубежный сервис выкачивает фотографию тела со своей стороны, мимо
+контролируемого выхода, — и что доступный снаружи адрес личного фото вообще существует.
 """
 
 from __future__ import annotations
@@ -19,7 +26,13 @@ from uuid import uuid4
 from app.core.config import Settings
 
 # Key prefixes served from the PUBLIC bucket (direct URL). Everything else → private (presigned).
-_PUBLIC_PREFIXES: tuple[str, ...] = ("items/", "events/")
+#
+# `guide/` — иллюстрации инструкций (пара «так / не так» для фото модели, §3.3). Отдельный
+# префикс, а НЕ `models/`: под `models/` живут готовые фигуры, и `model_presets.is_preset_key`
+# опознаёт их именно по нему. Положить туда картинки инструкции значило бы, что они считаются
+# выбираемой фигурой — со всеми следствиями (удаление аккаунта их пощадит, а вот выбор человека
+# мог бы на них указать).
+_PUBLIC_PREFIXES: tuple[str, ...] = ("items/", "events/", "models/", "guide/")
 
 
 def is_public_key(key: str) -> bool:
@@ -30,6 +43,7 @@ class StorageProvider(Protocol):
     async def put(self, key: str, data: bytes, content_type: str) -> None: ...
     async def get(self, key: str) -> bytes: ...
     async def delete(self, key: str) -> None: ...
+    async def copy(self, src: str, dst: str) -> None: ...
     def url(self, key: str) -> str: ...
     async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]: ...
 
@@ -53,6 +67,10 @@ class MemoryStorageProvider:
     async def delete(self, key: str) -> None:
         self.store.pop(key, None)
         self.put_at.pop(key, None)
+
+    async def copy(self, src: str, dst: str) -> None:
+        self.store[dst] = self.store[src]
+        self.put_at[dst] = datetime.now(UTC)
 
     def url(self, key: str) -> str:
         return key if key.startswith("http") else f"memory://{key}"
@@ -79,13 +97,26 @@ class S3StorageProvider:
         self._public_base = settings.s3_public_url_base.rstrip("/")
         self._ttl = settings.presigned_url_ttl_sec
         self._presigned_host = settings.s3_presigned_host_override
+        # Таймауты заданы ЯВНО. Без них botocore берёт свои 60 с на соединение и 60 на чтение,
+        # умножает на повторы — и недоступный эндпоинт молча висит минутами: ни строки в лог, ни
+        # исключения. На проде это залипший обработчик запроса, в скриптах — «завис чот»
+        # (2026-08-25: заливка стока с эндпоинтом, до которого нет маршрута).
+        #
+        # Соединение обязано устанавливаться быстро — 10 с с запасом; чтение/запись держим
+        # длинными, через этот же клиент едут фото до 8 МБ.
         self._client = boto3.client(
             "s3",
             endpoint_url=settings.s3_endpoint,
             region_name=settings.s3_region,
             aws_access_key_id=settings.s3_access_key,
             aws_secret_access_key=settings.s3_secret_key,
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                connect_timeout=10,
+                read_timeout=60,
+                retries={"max_attempts": 3, "mode": "standard"},
+            ),
         )
 
     def _bucket(self, key: str) -> str:
@@ -115,6 +146,23 @@ class S3StorageProvider:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket(key), Key=key)
+
+    async def copy(self, src: str, dst: str) -> None:
+        """Копия объекта внутри хранилища. Нужна там, где один и тот же кадр обязан принадлежать
+        ДВУМ строкам сразу (D-119: образ дня, сохранённый к себе).
+
+        Почему копия, а не общий ключ: и `delete_look`, и ретеншн-свип старых слейтов удаляют файл
+        по своему ключу и о втором владельце не знают. Общий ключ означал бы, что удаление одного
+        образа молча ломает картинку у другого.
+
+        Копирование на стороне провайдера: байты не ходят через нас. Оба ключа обязаны жить в одном
+        бакете — здесь так и есть, кадры примерки все приватные."""
+        await asyncio.to_thread(
+            self._client.copy_object,
+            Bucket=self._bucket(dst),
+            Key=dst,
+            CopySource={"Bucket": self._bucket(src), "Key": src},
+        )
 
     async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]:
         """Ключи под префиксом + LastModified (для ретеншн-свипов, напр. осиротевшие tryon-src/).

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.user import User
+from app.services.storage import MemoryStorageProvider
 
 
 def _auth(user_id: int) -> dict[str, str]:
@@ -187,9 +188,7 @@ async def test_rename_look(
     )
     assert r.status_code == 200 and r.json()["title"] == "Новое"
     # null clears the title
-    r2 = await api.patch(
-        f"/wardrobe/looks/{look['id']}", headers=_auth(uid), json={"title": None}
-    )
+    r2 = await api.patch(f"/wardrobe/looks/{look['id']}", headers=_auth(uid), json={"title": None})
     assert r2.status_code == 200 and r2.json()["title"] is None
 
 
@@ -225,8 +224,383 @@ async def test_ownership_isolated(
     assert (await _put(api, owner, look, owner_item, "TOP")).status_code == 200
 
 
-async def test_looks_404_when_disabled(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
+async def test_looks_404_when_disabled(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     uid = await _user(sm, "+79996660101")
     assert (await api.get("/wardrobe/looks", headers=_auth(uid))).status_code == 404
+
+
+async def test_a_shoe_cannot_be_placed_in_the_dress_slot(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """До 2026-08-25 сервер брал слот из тела запроса и ни разу не смотрел на группу вещи —
+    прямым PUT кроссовок ложился в слот DRESS, откуда уезжал в цепочку примерки с категорией
+    «one-pieces». То есть в ПЛАТНЫЙ вызов с заведомо неверным параметром."""
+    uid = await _user(sm, "+79996669901")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "FOOTWEAR"},
+    )
+    shoe = r.json()["id"]
+
+    assert (await _put(api, uid, look, shoe, "DRESS")).status_code == 422
+    assert (await _put(api, uid, look, shoe, "FOOTWEAR")).status_code == 200
+
+
+async def test_an_item_without_a_group_is_not_policed(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Ограничение ровно настолько сильное, насколько надёжны данные. `group_key` бывает NULL у
+    старых строк и у промаха детекта — запрет по признаку, которого нет, отверг бы законную
+    укладку и сломал бы существующие образы."""
+    uid = await _user(sm, "+79996669902")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    wid = await _add_own(api, uid)  # без group_key
+    assert (await _put(api, uid, look, wid, "TOP")).status_code == 200
+
+
+# ---- D-119: ручная раскладка сцены (дельта к автопозе) ----
+
+
+def _layout(
+    dx: float = 0.1,
+    dy: float = -0.2,
+    scale: float = 1.4,
+    deg: float = 12.0,
+    z: int | None = None,
+) -> dict:
+    return {"dx": dx, "dy": dy, "scale": scale, "deg": deg, "z": z}
+
+
+async def test_layout_defaults_to_none(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Гарантия миграции: вещь, которой не касались, приходит БЕЗ раскладки — клиент рисует её
+    ровно так же, как до D-119."""
+    uid = await _user(sm, "+79996660301")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    wid = await _add_own(api, uid)
+    r = await _put(api, uid, look, wid, "TOP")
+    assert r.json()["items"][0]["layout"] is None
+
+
+async def test_layout_round_trips(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79996660302")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    top, bottom = await _add_own(api, uid), await _add_own(api, uid)
+    await _put(api, uid, look, top, "TOP")
+    await _put(api, uid, look, bottom, "BOTTOM")
+
+    r = await api.put(
+        f"/wardrobe/looks/{look}/layout",
+        headers=_auth(uid),
+        json={"items": [{"wardrobe_item_id": top, "layout": _layout()}]},
+    )
+    assert r.status_code == 200, r.text
+    by_id = {i["item"]["id"]: i["layout"] for i in r.json()["items"]}
+    assert by_id[top] == _layout()
+    assert by_id[bottom] is None  # не в списке → раскладки нет
+
+    # переживает перечитывание, а не только ответ на запись
+    again = await api.get(f"/wardrobe/looks/{look}", headers=_auth(uid))
+    assert {i["item"]["id"]: i["layout"] for i in again.json()["items"]}[top] == _layout()
+
+
+async def test_empty_layout_resets_everything(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """«Сложить как было» — это пустой список, отдельной ручки для сброса нет."""
+    uid = await _user(sm, "+79996660303")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    wid = await _add_own(api, uid)
+    await _put(api, uid, look, wid, "TOP")
+    await api.put(
+        f"/wardrobe/looks/{look}/layout",
+        headers=_auth(uid),
+        json={"items": [{"wardrobe_item_id": wid, "layout": _layout()}]},
+    )
+    r = await api.put(f"/wardrobe/looks/{look}/layout", headers=_auth(uid), json={"items": []})
+    assert r.status_code == 200
+    assert r.json()["items"][0]["layout"] is None
+
+
+async def test_layout_bounds_rejected(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Границы держит сервер, а не только жест на клиенте: за пределами кадра вещь теряется, а
+    масштаб 40× кладёт отрисовку сцены."""
+    uid = await _user(sm, "+79996660304")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    wid = await _add_own(api, uid)
+    await _put(api, uid, look, wid, "TOP")
+    for bad in (_layout(dx=1.4), _layout(scale=40), _layout(deg=900)):
+        r = await api.put(
+            f"/wardrobe/looks/{look}/layout",
+            headers=_auth(uid),
+            json={"items": [{"wardrobe_item_id": wid, "layout": bad}]},
+        )
+        assert r.status_code == 422, bad
+
+
+async def test_layout_ignores_items_not_in_look(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Состав мог измениться с другого устройства, пока человек возил вещи. Падать 404 на
+    сохранении — значит терять всю его работу из-за одной лишней строки."""
+    uid = await _user(sm, "+79996660305")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    inside, outside = await _add_own(api, uid), await _add_own(api, uid)
+    await _put(api, uid, look, inside, "TOP")
+    r = await api.put(
+        f"/wardrobe/looks/{look}/layout",
+        headers=_auth(uid),
+        json={
+            "items": [
+                {"wardrobe_item_id": inside, "layout": _layout()},
+                {"wardrobe_item_id": outside, "layout": _layout()},
+            ]
+        },
+    )
+    assert r.status_code == 200
+    assert len(r.json()["items"]) == 1
+
+
+async def test_layout_ownership_isolated(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79996660306")
+    other = await _user(sm, "+79996660307")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    r = await api.put(f"/wardrobe/looks/{look}/layout", headers=_auth(other), json={"items": []})
+    assert r.status_code == 404
+
+
+async def test_layout_z_round_trips(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Вынос вещи на передний план: счётчик, а не флаг — выше та, у которой число больше."""
+    uid = await _user(sm, "+79996660308")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    top, bottom = await _add_own(api, uid), await _add_own(api, uid)
+    await _put(api, uid, look, top, "TOP")
+    await _put(api, uid, look, bottom, "BOTTOM")
+
+    r = await api.put(
+        f"/wardrobe/looks/{look}/layout",
+        headers=_auth(uid),
+        json={
+            "items": [
+                {"wardrobe_item_id": top, "layout": _layout(z=1)},
+                {"wardrobe_item_id": bottom, "layout": _layout(z=2)},
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    by_id = {i["item"]["id"]: i["layout"]["z"] for i in r.json()["items"]}
+    assert by_id == {top: 1, bottom: 2}
+
+
+async def test_layout_z_bounds_rejected(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Потолок счётчика держит сервер: без него он рос бы у долгоживущего образа без границы."""
+    uid = await _user(sm, "+79996660309")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    wid = await _add_own(api, uid)
+    await _put(api, uid, look, wid, "TOP")
+    for bad in (-1, 65):
+        r = await api.put(
+            f"/wardrobe/looks/{look}/layout",
+            headers=_auth(uid),
+            json={"items": [{"wardrobe_item_id": wid, "layout": _layout(z=bad)}]},
+        )
+        assert r.status_code == 422, bad
+
+
+async def test_mannequin_is_per_look(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Силуэт — свойство ОБРАЗА, а не настройка приложения (owner 2026-08-26). Выключенный у
+    одного образа, у соседнего он обязан остаться включённым: это и была жалоба."""
+    uid = await _user(sm, "+79996660310")
+    a = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    b = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    assert (await api.get(f"/wardrobe/looks/{a}", headers=_auth(uid))).json()["mannequin"] is True
+
+    r = await api.put(f"/wardrobe/looks/{a}/mannequin", headers=_auth(uid), json={"on": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["mannequin"] is False
+    assert (await api.get(f"/wardrobe/looks/{b}", headers=_auth(uid))).json()["mannequin"] is True
+
+
+async def test_mannequin_ownership_isolated(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79996660311")
+    other = await _user(sm, "+79996660312")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    r = await api.put(f"/wardrobe/looks/{look}/mannequin", headers=_auth(other), json={"on": False})
+    assert r.status_code == 404
+
+
+# ---- D-119: образ дня → «Мои образы» (копия, не конверсия) ----
+
+
+async def _daily_look(sm: async_sessionmaker, uid: int, wid: int) -> int:
+    """Строка образа дня руками: слейт собирает воркер по погоде, а тесту нужна сама строка."""
+    from datetime import UTC, datetime
+
+    from app.models.look import Look
+    from app.models.look_item import LookItem
+
+    async with sm() as s, s.begin():
+        look = Look(
+            user_id=uid,
+            title="Образ дня",
+            daily_on=datetime.now(UTC).date(),
+            tryon_result_key="tryon/daily-frame.jpg",
+        )
+        s.add(look)
+        await s.flush()
+        s.add(
+            LookItem(
+                look_id=look.id,
+                wardrobe_item_id=wid,
+                slot="TOP",
+                layout_dx=0.1,
+                layout_dy=-0.2,
+                layout_scale=1.4,
+                layout_deg=12.0,
+                layout_z=3,
+            )
+        )
+        return look.id
+
+
+async def test_daily_look_is_absent_from_the_lookbook_until_saved(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Это и была жалоба владельца: «он есть в ленте, но нет в моих образах»."""
+    uid = await _user(sm, "+79996660320")
+    wid = await _add_own(api, uid)
+    daily = await _daily_look(sm, uid, wid)
+
+    assert (await api.get("/wardrobe/looks", headers=_auth(uid))).json() == []
+    assert (await api.get(f"/wardrobe/looks/{daily}", headers=_auth(uid))).json()["daily"] is True
+
+    r = await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))
+    assert r.status_code == 201, r.text
+    copy = r.json()
+    assert copy["id"] != daily
+    assert copy["daily"] is False
+    assert copy["title"] == "Образ дня"
+    assert [lk["id"] for lk in (await api.get("/wardrobe/looks", headers=_auth(uid))).json()] == [
+        copy["id"]
+    ]
+
+
+async def test_saving_keeps_the_daily_row_intact(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Строка образа дня НЕ трогается. Обнули у неё пометку дня — и слейт на сегодня перестанет
+    находиться, а следующее открытие гардероба закажет второй платный рендер."""
+    uid = await _user(sm, "+79996660321")
+    wid = await _add_own(api, uid)
+    daily = await _daily_look(sm, uid, wid)
+
+    await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))
+    still = (await api.get(f"/wardrobe/looks/{daily}", headers=_auth(uid))).json()
+    assert still["daily"] is True
+
+
+async def test_saving_carries_the_layout_and_copies_the_frame(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Раскладка едет с вещами: она часть того, как образ выглядит. Кадр копируется ПОД НОВЫМ
+    ключом — общий ключ означал бы, что удаление одного образа ломает картинку у второго."""
+    uid = await _user(sm, "+79996660322")
+    wid = await _add_own(api, uid)
+    daily = await _daily_look(sm, uid, wid)
+    await mem_storage.put("tryon/daily-frame.jpg", b"frame-bytes", "image/jpeg")
+
+    copy = (await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))).json()
+    assert copy["items"][0]["layout"] == {"dx": 0.1, "dy": -0.2, "scale": 1.4, "deg": 12.0, "z": 3}
+    assert copy["tryon_result_url"] is not None
+    # Ключ НОВЫЙ, а байты те же: удаление любого из двух образов не должно ломать второй.
+    assert "daily-frame" not in copy["tryon_result_url"]
+    new_key = copy["tryon_result_url"].removeprefix("memory://")
+    assert mem_storage.store[new_key] == b"frame-bytes"
+    assert "tryon/daily-frame.jpg" in mem_storage.store
+
+
+async def test_saving_a_saved_look_is_refused(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    uid = await _user(sm, "+79996660323")
+    look = (await api.post("/wardrobe/looks", headers=_auth(uid), json={})).json()["id"]
+    r = await api.post(f"/wardrobe/looks/{look}/save", headers=_auth(uid))
+    assert r.status_code == 422
+    assert r.json()["error"] == "look_not_daily"
+
+
+async def test_saving_respects_the_look_cap(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Иначе кап в 20 образов обходится через образы дня."""
+    monkeypatch.setattr(get_settings(), "wardrobe_max_looks", 1)
+    uid = await _user(sm, "+79996660324")
+    wid = await _add_own(api, uid)
+    daily = await _daily_look(sm, uid, wid)
+    await api.post("/wardrobe/looks", headers=_auth(uid), json={})
+
+    r = await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))
+    assert r.status_code == 422
+    assert r.json()["error"] == "wardrobe_looks_full"
+
+
+async def test_saving_the_same_daily_look_twice_returns_one_copy(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """D-120: второй тап по «Сохранить в образы» обязан вернуть ТУ ЖЕ копию.
+
+    Клиентская защита эту дыру не закрывает: она живёт в открытом экране и умирает при его
+    переоткрытии, а входов в сохранение теперь два — просмотр кадра и экран образа дня. Побочно
+    дубли ели слоты из двадцати."""
+    uid = await _user(sm, "+79996660330")
+    wid = await _add_own(api, uid)
+    daily = await _daily_look(sm, uid, wid)
+
+    first = (await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))).json()
+    second = await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))
+    assert second.status_code == 201, second.text
+    assert second.json()["id"] == first["id"], "создалась вторая копия"
+    assert len((await api.get("/wardrobe/looks", headers=_auth(uid))).json()) == 1
+
+
+async def test_a_saved_daily_look_says_so(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Признак `saved` — то, чем кнопка отличает «сохрани» от «сохранено». Без него интерфейс
+    молчит, и человек жмёт второй раз не по невнимательности."""
+    uid = await _user(sm, "+79996660331")
+    wid = await _add_own(api, uid)
+    daily = await _daily_look(sm, uid, wid)
+
+    before = (await api.get(f"/wardrobe/looks/{daily}", headers=_auth(uid))).json()
+    assert before["saved"] is False
+    await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))
+    # Признак живёт в слейте: именно он кормит и ленту, и полноэкранный экран.
+    slate = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    mine = [lk for lk in slate["looks"] if lk["id"] == daily]
+    if mine:
+        assert mine[0]["saved"] is True

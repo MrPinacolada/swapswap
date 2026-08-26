@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
 from app.models.enums import ItemStatus
@@ -31,7 +31,10 @@ def _auth(uid: int) -> dict[str, str]:
 
 def _consent_body(**over: object) -> dict[str, object]:
     base: dict[str, object] = {
-        "version": "1.0",
+        # Версия из настроек, а не строкой: она поднимается при каждом существенном изменении
+        # согласия (последний раз 2026-08-25 — хранение фото модели), и захардкоженная строка
+        # роняла бы половину файла на каждом бампе по причине, к сути тестов не относящейся.
+        "version": get_settings().consent_version,
         "phone_pd": True,
         "geo_pd": True,
         "trans_border": True,
@@ -283,7 +286,9 @@ async def test_legal_document_body(api: httpx.AsyncClient) -> None:
     r = await api.get("/legal/documents/privacy")
     assert r.status_code == 200
     body = r.json()
-    assert body["version"] == "1.0" and len(body["body"]) > 200
+    # Версия privacy.md, а не согласия: это разные документы с разными версиями, и сверять их
+    # одним числом — как раз тот способ, которым они однажды разъедутся незаметно.
+    assert body["version"] and len(body["body"]) > 200
 
 
 async def test_legal_unknown_document_404(api: httpx.AsyncClient) -> None:

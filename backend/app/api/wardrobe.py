@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
@@ -16,16 +17,19 @@ from app.api.deps import (
     ActiveUser,
     BgRemovalEnqueueDep,
     CurrentUser,
+    DailyRenderEnqueueDep,
+    DailyRenderEnqueuer,
     LookTryOnEnqueueDep,
     RedisDep,
     SessionDep,
     SessionmakerDep,
     StorageDep,
+    get_weather_provider,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import enforce_look_tryon_quota, enforce_wardrobe_upload_quota
-from app.models.enums import CreditWallet, LookSlot
+from app.models.enums import CreditWallet, LookSlot, WardrobeWarmth
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
@@ -34,36 +38,54 @@ from app.schemas.wardrobe import (
     AddFeedItemIn,
     CreateCustomCategoryIn,
     CreateLookIn,
+    DailyLookRead,
+    DailySlateRead,
+    DailyWeatherRead,
     DrawerColorsIn,
     DrawerColorsRead,
     DrawerOrderIn,
     DrawerOrderRead,
     ItemsOrderIn,
     LookItemRead,
+    LookLayout,
     LookRead,
     LookTryOnAccepted,
+    ModelPresetRead,
+    PhotoGuideRead,
     RenameLookIn,
     SetCustomCategoryIn,
     SetDisplayModeIn,
     SetGroupIn,
     SetLookItemIn,
+    SetLookLayoutIn,
+    SetLookMannequinIn,
+    SetModelPresetIn,
     SetTitleIn,
+    TryOnModelRead,
     WardrobeCounts,
     WardrobeCustomCategoryRead,
     WardrobeItemRead,
     WardrobeItemsPage,
     WardrobeLimits,
+    WeatherBadgeRead,
 )
 from app.services import (
     analytics,
     billing_service,
+    daily_look_service,
     look_service,
     look_tryon,
+    model_presets,
+    outfit_service,
     tg_bot_service,
+    tryon_model,
     wardrobe_service,
+    weather,
+    weather_score,
 )
 from app.services.images import process_image, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
+from app.services.weather import WeatherProvider, WeatherSnapshot
 
 _settings = get_settings()
 
@@ -90,6 +112,7 @@ def _to_read(
         title=wi.title,
         group_key=wi.group_key,
         custom_category_id=wi.custom_category_id,
+        warmth=wi.warmth,
         bg_status=wi.bg_status,
         display_mode=wi.display_mode,
         has_cutout=wardrobe_service.has_cutout(wi),
@@ -103,12 +126,34 @@ def _look_to_read(
     members: list[tuple[LookItem, WardrobeItem]],
     storage: StorageProvider,
     given_ids: frozenset[int] = frozenset(),
+    saved: bool = False,
 ) -> LookRead:
     return LookRead(
         id=look.id,
         title=look.title,
+        mannequin=look.mannequin,
+        daily=look.daily_on is not None,
+        saved=saved,
         items=[
-            LookItemRead(slot=li.slot, item=_to_read(wi, storage, given_ids)) for li, wi in members
+            LookItemRead(
+                slot=li.slot,
+                item=_to_read(wi, storage, given_ids),
+                # D-119: объект целиком либо есть, либо его нет. Частично заполненной раскладки не
+                # бывает — сервис пишет все четыре поля вместе, — но проверяем всё равно по всем
+                # четырём: пол-раскладки на клиенте дало бы вещь, уехавшую без масштаба.
+                layout=(
+                    LookLayout(
+                        dx=li.layout_dx,
+                        dy=li.layout_dy,
+                        scale=li.layout_scale,
+                        deg=li.layout_deg,
+                        z=li.layout_z,
+                    )
+                    if None not in (li.layout_dx, li.layout_dy, li.layout_scale, li.layout_deg)
+                    else None
+                ),
+            )
+            for li, wi in members
         ],
         tryon_result_url=(storage.url(look.tryon_result_key) if look.tryon_result_key else None),
         tryon_failed_slot=LookSlot(look.tryon_failed_slot) if look.tryon_failed_slot else None,
@@ -134,6 +179,9 @@ async def add_own_item(
     group_key: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form()] = None,
     custom_category_id: Annotated[int | None, Form()] = None,
+    # D-118: утепление вещи из того же вызова распознавания, что группа и название. Клиент
+    # передаёт его как есть; не передал — вещь считается по кривой группы, как до D-118.
+    warmth: Annotated[WardrobeWarmth | None, Form()] = None,
     # D-115: откуда кадр — camera | gallery_single | batch. Нигде не хранится, уходит только в
     # аналитику: без него «завели вещь» неотличимо по источнику, а весь смысл работы над
     # наполнением (§3.1 wardrobe-core) в том, какой источник реально работает.
@@ -156,6 +204,7 @@ async def add_own_item(
         max_own_items=_settings.wardrobe_max_own_items,
         max_dim=_settings.image_max_dimension,
         custom_category_id=custom_category_id,
+        warmth=warmth,
         source=source if source in _ADD_SOURCES else None,
     )
     await session.commit()
@@ -301,9 +350,7 @@ async def delete_custom_category(
 
 
 @router.put("/items-order", status_code=204, response_class=Response)
-async def set_items_order(
-    body: ItemsOrderIn, user: CurrentUser, session: SessionDep
-) -> Response:
+async def set_items_order(body: ItemsOrderIn, user: CurrentUser, session: SessionDep) -> Response:
     await wardrobe_service.set_items_order(session, user_id=user.id, ids=body.ids)
     await session.commit()
     return Response(status_code=204)
@@ -446,6 +493,299 @@ async def create_look(
     return _look_to_read(look, [], storage, given_ids)  # freshly created → no members yet
 
 
+async def _enqueue_renders(
+    session: SessionDep,
+    redis: RedisDep,
+    looks: list[Look],
+    source: tryon_model.ModelSource,
+    render: DailyRenderEnqueuer,
+) -> None:
+    """Поставить отрисовку образов слейта — по одному разу на образ.
+
+    План строится тем же `build_plan`, что у ручной примерки: расхождение означало бы, что карточка
+    и примерка рисуют разные образы.
+    """
+    pending = [lk for lk in looks if lk.tryon_result_key is None]
+    if not pending:
+        return
+    members = await look_service.members_for(session, [lk.id for lk in pending])
+    for lk in pending:
+        plan = look_tryon.build_plan([(li.slot, wi) for li, wi in members.get(lk.id, [])])
+        if not plan:
+            continue  # нечего надевать (например, только сумка) — платить не за что
+        # Маркер «уже поставлено». `nx` — атомарная защита от двух параллельных открытий экрана;
+        # срок заведомо длиннее цепочки (она идёт минуты), чтобы повтор не удвоил счёт, но и не
+        # вечный — иначе сорвавшийся рендер никогда бы не попробовали заново.
+        if not await redis.set(_RENDER_MARK.format(look_id=lk.id), "1", nx=True, ex=1800):
+            continue
+        await render(
+            lk.user_id,
+            lk.id,
+            source.key,
+            [dict(step.__dict__) for step in plan],
+            source.generation_mode,
+        )
+
+
+def _note_of(
+    members: list[tuple[LookItem, WardrobeItem]], snap: WeatherSnapshot | None
+) -> str | None:
+    """Погодная оговорка для карточки. `None` — сказать нечего, и карточка молчит.
+
+    Осталась ради сборок, разошедшихся до появления баджа: они читают только это поле."""
+    if snap is None:
+        return None
+    c = weather_score.conditions_from(snap)
+    return outfit_service.weather_note((wi for _, wi in members), c.t_ref)
+
+
+def _badge_of(
+    members: list[tuple[LookItem, WardrobeItem]], snap: WeatherSnapshot | None
+) -> WeatherBadgeRead | None:
+    """Погодный бадж карточки. Считается на КАЖДЫЙ запрос по свежему снимку, тогда как сам образ
+    подобран один раз за сутки — в этом и смысл: бадж и есть то, что обновляется."""
+    if snap is None:
+        return None
+    tone, text = outfit_service.weather_badge(
+        (wi for _, wi in members), weather_score.conditions_from(snap)
+    )
+    return WeatherBadgeRead(tone=tone, text=text)
+
+
+async def _reset_today_renders(
+    session: SessionDep, storage: StorageProvider, redis: object, user_id: int
+) -> None:
+    """Смена фигуры обесценивает сегодняшние кадры образа дня — сбрасываем их, чтобы следующее
+    открытие гардероба нарисовало на ВЫБРАННОЙ фигуре, а не на той, что была до выбора.
+
+    Снимается и redis-маркер «отрисовка уже поставлена»: без него новый рендер не встал бы в
+    очередь до истечения его срока, и человек до конца суток видел бы прежнюю фигуру."""
+    today = datetime.now(UTC).date()
+    dropped = await daily_look_service.drop_today_renders(session, user_id=user_id, on_date=today)
+    await session.commit()
+    for look_id, key in dropped:
+        with contextlib.suppress(Exception):
+            await storage.delete(key)
+        with contextlib.suppress(Exception):
+            await redis.delete(_RENDER_MARK.format(look_id=look_id))  # type: ignore[attr-defined]
+
+
+@router.get("/model", response_model=TryOnModelRead)
+async def get_tryon_model(
+    user: CurrentUser, storage: StorageDep, session: SessionDep
+) -> TryOnModelRead:
+    """Каталог готовых фигур + что выбрано сейчас. Показывается перед первым образом дня."""
+    return _model_read(user, storage)
+
+
+@router.put("/model", response_model=TryOnModelRead)
+async def set_tryon_model_preset(
+    body: SetModelPresetIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+) -> TryOnModelRead:
+    """Выбрать готовую фигуру. Прежнее СВОЁ фото при этом удаляется из хранилища: человек ушёл с
+    личного фото на общую фигуру, и держать его снимок тела «на всякий случай» мы не вправе."""
+    key = model_presets.key_of(body.preset_id)
+    if key is None:
+        raise AppError("model_preset_unknown", "Такой фигуры нет.", 422)
+    old = user.tryon_model_key
+    user.tryon_model_key = key
+    await session.commit()
+    await _drop_own_photo(storage, old)
+    await _reset_today_renders(session, storage, redis, user.id)
+    return _model_read(user, storage)
+
+
+@router.post("/model/photo", response_model=TryOnModelRead)
+async def set_tryon_model_photo(
+    user: ActiveUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    photo: Annotated[UploadFile, File()],
+) -> TryOnModelRead:
+    """Загрузить СВОЁ фото как модель.
+
+    ⚠️ Это ПД другого класса, чем аватар: снимок в полный рост, человек узнаваем целиком. Поэтому
+    приватный бакет, EXIF/GPS-strip и собственный префикс — НЕ `tryon-src/`: тот подчищается
+    ретеншн-свипом через сутки (`retention.py`, осиротевшие фото тела), и выбранная модель молча
+    исчезала бы у человека каждый день.
+    """
+    raw = await read_upload_capped(photo, _settings.max_photo_bytes)
+    if not raw or len(raw) > _settings.max_photo_bytes:
+        raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
+    data, content_type, ext = process_image(raw, _settings.image_max_dimension)
+    key = storage_key(ext, "tryon-model")
+    await storage.put(key, data, content_type)
+
+    old = user.tryon_model_key
+    user.tryon_model_key = key
+    await session.commit()
+    await _drop_own_photo(storage, old)
+    await _reset_today_renders(session, storage, redis, user.id)
+    return _model_read(user, storage)
+
+
+async def _drop_own_photo(storage: StorageProvider, key: str | None) -> None:
+    """Убрать прежнее СВОЁ фото. Готовые фигуры не трогаем — они общие. Best-effort: не удалилось
+    — не повод валить запрос, объект подберёт ретеншн."""
+    if not key or model_presets.is_preset_key(key):
+        return
+    with contextlib.suppress(Exception):
+        await storage.delete(key)
+
+
+def _model_read(user: User, storage: StorageProvider) -> TryOnModelRead:
+    key = user.tryon_model_key
+    chosen_preset = next((p for p in model_presets.PRESETS if p.key == key), None)
+    return TryOnModelRead(
+        presets=[
+            ModelPresetRead(id=p.id, label=p.label, url=storage.url(p.key))
+            for p in model_presets.PRESETS
+        ],
+        chosen_preset_id=chosen_preset.id if chosen_preset else None,
+        chosen_url=storage.url(key) if key else None,
+        photo_guide=PhotoGuideRead(
+            good_url=storage.url(model_presets.PHOTO_GUIDE_GOOD_KEY),
+            bad_url=storage.url(model_presets.PHOTO_GUIDE_BAD_KEY),
+        ),
+    )
+
+
+@router.get("/daily", response_model=DailySlateRead)
+async def daily_slate(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    weather_provider: Annotated[WeatherProvider, Depends(get_weather_provider)],
+    render: DailyRenderEnqueueDep,
+) -> DailySlateRead:
+    """§3.3 «Образ дня»: что надеть сегодня из того, что уже в шкафу.
+
+    Считается один раз за день и дальше отдаётся как есть — человек, вернувшийся в обед, обязан
+    увидеть тот же комплект, что утром. Дата берётся по UTC заодно с остальной системой; смещение
+    часовых поясов на подбор не влияет — окно погоды и так скользящее.
+
+    Погода необязательна во всех смыслах: провайдер лёг — подбор идёт без отсева, а не падает.
+    """
+    snap = await weather.get(redis, weather_provider, _settings, user.city)
+    # Сырые условия, а не готовые баллы по группам (D-118): подбор считает балл НА ВЕЩЬ, с учётом
+    # её утепления, и словарь по группам был бы прямым запретом на этот сигнал.
+    c = weather_score.conditions_from(snap) if snap is not None else None
+    today = datetime.now(UTC).date()
+
+    orphaned: list[str] = []
+    looks, created = await daily_look_service.slate(
+        session, user_id=user.id, on_date=today, c=c, orphaned_keys=orphaned
+    )
+    await session.commit()
+
+    # D-121: человек убрал сегодняшнее предложение из ленты. Отсев стоит ЗДЕСЬ, а не в подборе:
+    # там скрытая строка обязана и дальше значить «слейт на сегодня уже есть», иначе следующее же
+    # открытие гардероба соберёт и оплатит новый образ взамен скрытого. Здесь же он должен стоять
+    # ДО постановки рендера — платить за кадр, который никто не увидит, незачем.
+    #
+    # Флаг едет наружу, потому что «карточки нет» и «карточку убрали» — разные вещи для текста
+    # рядом с лентой: без него человеку с полным шкафом сразу после его же действия говорилось бы
+    # «в шкафу нет ничего подходящего под такую погоду», то есть неправда.
+    daily_hidden = any(lk.hidden_at is not None for lk in looks)
+    looks = [lk for lk in looks if lk.hidden_at is None]
+
+    # Кадры удалённых старых слейтов — best-effort ПОСЛЕ коммита: строки уже нет, файл не должен
+    # осиротеть. Тот же порядок, что у ручного удаления образа.
+    for key in orphaned:
+        with contextlib.suppress(Exception):
+            await storage.delete(key)
+
+    # Отрисовка на модели. Это деньги, поэтому от повтора защищаемся МАРКЕРОМ НА ОБРАЗ, а не
+    # признаком «слейт только что создан».
+    #
+    # Сначала я привязался к созданию слейта — и это был баг. Слейт создаётся на первом открытии
+    # гардероба, а модель человек выбирает уже ПОСЛЕ, глядя на предложение в ленте. К этому моменту
+    # слейт сегодняшний уже есть, `created` равно False, и рендер не запускался бы до завтра:
+    # человек выбрал фигуру и остался смотреть на пустые карточки весь день.
+    #
+    # Маркер решает обе задачи разом. Ставится только если образ ещё не отрисован; живёт дольше
+    # самой длинной цепочки, поэтому пять открытий подряд дают один рендер, а не пять. И когда
+    # истечёт — неудавшийся рендер попробуется заново на следующем открытии, чего признак создания
+    # не умел вовсе.
+    #
+    # Модель не выбрана — не рендерим и не тратим вовсе.
+    #
+    # ⚠️ И ТОЛЬКО с согласием на трансграничную передачу (Цель 4). Рендер уходит зарубежному
+    # провайдеру ровно так же, как ручная примерка, где этот чек стоит с самого начала
+    # (`start_look_tryon` → 403 `trans_border_consent_required`). Здесь его не было: путь новый, а
+    # проверку с соседнего не перенесли — то есть фотографии вещей уезжали бы за границу у
+    # человека, который согласия НЕ давал. Молча, потому что рендер асинхронный и отказывать
+    # некому. Нашёл UX-гейт 2026-08-25.
+    #
+    # Отказ здесь не ошибка запроса: слейт человек получает как обычно, просто без картинок на
+    # теле. Разницу объясняет клиент — он видит `trans_border_consent` в профиле и предлагает
+    # включить проверку фото, а не оставляет карточки пустыми без причины.
+    if looks and user.trans_border_consent:
+        # Фигура не выбрана — рисуем на средней (owner 2026-08-26). Раньше здесь стоял отказ, и
+        # человек, не дошедший до выбора, видел карточку без картинки — то есть ровно тот, кого
+        # картинка и должна была привести в гардероб. Согласие на трансграничную передачу это не
+        # отменяет: без него рендер не ставится по-прежнему.
+        await _enqueue_renders(
+            session, redis, looks, tryon_model.resolve_or_default(user, _settings), render
+        )
+
+    members = await look_service.members_for(session, [lk.id for lk in looks])
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    saved_srcs = await look_service.saved_sources(
+        session, user_id=user.id, src_look_ids=[lk.id for lk in looks]
+    )
+
+    # D-120: показывать ли полноэкранный экран «образ на сегодня готов». Условия считает СЕРВЕР:
+    # есть образ, кадр уже дошёл (без него показывать нечего — плоская раскладка это не то, ради
+    # чего экран заказан) и сегодня его ещё не показывали. Согласие и порог разнообразия проверены
+    # выше по течению: без них не было бы ни образа, ни кадра.
+    reveal = bool(looks) and looks[0].tryon_result_key is not None
+    reveal = reveal and user.daily_look_revealed_on != today
+
+    return DailySlateRead(
+        date=today,
+        reveal=reveal,
+        hidden=daily_hidden,
+        looks=[
+            DailyLookRead(
+                **_look_to_read(
+                    lk, members.get(lk.id, []), storage, given_ids, lk.id in saved_srcs
+                ).model_dump(),
+                weather_badge=_badge_of(members.get(lk.id, []), snap),
+                weather_note=_note_of(members.get(lk.id, []), snap),
+            )
+            for lk in looks
+        ],
+        missing_groups=await daily_look_service.missing(session, user_id=user.id),
+        weather=(
+            DailyWeatherRead(
+                temp_c=snap.temp_c, feels_like_c=snap.feels_like_c, condition=snap.condition
+            )
+            if snap is not None
+            else None
+        ),
+    )
+
+
+@router.post("/daily/revealed", status_code=204, response_class=Response)
+async def mark_daily_look_revealed(user: CurrentUser, session: SessionDep) -> Response:
+    """D-120: полноэкранный показ образа дня состоялся.
+
+    Отмечает КЛИЕНТ и только после того, как экран действительно появился. Ставить отметку на
+    выдаче слейта нельзя: слейт запрашивается и тогда, когда человек просто зашёл в гардероб, и
+    единственный за сутки показ сгорал бы, ни разу не показавшись.
+    """
+    user.daily_look_revealed_on = datetime.now(UTC).date()
+    await session.commit()
+    return Response(status_code=204)
+
+
 @router.get("/looks", response_model=list[LookRead])
 async def list_looks(user: CurrentUser, session: SessionDep, storage: StorageDep) -> list[LookRead]:
     looks = await look_service.list_looks(session, user_id=user.id)
@@ -491,6 +831,35 @@ async def delete_look(
     return Response(status_code=204)
 
 
+@router.post("/looks/{look_id}/hide", status_code=204, response_class=Response)
+async def hide_look(look_id: int, user: CurrentUser, session: SessionDep) -> Response:
+    """D-121: убрать сегодняшнее предложение из ленты.
+
+    Не удаление, и разница не в вежливости слова. Строка образа дня — это память подбора:
+    `_recently_shown` и `_shown_combos` читают такие строки за 14 дней, чтобы не повторяться.
+    Удали её — и отвергнутый состав через несколько дней вернётся как новый, то есть человек
+    получил бы ровно то, от чего отказался.
+
+    Нового образа взамен НЕ собираем: отрисовка на фигуре — платный внешний вызов, и «скрыл →
+    нарисуй другой» превратило бы кнопку в способ гонять его без счёта. Сегодня лента без
+    карточки дня, завтра придёт новая.
+    """
+    await look_service.set_hidden(session, user_id=user.id, look_id=look_id, hidden=True)
+    # Как часто прячут — прямой ответ на «нравится ли людям подбор», и собирать его надо с первого
+    # дня фичи, а не размечать задним числом.
+    analytics.emit(session, "daily_look_hidden")
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/looks/{look_id}/unhide", status_code=204, response_class=Response)
+async def unhide_look(look_id: int, user: CurrentUser, session: SessionDep) -> Response:
+    """Отмена скрытия — «Отменить» в тосте. Живёт без срока: возвращать нечего, кроме флага."""
+    await look_service.set_hidden(session, user_id=user.id, look_id=look_id, hidden=False)
+    await session.commit()
+    return Response(status_code=204)
+
+
 @router.put("/looks/{look_id}/items", response_model=LookRead)
 async def set_look_item(
     look_id: int,
@@ -512,9 +881,95 @@ async def set_look_item(
     return await _read_look(session, storage, look, given_ids)
 
 
+@router.post("/looks/{look_id}/save", response_model=LookRead, status_code=201)
+async def save_daily_look(
+    look_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> LookRead:
+    """D-119: положить образ дня в «Мои образы».
+
+    До этого образ дня было НЕВОЗМОЖНО сохранить вообще: он открывался в том же композере, где
+    кнопка активна только при отличии состава от серверного, а у образа дня он совпадает по
+    построению. И даже нажатая, она писала бы в саму строку образа дня — в лукбук всё равно ничего
+    бы не попало.
+
+    Кадр примерки копируется ПОД НОВЫМ КЛЮЧОМ, а не переиспользуется: удаление любого из двух
+    образов стирает файл по своему ключу и осиротило бы картинку второго. Копия best-effort —
+    не скопировалось, значит образ сохранён без кадра, и это лучше, чем отказать в сохранении
+    из-за хранилища.
+    """
+    copy, src_key = await look_service.copy_look(
+        session, user_id=user.id, look_id=look_id, max_looks=_settings.wardrobe_max_looks
+    )
+    if src_key:
+        # Расширение берём у источника: кадр уже лежит в хранилище, и менять ему тип на копии
+        # незачем. Пусто — считаем jpg, как и весь остальной пайплайн примерки.
+        ext = src_key.rsplit(".", 1)[-1] if "." in src_key else "jpg"
+        dst = storage_key(ext, "tryon")
+        # Best-effort: хранилище моргнуло — образ всё равно сохраняем, просто без кадра. Отказать
+        # в сохранении из-за картинки значило бы потерять то, ради чего человек нажал кнопку.
+        copied = False
+        with contextlib.suppress(Exception):
+            await storage.copy(src_key, dst)
+            copied = True
+        if copied:
+            copy.tryon_result_key = dst
+            copy.tryon_failed_slot = None
+    await session.commit()
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return await _read_look(session, storage, copy, given_ids)
+
+
+@router.put("/looks/{look_id}/mannequin", response_model=LookRead)
+async def set_look_mannequin(
+    look_id: int,
+    body: SetLookMannequinIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> LookRead:
+    """D-119: силуэт формы под вещами — у каждого образа свой."""
+    look = await look_service.set_mannequin(session, user_id=user.id, look_id=look_id, on=body.on)
+    await session.commit()
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return await _read_look(session, storage, look, given_ids)
+
+
+@router.put("/looks/{look_id}/layout", response_model=LookRead)
+async def set_look_layout(
+    look_id: int,
+    body: SetLookLayoutIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> LookRead:
+    """D-119: сохранить ручную раскладку сцены. Один запрос на всю сцену по «Готово»."""
+    look = await look_service.set_layout(
+        session,
+        user_id=user.id,
+        look_id=look_id,
+        layouts={
+            it.wardrobe_item_id: (
+                it.layout.dx,
+                it.layout.dy,
+                it.layout.scale,
+                it.layout.deg,
+                it.layout.z,
+            )
+            for it in body.items
+        },
+    )
+    await session.commit()
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    return await _read_look(session, storage, look, given_ids)
+
+
 # Страховочный TTL in-flight-лока примерки: цепочка ≤ ~3×60с; лок снимает воркер в finally,
 # TTL спасает только от жёсткой смерти воркера (иначе юзер залипнет навсегда).
 _TRYON_INFLIGHT_TTL_SEC = 15 * 60
+
+#: §3.3: «отрисовка этого образа уже поставлена». Не в БД, потому что это состояние очереди, а не
+#: продукта: живёт минуты, самовосстанавливается по сроку и не переживает смысла.
+_RENDER_MARK = "look:daily_render:{look_id}"
 
 
 @router.post("/looks/{look_id}/tryon", response_model=LookTryOnAccepted, status_code=202)

@@ -181,9 +181,7 @@ def test_promo_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     assert look_tryon.promo_active(s, user_created_at=fresh, now=now)
     assert not look_tryon.promo_active(s, user_created_at=old, now=now)  # старый юзер
     # окно истекло
-    assert not look_tryon.promo_active(
-        s, user_created_at=now - timedelta(days=8), now=now
-    )
+    assert not look_tryon.promo_active(s, user_created_at=now - timedelta(days=8), now=now)
 
 
 def test_quota(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,7 +221,9 @@ async def test_tryon_requires_consent(
 
 @pytest.mark.asyncio
 async def test_tryon_quota_preflight(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
     tryon_enqueued: list[tuple[Any, ...]],
 ) -> None:
     uid = await _user(sm, "+79990001002")
@@ -244,16 +244,20 @@ async def test_tryon_quota_preflight(
 
 @pytest.mark.asyncio
 async def test_look_paywall_nudges_bot_with_look_wallet(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
-    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Owner 2026-07-30: «открыл гардероб, луки кончились — бот ничего не написал». Нудж жил
     только в одиночной примерке; путь образов кидал 402 молча. Проверяем и сам вызов, и КОШЕЛЁК —
     сообщение с пакетами примерок вместо пакетов образов было бы такой же поломкой."""
     calls: list[CreditWallet] = []
 
-    async def fake_notify(sm_: Any, redis: Any, s: Any, user_id: int,
-                          wallet: CreditWallet = CreditWallet.TRYON) -> bool:
+    async def fake_notify(
+        sm_: Any, redis: Any, s: Any, user_id: int, wallet: CreditWallet = CreditWallet.TRYON
+    ) -> bool:
         calls.append(wallet)
         return True
 
@@ -341,8 +345,11 @@ async def test_tryon_accepted_enqueues_chain(
 
 @pytest.mark.asyncio
 async def test_tryon_inflight_lock_second_post_rejected(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
-    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Одна живая цепочка на юзера: второй POST при незавершённой первой — 429, без enqueue
     (закрывает и промо-безлимит: лок ставится ДО резерва и не зависит от квоты)."""
@@ -374,8 +381,11 @@ async def test_tryon_lock_released_on_plan_error(
 
 @pytest.mark.asyncio
 async def test_tryon_promo_endpoint_no_reserve(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
-    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Промо-сквозняк через эндпоинт (tester coverage-gap #2): 202 несёт promo=true, воркеру
     уходит charge="", счётчик не резервируется."""
@@ -397,7 +407,9 @@ async def test_tryon_promo_endpoint_no_reserve(
 
 @pytest.mark.asyncio
 async def test_look_read_presigns_tryon_result(
-    api: httpx.AsyncClient, sm: async_sessionmaker, mem_storage: MemoryStorageProvider,
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
     enable_wardrobe: None,
 ) -> None:
     """Персист (tester coverage-gap #7): GET лука с заполненным tryon_result_key отдаёт
@@ -417,7 +429,9 @@ async def test_look_read_presigns_tryon_result(
 
 @pytest.mark.asyncio
 async def test_delete_look_purges_tryon_result(
-    api: httpx.AsyncClient, sm: async_sessionmaker, mem_storage: MemoryStorageProvider,
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
     enable_wardrobe: None,
 ) -> None:
     """Security MEDIUM: удаление лука уносит и примерочный композит (лицо юзера) из storage."""
@@ -492,8 +506,13 @@ async def test_worker_full_chain_charges(
     storage.store["garment-BOTTOM"] = b"g1"
     storage.store["garment-TOP"] = b"g2"
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), charge="quota",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM", "TOP"),
+        charge="quota",
     )
     types = [e["type"] for e in ws_events]
     assert types == ["look:tryon_step", "look:tryon_step", "look:tryon_done"]
@@ -519,8 +538,13 @@ async def test_worker_promo_no_charge(
     storage.store["body.jpg"] = b"body"
     storage.store["garment-TOP"] = b"g"
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=7, body_key="body.jpg",
-        plan=_plan_dicts("TOP"), charge="",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=7,
+        body_key="body.jpg",
+        plan=_plan_dicts("TOP"),
+        charge="",
     )
     assert ws_events[-1]["type"] == "look:tryon_done"
     async with sm() as s:
@@ -540,8 +564,13 @@ async def test_worker_partial_no_charge(
     storage.store["garment-BOTTOM"] = b"g1"
     # garment-TOP отсутствует → шаг 2 падает → частичный результат, резерв ВОЗВРАЩЁН (§4.1)
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), charge="quota",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM", "TOP"),
+        charge="quota",
     )
     assert ws_events[-1]["type"] == "look:tryon_partial"
     assert ws_events[-1]["steps_done"] == 1
@@ -569,8 +598,13 @@ async def test_worker_first_step_failure(
     storage.store["body.jpg"] = b"body"
     # ни одного garment-ключа → полный провал первого шага → резерв возвращён
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM"), charge="quota",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM"),
+        charge="quota",
     )
     assert ws_events[-1]["type"] == "look:tryon_failed"
     assert "body.jpg" not in storage.store  # тело удалено и на провале
@@ -607,8 +641,13 @@ async def test_worker_provider_exception_partial(
     storage.store["garment-BOTTOM"] = b"g1"
     storage.store["garment-TOP"] = b"g2"
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("BOTTOM", "TOP"), charge="quota",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("BOTTOM", "TOP"),
+        charge="quota",
     )
     assert ws_events[-1]["type"] == "look:tryon_partial"
     assert ws_events[-1]["failed_slot"] == "TOP"
@@ -676,8 +715,14 @@ async def test_tryon_paid_from_look_wallet_and_refund_on_failure(
         user_id=uid,
         look_id=look_id,
         body_key=body_key,
-        plan=[{"wardrobe_item_id": 1, "slot": "TOP", "fashn_category": "tops",
-               "garment_key": "missing/none.jpg"}],
+        plan=[
+            {
+                "wardrobe_item_id": 1,
+                "slot": "TOP",
+                "fashn_category": "tops",
+                "garment_key": "missing/none.jpg",
+            }
+        ],
         charge=charge,
     )
     assert await billing_service.get_balance(sm, s, uid, CreditWallet.LOOK) == 1
@@ -709,8 +754,13 @@ async def test_worker_refunds_when_result_upload_fails(
     # Задача завершается штатно: списание возвращено, клиент уведомлён — пробрасывать наружу
     # нечего, ретрай ARQ всё равно не найдёт удалённое фото тела.
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("TOP"), charge="quota",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("TOP"),
+        charge="quota",
     )
 
     async with sm() as s:
@@ -730,8 +780,13 @@ async def test_worker_refunds_when_body_photo_missing(
     storage = MemoryStorageProvider()  # body.jpg отсутствует
 
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("TOP"), charge="quota",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("TOP"),
+        charge="quota",
     )
     async with sm() as s:
         u = await s.get(User, uid)
@@ -752,8 +807,13 @@ async def test_quota_refund_is_idempotent_across_retries(
 
     for _ in range(2):
         await look_tryon_worker.process_look_tryon(
-            sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-            plan=_plan_dicts("TOP"), charge="quota",
+            sm,
+            storage,
+            user_id=uid,
+            look_id=look_id,
+            body_key="body.jpg",
+            plan=_plan_dicts("TOP"),
+            charge="quota",
         )
 
     async with sm() as s:
@@ -779,8 +839,13 @@ async def test_step_event_failure_does_not_kill_paid_chain(
     storage.store["body.jpg"] = b"body"
     storage.store["garment-TOP"] = b"g"
     await look_tryon_worker.process_look_tryon(
-        sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-        plan=_plan_dicts("TOP"), charge="quota",
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="body.jpg",
+        plan=_plan_dicts("TOP"),
+        charge="quota",
     )
     async with sm() as s:
         u = await s.get(User, uid)
@@ -808,8 +873,13 @@ async def test_new_run_of_same_look_refunds_again(
             assert look is not None
             look.tryon_charge_refunded = False
         await look_tryon_worker.process_look_tryon(
-            sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-            plan=_plan_dicts("TOP"), charge="quota",
+            sm,
+            storage,
+            user_id=uid,
+            look_id=look_id,
+            body_key="body.jpg",
+            plan=_plan_dicts("TOP"),
+            charge="quota",
         )
         async with sm() as s:
             u = await s.get(User, uid)
@@ -818,8 +888,11 @@ async def test_new_run_of_same_look_refunds_again(
 
 @pytest.mark.asyncio
 async def test_look_tryon_daily_cap_holds_even_under_promo(
-    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None,
-    tryon_enqueued: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch,
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    tryon_enqueued: list[tuple[Any, ...]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Security review 2026-08-19 (MED-3): цепочка образа — до 3 ПЛАТНЫХ вызовов fashn (~36 ₽)
     против ~12 ₽ у одиночной примерки, у которой `tryon_daily_cap` есть с самого начала. Дешёвый
@@ -880,10 +953,65 @@ async def test_worker_refunds_when_the_job_is_cancelled_mid_chain(
         # Отмену НЕ глотаем — пробросить её обязаны (иначе сломаем механику отмены asyncio),
         # но компенсация к этому моменту уже должна была случиться.
         await look_tryon_worker.process_look_tryon(
-            sm, storage, user_id=uid, look_id=look_id, body_key="body.jpg",
-            plan=_plan_dicts("TOP"), charge="quota",
+            sm,
+            storage,
+            user_id=uid,
+            look_id=look_id,
+            body_key="body.jpg",
+            plan=_plan_dicts("TOP"),
+            charge="quota",
         )
 
     async with sm() as s:
         u = await s.get(User, uid)
         assert u is not None and u.wardrobe_tryon_used == 0, "оплаченный лук потерян при отмене"
+
+
+async def test_a_persistent_model_survives_the_chain(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """§3.3: образ дня рендерится на ВЫБРАННОЙ модели, которая живёт между прогонами.
+
+    Ручная примерка загружает кадр под каждый прогон и обязана удалить его после — «фото тела не
+    живёт дольше одной задачи». Для образа дня то же поведение было бы разрушительным: своё фото
+    человек выбрал один раз, а готовая фигура вообще ОБЩАЯ — удалив `models/m.jpg`, мы сломали бы
+    выбор сразу у всех, кто её выбрал.
+    """
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    storage = MemoryStorageProvider()
+    storage.store["models/m.jpg"] = b"figure-bytes"
+    storage.store["garment-TOP"] = b"g1"
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="models/m.jpg",
+        plan=_plan_dicts("TOP"),
+        charge="",
+        persist_model=True,
+    )
+    assert "models/m.jpg" in storage.store, "общая фигура удалена — сломана у всех, кто её выбрал"
+
+
+async def test_a_one_shot_body_photo_is_still_deleted(
+    sm: async_sessionmaker, ws_events: list[dict[str, Any]]
+) -> None:
+    """Обратная половина: у ручной примерки поведение не изменилось. Иначе правка §3.3 тихо
+    оставляла бы снимки тела в хранилище навсегда (ст.18 ч.5 / D-37)."""
+    uid = await _seed_worker_user(sm)
+    look_id = await _bare_look(sm, uid)
+    storage = MemoryStorageProvider()
+    storage.store["tryon-src/one.jpg"] = b"body"
+    storage.store["garment-TOP"] = b"g1"
+    await look_tryon_worker.process_look_tryon(
+        sm,
+        storage,
+        user_id=uid,
+        look_id=look_id,
+        body_key="tryon-src/one.jpg",
+        plan=_plan_dicts("TOP"),
+        charge="",
+    )
+    assert "tryon-src/one.jpg" not in storage.store

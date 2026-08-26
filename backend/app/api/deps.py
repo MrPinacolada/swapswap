@@ -21,8 +21,10 @@ from app.models.user import User
 from app.services import passkey_service
 from app.services.storage import StorageProvider, make_storage
 from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
+from app.services.weather import WeatherProvider, make_weather_provider
 from app.workers.enqueue import (
     enqueue_bg_removal,
+    enqueue_daily_render,
     enqueue_look_tryon,
     enqueue_moderation,
     enqueue_remoderation,
@@ -31,10 +33,16 @@ from app.workers.enqueue import (
 _storage: StorageProvider = make_storage(get_settings())
 # D-67: built once from settings (stateless — operates on raw bytes, no storage/session needed).
 _vision_detect: VisionDetectProvider = make_vision_detect_provider(get_settings())
+# §3.3: погода строится один раз из настроек — она без состояния, ходит по HTTP и кэширует в
+# Valkey, а не в себе. На пустом ключе `make_weather_provider` молча отдаёт стаб: погода —
+# украшение, и её отсутствие не имеет права ронять старт.
+_weather: WeatherProvider = make_weather_provider(get_settings())
 ModerationEnqueuer = Callable[[int], Awaitable[None]]
 # §4.1: (user_id, look_id, body_key, plan, charge-токен "" | "quota" | "spend:<key>") →
 # постановка цепочки примерки образа (D-55: лук может списываться из кошелька LOOK).
 LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
+# §3.3: (user_id, look_id, model_key, plan, generation_mode) → отрисовка образа дня.
+DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
 
 
 def admin_revoked_key(jti: str) -> str:
@@ -254,6 +262,12 @@ def get_vision_detect_provider() -> VisionDetectProvider:
     return _vision_detect
 
 
+def get_weather_provider() -> WeatherProvider:
+    """§3.3 источник погоды (stub | openweather). Подменяется в тестах: подбор одежды не должен
+    зависеть от того, какая сегодня погода на улице."""
+    return _weather
+
+
 def get_moderation_enqueuer() -> ModerationEnqueuer:
     return enqueue_moderation
 
@@ -272,6 +286,12 @@ def get_look_tryon_enqueuer() -> LookTryOnEnqueuer:
     return enqueue_look_tryon
 
 
+def get_daily_render_enqueuer() -> DailyRenderEnqueuer:
+    """§3.3: отрисовка образа дня на выбранной модели. Отдельно от примерки: без списания,
+    модель постоянная, режим рендера зависит от того, чьё фото."""
+    return enqueue_daily_render
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
@@ -284,3 +304,4 @@ EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]
 RemoderateDep = Annotated[ModerationEnqueuer, Depends(get_remoderation_enqueuer)]
 BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enqueuer)]
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
+DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]

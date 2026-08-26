@@ -1,8 +1,7 @@
-import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Dimensions, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getLooks } from '../../api/wardrobe';
@@ -25,7 +24,30 @@ function pluralItems(n: number): string {
 
 /** Лукбук (Ателье): 2-колоночная галерея плит с compact-сценами. «Собрать образ» НЕ создаёт лук на
  * сервере — композер открывается в draft-режиме и создаёт его лениво при первом размещении, так что
- * «трупов» (пустых безымянных луков) больше не рождается; старые прячем из выдачи. */
+ * «трупов» (пустых безымянных луков) больше не рождается; старые прячем из выдачи.
+ *
+ * D-119: СОРТ КАРТОЧКИ ОДИН. Раньше их было два: примеренный образ показывался самим фотокадром
+ * примерки, остальные — коллажем. Отсюда шли обе беды сразу.
+ *
+ * Первая — видимая: у кадра высоту задавала пропорция 768×1376, у коллажа его содержимое, и ряд из
+ * двух плиток не сходился по низу (владелец: «карточки разные»). Второй сорт карточки не «плохо
+ * настроен», его нечем было привести к первому — это разные способы мерить высоту.
+ *
+ * Вторая — смысловая: лукбук — это список СОБРАННЫХ образов, и вещи в нём человек узнаёт по своим
+ * же вещам. Фотокадр примерки отвечает на другой вопрос («как это на мне»), и ему место внутри
+ * образа, где рядом есть переключатель. Метка «Примерен» на карточке остаётся: она и была
+ * ответом на инцидент 2026-08-01, и снимать её нельзя.
+ */
+
+/** Ширина плитки: экран минус поля минус зазор колонки, пополам. Считается здесь, а не внутри
+ *  сцены: сцена не знает, в какую колонку её положили, а высота плитки обязана быть общей. */
+const COLUMN_GAP = 14;
+const TILE_W = Math.round(
+  (Dimensions.get('window').width - 2 * space.gutter - COLUMN_GAP) / 2,
+);
+/** Высота плитки — из пропорции сцены, а не из содержимого: одинакова у всех образов, поэтому
+ *  ряд сходится по низу и скелетон загрузки может её знать заранее. */
+const TILE_H = Math.round((TILE_W * 284) / 226);
 export function LooksScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
@@ -63,9 +85,11 @@ export function LooksScreen() {
           </View>
         ) : looks == null ? (
           <View style={styles.loading}>
+            {/* Скелетон ростом с плитку. Пока сортов карточки было два, «правильной» высоты у него
+                не существовало вовсе, и он честно не совпадал ни с одним. */}
             <View style={styles.loadRow}>
-              <Skeleton height={168} rounded={radius.lg} style={styles.loadCell} />
-              <Skeleton height={168} rounded={radius.lg} style={styles.loadCell} />
+              <Skeleton height={TILE_H} rounded={radius.lg} style={styles.loadCell} />
+              <Skeleton height={TILE_H} rounded={radius.lg} style={styles.loadCell} />
             </View>
           </View>
         ) : empty ? (
@@ -94,20 +118,26 @@ export function LooksScreen() {
                 ]}
                 onPress={() => nav.navigate('LookComposer', { lookId: item.id })}
                 accessibilityRole="button"
-                accessibilityLabel={item.title ?? 'Образ без названия'}
+                accessibilityLabel={
+                  item.tryon_result_url
+                    ? `${item.title ?? 'Образ без названия'}, примерен`
+                    : (item.title ?? 'Образ без названия')
+                }
               >
+                {/* Метки «Примерен» здесь БОЛЬШЕ НЕТ (owner 2026-08-26): «убери чип примерки
+                    вообще». Метку когда-то добавили как починку инцидента 2026-08-01 — человек не
+                    видел, что оплаченный кадр никуда не делся, и платил второй раз. Снимать её
+                    можно было только потому, что кадр теперь открывается ВНУТРИ образа сразу, без
+                    лишнего тапа (D-119). Единственный оставшийся след — метка для скринридера ниже:
+                    она невидима, места не занимает и остаётся единственным способом узнать из
+                    списка, что примерка уже куплена. */}
                 <View style={styles.cardStage}>
-                  <LookStage items={item.items} compact />
-                  {/* Метка купленной примерки. Поле tryon_result_url приходило с бэка и раньше,
-                      но экран его не показывал: человек выходил из шторки и по списку не мог
-                      понять, что оплаченный результат никуда не делся. В инциденте 2026-08-01
-                      это стоило двух повторных попыток и испуга, что деньги пропали. */}
-                  {item.tryon_result_url ? (
-                    <View style={styles.doneBadge} pointerEvents="none">
-                      <Ionicons name="sparkles" size={11} color={color.onAccent} />
-                      <Text style={styles.doneBadgeText}>Примерен</Text>
-                    </View>
-                  ) : null}
+                  <LookStage
+                    items={item.items}
+                    compact
+                    width={TILE_W}
+                    mannequin={item.mannequin}
+                  />
                 </View>
                 <Text style={styles.cardTitle} numberOfLines={1}>
                   {item.title ?? 'Без названия'}
@@ -140,38 +170,25 @@ export function LooksScreen() {
 const styles = StyleSheet.create({
   body: { flex: 1 },
   loading: { paddingHorizontal: space.gutter, paddingTop: 8 },
-  loadRow: { flexDirection: 'row', gap: 12 },
+  loadRow: { flexDirection: 'row', gap: COLUMN_GAP },
   loadCell: { flex: 1 },
   list: { flex: 1 },
   listContent: { padding: space.gutter, gap: 16 },
-  column: { gap: 14 },
-  card: {
-    flex: 1,
-    maxWidth: '48%',
+  column: { gap: COLUMN_GAP },
+  card: { width: TILE_W, gap: 6 },
+  cardPressed: { opacity: 0.85 },
+  // Плита ровно в размер сцены: сцена сама занимает всю плитку, и обёртке нечего добавлять,
+  // кроме фона, рамки и угла. Размер задан числом, а не содержимым, — в этом вся правка.
+  cardStage: {
+    width: TILE_W,
+    height: TILE_H,
+    position: 'relative',
+    overflow: 'hidden',
     backgroundColor: color.surface,
     borderRadius: radius.lg,
-    padding: 10,
-    gap: 6,
-    ...shadow.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: color.line,
   },
-  cardPressed: { opacity: 0.85 },
-  cardStage: { alignItems: 'center', paddingVertical: 6, position: 'relative' },
-  /* Метка на сцене образа, а не под названием: список — это стопка карточек с наклоном, и
-     значок ищут глазом на самой картинке. Роза-заливка с ink-текстом, как чип «Примерка» в
-     шторке вещи, чтобы одно и то же состояние выглядело одинаково в двух местах. */
-  doneBadge: {
-    position: 'absolute',
-    top: 2,
-    right: 2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: radius.pill,
-    backgroundColor: color.accent,
-  },
-  doneBadgeText: { fontFamily: font.semibold, fontSize: 11, color: color.onAccent },
   cardTitle: { fontFamily: font.bold, fontSize: 15, color: color.ink, paddingHorizontal: 4 },
   cardCount: {
     fontFamily: font.regular,

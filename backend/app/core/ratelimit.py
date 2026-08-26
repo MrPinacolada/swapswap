@@ -417,9 +417,7 @@ async def _enforce_day_bucket(
     await pipe.execute()
 
 
-async def enforce_wardrobe_upload_quota(
-    redis: Redis, settings: Settings, *, user_id: int
-) -> None:
+async def enforce_wardrobe_upload_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
     """H-4: одна загрузка = один self-host ONNX-инференс на общем воркере."""
     await _enforce_day_bucket(
         redis,

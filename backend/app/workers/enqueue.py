@@ -45,3 +45,17 @@ async def enqueue_look_tryon(
     "spend:<key>" кошелёк LOOK); воркер вернёт списание при неполном успехе."""
     pool = await _get_pool()
     await pool.enqueue_job("run_look_tryon", user_id, look_id, body_key, plan, charge)
+
+
+async def enqueue_daily_render(
+    user_id: int, look_id: int, model_key: str, plan: list[dict[str, object]], mode: str
+) -> None:
+    """§3.3: отрисовать образ дня на выбранной модели.
+
+    Отдельно от `enqueue_look_tryon`, хотя цепочка та же, потому что различий три и все важные:
+    списания НЕТ (это не квота человека, а наш расход на витрину), модель ПОСТОЯННАЯ (удалять её
+    после прогона нельзя — своё фото выбрано один раз, а готовая фигура вообще общая), и режим
+    рендера приходит снаружи (готовая фигура дешевле вдвое).
+    """
+    pool = await _get_pool()
+    await pool.enqueue_job("run_daily_look_render", user_id, look_id, model_key, plan, mode)

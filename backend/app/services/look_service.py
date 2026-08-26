@@ -13,6 +13,8 @@ out to fashn.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,11 +23,16 @@ from app.models.enums import LookSlot
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.wardrobe_item import WardrobeItem
+from app.services import wardrobe_service
 
 
 async def _looks_count(session: AsyncSession, user_id: int) -> int:
+    """Сколько у человека СОХРАНЁННЫХ образов. `daily_on IS NULL` — не фильтр «на всякий
+    случай», а само определение: образы дня в кап не входят."""
     total = await session.scalar(
-        select(func.count()).select_from(Look).where(Look.user_id == user_id)
+        select(func.count())
+        .select_from(Look)
+        .where(Look.user_id == user_id, Look.daily_on.is_(None))
     )
     return total or 0
 
@@ -44,6 +51,9 @@ async def _owned_look(
 async def create_look(
     session: AsyncSession, *, user_id: int, title: str | None, max_looks: int
 ) -> Look:
+    """Сохранённый образ. Кап считает ТОЛЬКО их: образы дня живут в той же таблице (см. docstring
+    `Look`), и если бы они шли в зачёт, ежедневные подсказки забили бы 20 слотов за три недели и
+    человек перестал бы сохранять свои."""
     if await _looks_count(session, user_id) >= max_looks:
         raise AppError("wardrobe_looks_full", f"У тебя уже {max_looks} образов.", 422)
     look = Look(user_id=user_id, title=title.strip() if title else None)
@@ -53,8 +63,12 @@ async def create_look(
 
 
 async def list_looks(session: AsyncSession, *, user_id: int) -> list[Look]:
+    """Лукбук — только сохранённые. Образы дня в него не попадают: человек их не собирал, и
+    видеть в своей коллекции тридцать вчерашних подсказок он не должен."""
     rows = await session.scalars(
-        select(Look).where(Look.user_id == user_id).order_by(Look.id.desc())
+        select(Look)
+        .where(Look.user_id == user_id, Look.daily_on.is_(None))
+        .order_by(Look.id.desc())
     )
     return list(rows)
 
@@ -100,6 +114,28 @@ async def delete_look(session: AsyncSession, *, user_id: int, look_id: int) -> s
     return tryon_key
 
 
+async def set_hidden(session: AsyncSession, *, user_id: int, look_id: int, hidden: bool) -> Look:
+    """D-121: убрать предложение из ленты (или вернуть его обратно кнопкой «Отменить»).
+
+    ТОЛЬКО ДЛЯ ОБРАЗОВ ДНЯ. Свой образ человек собрал сам, и для него есть удаление — второй,
+    более мягкий способ убрать то же самое с глаз плодил бы два похожих действия рядом и вопрос
+    «а куда оно делось», на который у нас не было бы честного ответа.
+
+    Строка при этом ЖИВЁТ. Она же и есть память ротации: `_recently_shown` и `_shown_combos`
+    читают образы дня за 14 дней, и удалить отвергнутый состав значит разрешить предложить его
+    заново через несколько дней — ровно то, от чего человек и отказался.
+    """
+    look = await _owned_look(session, user_id, look_id)
+    if look.daily_on is None:
+        raise AppError(
+            "not_daily",
+            "Этот образ ты собрала сама — его можно удалить, но не скрыть.",
+            400,
+        )
+    look.hidden_at = datetime.now(UTC) if hidden else None
+    return look
+
+
 async def set_item(
     session: AsyncSession,
     *,
@@ -116,6 +152,20 @@ async def set_item(
     wi = await session.get(WardrobeItem, wardrobe_item_id)
     if wi is None or wi.user_id != user_id:
         raise AppError("not_found", "Вещь не найдена.", 404)
+
+    # Слот обязан соответствовать группе — но ТОЛЬКО когда группа что-то говорит. До 2026-08-25
+    # проверки не было вовсе: слот брался из тела запроса как есть, и прямым PUT кроссовок ложился
+    # в слот `DRESS`, откуда уезжал в цепочку примерки с категорией «one-pieces» — то есть в
+    # ПЛАТНЫЙ вызов с заведомо неверным параметром.
+    #
+    # Проверяются только пять надеваемых групп (`GROUP_TO_SLOT`). Вещь без группы или из группы
+    # вне карты не ограничивается ничем, и это не недосмотр: `group_key` бывает NULL у старых
+    # строк и у промаха детекта, а запрет по признаку, которого нет, отверг бы законную укладку.
+    # Ограничение ровно настолько сильное, насколько надёжны данные — и покрывает именно тот
+    # случай, где ошибка стоит денег.
+    expected = wardrobe_service.GROUP_TO_SLOT.get(wi.group_key or "")
+    if expected is not None and slot != expected:
+        raise AppError("look_slot_mismatch", "Эта вещь не кладётся в такой слот.", 422)
 
     existing = list(await session.scalars(select(LookItem).where(LookItem.look_id == look_id)))
     same = next((li for li in existing if li.wardrobe_item_id == wardrobe_item_id), None)
@@ -166,3 +216,118 @@ async def remove_item(
         raise AppError("not_found", "Этой вещи нет в образе.", 404)
     await session.delete(li)
     return look
+
+
+async def set_layout(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    look_id: int,
+    layouts: dict[int, tuple[float, float, float, float, int | None]],
+) -> Look:
+    """D-119: применяет ручную раскладку ко ВСЕМ вещам образа разом.
+
+    Набор целиком, а не по вещи: раскладка — одно состояние сцены, и применять её половинами
+    бессмысленно. Вещь, которой нет в `layouts`, свою раскладку теряет — отсюда «Сложить как было»
+    получается пустым словарём, без отдельного эндпоинта.
+
+    Вещь из `layouts`, которой нет в образе, молча пропускаем. Это не небрежность: пока человек
+    возит вещи по сцене, состав образа может измениться с другого устройства, и падать 404 на
+    сохранении раскладки — значит терять всю его работу из-за строки, которая и так уже не нужна.
+    """
+    look = await _owned_look(session, user_id, look_id, lock=True)
+    rows = await session.scalars(select(LookItem).where(LookItem.look_id == look.id))
+    for li in rows:
+        v = layouts.get(li.wardrobe_item_id)
+        li.layout_dx = v[0] if v else None
+        li.layout_dy = v[1] if v else None
+        li.layout_scale = v[2] if v else None
+        li.layout_deg = v[3] if v else None
+        li.layout_z = v[4] if v else None
+    return look
+
+
+async def set_mannequin(session: AsyncSession, *, user_id: int, look_id: int, on: bool) -> Look:
+    """D-119: показывать ли силуэт формы под вещами этого образа."""
+    look = await _owned_look(session, user_id, look_id)
+    look.mannequin = on
+    return look
+
+
+async def copy_look(
+    session: AsyncSession, *, user_id: int, look_id: int, max_looks: int
+) -> tuple[Look, str | None]:
+    """D-119: положить образ дня к себе. Возвращает новый образ и ключ кадра-ИСТОЧНИКА.
+
+    КОПИЯ, А НЕ КОНВЕРСИЯ, и это не вкусовщина. Обнулить `daily_on` у самой строки было дешевле
+    всего, но тогда `slate()` перестаёт видеть сегодняшний слейт (он ищет строго по
+    `daily_on == сегодня`), следующее открытие гардероба собирает ВТОРОЙ слейт и заказывает второй
+    платный рендер. То есть человек, нажавший «сохранить», штрафует нас деньгами за это. Плюс
+    строки образов дня — это ещё и история показов для ротации: конверсия стирала бы её как раз у
+    самых маленьких шкафов, где ротация нужнее всего.
+
+    Кадр примерки не переносится ключом, а КОПИРУЕТСЯ вызывающим под новый ключ: и удаление
+    образа, и чистка старых слейтов стирают файл по своему ключу, не зная о втором владельце.
+    Здесь мы только возвращаем, что копировать.
+
+    Раскладка (D-119) едет вместе с вещами: она часть того, как образ выглядит, и потерять её на
+    сохранении значило бы отдать человеку не то, что он видел.
+    """
+    src = await _owned_look(session, user_id, look_id)
+    if src.daily_on is None:
+        raise AppError("look_not_daily", "Этот образ уже твой.", 422)
+
+    # Идемпотентность (D-120). Второй тап по «Сохранить в образы» обязан вернуть ТУ ЖЕ копию, а не
+    # положить в лукбук второй такой же образ. Клиентская защита эту дыру не закрывает: она живёт в
+    # открытом экране и умирает при его переоткрытии, а входов в сохранение теперь два — просмотр
+    # кадра и полноэкранный экран образа дня.
+    existing = await session.scalar(
+        select(Look).where(Look.user_id == user_id, Look.src_look_id == src.id)
+    )
+    if existing is not None:
+        return existing, None  # кадр уже скопирован при первом сохранении
+
+    if await _looks_count(session, user_id) >= max_looks:
+        raise AppError("wardrobe_looks_full", f"У тебя уже {max_looks} образов.", 422)
+
+    copy = Look(
+        user_id=user_id,
+        title=src.title,
+        daily_on=None,
+        mannequin=src.mannequin,
+        src_look_id=src.id,
+    )
+    session.add(copy)
+    await session.flush()
+
+    rows = await session.scalars(select(LookItem).where(LookItem.look_id == src.id))
+    for li in rows:
+        session.add(
+            LookItem(
+                look_id=copy.id,
+                wardrobe_item_id=li.wardrobe_item_id,
+                slot=li.slot,
+                layout_dx=li.layout_dx,
+                layout_dy=li.layout_dy,
+                layout_scale=li.layout_scale,
+                layout_deg=li.layout_deg,
+                layout_z=li.layout_z,
+            )
+        )
+    await session.flush()
+    return copy, src.tryon_result_key
+
+
+async def saved_sources(
+    session: AsyncSession, *, user_id: int, src_look_ids: list[int]
+) -> set[int]:
+    """Какие из этих образов дня человек уже сохранил к себе (D-120).
+
+    Нужно кнопке: молчащая кнопка «Сохранить в образы» на уже сохранённом образе и есть причина,
+    по которой её жмут второй раз."""
+    if not src_look_ids:
+        return set()
+    rows = await session.scalars(
+        select(Look.src_look_id).where(Look.user_id == user_id, Look.src_look_id.in_(src_look_ids))
+    )
+    return {r for r in rows if r is not None}

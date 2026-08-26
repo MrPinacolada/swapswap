@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { ItemSentHost } from './src/components/moment/ItemSentHost';
+import { DailyLookHost } from './src/components/wardrobe/DailyLookHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
 import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
 import { AppDialog } from './src/components/ui/AppDialog';
@@ -95,6 +96,10 @@ export default function App() {
               {/* Благодарность за отданную вещь — сосед церемонии, а не её третий вид: та
                   заведена под два пика воронки и по мандату ux-гейта видами не обрастает. */}
               <ItemSentHost />
+
+              {/* D-120: «собрали образ на сегодня». Сосед церемонии, не её вид: бумага вместо
+                  заливки, картинка вместо Lottie, `arrive` вместо `moment`. */}
+              <DailyLookHost />
               {/* Возврат согласия Цели 4 по 403/422 с любого экрана: сосед навигатора, чтобы
                   форма отдачи под ним оставалась живой (иначе фото и текст пропадают). */}
               <TransBorderConsentHost />

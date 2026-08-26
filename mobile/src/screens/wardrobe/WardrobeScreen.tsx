@@ -18,26 +18,41 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   deleteWardrobeCategory,
+  getDailySlate,
   getDrawerColors,
   getDrawerOrder,
   getLooks,
+  hideDailyLook,
+  unhideDailyLook,
   getWardrobe,
+  getTryOnModel,
   getWardrobeCategories,
   setDrawerColors,
   setDrawerOrder,
   setWardrobeCustomCategory,
   setWardrobeGroup,
+  setTryOnModelPreset,
   setWardrobeItemsOrder,
+  saveDailyLook,
 } from '../../api/wardrobe';
 import { confirmDialog, notifyDialog } from '../../store/dialog';
+import { ApiClientError } from '../../api/client';
 import { useToast } from '../../store/toast';
 import { CreateCategoryDialog } from '../../components/wardrobe/CreateCategoryDialog';
 import type { DrawerColorHandle } from '../../components/wardrobe/DrawerColorSheet';
 import { DrawerColorSheet } from '../../components/wardrobe/DrawerColorSheet';
 import type { EditDrawer } from '../../components/wardrobe/DrawerEditGrid';
 import { DrawerEditGrid } from '../../components/wardrobe/DrawerEditGrid';
+import type { LookHint } from '../../components/wardrobe/TodayStrip';
+import { TodayStrip } from '../../components/wardrobe/TodayStrip';
 import { AnimatedNumber } from '../../components/points/AnimatedNumber';
 import type { AddWardrobeHandle, BatchStub } from '../../components/wardrobe/AddWardrobeSheet';
+import type { LookViewerHandle } from '../../components/wardrobe/LookViewer';
+import { LookViewer } from '../../components/wardrobe/LookViewer';
+import type { ModelPhotoHandle } from '../../components/wardrobe/ModelPhotoSheet';
+import { ModelPhotoSheet } from '../../components/wardrobe/ModelPhotoSheet';
+import type { ModelPickerHandle } from '../../components/wardrobe/ModelPickerScreen';
+import { ModelPickerScreen } from '../../components/wardrobe/ModelPickerScreen';
 import { AddWardrobeSheet } from '../../components/wardrobe/AddWardrobeSheet';
 import type { AnimatedGridCell } from '../../components/wardrobe/WardrobeAnimatedGrid';
 import { WardrobeAnimatedGrid } from '../../components/wardrobe/WardrobeAnimatedGrid';
@@ -62,10 +77,17 @@ import {
   bucketOf,
   collapseToBucket,
   type WardrobeBucket,
+  type WardrobePickerBucket,
 } from '../../lib/wardrobe';
 import type { RootStackParamList } from '../../navigation/types';
 import { color, easeOut, font, radius, shadow, space } from '../../theme';
-import type { Look, WardrobeCustomCategory, WardrobeItem } from '../../types/wardrobe';
+import type {
+  DailySlate,
+  Look,
+  TryOnModel,
+  WardrobeCustomCategory,
+  WardrobeItem,
+} from '../../types/wardrobe';
 
 const POLL_MS = 4000; // gentle refetch while any garment's background is still being removed
 const EASING_FN = Easing.bezierFn(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
@@ -133,10 +155,20 @@ export function WardrobeScreen() {
   // D-99: расцветки ящиков {ключ: id расцветки}. Пишутся по «Готово» в шторке, читаются вместе
   // с порядком (обе — пользовательская раскладка комода, одна строка настроек на бэке).
   const [drawerColors, setDrawerColorsState] = useState<Record<string, string>>({});
+  // §3.3: слейт дня. `null` — ещё не знаем; пустой слейт от «не загрузился» отличается именно
+  // так, и лента в первом случае показывает скелет, а не пустоту.
+  const [slate, setSlate] = useState<DailySlate | null>(null);
+  // §3.3: на ком рендерить образы. Отдельно от слейта: слейт зависит от выбора, а не наоборот —
+  // пока модель не выбрана, рендерить не на ком, и сервер её и не рендерит.
+  const [model, setModel] = useState<TryOnModel | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
   const looksKnown = looks != null;
   const lookCount = looks?.length ?? 0;
   const colorSheetRef = useRef<DrawerColorHandle>(null);
   const addRef = useRef<AddWardrobeHandle>(null);
+  const modelGuideRef = useRef<ModelPhotoHandle>(null);
+  const modelPickerRef = useRef<ModelPickerHandle>(null);
+  const viewerRef = useRef<LookViewerHandle>(null);
   const detailRef = useRef<WardrobeItemHandle>(null);
   const importRef = useRef<ImportFavoritesHandle>(null);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -174,6 +206,15 @@ export function WardrobeScreen() {
     // `looks` остаётся null, и строка не утверждает «пусто», пока не узнала.
     getLooks()
       .then((ls) => setLooks(ls.filter((l) => l.items.length > 0 || (l.title ?? '') !== '')))
+      .catch(() => undefined);
+    // Слейт считается на сервере раз в день, поэтому повторный вызов дёшев и возвращает те же
+    // образы — экран можно перезагружать без страха, что комплект «перекрутится» под рукой.
+    // Ошибка тихая: лента останется на скелете, а гардероб работает как обычно.
+    getDailySlate()
+      .then(setSlate)
+      .catch(() => undefined);
+    getTryOnModel()
+      .then(setModel)
       .catch(() => undefined);
     // Полки могли создаться в пикерах шторок — каждый load синхронизирует список.
     getWardrobeCategories()
@@ -329,6 +370,123 @@ export function WardrobeScreen() {
   const openImport = useCallback(() => importRef.current?.open(), []);
   const openLooks = useCallback(() => nav.navigate('Looks'), [nav]);
 
+  /** §3.3: выбор готовой фигуры. Слейт перечитываем СРАЗУ: сервер на первом же запросе после
+   * выбора создаёт образы и ставит отрисовку — без рефетча человек остался бы смотреть на пикер,
+   * хотя работа уже пошла. */
+  const onPickPreset = useCallback(
+    (presetId: string) => {
+      setModelBusy(true);
+      setTryOnModelPreset(presetId)
+        .then((m: TryOnModel) => {
+          setModel(m);
+          return getDailySlate();
+        })
+        .then(setSlate)
+        .catch(() => showToast('Не получилось выбрать. Попробуй ещё раз.'))
+        .finally(() => setModelBusy(false));
+    },
+    [showToast],
+  );
+
+  const openModelGuide = useCallback(() => modelGuideRef.current?.open(), []);
+  const openModelPicker = useCallback(() => modelPickerRef.current?.open(), []);
+
+  // §3.3: экран выбора модели показывается САМ, пока модель не выбрана — при КАЖДОМ входе в
+  // гардероб (owner 2026-08-26), а не один раз за запуск, как было сутки назад.
+  //
+  // Почему развернули. Прежняя редакция берегла человека от «стены на каждом открытии»: закрыл
+  // сознательно — значит не хочет, приглашение в ленте подождёт. На практике оказалось хуже:
+  // пропустив экран один раз, вернуться к нему было НЕЧЕМ — приглашение в ленте маленькое и
+  // теряется, а другого входа нет вовсе. То есть выбор модели, без которого не работает ни один
+  // рендер, можно было потерять навсегда одним случайным тапом по крестику.
+  //
+  // Владелец предлагал и жёсткий вариант — не пускать в гардероб без выбора. Взят мягкий: экран
+  // возвращается, но закрывается, и человек внутри гардероба всё-таки оказывается. Между «не даём
+  // пользоваться шкафом» и «настойчиво предлагаем» выбрано второе.
+  //
+  // Ref сбрасывается на УХОД с экрана, а не по таймеру: пока человек здесь, закрытый им экран
+  // обратно не выпрыгивает.
+  const modelPickerShown = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        modelPickerShown.current = false;
+      };
+    }, []),
+  );
+  useEffect(() => {
+    if (modelPickerShown.current) return;
+    if (model == null || model.chosen_url != null) return;
+    modelPickerShown.current = true;
+    modelPickerRef.current?.open();
+  }, [model]);
+
+  /** Перечитать слейт — рендер образа доехал. Тихо: не получилось, значит карточка просто
+   * останется в ожидании до следующего открытия, а не покажет ошибку из-за моргнувшей сети. */
+  /** Тап по карточке образа дня. Рендер есть — показываем его во весь экран: человек нажал
+   * ИМЕННО на картинку, и вести его туда, где её нет, значит отнять то, ради чего он нажал.
+   * Рендера ещё нет — смотреть не на что, ведём сразу в конструктор. */
+  const onOpenDailyLook = useCallback(
+    (lookId: number, url: string | null, hint?: LookHint) => {
+      if (url) viewerRef.current?.open(lookId, url, hint);
+      else nav.navigate('LookComposer', { lookId });
+    },
+    [nav],
+  );
+
+  /** D-119: положить образ дня в «Мои образы» прямо из просмотра (owner 2026-08-26: кнопка должна
+   *  быть здесь, а не за переходом в конструктор). Ошибку показываем тостом и НЕ закрываем
+   *  просмотр: закрыть после неудачи значило бы сделать вид, что всё получилось. */
+  const saveDailyFromViewer = useCallback(
+    async (lookId: number) => {
+      try {
+        await saveDailyLook(lookId);
+        haptics.commit();
+        showToast('Образ сохранён в «Мои образы»');
+      } catch (e) {
+        haptics.oops();
+        showToast(e instanceof ApiClientError ? e.message : 'Не получилось сохранить.');
+        throw e;
+      }
+    },
+    [showToast],
+  );
+
+  const refreshSlate = useCallback(() => {
+    getDailySlate()
+      .then(setSlate)
+      .catch(() => undefined);
+  }, []);
+
+  /** D-121: убрать сегодняшнее предложение из ленты (owner 2026-08-26: «главное, чтобы юзер мог
+   *  убрать из ленты образ, который сделал не он»).
+   *
+   *  Без подтверждающей модалки: отмена ждёт в тосте, а тост живёт в корне табов и переживает
+   *  уход с экрана — то есть Undo работает даже после того, как просмотр закрылся. Модальный
+   *  вопрос на каждое «не понравилось» отвадил бы от самого действия. */
+  const hideDailyFromViewer = useCallback(
+    (lookId: number) => {
+      void hideDailyLook(lookId)
+        .then(() => {
+          haptics.tick();
+          refreshSlate();
+          showToast('Образ скрыт из ленты', {
+            variant: 'action',
+            onPress: () => {
+              void unhideDailyLook(lookId)
+                .then(refreshSlate)
+                .catch(() => showToast('Не получилось вернуть образ.'));
+            },
+          });
+        })
+        .catch((e: unknown) => {
+          haptics.oops();
+          showToast(e instanceof ApiClientError ? e.message : 'Не получилось скрыть образ.');
+        });
+    },
+    [refreshSlate, showToast],
+  );
+
   // Counts drive the tag badges; the filtered `visible` list drives the grid. Партия входит в
   // total СРАЗУ: герой-цифра прыгает один раз в момент «Добавить все» (прямой ответ на тап) и
   // дальше не меняется ни на детекте, ни на переливке onBatchEnd — скачок счётчика на стыке
@@ -355,7 +513,9 @@ export function WardrobeScreen() {
     return { counts: c, customCounts: cc, total: rest.length + slots.length };
   }, [items, slots]);
 
-  // D-95: сетка комода — 4 базовых ящика, полки, «Другое» (только непустой) и «+».
+  // D-95: сетка комода — базовые ящики (список тот же, что в пикере категории: разъезд этих
+  // двух списков означал бы ящик, в который нельзя положить, или категорию без ящика),
+  // полки, «Другое» (только непустой) и «+».
   const drawers = useMemo<DrawerEntry[]>(() => {
     const base = WARDROBE_PICKER_BUCKETS.map((b) => ({
       drawerKey: b as DrawerKey,
@@ -826,57 +986,36 @@ export function WardrobeScreen() {
                         говорила «связаны», рамка — «нет». */}
                     <Text style={styles.heroCaption}>{pluralThings(total)}</Text>
                   </View>
-                  {/* ЗНАКА ЗДЕСЬ НЕТ СОЗНАТЕЛЬНО (owner 2026-08-17, после двух отказов: веер из
-                      пользовательских фото — «кринжа», Lottie-клипарт — «фигня»). Прогон
-                      impeccable + UX-гейта показал, что дело не в качестве ассета:
-                        — иконки «образа» не существует ни в одном доступном наборе, а близкие
-                          глифы заняты: `hanger` — таб гардероба, `albums` — лента, `sparkles` —
-                          метка «Примерен». Любой «стопочный» глиф воспроизводит коллизию, из-за
-                          которой уже снимали `file-tray-stacked` (сливалась с albums);
-                        — рисовать свой глиф руками запрещено (B-33);
-                        — иллюстрация в этом слоте нечитаема арифметически: у снятой Lottie 15 из
-                          23 групп рендерились мельче 2.6px, а её анимация вообще заканчивалась
-                          кадром, тождественным первому (повороты возвращались в 0 при loop=false);
-                        — и главное: одинокая ведущая иконка не окупается. В профиле такие строки
-                          живут группой по 4–6, и колонка иконок нужна, чтобы глаз скакал между
-                          соседями. Здесь строка ОДНА — сканировать не с чем, остаётся чистый
-                          декор. «Образы» — шесть однозначных букв, а плашка с шевроном уже
-                          говорит «нажимается и ведёт».
-                      Не возвращать знак, не подобрав сначала ответ на всё перечисленное. */}
-                  <Pressable
-                    onPress={() => {
-                      haptics.tick(); // единственный тап, уводящий с экрана, и он молчал
-                      openLooks();
-                    }}
-                    style={({ pressed }) => [
-                      styles.looksRow,
-                      pressed ? styles.looksRowPressed : null,
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      lookCount ? `Образы, ${lookCount}` : 'Собери первый образ'
-                    }
-                  >
-                    <View style={styles.looksInfo}>
-                      <Text style={styles.looksTitle}>
-                        {lookCount || !looksKnown ? 'Образы' : 'Собери первый образ'}
-                        {/* Счётчик — идиомой подписи плитки («Обувь · 3»), которая на этом экране
-                            уже используется дважды, а не отдельным числом у правого края. */}
-                        {lookCount ? (
-                          <Text style={styles.looksCount}> · {lookCount}</Text>
-                        ) : null}
-                      </Text>
-                      {/* Подзаголовок только в пустом состоянии: он учит, что делать, и называет
-                          примерку — самую сильную причину туда идти. Раньше «пусто» показывалось
-                          гашением рамки до контраста 1.20:1, то есть невидимо. */}
-                      {lookCount || !looksKnown ? null : (
-                        <Text style={styles.looksSub} numberOfLines={1}>
-                          Верх, низ, обувь — и примерь целиком
-                        </Text>
-                      )}
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color={color.muted} />
-                  </Pressable>
+                  {/* §3.3: строку «Образы» ЗАМЕНИЛА лента «Сегодня» (2026-08-25). Не ради
+                      высоты машхеда — хотя и она была на пределе, — а потому что строка и лента
+                      про одно и то же: два входа в образы в сантиметре друг от друга дают ровно
+                      ту путаницу, которую ресёрч назвал главным риском двух поверхностей (сбивают
+                      не поверхности, а два похожих глагола рядом). Работа строки — счётчик и
+                      проход в лукбук — переехала в ссылку заголовка ленты справа, а ручная сборка
+                      стала на тап ближе: раньше до неё было два (строка → лукбук → пилюля).
+
+                      ЗНАКА В ЭТОМ СЛОТЕ НЕТ СОЗНАТЕЛЬНО (owner 2026-08-17, после двух отказов:
+                      веер из пользовательских фото — «кринжа», Lottie-клипарт — «фигня»). Прогон
+                      impeccable + UX-гейта показал, что дело не в качестве ассета: иконки
+                      «образа» не существует ни в одном доступном наборе, а близкие глифы заняты
+                      (`hanger` — таб гардероба, `albums` — лента, `sparkles` — метка «Примерен»);
+                      рисовать свой глиф запрещено (B-33). Теперь слот тем более занят: карточки
+                      образов — сами по себе изображение, и знак рядом с ними лишний.
+                      Не возвращать, не подобрав сначала ответ на всё перечисленное. */}
+                  <TodayStrip
+                    slate={slate}
+                    looks={looks}
+                    onOpenOwnLook={(lookId: number) => nav.navigate('LookComposer', { lookId })}
+                    lookCount={lookCount}
+                    looksKnown={looksKnown}
+                    onOpenLooks={openLooks}
+                    onOpenLook={onOpenDailyLook}
+                    onCompose={() => nav.navigate('LookComposer', {})}
+                    onAdd={(bucket: WardrobePickerBucket) => addRef.current?.open(bucket)}
+                    onRendered={refreshSlate}
+                    model={model}
+                    onPickModel={openModelPicker}
+                  />
                 {/* D-95: фильтр-бара нет; в виде категории тут строка «‹ Имя · N» (бар
                     редактора живёт ВНУТРИ edit-сцены — иначе его схлоп дёргал layout). */}
                 {!editMode && !batchActive && view !== 'drawers' ? (
@@ -1015,6 +1154,35 @@ export function WardrobeScreen() {
         onImportPress={openImport}
         onCategoryCreated={onCategoryCreated}
       />
+      <LookViewer
+        ref={viewerRef}
+        onSaveDaily={saveDailyFromViewer}
+        onHideDaily={hideDailyFromViewer}
+        onOpenComposer={(lookId) => nav.navigate('LookComposer', { lookId })}
+      />
+      <ModelPickerScreen
+        ref={modelPickerRef}
+        presets={model?.presets ?? []}
+        chosenPresetId={model?.chosen_preset_id ?? null}
+        ownPhotoUri={model?.chosen_preset_id == null ? (model?.chosen_url ?? null) : null}
+        onPickPreset={onPickPreset}
+        onUseOwnPhoto={openModelGuide}
+        busy={modelBusy}
+      />
+      <ModelPhotoSheet
+        ref={modelGuideRef}
+        exampleGoodUri={model?.photo_guide?.good_url}
+        exampleBadUri={model?.photo_guide?.bad_url}
+        onSaved={(m) => {
+          setModel(m);
+          // Слейт перечитываем сразу: сервер на первом же запросе после выбора создаёт образы и
+          // ставит отрисовку. Без рефетча человек смотрел бы на пикер, хотя работа уже пошла.
+          getDailySlate()
+            .then(setSlate)
+            .catch(() => undefined);
+        }}
+        onBack={openModelPicker}
+      />
       <WardrobeItemSheet
         ref={detailRef}
         onChanged={onChanged}
@@ -1052,29 +1220,6 @@ const styles = StyleSheet.create({
     color: color.ink,
   },
   heroCaption: { fontFamily: font.semibold, fontSize: 15, color: color.muted },
-  // Геометрия — `ProfileScreen.setRow` (12/16, minHeight 52), а не своя: строка-ссылка в
-  // приложении уже имеет форму, и вторая её версия однажды разъедется с первой.
-  looksRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    minHeight: 52,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    backgroundColor: color.surface,
-    borderRadius: radius.lg,
-    // Граница, а не `shadow.card`: плитки комода стоят на голой бумаге, и парящая пилюля была
-    // единственным левитирующим объектом зоны — ровно та механика, которую D-100 назвал первой
-    // из девяти «детских» и от которой сами плитки уже вычистили. Граница + заливка держат
-    // «нажимается» без левитации, как `ProfileScreen.group`.
-    borderWidth: 1,
-    borderColor: color.line,
-  },
-  looksRowPressed: { backgroundColor: color.surfaceSunk },
-  looksInfo: { flex: 1 },
-  looksTitle: { fontFamily: font.bold, fontSize: 16, color: color.ink },
-  looksCount: { fontFamily: font.semibold, color: color.muted },
-  looksSub: { fontFamily: font.medium, fontSize: 13, color: color.muted, marginTop: 2 },
   // ---- grid (D-95: раскладку ячеек считает WardrobeAnimatedGrid, тут только рамка скролла) ----
   grid: { paddingHorizontal: space.gutter, gap: 14 },
   // D-95 edit mode: строка «Перетащи… · Готово» на месте бывшего фильтр-бара.

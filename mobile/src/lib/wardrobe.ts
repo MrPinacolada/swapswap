@@ -10,23 +10,44 @@ import type { LookSlot } from '../types/wardrobe';
 
 export const WARDROBE_ENABLED = process.env.EXPO_PUBLIC_WARDROBE_ENABLED === '1';
 
-/** The coarse buckets a user tags an OWN garment with + browses by (wardrobe.md §7.5). Order = chip
- * order. The clothing buckets reuse real moderator group keys (TOPS/BOTTOMS/DRESSES/FOOTWEAR) so the
- * fit-gate / fashn category already understand them; OTHER is a deliberate sentinel (grab-bag, never
- * one of the 10 groups). «Платья» is split out of OTHER (owner) — for a female-skew audience dresses
- * are an emotionally-salient category and OTHER would otherwise become the largest bucket. */
-export const WARDROBE_BUCKETS = ['TOPS', 'BOTTOMS', 'DRESSES', 'FOOTWEAR', 'OTHER'] as const;
+/** The coarse buckets a user tags an OWN garment with + browses by (wardrobe.md §7.5). Order = row
+ * order in the picker. The clothing buckets reuse real moderator group keys so the fit-gate / fashn
+ * category already understand them; OTHER is a deliberate sentinel (grab-bag, never one of the 10
+ * groups). «Платья» is split out of OTHER (owner) — for a female-skew audience dresses are an
+ * emotionally-salient category and OTHER would otherwise become the largest bucket.
+ *
+ * OUTERWEAR добавлена 2026-08-25 (owner). До этого её тут не было, и верхняя одежда схлопывалась в
+ * «Верх» — а вместе с ней схлопывался и `group_key` в БД. Погодная сортировка (D-116) ключуется на
+ * `group_key`: кривая OUTERWEAR даёт при +35 пять баллов, кривая TOPS — 66. То есть пуховик,
+ * отмеченный руками, оставался уместным в жару, и §5 п.1 («кардиган при +30») воспроизводился не
+ * ошибкой фильтра, а дырой в таксономии ВВОДА. Никакой точностью таблицы порогов это не лечится. */
+export const WARDROBE_BUCKETS = [
+  'TOPS',
+  'OUTERWEAR',
+  'BOTTOMS',
+  'DRESSES',
+  'FOOTWEAR',
+  'OTHER',
+] as const;
 export type WardrobeBucket = (typeof WARDROBE_BUCKETS)[number];
 
 /** D-94: бакеты, которые предлагает ПИКЕР категории (owner 2026-08-15: «всего 4, без Другое») —
  * OTHER остаётся внутренним sentinel'ом: в него падает промах детекта, но выбрать его руками
  * нельзя; вместо него юзер заводит свою «полку». Фильтр-бирка «Другое» показывается только при
  * count > 0. */
-export const WARDROBE_PICKER_BUCKETS = ['TOPS', 'BOTTOMS', 'DRESSES', 'FOOTWEAR'] as const;
+export const WARDROBE_PICKER_BUCKETS = [
+  'TOPS',
+  // Сразу за «Верхом» намеренно: именно туда люди тянулись за пальто, пока своей строки не было.
+  'OUTERWEAR',
+  'BOTTOMS',
+  'DRESSES',
+  'FOOTWEAR',
+] as const;
 export type WardrobePickerBucket = (typeof WARDROBE_PICKER_BUCKETS)[number];
 
 export const BUCKET_LABEL: Record<WardrobeBucket, string> = {
   TOPS: 'Верх',
+  OUTERWEAR: 'Верхняя одежда',
   BOTTOMS: 'Низ',
   DRESSES: 'Платья',
   FOOTWEAR: 'Обувь',
@@ -35,16 +56,23 @@ export const BUCKET_LABEL: Record<WardrobeBucket, string> = {
 
 /**
  * Collapse a D-67 auto-detected group (one of the 10 moderator groups) to a browse/tag bucket, both
- * to PRE-HIGHLIGHT the add-chip AND to bin a garment into a wardrobe filter-chip. The stored
- * group_key keeps the fine 10-value when auto-detect is confident (so a coat/swimwear keeps its real
- * identity for look slots + try-on) — a manual chip tap overrides it down to the coarse bucket.
+ * to PRE-SELECT the picker row AND to bin a garment into a wardrobe filter-tag. The stored group_key
+ * keeps the fine 10-value when auto-detect is confident (so swimwear keeps its real identity for
+ * look slots + try-on) — picking a row by hand overrides it down to the coarse bucket.
  * Unknown/absent → null (callers default to OTHER via `bucketOf`).
+ *
+ * ⚠️ Этот override и есть то место, где данные портятся АКТИВНО: зрение распознало пуховик как
+ * OUTERWEAR, человек открыл список уточнить — и правильный ответ затирается выбранной строкой.
+ * Пока строки «Верхняя одежда» не существовало, затиралось в TOPS всегда. Поэтому список обязан
+ * покрывать все группы, которые двигают погодную оценку; новая группа без своей строки здесь =
+ * тихая порча group_key (см. комментарий у WARDROBE_BUCKETS).
  */
 export function collapseToBucket(group: string | null | undefined): WardrobeBucket | null {
   switch (group) {
     case 'TOPS':
-    case 'OUTERWEAR': // no «верхняя одежда» chip → users reach for Верх (mirrors fashn tops mapping)
       return 'TOPS';
+    case 'OUTERWEAR':
+      return 'OUTERWEAR';
     case 'BOTTOMS':
       return 'BOTTOMS';
     case 'DRESSES':

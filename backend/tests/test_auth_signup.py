@@ -83,9 +83,7 @@ async def test_consent_required_clears_after_submit(
 async def test_submit_consent_appends_and_updates_snapshot(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
-    uid, _, _ = await get_or_create_user(
-        sm, "+79990000004", signup_bonus=9, consent_version="1.0"
-    )
+    uid, _, _ = await get_or_create_user(sm, "+79990000004", signup_bonus=9, consent_version="1.0")
     await submit_consent(sm, user_id=uid, capture=_capture(trans_border=False, geo=False))
     async with sm() as s:
         user = await s.get(User, uid)
@@ -189,3 +187,43 @@ async def test_demo_login_fixed_code_no_send(
     r2 = await api.post("/auth/request-code", json={"phone": "+79990002222"})
     assert r2.status_code == 200
     assert sent == ["+79990002222"]
+
+
+async def test_deleting_an_account_takes_the_model_photo_but_spares_the_shared_figure(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """§3.3: своё фото модели — снимок в полный рост, человек узнаваем целиком, и при удалении
+    аккаунта оно обязано уйти вместе с остальным.
+
+    Подобрать его было бы НЕКОМУ: уборка сирот считает сиротой то, на что не ссылается ни один
+    пользователь, а удаление аккаунта у нас мягкое — строка остаётся и продолжает ссылаться. Тот
+    же класс промаха, что уже ловили с фото гардероба (ревью 2026-08-19): интерьер квартиры
+    удалившегося человека жил в хранилище бессрочно.
+
+    Обратная половина не менее важна: готовую фигуру трогать НЕЛЬЗЯ — она общая, и удалив её, мы
+    сломали бы выбор у всех остальных.
+    """
+    from app.services import account_service
+
+    mine, _, _ = await get_or_create_user(sm, "+79992220041", signup_bonus=9, consent_version="1.0")
+    async with sm() as s, s.begin():
+        u = await s.get(User, mine)
+        assert u is not None
+        u.tryon_model_key = "tryon-model/mine.jpg"
+    await mem_storage.put("tryon-model/mine.jpg", b"me", "image/jpeg")
+    await mem_storage.put("models/m.jpg", b"figure", "image/jpeg")
+
+    await account_service.delete_account(sm, user_id=mine, storage=mem_storage)
+    assert "tryon-model/mine.jpg" not in mem_storage.store
+    async with sm() as s:
+        assert (await s.get(User, mine)).tryon_model_key is None
+
+    shared, _, _ = await get_or_create_user(
+        sm, "+79992220042", signup_bonus=9, consent_version="1.0"
+    )
+    async with sm() as s, s.begin():
+        u = await s.get(User, shared)
+        assert u is not None
+        u.tryon_model_key = "models/m.jpg"
+    await account_service.delete_account(sm, user_id=shared, storage=mem_storage)
+    assert "models/m.jpg" in mem_storage.store, "общая фигура удалена — сломана у всех"

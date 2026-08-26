@@ -24,12 +24,19 @@ import {
 import { confirmDialog, notifyDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import type { WardrobeCustomCategory, WardrobeItem } from '../../types/wardrobe';
+import type {
+  WardrobeCustomCategory,
+  WardrobeItem,
+  WardrobeWarmth,
+} from '../../types/wardrobe';
 import { Button } from '../ui/Button';
 import { WardrobeCategoryPicker } from './WardrobeCategoryPicker';
 
 export interface AddWardrobeHandle {
-  open: () => void;
+  /** §3.3: `initialBucket` предвыбирает категорию в пикере. Нужен приглашению «не хватает вещей
+   * в категории „Низ"»: назвать группу и открыть общую шторку без прицела — это микро-версия
+   * того же обмана, что обещание, которое система не выполняет (гейт UX 2026-08-25). */
+  open: (initialBucket?: WardrobePickerBucket) => void;
 }
 
 /** Заглушка партии: локальное фото уже на руках — сетка показывает его сразу, не дожидаясь
@@ -107,7 +114,13 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   const [detected, setDetected] = useState<string | null>(null); // fine D-67 group (10-value)
   // D-94: полка, которую предложил детект (Haiku сматчил по смыслу).
   const [detectedCustom, setDetectedCustom] = useState<number | null>(null);
+  // D-118: утепление из того же ответа детекта. Экранного элемента у него пока нет намеренно —
+  // ось едет с распознавания, а ручная правка это отдельный кусок UI (wardrobe-core.md §3.2).
+  const [detectedWarmth, setDetectedWarmth] = useState<WardrobeWarmth | null>(null);
   // Ручной выбор в пикере: бакет ИЛИ полка. null = верим детекту.
+  // §3.3: подсказка от приглашения «не хватает Низа». Слабее и детекта, и ручного выбора —
+  // работает только когда сказать нечего ни тому, ни другому.
+  const [suggested, setSuggested] = useState<WardrobePickerBucket | null>(null);
   const [override, setOverride] = useState<
     { bucket: WardrobePickerBucket } | { customId: number } | null
   >(null);
@@ -139,7 +152,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         : null
       : detectedCustom != null
         ? null
-        : collapseToBucket(detected);
+        : (collapseToBucket(detected) ?? suggested);
   const selLabel =
     selCustomId != null
       ? (customs.find((c) => c.id === selCustomId)?.name ?? null)
@@ -153,7 +166,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     setTitle('');
     setDetected(null);
     setDetectedCustom(null);
+    setDetectedWarmth(null);
     setOverride(null);
+    setSuggested(null);
     setDetecting(false);
     setBusy(false);
     setPickerOpen(false);
@@ -165,11 +180,21 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   useImperativeHandle(
     ref,
     () => ({
-      open: () => {
+      open: (initialBucket?: WardrobePickerBucket) => {
         // D-115: знаменатель воронки заведения. Без него «сняли камерой N раз» не с чем
         // сравнить: непонятно, это N из N открывших шторку или N из тысячи.
         track('client:tap', { target: 'wardrobe_add_open' });
         reset();
+        // ПОСЛЕ reset(), иначе он же и сотрёт предвыбор.
+        //
+        // ⚠️ НЕ через `setOverride`, хотя туда напрашивается. `override` — это ЯВНЫЙ выбор
+        // человека, и он перебивает ответ зрения (см. `selBucket` и сборку `groupKey` в
+        // `submit`). Предвыбор от приглашения таким правом не обладает: человек его не делал.
+        // Положить его в `override` значило бы записать в базу «Низ» для вещи, которую зрение
+        // уверенно распознало как пальто, — ровно та порча `group_key`, из-за которой 2026-08-25
+        // заводили строку «Верхняя одежда». Приглашение говорит, чего не хватает В ШКАФУ; фото
+        // говорит, что человек реально принёс. Второе сильнее.
+        if (initialBucket != null) setSuggested(initialBucket);
         sheet.current?.present();
         getWardrobeCategories()
           .then(setCustoms)
@@ -200,6 +225,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         if (detectSeq.current !== seq) return;
         if (res.group_key) setDetected(res.group_key);
         if (res.custom_category_id != null) setDetectedCustom(res.custom_category_id);
+        if (res.warmth) setDetectedWarmth(res.warmth);
         const suggested = res.title;
         if (suggested) {
           setTitle((prev) => (!titleTouched.current && prev.trim() === '' ? suggested : prev));
@@ -238,6 +264,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       setPhoto(single);
       setDetected(null);
       setDetectedCustom(null);
+    setDetectedWarmth(null);
       setOverride(null);
       if (!titleTouched.current) setTitle('');
       runDetect(single); // D-67 on the picked photo
@@ -296,6 +323,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     setPhoto(shot);
     setDetected(null);
     setDetectedCustom(null);
+    setDetectedWarmth(null);
     setOverride(null);
     if (!titleTouched.current) setTitle('');
     runDetect(shot);
@@ -357,6 +385,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           title: hint?.title ?? null,
           // D-94: Haiku мог положить вещь сразу на полку юзера.
           customCategoryId: hint?.custom_category_id ?? null,
+          // D-118: утепление приезжает тем же ответом; не разобрали — вещь считается по группе.
+          warmth: hint?.warmth ?? null,
           source: 'batch',
         });
         onBatchProgress(stub.key, created);
@@ -403,6 +433,10 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           groupKey,
           title: title.trim() || null,
           customCategoryId: selCustomId,
+          // D-118: утепление из детекта. Пользователь мог переопределить ГРУППУ руками, а
+          // утепление при этом осталось от распознавания — это не рассинхрон: оси независимы,
+          // «свитер» остаётся тёплым, даже если человек переложил его из «Верх» в свою полку.
+          warmth: detectedWarmth,
           source: photoSource,
         });
         onAdded(created);
@@ -428,6 +462,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       busy,
       override,
       detected,
+      detectedWarmth,
       title,
       onAdded,
       reset,
@@ -444,6 +479,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     (b: WardrobePickerBucket) => {
       setPickerOpen(false);
       setDetectedCustom(null);
+    setDetectedWarmth(null);
       setOverride(detected != null && collapseToBucket(detected) === b ? null : { bucket: b });
     },
     [detected],

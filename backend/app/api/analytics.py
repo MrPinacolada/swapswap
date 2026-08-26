@@ -162,4 +162,3 @@ async def acquisition(
         platform=body.platform,
     )
     return Response(status_code=204)
-

@@ -21,8 +21,10 @@ from app.models.enums import (
     BgStatus,
     DealStatus,
     ItemStatus,
+    LookSlot,
     WardrobeDisplayMode,
     WardrobeSourceType,
+    WardrobeWarmth,
 )
 from app.models.item import Item
 from app.models.wardrobe_custom_category import WardrobeCustomCategory
@@ -45,6 +47,16 @@ _CUSTOM_NAME_JUNK = re.compile(r"[^\w \-]", re.UNICODE)
 
 # Разрешённые значения group_key на записи (гейт BA: раньше поле принимало любую строку ≤32).
 # 10 модераторских групп + sentinel OTHER (D-93 batch-фолбэк пишет его в БД).
+#
+# ⚠️ ДОБАВЛЯЕШЬ СЮДА ГРУППУ — ДОБАВЬ ЕЙ КРИВУЮ В `services/weather_score.py::_CURVES`.
+# Погодная сортировка гардероба (§3.3-owner) ключуется ровно на этих строках. Незнакомая группа
+# НЕ роняет запрос и НЕ пишет в лог — она молча получает нейтральные 50 и навсегда встаёт ровно
+# посередине выдачи: ни в жару, ни в мороз её не видно ни сверху, ни снизу. Тест
+# `test_weather_score.py::test_every_allowed_group_key_has_a_curve` держит оба списка вместе,
+# так что рассинхрон упадёт на CI, а не всплывёт через месяц как «странная сортировка».
+#
+# Это про ГРУППЫ, а не про категории: новая тонкая категория (Джинсы, Юбки) весов не трогает,
+# пока ложится в существующую группу — вес берётся с группы. Правки требует только новая группа.
 _ALLOWED_GROUP_KEYS = frozenset(
     {
         "TOPS",
@@ -60,6 +72,39 @@ _ALLOWED_GROUP_KEYS = frozenset(
         "OTHER",
     }
 )
+
+
+# Группа вещи → слот образа. ЗЕРКАЛО `mobile/src/lib/wardrobe.ts::derivedSlot` — клиент считает
+# слот сам и шлёт его в теле запроса, поэтому расхождение здесь означало бы, что сервер отвергает
+# то, что клиент считает нормальным (или наоборот молча пропускает мусор).
+#
+# До 2026-08-25 этой карты на бэке не было ВООБЩЕ: `look_service.set_item` брал слот из тела
+# запроса и ни разу не читал `group_key`. То есть прямым PUT кроссовок клался в слот `DRESS`.
+#
+# Ненадеваемое (сумки, аксессуары, бельё, купальники, детское, нераспознанное) — `ACCESSORY`: в
+# цепочку примерки не идёт, но в коллаже участвует. Это НЕ то же самое, что «годится для
+# автоподбора»: там список у́же, см. `AUTO_SUGGEST_GROUPS`.
+GROUP_TO_SLOT: dict[str, LookSlot] = {
+    "TOPS": LookSlot.TOP,
+    "OUTERWEAR": LookSlot.OUTERWEAR,
+    "BOTTOMS": LookSlot.BOTTOM,
+    "DRESSES": LookSlot.DRESS,
+    "FOOTWEAR": LookSlot.FOOTWEAR,
+}
+
+# Группы, которые АВТОПОДБОР имеет право предлагать. Ýже, чем `GROUP_TO_SLOT`, и намеренно:
+# детское (owner-запрет D-57), бельё, купальники и «не распознано» человек кладёт в образ сам,
+# если хочет, но система предлагать их не должна — цена ошибки здесь не «неудачный образ», а
+# «приложение предложило мне надеть чужие детские штаны».
+AUTO_SUGGEST_GROUPS: frozenset[str] = frozenset(
+    {"TOPS", "OUTERWEAR", "BOTTOMS", "DRESSES", "FOOTWEAR", "ACCESSORIES", "BAGS"}
+)
+
+
+def slot_for_group(group_key: str | None) -> LookSlot:
+    """Слот, в который вещь имеет право лечь. Незнакомая и отсутствующая группа — `ACCESSORY`:
+    вещь без группы не должна выпадать из образа совсем (гейт BA 2026-08-15)."""
+    return GROUP_TO_SLOT.get(group_key or "", LookSlot.ACCESSORY)
 
 
 def normalize_custom_name(raw: str) -> str:
@@ -87,9 +132,7 @@ async def create_custom_category(
 ) -> WardrobeCustomCategory:
     clean = normalize_custom_name(name)
     if not clean:
-        raise AppError(
-            "bad_category_name", "Название — буквы и цифры, до 24 символов.", 422
-        )
+        raise AppError("bad_category_name", "Название — буквы и цифры, до 24 символов.", 422)
     # Сериализация конкурентных созданий одного юзера (ревью 2026-08-15, паттерн points_service):
     # без лока двойной тап/ретрай пробивал cap гонкой count-check-then-insert, а дубль имени
     # ловил IntegrityError-500 вместо идемпотентного ответа. READ COMMITTED: SELECT'ы ПОСЛЕ
@@ -210,9 +253,7 @@ async def set_drawer_colors(
     return clean
 
 
-async def set_drawer_order(
-    session: AsyncSession, *, user_id: int, order: list[str]
-) -> list[str]:
+async def set_drawer_order(session: AsyncSession, *, user_id: int, order: list[str]) -> list[str]:
     """Сохранение порядка ящиков: whitelist-формат + дедуп по ВСЕМУ списку, кап 32 — ПОСЛЕ
     (гейт BA: кап до фильтра молча терял валидный хвост за мусором). Кап не привязан к
     wardrobe_max_custom_categories (8) намеренно: реальный максимум ключей ~13 (4 бакета + 8
@@ -313,6 +354,7 @@ async def add_own_item(
     max_own_items: int,
     max_dim: int,
     custom_category_id: int | None = None,
+    warmth: WardrobeWarmth | None = None,
     source: str | None = None,
 ) -> WardrobeItem:
     # Ревью 2026-08-15: без чека мусорный group_key персистился (а >32 символов ронял 500 УЖЕ
@@ -333,6 +375,9 @@ async def add_own_item(
         group_key=group_key,
         title=title.strip() if title else None,
         custom_category_id=custom_category_id,
+        # D-118: утепление приезжает из того же вызова распознавания, что группа и название.
+        # Валидировать нечего — тип enum'ный, FastAPI отбивает мусор на границе.
+        warmth=warmth,
         bg_status=BgStatus.PENDING,
     )
     session.add(wi)

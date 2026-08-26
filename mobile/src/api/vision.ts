@@ -1,12 +1,18 @@
 import { apiForm } from './client';
 import type { PhotoFile } from './items';
+import type { WardrobeWarmth } from '../types/wardrobe';
 
-/** D-67 photo auto-detect result. A bare suggestion — each field independently nullable. */
+/** D-67 photo auto-detect result → {group_key, title, warmth}. A bare suggestion — each field
+ * independently nullable. */
 export interface VisionDetection {
   group_key: string | null;
   title: string | null;
   // D-94: полка юзера, если Haiku счёл, что вещь по смыслу на неё ложится.
   custom_category_id: number | null;
+  /** D-118: утепление вещи — вход погодного подбора. Приезжает ТЕМ ЖЕ вызовом, что группа и
+   * название: отдельного запроса (и отдельных денег, и отдельной трансграничной передачи) под
+   * него не появилось. null — не разобрали, вещь считается по кривой своей группы. */
+  warmth: WardrobeWarmth | null;
 }
 
 /**

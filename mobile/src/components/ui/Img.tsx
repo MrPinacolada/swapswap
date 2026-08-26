@@ -17,6 +17,10 @@ interface Props {
   recyclingKey?: string;
   /** D-64 perf: "high" для фото верхней карточки деки — качается раньше соседей по очереди. */
   priority?: 'low' | 'normal' | 'high';
+  /** Что на картинке — словами. Нужно там, где изображение НЕСЁТ смысл, а не украшает: без него
+   *  скринридер молчит, и человек теряет ровно то, ради чего картинка стоит (примеры «так / не
+   *  так» в инструкции к фото модели). Пусто — картинка декоративная и прячется от озвучки. */
+  accessibilityLabel?: string;
   /** Кадр реально отрисован. Нужен там, где до появления картинки нельзя снимать лоадер:
    *  ссылка приходит раньше пикселей, и без этого сигнала экран показывает ПРЕДЫДУЩЕЕ фото. */
   onLoad?: () => void;
@@ -37,6 +41,7 @@ export function Img({
   recyclingKey,
   priority,
   onLoad,
+  accessibilityLabel,
 }: Props) {
   // Presigned-ссылки (аватары/чат/примерка) меняют query-подпись при каждой выдаче — без
   // стабильного cacheKey диск-кэш считает их «новыми» и перекачивает. Ключ = URL без query:
@@ -54,6 +59,11 @@ export function Img({
       priority={priority}
       placeholder={blurhash ? { blurhash } : null}
       onLoad={onLoad ? () => onLoad() : undefined}
+      // Без подписи картинка объявляется декоративной и прячется от озвучки: иначе скринридер
+      // читает «изображение» на каждом кадре ленты и делает её непроходимой.
+      accessible={accessibilityLabel != null}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole={accessibilityLabel != null ? 'image' : undefined}
     />
   );
 }

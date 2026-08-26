@@ -382,8 +382,13 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
     acquisition = sorted(
         (
             AcquisitionRow(
-                source=k[0], medium=k[1], campaign=k[2], content=k[3],
-                clicks_14d=v["clicks_14d"], users_total=v["users_total"], users_14d=v["users_14d"],
+                source=k[0],
+                medium=k[1],
+                campaign=k[2],
+                content=k[3],
+                clicks_14d=v["clicks_14d"],
+                users_total=v["users_total"],
+                users_14d=v["users_14d"],
             )
             for k, v in merged.items()
         ),

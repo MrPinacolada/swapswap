@@ -113,10 +113,20 @@ async def test_photo_purge_window_and_idempotent(
     await mem_storage.put("items/recent.jpg", b"y", "image/jpeg")
     now = datetime.now(UTC)
     async with sm() as s, s.begin():
-        old = Item(owner_id=uid, category_id=cid, photos=["items/old.jpg"], title="old",
-                   status=ItemStatus.HANDED_OVER)
-        recent = Item(owner_id=uid, category_id=cid, photos=["items/recent.jpg"], title="new",
-                      status=ItemStatus.REJECTED)
+        old = Item(
+            owner_id=uid,
+            category_id=cid,
+            photos=["items/old.jpg"],
+            title="old",
+            status=ItemStatus.HANDED_OVER,
+        )
+        recent = Item(
+            owner_id=uid,
+            category_id=cid,
+            photos=["items/recent.jpg"],
+            title="new",
+            status=ItemStatus.REJECTED,
+        )
         s.add_all([old, recent])
         await s.flush()
         old.terminal_at = now - timedelta(days=8)  # past the 7d window
@@ -142,8 +152,13 @@ async def test_chat_purge_window_and_idempotent(sm: async_sessionmaker[AsyncSess
         item = Item(owner_id=g, category_id=cid, photos=["a.jpg"], title="x")
         s.add(item)
         await s.flush()
-        old = Deal(item_id=item.id, giver_id=g, receiver_id=r, status=DealStatus.COMPLETED,
-                   receiver_confirmed_at=now - timedelta(days=91))
+        old = Deal(
+            item_id=item.id,
+            giver_id=g,
+            receiver_id=r,
+            status=DealStatus.COMPLETED,
+            receiver_confirmed_at=now - timedelta(days=91),
+        )
         s.add(old)
         await s.flush()
         s.add(ChatMessage(deal_id=old.id, sender_id=g, text="привет"))
@@ -167,12 +182,17 @@ def _settings() -> Settings:
 
 
 async def test_phone_pseudonymize_window_and_profile_null(
-    sm: async_sessionmaker[AsyncSession]
+    sm: async_sessionmaker[AsyncSession],
 ) -> None:
     now = datetime.now(UTC)
     async with sm() as s, s.begin():
-        u = User(phone="+79993330040", name="Аня", avatar_url="http://a", city="moscow",
-                 deleted_at=now - timedelta(days=31))
+        u = User(
+            phone="+79993330040",
+            name="Аня",
+            avatar_url="http://a",
+            city="moscow",
+            deleted_at=now - timedelta(days=31),
+        )
         s.add(u)
         await s.flush()
         s.add(DeviceToken(user_id=u.id, token="tok", platform="fcm"))
@@ -231,8 +251,16 @@ async def test_delete_account_purges_item_geo(
     uid = await _user(sm, "+79993330070")
     cid = await _category(sm)
     async with sm() as s, s.begin():
-        item = Item(owner_id=uid, category_id=cid, photos=["a.jpg"], title="x",
-                    status=ItemStatus.ACTIVE, geo_pinned=True, lat=55.76, lon=37.62)
+        item = Item(
+            owner_id=uid,
+            category_id=cid,
+            photos=["a.jpg"],
+            title="x",
+            status=ItemStatus.ACTIVE,
+            geo_pinned=True,
+            lat=55.76,
+            lon=37.62,
+        )
         s.add(item)
         await s.flush()
         iid = item.id
@@ -251,10 +279,16 @@ async def test_delete_account_closes_open_items(
     uid = await _user(sm, "+79993330080")
     cid = await _category(sm)
     async with sm() as s, s.begin():
-        active = Item(owner_id=uid, category_id=cid, photos=["a.jpg"], title="x",
-                      status=ItemStatus.ACTIVE)
-        done = Item(owner_id=uid, category_id=cid, photos=["b.jpg"], title="y",
-                    status=ItemStatus.HANDED_OVER)
+        active = Item(
+            owner_id=uid, category_id=cid, photos=["a.jpg"], title="x", status=ItemStatus.ACTIVE
+        )
+        done = Item(
+            owner_id=uid,
+            category_id=cid,
+            photos=["b.jpg"],
+            title="y",
+            status=ItemStatus.HANDED_OVER,
+        )
         s.add_all([active, done])
         await s.flush()
         aid, did = active.id, done.id
@@ -273,8 +307,9 @@ async def test_delete_account_blocked_by_live_deal(
     r = await _user(sm, "+79993330061")
     cid = await _category(sm)
     async with sm() as s, s.begin():
-        item = Item(owner_id=g, category_id=cid, photos=["a.jpg"], title="x",
-                    status=ItemStatus.RESERVED)
+        item = Item(
+            owner_id=g, category_id=cid, photos=["a.jpg"], title="x", status=ItemStatus.RESERVED
+        )
         s.add(item)
         await s.flush()
         s.add(Deal(item_id=item.id, giver_id=g, receiver_id=r, status=DealStatus.AGREED))
@@ -283,12 +318,21 @@ async def test_delete_account_blocked_by_live_deal(
 
 
 async def test_consent_survives_physical_user_deletion(
-    sm: async_sessionmaker[AsyncSession]
+    sm: async_sessionmaker[AsyncSession],
 ) -> None:
     uid = await _user(sm, "+79993330070")
     async with sm() as s, s.begin():
-        s.add(UserConsent(user_id=uid, consent_version="1.0", phone_pd=True, geo_pd=True,
-                          trans_border=True, age18=True, tos=True))
+        s.add(
+            UserConsent(
+                user_id=uid,
+                consent_version="1.0",
+                phone_pd=True,
+                geo_pd=True,
+                trans_border=True,
+                age18=True,
+                tos=True,
+            )
+        )
     # Physical delete of the user → SET NULL keeps the consent audit row (D-33).
     async with sm() as s, s.begin():
         await s.execute(text("DELETE FROM users WHERE id = :i"), {"i": uid})
@@ -345,12 +389,16 @@ async def test_sweep_stuck_wardrobe_bg(sm: async_sessionmaker[AsyncSession]) -> 
     uid = await _user(sm, "+79993330092")
     async with sm() as s, s.begin():
         stuck = WardrobeItem(
-            user_id=uid, source_type=WardrobeSourceType.OWN,
-            original_photo_key="wardrobe/stuck.jpg", bg_status=BgStatus.PENDING,
+            user_id=uid,
+            source_type=WardrobeSourceType.OWN,
+            original_photo_key="wardrobe/stuck.jpg",
+            bg_status=BgStatus.PENDING,
         )
         fresh = WardrobeItem(
-            user_id=uid, source_type=WardrobeSourceType.OWN,
-            original_photo_key="wardrobe/fresh.jpg", bg_status=BgStatus.PENDING,
+            user_id=uid,
+            source_type=WardrobeSourceType.OWN,
+            original_photo_key="wardrobe/fresh.jpg",
+            bg_status=BgStatus.PENDING,
         )
         s.add_all([stuck, fresh])
         await s.flush()
@@ -560,10 +608,7 @@ async def test_retention_sweeps_wardrobes_of_already_deleted_accounts(
     assert orig not in mem_storage.store and cut not in mem_storage.store
     # Идемпотентность: повтор — no-op, как у всех проходов ретеншна.
     assert (
-        await retention.purge_deleted_user_wardrobes(
-            sm, mem_storage, batch=100, grace_days=30
-        )
-        == 0
+        await retention.purge_deleted_user_wardrobes(sm, mem_storage, batch=100, grace_days=30) == 0
     )
 
 
@@ -575,10 +620,7 @@ async def test_retention_never_touches_a_live_users_wardrobe(
     alive = await _user(sm, "+79993330204")
     wid, orig, _ = await _wardrobe_photo(sm, mem_storage, alive, "alive")
     assert (
-        await retention.purge_deleted_user_wardrobes(
-            sm, mem_storage, batch=100, grace_days=30
-        )
-        == 0
+        await retention.purge_deleted_user_wardrobes(sm, mem_storage, batch=100, grace_days=30) == 0
     )
     async with sm() as s:
         assert await s.get(WardrobeItem, wid) is not None
@@ -602,9 +644,9 @@ async def test_wardrobe_purge_respects_the_reactivation_window(
         assert u is not None
         u.deleted_at = datetime.now(UTC) - timedelta(days=3)  # ещё можно восстановиться
 
-    assert await retention.purge_deleted_user_wardrobes(
-        sm, mem_storage, batch=100, grace_days=30
-    ) == 0
+    assert (
+        await retention.purge_deleted_user_wardrobes(sm, mem_storage, batch=100, grace_days=30) == 0
+    )
     async with sm() as s:
         assert await s.get(WardrobeItem, wid) is not None
     assert await mem_storage.get(orig) == b"orig-bytes"
@@ -614,9 +656,9 @@ async def test_wardrobe_purge_respects_the_reactivation_window(
         u = await s.get(User, uid)
         assert u is not None
         u.deleted_at = datetime.now(UTC) - timedelta(days=31)
-    assert await retention.purge_deleted_user_wardrobes(
-        sm, mem_storage, batch=100, grace_days=30
-    ) == 1
+    assert (
+        await retention.purge_deleted_user_wardrobes(sm, mem_storage, batch=100, grace_days=30) == 1
+    )
 
 
 async def test_wardrobe_row_is_kept_when_the_photo_delete_fails(
@@ -642,17 +684,17 @@ async def test_wardrobe_row_is_kept_when_the_photo_delete_fails(
         raise RuntimeError("S3 недоступен")
 
     monkeypatch.setattr(mem_storage, "delete", boom)
-    assert await retention.purge_deleted_user_wardrobes(
-        sm, mem_storage, batch=100, grace_days=30
-    ) == 0
+    assert (
+        await retention.purge_deleted_user_wardrobes(sm, mem_storage, batch=100, grace_days=30) == 0
+    )
     async with sm() as s:
         assert await s.get(WardrobeItem, wid) is not None, "строку снесли — ключ потерян навсегда"
 
     # S3 ожил — следующий прогон действительно подбирает остаток.
     monkeypatch.undo()
-    assert await retention.purge_deleted_user_wardrobes(
-        sm, mem_storage, batch=100, grace_days=30
-    ) == 1
+    assert (
+        await retention.purge_deleted_user_wardrobes(sm, mem_storage, batch=100, grace_days=30) == 1
+    )
     assert orig not in mem_storage.store
 
 
@@ -709,3 +751,33 @@ async def test_run_retention_actually_invokes_every_pass(
     # И результат обязан нести ключ на каждый — иначе сбой прохода потеряется в отчёте.
     for label in passes.values():
         assert label in result, f"{label} нет в результате run_retention"
+
+
+async def test_orphan_model_photos_go_but_chosen_ones_stay(
+    sm: async_sessionmaker, mem_storage: MemoryStorageProvider
+) -> None:
+    """§3.3: у фото модели правило уборки ДРУГОЕ, чем у одноразового фото тела, и перепутать их
+    дорого.
+
+    Фото тела одноразовое: всё старше пары часов — гарантированный сирота. Фото модели постоянное:
+    человек выбрал его один раз и пользуется месяцами, так что «старое» ничего не значит. Сирота
+    здесь — то, на что не ссылается ни один пользователь. Возраст остаётся только защитой от окна
+    между заливкой и коммитом строки.
+    """
+    old = datetime.now(UTC) - timedelta(days=30)
+    async with sm() as s, s.begin():
+        u = User(phone="+79997770099", district="Хамовники")
+        u.tryon_model_key = "tryon-model/chosen.jpg"
+        s.add(u)
+
+    await mem_storage.put("tryon-model/chosen.jpg", b"mine", "image/jpeg")
+    await mem_storage.put("tryon-model/dropped.jpg", b"old", "image/jpeg")
+    await mem_storage.put("tryon-model/fresh.jpg", b"new", "image/jpeg")
+    mem_storage.put_at["tryon-model/chosen.jpg"] = old
+    mem_storage.put_at["tryon-model/dropped.jpg"] = old
+
+    purged = await retention.purge_orphan_tryon_models(sm, mem_storage, hours=24)
+    assert purged == 1
+    assert "tryon-model/chosen.jpg" in mem_storage.store, "выбранное фото удалено — модель пропала"
+    assert "tryon-model/dropped.jpg" not in mem_storage.store
+    assert "tryon-model/fresh.jpg" in mem_storage.store, "свежее ещё не привязано — не сирота"

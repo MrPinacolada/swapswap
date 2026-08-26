@@ -21,6 +21,7 @@ from app.models.look import Look
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
+from app.services import model_presets
 from app.services.storage import StorageProvider
 
 
@@ -48,6 +49,19 @@ async def delete_account(
         user.deleted_at = datetime.now(UTC)
         # Immediate PD minimization (phone is pseudonymized later by the 30d worker, D-32).
         old_avatar = user.avatar_url
+        # §3.3: фото модели для примерки. СВОЁ фото — снимок в полный рост, человек узнаваем
+        # целиком; при удалении аккаунта оно обязано уйти вместе с остальным. Готовую фигуру не
+        # трогаем — она общая, и удалив `models/m.jpg`, мы сломали бы выбор у всех остальных.
+        #
+        # Подобрать его было бы некому: `purge_orphan_tryon_models` считает сиротой то, на что не
+        # ссылается ни один пользователь, а удаление аккаунта у нас МЯГКОЕ — строка остаётся и
+        # продолжает ссылаться. Тот же класс промаха, что уже ловили с фото гардероба.
+        old_model = (
+            user.tryon_model_key
+            if user.tryon_model_key and not model_presets.is_preset_key(user.tryon_model_key)
+            else None
+        )
+        user.tryon_model_key = None
         user.name = None
         user.name_cases = None  # D-48: derived PD — drop the declensions with the name
         user.avatar_url = None
@@ -135,6 +149,6 @@ async def delete_account(
     if old_avatar and not old_avatar.startswith("http"):
         with contextlib.suppress(Exception):
             await storage.delete(old_avatar)
-    for key in tryon_keys + wardrobe_keys:
+    for key in tryon_keys + wardrobe_keys + ([old_model] if old_model else []):
         with contextlib.suppress(Exception):
             await storage.delete(key)

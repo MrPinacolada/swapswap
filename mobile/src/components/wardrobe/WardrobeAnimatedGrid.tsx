@@ -18,6 +18,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { haptics } from '../../lib/haptics';
+import { dragPointIn, nearestCellIndex } from './gridGeometry';
 import { easeOut } from '../../theme';
 
 /**
@@ -28,8 +29,20 @@ import { easeOut } from '../../theme';
  *
  * ПЕРЕТАСКИВАНИЕ (owner 2026-08-16): вещь из открытого ящика тащится long-press'ом на ЛЮБОЙ
  * ящик (открытый или закрытый) — под пальцем ящик-цель подрастает, отпускание отдаёт дроп
- * родителю (смена категории). Позиции ячеек — реестр onLayout; палец мапится в координаты грида
- * через measureInWindow. Long-press-активация не конфликтует со скроллом.
+ * родителю (смена категории). Long-press-активация не конфликтует со скроллом.
+ *
+ * КООРДИНАТЫ ЦЕЛИ СЧИТАЮТСЯ ОТ САМОЙ ПЛИТКИ, а не от пальца, и это не стилистика (баг 2026-08-24).
+ * Раньше палец приходил в абсолютных координатах экрана и переводился в координаты грида через
+ * `measureInWindow`, замеренный ОДИН раз в `onLayout`. Грид лежит внутри `ScrollView` под высоким
+ * машхедом; `onLayout` при прокрутке не срабатывает, поэтому после первого же скролла точка
+ * отсчёта уезжала ровно на величину прокрутки и попадание уходило на ряд-другой мимо. Сверху
+ * накладывался вход сцены `FadeInRight` (стартовый `translateX: 25`), из-за которого замер был
+ * смещён по горизонтали на пятую часть ячейки всё время жизни экрана.
+ *
+ * Теперь берётся центр перетаскиваемой ячейки из реестра `onLayout` плюс смещение жеста. И то и
+ * другое живёт В КООРДИНАТАХ ГРИДА, поэтому прокрутка, анимации входа и позиция экрана на попадание
+ * не влияют вовсе. Ровно так же устроено перетаскивание ящиков в `DrawerEditGrid` — единственная
+ * часть комода, которая работала.
  *
  * FlatList не подходит (numColumns-ограничение itemLayoutAnimation); виртуализации нет осознанно
  * (§4.7-контракт снят: комод + одна категория = десятки ячеек). Reduce-motion гасит всё.
@@ -70,10 +83,9 @@ export function WardrobeAnimatedGrid({ cells, onDropItem, onReorderItem }: Props
   const [width, setWidth] = useState(0);
   const cellW = width > 0 ? Math.floor((width - COL_GAP * (COLS - 1)) / COLS) : 0;
 
-  // Реестр позиций ячеек (координаты грида) + позиция грида в окне — для hit-test'а пальца.
+  // Реестр позиций ячеек В КООРДИНАТАХ ГРИДА (из onLayout). Позиция грида на экране здесь не
+  // нужна и намеренно не хранится — см. «КООРДИНАТЫ ЦЕЛИ» в шапке.
   const cellRects = useRef<Map<string, LayoutRectangle>>(new Map());
-  const origin = useRef({ x: 0, y: 0 });
-  const hostRef = useRef<View>(null);
 
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [hoverKey, setHoverKey] = useState<string | null>(null);
@@ -87,57 +99,98 @@ export function WardrobeAnimatedGrid({ cells, onDropItem, onReorderItem }: Props
     for (const k of cellRects.current.keys()) if (!alive.has(k)) cellRects.current.delete(k);
   }, [cells]);
 
-  const hitDrawer = useCallback((absX: number, absY: number): string | null => {
-    const x = absX - origin.current.x;
-    const y = absY - origin.current.y;
-    for (const [key, r] of cellRects.current) {
-      if (!isDrawerTarget(key)) continue;
-      if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) return key;
-    }
-    return null;
+  /** Точка перетаскивания, или `null`, если ячейку ещё не успели замерить (первый кадр). */
+  const dragPoint = useCallback((key: string, dx: number, dy: number) => {
+    const r = cellRects.current.get(key);
+    return r == null ? null : dragPointIn(r, dx, dy);
   }, []);
+
+  const hitDrawer = useCallback(
+    (key: string, dx: number, dy: number): string | null => {
+      const p = dragPoint(key, dx, dy);
+      if (p == null) return null;
+      for (const [k, r] of cellRects.current) {
+        if (!isDrawerTarget(k)) continue;
+        if (p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height) return k;
+      }
+      return null;
+    },
+    [dragPoint],
+  );
 
   // Индексы ячеек по ключу — для reorder-дропа (эффект, не рендер: линт refs).
   const cellIndex = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     cellIndex.current = new Map(cells.map((c, i) => [c.key, i]));
   }, [cells]);
-  const hitAnyIndex = useCallback((absX: number, absY: number): number | null => {
-    const x = absX - origin.current.x;
-    const y = absY - origin.current.y;
-    for (const [key, r] of cellRects.current) {
-      if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
-        return cellIndex.current.get(key) ?? null;
-    }
-    return null;
-  }, []);
+  /** Ближайшая ячейка — см. `nearestCellIndex`. У ящиков (`hitDrawer`) наоборот сохранено строгое
+   * попадание: бросок в пустоту там ОБЯЗАН ничего не менять, иначе вещь сменит категорию от
+   * неточного движения. */
+  const nearestIndex = useCallback(
+    (key: string, dx: number, dy: number): number | null => {
+      const p = dragPoint(key, dx, dy);
+      if (p == null) return null;
+      const centers: { index: number; cx: number; cy: number }[] = [];
+      for (const [k, r] of cellRects.current) {
+        const index = cellIndex.current.get(k);
+        if (index == null) continue;
+        centers.push({ index, cx: r.x + r.width / 2, cy: r.y + r.height / 2 });
+      }
+      return nearestCellIndex(centers, p);
+    },
+    [dragPoint],
+  );
+
+  /** Ключ ячейки по индексу — для подсветки цели во время перетаскивания. */
+  const keyAtIndex = useCallback(
+    (idx: number | null): string | null => {
+      if (idx == null) return null;
+      return cells[idx]?.key ?? null;
+    },
+    [cells],
+  );
 
   const onDragStart = useCallback((key: string) => {
     haptics.tick();
     setDraggingKey(key);
   }, []);
+  // Последняя подсвеченная цель — чтобы тикать хаптикой на СМЕНЕ цели, а не на каждом кадре
+  // жеста (setHoverKey асинхронен, сравнивать с ним нельзя).
+  const lastHover = useRef<string | null>(null);
+
   const onDragMove = useCallback(
-    (absX: number, absY: number) => {
-      if (onReorderItem != null) return; // в reorder-режиме подсветка целей не нужна
-      setHoverKey(hitDrawer(absX, absY));
+    (key: string, dx: number, dy: number) => {
+      // Подсветка цели нужна В ОБОИХ режимах. Раньше в режиме перестановки здесь стоял ранний
+      // выход, и во время перетаскивания не происходило ровно ничего: ни подсветки, ни разъезда
+      // соседей. Человек поднимал вещь, вёл её, отпускал — и плитка уезжала обратно в точку, из
+      // которой её взяли (снап-бэк ниже). Снаружи это читалось как «драг не работает», даже когда
+      // перестановка на самом деле применялась.
+      const target =
+        onReorderItem != null ? keyAtIndex(nearestIndex(key, dx, dy)) : hitDrawer(key, dx, dy);
+      if (target !== lastHover.current) {
+        lastHover.current = target;
+        if (target != null) haptics.tick();
+      }
+      setHoverKey(target);
     },
-    [hitDrawer, onReorderItem],
+    [hitDrawer, keyAtIndex, nearestIndex, onReorderItem],
   );
   const onDragEnd = useCallback(
-    (dragId: number | undefined, absX: number, absY: number) => {
+    (dragId: number | undefined, key: string, dx: number, dy: number) => {
       setDraggingKey(null);
       setHoverKey(null);
+      lastHover.current = null;
       if (dragId == null) return;
       if (onReorderItem != null) {
-        // Перестановка внутри шкафа: индекс ячейки под пальцем; мимо сетки = в конец.
-        const idx = hitAnyIndex(absX, absY);
-        onReorderItem(dragId, idx ?? cellIndex.current.size - 1);
+        // Перестановка внутри шкафа: БЛИЖАЙШАЯ ячейка, не строгое попадание (см. nearestIndex).
+        const idx = nearestIndex(key, dx, dy);
+        if (idx != null) onReorderItem(dragId, idx);
         return;
       }
-      const target = hitDrawer(absX, absY);
+      const target = hitDrawer(key, dx, dy);
       if (target != null) onDropItem?.(dragId, target);
     },
-    [hitDrawer, hitAnyIndex, onDropItem, onReorderItem],
+    [hitDrawer, nearestIndex, onDropItem, onReorderItem],
   );
   const onDragCancel = useCallback(() => {
     setDraggingKey(null);
@@ -146,17 +199,7 @@ export function WardrobeAnimatedGrid({ cells, onDropItem, onReorderItem }: Props
 
   let spawnOrder = 0;
   return (
-    <View
-      ref={hostRef}
-      style={styles.wrap}
-      onLayout={(e) => {
-        setWidth(e.nativeEvent.layout.width);
-        // Позиция грида в окне — для маппинга absoluteX/Y пальца в координаты грида.
-        hostRef.current?.measureInWindow((x, y) => {
-          origin.current = { x, y };
-        });
-      }}
-    >
+    <View style={styles.wrap} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       {cellW <= 0
         ? null
         : cells.map((c) => {
@@ -191,8 +234,8 @@ interface CellProps {
   draggable: boolean;
   onCellLayout: (key: string, rect: LayoutRectangle) => void;
   onDragStart: (key: string) => void;
-  onDragMove: (absX: number, absY: number) => void;
-  onDragEnd: (dragId: number | undefined, absX: number, absY: number) => void;
+  onDragMove: (key: string, dx: number, dy: number) => void;
+  onDragEnd: (dragId: number | undefined, key: string, dx: number, dy: number) => void;
   onDragCancel: () => void;
 }
 
@@ -236,10 +279,10 @@ const GridCell = memo(function GridCell({
     .onUpdate((e) => {
       tx.value = e.translationX;
       ty.value = e.translationY;
-      runOnJS(onDragMove)(e.absoluteX, e.absoluteY);
+      runOnJS(onDragMove)(cell.key, e.translationX, e.translationY);
     })
     .onEnd((e) => {
-      runOnJS(onDragEnd)(cell.dragId, e.absoluteX, e.absoluteY);
+      runOnJS(onDragEnd)(cell.dragId, cell.key, e.translationX, e.translationY);
     })
     .onFinalize((_e, success) => {
       if (!success) runOnJS(onDragCancel)();

@@ -16,6 +16,7 @@ from app.api.deps import get_vision_detect_provider
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
+from app.models.enums import WardrobeWarmth
 from app.models.user import User
 from app.services import vision_detect
 from app.services.vision_detect import AnthropicVisionDetectProvider, VisionDetection
@@ -74,7 +75,9 @@ async def test_happy_path_returns_group_and_title(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
     uid = await _user(sm, "+79997770001", consent=True)
-    prov = _RecordingProvider(VisionDetection(group_key="BOTTOMS", title="Синие джинсы"))
+    prov = _RecordingProvider(
+        VisionDetection(group_key="BOTTOMS", title="Синие джинсы", warmth=WardrobeWarmth.MID)
+    )
     _use_provider(prov)
     r = await api.post(
         "/vision/detect",
@@ -87,6 +90,9 @@ async def test_happy_path_returns_group_and_title(
         "group_key": "BOTTOMS",
         "title": "Синие джинсы",
         "custom_category_id": None,
+        # D-118: утепление едет тем же ответом того же вызова — отдельного запроса к провайдеру
+        # под него не появилось, и это главное свойство всей затеи.
+        "warmth": "MID",
     }
     assert prov.calls == 1
 
@@ -104,7 +110,12 @@ async def test_no_consent_is_empty_and_makes_no_call(
         data={"flow": "wardrobe"},
     )
     assert r.status_code == 200
-    assert r.json() == {"group_key": None, "title": None, "custom_category_id": None}
+    assert r.json() == {
+        "group_key": None,
+        "title": None,
+        "custom_category_id": None,
+        "warmth": None,
+    }
     assert prov.calls == 0  # the photo never left РФ
 
 
@@ -191,6 +202,7 @@ async def test_default_stub_provider_returns_empty(
         "group_key": None,
         "title": None,
         "custom_category_id": None,
+        "warmth": None,
     }
 
 
@@ -246,6 +258,27 @@ async def test_provider_parses_valid_response(monkeypatch: pytest.MonkeyPatch) -
     assert det.title == "Синие «джинсы"  # normalized: trimmed + wrapping quote stripped
 
 
+async def test_provider_parses_warmth_and_drops_a_hallucinated_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D-118. Валидация кодом, а не доверием к форс-тулу: enum в схеме — просьба, а не гарантия,
+    и «ОЧЕНЬ ТЁПЛАЯ» обязана схлопнуться в None, а не доехать до БД. Цена промаха здесь выше
+    обычной опечатки: неверное утепление уводит погодный подбор, причём молча."""
+    ok = _tool_use({"group_key": "TOPS", "title": "Свитер", "warmth": "WARM"})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(ok))
+    assert (await _provider().detect(image=b"i", mime="image/jpeg")).warmth is WardrobeWarmth.WARM
+
+    junk = _tool_use({"group_key": "TOPS", "title": "Свитер", "warmth": "ОЧЕНЬ ТЁПЛАЯ"})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(junk))
+    assert (await _provider().detect(image=b"i", mime="image/jpeg")).warmth is None
+
+    # Поле отсутствует целиком (старый ответ, обрезанный вывод) — тоже None, не падение.
+    missing = _tool_use({"group_key": "TOPS", "title": "Свитер"})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(missing))
+    det = await _provider().detect(image=b"i", mime="image/jpeg")
+    assert det.warmth is None and det.group_key == "TOPS"
+
+
 async def test_provider_drops_offlist_group(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = _tool_use({"group_key": "NOT_A_GROUP", "title": "Шапка"})
     monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(payload))
@@ -255,9 +288,7 @@ async def test_provider_drops_offlist_group(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 async def test_provider_fails_to_empty_on_transport_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        vision_detect, "foreign_client", lambda _t: _FakeClient({}, boom=True)
-    )
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient({}, boom=True))
     det = await _provider().detect(image=b"img", mime="image/jpeg")
     assert det == VisionDetection()
 

@@ -35,6 +35,7 @@ import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useCredits } from '../../store/credits';
+import { useDailyReveal } from '../../store/dailyReveal';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -180,6 +181,18 @@ export function FeedScreen() {
     });
     return () => sub.remove();
   }, [refreshCredits]);
+  // D-120: «собрали образ на сегодня». Спрашиваем СЕРВЕР, показывать ли, на монтировании ленты и
+  // на возвращении из фона — там же, где это делает анонс офлайн-свопа, и по той же причине:
+  // полноэкранный экран не должен всплывать посреди жеста или поверх другого потока. Условия
+  // считает бэк (`reveal`), здесь только повод спросить.
+  const checkDailyReveal = useDailyReveal((s) => s.check);
+  useEffect(() => {
+    void checkDailyReveal();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void checkDailyReveal();
+    });
+    return () => sub.remove();
+  }, [checkDailyReveal]);
   useEffect(() => {
     getCategories()
       .then(setCatalog)

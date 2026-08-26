@@ -65,9 +65,7 @@ async def record_click(
         )
 
 
-async def match_registration(
-    sm: async_sessionmaker[AsyncSession], user_id: int, ip: str
-) -> None:
+async def match_registration(sm: async_sessionmaker[AsyncSession], user_id: int, ip: str) -> None:
     """Штампует источник в свежесозданного юзера по последнему клику с его IP за 72ч.
 
     Вызывается ТОЛЬКО для is_new: источник — свойство прихода человека, перезапись при

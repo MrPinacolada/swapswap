@@ -126,7 +126,7 @@ class Settings(BaseSettings):
 
     # 152-ФЗ consent version captured at first verification (D-28). A MAJOR bump (leading
     # digit) forces re-consent at next verify; the server validates the per-purpose flags.
-    consent_version: str = "1.0"
+    consent_version: str = "1.1"  # ↑2026-08-25: хранение фото модели (Цель 7)
 
     # Economy (D-01: signup bonus). Owner-locked 20 (2026-07-30; было 30, до того 9). Цены
     # категорий остаются на ×3-шкале (D-02). Грант выдаётся ОДИН раз на номер (idempotency
@@ -351,6 +351,11 @@ class Settings(BaseSettings):
     # quality=3. Owner выбрал balanced → COGS примерки ~12 ₽: прайс пакетов D-55 считался от 6 ₽,
     # перед включением продаж пересчитать маржу (или вернуть fast).
     tryon_generation_mode: str = "balanced"  # "fast" | "balanced" | "quality"
+    # §3.3: режим для карточек образа дня на ГОТОВОЙ ФИГУРЕ. Дешевле вдвое (fast = 1 кредит
+    # против 2 у balanced), и на карточке 140×176 точек разницы не видно — это иллюстрация, а не
+    # «как это сидит на мне»: сравнение двух режимов прогонялось глазами 2026-08-25. Своё фото
+    # рендерится в `tryon_generation_mode`: там человек смотрит на СЕБЯ, и качество окупается.
+    tryon_generation_mode_preset: str = "fast"
     tryon_resolution: str = "1k"  # "1k" | "2k" | "4k" — тоже двигает кредиты, не трогать бездумно
     tryon_timeout_sec: int = 60  # run+poll budget; timeout → user-facing retry (no charge kept)
     tryon_no_train: bool = True  # foreign provider MUST NOT train on body photos
@@ -436,6 +441,25 @@ class Settings(BaseSettings):
     # (app/ml/<model>.onnx, U2Net Apache-2.0), ZERO trans-border. The rembg library is NOT used:
     # its dep tree caps Python <3.10 (we run 3.12/3.13). "stub" (cutout == original) | "onnx".
     # u2netp (~4.6 MB, ~0.15 GB peak) — light for the shared 8 GB box; session per call & released.
+    # §3.3-owner: погода для подбора одежды по сезону. Живой провайдер включается ЯВНО и требует
+    # ключа; без него молча работает стаб — гардероб обязан открываться и без погоды.
+    weather_provider: str = "stub"  # "stub" | "openweather"
+    weather_api_key: str = ""
+    weather_cache_ttl_sec: int = 3600  # один запрос на город в час; читают его все вызовы
+    weather_timeout_sec: int = 6
+    # Температура, которую отдаёт СТАБ. Существует ради одного: погодный подбор (D-116/D-118) —
+    # это правила, срабатывающие на краях, а стаб стоит на +14, где не срабатывает ни одно. Ни
+    # свитер при +30, ни пуховик при −15 в деве было не увидеть, и фичу приходилось принимать по
+    # тестам вместо глаз.
+    #
+    # На живого провайдера не влияет: поле читает только `StubWeatherProvider`. Прод стаб не
+    # использует вовсе — там `weather_provider=openweather`.
+    weather_stub_temp_c: float = 14.0
+    # Версия One Call. Подписки у OpenWeather ВЕРСИОННЫЕ: план на 4.0 не открывает 3.0, и обе
+    # версии отдают на чужой план одинаковый 401 — по тексту ошибки их не различить. Отсюда
+    # настройка: сменить тариф должно быть можно переменной, а не правкой кода и релизом.
+    weather_onecall_version: str = "3.0"
+
     bg_removal_provider: str = "onnx"  # "stub" | "onnx"
     bg_removal_model: str = "u2netp"  # app/ml/<model>.onnx: u2netp | u2net | isnet-general-use
     bg_removal_input_px: int = 512  # downscale before compositing → lower RAM peak

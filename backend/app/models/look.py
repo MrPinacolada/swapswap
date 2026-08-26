@@ -1,10 +1,22 @@
-"""Look — a saved outfit combining WardrobeItems into slots (D-66). 1:N via LookItem."""
+"""Look — образ: набор вещей гардероба по слотам (D-66). 1:N через LookItem.
+
+Один и тот же тип держит ДВА вида образов, и различает их `daily_on`:
+
+- `daily_on IS NULL` — образ, который человек собрал и сохранил сам. Считается в кап.
+- `daily_on = <дата>` — предложение автоподбора на эту дату (§3.3). В кап НЕ считается.
+
+Владелец выбрал писать образы дня в ту же таблицу (2026-08-25), вопреки рекомендации гейтов делать
+их эфемерными. Разделение полем — цена этого решения: без него ежедневные подсказки забили бы кап в
+20 образов за три недели и вытеснили бы сохранённое. Побочная выгода, ради которой отдельную
+таблицу «что показывали» заводить не пришлось: строки образов дня САМИ и есть история показов —
+из них читается и ротация («что уже выпадало»), и стабильность карточки в течение дня.
+"""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, String, func
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Index, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -17,6 +29,8 @@ class Look(Base, IdCreatedMixin):
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     title: Mapped[str | None] = mapped_column(String(120))
+    # §3.3: дата, на которую сгенерирован образ дня. NULL = сохранённый образ (см. docstring).
+    daily_on: Mapped[date | None] = mapped_column(Date)
     # §4.1: последний результат примерки цепочкой — S3-КЛЮЧ (presign на чтении, как фото вещей),
     # чтобы результат переживал рестарт приложения и обрыв WS. failed_slot != NULL = кадр
     # частичный (этот слот надеть не вышло). Перезаписывается каждым новым прогоном.
@@ -29,6 +43,40 @@ class Look(Base, IdCreatedMixin):
     tryon_charge_refunded: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    # D-119: показывать ли силуэт формы под вещами. Свойство ОБРАЗА, а не настройка приложения
+    # (owner 2026-08-26): у образа из платья силуэт помогает, у образа из одних аксессуаров мешает,
+    # и общий тумблер заставлял бы выбирать одно на всё.
+    # D-120: из какого образа дня сделана эта копия. Уникальность пары (владелец, источник) —
+    # единственное, что делает сохранение идемпотентным: без неё второй тап по «Сохранить в образы»
+    # кладёт в лукбук второй такой же образ и съедает слот из двадцати.
+    src_look_id: Mapped[int | None] = mapped_column(BigInteger)
+    mannequin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    # D-121: человек убрал ЭТО предложение из ленты. Только для образов дня: свои образы удаляются
+    # насовсем, там удалять и нечего беречь. Строка не удаляется намеренно — она же и есть память
+    # ротации (`_recently_shown` / `_shown_combos`), и без неё отвергнутый состав через несколько
+    # дней вернулся бы как новый.
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        # Выборка «слейт на сегодня» и «что показывали за последние дни» — обе по (юзер, дата).
+        # Частичный: сохранённых образов это не касается, а их подавляющее большинство строк.
+        # Частичный: источник есть только у копий, а их единицы на фоне всех образов.
+        Index(
+            "uq_look_copy_source",
+            "user_id",
+            "src_look_id",
+            unique=True,
+            postgresql_where=text("src_look_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_looks_user_daily",
+            "user_id",
+            "daily_on",
+            postgresql_where=text("daily_on IS NOT NULL"),
+        ),
     )

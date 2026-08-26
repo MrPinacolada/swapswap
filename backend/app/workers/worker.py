@@ -23,7 +23,7 @@ from app.workers.feed_ranking import (
     recompute_feed_scores,
 )
 from app.workers.heartbeat import worker_heartbeat
-from app.workers.look_tryon import run_look_tryon
+from app.workers.look_tryon import run_daily_look_render, run_look_tryon
 from app.workers.metrika_conversions import run_pickup_conversion_upload
 from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
@@ -96,7 +96,13 @@ async def _startup(ctx: dict[str, Any]) -> None:
 
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
-    functions = [moderate_item, remoderate_item, remove_background, run_look_tryon]
+    functions = [
+        moderate_item,
+        remoderate_item,
+        remove_background,
+        run_look_tryon,
+        run_daily_look_render,
+    ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
         # два часа крутился в краш-петле, а монитор был зелёным). Первым в списке намеренно:

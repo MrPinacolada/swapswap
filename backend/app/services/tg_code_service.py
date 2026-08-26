@@ -54,9 +54,7 @@ class TgCooldown(AppError):
     """
 
     def __init__(self, retry_after: int) -> None:
-        super().__init__(
-            "tg_cooldown", f"Ещё {retry_after} сек. — и можно запросить снова.", 429
-        )
+        super().__init__("tg_cooldown", f"Ещё {retry_after} сек. — и можно запросить снова.", 429)
         self.retry_after = retry_after
 
 

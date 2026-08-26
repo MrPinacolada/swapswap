@@ -1,8 +1,8 @@
-"""D-67 photo auto-detect: stateless POST /vision/detect (one Claude Haiku vision call → group +
-title). No DB/S3, no side effects. Prefills EMPTY category/title fields on the client (fill-only-
-if-empty is client-owned). Fail-to-empty: bad/oversize/corrupt photo, no consent, kill-switch, or
-any provider hiccup → 200 with null fields (visually identical to "feature off"). Only two paths
-short-circuit with a non-200: auth (401) and the anti-abuse day quota (429).
+"""D-67 photo auto-detect: stateless POST /vision/detect — one Claude Haiku vision call →
+{group_key, title, warmth}. No DB/S3, no side effects. Prefills EMPTY fields on the client
+(fill-only-if-empty is client-owned). Fail-to-empty: bad/oversize/corrupt photo, no consent,
+kill-switch, or any provider hiccup → 200 with null fields (visually identical to "feature off").
+Only two paths short-circuit with a non-200: auth (401) and the anti-abuse day quota (429).
 
 Trans-border (152-ФЗ): the photo leaves РФ only after `trans_border_consent` — feed = Purpose 4
 already covers it (same consent gates the item upload), wardrobe-OWN = the same flag. Without it we
@@ -80,4 +80,5 @@ async def detect(
         group_key=result.group_key,
         title=result.title,
         custom_category_id=result.custom_category_id,
+        warmth=result.warmth,
     )
