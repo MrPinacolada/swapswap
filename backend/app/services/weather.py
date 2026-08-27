@@ -491,7 +491,17 @@ async def get(
     try:
         snap = await provider.fetch(lat=lat, lon=lon)
     except Exception as e:  # noqa: BLE001 — любой отказ провайдера
-        _log.warning("weather: %s недоступна (%s)", city, type(e).__name__)
+        # Код ответа, а не только тип исключения. 2026-08-27: у ключа кончилась суточная квота,
+        # погода пропала у всех, и в логе стояло только `HTTPStatusError` — неотличимо от протухшего
+        # ключа, чужой версии подписки и упавшего egress-прокси. Четыре разные причины с четырьмя
+        # разными действиями, и ни одна не читалась. 401 — ключ или версия, 429 — квота.
+        code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+        _log.warning(
+            "weather: %s недоступна (%s%s)",
+            city,
+            type(e).__name__,
+            f" {code}" if code is not None else "",
+        )
         return await _stale(redis, key)
 
     try:

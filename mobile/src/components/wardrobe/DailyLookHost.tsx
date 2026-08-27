@@ -296,20 +296,24 @@ const styles = StyleSheet.create({
     borderRadius: GLOW / 2,
     backgroundColor: color.primarySoft,
   },
-  // Кадр на светлой плите: судить цвет вещи можно только на некрашеной поверхности. Высоту даёт
-  // свободное место, ширину выводит пропорция кадра; `maxWidth` держит плиту в экране на широких
-  // и низких аппаратах, где иначе её развернуло бы за края.
+  // Кадр во всю плиту, БЕЗ поля (owner 2026-08-27: «надо чтобы без белой рамки, как по тапу из
+  // ленты»). Поле в 8pt читалось именно рамкой: у плиты пропорция самого кадра, поэтому поле не
+  // добавляло воздуха, а рисовало белый кант по периметру фотографии — и вдобавок ломало ту самую
+  // пропорцию, из-за чего `contain` оставлял ещё и полоски внутри канта. Высоту плите даёт
+  // свободное место, ширину выводит пропорция кадра; `maxWidth` держит её в экране на широких и
+  // низких аппаратах, где иначе развернуло бы за края. Светлый фон остаётся под скелетоном и
+  // страхует кадр нештатной пропорции.
   plate: {
     flex: 1,
     aspectRatio: FRAME_RATIO,
     maxWidth: '80%',
-    padding: 8,
     borderRadius: radius.lg,
+    overflow: 'hidden',
     backgroundColor: color.surface,
     ...shadow.float,
   },
-  skeleton: { position: 'absolute', top: 8, right: 8, bottom: 8, left: 8, width: 'auto', height: 'auto' },
-  photo: { width: '100%', height: '100%', borderRadius: radius.sm },
+  skeleton: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, width: 'auto', height: 'auto' },
+  photo: { width: '100%', height: '100%', borderRadius: radius.lg },
   // Скрываем до загрузки, а не размонтируем: размонтированная картинка начинает грузиться заново.
   photoHidden: { position: 'absolute', opacity: 0 },
   label: { alignItems: 'center', paddingHorizontal: space.gutter, paddingTop: space.md, gap: 8 },

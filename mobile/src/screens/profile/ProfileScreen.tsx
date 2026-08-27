@@ -569,7 +569,11 @@ export function ProfileScreen() {
             <>
               <View style={styles.dividerContent} />
               <Pressable
-                style={({ pressed }) => [styles.contentRow, pressed && styles.rowPressed]}
+                style={({ pressed }) => [
+                  styles.contentRow,
+                  styles.figureRow,
+                  pressed && styles.rowPressed,
+                ]}
                 onPress={onFigureRowPress}
                 accessibilityRole="button"
                 accessibilityLabel={
@@ -579,9 +583,10 @@ export function ProfileScreen() {
               >
                 <View style={styles.figureThumb}>
                   {figureUri ? (
-                    // `contain`, а не `cover`: фигуры сняты в полный рост (677×1200), и обрезка по
-                    // квадрату оставила бы от человека торс — по нему не понять ни какая это фигура,
-                    // ни своё это фото. Лучше маленький силуэт целиком, чем крупный фрагмент.
+                    // `contain`, а не `cover`: фигуры сняты в полный рост (678×1200), и обрезка
+                    // оставила бы от человека торс — по нему не понять ни какая это фигура, ни своё
+                    // это фото. Полей при этом не остаётся: у плитки пропорция самой фигуры.
+                    // Исключение — своё фото нештатной пропорции, там поля возможны сверху и снизу.
                     <Img uri={figureUri} style={styles.figureThumbImg} contentFit="contain" />
                   ) : (
                     <Ionicons name="body-outline" size={20} color={color.primaryDeep} />
@@ -937,16 +942,25 @@ const styles = StyleSheet.create({
   rowInfo: { flex: 1 },
   // Миниатюра фигуры вместо иконки-кружка соседней строки. Форма отличается СОЗНАТЕЛЬНО: рядом
   // стоит значок в круге, а тут фотография, и круг обрезал бы человека в полный рост до торса.
-  // Скруглённый квадрат с полем — обычный список-паттерн «фото, а не глиф» на обеих платформах.
+  //
+  // ПРОПОРЦИЯ ПЛИТКИ = ПРОПОРЦИЯ ФИГУРЫ (27×48 против 678×1200 — расхождение меньше половины
+  // процента). Квадрат 40×40 здесь был ловушкой в обе стороны: `cover` срезал человека до торса,
+  // а `contain` вписывал его полоской в 23pt шириной и оставлял по бокам серые поля — владелец
+  // назвал это «обрезается, выглядит не очень» (27.08). У плитки собственной пропорции обоих
+  // изъянов нет: фигура видна целиком и заполняет плитку без полей.
   figureThumb: {
-    width: 40,
-    height: 40,
+    width: 27,
+    height: 48,
     borderRadius: radius.sm,
     backgroundColor: color.surfaceSunk,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
+  // Плитка уже соседних кружков на 13pt, поэтому промежуток на столько же шире: 27 + 27 = 40 + 14.
+  // Без этого заголовки строк разъехались бы по левому краю — глаз ловит такой сдвиг сразу, а
+  // причину ищет долго.
+  figureRow: { gap: 27 },
   figureThumbImg: { width: '100%', height: '100%' },
   figureLineSkeleton: { marginTop: 5 },
   rowTitle: { color: color.ink, fontFamily: font.semibold, fontSize: 17 },
