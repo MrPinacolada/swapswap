@@ -19,13 +19,17 @@ interface Props {
   onConfirm: () => void;
   busy: boolean;
   cancelLabel?: string;
+  /** Вызывается ТОЛЬКО по явному тапу на кнопку отмены — не по свайпу/бэкдропу. У отмены может
+   *  быть собственный путь («Из галереи» при отказе в камере), а закрытие жестом остаётся
+   *  просто закрытием, иначе смахнувший шторку человек внезапно оказался бы в галерее. */
+  onCancel?: () => void;
 }
 
 /** A light confirm shim (bottom sheet, not a full modal) for destructive deal actions —
  * cancel (T4a/T4b) and dispute (T7). Deliberate friction before a step with point/rating
  * stakes (UX gate). The screen drives it via ref.present(); copy is passed per use. */
 export const ConfirmSheet = forwardRef<BottomSheetModal, Props>(function ConfirmSheet(
-  { title, body, primaryLabel, onConfirm, busy, cancelLabel = 'Вернуться в чат' },
+  { title, body, primaryLabel, onConfirm, busy, cancelLabel = 'Вернуться в чат', onCancel },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -57,7 +61,15 @@ export const ConfirmSheet = forwardRef<BottomSheetModal, Props>(function Confirm
           disabled={busy}
           style={styles.cta}
         />
-        <Button label={cancelLabel} variant="ghost" onPress={dismiss} disabled={busy} />
+        <Button
+          label={cancelLabel}
+          variant="ghost"
+          onPress={() => {
+            dismiss();
+            onCancel?.();
+          }}
+          disabled={busy}
+        />
       </BottomSheetView>
     </BottomSheetModal>
   );

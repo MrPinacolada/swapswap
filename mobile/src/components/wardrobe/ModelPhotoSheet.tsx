@@ -1,16 +1,21 @@
-import { forwardRef, useCallback, useImperativeHandle, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
+import { Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import { Ionicons } from '@expo/vector-icons';
 
+import { ApiClientError } from '../../api/client';
 import { setTryOnModelPhoto } from '../../api/wardrobe';
 import { pickItemPhotos, shootItemPhoto } from '../../lib/pickItemPhotos';
-import { notifyDialog } from '../../store/dialog';
 import { useToast } from '../../store/toast';
 import { color, font, space, type } from '../../theme';
 import type { TryOnModel } from '../../types/wardrobe';
+import { AppToast } from '../ui/AppToast';
 import { Button } from '../ui/Button';
+import { ConfirmSheet } from '../ui/ConfirmSheet';
 import { Img } from '../ui/Img';
 import { ModelPhotoGuide } from './ModelPhotoGuide';
 
@@ -23,6 +28,13 @@ import { ModelPhotoGuide } from './ModelPhotoGuide';
  * Камера и галерея — равноправно. До этого во всём приложении путь был только через галерею, но
  * фотографии по такой инструкции там взяться неоткуда: единственным реальным путём было бы выйти
  * в системную камеру и вернуться (гейт UX 2026-08-25).
+ *
+ * ⚠️ Оконное правило (баг 2026-08-27): нативный `Modal` — ОТДЕЛЬНОЕ окно, корневые хосты
+ * App.tsx (`AppToast`, `AppDialog`) рисуются ПОД ним. Каждый тост отсюда был невидим, а шторка
+ * прав камеры всплывала только после закрытия экрана. Поэтому здесь СВОИ хосты внутри Modal:
+ * `BottomSheetModalProvider` + `ConfirmSheet`-ы прав + второй `AppToast` (он чистый подписчик
+ * стора, двойной монтаж безопасен — видимый экземпляр всегда один). Глобальный `notifyDialog`
+ * из-под нативного Modal звать НЕЛЬЗЯ.
  */
 
 export interface ModelPhotoHandle {
@@ -54,6 +66,10 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
   // когда рендер уже оплачен.
   const [preview, setPreview] = useState<string | null>(null);
   const showToast = useToast((s) => s.show);
+  // Две статичные шторки вместо одной с состоянием: present() не ждёт ре-рендера, и кадра со
+  // старым текстом не существует.
+  const permOnceSheet = useRef<BottomSheetModal>(null);
+  const permBlockedSheet = useRef<BottomSheetModal>(null);
 
   useImperativeHandle(ref, () => ({ open: () => setVisible(true) }), []);
 
@@ -66,8 +82,15 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
         // Показываем то, что реально сохранилось на сервере, а не локальный кадр: обрезка и
         // сжатие происходят на бэке, и предпросмотр обязан показывать их результат.
         setPreview(model.chosen_url ?? uri);
-      } catch {
-        showToast('Не получилось сохранить фото. Попробуй ещё раз.');
+      } catch (e) {
+        // Причину показываем, а не глотаем: бэк отвечает человеческим текстом (квота загрузок,
+        // размер, гейт согласия), и общая фраза вместо него превращала каждую ошибку в загадку
+        // (B-74: диагноз «почему не сохранилось» пришлось собирать по логам сервера).
+        showToast(
+          e instanceof ApiClientError && e.message
+            ? e.message
+            : 'Не получилось сохранить фото. Попробуй ещё раз.',
+        );
       } finally {
         setBusy(false);
       }
@@ -78,14 +101,10 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
   const onShoot = useCallback(async () => {
     const shot = await shootItemPhoto();
     if (shot.denied) {
-      // Отказ в доступе объясняем, а не проглатываем: иначе нажатие просто «не работает».
-      await notifyDialog({
-        title: 'Нужен доступ к камере',
-        body:
-          shot.denied === 'blocked'
-            ? 'Разреши камеру в настройках или выбери фото из галереи.'
-            : 'Без доступа к камере сними фото другим способом и выбери его из галереи.',
-      });
+      // Отказ объясняем шторкой ВНУТРИ этого окна (см. оконное правило в докстринге) и даём
+      // выход, а не только объяснение — зеркало проверенного флоу AddWardrobeSheet: из тупика
+      // «система больше не спросит» ведут настройки, из мягкого отказа — галерея.
+      (shot.denied === 'blocked' ? permBlockedSheet : permOnceSheet).current?.present();
       return;
     }
     if (shot.tooBig) {
@@ -102,11 +121,23 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
       return;
     }
     const photo = res.photos[0];
-    if (photo) await upload(photo.uri, photo.name, photo.type);
+    if (!photo) {
+      // Выбор был, а кадра нет (не прочитался/перекодирование упало) — раньше этот путь молчал,
+      // и «выбрала фото — ничего не произошло» выглядело как сломанная кнопка (баг 2026-08-27).
+      if (!res.canceled) showToast('Не получилось открыть фото. Выбери другое.');
+      return;
+    }
+    await upload(photo.uri, photo.name, photo.type);
   }, [showToast, upload]);
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={() => setVisible(false)}>
+      {/* Свой gesture-root и провайдер шторок: нативный Modal — отдельное окно, и на Android
+          жесты RNGH (свайп шторки, тап по бэкдропу) без ВНУТРЕННЕГО GestureHandlerRootView в нём
+          глухи; gorhom-портал тоже обязан жить в этом окне, иначе шторки уедут в корневое и
+          станут невидимыми (оконное правило в докстринге). */}
+      <GestureHandlerRootView style={styles.gestureRoot}>
+      <BottomSheetModalProvider>
       <View style={[styles.root, { paddingTop: insets.top + 4 }]}>
         <View style={styles.topBar}>
           <Pressable
@@ -165,11 +196,44 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
           />
         )}
       </View>
+      <ConfirmSheet
+        ref={permBlockedSheet}
+        title="Нет доступа к камере"
+        body="Телефон больше не спросит про камеру — доступ включается в настройках. Или добавь фото из галереи."
+        primaryLabel="Открыть настройки"
+        onConfirm={() => {
+          permBlockedSheet.current?.dismiss();
+          void Linking.openSettings();
+        }}
+        busy={false}
+        cancelLabel="Из галереи"
+        onCancel={() => void onPickFromGallery()}
+      />
+      {/* Мягкий отказ: система спросит снова сама при следующем тапе. Переспрашивать вторым
+          окном подряд — травля; предлагаем галерею одним тапом (паттерн AddWardrobeSheet). */}
+      <ConfirmSheet
+        ref={permOnceSheet}
+        title="Нужен доступ к камере"
+        body="Без него фото не снять. При следующей попытке телефон спросит ещё раз — или выбери фото из галереи."
+        primaryLabel="Выбрать из галереи"
+        onConfirm={() => {
+          permOnceSheet.current?.dismiss();
+          void onPickFromGallery();
+        }}
+        busy={false}
+        cancelLabel="Не сейчас"
+      />
+      {/* Второй экземпляр тост-хоста: без него «не получилось сохранить» и «фото тяжёлое»
+          рисовались под этим окном, то есть в никуда. */}
+      <AppToast chipAware={false} />
+      </BottomSheetModalProvider>
+      </GestureHandlerRootView>
     </Modal>
   );
 });
 
 const styles = StyleSheet.create({
+  gestureRoot: { flex: 1 },
   root: { flex: 1, backgroundColor: color.bg },
   topBar: {
     flexDirection: 'row',

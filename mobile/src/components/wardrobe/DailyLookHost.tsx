@@ -20,6 +20,7 @@ import type { RevealCard } from '../../store/dailyReveal';
 import { useDailyReveal } from '../../store/dailyReveal';
 import { useToast } from '../../store/toast';
 import { color, dur, easeOut, font, radius, shadow, space } from '../../theme';
+import { AppToast } from '../ui/AppToast';
 import { Img } from '../ui/Img';
 import { Skeleton } from '../ui/Skeleton';
 
@@ -89,6 +90,10 @@ export function DailyLookHost() {
   return (
     <Modal visible animationType="fade" transparent statusBarTranslucent onRequestClose={dismiss}>
       <RevealBody key={card.key} card={card} />
+      {/* Свой тост-хост: нативный Modal — отдельное окно, корневой AppToast рисуется ПОД ним.
+          Успешное сохранение закрывает модалку и корневой тост видно, а вот тост ОШИБКИ
+          оставлял модалку открытой и улетал в никуда (класс бага 2026-08-27, ModelPhotoSheet). */}
+      <AppToast chipAware={false} />
     </Modal>
   );
 }

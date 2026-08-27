@@ -225,7 +225,12 @@ export function setTryOnModelPhoto(photo: PhotoFile): Promise<TryOnModel> {
   const form = new FormData();
   // RN FormData принимает {uri,name,type}; TS знает только Blob (тот же приём, что выше).
   form.append('photo', { uri: photo.uri, name: photo.name, type: photo.type } as unknown as Blob);
-  return api<TryOnModel>('/wardrobe/model/photo', { method: 'POST', body: form });
+  // ⚠️ Только apiForm. Через api() запрос умирал ещё НА КЛИЕНТЕ («Нет связи», до сервера не
+  // долетал): api() жёстко ставит Content-Type: application/json, а RN-fetch для FormData обязан
+  // выставить multipart-boundary сам (B-75). apiForm и заголовок не трогает, и держит аплоадный
+  // потолок 120s вместо 15s. Это единственный обязательный маршрут для FormData — остальные
+  // восемь мест приложения уже ходят так.
+  return apiForm<TryOnModel>('/wardrobe/model/photo', form);
 }
 
 export function getLooks(): Promise<Look[]> {

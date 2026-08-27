@@ -48,6 +48,10 @@ type Stage = 'idle' | 'busy' | 'done';
 // restores the previous result instead of a blank idle. TTL bounds staleness (the presigned
 // result_url stays valid within it); a full server-side persist is the follow-up (как у образов §4.1).
 const LAST_TRYON_TTL_MS = 50 * 60 * 1000;
+
+// Кадр результата — человек В ПОЛНЫЙ РОСТ (фигуры пресетов 677×1200 и рендеры fashn по ним);
+// коробка героя в режиме результата держит эту пропорцию, а не 3/4 кадра вещи.
+const RESULT_RATIO = 677 / 1200;
 const lastTryOns = new Map<number, { resultUri: string; remaining: number | null; at: number }>();
 
 /**
@@ -293,15 +297,33 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
             <Text style={styles.title} numberOfLines={1}>
               {showingResult ? 'Вот как это на тебе' : 'Примерить эту вещь'}
             </Text>
-            {/* Потолок высоты фото. Без него герой (aspectRatio 3/4) съедал почти всю шторку в
-                86%, и на пути с ошибкой всё полезное — текст отказа, подсказка, «Примерить на
-                себе» и остаток примерок — выдавливалось к самой кромке экрана, счётчик упирался
-                в зону home-indicator (поймано на симуляторе 2026-08-21). Пропорция сохраняется,
-                пока помещается; на высоких экранах ничего не меняется. */}
-            <View style={[styles.heroWrap, { maxHeight: Math.round(winH * 0.42) }]}>
+            {/* Потолок высоты фото — РАЗНЫЙ по режимам. Без потолка герой съедал почти всю
+                шторку в 86%, и на пути с ошибкой всё полезное — текст отказа, подсказка,
+                «Примерить на себе» и остаток примерок — выдавливалось к самой кромке экрана
+                (поймано на симуляторе 2026-08-21) — поэтому у ИСХОДНИКА (фото вещи) потолок
+                прежний, 42%. А результат — человек в полный рост (owner 2026-08-27): под 42%
+                фигура резалась кавером по голове и ступням, разглядывать посадку было не на
+                чем. Ему — 58%, остальное дотягивается скроллом шторки. */}
+            <View
+              style={[
+                styles.heroWrap,
+                { maxHeight: Math.round(winH * (resultUri ? 0.58 : 0.42)) },
+              ]}
+            >
               {hero ? (
                 // Пинч-зум результата примерки (owner): разглядеть посадку двумя пальцами.
-                <PinchZoom style={styles.hero}>
+                <PinchZoom style={resultUri ? styles.heroTall : styles.hero}>
+                  {resultUri ? (
+                    // Полный рост целиком: contain у переднего слоя показывает кадр без обрезки,
+                    // а подложка fill из ТОГО ЖЕ кадра закрашивает боковые поля — приём
+                    // TodayStrip (B-обёртка фона), никаких белых рамок и серых полос.
+                    <Img
+                      uri={resultUri}
+                      style={StyleSheet.absoluteFill}
+                      contentFit="fill"
+                      recyclingKey={`tryon-${item.id}-result-back`}
+                    />
+                  ) : null}
                   {/* recyclingKey меняется вместе с ИСТОЧНИКОМ. При неизменном ключе expo-image
                       переиспользует вьюху и кросс-фейдит (transition=180) с фото вещи прямо на
                       результат — то самое моргание. Разные ключи = разные вьюхи, перехода между
@@ -309,6 +331,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
                   <Img
                     uri={hero}
                     style={StyleSheet.absoluteFill}
+                    contentFit={resultUri ? 'contain' : 'cover'}
                     recyclingKey={`tryon-${item.id}-${resultUri ? 'result' : 'source'}`}
                     onLoad={awaitingPaint ? () => setAwaitingPaint(false) : undefined}
                   />
@@ -422,6 +445,9 @@ const styles = StyleSheet.create({
   title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.6, color: color.ink },
   heroWrap: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: color.surfaceSunk },
   hero: { width: '100%', aspectRatio: 3 / 4 },
+  // Режим результата: пропорция полного роста. Потолок высоты всё равно режет коробку на
+  // невысоких экранах — там кадр целиком держит contain, а не пропорция коробки.
+  heroTall: { width: '100%', aspectRatio: RESULT_RATIO },
   hint: { fontFamily: font.medium, fontSize: 13, lineHeight: 19, color: color.ink },
   heroEmpty: { backgroundColor: color.surfaceSunk },
   chip: {

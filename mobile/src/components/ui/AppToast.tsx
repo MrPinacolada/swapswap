@@ -12,7 +12,7 @@ import { color, font, radius, shadow, space, z } from '../../theme';
  * auto-dismiss). B-35 'action' variant = a distinct brand-rose nudge with a chevron; tapping runs
  * the stored `onPress` (navigate to «Сделки») instead of just dismissing, so the trained
  * tap-to-dismiss reflex doesn't swallow the one toast we want acted on. */
-export function AppToast() {
+export function AppToast({ chipAware = true }: { chipAware?: boolean }) {
   const insets = useSafeAreaInsets();
   const message = useToast((s) => s.message);
   const tkey = useToast((s) => s.key);
@@ -22,7 +22,10 @@ export function AppToast() {
   // Верхняя полоса — общая на троих (статус связи / тост / обучающая подсказка). Пока чип
   // «Нет связи» стоит, тост уезжает под него: иначе они физически накладываются, и переживает
   // наложение тот, у кого zIndex больше, — то есть сообщение съедает статус.
-  const chipShown = useConnectivity((c) => c.offline || c.recovered);
+  // `chipAware={false}` — для экземпляров внутри нативных Modal-окон (B-74): OfflineChip там
+  // не рисуется, и сдвиг «под чип» превращался в скачок тоста на ровном месте, когда
+  // connectivity дёргался от неудачных запросов.
+  const chipShown = useConnectivity((c) => c.offline || c.recovered) && chipAware;
   const [anim] = useState(() => new Animated.Value(0));
 
   const isAction = variant === 'action' && onPress != null;

@@ -1,4 +1,4 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Ionicons } from '@expo/vector-icons';
 
@@ -124,8 +124,14 @@ export function ModelPhotoGuide({
         accessibilityRole="button"
         accessibilityLabel="Сделать фото"
       >
-        <Ionicons name="camera-outline" size={18} color="#ffffff" />
-        <Text style={styles.primaryText}>Сделать фото</Text>
+        {/* Загрузка на бэк идёт секунды, и без спиннера обе кнопки просто «не нажимаются» —
+            выглядит как зависание, а не как работа (баг 2026-08-27). */}
+        {busy ? (
+          <ActivityIndicator size="small" color="#ffffff" />
+        ) : (
+          <Ionicons name="camera-outline" size={18} color="#ffffff" />
+        )}
+        <Text style={styles.primaryText}>{busy ? 'Сохраняем…' : 'Сделать фото'}</Text>
       </Pressable>
 
       <Pressable
