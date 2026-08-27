@@ -506,6 +506,15 @@ class Settings(BaseSettings):
     # 27.08). Запасной рельс никуда не делся: закроют — ставим `WEATHER_VIA_PROXY=1`, и всё
     # поедет прежним путём.
     weather_via_proxy: bool = False
+    # Гонять ли Bot API через тот же KZ-прокси. ПО УМОЛЧАНИЮ ДА — обратное решение, чем у погоды
+    # выше, и по обратной причине: погода из РФ открывается, а `api.telegram.org` отвечает через
+    # раз. За неделю 02–09.08 `/health/deep` собрал 28 таймаутов до него, и тогда приглушили
+    # монитор, а не транспорт. 27.08 та же дыра съела просьбу оплатить у живого юзера.
+    #
+    # ⚠️ Если у прокси есть список разрешённых хостов, `api.telegram.org` надо внести в него
+    # отдельно — иначе `ConnectTimeout` просто сменится на `ProxyError`. Откат мгновенный:
+    # `TELEGRAM_VIA_PROXY=0`.
+    telegram_via_proxy: bool = True
 
     bg_removal_provider: str = "onnx"  # "stub" | "onnx"
     bg_removal_model: str = "u2netp"  # app/ml/<model>.onnx: u2netp | u2net | isnet-general-use

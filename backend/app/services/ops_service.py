@@ -28,7 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.egress import foreign_client
+from app.core.egress import foreign_client, telegram_client
 from app.core.errors import AppError
 from app.core.redis import WORKER_BEAT_KEY as _WORKER_BEAT_KEY
 from app.services import billing_service, tg_bot_service
@@ -275,7 +275,9 @@ async def _tg_bot_ok(s: Settings) -> str:
     if not tg_bot_service.bot_enabled(s):
         return "skip"  # kill-switch: пустой токен = бота нет, монитор не будим
     try:
-        async with httpx.AsyncClient(timeout=_TG_PROBE_TIMEOUT) as client:
+        # Тем же клиентом, что и настоящие отправки: проба, ходящая другим маршрутом, мерит
+        # не тот путь и врёт ровно тогда, когда важнее всего не врать.
+        async with telegram_client(_TG_PROBE_TIMEOUT) as client:
             resp = await client.get(f"https://api.telegram.org/bot{s.tg_bot_token}/getWebhookInfo")
     except httpx.HTTPError as e:
         _log.warning("health: tg probe failed: %s", type(e).__name__)

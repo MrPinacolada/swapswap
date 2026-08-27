@@ -28,6 +28,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.egress import telegram_client
 from app.core.errors import AppError
 from app.models.enums import CreditWallet, TelegramLinkState
 from app.models.telegram_link import TelegramLink, TgBonusChat
@@ -84,7 +85,7 @@ async def _api(s: Settings, method: str, payload: dict[str, Any]) -> None:
     """Вызов Bot API; сеть/4xx — log-only (бот никогда не роняет вызывающий флоу).
     Тексты сообщений не логируем."""
     try:
-        async with httpx.AsyncClient(timeout=_SEND_TIMEOUT) as client:
+        async with telegram_client(_SEND_TIMEOUT) as client:
             resp = await client.post(
                 f"https://api.telegram.org/bot{s.tg_bot_token}/{method}", json=payload
             )
@@ -113,7 +114,7 @@ async def send_ops(s: Settings, chat_id: int, text: str) -> str | None:
     ⚠️ Инвариант тот же, что у `notify_ops`: ПД в `text` быть не должно ни при каких условиях.
     """
     try:
-        async with httpx.AsyncClient(timeout=_SEND_TIMEOUT) as client:
+        async with telegram_client(_SEND_TIMEOUT) as client:
             resp = await client.post(
                 f"https://api.telegram.org/bot{s.tg_bot_token}/sendMessage",
                 json={"chat_id": chat_id, "text": text},

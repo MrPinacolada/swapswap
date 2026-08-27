@@ -1,5 +1,5 @@
-"""Outbound HTTP to FOREIGN AI providers (Anthropic/Gemini/fashn), optionally via the KZ egress
-proxy so RF-blocked hosts stay reachable (D-05/D-37).
+"""Outbound HTTP to FOREIGN hosts (Anthropic/Gemini/fashn and Telegram), optionally via the KZ
+egress proxy so RF-blocked hosts stay reachable (D-05/D-37).
 
 The proxy is a CONNECT forward proxy: the backend sends `CONNECT api.anthropic.com:443` and the box
 opens a raw TCP tunnel to the real provider. TLS is therefore END-TO-END between this backend and
@@ -22,3 +22,27 @@ def foreign_client(timeout: float, *, follow_redirects: bool = True) -> httpx.As
     tunnels EVERY request it makes — including fashn's dynamically-returned output-image URL."""
     proxy = get_settings().egress_proxy_url or None
     return httpx.AsyncClient(timeout=timeout, follow_redirects=follow_redirects, proxy=proxy)
+
+
+def telegram_client(timeout: float) -> httpx.AsyncClient:
+    """Клиент для вызова Bot API. Тем же KZ-туннелем, что и AI-провайдеры, — если он задан и не
+    выключен флагом `telegram_via_proxy`; иначе напрямую (дев, или хост, которому туннель не нужен).
+
+    ЗАЧЕМ ТУННЕЛЬ ДЛЯ ТЕЛЕГРАМА. `api.telegram.org` с РФ-хоста отвечает через раз, и это не
+    догадка: за неделю 02–09.08 `/health/deep` собрал **28 таймаутов** до него плюс `ConnectError`
+    туда же. Тогда починили монитор, а не транспорт — пробу сделали «мягкой», чтобы не будила
+    ночью (см. `_SOFT_CHECKS` в `ops_service`). Симптом ушёл, причина осталась, и вылезла с другой
+    стороны: 27.08 у живого юзера не доехала просьба оплатить примерки (`tgbot sendMessage failed:
+    ConnectTimeout`) — то есть ровно тот путь, ради которого касса и делалась.
+
+    Что здесь НЕ решается: если у прокси есть список разрешённых хостов, `api.telegram.org` в него
+    надо внести отдельно, иначе `ConnectTimeout` сменится на `ProxyError`. Проверяется пробой
+    `tg_bot` в `/health/deep` — она намеренно ходит этим же клиентом, иначе монитор мерил бы не
+    тот маршрут, по которому идёт настоящий трафик.
+
+    TLS сквозной, как и у AI-провайдеров: узел видит только `CONNECT api.telegram.org:443` и байты
+    туннеля — ни токена бота, ни текстов сообщений в его плоскости нет.
+    """
+    s = get_settings()
+    proxy = (s.egress_proxy_url or None) if s.telegram_via_proxy else None
+    return httpx.AsyncClient(timeout=timeout, proxy=proxy)

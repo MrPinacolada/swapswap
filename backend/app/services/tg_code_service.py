@@ -22,6 +22,7 @@ import httpx
 from redis.asyncio import Redis
 
 from app.core.config import Settings
+from app.core.egress import telegram_client
 from app.core.errors import AppError
 from app.services.sms_service import SmsService, normalize_phone
 
@@ -116,7 +117,7 @@ async def _send(
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with telegram_client(10) as client:
             resp = await client.post(
                 f"https://api.telegram.org/bot{s.tg_bot_token}/sendMessage", json=payload
             )
