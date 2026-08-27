@@ -46,6 +46,13 @@ from brand import (
 
 HERE = Path(__file__).parent
 OUT = HERE / "vk"
+# Сердце — глиф Ionicons, тот же, что в кнопке «беру» приложения и на ценнике
+# (banner.py); никакой отсебятины в форме (правило «только настоящие примитивы»).
+IONICONS = (
+    HERE.parent
+    / "mobile/node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/Ionicons.ttf"
+)
+ION_HEART = "\uf36a"  # glyphmaps/Ionicons.json
 
 W, H = 1080, 1350
 PAD = 72
@@ -132,6 +139,22 @@ def render() -> Path:
     ff2 = font(GOLOS_SEMI, 30)
     d.text((PAD + 44, py0 + 24), FOOT[0], font=ff1, fill=ON_DEEP)
     d.text((PAD + 44, py0 + 64), FOOT[1], font=ff2, fill=ON_DEEP_ACCENT)
+
+    # Сердечко (owner 2026-08-19) — не декор, а кнопка «беру» из свайпа: круг ACCENT +
+    # белый глиф, как в приложении. Одно и по делу: плашка «станет находкой» = «её ♥нут»;
+    # рассыпать сердечки по пунктам запрещает DESIGN.md (эмодзи-декор).
+    from brand import ACCENT, WHITE
+    hr = 36
+    hcx, hcy = W - PAD - 44 - hr, py0 + ph // 2
+    d.ellipse((hcx - hr, hcy - hr, hcx + hr, hcy + hr), fill=ACCENT)
+    gf = font(IONICONS, 40)
+    gb = gf.getbbox(ION_HEART)
+    d.text(
+        (hcx - (gb[2] - gb[0]) // 2 - gb[0], hcy - (gb[3] - gb[1]) // 2 - gb[1]),
+        ION_HEART,
+        font=gf,
+        fill=WHITE,
+    )
 
     # Перелив — ошибка вёрстки, а не повод мельчить молча: 4:5 держит шесть пунктов только
     # с короткими телами, длиннее — резать текст, а не кегль.
