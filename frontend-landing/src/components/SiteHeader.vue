@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import BrandMark from './BrandMark.vue'
+import SocialLinks from './SocialLinks.vue'
 
 const route = useRoute()
 
@@ -33,6 +34,9 @@ function onBrandClick(e: MouseEvent) {
         <RouterLink :to="{ path: '/', hash: '#points' }">Баллы</RouterLink>
         <RouterLink :to="{ path: '/', hash: '#faq' }">Вопросы</RouterLink>
       </nav>
+      <!-- Дубль соцсетей вверху (owner 2026-08-27): в футере их не находили. На мобиле шапка
+           и так пустая (нав и CTA скрыты) — чипы дают соцсетям видимость с первого экрана. -->
+      <SocialLinks v-if="!focused" variant="icons" class="hdr__soc" />
       <RouterLink
         v-if="!focused"
         :to="{ path: '/', hash: '#download' }"
@@ -74,6 +78,8 @@ function onBrandClick(e: MouseEvent) {
   .hdr__nav { display: inline-flex; margin-right: 0.5rem; }
 }
 @media (max-width: 520px) {
-  .hdr__cta { display: none; } /* sticky bottom bar covers mobile */
+  /* На мобиле «Скачать» в шапке прячем: хиро-кнопка видна с первого экрана, и вторая CTA
+     рядом дала бы тот же дубль, за который owner 2026-08-27 снёс нижний фикс-док. */
+  .hdr__cta { display: none; }
 }
 </style>

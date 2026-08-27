@@ -19,7 +19,10 @@ const marquee = MARQUEE_WORDS
 
     <!-- eyebrow + giant wordmark + copy grouped as one vertically-centred block (no top/bottom split). -->
     <div class="hero__content">
-      <span class="eyebrow hero__eyebrow">Тиндер для твоего гардероба - бесплатное приложение для обмена одеждой</span>
+      <!-- Owner 2026-08-27: хвост «— бесплатное приложение для обмена одеждой» срезан — eyebrow
+           это крючок, а не описание; «бесплатно» уже стоит в микрокопии под кнопкой, SEO-запрос
+           несут <title> и H1. -->
+      <span class="eyebrow hero__eyebrow">Тиндер для твоего гардероба</span>
 
       <div class="mark" aria-label="swapswap">
         <span class="mark__w mark__w--a">SWAP</span>

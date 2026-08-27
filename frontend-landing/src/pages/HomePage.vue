@@ -59,27 +59,10 @@ let splashPlayed = window.location.pathname !== '/'
   <CtaSection />
   <MarqueeStrip :items="marquee" reverse />
 
-  <div class="dock">
-    <a href="#download" class="btn btn--primary btn--block">Скачать приложение · бесплатно</a>
-  </div>
 
   <LegalModal v-model:slug="activeSlug" />
 </template>
 
-<style scoped>
-.dock {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: var(--z-sticky);
-  padding: 0.7rem var(--gutter) calc(0.7rem + env(safe-area-inset-bottom));
-  background: color-mix(in srgb, var(--bg) 90%, transparent);
-  backdrop-filter: blur(10px);
-  border-top: 1px solid var(--line);
-}
-.dock .btn { min-height: 52px; }
-@media (min-width: 521px) {
-  .dock { display: none; }
-}
-</style>
+<!-- Фикс-док «Скачать» у нижнего края убран (owner 2026-08-27): вместе с хиро-кнопкой на
+     первом экране он давал две одинаковые CTA одновременно. Глубже по странице скачивание
+     держат InstallSection (#download) и CtaSection. -->

@@ -1,25 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
 import { FOOTER_DOC_LIST } from '../lib/legalDocs'
-
-/** Соцсети. Текстом, без логотипов: логотипы платформ — чужие товарные знаки со своими
- *  брендбуками. Ссылки без utm/igsh-хвостов — те приходят из QR-шаринга, живут недолго
- *  и в постоянной ссылке только мусор. */
-const SOCIALS: { label: string; url: string; hideOnAds?: boolean }[] = [
-  { label: 'Telegram', url: 'https://t.me/swapswap_app' },
-  { label: 'ВКонтакте', url: 'https://vk.ru/swapswap_app' },
-  // Ссылку на ресурс Meta модерация РФ-рекламы читает как часть посадочной, на которую
-  // ведёт объявление, — а футер общий на весь сайт (owner 2026-08-05: «прячем на этой
-  // странице»). На органических страницах ссылка остаётся.
-  { label: 'Instagram', url: 'https://www.instagram.com/swapswap_app', hideOnAds: true },
-]
-
-const route = useRoute()
-const AD_ROUTES = new Set(['/zaberem'])
-const socials = computed(() =>
-  AD_ROUTES.has(route.path) ? SOCIALS.filter((s) => !s.hideOnAds) : SOCIALS,
-)
+// Соцсети с логотипами (owner 2026-08-27: текстовые ссылки были малозаметны) — общий
+// компонент с шапкой; список и ads-фильтр Instagram живут в data/socials.ts.
+import SocialLinks from './SocialLinks.vue'
+import { SOCIAL_FOOTNOTES } from '../data/socials'
 </script>
 
 <template>
@@ -41,18 +25,8 @@ const socials = computed(() =>
       <p class="ft__geo">Казань · дальше едем</p>
     </div>
     <div class="container ft__socials">
-      <nav class="ft__nav" aria-label="Мы в соцсетях">
-        <a
-          v-for="s in socials"
-          :key="s.url"
-          :href="s.url"
-          class="ft__link"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {{ s.label }}
-        </a>
-      </nav>
+      <SocialLinks variant="labels" />
+      <p v-for="note in SOCIAL_FOOTNOTES" :key="note" class="ft__socnote">{{ note }}</p>
     </div>
     <div class="ft__markwrap" aria-hidden="true">
       <span class="ft__mark">swapswap</span>
@@ -66,12 +40,7 @@ const socials = computed(() =>
 
 <style scoped>
 .ft { background: var(--surface-sunk); border-top: 1px solid var(--line); padding-top: clamp(2.4rem, 5vw, 3.4rem); overflow: clip; }
-/* Owner-баг 2026-07-28: на ≤520px фикс-док «Забрать APK» (HomePage) перекрывал низ футера —
-   юридические ссылки и «Удаление аккаунта» были недосягаемы. Компенсация высоты дока;
-   на /legal-страницах (без дока) лишний нижний воздух безвреден. */
-@media (max-width: 520px) {
-  .ft { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
-}
+/* Компенсация под фикс-док (баг 2026-07-28) удалена вместе с самим доком (owner 2026-08-27). */
 /* Соцссылки — в свой слой, чтобы слово не накрывало их даже визуально. */
 .ft__socials { margin-top: clamp(0.9rem, 2vw, 1.4rem); position: relative; z-index: 1; }
 .ft__top { display: flex; flex-wrap: wrap; gap: 1.2rem 2rem; justify-content: space-between; align-items: baseline; }
@@ -88,6 +57,8 @@ const socials = computed(() =>
 }
 .ft__link:hover { color: var(--primary-deep); text-decoration-color: var(--primary-deep); }
 .ft__geo { color: var(--muted); font-size: var(--step--1); }
+.ft__socnote { margin-top: 0.55rem; color: var(--muted); font-size: 0.78rem; line-height: 1.45; max-width: 62ch; }
+.ft__socnote:first-of-type { margin-top: 0.9rem; }
 /* Вордмарк — декорация (aria-hidden), и он НИКОГДА не должен ловить мышь. При line-height 0.74
    глифы вылезают за свою строку вверх, накрывают ссылки над собой, и курсор превращается в
    текстовую балку, а клик уходит в никуда (owner 2026-08-02). pointer-events снимает этот класс
