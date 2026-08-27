@@ -1,5 +1,5 @@
-import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { Image, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -10,8 +10,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { ApiClientError } from '../../api/client';
 import { setTryOnModelPhoto } from '../../api/wardrobe';
 import { pickItemPhotos, shootItemPhoto } from '../../lib/pickItemPhotos';
+import type { PhotoFile } from '../../api/items';
 import { useToast } from '../../store/toast';
-import { color, font, space, type } from '../../theme';
+import { color, font, radius, space, type } from '../../theme';
 import type { TryOnModel } from '../../types/wardrobe';
 import { AppToast } from '../ui/AppToast';
 import { Button } from '../ui/Button';
@@ -60,11 +61,44 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
   const insets = useSafeAreaInsets();
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
-  // Загруженный кадр показывается ОБРАТНО перед тем, как уйти (owner 2026-08-25). Снимок один и
-  // живёт дальше: по нему человек увидит все свои образы, и неудачный отравит фичу целиком, а не
-  // одну примерку. Без предпросмотра о промахе он узнаёт только из готовой карточки образа —
-  // когда рендер уже оплачен.
-  const [preview, setPreview] = useState<string | null>(null);
+  // Кандидат в модели: ЛОКАЛЬНЫЙ кадр до какой-либо загрузки. Снимок один и живёт дальше —
+  // по нему человек увидит все свои образы, поэтому предпросмотр обязателен (owner 2026-08-25).
+  // Сохранение — ТОЛЬКО по «Подходит» (owner 2026-08-27): раньше кадр уезжал на бэк прямо при
+  // выборе, и «Переснять» + закрытие всё равно оставляли его моделью — а отменить нельзя, бэк
+  // удаляет прежний кадр при заливке нового. Отсюда же и локальность превью: серверный результат
+  // показывать нечего, пока не подтверждено; бэк лишь ресайзит и чистит EXIF, картинка та же.
+  // Источник помним, чтобы «переснять» вело в камеру, а «выбрать другое» — в галерею: это два
+  // разных пути исправления, и слепить их в одну кнопку — заставить галерейного человека идти
+  // через камеру (owner 2026-08-27).
+  const [pending, setPending] = useState<{ photo: PhotoFile; source: 'camera' | 'gallery' } | null>(
+    null,
+  );
+  // Пропорция кандидата и размер зоны предпросмотра — чтобы посчитать рамку ТОЧНО по кадру.
+  // Радиус обязан скруглять само фото (owner 2026-08-27): и «радиус на Img», и «рамка с фоном»
+  // оставляли прямые углы либо серые поля, потому что contain-кадр не совпадает с вьюхой. Точная
+  // подгонка убирает сам зазор, вместе с которым исчезают обе проблемы.
+  const [photoRatio, setPhotoRatio] = useState<number | null>(null);
+  const [previewBox, setPreviewBox] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    if (pending == null) {
+      setPhotoRatio(null);
+      return;
+    }
+    let dead = false;
+    Image.getSize(
+      pending.photo.uri,
+      (w, h) => {
+        if (!dead && w > 0 && h > 0) setPhotoRatio(w / h);
+      },
+      () => {
+        if (!dead) setPhotoRatio(3 / 4); // кадр не измерился — портретный дефолт, не блокируем
+      },
+    );
+    return () => {
+      dead = true;
+    };
+  }, [pending]);
   const showToast = useToast((s) => s.show);
   // Две статичные шторки вместо одной с состоянием: present() не ждёт ре-рендера, и кадра со
   // старым текстом не существует.
@@ -73,30 +107,28 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
 
   useImperativeHandle(ref, () => ({ open: () => setVisible(true) }), []);
 
-  const upload = useCallback(
-    async (uri: string, name: string, mime: string) => {
-      setBusy(true);
-      try {
-        const model = await setTryOnModelPhoto({ uri, name, type: mime });
-        onSaved(model);
-        // Показываем то, что реально сохранилось на сервере, а не локальный кадр: обрезка и
-        // сжатие происходят на бэке, и предпросмотр обязан показывать их результат.
-        setPreview(model.chosen_url ?? uri);
-      } catch (e) {
-        // Причину показываем, а не глотаем: бэк отвечает человеческим текстом (квота загрузок,
-        // размер, гейт согласия), и общая фраза вместо него превращала каждую ошибку в загадку
-        // (B-74: диагноз «почему не сохранилось» пришлось собирать по логам сервера).
-        showToast(
-          e instanceof ApiClientError && e.message
-            ? e.message
-            : 'Не получилось сохранить фото. Попробуй ещё раз.',
-        );
-      } finally {
-        setBusy(false);
-      }
-    },
-    [onSaved, showToast],
-  );
+  const confirm = useCallback(async () => {
+    if (pending == null) return;
+    setBusy(true);
+    try {
+      const model = await setTryOnModelPhoto(pending.photo);
+      onSaved(model);
+      setPending(null);
+      setVisible(false);
+      showToast('Готово, образы будут на тебе');
+    } catch (e) {
+      // Причину показываем, а не глотаем: бэк отвечает человеческим текстом (квота загрузок,
+      // размер, гейт согласия), и общая фраза вместо него превращала каждую ошибку в загадку
+      // (B-74/B-75: диагноз «почему не сохранилось» пришлось собирать по логам сервера).
+      showToast(
+        e instanceof ApiClientError && e.message
+          ? e.message
+          : 'Не получилось сохранить фото. Попробуй ещё раз.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [pending, onSaved, showToast]);
 
   const onShoot = useCallback(async () => {
     const shot = await shootItemPhoto();
@@ -111,8 +143,8 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
       showToast('Кадр слишком тяжёлый. Попробуй ещё раз.');
       return;
     }
-    if (shot.photo) await upload(shot.photo.uri, shot.photo.name, shot.photo.type);
-  }, [showToast, upload]);
+    if (shot.photo) setPending({ photo: shot.photo, source: 'camera' });
+  }, [showToast]);
 
   const onPickFromGallery = useCallback(async () => {
     const res = await pickItemPhotos(1);
@@ -127,8 +159,8 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
       if (!res.canceled) showToast('Не получилось открыть фото. Выбери другое.');
       return;
     }
-    await upload(photo.uri, photo.name, photo.type);
-  }, [showToast, upload]);
+    setPending({ photo, source: 'gallery' });
+  }, [showToast]);
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={() => setVisible(false)}>
@@ -142,46 +174,72 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
         <View style={styles.topBar}>
           <Pressable
             onPress={() => {
+              // До «Подходит» ничего не сохранено, поэтому закрытие — всегда отмена: кандидат
+              // выбрасывается, человек возвращается к фигурам. Раньше кадр к этому моменту уже
+              // был моделью, и «закрыл = применилось» ловилось как баг (owner 2026-08-27).
               setVisible(false);
-              // Из предпросмотра назад к фигурам не отправляем: фото уже сохранено, и человек
-              // просто закрывает готовый результат.
-              if (!preview) onBack();
-              setPreview(null);
+              onBack();
+              setPending(null);
             }}
+            disabled={busy}
             style={styles.iconBtn}
             accessibilityRole="button"
             accessibilityLabel="Закрыть"
           >
             <Ionicons name="close" size={22} color={color.ink} />
           </Pressable>
-          <Text style={styles.title}>{preview ? 'Как получилось' : 'Своё фото'}</Text>
+          <Text style={styles.title}>{pending ? 'Как получилось' : 'Своё фото'}</Text>
           <View style={styles.iconBtn} />
         </View>
-        {preview ? (
+        {pending ? (
           <View style={styles.preview}>
             {/* Кадр во всю доступную высоту: смотреть надо именно на него, а решение «подходит
                 или переснять» принимается глазами, а не по подписи. */}
-            <Img uri={preview} style={styles.previewImg} contentFit="contain" />
+            {/* Рамка считается ровно по кадру (см. комментарий у photoRatio): никаких полей,
+                радиус скругляет углы самой фотографии. До замера кадра и лейаута — пусто, это
+                единицы миллисекунд. */}
+            <View
+              style={styles.previewBox}
+              onLayout={(e) => {
+                const { width, height } = e.nativeEvent.layout;
+                setPreviewBox({ w: width, h: height });
+              }}
+            >
+              {photoRatio != null && previewBox != null ? (
+                <View
+                  style={[
+                    styles.previewFrame,
+                    {
+                      width: Math.min(previewBox.w, previewBox.h * photoRatio),
+                      height: Math.min(previewBox.h, previewBox.w / photoRatio),
+                    },
+                  ]}
+                >
+                  <Img uri={pending.photo.uri} style={styles.previewImg} contentFit="cover" />
+                </View>
+              ) : null}
+            </View>
             <View style={[styles.previewBar, { paddingBottom: insets.bottom + space.md }]}>
-              <Text style={styles.previewHint}>
-                Вот так ты будешь видеть свои образы. Заменить можно когда угодно.
-              </Text>
               <Button
                 label="Подходит"
-                onPress={() => {
-                  setPreview(null);
-                  setVisible(false);
-                  showToast('Готово, образы будут на тебе');
-                }}
+                onPress={() => void confirm()}
+                loading={busy}
+                disabled={busy}
               />
+              {/* Вторая кнопка ведёт ТУДА, ОТКУДА кадр пришёл: галерейному человеку нечего
+                  делать в камере — у него уже есть фото, просто не это. */}
               <Pressable
-                onPress={onShoot}
+                onPress={pending.source === 'camera' ? onShoot : () => void onPickFromGallery()}
                 disabled={busy}
                 style={({ pressed }) => [styles.retake, pressed || busy ? styles.pressed : null]}
                 accessibilityRole="button"
-                accessibilityLabel="Сфотографироваться заново"
+                accessibilityLabel={
+                  pending.source === 'camera' ? 'Сфотографироваться заново' : 'Выбрать другое фото'
+                }
               >
-                <Text style={styles.retakeText}>Переснять</Text>
+                <Text style={styles.retakeText}>
+                  {pending.source === 'camera' ? 'Переснять' : 'Выбрать другое'}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -245,9 +303,17 @@ const styles = StyleSheet.create({
   title: { flex: 1, textAlign: 'center', fontFamily: font.semibold, fontSize: 17, color: color.ink },
 
   preview: { flex: 1 },
-  previewImg: { flex: 1, marginHorizontal: space.gutter },
+  previewBox: {
+    flex: 1,
+    marginHorizontal: space.gutter,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // Радиус — тот же, что у карточек фигур и героя примерки. Размер приходит инлайном: рамка
+  // всегда совпадает с кадром, cover здесь эквивалентен contain и ничего не режет.
+  previewFrame: { borderRadius: radius.lg, overflow: 'hidden' },
+  previewImg: { width: '100%', height: '100%' },
   previewBar: { paddingHorizontal: space.gutter, paddingTop: space.md, gap: space.sm },
-  previewHint: { ...type.micro, color: color.muted, textAlign: 'center' },
   // «Переснять» — не мелкая ссылка: промах кадра здесь стоит дороже лишнего тапа, и уйти назад
   // должно быть так же легко, как согласиться.
   retake: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },

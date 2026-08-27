@@ -81,39 +81,10 @@ export const ModelPicker = memo(function ModelPicker({
         onScrollBeginDrag={onTouch}
         onTouchStart={onTouch}
       >
-        {presets.map((p, i) => {
-          const on = p.id === chosenPresetId;
-          return (
-            <Pressable
-              key={p.id}
-              disabled={busy}
-              onPress={() => {
-                haptics.tick();
-                onPickPreset(p.id);
-              }}
-              // Состояния нажатия у фигуры НЕТ. Прозрачность поверх светлого фона не притемняет
-              // фотографию, а выбеливает её — по тапу фигура вспыхивала белым (owner 2026-08-27).
-              // Обратная связь тут и не нужна: тап закрывает экран в тот же кадр
-              // (`ModelPickerScreen.pick`), а подтверждение даёт хаптика и рамка на вернувшемся
-              // экране. То же и про `busy`: гасить весь ряд ради запроса, которого человек уже не
-              // увидит, — это просто вспышка на прощание.
-              style={[styles.figure, on ? styles.figureOn : null]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: on }}
-              accessibilityLabel={`Фигура ${i + 1} из ${presets.length}`}
-            >
-              <Img uri={p.url} style={styles.figureImg} />
-              {on ? (
-                <View style={styles.check} pointerEvents="none">
-                  <Ionicons name="checkmark" size={15} color={color.onAccent} />
-                </View>
-              ) : null}
-            </Pressable>
-          );
-        })}
-
-        {/* Своё фото — та же клетка того же размера, а не мелкая ссылка внизу: у части аудитории
-          готовая фигура не подходит вовсе, и второй путь обязан выглядеть равным первому. */}
+        {/* Своё фото — ПЕРВАЯ клетка барабана (owner 2026-08-27), той же величины, что фигуры:
+          свой снимок садится точнее любой готовой фигуры, и путь к нему не должен прятаться за
+          прокруткой пяти чужих. Готовые фигуры остаются рядом — на них падает вторая половина
+          кадра, и сравнение «своё или ближайшая» никуда не девается. */}
         <Pressable
           disabled={busy}
           onPress={() => {
@@ -161,6 +132,37 @@ export const ModelPicker = memo(function ModelPicker({
             </View>
           )}
         </Pressable>
+
+        {presets.map((p, i) => {
+          const on = p.id === chosenPresetId;
+          return (
+            <Pressable
+              key={p.id}
+              disabled={busy}
+              onPress={() => {
+                haptics.tick();
+                onPickPreset(p.id);
+              }}
+              // Состояния нажатия у фигуры НЕТ. Прозрачность поверх светлого фона не притемняет
+              // фотографию, а выбеливает её — по тапу фигура вспыхивала белым (owner 2026-08-27).
+              // Обратная связь тут и не нужна: тап закрывает экран в тот же кадр
+              // (`ModelPickerScreen.pick`), а подтверждение даёт хаптика и рамка на вернувшемся
+              // экране. То же и про `busy`: гасить весь ряд ради запроса, которого человек уже не
+              // увидит, — это просто вспышка на прощание.
+              style={[styles.figure, on ? styles.figureOn : null]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              accessibilityLabel={`Фигура ${i + 1} из ${presets.length}`}
+            >
+              <Img uri={p.url} style={styles.figureImg} />
+              {on ? (
+                <View style={styles.check} pointerEvents="none">
+                  <Ionicons name="checkmark" size={15} color={color.onAccent} />
+                </View>
+              ) : null}
+            </Pressable>
+          );
+        })}
       </ScrollView>
       <View style={styles.hintSlot}>
         <SwipeHint visible={active && !touched} />
