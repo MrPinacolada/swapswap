@@ -184,6 +184,42 @@ async def test_the_empty_state_compose_tap_is_not_dropped(
     }, "таргет пустого состояния выброшен молча"
 
 
+async def test_the_promo_button_tap_is_not_dropped(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """`daily_look_promo_add` — кнопка «Добавить вещь» на полноэкранном анонсе образа дня (D-125).
+
+    Своего таргета у неё не было, и это ломало ровно тот замер, ради которого экран и утвердили:
+    кнопка ведёт в шторку добавления, шторка шлёт `wardrobe_add_open` — но его же шлёт любой другой
+    вход (таб гардероба, «Избранное», шторка вещи), так что нажатие анонса растворялось без следа.
+    Числитель к серверному `daily_look_promo_shown` должен быть отличим, поэтому проверяем оба
+    таргета сразу: общий вход остаётся собой, кнопка анонса видна отдельно.
+    """
+    uid = await _user(sm, "+79996001011")
+    headers, _token = _auth(uid)
+    body = {
+        "launch_id": "launch-0011-kkkk",
+        "events": [
+            {
+                "type": "client:tap",
+                "client_event_id": "evt-promo-add-1",
+                "props": {"target": "daily_look_promo_add"},
+            },
+            {
+                "type": "client:tap",
+                "client_event_id": "evt-add-open-1",
+                "props": {"target": "wardrobe_add_open"},
+            },
+        ],
+    }
+    assert (await api.post("/analytics/batch", json=body, headers=headers)).status_code == 204
+    rows = await _rows(sm, "client:tap")
+    assert {r.props["target"] for r in rows if r.props} == {
+        "daily_look_promo_add",
+        "wardrobe_add_open",
+    }, "тап по кнопке анонса выброшен молча — числитель замера D-125 не собрать"
+
+
 async def test_batch_structural_invalid_is_422(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:

@@ -9,6 +9,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Response, UploadFile
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import ActiveUser, CurrentUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
@@ -35,6 +36,7 @@ from app.schemas.user import (
 from app.services import (
     account_service,
     auth_service,
+    daily_look_service,
     favorite_service,
     item_service,
     legal_service,
@@ -52,10 +54,16 @@ router = APIRouter(tags=["users"])
 _settings = get_settings()
 
 
-def _user_read(user: User, *, storage: StorageProvider, deals_done: int) -> UserRead:
+async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvider) -> UserRead:
     """UserRead + the computed consent gate (B-08) + B-04 profile fields. avatar_url is presigned
     (the column stores an opaque storage key); deals_done is the COMPLETED-deal count for the
-    rating. consent_required = no consent on file OR a stale version."""
+    rating. consent_required = no consent on file OR a stale version.
+
+    Async и с сессией внутри (D-125): вычисляемых полей стало два, а мест вызова — восемь, и
+    каждое считало их у себя перед вызовом. Третье такое поле разъехалось бы по восьми
+    эндпоинтам молча — половина отдавала бы его, половина нет.
+    """
+    deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
     return UserRead(
         id=user.id,
         phone=user.phone,
@@ -74,6 +82,7 @@ def _user_read(user: User, *, storage: StorageProvider, deals_done: int) -> User
         telegram_consent=user.telegram_consent,
         public_hidden=user.public_hidden,
         favorite_hint_seen=user.favorite_hint_seen_at is not None,
+        daily_look_promo_due=await daily_look_service.promo_due(session, user),
     )
 
 
@@ -106,8 +115,7 @@ def _validate_consent(body: ConsentIn) -> ConsentCapture:
 
 @router.get("/users/me", response_model=UserRead)
 async def me(user: CurrentUser, session: SessionDep, storage: StorageDep) -> UserRead:
-    deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-    return _user_read(user, storage=storage, deals_done=deals_done)
+    return await _user_read(session, user, storage=storage)
 
 
 @router.get("/users/{user_id}/public", response_model=PublicProfileRead)
@@ -340,8 +348,7 @@ async def update_me(
         user.public_hidden = bool(body.public_hidden)  # #41 opt-out toggle
 
     await session.commit()  # `user` shares the request session (FastAPI dependency cache)
-    deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-    return _user_read(user, storage=storage, deals_done=deals_done)
+    return await _user_read(session, user, storage=storage)
 
 
 @router.post("/users/me/avatar", response_model=UserRead)
@@ -365,8 +372,7 @@ async def upload_avatar(
     if old and not old.startswith("http"):  # purge the replaced object (best-effort)
         with contextlib.suppress(Exception):
             await storage.delete(old)
-    deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-    return _user_read(user, storage=storage, deals_done=deals_done)
+    return await _user_read(session, user, storage=storage)
 
 
 @router.delete("/users/me/avatar", response_model=UserRead)
@@ -378,8 +384,7 @@ async def delete_avatar(user: CurrentUser, session: SessionDep, storage: Storage
     if old and not old.startswith("http"):
         with contextlib.suppress(Exception):
             await storage.delete(old)
-    deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-    return _user_read(user, storage=storage, deals_done=deals_done)
+    return await _user_read(session, user, storage=storage)
 
 
 @router.post("/users/me/consent", response_model=UserRead)
@@ -395,8 +400,7 @@ async def submit_consent(
         refreshed = await session.get(User, user.id)
         if refreshed is None:  # authed user vanished mid-request → treat as gone
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-        return _user_read(refreshed, storage=storage, deals_done=deals_done)
+        return await _user_read(session, refreshed, storage=storage)
 
 
 @router.post("/users/me/favorite-hint-seen", status_code=204, response_class=Response)
@@ -404,6 +408,20 @@ async def favorite_hint_seen(user: CurrentUser, session: SessionDep) -> Response
     """Баннер «сердечко ≠ заявка» показан (gates 2026-08-12). Клиент шлёт в момент ПОКАЗА,
     не закрытия. Идемпотентен: повтор — no-op (см. favorite_service.mark_hint_seen)."""
     await favorite_service.mark_hint_seen(session, user_id=user.id)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/users/me/daily-look-promo-seen", status_code=204, response_class=Response)
+async def daily_look_promo_seen(user: CurrentUser, session: SessionDep) -> Response:
+    """Полноэкранный анонс образа дня показан (D-125). Один раз за жизнь аккаунта.
+
+    Шлёт КЛИЕНТ и только после того, как экран действительно появился, — ровно как у
+    `POST /wardrobe/daily/revealed`. Ставить отметку на выдаче `/users/me` нельзя: профиль
+    читается на каждом старте, и единственный за жизнь показ сгорал бы, ни разу не показавшись.
+    Идемпотентен: повтор — no-op (см. `daily_look_service.mark_promo_seen`).
+    """
+    await daily_look_service.mark_promo_seen(session, user_id=user.id)
     await session.commit()
     return Response(status_code=204)
 
@@ -425,8 +443,7 @@ async def submit_tryon_consent(
         refreshed = await session.get(User, user.id)
         if refreshed is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-        return _user_read(refreshed, storage=storage, deals_done=deals_done)
+        return await _user_read(session, refreshed, storage=storage)
 
 
 @router.post("/users/me/trans-border-consent", response_model=UserRead)
@@ -447,8 +464,7 @@ async def submit_trans_border_consent(
         refreshed = await session.get(User, user.id)
         if refreshed is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-        return _user_read(refreshed, storage=storage, deals_done=deals_done)
+        return await _user_read(session, refreshed, storage=storage)
 
 
 @router.post("/users/me/telegram-consent", response_model=UserRead)
@@ -471,8 +487,7 @@ async def submit_telegram_consent(
         refreshed = await session.get(User, user.id)
         if refreshed is None:
             raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
-        return _user_read(refreshed, storage=storage, deals_done=deals_done)
+        return await _user_read(session, refreshed, storage=storage)
 
 
 @router.post("/users/me/telegram-link-token", response_model=TgLinkTokenOut)

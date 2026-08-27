@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 
 import { getDailySlate, markDailyLookRevealed } from '../api/wardrobe';
+import { markUninvitedShown, uninvitedGapPassed } from '../lib/uninvitedGap';
 import { weatherLine } from '../lib/weather';
 import type { WeatherBadge } from '../types/wardrobe';
 
@@ -62,6 +63,11 @@ interface Fatigue {
 
 interface DailyRevealState {
   card: RevealCard | null;
+  /** Слейт запрошен, но ответа ещё нет. Нужен не этому экрану, а соседям по полноэкранному месту:
+   *  анонс образа дня (D-125) решает, показываться ли, на монтировании ленты — то есть пока этот
+   *  запрос в полёте. Без флага он занял бы место первым, потратил свою единственную за жизнь
+   *  отметку, и карточка образа легла бы сверху. Читается через `store/fullScreen.ts`. */
+  checking: boolean;
   /** Спросить сервер и показать, если он разрешил. Зовётся с ленты: на её монтировании и на
    *  возвращении приложения из фона — там же, где это делает анонс офлайн-свопа. Никогда посреди
    *  жеста и никогда поверх другого потока. */
@@ -99,45 +105,58 @@ function writeFatigue(f: Fatigue): void {
 
 export const useDailyReveal = create<DailyRevealState>((set, get) => ({
   card: null,
+  checking: false,
 
   check: async () => {
-    if (get().card != null) return; // уже на экране
-    const fatigue = await readFatigue();
-    if (fatigue.mutedUntil != null && today() <= fatigue.mutedUntil) return;
-
-    let slate;
+    if (get().card != null || get().checking) return; // уже на экране или уже спрашиваем
+    // Флаг держим на весь поход в сеть и снимаем в finally — после того, как карточка уже
+    // проставлена, чтобы у соседей не было кадра «запроса нет и экрана ещё нет».
+    set({ checking: true });
     try {
-      slate = await getDailySlate();
-    } catch {
-      return; // сеть моргнула — просто не показываем, это не ошибка для человека
-    }
-    const look = slate.looks[0];
-    if (slate.reveal !== true || look?.tryon_result_url == null) return;
+      const fatigue = await readFatigue();
+      if (fatigue.mutedUntil != null && today() <= fatigue.mutedUntil) return;
+      // Час после прошлого непрошеного полноэкранного (owner 2026-08-27). Проверяем ЗДЕСЬ, а не
+      // раньше: отметка о показе ставится только когда карточка появилась, поэтому отложенный
+      // показ не пропадает — он всплывёт при следующем поводе в тот же день.
+      if (!uninvitedGapPassed()) return;
 
-    seq += 1;
-    set({
-      card: {
-        lookId: look.id,
-        url: look.tryon_result_url,
-        title: look.title,
-        weather:
-          slate.weather != null
-            ? weatherLine(slate.weather.feels_like_c, slate.weather.condition)
-            : null,
-        badge: look.weather_badge ?? null,
-        saved: look.saved === true,
-        date: slate.date,
-        items: look.items
-          .map((li) => li.item.photo)
-          .filter((u) => u.length > 0)
-          .slice(0, 3),
-        key: seq,
-      },
-    });
-    // Отметка ставится ПОСЛЕ того, как экран действительно появился. На выдаче слейта её ставить
-    // нельзя: слейт запрашивается и при обычном заходе в гардероб, и единственный за сутки показ
-    // сгорал бы, ни разу не показавшись.
-    void markDailyLookRevealed().catch(() => undefined);
+      let slate;
+      try {
+        slate = await getDailySlate();
+      } catch {
+        return; // сеть моргнула — просто не показываем, это не ошибка для человека
+      }
+      const look = slate.looks[0];
+      if (slate.reveal !== true || look?.tryon_result_url == null) return;
+
+      seq += 1;
+      set({
+        card: {
+          lookId: look.id,
+          url: look.tryon_result_url,
+          title: look.title,
+          weather:
+            slate.weather != null
+              ? weatherLine(slate.weather.feels_like_c, slate.weather.condition)
+              : null,
+          badge: look.weather_badge ?? null,
+          saved: look.saved === true,
+          date: slate.date,
+          items: look.items
+            .map((li) => li.item.photo)
+            .filter((u) => u.length > 0)
+            .slice(0, 3),
+          key: seq,
+        },
+      });
+      markUninvitedShown();
+      // Отметка ставится ПОСЛЕ того, как экран действительно появился. На выдаче слейта её ставить
+      // нельзя: слейт запрашивается и при обычном заходе в гардероб, и единственный за сутки показ
+      // сгорал бы, ни разу не показавшись.
+      void markDailyLookRevealed().catch(() => undefined);
+    } finally {
+      set({ checking: false });
+    }
   },
 
   dismiss: () => {

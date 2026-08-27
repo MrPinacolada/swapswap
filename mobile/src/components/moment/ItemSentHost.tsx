@@ -5,6 +5,7 @@ import { AccessibilityInfo, Image, Modal, Pressable, StyleSheet, Text, View } fr
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../../lib/haptics';
+import { noteRewardMoment } from '../../lib/momentSession';
 import { useItemSent } from '../../store/itemSent';
 import { color, font, radius, shadow, space } from '../../theme';
 
@@ -47,6 +48,8 @@ export function ItemSentHost() {
   useEffect(() => {
     if (card == null) return;
     haptics.commit(); // «улетело» — не `moment`, он занят двумя пиками
+    // D-125: см. `SignatureMomentHost` — анонс образа дня в эту сессию уже не поднимется.
+    noteRewardMoment();
   }, [card?.key, card]);
 
   if (card == null) return null;

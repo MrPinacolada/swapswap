@@ -1,6 +1,10 @@
 import { create } from 'zustand';
 
-import { getMe, markFavoriteHintSeen as postFavoriteHintSeen } from '../api/users';
+import {
+  getMe,
+  markDailyLookPromoSeen as postDailyLookPromoSeen,
+  markFavoriteHintSeen as postFavoriteHintSeen,
+} from '../api/users';
 import type { User } from '../types/user';
 import { useAuth } from './auth';
 
@@ -12,6 +16,10 @@ import { useAuth } from './auth';
 // отдавать false (POST в полёте или упал), и refresh() на фокусе воскресил бы показ в той же
 // сессии. Привязана к userId, а не глобально — смена аккаунта на устройстве её не наследует.
 let hintLatchUserId: number | null = null;
+// То же самое для анонса образа дня (D-125), и по той же причине: POST в полёте, а refresh() на
+// фокусе успел перечитать профиль, где сервер всё ещё говорит «положен». Защёлка привязана к
+// userId — смена аккаунта на устройстве её не наследует.
+let promoLatchUserId: number | null = null;
 
 interface ProfileState {
   userId: number | null;
@@ -33,12 +41,19 @@ interface ProfileState {
    * не ответил или бэк поля не шлёт, баннер не показываем — «не показать» дешевле, чем
    * показывать на каждом свайпе при рассинхроне. Сервер — единственный источник false. */
   favoriteHintSeen: boolean;
+  /** D-125: полноэкранный анонс образа дня человеку ещё положен. Default FALSE (fail-safe):
+   *  пока /users/me не ответил или бэк поля не шлёт, анонс не показываем. Сервер — единственный
+   *  источник true; все четыре условия он уже сложил в это поле сам. */
+  dailyLookPromoDue: boolean;
   loaded: boolean;
   refresh: () => Promise<void>;
   setDistrict: (district: string) => void;
   /** Баннер показан: оптимистично гасим локально (single-flight на rapid-свайпах — set
    * синхронный) и репортим на бэк fire-and-forget. */
   markFavoriteHintSeen: () => void;
+  /** D-125: анонс показан. Гасим локально (защёлка на эту сессию) и репортим на бэк
+   *  fire-and-forget — экран уже на глазах, и от сети это не должно зависеть. */
+  markDailyLookPromoSeen: () => void;
   /** Apply a fresh User after /users/me, a profile edit, or an avatar upload. */
   applyUser: (me: User) => void;
 }
@@ -55,6 +70,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   telegramConsent: false,
   publicHidden: false,
   favoriteHintSeen: true,
+  dailyLookPromoDue: false,
   loaded: false,
   refresh: async () => {
     try {
@@ -72,6 +88,14 @@ export const useProfile = create<ProfileState>((set, get) => ({
     // (всё ещё false) даст показать снова — лучше редкий повтор, чем вечный незамеченный флаг.
     void postFavoriteHintSeen().catch(() => undefined);
   },
+  markDailyLookPromoSeen: () => {
+    if (!get().dailyLookPromoDue) return;
+    promoLatchUserId = get().userId;
+    set({ dailyLookPromoDue: false });
+    // Фейл не откатываем. Отметку ставит сервер, и если POST не дошёл, на следующем старте он
+    // снова скажет «положен» — один лишний показ дешевле, чем анонс, сгоревший в никуда.
+    void postDailyLookPromoSeen().catch(() => undefined);
+  },
   applyUser: (me) => {
     set({
       userId: me.id,
@@ -87,6 +111,9 @@ export const useProfile = create<ProfileState>((set, get) => ({
       // Только явный false открывает показ; undefined (старый бэк) = «видел» (fail-safe);
       // локальная защёлка этой сессии бьёт отставший сервер.
       favoriteHintSeen: me.id === hintLatchUserId || me.favorite_hint_seen !== false,
+      // Зеркально сердечку, но знак другой: там «не показывать» — это `!== false`, здесь
+      // `=== true`. Старый бэк поля не шлёт → анонса нет. Защёлка сессии бьёт отставший сервер.
+      dailyLookPromoDue: me.id !== promoLatchUserId && me.daily_look_promo_due === true,
       loaded: true,
     });
     // B-08: /users/me is the authoritative consent-gate source on every start/reconnect, so a

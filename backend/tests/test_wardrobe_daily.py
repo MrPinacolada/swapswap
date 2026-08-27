@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from PIL import Image
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.api.deps import (
@@ -25,11 +25,12 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
-from app.models.enums import LookSlot
+from app.models.enums import LookSlot, WardrobeSourceType
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
-from app.services import daily_look_service, model_presets, tryon_model
+from app.models.wardrobe_item import WardrobeItem
+from app.services import analytics, daily_look_service, model_presets, tryon_model
 from app.services.storage import MemoryStorageProvider
 from app.services.weather import WeatherSnapshot
 
@@ -1573,3 +1574,226 @@ async def test_two_simultaneous_opens_make_one_slate(
     assert all([lk.id for lk in r.looks] == [rows[0].id] for r in results), (
         "параллельные вызовы вернули разные образы — человек увидит разное на двух экранах"
     )
+
+
+# ── D-125: разовый анонс образа дня тем, у кого шкаф пустой ──────────────────────────────────
+
+
+async def _promo_due(api: httpx.AsyncClient, uid: int) -> bool:
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    return bool(r.json()["daily_look_promo_due"])
+
+
+async def _aged_user(
+    sm: async_sessionmaker, phone: str, *, age: timedelta = timedelta(days=2)
+) -> int:
+    """Аккаунт, проживший достаточно, чтобы анонс стал уместен (`PROMO_MIN_ACCOUNT_AGE`).
+
+    Обычный `_user` заводит аккаунт «только что», и с возрастным условием (owner 2026-08-27) он
+    анонса не получает — это правильное поведение, а не помеха, поэтому тесты про ОСТАЛЬНЫЕ
+    условия берут человека постарше, чтобы возраст в них ничего не решал.
+    """
+    async with sm() as s, s.begin():
+        u = User(
+            phone=phone,
+            district="Вахитовский",
+            city="Казань",
+            created_at=datetime.now(UTC) - age,
+        )
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+async def test_a_brand_new_account_waits_a_day_for_the_promo(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Анонс — разовый рассказ про новую фичу, а не ещё один экран онбординга (owner 2026-08-27:
+    «старым показываем анонс сразу, новым — на 2 день юзания апки»).
+
+    Без возрастного условия в установившемся режиме анонс доставался бы КАЖДОЙ новой регистрации
+    на второй сессии: шкаф у неё пуст по определению, отметки нет, образ дня не показывали. Разовым
+    он при этом оставался бы только на человека — на продукте это был бы постоянный экран, который
+    ловит людей в первый час жизни аккаунта.
+
+    Живая база порог проходит сама собой: её аккаунты старше суток, и залп на выкате (D-125) идёт
+    как решили.
+    """
+    fresh = await _aged_user(sm, "+79995559107", age=timedelta(hours=2))
+    assert await _promo_due(api, fresh) is False, "анонс поймал человека в первый час"
+
+    a_day_in = await _aged_user(sm, "+79995559108", age=timedelta(hours=25))
+    assert await _promo_due(api, a_day_in) is True
+
+
+async def test_promo_is_due_on_an_empty_wardrobe_and_burns_exactly_once(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Тот самый человек, ради которого экран заказан: вещей ноль, про образ дня узнать неоткуда.
+    Отметка ставится один раз за жизнь аккаунта и переживает переустановку, потому что лежит на
+    сервере. Повтор запроса — no-op и НЕ надувает число показов в аналитике."""
+    from app.models.analytics_event import AnalyticsEvent
+
+    uid = await _aged_user(sm, "+79995559101")
+    assert await _promo_due(api, uid) is True
+
+    seen = "/users/me/daily-look-promo-seen"
+    assert (await api.post(seen, headers=_auth(uid))).status_code == 204
+    assert (await api.post(seen, headers=_auth(uid))).status_code == 204
+
+    assert await _promo_due(api, uid) is False
+    async with sm() as s:
+        n = await s.scalar(
+            select(func.count())
+            .select_from(AnalyticsEvent)
+            .where(AnalyticsEvent.event_type == "daily_look_promo_shown")
+        )
+    assert n == 1
+
+
+async def test_one_item_is_enough_to_suppress_the_promo(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Порог — НОЛЬ вещей, а не MIN_VARIETY, и этот тест стоит здесь именно как замок на порог.
+
+    Одна вещь до образа дня не дотягивает (нужно 3-4 в разных группах), но человек с одной вещью
+    гардероб уже НАЧАЛ. Не «уже видел приглашение» — вещь можно завести и из «Избранного», ни разу
+    не открыв вкладку с лентой «Сегодня»; но полноэкранное «в гардеробе можно собирать образ» тому,
+    кто вещь уже завёл, приходит с опозданием. Подняв порог до MIN_VARIETY, вы включите этот экран
+    людям, которые фичу уже щупали.
+    """
+    uid = await _aged_user(sm, "+79995559102")
+    assert await _promo_due(api, uid) is True
+    await _add(api, uid, "TOPS")
+    assert await _promo_due(api, uid) is False
+
+
+async def test_the_promo_stays_off_after_the_wardrobe_is_emptied(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Человек собрал шкаф, увидел образ дня, потом всё раздал. Шкаф снова пуст, но фичу он видел
+    своими глазами — рассказывать ему про неё с нуля значит выглядеть глупо. Держится на
+    `daily_look_revealed_on`, который к этому моменту уже проставлен."""
+    uid = await _aged_user(sm, "+79995559103")
+    wid = await _add(api, uid, "TOPS")
+    assert (await api.post("/wardrobe/daily/revealed", headers=_auth(uid))).status_code == 204
+    assert (await api.delete(f"/wardrobe/items/{wid}", headers=_auth(uid))).status_code == 204
+
+    assert await _promo_due(api, uid) is False
+
+
+async def test_promo_marking_does_not_touch_other_accounts(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Отметка идёт по своему user_id, а не по «всем, у кого NULL»."""
+    mine = await _aged_user(sm, "+79995559104")
+    hers = await _aged_user(sm, "+79995559105")
+
+    assert (
+        await api.post("/users/me/daily-look-promo-seen", headers=_auth(mine))
+    ).status_code == 204
+
+    assert await _promo_due(api, mine) is False
+    assert await _promo_due(api, hers) is True
+
+
+async def test_no_promo_while_the_wardrobe_is_switched_off(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Без `enable_wardrobe`: мастер-флаг выключен, весь роутер `/wardrobe` отвечает 404 — и
+    единственная кнопка анонса вела бы в закрытую дверь."""
+    uid = await _aged_user(sm, "+79995559106")
+    assert await _promo_due(api, uid) is False
+
+
+async def _promo_shown_at(
+    sm: async_sessionmaker,
+    phone: str,
+    *,
+    shown_ago: timedelta,
+    added_after: timedelta | None = None,
+    seed: bool = False,
+) -> None:
+    """Аккаунт, которому анонс показали `shown_ago` назад и который (может быть) завёл первую вещь
+    спустя `added_after` после показа.
+
+    Пишется напрямую в базу, а не через ручки, по единственной причине: обеим отметкам времени
+    нужно ПРОШЛОЕ, а ручки ставят `now()`.
+    """
+    shown = datetime.now(UTC) - shown_ago
+    async with sm() as s, s.begin():
+        u = User(
+            phone=phone,
+            district="Вахитовский",
+            city="Казань",
+            created_at=shown - timedelta(days=1),
+            daily_look_promo_seen_at=shown,
+            is_seed=seed,
+        )
+        s.add(u)
+        await s.flush()
+        if added_after is not None:
+            s.add(
+                WardrobeItem(
+                    user_id=u.id,
+                    source_type=WardrobeSourceType.OWN,
+                    original_photo_key="wardrobe/x.jpg",
+                    created_at=shown + added_after,
+                )
+            )
+
+
+async def test_the_promo_cohort_query_counts_who_added_a_thing_after_seeing_it(
+    sm: async_sessionmaker,
+) -> None:
+    """D-125 обещал: «если конверсия окажется хуже контекстных 8%, спор решают эти числа».
+
+    Числа взять было неоткуда. Показ — серверное событие без человека, добавление вещи —
+    клиентское событие без человека (и `user_id` там запрещён политикой ПД), а между ними неделя;
+    сшить одно с другим в потоке событий невозможно в принципе. Поэтому когорта считается по
+    боевым таблицам — тем же приёмом, что метрика №1.
+
+    Здесь заперт как раз смысл запроса, а не его синтаксис. Шесть человек:
+
+    * двое завели вещь в неделю после показа (один в тот же день — он и в `added_24h`);
+    * один не завёл ничего;
+    * один завёл на восьмой день — это уже не про экран, в числитель не идёт, но в знаменателе
+      остаётся;
+    * у одного неделя ЕЩЁ НЕ ЗАКОНЧИЛАСЬ — не считается вовсе, иначе свежая когорта выглядела бы
+      не «плохой», а недосозревшей, и ровно в тот момент, когда на неё смотрят;
+    * один — посевной аккаунт владельца (не мерим сами себя, как и в метрике №1).
+
+    Плюс седьмой, которому анонса не показывали: его в знаменателе быть не должно.
+    """
+    await _promo_shown_at(
+        sm, "+79995559110", shown_ago=timedelta(days=10), added_after=timedelta(hours=3)
+    )
+    await _promo_shown_at(
+        sm, "+79995559111", shown_ago=timedelta(days=10), added_after=timedelta(days=4)
+    )
+    await _promo_shown_at(sm, "+79995559112", shown_ago=timedelta(days=10))
+    await _promo_shown_at(
+        sm, "+79995559113", shown_ago=timedelta(days=10), added_after=timedelta(days=8)
+    )
+    await _promo_shown_at(
+        sm, "+79995559114", shown_ago=timedelta(days=2), added_after=timedelta(hours=1)
+    )
+    await _promo_shown_at(
+        sm,
+        "+79995559115",
+        shown_ago=timedelta(days=10),
+        added_after=timedelta(hours=1),
+        seed=True,
+    )
+    await _user(sm, "+79995559116")
+
+    async with sm() as s:
+        rows = (await s.execute(text(analytics.daily_look_promo_cohort_sql))).all()
+
+    assert len(rows) == 1, "все зачтённые показы в одной неделе — строка должна быть одна"
+    row = rows[0]
+    assert row.promo_shown == 4, "в знаменателе не те: посев, недозревший или невидевший"
+    assert row.added_7d == 2, "восьмой день — уже не про экран"
+    assert row.added_24h == 1
+    assert float(row.conversion_pct) == 50.0

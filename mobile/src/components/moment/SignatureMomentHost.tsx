@@ -23,6 +23,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getDealPartner, getMyDeals } from '../../api/deals';
 import { pointsLabel } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
+import { noteRewardMoment } from '../../lib/momentSession';
 import { navigationRef } from '../../navigation/ref';
 import { useDeals } from '../../store/deals';
 import { type MomentKind, useSignatureMoment } from '../../store/signatureMoment';
@@ -152,6 +153,9 @@ export function SignatureMomentHost() {
     if (firstTime) {
       presentedKey.current = current.key;
       haptics.moment(); // the one haptic these two peaks own (lib/haptics.ts)
+      // D-125: в этом запуске награда уже была. Анонс образа дня после неё не поднимется —
+      // модалка-реклама сразу за модалкой-наградой обесценивает награду (мандат ux-гейта).
+      noteRewardMoment();
       if (reduceMotion) {
         enter.value = 1;
         pop.value = 1;

@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
-import { useNavigation } from '@react-navigation/native';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -35,6 +35,7 @@ import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useCredits } from '../../store/credits';
+import { useDailyLookPromo } from '../../store/dailyLookPromo';
 import { useDailyReveal } from '../../store/dailyReveal';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
@@ -193,6 +194,36 @@ export function FeedScreen() {
     });
     return () => sub.remove();
   }, [checkDailyReveal]);
+  // D-125: анонс образа дня тем, у кого гардероба нет. Повод спросить — тот же и там же, где у
+  // образа дня и у анонса офлайн-свопа: монтирование ленты плюс возвращение приложения из фона.
+  // Лента — экран, на который человек попадает сам, минуя все гейты входа, так что «на переднем
+  // плане» тут выполняется по построению, а не проверяется на удачу. Кому и когда показывать,
+  // решают сервер и store; здесь только повод.
+  //
+  // `promoDue` стоит в зависимостях НЕ для красоты: он приезжает из /users/me асинхронно и почти
+  // наверняка позже, чем смонтируется лента. Без него проверка отработала бы один раз на пустых
+  // данных, ответила «нет» и больше не повторилась бы никогда — а следующий запуск повторил бы ту
+  // же гонку. Флаг меняется не чаще раза за запуск, так что переподписка на AppState стоит копейки.
+  //
+  // Клиентского счётчика запусков здесь больше нет: «второй день пользования» считает СЕРВЕР по
+  // возрасту аккаунта (D-125). Счётчик считал не сессии, а загрузки JS-бандла, и человек,
+  // бросивший регистрацию на экране телефона и вернувшийся назавтра, получал полноэкранный экран
+  // в свою первую же настоящую сессию.
+  //
+  // ТОЛЬКО КОГДА ЛЕНТА НА ЭКРАНЕ (owner 2026-08-27: «давай только на ленте будет»). Лента —
+  // начальный маршрут, и табы её не отцепляют (`detachInactiveScreens={false}`), то есть она
+  // смонтирована ВСЕГДА: и когда человек в чате сделки, и когда заполняет форму отдачи. Без
+  // проверки фокуса возвращение из фона в любом из этих мест поднимало бы поверх них
+  // полноэкранный анонс, а его кнопка уводила бы оттуда, теряя недописанное.
+  const checkPromo = useDailyLookPromo((s) => s.check);
+  const promoDue = useProfile((s) => s.dailyLookPromoDue);
+  const feedFocused = useIsFocused();
+  useEffect(() => {
+    if (!feedFocused) return;
+    checkPromo(AppState.currentState === 'active');
+    const sub = AppState.addEventListener('change', (next) => checkPromo(next === 'active'));
+    return () => sub.remove();
+  }, [checkPromo, promoDue, feedFocused]);
   useEffect(() => {
     getCategories()
       .then(setCatalog)

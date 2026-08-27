@@ -77,6 +77,13 @@ export function markFavoriteHintSeen(): Promise<void> {
   return api<void>('/users/me/favorite-hint-seen', { method: 'POST' });
 }
 
+/** D-125: полноэкранный анонс образа дня показан. Шлётся в момент ПОЯВЛЕНИЯ экрана, а не его
+ * закрытия и не по факту чтения профиля: профиль читается на каждом старте, и единственный за
+ * жизнь показ сгорал бы, ни разу не показавшись. Идемпотентна (204 и на повтор). */
+export function markDailyLookPromoSeen(): Promise<void> {
+  return api<void>('/users/me/daily-look-promo-seen', { method: 'POST' });
+}
+
 // ── Play-P0 (D-63): блокировка + жалоба на пользователя ─────────────────────────────────────
 
 export interface BlockedUser {

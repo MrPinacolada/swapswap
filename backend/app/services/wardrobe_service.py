@@ -313,6 +313,16 @@ async def _total_count(session: AsyncSession, user_id: int) -> int:
     return total or 0
 
 
+async def has_any_item(session: AsyncSession, *, user_id: int) -> bool:
+    """Есть ли в шкафу хоть одна вещь. Не `_total_count() > 0`: считать все строки, чтобы узнать
+    про одну, незачем — `LIMIT 1` по индексу `wardrobe_items.user_id` останавливается на первой
+    же. Спрашивается на каждом `GET /users/me` (D-125), поэтому цена вопроса важна."""
+    found = await session.scalar(
+        select(WardrobeItem.id).where(WardrobeItem.user_id == user_id).limit(1)
+    )
+    return found is not None
+
+
 def counts_of(rows: list[WardrobeItem]) -> tuple[dict[str, int], dict[int, int], int, int]:
     """Агрегаты (by_group, by_category, total, own_total) ИЗ УЖЕ ЗАГРУЖЕННЫХ строк.
 

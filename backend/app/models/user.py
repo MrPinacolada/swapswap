@@ -133,6 +133,13 @@ class User(Base, IdCreatedMixin):
     # (deals.receiver_id) — считаем «видел», флоу они очевидно поняли.
     favorite_hint_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # D-125: показывали ли ОДИН РАЗ ЗА ЖИЗНЬ полноэкранный анонс «в гардеробе собирается образ
+    # дня». Не путать с `daily_look_revealed_on` ниже: там показ САМОГО образа, раз в сутки, у
+    # человека с полным шкафом; здесь — рассказ о фиче тому, у кого шкаф пустой и образа нет и
+    # быть не может. Отметка серверная, потому что «один раз за жизнь» обязано пережить
+    # переустановку и второй телефон (тот же довод, что у `favorite_hint_seen_at`).
+    daily_look_promo_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     # #41 opt-out: hide this user's public profile (GET /users/{id}/public → 404, anti-enum) — the
     # PM-approved privacy safeguard for the wider-than-D-40 disclosure surface. Default visible.
     public_hidden: Mapped[bool] = mapped_column(
