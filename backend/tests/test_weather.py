@@ -109,6 +109,32 @@ def test_openweather_needs_a_key_to_go_live(monkeypatch: pytest.MonkeyPatch) -> 
     assert isinstance(make_weather_provider(s), OpenWeatherProvider)
 
 
+def test_weather_goes_direct_even_when_the_egress_proxy_is_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Прокси задан ради Anthropic и fashn — погоду он забирать не должен.
+
+    Авария 27.08: провайдер брал `egress_proxy_url` безусловно, а на проде он задан всегда. Погода
+    уехала маршрутом, который ей не нужен (из РФ OpenWeather открывается напрямую), и легла на нём
+    с `ProxyError` — температура пропала у всех, погодный отсев замолчал. Запасной путь, включённый
+    по умолчанию, перестаёт быть запасным.
+    """
+    s = get_settings()
+    monkeypatch.setattr(s, "weather_provider", "openweather")
+    monkeypatch.setattr(s, "weather_api_key", "k")
+    monkeypatch.setattr(s, "egress_proxy_url", "http://kz-node:3128")
+
+    direct = make_weather_provider(s)
+    assert isinstance(direct, OpenWeatherProvider)
+    assert direct._proxy is None  # noqa: SLF001 — маршрут наружу не видно иначе
+
+    # Рельс никуда не делся: закроют доступ — включается флагом.
+    monkeypatch.setattr(s, "weather_via_proxy", True)
+    via = make_weather_provider(s)
+    assert isinstance(via, OpenWeatherProvider)
+    assert via._proxy == "http://kz-node:3128"  # noqa: SLF001
+
+
 # --- One Call 3.0: один вызов, окно на 8 часов -------------------------------------------------
 
 
