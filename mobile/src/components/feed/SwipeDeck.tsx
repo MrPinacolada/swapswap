@@ -16,6 +16,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { haptics } from '../../lib/haptics';
+import { leafGestureMove } from '../delight/AutumnLeaves';
 import { track } from '../../lib/telemetry';
 import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius, shadow } from '../../theme';
@@ -146,17 +147,33 @@ const Card = forwardRef<
       tx.value = withSpring(0, SPRING);
     }, [returning, tx]);
 
+    // Шаг «кисточки» считается В ворклете: runOnJS-мостик дёргается только раз на ~26px
+    // пути пальца, а не каждый кадр (иначе 60-120 вызовов/с на JS-поток во время свайпа).
+    const brushLastX = useSharedValue(0);
+    const brushLastY = useSharedValue(0);
+
     const pan = Gesture.Pan()
       .enabled(active)
       // Пинч-зум фото (PinchZoom в SwipeCard): второй палец должен доставаться пинчу,
       // а не превращаться в двухпальцевый свайп карточки.
       .maxPointers(1)
-      .onBegin(() => {
+      .onBegin((e) => {
         crossed.value = false;
+        brushLastX.value = e.absoluteX;
+        brushLastY.value = e.absoluteY;
       })
       .onUpdate((e) => {
         tx.value = e.translationX;
         ty.value = e.translationY;
+        // Сезонная «кисточка» (owner 2026-08-27): захваченный декой пан обрывает сырые
+        // touch-события к корню App — след листьев на главном жесте приложения кормится отсюда.
+        const bdx = e.absoluteX - brushLastX.value;
+        const bdy = e.absoluteY - brushLastY.value;
+        if (bdx * bdx + bdy * bdy >= 26 * 26) {
+          brushLastX.value = e.absoluteX;
+          brushLastY.value = e.absoluteY;
+          runOnJS(leafGestureMove)(e.absoluteX, e.absoluteY);
+        }
         // #2: feed the drag intensity to the deck so the card behind breathes up toward «its turn».
         dragProgress.value = Math.min(Math.abs(e.translationX) / threshold, 1);
         // #1: one detent the instant the drag crosses into the commit zone; hysteresis re-arms it

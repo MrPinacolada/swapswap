@@ -25,6 +25,7 @@ import { OfflineChip } from './src/components/ui/OfflineChip';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { installTelemetry, trackScreen } from './src/lib/telemetry';
+import { AutumnLeavesOverlay, leafGestureMove, leafGestureStart } from './src/components/delight/AutumnLeaves';
 import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
@@ -81,7 +82,14 @@ export default function App() {
   }
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
+    <GestureHandlerRootView
+      style={{ flex: 1 }}
+      // Сезонный листопад (owner 2026-08-27): живёт один день — 1 сентября, каждый второй
+      // жест. Предок ВИДИТ каждый touch, не отбирая его у детей — RN доставляет события и
+      // сюда. Start = всплеск, move = «кисточка». Вне сезона оба вызова — пара сравнений.
+      onTouchStart={(e) => leafGestureStart(e.nativeEvent.pageX, e.nativeEvent.pageY)}
+      onTouchMove={(e) => leafGestureMove(e.nativeEvent.pageX, e.nativeEvent.pageY)}
+    >
       {/* QS-L18 (B-65): catch any uncaught render throw so it can't blank the whole app. */}
       <ErrorBoundary>
         <SafeAreaProvider>
@@ -119,6 +127,8 @@ export default function App() {
                   ПОСЛЕ тоста: если диалог спрашивает «удалить?», а сверху прилетает тост, вопрос
                   должен остаться читаемым. */}
               <AppDialog />
+              {/* Листопад рисуется поверх всего и никогда не ловит касания. */}
+              <AutumnLeavesOverlay />
               {/* Меню у кнопки «•••» (D-107). Ниже диалога: из меню выбирают действие, а
                   подтверждение этого действия обязано лечь ПОВЕРХ него. */}
               <AnchoredMenu />
