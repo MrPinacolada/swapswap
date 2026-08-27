@@ -20,6 +20,7 @@
 | `direct_tg.py`        | Креативы 16:9 + 1:1 для новой ТГ-кампании Директа по мотивам буклета (колода + маркиза) → в `direct-tg/`.        |
 | `event_poster.py`     | Плакат офлайн-свопа под пост, 4:5 → в `events/`. Событие задаётся словарём `EVENT` в шапке файла.                |
 | `banner_universal.py` | Многоразовый баннер 80×180 на «паука» под любой офлайн-эвент (вординг владельца, дизайн zabiray) → в `events/`.   |
+| `memo_upload.py`      | Памятка «Как выложить вещь» 4:5 для ВК/TG/бота (тексты после UX-гейта 2026-08-19) → в `vk/`.                     |
 | `logo.py`             | Вордмарк PNG: прозрачный `logo.png` (≈2500px) + стикер `logo-sticker.png` (белая обводка ~30px).                 |
 | `wordstat.py`         | Семантика под Директ: затравки → длинный хвост через Wordstat API, стоп-лист, минус-фразы → в `keywords/`.       |
 | `keywords/`           | Готовые к вставке списки фраз. Собираются прогоном, руками не правятся — см. `keywords/README.md`.               |
@@ -36,6 +37,7 @@ cd marketing && ../backend/.venv/bin/python direct_app.py
 cd marketing && ../backend/.venv/bin/python event_poster.py
 cd marketing && ../backend/.venv/bin/python banner_universal.py
 cd marketing && ../backend/.venv/bin/python vk_howto.py
+cd marketing && ../backend/.venv/bin/python memo_upload.py
 cd marketing && ../backend/.venv/bin/python booklet.py     # нужен qrcode: cd backend && uv pip install qrcode
 cd marketing && ../backend/.venv/bin/python wordstat.py expand
 ```
