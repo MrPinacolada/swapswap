@@ -91,11 +91,13 @@ export const ModelPicker = memo(function ModelPicker({
                 haptics.tick();
                 onPickPreset(p.id);
               }}
-              style={({ pressed }) => [
-                styles.figure,
-                on ? styles.figureOn : null,
-                pressed || busy ? styles.pressed : null,
-              ]}
+              // Состояния нажатия у фигуры НЕТ. Прозрачность поверх светлого фона не притемняет
+              // фотографию, а выбеливает её — по тапу фигура вспыхивала белым (owner 2026-08-27).
+              // Обратная связь тут и не нужна: тап закрывает экран в тот же кадр
+              // (`ModelPickerScreen.pick`), а подтверждение даёт хаптика и рамка на вернувшемся
+              // экране. То же и про `busy`: гасить весь ряд ради запроса, которого человек уже не
+              // увидит, — это просто вспышка на прощание.
+              style={[styles.figure, on ? styles.figureOn : null]}
               accessibilityRole="button"
               accessibilityState={{ selected: on }}
               accessibilityLabel={`Фигура ${i + 1} из ${presets.length}`}
@@ -118,11 +120,10 @@ export const ModelPicker = memo(function ModelPicker({
             haptics.tick();
             onUseOwnPhoto();
           }}
-          style={({ pressed }) => [
+          style={[
             styles.figure,
             ownPhotoUri ? null : styles.ownEmpty,
             ownOn ? styles.figureOn : null,
-            pressed || busy ? styles.pressed : null,
           ]}
           accessibilityRole="button"
           accessibilityState={{ selected: ownOn }}
@@ -171,6 +172,8 @@ export const ModelPicker = memo(function ModelPicker({
 const styles = StyleSheet.create({
   reelBox: { flexGrow: 0 },
   reel: { gap: 10, paddingHorizontal: space.gutter, alignItems: 'center' },
+  // Высоту слот держит сам — её задаёт подсказка, которая не схлопывается, даже когда её не
+  // видно (см. `SwipeHint`). Здесь только отступ.
   hintSlot: { marginTop: space.md, alignItems: 'center' },
   figure: {
     width: FIGURE_W,
@@ -223,5 +226,4 @@ const styles = StyleSheet.create({
     backgroundColor: color.primaryDeep,
   },
   ownTagText: { ...type.label, fontSize: 12, color: color.onAccent },
-  pressed: { opacity: 0.6 },
 });

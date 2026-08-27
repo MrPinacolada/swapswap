@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AccessibilityInfo, StyleSheet } from 'react-native';
+import { AccessibilityInfo, StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -32,6 +32,7 @@ import { color, radius } from '../../theme';
 
 const TRACK_W = 56;
 const TRACK_H = 18;
+
 const DOT = 12;
 const PAD = 3;
 const TRAVEL = TRACK_W - DOT - PAD * 2;
@@ -97,23 +98,39 @@ export function SwipeHint({ visible }: Props) {
   const dot = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
   const wrap = useAnimatedStyle(() => ({ opacity: fade.value }));
 
-  if (!visible || reduce !== false) return null;
+  const hidden = !visible || reduce !== false;
 
+  // МЕСТО ПОД ПОДСКАЗКУ ЗАНЯТО ВСЕГДА, даже когда самой подсказки нет. Она пропадает дважды и оба
+  // раза не вовремя: по первому касанию ряда — то есть ровно когда палец уже ведёт скролл — и на
+  // старте, пока не приехала системная настройка «уменьшить движение». Если бы её высота уходила
+  // из раскладки, соседи каждый раз прыгали бы: на выборе фигуры ряд центрирован в свободной
+  // высоте, и пропажа 18pt сдвигала бы его на девять — посреди жеста, отбирая у скролла инерцию
+  // (owner 2026-08-27: «анимация скролла пропадает и экран дрыгается»).
+  //
+  // Держать след — забота самой подсказки, а не тех, кто её ставит: снаружи об этом надо ЗНАТЬ,
+  // а знание в чужой файл не переносится. Резерв высоты через экспортированную константу это же и
+  // доказал — он ставил вычисление стилей соседа в зависимость от порядка вычисления модулей.
   return (
-    <Animated.View
-      style={[styles.track, wrap]}
-      // Для скринридера подсказки нет: он и так объявляет ряд прокручиваемым, а лишний объект
-      // без действия только удлиняет обход экрана.
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      pointerEvents="none"
-    >
-      <Animated.View style={[styles.dot, dot]} />
-    </Animated.View>
+    <View style={styles.slot} pointerEvents="none">
+      {hidden ? null : (
+        <Animated.View
+          style={[styles.track, wrap]}
+          // Для скринридера подсказки нет: он и так объявляет ряд прокручиваемым, а лишний объект
+          // без действия только удлиняет обход экрана.
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          <Animated.View style={[styles.dot, dot]} />
+        </Animated.View>
+      )}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  // Постоянный след подсказки: размер тот же, что у дорожки, и он есть всегда — см. комментарий
+  // у разметки о том, почему это забота самой подсказки.
+  slot: { width: TRACK_W, height: TRACK_H, alignSelf: 'center' },
   track: {
     width: TRACK_W,
     height: TRACK_H,
