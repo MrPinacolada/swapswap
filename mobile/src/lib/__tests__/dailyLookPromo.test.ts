@@ -5,7 +5,7 @@
  * показ раздражает одного человека один раз, пропущенный — сжигает единственную за жизнь аккаунта
  * возможность рассказать про фичу. Здесь заперто каждое из них по отдельности.
  */
-import { shouldShowDailyLookPromo } from '../dailyLookPromo';
+import { promoWaitsForFullScreen, shouldShowDailyLookPromo } from '../dailyLookPromo';
 import type { PromoGate } from '../dailyLookPromo';
 
 const OK: PromoGate = {
@@ -16,6 +16,7 @@ const OK: PromoGate = {
   otherFullScreenBusy: false,
   presented: false,
   uninvitedGapPassed: true,
+  feedFocused: true,
 };
 
 describe('shouldShowDailyLookPromo', () => {
@@ -51,5 +52,39 @@ describe('shouldShowDailyLookPromo', () => {
     // Подряд эти два экрана получает ровно тот, на ком анонс сработал: увидел, добавил вещей,
     // вернулся на ленту — и тут же образ дня.
     expect(shouldShowDailyLookPromo({ ...OK, uninvitedGapPassed: false })).toBe(false);
+  });
+
+  it('лента не на экране — анонс не ложится поверх чужого потока (owner 2026-08-27)', () => {
+    // Лента смонтирована всегда (табы её не отцепляют), поэтому «где человек» — это фокус. Без
+    // этого условия анонс всплывал бы поверх чата сделки или наполовину заполненной формы отдачи,
+    // а его кнопка уводила бы оттуда, теряя недописанное.
+    expect(shouldShowDailyLookPromo({ ...OK, feedFocused: false })).toBe(false);
+  });
+});
+
+describe('promoWaitsForFullScreen', () => {
+  it('мешает только занятое место — ждём, когда освободится', () => {
+    expect(promoWaitsForFullScreen({ ...OK, otherFullScreenBusy: true })).toBe(true);
+  });
+
+  it('всё сошлось и место свободно — ждать нечего, показываем сейчас', () => {
+    expect(promoWaitsForFullScreen(OK)).toBe(false);
+  });
+
+  it('не положен — ждать бессмысленно, даже если место занято', () => {
+    // Иначе подписку на четыре чужих стора получала бы вся база на каждом фокусе ленты.
+    expect(promoWaitsForFullScreen({ ...OK, due: false, otherFullScreenBusy: true })).toBe(false);
+  });
+
+  it('человек ушёл с ленты — ждать освобождения тоже незачем', () => {
+    expect(
+      promoWaitsForFullScreen({ ...OK, feedFocused: false, otherFullScreenBusy: true }),
+    ).toBe(false);
+  });
+
+  it('уже показывали — второго раза не будет ни при каком месте', () => {
+    expect(promoWaitsForFullScreen({ ...OK, presented: true, otherFullScreenBusy: true })).toBe(
+      false,
+    );
   });
 });

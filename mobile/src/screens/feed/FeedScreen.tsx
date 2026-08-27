@@ -29,13 +29,14 @@ import { Screen } from '../../components/ui/Screen';
 import { conditionLabel } from '../../lib/itemText';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
+import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useCredits } from '../../store/credits';
-import { useDailyLookPromo } from '../../store/dailyLookPromo';
+import { setFeedFocused, useDailyLookPromo } from '../../store/dailyLookPromo';
 import { useDailyReveal } from '../../store/dailyReveal';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
@@ -186,14 +187,25 @@ export function FeedScreen() {
   // на возвращении из фона — там же, где это делает анонс офлайн-свопа, и по той же причине:
   // полноэкранный экран не должен всплывать посреди жеста или поверх другого потока. Условия
   // считает бэк (`reveal`), здесь только повод спросить.
+  //
+  // Спрашиваем ТОЛЬКО при включённом гардеробе и только пока лента на экране. Раньше не спрашивали
+  // ни того, ни другого, и `GET /wardrobe/daily` — самая дорогая ручка приложения (advisory-lock,
+  // двойной обход шкафа, прогон подбора) — уходил на каждое возвращение из фона у всех подряд,
+  // включая тех, у кого гардероба нет и таба тоже нет.
+  //
+  // Фокус объявлен здесь, а не рядом с анонсом ниже: им пользуются оба эффекта, а зависимость
+  // читается в момент РЕНДЕРА — объявленная ниже по файлу, она дала бы ReferenceError на первом же
+  // кадре ленты.
+  const feedFocused = useIsFocused();
   const checkDailyReveal = useDailyReveal((s) => s.check);
   useEffect(() => {
+    if (!WARDROBE_ENABLED || !feedFocused) return;
     void checkDailyReveal();
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active') void checkDailyReveal();
     });
     return () => sub.remove();
-  }, [checkDailyReveal]);
+  }, [checkDailyReveal, feedFocused]);
   // D-125: анонс образа дня тем, у кого гардероба нет. Повод спросить — тот же и там же, где у
   // образа дня и у анонса офлайн-свопа: монтирование ленты плюс возвращение приложения из фона.
   // Лента — экран, на который человек попадает сам, минуя все гейты входа, так что «на переднем
@@ -215,14 +227,22 @@ export function FeedScreen() {
   // смонтирована ВСЕГДА: и когда человек в чате сделки, и когда заполняет форму отдачи. Без
   // проверки фокуса возвращение из фона в любом из этих мест поднимало бы поверх них
   // полноэкранный анонс, а его кнопка уводила бы оттуда, теряя недописанное.
+  //
+  // Фокус едет ещё и в стор (`setFeedFocused`). Проверка здесь отвечает на «стоит ли начинать», а
+  // между началом и показом стоит поход в сеть за свежим признаком: за эти сотни миллисекунд тап по
+  // табу успевает увести человека куда угодно, и решение о показе должно спрашивать про фокус
+  // ЗАНОВО. Снимок в параметре тут не годится — ровно как и с передним планом.
   const checkPromo = useDailyLookPromo((s) => s.check);
   const promoDue = useProfile((s) => s.dailyLookPromoDue);
-  const feedFocused = useIsFocused();
   useEffect(() => {
+    setFeedFocused(feedFocused);
     if (!feedFocused) return;
     checkPromo(AppState.currentState === 'active');
     const sub = AppState.addEventListener('change', (next) => checkPromo(next === 'active'));
-    return () => sub.remove();
+    return () => {
+      sub.remove();
+      setFeedFocused(false);
+    };
   }, [checkPromo, promoDue, feedFocused]);
   useEffect(() => {
     getCategories()

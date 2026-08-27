@@ -9,6 +9,7 @@ import { markEventSeen } from '../../api/events';
 import { formatEventWhen } from '../../lib/eventTime';
 import { haptics } from '../../lib/haptics';
 import { navigationRef } from '../../navigation/ref';
+import { useDailyLookPromo } from '../../store/dailyLookPromo';
 import { useEvents } from '../../store/events';
 import { color, dur, easeOut, font, radius, shadow, space } from '../../theme';
 
@@ -29,6 +30,13 @@ export function EventAnnouncementHost() {
   const current = useEvents((s) => s.current);
   const dismiss = useEvents((s) => s.dismissOverlay);
   const insets = useSafeAreaInsets();
+  // Уступаем открытому анонсу образа дня (D-125). Не «отменяем», а ЖДЁМ: событие остаётся в
+  // `current`, подписка реактивная, и как только анонс закроется, эффект отработает и покажет
+  // анонс свопа. Без этого пара «анонс на экране → человек свернул и вернулся → прилетело
+  // непросмотренное событие» клала одну модалку на другую, а разовый на всю жизнь показ оставался
+  // молча погребённым под чужой. Обратную сторону (не показываться, пока занято) анонс проверяет
+  // сам через `store/fullScreen.ts`; здесь закрыт стык «уже показан».
+  const promoVisible = useDailyLookPromo((s) => s.visible);
 
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -53,7 +61,7 @@ export function EventAnnouncementHost() {
   // Present once per event, only while foregrounded: soft haptic + record seen (server truth) +
   // run the entrance. Driver reset lives here (an effect), never during render.
   useEffect(() => {
-    if (current == null || !appActive) return;
+    if (current == null || !appActive || promoVisible) return;
     if (presented.current === current.id) return;
     presented.current = current.id;
     haptics.arrive(); // ambient «пришёл анонс» — soft, never the funnel-peak `moment()`
@@ -65,14 +73,14 @@ export function EventAnnouncementHost() {
       enter.value = withTiming(1, { duration: dur.d2, easing: Easing.bezier(...easeOut) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id, appActive, reduceMotion]);
+  }, [current?.id, appActive, reduceMotion, promoVisible]);
 
   const enterStyle = useAnimatedStyle(() => ({
     opacity: enter.value,
     transform: [{ translateY: (1 - enter.value) * 16 }],
   }));
 
-  if (current == null) return null;
+  if (current == null || promoVisible) return null;
 
   const onCta = () => {
     const id = current.id;

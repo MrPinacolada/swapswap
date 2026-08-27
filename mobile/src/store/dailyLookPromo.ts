@@ -1,10 +1,10 @@
 import { create } from 'zustand';
 
-import { shouldShowDailyLookPromo } from '../lib/dailyLookPromo';
+import { promoWaitsForFullScreen, shouldShowDailyLookPromo } from '../lib/dailyLookPromo';
 import { markUninvitedShown, uninvitedGapPassed } from '../lib/uninvitedGap';
 import { rewardMomentShown } from '../lib/momentSession';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
-import { fullScreenBusy } from './fullScreen';
+import { fullScreenBusy, onFullScreenFree } from './fullScreen';
 import { useProfile } from './profile';
 
 /**
@@ -28,6 +28,13 @@ import { useProfile } from './profile';
  * полноэкранного не занято другим хостом и в эту же сессию ещё не было награды. Сервер про сессии
  * и про то, какой экран сейчас на глазах, ничего не знает и знать не должен. Сама проверка — в
  * `lib/dailyLookPromo.ts`, отдельной чистой функцией под тестами.
+ *
+ * ОТКАЗ ПО ЗАНЯТОСТИ ПЕРЕИГРЫВАЕТСЯ, остальные — нет. Поводов спросить всего два (лента
+ * смонтировалась, приложение вернулось из фона), и оба приходятся на холодный старт, когда лента в
+ * одном коммите запускает три параллельных запроса. Проиграв эту гонку, разовый показ молчал бы до
+ * следующего переключения таба или ухода в фон — а мог и не дождаться. Поэтому на «место занято»
+ * подписываемся на освобождение (`onFullScreenFree`) и спрашиваем себя заново. На «не положен» и
+ * «уже показывали» не переигрываем: эти ответы окончательны.
  *
  * ПРИЗНАК ПЕРЕЧИТЫВАЕТСЯ ПЕРЕД ПОКАЗОМ, а не берётся тот, что приехал на старте. Между загрузкой
  * профиля и решением проходит вся сессия: человек мог за это время зайти в гардероб и завести
@@ -58,9 +65,28 @@ interface DailyLookPromoState {
 // она не двигает, а нужна как раз ПОСЛЕ await'а — пока мы перечитывали профиль, приложение могло
 // уйти в фон, и показывать стало некому.
 let foregroundNow = false;
+// То же самое про ленту, и заведено ровно по той же причине. Лента смонтирована ВСЕГДА (табы её не
+// отцепляют), поэтому «на каком экране человек» — это фокус, и за время сетевого запроса он
+// успевает уйти: тап по табу «Гардероб» или переход в чат сделки занимают меньше, чем ответ
+// сервера. Проверка в эффекте отвечает только на «стоит ли начинать».
+let feedOnScreen = false;
 // Перечитывание профиля уже в полёте. Поводов для проверки несколько (монтирование ленты, фокус,
 // возвращение из фона), и сойтись в одном кадре они вполне могут — второй запрос тогда лишний.
 let refreshing = false;
+// Отписка от ожидания свободного полноэкранного места. Ждём не больше одного раза за раз: поводов
+// спросить несколько, а место — одно.
+let waitingForSlot: (() => void) | null = null;
+
+/**
+ * Лента появилась на экране или ушла с него. Зовёт `FeedScreen` из того же эффекта, что подписан на
+ * `useIsFocused()`.
+ *
+ * Почему не параметром `check()`: параметр — это снимок на момент вызова, а решение принимается
+ * после await'а. Ровно та же причина, по которой отдельно живёт `foregroundNow`.
+ */
+export function setFeedFocused(focused: boolean): void {
+  feedOnScreen = focused;
+}
 
 export const useDailyLookPromo = create<DailyLookPromoState>((set, get) => ({
   visible: false,
@@ -68,19 +94,29 @@ export const useDailyLookPromo = create<DailyLookPromoState>((set, get) => ({
 
   check: async (foreground) => {
     foregroundNow = foreground;
-    const gate = () =>
-      shouldShowDailyLookPromo({
-        due: useProfile.getState().dailyLookPromoDue,
-        wardrobeEnabled: WARDROBE_ENABLED,
-        foreground: foregroundNow,
-        rewardMomentThisSession: rewardMomentShown(),
-        otherFullScreenBusy: fullScreenBusy(),
-        presented: get().presented,
-        uninvitedGapPassed: uninvitedGapPassed(),
+    const snapshot = () => ({
+      due: useProfile.getState().dailyLookPromoDue,
+      wardrobeEnabled: WARDROBE_ENABLED,
+      foreground: foregroundNow,
+      rewardMomentThisSession: rewardMomentShown(),
+      otherFullScreenBusy: fullScreenBusy(),
+      presented: get().presented,
+      uninvitedGapPassed: uninvitedGapPassed(),
+      feedFocused: feedOnScreen,
+    });
+    // Отказ по занятости — единственный, который стоит переиграть: сосед вот-вот ответит и
+    // освободит место, а своего повода у нас больше может и не быть (см. `onFullScreenFree`).
+    const retryWhenFree = (g: ReturnType<typeof snapshot>): void => {
+      if (waitingForSlot != null || !promoWaitsForFullScreen(g)) return;
+      waitingForSlot = onFullScreenFree(() => {
+        waitingForSlot = null;
+        void get().check(foregroundNow);
       });
+    };
     // Сначала по тому, что уже известно: у подавляющего большинства признак ложный, и ходить за
     // ним в сеть на каждом фокусе ленты незачем.
-    if (!gate()) return;
+    const before = snapshot();
+    if (!shouldShowDailyLookPromo(before)) return retryWhenFree(before);
     if (refreshing) return;
     refreshing = true;
     try {
@@ -88,9 +124,12 @@ export const useDailyLookPromo = create<DailyLookPromoState>((set, get) => ({
     } finally {
       refreshing = false;
     }
-    // Пока ходили в сеть, поменяться могло всё: и признак (человек завёл вещь), и момент
-    // (приехал чужой полноэкранный, приложение ушло в фон).
-    if (!gate()) return;
+    // Пока ходили в сеть, поменяться могло всё: и признак (человек завёл вещь), и момент —
+    // приехал чужой полноэкранный, приложение ушло в фон, человек ушёл с ленты.
+    const after = snapshot();
+    if (!shouldShowDailyLookPromo(after)) return retryWhenFree(after);
+    waitingForSlot?.();
+    waitingForSlot = null;
     set({ visible: true, presented: true });
   },
 

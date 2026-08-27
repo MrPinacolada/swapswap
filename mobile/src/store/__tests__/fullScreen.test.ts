@@ -1,0 +1,135 @@
+/**
+ * Реестр занятости полноэкранного места.
+ *
+ * ЗАЧЕМ ТЕСТ. Две модалки стопкой — это не «показали дважды», а сломанный экран: верхняя
+ * перехватывает тапы, нижняя молча остаётся под ней. У анонса образа дня (D-125) показ вдобавок
+ * разовый на всю жизнь аккаунта — сгоревший под чужой модалкой второй раз не придёт. При этом сам
+ * реестр ничего не рендерит, так что съехавшее условие не проявит себя ни визуально, ни падением:
+ * оно проявится редкой гонкой у живого человека.
+ *
+ * Отдельно заперты два флага «запрос в полёте» (`overlayPending`, `checking`) — они существуют
+ * только ради этого файла, и без теста их легко принять за лишние и выкинуть.
+ */
+const pending: Array<(v: unknown[]) => void> = [];
+jest.mock('../../api/events', () => ({
+  getActiveEvents: () => new Promise((resolve) => pending.push(resolve)),
+}));
+
+jest.mock('../../api/wardrobe', () => ({
+  getDailySlate: jest.fn(() => Promise.resolve({ looks: [], reveal: false, date: '2026-08-27' })),
+  markDailyLookRevealed: jest.fn(() => Promise.resolve()),
+}));
+
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  __esModule: true,
+  default: { getItem: jest.fn(() => Promise.resolve(null)), setItem: jest.fn() },
+}));
+
+import { useDailyReveal } from '../dailyReveal';
+import { useEvents } from '../events';
+import { fullScreenBusy, onFullScreenFree } from '../fullScreen';
+import { useItemSent } from '../itemSent';
+import { useSignatureMoment } from '../signatureMoment';
+
+beforeEach(() => {
+  pending.length = 0;
+  useEvents.setState({ active: [], current: null, queue: [], overlayPending: false });
+  useDailyReveal.setState({ card: null, checking: false });
+  useSignatureMoment.setState({ current: null, queue: [] });
+  useItemSent.setState({ card: null });
+});
+
+describe('fullScreenBusy', () => {
+  it('никого нет — место свободно', () => {
+    expect(fullScreenBusy()).toBe(false);
+  });
+
+  it('церемония на экране или в очереди — занято', () => {
+    useSignatureMoment.setState({ queue: [{ kind: 'chosen' }] as never });
+    expect(fullScreenBusy()).toBe(true);
+  });
+
+  it('благодарность за отданную вещь — занято', () => {
+    useItemSent.setState({ card: {} as never });
+    expect(fullScreenBusy()).toBe(true);
+  });
+
+  it('образ дня ещё только запрашивается — уже занято', () => {
+    // Флаг взводится до похода в сеть нарочно: иначе сосед увидел бы пустое место, показался, а
+    // через триста миллисекунд карточка образа легла бы сверху.
+    useDailyReveal.setState({ checking: true });
+    expect(fullScreenBusy()).toBe(true);
+  });
+
+  it('анонс свопа ещё только запрашивается — уже занято', async () => {
+    const p = useEvents.getState().refresh(true);
+    expect(fullScreenBusy()).toBe(true);
+    pending[0]?.([]);
+    await p;
+    expect(fullScreenBusy()).toBe(false);
+  });
+
+  it('два запроса внахлёст: первый вернулся — место всё ещё занято', async () => {
+    // iOS отдаёт `inactive → active` на одной только шторке уведомлений, так что два `refresh(true)`
+    // внахлёст — обычное дело. С булевым флагом вместо счётчика `finally` первого снимал занятость,
+    // пока второй был в полёте.
+    const p1 = useEvents.getState().refresh(true);
+    const p2 = useEvents.getState().refresh(true);
+    expect(fullScreenBusy()).toBe(true);
+
+    pending[0]?.([]);
+    await p1;
+    expect(fullScreenBusy()).toBe(true);
+
+    pending[1]?.([]);
+    await p2;
+    expect(fullScreenBusy()).toBe(false);
+  });
+});
+
+describe('onFullScreenFree', () => {
+  it('место освободилось — зовёт один раз и отписывается', () => {
+    useDailyReveal.setState({ checking: true });
+    const cb = jest.fn();
+    onFullScreenFree(cb);
+    expect(cb).not.toHaveBeenCalled();
+
+    useDailyReveal.setState({ checking: false });
+    expect(cb).toHaveBeenCalledTimes(1);
+
+    // Дальнейшая возня соседей уже не наша: подписка снята.
+    useItemSent.setState({ card: {} as never });
+    useItemSent.setState({ card: null });
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it('освободил один сосед, а занят был другой — молчим, пока занято', () => {
+    useDailyReveal.setState({ checking: true });
+    useItemSent.setState({ card: {} as never });
+    const cb = jest.fn();
+    onFullScreenFree(cb);
+
+    useItemSent.setState({ card: null });
+    expect(cb).not.toHaveBeenCalled(); // образ дня всё ещё запрашивается
+
+    useDailyReveal.setState({ checking: false });
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it('место свободно прямо сейчас — ждать нечего, колбэк не зовём', () => {
+    const cb = jest.fn();
+    onFullScreenFree(cb);
+    useItemSent.setState({ card: {} as never });
+    useItemSent.setState({ card: null });
+    expect(cb).not.toHaveBeenCalled();
+  });
+
+  it('отписка снимает ожидание', () => {
+    useDailyReveal.setState({ checking: true });
+    const cb = jest.fn();
+    const stop = onFullScreenFree(cb);
+    stop();
+    useDailyReveal.setState({ checking: false });
+    expect(cb).not.toHaveBeenCalled();
+  });
+});

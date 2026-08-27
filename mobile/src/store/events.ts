@@ -38,6 +38,10 @@ interface EventsState {
   removeEvent: (id: number) => void;
 }
 
+// Сколько запросов «с постановкой в очередь оверлея» сейчас в полёте. Модульный счётчик, а не поле
+// стора: соседям нужен готовый ответ «занято ли», а не арифметика.
+let overlayInFlight = 0;
+
 export const useEvents = create<EventsState>((set, get) => ({
   active: [],
   current: null,
@@ -46,7 +50,14 @@ export const useEvents = create<EventsState>((set, get) => ({
   refresh: async (enqueueOverlay = false) => {
     // Флаг поднимаем ДО await'а и снимаем в finally — после того, как `current`/`queue` уже
     // проставлены. Момента, когда «запроса нет и оверлея ещё нет», для соседей не существует.
-    if (enqueueOverlay) set({ overlayPending: true });
+    //
+    // Считаем запросы, а не держим булев флаг: `refresh(true)` не защищён от переоткрытия, а
+    // поводов два — монтирование ленты и КАЖДОЕ возвращение в `active`. iOS отдаёт
+    // `inactive → active` на одной только шторке уведомлений, так что два запроса внахлёст —
+    // обычное дело. С булевым флагом `finally` первого снимал занятость, пока второй ещё в полёте:
+    // сосед видел свободное место, показывался, а через долю секунды сверху ложился анонс
+    // офлайн-свопа из второго ответа. Ровно та гонка, ради которой флаг и заводился.
+    if (enqueueOverlay) set({ overlayPending: ++overlayInFlight > 0 });
     try {
       let cards: EventCard[];
       try {
@@ -71,7 +82,7 @@ export const useEvents = create<EventsState>((set, get) => ({
         set({ queue: [...queue, ...fresh] });
       }
     } finally {
-      if (enqueueOverlay) set({ overlayPending: false });
+      if (enqueueOverlay) set({ overlayPending: --overlayInFlight > 0 });
     }
   },
   dismissOverlay: () => {
