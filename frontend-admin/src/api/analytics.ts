@@ -1,6 +1,7 @@
 import { api } from './client'
 import type {
   AnalyticsAudience,
+  BotFunnel,
   AnalyticsEventRow,
   AnalyticsFunnels,
   AnalyticsSummary,
@@ -23,6 +24,10 @@ export function getTimeseries(days = 14, eventType?: string): Promise<AnalyticsT
 
 export function getFunnels(days = 14): Promise<AnalyticsFunnels> {
   return api<AnalyticsFunnels>(`/admin/analytics/funnels?days=${days}`)
+}
+
+export function getBotFunnel(): Promise<BotFunnel> {
+  return api<BotFunnel>('/admin/analytics/bot')
 }
 
 export function getLiquidity(): Promise<LiquidityRow[]> {

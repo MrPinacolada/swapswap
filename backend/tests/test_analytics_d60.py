@@ -492,3 +492,106 @@ def test_screen_allowlist_covers_the_whole_navigation() -> None:
     routes |= {"Feed", "Favorites", "Give", "Wardrobe", "Profile"}  # вкладки
     missing = routes - CLIENT_SCREENS
     assert not missing, f"экраны шлются, но дропаются как unknown_screen: {sorted(missing)}"
+
+
+async def test_summary_counts_swipes_by_events_and_dau_sees_wardrobe(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Владелец-баг 2026-08-27 «числа врут», два инварианта разом.
+
+    1. «Свайпы·7д (беру)» считаются по append-only событию swipe_right, НЕ по строкам favorites
+       (те физически удаляются при анфаворите/конверсии в заявку и усыхали задним числом).
+       Мутационная защита: строк favorites здесь нет вовсе — откат счёта на favorites даёт 0.
+    2. DAU видит юзера, который в этот день только завёл вещь в гардероб — раньше union
+       активности гардероб не покрывал, и такой юзер в DAU не существовал.
+    """
+    from app.models.enums import WardrobeSourceType
+    from app.models.wardrobe_item import WardrobeItem
+
+    keeper = await _user(sm, "+79996001041")
+    mod = await _user(sm, "+79996001042", moderator=True)
+
+    async with sm() as s, s.begin():
+        # Свайп вправо оставил событие; сама строка favorites уже сконвертировалась в заявку
+        # и удалена (item_id в событии — не FK, вещь заводить не нужно).
+        analytics.emit(s, "swipe_right", item_id=424242)
+        s.add(
+            WardrobeItem(
+                user_id=keeper,
+                source_type=WardrobeSourceType.OWN,
+                original_photo_key="w/k.jpg",
+            )
+        )
+
+    mh, _t = _auth(mod)
+    summary = (await api.get("/admin/analytics/summary", headers=mh)).json()
+    assert summary["swipes_7d_take"] == 1  # событие живо, хотя favorites-строки нет
+    assert summary["dau_today"] >= 1  # гардеробная активность видна в DAU
+
+
+async def test_platform_capture_and_admin_breakdown(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Owner 2026-08-27 «кто на ios кто на android»: last_platform пишется из батча ТОЛЬКО при
+    смене значения, коммитится даже когда весь батч отсеян allowlist'ом, мусор не проходит;
+    audience отдаёт разбивку с явным null-бакетом."""
+    uid = await _user(sm, "+79996001050")
+    silent = await _user(sm, "+79996001053")  # ни одного батча → бакет «неизвестно»
+    mod = await _user(sm, "+79996001051", moderator=True)
+    assert silent  # noqa: S101 — важен сам факт существования юзера без платформы
+    headers, _t = _auth(uid)
+
+    # Батч целиком из неизвестных событий (старый APK) — но платформа обязана закоммититься.
+    r = await api.post(
+        "/analytics/batch",
+        json={
+            "launch_id": "launch-plat-0001",
+            "platform": "ios",
+            "events": [{"type": "client:unknown_junk", "client_event_id": "evt-plat-0001"}],
+        },
+        headers=headers,
+    )
+    assert r.status_code == 204
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.last_platform == "ios"
+
+    # Мусорная платформа не затирает значение.
+    await api.post(
+        "/analytics/batch",
+        json={
+            "launch_id": "launch-plat-0002",
+            "platform": "web-junk",
+            "events": [{"type": "client:feed_opened", "client_event_id": "evt-plat-0002"}],
+        },
+        headers=headers,
+    )
+    async with sm() as s:
+        u = await s.get(User, uid)
+        assert u is not None and u.last_platform == "ios"
+
+    mh, _t = _auth(mod)
+    audience = (await api.get("/admin/analytics/audience", headers=mh)).json()
+    buckets = {row["platform"]: row["users_total"] for row in audience["platform_breakdown"]}
+    assert buckets.get("ios") == 1
+    assert buckets.get(None) == 1  # юзер без единого батча — честное «неизвестно», не исключён
+
+
+async def test_admin_bot_funnel_endpoint(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    mod = await _user(sm, "+79996001052", moderator=True)
+    async with sm() as s, s.begin():
+        analytics.emit(s, "bot_nudge:sent", props={"wallet": "tryon"})
+        analytics.emit(s, "bot_nudge:not_linked", props={"wallet": "tryon"})
+        analytics.emit(s, "tg_code_delivered")
+
+    mh, _t = _auth(mod)
+    r = await api.get("/admin/analytics/bot", headers=mh)
+    assert r.status_code == 200
+    body = r.json()
+    w = body["window_all"]
+    by = {st["key"]: st["count"] for st in w["by_outcome"]}
+    assert by["sent"] == 1 and by["not_linked"] == 1
+    assert w["delivered_total"] == 1 and w["attempts_total"] == 2
+    codes = {st["key"]: st["count"] for st in body["login_codes_14d"]["stages"]}
+    assert codes["delivered"] == 1
+    assert set(body["connected"]) == {"users_total", "active", "blocked", "disabled"}

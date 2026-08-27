@@ -124,6 +124,12 @@ class User(Base, IdCreatedMixin):
     acq_medium: Mapped[str | None] = mapped_column(String(64))
     acq_campaign: Mapped[str | None] = mapped_column(String(64))
     acq_content: Mapped[str | None] = mapped_column(String(64))
+    # Платформа ПОСЛЕДНЕЙ активности ('android'|'ios'), пишет /analytics/batch при смене
+    # значения (owner 2026-08-27: «кто на ios кто на android»). NULL = клиент ещё не прислал
+    # ни одного батча после выката колонки — в отчётах это честный бакет «неизвестно», не
+    # дефолт на одну из платформ. Атрибуция установки (acq_*) — про ДРУГОЕ («какая кнопка
+    # привела»), не смешивать.
+    last_platform: Mapped[str | None] = mapped_column(String(10))
 
     # Баннер «сердечко ≠ заявка» (gates 2026-08-12): показан ли обучающий баннер после первого
     # успешного свайпа вправо. Server-side, а не AsyncStorage — «once ever» должен пережить

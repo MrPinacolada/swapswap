@@ -50,8 +50,9 @@ def bot_on(monkeypatch: pytest.MonkeyPatch) -> None:
 def tg_sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     out: list[tuple[str, dict[str, Any]]] = []
 
-    async def fake_api(s: Any, method: str, payload: dict[str, Any]) -> None:
+    async def fake_api(s: Any, method: str, payload: dict[str, Any]) -> int:
         out.append((method, payload))
+        return 200  # новая сигнатура _api: транспорт отвечает «доставлено»
 
     monkeypatch.setattr(tg_bot_service, "_api", fake_api)
     return out
@@ -442,3 +443,132 @@ def test_looks_are_called_obrazy_everywhere() -> None:
     assert tg_bot_service._looks(1) == "1 образ"
     assert tg_bot_service._looks(3) == "3 образа"
     assert tg_bot_service._looks(15) == "15 образов"
+
+
+# ── B/A-гейт 2026-08-27: воронка нуджей — каждый исход оставляет своё событие ────────────────
+
+
+async def _nudge_events(sm: async_sessionmaker[AsyncSession]) -> dict[str, int]:
+    from app.models.analytics_event import AnalyticsEvent
+
+    async with sm() as s:
+        rows = (
+            await s.execute(
+                select(AnalyticsEvent.event_type, safunc.count())
+                .where(AnalyticsEvent.event_type.like("bot_nudge:%"))
+                .group_by(AnalyticsEvent.event_type)
+            )
+        ).all()
+    return {t.removeprefix("bot_nudge:"): int(c) for t, c in rows}
+
+
+@pytest.mark.asyncio
+async def test_nudge_outcomes_not_linked_and_consent_off_are_distinct(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """Не подключил бота и выключил уведомления — разные бакеты воронки; bool-контракт
+    (False в обоих случаях) не меняется."""
+    r = _redis()
+    s = get_settings()
+
+    # Вообще без привязки.
+    uid = await _user(sm, "+79995552071")
+    assert await tg_bot_service.notify_no_credits(sm, r, s, uid) is False
+
+    # Привязан, но согласие снято.
+    uid2 = await _user(sm, "+79995552072")
+    token = await _link_token(api, uid2)
+    await _hook(api, _start_link(token, chat_id=7172, upd=710))
+    async with sm() as ses, ses.begin():
+        u = await ses.get(User, uid2)
+        assert u is not None
+        u.telegram_consent = False
+    assert await tg_bot_service.notify_no_credits(sm, r, s, uid2) is False
+    await r.aclose()
+
+    ev = await _nudge_events(sm)
+    assert ev.get("not_linked") == 1
+    assert ev.get("consent_off") == 1
+    assert "sent" not in ev
+
+
+@pytest.mark.asyncio
+async def test_nudge_sent_cassa_off_and_daily_cap(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    tg_sent: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = await _user(sm, "+79995552073")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=7373, upd=711))
+    async with sm() as ses, ses.begin():
+        u = await ses.get(User, uid)
+        assert u is not None
+        u.telegram_consent = True
+
+    s = get_settings()
+    r = _redis()
+    # Касса выключена → cassa_off, сообщения нет.
+    assert await tg_bot_service.notify_no_credits(sm, r, s, uid) is True
+    # Касса включена → sent; второй раз тем же днём → daily_cap.
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+    assert await tg_bot_service.notify_no_credits(sm, r, s, uid) is True
+    assert await tg_bot_service.notify_no_credits(sm, r, s, uid) is True
+    await r.aclose()
+
+    ev = await _nudge_events(sm)
+    assert ev.get("cassa_off") == 1
+    assert ev.get("sent") == 1
+    assert ev.get("daily_cap") == 1
+
+
+@pytest.mark.asyncio
+async def test_nudge_403_flips_link_to_blocked_but_5xx_does_not(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    bot_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """403 = юзер заблокировал бота → линк уходит в BLOCKED (до этого фикса состояние не ставил
+    никто, и CRM-бакет «заблокировавшие» всегда был 0). Транзиентная ошибка привязку не хоронит."""
+    uid = await _user(sm, "+79995552074")
+    token = await _link_token(api, uid)
+    await _hook(api, _start_link(token, chat_id=7474, upd=712))
+    async with sm() as ses, ses.begin():
+        u = await ses.get(User, uid)
+        assert u is not None
+        u.telegram_consent = True
+
+    s = get_settings()
+    monkeypatch.setattr(s, "billing_enabled", True)
+    monkeypatch.setattr(s, "yookassa_shop_id", "shop-test")
+
+    async def api_500(s_: Any, method: str, payload: dict[str, Any]) -> int:
+        return 500
+
+    monkeypatch.setattr(tg_bot_service, "_api", api_500)
+    r = _redis()
+    await tg_bot_service.notify_no_credits(sm, r, s, uid)
+    async with sm() as ses:
+        link = await ses.get(TelegramLink, uid)
+        assert link is not None and link.state == TelegramLinkState.ACTIVE  # 5xx не хоронит
+
+    async def api_403(s_: Any, method: str, payload: dict[str, Any]) -> int:
+        return 403
+
+    monkeypatch.setattr(tg_bot_service, "_api", api_403)
+    await r.delete(f"tg:nudge:tryon:{uid}")  # снять дневной кап, чтобы дойти до отправки
+    await tg_bot_service.notify_no_credits(sm, r, s, uid)
+    await r.aclose()
+    async with sm() as ses:
+        link = await ses.get(TelegramLink, uid)
+        assert link is not None and link.state == TelegramLinkState.BLOCKED
+
+    ev = await _nudge_events(sm)
+    assert ev.get("send_error") == 2

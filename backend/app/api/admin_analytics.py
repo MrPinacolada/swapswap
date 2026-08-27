@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter
 from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, union_all
 
-from app.api.deps import ModeratorUser, SessionDep
+from app.api.deps import ModeratorUser, SessionDep, SessionmakerDep
 from app.core.config import get_settings
 from app.models.acquisition_click import AcquisitionClick
 from app.models.analytics_event import AnalyticsEvent
@@ -36,14 +36,20 @@ from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_analytics import (
     AcquisitionRow,
     AudienceOut,
+    BotFunnelOut,
+    BotFunnelWindow,
     DayCount,
     EventRow,
     FunnelsOut,
     FunnelStage,
     LiquidityRow,
+    LoginCodesWindow,
+    PlatformRow,
     SummaryOut,
+    TelegramConnectedOut,
     TimeseriesRow,
 )
+from app.services.admin_user_service import telegram_stats
 from app.services.analytics import liquidity_cohort_sql
 
 router = APIRouter(prefix="/admin/analytics", tags=["admin-analytics"])
@@ -105,6 +111,11 @@ def _activity(include_seed: bool = False) -> CompoundSelect[tuple[int, datetime]
     def ok(col: Any) -> Any:
         return _not_seed_actor(col, include_seed)
 
+    # Владелец-баг 2026-08-27 («числа врут»): union покрывал только ленту/сделки/чат, и юзер,
+    # который каждый день возится в гардеробе, собирает образы или гоняет примерки, в DAU не
+    # существовал. Добора четыре: гардероб, образы, траты примерок, принятие заявки гивером
+    # (его «Договорились» — действие, а строку Deal создаёт получательница). Честная оговорка
+    # остаётся: чистый браузинг без действий в DAU не виден — анонимный поток user_id не несёт.
     return union_all(
         select(Favorite.user_id.label("uid"), Favorite.created_at.label("at")).where(
             ok(Favorite.user_id)
@@ -115,19 +126,29 @@ def _activity(include_seed: bool = False) -> CompoundSelect[tuple[int, datetime]
             ChatMessage.sender_id.is_not(None), ok(ChatMessage.sender_id)
         ),
         select(Deal.receiver_id, Deal.created_at).where(ok(Deal.receiver_id)),
+        select(Deal.giver_id, Deal.accepted_at).where(
+            Deal.accepted_at.is_not(None), ok(Deal.giver_id)
+        ),
+        select(WardrobeItem.user_id, WardrobeItem.created_at).where(ok(WardrobeItem.user_id)),
+        select(Look.user_id, Look.created_at).where(ok(Look.user_id)),
+        select(TryonCredit.user_id, TryonCredit.created_at).where(
+            TryonCredit.type == TryonCreditType.SPEND, ok(TryonCredit.user_id)
+        ),
     )
 
 
 async def _event_count(
     session: SessionDep,
     event_type: str,
-    since: datetime,
+    since: datetime | None,
     *,
     distinct_col: Any | None = None,
     include_seed: bool = False,
 ) -> int:
     agg = func.count(func.distinct(distinct_col)) if distinct_col is not None else func.count()
-    where = [_lower_type() == event_type, AnalyticsEvent.created_at >= since]
+    where: list[Any] = [_lower_type() == event_type]
+    if since is not None:  # None = окно «всего», без нижней границы (бот-воронка)
+        where.append(AnalyticsEvent.created_at >= since)
     if not include_seed:
         where.append(_organic_only())
     v = await session.scalar(select(agg).where(*where))
@@ -167,11 +188,13 @@ async def summary(
         select(func.count(func.distinct(act.c.uid))).where(act.c.at >= since_7d)
     )
 
-    swipes_take = await session.scalar(
-        select(func.count())
-        .select_from(Favorite)
-        .where(Favorite.created_at >= since_7d, _not_seed_actor(Favorite.user_id, include_seed))
-    )
+    # Владелец-баг 2026-08-27 («числа врут»): счёт по строкам favorites УСЫХАЛ задним числом —
+    # анфаворит удаляет строку физически, и заявка «Хочу забрать» авто-удаляет её же. Карточка
+    # «Свайпы·7д» при этом противоречила соседней воронке, которая берёт append-only событие
+    # swipe_right. Источник сменён на события (история с D-60 есть). skip остаётся по строкам
+    # swipe_lefts — серверного события у левого нет; un-skip из «Пропущенных» слегка занижает,
+    # это известная нижняя оценка.
+    swipes_take = await _event_count(session, "swipe_right", since_7d, include_seed=include_seed)
     swipes_skip = await session.scalar(
         select(func.count())
         .select_from(SwipeLeft)
@@ -191,6 +214,10 @@ async def summary(
             ).where(
                 Item.activated_at.is_not(None),
                 Item.activated_at >= since_14d,
+                # Владелец-баг 2026-08-27: вещи, активированные меньше 72ч назад, ещё не имели
+                # шанса дойти — с ними в знаменателе каждая свежая партия загрузок «роняла»
+                # процент, хотя ничего не ломалось. Считаем только созревшую когорту.
+                Item.activated_at <= now - timedelta(hours=72),
                 _not_seed_actor(Item.owner_id, include_seed),
             )
         )
@@ -203,7 +230,7 @@ async def summary(
         dau_yesterday=dau_by_day.get(yesterday, 0),
         wau_7d=int(wau or 0),
         dau_series=[DayCount(day=str(d), count=int(c)) for d, c in dau_rows],
-        swipes_7d_take=int(swipes_take or 0),
+        swipes_7d_take=swipes_take,
         swipes_7d_skip=int(swipes_skip or 0),
         deals_7d_requested=await _event_count(
             session,
@@ -401,6 +428,17 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
         or 0
     )
 
+    # iOS vs Android (owner 2026-08-27): по last_platform, NULL — честное «неизвестно»
+    # (заполняется живыми батчами телеметрии; после выката там сперва ~все).
+    platform_rows = (
+        await session.execute(
+            select(User.last_platform, func.count())
+            .where(*real)
+            .group_by(User.last_platform)
+            .order_by(func.count().desc())
+        )
+    ).all()
+
     return AudienceOut(
         users_total=users_total,
         users_new_today=users_new_today,
@@ -417,6 +455,9 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
         looks_total=int(looks_total or 0),
         acquisition=acquisition,
         users_unattributed=users_unattributed,
+        platform_breakdown=[
+            PlatformRow(platform=pl, users_total=int(c)) for pl, c in platform_rows
+        ],
     )
 
 
@@ -489,6 +530,87 @@ async def funnels(
         sms_verified=await cnt("sms_verified"),
         feed_loaded=await cnt("feed_loaded"),
         swipe_right=await cnt("swipe_right"),
+    )
+
+
+_NUDGE_OUTCOMES = [
+    ("sent", "Доставлено"),
+    ("send_error", "Ошибка отправки"),
+    ("daily_cap", "Дневной кап"),
+    ("cassa_off", "Касса выключена"),
+    ("not_linked", "Бот не подключен"),
+    ("consent_off", "Уведомления выключены"),
+    ("bot_disabled", "Бот выключен глобально"),
+]
+_CODE_STAGES = [
+    ("issued", "Тикет выдан", "tg_ticket_issued"),
+    ("opened", "Открыли бота", "tg_bot_opened"),
+    ("delivered", "Код доставлен", "tg_code_delivered"),
+]
+_CODE_ATTRITION = [
+    ("expired", "Тикет истёк", "tg_ticket_expired"),
+    ("phone_mismatch", "Чужой номер", "tg_phone_mismatch"),
+    ("contact_spoofed", "Подделка контакта", "tg_contact_spoofed"),
+    ("code_expired", "Код истёк", "tg_code_expired"),
+]
+
+
+async def _nudge_window(session: SessionDep, days: int | None) -> BotFunnelWindow:
+    since = datetime.now(UTC) - timedelta(days=days) if days is not None else None
+    stages = [
+        FunnelStage(key=k, label=lbl, count=await _event_count(session, f"bot_nudge:{k}", since))
+        for k, lbl in _NUDGE_OUTCOMES
+    ]
+    delivered = next(st.count for st in stages if st.key == "sent")
+    return BotFunnelWindow(
+        days=days,
+        attempts_total=sum(st.count for st in stages),
+        by_outcome=stages,
+        delivered_total=delivered,
+    )
+
+
+async def _codes_window(session: SessionDep, days: int | None) -> LoginCodesWindow:
+    since = datetime.now(UTC) - timedelta(days=days) if days is not None else None
+
+    async def rows(spec: list[tuple[str, str, str]]) -> list[FunnelStage]:
+        return [
+            FunnelStage(key=k, label=lbl, count=await _event_count(session, t, since))
+            for k, lbl, t in spec
+        ]
+
+    return LoginCodesWindow(
+        days=days, stages=await rows(_CODE_STAGES), attrition=await rows(_CODE_ATTRITION)
+    )
+
+
+@router.get("/bot", response_model=BotFunnelOut)
+async def bot_funnel(
+    _mod: ModeratorUser, session: SessionDep, sm: SessionmakerDep
+) -> BotFunnelOut:
+    """Бот-воронка (owner 2026-08-27): «сколько видят просьбу оплатить и почему не видят».
+
+    Три окна одним ответом (7д/14д/всего — сравнение снапшотов, паттерн /summary), платёжные
+    нуджи и коды входа — РАЗДЕЛЬНЫМИ рядами (разные знаменатели и разные инциденты, BA-гейт).
+    `include_seed`-параметра нет намеренно: посевному аккаунту бот структурно недоступен
+    (deps запрещают link-ручки), фильтровать нечего. День-разрез при нужде уже даёт готовый
+    /timeseries?event_type=bot_nudge:<исход> — суффиксная схема событий выбрана ради этого.
+    Блок connected — переиспользованный admin_user_service.telegram_stats, не вторая копия.
+    """
+    stats = await telegram_stats(sm)
+    return BotFunnelOut(
+        tz=_TZ,
+        window_7d=await _nudge_window(session, 7),
+        window_14d=await _nudge_window(session, 14),
+        window_all=await _nudge_window(session, None),
+        login_codes_7d=await _codes_window(session, 7),
+        login_codes_14d=await _codes_window(session, 14),
+        connected=TelegramConnectedOut(
+            users_total=stats.users_total,
+            active=stats.active,
+            blocked=stats.blocked,
+            disabled=stats.disabled,
+        ),
     )
 
 

@@ -43,6 +43,15 @@ class AcquisitionRow(BaseModel):
     users_14d: int
 
 
+class PlatformRow(BaseModel):
+    """Разбивка юзеров по платформе последней активности. `platform=None` — честный
+    бакет «неизвестно»: колонка заполняется только живыми батчами телеметрии, сразу после
+    выката там ~все (owner 2026-08-27)."""
+
+    platform: str | None
+    users_total: int
+
+
 class AudienceOut(BaseModel):
     """Люди и адопция гардероба/примерки. «Пользователь» здесь = живой обычный аккаунт:
     без посевных (is_seed), без модераторов, без удалённых и без демо-аккаунта Apple-ревью."""
@@ -61,7 +70,8 @@ class AudienceOut(BaseModel):
     look_users: int  # людей, собравших ≥1 образ
     looks_total: int
     acquisition: list[AcquisitionRow]  # разбивка «откуда пришли», клики + регистрации
-    users_unattributed: int  # регистраций без опознанного источника
+    users_unattributed: int
+    platform_breakdown: list[PlatformRow]  # регистраций без опознанного источника
 
 
 class TimeseriesRow(BaseModel):
@@ -106,3 +116,39 @@ class EventRow(BaseModel):
     item_id: int | None
     deal_id: int | None
     props: dict[str, Any] | None
+
+
+class BotFunnelWindow(BaseModel):
+    """Одно окно воронки нуджей: попытки → почему не дошло → доставлено."""
+
+    days: int | None  # None = за всё время
+    attempts_total: int
+    by_outcome: list[FunnelStage]
+    delivered_total: int  # = бакет sent, вынесен как headline
+
+
+class LoginCodesWindow(BaseModel):
+    """Доставка кодов входа через бота (D-73) — ДРУГАЯ воронка, не смешивается с платёжной."""
+
+    days: int | None
+    stages: list[FunnelStage]  # issued → opened → delivered
+    attrition: list[FunnelStage]
+
+
+class TelegramConnectedOut(BaseModel):
+    """Зеркало admin_user_service.TelegramStats — сколько людей достижимы ботом."""
+
+    users_total: int
+    active: int
+    blocked: int
+    disabled: int
+
+
+class BotFunnelOut(BaseModel):
+    tz: str
+    window_7d: BotFunnelWindow
+    window_14d: BotFunnelWindow
+    window_all: BotFunnelWindow
+    login_codes_7d: LoginCodesWindow
+    login_codes_14d: LoginCodesWindow
+    connected: TelegramConnectedOut

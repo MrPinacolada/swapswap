@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -81,9 +82,13 @@ def _guard(s: Settings) -> None:
 # ── исходящие сообщения ──────────────────────────────────────────────────────────────────────
 
 
-async def _api(s: Settings, method: str, payload: dict[str, Any]) -> None:
+async def _api(s: Settings, method: str, payload: dict[str, Any]) -> int | None:
     """Вызов Bot API; сеть/4xx — log-only (бот никогда не роняет вызывающий флоу).
-    Тексты сообщений не логируем."""
+    Тексты сообщений не логируем.
+
+    Возвращает HTTP-статус (или None при сетевой ошибке) — раньше исход глотался, и
+    «доставлено» было неотличимо от «упало» (BA-гейт 2026-08-27): бакет BLOCKED в CRM
+    из-за этого всегда показывал 0, его некому было ставить."""
     try:
         async with telegram_client(_SEND_TIMEOUT) as client:
             resp = await client.post(
@@ -91,17 +96,19 @@ async def _api(s: Settings, method: str, payload: dict[str, Any]) -> None:
             )
         if resp.status_code != 200:
             _log.warning("tgbot %s http %s", method, resp.status_code)
+        return resp.status_code
     except httpx.HTTPError as e:
         _log.warning("tgbot %s failed: %s", method, type(e).__name__)
+        return None
 
 
 async def _send(
     s: Settings, chat_id: int, text: str, reply_markup: dict[str, Any] | None = None
-) -> None:
+) -> int | None:
     payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
-    await _api(s, "sendMessage", payload)
+    return await _api(s, "sendMessage", payload)
 
 
 async def send_ops(s: Settings, chat_id: int, text: str) -> str | None:
@@ -243,14 +250,25 @@ async def _active_chat_id(sm: async_sessionmaker[AsyncSession], user_id: int) ->
     согласия на уведомления; (2) юзер, снявший галку в профиле, но оставшийся привязанным,
     иначе продолжал бы получать сообщения. Единственная дверь наружу — единственная проверка.
     """
+    chat_id, _reason = await _chat_or_absence(sm, user_id)
+    return chat_id
+
+
+async def _chat_or_absence(
+    sm: async_sessionmaker[AsyncSession], user_id: int
+) -> tuple[int | None, str | None]:
+    """То же, что `_active_chat_id`, но с ПРИЧИНОЙ отсутствия. Для воронки «почему нудж не
+    дошёл» два случая принципиально разные (BA-гейт 2026-08-27): `not_linked` — воронка
+    подключения бота (узкое место кассы), `consent_off` — человек подключён, но снял галку
+    уведомлений в профиле. Лечатся они разными продуктовыми ходами."""
     async with sm() as session:
         link = await session.get(TelegramLink, user_id)
         if link is None or link.state != TelegramLinkState.ACTIVE or not link.chat_id:
-            return None
+            return None, "not_linked"
         user = await session.get(User, user_id)
         if user is None or not user.telegram_consent:
-            return None
-        return link.chat_id
+            return None, "consent_off"
+        return link.chat_id, None
 
 
 async def link_after_login(
@@ -343,12 +361,51 @@ async def notify_credited(
     kind = "образов" if wallet == CreditWallet.LOOK else "примерок"
     # Кнопка «Открыть SWAP» — хвост петли: раньше человек после оплаты сам искал приложение,
     # а баланс там ещё и не обновлялся (owner 2026-07-30).
-    await _send(
+    status = await _send(
         s,
         chat_id,
         f"Оплата прошла ✅\n\nЗачислено: {what}.\nВсего {kind} на балансе: {balance}.",
         reply_markup=_open_app_kb(s),
     )
+    if status == 403:
+        # Тот же флип, что у нуджа: иначе «заблокировавшие» зависели бы от того, на каком
+        # именно сообщении юзер словил 403 (BA-гейт, открытый вопрос №1 — делаем заодно).
+        async with sm() as session, session.begin():
+            link = await session.get(TelegramLink, user_id)
+            if link is not None and link.state == TelegramLinkState.ACTIVE:
+                link.state = TelegramLinkState.BLOCKED
+                link.disabled_at = datetime.now(UTC)
+
+
+async def _record_nudge(
+    sm: async_sessionmaker[AsyncSession],
+    wallet: CreditWallet,
+    outcome: str,
+    *,
+    blocked_user_id: int | None = None,
+) -> None:
+    """Исход одной попытки нуджа → анонимное append-only событие `bot_nudge:{outcome}`
+    (суффиксный паттерн `item_moderated:*` — админ-агрегация читает его готовым кодом).
+    СВОЯ короткая транзакция: вызывающие флоу (try-on 402, /billing/nudge) не должны ни
+    падать, ни задерживаться из-за учёта. user_id в событие не кладём — анти-ПД guard
+    анонимного потока это и не пропустит; счётчикам воронки он не нужен.
+
+    `blocked_user_id`: Telegram ответил 403 = человек заблокировал бота. Единственное место,
+    где докстрока TelegramLinkState.BLOCKED наконец сбывается кодом (до 2026-08-27 состояние
+    не ставил никто, и CRM-бакет «заблокировавшие» всегда был 0). Идемпотентно.
+    """
+    try:
+        async with sm() as session, session.begin():
+            analytics.emit(
+                session, f"bot_nudge:{outcome}", props={"wallet": wallet.value.lower()}
+            )
+            if blocked_user_id is not None:
+                link = await session.get(TelegramLink, blocked_user_id)
+                if link is not None and link.state == TelegramLinkState.ACTIVE:
+                    link.state = TelegramLinkState.BLOCKED
+                    link.disabled_at = datetime.now(UTC)
+    except Exception:  # noqa: BLE001 — учёт никогда не роняет бизнес-путь
+        _log.warning("bot_nudge outcome %s not recorded", outcome)
 
 
 async def notify_no_credits(
@@ -366,23 +423,36 @@ async def notify_no_credits(
     граница — 2 сообщения в сутки, оба строго в ответ на действие юзера (рамка ФЗ-38, §6).
     """
     if not bot_enabled(s):
+        await _record_nudge(sm, wallet, "bot_disabled")
         return False
-    chat_id = await _active_chat_id(sm, user_id)
+    chat_id, absence = await _chat_or_absence(sm, user_id)
     if chat_id is None:
+        # Возврат остаётся False для ОБОИХ случаев — прежний контракт tg_linked у вызывающих
+        # (tryon_no_credits{tg_linked}) не меняется; различие живёт только в funnel-событии.
+        await _record_nudge(sm, wallet, absence or "not_linked")
         return False
     if not (s.billing_enabled and s.yookassa_shop_id):
+        await _record_nudge(sm, wallet, "cassa_off")
         return True  # привязан, но касса выключена — молчим
     key = f"tg:nudge:{wallet.value.lower()}:{user_id}"
     if not await redis.set(key, "1", ex=_NUDGE_TTL_SEC, nx=True):
+        await _record_nudge(sm, wallet, "daily_cap")
         return True  # уже писали сегодня про этот кошелёк
     what = "Примерки образов" if wallet is CreditWallet.LOOK else "Примерки"
-    await _send(
+    status = await _send(
         s,
         chat_id,
         f"{what} закончились 🙃\n\nВыбери пакет — оплата на защищённой странице ЮKassa,\n"
         "зачислю сразу и напишу сюда.",
         reply_markup=_packages_kb(s, wallet),
     )
+    if status == 200:
+        await _record_nudge(sm, wallet, "sent")
+    else:
+        # 403 — заблокировал бота; прочее (сеть/5xx) — транзиент, привязку не хороним.
+        await _record_nudge(
+            sm, wallet, "send_error", blocked_user_id=user_id if status == 403 else None
+        )
     return True
 
 

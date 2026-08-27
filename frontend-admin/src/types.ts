@@ -308,6 +308,40 @@ export interface AnalyticsAudience {
   looks_total: number
   acquisition: AnalyticsAcquisitionRow[]
   users_unattributed: number
+  platform_breakdown: PlatformRow[]
+}
+
+export interface PlatformRow {
+  platform: string | null // null = «неизвестно»: юзер ещё не прислал ни одного батча
+  users_total: number
+}
+
+export interface BotFunnelWindow {
+  days: number | null
+  attempts_total: number
+  by_outcome: FunnelStage[]
+  delivered_total: number
+}
+
+export interface LoginCodesWindow {
+  days: number | null
+  stages: FunnelStage[]
+  attrition: FunnelStage[]
+}
+
+export interface BotFunnel {
+  tz: string
+  window_7d: BotFunnelWindow
+  window_14d: BotFunnelWindow
+  window_all: BotFunnelWindow
+  login_codes_7d: LoginCodesWindow
+  login_codes_14d: LoginCodesWindow
+  connected: {
+    users_total: number
+    active: number
+    blocked: number
+    disabled: number
+  }
 }
 
 export interface AnalyticsTimeseriesRow {

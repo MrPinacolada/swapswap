@@ -93,6 +93,17 @@ async def ingest_batch(
     # Свайпы бёрстовые, но клиент батчит (~10s + background-flush) → 60 POST/час за глаза.
     await enforce(redis, [Window(f"rl:analytics:{user.id}", 60, 3600)])
     sid = analytics.session_hash(token)
+    # Платформа — только из allowlist: поле раньше не валидировалось никак, и произвольная
+    # строка до 20 символов молча ложилась в props каждого события. Теперь оно же кормит
+    # отчётную колонку users.last_platform — мусор туда пускать нельзя (BA-гейт 2026-08-27).
+    platform = body.platform if body.platform in ("android", "ios") else None
+    platform_changed = False
+    if platform is not None and user.last_platform != platform:
+        # user и session делят один объект сессии (get_current_user берёт тот же get_session),
+        # поэтому это мутация уже загруженного ORM-объекта, не отдельный UPDATE. Пишем только
+        # при СМЕНЕ значения: до 60 батчей/час на юзера, слепой апдейт горячей users — шум.
+        user.last_platform = platform
+        platform_changed = True
     accepted = 0
     for ev in body.events:
         reason = _validate_event(ev)
@@ -119,8 +130,8 @@ async def ingest_batch(
             **{k: v for k, v in (ev.props or {}).items() if k != "schema_v"},
             "launch_id": body.launch_id,
         }
-        if body.platform:
-            props["platform"] = body.platform
+        if platform:
+            props["platform"] = platform
         try:
             analytics.emit(session, ev.type, session_id=sid, props=props)
         except ValueError:
@@ -129,7 +140,9 @@ async def ingest_batch(
             _log.warning("[analytics user=%s] drop %s: pd_key_in_props", user.id, ev.type)
             continue
         accepted += 1
-    if accepted:
+    if accepted or platform_changed:
+        # platform_changed без единого принятого события — тоже коммит: иначе смена платформы
+        # тихо терялась бы на батче, целиком отсеянном allowlist'ом старого APK.
         await session.commit()
     return Response(status_code=204)
 

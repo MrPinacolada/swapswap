@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import { getAudience, getFunnels, getLiquidity, getSummary } from '../api/analytics'
+import { getAudience, getBotFunnel, getFunnels, getLiquidity, getSummary } from '../api/analytics'
 import LineChart from '../components/charts/LineChart.vue'
 import FunnelBars from '../components/charts/FunnelBars.vue'
 import { toast } from '../stores/toast'
-import type { AnalyticsAudience, AnalyticsFunnels, AnalyticsSummary, LiquidityRow } from '../types'
+import type {
+  AnalyticsAudience,
+  AnalyticsFunnels,
+  AnalyticsSummary,
+  BotFunnel,
+  LiquidityRow,
+} from '../types'
 
 // D-60: дашборд. Порядок блоков — PM-гейт: ликвидность (метрика №1) первой, потом воронки,
 // SMS/лента — агрегатные ratio (не entity-joined воронки — визуально отдельным блоком), DAU.
@@ -15,16 +21,13 @@ const summary = ref<AnalyticsSummary | null>(null)
 const funnels = ref<AnalyticsFunnels | null>(null)
 const liquidity = ref<LiquidityRow[]>([])
 const audience = ref<AnalyticsAudience | null>(null)
+const bot = ref<BotFunnel | null>(null)
 const loading = ref(true)
 
 onMounted(async () => {
   try {
-    ;[summary.value, funnels.value, liquidity.value, audience.value] = await Promise.all([
-      getSummary(),
-      getFunnels(),
-      getLiquidity(),
-      getAudience(),
-    ])
+    ;[summary.value, funnels.value, liquidity.value, audience.value, bot.value] =
+      await Promise.all([getSummary(), getFunnels(), getLiquidity(), getAudience(), getBotFunnel()])
   } catch (e) {
     toast.err(e)
   } finally {
@@ -60,6 +63,19 @@ const cohortDays = computed(() =>
 )
 function cohortCell(city: string, day: string): LiquidityRow | undefined {
   return liquidity.value.find((r) => (r.city ?? '—') === city && r.cohort_day === day)
+}
+
+const botWindows = computed(() =>
+  bot.value
+    ? [
+        { label: '7д', win: bot.value.window_7d },
+        { label: '14д', win: bot.value.window_14d },
+        { label: 'всего', win: bot.value.window_all },
+      ]
+    : [],
+)
+function codeStage(key: string): number {
+  return bot.value?.login_codes_14d.stages.find((s) => s.key === key)?.count ?? 0
 }
 
 const dauPoints = computed(
@@ -152,6 +168,19 @@ function ratioPct(num: number, den: number): string {
           <LineChart :points="regPoints" />
           <p class="hint">Сколько новых людей пришло каждый день, время московское.</p>
         </div>
+        <div class="card kpi">
+          <div class="kpi-label">Платформы</div>
+          <div class="platform-rows">
+            <div v-for="row in audience.platform_breakdown" :key="row.platform ?? 'null'" class="platform-row">
+              <span>{{ row.platform === 'ios' ? 'iPhone' : row.platform === 'android' ? 'Android' : 'неизвестно' }}</span>
+              <b>{{ row.users_total }}</b>
+            </div>
+          </div>
+          <p class="hint">
+            По последней активности приложения. «Неизвестно» — юзер ещё не прислал ни одной
+            телеметрии после выката этой метрики; бакет рассосётся сам за несколько дней.
+          </p>
+        </div>
       </div>
 
       <!-- Гардероб и примерка: адопция фич (owner: «сколько воспользовались примеркой и луком») -->
@@ -236,6 +265,54 @@ function ratioPct(num: number, den: number): string {
           зарегистрировался, но клика с его IP не нашли (например, поставил APK по прямой ссылке
           от знакомых, или между кликом и регистрацией прошло больше 72 часов).
         </p>
+      </div>
+    </template>
+
+    <!-- Бот: платёжная воронка (owner 2026-08-27: «сколько видят просьбу оплатить и почему
+         не видят») + доставка кодов входа + подключения. Нуджи и коды — РАЗДЕЛЬНО (BA-гейт):
+         разные знаменатели и разные инциденты. -->
+    <template v-if="bot">
+      <div class="card block">
+        <h2>Бот · просьбы оплатить <span class="muted tz">7 дней / 14 дней / всё время</span></h2>
+        <table class="bot-table">
+          <thead>
+            <tr>
+              <th></th>
+              <th v-for="w in botWindows" :key="w.label">{{ w.label }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Попыток всего</td>
+              <td v-for="w in botWindows" :key="w.label"><b>{{ w.win.attempts_total }}</b></td>
+            </tr>
+            <tr v-for="(stage, i) in bot.window_all.by_outcome" :key="stage.key" :class="{ good: stage.key === 'sent' }">
+              <td>{{ stage.label }}</td>
+              <td v-for="w in botWindows" :key="w.label">{{ w.win.by_outcome[i].count }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="hint">
+          Попытка = юзер упёрся в пустой баланс. «Бот не подключен» — главное узкое место: этим
+          людям просьбу оплатить показать некуда. «Доставлено» — сообщение реально ушло в Telegram.
+        </p>
+        <div class="ratio-row">
+          <div class="ratio">
+            <div class="ratio-label">Подключили бота</div>
+            <div class="ratio-value">{{ bot.connected.active }} чел</div>
+            <div class="muted">
+              заблокировали {{ bot.connected.blocked }} · отвязались {{ bot.connected.disabled }} ·
+              всего юзеров {{ bot.connected.users_total }}
+            </div>
+          </div>
+          <div class="ratio">
+            <div class="ratio-label">Коды входа · 14 дней</div>
+            <div class="ratio-value">
+              {{ codeStage('delivered') }} из {{ codeStage('issued') }}
+            </div>
+            <div class="muted">доставлено из выданных тикетов</div>
+          </div>
+        </div>
       </div>
     </template>
 
@@ -470,4 +547,11 @@ function ratioPct(num: number, den: number): string {
 .card.block:last-of-type {
   margin-bottom: 24px;
 }
+
+.platform-rows { display: grid; gap: 0.35rem; margin-top: 0.3rem; }
+.platform-row { display: flex; justify-content: space-between; font-size: 0.95rem; }
+.bot-table { width: 100%; border-collapse: collapse; margin-top: 0.6rem; font-size: 0.92rem; }
+.bot-table th, .bot-table td { text-align: right; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--line); }
+.bot-table th:first-child, .bot-table td:first-child { text-align: left; }
+.bot-table tr.good td { color: var(--ok, #1a7f37); font-weight: 600; }
 </style>
