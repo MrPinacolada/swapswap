@@ -228,6 +228,11 @@ class ModerationResult:
     # Feed ranking Layer 2 (§3 C): 0..1 photo-presentation quality (only set on an approved verdict;
     # None for text-only/stub passes → the feed photo term contributes 0).
     presentation_quality: float | None = None
+    # §12.2: девять визуальных осей одним блоком (см. `parse_visual_attrs`). ПУСТОЙ dict, а не
+    # девять null'ов, когда модель не сказала ничего: стаб, детская ветка и вердикты, вынесенные
+    # до §12.2, не должны писать в JSONB блок-пустышку — по нему потом не отличить «не
+    # спрашивали» от «спросили и не разглядела».
+    visual_attrs: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -299,6 +304,113 @@ _TAXONOMY = (
     "UNDERWEAR_HOME (бельё, пижамы, домашнее), SWIMWEAR (пляжная одежда, парео — БЕЗ купальников), "
     "KIDS (детское)"
 )
+
+# ── §12.2 (feed-signals.md): визуальные атрибуты вещи ────────────────────────────────────────
+# ОДИН блок осей на ДВА нейро-вызова: модерационный (Sonnet, 100% публикаций) и wardrobe-детект
+# (Haiku, `vision_detect.py` импортирует отсюда). Две копии списка разъехались бы на первой же
+# правке, а вкус в ленте и «блок моды» в гардеробе обязаны жить в ОДНОЙ системе координат —
+# иначе цвет вещи из ленты и цвет вещи из шкафа несравнимы, и весь смысл сбора теряется.
+#
+# Оси описательные: они НЕ входят ни в вердикт, ни в цену, ни в допустимость. Поэтому каждая
+# независима и каждая nullable — junk по одной оси не имеет права уронить остальные восемь или
+# весь ответ (доктрина warmth из D-118: «пусто дешевле ошибки»).
+
+# Ось 1–2 — цвет. Синий и голубой РАЗДЕЛЬНО: в русском это два базовых цвета, и «голубая
+# рубашка» человеку не то же самое, что «синяя» — склеив их, мы потеряем ровно ту разницу, ради
+# которой цветовая ось заводится. DENIM и METALLIC стоят в палитре не как материал, а как ответ
+# на вопрос «какого цвета вещь»: «джинсовый» и «золотое» — это то, как её называет человек.
+_COLORS: tuple[str, ...] = (
+    "BLACK", "WHITE", "GREY", "BEIGE", "BROWN", "RED", "PINK", "ORANGE",
+    "YELLOW", "GREEN", "BLUE", "LIGHT_BLUE", "PURPLE", "DENIM", "METALLIC",
+)
+# MULTI — только у ПЕРВИЧНОЙ оси: «три и больше цветов без главного» — это про вещь целиком,
+# у второго по заметности цвета такого значения быть не может.
+_COLORS_PRIMARY: tuple[str, ...] = (*_COLORS, "MULTI")
+# Ось 3 — рисунок ткани.
+_PRINTS: tuple[str, ...] = (
+    "SOLID", "STRIPES", "CHECK", "FLORAL", "POLKA_DOT", "ANIMAL", "GRAPHIC", "ABSTRACT",
+)
+# Ось 4 — посадка. Для обуви, сумок и аксессуаров посадки не существует → null.
+_FITS: tuple[str, ...] = ("SLIM", "REGULAR", "LOOSE", "OVERSIZE")
+# Ось 5 — длина изделия.
+_LENGTHS: tuple[str, ...] = ("CROPPED", "SHORT", "MIDI", "LONG", "MAXI")
+# Ось 6 — силуэт низа и платьев. Категорию НЕ дублирует: «джинсы» — это категория, а скинни они
+# или палаццо — это здесь, и именно эта разница решает, понравится вещь или нет.
+_SILHOUETTES: tuple[str, ...] = (
+    "SKINNY", "STRAIGHT", "WIDE", "FLARE", "MOM", "A_LINE", "PENCIL", "PUFFY",
+)
+# Ось 7 — как выглядит материал. Только визуально различимое: состав по пикселям не читается,
+# и спрашивать «хлопок или вискоза» значит просить модель придумать.
+_MATERIAL_LOOKS: tuple[str, ...] = (
+    "DENIM", "KNIT", "LEATHER", "SUEDE", "FUR", "LACE", "SATIN", "QUILTED", "PLAIN",
+)
+# Ось 8 — стиль-архетипы, ЗЕРКАЛО вопроса 4 анкеты трендов (docs/research/
+# trends-sources-2026-08-25.md): кэжуал / классика-офис / спорт / романтичный / минимализм /
+# смелый. Совпадение словарей не косметика — юзер и вещь обязаны быть в одной системе координат,
+# иначе «ответила ROMANTIC» и «вещь романтичная» нечем сопоставить.
+_STYLE_TAGS: tuple[str, ...] = (
+    "CASUAL", "CLASSIC", "SPORTY", "ROMANTIC", "MINIMAL", "BOLD",
+)
+_MAX_STYLE_TAGS = 2  # §12.2: ≤2 — третий архетип у б/у-вещи это уже не стиль, а перечисление
+
+# Схема осей в OpenAPI-форме (как весь `_GEMINI_SCHEMA`): взрослая ветка мёржит её прямо в
+# properties, а `_anthropic_input_schema` выводит из неё форс-тул. Порядок ключей — порядок
+# генерации у модели, поэтому блок идёт ПОСЛЕДНИМ: describe-first (B-56) и вердиктные оси
+# обязаны быть зафиксированы до того, как модель начнёт описывать оборки.
+_ATTR_FIELDS: dict[str, dict[str, Any]] = {
+    "color_primary": {"type": "string", "enum": list(_COLORS_PRIMARY), "nullable": True},
+    "color_secondary": {"type": "string", "enum": list(_COLORS), "nullable": True},
+    "print": {"type": "string", "enum": list(_PRINTS), "nullable": True},
+    "fit": {"type": "string", "enum": list(_FITS), "nullable": True},
+    "length": {"type": "string", "enum": list(_LENGTHS), "nullable": True},
+    "silhouette": {"type": "string", "enum": list(_SILHOUETTES), "nullable": True},
+    "material_look": {"type": "string", "enum": list(_MATERIAL_LOOKS), "nullable": True},
+    "style_tags": {"type": "array", "items": {"type": "string", "enum": list(_STYLE_TAGS)}},
+    "attrs_confidence": {"type": "number", "nullable": True},
+}
+# Скалярные оси и их whitelist'ы — ВЫВОДЯТСЯ из схемы, не пишутся второй копией: парсер обязан
+# валидировать ровно то, что мы попросили у модели.
+_ATTR_ENUMS: dict[str, tuple[str, ...]] = {
+    name: tuple(spec["enum"]) for name, spec in _ATTR_FIELDS.items() if spec["type"] == "string"
+}
+# Детская ветка — в exclusion-набор (прецедент `_TRYON_FIELDS`, §12.2 прямым текстом). У плюшевого
+# мишки нет ни посадки, ни длины, ни стиль-архетипа; мёртвая ось это лишние токены на КАЖДОМ
+# детском вызове и лишний повод модели что-нибудь про них придумать.
+_ATTR_AXIS_FIELDS: frozenset[str] = frozenset(_ATTR_FIELDS)
+
+# Промпт-довесок. Общий для обоих вызовов — ровно потому же, почему общий список осей.
+# Значения намеренно НЕ перечисляются целиком: enum'ы уже едут в схеме/туле, и модель их читает
+# (тот же приём, что у `category_key` в vision_detect — «из списка инструмента»). В тексте
+# остаются только те коды, чьё имя без пояснения читается неоднозначно.
+_ATTR_PROMPT = (
+    "ВИЗУАЛЬНЫЕ АТРИБУТЫ ГЛАВНОЙ ВЕЩИ — девять НЕЗАВИСИМЫХ осей, значения только из списков "
+    "инструмента. Они описательные: не двигают состояние, цену и допустимость вещи и НЕ могут "
+    "быть причиной отказа.\n"
+    "color_primary — основной цвет: BLUE это синий, LIGHT_BLUE голубой, DENIM джинсовый, "
+    "METALLIC золото/серебро, MULTI — три и больше цветов без главного. color_secondary — "
+    "второй заметный цвет (MULTI там не бывает), один цвет — null.\n"
+    "print — рисунок ткани: GRAPHIC это надпись/рисунок/логотип, ABSTRACT — прочий узор.\n"
+    "fit — посадка; у обуви, сумок и аксессуаров null.\n"
+    "length — длина изделия, от CROPPED (укороченное) до MAXI (в пол); где длины не бывает "
+    "null.\n"
+    "silhouette — крой ТОЛЬКО низа и платьев: WIDE палаццо, FLARE клёш, MOM мом/бойфренд, "
+    "A_LINE трапеция, PUFFY пышная; для верха, обуви и сумок null.\n"
+    "material_look — как выглядит материал: QUILTED стёганое/дутое, PLAIN обычная матовая "
+    "ткань; состав не угадывай.\n"
+    "style_tags — не больше двух архетипов образа.\n"
+    "attrs_confidence (0..1) — одна оценка на весь блок атрибутов.\n"
+    "ПУСТО ДЕШЕВЛЕ ОШИБКИ: не видно — ставь null по этой оси, а не догадку. Мятая вещь в "
+    "пакете, кадр со спины, тень или сбитый белый баланс — это null по крою, длине и цвету. "
+    "Пустая ось не мешает остальным: заполняй каждую отдельно.\n"
+)
+
+
+def attr_props_anthropic() -> dict[str, dict[str, Any]]:
+    """Те же оси в нативной Anthropic-форме (см. `_anthropic_input_schema`). Нужна
+    `vision_detect`'у: у него нет гемини-схемы, из которой выводится тул, а своя копия списка осей
+    ему заведомо запрещена — §12.2 требует ОДИН источник на оба вызова."""
+    return dict(_anthropic_input_schema({"properties": _ATTR_FIELDS, "required": []})["properties"])
+
 
 # B-53: the prompt is PHOTO-ONLY by design — user title/description must NEVER enter this call.
 # `prohibited`/`is_clothing`/`condition` are security/price axes; putting user text next to them
@@ -435,7 +547,11 @@ _GEMINI_PROMPT = (
     "износ не читается по кадрам (обычное дело на зеркальном селфи), ставь condition_confidence "
     "низкой, как в шаге 4, и не завышай её. Зеркальное селфи — нормальный способ съёмки и само по "
     "себе уверенность не снижает.\n"
-    "Верни СТРОГО JSON по заданной схеме."
+    # §12.2: атрибутный довесок стоит В КОНЦЕ, после калибровки и перед «верни JSON». Так вердиктный
+    # блок промпта остаётся сплошным и нетронутым: describe-first (B-56), шаги 1–8 и калибровка
+    # уверенностей не разрываются описательной вставкой, которая ни на один из них не влияет.
+    + _ATTR_PROMPT
+    + "Верни СТРОГО JSON по заданной схеме."
 )
 
 # B-53: focused-recheck framing (Tier 2 / clarify pass). `label` is NEVER raw user text: it is
@@ -606,6 +722,8 @@ _GEMINI_SCHEMA: dict[str, Any] = {
         "tryon_available": {"type": "boolean"},
         # Feed ranking Layer 2 (§3 C): 0..1 photo-presentation quality (orthogonal to condition).
         "presentation_quality": {"type": "number"},
+        # §12.2: девять описательных осей одним блоком, ПОСЛЕДНИМИ ключами — см. `_ATTR_FIELDS`.
+        **_ATTR_FIELDS,
     },
     "required": [
         "is_clothing",
@@ -629,6 +747,11 @@ _GEMINI_SCHEMA: dict[str, Any] = {
         "item_count_confidence",
         "tryon_available",
         "presentation_quality",
+        # §12.2: оси обязательны, но nullable. Необязательное поле форс-тул молча пропускает —
+        # а тогда блок заполнялся бы через раз, и сравнивать вкус было бы не с чем. Требуем
+        # ОТВЕТ по каждой оси; ответом «не видно» остаётся null, и промпт говорит это прямым
+        # текстом.
+        *_ATTR_FIELDS,
     ],
 }
 
@@ -651,15 +774,16 @@ _KIDS_ITEM_AXIS = "is_valid_item"
 
 def _kids_schema() -> dict[str, Any]:
     """`_GEMINI_SCHEMA` с тремя отличиями: ось предмета переименована, дефект-теги расширены,
-    try-on выкинут. ВЫВОДИТСЯ из взрослой схемы, а не пишется второй копией: любое поле,
-    добавленное во взрослую (новый сигнал ленты, новая ось подсчёта), приезжает и сюда —
-    две ручные копии разъехались бы на первой же правке.
+    мёртвые оси выкинуты — try-on, пол, повреждение и (§12.2) визуальные атрибуты: у плюшевого
+    мишки нет ни посадки, ни длины, ни стиль-архетипа. ВЫВОДИТСЯ из взрослой схемы, а не пишется
+    второй копией: любое поле, добавленное во взрослую (новый сигнал ленты, новая ось подсчёта),
+    приезжает и сюда — две ручные копии разъехались бы на первой же правке.
 
     Порядок ключей сохраняется намеренно: `visible_summary` обязан идти ПЕРВЫМ (B-56,
     describe-first) — модель фиксирует, что видит, до того как её якорит заявленная группа."""
     props: dict[str, Any] = {}
     for name, spec in _GEMINI_SCHEMA["properties"].items():
-        if name in _TRYON_FIELDS or name in _GENDER_FIELDS or name in _TEAR_FIELDS:
+        if name in _TRYON_FIELDS | _GENDER_FIELDS | _TEAR_FIELDS | _ATTR_AXIS_FIELDS:
             continue
         # dict(spec), а не сама спека: две схемы не должны делить один объект — правка детской
         # оси задним числом переписала бы взрослую, и наоборот.
@@ -671,7 +795,7 @@ def _kids_schema() -> dict[str, Any]:
     required = [
         _KIDS_ITEM_AXIS if name == "is_clothing" else name
         for name in _GEMINI_SCHEMA["required"]
-        if name not in _TRYON_FIELDS | _GENDER_FIELDS | _TEAR_FIELDS
+        if name not in _TRYON_FIELDS | _GENDER_FIELDS | _TEAR_FIELDS | _ATTR_AXIS_FIELDS
     ]
     return {"type": "object", "properties": props, "required": required}
 
@@ -685,12 +809,20 @@ _KIDS_SCHEMA: dict[str, Any] = _kids_schema()
 def _anthropic_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """Схема как валидный JSON Schema для тула Claude: OpenAPI'шный `nullable: true` становится
     union `["<type>", "null"]`. Выводится из переданной схемы, так что взрослая и детская пары
-    «схема ↔ тул» не могут разъехаться."""
+    «схема ↔ тул» не могут разъехаться.
+
+    У nullable-поля с enum'ом `None` дописывается В САМ enum. Без этого поле формально разрешает
+    null типом и тут же запрещает его перечислением — и модель, читающая тул буквально, вместо
+    честного «не видно» выбирает ближайшее значение из списка. Ровно то, что доктрина «пусто
+    дешевле ошибки» (§12.2, warmth D-118) запрещает; `vision_detect._DETECT_TOOL` пишет `None` в
+    enum руками с самого начала именно поэтому."""
     props: dict[str, Any] = {}
     for name, raw in schema["properties"].items():
         spec = dict(raw)
         if spec.pop("nullable", None) and isinstance(spec.get("type"), str):
             spec["type"] = [spec["type"], "null"]
+            if isinstance(spec.get("enum"), list):
+                spec["enum"] = [*spec["enum"], None]
         props[name] = spec
     return {"type": "object", "properties": props, "required": list(schema["required"])}
 
@@ -791,6 +923,40 @@ def _clean_photo_issues(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [f for f in value if isinstance(f, str) and f in PHOTO_ISSUES]
+
+
+def parse_visual_attrs(payload: dict[str, Any]) -> dict[str, Any]:
+    """§12.2: блок визуальных осей из ответа модели → провалидированный словарь.
+
+    Оси НЕЗАВИСИМЫ: значение вне whitelist, не-строка или отсутствие поля дают None ИМЕННО по
+    своей оси и не трогают остальные восемь. Это не мягкость, а требование §12.2: атрибуты —
+    описательный довесок к вердикту, и мусор в одной оси не имеет права ни отменить блок
+    целиком, ни тем более отменить ответ модели.
+
+    Пустой блок отдаётся как `{}` — ни одной описательной оси модель не заполнила (старый
+    вердикт, детская ветка, обрезанный вывод). Девять null'ов в JSONB выглядели бы как
+    «спросили и не разглядела», а это другое событие, и мерить их вместе нельзя.
+
+    Общая для обоих вызовов — `vision_detect` зовёт ЭТУ функцию, а не свою копию."""
+    out: dict[str, Any] = {}
+    for name, allowed in _ATTR_ENUMS.items():
+        raw = payload.get(name)
+        out[name] = raw if isinstance(raw, str) and raw in allowed else None
+    tags: list[str] = []
+    raw_tags = payload.get("style_tags")
+    if isinstance(raw_tags, list):
+        for tag in raw_tags:
+            if isinstance(tag, str) and tag in _STYLE_TAGS and tag not in tags:
+                tags.append(tag)
+                if len(tags) >= _MAX_STYLE_TAGS:
+                    break  # §12.2: ≤2 — режем МЫ, а не доверяем модели соблюсти ограничение
+    out["style_tags"] = tags
+    # Одно число на весь блок; <0.5 в агрегаты не идёт (§12.2), но ХРАНИТСЯ — иначе не измерить,
+    # как часто модель сама себе не верит, а это главный вопрос к качеству этих осей.
+    out["attrs_confidence"] = _clamp01(_as_float(payload.get("attrs_confidence")))
+    if not tags and not any(out[name] for name in _ATTR_ENUMS):
+        return {}
+    return out
 
 
 # ── B-53: item-label sanitizer ───────────────────────────────────────────────────────────────
@@ -934,6 +1100,10 @@ def _parse_gemini_payload(
         "tear_kind": tear,
         "confidence_tear": _clamp01(tear_conf),
     }
+    # §12.2: атрибуты едут ВО ВСЕХ ветках, включая реджекты — по той же причине, что пол и
+    # повреждение выше. Отбитая вещь тоже была вещью: без её цвета и стиля нельзя проверить,
+    # не косит ли модель систематически по какой-то оси именно там, где мы её не пустили.
+    attrs = parse_visual_attrs(payload)
 
     if payload.get("prohibited") is True:
         return ModerationResult(
@@ -944,6 +1114,7 @@ def _parse_gemini_payload(
             flags=flags,
             photo_issues=issues,
             meta=meta,
+            visual_attrs=attrs,
             **multi,
             **policy_axes,
         )
@@ -958,6 +1129,7 @@ def _parse_gemini_payload(
             flags=flags,
             photo_issues=issues,
             meta=meta,
+            visual_attrs=attrs,
             **multi,
             **policy_axes,
         )
@@ -979,6 +1151,7 @@ def _parse_gemini_payload(
             flags=flags,
             photo_issues=issues,
             meta=meta,
+            visual_attrs=attrs,
             **multi,
             **cat,
             **policy_axes,
@@ -993,6 +1166,7 @@ def _parse_gemini_payload(
         flags=flags,
         photo_issues=issues,
         meta=meta,
+        visual_attrs=attrs,
         **multi,
         **cat,
         **policy_axes,

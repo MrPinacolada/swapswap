@@ -1700,6 +1700,10 @@ def test_kids_schema_is_derived_and_shaped() -> None:
         "target_gender", "gender_confidence",
         # D-105: «дырка по дизайну» — понятие про одежду; у игрушек для этого свой тег `broken`.
         "tear_kind", "tear_confidence",
+        # §12.2: визуальные оси — тот же exclusion-набор. У плюшевого мишки нет ни посадки, ни
+        # длины, ни стиль-архетипа: спрашивать про них значит платить токенами за выдумку.
+        "color_primary", "color_secondary", "print", "fit", "length", "silhouette",
+        "material_look", "style_tags", "attrs_confidence",
     }
     for axis in ("target_gender", "tear_kind"):
         assert axis not in _KIDS_SCHEMA["required"]

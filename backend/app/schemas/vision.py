@@ -5,7 +5,9 @@ CategoryPicker section; wardrobe → 4-group collapse)."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 from app.models.enums import WardrobeWarmth
 
@@ -22,3 +24,8 @@ class VisionDetectRead(BaseModel):
     # в провайдере). Клиент прокидывает её при создании OWN-вещи — на ней стоят штраф открытости
     # и дефолт тепла. null = «не уверены», вещь живёт без атомика, как до B-77.
     category_key: str | None = None
+    # §12.2 (feed-signals.md): девять визуальных осей — провалидированный `parse_visual_attrs`
+    # блок тем же ответом того же вызова. {} = модель не назвала ни одной оси (штатно: стаб,
+    # обрезанный вывод). Клиент придерживает блок и эхом шлёт при создании OWN-вещи; эхо на
+    # записи перевалидируется сервером заново (недоверенный вход — прецедент category_key).
+    visual_attrs: dict[str, Any] = Field(default_factory=dict)

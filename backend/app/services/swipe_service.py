@@ -26,9 +26,12 @@ def explore_shown_key(user_id: int) -> str:
     return f"feed:shown_explore:{user_id}"
 
 
-async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> None:
-    """Left-swipe «мимо»: permanent skip. Idempotent (unique user+item)."""
-    if await session.scalar(select(Item.id).where(Item.id == item_id)) is None:
+async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> tuple[Item, bool]:
+    """Left-swipe «мимо»: permanent skip. Idempotent (unique user+item). Returns (item, был ли
+    РЕАЛЬНЫЙ insert) — сигнальному слою (feed-signals §4.3) нужны снимок вещи и факт нового
+    решения (идемпотентный повтор строку interactions не плодит)."""
+    item = await session.get(Item, item_id)
+    if item is None:
         raise AppError("not_found", "Вещь не найдена.", 404)
     # Count only a REAL insert (None = idempotent re-skip) → left_count feeds the score.
     inserted = await session.scalar(
@@ -41,6 +44,7 @@ async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> None:
         await session.execute(
             update(Item).where(Item.id == item_id).values(left_count=Item.left_count + 1)
         )
+    return item, inserted is not None
 
 
 async def list_missed(

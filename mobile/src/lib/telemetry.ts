@@ -14,6 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform } from 'react-native';
 
 import { api } from '../api/client';
+import { resetFeedSessionSeq } from './feedSignals';
 import { useAuth } from '../store/auth';
 import { useFeedMode } from '../store/feedMode';
 
@@ -135,6 +136,9 @@ export function installTelemetry(): void {
       swipesTake = 0;
       swipesSkip = 0;
       screensVisited.clear();
+      // §12.1: session_seq сигналов ленты живёт на ТЕХ ЖЕ границах, что эпизод D-60 —
+      // бакеты усталости обязаны совпадать с сессиями, которыми меряется всё остальное.
+      resetFeedSessionSeq();
       void retryPending();
     }
   });

@@ -3,26 +3,54 @@ badge state. Thin router; logic in favorite_service."""
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Response
 
 from app.api.deps import CurrentUser, RedisDep, SessionDep, StorageDep
+from app.core import ratelimit
 from app.core.config import get_settings
 from app.schemas.favorite import FavoriteItemRead
-from app.services import favorite_service
+from app.services import favorite_service, feed_signal_service
 from app.services.geo import distance_bucket, obfuscate_point
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/favorites", tags=["favorites"])
 _settings = get_settings()
+_log = logging.getLogger(__name__)
 
 _WATCHED_GUARD_TTL = 604_800  # 7d: «присматривается» fires once per item (the liquidity window)
+
+
+async def _signal_budget_ok(redis: RedisDep, user_id: int) -> bool:
+    """Ревью 2026-08-28: цикл POST/DELETE /favorites — единственный не-swipe путь записи в
+    item_interactions (§4.4 завёл потолок именно для этого класса записей), и он обязан сидеть
+    под ТЕМ ЖЕ лимитером, что /swipes/*. Но 429 здесь не годится — unfavorite/re-add это
+    продуктовые действия, а не телеметрия: превышение потолка тихо отключает запись СЛЕДА,
+    само действие проходит. Гейт мастер-флагом и best-effort по Valkey — как в /swipes/*."""
+    if not _settings.feed_signals_enabled:
+        return True  # сбор выключен: record_unfavorite сам no-op, бюджет не трогаем
+    try:
+        await ratelimit.enforce_swipe_signal(redis, _settings, user_id=user_id)
+    except ratelimit.RateLimited:
+        return False
+    except Exception:  # noqa: BLE001 — деградация лимитера дешевле деградации действия
+        _log.warning("favorites signal rate-limit skipped: Valkey unavailable")
+    return True
 
 
 @router.post("/{item_id}", status_code=204, response_class=Response)
 async def add_favorite(
     item_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
 ) -> Response:
-    owner_id = await favorite_service.add_favorite(session, user_id=user.id, item_id=item_id)
+    res = await favorite_service.add_favorite(session, user_id=user.id, item_id=item_id)
+    owner_id = res.first_interest_owner_id
+    # §4.4 (ревью 2026-08-28): re-add — парная половина цикла POST/DELETE. Своей interactions-
+    # строки у него нет, но бюджет он жжёт тот же, чтобы цикл упирался в потолок с обеих сторон
+    # (иначе половина цикла бесплатна и потолок DELETE обходится вдвое). Отказ лимитера здесь
+    # ничего не гейтит — само действие проходит всегда.
+    if res.inserted:
+        await _signal_budget_ok(redis, user.id)
     await session.commit()
     # §7: on the item's FIRST interest, break the «выложила и молчок» silence with a gentle one-shot
     # nudge to the owner. Valkey nx-guard → «разовый» (never a stuck-looking counter).
@@ -34,8 +62,15 @@ async def add_favorite(
 
 
 @router.delete("/{item_id}", status_code=204, response_class=Response)
-async def remove_favorite(item_id: int, user: CurrentUser, session: SessionDep) -> Response:
-    await favorite_service.remove_favorite(session, user_id=user.id, item_id=item_id)
+async def remove_favorite(
+    item_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    removed = await favorite_service.remove_favorite(session, user_id=user.id, item_id=item_id)
+    # feed-signals §9 п.1 (owner 2026-08-28): снятие лайка — след сожаления outcome=UNFAVORITE,
+    # той же транзакцией. Только на РЕАЛЬНОЕ удаление — идемпотентный повтор следа не плодит.
+    # Потолок §4.4 (ревью 2026-08-28): превышение = след НЕ пишется, unfavorite проходит.
+    if removed and await _signal_budget_ok(redis, user.id):
+        await feed_signal_service.record_unfavorite(session, user=user, item_id=item_id)
     await session.commit()
     return Response(status_code=204)
 

@@ -10,6 +10,7 @@ import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { getCategories } from '../../api/categories';
 import { getFeed } from '../../api/items';
 import { swipeLeft, swipeRight } from '../../api/swipes';
+import type { SwipeSignals } from '../../api/swipes';
 import { updateLocation } from '../../api/users';
 import { FavoriteHintBanner } from '../../components/feed/FavoriteHintBanner';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
@@ -21,11 +22,23 @@ import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
+import type { CardSignals } from '../../components/feed/SwipeDeck';
 import { UpdateBanner } from '../../components/ui/UpdateBanner';
 import { TryOnSheet } from '../../components/feed/TryOnSheet';
 import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
+import { ApiClientError } from '../../api/client';
+import {
+  clampSignal,
+  DWELL_MS_MAX,
+  newInteractionId,
+  nextFeedSessionSeq,
+  PHOTO_VIEWS_MAX,
+  POSITION_MAX,
+  recordPagePositions,
+  SESSION_SEQ_MAX,
+} from '../../lib/feedSignals';
 import { conditionLabel } from '../../lib/itemText';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
@@ -38,6 +51,9 @@ import { useProfile } from '../../store/profile';
 import { useCredits } from '../../store/credits';
 import { setFeedFocused, useDailyLookPromo } from '../../store/dailyLookPromo';
 import { useDailyReveal } from '../../store/dailyReveal';
+import { useEvents } from '../../store/events';
+import { useItemSent } from '../../store/itemSent';
+import { useSignatureMoment } from '../../store/signatureMoment';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -131,6 +147,10 @@ export function FeedScreen() {
   const loadSeq = useRef(0);
   /** Первая загрузка ленты не удалась — показываем ошибку, а не «пусто» (см. `load`). */
   const [loadFailed, setLoadFailed] = useState(false);
+  // §12.1 (обязательное условие приёмки): позиция карточки = индекс ВНУТРИ своей страницы,
+  // зафиксированный картой itemId → index В МОМЕНТ фетча. Модульная арифметика по курсору
+  // запрещена спекой (страницы неоднородны: ε-подмес, короткий хвост). Сброс — вместе с лентой.
+  const positions = useRef(new Map<number, number>());
 
   const load = useCallback(() => {
     const seq = ++loadSeq.current;
@@ -147,6 +167,8 @@ export function FeedScreen() {
         if (seq !== loadSeq.current) return; // a newer load superseded this one
         exhausted.current = first.length === 0;
         cursor.current = first.at(-1)?.id;
+        positions.current = new Map();
+        recordPagePositions(positions.current, first);
         setLoadFailed(false);
         setItems(first);
       })
@@ -357,6 +379,7 @@ export function FeedScreen() {
         exhausted.current = more.length === 0;
         if (more.length > 0) {
           cursor.current = more.at(-1)?.id;
+          recordPagePositions(positions.current, more); // §12.1: индексы НОВОЙ страницы, с нуля
           setItems((cur) => [...(cur ?? []), ...more]);
         }
       })
@@ -374,11 +397,57 @@ export function FeedScreen() {
   const hideHint = useCallback(() => setHintVisible(false), []);
   const openFavorites = useCallback(() => navigation.navigate('Favorites'), [navigation]);
 
+  // §4.2: паузы dwell-часов деки. Лента смонтирована ВСЕГДА (`detachInactiveScreens=false`),
+  // поэтому «карточка на экране» ≠ «карточка смонтирована»: фон приложения, уход с таба и
+  // любой полноэкранный хост поверх колоды обязаны останавливать счёт — иначе «зависла на 40
+  // минут» (мусорный сигнал №1 по частоте, §4.2). Паузу от tg-нуджа дека добавляет сама.
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => setAppActive(next === 'active'));
+    return () => sub.remove();
+  }, []);
+  // Видимые полноэкранные хосты (список — зеркало store/fullScreen.ts, но только «на экране
+  // прямо сейчас»: летящий запрос соседа колоду не закрывает и паузой быть не должен).
+  const momentUp = useSignatureMoment((s) => s.current != null);
+  const itemSentUp = useItemSent((s) => s.card != null);
+  const eventUp = useEvents((s) => s.current != null);
+  const revealUp = useDailyReveal((s) => s.card != null);
+  const promoUp = useDailyLookPromo((s) => s.visible);
+  // Feed-локальные шиты (ревью 2026-08-28): TryOnSheet висит ~30-60с платной примерки и
+  // доступен ТОЛЬКО у tryon_available-вещей — без паузы dwell завышался бы коррелированно с
+  // классом вещи (ровно смещение, против которого писался §4.2). Фильтры и GeoPicker
+  // закрывают карточку так же.
+  const [tryOnUp, setTryOnUp] = useState(false);
+  const [filterUp, setFilterUp] = useState(false);
+  const [geoUp, setGeoUp] = useState(false);
+  const signalsPaused =
+    !appActive ||
+    !feedFocused ||
+    momentUp ||
+    itemSentUp ||
+    eventUp ||
+    revealUp ||
+    promoUp ||
+    tryOnUp ||
+    filterUp ||
+    geoUp;
+
   const onSwipe = useCallback(
-    (item: FeedItem, dir: 'take' | 'skip') => {
+    (item: FeedItem, dir: 'take' | 'skip', collected: CardSignals | null) => {
       // take = «в избранное» (favorite); skip = «мимо». Both are fire-and-forget + idempotent.
       countSwipe(dir); // D-60: счётчик эпизода, уедет одним client:session_end при уходе в фон
-      const call = dir === 'take' ? swipeRight(item.id) : swipeLeft(item.id);
+      // §4.1: довесок сигналов — шлём всегда (при выключенном серверном сборе он молча
+      // игнорируется). Клэмпы дублируют серверные границы: заведомо невалидное (скачок часов)
+      // не должно кормить анти-фрод-эвристики §4.5 нашими же артефактами.
+      const signals: SwipeSignals = {
+        interaction_id: newInteractionId(), // дедуп ретраев на сервере
+        dwell_ms: collected ? clampSignal(collected.dwellMs, DWELL_MS_MAX) : null,
+        photo_views: collected ? clampSignal(collected.photoViews, PHOTO_VIEWS_MAX) : null,
+        zoomed: collected?.zoomed ?? null,
+        position: clampSignal(positions.current.get(item.id) ?? NaN, POSITION_MAX), // §12.1
+        session_seq: clampSignal(nextFeedSessionSeq(), SESSION_SEQ_MAX),
+      };
+      const call = dir === 'take' ? swipeRight(item.id, signals) : swipeLeft(item.id, signals);
       call
         .then(() => {
           const profile = useProfile.getState();
@@ -389,7 +458,14 @@ export function FeedScreen() {
           // «Избранное»; дисмисс баннера его не гасит.
           useFavoritesSignal.getState().startHintPulse();
         })
-        .catch(() => showToast('Нет связи. Попробуй ещё раз.'));
+        .catch((e: unknown) => {
+          // §4.4: 429 — анти-DoS-потолок свайпов, не «нет связи»; врать про сеть нельзя.
+          if (e instanceof ApiClientError && e.status === 429) {
+            showToast('Слишком быстро. Секунду — и продолжай.');
+          } else {
+            showToast('Нет связи. Попробуй ещё раз.');
+          }
+        });
     },
     [showToast],
   );
@@ -509,6 +585,7 @@ export function FeedScreen() {
           onNeedMore={loadMore}
           onGive={onGive}
           onTgConnect={tgNudgeNeeded ? onTgConnect : undefined}
+          signalsPaused={signalsPaused}
           onTryOn={(item) => tryOnRef.current?.open(item)}
           onOwnerPress={(item) => {
             // Play-P0: пилюля владелицы → её публичный профиль (там же жалоба/блокировка).
@@ -522,6 +599,7 @@ export function FeedScreen() {
       <GeoPrePrompt ref={prePromptRef} onAllowGeo={onAllowGeo} onPickManually={onPickManually} />
       <GeoPicker
         ref={geoRef}
+        onVisibleChange={setGeoUp}
         onPicked={(c) => {
           setDistrict(c);
           load(); // refresh the feed for the chosen city
@@ -539,8 +617,9 @@ export function FeedScreen() {
         sizeScales={catalog?.size_scales ?? {}}
         groupScales={groupScales}
         onApply={applyFilter}
+        onVisibleChange={setFilterUp}
       />
-      <TryOnSheet ref={tryOnRef} />
+      <TryOnSheet ref={tryOnRef} onVisibleChange={setTryOnUp} />
     </Screen>
   );
 }

@@ -4,6 +4,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   ReduceMotion,
+  runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -13,10 +14,16 @@ import { dur, easeOut } from '../../theme';
 
 const MAX_SCALE = 4;
 const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
+// Сигналы ленты (§4.1): зум «состоялся», когда масштаб реально вырос, а не когда два пальца
+// коснулись экрана — случайный микропинч при свайпе не должен красить карточку «рассматривала».
+const ZOOM_SIGNAL_SCALE = 1.2;
 
 interface Props {
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
+  /** Сигналы ленты (§4.1, `zoomed`): факт состоявшегося зума — раз на жест, после порога.
+   * Опционален: остальные вьюеры (чат, гардероб) ничего не шлют. */
+  onZoom?: () => void;
 }
 
 /**
@@ -26,7 +33,7 @@ interface Props {
  * дрался бы с их жестами. Родительские пан-жесты должны быть maxPointers(1), чтобы второй
  * палец доставался пинчу (SwipeDeck так и настроен).
  */
-export function PinchZoom({ children, style }: Props) {
+export function PinchZoom({ children, style, onZoom }: Props) {
   const scale = useSharedValue(1);
   const f0x = useSharedValue(0); // фокус на старте жеста — якорь зума
   const f0y = useSharedValue(0);
@@ -34,6 +41,7 @@ export function PinchZoom({ children, style }: Props) {
   const fy = useSharedValue(0);
   const w = useSharedValue(0);
   const h = useSharedValue(0);
+  const zoomFired = useSharedValue(false); // раз на жест: порог мог пересекаться туда-сюда
 
   const pinch = Gesture.Pinch()
     .onStart((e) => {
@@ -41,11 +49,16 @@ export function PinchZoom({ children, style }: Props) {
       f0y.value = e.focalY;
       fx.value = e.focalX;
       fy.value = e.focalY;
+      zoomFired.value = false;
     })
     .onUpdate((e) => {
       scale.value = Math.min(Math.max(e.scale, 1), MAX_SCALE);
       fx.value = e.focalX;
       fy.value = e.focalY;
+      if (onZoom && !zoomFired.value && e.scale >= ZOOM_SIGNAL_SCALE) {
+        zoomFired.value = true;
+        runOnJS(onZoom)();
+      }
     })
     .onEnd(() => {
       const cfg = { duration: dur.d2, easing: EASE, reduceMotion: ReduceMotion.System };

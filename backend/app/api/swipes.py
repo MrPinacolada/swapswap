@@ -6,30 +6,107 @@ Thin router; logic in favorite_service / swipe_service. The points brake moved t
 from __future__ import annotations
 
 import contextlib
+import logging
 
 from fastapi import APIRouter, Response
 
 from app.api.deps import CurrentUser, RedisDep, SessionDep, StorageDep
+from app.core import ratelimit
 from app.core.config import get_settings
+from app.models.enums import InteractionOutcome
 from app.schemas.item import MissedItemRead
 from app.schemas.swipe import SwipeLeftIn, SwipeRightIn
-from app.services import favorite_service, swipe_service
+from app.services import favorite_service, feed_deck, feed_signal_service, swipe_service
 
 router = APIRouter(prefix="/swipes", tags=["swipes"])
 _settings = get_settings()
+_log = logging.getLogger(__name__)
+
+
+async def _enforce_signal_limit(redis: RedisDep, user_id: int) -> None:
+    """feed-signals §4.4: анти-DoS-потолок свайпов (его раньше не было — D-18 zero-cost).
+    Best-effort по Valkey: 429 честно долетает, а вот упавший Valkey свайп НЕ роняет (свайп жил
+    без Valkey всегда, контракт impressions) — иначе хиккап брокера гасил бы ядро продукта.
+
+    За мастер-флагом (ревью 2026-08-28): §4.4 выводит потолок из write-amplification довеска, а
+    при feed_signals_enabled=False record_swipe — no-op и амплификации нет. Без гейта лимитер
+    был бы единственным always-on поведенческим изменением свайпов — и старый APK (без ветки
+    429) ловил бы «Нет связи» на живой сети ещё ДО всякого включения сбора."""
+    if not _settings.feed_signals_enabled:
+        return
+    try:
+        await ratelimit.enforce_swipe_signal(redis, _settings, user_id=user_id)
+    except ratelimit.RateLimited:
+        raise
+    except Exception:  # noqa: BLE001 — деградация лимитера дешевле деградации свайпа
+        _log.warning("swipe signal rate-limit skipped: Valkey unavailable")
 
 
 @router.post("/right", status_code=204, response_class=Response)
-async def swipe_right(body: SwipeRightIn, user: CurrentUser, session: SessionDep) -> Response:
-    """Right-swipe «в избранное» (D-18): add to favorites. No hold, item stays in the feed."""
-    await favorite_service.add_favorite(session, user_id=user.id, item_id=body.item_id)
+async def swipe_right(
+    body: SwipeRightIn, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    """Right-swipe «в избранное» (D-18): add to favorites. No hold, item stays in the feed.
+    Сигнальный довесок тела (dwell/zoom/позиции) — опционален и пишется В ТОЙ ЖЕ транзакции,
+    что Favorite (feed-signals §4.3); за флагом feed_signals_enabled."""
+    await _enforce_signal_limit(redis, user.id)
+    res = await favorite_service.add_favorite(session, user_id=user.id, item_id=body.item_id)
+    if res.inserted and _settings.feed_sess_enabled:
+        # feed-signals §12.4 (за флагом, дефолт OFF): favorite +2 → эфемерный буст группы.
+        # Только на реальную вставку — идемпотентный повтор не новое намерение.
+        await feed_deck.session_bump_for_item(
+            session,
+            redis,
+            _settings,
+            user_id=user.id,
+            item_id=body.item_id,
+            delta=feed_deck.SESS_FAVORITE_DELTA,
+        )
+    await feed_signal_service.record_swipe(
+        session,
+        redis,
+        user=user,
+        item=res.item,
+        inserted=res.inserted,
+        outcome=InteractionOutcome.FAVORITE,
+        body=body,
+    )
     await session.commit()
     return Response(status_code=204)
 
 
 @router.post("/left", status_code=204, response_class=Response)
-async def swipe_left(body: SwipeLeftIn, user: CurrentUser, session: SessionDep) -> Response:
-    await swipe_service.skip(session, user_id=user.id, item_id=body.item_id)
+async def swipe_left(
+    body: SwipeLeftIn, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    await _enforce_signal_limit(redis, user.id)
+    item, inserted = await swipe_service.skip(session, user_id=user.id, item_id=body.item_id)
+    if (
+        inserted
+        and _settings.feed_sess_enabled
+        and body.dwell_ms is not None
+        and body.dwell_ms < feed_deck.SESS_FAST_LEFT_MS
+    ):
+        # feed-signals §12.4: быстрый left (<1.2с) −1 — единственное событие буста, чью
+        # классификацию задаёт dwell (так §12.4 определяет само событие); в hash телеметрия
+        # не попадает — только group_key → счёт (файрвол §12.4).
+        await feed_deck.session_bump_for_item(
+            session,
+            redis,
+            _settings,
+            user_id=user.id,
+            item_id=body.item_id,
+            delta=feed_deck.SESS_FAST_LEFT_DELTA,
+        )
+    await feed_signal_service.record_swipe(
+        session,
+        redis,
+        user=user,
+        item=item,
+        inserted=inserted,
+        outcome=InteractionOutcome.SKIP,
+        body=body,
+    )
     await session.commit()
     return Response(status_code=204)
 

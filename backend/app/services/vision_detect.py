@@ -22,14 +22,22 @@ import base64
 import logging
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.core.config import Settings
 from app.core.egress import foreign_client
 from app.models.enums import WardrobeWarmth
 from app.services.category_service import ATOMIC_TO_GROUP
-from app.services.moderation import _GROUP_KEYS, _TAXONOMY, _TEXT_MODEL, _extract_tool_input
+from app.services.moderation import (
+    _ATTR_PROMPT,
+    _GROUP_KEYS,
+    _TAXONOMY,
+    _TEXT_MODEL,
+    _extract_tool_input,
+    attr_props_anthropic,
+    parse_visual_attrs,
+)
 
 _log = logging.getLogger("swap.vision_detect")
 
@@ -55,6 +63,11 @@ class VisionDetection:
     # штраф открытости с дефолтом тепла для неё не работали. Тот же принцип None-дороже-ошибки:
     # шорты/юбка-брюки и топ/футболка визуально путаются, а неверный атомик двигает погодный балл.
     category_key: str | None = None
+    # §12.2 (docs/architecture/feed-signals.md): девять визуальных осей вещи — тот же блок, что у
+    # модерационного вызова, из ОДНОГО списка (`moderation._ATTR_FIELDS`). Гардероб и лента обязаны
+    # описывать вещь в одной системе координат, иначе «блок моды» и вкус в ленте несопоставимы.
+    # Пустой dict = модель не назвала ни одной оси (стаб, обрезанный вывод, ответ до §12.2).
+    visual_attrs: dict[str, Any] = field(default_factory=dict)
 
 
 def _clean_title(value: Any) -> str | None:
@@ -98,9 +111,17 @@ _WARMTH_KEYS = [w.value for w in WardrobeWarmth]
 # enum кастомных полок ниже: галлюцинация вне списка не проходит уже на уровне схемы).
 _ATOMIC_KEYS = list(ATOMIC_TO_GROUP)
 
+# §12.2: оси атрибутов приезжают ИЗ moderation в нативной Anthropic-форме, а не переписываются
+# здесь руками. Ключи нужны ещё и ниже — форс-тул с кастомными полками пересобирает `required`.
+_ATTR_PROPS: dict[str, dict[str, Any]] = attr_props_anthropic()
+_ATTR_KEYS: list[str] = list(_ATTR_PROPS)
+
 _DETECT_TOOL: dict[str, Any] = {
     "name": "report_detected_item",
-    "description": "Группа гардероба, название, утепление и атомарная категория вещи по фото.",
+    "description": (
+        "Группа гардероба, название, утепление, атомарная категория и визуальные атрибуты "
+        "вещи по фото."
+    ),
     "input_schema": {
         "type": "object",
         "properties": {
@@ -108,8 +129,13 @@ _DETECT_TOOL: dict[str, Any] = {
             "title": {"type": ["string", "null"]},
             "warmth": {"type": ["string", "null"], "enum": [*_WARMTH_KEYS, None]},
             "category_key": {"type": ["string", "null"], "enum": [*_ATOMIC_KEYS, None]},
+            # Атрибуты — ПОСЛЕДНИМИ: порядок ключей это порядок генерации, и группа с названием
+            # (ради которых вызов и существует) обязаны быть зафиксированы до описания оборок.
+            **_ATTR_PROPS,
         },
-        "required": ["group_key", "title", "warmth", "category_key"],
+        # Обязательные, но nullable: необязательное поле форс-тул молча пропускает, и блок
+        # заполнялся бы через раз. Ответ «не видно» — это null, промпт говорит это прямым текстом.
+        "required": ["group_key", "title", "warmth", "category_key", *_ATTR_KEYS],
     },
 }
 
@@ -143,7 +169,10 @@ _DETECT_PROMPT = (
     "group_key (например BOTTOMS_SHORTS — шорты, BOTTOMS_SKIRTS — юбки, TOPS_TOPS — топы). Если "
     "уверенности нет — верни null: шорты и юбка-шорты, топ и футболка визуально путаются, и "
     "пустое значение здесь безопаснее неточного, как и с warmth. Не угадывай.\n"
-    "Отвечай только через инструмент."
+    # §12.2: тот же довесок, что у модерации, из общего источника — переписать его здесь своими
+    # словами значит получить два разных определения «MIDI» и несопоставимые данные.
+    + _ATTR_PROMPT
+    + "Отвечай только через инструмент."
 )
 
 
@@ -192,7 +221,9 @@ class AnthropicVisionDetectProvider:
                         **_DETECT_TOOL["input_schema"]["properties"],
                         "custom_key": {"type": ["string", "null"], "enum": [*keys, None]},
                     },
-                    "required": ["group_key", "title", "custom_key"],
+                    # §12.2: оси дописываются и в эту ветку — иначе блок атрибутов терялся бы
+                    # ровно у тех, у кого есть свои полки, то есть у самых активных.
+                    "required": ["group_key", "title", "custom_key", *_ATTR_KEYS],
                 },
             }
         if category_hint:
@@ -202,7 +233,10 @@ class AnthropicVisionDetectProvider:
             )
         body = {
             "model": self._model_id,
-            "max_tokens": 200,
+            # §12.2: 200 → 400. Девять осей одним блоком добавляют к ответу ~60–80 токенов, а
+            # обрезанный по лимиту tool_use не парсится ВООБЩЕ — потерялась бы и группа с
+            # названием, ради которых вызов и делается.
+            "max_tokens": 400,
             "tools": [tool],
             "tool_choice": {"type": "tool", "name": _DETECT_TOOL["name"]},
             "messages": [
@@ -266,6 +300,11 @@ class AnthropicVisionDetectProvider:
             custom_category_id=custom_id,
             warmth=warmth,
             category_key=category,
+            # §12.2: оси НЕЗАВИСИМЫ и от группы тоже — валидация каждой идёт по своему whitelist'у
+            # внутри `parse_visual_attrs`. Гейта «нет группы → нет атрибутов» здесь сознательно
+            # НЕТ: он есть у `category_key` (атомик без группы двигает погодный балл в никуда), а
+            # цвет и принт ничего не двигают и ни от чего не зависят.
+            visual_attrs=parse_visual_attrs(payload),
         )
 
 

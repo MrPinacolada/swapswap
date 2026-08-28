@@ -121,6 +121,22 @@ async def enforce_request(redis: Redis, settings: Settings, *, user_id: int, ip:
     await enforce(redis, _request_windows(settings, user_id, ip))
 
 
+def _swipe_signal_windows(settings: Settings, user_id: int) -> list[Window]:
+    """feed-signals.md §4.4: /swipes/* до сигнального довеска жили без лимита ВООБЩЕ (осознанно,
+    D-18: zero-cost). С довеском у свайпа появилась write-amplification (строка interactions +
+    Valkey-агрегат) → анти-DoS-потолок, НЕ UX-лимитер: 90/мин не мешает живой decluttering-сессии,
+    но останавливает скрипт, накручивающий dwell/zoom чужой вещи. Ключи настроек —
+    swipe_signal_* (swipe_rate_* занят тормозом заявок «Хочу забрать», см. config.py)."""
+    return [
+        Window(f"rl:swipesig:min:{user_id}", settings.swipe_signal_rate_per_min, 60),
+        Window(f"rl:swipesig:day:{user_id}", settings.swipe_signal_rate_per_day, 86_400),
+    ]
+
+
+async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    await enforce(redis, _swipe_signal_windows(settings, user_id))
+
+
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком
 # ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 

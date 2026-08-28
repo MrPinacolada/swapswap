@@ -32,10 +32,18 @@ interface Props {
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. Ряд чипов
       плавает по высоте (дефекты/заметка сдвигают), поэтому меряем onLayout'ами, не константой. */
   onOwnerFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
+  /** Сигналы ленты (§4.1): состоявшийся пинч-зум фото. */
+  onZoom?: () => void;
 }
 
 /** Big photo-dominant card for the swipe deck. Info sits on a dark bar at the bottom. */
-export function SwipeCard({ item, photoIndex = 0, active = false, onOwnerFrame }: Props) {
+export function SwipeCard({
+  item,
+  photoIndex = 0,
+  active = false,
+  onOwnerFrame,
+  onZoom,
+}: Props) {
   const count = item.photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
   const photo = item.photos[idx];
@@ -80,7 +88,7 @@ export function SwipeCard({ item, photoIndex = 0, active = false, onOwnerFrame }
     <View style={styles.card}>
       {photo ? (
         // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
-        <PinchZoom style={styles.photo}>
+        <PinchZoom style={styles.photo} onZoom={onZoom}>
           {/* D-64 perf: blurhash — мгновенный размытый кадр до скачивания; активная карточка
               качается с приоритетом (сосед в деке подождёт). */}
           <Img

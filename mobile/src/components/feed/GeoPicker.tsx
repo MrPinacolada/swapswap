@@ -18,11 +18,17 @@ import { color, font, space } from '../../theme';
 
 interface Props {
   onPicked: (city: string) => void;
+  /** §4.2 (ревью 2026-08-28): шторка закрывает карточку — dwell-часы деки должны стоять.
+   * present() зовёт родитель прямо на ref модалки, поэтому «открылась» ловим через onChange. */
+  onVisibleChange?: (visible: boolean) => void;
 }
 
 /** Manual city choice (D-17, top-30 RF). Imperative: the parent holds the ref and calls
  * `ref.present()` on tap. Drag-to-close + backdrop fade + scrollable list. */
-export const GeoPicker = forwardRef<BottomSheetModal, Props>(function GeoPicker({ onPicked }, ref) {
+export const GeoPicker = forwardRef<BottomSheetModal, Props>(function GeoPicker(
+  { onPicked, onVisibleChange },
+  ref,
+) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
   useImperativeHandle(ref, () => sheet.current as BottomSheetModal, []);
@@ -85,6 +91,8 @@ export const GeoPicker = forwardRef<BottomSheetModal, Props>(function GeoPicker(
       enableDynamicSizing={false}
       topInset={insets.top}
       enablePanDownToClose
+      onChange={(index) => onVisibleChange?.(index >= 0)}
+      onDismiss={() => onVisibleChange?.(false)}
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}
       backgroundStyle={styles.sheetBg}

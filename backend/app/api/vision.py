@@ -82,4 +82,6 @@ async def detect(
         custom_category_id=result.custom_category_id,
         warmth=result.warmth,
         category_key=result.category_key,
+        # §12.2: блок уже провалидирован провайдером (parse_visual_attrs) — наружу как есть.
+        visual_attrs=result.visual_attrs,
     )

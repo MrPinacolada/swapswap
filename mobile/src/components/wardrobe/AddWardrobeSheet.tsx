@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import type { PhotoFile } from '../../api/items';
 import { detectVision } from '../../api/vision';
+import type { VisualAttrs } from '../../api/vision';
 import { track } from '../../lib/telemetry';
 import { addOwnWardrobeItem, getWardrobeCategories } from '../../api/wardrobe';
 import { pickItemPhotos, rotateJpeg, shootItemPhoto } from '../../lib/pickItemPhotos';
@@ -120,6 +121,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   // B-77 этап 2: атомик из того же ответа детекта. Сервер сверяет его с итоговой группой сам
   // (ручная правка группы поверх детекта роняет атомик там, а не 422-ит запрос).
   const [detectedCategory, setDetectedCategory] = useState<string | null>(null);
+  // §12.2: визуальные оси из того же ответа. Шторка их придерживает НЕПРОЗРАЧНО (ни UI, ни
+  // разбора) и эхом отправляет при создании — сервер перевалидирует блок сам.
+  const [detectedAttrs, setDetectedAttrs] = useState<VisualAttrs | null>(null);
   // Ручной выбор в пикере: бакет ИЛИ полка. null = верим детекту.
   // §3.3: подсказка от приглашения «не хватает Низа». Слабее и детекта, и ручного выбора —
   // работает только когда сказать нечего ни тому, ни другому.
@@ -171,6 +175,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     setDetectedCustom(null);
     setDetectedWarmth(null);
     setDetectedCategory(null);
+    setDetectedAttrs(null);
     setOverride(null);
     setSuggested(null);
     setDetecting(false);
@@ -231,6 +236,10 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         if (res.custom_category_id != null) setDetectedCustom(res.custom_category_id);
         if (res.warmth) setDetectedWarmth(res.warmth);
         if (res.category_key) setDetectedCategory(res.category_key);
+        // §12.2: пустой блок не придерживаем (и старый бэк без поля — тоже): слать нечего.
+        if (res.visual_attrs && Object.keys(res.visual_attrs).length > 0) {
+          setDetectedAttrs(res.visual_attrs);
+        }
         const suggested = res.title;
         if (suggested) {
           setTitle((prev) => (!titleTouched.current && prev.trim() === '' ? suggested : prev));
@@ -269,8 +278,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       setPhoto(single);
       setDetected(null);
       setDetectedCustom(null);
-    setDetectedWarmth(null);
+      setDetectedWarmth(null);
       setDetectedCategory(null);
+      setDetectedAttrs(null);
       setOverride(null);
       if (!titleTouched.current) setTitle('');
       runDetect(single); // D-67 on the picked photo
@@ -331,6 +341,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     setDetectedCustom(null);
     setDetectedWarmth(null);
     setDetectedCategory(null);
+    setDetectedAttrs(null);
     setOverride(null);
     if (!titleTouched.current) setTitle('');
     runDetect(shot);
@@ -396,6 +407,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           warmth: hint?.warmth ?? null,
           // B-77 этап 2: атомик из того же хинта — в батче группу никто руками не правит.
           categoryKey: hint?.category_key ?? null,
+          // §12.2: визуальные оси тем же хинтом — эхо, сервер перевалидирует сам.
+          visualAttrs: hint?.visual_attrs ?? null,
           source: 'batch',
         });
         onBatchProgress(stub.key, created);
@@ -448,6 +461,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           warmth: detectedWarmth,
           // B-77 этап 2: атомик как есть — рассогласование с ручной группой уронит сервер.
           categoryKey: detectedCategory,
+          // §12.2: визуальные оси детекта эхом. Оси независимы от ручной правки группы (цвет
+          // остаётся синим, куда бы человек вещь ни переложил) — шлём без оглядки на override.
+          visualAttrs: detectedAttrs,
           source: photoSource,
         });
         onAdded(created);
@@ -475,6 +491,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       detected,
       detectedWarmth,
       detectedCategory,
+      detectedAttrs,
       title,
       onAdded,
       reset,

@@ -2,6 +2,11 @@ import { apiForm } from './client';
 import type { PhotoFile } from './items';
 import type { WardrobeWarmth } from '../types/wardrobe';
 
+/** §12.2 (feed-signals.md): блок девяти визуальных осей вещи (цвет/принт/крой/…). Для клиента —
+ * НЕПРОЗРАЧНЫЙ словарь: он его придерживает и эхом возвращает при создании вещи, ничего не
+ * рисуя и не разбирая (валидация — серверная, `parse_visual_attrs`, эхо = недоверенный вход). */
+export type VisualAttrs = Record<string, unknown>;
+
 /** D-67 photo auto-detect result → {group_key, title, warmth}. A bare suggestion — each field
  * independently nullable. */
 export interface VisionDetection {
@@ -17,6 +22,9 @@ export interface VisionDetection {
    * при создании OWN-вещи — на ней стоят штраф открытости и дефолт тепла. null — не уверены,
    * вещь живёт без атомика, как до B-77. */
   category_key: string | null;
+  /** §12.2: визуальные оси тем же ответом того же вызова. `{}` — модель не назвала ни одной
+   * (штатно: стаб, обрезанный вывод). Клиент прокидывает блок при создании OWN-вещи как есть. */
+  visual_attrs: VisualAttrs;
 }
 
 /**

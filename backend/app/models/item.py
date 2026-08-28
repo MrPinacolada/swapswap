@@ -123,6 +123,18 @@ class Item(Base, IdCreatedMixin):
         Integer, default=0, server_default="0", nullable=False
     )
     impressions: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # Труба A сигналов внимания (feed-signals.md §3): анонимный агрегат качества карточки —
+    # Valkey-HINCRBY при свайпе → 5-мин flush (тот же паттерн, что impressions). Identity нет по
+    # конструкции; вклад молодого И непроверенного аккаунта задемпфирован (×feed_favorite_young_
+    # damp, §4.5). Вечные — умирают со строкой Item (§3.3). В feed_score в v1 НЕ подключены
+    # (§0 п.4: сначала 2–4 недели чистого сбора, потом гейт data-scientist).
+    dwell_ms_sum: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    dwell_samples: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    zoom_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     feed_score: Mapped[float] = mapped_column(
         Float, default=0.0, server_default="0", nullable=False
     )

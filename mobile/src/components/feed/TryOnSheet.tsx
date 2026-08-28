@@ -42,6 +42,12 @@ export interface TryOnSheetHandle {
   open: (item: FeedItem) => void;
 }
 
+interface Props {
+  /** §4.2 (ревью 2026-08-28): шторка закрывает карточку на ~30-60с платной примерки — dwell-часы
+   * деки обязаны стоять, иначе dwell завышается КОРРЕЛИРОВАННО с tryon_available-вещами. */
+  onVisibleChange?: (visible: boolean) => void;
+}
+
 type Stage = 'idle' | 'busy' | 'done';
 
 // #1 (owner 2026-07-25): session-scoped last try-on per item — reopening the sheet on the SAME item
@@ -60,7 +66,10 @@ const lastTryOns = new Map<number, { resultUri: string; remaining: number | null
  * not an inline consent sheet («не плодить запросы consent»). The body photo is picked, sent, and
  * deleted server-side after the single call. Presented over the deck; the deck never advances.
  */
-export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnSheet(_props, ref) {
+export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnSheet(
+  { onVisibleChange },
+  ref,
+) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
   const [item, setItem] = useState<FeedItem | null>(null);
@@ -130,6 +139,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
           setStage('idle');
         }
         openRef.current = true;
+        onVisibleChange?.(true);
         sheet.current?.present();
         // Баланс спрашиваем СРАЗУ (owner 2026-07-30: «я всё ещё должен выбрать фото, загрузить,
         // подождать — и только потом узнать, что надо докупить»). Раньше приложение узнавало
@@ -142,7 +152,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
 
       },
     }),
-    [applyBalance, refreshCredits],
+    [applyBalance, refreshCredits, onVisibleChange],
   );
 
   // Возврат из ВНЕШНЕГО экрана — точка, где приложение обязано пересобрать состояние.
@@ -283,6 +293,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, object>(function TryOnShe
       enablePanDownToClose
       onDismiss={() => {
         openRef.current = false;
+        onVisibleChange?.(false);
       }}
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}

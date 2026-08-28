@@ -15,6 +15,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { leafGestureMove } from '../delight/AutumnLeaves';
 import { track } from '../../lib/telemetry';
@@ -31,9 +32,17 @@ const PREFETCH_CARDS = 3; // warm the first photo of this many upcoming cards
 
 type Direction = 'take' | 'skip';
 
+/** Сигналы, собранные ДЕКОЙ по верхней карточке (§4.1): её время видимости с паузами §4.2,
+ * счётчик пролистанных фото и факт зума. Позицию/сессию/interaction_id добирает FeedScreen. */
+export interface CardSignals {
+  dwellMs: number;
+  photoViews: number;
+  zoomed: boolean;
+}
+
 interface Props {
   items: FeedItem[];
-  onSwipe?: (item: FeedItem, dir: Direction) => void;
+  onSwipe?: (item: FeedItem, dir: Direction, signals: CardSignals | null) => void;
   /** Fired as the deck nears its end so the screen can append the next cursor page. */
   onNeedMore?: () => void;
   /** #23: turns the end-of-deck dead-end into a demand→supply bridge — jumps to «Отдать». */
@@ -46,6 +55,9 @@ interface Props {
    * подключён. undefined = нудж выключен (бот подключён / статус ещё неизвестен / iOS-политика
    * не при чём — копия без оплаты). */
   onTgConnect?: () => void;
+  /** §4.2: внешние паузы dwell-часов — фон приложения, лента не в фокусе, полноэкранный
+   * оверлей. Паузу от собственного tg-нуджа дека добавляет сама. */
+  signalsPaused?: boolean;
 }
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
@@ -83,8 +95,13 @@ const Card = forwardRef<
     onTryOn?: (item: FeedItem) => void;
     /** Play-P0: открыть публичный профиль владелицы (тап по её чипу в нижнем ряду). */
     onOwnerPress?: (item: FeedItem) => void;
+    /** §4.1: сигналы вовлечения верхней карточки (пролистнула фото / зумила). */
+    onSignal?: (kind: 'photo' | 'zoom') => void;
   }
->(function Card({ item, active, onSwiped, dragProgress, returning, onTryOn, onOwnerPress }, ref) {
+>(function Card(
+  { item, active, onSwiped, dragProgress, returning, onTryOn, onOwnerPress, onSignal },
+  ref,
+) {
     const { width } = useWindowDimensions();
     const offX = width * 1.4; // how far off-screen a committed card flies
     const threshold = width * 0.25;
@@ -102,6 +119,17 @@ const Card = forwardRef<
       },
       [photoCount],
     );
+    // Сигнал photo_views (§4.1): считаем РЕАЛЬНЫЕ смены кадра, не тапы (упор в край индекс не
+    // меняет — эффект не срабатывает). Эффектом, а не внутри stepPhoto: колбэк из setState-
+    // апдейтера — побочный эффект в чистой функции, а чтение ref в самом stepPhoto утаскивает
+    // ref в render-созданный жест (react-hooks/refs).
+    const prevPhotoIndex = useRef(0);
+    useEffect(() => {
+      if (photoIndex === prevPhotoIndex.current) return;
+      prevPhotoIndex.current = photoIndex;
+      onSignal?.('photo');
+    }, [photoIndex, onSignal]);
+    const onZoom = useCallback(() => onSignal?.('zoom'), [onSignal]);
 
     // #1: the detent «ЩЁЛК» — a light notch the moment the drag enters the commit zone. The
     // heavier «беру vs мимо» weight lands on release (onSwiped), not here.
@@ -278,6 +306,7 @@ const Card = forwardRef<
             photoIndex={photoIndex}
             active={active}
             onOwnerFrame={onOwnerFrame}
+            onZoom={onZoom}
           />
           <Animated.View style={[styles.overlay, styles.overlayLeft, takeOpacity]} pointerEvents="none">
             <View style={[styles.badge, styles.take]}>
@@ -304,6 +333,7 @@ export function SwipeDeck({
   onTryOn,
   onOwnerPress,
   onTgConnect,
+  signalsPaused,
 }: Props) {
   const [cursor, setCursor] = useState(0);
   const [returning, setReturning] = useState<Direction | null>(null); // #3: a card mid-undo-return
@@ -314,6 +344,38 @@ export function SwipeDeck({
   const [tgNudgeUp, setTgNudgeUp] = useState(false);
   const current = items[cursor];
   const next = items[cursor + 1];
+
+  // §4.1–4.2: сигналы верхней карточки. Часы стартуют, когда карточка становится топовой, и
+  // копят время только без пауз: внешних (проп `signalsPaused` — фон/фокус/полноэкранные хосты)
+  // и собственной — tg-нудж лежит поверх колоды, карточку под ним не видно.
+  const cardSignals = useRef<{
+    itemId: number;
+    clock: DwellClock;
+    photoViews: number;
+    zoomed: boolean;
+  } | null>(null);
+  const dwellPaused = (signalsPaused ?? false) || tgNudgeUp;
+  const currentId = current?.id;
+  useEffect(() => {
+    if (currentId != null && cardSignals.current?.itemId !== currentId) {
+      // Новая топовая карточка — свежая запись (часы рождаются сразу в правильном состоянии
+      // паузы: смена карточки под оверлеем не должна начать счёт).
+      cardSignals.current = {
+        itemId: currentId,
+        clock: new DwellClock(dwellPaused),
+        photoViews: 0,
+        zoomed: false,
+      };
+    } else {
+      cardSignals.current?.clock.setPaused(dwellPaused);
+    }
+  }, [currentId, dwellPaused]);
+  const onCardSignal = useCallback((kind: 'photo' | 'zoom') => {
+    const rec = cardSignals.current;
+    if (!rec) return;
+    if (kind === 'photo') rec.photoViews += 1;
+    else rec.zoomed = true;
+  }, []);
 
   // Pull the next page as the deck nears its end (cursor-paginated, D-18).
   useEffect(() => {
@@ -355,7 +417,14 @@ export function SwipeDeck({
         // a frictionless dismiss — so the frequent skip never fatigues but every take feels chosen.
         if (dir === 'take') haptics.commit();
         else haptics.tick();
-        onSwipe?.(item, dir); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
+        // §4.1: собранные декой сигналы карточки едут вместе с решением. Запись сверяется по
+        // itemId (гонка ремоунта/сброса не должна приклеить чужие часы), промах → null-довесок.
+        const rec = cardSignals.current;
+        const signals =
+          rec && rec.itemId === item.id
+            ? { dwellMs: rec.clock.elapsedMs(), photoViews: rec.photoViews, zoomed: rec.zoomed }
+            : null;
+        onSwipe?.(item, dir, signals); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
       }
       setReturning(null); // a fresh decision cancels any pending undo-entrance
       dragProgress.value = 0; // the next stack starts at rest (#2)
@@ -399,7 +468,13 @@ export function SwipeDeck({
           {/* `next` is rendered first (behind). When the cursor advances it keeps its id-key and
               becomes `current` → same instance, no remount, no flicker. */}
           {next ? (
-            <Card key={next.id} item={next} active={false} onSwiped={onSwiped} dragProgress={dragProgress} />
+            <Card
+              key={next.id}
+              item={next}
+              active={false}
+              onSwiped={onSwiped}
+              dragProgress={dragProgress}
+            />
           ) : null}
           <Card
             key={current.id}
@@ -411,6 +486,7 @@ export function SwipeDeck({
             returning={returning}
             onTryOn={onTryOn}
             onOwnerPress={onOwnerPress}
+            onSignal={onCardSignal}
           />
           {tgNudgeUp && onTgConnect ? (
             <TgNudgeCard

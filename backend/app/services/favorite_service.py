@@ -55,17 +55,28 @@ class FavoriteItemView:
     owner_is_seed: bool  # D-86: сервисный профиль платформы
 
 
-async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> int | None:
+@dataclass(frozen=True)
+class AddFavoriteResult:
+    """Расширенный результат для сигнального слоя (feed-signals.md §4.3): роутеру свайпа нужны
+    сам Item (снимок категории, len(photos)-клэмп) и факт РЕАЛЬНОЙ вставки (идемпотентный повтор
+    — не новое решение, строка interactions на него не пишется)."""
+
+    item: Item
+    inserted: bool
+    first_interest_owner_id: int | None  # §7 «присматривается»; None = не первый интерес
+
+
+async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> AddFavoriteResult:
     """Add to favorites. Idempotent (unique user+item) — re-adding is a no-op. VISIBILITY-GATED
     (IDOR fix): only an item the user can ALREADY see may be favorited — ACTIVE (feed-public), their
     own, or one they're a live-deal party to (receiver re-favouriting after requesting). Otherwise
     sequential BigInteger ids could be enumerated to `POST /favorites/{id}` a stranger's PENDING/
     REJECTED/cross-city item and read its content + pickup circle via GET /favorites.
 
-    §7 newcomer signal: returns the OWNER id when this is the item's FIRST sign of interest (a real
-    insert while it had zero favorites AND zero requests) so the router can send the gentle
-    «кто-то присматривается» — otherwise None. A request already fires deal:requested, so we only
-    break the silence on the (previously unnotified) first favorite."""
+    §7 newcomer signal: `first_interest_owner_id` = the OWNER id when this is the item's FIRST sign
+    of interest (a real insert while it had zero favorites AND zero requests) so the router can
+    send the gentle «кто-то присматривается» — otherwise None. A request already fires
+    deal:requested, so we only break the silence on the (previously unnotified) first favorite."""
     item = await session.get(Item, item_id)
     if item is None:
         raise AppError("not_found", "Вещь не найдена.", 404)
@@ -100,7 +111,11 @@ async def add_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> 
         # D-60: только реальная вставка — идемпотентный повтор не инфлирует конверсию feed→swipe
         # (счётчик favorite_count был защищён, событие — нет).
         analytics.emit(session, "swipe_right", item_id=item_id)
-    return item.owner_id if first_interest else None
+    return AddFavoriteResult(
+        item=item,
+        inserted=inserted is not None,
+        first_interest_owner_id=item.owner_id if first_interest else None,
+    )
 
 
 async def mark_hint_seen(session: AsyncSession, *, user_id: int) -> None:
@@ -118,9 +133,10 @@ async def mark_hint_seen(session: AsyncSession, *, user_id: int) -> None:
         analytics.emit(session, "favorite_hint_shown")
 
 
-async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> None:
+async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) -> bool:
     """Remove a favorite. Idempotent (no error if absent). Decrement the count only if a row was
-    actually removed (floored at 0)."""
+    actually removed (floored at 0). Returns whether a row WAS removed — сигнальному слою
+    (outcome=UNFAVORITE, feed-signals §9 п.1) след пишется только на реальное снятие."""
     deleted = await session.scalar(
         delete(Favorite)
         .where(Favorite.user_id == user_id, Favorite.item_id == item_id)
@@ -132,6 +148,7 @@ async def remove_favorite(session: AsyncSession, *, user_id: int, item_id: int) 
             .where(Item.id == item_id)
             .values(favorite_count=func.greatest(Item.favorite_count - 1, 0))
         )
+    return deleted is not None
 
 
 async def list_favorites(session: AsyncSession, *, user_id: int) -> list[FavoriteItemView]:

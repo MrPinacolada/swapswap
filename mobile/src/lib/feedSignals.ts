@@ -1,0 +1,103 @@
+/** Волна 1 поведенческой карты ленты (docs/architecture/feed-signals.md §4.1–4.2, §12.1):
+ * чистая механика сигналов свайпа — dwell-часы с паузами, клэмпы контракта, карта позиций
+ * страницы, сквозной счётчик карточек сессии, interaction_id.
+ *
+ * Файл сознательно БЕЗ импортов из react-native: jest проекта гоняет только чистый TS
+ * (см. mobile/jest.config.js), а границы контракта — ровно то, что здесь надо тестировать.
+ * Привязка к жизни приложения (AppState, границы эпизода D-60) живёт у вызывающих:
+ * SwipeDeck/FeedScreen дёргают паузы, telemetry.installTelemetry дёргает resetFeedSessionSeq.
+ *
+ * Все клэмпы дублируют серверные границы (schemas свайпов волны 1) НА КЛИЕНТЕ тоже — сервер
+ * мусор клэмпит сам, но слать заведомо невалидное (отрицательный dwell от скачка часов) — значит
+ * кормить анти-фрод-эвристики §4.5 собственными артефактами. */
+
+/** Границы контракта — зеркало серверных Field-ограничений (§4.1 + §12.1). */
+export const DWELL_MS_MAX = 120_000;
+export const PHOTO_VIEWS_MAX = 20;
+export const POSITION_MAX = 32_767; // SMALLINT
+export const SESSION_SEQ_MAX = 32_767;
+
+/** Целочисленный клэмп [0..max]; не-число (NaN/Infinity от кривых часов) → null: лучше честное
+ * «не знаем», чем правдоподобный мусор в калибровке. */
+export function clampSignal(value: number, max: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  return Math.min(Math.max(Math.round(value), 0), max);
+}
+
+/** uuid v4 на каждый свайп — серверный дедуп ретраев. Не секрет → Math.random достаточно
+ * (тот же приём и обоснование, что у id событий телеметрии D-60). 36 символов — внутри 8..64. */
+export function newInteractionId(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+/**
+ * Часы видимости верхней карточки (§4.2 acceptance). Копят время ТОЛЬКО пока не на паузе;
+ * паузу обязаны дёргать вызывающие на: фоне приложения (AppState !== 'active'), уходе ленты
+ * с экрана (таб-переключение — лента смонтирована всегда), оверлее поверх колоды (tg-нудж,
+ * полноэкранные хосты). Без пауз «зависла на 40 минут» — мусорный сигнал №1 по частоте.
+ *
+ * `now` инжектится ради тестов; в бою — Date.now.
+ */
+export class DwellClock {
+  private acc = 0;
+  private runningSince: number | null;
+
+  constructor(
+    paused = false,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.runningSince = paused ? null : this.now();
+  }
+
+  /** Идемпотентна: повторная пауза/возобновление не двоят и не теряют время. */
+  setPaused(paused: boolean): void {
+    if (paused && this.runningSince != null) {
+      // Скачок часов назад (NTP-коррекция) не должен дать отрицательный кусок.
+      this.acc += Math.max(this.now() - this.runningSince, 0);
+      this.runningSince = null;
+    } else if (!paused && this.runningSince == null) {
+      this.runningSince = this.now();
+    }
+  }
+
+  /** Накопленные миллисекунды видимости, уже клэмпнутые границей контракта. */
+  elapsedMs(): number {
+    const live = this.runningSince != null ? Math.max(this.now() - this.runningSince, 0) : 0;
+    return clampSignal(this.acc + live, DWELL_MS_MAX) ?? 0;
+  }
+}
+
+/**
+ * §12.1 (обязательное условие приёмки): позиция карточки = индекс ВНУТРИ СВОЕЙ страницы
+ * GET /feed, зафиксированный картой itemId → index В МОМЕНТ фетча. Модульная арифметика по
+ * курсору запрещена спекой прямо: страницы неоднородны (ε-подмес, короткий хвост).
+ * Карта живёт в FeedScreen и сбрасывается вместе с лентой (смена фильтра/города/bump).
+ */
+export function recordPagePositions(map: Map<number, number>, page: { id: number }[]): void {
+  page.forEach((item, index) => {
+    // Дубль id между страницами (рефетч-гонка) — оставляем ПЕРВУЮ позицию: она была на экране.
+    if (!map.has(item.id)) map.set(item.id, index);
+  });
+}
+
+// ── session_seq: сквозной номер карточки в сессии (§12.1, бакеты усталости) ──────────────────
+// Граница сессии — эпизод D-60 (per-foreground): счётчик сбрасывает telemetry.installTelemetry
+// в том же AppState-обработчике, где сбрасываются счётчики свайпов эпизода. Своих границ не
+// изобретаем — бакеты усталости обязаны совпадать с сессиями, которыми меряется всё остальное.
+
+let sessionSeq = 0;
+
+/** Номер очередной показанной карточки (1, 2, 3…) — зовётся на свайпе. После потолка SMALLINT
+ * честно упирается в него (сессия из 32k карточек — уже не про усталость, а про скрипт). */
+export function nextFeedSessionSeq(): number {
+  sessionSeq = Math.min(sessionSeq + 1, SESSION_SEQ_MAX);
+  return sessionSeq;
+}
+
+/** Сброс на границе эпизода D-60 (уход в фон → новый foreground). Зовёт telemetry. */
+export function resetFeedSessionSeq(): void {
+  sessionSeq = 0;
+}

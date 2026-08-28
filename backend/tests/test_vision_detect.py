@@ -76,7 +76,12 @@ async def test_happy_path_returns_group_and_title(
 ) -> None:
     uid = await _user(sm, "+79997770001", consent=True)
     prov = _RecordingProvider(
-        VisionDetection(group_key="BOTTOMS", title="Синие джинсы", warmth=WardrobeWarmth.MID)
+        VisionDetection(
+            group_key="BOTTOMS",
+            title="Синие джинсы",
+            warmth=WardrobeWarmth.MID,
+            visual_attrs={"color_primary": "BLUE", "style_tags": ["CASUAL"]},
+        )
     )
     _use_provider(prov)
     r = await api.post(
@@ -95,6 +100,8 @@ async def test_happy_path_returns_group_and_title(
         "warmth": "MID",
         # B-77 этап 2: атомик — тем же ответом того же вызова, по той же причине.
         "category_key": None,
+        # §12.2: визуальные оси — тем же ответом, наружу как отдал провайдер (валидация — его).
+        "visual_attrs": {"color_primary": "BLUE", "style_tags": ["CASUAL"]},
     }
     assert prov.calls == 1
 
@@ -118,6 +125,7 @@ async def test_no_consent_is_empty_and_makes_no_call(
         "custom_category_id": None,
         "warmth": None,
         "category_key": None,
+        "visual_attrs": {},  # §12.2: fail-to-empty пуст и по новой оси
     }
     assert prov.calls == 0  # the photo never left РФ
 
@@ -207,6 +215,7 @@ async def test_default_stub_provider_returns_empty(
         "custom_category_id": None,
         "warmth": None,
         "category_key": None,
+        "visual_attrs": {},  # §12.2: стаб не выдумывает осей
     }
 
 

@@ -3,13 +3,12 @@ fields). Static paths (/feed, /mine) are declared before /{item_id}."""
 
 from __future__ import annotations
 
-import json
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 from redis.asyncio import Redis
-from sqlalchemy import exists, func, select, tuple_, union_all
+from sqlalchemy import exists, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import (
@@ -32,7 +31,6 @@ from app.core.ratelimit import (
     enforce_upload_quota,
 )
 from app.models.category import Category
-from app.models.deal import Deal
 from app.models.enums import DealStatus, ItemCondition, ItemSize, ItemStatus
 from app.models.favorite import Favorite
 from app.models.item import Item
@@ -43,6 +41,7 @@ from app.schemas.item import FeedItemRead, ItemGeoIn, ItemRead
 from app.services import (
     analytics,
     deal_service,
+    feed_deck,
     feed_ranking,
     item_service,
     ops_notify,
@@ -382,6 +381,18 @@ async def request_item(
     )
     await enforce_request(redis, _settings, user_id=user.id, ip=_client_ip(request))
     view = await deal_service.request(sm, user_id=user.id, item_id=item_id)
+    if _settings.feed_sess_enabled:
+        # feed-signals §12.4 (за флагом, дефолт OFF): заявка — сильнейшее сессионное намерение
+        # (+4) → эфемерный буст группы в персональной колоде. Best-effort внутри.
+        async with sm() as sess_session:
+            await feed_deck.session_bump_for_item(
+                sess_session,
+                redis,
+                _settings,
+                user_id=user.id,
+                item_id=item_id,
+                delta=feed_deck.SESS_REQUEST_DELTA,
+            )
     # Realtime nudge to the giver with the requester's trust-profile for the accept-card.
     await manager.send_to_user(
         view.giver_id,
@@ -432,46 +443,8 @@ async def _buffer_impressions(redis: Redis, item_ids: list[int]) -> None:
         return
 
 
-async def _affinity_by_group(session: AsyncSession, user_id: int) -> dict[str, float]:
-    """Slой 4: the viewer's category-group affinity from their own engagement (favorites +
-    requests), normalized so the most-engaged group = 1.0. Empty until they've interacted (a
-    cold-start viewer just gets the un-personalized ranked feed)."""
-    engaged = union_all(
-        select(Favorite.item_id.label("item_id")).where(Favorite.user_id == user_id),
-        select(Deal.item_id.label("item_id")).where(Deal.receiver_id == user_id),
-    ).subquery()
-    rows = (
-        await session.execute(
-            select(Category.group_key, func.count())
-            .select_from(engaged)
-            .join(Item, Item.id == engaged.c.item_id)
-            .join(Category, Category.id == Item.category_id)
-            .group_by(Category.group_key)
-        )
-    ).all()
-    counts = {group: count for group, count in rows if group}
-    if not counts:
-        return {}
-    peak = max(counts.values())
-    return {group: count / peak for group, count in counts.items()}
-
-
-async def _affinity_cached(session: AsyncSession, redis: Redis, user_id: int) -> dict[str, float]:
-    """Best-effort Valkey cache of the affinity map (recompute on miss). Never blocks the feed — a
-    cache/query hiccup just skips personalization for this request."""
-    key = f"feed:affinity:{user_id}"
-    try:
-        cached = await redis.get(key)
-        if cached is not None:
-            return {str(k): float(v) for k, v in json.loads(cached).items()}
-    except Exception:  # noqa: BLE001, S110 — cache is best-effort; fall through to recompute
-        pass
-    affinity = await _affinity_by_group(session, user_id)
-    try:
-        await redis.set(key, json.dumps(affinity), ex=_settings.feed_pers_cache_ttl)
-    except Exception:  # noqa: BLE001, S110 — cache write is best-effort; never blocks the feed
-        pass
-    return affinity
+# Slой-4-аффинность переехала в services/feed_deck.py (affinity_by_group/affinity_cached):
+# она стала общей механикой legacy-персонализации И слагаемого персональной колоды (§3 деки).
 
 
 @router.get("/feed", response_model=list[FeedItemRead])
@@ -505,13 +478,21 @@ async def feed(
     districts = feed_districts(user.district)
     if not districts:
         return []
+    deck_mode = _settings.feed_deck_enabled
     # QS-H2 (B-65): ids already served as page-1 explore this session (short-TTL per-user set). They
     # sit below the keyset tail, so without this they'd be re-selected on the next page → dupes.
-    # Excluded from EVERY feed query below (ranked + explore) so a shown explore card never returns.
+    # Excluded from EVERY legacy feed query below (ranked + explore) so a shown explore card never
+    # returns. В deck-режиме set не нужен (deck-spec §4: ε-пины — перестановка снапшота, дубли
+    # исключены по построению) — он лечил конфликт keyset × out-of-order explore и уходит с ним.
     shown_explore_ids: set[int] = set()
-    if _settings.feed_ranking_enabled:
-        raw_shown = await redis.smembers(_explore_shown_key(user.id))  # type: ignore[misc]
-        shown_explore_ids = {int(x) for x in raw_shown}
+    if _settings.feed_ranking_enabled and not deck_mode:
+        # Deck-spec §0 п.7 / §6 п.5: раньше smembers был незащищён, и ranked-лента 500-ила при
+        # недоступном Valkey. Best-effort: худшее — повтор explore-карты, а не упавшая лента.
+        try:
+            raw_shown = await redis.smembers(_explore_shown_key(user.id))  # type: ignore[misc]
+            shown_explore_ids = {int(x) for x in raw_shown}
+        except Exception:  # noqa: BLE001 — возможный повтор дешевле 500
+            _log.warning("feed: shown-explore read failed (Valkey down?), continuing without")
     # Hide left-swiped items (permanent skip). Non-ACTIVE items (PENDING_ACCEPTANCE /
     # RESERVED) are excluded by the status filter.
     skipped = exists().where((SwipeLeft.user_id == user.id) & (SwipeLeft.item_id == Item.id))
@@ -532,8 +513,6 @@ async def feed(
         ~skipped,
         ~saved,
         ~blocked,
-        # QS-H2: exclude already-shown page-1 explore ids (see above).
-        *([Item.id.notin_(shown_explore_ids)] if shown_explore_ids else []),
         # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
         # unchanged. `.in_()` supports the multi-select contract even though the UI sends one.
         *([Item.category_id.in_(category_ids)] if category_ids else []),
@@ -547,83 +526,148 @@ async def feed(
         # collide across scales, so this is unambiguous even without a group selected.
         *([Item.size.in_(sizes)] if sizes else []),
     ]
-    # §4 FAIR gate: exclude worn items unless the viewer opts in / explicitly filters for FAIR, or
-    # the fresh (non-FAIR) inventory in scope is thin → auto-blend (soft-degradation before empty).
-    fair_requested = conditions is not None and ItemCondition.FAIR in conditions
-    if _settings.feed_fair_blend_min > 0 and not include_worn and not fair_requested:
-        not_fair = Item.condition != ItemCondition.FAIR
-        fresh_count = await session.scalar(
-            select(func.count())
-            .select_from(Item)
-            .join(Category, Category.id == Item.category_id)
-            .where(*base_where, not_fair)
-        )
-        # Thin fresh inventory → keep FAIR in the deck (soft-degradation). fresh_count only shrinks
-        # as the viewer swipes (skips grow), so once blended it stays blended — no mid-scroll flip.
-        if (fresh_count or 0) >= _settings.feed_fair_blend_min:
-            base_where.append(not_fair)  # thick inventory → hold worn items out of hot slots
-    stmt = (
-        select(Item, Category.name, Category.group_key)
-        .join(Category, Category.id == Item.category_id)
-        .where(*base_where)
+    # Deck-spec §4/§5: скоуп колоды (сборка + hydration) = base-скоуп БЕЗ legacy-shown-сета и
+    # БЕЗ FAIR-гейта (растворён в сортировке: −30 intrinsic сам держит FAIR вне горячих слотов;
+    # include_worn принимается и игнорируется). Явные фильтры юзера (D-42, KIDS, размеры) остаются
+    # жёсткими и в колоде: правило §12.6 — про алгоритмы, не про прямые ручки.
+    deck_scope = list(base_where)
+    # Подпись скоупа для сверки колоды между устройствами (ревью 2026-08-28): считается из
+    # СЫРЫХ значений фильтров, не из SQL-выражений.
+    deck_sig = feed_deck.scope_signature(
+        districts=districts,
+        category_ids=category_ids,
+        groups=groups,
+        conditions=conditions,
+        sizes=sizes,
     )
-    if _settings.feed_ranking_enabled:
-        # Ranked (feed-algorithm.md): keyset on (feed_score, id). The client still sends the
-        # last item's id (contract unchanged); its score is resolved server-side so feed_score never
-        # leaves the server (ux hard-rule). A vanished cursor item → end of feed.
-        if cursor is not None:
-            cursor_score = await session.scalar(select(Item.feed_score).where(Item.id == cursor))
-            if cursor_score is None:
-                return []
-            stmt = stmt.where(tuple_(Item.feed_score, Item.id) < (cursor_score, cursor))
-        stmt = stmt.order_by(Item.feed_score.desc(), Item.id.desc()).limit(limit)
-    else:
-        if cursor is not None:
-            stmt = stmt.where(Item.id < cursor)
-        stmt = stmt.order_by(Item.id.desc()).limit(limit)
-    rows = list((await session.execute(stmt)).all())
-    # §7 ε-greedy exploration (page-1 only): blend in a few low-impression items so cards that
-    # posted into a quiet hour still get discovered. Separate random query (never touches the keyset
-    # ORDER BY); `mix_explore` keeps the last slot a ranked item so the next cursor stays valid.
-    if _settings.feed_ranking_enabled and cursor is None and _settings.feed_explore_epsilon > 0:
-        explore_slots = round(_settings.feed_explore_epsilon * limit)
-        seen_ids = {item.id for item, _n, _g in rows}
-        if explore_slots > 0:
-            explore_rows = list(
-                (
-                    await session.execute(
-                        select(Item, Category.name, Category.group_key)
-                        .join(Category, Category.id == Item.category_id)
-                        .where(
-                            *base_where,
-                            Item.impressions < _settings.feed_explore_impr_ceiling,
-                            Item.id.notin_(seen_ids),
+    if shown_explore_ids:
+        # QS-H2: exclude already-shown page-1 explore ids (see above; только legacy-ветки).
+        base_where.append(Item.id.notin_(shown_explore_ids))
+    rows: list[Any] | None = None
+    if deck_mode:
+        # Deck-ветка (deck-spec §6): флаг выбирает read-path так же, как feed_ranking_enabled —
+        # свой. None = Valkey недоступен → лесенка §6 п.5: честный фолбэк на legacy ниже.
+        rows = await feed_deck.serve_page(
+            session,
+            redis,
+            _settings,
+            user_id=user.id,
+            scope_sig=deck_sig,
+            scope=deck_scope,
+            cursor=cursor,
+            limit=limit,
+        )
+    deck_served = rows is not None
+    if rows is None:
+        # §4 FAIR gate: exclude worn items unless the viewer opts in / explicitly filters for
+        # FAIR, or fresh (non-FAIR) inventory in scope is thin → auto-blend (before empty).
+        fair_requested = conditions is not None and ItemCondition.FAIR in conditions
+        if _settings.feed_fair_blend_min > 0 and not include_worn and not fair_requested:
+            not_fair = Item.condition != ItemCondition.FAIR
+            fresh_count = await session.scalar(
+                select(func.count())
+                .select_from(Item)
+                .join(Category, Category.id == Item.category_id)
+                .where(*base_where, not_fair)
+            )
+            # Thin fresh inventory → keep FAIR in the deck (soft-degradation). fresh_count only
+            # shrinks as the viewer swipes, so once blended it stays blended — no mid-scroll flip.
+            if (fresh_count or 0) >= _settings.feed_fair_blend_min:
+                base_where.append(not_fair)  # thick inventory → hold worn items out of hot slots
+        stmt = (
+            select(Item, Category.name, Category.group_key)
+            .join(Category, Category.id == Item.category_id)
+            .where(*base_where)
+        )
+        if _settings.feed_ranking_enabled:
+            # Ranked (feed-algorithm.md): keyset on (feed_score, id). The client still sends the
+            # last item's id (contract unchanged); its score is resolved server-side so feed_score
+            # never leaves the server (ux hard-rule). A vanished cursor item → end of feed.
+            if cursor is not None:
+                cursor_score = await session.scalar(
+                    select(Item.feed_score).where(Item.id == cursor)
+                )
+                if cursor_score is None:
+                    return []
+                stmt = stmt.where(tuple_(Item.feed_score, Item.id) < (cursor_score, cursor))
+            stmt = stmt.order_by(Item.feed_score.desc(), Item.id.desc()).limit(limit)
+        else:
+            if cursor is not None:
+                stmt = stmt.where(Item.id < cursor)
+            stmt = stmt.order_by(Item.id.desc()).limit(limit)
+        rows = list((await session.execute(stmt)).all())
+        # §7 ε-greedy exploration (page-1 only): blend in a few low-impression items so cards
+        # that posted into a quiet hour still get discovered. Separate random query (never touches
+        # the keyset ORDER BY); `mix_explore` keeps the last slot ranked → next cursor valid.
+        if _settings.feed_ranking_enabled and cursor is None and _settings.feed_explore_epsilon > 0:
+            explore_slots = round(_settings.feed_explore_epsilon * limit)
+            seen_ids = {item.id for item, _n, _g in rows}
+            if explore_slots > 0:
+                explore_rows = list(
+                    (
+                        await session.execute(
+                            select(Item, Category.name, Category.group_key)
+                            .join(Category, Category.id == Item.category_id)
+                            .where(
+                                *base_where,
+                                Item.impressions < _settings.feed_explore_impr_ceiling,
+                                Item.id.notin_(seen_ids),
+                            )
+                            .order_by(func.random())
+                            .limit(explore_slots)
                         )
-                        .order_by(func.random())
-                        .limit(explore_slots)
-                    )
-                ).all()
-            )
-            if explore_rows:
-                # QS-H2: remember these ids so the next page's keyset can't re-serve them.
-                await redis.sadd(  # type: ignore[misc]
-                    _explore_shown_key(user.id),
-                    *[str(item.id) for item, _n, _g in explore_rows],
+                    ).all()
                 )
-                await redis.expire(
-                    _explore_shown_key(user.id), _settings.feed_explore_shown_ttl_sec
+                if explore_rows:
+                    # QS-H2: remember these ids so the next page's keyset can't re-serve them.
+                    # Deck-spec §0 п.7: best-effort — незащищённые sadd/expire 500-или ленту без
+                    # Valkey; теперь худшее — повторно показанная explore-карта.
+                    try:
+                        await redis.sadd(  # type: ignore[misc]
+                            _explore_shown_key(user.id),
+                            *[str(item.id) for item, _n, _g in explore_rows],
+                        )
+                        await redis.expire(
+                            _explore_shown_key(user.id), _settings.feed_explore_shown_ttl_sec
+                        )
+                    except Exception:  # noqa: BLE001 — возможный повтор дешевле 500
+                        _log.warning("feed: shown-explore write failed (Valkey down?)")
+                rows = feed_ranking.mix_explore(rows, explore_rows, limit)
+        # Slой 4 personalization (every page): float the viewer's affine groups up WITHIN the
+        # page. Runs after mix_explore so the preserved tail stays a valid keyset cursor.
+        if _settings.feed_ranking_enabled and rows and _settings.feed_w_pers > 0:
+            affinity = await feed_deck.affinity_cached(session, redis, _settings, user.id)
+            if affinity:
+                w_pers = _settings.feed_w_pers
+                rows = feed_ranking.personalize(
+                    rows, lambda r: r[0].feed_score + w_pers * affinity.get(r[2] or "", 0.0)
                 )
-            rows = feed_ranking.mix_explore(rows, explore_rows, limit)
-    # Slой 4 personalization (every page): float the viewer's affine groups up WITHIN the page.
-    # Runs after mix_explore so the tail it preserves is still a valid keyset cursor. Best-effort.
-    if _settings.feed_ranking_enabled and rows and _settings.feed_w_pers > 0:
-        affinity = await _affinity_cached(session, redis, user.id)
-        if affinity:
-            w_pers = _settings.feed_w_pers
-            rows = feed_ranking.personalize(
-                rows, lambda r: r[0].feed_score + w_pers * affinity.get(r[2] or "", 0.0)
+    if _settings.feed_deck_shadow and not deck_mode and cursor is None:
+        # Deck-spec §9 фаза 1 (shadow): на page-1 собрать колоду И снапшот, ОТДАТЬ legacy-ответ;
+        # наружу — только техметрики: латентность сборки, overlap@20 legacy-vs-deck (sanity),
+        # Herfindahl топ-20, FAIR-доля@20. Warning про Herfindahl > 0.60 живёт в build_snapshot
+        # и срабатывает при КАЖДОЙ сборке — и в shadow, и в бою.
+        try:
+            built = await feed_deck.build_snapshot(
+                session, redis, _settings, user_id=user.id, scope=deck_scope, scope_sig=deck_sig
             )
-    if _settings.feed_ranking_enabled and rows:
+            if built is not None:
+                legacy_top = [item.id for item, _n, _g in rows[:20]]
+                overlap = len(set(legacy_top) & set(built.ids[:20]))
+                _log.info(
+                    "feed-deck shadow: user=%s build_ms=%.1f overlap@20=%d/%d "
+                    "herfindahl20=%.3f fair20=%.2f deck=%d",
+                    user.id,
+                    built.build_ms,
+                    overlap,
+                    len(legacy_top),
+                    built.herfindahl20,
+                    built.fair_share20,
+                    len(built.ids),
+                )
+        except Exception:  # noqa: BLE001 — shadow никогда не роняет боевой ответ
+            _log.warning("feed-deck shadow build failed (user %s)", user.id, exc_info=True)
+    if (_settings.feed_ranking_enabled or deck_served) and rows:
         await _buffer_impressions(redis, [item.id for item, _n, _g in rows])
     if cursor is None:
         # D-60: знаменатель конверсии «лента→свайп» (D-34 №2) — раньше не эмитился вовсе. Только

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from typing import Any
 
 import httpx
 from sqlalchemy import func, select, update
@@ -32,6 +33,7 @@ from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
 from app.services.images import process_image
+from app.services.moderation import parse_visual_attrs
 from app.services.storage import StorageProvider, storage_key
 from app.services.weather_score import default_warmth
 
@@ -367,6 +369,7 @@ async def add_own_item(
     custom_category_id: int | None = None,
     warmth: WardrobeWarmth | None = None,
     category_key: str | None = None,
+    visual_attrs: dict[str, Any] | None = None,
     source: str | None = None,
 ) -> WardrobeItem:
     # Ревью 2026-08-15: без чека мусорный group_key персистился (а >32 символов ронял 500 УЖЕ
@@ -388,6 +391,11 @@ async def add_own_item(
             # без этого «group=BOTTOMS, category=TOPS_TOPS» проползает в штраф открытости мимо
             # vision-гейта (FR-5.2 — тот гейт стоит на парсинге, а не здесь).
             category_key = None
+    # §12.2: эхо визуальных осей детекта — НЕДОВЕРЕННЫЙ вход (прецедент category_key выше):
+    # клиент мог прислать что угодно, поэтому блок прогоняется через ТОТ ЖЕ parse_visual_attrs,
+    # что валидирует ответы моделей — мусор режется по-осево, off-list теги выпадают. Пустой
+    # результат → NULL, не {}: «оси не заполнились» и «блока не было» — разные события.
+    clean_attrs = parse_visual_attrs(visual_attrs) if visual_attrs else {}
     if await _own_count(session, user_id) >= max_own_items:
         raise AppError("wardrobe_full", f"В гардеробе уже {max_own_items} своих вещей.", 422)
     if custom_category_id is not None:  # D-94: чужая/несуществующая полка → 404 до заливки фото
@@ -410,6 +418,8 @@ async def add_own_item(
         # D-118: утепление приезжает из того же вызова распознавания, что группа и название.
         # Валидировать нечего — тип enum'ный, FastAPI отбивает мусор на границе.
         warmth=warmth,
+        # §12.2: перевалидированное эхо детекта (см. clean_attrs выше).
+        visual_attrs=clean_attrs or None,
         bg_status=BgStatus.PENDING,
     )
     session.add(wi)
@@ -513,6 +523,13 @@ async def add_feed_item(
     await storage.put(key, data, content_type)
 
     category = await session.get(Category, item.category_id)
+    # §12.2: визуальные оси вещи из ленты уже добыл модерационный вызов — снапшотим их из
+    # moderation_meta тем же движением, что фото и заголовок. Через parse_visual_attrs, хотя
+    # источник свой: meta переживает форматы вердиктов годами, и легаси-мусор не должен
+    # протекать в новую колонку. Пустой блок → NULL (см. add_own_item).
+    meta = item.moderation_meta or {}
+    raw_attrs = meta.get("visual_attrs")
+    snap_attrs = parse_visual_attrs(raw_attrs) if isinstance(raw_attrs, dict) else {}
     wi = WardrobeItem(
         user_id=user_id,
         source_type=WardrobeSourceType.FEED_ITEM,
@@ -525,6 +542,7 @@ async def add_feed_item(
         # фото) — дефолт по атомику здесь единственный сигнал тепла, какой вообще бывает.
         warmth=default_warmth(category.key if category else None),
         title=item.title,
+        visual_attrs=snap_attrs or None,
         bg_status=BgStatus.PENDING,
     )
     session.add(wi)

@@ -1,4 +1,5 @@
 import type { PhotoFile } from './items';
+import type { VisualAttrs } from './vision';
 import { api, apiForm } from './client';
 import type {
   DailySlate,
@@ -72,6 +73,10 @@ export function addOwnWardrobeItem(
      * Сервер сверяет его с итоговой группой сам (ручная правка группы поверх детекта легальна и
      * просто роняет атомик), так что клиент шлёт как есть. */
     categoryKey?: string | null;
+    /** §12.2: визуальные оси из того же детекта — эхом, JSON-строкой в form-поле `visual_attrs`.
+     * Сервер перевалидирует блок сам (`parse_visual_attrs` — эхо клиента недоверенно, прецедент
+     * category_key), так что шлём как приехало; пустой блок не шлём вовсе. */
+    visualAttrs?: VisualAttrs | null;
     /** D-115: откуда кадр. Уходит только в аналитику, на вещи не хранится. */
     source?: 'camera' | 'gallery_single' | 'batch';
   },
@@ -84,6 +89,9 @@ export function addOwnWardrobeItem(
   if (opts.customCategoryId != null) form.append('custom_category_id', String(opts.customCategoryId));
   if (opts.warmth) form.append('warmth', opts.warmth);
   if (opts.categoryKey) form.append('category_key', opts.categoryKey);
+  if (opts.visualAttrs && Object.keys(opts.visualAttrs).length > 0) {
+    form.append('visual_attrs', JSON.stringify(opts.visualAttrs));
+  }
   if (opts.source) form.append('source', opts.source);
   return apiForm<WardrobeItem>('/wardrobe/items', form);
 }

@@ -245,10 +245,10 @@ async def test_first_favorite_signals_owner(sm: async_sessionmaker[AsyncSession]
 
     async with sm() as s, s.begin():
         first = await favorite_service.add_favorite(s, user_id=u1, item_id=item)
-    assert first == owner  # first interest → notify the owner
+    assert first.first_interest_owner_id == owner  # first interest → notify the owner
     async with sm() as s, s.begin():
         second = await favorite_service.add_favorite(s, user_id=u2, item_id=item)
-    assert second is None  # already noticed → no repeat
+    assert second.first_interest_owner_id is None  # already noticed → no repeat
 
 
 async def test_favorite_after_a_request_is_not_first_interest(
@@ -266,7 +266,7 @@ async def test_favorite_after_a_request_is_not_first_interest(
         it.request_count = 1  # a request already notified the owner
     async with sm() as s, s.begin():
         r = await favorite_service.add_favorite(s, user_id=u1, item_id=item)
-    assert r is None
+    assert r.first_interest_owner_id is None
 
 
 async def test_self_favorite_blocked(sm: async_sessionmaker[AsyncSession]) -> None:

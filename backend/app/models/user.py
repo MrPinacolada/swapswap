@@ -109,6 +109,14 @@ class User(Base, IdCreatedMixin):
     telegram_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # Цель 11 (feed-signals.md §6): opt-in на поведенческий профиль вкуса — пер-юзерное сырьё
+    # item_interactions и агрегат user_category_taste пишутся ТОЛЬКО при true. Дефолт false:
+    # профиль — не условие пользования лентой (иначе согласие ничтожно как принуждение).
+    # UI-экрана согласия пока нет (тексты за владельцем) — поле заведено заранее; отзыв =
+    # false → крон вкуса сносит агрегат (удаление профиля, не заморозка, §6 п.4).
+    taste_profile_opt_in: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     # D-57 → D-55: счётчик бесплатных примерок tryon_used ПОГЛОЩЁН ledger'ом TryonCredit
     # (welcome-грант + агрегатный SPEND зачислены бэкфилл-миграцией; баланс = Σ журнала).
     # §4.1 (D-66): потрачено примерок ОБРАЗА (единица списания — ЛУК, отдельная квота от D-57;

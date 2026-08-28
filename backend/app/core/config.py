@@ -697,6 +697,61 @@ class Settings(BaseSettings):
     # cached per viewer in Valkey for feed_pers_cache_ttl s (staleness bounded, cheap).
     feed_w_pers: float = 12.0
     feed_pers_cache_ttl: int = 120
+
+    # ── Персональная колода ленты (docs/architecture/feed-deck-spec.md) ─────────────────────
+    # §8: `feed_deck_enabled` выбирает read-path так же, как feed_ranking_enabled — свою
+    # (откат = флип флага, id-курсор валиден в обеих механиках). `feed_deck_shadow` — фаза 1
+    # (§9): на page-1 собрать колоду и снапшот, ОТДАТЬ legacy-ответ, залогировать латентность
+    # сборки / overlap@20 / Herfindahl / FAIR-долю.
+    feed_deck_enabled: bool = False
+    feed_deck_shadow: bool = False
+    # §2: кандидат-кэп intrinsic-топа. На альфе не-binding (пул меньше N — сортируем весь);
+    # порог боли ~1-2k ACTIVE в городе. 0 = без кэпа. ε-кандидаты идут МИМО кэпа из полного
+    # пула (§4) — у каждой ACTIVE-вещи остаётся путь к показу.
+    feed_deck_candidate_cap: int = 300
+    # §5: sliding-TTL снапшота (EXPIRE на каждой отданной странице); пауза дольше TTL = новая
+    # сессия = свежая колода. Valkey общий с ARQ-брокером → eviction нельзя, гарантия — TTL
+    # на КАЖДОМ deck-ключе (обязательный тест).
+    feed_deck_ttl_sec: int = 1800
+    feed_deck_explore_depth: int = 60  # §4: глубина принудительных ε-слотов (три страницы)
+    feed_deck_min_rebuild_sec: int = 0  # §8: троттлинг пересборок на refresh-спам; рычаг, не дефолт
+    # feed-signals §12.4: сессионный буст — ЗА ФЛАГОМ, дефолт OFF (PM: включение только через
+    # A/B при ≥1k юзеров; на кластеризованной альфе буст усиливает пузырь). Вес 10 — между
+    # w_pers=12 и explore-rebate 15 (§12.4).
+    feed_sess_enabled: bool = False
+    feed_w_sess: float = 10.0
+    # Sliding-TTL сессионного hash'а. 30 мин, НЕ 45 из §12.4 (ревью 2026-08-28): legal-черновик
+    # Цели 6 (feed-signals §12.7) обещает «эфемерная сессия ≤ 30 мин», и код не имеет права
+    # хранить дольше публикуемого текста (152-ФЗ — достоверность описания обработки); из двух
+    # значений внутренне противоречивой спеки закрепляем меньшее.
+    feed_sess_ttl_sec: int = 1800
+
+    # ── Поведенческие сигналы ленты (docs/architecture/feed-signals.md) ─────────────────────
+    # Мастер-флаг сбора (§6): дефолт False — legal-чеклист (Цель 11 + правка Цели 6) блокирует
+    # ПЕРВЫЙ ПРОД-СБОР, не код. Выключен → сигнальные поля /swipes/* принимаются и молча
+    # игнорируются (ни строки interactions, ни Valkey-агрегата) — старый контракт нетронут.
+    feed_signals_enabled: bool = False
+    # §4.4: анти-DoS-потолок на /swipes/* (не UX-лимитер) — с сигнальным довеском у свайпа
+    # появилась write-amplification. Префикс swipe_signal_* НАМЕРЕННО: swipe_rate_* уже занят
+    # экономическим тормозом заявок «Хочу забрать» (D-04, выше), и правка «лимита свайпов» под
+    # тем же именем молча перенастроила бы его. Не мешает decluttering-сессии (90/мин),
+    # останавливает скрипт, накручивающий dwell/zoom чужой вещи.
+    swipe_signal_rate_per_min: int = 90
+    swipe_signal_rate_per_day: int = 3000
+    # §3.3: сырьё item_interactions живёт 90 дней — это ЖЕ окно пересчёта агрегата вкуса (§3.2):
+    # одна ручка, потому что окно пересчёта > ретеншна означало бы считать по несуществующему.
+    interaction_retention_days: int = Field(90, ge=1)
+    # §12.1 (legal): position/session_seq + deck-пара explore/deck_position NULL-яются раньше
+    # самой строки — позиционные данные исчерпывают цель за две недели.
+    interaction_position_ttl_days: int = Field(14, ge=1)
+    # §3.2: Beta-прайор долей решений в агрегате вкуса (μ0.25, s4 — favorite бесплатен (D-18),
+    # базовая доля правых свайпов заметно выше, чем у item-side CTR-прайоров feed_fav_*).
+    taste_prior_alpha: float = 1.0
+    taste_prior_beta: float = 3.0
+    # §12.1: окно недельного COEC-baseline (favorite-rate по бакетам session_seq). ≤ TTL позиций
+    # (14д) — дальше session_seq уже NULL и в знаменатель не попадает.
+    coec_baseline_window_days: int = Field(7, ge=1)
+
     # §6 off-ramp (D-51). Offer only AFTER the score-side staleness penalty has fully ramped
     # deck itself did. Cap re-asking at 2 (repeated re-offers forever ARE a verdict by attrition).
 

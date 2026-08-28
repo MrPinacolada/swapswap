@@ -40,13 +40,26 @@ interface Props {
     includeWorn: boolean,
     sizes: string[],
   ) => void;
+  /** §4.2 (ревью 2026-08-28): шторка закрывает карточку — dwell-часы деки должны стоять. */
+  onVisibleChange?: (visible: boolean) => void;
 }
 
 /** Feed filter sheet (D-42). Single-select «Что ищешь?» (type) + «Состояние» — the endpoint takes
  * lists, we send one value. Presented imperatively from the header trigger (B-18: present() must
  * run in the gesture frame). «Показать вещи» applies + closes; «Сбросить» clears the draft. */
 export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function FeedFilterSheet(
-  { kids, groups, groupKey, condition, includeWorn, sizes, sizeScales, groupScales, onApply },
+  {
+    kids,
+    groups,
+    groupKey,
+    condition,
+    includeWorn,
+    sizes,
+    sizeScales,
+    groupScales,
+    onApply,
+    onVisibleChange,
+  },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -78,10 +91,11 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
           if (idxs.length > 0) ranges[scale] = [Math.min(...idxs), Math.max(...idxs)];
         }
         setKidsRanges(ranges);
+        onVisibleChange?.(true);
         sheet.current?.present();
       },
     }),
-    [kids, groupKey, condition, includeWorn, sizes, sizeScales],
+    [kids, groupKey, condition, includeWorn, sizes, sizeScales, onVisibleChange],
   );
 
   const pickKids = (next: boolean): void => {
@@ -152,6 +166,7 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
       ref={sheet}
       snapPoints={SNAP_POINTS}
       enablePanDownToClose
+      onDismiss={() => onVisibleChange?.(false)}
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}
       backgroundStyle={styles.bg}

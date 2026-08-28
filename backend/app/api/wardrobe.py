@@ -5,6 +5,7 @@ rollout, like Kids D-58): when off, every route 404s so it's invisible to users.
 from __future__ import annotations
 
 import contextlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -172,6 +173,25 @@ def _look_to_read(
 # props уходят в общую таблицу, и «что угодно» там означает и мусор, и потенциальную утечку.
 _ADD_SOURCES = frozenset({"camera", "gallery_single", "batch"})
 
+# §12.2: потолок эхо-строки визуальных осей. Настоящий блок — ~300 символов (9 коротких enum-осей
+# + два тега); 4К — щедрый запас, а не приглашение парсить мегабайтный JSON из multipart-поля.
+_VISUAL_ATTRS_MAX_LEN = 4096
+
+
+def _decode_visual_attrs(raw: str | None) -> dict[str, Any] | None:
+    """Транспортный декод эхо-блока §12.2: JSON-строка → dict. Любой мусор (не-JSON, не-объект,
+    оверсайз) → None МОЛЧА: атрибуты — довесок к созданию вещи, и ронять его они права не имеют
+    (доктрина «клэмп, не 422», §4.1). Семантика валидируется дальше в сервисе."""
+    if not raw or len(raw) > _VISUAL_ATTRS_MAX_LEN:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        # RecursionError (ревью 2026-08-28): пара тысяч уровней '[' укладывается в потолок 4096
+        # и валит рекурсивный спуск json-парсера — это тот же мусор, что не-JSON, а не 500.
+        return None
+    return data if isinstance(data, dict) else None
+
 
 @router.post("/items", response_model=WardrobeItemRead, status_code=201)
 async def add_own_item(
@@ -192,6 +212,11 @@ async def add_own_item(
     warmth: Annotated[WardrobeWarmth | None, Form()] = None,
     # B-77 этап 2: атомик из того же детекта. Валидация — в сервисе, по живой таблице Category.
     category_key: Annotated[str | None, Form()] = None,
+    # §12.2: эхо блока визуальных осей детекта — JSON-строкой (multipart вложенных структур не
+    # знает). Недоверенный вход: сервис перевалидирует через parse_visual_attrs; здесь только
+    # транспортный декод — мусорная строка молча падает в None (довесок не роняет создание вещи,
+    # та же доктрина «клэмп, не 422», что у сигналов свайпа §4.1).
+    visual_attrs: Annotated[str | None, Form()] = None,
     # D-115: откуда кадр — camera | gallery_single | batch. Нигде не хранится, уходит только в
     # аналитику: без него «завели вещь» неотличимо по источнику, а весь смысл работы над
     # наполнением (§3.1 wardrobe-core) в том, какой источник реально работает.
@@ -216,6 +241,7 @@ async def add_own_item(
         custom_category_id=custom_category_id,
         warmth=warmth,
         category_key=category_key,
+        visual_attrs=_decode_visual_attrs(visual_attrs),
         source=source if source in _ADD_SOURCES else None,
     )
     await session.commit()

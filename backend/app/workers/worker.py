@@ -22,6 +22,11 @@ from app.workers.feed_ranking import (
     heal_feed_counters_cron,
     recompute_feed_scores,
 )
+from app.workers.feed_signals import (
+    flush_signal_aggregates,
+    recompute_coec_baseline,
+    recompute_taste_profiles,
+)
 from app.workers.heartbeat import worker_heartbeat
 from app.workers.look_tryon import run_daily_look_render, run_look_tryon
 from app.workers.metrika_conversions import run_pickup_conversion_upload
@@ -114,10 +119,20 @@ class WorkerSettings:
         cron(run_event_sweep, minute=set(range(0, 60, 5))),
         # Feed ranking: flush impressions + recompute feed_score for ACTIVE items, every 5 minutes.
         cron(recompute_feed_scores, minute=set(range(0, 60, 5))),
+        # feed-signals §3 (труба A): слить Valkey-буферы dwell/zoom в Item. Свой слот (+1 мин к
+        # ранжированию) — сигналы в score v1 не подключены, гнать их одним коммитом незачем.
+        cron(flush_signal_aggregates, minute=set(range(1, 60, 5))),
         # Retention purge/pseudonymization, daily at 03:00 UTC (D-32).
         cron(run_retention, hour=3, minute=0),
         # §8: heal feed counters from source + apply the §5 young-account dampener, daily 03:15 UTC.
         cron(heal_feed_counters_cron, hour=3, minute=15),
+        # feed-signals §3.2/§3.3: агрегат вкуса + (вторым шагом ВНУТРИ джоба) ретеншн сырья.
+        # Слот 03:20 — после heal (03:15), и НЕ слот retention.py (03:00): тот снёс бы сырьё
+        # раньше пересчёта.
+        cron(recompute_taste_profiles, hour=3, minute=20),
+        # feed-signals §12.1: недельный COEC-baseline (favorite-rate по бакетам session_seq),
+        # понедельник 03:40 — позиции NULL-яются в 14 дней, недельное окно всегда внутри.
+        cron(recompute_coec_baseline, weekday=0, hour=3, minute=40),
         # B-53: stuck-PENDING backstop (dead moderation job → human queue), every 30 minutes.
         cron(sweep_stuck_pending, minute={0, 30}),
         # Аудит 2.2: подобрать платежи, по которым не доехал вебхук ЮKassa. Каждые 5 минут —

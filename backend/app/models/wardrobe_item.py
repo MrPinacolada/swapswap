@@ -10,6 +10,7 @@ photo purge / a hard-deleted Item (item_id → SET NULL).
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -22,6 +23,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -86,6 +88,12 @@ class WardrobeItem(Base, IdCreatedMixin):
     warmth: Mapped[WardrobeWarmth | None] = mapped_column(
         Enum(WardrobeWarmth, name="wardrobe_warmth")
     )
+    # §12.2 (feed-signals.md, миграция b7e1c4d2f905): девять визуальных осей вещи. OWN — эхо
+    # детекта с клиента, перевалидированное `parse_visual_attrs` на записи (недоверенный вход);
+    # FEED_ITEM — снапшот item.moderation_meta['visual_attrs'] на импорте. NULL — блока нет
+    # (вещь до §12.2 / модель промолчала); пустой dict НЕ пишем — «{} vs не спрашивали» это
+    # разные события, различать их обязана запись (прецедент — audit_meta модерации).
+    visual_attrs: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # FEED_ITEM → snapshot of Item.title; OWN → user input or auto-detect (D-67, fill-if-empty).
     title: Mapped[str | None] = mapped_column(String(120))
     # D-95: ручной порядок внутри шкафа (drag в открытом виде). NULL = не переставлялась —
