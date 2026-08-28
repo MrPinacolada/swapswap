@@ -109,11 +109,10 @@ class User(Base, IdCreatedMixin):
     telegram_consent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
-    # Цель 11 (feed-signals.md §6): opt-in на поведенческий профиль вкуса — пер-юзерное сырьё
-    # item_interactions и агрегат user_category_taste пишутся ТОЛЬКО при true. Дефолт false:
-    # профиль — не условие пользования лентой (иначе согласие ничтожно как принуждение).
-    # UI-экрана согласия пока нет (тексты за владельцем) — поле заведено заранее; отзыв =
-    # false → крон вкуса сносит агрегат (удаление профиля, не заморозка, §6 п.4).
+    # МЁРТВОЕ ПОЛЕ (D-127, owner 2026-08-28). Задумывалось как opt-in Цели 11 на профиль вкуса;
+    # владелец сменил основание на договорное (персонализация — функция сервиса в обязательной
+    # политике), профиль строится всем, поле никем не читается. Колонку не дропаем сейчас:
+    # миграция петли a3c9e5f17b42 могла уже уехать на прод — снести отдельной уборочной.
     taste_profile_opt_in: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )

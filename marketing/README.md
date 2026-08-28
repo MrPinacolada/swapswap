@@ -22,6 +22,7 @@
 | `banner_universal.py` | Многоразовый баннер 80×180 на «паука» под любой офлайн-эвент (вординг владельца, дизайн zabiray) → в `events/`.   |
 | `memo_upload.py`      | Памятка «Как выложить вещь» 4:5 для ВК/TG/бота (тексты после UX-гейта 2026-08-19) → в `vk/`.                     |
 | `insta_zaberem.py`    | Инста-версия «Расхламим шкаф бесплатно» 4:5: фото из спасённого jpg, плита заново токенами → в `insta/`.        |
+| `store_screens.py`    | Скрины-креативы листингов: App Store + Play, по 6 слайдов из `photos/store-shots/` → в `store/`.                |
 | `logo.py`             | Вордмарк PNG: прозрачный `logo.png` (≈2500px) + стикер `logo-sticker.png` (белая обводка ~30px).                 |
 | `wordstat.py`         | Семантика под Директ: затравки → длинный хвост через Wordstat API, стоп-лист, минус-фразы → в `keywords/`.       |
 | `keywords/`           | Готовые к вставке списки фраз. Собираются прогоном, руками не правятся — см. `keywords/README.md`.               |
@@ -40,6 +41,7 @@ cd marketing && ../backend/.venv/bin/python banner_universal.py
 cd marketing && ../backend/.venv/bin/python vk_howto.py
 cd marketing && ../backend/.venv/bin/python memo_upload.py
 cd marketing && ../backend/.venv/bin/python insta_zaberem.py
+cd marketing && ../backend/.venv/bin/python store_screens.py
 cd marketing && ../backend/.venv/bin/python booklet.py     # нужен qrcode: cd backend && uv pip install qrcode
 cd marketing && ../backend/.venv/bin/python wordstat.py expand
 ```

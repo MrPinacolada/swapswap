@@ -3,8 +3,9 @@
 Один вызов свайпа → два независимых приёмника (§0 п.2, §3):
 - труба A: анонимный Valkey-агрегат внимания на вещи (dwell/zoom, паттерн `impressions`) —
   качество карточки; identity нет по конструкции;
-- труба C: пер-юзерная строка `item_interactions` — сырьё вкусового профиля; INSERT только при
-  opt-in Цели 11 (User.taste_profile_opt_in).
+- труба C: пер-юзерная строка `item_interactions` — сырьё вкусового профиля; пишется ВСЕМ
+  (D-127, owner 2026-08-28: основание договорное — персонализация объявлена функцией сервиса в
+  обязательной политике; прежний opt-in Цели 11 снят).
 Ни один не читает другой; источник один. Труба B (D-60 analytics) не трогается вовсе — guard
 не дырявим исключениями (§3).
 
@@ -135,34 +136,35 @@ async def record_swipe(
     if photo_views is not None:
         photo_views = min(photo_views, len(item.photos))
 
-    if user.taste_profile_opt_in:  # §3 труба C: сырьё вкуса — ТОЛЬКО при opt-in Цели 11
-        category_key, group_key = await _category_snapshot(session, item.category_id)
-        deck_position: int | None = None
-        explore: bool | None = None
-        if settings.feed_deck_enabled:
-            # feed-deck-spec §12 пп.1-2: сервер проставляет позицию в колоде одним LPOS в момент
-            # ack (вещь ещё в снапшоте) + принадлежность ε-набору (показ из пина исключается из
-            # оценки сортировки и отдельно меряет ценность разведки). NULL в legacy и в shadow
-            # (там юзер видел legacy-выдачу, deck-координата показа не соответствует).
-            deck_position, explore = await feed_deck.swipe_deck_marks(
-                redis, user_id=user.id, item_id=item.id
-            )
-        session.add(
-            ItemInteraction(
-                user_id=user.id,
-                item_id=item.id,
-                category_key=category_key,
-                group_key=group_key,
-                outcome=outcome,
-                dwell_ms=body.dwell_ms,
-                photo_views=photo_views,
-                zoomed=body.zoomed,
-                position=body.position,
-                session_seq=body.session_seq,
-                explore=explore,
-                deck_position=deck_position,
-            )
+    # §3 труба C: сырьё вкуса — у ВСЕХ (D-127, owner 2026-08-28: основание договорное,
+    # прежний opt-in Цели 11 снят; поле User.taste_profile_opt_in мертво до уборки).
+    category_key, group_key = await _category_snapshot(session, item.category_id)
+    deck_position: int | None = None
+    explore: bool | None = None
+    if settings.feed_deck_enabled:
+        # feed-deck-spec §12 пп.1-2: сервер проставляет позицию в колоде одним LPOS в момент
+        # ack (вещь ещё в снапшоте) + принадлежность ε-набору (показ из пина исключается из
+        # оценки сортировки и отдельно меряет ценность разведки). NULL в legacy и в shadow
+        # (там юзер видел legacy-выдачу, deck-координата показа не соответствует).
+        deck_position, explore = await feed_deck.swipe_deck_marks(
+            redis, user_id=user.id, item_id=item.id
         )
+    session.add(
+        ItemInteraction(
+            user_id=user.id,
+            item_id=item.id,
+            category_key=category_key,
+            group_key=group_key,
+            outcome=outcome,
+            dwell_ms=body.dwell_ms,
+            photo_views=photo_views,
+            zoomed=body.zoomed,
+            position=body.position,
+            session_seq=body.session_seq,
+            explore=explore,
+            deck_position=deck_position,
+        )
+    )
 
     # Труба A: анонимный агрегат внимания — у всех, без identity. Best-effort: Valkey лёг —
     # свайп прошёл (контракт impressions, §4.3).
@@ -192,8 +194,6 @@ async def record_unfavorite(session: AsyncSession, *, user: User, item_id: int) 
     settings = get_settings()
     if not settings.feed_signals_enabled:
         return
-    if not user.taste_profile_opt_in:
-        return  # труба C целиком за opt-in; анонимному агрегату UNFAVORITE нечего дать
     row = (
         await session.execute(
             select(Item.id, Item.owner_id, Item.category_id).where(Item.id == item_id)

@@ -2,7 +2,7 @@
 
 Покрытие по FR: транзакционность записи со свайпом (§4.3) · клэмпы (§4.1) · UNFAVORITE (§9 п.1)
 · лесенка глубоких исходов включая сторно (§12.3) · rate-limit (§4.4) · ретеншн батчами
-(§3.3/§12.1) · агрегат только под opt-in + файрвол сырья (§6/§12.7) · мастер-флаг OFF =
+(§3.3/§12.1) · сырьё и агрегат — всем (D-127, договорное основание) · мастер-флаг OFF =
 поля молча игнорируются (§6) · одна голова alembic.
 """
 
@@ -326,10 +326,11 @@ async def test_flag_off_fields_accepted_and_silently_ignored(
         assert await s.scalar(select(func.count()).select_from(Favorite)) == 1  # свайп прошёл
 
 
-async def test_no_opt_in_no_raw_but_anonymous_aggregate_flows(
+async def test_raw_and_aggregate_flow_without_any_opt_in(
     api: httpx.AsyncClient, sm: async_sessionmaker, signals_on: None
 ) -> None:
-    """§3: труба C (сырьё) — только под opt-in; труба A (анонимный item-агрегат) — у всех."""
+    """D-127 (owner 2026-08-28): основание договорное — труба C (сырьё) пишется ВСЕМ, никакого
+    opt-in; труба A (анонимный item-агрегат) — как была, у всех."""
     giver = await _user(sm, "+79910000071")
     taker = await _user(sm, "+79910000072", opt_in=False)
     cid = await _category(sm)
@@ -340,7 +341,8 @@ async def test_no_opt_in_no_raw_but_anonymous_aggregate_flows(
         headers=_auth(taker),
     )
     assert r.status_code == 204
-    assert await _interactions(sm) == []  # без opt-in Цели 11 сырьё не пишется
+    rows = await _interactions(sm)
+    assert len(rows) == 1 and rows[0].user_id == taker  # сырьё есть и без opt-in (D-127)
     test_redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
     try:
         raw = await test_redis.hget(feed_signal_service.DWELL_SUM_PENDING, str(item))
@@ -539,45 +541,32 @@ async def _raw(
             )
 
 
-async def test_taste_aggregate_only_for_opted_in_and_firewalled(
+async def test_taste_aggregate_builds_for_everyone(
     sm: async_sessionmaker, signals_on: None
 ) -> None:
-    """Файрвол §6/§12.7: (а) сырьё отозвавшего/не давшего opt-in не попадает в инферированный
-    вкус; (б) его старый агрегат СНОСИТСЯ (отзыв = удаление профиля, не заморозка)."""
-    opted = await _user(sm, "+79910000111", opt_in=True)
-    revoked = await _user(sm, "+79910000112", opt_in=False)
-    await _raw(sm, opted, outcome=InteractionOutcome.FAVORITE, n=3, dwell=2000, zoomed=True)
-    await _raw(sm, opted, outcome=InteractionOutcome.SKIP, n=1)
-    # сырьё «до отзыва» + застарелый агрегат у не-opted юзера
-    await _raw(sm, revoked, outcome=InteractionOutcome.FAVORITE, n=5)
-    async with sm() as s, s.begin():
-        s.add(
-            UserCategoryTaste(
-                user_id=revoked,
-                category_key="DRESSES_DRESSES",
-                season=TasteSeason.SUMMER,
-                group_key="DRESSES",
-                favorite_rate=0.9,
-                skip_rate=0.1,
-                sample_count=5,
-                zoom_rate=0.0,
-            )
-        )
+    """D-127 (owner 2026-08-28): профиль вкуса строится ВСЕМ (основание договорное, opt-in
+    снят) — сырьё любого юзера попадает в инферированный вкус; математика Beta-сжатия прежняя."""
+    first = await _user(sm, "+79910000111", opt_in=True)
+    second = await _user(sm, "+79910000112", opt_in=False)  # поле мертво — на охват не влияет
+    await _raw(sm, first, outcome=InteractionOutcome.FAVORITE, n=3, dwell=2000, zoomed=True)
+    await _raw(sm, first, outcome=InteractionOutcome.SKIP, n=1)
+    await _raw(sm, second, outcome=InteractionOutcome.FAVORITE, n=5)
     settings = get_settings()
     async with sm() as s, s.begin():
         await recompute_taste(s, settings=settings)
     async with sm() as s:
         rows = (await s.scalars(select(UserCategoryTaste))).all()
-    assert {r.user_id for r in rows} == {opted}  # (а) + (б): отозвавший вычищен целиком
-    assert len(rows) == 1
-    row = rows[0]
-    assert row.category_key == "DRESSES_DRESSES"  # строки вкуса — только из сырья opted-in
+    assert {r.user_id for r in rows} == {first, second}  # D-127: охват — все, у кого есть сырьё
+    row = next(r for r in rows if r.user_id == first)
+    assert row.category_key == "DRESSES_DRESSES"
     a, b = settings.taste_prior_alpha, settings.taste_prior_beta
     assert row.favorite_rate == pytest.approx((3 + a) / (4 + a + b))
     assert row.skip_rate == pytest.approx((1 + b) / (4 + a + b))
     assert row.sample_count == 4
     assert row.dwell_avg_ms == pytest.approx(2000.0)
     assert row.zoom_rate == pytest.approx(3 / 4)
+    other = next(r for r in rows if r.user_id == second)
+    assert other.sample_count == 5
 
 
 async def test_seasonal_slice_outside_window_survives_recompute(
