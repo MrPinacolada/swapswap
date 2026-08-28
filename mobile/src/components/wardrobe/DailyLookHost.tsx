@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiClientError } from '../../api/client';
 import { saveDailyLook } from '../../api/wardrobe';
 import { haptics } from '../../lib/haptics';
+import { offWeatherLine } from '../../lib/weather';
 import { navigationRef } from '../../navigation/ref';
 import type { RevealCard } from '../../store/dailyReveal';
 import { useDailyReveal } from '../../store/dailyReveal';
@@ -250,6 +251,16 @@ function RevealBody({ card }: { card: RevealCard }) {
           // не то), поэтому тон приезжает отдельным полем.
           <Text style={[styles.weather, card.badge != null && card.badge.tone !== 'ok' ? styles.weatherWarn : null]}>
             {weatherText}
+          </Text>
+        ) : null}
+        {card.offWeather ? (
+          // B-77 этап 2: честная строка off_weather-образа — НЕЗАВИСИМО от строки баджа выше:
+          // бадж пересчитывается по текущей погоде и у образа, собранного мимо неё, может честно
+          // молчать «в этом норм». Тон НЕЙТРАЛЬНЫЙ, не weatherWarn (UX-гейт 2026-08-28): это
+          // оговорка о методе подбора, а не второе предупреждение — два наложенных предупреждения
+          // читаются тревожнее правды.
+          <Text style={styles.weather}>
+            {offWeatherLine(card.comfortBand)}
           </Text>
         ) : null}
       </Animated.View>

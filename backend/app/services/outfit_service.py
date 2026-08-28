@@ -103,7 +103,8 @@ def item_score(wi: WardrobeItem, c: Conditions | None) -> float:
     единственный корректный ответ «порядок не меняем» (см. `_passes_weather`)."""
     if c is None:
         return 0.0
-    return score(wi.group_key, c, wi.warmth)
+    # B-77: атомик несёт ось открытости — шорты перестают быть неотличимыми от джинсов.
+    return score(wi.group_key, c, wi.warmth, category_key=wi.category_key)
 
 
 def _passes_weather(wi: WardrobeItem, c: Conditions | None) -> bool:
@@ -166,23 +167,36 @@ def _bag(
     return fresh + stale
 
 
-def comfort_band(groups: Iterable[str]) -> tuple[float | None, float | None] | None:
-    """Полоса температур, в которой образ уместен: границы `T_ref`, где ВСЕ его группы проходят
-    порог отсева. `None` на конце — открытая граница, `None` вместо пары — полоса не ограничена
+def comfort_band(items: Iterable[WardrobeItem]) -> tuple[float | None, float | None] | None:
+    """Полоса температур, в которой образ ХОРОШ: границы `T_ref`, где все его вещи держат
+    `COMFORT_GATE`. `None` на конце — открытая граница, `None` вместо пары — полоса не ограничена
     вовсе.
 
     Зачем это в карточке (owner 2026-08-25). Жёсткий отсев при бедном шкафе выдаёт пустоту, а
     пустота человеку не помогает. Подпись снимает конфликт: показать несезонный образ МОЛЧА — это
-    §5 п.1, а показать его с честной подписью «для +18…+25, сейчас +3» — это два факта рядом, и
+    §5 п.1, а показать его с честной подписью «хорош для +18°…+25°» — это два факта рядом, и
     решает человек. Мы ничего не обещаем, поэтому и обмануть не можем.
 
-    ⚠️ Полоса информативна не всегда, и это надо уважать. У «верха с низом» она покрывает весь
-    домен: минимум обеих кривых выше порога при любой погоде, и подпись выродилась бы в «для любой
-    погоды» — шум. Ограничивают полосу только платья (снизу) и верхняя одежда (сверху). Поэтому
-    неограниченная полоса возвращает `None`, и карточка просто молчит.
+    B-77 этап 2: полоса считается ПОВЕЩЕВО, а не по голым группам. Групповая редакция структурно
+    не видела ни утепления, ни открытости — и потому у «верха с низом» полоса всегда была весь
+    домен. Это больше не факт: шорты ограничивают её снизу exposure-штрафом, тёплый свитер —
+    сверху завалом тепла. Прежнее правило honest-zero не тронуто: вещь без `category_key` и без
+    `warmth` дельт не получает и считается по кривой группы, как раньше.
+
+    Порог — `COMFORT_GATE`, НЕ `WEATHER_GATE`, и это не вкус, а замер (UX-гейт 2026-08-28).
+    Отбор-порог 30 отвечает «можно ли это вообще предложить», и полоса по нему у «платье MID +
+    куртка MID» выдаёт «+4…+20» — ровно тот диапазон-от-осени-до-лета, который владелец уже
+    браковал как фигню (2026-08-25). Слово подписи — «хорош», это про комфорт; 62 откалиброван
+    по границам, на которых человек сам меняет одежду (см. комментарий у `COMFORT_GATE`), и на
+    том же пороге стоит бадж — подпись и бадж не могут разойтись в оценке одной и той же вещи.
+
+    ⚠️ Полоса информативна всё же не всегда. Образ из «средних» вещей (рубашка MID + джинсы MID)
+    держит комфорт на всём домене — «для любой погоды» был бы шумом. А смешанный сезон (лёгкая
+    юбка + тёплый свитер) не имеет общего окна комфорта вовсе. В обоих случаях возвращаем `None`,
+    и карточка держится на одной generic-подписи флага.
     """
-    keys = [g for g in groups if g in AUTO_SUGGEST_GROUPS]
-    if not keys:
+    pool = [wi for wi in items if (wi.group_key or "") in AUTO_SUGGEST_GROUPS]
+    if not pool:
         return None
     lo: float | None = None
     hi: float | None = None
@@ -191,7 +205,11 @@ def comfort_band(groups: Iterable[str]) -> tuple[float | None, float | None] | N
     # полуградуса — для подписи, округляемой до целого, этого с запасом.
     t = _BAND_MIN
     while t <= _BAND_MAX + 1e-9:
-        ok = all(score(g, Conditions(t_ref=t)) >= WEATHER_GATE for g in keys)
+        c = Conditions(t_ref=t)
+        ok = all(
+            score(wi.group_key, c, wi.warmth, category_key=wi.category_key) >= COMFORT_GATE
+            for wi in pool
+        )
         if ok and not prev_ok and t > _BAND_MIN:
             lo = t
         if not ok and prev_ok:
@@ -199,9 +217,9 @@ def comfort_band(groups: Iterable[str]) -> tuple[float | None, float | None] | N
         prev_ok = ok
         t = round(t + 0.5, 1)
     if not prev_ok and hi is None and lo is None:
-        return None  # ни одной подходящей точки — сказать нечего
+        return None  # ни одной комфортной точки — окна нет, сказать нечего
     if lo is None and hi is None:
-        return None  # уместен всюду — подпись была бы шумом
+        return None  # хорош всюду — подпись была бы шумом
     return (lo, hi)
 
 
@@ -219,6 +237,11 @@ WET_MM_H = 0.2
 #: При 62 лёгкая вещь предупреждает ниже примерно +6, тёплая — выше примерно +15, а средняя молчит
 #: всегда. Это ровно те границы, на которых человек сам меняет одежду.
 COMFORT_GATE = 62.0
+
+
+_BADGE_GROUPS: frozenset[str] = frozenset(
+    {"TOPS", "OUTERWEAR", "BOTTOMS", "DRESSES", "FOOTWEAR"}
+)
 
 
 def weather_badge(items: Iterable[WardrobeItem], c: Conditions) -> tuple[str, str]:
@@ -249,7 +272,10 @@ def weather_badge(items: Iterable[WardrobeItem], c: Conditions) -> tuple[str, st
     форму: сначала факт о погоде, потом следствие для этого образа. Собирать её на сервере значило
     бы завести здесь второй русский словарь состояний погоды — первый уже живёт на клиенте.
     """
-    wearable = [wi for wi in items if (wi.group_key or "") in AUTO_SUGGEST_GROUPS]
+    # B-77: сумки и аксессуары в вердикте НЕ участвуют — их кривые не согласованы с порогами
+    # (плоские 60 у сумок < COMFORT_GATE всегда: любой образ с сумкой говорил «будет прохладно»
+    # даже в +35, аксессуары выше ~+7 давали вечное «будет жарко»). Комфорт меряется по надетому.
+    wearable = [wi for wi in items if (wi.group_key or "") in _BADGE_GROUPS]
     if not wearable:
         return "ok", "в этом норм"
     worst = min(wearable, key=lambda wi: item_score(wi, c))
@@ -281,7 +307,10 @@ def weather_note(items: Iterable[WardrobeItem], t_ref: float) -> str | None:
     D-118: худшая ВЕЩЬ, а не худшая группа. Раньше в образе «свитер + джинсы» при +30 худшей
     считалась группа `TOPS` с баллом 71, подписи не было, и человек читал молчание как одобрение.
     """
-    wearable = [wi for wi in items if (wi.group_key or "") in AUTO_SUGGEST_GROUPS]
+    # B-77: сумки и аксессуары в вердикте НЕ участвуют — их кривые не согласованы с порогами
+    # (плоские 60 у сумок < COMFORT_GATE всегда: любой образ с сумкой говорил «будет прохладно»
+    # даже в +35, аксессуары выше ~+7 давали вечное «будет жарко»). Комфорт меряется по надетому.
+    wearable = [wi for wi in items if (wi.group_key or "") in _BADGE_GROUPS]
     if not wearable:
         return None
     here = Conditions(t_ref=t_ref)

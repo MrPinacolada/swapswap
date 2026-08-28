@@ -117,6 +117,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   // D-118: утепление из того же ответа детекта. Экранного элемента у него пока нет намеренно —
   // ось едет с распознавания, а ручная правка это отдельный кусок UI (wardrobe-core.md §3.2).
   const [detectedWarmth, setDetectedWarmth] = useState<WardrobeWarmth | null>(null);
+  // B-77 этап 2: атомик из того же ответа детекта. Сервер сверяет его с итоговой группой сам
+  // (ручная правка группы поверх детекта роняет атомик там, а не 422-ит запрос).
+  const [detectedCategory, setDetectedCategory] = useState<string | null>(null);
   // Ручной выбор в пикере: бакет ИЛИ полка. null = верим детекту.
   // §3.3: подсказка от приглашения «не хватает Низа». Слабее и детекта, и ручного выбора —
   // работает только когда сказать нечего ни тому, ни другому.
@@ -167,6 +170,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     setDetected(null);
     setDetectedCustom(null);
     setDetectedWarmth(null);
+    setDetectedCategory(null);
     setOverride(null);
     setSuggested(null);
     setDetecting(false);
@@ -226,6 +230,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         if (res.group_key) setDetected(res.group_key);
         if (res.custom_category_id != null) setDetectedCustom(res.custom_category_id);
         if (res.warmth) setDetectedWarmth(res.warmth);
+        if (res.category_key) setDetectedCategory(res.category_key);
         const suggested = res.title;
         if (suggested) {
           setTitle((prev) => (!titleTouched.current && prev.trim() === '' ? suggested : prev));
@@ -265,6 +270,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       setDetected(null);
       setDetectedCustom(null);
     setDetectedWarmth(null);
+      setDetectedCategory(null);
       setOverride(null);
       if (!titleTouched.current) setTitle('');
       runDetect(single); // D-67 on the picked photo
@@ -324,6 +330,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     setDetected(null);
     setDetectedCustom(null);
     setDetectedWarmth(null);
+    setDetectedCategory(null);
     setOverride(null);
     if (!titleTouched.current) setTitle('');
     runDetect(shot);
@@ -387,6 +394,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           customCategoryId: hint?.custom_category_id ?? null,
           // D-118: утепление приезжает тем же ответом; не разобрали — вещь считается по группе.
           warmth: hint?.warmth ?? null,
+          // B-77 этап 2: атомик из того же хинта — в батче группу никто руками не правит.
+          categoryKey: hint?.category_key ?? null,
           source: 'batch',
         });
         onBatchProgress(stub.key, created);
@@ -437,6 +446,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           // утепление при этом осталось от распознавания — это не рассинхрон: оси независимы,
           // «свитер» остаётся тёплым, даже если человек переложил его из «Верх» в свою полку.
           warmth: detectedWarmth,
+          // B-77 этап 2: атомик как есть — рассогласование с ручной группой уронит сервер.
+          categoryKey: detectedCategory,
           source: photoSource,
         });
         onAdded(created);
@@ -463,6 +474,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       override,
       detected,
       detectedWarmth,
+      detectedCategory,
       title,
       onAdded,
       reset,
@@ -480,6 +492,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       setPickerOpen(false);
       setDetectedCustom(null);
     setDetectedWarmth(null);
+      setDetectedCategory(null);
       setOverride(detected != null && collapseToBucket(detected) === b ? null : { bucket: b });
     },
     [detected],

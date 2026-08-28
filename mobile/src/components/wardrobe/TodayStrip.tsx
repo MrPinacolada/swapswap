@@ -32,6 +32,12 @@ export interface LookHint {
   weather?: string | null;
   /** Образ дня: у него в просмотре появляется «Сохранить в мои образы». */
   daily?: boolean;
+  /** B-77 этап 2: образ собран МИМО погоды — просмотр обязан подписать это сам, независимо от
+   *  баджа (тот пересчитывается по текущей погоде и может честно молчать «в этом норм»). */
+  offWeather?: boolean;
+  /** Полоса уместности off_weather-образа («Этот образ для +18…+25»); null — полосы нет,
+   *  подпись generic по самому флагу. */
+  comfortBand?: { min_c: number | null; max_c: number | null } | null;
 }
 
 /**
@@ -431,6 +437,9 @@ function Reel({
                 badge: daily.weather_badge ?? null,
                 weather: weatherText,
                 daily: true,
+                // B-77 этап 2: честная подпись образа, собранного мимо погоды.
+                offWeather: daily.off_weather === true,
+                comfortBand: daily.comfort_band ?? null,
               });
             }}
             style={({ pressed }) => [styles.card, pressed ? styles.cardPressed : null]}

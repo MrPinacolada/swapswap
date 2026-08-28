@@ -11,8 +11,16 @@ from __future__ import annotations
 from app.models.enums import LookSlot, WardrobeWarmth
 from app.models.wardrobe_item import WardrobeItem
 from app.services import outfit_service
-from app.services.outfit_service import Outfit, generate, missing_for_skeleton
-from app.services.weather_score import Conditions
+from app.services.outfit_service import (
+    COMFORT_GATE,
+    WEATHER_GATE,
+    Outfit,
+    generate,
+    item_score,
+    missing_for_skeleton,
+    weather_badge,
+)
+from app.services.weather_score import Conditions, default_warmth
 
 # Погода трёх характерных дней. С D-118 в генератор едут СЫРЫЕ условия, а не готовые баллы по
 # группам: балл считается на вещь, с учётом её утепления, и словарь по группам был бы прямым
@@ -367,3 +375,139 @@ def test_a_bigger_outfit_does_not_win_on_size_alone() -> None:
     layered = next(o for o in out if groups(o) == {"TOPS", "BOTTOMS", "DRESSES"})
     assert groups(out[0]) == {"TOPS", "BOTTOMS"}
     assert out[0] is not layered, "слоистый образ выиграл размером, а не уместностью"
+
+
+# --- B-77: ось открытости — шорты перестают быть джинсами ---------------------------------------
+
+
+def exposed(group: str, category: str, warmth: WardrobeWarmth | None = None) -> WardrobeItem:
+    wi = item(group, warmth)
+    wi.category_key = category
+    return wi
+
+
+def test_bare_legs_are_cut_at_plus_eight() -> None:
+    """Прод-инцидент 2026-08-27, скрин №1: юбка без warmth при +8 получала 80/100 и «в этом
+    норм». Теперь атомик несёт открытость: при +8 юбка/шорты не проходят даже отбор."""
+    c = Conditions(t_ref=8.0)
+    skirt = exposed("BOTTOMS", "BOTTOMS_SKIRTS")
+    shorts = exposed("BOTTOMS", "BOTTOMS_SHORTS")
+    jeans = exposed("BOTTOMS", "BOTTOMS_JEANS", WardrobeWarmth.MID)
+    assert item_score(skirt, c) < WEATHER_GATE
+    assert item_score(shorts, c) < WEATHER_GATE
+    assert item_score(jeans, c) >= COMFORT_GATE  # джинсы как были уместны, так и остались
+
+
+def test_bare_legs_warn_at_plus_ten_and_relax_in_summer() -> None:
+    """Скрин №2: шорты при +10 — «в этом норм». Теперь: проходят отбор, но бейдж предупреждает;
+    в настоящее лето открытость перестаёт штрафовать вовсе."""
+    shorts = exposed("BOTTOMS", "BOTTOMS_SHORTS")
+    top = item("TOPS", WardrobeWarmth.MID)
+    tone, text = weather_badge([top, shorts], Conditions(t_ref=10.0))
+    assert (tone, text) == ("cold", "будет прохладно")
+    tone, _ = weather_badge([top, shorts], Conditions(t_ref=26.0))
+    assert tone == "ok"
+
+
+def test_warm_maxi_skirt_is_not_punished_like_bare_legs() -> None:
+    """Шерстяная макси-юбка — тоже BOTTOMS_SKIRTS: WARM-тег гасит штраф открытости."""
+    warm_skirt = exposed("BOTTOMS", "BOTTOMS_SKIRTS", WardrobeWarmth.WARM)
+    assert item_score(warm_skirt, Conditions(t_ref=8.0)) >= COMFORT_GATE
+
+
+def test_own_item_without_atomic_keeps_old_behaviour() -> None:
+    """OWN-вещь (category_key=None) — штрафа нет: не угадываем, поведение до B-77."""
+    unknown = item("BOTTOMS")
+    assert item_score(unknown, Conditions(t_ref=8.0)) >= COMFORT_GATE
+
+
+def test_bag_does_not_poison_the_badge() -> None:
+    """Кривая сумок — плоские 60 < COMFORT_GATE всегда: до B-77 любой образ с сумкой говорил
+    «будет прохладно» даже в +35. Комфорт меряется по надетому."""
+    outfit = [item("TOPS", WardrobeWarmth.LIGHT), item("BOTTOMS", WardrobeWarmth.MID), item("BAGS")]
+    tone, _ = weather_badge(outfit, Conditions(t_ref=24.0))
+    assert tone == "ok"
+
+
+# --- B-77 этап 2: дефолтное утепление по атомику -------------------------------------------------
+
+
+def test_default_warmth_matches_the_ba_table() -> None:
+    """Точечные строки, каждая заперта не «для полноты», а против конкретного отката: юбки LIGHT
+    (MID гасил бы exposure ×0.6 и воскрешал B-77), очки LIGHT (иначе возвращается баг, который
+    чинил D-118), сумочный атомик и None — вне таблицы вовсе."""
+    assert default_warmth("TOPS_SWEATERS") is WardrobeWarmth.WARM
+    assert default_warmth("TOPS_TSHIRTS") is WardrobeWarmth.LIGHT
+    assert default_warmth("BOTTOMS_SKIRTS") is WardrobeWarmth.LIGHT
+    assert default_warmth("BOTTOMS_JEANS") is WardrobeWarmth.MID
+    assert default_warmth("ACC_GLASSES") is WardrobeWarmth.LIGHT
+    assert default_warmth("ACC_HATS") is WardrobeWarmth.WARM
+    assert default_warmth("BAGS_BAGS") is None
+    assert default_warmth(None) is None
+
+
+def test_default_warmth_covers_every_atomic_of_the_weighted_groups() -> None:
+    """Полнота по ЖИВОМУ каталогу: новый атомик шести групп с весом тепла обязан получить строку
+    (значение или сознательный None), иначе дефолт молча не сработает — а групп без веса в
+    таблице быть не должно, там строка была бы мёртвой с видом живой."""
+    from app.services.category_service import ATOMIC_TO_GROUP
+    from app.services.weather_score import _DEFAULT_WARMTH, _WARMTH_WEIGHT
+
+    weighted = {k for k, g in ATOMIC_TO_GROUP.items() if g in _WARMTH_WEIGHT}
+    assert set(_DEFAULT_WARMTH) == weighted
+
+
+def test_feed_skirt_with_default_light_is_still_cut_at_plus_eight() -> None:
+    """Регрессия B-77 не откатилась дефолтами: юбка из ленты теперь приезжает с warmth=LIGHT
+    (дефолт по атомику), и штраф открытости обязан резать её при +8 ровно как безтепловую."""
+    skirt = exposed("BOTTOMS", "BOTTOMS_SKIRTS", default_warmth("BOTTOMS_SKIRTS"))
+    assert item_score(skirt, Conditions(t_ref=8.0)) < WEATHER_GATE
+
+
+def test_shorts_with_default_light_still_warn_at_plus_ten() -> None:
+    shorts = exposed("BOTTOMS", "BOTTOMS_SHORTS", default_warmth("BOTTOMS_SHORTS"))
+    top = item("TOPS", WardrobeWarmth.MID)
+    tone, text = weather_badge([top, shorts], Conditions(t_ref=10.0))
+    assert (tone, text) == ("cold", "будет прохладно")
+
+
+# --- B-77 этап 2: полоса уместности стала повещевой ----------------------------------------------
+
+
+def test_comfort_band_is_bounded_below_for_shorts() -> None:
+    """Групповая редакция полосы у «верх+низ» всегда давала весь домен — атомик это снял: голые
+    ноги ограничивают полосу снизу, и граница осмысленна (ниже неё образ отсеян)."""
+    shorts = exposed("BOTTOMS", "BOTTOMS_SHORTS")
+    band = outfit_service.comfort_band([item("TOPS", WardrobeWarmth.MID), shorts])
+    assert band is not None
+    lo, hi = band
+    assert lo is not None and hi is None
+    assert item_score(shorts, Conditions(t_ref=lo - 1.0)) < COMFORT_GATE
+    assert item_score(shorts, Conditions(t_ref=lo)) >= COMFORT_GATE
+
+
+def test_comfort_band_stays_silent_for_an_all_season_pair() -> None:
+    """Рубашка MID + джинсы MID держат комфорт на всём домене («средняя молчит всегда» — замер у
+    `COMFORT_GATE`) — полоса «для любой погоды» была бы шумом, и контракт требует молчания (None),
+    а не пары открытых границ."""
+    outfit = [item("TOPS", WardrobeWarmth.MID), item("BOTTOMS", WardrobeWarmth.MID)]
+    assert outfit_service.comfort_band(outfit) is None
+
+
+def test_comfort_band_of_a_light_top_is_bounded_below() -> None:
+    """Порог полосы — комфорт, не отсев: джинсы MID + футболка LIGHT по отсеву проходят всюду
+    (прежняя редакция молчала), но футболке ниже ~+7 уже некомфортно — и полоса честно называет
+    этот низ вместо молчания."""
+    tee = item("TOPS", WardrobeWarmth.LIGHT)
+    band = outfit_service.comfort_band([tee, item("BOTTOMS", WardrobeWarmth.MID)])
+    assert band is not None
+    lo, hi = band
+    assert lo is not None and hi is None
+    assert item_score(tee, Conditions(t_ref=lo - 1.0)) < COMFORT_GATE
+    assert item_score(tee, Conditions(t_ref=lo)) >= COMFORT_GATE
+
+
+def test_comfort_band_survives_items_without_category_or_warmth() -> None:
+    """Honest-zero не сломан: вещь без атомика и тепла дельт не получает, полоса «верх+низ» без
+    сигналов — весь домен, то есть прежний ответ None, а не падение и не выдумка."""
+    assert outfit_service.comfort_band([item("TOPS"), item("BOTTOMS")]) is None

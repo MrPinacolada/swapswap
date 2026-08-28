@@ -258,7 +258,9 @@ async def slate(
         orphaned_keys.extend(orphaned)
     created: list[Look] = []
     for outfit in outfits:
-        look = Look(user_id=user_id, daily_on=on_date, title=None)
+        # B-77 этап 2: флаг ослабленного прохода едет в строку — без него честная подпись
+        # умирала между генератором и клиентом.
+        look = Look(user_id=user_id, daily_on=on_date, title=None, off_weather=outfit.off_weather)
         session.add(look)
         await session.flush()
         for slot, wi in outfit.members:

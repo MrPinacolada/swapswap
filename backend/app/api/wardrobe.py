@@ -42,6 +42,7 @@ from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.wardrobe import (
     AddFeedItemIn,
+    ComfortBandRead,
     CreateCustomCategoryIn,
     CreateLookIn,
     DailyLookRead,
@@ -140,6 +141,7 @@ def _look_to_read(
         mannequin=look.mannequin,
         daily=look.daily_on is not None,
         saved=saved,
+        off_weather=look.off_weather,  # B-77 этап 2: честная подпись «собран мимо погоды»
         items=[
             LookItemRead(
                 slot=li.slot,
@@ -188,6 +190,8 @@ async def add_own_item(
     # D-118: утепление вещи из того же вызова распознавания, что группа и название. Клиент
     # передаёт его как есть; не передал — вещь считается по кривой группы, как до D-118.
     warmth: Annotated[WardrobeWarmth | None, Form()] = None,
+    # B-77 этап 2: атомик из того же детекта. Валидация — в сервисе, по живой таблице Category.
+    category_key: Annotated[str | None, Form()] = None,
     # D-115: откуда кадр — camera | gallery_single | batch. Нигде не хранится, уходит только в
     # аналитику: без него «завели вещь» неотличимо по источнику, а весь смысл работы над
     # наполнением (§3.1 wardrobe-core) в том, какой источник реально работает.
@@ -211,6 +215,7 @@ async def add_own_item(
         max_dim=_settings.image_max_dimension,
         custom_category_id=custom_category_id,
         warmth=warmth,
+        category_key=category_key,
         source=source if source in _ADD_SOURCES else None,
     )
     await session.commit()
@@ -618,6 +623,18 @@ def _badge_of(
     return WeatherBadgeRead(tone=tone, text=text)
 
 
+def _band_of(members: list[tuple[LookItem, WardrobeItem]]) -> ComfortBandRead | None:
+    """B-77 этап 2: полоса уместности off_weather-образа. Зовётся ТОЛЬКО для образов, собранных
+    мимо погоды (BA FR-4.1) — на каждый образ подпись-диапазон уже отклонена владельцем как шум
+    (см. докстринг `outfit_service.weather_note`). `None` — полоса не ограничена или считать не
+    по чему; клиент тогда показывает generic-подпись по самому флагу (FR-4.3)."""
+    band = outfit_service.comfort_band(wi for _, wi in members)
+    if band is None:
+        return None
+    lo, hi = band
+    return ComfortBandRead(min_c=lo, max_c=hi)
+
+
 @router.get("/model", response_model=TryOnModelRead)
 async def get_tryon_model(
     user: CurrentUser, storage: StorageDep, session: SessionDep
@@ -843,6 +860,8 @@ async def daily_slate(
                 weather_badge=_badge_of(members.get(lk.id, []), snap),
                 weather_note=_note_of(members.get(lk.id, []), snap),
                 tryon_pending=lk.id in rendering.pending,
+                # B-77 этап 2: полоса — только у образов мимо погоды (FR-4.1), остальным None.
+                comfort_band=_band_of(members.get(lk.id, [])) if lk.off_weather else None,
             )
             for lk in looks
         ],

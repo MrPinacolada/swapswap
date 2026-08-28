@@ -256,6 +256,48 @@ async def test_the_slate_is_private(
     assert body["looks"] == []
 
 
+async def test_an_off_weather_look_carries_its_flag_and_band(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """B-77 этап 2 сквозь весь стек: шкаф из одних платьев в мороз → ослабленный проход. Флаг
+    обязан доехать до строки И до JSON — бадж пересчитывается по текущей погоде и у такого
+    образа может честно молчать, тогда подпись держится только на флаге (BA FR-3.2). Полоса
+    уместности приходит ТОЛЬКО здесь (FR-4.1) и у платья ограничена снизу."""
+    app.dependency_overrides[get_weather_provider] = lambda: _Weather(COLD)
+    uid = await _user(sm, "+79995550901")
+    # Три платья, не два: порог разнообразия считается генератором, а из двух платьев он собирает
+    # ровно один образ (ротация курсора), и слейт честно отвечает variety_short.
+    await _add(api, uid, "DRESSES")
+    await _add(api, uid, "DRESSES")
+    await _add(api, uid, "DRESSES")
+    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert body["looks"] != []
+    lk = body["looks"][0]
+    assert lk["off_weather"] is True
+    band = lk["comfort_band"]
+    assert band is not None
+    assert band["min_c"] is not None and band["max_c"] is None  # платью холодно СНИЗУ
+    async with sm() as s:  # daily_look_service записал флаг в строку, а не только в ответ
+        row = await s.get(Look, lk["id"])
+        assert row is not None and row.off_weather is True
+
+
+async def test_a_weather_fit_look_has_no_flag_and_no_band(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Обратная половина FR-4.1: у образа, собранного ПО погоде, ни флага, ни полосы — подпись
+    на каждой карточке была бы шумом, владелец её уже отклонил."""
+    uid = await _user(sm, "+79995550902")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert body["looks"] != []
+    lk = body["looks"][0]
+    assert lk["off_weather"] is False
+    assert lk["comfort_band"] is None
+
+
 class _Renders:
     """Считает поставленные отрисовки — это прямая строка расхода, и её надо мерить, а не верить."""
 

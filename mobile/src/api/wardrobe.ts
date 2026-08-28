@@ -68,6 +68,10 @@ export function addOwnWardrobeItem(
     /** D-118: утепление из авто-детекта. Не передали — вещь считается по кривой группы, как до
      * D-118. Руками пользователь его пока не правит (см. wardrobe-core.md §3.2). */
     warmth?: WardrobeWarmth | null;
+    /** B-77 этап 2: атомик из авто-детекта — на нём стоят штраф открытости и дефолт тепла.
+     * Сервер сверяет его с итоговой группой сам (ручная правка группы поверх детекта легальна и
+     * просто роняет атомик), так что клиент шлёт как есть. */
+    categoryKey?: string | null;
     /** D-115: откуда кадр. Уходит только в аналитику, на вещи не хранится. */
     source?: 'camera' | 'gallery_single' | 'batch';
   },
@@ -79,6 +83,7 @@ export function addOwnWardrobeItem(
   if (opts.title) form.append('title', opts.title);
   if (opts.customCategoryId != null) form.append('custom_category_id', String(opts.customCategoryId));
   if (opts.warmth) form.append('warmth', opts.warmth);
+  if (opts.categoryKey) form.append('category_key', opts.categoryKey);
   if (opts.source) form.append('source', opts.source);
   return apiForm<WardrobeItem>('/wardrobe/items', form);
 }

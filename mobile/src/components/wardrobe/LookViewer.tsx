@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 import { haptics } from '../../lib/haptics';
+import { offWeatherLine } from '../../lib/weather';
 import { color, font, radius, space, type } from '../../theme';
 import type { WeatherBadge } from '../../types/wardrobe';
 import type { LookHint } from './TodayStrip';
@@ -154,6 +155,13 @@ export const LookViewer = forwardRef<LookViewerHandle, Props>(function LookViewe
               <Text style={styles.badgeText}>{state.hint.badge.text}</Text>
             </View>
           ) : null}
+          {/* B-77 этап 2: честная строка off_weather-образа — НЕЗАВИСИМО от чипа выше: бадж
+              пересчитывается по текущей погоде и у образа, собранного мимо неё, может честно
+              молчать «в этом норм» — тогда говорить обязана эта строка. Копия утверждена
+              UX-гейтом 2026-08-28 (offWeatherLine). */}
+          {state?.hint?.offWeather ? (
+            <Text style={styles.offWeather}>{offWeatherLine(state.hint.comfortBand)}</Text>
+          ) : null}
           {/* ⚠️ Здесь стояла подпись «это примерка, не фото». Снята владельцем 2026-08-26. Она была
               не украшением: во весь экран сгенерированный кадр убедительнее всего, и именно здесь
               его легче всего принять за настоящую фотографию. Другого места, где об этом сказано
@@ -265,6 +273,15 @@ const styles = StyleSheet.create({
   },
   badgeWeather: { ...type.label, fontFamily: font.regular, color: 'rgba(255,255,255,0.72)' },
   badgeText: { ...type.label, fontFamily: font.semibold, color: color.white },
+  // B-77: строка без чипа — это оговорка, а не вердикт; стекло чипа сделало бы её вторым баджем.
+  offWeather: {
+    ...type.label,
+    fontFamily: font.regular,
+    color: 'rgba(255,255,255,0.72)',
+    alignSelf: 'center',
+    textAlign: 'center',
+    marginBottom: space.gutter,
+  },
   // ⚠️ НЕ `color.photoBackdrop`. На полировке фон был переведён на этот токен: он заведён для
   // полноэкранных фото-поверхностей и аргументирует себя тем, что тонированный фон подкрашивает
   // восприятие цвета вещи. Владелец забраковал сразу же: «глухой бэкдроп не нравится».

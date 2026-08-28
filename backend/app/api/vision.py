@@ -81,4 +81,5 @@ async def detect(
         title=result.title,
         custom_category_id=result.custom_category_id,
         warmth=result.warmth,
+        category_key=result.category_key,
     )

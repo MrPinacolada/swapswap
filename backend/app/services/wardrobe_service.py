@@ -33,6 +33,7 @@ from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
+from app.services.weather_score import default_warmth
 
 # Модерационные статусы, где даже ВЛАДЕЛЕЦ не может добавить свою же вещь в гардероб — снимок
 # рано снимать: категория/состояние ещё не подтверждены (PENDING/NEEDS_REVIEW) или вещь отклонена
@@ -365,12 +366,28 @@ async def add_own_item(
     max_dim: int,
     custom_category_id: int | None = None,
     warmth: WardrobeWarmth | None = None,
+    category_key: str | None = None,
     source: str | None = None,
 ) -> WardrobeItem:
     # Ревью 2026-08-15: без чека мусорный group_key персистился (а >32 символов ронял 500 УЖЕ
     # ПОСЛЕ заливки фото — сирота в S3). Тот же whitelist, что у PATCH /group.
     if group_key is not None and group_key not in _ALLOWED_GROUP_KEYS:
         raise AppError("bad_group", "Неизвестная группа.", 422)
+    # B-77 этап 2: атомик из vision-детекта. Whitelist по ЖИВОЙ таблице Category, не по кодовой
+    # копии (атомики ретайрятся — см. комментарий у колонки), и ДО заливки фото — тот же паттерн,
+    # что у group_key выше, иначе отказ оставляет сироту в S3.
+    if category_key is not None:
+        cat_group = await session.scalar(
+            select(Category.group_key).where(Category.key == category_key)
+        )
+        if cat_group is None:
+            raise AppError("bad_category", "Неизвестная категория.", 422)
+        if cat_group != group_key:
+            # Рассогласование группа↔атомик — НЕ ошибка запроса: человек мог переложить вещь в
+            # другую группу руками поверх детекта. Атомик — подсказка, и роняется он, а не запрос;
+            # без этого «group=BOTTOMS, category=TOPS_TOPS» проползает в штраф открытости мимо
+            # vision-гейта (FR-5.2 — тот гейт стоит на парсинге, а не здесь).
+            category_key = None
     if await _own_count(session, user_id) >= max_own_items:
         raise AppError("wardrobe_full", f"В гардеробе уже {max_own_items} своих вещей.", 422)
     if custom_category_id is not None:  # D-94: чужая/несуществующая полка → 404 до заливки фото
@@ -378,11 +395,16 @@ async def add_own_item(
     data, content_type, ext = process_image(photo_raw, max_dim)  # raises InvalidImage on bad input
     key = storage_key(ext, "wardrobe")
     await storage.put(key, data, content_type)
+    # FR-1.3, приоритет источников тепла: живой vision-warmth → дефолт по атомику → NULL (кривая
+    # группы). Дефолт подставляется в момент ЗАПИСИ, а не в расчёте: расчёт видит только колонку.
+    if warmth is None:
+        warmth = default_warmth(category_key)
     wi = WardrobeItem(
         user_id=user_id,
         source_type=WardrobeSourceType.OWN,
         original_photo_key=key,
         group_key=group_key,
+        category_key=category_key,
         title=title.strip() if title else None,
         custom_category_id=custom_category_id,
         # D-118: утепление приезжает из того же вызова распознавания, что группа и название.
@@ -497,6 +519,11 @@ async def add_feed_item(
         item_id=item_id,
         original_photo_key=key,
         group_key=category.group_key if category else None,
+        # B-77: атомик едет снимком — на нём стоит штраф открытости (шорты ≠ джинсы при +8).
+        category_key=category.key if category else None,
+        # FR-1.3: у ленты vision-warmth недостижим структурно (детект зовётся только на свои
+        # фото) — дефолт по атомику здесь единственный сигнал тепла, какой вообще бывает.
+        warmth=default_warmth(category.key if category else None),
         title=item.title,
         bg_status=BgStatus.PENDING,
     )

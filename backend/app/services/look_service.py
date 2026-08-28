@@ -335,6 +335,9 @@ async def copy_look(
         title=src.title,
         daily_on=None,
         mannequin=src.mannequin,
+        # B-77 этап 2: подпись «собран мимо погоды» — часть того, чем этот образ был, как и
+        # раскладка: потерять её на сохранении значило бы выдать оговорку за одобрение.
+        off_weather=src.off_weather,
         src_look_id=src.id,
     )
     session.add(copy)

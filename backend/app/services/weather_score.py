@@ -390,7 +390,104 @@ def _layer_premium(group: str, c: Conditions, warmth: WardrobeWarmth | None = No
     return bonus * gate
 
 
-def score(group_key: str | None, c: Conditions, warmth: WardrobeWarmth | None = None) -> float:
+#: B-77 — ось ОТКРЫТОСТИ ТЕЛА. Кривые групп отвечают «нужна ли группа» (низ нужен всегда —
+#: BOTTOMS плоские 74…80), warmth меряет утеплённость ткани — и ни то, ни другое не знает, что
+#: у шорт голые ноги. Прод-инцидент 2026-08-27: юбка при +8 и шорты при +10 получали 80/100 и
+#: «в этом норм». Штраф считается по АТОМАРНОЙ категории (снимок в `WardrobeItem.category_key`)
+#: и по построению добавляется ПОСЛЕ потолка: он только топит, зазор модификаторов не ест.
+#: Числа по _ANCHORS: отсев (порог 30) до ~t_eff +8.3, «будет прохладно» до ~+15.9, дальше ok.
+_EXPOSURE_SHAPE: tuple[float, ...] = (-80.0, -80.0, -60.0, -45.0, -18.0, 0.0, 0.0, 0.0)
+_EXPOSED_ATOMICS: frozenset[str] = frozenset({"BOTTOMS_SHORTS", "BOTTOMS_SKIRTS", "TOPS_TOPS"})
+#: Утеплённость гасит открытость: шерстяная макси-юбка — тоже BOTTOMS_SKIRTS, но WARM-тег
+#: означает, что открытых ног на фото модель не увидела. LIGHT/NULL — полный штраф.
+_EXPOSURE_DAMP: dict[WardrobeWarmth, float] = {
+    WardrobeWarmth.LIGHT: 1.0,
+    WardrobeWarmth.MID: 0.6,
+    WardrobeWarmth.WARM: 0.25,
+}
+
+
+def _exposure_delta(
+    category_key: str | None, warmth: WardrobeWarmth | None, t_eff: float
+) -> float:
+    if category_key not in _EXPOSED_ATOMICS:
+        return 0.0
+    damp = _EXPOSURE_DAMP.get(warmth, 1.0) if warmth is not None else 1.0
+    return _interp(_EXPOSURE_SHAPE, t_eff) * damp
+
+
+#: B-77 этап 2 — дефолтное утепление по АТОМАРНОЙ категории. Живёт здесь, а не в каталоге:
+#: этот модуль владеет семантикой тепла, и таблица обязана меняться той же рукой, что кривые.
+#:
+#: Строки есть ТОЛЬКО у атомиков шести групп с весом в `_WARMTH_WEIGHT` — остальным (сумки,
+#: бельё, пляжное, детское) дельта тепла всегда ноль, и запись была бы мёртвой строкой с видом
+#: живой. Внутри шести групп покрыт КАЖДЫЙ атомик: значение либо сознательный `None` («дефолта
+#: нет» — термо-бессмысленная вещь). Полноту по каталогу держит
+#: `test_outfit_service.py::test_default_warmth_covers_every_atomic_of_the_weighted_groups`.
+#:
+#: Это ДЕФОЛТ, а не истина о вещи: живой vision-warmth всегда сильнее (FR-1.3), а применяется
+#: таблица в местах записи (`wardrobe_service`), не в расчёте — расчёт видит только колонку.
+_DEFAULT_WARMTH: dict[str, WardrobeWarmth | None] = {
+    "TOPS_TSHIRTS": WardrobeWarmth.LIGHT,
+    "TOPS_SHIRTS": WardrobeWarmth.MID,
+    "TOPS_SWEATERS": WardrobeWarmth.WARM,
+    # Худи — WARM, а не MID, той же асимметрией цены ошибки, что у юбок ниже: WARM зря отсечёт
+    # хлопковый свитшот в жару (мелочь), а MID предложил бы флисовый худи при +30 — ровно
+    # D-118-класс отказа. Промпт не противоречит: «плотный худи» у него и так в WARM-списке.
+    "TOPS_HOODIES": WardrobeWarmth.WARM,
+    "TOPS_TOPS": WardrobeWarmth.LIGHT,
+    "BOTTOMS_JEANS": WardrobeWarmth.MID,
+    "BOTTOMS_PANTS": WardrobeWarmth.MID,
+    # ⚠️ Юбки — LIGHT, НЕ MID, и это несущая строка (BA-гейт). MID гасил бы exposure-штраф ×0.6
+    # (`_EXPOSURE_DAMP`) и воскресил бы B-77 для юбок из ленты — у них per-item warmth не
+    # появится никогда (vision у импорта недостижим). Цена ошибки асимметрична: переоценить
+    # холод у макси-юбки — строчка ниже в выдаче, недооценить у мини — «в этом норм» при +8,
+    # то есть сам B-77.
+    "BOTTOMS_SKIRTS": WardrobeWarmth.LIGHT,
+    "BOTTOMS_SHORTS": WardrobeWarmth.LIGHT,
+    "BOTTOMS_LEGGINGS": WardrobeWarmth.MID,
+    "DRESSES_DRESSES": WardrobeWarmth.MID,
+    "DRESSES_JUMPSUITS": WardrobeWarmth.MID,
+    "DRESSES_SUNDRESSES": WardrobeWarmth.LIGHT,  # сарафан = лето по смыслу слова
+    # Куртки — MID как открытый ОСТАТОЧНЫЙ РИСК, а не решение: разброс внутри атомика предельный
+    # (джинсовка и горнолыжная — обе «Куртки») при весе группы 1.0. Дефолтом это не лечится —
+    # только живым vision-warmth; MID здесь значит «не двигаем», как NULL, но с записью в журнал.
+    "OUTERWEAR_JACKETS": WardrobeWarmth.MID,
+    "OUTERWEAR_COATS": WardrobeWarmth.WARM,
+    "OUTERWEAR_PUFFERS": WardrobeWarmth.WARM,
+    "OUTERWEAR_RAINCOATS": WardrobeWarmth.LIGHT,
+    "OUTERWEAR_VESTS": WardrobeWarmth.MID,
+    "FOOTWEAR_SNEAKERS": WardrobeWarmth.MID,
+    "FOOTWEAR_BOOTS": WardrobeWarmth.WARM,
+    "FOOTWEAR_SHOES": WardrobeWarmth.MID,
+    "FOOTWEAR_SANDALS": WardrobeWarmth.LIGHT,
+    "FOOTWEAR_HOME": None,  # тапочки в автоподбор по сути не ходят — теплу тут нечего решать
+    "ACC_HATS": WardrobeWarmth.WARM,
+    "ACC_SCARVES": WardrobeWarmth.WARM,
+    "ACC_GLOVES": WardrobeWarmth.WARM,
+    # Очки — LIGHT обязательно: `_cold_accessories` не начисляет холодовой бонус только ЛЁГКИМ
+    # (D-118), и NULL/MID вернули бы очкам «шапочную» прибавку в мороз — тот самый баг.
+    "ACC_GLASSES": WardrobeWarmth.LIGHT,
+    "ACC_BELTS": None,  # ремню и украшениям тепло не приписать — честный NULL, кривая группы
+    "ACC_JEWELRY": None,
+}
+
+
+def default_warmth(category_key: str | None) -> WardrobeWarmth | None:
+    """Дефолтное утепление по атомику — единственный источник правды таблицы выше (SQL-бэкфилл
+    в миграции — её одноразовый снимок, не вторая копия). `None` на входе — дефолт не положен:
+    без атомика мы не знаем о вещи ничего сверх группы, и выдумывать нечего (FR-1.3)."""
+    if category_key is None:
+        return None
+    return _DEFAULT_WARMTH.get(category_key)
+
+
+def score(
+    group_key: str | None,
+    c: Conditions,
+    warmth: WardrobeWarmth | None = None,
+    category_key: str | None = None,
+) -> float:
     """Оценка уместности вещи при данных условиях, в [0, 100]. Больше — уместнее сегодня.
 
     `warmth=None` — оценка ГРУППЫ: ровно то, что модуль считал до D-118. На этом держится и
@@ -407,4 +504,5 @@ def score(group_key: str | None, c: Conditions, warmth: WardrobeWarmth | None = 
     value = min(_interp(curve, t_eff) + _warmth_delta(group, warmth, t_eff), BASE_CEILING)
     value += _modifiers(group, c, warmth)
     value += _layer_premium(group, c, warmth)
+    value += _exposure_delta(category_key, warmth, t_eff)  # B-77: только вниз, после потолка
     return max(0.0, min(100.0, value))

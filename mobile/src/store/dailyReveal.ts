@@ -43,6 +43,11 @@ export interface RevealCard {
    *  про словарь погоды. */
   weather: string | null;
   badge: WeatherBadge | null;
+  /** B-77 этап 2: образ собран МИМО погоды — экран подписывает это сам, независимо от баджа
+   *  (тот пересчитывается по текущей погоде и может честно молчать «в этом норм»). */
+  offWeather: boolean;
+  /** Полоса уместности off_weather-образа; null — полосы нет, подпись generic по флагу. */
+  comfortBand: { min_c: number | null; max_c: number | null } | null;
   /** Образ уже сохранён к себе: кнопка тогда не предлагает сохранить ещё раз. */
   saved: boolean;
   /** Дата слейта (YYYY-MM-DD). Экран ротирует по ней заголовок — ежедневный показ с одной
@@ -140,6 +145,8 @@ export const useDailyReveal = create<DailyRevealState>((set, get) => ({
               ? weatherLine(slate.weather.feels_like_c, slate.weather.condition)
               : null,
           badge: look.weather_badge ?? null,
+          offWeather: look.off_weather === true,
+          comfortBand: look.comfort_band ?? null,
           saved: look.saved === true,
           date: slate.date,
           items: look.items

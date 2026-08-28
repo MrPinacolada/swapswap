@@ -46,9 +46,11 @@ async def _user(sm: async_sessionmaker, phone: str) -> int:
         return u.id
 
 
-async def _category(sm: async_sessionmaker) -> int:
+async def _category(
+    sm: async_sessionmaker, key: str = "DRESSES", group: str = "DRESSES", name: str = "Платья"
+) -> int:
     async with sm() as s, s.begin():
-        c = Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES")
+        c = Category(key=key, name=name, base_price_points=9, group_key=group)
         s.add(c)
         await s.flush()
         return c.id
@@ -146,6 +148,104 @@ async def test_add_from_feed_idempotent_snapshots(
     assert r2.status_code == 201
     assert r2.json()["id"] == b1["id"]  # idempotent — same row
     assert bg_enqueued == [b1["id"]]  # enqueued once (only on the fresh add)
+
+
+# --- B-77 этап 2: дефолтное утепление в местах записи --------------------------------------------
+
+
+async def test_add_from_feed_stamps_default_warmth_from_the_atomic(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    bg_enqueued: list[int],
+    enable_wardrobe: None,
+) -> None:
+    """У импорта из ленты vision-warmth недостижим структурно — дефолт по атомику здесь
+    единственный сигнал тепла, и без него юбка из ленты оставалась бы NULL навсегда (B-77)."""
+    owner = await _user(sm, "+79995550801")
+    taker = await _user(sm, "+79995550802")
+    cid = await _category(sm, key="BOTTOMS_SKIRTS", group="BOTTOMS", name="Юбки")
+    item = await _feed_item(sm, mem_storage, owner, cid)
+
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
+    assert r.status_code == 201, r.text
+    assert r.json()["warmth"] == "LIGHT"  # дефолт юбок — LIGHT, не MID (см. default_warmth)
+    async with sm() as s:
+        wi = await s.get(WardrobeItem, r.json()["id"])
+        assert wi is not None and wi.category_key == "BOTTOMS_SKIRTS"
+        assert wi.warmth is not None and wi.warmth.value == "LIGHT"
+
+
+async def test_add_own_item_vision_warmth_beats_the_default(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """FR-1.3: живое vision-значение всегда сильнее дефолта — дефолт только затыкает молчание."""
+    uid = await _user(sm, "+79995550803")
+    await _category(sm, key="BOTTOMS_SKIRTS", group="BOTTOMS", name="Юбки")
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "BOTTOMS", "category_key": "BOTTOMS_SKIRTS", "warmth": "WARM"},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["warmth"] == "WARM"  # не LIGHT из таблицы дефолтов
+
+
+async def test_add_own_item_without_warmth_falls_back_to_the_atomic_default(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """П.5.5: vision дал атомик, но промолчал про тепло → дефолт начинает работать и для OWN."""
+    uid = await _user(sm, "+79995550804")
+    await _category(sm, key="TOPS_SWEATERS", group="TOPS", name="Свитеры")
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS", "category_key": "TOPS_SWEATERS"},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["warmth"] == "WARM"
+    async with sm() as s:
+        wi = await s.get(WardrobeItem, r.json()["id"])
+        assert wi is not None and wi.category_key == "TOPS_SWEATERS"
+
+
+async def test_add_own_item_drops_a_category_from_another_group(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Человек переложил вещь в другую группу руками поверх детекта — атомик роняется молча (он
+    подсказка), а не 422: иначе легитимная ручная правка группы ломала бы добавление. Дефолт
+    тепла от уроненного атомика тоже не считается — нечестный вход не даёт честного выхода."""
+    uid = await _user(sm, "+79995550805")
+    await _category(sm, key="BOTTOMS_SKIRTS", group="BOTTOMS", name="Юбки")
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS", "category_key": "BOTTOMS_SKIRTS"},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["warmth"] is None
+    async with sm() as s:
+        wi = await s.get(WardrobeItem, r.json()["id"])
+        assert wi is not None and wi.category_key is None and wi.group_key == "TOPS"
+
+
+async def test_add_own_item_rejects_an_unknown_category(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Whitelist по живой таблице Category и ДО заливки фото — мусорный атомик не персистится и
+    не оставляет сироту в S3 (тот же паттерн, что у group_key)."""
+    uid = await _user(sm, "+79995550806")
+    r = await api.post(
+        "/wardrobe/items",
+        headers=_auth(uid),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS", "category_key": "NOT_A_CATEGORY"},
+    )
+    assert r.status_code == 422
+    assert r.json()["error"] == "bad_category"
 
 
 async def test_add_from_feed_rejects_hidden_item(

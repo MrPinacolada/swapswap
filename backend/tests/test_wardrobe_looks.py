@@ -540,6 +540,28 @@ async def test_saving_carries_the_layout_and_copies_the_frame(
     assert "tryon/daily-frame.jpg" in mem_storage.store
 
 
+async def test_saving_carries_the_off_weather_flag(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """B-77 этап 2: оговорка «собран мимо погоды» — часть того, чем образ был, как и раскладка.
+    Потерять её на сохранении значило бы выдать копии молчаливое одобрение (§5 п.1)."""
+    from app.models.look import Look
+
+    uid = await _user(sm, "+79996660330")
+    wid = await _add_own(api, uid)
+    daily = await _daily_look(sm, uid, wid)
+    async with sm() as s, s.begin():
+        row = await s.get(Look, daily)
+        assert row is not None
+        row.off_weather = True
+
+    copy = (await api.post(f"/wardrobe/looks/{daily}/save", headers=_auth(uid))).json()
+    assert copy["off_weather"] is True
+    assert (await api.get(f"/wardrobe/looks/{daily}", headers=_auth(uid))).json()[
+        "off_weather"
+    ] is True  # строка-источник флага не теряет
+
+
 async def test_saving_a_saved_look_is_refused(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
 ) -> None:

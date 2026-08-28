@@ -66,6 +66,12 @@ class WardrobeItem(Base, IdCreatedMixin):
     # inherits it from the source Category; OWN gets it from the 4-bucket mini-tag / auto-detect
     # (D-67).
     group_key: Mapped[str | None] = mapped_column(String(32))
+    # B-77: снимок АТОМАРНОЙ категории источника (Category.key, напр. BOTTOMS_SHORTS) — строкой,
+    # не FK (атомики ретайрятся, D-71). До этого атомик молча выбрасывался при импорте из ленты,
+    # и погодный скоринг не мог отличить шорты от джинсов (обе — group_key=BOTTOMS): «в этом
+    # норм» для юбки при +8. NULL — вещь OWN-флоу (детект атомиков не даёт) либо заведена до
+    # B-77; для них штраф открытости не считается — честно, не угадываем.
+    category_key: Mapped[str | None] = mapped_column(String(40))
     # D-94: юзерская «полка» ПОВЕРХ тонкой группы — group_key не трогаем (примерка живёт на нём).
     # SET NULL: удаление категории (будущее) не убивает вещь, она падает обратно в бакет.
     custom_category_id: Mapped[int | None] = mapped_column(

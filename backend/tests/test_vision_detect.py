@@ -93,6 +93,8 @@ async def test_happy_path_returns_group_and_title(
         # D-118: утепление едет тем же ответом того же вызова — отдельного запроса к провайдеру
         # под него не появилось, и это главное свойство всей затеи.
         "warmth": "MID",
+        # B-77 этап 2: атомик — тем же ответом того же вызова, по той же причине.
+        "category_key": None,
     }
     assert prov.calls == 1
 
@@ -115,6 +117,7 @@ async def test_no_consent_is_empty_and_makes_no_call(
         "title": None,
         "custom_category_id": None,
         "warmth": None,
+        "category_key": None,
     }
     assert prov.calls == 0  # the photo never left РФ
 
@@ -203,6 +206,7 @@ async def test_default_stub_provider_returns_empty(
         "title": None,
         "custom_category_id": None,
         "warmth": None,
+        "category_key": None,
     }
 
 
@@ -291,6 +295,43 @@ async def test_provider_fails_to_empty_on_transport_error(monkeypatch: pytest.Mo
     monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient({}, boom=True))
     det = await _provider().detect(image=b"img", mime="image/jpeg")
     assert det == VisionDetection()
+
+
+async def test_provider_accepts_a_category_consistent_with_the_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-77 этап 2: атомик проходит только вместе со своей группой."""
+    ok = _tool_use({"group_key": "BOTTOMS", "title": "Шорты", "category_key": "BOTTOMS_SHORTS"})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(ok))
+    det = await _provider().detect(image=b"i", mime="image/jpeg")
+    assert det.group_key == "BOTTOMS" and det.category_key == "BOTTOMS_SHORTS"
+
+
+async def test_provider_drops_a_category_from_another_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FR-5.2: «group=BOTTOMS, category=TOPS_TOPS» не имеет права дойти до `_EXPOSED_ATOMICS` —
+    рассогласование роняет атомик, группа остаётся (она провалидирована отдельно)."""
+    bad = _tool_use({"group_key": "BOTTOMS", "title": "Топ", "category_key": "TOPS_TOPS"})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(bad))
+    det = await _provider().detect(image=b"i", mime="image/jpeg")
+    assert det.group_key == "BOTTOMS" and det.category_key is None
+
+
+async def test_provider_drops_junk_category(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Мусор вне каталога и атомик без группы (group_key=null) схлопываются в None: без группы
+    сверять консистентность не с чем, а не-строка не должна уронить парсер."""
+    junk = _tool_use({"group_key": "TOPS", "title": "Топ", "category_key": "NOT_AN_ATOMIC"})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(junk))
+    assert (await _provider().detect(image=b"i", mime="image/jpeg")).category_key is None
+
+    orphan = _tool_use({"group_key": None, "title": "Топ", "category_key": "TOPS_TOPS"})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(orphan))
+    assert (await _provider().detect(image=b"i", mime="image/jpeg")).category_key is None
+
+    notstr = _tool_use({"group_key": "TOPS", "title": "Топ", "category_key": 7})
+    monkeypatch.setattr(vision_detect, "foreign_client", lambda _t: _FakeClient(notstr))
+    assert (await _provider().detect(image=b"i", mime="image/jpeg")).category_key is None
 
 
 async def test_oversize_upload_is_read_capped_not_buffered(
