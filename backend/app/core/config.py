@@ -572,6 +572,9 @@ class Settings(BaseSettings):
     # FOREIGN/trans-border: feed = Purpose 4 covers it; wardrobe-OWN gated on trans_border_consent.
     # Reuses the moderation egress + no-train discipline.
     vision_detect_provider: str = "stub"  # "stub" (→ empty) | "anthropic" (Haiku: group+title)
+    # Пусто = Haiku (_TEXT_MODEL). Переключение живого детекта (например на Sonnet) без
+    # деплоя — см. vision_detect.make_vision_detect_provider (2026-08-29).
+    vision_detect_model_id: str = ""
     vision_detect_timeout_sec: int = 6  # synchronous UX call — short budget, fail-to-empty
     vision_detect_max_per_day: int = 60  # per-user Valkey sliding-window (anti-abuse)
 

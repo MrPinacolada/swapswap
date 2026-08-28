@@ -125,8 +125,25 @@ _ATTRS_PROMPT = (
 # Оценка цены одного вызова (Haiku 4.5: $1/M input, $5/M output). Вход ≈ одно фото ≤1200px
 # (~1.5–2.5k токенов, у Anthropic ≈ w·h/750) + промпт со схемой тула; выход ≤ ~150 токенов.
 # Полный детект (фаза 2) дороже attrs-only на таксономию/тепло-шкалу в промпте — оба с запасом.
-_EST_ATTRS_USD = 0.004
-_EST_DETECT_USD = 0.005
+# Модель — флаг --model, дефолт Sonnet (owner 2026-08-29: «давай соннет конечно»): бэкфилл
+# разовый, латентность не важна, а чинит он погодные оси — качество дороже пары долларов.
+# Haiku оставлен дешёвым вариантом на случай гигантских объёмов.
+_MODEL_IDS: dict[str, str] = {"sonnet": "claude-sonnet-5", "haiku": _TEXT_MODEL}
+# Цена за вызов (attrs, detect): вход ~2-3k фото-токенов доминирует; Haiku $1/$5, Sonnet $2/$10.
+_EST_USD: dict[str, tuple[float, float]] = {"haiku": (0.004, 0.005), "sonnet": (0.008, 0.010)}
+_active_model = "sonnet"
+
+
+def _model_id() -> str:
+    return _MODEL_IDS[_active_model]
+
+
+def _est_attrs_usd() -> float:
+    return _EST_USD[_active_model][0]
+
+
+def _est_detect_usd() -> float:
+    return _EST_USD[_active_model][1]
 
 
 @dataclass
@@ -202,12 +219,12 @@ def _feed_snapshot_filter() -> tuple[ColumnElement[bool], ...]:
 async def _call_anthropic(
     settings: Settings, tool: dict[str, Any], prompt: str, image_b64: str, mime: str
 ) -> dict[str, Any] | None:
-    """Один форс-тул вызов Haiku (`_TEXT_MODEL`, `foreign_client`, `anthropic_base` — тот же
+    """Один форс-тул вызов выбранной модели (--model; `foreign_client`, `anthropic_base` — тот же
     тракт, что штатные вызовы). Возвращает СЫРОЙ tool-payload; `{}` при refusal (отказ
     детерминирован — повтор жжёт деньги на тот же ответ, см. AnthropicModerationProvider);
     None при транзиентной ошибке (вещь НЕ помечается, добьёт следующий прогон)."""
     body = {
-        "model": _TEXT_MODEL,
+        "model": _model_id(),
         # Прецедент vision_detect (§12.2): обрезанный по лимиту tool_use не парсится ВООБЩЕ,
         # экономия десятка токенов здесь теряет весь вызов.
         "max_tokens": 400,
@@ -606,7 +623,7 @@ async def run_backfill(
 
     if estimate:
         summary.est_cost_usd = (
-            summary.items_candidates * _EST_ATTRS_USD + summary.own_candidates * _EST_DETECT_USD
+            summary.items_candidates * _est_attrs_usd() + summary.own_candidates * _est_detect_usd()
         )
         return summary
 
@@ -624,7 +641,7 @@ async def run_backfill(
     )
     await _feed_snapshot_pass(sm, summary)
     await _warmth_defaults_pass(sm, summary)
-    summary.est_cost_usd = calls_1 * _EST_ATTRS_USD + calls_2 * _EST_DETECT_USD
+    summary.est_cost_usd = calls_1 * _est_attrs_usd() + calls_2 * _est_detect_usd()
     return summary
 
 
@@ -633,9 +650,9 @@ def _print_summary(summary: BackfillSummary, *, estimate: bool) -> None:
         neuro_calls = summary.items_candidates + summary.own_candidates
         print(
             f"Фаза 1 — лента, Item без visual_attrs: {summary.items_candidates} вещ. "
-            f"· ≈ ${summary.items_candidates * _EST_ATTRS_USD:.2f}\n"
+            f"· ≈ ${summary.items_candidates * _est_attrs_usd():.2f}\n"
             f"Фаза 2 — гардероб OWN без нейро-блока: {summary.own_candidates} вещ. "
-            f"· ≈ ${summary.own_candidates * _EST_DETECT_USD:.2f} "
+            f"· ≈ ${summary.own_candidates * _est_detect_usd():.2f} "
             f"(ещё {summary.own_no_consent} без согласия Цели 4 — скип)\n"
             f"Фаза 3 — FEED-копии, ждущие снапшота: {summary.feed_pending} (SQL, бесплатно)\n"
             f"Фаза 4 — утепление по дефолту атомика: {summary.warmth_pending} (SQL, бесплатно)\n"
@@ -672,7 +689,15 @@ def main() -> None:
         "--estimate", action="store_true", help="только посчитать объём и цену по фазам"
     )
     parser.add_argument("--sleep", type=float, default=0.5, help="пауза между вызовами, сек")
+    parser.add_argument(
+        "--model",
+        choices=sorted(_MODEL_IDS),
+        default="sonnet",
+        help="нейро-модель обеих фаз (дефолт sonnet — качество важнее цены для разового прогона)",
+    )
     args = parser.parse_args()
+    global _active_model  # noqa: PLW0603 — CLI-параметр процесса, читается двумя фазами
+    _active_model = args.model
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     settings = get_settings()

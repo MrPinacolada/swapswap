@@ -319,7 +319,10 @@ def make_vision_detect_provider(settings: Settings) -> VisionDetectProvider:
         return AnthropicVisionDetectProvider(
             api_key=settings.neuro_api_key,
             endpoint=endpoint,
-            model_id=_TEXT_MODEL,  # claude-haiku-4-5 — cheap/fast for a synchronous UX call
+            # Haiku по умолчанию — синхронный UX-вызов, юзер ждёт на экране. Ручка на случай,
+            # если бэкфилл-данные покажут, что Haiku врёт в утеплении: переключение на Sonnet
+            # одной env-переменной, без деплоя (решение 2026-08-29 вместе с Sonnet-бэкфиллом).
+            model_id=settings.vision_detect_model_id or _TEXT_MODEL,
             timeout_sec=settings.vision_detect_timeout_sec,
         )
     return StubVisionDetectProvider()
