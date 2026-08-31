@@ -3,11 +3,21 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { Animated, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated,
+  Easing,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../lib/haptics';
+import { tabLabelsVisible } from '../lib/narrowLayout';
 import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
@@ -225,6 +235,13 @@ export function TabNavigator() {
   // зоны индикатора, наезжает на неё только пустое поле.
   const insets = useSafeAreaInsets();
   const tabBottomPad = Math.max(insets.bottom - 10, 8);
+  // M-04: в леттербокс-окне (Android держит портретный лок, вписывая ~194 dp окно в повёрнутый
+  // экран) на слот приходится ~39 dp, и подписи превращались в «Изб…» / «Проф…». Обрезанное
+  // слово не значит ничего — иконки значат, поэтому ниже порога остаются они одни. Экранный
+  // диктор при этом читает `title` вкладки, он от подписи не зависит. Порог стоит ниже любого
+  // живого портрета: на 320 dp и шире бар выглядит ровно как раньше (см. lib/narrowLayout).
+  const { width } = useWindowDimensions();
+  const showTabLabels = tabLabelsVisible(width, SLOT_COUNT);
   // Load the profile once so `userId` (giver/receiver role) is available app-wide.
   useEffect(() => {
     void useProfile.getState().refresh();
@@ -262,6 +279,8 @@ export function TabNavigator() {
           },
           // Бар над клавиатурой перекрывал поля ввода; попутный фикс из D-92-итераций, оставлен.
           tabBarHideOnKeyboard: true,
+          // M-04: ниже порога слот физически не вмещает слово — остаются иконки.
+          tabBarShowLabel: showTabLabels,
           // Подпись рисуем сами на всех слотах (а не через tabBarLabelStyle): пяти слотам нужны
           // обрезка в одну строку и потолок системного масштаба, а они задаются только компонентом.
           tabBarLabel: ({ color: c, children }) => <TabLabel color={c}>{children}</TabLabel>,

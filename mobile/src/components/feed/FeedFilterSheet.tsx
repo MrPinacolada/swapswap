@@ -5,10 +5,11 @@ import {
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { conditionOptions } from '../../lib/itemText';
+import { windowFit } from '../../lib/narrowLayout';
 import { color, font, radius, space } from '../../theme';
 import type { CategoryGroup, SizeOption } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
@@ -63,6 +64,7 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
   ref,
 ) {
   const insets = useSafeAreaInsets();
+  const fit = windowFit(useWindowDimensions().width); // M-04: узкое окно
   const sheet = useRef<BottomSheetModal>(null);
   const [kidsDraft, setKidsDraft] = useState<boolean>(kids);
   const [group, setGroup] = useState<string | null>(groupKey);
@@ -172,11 +174,21 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
       backgroundStyle={styles.bg}
     >
       <BottomSheetScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.lg }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + space.lg, paddingHorizontal: fit.gutter },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.head}>
-          <Text style={styles.title}>Фильтры</Text>
+          {/* M-04: в узком окне «Фильтры» в Unbounded 24 вместе со «Сбросить» не помещались в
+              строку и рвались переносом. Кегль падает только ниже 300 dp. */}
+          <Text
+            style={[styles.title, fit.narrow && { fontSize: fit.sheetTitleFontSize }]}
+            numberOfLines={1}
+          >
+            Фильтры
+          </Text>
           {group != null || cond != null || worn || sizeSel.length > 0 ? (
             <Pressable
               onPress={() => { pickGroup(null); setCond(null); setWorn(false); }}
@@ -321,7 +333,7 @@ const styles = StyleSheet.create({
   indicator: { backgroundColor: color.line, width: 40 },
   content: { paddingHorizontal: space.gutter, paddingTop: space.sm, gap: 12 },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  title: { fontFamily: font.display, fontSize: 24, letterSpacing: -0.6, color: color.ink },
+  title: { fontFamily: font.display, fontSize: 24, letterSpacing: -0.6, color: color.ink, flexShrink: 1 },
   reset: { fontFamily: font.semibold, fontSize: 15, color: color.accentDeep },
   section: { fontFamily: font.semibold, fontSize: 14, color: color.ink, marginTop: 4 },
   kidsScaleSection: { gap: 2 },

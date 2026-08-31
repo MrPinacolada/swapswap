@@ -1,5 +1,5 @@
 import { memo, useCallback, useState } from 'react';
-import { Dimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { Ionicons } from '@expo/vector-icons';
 
@@ -32,8 +32,13 @@ const FIGURE_RATIO = 677 / 1200;
 
 /** Чуть больше половины экрана: вторая карточка обрезается краем и этим сама зовёт листать
  *  дальше, а две фигуры рядом остаются сравнимыми. Считается от ширины устройства, а не числом:
- *  на 320pt фиксированные 200 съели бы весь экран и убили бы сравнение. */
-const FIGURE_W = Math.round(Dimensions.get('window').width * 0.52);
+ *  на 320pt фиксированные 200 съели бы весь экран и убили бы сравнение.
+ *
+ *  M-04: доля от ширины была правильной идеей с неправильным замером — `Dimensions.get('window')`
+ *  на импорте модуля снимает ширину ОДИН РАЗ, в портрете при старте, и потом не меняется. В
+ *  леттербокс-окне (~194 dp) фигура оставалась 218 dp шириной и вылезала за экран. Доля та же,
+ *  ширина живая. */
+const FIGURE_W_RATIO = 0.52;
 
 export interface ModelPickerProps {
   presets: ModelPreset[];
@@ -62,6 +67,7 @@ export const ModelPicker = memo(function ModelPicker({
   // состояние, а не ref: от него зависит, рисовать ли значок.
   const [touched, setTouched] = useState(false);
   const onTouch = useCallback(() => setTouched(true), []);
+  const figureW = Math.round(useWindowDimensions().width * FIGURE_W_RATIO);
 
   // Своё фото выбрано, когда оно есть, а готовая фигура не выбрана: это два взаимоисключающих
   // состояния одного поля `tryon_model_key` на бэке.
@@ -93,6 +99,7 @@ export const ModelPicker = memo(function ModelPicker({
           }}
           style={[
             styles.figure,
+            { width: figureW },
             ownPhotoUri ? null : styles.ownEmpty,
             ownOn ? styles.figureOn : null,
           ]}
@@ -149,7 +156,7 @@ export const ModelPicker = memo(function ModelPicker({
               // (`ModelPickerScreen.pick`), а подтверждение даёт хаптика и рамка на вернувшемся
               // экране. То же и про `busy`: гасить весь ряд ради запроса, которого человек уже не
               // увидит, — это просто вспышка на прощание.
-              style={[styles.figure, on ? styles.figureOn : null]}
+              style={[styles.figure, { width: figureW }, on ? styles.figureOn : null]}
               accessibilityRole="button"
               accessibilityState={{ selected: on }}
               accessibilityLabel={`Фигура ${i + 1} из ${presets.length}`}
@@ -178,7 +185,7 @@ const styles = StyleSheet.create({
   // видно (см. `SwipeHint`). Здесь только отступ.
   hintSlot: { marginTop: space.md, alignItems: 'center' },
   figure: {
-    width: FIGURE_W,
+    // width — из живой ширины окна (FIGURE_W_RATIO), задаётся в компоненте.
     aspectRatio: FIGURE_RATIO,
     borderRadius: radius.lg,
     overflow: 'hidden',

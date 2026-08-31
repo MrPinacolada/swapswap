@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { windowFit } from '../../lib/narrowLayout';
 import { color, space, type as textStyle } from '../../theme';
 
 interface Props {
@@ -41,6 +42,16 @@ export function Screen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const hasNav = onBack != null || onClose != null;
+  // M-04: в леттербокс-окне (~194 dp, Android вписывает портретный лок в повёрнутый экран) на
+  // кластер заголовка оставалось 102 dp при 104 нужных — «Лента» уезжала в «Лен…». Лечится не
+  // многоточием, а тем, что в узком окне поля и кегль заголовка перестают быть константами.
+  // Порог ниже любого живого портрета: на 320 dp и шире шапка байт-в-байт прежняя.
+  const { width } = useWindowDimensions();
+  const fit = windowFit(width);
+  const narrowTitle = fit.narrow
+    ? { fontSize: fit.titleFontSize, lineHeight: fit.titleLineHeight }
+    : null;
+  const narrowGutter = fit.narrow ? { paddingHorizontal: fit.gutter } : null;
   // Кластер нужен, когда рядом с заголовком что-то живёт. Без него остаётся ровно та разметка,
   // что была: голый <Text> — чтобы десяток экранов с простым `title` ничего не заметил.
   const hasCluster = titleAccessory != null || onTitlePress != null;
@@ -52,7 +63,13 @@ export function Screen({
           ставит их буквы на разные уровни — «Отдать вещь SWAP Kids» ехало заметно. */}
       <View style={styles.titleWords}>
         {title != null ? (
-          <Text style={[styles.title, styles.titleHug]} numberOfLines={1}>
+          <Text
+            style={[styles.title, styles.titleHug, narrowTitle]}
+            numberOfLines={1}
+            // Потолок системного масштаба — ТОЛЬКО в узком окне: в обычном заголовок помещается
+            // и при крупном системном шрифте, а отнимать его без нужды значит ломать доступность.
+            maxFontSizeMultiplier={fit.titleMaxFontScale}
+          >
             {title}
           </Text>
         ) : null}
@@ -93,7 +110,7 @@ export function Screen({
     <View style={[styles.root, { paddingTop: insets.top }]}>
       {background}
       {hasNav ? (
-        <View style={styles.header}>
+        <View style={[styles.header, narrowGutter]}>
           {onBack != null ? (
             <Pressable
               onPress={onBack}
@@ -127,12 +144,12 @@ export function Screen({
         </View>
       ) : title != null || hasCluster ? (
         headerRight != null || hasCluster ? (
-          <View style={styles.titleRow}>
+          <View style={[styles.titleRow, narrowGutter]}>
             {cluster}
             {headerRight}
           </View>
         ) : (
-          <Text style={styles.title}>{title}</Text>
+          <Text style={[styles.title, narrowGutter, narrowTitle]}>{title}</Text>
         )
       ) : null}
       {children}

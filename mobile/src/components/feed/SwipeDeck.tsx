@@ -17,6 +17,7 @@ import Animated, {
 
 import { DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
+import { deckControlsGap, tryOnHitWidth } from '../../lib/narrowLayout';
 import { leafGestureMove } from '../delight/AutumnLeaves';
 import { track } from '../../lib/telemetry';
 import { canTryOnGroup } from '../../lib/tryon';
@@ -63,7 +64,8 @@ interface Props {
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
 const TRYON_HIT_H = 62; // top strip height of the try-on tap-zone (D-46)
-const TRYON_HIT_W = 148; // wide enough to cover the labelled «Примерить» pill in the top-right
+/** Горизонтальные поля колоды — из `styles.deck`. Нужны, чтобы посчитать ширину карточки. */
+const DECK_PAD_H = 12;
 // Play-P0: слоп вокруг чипа владелицы — сам чип 28pt, добираем тап-таргет до ~44pt по вертикали.
 const OWNER_SLOP_X = 6;
 const OWNER_SLOP_Y = 9;
@@ -103,6 +105,11 @@ const Card = forwardRef<
   ref,
 ) {
     const { width } = useWindowDimensions();
+    // M-04: тап-зона примерки была константой 148 dp. На карточке 336 dp (окно 360) это верхняя
+    // правая треть, на карточке 170 dp (леттербокс) — почти вся верхняя полоса, и пролистывание
+    // фото в ней переставало работать. Потолок в половину карточки на живых телефонах не
+    // срабатывает: 320 dp окна → карточка 296 → те же 148.
+    const tryOnHitW = tryOnHitWidth(width - DECK_PAD_H * 2);
     const offX = width * 1.4; // how far off-screen a committed card flies
     const threshold = width * 0.25;
     // #3: an undone card mounts at the edge it flew to, then springs home — no teleport.
@@ -243,7 +250,7 @@ const Card = forwardRef<
       .maxDuration(250)
       .onEnd((e, success) => {
         if (!success) return;
-        if (canTryOn && e.y < TRYON_HIT_H && e.x > cardW.value - TRYON_HIT_W) {
+        if (canTryOn && e.y < TRYON_HIT_H && e.x > cardW.value - tryOnHitW) {
           runOnJS(openTryOn)();
           return;
         }
@@ -344,6 +351,11 @@ export function SwipeDeck({
   const [tgNudgeUp, setTgNudgeUp] = useState(false);
   const current = items[cursor];
   const next = items[cursor + 1];
+  // M-04: «мимо» (62) и «беру» (68) с зазором 96 занимают 226 dp. В леттербокс-окне (~194 dp)
+  // обе кнопки наполовину уезжали за края экрана — не косметика, а отказ главного действия
+  // ленты. Зазор остаётся прежним на всём, что шире 242 dp, то есть на любом живом телефоне.
+  const { width: winW } = useWindowDimensions();
+  const controlsGap = deckControlsGap(winW);
 
   // §4.1–4.2: сигналы верхней карточки. Часы стартуют, когда карточка становится топовой, и
   // копят время только без пауз: внешних (проп `signalsPaused` — фон/фокус/полноэкранные хосты)
@@ -509,7 +521,7 @@ export function SwipeDeck({
           Лайкнуть вещь под ноджем нельзя: человек её не видит, и «беру» вслепую — это заявка,
           которой он не делал. Поэтому оба контрола здесь значат ровно то же, что свайп самой
           карточки в любую сторону: убрать её. */}
-      <View style={styles.controls}>
+      <View style={[styles.controls, { gap: controlsGap }]}>
         <Pressable
           onPress={() => (tgNudgeUp ? setTgNudgeUp(false) : activeRef.current?.fling('skip'))}
           style={({ pressed }) => [styles.action, styles.skipBtn, pressed && styles.pressed]}
@@ -537,7 +549,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, paddingTop: 4, paddingBottom: 8 },
   // paddingBottom leaves a strip below the card so the controls can STRADDLE its bottom edge
   // (Tinder: buttons half-on the card, half hanging below) instead of sitting fully over the photo.
-  deck: { flex: 1, paddingHorizontal: 12, paddingBottom: 38 },
+  deck: { flex: 1, paddingHorizontal: DECK_PAD_H, paddingBottom: 38 },
   cardArea: { flex: 1 },
   cardSlot: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   overlay: { position: 'absolute', top: 30 },
@@ -568,6 +580,8 @@ const styles = StyleSheet.create({
     // 96 = прежние 22 + убранная кнопка undo 52 + 22: «мимо» и «беру» стоят там же, где стояли
     // при трёх кнопках, а центр остаётся свободным коридором под диск «Отдать», выглядывающий из
     // бара (owner 2026-08-14: «кнопки сердца с крестиком надо развести, чтобы плюс не мешал»).
+    // Значение перебивается `deckControlsGap(width)` на месте использования — на живом телефоне
+    // оно отдаёт ровно эти 96, ужимается только в окне уже 242 dp (M-04).
     gap: 96,
     zIndex: 5,
   },

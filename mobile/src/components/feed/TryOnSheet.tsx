@@ -28,6 +28,7 @@ import {
   startPurchase,
   type BillingConfig,
 } from '../../lib/payments';
+import { windowFit } from '../../lib/narrowLayout';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { track } from '../../lib/telemetry';
 import { useCredits } from '../../store/credits';
@@ -277,7 +278,10 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
   // expo-image кросс-фейдит с него на результат — человек видит чужую картинку, потом моргание
   // (owner 2026-08-01). Поэтому ждём onLoad, а не приход URL.
   const showingResult = resultUri != null && !awaitingPaint;
-  const { height: winH } = useWindowDimensions();
+  const { height: winH, width: winW } = useWindowDimensions();
+  // M-04: касса внутри шторки — ряд из 3–4 пакетов с `flex: 1`. В узком окне на пакет
+  // приходилось ~38 dp, и «249 ₽» переносился по знакам. Ниже порога ряд становится колонкой.
+  const fit = windowFit(winW);
 
   return (
     <BottomSheetModal
@@ -301,11 +305,17 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
     >
       <BottomSheetScrollView
         style={styles.scroll}
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.lg }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + space.lg, paddingHorizontal: fit.gutter },
+        ]}
       >
         {item == null ? null : (
           <>
-            <Text style={styles.title} numberOfLines={1}>
+            <Text
+            style={[styles.title, fit.narrow && { fontSize: fit.sheetTitleFontSize }]}
+            numberOfLines={1}
+          >
               {showingResult ? 'Вот как это на тебе' : 'Примерить эту вещь'}
             </Text>
             {/* Потолок высоты фото — РАЗНЫЙ по режимам. Без потолка герой съедал почти всю
@@ -393,7 +403,7 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
                 <Text style={styles.zeroTitle}>Примерки закончились</Text>
                 {paymentsAvailable && billing?.enabled ? (
                   <>
-                    <View style={styles.packs}>
+                    <View style={[styles.packs, fit.narrow && styles.packsColumn]}>
                       {billing.products.filter((p) => p.wallet === 'tryon').map((p) => (
                         <Pressable
                           key={p.key}
@@ -500,6 +510,8 @@ const styles = StyleSheet.create({
   zero: { gap: 10 },
   zeroTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   packs: { flexDirection: 'row', gap: 8 },
+  // M-04: в колонку — цена и количество остаются целыми словами, а не переносятся по знакам.
+  packsColumn: { flexDirection: 'column' },
   pack: {
     flex: 1,
     alignItems: 'center',

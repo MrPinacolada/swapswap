@@ -13,6 +13,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { CARD_CHIP_MAX_FONT_SCALE } from '../../lib/narrowLayout';
 import { color, font, radius } from '../../theme';
 
 // Warm peach premium accent (theme `onDeepAccent`) — reads on the dark-glass pill over any photo.
@@ -50,11 +51,24 @@ function Sparkle({ pos, size, delay }: { pos: ViewStyle; size: number; delay: nu
  * hairline + a shimmer of stars around the shirt icon, so it reads as a treat, not a plain control.
  * Visual only (pointerEvents none): the tap is caught by the deck gesture (SwipeDeck try-on hit-zone),
  * so the shimmer never fights the swipe / photo-nav. reduce-motion freezes the twinkle.
+ *
+ * M-04: пилюля БОЛЬШЕ НЕ позиционирует себя сама. Раньше здесь стоял `position: absolute` с
+ * top/right, а слева, в такой же абсолютной пилюле, сидели баллы — две абсолютные соседки не
+ * знают друг о друге и в узком окне наезжали одна на другую. Теперь обе живут в одном ряду
+ * (`justifyContent: 'space-between'`), и наложение стало невозможным как класс, а не
+ * маловероятным по арифметике. Координаты при этом те же: ряд стоит на top 22 между полями 14.
+ *
+ * @param compact — без слова, только рубашка с искрами. Аффорданс держится иконкой: в окне
+ * шириной ~194 dp слово «Примерить» физически не соседствует с пилюлей баллов.
  */
-export function TryOnBadge() {
+export function TryOnBadge({ compact = false }: { compact?: boolean }) {
   return (
-    <View style={styles.pill} pointerEvents="none">
-      <Text style={styles.text}>Примерить</Text>
+    <View style={[styles.pill, compact && styles.pillCompact]} pointerEvents="none">
+      {compact ? null : (
+        <Text style={styles.text} numberOfLines={1} maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}>
+          Примерить
+        </Text>
+      )}
       <Ionicons name="shirt-outline" size={16} color={color.white} />
       {/* Sparkles cluster on the shirt icon so the «magic» emanates from it. */}
       <Sparkle pos={{ top: -4, right: 6 }} size={11} delay={0} />
@@ -66,9 +80,6 @@ export function TryOnBadge() {
 
 const styles = StyleSheet.create({
   pill: {
-    position: 'absolute',
-    top: 22,
-    right: 14,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -80,8 +91,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(31,25,30,0.5)',
     borderWidth: 1,
     borderColor: 'rgba(245,198,166,0.55)', // warm peach hairline — a subtle «premium» frame
-    zIndex: 3,
+    // Ряд ужимает соседа, а не эту пилюлю: она и так на грани минимального тап-таргета.
+    flexShrink: 0,
   },
+  // Без слова пилюля становится круглой: боковые поля выравниваются под одну иконку.
+  pillCompact: { paddingLeft: 9, paddingRight: 9 },
   text: { color: color.white, fontFamily: font.semibold, fontSize: 14 },
   sparkle: { position: 'absolute' },
 });

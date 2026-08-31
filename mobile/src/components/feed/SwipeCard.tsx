@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -11,6 +11,7 @@ import Animated, {
 
 import { pointsLabel } from '../../lib/format';
 import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
+import { CARD_CHIP_MAX_FONT_SCALE, windowFit } from '../../lib/narrowLayout';
 import { photoRecyclingKey } from '../../lib/photoPager';
 import { canTryOnGroup } from '../../lib/tryon';
 import { PinchZoom } from '../ui/PinchZoom';
@@ -45,6 +46,11 @@ export function SwipeCard({
   onOwnerFrame,
   onZoom,
 }: Props) {
+  // M-04: чипы верхней полосы (баллы слева, «Примерить» справа) больше не два независимых
+  // абсолюта, а один ряд — см. `chipRow` ниже. Ширина окна нужна только чтобы решить, помещается
+  // ли слово в правой пилюле; на живых портретах решение всегда «да».
+  const { width } = useWindowDimensions();
+  const fit = windowFit(width);
   const count = item.photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
   const photo = item.photos[idx];
@@ -118,12 +124,27 @@ export function SwipeCard({
           <Ionicons name="chevron-forward" size={30} color="rgba(255,255,255,0.82)" />
         </Animated.View>
       ) : null}
-      <View style={styles.pointsPill} pointerEvents="none">
-        <Text style={styles.pointsText}>{pointsLabel(item.price_points)}</Text>
+      {/* Верхняя полоса карточки: баллы слева, «Примерить» справа. ОДИН ряд, а не две абсолютные
+          пилюли (M-04): раньше каждая знала только свой край и в узком окне они наезжали друг на
+          друга. `space-between` делает наложение невозможным, а не просто редким; координаты те
+          же — top 22, поля 14, — поэтому на обычном телефоне карточка не изменилась. */}
+      <View
+        style={[styles.chipRow, { left: fit.cardChipInset, right: fit.cardChipInset }]}
+        pointerEvents="none"
+      >
+        <View style={styles.pointsPill}>
+          <Text
+            style={styles.pointsText}
+            numberOfLines={1}
+            maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
+          >
+            {pointsLabel(item.price_points)}
+          </Text>
+        </View>
+        {/* D-46: try-on affordance on fit-relevant groups. Visual only — the tap is caught by the
+            deck's tap gesture (top-right hit-zone), so it never fights the swipe / photo-nav. */}
+        {canTryOnGroup(item.group_key) ? <TryOnBadge compact={fit.tryOnCompact} /> : null}
       </View>
-      {/* D-46: try-on affordance on fit-relevant groups. Visual only — the tap is caught by the
-          deck's tap gesture (top-right hit-zone), so it never fights the swipe / photo-nav. */}
-      {canTryOnGroup(item.group_key) ? <TryOnBadge /> : null}
       <View
         style={styles.info}
         onLayout={(e) => {
@@ -226,17 +247,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 18,
   },
-  pointsPill: {
+  // Ряд верхних чипов. `left`/`right` приходят из windowFit — в норме те же 14, что стояли
+  // раньше у каждой пилюли по отдельности.
+  chipRow: {
     position: 'absolute',
     top: 22,
-    left: 14,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+    zIndex: 3,
+  },
+  pointsPill: {
     // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA/AAA); white on
     // the medium accent was only ~3.2:1 (fails AA for this size).
     backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 7,
     paddingHorizontal: 14,
-    zIndex: 3,
+    // Если места всё же не хватит, ужимается ЭТА пилюля: число баллов с многоточием остаётся
+    // читаемым фактом, а обрезанная иконка примерки перестаёт быть аффордансом.
+    flexShrink: 1,
   },
   pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
   // Владелица: первый чип в общем ряду, та же высота 28px, но НЕ тот же материал — сплошной белый

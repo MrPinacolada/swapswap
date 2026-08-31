@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { searchCategories, searchEmptyHint, searchPlaceholder } from '../../lib/categorySearch';
 import { color, font, radius, space } from '../../theme';
 import type { Category, CategoryCatalog } from '../../types/category';
 
@@ -29,8 +30,6 @@ interface Props {
   onSelect: (category: Category) => void;
   onClose: () => void;
 }
-
-const norm = (s: string) => s.trim().toLowerCase();
 
 /**
  * D-44 category picker — TWO-STEP, editorial/lookbook treatment (owner-chosen). A full-screen
@@ -75,14 +74,14 @@ export function CategoryPicker({
     return map; // categories arrive pre-sorted by sort_order
   }, [catalog]);
 
-  const q = norm(query);
-  const searchResults = useMemo(() => {
-    if (!q || !catalog) return [];
-    const groupName = new Map(catalog.groups.map((g) => [g.key, g.name]));
-    return catalog.categories.filter(
-      (c) => norm(c.name).includes(q) || norm(groupName.get(c.group_key) ?? '').includes(q),
-    );
-  }, [q, catalog]);
+  // M-01: матчинг вынесен в `lib/categorySearch` — подстрочное вхождение не переживало
+  // единственное число («платья».includes('платье') = false), а каталог назван во множественном
+  // целиком. Там же живут слова-примеры подсказок, чтобы поиск и копирайт не разъезжались.
+  const q = query.trim();
+  const searchResults = useMemo(
+    () => (catalog ? searchCategories(catalog.categories, catalog.groups, q) : []),
+    [q, catalog],
+  );
 
   // Куда открыться: явная подсказка D-44 → группа уже выбранной категории (чтобы галочка была
   // видна) → домашняя группа слоя. Считается на рендере, поэтому первый же кадр правильный.
@@ -157,7 +156,7 @@ export function CategoryPicker({
             style={styles.search}
             value={query}
             onChangeText={setQuery}
-            placeholder={kidsCopy ? 'Найди: комбинезон, конструктор…' : 'Найди: джинсы, платье…'}
+            placeholder={searchPlaceholder(kidsCopy)}
             placeholderTextColor={color.muted}
             autoCorrect={false}
             returnKeyType="search"
@@ -178,11 +177,7 @@ export function CategoryPicker({
           searchResults.length === 0 ? (
             <View style={styles.center}>
               <Text style={styles.emptyTitle}>Ничего не нашлось</Text>
-              <Text style={styles.emptyBody}>
-                {kidsCopy
-                  ? 'Попробуй другое слово — например «кофта» или «кубики».'
-                  : 'Попробуй другое слово — например «куртка» или «сумка».'}
-              </Text>
+              <Text style={styles.emptyBody}>{searchEmptyHint(kidsCopy)}</Text>
             </View>
           ) : (
             <ScrollView

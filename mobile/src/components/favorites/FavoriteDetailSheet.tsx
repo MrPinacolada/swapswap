@@ -38,6 +38,7 @@ import { WardrobeSaveRow } from '../wardrobe/WardrobeSaveRow';
 import { wardrobeRowState } from '../wardrobe/wardrobeRow';
 import { ItemDefects } from '../items/ItemDefects';
 import { SegmentBar } from '../feed/SegmentBar';
+import { CARD_CHIP_MAX_FONT_SCALE, windowFit } from '../../lib/narrowLayout';
 import { TryOnBadge } from '../feed/TryOnBadge';
 import { Button } from '../ui/Button';
 import { Img, prefetchImages } from '../ui/Img';
@@ -82,6 +83,7 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
     const insets = useSafeAreaInsets();
     const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const { width } = useWindowDimensions();
+    const fit = windowFit(width); // M-04: метрики чипов на фото в узком окне
     const sheet = useRef<BottomSheetModal>(null);
     const showToast = useToast((s) => s.show);
 
@@ -298,25 +300,38 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                     приём, что на карточке деки (owner 2026-08-29). Рядом с заголовком пилюля
                     конкурировала с названием вещи за первый взгляд; на фото она читается как
                     факт о вещи, а не как акцент заголовка. `pointerEvents="none"` обязателен —
-                    под ней живёт левая зона тапа «предыдущее фото». */}
-                <View style={styles.pricePill} pointerEvents="none">
-                  <Text style={styles.priceText}>{pointsLabel(item.price_points)}</Text>
+                    под ней живёт левая зона тапа «предыдущее фото».
+                    M-04: обе пилюли — ОДИН ряд, как на карточке деки. Двумя абсолютами они не
+                    знали друг о друге и в узком окне наезжали; координаты при этом прежние. */}
+                <View
+                  style={[styles.chipRow, { left: fit.cardChipInset, right: fit.cardChipInset }]}
+                  pointerEvents="none"
+                >
+                  <View style={styles.pricePill}>
+                    <Text
+                      style={styles.priceText}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
+                    >
+                      {pointsLabel(item.price_points)}
+                    </Text>
+                  </View>
+                  {/* Try-on — бейдж в правом-верхнем углу фото, как на свайп-карточке (owner
+                      2026-07-25). Визуал TryOnBadge (pointerEvents none) + прозрачный хит-слой
+                      ниже ловит тап (поверх zones). Гейт: доступная вещь + fit-группа (D-57). */}
+                  {available && canTryOnGroup(item.group_key) && stage !== 'busy' ? (
+                    <TryOnBadge compact={fit.tryOnCompact} />
+                  ) : null}
                 </View>
                 <SegmentBar count={slides.length} index={shownIdx} />
 
-                {/* Try-on — бейдж в правом-верхнем углу фото, как на свайп-карточке (owner
-                    2026-07-25). Визуал TryOnBadge (pointerEvents none) + прозрачный хит-слой над ним
-                    ловит тап (поверх zones). Гейт: доступная вещь + fit-группа (D-57). */}
                 {available && canTryOnGroup(item.group_key) && stage !== 'busy' ? (
-                  <>
-                    <TryOnBadge />
-                    <Pressable
-                      style={styles.tryonBadgeHit}
-                      onPress={onTryOnPress}
-                      accessibilityRole="button"
-                      accessibilityLabel="Примерить на себе"
-                    />
-                  </>
+                  <Pressable
+                    style={[styles.tryonBadgeHit, { minWidth: fit.tryOnCompact ? 56 : 150 }]}
+                    onPress={onTryOnPress}
+                    accessibilityRole="button"
+                    accessibilityLabel="Примерить на себе"
+                  />
                 ) : null}
                 {stage === 'busy' ? (
                   <View style={styles.tryonBusyOverlay} pointerEvents="none">
@@ -512,17 +527,22 @@ const styles = StyleSheet.create({
   },
   tryonChipText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 12 },
   title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.5, color: color.ink },
-  pricePill: {
-    // Зеркало `SwipeCard.pointsPill`: та же точка (22/14) и та же высота, что у чипа примерки
-    // справа (`TryOnBadge`, top 22 / right 14) — чипы стоят вровень.
+  // Зеркало `SwipeCard.chipRow`: та же точка (top 22, поля 14) — чипы стоят вровень.
+  chipRow: {
     position: 'absolute',
     top: 22,
-    left: 14,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+    zIndex: 3,
+  },
+  pricePill: {
     backgroundColor: color.primaryDeep,
+    flexShrink: 1,
     borderRadius: radius.pill,
     paddingVertical: 7,
     paddingHorizontal: 14,
-    zIndex: 3,
   },
   priceText: { color: color.onAccent, fontFamily: font.bold, fontSize: 14 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -538,7 +558,7 @@ const styles = StyleSheet.create({
   ownerSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1 },
   // Try-on — бейдж на фото (owner 2026-07-25). Прозрачный хит-слой над визуальным TryOnBadge (тот
   // pointerEvents none) ловит тап; поверх zones/SegmentBar. Покрывает бейдж (top:22 right:14).
-  tryonBadgeHit: { position: 'absolute', top: 14, right: 8, minWidth: 150, height: 46, zIndex: 4 },
+  tryonBadgeHit: { position: 'absolute', top: 14, right: 8, height: 46, zIndex: 4 },
   tryonBusyOverlay: {
     position: 'absolute',
     top: 0,

@@ -1,7 +1,14 @@
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useState } from 'react';
-import { Dimensions, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getLooks } from '../../api/wardrobe';
@@ -10,6 +17,7 @@ import { LookStage } from '../../components/wardrobe/LookStage';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { haptics } from '../../lib/haptics';
+import { gridTileWidth } from '../../lib/narrowLayout';
 import type { RootStackParamList } from '../../navigation/types';
 import { color, font, radius, shadow, space } from '../../theme';
 import type { Look } from '../../types/wardrobe';
@@ -40,17 +48,23 @@ function pluralItems(n: number): string {
  */
 
 /** Ширина плитки: экран минус поля минус зазор колонки, пополам. Считается здесь, а не внутри
- *  сцены: сцена не знает, в какую колонку её положили, а высота плитки обязана быть общей. */
+ *  сцены: сцена не знает, в какую колонку её положили, а высота плитки обязана быть общей.
+ *
+ *  M-04: раньше `TILE_W` считался ОДИН РАЗ на импорте модуля, через `Dimensions.get('window')`.
+ *  Снимок берётся при старте приложения и живёт вечно — в леттербокс-окне (Android вписывает
+ *  портретный лок в повёрнутый экран, ~194 dp) лукбук продолжал раскладывать плитки по 187 dp,
+ *  и вторая колонка уезжала за край. Теперь размер считается из живой ширины окна; формула та
+ *  же, поэтому на телефоне в портрете плитки прежние до пикселя. */
 const COLUMN_GAP = 14;
-const TILE_W = Math.round(
-  (Dimensions.get('window').width - 2 * space.gutter - COLUMN_GAP) / 2,
-);
-/** Высота плитки — из пропорции сцены, а не из содержимого: одинакова у всех образов, поэтому
- *  ряд сходится по низу и скелетон загрузки может её знать заранее. */
-const TILE_H = Math.round((TILE_W * 284) / 226);
+/** Пропорция сцены. Высота плитки — из неё, а не из содержимого: одинакова у всех образов,
+ *  поэтому ряд сходится по низу и скелетон загрузки может её знать заранее. */
+const TILE_RATIO = 284 / 226;
 export function LooksScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
+  const { width: winW } = useWindowDimensions();
+  const tileW = gridTileWidth(winW, space.gutter, COLUMN_GAP, 2);
+  const tileH = Math.round(tileW * TILE_RATIO);
   const [looks, setLooks] = useState<Look[] | null>(null);
   const [loadError, setLoadError] = useState(false);
 
@@ -88,8 +102,8 @@ export function LooksScreen() {
             {/* Скелетон ростом с плитку. Пока сортов карточки было два, «правильной» высоты у него
                 не существовало вовсе, и он честно не совпадал ни с одним. */}
             <View style={styles.loadRow}>
-              <Skeleton height={TILE_H} rounded={radius.lg} style={styles.loadCell} />
-              <Skeleton height={TILE_H} rounded={radius.lg} style={styles.loadCell} />
+              <Skeleton height={tileH} rounded={radius.lg} style={styles.loadCell} />
+              <Skeleton height={tileH} rounded={radius.lg} style={styles.loadCell} />
             </View>
           </View>
         ) : empty ? (
@@ -113,7 +127,7 @@ export function LooksScreen() {
               <Pressable
                 style={({ pressed }) => [
                   styles.card,
-                  { transform: [{ rotate: `${index % 2 ? 1 : -1}deg` }] },
+                  { width: tileW, transform: [{ rotate: `${index % 2 ? 1 : -1}deg` }] },
                   pressed ? styles.cardPressed : null,
                 ]}
                 onPress={() => nav.navigate('LookComposer', { lookId: item.id })}
@@ -131,11 +145,11 @@ export function LooksScreen() {
                     лишнего тапа (D-119). Единственный оставшийся след — метка для скринридера ниже:
                     она невидима, места не занимает и остаётся единственным способом узнать из
                     списка, что примерка уже куплена. */}
-                <View style={styles.cardStage}>
+                <View style={[styles.cardStage, { width: tileW, height: tileH }]}>
                   <LookStage
                     items={item.items}
                     compact
-                    width={TILE_W}
+                    width={tileW}
                     mannequin={item.mannequin}
                   />
                 </View>
@@ -175,13 +189,12 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   listContent: { padding: space.gutter, gap: 16 },
   column: { gap: COLUMN_GAP },
-  card: { width: TILE_W, gap: 6 },
+  card: { gap: 6 }, // ширина — из живой ширины окна (см. gridTileWidth)
   cardPressed: { opacity: 0.85 },
   // Плита ровно в размер сцены: сцена сама занимает всю плитку, и обёртке нечего добавлять,
   // кроме фона, рамки и угла. Размер задан числом, а не содержимым, — в этом вся правка.
   cardStage: {
-    width: TILE_W,
-    height: TILE_H,
+    // width/height приходят из компонента: они зависят от живой ширины окна.
     position: 'relative',
     overflow: 'hidden',
     backgroundColor: color.surface,
