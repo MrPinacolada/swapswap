@@ -454,3 +454,60 @@ async def test_worker_cancel_still_notifies_both_sides(
     monkeypatch.setattr(deal_timeout, "SessionFactory", sm)
     await deal_timeout.run_deal_timeouts({})
     assert sorted(tok for tok, _p in rec.calls) == ["wg", "wr"]
+
+
+def test_flattened_p8_is_rebuilt_not_rejected() -> None:
+    """`.p8`, вставленный «одной строкой», обязан чиниться, а не отвергаться (owner 2026-08-31).
+
+    Переносы в PEM косметические (RFC 7468): вставка в поле Coolify их теряет, но сам ключ при
+    этом цел. Отказ здесь заставлял человека гадать, что не так с ключом, который он скопировал
+    правильно и целиком, — а `jwt.encode(..., ES256)` без переносов падает на КАЖДОЙ отправке,
+    молча, потому что доставка best-effort.
+    """
+    from app.core.config import _rewrap_pem
+
+    body = "MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg" + "A" * 80
+    flat = f"-----BEGIN PRIVATE KEY-----{body}-----END PRIVATE KEY-----"
+    out = _rewrap_pem(flat)
+
+    lines = out.strip().split("\n")
+    assert lines[0] == "-----BEGIN PRIVATE KEY-----"
+    assert lines[-1] == "-----END PRIVATE KEY-----"
+    assert "".join(lines[1:-1]) == body  # тело не потеряно и не переставлено
+    assert all(len(line) <= 64 for line in lines[1:-1])  # как выдаёт Apple
+
+
+def test_valid_pem_is_left_untouched() -> None:
+    """Уже правильный ключ трогать нельзя: «нормализация» валидного PEM — способ его испортить."""
+    from app.core.config import _rewrap_pem
+
+    good = "-----BEGIN PRIVATE KEY-----\nAAAA\nBBBB\n-----END PRIVATE KEY-----\n"
+    assert _rewrap_pem(good) == good
+
+
+def test_non_pem_garbage_is_passed_through_to_the_guard() -> None:
+    """Мусор не чиним и не глотаем: у прод-гарда текст ошибки понятнее, чем у крипто-библиотеки."""
+    from app.core.config import _rewrap_pem
+
+    assert _rewrap_pem("совсем не ключ") == "совсем не ключ"
+
+
+def test_double_escaped_p8_loses_the_stray_backslashes() -> None:
+    """Coolify удваивает экранирование, и разворот `\\n` оставляет слэш приклеенным к строке.
+
+    Живой случай (owner 2026-08-31): гард кред говорил «в порядке» (маркеры BEGIN/END на месте),
+    а `jwt.encode(..., ES256)` падал на «InvalidData(Invalid symbol 92)» — символ 92 это `\\`.
+    В алфавите base64 обратного слэша нет, поэтому выбросить его однозначно безопасно.
+    """
+    from app.core.config import _rewrap_pem
+
+    body = "MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg" + "A" * 40
+    sep = "\\\n"  # то, что реально приезжает из Coolify: слэш-остаток плюс настоящий перенос
+    dirty = (
+        f"-----BEGIN PRIVATE KEY-----{sep}{body[:32]}{sep}{body[32:]}{sep}"
+        "-----END PRIVATE KEY-----"
+    )
+    out = _rewrap_pem(dirty)
+
+    assert "\\" not in out
+    assert "".join(out.strip().split("\n")[1:-1]) == body

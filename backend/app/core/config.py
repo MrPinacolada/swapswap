@@ -7,6 +7,7 @@ or with SMS dev-mode left on.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 
 from pydantic import Field, model_validator
@@ -15,6 +16,37 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
 _DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev default, prod-guarded (B-55)
 
+
+
+_NOT_B64 = re.compile(r"[^A-Za-z0-9+/=]")
+_CLEAN_BODY = re.compile(r"[A-Za-z0-9+/=\s]+")
+_PEM_FLAT = re.compile(
+    r"-----BEGIN ([A-Z ]+)-----(.+?)-----END \1-----", re.DOTALL
+)
+
+
+def _rewrap_pem(raw: str) -> str:
+    """PEM, у которого потеряли переносы, собрать обратно. Валидный PEM вернуть как есть.
+
+    Тело base64 переносами не кодируется — они чисто косметические (RFC 7468), поэтому склейка
+    в одну строку теряет форматирование, но не ключ. Криптобиблиотеки при этом строгие: без
+    переносов `jwt.encode(..., ES256)` падает на КАЖДОЙ отправке.
+    """
+    m = _PEM_FLAT.search(raw.strip())
+    if not m:
+        return raw  # не PEM — пусть с ним разбирается гард, у него текст понятнее
+    label, raw_body = m.group(1), m.group(2)
+    if "\n" in raw_body.strip() and _CLEAN_BODY.fullmatch(raw_body):
+        # Переносы на месте и мусора нет — не трогаем: «нормализация» целого ключа его же портит.
+        return raw
+    # Всё, что не входит в алфавит base64, — следы транспорта, а не ключ: переносы, пробелы и
+    # ОБРАТНЫЕ СЛЭШИ от удвоенного экранирования (owner 2026-08-31: Coolify превратил `\n` в
+    # `\\n`, наш разворот съел последние два символа и оставил слэш приклеенным к строке —
+    # `jwt.encode` падал на «Invalid symbol 92»). В base64 таких символов нет, значит выбросить
+    # их однозначно безопасно.
+    body = _NOT_B64.sub("", raw_body)
+    lines = [body[i : i + 64] for i in range(0, len(body), 64)]
+    return "\n".join([f"-----BEGIN {label}-----", *lines, f"-----END {label}-----"]) + "\n"
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -947,10 +979,20 @@ class Settings(BaseSettings):
         строкой с последовательностями «backslash n». `jwt.encode(..., ES256)` такую строку не
         принимает и падает на КАЖДОЙ отправке — молча, потому что доставка best-effort.
 
+        Второй случай — перенос ПОТЕРЯН, а не экранирован: человек вставляет ключ «одной строкой»,
+        и разделители исчезают совсем (owner 2026-08-31). Это тоже однозначно восстановимо: PEM —
+        это заголовок, base64-тело и подвал, а перенос в base64 не несёт информации. Собираем
+        обратно с переносом каждые 64 символа — ровно так, как его выдаёт Apple.
+
+        Почему чиним, а не отвергаем: содержимое ключа при такой вставке НЕ портится, ломается
+        только форматирование. Отказ здесь заставлял бы человека угадывать, что именно не так
+        с ключом, который он скопировал целиком и правильно.
+
         Разворачиваем один раз здесь, а не в провайдере: провайдер должен получать готовый PEM,
         и прод-гард ниже проверяет уже нормализованное значение."""
         if "\\n" in self.push_apns_key_p8:
             self.push_apns_key_p8 = self.push_apns_key_p8.replace("\\n", "\n")
+        self.push_apns_key_p8 = _rewrap_pem(self.push_apns_key_p8)
         return self
 
     @model_validator(mode="after")
