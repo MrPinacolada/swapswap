@@ -316,3 +316,84 @@ async def grant_telegram_consent(
         )
         user.telegram_consent = True
         analytics.emit(session, "telegram_consent_granted", props={"platform": platform})
+
+
+async def grant_push_transborder_consent(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    platform: str | None = None,
+    doc_hash_pp: str | None = None,
+) -> None:
+    """Point-of-use согласие на ДОСТАВКУ ПУШЕЙ через зарубежные сервисы (D-129): FCM — Google
+    LLC (США), APNs — Apple Inc. (США). Берётся в момент праймера, ДО системного диалога.
+
+    Почему отдельное, а не фото-галка: предмет `trans_border_consent` зафиксирован дословно как
+    *фотографии* (privacy.md / pd-consent.md). Разрешив отдать фото вещи vision-провайдеру,
+    человек не разрешал отдавать Google идентификатор своего устройства — отправка под тем
+    флагом была бы обработкой без согласия. Зеркало grant_telegram_consent: флип быстрого гейта
+    + append-only строка аудита с текущими остальными флагами."""
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id)
+        if user is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=user.consent_version or get_settings().consent_version,
+                phone_pd=True,
+                geo_pd=user.geo_consent,
+                trans_border=user.trans_border_consent,
+                age18=True,
+                tos=True,
+                tryon=user.tryon_consent,
+                telegram=user.telegram_consent,
+                push_transborder=True,
+                doc_hash_pp=doc_hash_pp,
+                platform=platform,
+            )
+        )
+        user.push_transborder_consent = True
+        analytics.emit(session, "push_transborder_consent_granted", props={"platform": platform})
+
+
+async def revoke_push_transborder_consent(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    user_id: int,
+    platform: str | None = None,
+) -> None:
+    """Отзыв (ст. 9 ч. 2 152-ФЗ + Apple 4.5.4). ПЕРВАЯ revoke-функция в проекте — до неё
+    `grant_*` только выдавали, и право отзыва, обещанное в Политике, коду было нечем исполнить.
+
+    Отзыв — это НОВАЯ строка журнала с `push_transborder=false`, а не правка старой:
+    `user_consents` append-only и служит доказательством того, что и когда человек разрешал.
+    Доставку гасит немедленно — `push_service.notify` читает флаг в момент отправки. Токены при
+    этом НЕ удаляем: человек может вернуть согласие обратно, а мёртвая строка без согласия
+    ничего не доставляет (и её всё равно снимет мобилка через DELETE /push/register).
+
+    Для категории «Сделки», у которой своего тумблера нет, это единственный законный способ
+    выключить пуши — то есть мастер-выключатель, а не «настройка».
+    """
+    async with atomic(sm) as session:
+        user = await session.get(User, user_id)
+        if user is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        session.add(
+            UserConsent(
+                user_id=user_id,
+                consent_version=user.consent_version or get_settings().consent_version,
+                phone_pd=True,
+                geo_pd=user.geo_consent,
+                trans_border=user.trans_border_consent,
+                age18=True,
+                tos=True,
+                tryon=user.tryon_consent,
+                telegram=user.telegram_consent,
+                push_transborder=False,
+                doc_hash_pp=None,
+                platform=platform,
+            )
+        )
+        user.push_transborder_consent = False
+        analytics.emit(session, "push_transborder_consent_revoked", props={"platform": platform})

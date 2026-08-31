@@ -1,7 +1,5 @@
-import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -27,12 +25,11 @@ import { FavoriteCard } from '../../components/favorites/FavoriteCard';
 import { FavoriteDetailSheet } from '../../components/favorites/FavoriteDetailSheet';
 import type { FavoriteDetailHandle } from '../../components/favorites/FavoriteDetailSheet';
 import { MissedRow } from '../../components/favorites/MissedRow';
-import { PushPrePrompt } from '../../components/push/PushPrePrompt';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { Segmented } from '../../components/ui/Segmented';
 import { dealRole, isTerminalDeal } from '../../lib/deal';
-import { requestPushPermission } from '../../lib/registerForPush';
+import { askPushPrimer, canOfferSecondChance } from '../../lib/pushPrimer';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { confirmDialog } from '../../store/dialog';
@@ -48,12 +45,6 @@ import type { FavoriteItem } from '../../types/favorite';
 import type { MissedItem } from '../../types/missed';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
-
-// B-30: soft-ask the push rationale ONCE EVER, the first time the user opens «Активные сделки»
-// (where a push actually helps). Persisted in secure-store so it survives reloads/cold starts
-// (the old module flag reset on every reload → the sheet re-popped, the owner's complaint).
-const PUSH_PRIMER_KEY = 'push_primer_shown';
-
 
 export function FavoritesScreen() {
   const nav = useNavigation<Nav>();
@@ -78,9 +69,6 @@ export function FavoritesScreen() {
     ],
     [pendingCount],
   );
-  const pushPromptRef = useRef<BottomSheetModal>(null);
-  const [pushPrimerShown, setPushPrimerShown] = useState<boolean | null>(null); // null = still loading
-  const pushPrimerPresented = useRef(false); // session guard: present at most once per mount
   const detailRef = useRef<FavoriteDetailHandle>(null);
   const dealItemRef = useRef<DealItemHandle>(null); // #3: item sheet from a deal-row photo tap
 
@@ -143,23 +131,41 @@ export function FavoritesScreen() {
     if (dealsListAt) loadDeals();
   }, [dealsListAt, loadDeals]);
 
-  // B-30: load the once-ever «shown» flag from secure-store (survives reloads/cold starts, unlike
-  // the old module variable that reset on every reload → the sheet re-popped).
-  useEffect(() => {
-    SecureStore.getItemAsync(PUSH_PRIMER_KEY)
-      .then((v) => setPushPrimerShown(v === '1'))
-      .catch(() => setPushPrimerShown(false));
-  }, []);
+  // D-129: праймер уведомлений больше НЕ живёт на этом экране и не стреляет по открытию сегмента.
+  //
+  // Прежняя редакция показывала шторку по входу в «Сделки», ставила флаг `push_primer_shown` ДО
+  // показа и независимо от исхода — то есть вся база помечена «показан» при нулевом эффекте
+  // (`POST_NOTIFICATIONS` был вырезан из манифеста, системный диалог не появлялся вообще). И
+  // стреляла по неверной роли: текст написан под получательницу, а в сегмент чаще заходит
+  // отдающая посмотреть свои заявки.
+  //
+  // Теперь триггер — СОВЕРШЁННОЕ действие с асинхронным ответом (первая заявка, см. `onRequest`),
+  // хост живёт соседом навигатора (`PushPrimerHost`), флаг ставится по исходу, ключ новый.
 
-  // First time the user opens «Активные сделки» (where a push is genuinely useful) → soft-ask the
-  // push rationale ONCE EVER. present() runs synchronously here (no await gap) so it isn't dropped
-  // on this stack (B-18). The ref guards re-present within a mount; secure-store persists it.
+  // D-129, второй шанс. Узкий по построению: только тем, кто отложил (не отказал в ОС), только
+  // при живой сделке и не чаще раза в 30 дней, максимум дважды за жизнь — правила держит
+  // `decidePrimer`, здесь только повод и форма.
+  //
+  // Форма — тост-действие, а не шторка. Шторка поверх экрана второй раз читается как «берут на
+  // измор»; тост человек может просто не трогать, и тогда ничего не произойдёт вообще. Ни один
+  // показ не тратится, пока он не нажал: `askPushPrimer` зовётся из обработчика тапа.
+  const secondChanceOffered = useRef(false);
   useEffect(() => {
-    if (tab !== 'deals' || pushPrimerShown !== false || pushPrimerPresented.current) return;
-    pushPrimerPresented.current = true;
-    void SecureStore.setItemAsync(PUSH_PRIMER_KEY, '1');
-    pushPromptRef.current?.present();
-  }, [tab, pushPrimerShown]);
+    if (tab !== 'deals' || secondChanceOffered.current || deals == null) return;
+    const live = deals.find(
+      (d) => d.status === 'REQUESTED' || d.status === 'AGREED' || d.status === 'GIVER_CONFIRMED',
+    );
+    if (!live) return;
+    secondChanceOffered.current = true; // одна попытка на монтирование, дальше решает стор
+    void canOfferSecondChance(true).then((offer) => {
+      if (!offer) return;
+      const role = dealRole(live, userId) === 'giver' ? 'giver' : 'taker';
+      showToast('Включить уведомления по сделкам?', {
+        variant: 'action',
+        onPress: () => void askPushPrimer('second_chance', role),
+      });
+    });
+  }, [tab, deals, userId, showToast]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -182,6 +188,11 @@ export function FavoritesScreen() {
           loadFavorites();
           loadDeals();
           void usePoints.getState().refresh(); // D-97: заявка заняла баллы → пилюля committed
+          // D-129: момент, ради которого праймер и существует. Заявка отправлена, ответ придёт
+          // не сейчас и почти наверняка при закрытом приложении — ровно тогда обещание «позовём»
+          // и правдиво, и полезно. Роль здесь всегда «беру». Само решение о показе (первый раз,
+          // не показывали ли уже, не отказали ли в ОС) принимает store/push.
+          void askPushPrimer('first_request', 'taker');
         })
         .catch((e: unknown) => {
           if (e instanceof ApiClientError && e.code === 'profile_name_required') {
@@ -281,17 +292,6 @@ export function FavoritesScreen() {
     },
     [loadDeals, showToast],
   );
-
-  const onAllowPush = useCallback(() => {
-    pushPromptRef.current?.dismiss();
-    // B-30: fire the real OS notification-permission dialog now (warm-up). Delivery still waits on
-    // the push backend (D-10, Sprint 8), but the grant is banked so Sprint 8 is friction-free.
-    void requestPushPermission();
-  }, []);
-
-  const onNotNowPush = useCallback(() => {
-    pushPromptRef.current?.dismiss();
-  }, []);
 
   const openDeal = useCallback(
     (deal: Deal) => {
@@ -495,7 +495,6 @@ export function FavoritesScreen() {
         </View>
       </GestureDetector>
 
-      <PushPrePrompt ref={pushPromptRef} onAllow={onAllowPush} onNotNow={onNotNowPush} />
       <FavoriteDetailSheet
         ref={detailRef}
         onRequest={onRequest}

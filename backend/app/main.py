@@ -46,7 +46,7 @@ from app.core.db import engine
 from app.core.errors import register_error_handlers
 from app.core.logging_setup import setup_logging
 from app.core.redis import redis
-from app.services import legal_service
+from app.services import legal_service, push, push_service
 from app.ws.manager import manager
 
 settings = get_settings()
@@ -97,6 +97,35 @@ def _check_consent_version() -> None:
         )
 
 
+def _log_push_state() -> None:
+    """Одна строка в логе о том, в каком состоянии пуши. Пишется на КАЖДОМ старте, потому что
+    Coolify задаёт переменные по ресурсам отдельно, и «у бэкенда есть, у воркера нет» —
+    состояние, которое иначе не видно ниоткуда: `/health/deep` живёт в API-процессе и про
+    воркер не знает, а фанаут молчит по построению.
+
+    Отдельно предупреждаем про `PUSH_COPY_MODE=data`: в этом режиме конверт уходит без текста,
+    а уведомление РИСУЕТ СИСТЕМА, не наш JS. На Android фоновое data-only сообщение до JS не
+    доходит вовсе (`ExpoHandlingDelegate.handleNotification`: в фоне слушатели не зовутся, а
+    без title/text уведомление не показывается), на iOS `content-available` без
+    `UIBackgroundModes` система приложению не отдаёт. То есть доставка идёт, а человек не видит
+    ничего — и по метрикам всё зелёное."""
+    s = get_settings()
+    _push_log = logging.getLogger("swap.push")
+    _push_log.info(
+        "push: provider=%s copy_mode=%s quiet=%s fcm=%s apns=%s",
+        s.push_provider,
+        s.push_copy_mode,
+        f"{s.push_quiet_start_hour}-{s.push_quiet_end_hour}" if s.push_quiet_enabled else "off",
+        push.fcm_credentials_error(s) or "ok",
+        push.apns_credentials_error(s) or "ok",
+    )
+    if s.push_provider == "live" and s.push_copy_mode == "data":
+        _push_log.warning(
+            "push: PUSH_COPY_MODE=data — уведомления НЕ БУДУТ ВИДНЫ ни на Android, ни на iOS "
+            "(конверт без title/body система не рисует). Ставь PUSH_COPY_MODE=alert."
+        )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     # Route WS delivery through the Valkey fanout so worker-originated events (item:moderated, deal
@@ -104,6 +133,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     # of the app. (Tests use httpx.ASGITransport, which skips lifespan → send_to_user stays in
     # process there, so the WS tests need no Valkey.)
     _check_consent_version()
+    _log_push_state()
     manager.set_publisher(redis)
     fanout = asyncio.create_task(manager.run_fanout(redis))
     try:
@@ -112,6 +142,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         fanout.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await fanout
+        await push_service.aclose_providers()
         await engine.dispose()
 
 

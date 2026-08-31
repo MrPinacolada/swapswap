@@ -11,11 +11,17 @@ dependencies = [
     "alembic>=1.14",
     "pydantic>=2.10",
     "pydantic-settings>=2.6",
-    "pyjwt>=2.10",
+    # Экстра [crypto] — под RS256 (FCM service-account assertion, RFC 7523) и ES256 (APNs
+    # provider token). Новых колёс не добавляет: `cryptography` уже зарезолвлен через webauthn.
+    # Объявляем ЯВНО, иначе подпись пушей молча зависит от того, что её притащил кто-то другой:
+    # уберут passkeys — пуши упадут в рантайме (лицензионный гейт §2).
+    "pyjwt[crypto]>=2.10",
     "redis>=5.2",
     "arq>=0.26",
     "python-multipart>=0.0.12",
-    "httpx>=0.28",
+    # [http2] — APNs говорит ТОЛЬКО по HTTP/2. +h2, +hpack, +hyperframe, все MIT, чистый
+    # Python, ~0.3 МБ (лицензионный гейт §3; aioapns отвергнут — не умеет CONNECT-прокси).
+    "httpx[http2]>=0.28",
     "pillow>=11.0",
     "boto3>=1.35",
     "pytrovich>=0.2.0",
@@ -23,6 +29,10 @@ dependencies = [
     "onnxruntime>=1.27.0",
     # Второй фактор входа в CRM (WebAuthn/passkey). BSD-3, лицензионный гейт пройден.
     "webauthn>=2.5",
+    # Тихие часы считаются через zoneinfo, а база часовых поясов в python:3.12-slim не
+    # гарантирована. Без неё код свалился бы в фиксированный офсет — то есть в ровно то
+    # допущение «у нас всё UTC+3», от которого D-129 отказался сознательно.
+    "tzdata>=2024.1",
 ]
 
 [dependency-groups]

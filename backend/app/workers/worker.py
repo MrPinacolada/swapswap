@@ -11,6 +11,7 @@ from arq.connections import RedisSettings
 from app.core.config import get_settings
 from app.core.logging_setup import setup_logging
 from app.core.redis import redis
+from app.services import push, push_service
 from app.services.bg_removal import make_bg_removal_provider
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
@@ -97,6 +98,24 @@ async def _startup(ctx: dict[str, Any]) -> None:
     # Publish worker-originated WS events (item:moderated, deal timeouts) to the Valkey fanout so
     # they reach the socket living in the web process — the worker holds no sockets of its own.
     manager.set_publisher(redis)
+    # Пуш-конфигурация ВОРКЕРА, отдельной строкой. Здесь живут самые ценные пуши релиза 1 (отмена
+    # по таймауту, авто-закрытие T6, обе ступени напоминаний), а переменные окружения Coolify
+    # задаёт по ресурсам ОТДЕЛЬНО: «у бэкенда PUSH_* есть, у воркера нет» — состояние, которое
+    # больше не видно ниоткуда (/health/deep живёт в API-процессе). Пусть будет видно в логе.
+    logging.getLogger("swap.push").info(
+        "worker push: provider=%s copy_mode=%s fcm=%s apns=%s",
+        _settings.push_provider,
+        _settings.push_copy_mode,
+        push.fcm_credentials_error(_settings) or "ok",
+        push.apns_credentials_error(_settings) or "ok",
+    )
+
+
+async def _shutdown(ctx: dict[str, Any]) -> None:
+    """Закрыть долгоживущие HTTP-клиенты пуш-провайдеров (`egress.push_client()` обещает именно
+    это; до D-129-фикса `aclose` не звался нигде)."""
+    _ = ctx
+    await push_service.aclose_providers()
 
 
 class WorkerSettings:
@@ -149,3 +168,4 @@ class WorkerSettings:
     job_timeout = 2 * (1 + MAX_VISION_CALLS_PER_PASS) * _settings.neuro_timeout_sec
     max_tries = 2
     on_startup = _startup
+    on_shutdown = _shutdown

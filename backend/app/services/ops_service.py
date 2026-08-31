@@ -28,10 +28,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.egress import foreign_client, telegram_client
+from app.core.egress import foreign_client, push_client, telegram_client
 from app.core.errors import AppError
 from app.core.redis import WORKER_BEAT_KEY as _WORKER_BEAT_KEY
-from app.services import billing_service, tg_bot_service
+from app.services import billing_service, push, tg_bot_service
 from app.services.moderation import CANARY_MODEL, anthropic_base
 
 _log = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ _AI_PROBE_TIMEOUT = 15.0
 # (вебхук настроен неверно, бот молча глухой), `errors`/`backlog`, `low`/`no_credits` (деньги
 # кончаются), `stuck:N` (платежи висят), `fail` у своей инфраструктуры. Это поломки на нашей
 # стороне: сами они не рассосутся, ждать их бессмысленно.
-_SOFT_CHECKS = frozenset({"tg_bot", "neuro", "tryon"})
+_SOFT_CHECKS = frozenset({"tg_bot", "neuro", "tryon", "push_fcm", "push_apns"})
 _SOFT_STATUS = "unreachable"
 # 15 минут = три интервала бесплатного UptimeRobot. Все 30 инцидентов недели были одиночными
 # (проба падала и следующая же проходила), так что грейс срезал бы их полностью и при этом
@@ -499,6 +499,44 @@ async def _worker_ok(redis: Redis, s: Settings) -> str:
     return "fail"
 
 
+# ── Пуши: достижимость FCM и APNs с прод-хоста (D-129) ───────────────────────────────────────
+# ⚠️ НЕ ИЗМЕРЕНА ни разу. Прямых данных нет ни у кого, а наша собственная улика указывает в
+# другую сторону: `api.telegram.org` с РФ-хоста отвечал через раз (28 таймаутов за неделю) и
+# уехал в KZ-туннель 27.08. Поэтому пробы — «мягкие» (одиночный обрыв до чужого хоста не будит
+# монитор) и ходят ТЕМ ЖЕ клиентом, что боевой трафик: иначе монитор мерил бы не тот маршрут,
+# по которому реально идут уведомления, — ровно та ошибка, которую однажды уже сделали с ботом.
+#
+# Обе пробы намеренно БЕЗ авторизации и без отправки: любой HTTP-ответ означает, что байты
+# прошли насквозь. Что именно ответил хост — неважно, доставку это не проверяет и не может.
+
+
+async def _push_fcm_ok(s: Settings) -> str:
+    if s.push_provider != "live" or not push.fcm_configured(s):
+        return "skip"
+    try:
+        async with push_client(_AI_PROBE_TIMEOUT) as client:
+            await client.get("https://oauth2.googleapis.com/token")
+    except httpx.HTTPError as e:
+        _log.warning("health: fcm probe failed: %s", type(e).__name__)
+        return "unreachable"
+    return "ok"
+
+
+async def _push_apns_ok(s: Settings) -> str:
+    if s.push_provider != "live" or not push.apns_configured(s):
+        return "skip"
+    host = "api.sandbox.push.apple.com" if s.push_apns_use_sandbox else "api.push.apple.com"
+    try:
+        # http2=True сознательно: у APNs это единственный поддерживаемый транспорт, и внутри
+        # CONNECT-туннеля ALPN-негоциация — как раз то, что не проверено на стенде.
+        async with push_client(_AI_PROBE_TIMEOUT, http2=True) as client:
+            await client.get(f"https://{host}/")
+    except httpx.HTTPError as e:
+        _log.warning("health: apns probe failed: %s", type(e).__name__)
+        return "unreachable"
+    return "ok"
+
+
 async def deep_health(
     redis: Redis, sm: async_sessionmaker[AsyncSession], s: Settings
 ) -> tuple[bool, dict[str, str], dict[str, int]]:
@@ -516,7 +554,7 @@ async def deep_health(
     except Exception:  # noqa: BLE001 — кэш best-effort
         _log.debug("health cache read failed", exc_info=True)
 
-    db_r, vk_r, land_r, adm_r, tg_r, pay_r, wrk_r = await asyncio.gather(
+    db_r, vk_r, land_r, adm_r, tg_r, pay_r, wrk_r, fcm_r, apns_r = await asyncio.gather(
         _db_ok(sm),
         _valkey_ok(redis),
         _http_ok(s.health_landing_url),
@@ -524,6 +562,8 @@ async def deep_health(
         _tg_bot_ok(s),
         _payments_ok(redis, sm, s),
         _worker_ok(redis, s),
+        _push_fcm_ok(s),
+        _push_apns_ok(s),
     )
     checks = {
         "db": "ok" if db_r else "fail",
@@ -533,6 +573,8 @@ async def deep_health(
         "tg_bot": tg_r,
         "payments": pay_r,
         "worker": wrk_r,
+        "push_fcm": fcm_r,
+        "push_apns": apns_r,
     }
     try:
         await redis.set(_CACHE_KEY, json.dumps({"checks": checks}), ex=_CACHE_TTL_SEC)

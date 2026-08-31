@@ -50,25 +50,64 @@ def test_make_push_provider_default_noop() -> None:
 # ───────────────────────────── device token register + fanout (D-30) ─────────────────────────────
 
 
-async def test_register_upserts_one_per_platform(
+async def test_register_moves_token_between_users(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
-    uid = await _user(sm, "+79995550001")
-    r1 = await api.post(
-        "/push/register", json={"device_token": "tok1", "platform": "fcm"}, headers=_auth(uid)
-    )
-    assert r1.status_code == 204
-    r2 = await api.post(
-        "/push/register", json={"device_token": "tok2", "platform": "fcm"}, headers=_auth(uid)
-    )
-    assert r2.status_code == 204
+    """D-129: уникален ТОКЕН, а не пара (user, platform).
+
+    Раньше строка первой владелицы оставалась висеть, и на телефон, которым уже пользуется
+    другой человек, продолжали приходить уведомления о ЕЁ сделках. Теперь токен переезжает к
+    последнему вошедшему — ровно то поведение, которое и нужно."""
+    first = await _user(sm, "+79995550001")
+    second = await _user(sm, "+79995550021")
+    body = {"device_token": "same-device", "platform": "fcm", "app_version": "0.1.1"}
+    assert (await api.post("/push/register", json=body, headers=_auth(first))).status_code == 204
+    assert (await api.post("/push/register", json=body, headers=_auth(second))).status_code == 204
     async with sm() as s:
-        rows = (
-            await s.execute(
-                text("SELECT token FROM device_tokens WHERE user_id = :u"), {"u": uid}
-            )
-        ).all()
-        assert len(rows) == 1 and rows[0][0] == "tok2"  # upserted in place
+        rows = (await s.execute(text("SELECT user_id, app_version FROM device_tokens"))).all()
+    assert len(rows) == 1 and rows[0][0] == second and rows[0][1] == "0.1.1"
+
+
+async def test_register_keeps_two_devices_of_one_user(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Мультидевайс — бесплатный довесок к UNIQUE(token), а не его цель."""
+    uid = await _user(sm, "+79995550022")
+    for tok, platform in (("phone-tok", "fcm"), ("pad-tok", "ios")):
+        r = await api.post(
+            "/push/register", json={"device_token": tok, "platform": platform}, headers=_auth(uid)
+        )
+        assert r.status_code == 204
+    async with sm() as s:
+        cnt = await s.scalar(
+            text("SELECT count(*) FROM device_tokens WHERE user_id = :u"), {"u": uid}
+        )
+    assert cnt == 2
+
+
+async def test_unregister_is_idempotent_and_scoped_to_the_owner(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Без `user_id` в WHERE любой авторизованный мог бы снести чужую доставку, зная одно
+    значение токена."""
+    owner = await _user(sm, "+79995550023")
+    stranger = await _user(sm, "+79995550024")
+    body = {"device_token": "victim-tok"}
+    await api.post("/push/register", json={**body, "platform": "fcm"}, headers=_auth(owner))
+    assert (
+        await api.request("DELETE", "/push/register", json=body, headers=_auth(stranger))
+    ).status_code == 204
+    async with sm() as s:
+        assert await s.scalar(text("SELECT count(*) FROM device_tokens")) == 1
+    assert (
+        await api.request("DELETE", "/push/register", json=body, headers=_auth(owner))
+    ).status_code == 204
+    async with sm() as s:
+        assert await s.scalar(text("SELECT count(*) FROM device_tokens")) == 0
+    # Удалять нечего — тоже 204.
+    assert (
+        await api.request("DELETE", "/push/register", json=body, headers=_auth(owner))
+    ).status_code == 204
 
 
 async def test_register_rejects_bad_platform(
@@ -82,16 +121,28 @@ async def test_register_rejects_bad_platform(
 
 
 async def test_notify_fans_out_to_registered_tokens(
-    sm: async_sessionmaker[AsyncSession]
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from app.core.config import get_settings
+
     uid = await _user(sm, "+79995550003")
     async with sm() as s, s.begin():
         from app.models.device_token import DeviceToken
 
+        u = await s.get(User, uid)
+        assert u is not None
+        # D-129: доставка гейтится согласием на трансграничную передачу, отдельным от фото-галки.
+        u.push_transborder_consent = True
         s.add(DeviceToken(user_id=uid, token="tok", platform="fcm"))
-    push_service._provider.sent.clear()  # type: ignore[attr-defined]
-    await push_service.notify(sm, user_ids=[uid], event_type="deal:accepted", entity_id=7)
-    sent = push_service._provider.sent  # type: ignore[attr-defined]
+    monkeypatch.setattr(get_settings(), "push_provider", "live")
+    monkeypatch.setattr(push_service, "is_quiet", lambda *_a, **_kw: False)
+    provider = NoopPushProvider()
+    push_service.set_test_provider(provider)
+    try:
+        await push_service.notify(sm, user_ids=[uid], event_type="deal:accepted", entity_id=7)
+    finally:
+        push_service.set_test_provider(None)
+    sent = list(provider.sent)
     assert len(sent) == 1
     token, platform, payload = sent[0]
     assert token == "tok" and platform == "fcm"
@@ -130,8 +181,14 @@ async def test_swipe_right_emits_analytics(
         c = Category(key="FOOTWEAR", name="Обувь", base_price_points=9)
         s.add_all([owner, c])
         await s.flush()
-        item = Item(owner_id=owner.id, category_id=c.id, photos=["a.jpg"], title="Туфли",
-                    status=ItemStatus.ACTIVE, price_points=10)
+        item = Item(
+            owner_id=owner.id,
+            category_id=c.id,
+            photos=["a.jpg"],
+            title="Туфли",
+            status=ItemStatus.ACTIVE,
+            price_points=10,
+        )
         s.add(item)
         await s.flush()
         item_id = item.id

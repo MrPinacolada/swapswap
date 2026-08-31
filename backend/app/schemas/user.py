@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import UserReportReason
 
@@ -31,6 +31,10 @@ class UserRead(BaseModel):
     # Telegram-канал (D-55 PR-B2 / D-65 FR-6): согласие на трансграничную передачу в Telegram.
     # false → перед выдачей link-токена мобилка показывает consent-чекпойнт.
     telegram_consent: bool
+    # D-129: согласие на доставку пушей через FCM (Google, США) / APNs (Apple, США). false →
+    # праймер показывает строку согласия ПЕРЕД системным диалогом, и пуши не идут вовсе.
+    # Отдельное от галки про фотографии — предмет у них разный (см. модель User).
+    push_transborder_consent: bool
     # #41: the user's own opt-out state for the public profile (so the settings toggle reflects it).
     public_hidden: bool
     # Баннер «сердечко ≠ заявка» (gates 2026-08-12): false → мобилка показывает обучающий баннер
@@ -121,11 +125,42 @@ class TransBorderConsentIn(BaseModel):
     platform: str | None = None  # 'android' | 'ios' | 'web'
 
 
+def normalize_consent_platform(value: str | None) -> str | None:
+    """`platform` в журнале согласий — колонка String(20), и это поле АУДИТА, а не логики.
+
+    Длинная строка отсюда доезжала до БД и превращалась в 500. На выдаче согласия это просто
+    неудобно, на ОТЗЫВЕ (ст. 9 ч. 2 152-ФЗ) — дорого: человек видит ошибку и думает, что отозвал,
+    а флаг остался. Поэтому не отвергаем, а нормализуем: незнакомое значение = «платформа не
+    указана», отзыв всё равно записывается."""
+    if value is None:
+        return None
+    v = value.strip().lower()
+    return v if v in {"android", "ios", "web"} else None
+
+
 class TelegramConsentIn(BaseModel):
     """Point-of-use согласие на Telegram-канал (D-55 PR-B2 / D-65 FR-6), сабмитится с
     consent-чекпойнта перед подключением бота. Грант эндпоинта = утвердительное действие."""
 
     platform: str | None = None  # 'android' | 'ios' | 'web'
+
+    @field_validator("platform")
+    @classmethod
+    def _platform(cls, v: str | None) -> str | None:
+        return normalize_consent_platform(v)
+
+
+class PushConsentIn(BaseModel):
+    """Point-of-use согласие на доставку пушей через зарубежные сервисы (D-129), сабмитится с
+    праймера ДО системного диалога. Тем же телом снимается (DELETE) — отзыв обязан быть таким
+    же дешёвым, как выдача (ст. 9 ч. 2 152-ФЗ)."""
+
+    platform: str | None = None  # 'android' | 'ios' | 'web'
+
+    @field_validator("platform")
+    @classmethod
+    def _platform(cls, v: str | None) -> str | None:
+        return normalize_consent_platform(v)
 
 
 class TgLinkTokenOut(BaseModel):

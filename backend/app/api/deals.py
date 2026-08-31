@@ -100,9 +100,17 @@ async def _broadcast(
     event: str,
     sm: SessionmakerDep,
     extra: dict[str, Any] | None = None,
+    *,
+    push_to: list[int] | None = None,
 ) -> None:
     """Fan a deal event out to both participants — WS (realtime) + push (offline, additive,
-    no-PD, D-30). In-process; single-slot per deal."""
+    no-PD, D-30). In-process; single-slot per deal.
+
+    `push_to` — адресаты ПУША, отдельно от адресатов WS (D-129). Раньше пуш шёл обоим всегда, и
+    это было неверно ровно там, где дороже всего: отдающая получала уведомление о СВОЁМ же
+    нажатии «Я отдала» секунду назад. WS-эхо себе безобидно (клиент уже на экране), пуш в шторке
+    — нет. `[]` = пуша нет вовсе (так закрыт `deal:disputed`: тревога без возможного действия).
+    По умолчанию, как раньше, оба."""
     base: dict[str, Any] = {"type": event, "deal_id": view.deal_id, "item_id": view.item_id}
     if extra:
         base.update(extra)
@@ -114,9 +122,11 @@ async def _broadcast(
         giver_payload["credit"] = view.credit
     await manager.send_to_user(view.giver_id, giver_payload)
     await manager.send_to_user(view.receiver_id, {**base, "role": "receiver"})
-    await push_service.notify(
-        sm, user_ids=[view.giver_id, view.receiver_id], event_type=event, entity_id=view.deal_id
-    )
+    targets = [view.giver_id, view.receiver_id] if push_to is None else push_to
+    if targets:
+        await push_service.notify(
+            sm, user_ids=targets, event_type=event, entity_id=view.deal_id
+        )
 
 
 @router.get("", response_model=list[DealRead])
@@ -252,6 +262,11 @@ async def decline(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealR
     # item back in the feed → clear the stale badge for everyone who favorited it.
     for uid in view.favoriter_ids:
         await manager.send_to_user(uid, {"type": "item:available", "item_id": view.item_id})
+    # Отдельный event_type, а не deal:cancelled: «тебе отказали» и «сделка развалилась» — разные
+    # новости, и склеивать их в один текст значит врать в одной из двух ситуаций (D-129 A8).
+    await push_service.notify(
+        sm, user_ids=[view.receiver_id], event_type="deal:declined", entity_id=view.deal_id
+    )
     return _to_read(view)
 
 
@@ -278,6 +293,11 @@ async def withdraw(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> Deal
         # item back in the feed → clear the stale badge for everyone who favorited it.
         for uid in view.favoriter_ids:
             await manager.send_to_user(uid, {"type": "item:available", "item_id": view.item_id})
+        # Пуш ТОЛЬКО на реальном переходе, по той же причине, что и WS выше: идемпотентный
+        # replay по сделке, закрытой другой причиной, слал бы отдающей ложное «сделка отменилась».
+        await push_service.notify(
+            sm, user_ids=[view.giver_id], event_type="deal:cancelled", entity_id=view.deal_id
+        )
     return _to_read(view)
 
 
@@ -289,7 +309,9 @@ async def giver_confirm(
     view = await deal_service.giver_confirm(
         sm, giver_id=user.id, deal_id=deal_id, session_id=analytics.session_hash(token)
     )
-    await _broadcast(view, "deal:giver_confirmed", sm)
+    # Пуш ТОЛЬКО получателю: отдающая нажала кнопку секунду назад, ей уведомление о собственном
+    # действии не нужно (D-129 A3).
+    await _broadcast(view, "deal:giver_confirmed", sm, push_to=[view.receiver_id])
     return _to_read(view)
 
 
@@ -306,7 +328,9 @@ async def receiver_confirm(
         deal_id=deal_id,
         condition_ok=body.condition_ok if body else None,
     )
-    await _broadcast(view, "deal:completed", sm)
+    # Пуш ТОЛЬКО отдающей: подтвердил получатель, и он же смотрит на ответ этого запроса.
+    # (Из воркера T6 и из админского resolve закрытие приходит обеим — там инициатора нет.)
+    await _broadcast(view, "deal:completed", sm, push_to=[view.giver_id])
     return _to_read(view)
 
 
@@ -316,7 +340,9 @@ async def dispute(
 ) -> DealRead:
     """«Есть проблема» (T7). Either participant; freezes timers; routes to moderation."""
     view = await deal_service.dispute(sm, user_id=user.id, deal_id=deal_id)
-    await _broadcast(view, "deal:disputed", sm)
+    # Пуша нет сознательно (D-129, §8 ресёрча): «против тебя открыли спор» — тревога, на
+    # которую человеку в этот момент нечего ответить. WS остаётся.
+    await _broadcast(view, "deal:disputed", sm, push_to=[])
     await _notify_ops_seed_side(
         sm,
         redis,
@@ -352,7 +378,12 @@ async def cancel(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRe
     """«Отменить сделку» (T4a AGREED any side / T4b GIVER_CONFIRMED receiver-only). RELEASE,
     item back in the feed, D-22 penalty, no CREDIT. Giver can't cancel after «Я отдала» → 422."""
     view = await deal_service.cancel(sm, user_id=user.id, deal_id=deal_id)
-    await _broadcast(view, "deal:cancelled", sm)
+    # Пуш ТОЛЬКО второй стороне: инициатор нажал «Отменить» секунду назад и смотрит на ответ
+    # этого запроса — уведомление о собственном действии он и есть тот шум, ради которого
+    # `push_to` вообще появился (ср. /withdraw и /decline, где адресат выбран правильно).
+    # В ветке воркера (T1c/T5) пуш идёт обеим — там инициатора нет, сделку закрыло время.
+    other = view.giver_id if user.id == view.receiver_id else view.receiver_id
+    await _broadcast(view, "deal:cancelled", sm, push_to=[other])
     for uid in view.favoriter_ids:
         await manager.send_to_user(uid, {"type": "item:available", "item_id": view.item_id})
     return _to_read(view)
@@ -483,7 +514,7 @@ async def chat_send(
     message = ChatMessageRead(
         id=posted.id, sender_id=posted.sender_id, text=posted.text, created_at=posted.created_at
     )
-    await _broadcast_message(posted, message)
+    await _broadcast_message(posted, message, sm)
     await _notify_ops_seed_side(
         sm,
         redis,
@@ -499,10 +530,20 @@ async def chat_send(
 _CLIENT_MSG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
-async def _broadcast_message(posted: chat_service.PostedMessage, message: ChatMessageRead) -> None:
+async def _broadcast_message(
+    posted: chat_service.PostedMessage, message: ChatMessageRead, sm: SessionmakerDep
+) -> None:
     """Persist-before-broadcast: строка уже закоммичена, теперь фанаут обоим участникам.
     Форма события не менялась с D-25 (`deal:message` + вложенный ChatMessageRead) — клиент
-    мержит по id, и фото приезжает тем же путём, что текст, без второй ветки рендера."""
+    мержит по id, и фото приезжает тем же путём, что текст, без второй ветки рендера.
+
+    Пуш (D-129 B1) — только НЕ-отправителю и с тремя ограничителями, потому что чат единственная
+    поверхность, где человек физически может нажать «отправить» двадцать раз подряд:
+    · не чаще 1/мин на (сделку, адресата) — иначе диалог превращается в очередь уведомлений;
+    · идемпотентность по id СООБЩЕНИЯ, а не по deal_id: иначе второе сообщение в сделке не
+      уведомило бы никогда;
+    · пропуск, если адресат уже прочитал чат (например, на другом устройстве) — водяной знак
+      D-110 знает это точно, гадать по времени не нужно."""
     event = {
         "type": "deal:message",
         "deal_id": posted.deal_id,
@@ -510,6 +551,31 @@ async def _broadcast_message(posted: chat_service.PostedMessage, message: ChatMe
     }
     await manager.send_to_user(posted.giver_id, event)
     await manager.send_to_user(posted.receiver_id, event)
+    # Системных сообщений здесь быть не может: `chat_service.add_system_message` пишет строку с
+    # NULL-отправителем прямо в транзакции вызывающего и через эту функцию не проходит, а
+    # `PostedMessage.sender_id` — обычный int. Прежний гард `recipient == posted.sender_id` был
+    # недостижим по построению (получатель выбран как НЕ-отправитель) и обещал защиту, которой
+    # нет: попади сюда системное сообщение, оно ушло бы отдающей.
+    recipient = posted.receiver_id if posted.sender_id == posted.giver_id else posted.giver_id
+    try:
+        async with sm() as session:
+            unread = await deal_service.unread_by_deal(
+                session, user_id=recipient, deal_ids=[posted.deal_id]
+            )
+    except Exception:  # noqa: BLE001 — не смогли прочитать знак: уведомить важнее, чем угадать
+        _log.warning("push: unread lookup failed for deal %s", posted.deal_id)
+        unread = {}
+    count, _last = unread.get(posted.deal_id, (1, None))
+    if count <= 0:
+        return
+    await push_service.notify(
+        sm,
+        user_ids=[recipient],
+        event_type="deal:message",
+        entity_id=posted.deal_id,
+        dedup=str(posted.id),
+        rate_limit=True,
+    )
 
 
 @router.post("/{deal_id}/chat/photo", response_model=ChatMessageRead, status_code=201)
@@ -625,5 +691,5 @@ async def chat_send_photo(
         image_h=posted.image_h,
         image_blurhash=posted.image_blurhash,
     )
-    await _broadcast_message(posted, message)
+    await _broadcast_message(posted, message, sm)
     return message

@@ -16,7 +16,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Response, UploadFile
 
-from app.api.deps import CurrentUser, ModeratorUser, SessionDep, StorageDep
+from app.api.deps import CurrentUser, ModeratorUser, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.enums import EventStatus
@@ -29,7 +29,7 @@ from app.schemas.event import (
     EventCard,
     EventDetail,
 )
-from app.services import event_service
+from app.services import event_service, push_service
 from app.services.images import process_image
 from app.services.storage import StorageProvider, storage_key
 from app.ws.manager import manager
@@ -198,6 +198,7 @@ async def patch_event(
     event_id: int,
     _mod: ModeratorUser,
     session: SessionDep,
+    sm: SessionmakerDep,
     storage: StorageDep,
     title: Annotated[str | None, Form()] = None,
     city: Annotated[str | None, Form()] = None,
@@ -234,8 +235,22 @@ async def patch_event(
     await session.commit()
     await session.refresh(event)  # updated_at is a server onupdate → reload before serializing
     if material:
-        for uid in await event_service.seen_user_ids(session, event_id=event_id):
+        seen_ids = await event_service.seen_user_ids(session, event_id=event_id)
+        for uid in seen_ids:
             await manager.send_to_user(uid, {"type": "event:updated", "event_id": event_id})
+        # Это СЕРВИСНОЕ уведомление, а не реклама: адрес или время поменялись у того, кто уже
+        # отреагировал на анонс и, возможно, собрался ехать. `event:published` (то есть сам
+        # анонс) — категория «Подборки» и в релиз 1 не входит.
+        await push_service.notify(
+            sm,
+            user_ids=list(seen_ids),
+            event_type="event:updated",
+            entity_id=event_id,
+            # Дискриминатор обязателен: анонс правят не один раз (сначала адрес, через час
+            # время), а идемпотентность держит ключ сутки — без него вторая правка молча не
+            # доехала бы ни до кого. `updated_at` меняется на каждой материальной правке.
+            dedup=event.updated_at.isoformat(),
+        )
     return _admin_read(event, storage)
 
 
@@ -254,7 +269,11 @@ async def publish_event(
 
 @admin_router.post("/events/{event_id}/cancel", response_model=EventAdminRead)
 async def cancel_event(
-    event_id: int, _mod: ModeratorUser, session: SessionDep, storage: StorageDep
+    event_id: int,
+    _mod: ModeratorUser,
+    session: SessionDep,
+    sm: SessionmakerDep,
+    storage: StorageDep,
 ) -> EventAdminRead:
     """DRAFT/PUBLISHED → CANCELLED. event:cancelled to everyone who already saw it so their open
     banner/detail clears without a poll."""
@@ -263,6 +282,9 @@ async def cancel_event(
     await session.refresh(event)  # updated_at is a server onupdate → reload before serializing
     for uid in seen_ids:
         await manager.send_to_user(uid, {"type": "event:cancelled", "event_id": event.id})
+    await push_service.notify(
+        sm, user_ids=list(seen_ids), event_type="event:cancelled", entity_id=event.id
+    )
     return _admin_read(event, storage)
 
 

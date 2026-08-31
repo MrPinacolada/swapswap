@@ -1,0 +1,74 @@
+/**
+ * Куда ведёт тап. Роутинг — единственное, что человек замечает в пуше после текста: увёл не туда —
+ * и уведомление сработало против нас (человек открыл приложение и не нашёл то, ради чего открыл).
+ */
+import { routeForPush } from '../pushRouting';
+import { knownPushEvents } from '../pushCopy';
+
+describe('routeForPush', () => {
+  it('все события сделок и чата ведут в сегмент «Сделки»', () => {
+    for (const e of [
+      'deal:requested',
+      'deal:accepted',
+      'deal:declined',
+      'deal:giver_confirmed',
+      'deal:completed',
+      'deal:cancelled',
+      'deal:reminder',
+      'deal:request_expiring',
+      'deal:resolved',
+      'deal:post_dispute_resolved',
+      'deal:message',
+    ]) {
+      expect(routeForPush(e, 42)).toEqual({ kind: 'deals' });
+    }
+  });
+
+  it('ответ команды ведёт в свои обращения, а НЕ в сделки', () => {
+    // Он лежит в категории «Сообщения» вместе с чатом, но экран у него другой; спутать эти два
+    // легко именно потому, что категория одна.
+    expect(routeForPush('feedback:replied', 7)).toEqual({ kind: 'feedback' });
+  });
+
+  it('события вещей ведут в «Мою одежду»', () => {
+    for (const e of [
+      'item:moderated:active',
+      'item:moderated:rejected',
+      'item:moderated:needs_review',
+      'item:watched',
+    ]) {
+      expect(routeForPush(e, 5)).toEqual({ kind: 'myItems' });
+    }
+  });
+
+  it('анонс свопа открывается по id, а без id уводит в ленту', () => {
+    expect(routeForPush('event:updated', 12)).toEqual({ kind: 'event', eventId: 12 });
+    expect(routeForPush('event:cancelled', null)).toEqual({ kind: 'feed' });
+  });
+
+  it('примерка и оплата ведут в гардероб', () => {
+    expect(routeForPush('look:tryon_done', 3)).toEqual({ kind: 'wardrobe' });
+    // billing:credited приходит без сущности (entity_id = 0 → null): это и есть «домашний экран
+    // категории» из соглашения контракта.
+    expect(routeForPush('billing:credited', null)).toEqual({ kind: 'wardrobe' });
+  });
+
+  it('при выключенном гардеробе не ведёт в несуществующий таб', () => {
+    // Таб рендерится по фича-флагу; navigate в отсутствующий роут — это предупреждение в консоль
+    // и человек, оставшийся там, где был.
+    expect(routeForPush('look:tryon_done', 3, { wardrobeEnabled: false })).toEqual({ kind: 'feed' });
+  });
+
+  it('незнакомое событие ведёт в ленту и не бросает', () => {
+    expect(() => routeForPush('totally:new', 1)).not.toThrow();
+    expect(routeForPush('totally:new', 1)).toEqual({ kind: 'feed' });
+    expect(routeForPush('', null)).toEqual({ kind: 'feed' });
+  });
+
+  it('у каждого известного события есть маршрут, и это не «ничего»', () => {
+    for (const e of knownPushEvents()) {
+      const route = routeForPush(e, 1);
+      expect(route.kind).toBeTruthy();
+    }
+  });
+});

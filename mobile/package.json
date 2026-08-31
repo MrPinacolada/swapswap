@@ -32,6 +32,7 @@
     "expo-image-picker": "~56.0.21",
     "expo-location": "~56.0.21",
     "expo-navigation-bar": "~56.0.3",
+    "expo-notifications": "~56.0.25",
     "expo-secure-store": "~56.0.4",
     "expo-splash-screen": "~56.0.13",
     "expo-status-bar": "~56.0.4",

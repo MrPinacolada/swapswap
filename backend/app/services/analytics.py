@@ -117,6 +117,21 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # график нельзя: падение `weather_exhausted` в этот день означает не улучшение подбора, а
         # то, что чужие случаи разъехались по своим рядам.
         "client:daily_seen",
+        # ── Пуши, релиз 1 (D-129) ────────────────────────────────────────────────────────────
+        # Вписаны ПЕРВЫМ коммитом, ДО того как мобилка начнёт их слать: незнакомое значение
+        # дропается молча и без ошибки (`api/analytics.py`), и именно так уже потерялись
+        # `wardrobe_add_open`, `daily_own_open` и вся ветка D-66.
+        #
+        # `client:push_primer_shown` — ЗНАМЕНАТЕЛЬ. Без него grant-rate не с чем сравнивать;
+        # ровно эту ошибку допустил действующий праймер, ставящий флаг ДО показа.
+        # `trigger` ∈ {"first_item", "first_request", "second_chance"} — свободная строка,
+        # серверного enum'а под неё нет (валидируются только `screen` и `tap.target`).
+        "client:push_primer_shown",  # props: {trigger}
+        "client:push_permission",  # props: {granted: bool, trigger}
+        # props.event_type — единственный способ увидеть, какие категории реально открывают, и
+        # окупается ли категория до того, как её начнут глушить.
+        "client:push_opened",  # props: {event_type}
+        "client:push_registered",  # props: {platform}
     }
 )
 # Реальные route-имена из mobile RootNavigator/TabNavigator (не свободный текст).

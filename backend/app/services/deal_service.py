@@ -1609,6 +1609,74 @@ async def sweep_giver_confirmed_timeouts(
     return [v for did in ids if (v := await _timeout_giver_confirmed(sm, did, cutoff)) is not None]
 
 
+@dataclass(frozen=True)
+class RequestExpiryDue:
+    """Заявка, которой остался час до сгорания (D-129 A7). Адресат — ОТДАЮЩАЯ: это она сейчас
+    ничего не делает, и это её вещь вернётся в ленту, а получатель уже всё, что мог, сделал."""
+
+    deal_id: int
+    giver_id: int
+    receiver_id: int
+    item_title: str
+
+
+def reminder_guard_key(deal_id: int, timepoint: int) -> str:
+    """Ключ одноразового гарда лестницы напоминаний. Вынесен из тела `due_reminders`, потому что
+    его теперь трогает и воркер: пуш, заглушённый тихими часами, обязан вернуться утром, а не
+    исчезнуть навсегда вместе со сгоревшим гардом (см. `deal_timeout._defer_guard`)."""
+    return f"reminder:{deal_id}:{timepoint}"
+
+
+def agreed_reminder_guard_key(deal_id: int, timepoint: int) -> str:
+    """То же для лестницы AGREED. Префикс `agreed:` намеренный: у той же сделки те же timepoint'ы
+    встречаются в обеих лестницах, без префикса они глушили бы друг друга."""
+    return f"reminder:agreed:{deal_id}:{timepoint}"
+
+
+async def due_request_expiry_warnings(
+    sm: async_sessionmaker[AsyncSession],
+    redis: Redis,
+    *,
+    timeout_hours: int,
+    lead_hours: int = 1,
+    ttl_sec: int = 7 * 86_400,
+) -> list[RequestExpiryDue]:
+    """REQUESTED-заявки, которым до автосгорания осталось меньше `lead_hours`.
+
+    Новая ТОЧКА, а не новый механизм: крон уже ходит каждые 5 минут и уже считает возраст заявки
+    ради T1c. Здесь тот же возраст читается на час раньше — чтобы у отдающей был шанс ответить,
+    а не узнать постфактум, что вещь вернулась в ленту.
+
+    Дедуп — тот же Valkey-NX, что у остальных напоминаний, с ОТДЕЛЬНЫМ префиксом
+    `reminder:request_expiry:`: без него ключ столкнулся бы с лестницей `reminder:{deal_id}:{tp}`
+    у той же сделки. Один раз за жизнь заявки: TTL ключа (7 дней) заведомо длиннее окна ответа.
+    """
+    now = datetime.now(UTC)
+    warn_after = now - timedelta(hours=max(timeout_hours - lead_hours, 0))
+    hard_cutoff = now - timedelta(hours=timeout_hours)
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(Deal.id, Deal.giver_id, Deal.receiver_id, Item.title)
+                .join(Item, Item.id == Deal.item_id)
+                .where(
+                    Deal.status == DealStatus.REQUESTED,
+                    Deal.created_at < warn_after,
+                    # Уже просроченные не трогаем: их в этом же прогоне закрывает T1c, и
+                    # «заявка скоро сгорит» вдогонку сгоревшей — ровно та ложь, ради недопуска
+                    # которой тихие часы отбрасывают, а не откладывают.
+                    Deal.created_at >= hard_cutoff,
+                    Item.status.not_in(ITEM_OUT_OF_CIRCULATION),
+                )
+            )
+        ).all()
+    due: list[RequestExpiryDue] = []
+    for deal_id, giver_id, receiver_id, title in rows:
+        if await redis.set(f"reminder:request_expiry:{deal_id}", "1", ex=ttl_sec, nx=True):
+            due.append(RequestExpiryDue(deal_id, giver_id, receiver_id, title))
+    return due
+
+
 async def due_agreed_reminders(
     sm: async_sessionmaker[AsyncSession],
     redis: Redis,
@@ -1643,9 +1711,9 @@ async def due_agreed_reminders(
         if not passed:
             continue
         highest = passed[-1]
-        if await redis.set(f"reminder:agreed:{deal_id}:{highest}", "1", ex=ttl_sec, nx=True):
+        if await redis.set(agreed_reminder_guard_key(deal_id, highest), "1", ex=ttl_sec, nx=True):
             for tp in passed[:-1]:  # прошедшие раньше — гасим без досылки (D-26 M-1)
-                await redis.set(f"reminder:agreed:{deal_id}:{tp}", "1", ex=ttl_sec, nx=True)
+                await redis.set(agreed_reminder_guard_key(deal_id, tp), "1", ex=ttl_sec, nx=True)
             due.append(AgreedReminderDue(deal_id, receiver_id, giver_id, title, highest))
     return due
 
@@ -1688,8 +1756,8 @@ async def due_reminders(
         if not passed:
             continue
         highest = passed[-1]
-        if await redis.set(f"reminder:{deal_id}:{highest}", "1", ex=ttl_sec, nx=True):
+        if await redis.set(reminder_guard_key(deal_id, highest), "1", ex=ttl_sec, nx=True):
             for tp in passed[:-1]:  # mark earlier-passed as sent, don't backfill
-                await redis.set(f"reminder:{deal_id}:{tp}", "1", ex=ttl_sec, nx=True)
+                await redis.set(reminder_guard_key(deal_id, tp), "1", ex=ttl_sec, nx=True)
             due.append(ReminderDue(deal_id, receiver_id, giver_id, title, highest))
     return due

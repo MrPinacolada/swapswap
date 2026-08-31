@@ -186,6 +186,23 @@ def _no_live_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _blocked)
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _push_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Клиент Valkey для фанаута пушей — СВОЙ на каждый тест.
+
+    `push_service` берёт глобальный async-singleton из `app.core.redis`, а он не переживает
+    смену event loop между тестами pytest-asyncio (та же причина, по которой фикстура `api`
+    делает себе отдельный клиент). Без подмены идемпотентность и частотный потолок молча
+    деградировали бы в «Valkey недоступен» — то есть тесты на них проходили бы вхолостую.
+    """
+    from app.services import push_service
+
+    client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    monkeypatch.setattr(push_service, "redis", client)
+    yield
+    await client.aclose()
+
+
 @pytest.fixture(autouse=True)
 def _clear_rate_limits() -> None:
     """Rate-limit state lives in Valkey (rl:* keys). The per-test schema rebuild resets the
@@ -220,6 +237,10 @@ def _clear_rate_limits() -> None:
         "ops:*",  # D-74: кэш /health/deep — иначе degraded-тест ест кэш ok-теста
         "seed:*",  # D-86: jti живого доступа к посевному аккаунту (id повторяются между тестами)
         "chat:*",  # D-80: дедуп client_message_id при отправке фото в чат
+        # D-129: идемпотентность фанаута пушей (`push:sent:*`). Ключ строится из id сделки/вещи,
+        # а они повторяются между тестами — без уборки второй тест по той же сущности молча
+        # получал бы «дубль» и ноль отправок.
+        "push:*",
         # Security review 2026-08-19 (H-4/MED-3): дневные бакеты загрузок в гардероб и примерок
         # образа. `look_tryon:*` выше НЕ покрывает `look:tryon:*` — разные префиксы.
         "wardrobe:*",

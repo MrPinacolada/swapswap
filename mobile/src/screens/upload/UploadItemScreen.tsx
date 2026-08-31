@@ -36,6 +36,7 @@ import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, notifyDialog, showDialog } from '../../store/dialog';
 import { useFeedMode } from '../../store/feedMode';
+import { askPushPrimer } from '../../lib/pushPrimer';
 import { useItemSent } from '../../store/itemSent';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
@@ -323,6 +324,13 @@ export function UploadItemScreen() {
       // Хаптику даёт сам экран благодарности — здесь она была бы вторым ударом подряд.
       // peak `moment` остаётся зарезервирован за двумя социальными пиками.
       useItemSent.getState().show({ title: title.trim() || null, photo: photos[0]?.uri ?? null });
+      // D-129: праймер уведомлений, роль «отдаю». Момент выбран не за красоту: вещь ушла на
+      // проверку, ответ придёт минутами позже и почти наверняка при закрытом приложении, а следом
+      // за ним придёт заявка с шестичасовым окном на ответ. Раньше отдающая праймера не видела
+      // вовсе — он жил внутри «Избранного» и был написан под получательницу.
+      // Шторка сама уступит благодарности за отданную вещь (PushPrimerHost ждёт освобождения
+      // полноэкранного места) — две модалки стопкой были бы сломанным экраном, а не двумя показами.
+      void askPushPrimer('first_item', 'giver');
       nav.navigate('MyItems');
       resetForm();
     } catch (e) {

@@ -75,15 +75,31 @@ def _client_ip(request: Request) -> str:
 
 
 async def _fanout_withdrawn(
-    receivers: tuple[int, ...], favoriters: tuple[int, ...], item_id: int
+    receivers: tuple[int, ...], favoriters: tuple[int, ...], item_id: int, sm: SessionmakerDep
 ) -> None:
     """Разослать снятие вещи. Две РАЗНЫЕ аудитории и два разных смысла: у получателя развалилась
     сделка, у избранщика просто пропала карточка из «Сохранённых». `item:available` слать нельзя —
-    вещь не вернулась в ленту, её больше нет."""
+    вещь не вернулась в ленту, её больше нет.
+
+    Пуш — ТОЛЬКО получателям живых сделок (D-129 A5). Избранщикам не пушим сознательно: у них
+    ничего не разваливалось, карточка просто исчезла из сохранённых, и уведомление об этом —
+    шум, который учит глушить всю категорию.
+
+    `entity_id=0` («сущности нет»), потому что каскад снятия работает по ВЕЩИ и id сделки сюда
+    не доезжает — ровно как и WS-событие рядом. Клиент по нулю ведёт в список сделок. `dedup` по
+    item_id обязателен: без него два снятия разных вещей за сутки схлопнулись бы в один пуш."""
     for uid in receivers:
         await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
     for uid in favoriters:
         await manager.send_to_user(uid, {"type": "item:withdrawn", "item_id": item_id})
+    if receivers:
+        await push_service.notify(
+            sm,
+            user_ids=list(receivers),
+            event_type="deal:cancelled",
+            entity_id=0,
+            dedup=f"item:{item_id}",
+        )
 
 
 def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
@@ -851,7 +867,7 @@ async def delete_item(item_id: int, user: CurrentUser, sm: SessionmakerDep) -> R
     receivers, favoriters = await deal_service.cascade_delete_item(
         sm, owner_id=user.id, item_id=item_id
     )
-    await _fanout_withdrawn(receivers, favoriters, item_id)
+    await _fanout_withdrawn(receivers, favoriters, item_id, sm)
     return Response(status_code=204)
 
 

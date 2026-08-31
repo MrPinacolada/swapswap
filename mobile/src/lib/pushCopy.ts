@@ -1,95 +1,268 @@
 /**
- * Push notification copy registry (D-10). Push payloads are data-only `{event_type, entity_id}`
- * and carry NO personal data: no names, no item titles, no phone numbers. The app renders the
- * visible title/body locally from this registry, keyed by `event_type`. Same warm «ты» voice as
- * the rest of the app, no em dashes. When a new push event is added on the backend, mirror it
- * here in the SAME PR or it falls through to the generic copy below.
+ * Реестр текстов пуш-уведомлений — ЕДИНСТВЕННЫЙ источник правды по тому, что человек читает в
+ * шторке (D-129, релиз 1).
  *
- * Voice note: the text is deliberately vague about *which* item/person (it's PD-free); the user
- * taps through to the in-app screen (chat / deal / my items) to see the specifics over the wire.
+ * ПОЧЕМУ ТЕКСТ ЖИВЁТ ЗДЕСЬ, А НЕ ПРИЛЕТАЕТ С СЕРВЕРА. Уведомление в РКН о трансграничной передаче
+ * не подаётся (D-129 п.2, риск принят владельцем), и единственной оставшейся митигацией стал
+ * обезличенный payload: за границу (Google/США, Apple/США) уходит `{event_type, entity_id}` и
+ * ничего больше. Ни имени, ни названия вещи, ни текста сообщения — их тут нет и не может быть,
+ * потому что здесь вообще нет подстановок: каждая строка константна и одинакова для всех.
+ *
+ * ⚠️ Если бэкенд однажды начнёт класть в payload готовые title/body (развилка «alert» из §5.8
+ * ресёрча), они обязаны быть ВЫБРАНЫ ИЗ ЭТОЙ ЖЕ ТАБЛИЦЫ по `event_type` — то есть остаться
+ * константами. Любая персонализация ломает D-129 п.2. Клиент в этом случае показывает то, что
+ * пришло, а таблица остаётся зеркалом (см. `backend/app/services/push_copy.py`, если он появится).
+ *
+ * ПРАВИЛА КОПИРАЙТА (ресёрч §6.7, нарушать нельзя):
+ * 1. Только «ты». «Вы» — исключительно про пару в сделке.
+ * 2. Слово, которым обычно зовут живущих рядом людей, в текстах ЗАПРЕЩЕНО (владелец, 2026-08-13).
+ *    Пишем «рядом с домом» / «в твоём районе» / «те, кто рядом». Инвариант заперт грепом в
+ *    `__tests__/pushCopy.test.ts`, и грепается ВЕСЬ файл, включая комментарии: запрещённое слово,
+ *    оставленное в комментарии, рано или поздно копируют в строку.
+ * 3. Ни имени, ни названия вещи, ни текста сообщения: телефон может лежать открытым на людях.
+ * 4. Заголовок — ЧТО случилось, тело — ЧТО сделать.
+ * 5. Не обещать за третьих лиц («хозяйка ответит за час» — обещание, которое мы не контролируем).
+ * 6. Не утверждать то, что верно не для всех получателей события. Роли в payload нет, значит
+ *    текст обязан быть верен обеим сторонам (см. `deal:completed`).
+ * 7. Без срочности и давления: ни «успей», ни «последний шанс», ни счётчиков.
+ * 8. Баллы — не деньги (D-14): «начислили», «потратила»; никогда «счёт», «сгорают».
+ * 9. Без эмодзи в «Сделках» и «Сообщениях» — там речь про встречу с незнакомым человеком.
+ * 10. Заголовок ≤30 символов, тело ≤90 (тест держит границы).
+ * 11. «SWAP» в заголовке — только в fallback: имя приложения система рисует сама.
  */
 
-/** The data-only push event types the backend emits (mirror of the worker's PushEvent enum). */
+/** Android-каналы релиза 1. Пятого канала — под категорию «Подборки» — здесь нет: она едет
+ *  релизом 2 и требует отдельного согласия, а тумблер от неработающей фичи в системных настройках
+ *  хуже, чем его отсутствие (D-129). Набор каналов после создания необратим, см. `pushChannels.ts`. */
+export const PUSH_CHANNEL = {
+  deal: 'deal',
+  chat: 'chat',
+  items: 'items',
+  billing: 'billing',
+} as const;
+
+export type PushChannelId = (typeof PUSH_CHANNEL)[keyof typeof PUSH_CHANNEL];
+
+/**
+ * Словарь `event_type` релиза 1. Заморожен контрактом стройки §3 — источник правды тот же, что и
+ * у Pydantic-схем бэка (CLAUDE.md Notes #1): при добавлении события правим обе стороны в одном PR.
+ *
+ * `item:moderated` разложен на ТРИ типа вместо одного с под-ключом `outcome`: под-ключу неоткуда
+ * взяться в payload `{event_type, entity_id}` — прежняя редакция этого файла принимала `outcome`
+ * вторым аргументом и молча падала в ветку «опубликована» для отклонённой вещи.
+ */
 export type PushEventType =
+  // A · Сделки (канал `deal`)
   | 'deal:requested'
   | 'deal:accepted'
+  | 'deal:declined'
   | 'deal:giver_confirmed'
   | 'deal:completed'
   | 'deal:cancelled'
-  | 'item:moderated';
-
-/** A moderation push needs the outcome to pick the right line; it rides in the data payload as
- * a sub-key (still PD-free: it's an enum, not content). */
-export type ModerationOutcome = 'active' | 'rejected' | 'needs_review';
+  | 'deal:reminder'
+  | 'deal:request_expiring'
+  | 'deal:resolved'
+  | 'deal:post_dispute_resolved'
+  // B · Сообщения (канал `chat`)
+  | 'deal:message'
+  | 'feedback:replied'
+  // C · Моя одежда (канал `items`)
+  | 'item:moderated:active'
+  | 'item:moderated:rejected'
+  | 'item:moderated:needs_review'
+  | 'item:watched'
+  | 'event:updated'
+  | 'event:cancelled'
+  // D · Примерка (канал `billing`)
+  | 'look:tryon_done'
+  | 'look:tryon_partial'
+  | 'look:tryon_failed'
+  | 'billing:credited';
 
 export interface PushCopy {
   title: string;
   body: string;
+  channel: PushChannelId;
 }
 
-/** Static, per-event copy. `item:moderated` is resolved separately (it branches on outcome). */
-const REGISTRY: Record<Exclude<PushEventType, 'item:moderated'>, PushCopy> = {
-  // Someone tapped «Хочу забрать» on the recipient-owner's item.
+const REGISTRY: Record<PushEventType, PushCopy> = {
+  // ── A · Сделки ──────────────────────────────────────────────────────────────────────────────
+  // Кто-то нажал «Хочу забрать» на моей вещи. «Выбери получателя» здесь стояло до D-18 и обещало
+  // список претендентов; слот один, человек откроет и увидит одного.
   'deal:requested': {
-    title: 'Хотят твою вещь',
-    body: 'Кто-то рядом хочет её забрать. Загляни и выбери получателя.',
+    title: 'Хотят забрать',
+    body: 'Кто-то хочет забрать твою вещь. Ответь, отдаёшь или нет.',
+    channel: PUSH_CHANNEL.deal,
   },
-  // The giver accepted this taker → they're chosen.
+  // Хозяйка приняла заявку → баллы заморожены, дальше встреча.
   'deal:accepted': {
-    title: 'Тебя выбрали',
-    body: 'Вещь твоя, если договоритесь о встрече. Открой чат сделки.',
+    title: 'Тебе отдают вещь',
+    body: 'Заявку приняли, вещь придержат. Напиши в чате сделки, когда сможешь забрать.',
+    channel: PUSH_CHANNEL.deal,
   },
-  // The giver pressed «Я отдала» → the receiver needs to confirm receipt.
+  // Отказ по заявке — это НЕ отмена сделки, и звучать должно иначе: «тебе отказали» читается как
+  // оценка человека. Прежнее «Вещь уехала к другому» при этом врало: на отказе вещь возвращается
+  // в ленту (`api/deals.py` decline → `item:available` избранщикам), и второго претендента может
+  // не быть вовсе.
+  'deal:declined': {
+    title: 'Заявку отклонили',
+    body: 'Эту вещь пока не отдают. В ленте есть ещё.',
+    channel: PUSH_CHANNEL.deal,
+  },
   'deal:giver_confirmed': {
-    title: 'Подтверди получение',
-    body: 'Вещь отметили как переданную. Нажми «Я забрала», когда она у тебя.',
+    title: 'Дело за тобой',
+    body: 'С той стороны уже подтвердили. Нажми «Я забрала», когда вещь у тебя.',
+    channel: PUSH_CHANNEL.deal,
   },
-  // The deal closed: points moved, item handed over.
+  // Правило 6 в действии. Событие приходит и отдающей, и получателю (воркер T6 и админ-вердикт
+  // шлют обеим), а роли в payload нет. Прежний текст «Спасибо, что не дала вещи пылиться»
+  // получательница читала как благодарность за чужую вещь.
   'deal:completed': {
-    title: 'Вещь нашла хозяйку',
-    body: 'Сделка завершена. Спасибо, что не дала вещи пылиться.',
+    title: 'Вещь дошла',
+    body: 'Сделка закрыта. Больше от тебя ничего не нужно.',
+    channel: PUSH_CHANNEL.deal,
   },
-  // The deal fell through (cancel / no-show / cascade).
+  // Прежний текст обещал «Баллы вернулись» — неверно ВСЕГДА для отдающей (холда не было) и для
+  // обеих при отмене на стадии REQUESTED, самой частой ветке (холд ставится только при принятии,
+  // D-18). «Вещь снова в ленте» неверно при каскаде снятия и при takedown модератором.
   'deal:cancelled': {
     title: 'Сделка отменилась',
-    body: 'Эта сделка не состоялась. Баллы вернулись, вещь снова в ленте.',
+    body: 'Дальше она не пойдёт. Что случилось, видно в самой сделке.',
+    channel: PUSH_CHANNEL.deal,
   },
-};
+  // Лестница напоминаний. Пушем идут только две ступени из четырёх (4 ч и 71 ч получателю, 60 ч
+  // обеим) — остальные не несут нового смысла, а кап «≤2 напоминания на сделку» держит бэк.
+  'deal:reminder': {
+    title: 'Так вы встретились?',
+    body: 'Отметь в сделке: вещь передали или ещё нет.',
+    channel: PUSH_CHANNEL.deal,
+  },
+  // Факт, а не давление: срок называем, но без «успей» и без счётчика в теле (правило 7).
+  'deal:request_expiring': {
+    title: 'Человек ждёт ответа',
+    body: 'Заявка на твою вещь закроется через час, и она вернётся в ленту.',
+    channel: PUSH_CHANNEL.deal,
+  },
+  // Содержание спора и решения — не в пуш (§5.7 п.5): только факт, что решение есть.
+  'deal:resolved': {
+    title: 'Спор рассмотрели',
+    body: 'По нему есть решение. Что именно решили, видно в сделке.',
+    channel: PUSH_CHANNEL.deal,
+  },
+  // Повторный разбор УЖЕ закрытой сделки (`admin.py`), отдельное событие — значит и текст другой.
+  // Посимвольное совпадение с `deal:resolved` читалось как продублировавшийся пуш.
+  'deal:post_dispute_resolved': {
+    title: 'Спор закрыт',
+    body: 'Мы вернулись к нему ещё раз. Итог виден в самой сделке.',
+    channel: PUSH_CHANNEL.deal,
+  },
 
-const MODERATION: Record<ModerationOutcome, PushCopy> = {
-  active: {
-    title: 'Вещь опубликована',
-    body: 'Проверка пройдена, вещь уже в ленте у соседей.',
+  // ── B · Сообщения ───────────────────────────────────────────────────────────────────────────
+  // Ни текста, ни автора: чат сделки — это адрес и время встречи.
+  'deal:message': {
+    title: 'Тебе написали',
+    body: 'Сообщение в чате сделки. Там вы и договариваетесь о встрече.',
+    channel: PUSH_CHANNEL.chat,
   },
-  rejected: {
-    title: 'Вещь не прошла проверку',
-    body: 'Загляни в «Моя одежда» — там написано, что поправить.',
+  'feedback:replied': {
+    title: 'Мы ответили',
+    body: 'Ответ ждёт в разделе «Написать нам».',
+    channel: PUSH_CHANNEL.chat,
   },
-  needs_review: {
-    title: 'Вещь на ручной проверке',
-    body: 'Смотрим её внимательнее. Как закончим, дадим знать.',
-  },
-};
 
-const FALLBACK: PushCopy = {
-  title: 'SWAP',
-  body: 'Есть обновление по твоим вещам. Открой приложение.',
+  // ── C · Моя одежда ──────────────────────────────────────────────────────────────────────────
+  'item:moderated:active': {
+    title: 'Вещь уже в ленте',
+    body: 'Проверку прошла. Её уже листают в твоём районе.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'item:moderated:rejected': {
+    title: 'В ленту не пустили',
+    body: 'Что поправить, написано на карточке вещи. Можно отправить снова.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'item:moderated:needs_review': {
+    title: 'Смотрим твою вещь',
+    body: 'Проверяем внимательнее обычного. Как закончим, дадим знать.',
+    channel: PUSH_CHANNEL.items,
+  },
+  // Обороняем как сервисный ровно в этой формулировке: факт и разовость на вещь. Любая надстройка
+  // вроде «пока её не забрали» переводит событие в «Подборки», то есть в рекламу по ст. 18 ФЗ-38.
+  'item:watched': {
+    title: 'Вещь кому-то приглянулась',
+    body: 'Её отложили в избранное.',
+    channel: PUSH_CHANNEL.items,
+  },
+  // Сервисное, не анонс: адрес или время поменялись у того, кто УЖЕ отреагировал на анонс.
+  'event:updated': {
+    title: 'Своп переиграли',
+    body: 'Проверь время и адрес офлайн-встречи перед выходом.',
+    channel: PUSH_CHANNEL.items,
+  },
+  'event:cancelled': {
+    title: 'Офлайн-свопа не будет',
+    body: 'Встречу отменили. Ехать никуда не нужно.',
+    channel: PUSH_CHANNEL.items,
+  },
+
+  // ── D · Примерка ────────────────────────────────────────────────────────────────────────────
+  // Только факт состояния. Ни цен, ни «купи ещё», ни единого слова про фигуру, размер и посадку:
+  // Apple 3.1.1(a) плюс privacy.md, где фото фигуры названо повышенно-чувствительной категорией.
+  'look:tryon_done': {
+    title: 'Образ собрался',
+    body: 'Посмотри в гардеробе, что получилось.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'look:tryon_partial': {
+    title: 'Собралось не всё',
+    body: 'Одну вещь надеть не вышло, образ в гардеробе. Попытка не потратилась.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'look:tryon_failed': {
+    title: 'Примерка не вышла',
+    body: 'Бывает. Попытка не потратилась, попробуй ещё раз.',
+    channel: PUSH_CHANNEL.billing,
+  },
+  'billing:credited': {
+    title: 'Оплата прошла',
+    body: 'Примерки уже в гардеробе.',
+    channel: PUSH_CHANNEL.billing,
+  },
 };
 
 /**
- * Resolve the visible notification copy for a data-only push. `outcome` is only read for
- * `item:moderated`; everything else is a static lookup. Never throws — unknown event types
- * fall back to the generic line so a backend-ahead-of-client release still notifies.
+ * Fallback для события, которого клиент не знает (бэк уехал вперёд клиента — обычное дело: деплой
+ * бэка виден сразу, OTA доезжает на втором холодном старте). Сюда падает что угодно, включая ответ
+ * поддержки и событие сделки, поэтому текст не имеет права утверждать, что дело в вещах.
+ * Канал — `deal`: он единственный, который не отключается тумблером, то есть незнакомое событие
+ * гарантированно доедет. Промолчать хуже: неизвестное событие всегда транзакционное (в «Подборках»
+ * сервер релиза 1 не шлёт ничего).
  */
-export function pushCopyFor(eventType: string, outcome?: string): PushCopy {
-  if (eventType === 'item:moderated') {
-    if (outcome === 'active' || outcome === 'rejected' || outcome === 'needs_review') {
-      return MODERATION[outcome];
-    }
-    return MODERATION.active;
-  }
-  if (eventType in REGISTRY) {
-    return REGISTRY[eventType as Exclude<PushEventType, 'item:moderated'>];
-  }
-  return FALLBACK;
+const FALLBACK: PushCopy = {
+  title: 'SWAP',
+  body: 'Есть что-то новое. Открой приложение.',
+  channel: PUSH_CHANNEL.deal,
+};
+
+/** Знает ли клиент это событие. Нужен и роутингу, и телеметрии (какие события реально открывают). */
+export function isKnownPushEvent(eventType: string): eventType is PushEventType {
+  return Object.prototype.hasOwnProperty.call(REGISTRY, eventType);
+}
+
+/** Все известные типы — для тестов и для отладочного экрана; порядок не гарантируется. */
+export function knownPushEvents(): PushEventType[] {
+  return Object.keys(REGISTRY) as PushEventType[];
+}
+
+/**
+ * Видимый текст уведомления по `event_type`. Никогда не бросает: неизвестный тип уезжает в
+ * fallback, чтобы «бэк впереди клиента» не превращался в молчание.
+ */
+export function pushCopyFor(eventType: string): PushCopy {
+  return isKnownPushEvent(eventType) ? REGISTRY[eventType] : FALLBACK;
+}
+
+/** Канал, в котором событие обязано появиться на Android. */
+export function pushChannelFor(eventType: string): PushChannelId {
+  return pushCopyFor(eventType).channel;
 }

@@ -6,12 +6,16 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Response
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import CurrentUser, RedisDep, SessionDep, StorageDep
+from app.api.deps import CurrentUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
 from app.core import ratelimit
 from app.core.config import get_settings
+from app.models.enums import ItemStatus
+from app.models.item import Item
 from app.schemas.favorite import FavoriteItemRead
-from app.services import favorite_service, feed_signal_service
+from app.services import favorite_service, feed_signal_service, push_service
 from app.services.geo import distance_bucket, obfuscate_point
 from app.ws.manager import manager
 
@@ -39,9 +43,27 @@ async def _signal_budget_ok(redis: RedisDep, user_id: int) -> bool:
     return True
 
 
+_WATCHED_PUSH_MAX_ACTIVE = 3  # «маленький шкаф» — порог, за которым сигнал перестаёт быть новостью
+
+
+async def _small_wardrobe(session: AsyncSession, owner_id: int) -> bool:
+    """Сколько у владелицы вещей в ленте ПРЯМО СЕЙЧАС. Считаем, а не кэшируем: запрос дешёвый
+    (индекс по owner_id + status), а срабатывает он раз в 7 дней на вещь (nx-гард выше)."""
+    try:
+        count = await session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .where(Item.owner_id == owner_id, Item.status == ItemStatus.ACTIVE)
+        )
+    except Exception:  # noqa: BLE001 — не смогли посчитать: молчим, это не критичный пуш
+        _log.warning("push: active-item count failed for owner %s", owner_id)
+        return False
+    return (count or 0) <= _WATCHED_PUSH_MAX_ACTIVE
+
+
 @router.post("/{item_id}", status_code=204, response_class=Response)
 async def add_favorite(
-    item_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+    item_id: int, user: CurrentUser, session: SessionDep, sm: SessionmakerDep, redis: RedisDep
 ) -> Response:
     res = await favorite_service.add_favorite(session, user_id=user.id, item_id=item_id)
     owner_id = res.first_interest_owner_id
@@ -58,6 +80,14 @@ async def add_favorite(
         fired = await redis.set(f"watched:{item_id}", "1", ex=_WATCHED_GUARD_TTL, nx=True)
         if fired:
             await manager.send_to_user(owner_id, {"type": "item:watched", "item_id": item_id})
+            # Пуш — ТОЛЬКО «малым» шкафам (D-129 C2). У кого в ленте десяток вещей, «твою вещь
+            # заметили» превращается в фоновый шум и учит глушить всю категорию «Моя одежда»
+            # целиком; у кого вещь одна-две, это единственный сигнал, что она вообще кому-то
+            # нужна. Порог держим на сервере: клиент своего числа активных вещей не знает.
+            if await _small_wardrobe(session, owner_id):
+                await push_service.notify(
+                    sm, user_ids=[owner_id], event_type="item:watched", entity_id=item_id
+                )
     return Response(status_code=204)
 
 

@@ -30,6 +30,7 @@ import type { ModelPickerHandle } from '../../components/wardrobe/ModelPickerScr
 import { ModelPickerScreen } from '../../components/wardrobe/ModelPickerScreen';
 import { pointsLabel } from '../../lib/format';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
+import { unregisterForPush } from '../../lib/registerForPush';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { tryOnFigureLine, wardrobeFetchFailure, WARDROBE_ENABLED } from '../../lib/wardrobe';
 import type { WardrobeFetchFailure } from '../../lib/wardrobe';
@@ -200,7 +201,20 @@ export function ProfileScreen() {
       confirmLabel: 'Выйти',
       cancelLabel: 'Остаться',
     }).then((yes) => {
-      if (yes) signOut();
+      if (!yes) return;
+      // D-129: токен отвязываем ПОКА сессия жива — DELETE /push/register адресуется значением
+      // токена и требует авторизации. После `signOut()` он получил бы 401, строка на сервере
+      // пережила бы выход, и наш бэк продолжал бы слать в Google/Apple запросы с этим токеном:
+      // трансграничная передача после того, как человек ушёл. Плюс на общем телефоне следующий
+      // вошедший ловил бы уведомления о чужих сделках.
+      //
+      // Гонку с плохой сетью не ждём дольше полутора секунд: выход из аккаунта не имеет права
+      // зависать. Не успели — токен переставится на нового владельца при его регистрации
+      // (UNIQUE по токену на бэке), то есть худший случай ограничен и самопочиняется.
+      void Promise.race([
+        unregisterForPush(),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]).then(() => signOut());
     });
   }, [signOut]);
 

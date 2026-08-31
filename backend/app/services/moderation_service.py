@@ -41,7 +41,7 @@ from app.models.enums import (
 )
 from app.models.favorite import Favorite
 from app.models.item import Item
-from app.services import analytics
+from app.services import analytics, push_service
 from app.services.category_service import (
     ATOMIC_LABEL_LEXICON,
     ATOMIC_TO_GROUP,
@@ -833,6 +833,32 @@ async def process_item_moderation(
     await _apply_verdict(sm, item_id, owner_id, result, threshold, text_result.meta, calls, epoch)
 
 
+# ── Пуш о вердикте (D-129 C1; D-30 обещал его таблицей, а вызова не было ни одного) ──────────
+# ТРИ отдельных event_type вместо одного с суб-ключом: payload остаётся `{event_type,
+# entity_id}`, и клиенту неоткуда взять «исход» — раньше `pushCopy.ts` ждал параметр `outcome`,
+# которого в конверте не существует. Здесь исход закодирован в самом типе события.
+_PUSHABLE_VERDICTS = frozenset({"active", "rejected", "needs_review"})
+
+
+async def _push_verdict(
+    sm: async_sessionmaker[AsyncSession],
+    owner_id: int,
+    item_id: int,
+    payload: dict[str, Any] | None,
+) -> None:
+    """Пуш владелице о результате модерации. Момент выбран не нами: вердикт приходит из воркера
+    через десятки секунд после загрузки, к этому моменту приложение обычно уже закрыто, и WS
+    (который живёт только внутри вкладок) до неё не достаёт."""
+    if payload is None:
+        return
+    outcome = str(payload.get("status", "")).lower()
+    if outcome not in _PUSHABLE_VERDICTS:
+        return
+    await push_service.notify(
+        sm, user_ids=[owner_id], event_type=f"item:moderated:{outcome}", entity_id=item_id
+    )
+
+
 async def _apply_text_only_approval(
     sm: async_sessionmaker[AsyncSession],
     item_id: int,
@@ -901,6 +927,7 @@ async def _apply_text_only_approval(
 
     if payload is not None:
         await manager.send_to_user(owner_id, payload)
+    await _push_verdict(sm, owner_id, item_id, payload)
 
 
 async def _apply_verdict(
@@ -1059,6 +1086,7 @@ async def _apply_verdict(
     # MyItems focus-refetch). Outside the txn, after commit.
     if payload is not None:
         await manager.send_to_user(owner_id, payload)
+    await _push_verdict(sm, owner_id, item_id, payload)
 
 
 def _moderated_payload(item: Item) -> dict[str, Any]:

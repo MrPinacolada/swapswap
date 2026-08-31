@@ -1,14 +1,81 @@
 import { api } from './client';
 
-/** The three token sources we register (D-10): RuStore Push (primary, RF-resident), FCM
- * data-only (fallback), and APNs/iOS (future). Mirrors backend PushRegisterIn.platform. */
-export type PushPlatform = 'rustore' | 'fcm' | 'ios';
+/**
+ * Каналы доставки релиза 1 (D-129 п.1): FCM для Android (мы в Google Play) и APNs напрямую с
+ * нашего бэка для iOS. Зеркало `PushRegisterIn.platform` бэкенда.
+ *
+ * `'rustore'` вычеркнут: RuStore исключён из скоупа владельцем 2026-08-31. Значение убирается из
+ * трёх мест синхронно, но РАЗНЫМИ людьми — порядок обязателен: бэк расширяет набор до
+ * {fcm, ios, rustore} → клиент переключается на `fcm` → бэк выкидывает `rustore`. Одновременное
+ * удаление уронило бы регистрацию у всех, кто ещё шлёт старое значение (сейчас — все).
+ */
+export type PushPlatform = 'fcm' | 'ios';
 
-/** Idempotent upsert of a device token (204). Best-effort: callers swallow failures so a
- * push-registration hiccup never blocks the app. PD-free — only the opaque device token. */
-export function registerPushToken(deviceToken: string, platform: PushPlatform): Promise<void> {
+/** Идемпотентный upsert токена (204). Best-effort: вызывающие глотают отказ — сбой регистрации
+ *  пуша не имеет права ни блокировать флоу, ни показываться человеку.
+ *  PD-free: уходит непрозрачный токен устройства и версия сборки, больше ничего. */
+export function registerPushToken(
+  deviceToken: string,
+  platform: PushPlatform,
+  appVersion?: string,
+): Promise<void> {
   return api<void>('/push/register', {
     method: 'POST',
-    body: JSON.stringify({ device_token: deviceToken, platform }),
+    body: JSON.stringify({
+      device_token: deviceToken,
+      platform,
+      ...(appVersion ? { app_version: appVersion } : {}),
+    }),
   });
+}
+
+/**
+ * Отвязать токен: выход из аккаунта, отзыв согласия, отказ в разрешении ОС.
+ *
+ * Зачем вообще, если на устройстве всё равно ничего не покажется без разрешения: строка живёт на
+ * СЕРВЕРЕ и адресуется по `user_id`. Пока она там, наш бэк продолжает считать этого человека
+ * достижимым и слать в Google/Apple запросы с его токеном — то есть трансграничная передача идёт
+ * после того, как человек вышел. Плюс на общем телефоне следующий вошедший получил бы уведомления
+ * о чужих сделках, пока сервер не узнает правду.
+ *
+ * Идемпотентно на бэке: удалять нечего — тоже 204.
+ */
+export function unregisterPushToken(deviceToken: string): Promise<void> {
+  return api<void>('/push/register', {
+    method: 'DELETE',
+    body: JSON.stringify({ device_token: deviceToken }),
+  });
+}
+
+/**
+ * Согласие на доставку уведомлений через зарубежные сервисы (Google/США, Apple/США) — ст. 9 + 12
+ * 152-ФЗ, отдельный флаг `push_transborder`.
+ *
+ * ⚠️ НЕ ПЕРЕИСПОЛЬЗОВАТЬ галку «Проверка фото» (`trans_border`). Её предмет зафиксирован дословно
+ * в pd-consent.md и privacy.md — ФОТОГРАФИИ. Человек, разрешивший отдать фото вещи зарубежному
+ * модератору, не разрешал отдавать Google идентификатор своего устройства; отправка под тем
+ * флагом — обработка без согласия, и доказательством против нас работает наш же документ.
+ *
+ * Берётся в праймере, ДО системного диалога и ДО запроса токена: иначе передача случится раньше
+ * согласия, которым мы её оправдываем.
+ */
+export function grantPushConsent(platform: string): Promise<void> {
+  return api<void>('/users/me/push-consent', {
+    method: 'POST',
+    body: JSON.stringify({ platform }),
+  });
+}
+
+/**
+ * Отзыв того же согласия (ст. 9 ч. 2 152-ФЗ — право безусловное; Apple 4.5.4 требует того же).
+ * Системное «выключить уведомления» отзывом НЕ считается: оно рубит всё скопом, ничего не
+ * доказывает и не сообщает нашему серверу, что слать больше нельзя.
+ *
+ * ⚠️ В релизе 1 у этой функции НЕТ вызывающего, и это осознанный пробел, а не забытый провод:
+ * место для отзыва — экран «Уведомления» в профиле, а его в релизе 1 нет (он условие включения
+ * категории «Подборки», релиз 2). Ручка на бэке уже существует; держим её зеркало здесь, чтобы
+ * половина обязательной пары «выдать/отозвать» не потерялась между релизами.
+ */
+export function revokePushConsent(): Promise<void> {
+  return api<void>('/users/me/push-consent', { method: 'DELETE' });
 }

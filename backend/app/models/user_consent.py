@@ -41,6 +41,12 @@ class UserConsent(Base, IdCreatedMixin):
     telegram: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
+    # D-129: доставка пушей через FCM (Google LLC, США) / APNs (Apple Inc., США) — отдельная
+    # трансграничная цель, НЕ покрытая галкой про фотографии. Строка пишется и на выдаче, и на
+    # ОТЗЫВЕ (журнал append-only: отзыв — это новая строка с false, а не правка старой).
+    push_transborder: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
     # Audit: SHA-256 of the Privacy Policy / ToS text at the accepted version.
     doc_hash_pp: Mapped[str | None] = mapped_column(String(64))
     doc_hash_tos: Mapped[str | None] = mapped_column(String(64))

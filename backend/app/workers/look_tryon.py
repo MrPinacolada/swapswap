@@ -32,7 +32,7 @@ from app.core.db import SessionFactory
 from app.models.enums import CreditWallet
 from app.models.look import Look
 from app.models.user import User
-from app.services import analytics, billing_service, model_presets
+from app.services import analytics, billing_service, model_presets, push_service
 from app.services.look_tryon import inflight_key
 from app.services.storage import StorageProvider, storage_key
 from app.services.tryon import make_tryon_provider
@@ -184,6 +184,13 @@ async def process_look_tryon(
                 await manager.send_to_user(
                     user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": None}
                 )
+            # Пуш о состоянии примерки (D-129 D1). Цепочка идёт 120-180 секунд — человек за это
+            # время успевает уйти из приложения, и WS до него уже не достаёт. Текст один на обе
+            # платформы и только про ФАКТ состояния: ни цен, ни «купи ещё», ни размеров и
+            # посадки (Apple 3.1.1(a) + минимизация ПД в privacy.md).
+            await push_service.notify(
+                sm, user_ids=[user_id], event_type="look:tryon_failed", entity_id=look_id
+            )
             # Обычное исключение наружу НЕ пробрасываем: ретрай ARQ всё равно обречён (фото тела
             # удалено в finally первой попытки), а списание уже возвращено и клиент уведомлён.
             #
@@ -347,6 +354,9 @@ async def _process_look_tryon(
             await manager.send_to_user(
                 user_id, {"type": "look:tryon_failed", "look_id": look_id, "slot": failed_slot}
             )
+        await push_service.notify(
+            sm, user_ids=[user_id], event_type="look:tryon_failed", entity_id=look_id
+        )
         return
 
     # ≥1 успешный проход → сохраняем последний удачный кадр (полный или частичный результат).
@@ -431,6 +441,12 @@ async def _process_look_tryon(
     # Результат уже сохранён и списание уже решено — падение на доставке события не должно
     # выглядеть как крах задачи, иначе компенсация вернёт честно потраченный кредит (клиент
     # подхватит результат из БД: Look.tryon_result_key пресайнится заново на чтении).
+    await push_service.notify(
+        sm,
+        user_ids=[user_id],
+        event_type="look:tryon_done" if full else "look:tryon_partial",
+        entity_id=look_id,
+    )
     with contextlib.suppress(Exception):
         await manager.send_to_user(
             user_id,

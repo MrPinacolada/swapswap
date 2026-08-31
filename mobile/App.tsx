@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { ItemSentHost } from './src/components/moment/ItemSentHost';
+import { PushPrimerHost } from './src/components/push/PushPrimerHost';
 import { DailyLookHost } from './src/components/wardrobe/DailyLookHost';
 import { DailyLookPromoHost } from './src/components/wardrobe/DailyLookPromoHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
@@ -24,6 +25,7 @@ import { AppToast } from './src/components/ui/AppToast';
 import { OfflineChip } from './src/components/ui/OfflineChip';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
+import { installPushRuntime } from './src/lib/pushRuntime';
 import { installTelemetry, trackScreen } from './src/lib/telemetry';
 import { AutumnLeavesOverlay, leafGestureMove, leafGestureStart } from './src/components/delight/AutumnLeaves';
 import { navigationRef } from './src/navigation/ref';
@@ -57,6 +59,10 @@ if (mediaOrigin) void fetch(mediaOrigin, { method: 'HEAD' }).catch(() => undefin
 installGlobalErrorReporter();
 // D-60: клиентская телеметрия — AppState-граница эпизода (client:session_end) + ретрай pending.
 installTelemetry();
+// D-129: приём пушей — обработчик показа (в форграунде молчим), маршрутизация тапа, холодный
+// старт по тапу, ротация токена. На модульном уровне, а НЕ хуком: тап поднимает приложение с нуля,
+// и слушатель обязан существовать раньше первого смонтированного экрана.
+installPushRuntime();
 
 // D-60: screen_view по фактической смене роута (дедуп подряд идущих одинаковых имён — onStateChange
 // стреляет и на параметры). Имена — из RootNavigator/TabNavigator, зеркалятся серверным enum'ом.
@@ -116,6 +122,10 @@ export default function App() {
               {/* Возврат согласия Цели 4 по 403/422 с любого экрана: сосед навигатора, чтобы
                   форма отдачи под ним оставалась живой (иначе фото и текст пропадают). */}
               <TransBorderConsentHost />
+              {/* D-129: праймер уведомлений. Сосед навигатора, потому что триггеров два и они на
+                  разных экранах: публикация первой вещи уводит в «Мои вещи», первая заявка живёт в
+                  «Избранном». Внутри экрана его было не достать из чужого флоу. */}
+              <PushPrimerHost />
               {/* Toast-хост — сосед НАВИГАТОРА, не табов: тосты с рут-стековых экранов
                   (PublicProfile «Жалоба отправлена», DealChat…) раньше рисовались ПОД ними. */}
               <AppToast />

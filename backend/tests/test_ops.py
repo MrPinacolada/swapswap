@@ -83,6 +83,10 @@ async def test_health_deep_ok(
         "tg_bot",
         "payments",
         "worker",
+        # D-129: достижимость FCM/APNs с прод-хоста НЕ измерена ни разу, поэтому пробы приехали
+        # вместе с транспортом. Мягкие (как tg_bot) и ходят тем же клиентом, что боевой трафик.
+        "push_fcm",
+        "push_apns",
     }
     # Вне прода молчащий воркер — норма (локально его обычно нет), иначе красный чек приучал бы
     # игнорировать ровно тот сигнал, ради которого он и заведён.
@@ -91,6 +95,8 @@ async def test_health_deep_ok(
     assert body["checks"]["neuro"] == "skip" and body["checks"]["tryon"] == "skip"
     # Касса выключена по умолчанию → чек зависших платежей неприменим (аудит 2.2).
     assert body["checks"]["payments"] == "skip"
+    # push_provider=noop → доставки нет, мерить нечего (и сеть в тестах запрещена).
+    assert body["checks"]["push_fcm"] == "skip" and body["checks"]["push_apns"] == "skip"
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,7 @@ from app.schemas.user import (
     BlockedUserRead,
     ConsentIn,
     PublicProfileRead,
+    PushConsentIn,
     TelegramConsentIn,
     TgLinkStatusOut,
     TgLinkTokenOut,
@@ -32,6 +33,7 @@ from app.schemas.user import (
     UserRead,
     UserReportIn,
     UserUpdate,
+    normalize_consent_platform,
 )
 from app.services import (
     account_service,
@@ -81,6 +83,7 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         consent_version=user.consent_version,
         tryon_consent=user.tryon_consent,
         telegram_consent=user.telegram_consent,
+        push_transborder_consent=user.push_transborder_consent,
         public_hidden=user.public_hidden,
         favorite_hint_seen=user.favorite_hint_seen_at is not None,
         daily_look_promo_due=await daily_look_service.promo_due(session, user),
@@ -529,6 +532,51 @@ async def submit_telegram_consent(
     # выполнялся и бонус не начислялся. Догоняем его здесь, в момент осознанного согласия;
     # анти-фарм по chat_id тот же, повторно не сработает.
     await tg_bot_service.grant_bonus_on_consent(sm, _settings, user.id)
+    async with sm() as session:
+        refreshed = await session.get(User, user.id)
+        if refreshed is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        return await _user_read(session, refreshed, storage=storage)
+
+
+@router.post("/users/me/push-consent", response_model=UserRead)
+async def submit_push_consent(
+    body: PushConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
+) -> UserRead:
+    """D-129: согласие на доставку пушей через зарубежные сервисы (FCM — Google LLC, США;
+    APNs — Apple Inc., США). Мобилка вызывает его на праймере, ДО системного диалога.
+
+    Отдельное от галки про фотографии сознательно: её предмет зафиксирован дословно как
+    *фотографии*, и отправка идентификатора устройства Google под этим флагом была бы
+    обработкой без согласия. Токен можно регистрировать и без него — доставку гейтит
+    `push_service.notify`, читая флаг в момент отправки."""
+    await auth_service.grant_push_transborder_consent(
+        sm,
+        user_id=user.id,
+        platform=body.platform,
+        doc_hash_pp=legal_service.document_hash("privacy"),
+    )
+    async with sm() as session:
+        refreshed = await session.get(User, user.id)
+        if refreshed is None:
+            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
+        return await _user_read(session, refreshed, storage=storage)
+
+
+@router.delete("/users/me/push-consent", response_model=UserRead)
+async def revoke_push_consent(
+    user: CurrentUser, sm: SessionmakerDep, storage: StorageDep, platform: str | None = None
+) -> UserRead:
+    """Отзыв согласия на пуши (ст. 9 ч. 2 152-ФЗ, Apple 4.5.4). Гасит доставку немедленно —
+    флаг читается в момент отправки. Категория «Сделки» тумблера не имеет, и это её единственный
+    законный выключатель. Идемпотентен: повторный отзыв пишет ещё одну строку журнала (журнал
+    append-only) и оставляет флаг в false."""
+    # Query-параметр приходит без схемы — нормализуем тем же правилом, что и тело POST:
+    # `platform` пишется в String(20) журнала согласий, и длинная строка отсюда превращала бы
+    # ОТЗЫВ согласия в 500 (человек уверен, что отозвал, а флаг остался).
+    await auth_service.revoke_push_transborder_consent(
+        sm, user_id=user.id, platform=normalize_consent_platform(platform)
+    )
     async with sm() as session:
         refreshed = await session.get(User, user.id)
         if refreshed is None:

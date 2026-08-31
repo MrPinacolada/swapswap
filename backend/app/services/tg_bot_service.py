@@ -34,7 +34,7 @@ from app.core.errors import AppError
 from app.models.enums import CreditWallet, TelegramLinkState
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.user import User
-from app.services import analytics, billing_service
+from app.services import analytics, billing_service, push_service
 
 _log = logging.getLogger("swap.tgbot")
 
@@ -351,11 +351,30 @@ async def notify_credited(
     balance: int,
     wallet: CreditWallet = CreditWallet.TRYON,
 ) -> None:
-    """Событие №2: покупка зачислена. Тихий no-op, если бот выключен/не привязан."""
-    if not bot_enabled(s):
-        return
-    chat_id = await _active_chat_id(sm, user_id)
+    """Событие №2: покупка зачислена.
+
+    D-129 D2: если бота нет (выключен или не привязан), тот же факт уходит ПУШЕМ. Развилка
+    сделана ЗДЕСЬ, в единственной точке, а не у двух вызывающих (`api/billing.py` и
+    `workers/billing_reconcile.py`): иначе на один факт получилось бы три канала, и однажды они
+    разъехались бы — человек с ботом получал бы и то, и другое.
+
+    Текст пуша — только факт зачисления, без цен и без побуждения купить ещё (Apple 3.1.1(a);
+    на iOS кассы в приложении нет вовсе).
+    """
+    chat_id = await _active_chat_id(sm, user_id) if bot_enabled(s) else None
     if chat_id is None:
+        await push_service.notify(
+            sm,
+            user_ids=[user_id],
+            event_type="billing:credited",
+            entity_id=0,  # сущности нет — клиент ведёт на экран баланса
+            # Дискриминатор обязателен: без него вторая покупка за сутки схлопнулась бы
+            # идемпотентностью в тишину. Id платежа сюда не доезжает, поэтому берём пару
+            # «сколько зачислили + сколько стало»: совпасть она может только у двух одинаковых
+            # покупок с ровно тем же расходом между ними. Остаточный риск известен и принят —
+            # закрывается прокидыванием payment_id от обоих вызывающих (релиз 2).
+            dedup=f"{wallet.value}:{credits}:{balance}",
+        )
         return
     what = _looks(credits) if wallet == CreditWallet.LOOK else _tryons(credits)
     kind = "образов" if wallet == CreditWallet.LOOK else "примерок"

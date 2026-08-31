@@ -2,7 +2,7 @@
   "expo": {
     "name": "SWAP",
     "slug": "swap",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "swap",
@@ -21,16 +21,19 @@
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
+      },
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
       }
     },
     "android": {
       "package": "ru.swap.app",
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.POST_NOTIFICATIONS"
       ],
       "blockedPermissions": [
-        "android.permission.POST_NOTIFICATIONS",
         "android.permission.RECORD_AUDIO",
         "android.permission.SYSTEM_ALERT_WINDOW"
       ],
@@ -40,7 +43,8 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -93,7 +97,17 @@
           "resizeMode": "contain",
           "backgroundColor": "#F7E0DE"
         }
-      ]
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#d7406b",
+          "defaultChannel": "deal",
+          "mode": "production"
+        }
+      ],
+      "./plugins/withPushNativeGuards.js"
     ],
     "extra": {
       "_buildNotes": {
@@ -104,7 +118,10 @@
         "url": "Self-hosted OTA manifest (expo-open-ota), RF-hosted per 152-ФЗ. The host above is a PLACEHOLDER — point it at the production endpoint (e.g. https://ota.swap.ru/manifest) before any release. Self-hosting (not Expo's EAS Update CDN) keeps update payloads on RF infrastructure (D-16/D-30).",
         "runtimeVersion": "policy=appVersion: OTA bundles only apply to clients whose native app version matches. Bump version (and ship a new APK) whenever native code / a native dep changes; JS-only changes ship over OTA on the same runtime.",
         "codeSigning": "TODO(D-16): enable expo-updates code signing before production OTA. Generate a key pair (npx expo-updates codesigning:generate), add codeSigningCertificate + codeSigningMetadata here, and serve signed manifests from the OTA host. Keep the private key as a secret, NOT in git. Without it, a compromised OTA host could push arbitrary JS.",
-        "pushPlugin": "RuStore push native wiring lives in plugins/withRustorePush.js (scaffold, NOT wired here). Add it to `plugins` only after the RuStore SDK is a dependency and `npx expo config` stays green (D-10)."
+        "pushPlugin": "D-129: пуши включены. Нативная часть — плагин `expo-notifications` (иконка/цвет/канал по умолчанию/aps-environment) плюс собственный `./plugins/withPushNativeGuards.js`: он гасит Firebase auto-init (иначе FID уезжает в Google до согласия) и роняет Android-сборку с внятным текстом, если рядом нет google-services.json. Файл в git НЕ кладём (.gitignore); для облачной сборки — EAS-секрет типа file с именем GOOGLE_SERVICES_JSON (значение = путь). GoogleService-Info.plist проекту не нужен: на iOS Firebase нет, APNs идёт напрямую с бэка. plugins/withRustorePush.js — мёртвый артефакт, подключать НЕЛЬЗЯ: его withGoogleServicesGradle продублировал бы apply plugin google-services и уронил Gradle.",
+        "pushChannels": "Набор Android-каналов (`src/lib/pushChannels.ts`) — необратим: importance/звук/вибрация существующего канала приложением больше не меняются. Канал `discovery` («Подборки») НЕ создаётся — категория едет релизом 2 и требует отдельного согласия.",
+        "pushTimeSensitive": "ios.entitlements: com.apple.developer.usernotifications.time-sensitive заложен СРАЗУ, чтобы не собирать билд ради одной строки (решение владельца). Нужен ли аппрув Apple — не установлено; если первая сборка упрётся в подпись, capability включается в Developer-портале для App ID ru.swap.app (аккаунт Team 4SD7ASZ9R8) либо строка временно снимается.",
+        "pushApsEnvironment": "expo-notifications mode=production → aps-environment=production. Это верно для ВСЕХ трёх профилей eas.json (local/preview — ad-hoc, production-ios — store: все на боевом APNs). Для локального dev-client (`expo run:ios`, development-профиль) значение надо временно вернуть на 'development', иначе токен зарегистрируется не в той среде и APNs ответит BadDeviceToken."
       },
       "expo-navigation-bar": {
         "hidden": true

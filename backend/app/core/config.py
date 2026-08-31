@@ -805,13 +805,74 @@ class Settings(BaseSettings):
     swipe_missed_window_hours: int = 72
     swipe_missed_max: int = 10
 
-    # Push (D-10/D-30, Sprint 8). Kill-switch: "noop" (dev/test default, no delivery) |
-    # "rustore" (RuStore Universal SDK primary + FCM data-only fallback). Creds env-only,
-    # prod-guarded. Payload is event_type + entity_id ONLY (no PD).
+    # ── Пуши (D-129, релиз 1) ────────────────────────────────────────────────────────────────
+    # Kill-switch: "noop" (дефолт дев/тестов и прода до выдачи кред — доставки нет) | "live"
+    # (реальные транспорты). Транспорт выбирается ПО ПЛАТФОРМЕ токена: Android → FCM HTTP v1,
+    # iOS → APNs напрямую по ключу .p8. RuStore из скоупа исключён владельцем (D-129 п.1).
+    #
+    # УДАЛЕНЫ вместе с ним: push_rustore_project_id, push_rustore_service_token и
+    # push_fcm_server_key. Последний — legacy FCM server key, эндпоинт под него Google отключил;
+    # HTTP v1 требует сервис-аккаунт. `model_config extra="ignore"` (строка 20) означает, что
+    # остатки этих ключей в прод-env не уронят старт.
     push_provider: str = "noop"
-    push_rustore_project_id: str = ""  # SECRET
-    push_rustore_service_token: str = ""  # SECRET
-    push_fcm_server_key: str = ""  # SECRET — FCM data-only fallback
+    # SECRET, только env. Сервис-аккаунт приходит ОДНОЙ строкой JSON, а не файлом: файл с именем
+    # вида `swap-app-firebase-adminsdk-*.json` не подпадает ни под один шаблон .gitignore, и
+    # надёжнее не дать ему лечь на диск вовсе (лицензионный гейт §5).
+    push_fcm_project_id: str = ""
+    push_fcm_service_account_json: str = ""  # SECRET
+    # SECRET, только env. `.p8` скачивается из портала Apple ОДИН раз, максимум 2 ключа на
+    # аккаунт, отзыв ломает пуши во всех приложениях аккаунта — а аккаунт чужой (польский
+    # individual, Team ID 4SD7ASZ9R8). Создавать ключ только с письменного согласия владелицы.
+    push_apns_key_p8: str = ""  # SECRET — содержимое .p8 (PEM), не путь
+    push_apns_key_id: str = ""
+    push_apns_team_id: str = ""
+    push_apns_topic: str = ""  # bundle id приложения
+    push_apns_use_sandbox: bool = False  # dev-сборки шлют на sandbox-хост
+    # Зарубежный egress: тот же KZ-туннель, что у AI и бота. Выключен по умолчанию — сначала
+    # мерим достижимость напрямую (см. egress.push_client).
+    push_via_proxy: bool = False
+    push_timeout_sec: float = 5.0  # пуш идёт ВНУТРИ запроса — таймаут короткий
+    push_retry_max: int = 1  # ретраев СВЕРХ первой попытки; потолок, а не «пока не выйдет»
+    push_retry_backoff_sec: float = 0.5
+    push_ttl_sec: int = 3600  # протухший пуш о заявке хуже молчания (окно ответа 6 часов)
+    # Тихие часы (D-129 п.3): в окно [start, end) по МЕСТНОМУ времени получателя пуш НЕ
+    # доставляется (отбрасывается, не откладывается — см. push_service.notify). Все три города
+    # UTC+3, но час считается через zoneinfo явно, а не фиксированным офсетом.
+    push_quiet_enabled: bool = True
+    push_quiet_start_hour: int = Field(22, ge=0, le=23)
+    push_quiet_end_hour: int = Field(9, ge=0, le=23)
+    # "alert" (дефолт, решение владельца 2026-08-31) — в конверт кладётся КОНСТАНТНАЯ строка из
+    # services/push_copy.py, выбранная по event_type, одинаковая для всех и без единой подстановки.
+    # "data" — буква инварианта D-129 п.2: конверт без текста, клиент рисует сам по event_type.
+    #
+    # ⚠️ Почему дефолт именно "alert", хотя строже выглядит "data". В режиме "data" человек не
+    # видит НИ ОДНОГО уведомления ни на одной платформе, а доставка при этом рапортует "sent":
+    # Android в фоне не будит JS и показывает уведомление только при непустом title/text
+    # (expo-notifications, ExpoHandlingDelegate.handleNotification + shouldPresent), а iOS отдаёт
+    # пустой конверт фоновой задаче expo-task-manager, которой у нас нет. То есть "data" — это
+    # тихий отказ фичи с зелёными метриками, а такой дефолт в проде уже дважды стоил нам недель
+    # (см. releasing.md про WEATHER_ONECALL_VERSION). Дефолт обязан совпадать с тем, как система
+    # работает на самом деле; переменная в Coolify остаётся способом вернуть "data" осознанно.
+    push_copy_mode: str = "alert"
+    # Идемпотентность фанаута: повтор идемпотентного POST не шлёт второй пуш.
+    push_dedup_ttl_sec: int = 86_400
+    # Частотный потолок болтливой категории (чат): не чаще 1 пуша в минуту на (сделку, адресата).
+    push_chat_min_interval_sec: int = 60
+    # Фанаут идёт ВНУТРИ запроса (заявка, сообщение чата, админская правка анонса), поэтому у
+    # него есть жёсткий бюджет и параллельность. Без них один аккаунт с сотней токенов или один
+    # городской анонс останавливал бы запрос (и пятиминутный крон) на минуты: провайдер отвечает
+    # до `push_timeout_sec * (push_retry_max + 1)`, а токены обходились по одному.
+    push_concurrency: int = Field(8, ge=1, le=64)
+    push_fanout_budget_sec: float = Field(12.0, gt=0)
+    # Потолок получателей на одно событие. Городской фанаут `event:*` адресуется всем, кто видел
+    # анонс, и потолка у него не было вовсе.
+    push_max_recipients: int = Field(1000, ge=1)
+    # Сколько живых токенов держим на человека. Регистрация ничем не ограничена по количеству
+    # (пять телефонов + переустановки — норма), но без потолка авторизованный пользователь мог
+    # вписать в `device_tokens` сколько угодно строк и растянуть каждый фанаут.
+    push_max_tokens_per_user: int = Field(10, ge=1, le=50)
+    # Антифлуд на саму регистрацию токена (ротация FCM/APNs — редкое событие).
+    push_register_per_hour: int = Field(30, ge=1)
 
     # Admin CRM (frontend-admin, D-49 follow-up). A shared password mints a longer-lived access
     # token for `admin_user_id` (a seeded is_moderator user); all /admin/* stay gated by
@@ -878,6 +939,19 @@ class Settings(BaseSettings):
         FAIL-CLOSED (D-34, L3): a new/unknown provider is assumed trans-border so the ст.12
         gate fires by default; adding an RF-resident provider is a reviewable code change."""
         return self.neuro_provider not in {"stub", "yandex_vision"}
+
+    @model_validator(mode="after")
+    def _normalize_apns_key(self) -> Settings:
+        """`.p8` в переменной окружения почти всегда приезжает с ЭКРАНИРОВАННЫМИ переносами:
+        Coolify/`docker run -e` не умеют многострочное значение, и человек вставляет ключ одной
+        строкой с последовательностями «backslash n». `jwt.encode(..., ES256)` такую строку не
+        принимает и падает на КАЖДОЙ отправке — молча, потому что доставка best-effort.
+
+        Разворачиваем один раз здесь, а не в провайдере: провайдер должен получать готовый PEM,
+        и прод-гард ниже проверяет уже нормализованное значение."""
+        if "\\n" in self.push_apns_key_p8:
+            self.push_apns_key_p8 = self.push_apns_key_p8.replace("\\n", "\n")
+        return self
 
     @model_validator(mode="after")
     def _forbid_insecure_prod(self) -> Settings:
@@ -1104,14 +1178,37 @@ class Settings(BaseSettings):
                     "S3_PUBLIC_BUCKET and S3_PRIVATE_BUCKET must differ in prod — private objects "
                     "would land in the public-read bucket."
                 )
-            # Push prod-guard (D-30): a real provider must be fully configured.
-            if self.push_provider == "rustore" and not (
-                self.push_rustore_project_id and self.push_rustore_service_token
-            ):
-                raise ValueError(
-                    "PUSH_RUSTORE_PROJECT_ID and PUSH_RUSTORE_SERVICE_TOKEN must be set in prod "
-                    "when push_provider=rustore."
+            # Push prod-guard (D-129). Старый гард ловил ТОЛЬКО "rustore"; значение "fcm"
+            # проходило валидацию, поднималось и молча падало в noop — прод считал, что пуши
+            # включены, а их не было. Теперь: неизвестное значение не стартует вовсе, а
+            # "live" обязан иметь хотя бы один ПОЛНОСТЬЮ настроенный транспорт, и ни одного
+            # настроенного наполовину (половина = тот же молчаливый noop, только незаметный).
+            if self.push_provider not in ("noop", "live"):
+                raise ValueError('PUSH_PROVIDER must be "noop" or "live".')
+            if self.push_provider == "live":
+                # Проверяется СОДЕРЖИМОЕ кред, а не факт непустой строки. Прежняя редакция
+                # смотрела только на «переменная задана» — и обрезанный на первом переносе
+                # строки сервис-аккаунт (обычное дело при вставке в textarea Coolify) проходил
+                # старт, а потом падал на КАЖДОЙ отправке: `push_send:provider_error` в
+                # аналитике, зелёный /health/deep, ноль уведомлений у людей.
+                from app.services.push import (  # локальный импорт: config грузится первым
+                    apns_credentials_error,
+                    fcm_credentials_error,
                 )
+
+                fcm_error = fcm_credentials_error(self)
+                apns_error = apns_credentials_error(self)
+                if fcm_error is not None and fcm_error != "not configured":
+                    raise ValueError(f"FCM credentials are unusable: {fcm_error}.")
+                if apns_error is not None and apns_error != "not configured":
+                    raise ValueError(f"APNs credentials are unusable: {apns_error}.")
+                if fcm_error is not None and apns_error is not None:
+                    raise ValueError(
+                        "push_provider=live needs at least one fully configured transport "
+                        "(FCM for Android and/or APNs for iOS)."
+                    )
+            if self.push_copy_mode not in ("data", "alert"):
+                raise ValueError('PUSH_COPY_MODE must be "data" or "alert".')
             # Phone-pseudonymization needs a real HMAC salt (D-32) — without it the retention
             # worker can't honor the published Privacy Policy. Refuse to boot.
             if not self.phone_hash_salt:

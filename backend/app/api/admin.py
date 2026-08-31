@@ -114,6 +114,7 @@ from app.services import (
     ops_notify_admin,
     passkey_service,
     pickup_service,
+    push_service,
     seed_service,
     user_block_service,
 )
@@ -167,6 +168,14 @@ async def resolve_deal(
     else:
         await manager.send_to_user(view.giver_id, base)
         await manager.send_to_user(view.receiver_id, base)
+    # Пуш ОБЕИМ (D-129 A4/A9): решение приходит «сверху», инициатора среди участников нет, и
+    # обе стороны ждали вердикта. Идемпотентность на повторном resolve держит сам фанаут.
+    await push_service.notify(
+        sm,
+        user_ids=[view.giver_id, view.receiver_id],
+        event_type=event,
+        entity_id=view.deal_id,
+    )
     return _to_read(view)
 
 
@@ -186,6 +195,12 @@ async def resolve_post_dispute(
     }
     await manager.send_to_user(view.giver_id, base)
     await manager.send_to_user(view.receiver_id, base)
+    await push_service.notify(
+        sm,
+        user_ids=[view.giver_id, view.receiver_id],
+        event_type="deal:post_dispute_resolved",
+        entity_id=view.deal_id,
+    )
     return _to_read(view)
 
 
@@ -300,6 +315,11 @@ async def moderation_approve(
         category_id=body.category_id,
     )
     await manager.send_to_user(owner_id, payload)
+    # Ручной вердикт — тот же пуш, что у автоматического (D-129 C1): для владелицы разницы нет,
+    # а ждала она его дольше (очередь к человеку — это часы, а не секунды).
+    await push_service.notify(
+        sm, user_ids=[owner_id], event_type="item:moderated:active", entity_id=item_id
+    )
     return ItemModerationActionResult(
         id=item_id, status=payload["status"], price_points=payload.get("price_points")
     )
@@ -315,6 +335,9 @@ async def moderation_reject(
         sm, item_id=item_id, moderator_id=mod.id, reason=body.reason
     )
     await manager.send_to_user(owner_id, payload)
+    await push_service.notify(
+        sm, user_ids=[owner_id], event_type="item:moderated:rejected", entity_id=item_id
+    )
     return ItemModerationActionResult(
         id=item_id, status=payload["status"], rejected_reason=payload.get("rejected_reason")
     )
@@ -403,6 +426,19 @@ async def moderation_takedown(
         await manager.send_to_user(uid, {"type": "deal:cancelled", "item_id": item_id})
     for uid in result.favoriters:
         await manager.send_to_user(uid, {"type": "item:withdrawn", "item_id": item_id})
+    # Пуш владелице о снятии + получателям сорванных сделок. Избранщикам — нет (у них ничего не
+    # разваливалось). `entity_id=0`: каскад идёт по вещи, id сделки сюда не доезжает.
+    await push_service.notify(
+        sm, user_ids=[result.owner_id], event_type="item:moderated:rejected", entity_id=item_id
+    )
+    if result.receivers:
+        await push_service.notify(
+            sm,
+            user_ids=list(result.receivers),
+            event_type="deal:cancelled",
+            entity_id=0,
+            dedup=f"item:{item_id}",
+        )
     return TakedownResultOut(
         id=item_id,
         status=ItemStatus.REJECTED,
@@ -1047,9 +1083,10 @@ async def reply_feedback(
     отдельный клик значит гарантированно получить очередь, где статус врёт). SEEN/DONE не
     трогаем — forward-only не нарушаем, ответ на закрытое разрешён.
 
-    WS — ПОСЛЕ коммита и best-effort, по образцу `item:moderated`: пушей у нас нет (D-10), сокет
-    может быть отключён, и молчащий сокет не повод откатывать записанный ответ. Клиент
-    досогласуется рефетчем списка.
+    WS — ПОСЛЕ коммита и best-effort, по образцу `item:moderated`: сокет может быть отключён, и
+    молчащий сокет не повод откатывать записанный ответ. Клиент досогласуется рефетчем списка.
+    С D-129 туда же добавлен пуш (категория «Сообщения», не «Моя одежда»: человек, выключивший
+    уведомления про вещи, не должен из-за этого пропустить ответ на СВОЁ обращение).
 
     D-113 (гейт-прогон 2026-08-30): пишем в журнал модератора. Запись делает сам сервис — там
     открыта транзакция вставки, а журнал обязан ехать ТЕМ ЖЕ коммитом; роутер отдаёт только IP,
@@ -1069,6 +1106,13 @@ async def reply_feedback(
             "feedback_id": result.feedback_id,
             "reply_id": result.reply_id,
         },
+    )
+    await push_service.notify(
+        sm,
+        user_ids=[result.user_id],
+        event_type="feedback:replied",
+        entity_id=result.feedback_id,
+        dedup=str(result.reply_id),
     )
     return AdminFeedbackReplyCreated(
         id=result.reply_id,

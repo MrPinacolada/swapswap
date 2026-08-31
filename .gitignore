@@ -10,6 +10,12 @@
 *.mobileprovision
 credentials.json
 # Push / Google services (FCM, google-services Gradle plugin) — keep off RF-resident concern + git
+# Ключ сервис-аккаунта FCM скачивается с именем вида swap-app-firebase-adminsdk-ab12c-0123.json
+# и НИ ПОД ОДИН шаблон выше не подпадал. Правильный путь — не давать файлу лечь на диск вовсе
+# (PUSH_FCM_SERVICE_ACCOUNT_JSON — переменная окружения в Coolify); эти строки — второй эшелон
+# на случай, если он всё-таки появится.
+*firebase-adminsdk*.json
+*service-account*.json
 google-services.json
 GoogleService-Info.plist
 mobile/google-services.json
@@ -65,3 +71,4 @@ mobile/.shots/
 golden/*
 !golden/README.md
 !golden/LICENSES.md
+*.key
