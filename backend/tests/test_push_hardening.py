@@ -41,7 +41,7 @@ async def _user(
             name="Аня",
             city=city,
             district="Хамовники",
-            push_transborder_consent=True,
+            trans_border_consent=True,
         )
         s.add(u)
         await s.flush()
@@ -313,18 +313,25 @@ async def test_reminder_guard_survives_a_delivered_push(
 # ── согласие: отзыв не имеет права падать на длинном `platform` ──────────────────────────────
 
 
-async def test_revoking_consent_survives_a_junk_platform(
+async def test_push_consent_endpoints_are_gone_and_revoke_nothing(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
-    """`platform` — поле аудита в String(20). Длинная строка отсюда доезжала до БД и давала 500:
-    человек видит ошибку и думает, что отозвал согласие, а флаг остался."""
+    """D-129 (owner 2026-08-31): отдельного согласия на пуши нет, и обе ручки под него сняты.
+
+    DELETE опасен именно после объединения: он отзывал бы ОБЩЕЕ трансграничное согласие, то есть
+    вместе с уведомлениями выключал бы человеку публикацию вещей и примерку. Его вызывающий —
+    автоматика в мобилке (`lib/pushTokenSync.ts` в прежней редакции дёргала отзыв, стоило
+    выключить уведомления в настройках телефона), и бандлы 0.1.1 до OTA продолжают его дёргать.
+    Ответ 404/405 они глотают в своём `catch` — то есть не отзывают ничего, что и требуется."""
     uid = await _user(sm, "+79994440007")
-    r = await api.delete(f"/users/me/push-consent?platform={'x' * 64}", headers=_auth(uid))
-    assert r.status_code == 200, r.text
+    r = await api.delete("/users/me/push-consent", headers=_auth(uid))
+    assert r.status_code in (404, 405), r.text
+    r = await api.post("/users/me/push-consent", json={"platform": "android"}, headers=_auth(uid))
+    assert r.status_code in (404, 405), r.text
     async with sm() as s:
         user = await s.get(User, uid)
         assert user is not None
-        assert user.push_transborder_consent is False
+        assert user.trans_border_consent is True  # ничего не отозвано
 
 
 # ── дискриминатор идемпотентности для повторной правки анонса ────────────────────────────────

@@ -25,6 +25,7 @@ import { AppToast } from './src/components/ui/AppToast';
 import { OfflineChip } from './src/components/ui/OfflineChip';
 import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
+import { installPushTokenSync } from './src/lib/pushTokenSync';
 import { installPushRuntime } from './src/lib/pushRuntime';
 import { installTelemetry, trackScreen } from './src/lib/telemetry';
 import { AutumnLeavesOverlay, leafGestureMove, leafGestureStart } from './src/components/delight/AutumnLeaves';
@@ -63,6 +64,12 @@ installTelemetry();
 // старт по тапу, ротация токена. На модульном уровне, а НЕ хуком: тап поднимает приложение с нуля,
 // и слушатель обязан существовать раньше первого смонтированного экрана.
 installPushRuntime();
+// D-129: выключили уведомления в настройках телефона — снимаем токен с сервера, иначе бэк считает
+// человека достижимым и продолжает слать в Google/Apple в никуда (FCM отвечает 200, система пуш
+// выбрасывает, метрика зелёная). СОГЛАСИЕ при этом не трогаем: после объединения галок (владелец,
+// 31.08) на нём держатся ещё модерация фото и примерка, и молчаливый отзыв отнял бы у человека
+// публикацию вещей за выключенный тумблер уведомлений.
+installPushTokenSync();
 
 // D-60: screen_view по фактической смене роута (дедуп подряд идущих одинаковых имён — onStateChange
 // стреляет и на параметры). Имена — из RootNavigator/TabNavigator, зеркалятся серверным enum'ом.

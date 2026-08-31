@@ -31,9 +31,13 @@ class UserRead(BaseModel):
     # Telegram-канал (D-55 PR-B2 / D-65 FR-6): согласие на трансграничную передачу в Telegram.
     # false → перед выдачей link-токена мобилка показывает consent-чекпойнт.
     telegram_consent: bool
-    # D-129: согласие на доставку пушей через FCM (Google, США) / APNs (Apple, США). false →
-    # праймер показывает строку согласия ПЕРЕД системным диалогом, и пуши не идут вовсе.
-    # Отдельное от галки про фотографии — предмет у них разный (см. модель User).
+    # D-129: доставка пушей через FCM (Google, США) / APNs (Apple, США) разрешена.
+    #
+    # ⚠️ УСТАРЕВШЕЕ ПОЛЕ (owner 2026-08-31). Отдельного согласия на пуши больше нет — все
+    # трансграничные цели сведены в одну галку, — поэтому сюда кладётся `trans_border_consent`
+    # (см. `_user_read`), а не одноимённая мёртвая колонка. Оставлено в контракте только ради
+    # бандлов 0.1.1, до которых ещё не доехал OTA: они по этому полю решают, показывать ли галку
+    # в праймере. Новая мобилка его не читает; убрать, когда 0.1.1 перестанет ходить на прод.
     push_transborder_consent: bool
     # #41: the user's own opt-out state for the public profile (so the settings toggle reflects it).
     public_hidden: bool
@@ -150,17 +154,8 @@ class TelegramConsentIn(BaseModel):
         return normalize_consent_platform(v)
 
 
-class PushConsentIn(BaseModel):
-    """Point-of-use согласие на доставку пушей через зарубежные сервисы (D-129), сабмитится с
-    праймера ДО системного диалога. Тем же телом снимается (DELETE) — отзыв обязан быть таким
-    же дешёвым, как выдача (ст. 9 ч. 2 152-ФЗ)."""
-
-    platform: str | None = None  # 'android' | 'ios' | 'web'
-
-    @field_validator("platform")
-    @classmethod
-    def _platform(cls, v: str | None) -> str | None:
-        return normalize_consent_platform(v)
+# `PushConsentIn` удалена вместе с `POST/DELETE /users/me/push-consent` (owner 2026-08-31, D-129):
+# отдельного согласия на доставку уведомлений больше нет, его роль играет `TransBorderConsentIn`.
 
 
 class TgLinkTokenOut(BaseModel):

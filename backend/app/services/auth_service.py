@@ -172,6 +172,10 @@ async def submit_consent(
                 phone_pd=capture.phone_pd,
                 geo_pd=capture.geo_pd,
                 trans_border=capture.trans_border,
+                # Одна трансграничная цель — одна отметка в журнале (owner 2026-08-31, D-129):
+                # доставка пушей больше не отдельное согласие, и строка обязана говорить это
+                # прямо, а не оставлять `false` у человека, которому мы уведомления шлём.
+                push_transborder=capture.trans_border,
                 age18=capture.age18,
                 tos=capture.tos,
                 doc_hash_pp=capture.doc_hash_pp,
@@ -236,6 +240,7 @@ async def grant_tryon_consent(
                 tos=True,
                 tryon=True,
                 telegram=user.telegram_consent,
+                push_transborder=user.trans_border_consent,  # D-129: следует за trans_border
                 doc_hash_pp=doc_hash_pp,
                 platform=platform,
             )
@@ -260,7 +265,12 @@ async def grant_trans_border_consent(
 
     До этого вернуть снятую на старте галку было НЕЧЕМ: гейт согласий больше не показывался, а
     алерт при публикации звал в настройки профиля, где такого экрана нет (owner 2026-08-06).
-    Зеркало grant_tryon_consent: флип быстрого гейта + append-only строка аудита."""
+    Зеркало grant_tryon_consent: флип быстрого гейта + append-only строка аудита.
+
+    ⚠️ С 2026-08-31 (owner, D-129) эта же галка включает и ДОСТАВКУ УВЕДОМЛЕНИЙ: все
+    трансграничные цели сведены в одну, `push_service` гейтит фанаут этим самым флагом. Отдельной
+    ручки на пуши больше нет. Значит и текст, который человек видит перед этой отметкой, обязан
+    называть обе передачи — фото и идентификатор устройства (`legal/pd-consent.md` §11.1)."""
     async with atomic(sm) as session:
         user = await session.get(User, user_id)
         if user is None:
@@ -272,6 +282,7 @@ async def grant_trans_border_consent(
                 phone_pd=True,  # contract basis (ст.6 ч.1 п.5) — always logged true
                 geo_pd=user.geo_consent,
                 trans_border=True,
+                push_transborder=True,  # D-129: одна цель — одна отметка, см. submit_consent
                 age18=True,  # gated at registration; a using account has accepted it
                 tos=True,
                 tryon=user.tryon_consent,
@@ -310,6 +321,7 @@ async def grant_telegram_consent(
                 tos=True,
                 tryon=user.tryon_consent,
                 telegram=True,
+                push_transborder=user.trans_border_consent,  # D-129: следует за trans_border
                 doc_hash_pp=doc_hash_pp,
                 platform=platform,
             )
@@ -318,82 +330,9 @@ async def grant_telegram_consent(
         analytics.emit(session, "telegram_consent_granted", props={"platform": platform})
 
 
-async def grant_push_transborder_consent(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    user_id: int,
-    platform: str | None = None,
-    doc_hash_pp: str | None = None,
-) -> None:
-    """Point-of-use согласие на ДОСТАВКУ ПУШЕЙ через зарубежные сервисы (D-129): FCM — Google
-    LLC (США), APNs — Apple Inc. (США). Берётся в момент праймера, ДО системного диалога.
-
-    Почему отдельное, а не фото-галка: предмет `trans_border_consent` зафиксирован дословно как
-    *фотографии* (privacy.md / pd-consent.md). Разрешив отдать фото вещи vision-провайдеру,
-    человек не разрешал отдавать Google идентификатор своего устройства — отправка под тем
-    флагом была бы обработкой без согласия. Зеркало grant_telegram_consent: флип быстрого гейта
-    + append-only строка аудита с текущими остальными флагами."""
-    async with atomic(sm) as session:
-        user = await session.get(User, user_id)
-        if user is None:
-            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        session.add(
-            UserConsent(
-                user_id=user_id,
-                consent_version=user.consent_version or get_settings().consent_version,
-                phone_pd=True,
-                geo_pd=user.geo_consent,
-                trans_border=user.trans_border_consent,
-                age18=True,
-                tos=True,
-                tryon=user.tryon_consent,
-                telegram=user.telegram_consent,
-                push_transborder=True,
-                doc_hash_pp=doc_hash_pp,
-                platform=platform,
-            )
-        )
-        user.push_transborder_consent = True
-        analytics.emit(session, "push_transborder_consent_granted", props={"platform": platform})
-
-
-async def revoke_push_transborder_consent(
-    sm: async_sessionmaker[AsyncSession],
-    *,
-    user_id: int,
-    platform: str | None = None,
-) -> None:
-    """Отзыв (ст. 9 ч. 2 152-ФЗ + Apple 4.5.4). ПЕРВАЯ revoke-функция в проекте — до неё
-    `grant_*` только выдавали, и право отзыва, обещанное в Политике, коду было нечем исполнить.
-
-    Отзыв — это НОВАЯ строка журнала с `push_transborder=false`, а не правка старой:
-    `user_consents` append-only и служит доказательством того, что и когда человек разрешал.
-    Доставку гасит немедленно — `push_service.notify` читает флаг в момент отправки. Токены при
-    этом НЕ удаляем: человек может вернуть согласие обратно, а мёртвая строка без согласия
-    ничего не доставляет (и её всё равно снимет мобилка через DELETE /push/register).
-
-    Для категории «Сделки», у которой своего тумблера нет, это единственный законный способ
-    выключить пуши — то есть мастер-выключатель, а не «настройка».
-    """
-    async with atomic(sm) as session:
-        user = await session.get(User, user_id)
-        if user is None:
-            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        session.add(
-            UserConsent(
-                user_id=user_id,
-                consent_version=user.consent_version or get_settings().consent_version,
-                phone_pd=True,
-                geo_pd=user.geo_consent,
-                trans_border=user.trans_border_consent,
-                age18=True,
-                tos=True,
-                tryon=user.tryon_consent,
-                telegram=user.telegram_consent,
-                push_transborder=False,
-                doc_hash_pp=None,
-                platform=platform,
-            )
-        )
-        user.push_transborder_consent = False
-        analytics.emit(session, "push_transborder_consent_revoked", props={"platform": platform})
+# `grant_push_transborder_consent` / `revoke_push_transborder_consent` УДАЛЕНЫ 2026-08-31 (owner,
+# D-129): отдельного согласия на пуши больше нет — доставку гейтит `trans_border_consent`, а его
+# выдаёт `grant_trans_border_consent` выше. Отзыв этой цели остаётся общим (обращение на
+# support@ / удаление аккаунта, `legal/pd-consent.md` §11.4) и НЕ производится автоматически по
+# системному переключателю уведомлений: тот же флаг держит модерацию фото и примерку, и молчаливый
+# отзыв по «выключил уведомления» отнял бы у человека публикацию вещей.

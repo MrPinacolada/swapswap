@@ -1,21 +1,22 @@
 /**
- * Праймер уведомлений — единственная юридически несущая поверхность мобилки (D-129 §5.4), и до
- * этих тестов её не держало ничего: порядок шагов жил внутри `useCallback` в JSX-компоненте, а
- * компонентных тестов в проекте нет (jest настроен только на чистые TS-функции).
+ * Праймер уведомлений: что происходит по кнопке «Разрешить» (D-129 §5.4). Порядок шагов жил внутри
+ * `useCallback` в JSX-компоненте, а компонентных тестов в проекте нет (jest настроен только на
+ * чистые TS-функции) — поэтому он вынесен в `pushPrimerFlow.ts` и держится отсюда.
  *
- * Мысленный эксперимент, который здесь заперт: убери строку с согласием — раньше не покраснел бы
- * ни один тест, а трансграничная передача случилась бы раньше основания, которым мы её
- * оправдываем.
+ * ⚠️ ЧЕГО ЗДЕСЬ БОЛЬШЕ НЕТ. Раньше главным охраняемым инвариантом был порядок «согласие → диалог →
+ * токен»: праймер был единственной поверхностью, где бралось согласие на трансграничную доставку,
+ * и передача не имела права случиться раньше основания. 31.08 владелец свёл все трансграничные
+ * согласия в одну галку на экране регистрации (D-129) — собирать в шторке стало нечего, и вместе с
+ * согласием отсюда ушли `need`, `submitConsent`, `consentSynced` и `allowDisabled`.
+ *
+ * Если согласие когда-нибудь вернётся в шторку, вернуть придётся и тест на порядок: без него
+ * «убери строку с согласием» снова не покраснеет ни одним тестом.
  */
-import { allowDisabled, runPrimerAllow } from '../pushPrimerFlow';
+import { runPrimerAllow } from '../pushPrimerFlow';
 
 function deps(over: Partial<Parameters<typeof runPrimerAllow>[0]> = {}) {
   const order: string[] = [];
   const base = {
-    submitConsent: jest.fn(async () => {
-      order.push('consent');
-      return true;
-    }),
     requestPermission: jest.fn(async () => {
       order.push('os-dialog');
       return 'granted' as const;
@@ -23,29 +24,16 @@ function deps(over: Partial<Parameters<typeof runPrimerAllow>[0]> = {}) {
     register: jest.fn(() => {
       order.push('register');
     }),
-    platform: 'android',
   };
   return { deps: { ...base, ...over }, order };
 }
 
 describe('runPrimerAllow', () => {
-  it('спрашивает согласие ДО системного диалога и до запроса токена', async () => {
+  it('поднимает системный диалог и регистрирует токен ровно в этом порядке', async () => {
     const { deps: d, order } = deps();
-    await runPrimerAllow(d);
-    expect(order).toEqual(['consent', 'os-dialog', 'register']);
-    expect(d.submitConsent).toHaveBeenCalledWith('android');
-  });
-
-  it('не теряет недоставленное согласие молча: сообщает о нём вызывающему', async () => {
-    // Сбой сети здесь давал комбинацию, из которой человек не мог выбраться сам: разрешение ОС
-    // выдано, токен на сервере живой, а согласия нет навсегда — и каждый пуш умирает на
-    // серверном гарде. Экрана «Уведомления» в релизе 1 нет.
-    const { deps: d } = deps({ submitConsent: jest.fn(async () => false) });
-    const result = await runPrimerAllow(d);
-    expect(result.consentSynced).toBe(false);
-    // Флоу продолжается: диалог показать всё равно надо, согласие досылается очередью.
-    expect(d.requestPermission).toHaveBeenCalled();
-    expect(result.outcome).toBe('granted');
+    const res = await runPrimerAllow(d);
+    expect(res.outcome).toBe('granted');
+    expect(order).toEqual(['os-dialog', 'register']);
   });
 
   it('не регистрирует токен, если разрешение не выдано', async () => {
@@ -62,13 +50,16 @@ describe('runPrimerAllow', () => {
   });
 });
 
-describe('allowDisabled', () => {
-  it('без отмеченной галки согласия кнопка недоступна', () => {
-    expect(allowDisabled({ consent: false, busy: false })).toBe(true);
-    expect(allowDisabled({ consent: true, busy: false })).toBe(false);
-  });
+describe('сборка без нативной части уведомлений', () => {
+  it('не записывает отказ: диалога не было, отказываться было не от чего', async () => {
+    const register = jest.fn();
+    const requestPermission = jest.fn();
+    const res = await runPrimerAllow({ requestPermission, register, supported: false });
 
-  it('во время отправки кнопка недоступна (защита от двойного нажатия)', () => {
-    expect(allowDisabled({ consent: true, busy: true })).toBe(true);
+    // `postponed` нетерминален: когда человек обновится на сборку с модулем, его спросят.
+    expect(res.outcome).toBe('postponed');
+    // И системный диалог даже не пытались поднять — поднимать нечем.
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
   });
 });

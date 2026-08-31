@@ -35,6 +35,9 @@ interface ProfileState {
   /** D-55 PR-B2 (Цель 9): согласие на Telegram-канал. false → connectTelegram показывает
    * consent-чекпойнт перед выдачей link-токена. */
   telegramConsent: boolean;
+  // `pushConsent` УДАЛЁН 31.08.2026 (владелец, D-129): отдельного согласия на доставку пушей
+  // больше нет, оно слито с трансграничным и берётся на регистрации. Плашка над лентой и праймер
+  // теперь смотрят только на разрешение ОС, а сервер гейтит доставку `trans_border_consent`.
   /** #41: opted out of the public profile → the settings toggle reflects it. */
   publicHidden: boolean;
   /** Баннер «сердечко ≠ заявка» (gates 2026-08-12). Default TRUE (fail-safe): пока /users/me

@@ -25,7 +25,6 @@ import { Platform } from 'react-native';
 
 import { registerPushToken, unregisterPushToken, type PushPlatform } from '../api/push';
 import { ensurePushChannels } from './pushChannels';
-import { flushPendingPushConsent } from './pushConsent';
 import { pushNative } from './pushNative';
 import { track } from './telemetry';
 
@@ -62,9 +61,10 @@ export function pushPlatform(os: string = Platform.OS): PushPlatform | null {
  * единственное место, где решение принимается, и его дешевле держать под тестом, чем разбирать
  * потом по логам живого телефона.
  *
- * Согласия здесь НЕТ намеренно: `push_transborder` проверяет сервер В МОМЕНТ ОТПРАВКИ (прецедент
- * D-122 — согласие перечитывается перед каждым шагом), а не клиент в момент регистрации. Иначе
- * отозванное согласие оставило бы живой токен, по которому уже уехал бы отложенный пуш.
+ * Согласия здесь НЕТ намеренно: трансграничное согласие проверяет сервер В МОМЕНТ ОТПРАВКИ
+ * (прецедент D-122 — согласие перечитывается перед каждым шагом), а не клиент в момент
+ * регистрации. Иначе отозванное согласие оставило бы живой токен, по которому уже уехал бы
+ * отложенный пуш.
  */
 export function shouldRegister(input: {
   permission: PushPermission;
@@ -170,7 +170,6 @@ export async function registerForPush(opts: { force?: boolean } = {}): Promise<R
       return 'no_permission';
     }
 
-    await flushPendingPushConsent();
     await ensurePushChannels();
 
     const token = await pushNative.getDevicePushTokenAsync();
@@ -193,7 +192,8 @@ export async function registerForPush(opts: { force?: boolean } = {}): Promise<R
 }
 
 /**
- * Отвязать токен от аккаунта. Зовётся на выходе и при отзыве согласия.
+ * Отвязать токен от аккаунта. Зовётся на выходе из аккаунта и при снятом разрешении ОС
+ * (`pushTokenSync.ts`). Согласие при этом НЕ трогается — оно одно на все трансграничные цели.
  *
  * Запрос уходит ДО того, как сессия умрёт (иначе он получит 401 и строка на сервере переживёт
  * выход) — поэтому вызывающий обязан звать это перед `signOut`, а не после.

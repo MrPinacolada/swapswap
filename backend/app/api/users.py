@@ -24,7 +24,6 @@ from app.schemas.user import (
     BlockedUserRead,
     ConsentIn,
     PublicProfileRead,
-    PushConsentIn,
     TelegramConsentIn,
     TgLinkStatusOut,
     TgLinkTokenOut,
@@ -33,7 +32,6 @@ from app.schemas.user import (
     UserRead,
     UserReportIn,
     UserUpdate,
-    normalize_consent_platform,
 )
 from app.services import (
     account_service,
@@ -83,7 +81,10 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         consent_version=user.consent_version,
         tryon_consent=user.tryon_consent,
         telegram_consent=user.telegram_consent,
-        push_transborder_consent=user.push_transborder_consent,
+        # D-129 (owner 2026-08-31): согласие ОДНО. Поле осталось в контракте ради бандлов 0.1.1,
+        # до которых ещё не доехал OTA, — они по нему считают, показывать ли галку в праймере, —
+        # но отдаём в нём трансграничный флаг, а не мёртвую колонку `push_transborder_consent`.
+        push_transborder_consent=user.trans_border_consent,
         public_hidden=user.public_hidden,
         favorite_hint_seen=user.favorite_hint_seen_at is not None,
         daily_look_promo_due=await daily_look_service.promo_due(session, user),
@@ -539,49 +540,16 @@ async def submit_telegram_consent(
         return await _user_read(session, refreshed, storage=storage)
 
 
-@router.post("/users/me/push-consent", response_model=UserRead)
-async def submit_push_consent(
-    body: PushConsentIn, user: CurrentUser, sm: SessionmakerDep, storage: StorageDep
-) -> UserRead:
-    """D-129: согласие на доставку пушей через зарубежные сервисы (FCM — Google LLC, США;
-    APNs — Apple Inc., США). Мобилка вызывает его на праймере, ДО системного диалога.
-
-    Отдельное от галки про фотографии сознательно: её предмет зафиксирован дословно как
-    *фотографии*, и отправка идентификатора устройства Google под этим флагом была бы
-    обработкой без согласия. Токен можно регистрировать и без него — доставку гейтит
-    `push_service.notify`, читая флаг в момент отправки."""
-    await auth_service.grant_push_transborder_consent(
-        sm,
-        user_id=user.id,
-        platform=body.platform,
-        doc_hash_pp=legal_service.document_hash("privacy"),
-    )
-    async with sm() as session:
-        refreshed = await session.get(User, user.id)
-        if refreshed is None:
-            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        return await _user_read(session, refreshed, storage=storage)
-
-
-@router.delete("/users/me/push-consent", response_model=UserRead)
-async def revoke_push_consent(
-    user: CurrentUser, sm: SessionmakerDep, storage: StorageDep, platform: str | None = None
-) -> UserRead:
-    """Отзыв согласия на пуши (ст. 9 ч. 2 152-ФЗ, Apple 4.5.4). Гасит доставку немедленно —
-    флаг читается в момент отправки. Категория «Сделки» тумблера не имеет, и это её единственный
-    законный выключатель. Идемпотентен: повторный отзыв пишет ещё одну строку журнала (журнал
-    append-only) и оставляет флаг в false."""
-    # Query-параметр приходит без схемы — нормализуем тем же правилом, что и тело POST:
-    # `platform` пишется в String(20) журнала согласий, и длинная строка отсюда превращала бы
-    # ОТЗЫВ согласия в 500 (человек уверен, что отозвал, а флаг остался).
-    await auth_service.revoke_push_transborder_consent(
-        sm, user_id=user.id, platform=normalize_consent_platform(platform)
-    )
-    async with sm() as session:
-        refreshed = await session.get(User, user.id)
-        if refreshed is None:
-            raise AppError("account_deleted", "Аккаунт недоступен.", 403)
-        return await _user_read(session, refreshed, storage=storage)
+# `POST/DELETE /users/me/push-consent` УДАЛЕНЫ 2026-08-31 (owner, D-129). Согласие на доставку
+# уведомлений слито с трансграничным: выдаётся на экране согласий при регистрации, точечно
+# возвращается через `POST /users/me/trans-border-consent`.
+#
+# Почему DELETE снят, а не оставлен «на всякий случай»: после объединения он отзывал бы ОБЩЕЕ
+# трансграничное согласие, то есть выключал бы вместе с пушами модерацию фото и примерку. Его
+# единственный вызывающий (`mobile/src/lib/pushConsentSync.ts`) дёргал отзыв автоматически, стоило
+# человеку выключить уведомления в настройках телефона, — и это молча отняло бы у него публикацию
+# вещей. Со снятым маршрутом старые бандлы 0.1.1, до которых ещё не доехал OTA, получают 405,
+# глотают его в своём `catch` и НЕ отзывают ничего — то есть ведут себя ровно так, как надо.
 
 
 @router.post("/users/me/telegram-link-token", response_model=TgLinkTokenOut)

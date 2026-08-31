@@ -1,13 +1,12 @@
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform } from 'react-native';
 
-import { submitPushConsent } from '../../lib/pushConsent';
-import { allowDisabled, runPrimerAllow } from '../../lib/pushPrimerFlow';
+import { runPrimerAllow } from '../../lib/pushPrimerFlow';
 import { registerForPush, requestPushPermission } from '../../lib/registerForPush';
 import { track } from '../../lib/telemetry';
 import { fullScreenBusy, onFullScreenFree } from '../../store/fullScreen';
-import { usePushPrimer, type PrimerRole, type PrimerTrigger } from '../../store/push';
+import { pushNativeAvailable } from '../../lib/pushNative';
+import { usePushPrimer, type PrimerPending } from '../../store/push';
 import { PushPrePrompt } from './PushPrePrompt';
 
 /**
@@ -32,9 +31,8 @@ export function PushPrimerHost() {
   const sheetRef = useRef<BottomSheetModal>(null);
   // Что сейчас НА ЭКРАНЕ. Отдельно от `pending` в сторе: исход обнуляет `pending`, и если рисовать
   // из него, роль и текст успели бы смениться прямо во время анимации закрытия.
-  const [shown, setShown] = useState<{ trigger: PrimerTrigger; role: PrimerRole } | null>(null);
+  const [shown, setShown] = useState<PrimerPending | null>(null);
   const settled = useRef(false);
-  const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Читаем сохранённое состояние один раз на старте: до этого `consider()` отвечает «нет»
@@ -49,7 +47,6 @@ export function PushPrimerHost() {
 
     const show = () => {
       settled.current = false;
-      setConsent(false);
       setShown(pending);
       sheetRef.current?.present();
       markShown();
@@ -68,28 +65,18 @@ export function PushPrimerHost() {
     if (busy) return;
     setBusy(true);
     void (async () => {
-      // Порядок шагов — в `lib/pushPrimerFlow.ts`, и он там не ради красоты: согласие обязано
-      // уйти ДО системного диалога и ДО запроса токена, иначе передача случится раньше
-      // основания, которым мы её оправдываем. В компоненте это не проверялось ничем.
-      //
-      // Недоставленное согласие БОЛЬШЕ НЕ ТЕРЯЕТСЯ: `submitPushConsent` кладёт его в очередь на
-      // досыл при следующей регистрации токена. Раньше сбой сети здесь давал комбинацию, из
-      // которой человек не мог выбраться: разрешение ОС есть, токен на сервере есть, согласия
-      // нет навсегда — и каждый пуш умирает на серверном гарде, а поверхности, чтобы это
-      // починить, в релизе 1 не существует.
-      const { outcome, consentSynced } = await runPrimerAllow({
-        submitConsent: submitPushConsent,
+      // Шаги — в `lib/pushPrimerFlow.ts`, там же они и под тестом. Согласия среди них больше нет:
+      // оно одно на все трансграничные цели и берётся на экране согласий при регистрации
+      // (D-129, владелец 31.08). Осталось поднять системный диалог и, при гранте, зарегистрировать
+      // токен.
+      const { outcome } = await runPrimerAllow({
         requestPermission: requestPushPermission,
         register: () => void registerForPush({ force: true }),
-        platform: Platform.OS,
+        supported: pushNativeAvailable,
       });
       settled.current = true;
       markOutcome(outcome);
-      track('client:push_permission', {
-        granted: outcome === 'granted',
-        trigger,
-        consent_synced: consentSynced,
-      });
+      track('client:push_permission', { granted: outcome === 'granted', trigger });
       setBusy(false);
       sheetRef.current?.dismiss();
     })();
@@ -113,13 +100,10 @@ export function PushPrimerHost() {
     <PushPrePrompt
       ref={sheetRef}
       role={shown?.role ?? 'taker'}
-      consent={consent}
-      onToggleConsent={setConsent}
       onAllow={onAllow}
       onNotNow={onNotNow}
       onDismiss={onDismiss}
       busy={busy}
-      allowDisabled={allowDisabled({ consent, busy })}
     />
   );
 }

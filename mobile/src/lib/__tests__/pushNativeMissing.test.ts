@@ -59,11 +59,6 @@ jest.mock('../../api/push', () => ({
   },
 }));
 
-jest.mock('../pushConsent', () => ({
-  __esModule: true,
-  flushPendingPushConsent: () => Promise.resolve(),
-}));
-
 jest.mock('../telemetry', () => ({ __esModule: true, track: () => undefined }));
 
 jest.mock('../../navigation/ref', () => ({

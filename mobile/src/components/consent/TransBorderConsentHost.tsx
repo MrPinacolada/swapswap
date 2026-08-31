@@ -65,18 +65,20 @@ export function TransBorderConsentHost() {
     <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
       <View style={styles.backdrop}>
         <View style={[styles.sheet, { paddingBottom: insets.bottom + space.lg }]}>
-          <Text style={styles.h1}>Нужно согласие на проверку фото</Text>
+          <Text style={styles.h1}>Нужно согласие на передачу за пределы РФ</Text>
           <Text style={styles.sub}>
             Без него мы не можем ни опубликовать вещь, ни примерить её: и то и другое проходит через
-            автоматическую проверку фото.
+            автоматическую проверку фото. Этим же согласием доходят уведомления.
           </Text>
 
           <View style={styles.card}>
+            {/* D-129 (владелец 31.08): та же галка, что на гейте согласий, и текст обязан
+                совпадать по составу — она покрывает и доставку уведомлений тоже. */}
             <ConsentCheckbox
               checked={checked}
               onToggle={setChecked}
-              label="Проверка фото"
-              sublabel="Фото вещей и примерки обрабатывают автоматические сервисы за пределами РФ (США)."
+              label="Передача за пределы РФ"
+              sublabel="Фото вещей и примерки обрабатывают автоматические сервисы за пределами РФ (США). Для доставки уведомлений в Google (США) и Apple (США) уходят идентификатор устройства, код события и типовая строка текста — без имени, телефона и названия вещи."
               links={<LegalLink slug="privacy" label="Политика конфиденциальности" />}
             />
           </View>

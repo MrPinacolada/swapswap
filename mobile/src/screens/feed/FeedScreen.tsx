@@ -23,6 +23,7 @@ import { GeoPicker } from '../../components/feed/GeoPicker';
 import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
 import type { CardSignals } from '../../components/feed/SwipeDeck';
+import { PushBanner } from '../../components/push/PushBanner';
 import { UpdateBanner } from '../../components/ui/UpdateBanner';
 import { TryOnSheet } from '../../components/feed/TryOnSheet';
 import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
@@ -521,6 +522,15 @@ export function FeedScreen() {
       {/* Магазина нет → о новой НАТИВНОЙ сборке сказать некому: OTA до неё не долетает.
           Плашка сама молчит на iOS и когда обновляться незачем. */}
       <UpdateBanner />
+
+      {/* D-129: «уведомления не работают» — плашка тем, у кого нет согласия ИЛИ разрешения ОС.
+          Порядок в слоте зафиксирован ux-гейтом 31.08 и не случаен: обновление → уведомления →
+          анонс. Устаревшая сборка отрезана от OTA, то есть ставит под угрозу вообще все будущие
+          починки, включая починку этого же пуш-бага; уведомления бьют по доверию к продукту
+          (не узнала про заявку на свою вещь); анонс офлайн-свопа ждать может дольше всех.
+          Три плашки разом — переходное состояние ЭТОГО релиза (у старой базы разом нет
+          согласия), а не постоянное: отдельного лимита под них не заводим. */}
+      <PushBanner />
 
       {/* D-49: offline-swap announcement banner — its own Feed slot (never AppToast's band). Also
           self-syncs /events/active + enqueues the first-time overlay on Feed mount / foreground. */}

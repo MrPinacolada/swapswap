@@ -132,7 +132,7 @@ async def test_notify_fans_out_to_registered_tokens(
         u = await s.get(User, uid)
         assert u is not None
         # D-129: доставка гейтится согласием на трансграничную передачу, отдельным от фото-галки.
-        u.push_transborder_consent = True
+        u.trans_border_consent = True
         s.add(DeviceToken(user_id=uid, token="tok", platform="fcm"))
     monkeypatch.setattr(get_settings(), "push_provider", "live")
     monkeypatch.setattr(push_service, "is_quiet", lambda *_a, **_kw: False)

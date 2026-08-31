@@ -52,7 +52,7 @@ async def _user(
             name="Аня",
             city="Москва",
             district="Хамовники",
-            push_transborder_consent=consent,
+            trans_border_consent=consent,
         )
         s.add(u)
         await s.flush()
@@ -156,12 +156,33 @@ async def test_no_consent_no_delivery(
 async def test_revoked_consent_stops_delivery_immediately(
     sm: async_sessionmaker[AsyncSession], push_on: NoopPushProvider
 ) -> None:
-    from app.services import auth_service
-
+    """Согласие снято уже ПОСЛЕ того, как токен зарегистрирован: доставка обязана прекратиться на
+    ближайшем же пуше, потому что флаг читается в момент отправки, а не при постановке задачи."""
     uid = await _user(sm, "+79995552003", token="tok-a")
-    await auth_service.revoke_push_transborder_consent(sm, user_id=uid)
+    async with sm() as s, s.begin():
+        await s.execute(update(User).where(User.id == uid).values(trans_border_consent=False))
     await push_service.notify(sm, user_ids=[uid], event_type="deal:accepted", entity_id=1)
     assert push_on.sent == []
+
+
+async def test_transborder_consent_alone_is_enough(
+    sm: async_sessionmaker[AsyncSession], push_on: NoopPushProvider
+) -> None:
+    """D-129 (owner 2026-08-31): галка ОДНА. У человека стоит трансграничное согласие и НЕ стоит
+    мёртвая колонка `push_transborder_consent` — доставка обязана идти.
+
+    Тест запирает ровно то, ради чего объединение и делалось: пока фанаут читал отдельный флаг, у
+    всей живой базы он был `false`, и на проде 31.08 не доехал ни один пуш при двух живых токенах
+    (`push_send:no_consent` ×10). Если кто-нибудь вернёт сюда чтение отдельной колонки, тест
+    покраснеет здесь, а не через месяц в логах."""
+    uid = await _user(sm, "+79995552013", token="tok-solo")
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(User).where(User.id == uid).values(push_transborder_consent=False)
+        )
+    await push_service.notify(sm, user_ids=[uid], event_type="deal:accepted", entity_id=1)
+    assert len(push_on.sent) == 1
+    assert await _counter(sm, "push_send:no_consent") == 0
 
 
 async def test_deleted_account_gets_nothing(

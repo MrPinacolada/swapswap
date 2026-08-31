@@ -79,7 +79,7 @@ def test_local_hour_survives_missing_tzdata(monkeypatch: pytest.MonkeyPatch) -> 
 
 async def _receiver(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
     async with sm() as s, s.begin():
-        u = User(phone=phone, city="Москва", push_transborder_consent=True)
+        u = User(phone=phone, city="Москва", trans_border_consent=True)
         s.add(u)
         await s.flush()
         s.add(DeviceToken(user_id=u.id, token=f"tok{phone}", platform="fcm"))

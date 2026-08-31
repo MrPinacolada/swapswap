@@ -15,7 +15,6 @@ const registered: { token: string; platform: string; version?: string }[] = [];
 const unregistered: string[] = [];
 const storage = new Map<string, string>();
 const channelCalls: string[] = [];
-const consentFlushes: string[] = [];
 const tracked: { type: string; props?: Record<string, unknown> }[] = [];
 let osName = 'android';
 
@@ -65,14 +64,6 @@ jest.mock('../../api/push', () => ({
   },
 }));
 
-jest.mock('../pushConsent', () => ({
-  __esModule: true,
-  flushPendingPushConsent: () => {
-    consentFlushes.push('flush');
-    return Promise.resolve();
-  },
-}));
-
 jest.mock('../pushChannels', () => ({
   __esModule: true,
   ensurePushChannels: () => {
@@ -105,7 +96,6 @@ beforeEach(() => {
   registered.length = 0;
   unregistered.length = 0;
   channelCalls.length = 0;
-  consentFlushes.length = 0;
   tracked.length = 0;
   storage.clear();
 });
@@ -175,12 +165,9 @@ describe('registerForPush', () => {
     expect(unregistered).toEqual(['FCM-TOKEN-1']);
   });
 
-  it('недоставленное согласие досылается при регистрации токена', async () => {
-    // Единственная поверхность, где согласие можно переспросить: экрана «Уведомления» в релизе 1
-    // нет, а праймер после терминального исхода не возвращается никогда.
-    await registerForPush();
-    expect(consentFlushes).toEqual(['flush']);
-  });
+  // Тест «недоставленное согласие досылается при регистрации токена» удалён вместе с очередью
+  // досыла (`lib/pushConsent.ts`): отдельного согласия на пуши больше нет, оно слито с
+  // трансграничным и берётся на регистрации (D-129, владелец 31.08).
 
   it('каналы создаются ДО запроса токена', async () => {
     await registerForPush();

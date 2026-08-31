@@ -41,9 +41,16 @@ class UserConsent(Base, IdCreatedMixin):
     telegram: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
-    # D-129: доставка пушей через FCM (Google LLC, США) / APNs (Apple Inc., США) — отдельная
-    # трансграничная цель, НЕ покрытая галкой про фотографии. Строка пишется и на выдаче, и на
-    # ОТЗЫВЕ (журнал append-only: отзыв — это новая строка с false, а не правка старой).
+    # D-129: доставка пушей через FCM (Google LLC, США) / APNs (Apple Inc., США).
+    #
+    # ⚠️ С 2026-08-31 (owner) это НЕ самостоятельная цель, а часть трансграничной: все галки
+    # сведены в одну. Колонка остаётся, потому что журнал append-only и строки, написанные до
+    # объединения (там `push_transborder` и `trans_border` расходятся), — доказательство того,
+    # что и когда человек разрешал; переписывать их нельзя. В НОВЫХ строках значение просто
+    # повторяет `trans_border`: иначе журнал утверждал бы «на доставку не соглашался» про людей,
+    # которым мы уведомления шлём, — и работал бы доказательством против нас.
+    #
+    # Гейт доставки читает `User.trans_border_consent`, а не эту колонку и не её зеркало на users.
     push_transborder: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )

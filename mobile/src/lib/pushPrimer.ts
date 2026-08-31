@@ -4,12 +4,32 @@
  * Зачем прослойка вместо прямого `usePushPrimer.getState().consider(...)`: решение зависит от
  * ТЕКУЩЕГО разрешения ОС, а оно читается асинхронно. Без этой функции каждый вызывающий экран
  * заводил бы свой `await getPushPermission()` — и первый же забывший получил бы шторку, которая
- * обещает спросить у того, кто уже разрешил (или у того, кому ОС больше никогда не покажет диалог).
+ * обещает спросить у того, кто уже разрешил (или у того, кому ОС больше никогда не покажет
+ * диалог).
+ *
+ * Согласия среди условий больше нет (D-129, владелец 31.08): оно одно на все трансграничные цели
+ * и берётся на экране согласий при регистрации.
  *
  * Полностью best-effort: ни один вызывающий не ждёт результата и ни один не показывает ошибку.
  */
 import { getPushPermission } from './registerForPush';
+import { pushNativeAvailable } from './pushNative';
 import { decidePrimer, usePushPrimer, type PrimerRole, type PrimerTrigger } from '../store/push';
+
+/**
+ * Разрешение ОС. `null` — спрашивать не у кого: нативной части нет.
+ */
+async function readPushState(): Promise<{
+  permission: Awaited<ReturnType<typeof getPushPermission>>;
+} | null> {
+  // Нативной части нет — системный диалог показать НЕЧЕМ, и спрашивать не о чем. Без этой
+  // проверки шторка выходила на сборке 0.1.0 (где модуля нет), тап «Разрешить» не поднимал
+  // никакого диалога, а исход писался как «отказано в системе» — терминально. Человек, ничего не
+  // отказывавший, лишался пушей навсегда, включая момент, когда обновится на рабочую сборку.
+  // Это D-10a во второй раз: там праймер тоже обещал то, чего сборка не умела.
+  if (!pushNativeAvailable) return null;
+  return { permission: await getPushPermission() };
+}
 
 export async function askPushPrimer(
   trigger: PrimerTrigger,
@@ -17,12 +37,31 @@ export async function askPushPrimer(
   opts: { hasLiveDeal?: boolean } = {},
 ): Promise<boolean> {
   try {
-    const permission = await getPushPermission();
+    const state = await readPushState();
+    if (!state) return false;
     return usePushPrimer.getState().consider(trigger, role, {
-      permission,
+      ...state,
       now: Date.now(),
       hasLiveDeal: opts.hasLiveDeal,
     });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Шторка ПО ПРОСЬБЕ ЧЕЛОВЕКА — тап по плашке над лентой. Мимо политики показов: лимит, пауза и
+ * терминальный исход отвечают на вопрос «уместно ли лезть самим», а здесь попросили нас.
+ *
+ * Возвращает `false`, если показывать нечего (всё уже включено) или если шторка тут бессильна
+ * (`denied`: ОС диалог больше не покажет). Плашка в этом случае ведёт в системные настройки — она
+ * решает это сама, по `decidePushBanner`, и до сюда не доходит.
+ */
+export async function demandPushPrimer(role: PrimerRole): Promise<boolean> {
+  try {
+    const state = await readPushState();
+    if (!state) return false;
+    return usePushPrimer.getState().demand(role, state);
   } catch {
     return false;
   }
@@ -35,12 +74,13 @@ export async function askPushPrimer(
 export async function canOfferSecondChance(hasLiveDeal: boolean): Promise<boolean> {
   try {
     if (!hasLiveDeal) return false;
-    const permission = await getPushPermission();
-    if (permission !== 'undetermined') return false; // грант уже есть либо ОС больше не спросит
+    const state = await readPushState();
+    if (!state) return false; // см. askPushPrimer: спрашивать нечем — нативной части нет
+    if (state.permission !== 'undetermined') return false; // грант уже есть либо ОС не спросит
     const { record } = usePushPrimer.getState();
     if (!record) return false;
     return decidePrimer(record, 'second_chance', {
-      permission,
+      ...state,
       now: Date.now(),
       hasLiveDeal: true,
     });

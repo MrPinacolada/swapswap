@@ -21,6 +21,10 @@ export interface User {
   /** D-55 PR-B2 (Цель 9): согласие на Telegram-канал (трансграничная передача). false → перед
    * подключением бота показываем consent-чекпойнт. */
   telegram_consent: boolean;
+  // `push_transborder_consent` УБРАН ИЗ ЗЕРКАЛА 31.08.2026 (владелец, D-129). Бэк это поле ещё
+  // отдаёт — но уже как копию трансграничного согласия и только ради бандлов 0.1.1, до которых
+  // не доехал OTA. Отдельного согласия на пуши больше нет, читать здесь нечего: доставку гейтит
+  // сервер по `trans_border_consent`, а плашка над лентой смотрит на разрешение ОС.
   /** #41: the user's own opt-out state for the public profile — the settings toggle reflects it. */
   public_hidden: boolean;
   /** Баннер «сердечко ≠ заявка» (gates 2026-08-12): false → показать после первого успешного

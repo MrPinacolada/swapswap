@@ -11,28 +11,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { PrimerRole } from '../../store/push';
 import { color, font, space } from '../../theme';
-import { ConsentCheckbox } from '../consent/ConsentCheckbox';
-import { LegalLink } from '../consent/LegalLink';
 import { Button } from '../ui/Button';
 
 interface Props {
   /** Роль определяет ОБА текста. Промахнуться ролью здесь дороже, чем кажется: на iOS системный
    *  диалог показывается ровно один раз за установку, и объяснение у нас тоже одно. */
   role: PrimerRole;
-  /** Согласие на трансграничную доставку отмечено. Без него кнопка неактивна. */
-  consent: boolean;
-  onToggleConsent: (next: boolean) => void;
-  /** Primary — фиксируем согласие и вызываем системный диалог. */
+  /** Primary — вызываем системный диалог. */
   onAllow: () => void;
   /** Ghost — «не сейчас». Не терминал: второй шанс возможен, но узкий (store/push). */
   onNotNow: () => void;
   /** Шторку закрыли любым способом, включая свайп. Свайп — тоже ответ, и его надо записать. */
   onDismiss?: () => void;
   busy?: boolean;
-  /** Кнопка недоступна. Решение считает `lib/pushPrimerFlow.allowDisabled` — там же, где оно
-   *  под тестом; здесь только отрисовка. Пропс необязательный, и дефолт совпадает с правилом
-   *  §5.4 («без галки нажать нельзя»), чтобы забытый пропс не открыл кнопку молча. */
-  allowDisabled?: boolean;
 }
 
 /**
@@ -48,17 +39,20 @@ interface Props {
  * не контролируем (правило копирайта §6.7 п.5). Осталась честная формулировка: ответ придёт не
  * сразу и, скорее всего, когда приложение уже закрыто.
  *
- * ПОЧЕМУ ГАЛКА, А НЕ ПРОСТО КНОПКА. Доставка идёт через Google (США) и Apple (США) — это
- * трансграничная передача, и уведомление в РКН по ней сознательно не подаётся (D-129 п.2, риск
- * владельца). Значит из трёх несущих элементов конструкции остаются два: обезличенный payload и
- * КОНКРЕТНОЕ согласие. Переиспользовать галку «Проверка фото» нельзя — её предмет зафиксирован
- * дословно как «фотографии»; человек, разрешивший отдать фото вещи модератору, не разрешал
- * отдавать Google идентификатор своего устройства. Форма — та же, что у гейта согласий и у
- * `TransBorderConsentHost`: отдельная цель, отдельная галка, не отмеченная заранее (ст. 9 152-ФЗ
- * требует утвердительного действия под каждую цель).
+ * ПОЧЕМУ ЗДЕСЬ БОЛЬШЕ НЕТ ГАЛКИ СОГЛАСИЯ (владелец, 31.08.2026). Доставка идёт через Google (США)
+ * и Apple (США) — это трансграничная передача, и раньше согласие на неё бралось прямо тут,
+ * отдельной отметкой: предмет фото-галки зафиксирован дословно как «фотографии». Владелец свёл
+ * все трансграничные цели в одну галку на экране регистрации (D-129, «на мой страх и риск»),
+ * поэтому к моменту праймера согласие уже дано, а вторая отметка про то же самое стала лишним
+ * шагом. Раскрытие про Google и Apple переехало туда, где теперь стоит единственная галка, — в
+ * `pd-consent.md` §11.1 и `ConsentScreen`.
+ *
+ * Шторка после этого делает ровно одно: объясняет, зачем уведомления, и поднимает системный
+ * диалог. Это по-прежнему не формальность — на iOS диалог показывается ОДИН раз за установку, и
+ * второго шанса объяснить не будет.
  */
 export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPrePrompt(
-  { role, consent, onToggleConsent, onAllow, onNotNow, onDismiss, busy, allowDisabled },
+  { role, onAllow, onNotNow, onDismiss, busy },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -74,6 +68,10 @@ export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPr
     role === 'giver'
       ? 'Когда твою вещь попросят, у тебя будет 6 часов на ответ. Пришлём уведомление: вручную проверять не придётся.'
       : 'Хозяйка вещи отвечает не сразу и, скорее всего, когда приложение уже закрыто. Пришлём уведомление, чтобы ты не проверяла вручную.';
+  // Глагол обязан совпадать с тем, что произойдёт: следом поднимается системный диалог, где
+  // разрешение и выдаётся. Заголовок «Уведомления почти включены» и кнопка «Включить
+  // уведомления» жили здесь ради режима `consent` (диалога нет, собираем только галку) — режим
+  // исчез вместе с отдельным согласием, и оба текста обещали бы теперь не то.
 
   return (
     <BottomSheetModal
@@ -95,20 +93,9 @@ export const PushPrePrompt = forwardRef<BottomSheetModal, Props>(function PushPr
         <Text style={styles.title}>{title}</Text>
         <Text style={styles.body}>{body}</Text>
 
-        <View style={styles.card}>
-          <ConsentCheckbox
-            checked={consent}
-            onToggle={onToggleConsent}
-            label="Доставка уведомлений"
-            sublabel="Чтобы уведомление дошло до телефона, идентификатор устройства и тип события уходят в Google (США) и Apple (США). Имя, текст сообщения и название вещи туда не передаются."
-            links={<LegalLink slug="privacy" label="Политика конфиденциальности" />}
-          />
-        </View>
-
         <Button
           label="Разрешить уведомления"
           onPress={onAllow}
-          disabled={allowDisabled ?? !consent}
           loading={busy}
           style={styles.cta}
         />
@@ -134,16 +121,6 @@ const styles = StyleSheet.create({
   },
   title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.6, color: color.ink },
   body: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted, marginBottom: 4 },
-  // Та же карточка-подложка под согласие, что у TransBorderConsentHost: галка обязана читаться
-  // как отдельный блок, а не как третий абзац объяснения.
-  card: {
-    backgroundColor: color.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: color.line,
-    paddingVertical: 4,
-    paddingHorizontal: 4,
-    marginBottom: 2,
-  },
+  // Карточка-подложка под галку согласия удалена вместе с самой галкой (D-129, 31.08).
   cta: { marginTop: 4 },
 });
