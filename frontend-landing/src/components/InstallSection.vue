@@ -20,6 +20,14 @@ const fromUpdate = ref(isUpdateVisit())
 // один раз на setup: обе величины после монтирования не меняются.
 const storeFirst = ANY_STORE_READY && !fromUpdate.value
 
+// Мёртвый бейдж «Скоро в …» того же веса, что живой, обесценивает живой: рядом с настоящей
+// кнопкой человек тратит долю секунды на «а это тоже кликается, почему тусклое?» — ровно там,
+// где вся задача экрана в одном недвусмысленном тапе (ux-гейт 2026-08-31). При стор-first
+// кнопками остаются только живые сторы, остальные уходят строкой микрокопии.
+// Константы модуля, а не computed: STORES собирается из env на сборке и не меняется.
+const badges = storeFirst ? STORES.filter((s) => s.url !== '') : STORES
+const soonNames = STORES.filter((s) => s.url === '').map((s) => s.name).join(' и ')
+
 // Микроконверсия под платный трафик (`install_view`): «долистал до кнопок установки». Зачем
 // вообще — в analytics.ts рядом с целью.
 //
@@ -61,15 +69,26 @@ onBeforeUnmount(() => {
         <div class="install__pitch reveal">
           <!-- Копия — гейт content-marketer 2026-07-19 (сторы-first, humanizer-ru). -->
           <h2>Скачивай там, <span class="q">где удобнее</span></h2>
+          <!-- При живом сторе прежний лид («Выбирай: Google Play, App Store или прямой APK»)
+               предлагал развилку из трёх путей, из которых реально доступен один, а App Store
+               подавал как готовый — и тут же опровергал себя тусклой кнопкой «Скоро». Для
+               нетехнической аудитории обещание, опровергнутое на том же экране, бьёт по
+               доверию сильнее, чем молчание про iOS (ux-гейт 2026-08-31, п.6).
+               ⚠️ Формулировку ниже надо провести через content-marketer. -->
           <p class="lead">
-            Выбирай: Google Play, App Store или прямой APK для Android.
-            Это одно и то же приложение — скачивать безопасно
+            <template v-if="storeFirst">
+              Один тап в магазине — и приложение дальше обновляется само
+            </template>
+            <template v-else>
+              Выбирай: Google Play, App Store или прямой APK для Android.
+              Это одно и то же приложение — скачивать безопасно
+            </template>
           </p>
 
           <!-- TODO(brand): заменить на официальные store-бейджи из брендбуков Google/Apple,
                когда владелец даст ссылки (пересобирать официальный арт нельзя — ux-гейт п.4). -->
           <div class="stores">
-            <template v-for="s in STORES" :key="s.id">
+            <template v-for="s in badges" :key="s.id">
               <a
                 v-if="s.url"
                 :href="s.url"
@@ -109,6 +128,10 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
+          <!-- Строка вместо бейджа-близнеца: статус iOS не помогает конверсии Android-посетителя,
+               ради которого весь экран, но и врать «скоро» молчанием не нужно. -->
+          <p v-if="storeFirst && soonNames" class="install__soon">Скоро — и в {{ soonNames }}</p>
+
           <!-- QR «с компа на телефон» (ux-гейт 2026-08-12): десктопный юзер иначе упирается в
                пересылку ссылки самому себе. Скан → /get, ОС определяет сам телефон. На
                мобильных не рендерится (внутри компонента isMobileLike). -->
@@ -143,9 +166,17 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <!-- Запасной путь: тихая панель, но при 0 живых сторов шаги внутри раскрыты по умолчанию
-             (install-abandonment — топ-потеря воронки, пока APK единственный канал). -->
-        <div id="apk" class="install__apk reveal">
+        <!-- Запасной путь. При живом сторе — свёрнутая дисклозура (ux-гейт 2026-08-31): для
+             95% трафика инструкция по установке файла к их пути не относится, и хэш с четырьмя
+             шагами превращается из заботы в шум. Принцип «инструкция — центральный элемент,
+             не сноска» (PRODUCT.md) при этом не отменяется, а сужается: доверие концентрируется
+             там, где риск остался, — то есть внутри этой дисклозуры, для тех, кто в неё зашёл.
+             Пока стора нет — прежняя панель-плита: тогда APK единственный рабочий путь. -->
+        <component :is="storeFirst ? 'details' : 'div'" id="apk" class="install__apk reveal">
+          <summary v-if="storeFirst" class="install__apk-toggle">
+            Android без Google Play? <span>Поставить APK напрямую</span>
+          </summary>
+
           <div v-if="fromUpdate" class="update" role="status">
             <span class="update__glyph" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="20" height="20" focusable="false">
@@ -165,7 +196,8 @@ onBeforeUnmount(() => {
             </p>
           </div>
 
-          <h3 class="install__apk-h">{{ storeFirst ? 'Android без Google Play' : 'Напрямую' }}</h3>
+          <!-- Заголовок только в панельном режиме: в дисклозуре его роль уже играет summary. -->
+          <h3 v-if="!storeFirst" class="install__apk-h">Напрямую</h3>
           <p class="install__apk-text">
             <template v-if="storeFirst">
               Huawei или прошивка без Google-сервисов? Ставь файлом с этой страницы —
@@ -201,7 +233,7 @@ onBeforeUnmount(() => {
 
           <!-- Owner 2026-07-19: свёрнуто всегда, без state-driven open (ux-гейт предлагал
                раскрывать при 0 живых сторов — владелец решил иначе). -->
-          <details class="install__how">
+          <details v-if="!storeFirst" class="install__how">
             <summary>Как установить APK — 4 шага</summary>
             <div class="install__how-body">
               <InstallSteps />
@@ -211,7 +243,19 @@ onBeforeUnmount(() => {
               </p>
             </div>
           </details>
-        </div>
+          <!-- В стор-first режиме второго уровня раскрытия нет: сюда доходит только тот, кто
+               осознанно открыл «Android без Google Play», и прятать от него шаги ещё раз —
+               лишний клик на единственном пути, который у него есть. -->
+          <div v-else class="install__how">
+            <div class="install__how-body">
+              <InstallSteps />
+              <p class="install__xiaomi">
+                <strong>У тебя Xiaomi?</strong> Разреши установку из неизвестных источников
+                один раз — больше телефон не спросит.
+              </p>
+            </div>
+          </div>
+        </component>
       </div>
     </div>
   </section>
@@ -227,24 +271,52 @@ onBeforeUnmount(() => {
   .install { grid-template-columns: 0.98fr 1.02fr; }
 }
 
-/* ---- Стор жив: APK разжалован из второй колонки в тихую полосу ----
+/* ---- Стор жив: секция становится одной мерной колонкой ----
    Идёт ПОСЛЕ медиа-запроса намеренно: у `.install--stores` и `.install` одна специфичность,
-   и двухколоночник перебивается только порядком в исходнике. Тень и плита снимаются, потому
-   что «карточка на --surface» читалась как равный по весу второй путь установки — а он
-   теперь нишевый (без GMS). Сам блок остаётся на странице: для Huawei и прошивок без
-   Google-сервисов это единственный способ поставить приложение. */
-.install--stores { grid-template-columns: 1fr; gap: clamp(1.5rem, 3vw, 2.2rem); }
-.install--stores .install__pitch { max-width: 56ch; }
+   и двухколоночник перебивается только порядком в исходнике.
+
+   `margin-inline: auto` — не косметика. Двухколоночник был формой «одна история в двух
+   половинах», а не «два конкурирующих способа рядом»; когда APK свернулся, во второй
+   половине не осталось массы, и колонка повисла у левого края 992-пиксельного бэнда —
+   полсекции читались как пустота справа (репорт владельца 2026-08-31). Текст при этом
+   остаётся выключен влево: центрировать его — значит повторить финальную CTA-секцию,
+   которая идёт следом, и потерять разницу между ними. */
+.install--stores {
+  grid-template-columns: 1fr;
+  gap: clamp(1.4rem, 3vw, 2rem);
+  max-width: 58ch;
+  margin-inline: auto;
+}
+.install--stores .install__pitch { max-width: none; }
+
+/* APK теряет плиту и тень: «карточка на --surface» читалась как равный по весу второй путь
+   установки — а он нишевый (Android без GMS). Блок остаётся на странице: для Huawei и
+   прошивок без Google-сервисов это единственный способ поставить приложение, и по нему же
+   приходят обновления к тем, кто ставил файлом. */
 .install--stores .install__apk {
   background: none;
   box-shadow: none;
   border-radius: 0;
   border-top: 1px solid var(--line);
-  padding: clamp(1.1rem, 2.5vw, 1.5rem) 0 0;
+  padding: clamp(1rem, 2.5vw, 1.3rem) 0 0;
 }
-/* Заголовок сходит со ступени --step-1 на body-размер: панель больше не конкурирует
-   с h2 секции, но остаётся заголовком, а не подписью. */
-.install--stores .install__apk-h { font-size: var(--step-0); }
+.install--stores .install__apk-text { font-size: var(--step--1); }
+
+/* Дисклозура APK: строка уровня микрокопии, а не третья кнопка. */
+.install__apk-toggle { cursor: pointer; font-size: var(--step--1); color: var(--muted); line-height: 1.5; }
+.install__apk-toggle span {
+  color: var(--primary-deep); /* на бумаге 5.73:1 */
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--primary-deep) 35%, transparent);
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--dur-1) var(--ease-out);
+}
+.install__apk-toggle:hover span { text-decoration-color: var(--primary-deep); }
+.install__apk[open] .install__apk-toggle { margin-bottom: 1.1rem; }
+
+/* Строка вместо мёртвого бейджа-близнеца рядом с живым стором. */
+.install__soon { margin-top: 0.85rem; font-size: var(--step--1); color: var(--muted); }
 
 .install__pitch { max-width: 46ch; }
 .install__pitch h2 { font-size: var(--step-3); }
