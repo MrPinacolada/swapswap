@@ -1,0 +1,87 @@
+# .easignore — что НЕ уходит в архив сборки EAS (2026-08-31).
+#
+# Зачем файл существует. EAS кладёт в архив то, что не игнорируется git. `google-services.json`
+# у нас в .gitignore СОЗНАТЕЛЬНО (D-129: файл не в репозитории), и из-за этого сборка падала на
+# prebuild: «Cannot copy google-services.json ... Ensure the source and destination paths exist».
+# При наличии .easignore правила .gitignore для архива больше НЕ применяются — действует только
+# этот файл. Поэтому он повторяет .gitignore целиком, за вычетом строк про google-services.
+#
+# ⚠️ Правя .gitignore, правь и здесь: расхождение проявится не ошибкой, а тем, что в архив уедет
+# лишнее (секрет) или не уедет нужное (сборка упадёт на prebuild).
+# ⚠️ Строки про .env НИЖЕ ОБЯЗАТЕЛЬНЫ. Без них дев-токен уехал бы в архив, и `.env` перебил бы
+# прод-значения профиля прямо в сборке — см. releasing.md, раздел про env перед сборкой.
+
+# --- Secrets / env ---
+.env
+.env.*
+!.env.example
+# Signing keys / certs — losing or leaking these = can't update the app (CLAUDE.md §3, D-16)
+*.keystore
+*.jks
+*.p12
+*.p8
+*.mobileprovision
+credentials.json
+# Push / Google services (FCM, google-services Gradle plugin) — keep off RF-resident concern + git
+# Ключ сервис-аккаунта FCM скачивается с именем вида swap-app-firebase-adminsdk-ab12c-0123.json
+# и НИ ПОД ОДИН шаблон выше не подпадал. Правильный путь — не давать файлу лечь на диск вовсе
+# (PUSH_FCM_SERVICE_ACCOUNT_JSON — переменная окружения в Coolify); эти строки — второй эшелон
+# на случай, если он всё-таки появится.
+*firebase-adminsdk*.json
+*service-account*.json
+# google-services.json   ← НУЖЕН в сборке (googleServicesFile в app.json)
+GoogleService-Info.plist
+# mobile/google-services.json   ← НУЖЕН в сборке (googleServicesFile в app.json)
+mobile/GoogleService-Info.plist
+
+# --- Python / backend ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# --- Node / mobile / landing ---
+node_modules/
+.expo/
+.expo-shared/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log
+.output/
+.nitro/
+.vite/
+frontend-landing/dist/
+
+# --- Native build artifacts ---
+mobile/android/
+mobile/ios/
+*.apk
+*.aab
+*.ipa
+
+# --- Infra / data ---
+postgres-data/
+redis-data/
+minio-data/
+.DS_Store
+
+# --- IDE ---
+.idea/
+*.swp
+
+# Simulator screenshots
+mobile/.shots/
+
+# --- Золотой набор фото для детской ветки модерации (D-83 фаза 3) ---
+# Кадры реальных вещей: тяжёлые и близкие к ПД. В репозитории живёт только договорённость.
+golden/*
+!golden/README.md
+!golden/LICENSES.md
+*.key

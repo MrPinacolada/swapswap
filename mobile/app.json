@@ -21,9 +21,6 @@
       "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
-      },
-      "entitlements": {
-        "com.apple.developer.usernotifications.time-sensitive": true
       }
     },
     "android": {
@@ -129,7 +126,7 @@
         "codeSigning": "TODO(D-16): enable expo-updates code signing before production OTA. Generate a key pair (npx expo-updates codesigning:generate), add codeSigningCertificate + codeSigningMetadata here, and serve signed manifests from the OTA host. Keep the private key as a secret, NOT in git. Without it, a compromised OTA host could push arbitrary JS.",
         "pushPlugin": "D-129: пуши включены. Нативная часть — плагин `expo-notifications` (иконка/цвет/канал по умолчанию/aps-environment) плюс собственный `./plugins/withPushNativeGuards.js`: он гасит Firebase auto-init (иначе FID уезжает в Google до согласия) и роняет Android-сборку с внятным текстом, если рядом нет google-services.json. Файл в git НЕ кладём (.gitignore); для облачной сборки — EAS-секрет типа file с именем GOOGLE_SERVICES_JSON (значение = путь). GoogleService-Info.plist проекту не нужен: на iOS Firebase нет, APNs идёт напрямую с бэка. plugins/withRustorePush.js — мёртвый артефакт, подключать НЕЛЬЗЯ: его withGoogleServicesGradle продублировал бы apply plugin google-services и уронил Gradle.",
         "pushChannels": "Набор Android-каналов (`src/lib/pushChannels.ts`) — необратим: importance/звук/вибрация существующего канала приложением больше не меняются. Канал `discovery` («Подборки») НЕ создаётся — категория едет релизом 2 и требует отдельного согласия.",
-        "pushTimeSensitive": "ios.entitlements: com.apple.developer.usernotifications.time-sensitive заложен СРАЗУ, чтобы не собирать билд ради одной строки (решение владельца). Нужен ли аппрув Apple — не установлено; если первая сборка упрётся в подпись, capability включается в Developer-портале для App ID ru.swap.app (аккаунт Team 4SD7ASZ9R8) либо строка временно снимается.",
+        "pushTimeSensitive": "СНЯТ 2026-08-31 при сборке 0.1.1. Сборка упала на подписи: профиль не содержал ни Push Notifications, ни Time Sensitive. Push Notifications включены через App Store Connect API (у App ID была только IN_APP_PURCHASE), а time-sensitive в API НЕ ПРЕДСТАВЛЕН — четыре варианта имени возвращают 409, включается только руками в Developer-портале, доступ к которому у владельца индивидуального аккаунта. Решение владельца: катим без него. Влияет на один пуш — deal:giver_confirmed не пробивает режим фокусировки. Вернуть можно любой следующей нативной сборкой: строка сюда + capability в портале.",
         "pushApsEnvironment": "expo-notifications mode=production → aps-environment=production. Это верно для ВСЕХ трёх профилей eas.json (local/preview — ad-hoc, production-ios — store: все на боевом APNs). Для локального dev-client (`expo run:ios`, development-профиль) значение надо временно вернуть на 'development', иначе токен зарегистрируется не в той среде и APNs ответит BadDeviceToken."
       },
       "expo-navigation-bar": {

@@ -1,12 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { checkAndroidUpdate } from '../../lib/appUpdate';
+import { checkAppUpdate, openStore } from '../../lib/appUpdate';
 import { color, font, radius, space } from '../../theme';
 
 /**
- * «Вышла новая версия» для Android-APK (owner 2026-07-30).
+ * «Вышла новая версия» — обе платформы, кнопка ведёт в магазин (owner 2026-07-30 → 2026-08-31).
  *
  * Тон осознанно тихий: это не авария и не блокер — приложение продолжает работать, просто
  * перестанет получать обновления по воздуху. Поэтому плашка, а не модалка: она не крадёт
@@ -16,17 +16,20 @@ import { color, font, radius, space } from '../../theme';
  * обновление означает установку, отрезанную от OTA НАВСЕГДА — то есть человек одним касанием
  * убирал единственный сигнал о том, что его приложение больше не чинится. Плашка висит, пока
  * версия действительно старая; поставил новую — исчезла сама. Выключатель есть, но серверный:
- * пустой `ANDROID_APK_VERSION` гасит её у всех разом.
+ * пустой `APP_UPDATE_<PLATFORM>_VERSION` гасит её у всех разом.
  *
- * На iOS не рендерится вообще (проверка внутри checkAndroidUpdate): там обновления приходят
- * через TestFlight/App Store, а ссылка на сторонний APK была бы и бессмысленна, и вне правил.
+ * iOS теперь тоже показывает её: магазин про обновление знает, но человек об этом узнаёт, только
+ * когда сам откроет App Store, а автообновление часто выключено или ограничено Wi-Fi.
+ *
+ * Текст («Данные и баллы сохранятся») остаётся верным и для магазина: обновление поверх
+ * установки ничего не стирает.
  */
 export function UpdateBanner(): React.JSX.Element | null {
   const [url, setUrl] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
-    void checkAndroidUpdate().then((upd) => {
+    void checkAppUpdate().then((upd) => {
       if (alive && upd) setUrl(upd.url);
     });
     return () => {
@@ -50,7 +53,7 @@ export function UpdateBanner(): React.JSX.Element | null {
         </Text>
       </View>
       <Pressable
-        onPress={() => void Linking.openURL(url)}
+        onPress={() => void openStore(url)}
         style={({ pressed }) => [styles.cta, pressed && styles.ctaPressed]}
         accessibilityRole="button"
         accessibilityLabel="Обновить приложение"
