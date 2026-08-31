@@ -9,6 +9,12 @@ interface ImportMetaEnv {
   readonly VITE_APK_VERSION?: string
   /** APK build date shown on the download badge (any display string). Fallback: '—'. */
   readonly VITE_APK_BUILD_DATE?: string
+  /** SHA-256 of the signed APK (hex). Empty → the fingerprint block hides. */
+  readonly VITE_APK_SHA256?: string
+  /** Store listing URLs. Empty → the badge renders disabled as «Скоро в …» (QS-L25). */
+  readonly VITE_GOOGLE_PLAY_URL?: string
+  readonly VITE_APP_STORE_URL?: string
+  readonly VITE_RUSTORE_URL?: string
 }
 
 interface ImportMeta {

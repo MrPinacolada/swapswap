@@ -4,7 +4,7 @@ import QrGetCode from './QrGetCode.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_READY } from '../lib/apk'
 import { reachDownloadGoal } from '../lib/analytics'
-import { APP_STORE_URL, APP_STORE_READY } from '../lib/stores'
+import { APP_STORE_URL, APP_STORE_READY, GOOGLE_PLAY_URL, GOOGLE_PLAY_READY } from '../lib/stores'
 
 const { open } = useLegalModal()
 </script>
@@ -25,7 +25,15 @@ const { open } = useLegalModal()
            QS-L25: нет ссылки → честный disabled «Скоро в App Store», а не мёртвый линк. -->
       <div class="cta__actions">
         <a
-          v-if="APK_READY"
+          v-if="GOOGLE_PLAY_READY"
+          :href="GOOGLE_PLAY_URL"
+          class="btn btn--primary cta__btn"
+          rel="noopener"
+          @click="reachDownloadGoal('download_google_play')"
+        >Скачать в Google Play</a>
+        <!-- Пока стора нет — главной кнопкой остаётся прямой APK (так лендинг жил всю альфу). -->
+        <a
+          v-else-if="APK_READY"
           :href="APK_URL"
           class="btn btn--primary cta__btn"
           @click="reachDownloadGoal('download_apk')"
@@ -53,6 +61,14 @@ const { open } = useLegalModal()
         </span>
       </div>
 
+      <!-- Спасательный люк для Android без Google-сервисов. Не косметика: /get уводит ЛЮБОЙ
+           Android-телефон именно сюда (#download), и на Huawei/прошивке без GMS кнопка Google
+           Play — тупик. Строка тихая, потому что путь нишевый. -->
+      <p v-if="GOOGLE_PLAY_READY && APK_READY" class="cta__alt">
+        Android без Google Play —
+        <a :href="APK_URL" @click="reachDownloadGoal('download_apk')">скачай APK напрямую</a>
+      </p>
+
       <!-- QR «с компа на телефон» (ux-гейт 2026-08-12): hero-CTA и хедер ведут ИМЕННО сюда
            (#download), так что десктопный юзер приземляется здесь — дубль QR тут важнее, чем
            кажется. Компакт-вариант, на мобильных не рендерится. -->
@@ -61,7 +77,7 @@ const { open } = useLegalModal()
       </QrGetCode>
 
       <p class="cta__micro">
-        Android — APK ~60 МБ<template v-if="APP_STORE_READY"> · iPhone — App Store</template> · 18+.
+        <template v-if="GOOGLE_PLAY_READY">Android — Google Play</template><template v-else>Android — APK ~60 МБ</template><template v-if="APP_STORE_READY"> · iPhone — App Store</template> · 18+.
         Устанавливая, ты соглашаешься с
         <button type="button" class="cta__legal" @click="open('privacy')">Политикой конфиденциальности</button>
         и
@@ -122,6 +138,14 @@ const { open } = useLegalModal()
 .cta__apple { flex: none; margin-top: -0.12em; /* оптическая посадка яблока по базовой линии */ }
 /* QS-L25: no APK/store configured → disabled «soon» state, never an inert '#' link. */
 .cta__btn--soon { opacity: 0.55; pointer-events: none; }
+/* Тихий люк под кнопками: подсказка уровня микрокопии, не третья кнопка. */
+.cta__alt { margin-top: 0.9rem; font-size: var(--step--1); color: var(--muted); }
+.cta__alt a {
+  color: var(--primary-deep); /* на бумаге 5.73:1 */
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
 .cta__qr { margin-top: 1.6rem; }
 .cta__qr-hint { font-size: var(--step--1); color: var(--muted); }
 

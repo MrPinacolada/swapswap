@@ -14,6 +14,12 @@ const { open } = useLegalModal()
 // Баннер живёт в APK-панели: сторы обновляют себя сами (ux-гейт 2026-07-19).
 const fromUpdate = ref(isUpdateVisit())
 
+// Живой стор → APK перестаёт быть половиной секции и уходит в тихую полосу под ней.
+// ИСКЛЮЧЕНИЕ — заход из аппа по баннеру «вышло обновление» (?from=update): такой человек
+// пришёл ровно за файлом, и разжаловать панель значит сломать ему путь обновления. Читается
+// один раз на setup: обе величины после монтирования не меняются.
+const storeFirst = ANY_STORE_READY && !fromUpdate.value
+
 // Микроконверсия под платный трафик (`install_view`): «долистал до кнопок установки». Зачем
 // вообще — в analytics.ts рядом с целью.
 //
@@ -51,7 +57,7 @@ onBeforeUnmount(() => {
 <template>
   <section id="install" ref="root" class="section">
     <div class="container">
-      <div class="install">
+      <div class="install" :class="{ 'install--stores': storeFirst }">
         <div class="install__pitch reveal">
           <!-- Копия — гейт content-marketer 2026-07-19 (сторы-first, humanizer-ru). -->
           <h2>Скачивай там, <span class="q">где удобнее</span></h2>
@@ -159,10 +165,16 @@ onBeforeUnmount(() => {
             </p>
           </div>
 
-          <h3 class="install__apk-h">Напрямую</h3>
+          <h3 class="install__apk-h">{{ storeFirst ? 'Android без Google Play' : 'Напрямую' }}</h3>
           <p class="install__apk-text">
-            Работает на любом Android, даже без Google-сервисов.
-            Скачивается с этой страницы, ставится просто.
+            <template v-if="storeFirst">
+              Huawei или прошивка без Google-сервисов? Ставь файлом с этой страницы —
+              приложение то же самое.
+            </template>
+            <template v-else>
+              Работает на любом Android, даже без Google-сервисов.
+              Скачивается с этой страницы, ставится просто.
+            </template>
           </p>
 
           <a
@@ -214,6 +226,25 @@ onBeforeUnmount(() => {
 @media (min-width: 840px) {
   .install { grid-template-columns: 0.98fr 1.02fr; }
 }
+
+/* ---- Стор жив: APK разжалован из второй колонки в тихую полосу ----
+   Идёт ПОСЛЕ медиа-запроса намеренно: у `.install--stores` и `.install` одна специфичность,
+   и двухколоночник перебивается только порядком в исходнике. Тень и плита снимаются, потому
+   что «карточка на --surface» читалась как равный по весу второй путь установки — а он
+   теперь нишевый (без GMS). Сам блок остаётся на странице: для Huawei и прошивок без
+   Google-сервисов это единственный способ поставить приложение. */
+.install--stores { grid-template-columns: 1fr; gap: clamp(1.5rem, 3vw, 2.2rem); }
+.install--stores .install__pitch { max-width: 56ch; }
+.install--stores .install__apk {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+  padding: clamp(1.1rem, 2.5vw, 1.5rem) 0 0;
+}
+/* Заголовок сходит со ступени --step-1 на body-размер: панель больше не конкурирует
+   с h2 секции, но остаётся заголовком, а не подписью. */
+.install--stores .install__apk-h { font-size: var(--step-0); }
 
 .install__pitch { max-width: 46ch; }
 .install__pitch h2 { font-size: var(--step-3); }
