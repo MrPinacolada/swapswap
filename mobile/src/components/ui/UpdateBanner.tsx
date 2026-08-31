@@ -10,15 +10,19 @@ import { color, font, radius, space } from '../../theme';
  *
  * Тон осознанно тихий: это не авария и не блокер — приложение продолжает работать, просто
  * перестанет получать обновления по воздуху. Поэтому плашка, а не модалка: она не крадёт
- * первый экран и закрывается одним крестиком. Показ снова — при следующем запуске: человек,
- * отложивший обновление, не должен забыть о нём навсегда, но и долбить его внутри сессии незачем.
+ * первый экран и не требует реакции немедленно.
+ *
+ * ⚠️ ЗАКРЫТЬ ЕЁ НЕЛЬЗЯ (owner 2026-08-31), и это не недосмотр. Крестик тут был вреден: отложенное
+ * обновление означает установку, отрезанную от OTA НАВСЕГДА — то есть человек одним касанием
+ * убирал единственный сигнал о том, что его приложение больше не чинится. Плашка висит, пока
+ * версия действительно старая; поставил новую — исчезла сама. Выключатель есть, но серверный:
+ * пустой `ANDROID_APK_VERSION` гасит её у всех разом.
  *
  * На iOS не рендерится вообще (проверка внутри checkAndroidUpdate): там обновления приходят
  * через TestFlight/App Store, а ссылка на сторонний APK была бы и бессмысленна, и вне правил.
  */
 export function UpdateBanner(): React.JSX.Element | null {
   const [url, setUrl] = useState<string | null>(null);
-  const [hidden, setHidden] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -30,7 +34,7 @@ export function UpdateBanner(): React.JSX.Element | null {
     };
   }, []);
 
-  if (!url || hidden) return null;
+  if (!url) return null;
 
   return (
     <View style={styles.wrap} accessibilityRole="alert">
@@ -39,8 +43,10 @@ export function UpdateBanner(): React.JSX.Element | null {
       </View>
       <View style={styles.body}>
         <Text style={styles.title}>Вышла новая версия</Text>
-        <Text style={styles.text}>
-          Скачай и установи поверх — данные и баллы сохранятся.
+        {/* Одна строка (owner 2026-08-31): длинный текст рвался на три и налезал на кнопку.
+            Оставлено то единственное, что снимает страх ставить APK поверх — про сохранность. */}
+        <Text style={styles.text} numberOfLines={1}>
+          Данные и баллы сохранятся
         </Text>
       </View>
       <Pressable
@@ -50,15 +56,6 @@ export function UpdateBanner(): React.JSX.Element | null {
         accessibilityLabel="Обновить приложение"
       >
         <Text style={styles.ctaText}>Обновить</Text>
-      </Pressable>
-      <Pressable
-        onPress={() => setHidden(true)}
-        style={styles.close}
-        hitSlop={10}
-        accessibilityRole="button"
-        accessibilityLabel="Скрыть"
-      >
-        <Ionicons name="close" size={16} color={color.muted} />
       </Pressable>
     </View>
   );
@@ -73,7 +70,7 @@ const styles = StyleSheet.create({
     marginBottom: space.sm,
     paddingVertical: 10,
     paddingLeft: 12,
-    paddingRight: 8,
+    paddingRight: 12,
     borderRadius: radius.md,
     backgroundColor: color.surface,
     // Зелёный кант — семантика «обновление/вторая жизнь», а не тревога (красный тут врал бы).
@@ -92,5 +89,4 @@ const styles = StyleSheet.create({
   },
   ctaPressed: { backgroundColor: color.btnBgHover },
   ctaText: { fontFamily: font.semibold, fontSize: 13, color: color.white },
-  close: { padding: 4 },
 });

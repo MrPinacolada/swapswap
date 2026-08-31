@@ -40,13 +40,14 @@
  * пуше (`PUSH_COPY_MODE=alert`, константы из `services/push_copy.py`, зеркало `pushCopy.ts`).
  * Ветка локального рендера оставлена как безвредный фолбэк, а не как рабочий механизм.
  */
-import * as Notifications from 'expo-notifications';
+import type { NotificationBehavior } from 'expo-notifications';
 import { AppState } from 'react-native';
 
 import { navigationRef } from '../navigation/ref';
 import { useAuth } from '../store/auth';
 import { useDeals } from '../store/deals';
 import { pushCopyFor } from './pushCopy';
+import { pushNative } from './pushNative';
 import { pushEnvelopeFrom, type PushEnvelope } from './pushPayload';
 import { routeForPush, type PushRoute } from './pushRouting';
 import { installPushTokenListener, registerForPush } from './registerForPush';
@@ -54,7 +55,7 @@ import { track } from './telemetry';
 import { WARDROBE_ENABLED } from './wardrobe';
 
 /** Не показывать (форграунд или мы сами сейчас нарисуем замену). */
-const SUPPRESS: Notifications.NotificationBehavior = {
+const SUPPRESS: NotificationBehavior = {
   shouldShowBanner: false,
   shouldShowList: false,
   shouldPlaySound: false,
@@ -62,7 +63,7 @@ const SUPPRESS: Notifications.NotificationBehavior = {
 };
 
 /** Показать как есть — текст уже в уведомлении. */
-const SHOW: Notifications.NotificationBehavior = {
+const SHOW: NotificationBehavior = {
   shouldShowBanner: true,
   shouldShowList: true,
   shouldPlaySound: true,
@@ -91,8 +92,9 @@ export function decidePresentation(input: {
 }
 
 async function renderLocally(envelope: PushEnvelope): Promise<void> {
+  if (!pushNative) return; // без нативной части рисовать нечем и не на чем
   const copy = pushCopyFor(envelope.eventType);
-  await Notifications.scheduleNotificationAsync({
+  await pushNative.scheduleNotificationAsync({
     identifier: collapseKeyFor(envelope),
     content: {
       title: copy.title,
@@ -107,8 +109,9 @@ async function renderLocally(envelope: PushEnvelope): Promise<void> {
 
 /** Снять карточку из шторки — зовём, когда человек по ней пришёл (тап) и она уже отработала. */
 async function dismiss(envelope: PushEnvelope): Promise<void> {
+  if (!pushNative) return; // карточки нет, потому что её некому было показать
   try {
-    await Notifications.dismissNotificationAsync(collapseKeyFor(envelope));
+    await pushNative.dismissNotificationAsync(collapseKeyFor(envelope));
   } catch {
     // карточки уже нет / идентификатор чужой — ровно то, чего мы и хотели
   }
@@ -188,14 +191,19 @@ let installed = false;
 export function installPushRuntime(): void {
   if (installed) return;
   installed = true;
+  const native = pushNative;
+  // Нативной части нет — подписываться не на что, и это не повод падать: приложение обязано
+  // работать ровно так же, только без уведомлений. Предупреждение уже написано один раз на
+  // загрузке `pushNative`, дублировать его здесь не нужно.
+  if (!native) return;
   try {
     // Блокирующее условие лицензионного вердикта: авто-регистрация токена на серверах Expo
     // выключена явно. Она и так спит, пока никто не звал `getExpoPushTokenAsync` (мы не зовём и не
     // будем), но состояние персистится нативно и переживает переустановку кода — гасим руками,
     // чтобы включить её можно было только осознанной правкой этой строки.
-    void Notifications.setAutoServerRegistrationEnabledAsync(false).catch(() => undefined);
+    void native.setAutoServerRegistrationEnabledAsync(false).catch(() => undefined);
 
-    Notifications.setNotificationHandler({
+    native.setNotificationHandler({
       handleNotification: async (notification) => {
         try {
           const content = notification.request.content;
@@ -216,15 +224,15 @@ export function installPushRuntime(): void {
       },
     });
 
-    Notifications.addNotificationResponseReceivedListener((response) => {
+    native.addNotificationResponseReceivedListener((response) => {
       void handleTap(response.notification.request.content.data);
     });
 
     // Холодный старт: приложение подняли ТАПОМ по уведомлению. Ответ забираем синхронно и сразу
     // чистим — иначе он переживёт обработку и уведёт человека повторно при следующем монтировании.
-    const last = Notifications.getLastNotificationResponse();
+    const last = native.getLastNotificationResponse();
     if (last) {
-      Notifications.clearLastNotificationResponse();
+      native.clearLastNotificationResponse();
       void handleTap(last.notification.request.content.data);
     }
 

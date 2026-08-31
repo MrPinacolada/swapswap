@@ -20,13 +20,13 @@
  * отвечать, кроме догадок.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Notifications from 'expo-notifications';
 import * as Updates from 'expo-updates';
 import { Platform } from 'react-native';
 
 import { registerPushToken, unregisterPushToken, type PushPlatform } from '../api/push';
 import { ensurePushChannels } from './pushChannels';
 import { flushPendingPushConsent } from './pushConsent';
+import { pushNative } from './pushNative';
 import { track } from './telemetry';
 
 /** Последний токен, который мы отдали бэку. Нужен, чтобы (а) не слать одно и то же на каждый
@@ -40,6 +40,7 @@ export type PushPermission = 'granted' | 'denied' | 'undetermined';
 /**
  * Исход попытки регистрации. Разделены намеренно: «нет разрешения» — нормальная жизнь, «нет
  * токена» — сломанный Firebase-проект или устройство без GMS, «ошибка» — сеть или бэк.
+ * `unsupported` — платформа, на которую мы не шлём (web), ИЛИ сборка без нативного модуля.
  */
 export type RegisterOutcome =
   | 'registered'
@@ -83,10 +84,13 @@ function toPermission(status: { granted: boolean; canAskAgain: boolean }): PushP
 
 /** Текущее разрешение ОС. Ничего не спрашивает у человека. */
 export async function getPushPermission(): Promise<PushPermission> {
+  // Нативной части нет (Expo Go, дев-клиент до релиза пушей) — спрашивать не у кого. «Ещё не
+  // спрашивали» здесь честнее, чем «отказано»: отказа не было, есть сборка без модуля.
+  if (!pushNative) return 'undetermined';
   try {
-    return toPermission(await Notifications.getPermissionsAsync());
+    return toPermission(await pushNative.getPermissionsAsync());
   } catch {
-    return 'undetermined'; // нативного модуля нет (Expo Go) — ведём себя как «ещё не спрашивали»
+    return 'undetermined';
   }
 }
 
@@ -102,9 +106,12 @@ export async function getPushPermission(): Promise<PushPermission> {
  * шестичасовом окне на заявку, а от требований Apple 4.5.4 к промо она всё равно не освобождает.
  */
 export async function requestPushPermission(): Promise<PushPermission> {
+  // Без нативной части системный диалог показать нечем. Возвращаем «ещё не спрашивали» — праймер
+  // на это просто ничего не сделает, а его собственный флоу не сломается.
+  if (!pushNative) return 'undetermined';
   try {
     return toPermission(
-      await Notifications.requestPermissionsAsync({
+      await pushNative.requestPermissionsAsync({
         ios: { allowAlert: true, allowBadge: true, allowSound: true },
       }),
     );
@@ -142,6 +149,12 @@ async function writeLastToken(token: string | null): Promise<void> {
  */
 export async function registerForPush(opts: { force?: boolean } = {}): Promise<RegisterOutcome> {
   try {
+    // Нативной части нет — брать токен неоткуда. Проверка стоит ПЕРВОЙ и до разрешения намеренно:
+    // иначе `getPushPermission()` вернул бы `undetermined`, мы приняли бы это за «разрешение
+    // отозвали» и сняли бы с сервера живой токен настоящей сборки — из-за того, что человек
+    // один раз запустил дев-клиент.
+    if (!pushNative) return 'unsupported';
+
     const platform = pushPlatform();
     if (platform === null) return 'unsupported';
 
@@ -160,7 +173,7 @@ export async function registerForPush(opts: { force?: boolean } = {}): Promise<R
     await flushPendingPushConsent();
     await ensurePushChannels();
 
-    const token = await Notifications.getDevicePushTokenAsync();
+    const token = await pushNative.getDevicePushTokenAsync();
     // На нативных платформах `data` — строка (FCM registration token / APNs hex). Объект приходит
     // только в web-ветке, которой у нас нет; страхуемся, чтобы в бэк не уехал «[object Object]».
     const value = typeof token?.data === 'string' ? token.data.trim() : '';
@@ -206,8 +219,12 @@ export async function unregisterForPush(): Promise<void> {
  * цикл), поэтому регистрируем пришедшее значение напрямую.
  */
 export function installPushTokenListener(): () => void {
+  // Подписываться не на что: без нативной части ротации токена не бывает, как и самого токена.
+  // Возвращаем рабочую отписку-пустышку, чтобы вызывающий не разбирался, живой у него слушатель
+  // или нет.
+  if (!pushNative) return () => undefined;
   try {
-    const sub = Notifications.addPushTokenListener((token) => {
+    const sub = pushNative.addPushTokenListener((token) => {
       const value = typeof token?.data === 'string' ? token.data.trim() : '';
       const platform = pushPlatform();
       if (!value || platform === null) return;

@@ -20,16 +20,24 @@
  * Имена каналов = будущим подписям тумблеров на экране «Уведомления» (релиз 2). Расхождение имени
  * в системных настройках и в приложении читается как два разных выключателя на одно и то же.
  */
-import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
 import { PUSH_CHANNEL, type PushChannelId } from './pushCopy';
+import { pushNative } from './pushNative';
+
+/**
+ * Важность — ИМЕНЕМ константы, а не значением enum'а. Причина техническая: `Notifications` теперь
+ * приходит из `pushNative` и в сборке без нативной части равен `null`, а таблица каналов ниже
+ * вычисляется на загрузке модуля — обращение к `AndroidImportance.HIGH` прямо здесь снова уронило
+ * бы старт. Значение достаётся из SDK в момент создания канала, когда модуль уже проверен.
+ */
+type ImportanceKey = 'HIGH' | 'DEFAULT';
 
 interface ChannelDef {
   id: PushChannelId;
   name: string;
   description: string;
-  importance: Notifications.AndroidImportance;
+  importance: ImportanceKey;
 }
 
 /** Цвет светодиода/акцента уведомления — бренд (`theme.color.primaryDeep`). Захардкожен, а не
@@ -43,25 +51,25 @@ const CHANNELS: ChannelDef[] = [
     // Тумблера у этой категории в приложении не будет: она про исполнение договорённости с живым
     // человеком. Отключается либо системно (вот этим каналом), либо отзывом согласия на доставку.
     description: 'Заявки, принятие, передача вещи, отмены и напоминания по сделке.',
-    importance: Notifications.AndroidImportance.HIGH,
+    importance: 'HIGH',
   },
   {
     id: PUSH_CHANNEL.chat,
     name: 'Сообщения',
     description: 'Сообщения в чате сделки и ответы команды на твои обращения.',
-    importance: Notifications.AndroidImportance.HIGH,
+    importance: 'HIGH',
   },
   {
     id: PUSH_CHANNEL.items,
     name: 'Моя одежда',
     description: 'Результат проверки вещи и события по твоим вещам.',
-    importance: Notifications.AndroidImportance.DEFAULT,
+    importance: 'DEFAULT',
   },
   {
     id: PUSH_CHANNEL.billing,
     name: 'Примерка',
     description: 'Готова ли примерка и зачислена ли оплата.',
-    importance: Notifications.AndroidImportance.DEFAULT,
+    importance: 'DEFAULT',
   },
 ];
 
@@ -71,14 +79,18 @@ export const RELEASE_1_CHANNEL_IDS: readonly PushChannelId[] = CHANNELS.map((c) 
 let ensured: Promise<void> | null = null;
 
 async function createAll(): Promise<void> {
+  const native = pushNative;
+  // Нативной части нет — создавать каналы негде и незачем. Не ошибка: в такой сборке пушей нет
+  // вовсе, и единственное последствие — их отсутствие, о котором уже сказано в логе на старте.
+  if (!native) return;
   for (const c of CHANNELS) {
     // Последовательно, а не Promise.all: создание канала — запись в системную базу уведомлений,
     // и параллелить четыре записи ради миллисекунд на холодном старте незачем.
-    await Notifications.setNotificationChannelAsync(c.id, {
+    await native.setNotificationChannelAsync(c.id, {
       name: c.name,
       description: c.description,
-      importance: c.importance,
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+      importance: native.AndroidImportance[c.importance],
+      lockscreenVisibility: native.AndroidNotificationVisibility.PRIVATE,
       lightColor: ACCENT,
       showBadge: true,
     });
@@ -89,9 +101,10 @@ async function createAll(): Promise<void> {
  * Создать каналы, если их ещё нет. Идемпотентно (повторный вызов с теми же параметрами — no-op на
  * стороне ОС), выполняется один раз за запуск, на iOS — пустышка.
  *
- * Ошибку глотаем осознанно: единственный реалистичный сбой здесь — нативного модуля нет вовсе
- * (Expo Go), и падать из-за этого приложению нельзя. Цена глотка — пуш уедет в fallback-канал,
- * что заметно, но не смертельно; цена падения — белый экран на старте.
+ * Ошибку глотаем осознанно: падать из-за каналов приложению нельзя. Цена глотка — пуш уедет в
+ * fallback-канал, что заметно, но не смертельно; цена падения — белый экран на старте. Случай
+ * «нативного модуля нет вовсе» (Expo Go, дев-клиент до релиза пушей) сюда уже не доходит: он
+ * отсечён в `createAll` явной проверкой, а не пойман этим catch'ем.
  */
 export function ensurePushChannels(): Promise<void> {
   if (Platform.OS !== 'android') return Promise.resolve();
