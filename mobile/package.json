@@ -25,6 +25,7 @@
     "babel-preset-expo": "~56.0.0",
     "expo": "56.0.16",
     "expo-build-properties": "~56.0.23",
+    "expo-camera": "~56.0.8",
     "expo-font": "~56.0.7",
     "expo-haptics": "~56.0.3",
     "expo-image": "~56.0.11",
@@ -58,5 +59,12 @@
     "patch-package": "^8.0.1",
     "ts-jest": "^29.4.12",
     "typescript": "~6.0.3"
+  },
+  "expo": {
+    "autolinking": {
+      "buildFromSource": [
+        "expo-camera"
+      ]
+    }
   }
 }

@@ -73,6 +73,15 @@
           "microphonePermission": false
         }
       ],
+    [
+      "expo-camera",
+      {
+        "cameraPermission": "SWAP использует камеру, чтобы сфотографировать вещь или сделать аватар.",
+        "microphonePermission": false,
+        "recordAudioAndroid": false,
+        "barcodeScannerEnabled": false
+      }
+    ],
       [
         "expo-build-properties",
         {
