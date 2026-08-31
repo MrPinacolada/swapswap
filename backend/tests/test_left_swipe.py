@@ -100,3 +100,23 @@ async def test_reclaim_item_not_active_409(
         item.status = ItemStatus.HANDED_OVER
     r = await api.post(f"/swipes/missed/{item_id}/reclaim", headers=_auth(uid))
     assert r.status_code == 409 and r.json()["error"] == "item_not_available"
+
+
+async def test_missed_excludes_items_of_deleted_owners(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """B-85 (гейт-прогон 2026-08-30, подтверждено тремя независимыми линиями): фильтр был только
+    по статусу, и «Пропущенные» показывали вещи ушедших владельцев — третья читающая ручка с той
+    же дырой, что лента и избранное. Показ такой карточки — тупик: вернуть в ленту нельзя (лента
+    её отфильтрует), забрать нельзя (`/items/{id}/request` отвечает 409)."""
+    uid, item_id = await _setup(sm)
+    await _skip(sm, uid, item_id, age_h=1)
+    assert len((await api.get("/swipes/missed", headers=_auth(uid))).json()) == 1
+    async with sm() as s, s.begin():
+        item = await s.get(Item, item_id)
+        assert item is not None
+        owner = await s.get(User, item.owner_id)
+        assert owner is not None
+        owner.deleted_at = datetime.now(UTC)  # мягко: вещь остаётся ACTIVE
+
+    assert (await api.get("/swipes/missed", headers=_auth(uid))).json() == []

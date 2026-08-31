@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -33,7 +33,34 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+# Сколько миграция ждёт БЛОКИРОВКУ, прежде чем упасть. Не производительность — доступность.
+#
+# `ALTER TABLE items ...` берёт ACCESS EXCLUSIVE и встаёт в очередь за любым уже идущим чтением
+# `items` (самая горячая таблица продукта — лента). Пока DDL ждёт, за ним встают ВСЕ последующие
+# запросы к таблице, включая короткие: очередь блокировок в Postgres не обгоняется. Без таймаута
+# это ожидание не ограничено ничем.
+#
+# А `docker/start-api.sh` идёт под `set -e`, поэтому упёршаяся миграция роняет контейнер, и Coolify
+# уходит в краш-петлю БЕЗ API. Падение по таймауту лечится повторным деплоем в спокойную минуту;
+# приложение, которое не поднимается, не лечится ничем.
+_LOCK_TIMEOUT = "3s"
+# Потолок на САМУ команду, отдельно от ожидания блокировки: страховка от миграции, которая лок
+# ВЗЯЛА и держит его, переписывая большую таблицу. Намеренно щедрый — он не должен срабатывать на
+# здоровой миграции, иначе мы своими руками сделаем ту самую краш-петлю, от которой защищаемся.
+# Долгой ревизии (бэкфилл, CREATE INDEX на выросшей таблице) поднимать его СЕБЕ, своей строкой:
+# `op.execute("SET statement_timeout = '30min'")` — область действия сессия, дальше не течёт.
+_STATEMENT_TIMEOUT = "5min"
+
+
 def _do_run_migrations(connection: Connection) -> None:
+    # SET (не SET LOCAL) — уровень СЕССИИ: ревизии бегут в своих транзакциях, и SET LOCAL здесь
+    # умер бы раньше первой из них. Значение сессии переживает commit, поэтому...
+    connection.execute(text(f"SET lock_timeout = '{_LOCK_TIMEOUT}'"))
+    connection.execute(text(f"SET statement_timeout = '{_STATEMENT_TIMEOUT}'"))
+    # ...закрываем транзакцию, которую SQLAlchemy 2.0 автоматически открыл под этими SET.
+    # Без коммита `context.begin_transaction()` ниже упал бы на «transaction already begun»
+    # (тот же приём, что в рецепте alembic про search_path).
+    connection.commit()
     context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
     with context.begin_transaction():
         context.run_migrations()

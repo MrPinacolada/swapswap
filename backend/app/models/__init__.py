@@ -38,6 +38,7 @@ from app.models.enums import (
 from app.models.event import Event, EventSeen
 from app.models.favorite import Favorite
 from app.models.feedback import Feedback
+from app.models.feedback_reply import FeedbackReply
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
@@ -78,6 +79,7 @@ __all__ = [
     "Feedback",
     "FeedbackKind",
     "FeedbackPlatform",
+    "FeedbackReply",
     "FeedbackStatus",
     "InteractionOutcome",
     "Item",

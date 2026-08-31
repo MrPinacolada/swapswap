@@ -16,6 +16,7 @@ from app.models.category import Category
 from app.models.enums import ItemStatus
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
+from app.services import account_service
 
 
 def explore_shown_key(user_id: int) -> str:
@@ -50,7 +51,14 @@ async def skip(session: AsyncSession, *, user_id: int, item_id: int) -> tuple[It
 async def list_missed(
     session: AsyncSession, *, user_id: int, within_hours: int, limit: int
 ) -> list[Row[tuple[Item, str, datetime]]]:
-    """Recent left-swipes (within the recovery window) on still-ACTIVE items, newest first."""
+    """Recent left-swipes (within the recovery window) on still-ACTIVE items, newest first.
+
+    B-85 (гейт-прогон 2026-08-30): фильтр был ТОЛЬКО по статусу, и «Пропущенные» показывали вещи
+    ушедших владельцев — третья читающая ручка с той же дырой, что лента и избранное. Вернуть
+    такую карточку в ленту нельзя (лента её отфильтрует), забрать нельзя (`deal_service.request`
+    отвечает 409), то есть единственный исход показа — тупик. `NOT EXISTS` по `users`, форма и
+    мотив — см. `account_service.owner_deleted_clause`.
+    """
     cutoff = datetime.now(UTC) - timedelta(hours=within_hours)
     stmt = (
         select(Item, Category.name, SwipeLeft.created_at)
@@ -60,6 +68,7 @@ async def list_missed(
             SwipeLeft.user_id == user_id,
             SwipeLeft.created_at > cutoff,
             Item.status == ItemStatus.ACTIVE,
+            ~account_service.owner_deleted_clause(Item.owner_id),
         )
         .order_by(SwipeLeft.created_at.desc())
         .limit(limit)

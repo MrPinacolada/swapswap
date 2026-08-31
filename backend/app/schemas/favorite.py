@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from app.models.enums import ItemCondition
+from app.models.enums import ItemCondition, ItemSize
 
 
 class FavoriteItemRead(BaseModel):
@@ -13,6 +13,17 @@ class FavoriteItemRead(BaseModel):
     photos: list[str]
     price_points: int
     condition: ItemCondition | None
+    # B-80 (D-52): размер — зеркало `FeedItemRead.size`. В шторке избранного его не было ВОВСЕ:
+    # человек видел размер на карточке ленты, сохранял вещь, открывал её из избранного — и главный
+    # для одежды параметр исчезал. None = вещь безразмерная либо размер не указали при загрузке.
+    size: ItemSize | None = None
+    # B-84 (B-05 / D-54): изъяны — зеркало `FeedItemRead.defect_flags` / `condition_note`. Их не
+    # было в контракте избранного ВОВСЕ, и это не косметика: под фото в ленте изъяны показаны, а
+    # заявка «Хочу забрать» (с ней и резерв цены, D-97) оформляется ИЗ ЭТОЙ шторки — то есть с
+    # экрана, где про катышки и пятно не сказано ни слова. Пустой список = «изъянов не нашли»,
+    # `condition_note` = None — «хозяйка ничего не приписала»; выдумывать ни то, ни другое нельзя.
+    defect_flags: list[str] = []
+    condition_note: str | None = None
     category_name: str
     distance_bucket: str
     # available → «Хочу забрать»; pending → «На рассмотрении»; reserved → «Забронировано»;
@@ -37,3 +48,15 @@ class FavoriteItemRead(BaseModel):
     owner_avatar_url: str | None = None
     # D-86: сервисный профиль платформы — та же пометка, что на карточке ленты.
     owner_is_seed: bool = False
+    # B-80: вещь УЖЕ лежит в гардеробе этого человека (D-66, `wardrobe_items`, FEED_ITEM).
+    #
+    # Состояние кнопки «В гардероб» до этого поля жило только в локальном стейте шторки и умирало
+    # вместе с ней: закрыл карточку, открыл заново — и «Добавить в гардероб» предлагалось второй
+    # раз. Данным вреда не было (`add_feed_item` идемпотентен партиал-юником), но интерфейс врал
+    # про уже сделанную работу (owner 2026-08-29).
+    #
+    # Считается ОДНИМ запросом на страницу (`item_id IN (…)`), а не подзапросом на элемент.
+    # При выключенном мастер-флаге гардероба (`WARDROBE_ENABLED`) всегда false: весь роутер
+    # `/wardrobe` в этом режиме отвечает 404, строки «В гардероб» на клиенте нет, и лишний запрос
+    # ради заведомо пустого ответа не нужен.
+    in_wardrobe: bool = False

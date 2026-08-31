@@ -43,6 +43,7 @@ from app.services import (
     rating_service,
     tg_bot_service,
     user_block_service,
+    wardrobe_service,
 )
 from app.services.auth_service import ConsentCapture
 from app.services.declension import decline_name
@@ -135,10 +136,18 @@ async def public_profile(
         raise AppError("not_found", "Профиль не найден.", 404)
     deleted = target.deleted_at is not None
     deal_count = await rating_service.count_completed_deals(session, user_id=user_id)
-    items_count = await session.scalar(
-        select(func.count())
-        .select_from(Item)
-        .where(Item.owner_id == user_id, Item.status == ItemStatus.ACTIVE)
+    # B-85: у удалённого аккаунта вещей нет по определению — их и не считаем (ноль без запроса).
+    # Иначе надгробие «Участник удалён» подписывалось числом вещей, забрать которые невозможно:
+    # владелец больше не войдёт (403 в `deps`), принять заявку некому. Симметрично `/items` ниже —
+    # разъедься эти две ручки, и в шапке стояло бы «3 вещи» над пустой сеткой.
+    items_count = (
+        0
+        if deleted
+        else await session.scalar(
+            select(func.count())
+            .select_from(Item)
+            .where(Item.owner_id == user_id, Item.status == ItemStatus.ACTIVE)
+        )
     )
     return PublicProfileRead(
         id=target.id,
@@ -174,6 +183,18 @@ async def public_user_items(
         or await user_block_service.pair_blocked(session, viewer.id, user_id)
     ):
         raise AppError("not_found", "Профиль не найден.", 404)
+    # B-85: аккаунт удалён → вещей не отдаём, каким бы ни был их статус в БД. Профиль при этом
+    # остаётся надгробием (D-33: rating/deal_count — прошлая репутация, не ПД), 404 здесь был бы
+    # регрессией `test_deleted_profile_tombstone`.
+    #
+    # Почему это ЗДЕСЬ, а не «просто починить удаление»: `delete_account` открытые вещи уже
+    # закрывает (REJECTED, «Владелец удалил аккаунт», BA-gap-фикс D-45 от 2026-07-13) — но это
+    # РАЗОВАЯ подчистка в момент удаления, а не инвариант. Мимо неё проходят: строки, удалённые
+    # ДО той правки; вещь, снятая модератором и возвращённая в ленту `restore_takedown` (D-103)
+    # уже после удаления хозяйки; публикация, закоммиченная в окне между проверкой токена и
+    # UPDATE'ом удаления. Ручка обязана быть верной сама по себе, а не по доверию к чужой подчистке.
+    if target.deleted_at is not None:
+        return []
     limit = min(max(limit, 1), 50)
     offset = max(page - 1, 0) * limit
     rows = (
@@ -186,19 +207,44 @@ async def public_user_items(
             .limit(limit)
         )
     ).all()
+    # B-83: «уже в моём гардеробе» — ОДНИМ запросом на страницу, до цикла, тем же приёмом, что в
+    # `favorite_service.list_favorites`. Пер-элементный EXISTS дал бы N обращений на страницу,
+    # которую человек открывает целиком. Мастер-флаг выключен → не считаем ВОВСЕ и оставляем
+    # `None` («не считали»): роутер `/wardrobe` в этом режиме отвечает 404, строки на клиенте нет,
+    # и врать ей «нет, не добавлено» не за чем. Пустая страница запроса тоже не делает.
+    counted = bool(rows) and get_settings().wardrobe_enabled
+    in_wardrobe: set[int] = set()
+    if counted:
+        in_wardrobe = await wardrobe_service.feed_items_in_wardrobe(
+            session, user_id=viewer.id, item_ids=[item.id for item, _, _ in rows]
+        )
     return [
         FeedItemRead(
             id=item.id,
             title=item.title,
             photos=[storage.url(k) for k in item.photos],
+            # D-64: блёрхеш-плейсхолдеры. Поле в `FeedItemRead` есть, лента его отдаёт
+            # (`items.py`), а здесь его просто не передавали — и дефолт `None` оставлял на
+            # карточке чужого профиля серый прямоугольник вместо размытого кадра (редизайн B-88
+            # рисует заглушку именно отсюда, а `FeedCard` живёт ровно в этом гриде). Ровно тот
+            # же класс промаха, что `size` в B-80 строкой ниже.
+            photo_blurhashes=item.photo_blurhashes,
             price_points=item.price_points or 0,
             condition=item.condition,
+            # B-80: размер (D-52) — поле в `FeedItemRead` есть с самого начала, а здесь его просто
+            # забыли передать, и в шторке вещи из чужого профиля размера не было. Лента его
+            # отдаёт (`items.py`), карточки одного и того же вида обязаны нести одно и то же.
+            size=item.size,
             defect_flags=item.defect_flags or [],
             condition_note=item.condition_note,
             distance_bucket=distance_bucket(viewer.district, item.district),
             category_name=category_name,
             group_key=group_key or None,
             tryon_photo_ok=item_service.tryon_photo_ok(item),
+            # B-83: строка «В гардероб» в шторке этой вещи читает ЭТО поле, а не локальную память
+            # шторки — иначе состояние умирает вместе с ней и добавить предлагается второй раз
+            # (тот же корень, что в B-80). `None` = не считали, `False` = считали и нет.
+            in_wardrobe=(item.id in in_wardrobe) if counted else None,
         )
         for item, category_name, group_key in rows
     ]

@@ -211,6 +211,16 @@ export function FavoritesScreen() {
     [loadFavorites],
   );
 
+  // B-80: вещь уехала в гардероб — чиним снимок в списке, из которого шторку и открывают.
+  // Сервер уже знает (`in_wardrobe` приедет с ближайшим getFavorites), но до перечитывания списка
+  // повторное открытие шторки показывало бы «В гардероб» у уже добавленной вещи — ровно тот баг.
+  const onSavedToWardrobe = useCallback((itemId: number) => {
+    // `null` — список ещё грузится; `?? []` подменил бы загрузку пустым состоянием.
+    setItems((cur) =>
+      cur == null ? cur : cur.map((f) => (f.item_id === itemId ? { ...f, in_wardrobe: true } : f)),
+    );
+  }, []);
+
   const onReclaim = useCallback(
     (itemId: number) => {
       // Optimistic: drop the row immediately, then un-skip on the server. On a race
@@ -486,7 +496,12 @@ export function FavoritesScreen() {
       </GestureDetector>
 
       <PushPrePrompt ref={pushPromptRef} onAllow={onAllowPush} onNotNow={onNotNowPush} />
-      <FavoriteDetailSheet ref={detailRef} onRequest={onRequest} onRemove={onRemove} />
+      <FavoriteDetailSheet
+        ref={detailRef}
+        onRequest={onRequest}
+        onRemove={onRemove}
+        onSavedToWardrobe={onSavedToWardrobe}
+      />
       <DealItemSheet ref={dealItemRef} />
       <AcceptCard
         ref={acceptRef}

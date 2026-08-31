@@ -4,20 +4,25 @@ the user's own live Deal — never stored."""
 
 from __future__ import annotations
 
+import io
+
 import httpx
-from sqlalchemy import func, select
+import pytest
+from PIL import Image
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.enums import ItemCondition, ItemStatus, PointsTxType
+from app.models.enums import ItemCondition, ItemSize, ItemStatus, PointsTxType
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.points_transaction import PointsTransaction as PT
 from app.models.user import User
 from app.services.geo import obfuscate_point
 from app.services.points_service import apply_ledger_entry, atomic
+from app.services.storage import MemoryStorageProvider
 
 
 def _auth(user_id: int) -> dict[str, str]:
@@ -111,9 +116,7 @@ async def test_favorite_add_idempotent_no_hold(
         assert m == 0  # zero-cost — no ledger row
 
 
-async def test_favorite_remove_idempotent(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
+async def test_favorite_remove_idempotent(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     giver = await _user(sm, "+792000011")
     taker = await _user(sm, "+792000012")
     cid = await _category(sm)
@@ -129,9 +132,7 @@ async def test_favorite_remove_idempotent(
         assert n == 0
 
 
-async def test_favorite_nonexistent_404(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
+async def test_favorite_nonexistent_404(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     taker = await _user(sm, "+792000021")
     assert (await _fav(api, 999999, taker)).status_code == 404
 
@@ -163,9 +164,7 @@ async def test_favorite_of_remoderated_item_is_paused_not_gone(
     assert card["price_points"] > 0  # цена настоящая, а не обнулённая
 
 
-async def test_favorite_list_badge_states(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
+async def test_favorite_list_badge_states(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     giver = await _user(sm, "+792000031")
     taker = await _user(sm, "+792000032")
     other = await _user(sm, "+792000033")
@@ -369,3 +368,327 @@ async def test_favorited_item_leaves_the_feed(
     r = await api.delete(f"/favorites/{item}", headers=_auth(taker))
     assert r.status_code == 204
     assert item in ids(await api.get("/items/feed", headers=_auth(taker)))
+
+
+# --- B-80: шторка вещи в избранном — размер и «уже в гардеробе» ---------------------------------
+
+
+@pytest.fixture
+def enable_wardrobe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Мастер-флаг гардероба (D-66) выключен по умолчанию; `in_wardrobe` без него всегда false."""
+    monkeypatch.setattr(get_settings(), "wardrobe_enabled", True)
+
+
+def _jpeg() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 90), (140, 120, 100)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+async def _sized_item(
+    sm: async_sessionmaker,
+    owner_id: int,
+    category_id: int,
+    size: ItemSize | None,
+    storage: MemoryStorageProvider | None = None,
+) -> int:
+    """Вещь с настоящим фото в хранилище — иначе снимок в гардероб («from-feed») не сделать."""
+    key = f"items/sized-{size or 'none'}.jpg"
+    if storage is not None:
+        await storage.put(key, _jpeg(), "image/jpeg")
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner_id,
+            category_id=category_id,
+            photos=[key],
+            title="Платье",
+            status=ItemStatus.ACTIVE,
+            condition=ItemCondition.GOOD,
+            price_points=7,
+            size=size,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        return it.id
+
+
+async def test_favorite_card_carries_the_size(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """B-80 (owner 2026-08-29): «если ткнуть на карточку шмотки в избранном, в открывшейся шторке
+    нет размера шмотки».
+
+    Размер человек видел на карточке ленты (D-52, `FeedItemRead.size`), сохранял вещь — и в
+    избранном главный для одежды параметр исчезал: в контракте избранного его не было ВОВСЕ.
+    `None` при этом обязан остаться отличимым от «не отдали»: вещь может быть безразмерной, и
+    выдумывать ей размер нельзя."""
+    giver = await _user(sm, "+792000101")
+    taker = await _user(sm, "+792000102")
+    cid = await _category(sm)
+    sized = await _sized_item(sm, giver, cid, ItemSize.APPAREL_46)
+    plain = await _sized_item(sm, giver, cid, None)
+
+    await _fav(api, sized, taker)
+    await _fav(api, plain, taker)
+
+    rows = {
+        row["item_id"]: row for row in (await api.get("/favorites", headers=_auth(taker))).json()
+    }
+    assert rows[sized]["size"] == "APPAREL_46"
+    assert rows[plain]["size"] is None
+
+
+async def test_favorite_card_knows_it_is_already_in_the_wardrobe(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """B-80 (owner 2026-08-29): «открыл карточку избранного — добавил в гардероб — закрыл карточку
+    — открыл ещё раз и опять можешь добавить в гардероб».
+
+    Данным вреда не было (`add_feed_item` идемпотентен партиал-юником), врал ИНТЕРФЕЙС: состояние
+    «уже добавлено» жило локальным стейтом шторки и умирало вместе с ней. Правду теперь отдаёт
+    сервер — и на ту вещь, что сняли в гардероб, и на соседнюю, которую не снимали."""
+    giver = await _user(sm, "+792000103")
+    taker = await _user(sm, "+792000104")
+    cid = await _category(sm)
+    saved = await _sized_item(sm, giver, cid, ItemSize.APPAREL_44, mem_storage)
+    untouched = await _sized_item(sm, giver, cid, None, mem_storage)
+
+    await _fav(api, saved, taker)
+    await _fav(api, untouched, taker)
+
+    before = {
+        r["item_id"]: r["in_wardrobe"]
+        for r in (await api.get("/favorites", headers=_auth(taker))).json()
+    }
+    assert before == {saved: False, untouched: False}
+
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": saved})
+    assert r.status_code == 201, r.text
+
+    after = {
+        r["item_id"]: r["in_wardrobe"]
+        for r in (await api.get("/favorites", headers=_auth(taker))).json()
+    }
+    assert after[saved] is True, "вещь в гардеробе, а шторка снова предложит её добавить"
+    assert after[untouched] is False, (
+        "флаг протёк на соседнюю вещь — кнопка исчезнет там, где нужна"
+    )
+
+    # Чужой гардероб на мой ответ не влияет: флаг про ЭТОГО человека, а не про вещь.
+    other = await _user(sm, "+792000105")
+    await _fav(api, saved, other)
+    mine_only = {
+        r["item_id"]: r["in_wardrobe"]
+        for r in (await api.get("/favorites", headers=_auth(other))).json()
+    }
+    assert mine_only[saved] is False
+
+
+async def test_the_feed_does_not_pay_for_the_wardrobe_flag(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """B-80: «уже в гардеробе» считается в ИЗБРАННОМ и только там.
+
+    Лента — ядро продукта, там счёт идёт на миллисекунды, и лишний поход в `wardrobe_items` на
+    каждое её открытие недопустим. Проверяется не косвенно («поля нет»), а прямо: во время запроса
+    ленты ни один SQL-оператор не должен упоминать таблицу гардероба. Шкаф у человека при этом
+    НЕ пуст — иначе тест прошёл бы и на пустой выборке."""
+    giver = await _user(sm, "+792000106")
+    taker = await _user(sm, "+792000107")
+    cid = await _category(sm)
+    item = await _sized_item(sm, giver, cid, ItemSize.APPAREL_44, mem_storage)
+    assert (
+        await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
+    ).status_code == 201
+
+    statements: list[str] = []
+
+    def _spy(conn, cursor, statement, parameters, context, executemany):  # type: ignore[no-untyped-def]
+        statements.append(statement)
+
+    engine = sm.kw["bind"]
+    event.listen(engine.sync_engine, "before_cursor_execute", _spy)
+    try:
+        feed = await api.get("/items/feed", headers=_auth(taker))
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _spy)
+
+    assert feed.status_code == 200, feed.text
+    assert statements, "перехватчик не поймал ни одного запроса — тест ничего не проверил"
+    assert not [q for q in statements if "wardrobe_items" in q], (
+        "лента полезла в гардероб — это лишний запрос на самом горячем экране"
+    )
+    # B-83: поле в `FeedItemRead` теперь ЕСТЬ (его читает шторка вещи из чужого профиля), но лента
+    # его не считает и обязана оставлять пустым. `None` — это «не спрашивали», а не «нет»: клиент
+    # отличает одно от другого и на пустое значение ведёт себя как до появления поля.
+    assert all(it["in_wardrobe"] is None for it in feed.json()), (
+        "лента посчитала гардероб — плата на самом горячем экране продукта"
+    )
+
+
+# --- B-84: изъяны вещи доезжают до шторки избранного --------------------------------------------
+
+
+async def _flawed_item(
+    sm: async_sessionmaker,
+    owner_id: int,
+    category_id: int,
+    *,
+    flags: list[str] | None,
+    note: str | None,
+) -> int:
+    """Вещь с изъянами ровно в том виде, в каком их оставляет нейромодерация: `defect_flags`
+    может быть NULL (тегов не ставили) или списком, `condition_note` — свободная приписка."""
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner_id,
+            category_id=category_id,
+            photos=["items/flawed.jpg"],
+            title="Свитер",
+            status=ItemStatus.ACTIVE,
+            condition=ItemCondition.FAIR,
+            price_points=5,
+            district="Хамовники",
+            defect_flags=flags,
+            condition_note=note,
+        )
+        s.add(it)
+        await s.flush()
+        return it.id
+
+
+async def test_favorite_card_carries_the_defects(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """B-84: изъяны, найденные нейромодерацией, обязаны быть видны там, где человек оформляет
+    «Хочу забрать».
+
+    D-54 держится на том, что получатель видит катышки и пятно ДО заявки. В ленте изъяны показаны
+    под фото (`FeedItemRead.defect_flags` / `condition_note`), а в контракте избранного их не было
+    ВОВСЕ — и человек, лайкнувший вещь и вернувшийся к ней из избранного, оформлял заявку (а с ней
+    и резерв цены, D-97) с экрана, где про изъяны не сказано ни слова."""
+    giver = await _user(sm, "+792000201")
+    taker = await _user(sm, "+792000202")
+    cid = await _category(sm)
+    flawed = await _flawed_item(
+        sm, giver, cid, flags=["pilling", "stain"], note="пятно на рукаве"
+    )
+
+    await _fav(api, flawed, taker)
+
+    rows = {
+        row["item_id"]: row for row in (await api.get("/favorites", headers=_auth(taker))).json()
+    }
+    assert rows[flawed]["defect_flags"] == ["pilling", "stain"]
+    assert rows[flawed]["condition_note"] == "пятно на рукаве"
+
+
+async def test_favorite_card_says_nothing_when_there_is_nothing_to_say(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """B-84, вторая половина: «изъянов не нашли» и «приписки нет» обязаны остаться отличимыми от
+    «поле не отдали». Пустой список — это ответ, а не пропуск; выдумывать вещи изъяны нельзя ровно
+    так же, как нельзя их скрывать. NULL в колонке (модерация тегов не ставила) наружу уезжает
+    пустым списком — клиенту хватает «пусто/непусто», и ветку на `null` он не пишет."""
+    giver = await _user(sm, "+792000203")
+    taker = await _user(sm, "+792000204")
+    cid = await _category(sm)
+    clean = await _flawed_item(sm, giver, cid, flags=None, note=None)
+    tagged_only = await _flawed_item(sm, giver, cid, flags=["pilling"], note=None)
+
+    await _fav(api, clean, taker)
+    await _fav(api, tagged_only, taker)
+
+    rows = {
+        row["item_id"]: row for row in (await api.get("/favorites", headers=_auth(taker))).json()
+    }
+    assert rows[clean]["defect_flags"] == [] and rows[clean]["condition_note"] is None
+    assert rows[tagged_only]["defect_flags"] == ["pilling"]
+    assert rows[tagged_only]["condition_note"] is None
+
+
+async def _item_with_photos(
+    sm: async_sessionmaker, owner_id: int, category_id: int, photos: list[str]
+) -> int:
+    async with sm() as s, s.begin():
+        it = Item(
+            owner_id=owner_id,
+            category_id=category_id,
+            photos=photos,
+            title="Платье",
+            status=ItemStatus.ACTIVE,
+            condition=ItemCondition.GOOD,
+            price_points=7,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        return it.id
+
+
+async def test_favorites_return_every_photo(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    """B-90: ручка отдавала ТОЛЬКО первый кадр (`photo_keys[0]`), а список избранного и его шторка
+    едят один и тот же объект — то есть обрезка в списке была обрезкой в шторке. Шторка рисует
+    полоску сегментов и зоны тапа ровно как дека, но при единственном кадре полоска по контракту
+    `SegmentBar` не рисуется вовсе, и человек читал это как «переключателя тут нет».
+
+    Проверяется ЧИСЛО кадров относительно базы, а не конкретные ссылки: `storage.url` — это дело
+    провайдера, а контракт здесь ровно один — сколько фото у вещи, столько и приезжает."""
+    giver = await _user(sm, "+792000301")
+    taker = await _user(sm, "+792000302")
+    cid = await _category(sm)
+    keys = ["items/a.jpg", "items/b.jpg", "items/c.jpg"]
+    three = await _item_with_photos(sm, giver, cid, keys)
+    none_at_all = await _item_with_photos(sm, giver, cid, [])
+
+    await _fav(api, three, taker)
+    await _fav(api, none_at_all, taker)
+
+    rows = {
+        row["item_id"]: row for row in (await api.get("/favorites", headers=_auth(taker))).json()
+    }
+    assert len(rows[three]["photos"]) == len(keys)
+    # Порядок кадров — тот же, что в базе: обложка обязана остаться обложкой.
+    assert rows[three]["photos"] == [f"memory://{k}" for k in keys]
+    # Пустой массив — это ответ «фото нет», а не пропуск поля; клиент рисует плейсхолдер.
+    assert rows[none_at_all]["photos"] == []
+
+
+async def test_favorite_of_deleted_owner_reads_as_gone_not_available(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """B-85 (гейт-прогон 2026-08-30): джойн на `User` в `list_favorites` был, а `deleted_at` не
+    читался — и вещь ушедшей хозяйки висела в избранном как `available`, с живой кнопкой «Хочу
+    забрать» (сама заявка теперь отвечает 409, см. test_deal_flow).
+
+    `gone`, а не исчезновение строки: карточку сохранил человек, молча испарившееся избранное
+    читается как баг. Это ровно тот исход, к которому привёл бы штатный путь — `delete_account`
+    закрывает открытые вещи в REJECTED; мимо него проходят бэклог и гонка публикации.
+    """
+    from datetime import UTC, datetime
+
+    giver = await _user(sm, "+79170000901")
+    other = await _user(sm, "+79170000902")
+    taker = await _user(sm, "+79170000903")
+    cid = await _category(sm)
+    gone_item = await _item(sm, giver, cid)
+    live_item = await _item(sm, other, cid)
+    assert (await api.post(f"/favorites/{gone_item}", headers=_auth(taker))).status_code == 204
+    assert (await api.post(f"/favorites/{live_item}", headers=_auth(taker))).status_code == 204
+    async with sm() as s, s.begin():
+        u = await s.get(User, giver)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC)  # мягко: вещь остаётся ACTIVE
+
+    rows = (await api.get("/favorites", headers=_auth(taker))).json()
+
+    states = {r["item_id"]: r["state"] for r in rows}
+    assert states[gone_item] == "gone"  # строка на месте, но честная
+    assert states[live_item] == "available"  # соседняя вещь живого владельца не задета

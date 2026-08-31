@@ -38,6 +38,7 @@ import { useAuth } from '../../store/auth';
 import { confirmDialog } from '../../store/dialog';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
+import { useFeedbackUnread } from '../../store/feedback';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -160,6 +161,16 @@ export function ProfileScreen() {
         .catch(() => undefined);
       loadModel();
     }, [loadModel]),
+  );
+
+  // D-72: непрочитанный ответ команды на обращение. Флаг серверный (курсор переживает
+  // переустановку и второе устройство), поэтому освежаем его на фокусе, а не помним локально.
+  const feedbackUnread = useFeedbackUnread((s) => s.unread);
+  const refreshFeedbackUnread = useFeedbackUnread((s) => s.refresh);
+  useFocusEffect(
+    useCallback(() => {
+      void refreshFeedbackUnread();
+    }, [refreshFeedbackUnread]),
   );
 
   // D-55 PR-M1 (owner-размещение): при КАЖДОМ входе в профиль — шторка «подключи бота»,
@@ -695,18 +706,24 @@ export function ProfileScreen() {
             <Ionicons name="chevron-forward" size={18} color={color.muted} />
           </Pressable>
 
-          {/* D-72: «Написать нам» — канал багов/пожеланий. */}
+          {/* D-72: «Написать нам» — канал багов/пожеланий и история ответов команды. */}
           <View style={styles.dividerSet} />
           <Pressable
             style={({ pressed }) => [styles.setRow, pressed && styles.rowPressed]}
             onPress={() => nav.navigate('Feedback')}
             accessibilityRole="button"
-            accessibilityLabel="Написать нам"
+            accessibilityLabel={
+              feedbackUnread ? 'Написать нам, есть новый ответ' : 'Написать нам'
+            }
           >
             <View style={styles.setIcon}>
               <Ionicons name="chatbubble-ellipses-outline" size={19} color={color.muted} />
             </View>
+            {/* Текст пункта НЕ меняется: «Написать нам» с ответом внутри остаётся «Написать
+                нам». Про непрочитанное говорит точка — тот же приём и та же геометрия (8×8,
+                accent), что у непрочитанного сообщения в таб-баре; счётчик тут не нужен. */}
             <Text style={styles.setTitle}>Написать нам</Text>
+            {feedbackUnread === true ? <View style={styles.setUnreadDot} /> : null}
             <Ionicons name="chevron-forward" size={18} color={color.muted} />
           </Pressable>
         </View>
@@ -985,6 +1002,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
   },
   tgBadgeText: { fontFamily: font.semibold, fontSize: 12, color: color.accentDeep },
+  // D-72: точка непрочитанного ответа. Садится в трейлинг строки, рядом с шевроном — там же,
+  // где у соседних строк живут «Подключено» и бейдж бонуса, так что новой геометрии не заводим.
+  // Окантовки полотном (как в таб-баре) здесь нет: она нужна, когда точка лежит ПОВЕРХ иконки,
+  // а в строке меню ей нечего разделять. Отступы приходят от `gap` строки.
+  setUnreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.accent },
   dividerSet: { height: StyleSheet.hairlineWidth, backgroundColor: color.line, marginLeft: 52 },
   chevron: {
     width: 7,

@@ -17,6 +17,12 @@ let refreshCalls = 0;
 let releaseRefresh: (() => void) | null = null;
 let capturedHandler: (() => Promise<string | null>) | null = null;
 
+// B-79: стор подписывается на возврат приложения из фона (refresh-first), а нативного модуля в
+// node-окружении нет. Подмена молчит — сам фокус проверяется в authFocusRefresh.test.ts.
+jest.mock('react-native', () => ({
+  AppState: { addEventListener: () => ({ remove: () => undefined }) },
+}));
+
 jest.mock('expo-secure-store', () => ({
   __esModule: true,
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'when-unlocked',

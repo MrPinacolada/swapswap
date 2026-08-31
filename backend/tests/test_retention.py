@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -16,9 +16,19 @@ from app.models.category import Category
 from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import BgStatus, DealStatus, ItemStatus, WardrobeSourceType
+from app.models.enums import (
+    BgStatus,
+    DealStatus,
+    InteractionOutcome,
+    ItemStatus,
+    TasteSeason,
+    WardrobeSourceType,
+)
+from app.models.favorite import Favorite
 from app.models.item import Item
+from app.models.item_interaction import ItemInteraction
 from app.models.user import User
+from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
 from app.models.wardrobe_item import WardrobeItem
 from app.services import account_service
@@ -275,7 +285,13 @@ async def test_delete_account_closes_open_items(
 ) -> None:
     """BA-gap fix: deleting an account retires its still-open items (→ REJECTED) so a deleted
     account's giveaways leave the feed and can't spawn a deal with an absent giver. An already
-    terminal item (HANDED_OVER) is left untouched."""
+    terminal item (HANDED_OVER) is left untouched.
+
+    B-85: `terminal_at` проверяется отдельно. Закрытие идёт массовым `update()`, а слушатель
+    `models/lifecycle.py` сидит на `before_flush` и видит только ORM-присваивания — то есть на
+    этом пути не срабатывал вовсе, вопреки комментарию в коде. Якорь оставался NULL, а
+    `purge_item_photos` берёт строки строго по `terminal_at IS NOT NULL`: фото вещей удалившегося
+    аккаунта не покрывались ретеншном НИКОГДА."""
     uid = await _user(sm, "+79993330080")
     cid = await _category(sm)
     async with sm() as s, s.begin():
@@ -297,6 +313,7 @@ async def test_delete_account_closes_open_items(
         a = await s.get(Item, aid)
         d = await s.get(Item, did)
         assert a is not None and a.status == ItemStatus.REJECTED  # open item retired
+        assert a.terminal_at is not None  # B-85: якорь ретеншна проставлен явно
         assert d is not None and d.status == ItemStatus.HANDED_OVER  # terminal stays as-is
 
 
@@ -804,6 +821,7 @@ async def test_run_retention_actually_invokes_every_pass(
         "purge_pickup_requests": "pickup_requests",
         "purge_admin_audit": "admin_audit",
         "purge_deleted_user_wardrobes": "wardrobes",
+        "purge_deleted_user_signals": "deleted_user_signals",
     }
     for attr, label in passes.items():
         monkeypatch.setattr(retention, attr, _spy(label))
@@ -978,3 +996,126 @@ async def test_shortening_the_body_photo_window_does_not_eat_paid_frames(
     assert "tryon-model/fresh-figure.jpg" in mem_storage.store, (
         "правка ПД-окна стёрла свежее фото фигуры"
     )
+
+
+# ───────── сырьё/агрегат вкуса и закладки удалённых аккаунтов (гейт-прогон 2026-08-30) ─────────
+
+
+async def _signal_rows(sm: async_sessionmaker[AsyncSession], uid: int) -> tuple[int, int, int]:
+    """(item_interactions, user_category_taste, favorites) этого юзера."""
+    async with sm() as s:
+        counts = []
+        for model in (ItemInteraction, UserCategoryTaste, Favorite):
+            n = await s.scalar(
+                select(func.count()).select_from(model).where(model.user_id == uid)
+            )
+            counts.append(n or 0)
+    return counts[0], counts[1], counts[2]
+
+
+async def _seed_signals(
+    sm: async_sessionmaker[AsyncSession], uid: int, item_id: int, *, n: int = 3
+) -> None:
+    async with sm() as s, s.begin():
+        for _ in range(n):
+            s.add(
+                ItemInteraction(
+                    user_id=uid,
+                    item_id=item_id,
+                    category_key="DRESSES",
+                    group_key="DRESSES",
+                    outcome=InteractionOutcome.SKIP,
+                )
+            )
+        s.add(
+            UserCategoryTaste(
+                user_id=uid,
+                category_key="DRESSES",
+                season=TasteSeason.WINTER,
+                group_key="DRESSES",
+                favorite_rate=0.7,
+                skip_rate=0.3,
+                sample_count=n,
+                zoom_rate=0.0,
+            )
+        )
+        s.add(Favorite(user_id=uid, item_id=item_id))
+
+
+async def test_deleted_user_signals_purged_alive_untouched(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """HIGH (гейт-прогон 2026-08-30): сырьё вкуса, агрегат вкуса и закладки удалившегося жили
+    бессрочно. `ondelete="CASCADE"` на всех трёх FK не срабатывает НИКОГДА — удаление аккаунта
+    мягкое, строка `users` остаётся; в `retention.py` этих таблиц не было вовсе."""
+    gone = await _user(sm, "+79993339001")
+    alive = await _user(sm, "+79993339002")
+    owner = await _user(sm, "+79993339003")
+    cid = await _category(sm)
+    async with sm() as s, s.begin():
+        item = Item(owner_id=owner, category_id=cid, photos=["a.jpg"], title="x")
+        s.add(item)
+        await s.flush()
+        item_id = item.id
+    await _seed_signals(sm, gone, item_id)
+    await _seed_signals(sm, alive, item_id)
+    async with sm() as s, s.begin():
+        u = await s.get(User, gone)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
+
+    purged = await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30)
+
+    assert purged == 5  # 3 сырья + 1 срез вкуса + 1 закладка
+    assert await _signal_rows(sm, gone) == (0, 0, 0)
+    assert await _signal_rows(sm, alive) == (3, 1, 1)  # живой не задет
+    # Идемпотентность: повторный прогон не находит ничего и ничего не ломает.
+    assert await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30) == 0
+    assert await _signal_rows(sm, alive) == (3, 1, 1)
+
+
+async def test_deleted_user_signals_respect_grace_window(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace — то же окно, что у псевдонимизации телефона и гардероба: пока `/auth/reactivate`
+    может вернуть аккаунт, его лента и закладки неприкосновенны (иначе человек восстанавливается
+    в пустоту, и починить это нечем)."""
+    fresh = await _user(sm, "+79993339011")
+    owner = await _user(sm, "+79993339012")
+    cid = await _category(sm)
+    async with sm() as s, s.begin():
+        item = Item(owner_id=owner, category_id=cid, photos=["a.jpg"], title="x")
+        s.add(item)
+        await s.flush()
+        item_id = item.id
+    await _seed_signals(sm, fresh, item_id)
+    async with sm() as s, s.begin():
+        u = await s.get(User, fresh)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=5)  # внутри grace
+
+    assert await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30) == 0
+    assert await _signal_rows(sm, fresh) == (3, 1, 1)
+
+
+async def test_deleted_user_signals_batched_beyond_one_page(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Батч меньше объёма → цикл обязан пройти несколько раз (item_interactions — будущая
+    крупнейшая таблица, одиночный DELETE тут образцом не годится, §12.1)."""
+    gone = await _user(sm, "+79993339021")
+    owner = await _user(sm, "+79993339022")
+    cid = await _category(sm)
+    async with sm() as s, s.begin():
+        item = Item(owner_id=owner, category_id=cid, photos=["a.jpg"], title="x")
+        s.add(item)
+        await s.flush()
+        item_id = item.id
+    await _seed_signals(sm, gone, item_id, n=7)
+    async with sm() as s, s.begin():
+        u = await s.get(User, gone)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
+
+    assert await retention.purge_deleted_user_signals(sm, batch=2, grace_days=30) == 9
+    assert await _signal_rows(sm, gone) == (0, 0, 0)

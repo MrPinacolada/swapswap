@@ -1,21 +1,9 @@
+import { MONTHS_GENITIVE as MONTHS } from './format';
+
 /** Event date/time formatting (D-49). ISO strings are UTC on the wire; Date() renders them in the
  * device's local zone, which is what the attendee needs to see. Manual RU month names — no reliance
- * on Intl locale data being present in Hermes. */
-
-const MONTHS = [
-  'января',
-  'февраля',
-  'марта',
-  'апреля',
-  'мая',
-  'июня',
-  'июля',
-  'августа',
-  'сентября',
-  'октября',
-  'ноября',
-  'декабря',
-] as const;
+ * on Intl locale data being present in Hermes. Названия месяцев — общие (`lib/format`): за ними
+ * пришла история обращений (D-72), и второй копии списка быть не должно. */
 
 function hhmm(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;

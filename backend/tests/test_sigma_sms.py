@@ -241,3 +241,30 @@ async def test_accepted_send_with_a_normal_body_still_works(
     )
     provider = SigmaSmsProvider(_settings_copy())
     await provider.send("+79991234567", "1234")
+
+
+async def test_error_body_masks_the_login_code_not_just_the_phone(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """MEDIUM (гейт-прогон 2026-08-30): `_mask` чистил только НОМЕР, а тело запроса несёт КОД
+    ВХОДА (`payload.text` у flashcall/voice, «Код для входа в SWAP: NNNNNN» у SMS-фолбэка).
+    Шлюзы штатно возвращают присланное тело в теле ошибки, строка лога срабатывает на ЛЮБОЙ
+    не-200, а логи выдаются наружу админской ручкой `/admin/logs/dump` — внутри жизни кода это
+    готовый путь к захвату аккаунта по чужому номеру.
+
+    Эхо запроса воспроизводим буквально: обработчик возвращает 400 с телом запроса.
+    """
+    phone, code = "+79991234567", "424242"
+
+    def _echo(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text=request.content.decode())
+
+    _mock_httpx(monkeypatch, _echo)
+    with caplog.at_level("ERROR", logger="app.services.sms_service"):
+        with pytest.raises(SmsSendFailed):
+            await SigmaSmsProvider(_settings_copy(sigma_api_token="x")).send(phone, code)
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert logged, "строка лога об отказе шлюза не написана вовсе"
+    assert code not in logged  # ← собственно фикс
+    assert phone not in logged and phone.lstrip("+") not in logged  # прежняя защита цела
+    assert "***" in logged

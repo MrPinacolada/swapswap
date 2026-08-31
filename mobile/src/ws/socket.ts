@@ -14,9 +14,28 @@ export interface WsMessage {
 
 type Listener = (msg: WsMessage) => void;
 
+/**
+ * Откуда сокет берёт токен (B-79).
+ *
+ * Раньше `connectWs(token)` держал токен в замыкании и переподключался ИМ ЖЕ. Протухший access
+ * отбивают на рукопожатии (в проде за сутки — 6 отказов `connection rejected`), и сокет уходил
+ * долбить бэкофф заведомо мёртвым токеном: три… шесть… тридцать секунд, и так до тех пор, пока
+ * REST случайно не обновит токен и React не пересоздаст эффект. Отсюда две функции вместо строки:
+ * `current` читает токен в МОМЕНТ подключения, `ensureFresh` перед попыткой чинит его через тот же
+ * одиночный полёт рефреша, что и REST (никакого своего `/auth/refresh` у сокета нет и быть не
+ * должно — см. B-07/B-08).
+ */
+export interface WsAuth {
+  /** Актуальный access прямо сейчас — из стора, не из замыкания. */
+  current: () => string | null;
+  /** Обновить access, если он протух; на живом токене — no-op. Общий single-flight с REST. */
+  ensureFresh: () => Promise<string | null>;
+}
+
 let socket: WebSocket | null = null;
 let reconnect: ReturnType<typeof setTimeout> | null = null;
 let attempts = 0; // consecutive failed connects → exponential backoff
+let auth: WsAuth | null = null;
 const listeners = new Set<Listener>();
 
 function url(): string {
@@ -32,12 +51,26 @@ function closeSocket(): void {
   }
 }
 
-export function connectWs(token: string): void {
+export function connectWs(source: WsAuth): void {
+  auth = source;
   if (reconnect) {
     clearTimeout(reconnect);
     reconnect = null;
   }
   closeSocket();
+  open();
+}
+
+function open(): void {
+  const source = auth;
+  if (!source) return;
+  const token = source.current();
+  if (!token) {
+    // Токена нет вовсе (офлайн-старт: сессия жива, access ещё не подняли). Не открываем сокет
+    // без авторизации — ждём бэкофф, там `ensureFresh` попробует его добыть.
+    schedule();
+    return;
+  }
   // QS-M9: the token travels as a WS subprotocol (kept out of the URL/logs); server echoes 'bearer'.
   const ws = new WebSocket(url(), ['bearer', token]);
   socket = ws;
@@ -54,17 +87,37 @@ export function connectWs(token: string): void {
   };
   ws.onclose = () => {
     socket = null;
-    // Exponential backoff (3s → 6s → … → 30s cap). A dead/expired token is rejected at the
-    // handshake and closes instantly; without backoff this hammered the server every 3s. The
-    // real session-death signal comes from REST: a 401 → signOut → token=null → disconnectWs.
-    const delay = Math.min(30_000, 3000 * 2 ** attempts);
-    attempts += 1;
-    reconnect = setTimeout(() => connectWs(token), delay);
+    schedule();
   };
   ws.onerror = () => ws.close(); // onclose handles the reconnect
 }
 
+/**
+ * Exponential backoff (3s → 6s → … → 30s cap). A dead/expired token is rejected at the handshake
+ * and closes instantly; without backoff this hammered the server every 3s. The real session-death
+ * signal STILL comes from REST: a 401 → signOut → token=null → disconnectWs. Сокет сам сессию не
+ * хоронит и не воскрешает — он только перестал возить с собой заведомо мёртвый токен (B-79).
+ */
+function schedule(): void {
+  const delay = Math.min(30_000, 3000 * 2 ** attempts);
+  attempts += 1;
+  reconnect = setTimeout(() => void revive(), delay);
+}
+
+async function revive(): Promise<void> {
+  reconnect = null;
+  const source = auth;
+  if (!source) return;
+  // Чиним токен ПЕРЕД попыткой: на живом токене это две проверки без сети, на протухшем —
+  // общий с REST одиночный рефреш. Отказ (нет сети, сервер лежит) не трогает бэкофф: следующая
+  // попытка будет позже и, возможно, удачнее.
+  await source.ensureFresh().catch(() => null);
+  if (auth !== source) return; // сессию за это время сменили или погасили — не оживляем чужую
+  open();
+}
+
 export function disconnectWs(): void {
+  auth = null;
   if (reconnect) {
     clearTimeout(reconnect);
     reconnect = null;

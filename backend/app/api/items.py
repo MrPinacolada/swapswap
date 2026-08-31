@@ -39,6 +39,7 @@ from app.models.user import User
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemGeoIn, ItemRead
 from app.services import (
+    account_service,
     analytics,
     deal_service,
     feed_deck,
@@ -506,6 +507,16 @@ async def feed(
     # D-63: a block in EITHER direction hides the pair's items from each other — symmetric and
     # silent (who blocked whom never surfaces). Applies to every feed query (ranked + explore).
     blocked = user_block_service.pair_blocked_clause(user.id, Item.owner_id)
+    # B-85 (хвост): вещь ушедшего владельца — не вещь. Забрать её нельзя в принципе: хозяйка
+    # больше не войдёт (403 в `deps` по `deleted_at`), принять заявку некому, и заявитель досидел
+    # бы до T1c-таймаута, всё это время держа резерв цены (D-97). До этой клаузы такие карточки
+    # прикрывала только разовая подчистка в `delete_account` — мимо неё проходят и бэклог до
+    # 2026-07-13, и гонка публикации в окне удаления. Ручка обязана быть верной сама по себе.
+    #
+    # Форма — `NOT EXISTS` (см. `account_service.owner_deleted_clause`): анти-джойн по
+    # `users_pkey`, один зонд на уже отобранную строку. Ведущий индекс ленты не меняется,
+    # джойна на страницу не добавляется, миграция не нужна — планы в docs/BUGFIXES.md (B-85).
+    owner_gone = account_service.owner_deleted_clause(Item.owner_id)
     base_where = [
         Item.status == ItemStatus.ACTIVE,
         Item.owner_id != user.id,
@@ -513,6 +524,7 @@ async def feed(
         ~skipped,
         ~saved,
         ~blocked,
+        ~owner_gone,
         # Additive filters (D-42): omitted entirely when unset, so the unfiltered path is
         # unchanged. `.in_()` supports the multi-select contract even though the UI sends one.
         *([Item.category_id.in_(category_ids)] if category_ids else []),
@@ -764,21 +776,49 @@ async def my_items(user: CurrentUser, session: SessionDep, storage: StorageDep) 
     return [_to_read(item, storage) for item in rows]
 
 
+async def _may_read_foreign_item(session: AsyncSession, item: Item, viewer_id: int) -> bool:
+    """Кому, кроме владельца, отдаём карточку вещи. Вызывается ПОСЛЕ отсечения WITHDRAWN.
+
+    Две непересекающиеся ветки, и это намеренно:
+
+    · **ACTIVE — публично**, но только пока жив владелец (B-85, хвост). Карточка достижима по
+      прямой ссылке из ленты, избранного и чужого профиля — без этой проверки вещь ушедшего
+      владельца оставалась бы читаемой по id даже после того, как исчезла из всех трёх списков.
+      Забрать её всё равно нельзя: принять заявку некому, заявитель досидел бы до T1c-таймаута,
+      держа резерв цены (D-97).
+
+    · **не-ACTIVE — сторонам сделки** (B-87). Найдено разбором B-84: после «Хочу забрать» вещь
+      уходит в PENDING_ACCEPTANCE, и правило «не-ACTIVE видно владельцу» отрезало от карточки
+      ПОЛУЧАТЕЛЯ — шторка его собственной сделки вырождалась в одну строку без фактов о вещи,
+      которую он ждёт. Право даёт сделка (`is_item_deal_party`: живая или завершённая, giver или
+      receiver), а не интерес: лайк не подходит, он ничего не резервирует (D-18).
+
+    Проверка «жив ли владелец» на вторую ветку НЕ распространяется, и это не недосмотр: вещь
+    внутри моей сделки — часть моей истории, и она обязана остаться читаемой мне, даже если
+    хозяйка ушла между заявкой и передачей. Пересечься ветки не могут: живая сделка держит вещь
+    в PENDING_ACCEPTANCE/RESERVED, то есть вне ACTIVE.
+    """
+    if item.status == ItemStatus.ACTIVE:
+        owner = await session.get(User, item.owner_id)
+        return owner is not None and owner.deleted_at is None
+    return await deal_service.is_item_deal_party(session, item_id=item.id, user_id=viewer_id)
+
+
 @router.get("/{item_id}", response_model=ItemRead)
 async def get_item(
     item_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> ItemRead:
     # Visibility scope (IDOR fix, Sprint 2): an ACTIVE item is public; anything else
-    # (PENDING/REJECTED/RESERVED/HANDED_OVER) is visible only to its owner. 404 otherwise
-    # so ids can't be enumerated to confirm a hidden item exists.
+    # (PENDING/REJECTED/RESERVED/HANDED_OVER) is visible only to its owner — or, since B-87, to
+    # the other party of its deal. 404 otherwise so ids can't be enumerated to confirm a hidden
+    # item exists. Ни одна ветка ниже не отвечает 403: разница «нет прав» vs «нет вещи» и есть
+    # утечка, которую закрывал Sprint-2-фикс.
     item = await session.get(Item, item_id)
     # WITHDRAWN — 404 ВСЕМ, включая владелицу: правило «не-ACTIVE видно владельцу» иначе открыло
     # бы ей снятую вещь по старому пушу или дип-линку, со всем owner-набором полей.
-    if (
-        item is None
-        or item.status == ItemStatus.WITHDRAWN
-        or (item.status != ItemStatus.ACTIVE and item.owner_id != user.id)
-    ):
+    if item is None or item.status == ItemStatus.WITHDRAWN:
+        raise AppError("not_found", "Вещь не найдена.", 404)
+    if item.owner_id != user.id and not await _may_read_foreign_item(session, item, user.id):
         raise AppError("not_found", "Вещь не найдена.", 404)
     read = _to_read(item, storage)
     if item.owner_id != user.id:
@@ -790,6 +830,12 @@ async def get_item(
                 "mismatch_kind": None,
                 "photo_issues": [],  # PR-4: owner-only
                 "rejected_reason_code": None,
+                # Свободный текст модератора («Владелец удалил аккаунт.», формулировка takedown'а).
+                # Вычищался только машинный `..._code`, а сам ТЕКСТ ехал стороне сделки как есть
+                # (гейт-прогон 2026-08-30): он owner-only ровно по тем же основаниям, а держала
+                # его до сих пор одна лишь машина состояний — REJECTED-вещь видна не-владельцу
+                # только как участнику сделки, и это условие может измениться.
+                "rejected_reason": None,
                 "clarify_options": [],
             }
         )

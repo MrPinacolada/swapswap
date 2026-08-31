@@ -9,6 +9,8 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
 - purge_chats: delete ChatMessage 90d after the deal reached COMPLETED/CANCELLED.
 - purge_orphan_chat_photos: свип `chat/` — объект лёг в S3, строка не появилась.
 - purge_orphan_tryon_composites: свип `tryon/` — кадр примерки без единой ссылки на него.
+- purge_deleted_user_signals: сырьё вкуса, агрегат вкуса и закладки удалённых аккаунтов —
+  soft-delete не даёт сработать CASCADE, подобрать их больше некому.
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
 - cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window.
@@ -34,13 +36,16 @@ from app.models.chat_message import ChatMessage
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import DealStatus, FeedbackStatus, ItemStatus, PickupRequestStatus
+from app.models.favorite import Favorite
 from app.models.feedback import Feedback
 from app.models.item import Item
+from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.pickup_request import PickupRequest
 from app.models.swipe_left import SwipeLeft
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
+from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_report import UserReport
 from app.models.wardrobe_item import WardrobeItem
 from app.services import acquisition_service
@@ -54,6 +59,11 @@ _log = logging.getLogger("swap.retention")
 # Это был бы регресс по 152-ФЗ относительно сегодняшнего дня, а не унаследованная дыра.
 _ITEM_TERMINAL = (ItemStatus.HANDED_OVER, ItemStatus.REJECTED, ItemStatus.WITHDRAWN)
 _DEAL_TERMINAL = (DealStatus.COMPLETED, DealStatus.CANCELLED)
+
+# Предохранитель батч-циклов (значение и мотив — как в `workers/feed_signals.py`):
+# 4000 x retention_batch_size(500) = 2 млн строк за прогон, с запасом больше суточного прироста
+# даже @10k DAU. Хвост доберёт завтрашний прогон, но бесконечно крутиться джоба не будет.
+_MAX_BATCHES = 4000
 
 
 async def purge_item_photos(
@@ -447,6 +457,79 @@ async def purge_deleted_user_wardrobes(
     return len(purged)
 
 
+async def purge_deleted_user_signals(
+    sm: async_sessionmaker[AsyncSession], *, batch: int, grace_days: int
+) -> int:
+    """Сырьё вкуса, агрегат вкуса и закладки удалённых аккаунтов (гейт-прогон 2026-08-30, HIGH).
+
+    Ровно та же дыра, что уже ловили с гардеробом, и по той же причине: слов `item_interactions`,
+    `user_category_taste` и `favorites` в этом файле не было ВОВСЕ, а «подберёт база» тут не
+    работает — удаление аккаунта МЯГКОЕ (`account_service` ставит `deleted_at`, строка `users`
+    остаётся), поэтому `ondelete="CASCADE"` на всех трёх FK не срабатывает никогда. Итог до
+    правки: пер-юзерный лог решений деки, инферированный профиль вкуса и список сохранённых вещей
+    ушедшего человека жили бессрочно, а ночной крон профиль ещё и обновлял каждую ночь.
+
+    `grace_days` — то же окно, что у псевдонимизации телефона и у гардероба (30 дней): пока
+    `/auth/reactivate` способен вернуть аккаунт, его лента и закладки неприкосновенны.
+
+    Батчами В ЦИКЛЕ — а не одним DELETE, как большинство проходов в этом файле, и не одним
+    батчом за прогон, как `purge_chats`. Причина в объёме: `item_interactions` — будущая
+    крупнейшая таблица проекта, и §12.1 feed-signals.md прямо предупреждает, что
+    `cleanup_swipe_lefts` для неё образцом не годится. `user_category_taste` идёт по-юзерно:
+    составной PK, суррогатного id нет, а строк на человека максимум «атомики × сезоны».
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=grace_days)
+    gone = (
+        select(User.id)
+        .where(User.deleted_at.is_not(None), User.deleted_at < cutoff)
+        .scalar_subquery()
+    )
+    total = 0
+
+    async def _drain(model: type[ItemInteraction] | type[Favorite]) -> int:
+        """Один батч-цикл по таблице с суррогатным id и колонкой `user_id`."""
+        drained = 0
+        for _ in range(_MAX_BATCHES):
+            async with sm() as session, session.begin():
+                ids = (
+                    await session.scalars(
+                        select(model.id).where(model.user_id.in_(gone)).limit(batch)
+                    )
+                ).all()
+                if ids:
+                    await session.execute(delete(model).where(model.id.in_(ids)))
+            drained += len(ids)
+            if len(ids) < batch:
+                return drained
+        _log.warning("retention: deleted-user pass hit the batch cap on %s", model.__tablename__)
+        return drained
+
+    total += await _drain(ItemInteraction)
+    total += await _drain(Favorite)
+
+    # Агрегат вкуса — по-юзерно (составной PK, суррогатного id нет). Кандидаты берутся ИЗ САМОЙ
+    # таблицы, а не из `users`: иначе цикл вечно упирался бы в первый батч удалённых юзеров, у
+    # которых вкуса уже нет, и хвост за пределами батча не разгребался бы никогда.
+    for _ in range(_MAX_BATCHES):
+        async with sm() as session, session.begin():
+            uids = (
+                await session.scalars(
+                    select(UserCategoryTaste.user_id)
+                    .where(UserCategoryTaste.user_id.in_(gone))
+                    .distinct()
+                    .limit(batch)
+                )
+            ).all()
+            if not uids:
+                return total
+            result = await session.execute(
+                delete(UserCategoryTaste).where(UserCategoryTaste.user_id.in_(uids))
+            )
+            total += cast("CursorResult[Any]", result).rowcount or 0
+    _log.warning("retention: deleted-user taste pass hit the batch cap, tail left for tomorrow")
+    return total
+
+
 async def purge_orphan_tryon_src(storage: StorageProvider, *, hours: int) -> int:
     """Осиротевшие фото тела `tryon-src/` (tester MEDIUM-2): нормальный путь удаляет их
     delete-after-fetch в воркере (+компенсация при фейле enqueue), но жёсткая смерть процесса
@@ -726,6 +809,20 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
             max_age_days=settings.pickup_request_max_age_days,
         ),
     )
+    # Сырьё/агрегат вкуса и закладки ушедших. Grace — тот же, что у гардероба и телефона: пока
+    # `/auth/reactivate` может вернуть аккаунт, его ленту трогать нельзя.
+    #
+    # Стоит ДО ночного пересчёта профиля (03:00 против 03:20 в `worker.py`) намеренно: сначала
+    # ретеншн уносит строки, потом пересчёт идёт уже по живым (`feed_signals._opted_users_subq`).
+    # Обратный порядок означал бы, что профиль удалившегося успевает обновиться ещё раз.
+    signal_rows = await _pass(
+        "deleted_user_signals",
+        purge_deleted_user_signals(
+            SessionFactory,
+            batch=settings.retention_batch_size,
+            grace_days=settings.phone_pseudonymize_days,
+        ),
+    )
     # Кадры примерки — ПОСЛЕДНИМИ, и место выбрано, а не досталось.
     #
     # Раньше свип стоял в середине, и обоснованием было «каждый проход обёрнут `_pass` (M-10),
@@ -767,6 +864,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "feedback": feedback_rows,
         "pickup_requests": pickup_rows,
         "wardrobes": wardrobes,
+        "deleted_user_signals": signal_rows,
         "admin_audit": audit_rows,
         "chat_photos": chat_photos,
         "chat_photo_orphans": chat_orphans,

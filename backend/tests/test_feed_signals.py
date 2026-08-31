@@ -44,6 +44,7 @@ from app.workers.feed_signals import (
     null_stale_positions,
     purge_item_interactions,
     recompute_taste,
+    recompute_taste_profiles,
 )
 
 
@@ -753,6 +754,89 @@ async def test_coec_baseline_by_session_seq_buckets(
     assert data["n:1_10"] == "4" and float(data["rate:1_10"]) == pytest.approx(0.5)
     assert data["n:11_30"] == "1" and float(data["rate:11_30"]) == pytest.approx(1.0)
     assert data["n:31_plus"] == "0" and data["rate:31_plus"] == ""
+
+
+# --- мастер-флаг держит ОБЕ половины петли (гейт-прогон 2026-08-30) ----------------------
+
+
+async def test_nightly_recompute_is_gated_by_master_flag(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HIGH: слова `feed_signals_enabled` в `workers/feed_signals.py` не было ВОВСЕ, а крон
+    зарегистрирован безусловно — и профиль вкуса строился всем даже при выключенном сборе.
+
+    Дырявило это ровно потому, что пересчёт берёт исходники НЕ из сырья: `favorites`, `deals` и
+    `wardrobe_items` наполняются продуктом независимо от флага. Поэтому сцена теста — готовое
+    сырьё И живая завершённая сделка: при OFF ни одной строки `user_category_taste` появиться не
+    должно, при ON — должна.
+    """
+    giver = await _user(sm, "+79910000171")
+    taker = await _user(sm, "+79910000172")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid)
+    now = datetime.now(UTC)
+    await _raw(sm, taker, outcome=InteractionOutcome.FAVORITE, n=2)
+    async with sm() as s, s.begin():
+        s.add(Favorite(user_id=taker, item_id=item))
+        s.add(
+            Deal(
+                item_id=item,
+                giver_id=giver,
+                receiver_id=taker,
+                status=DealStatus.COMPLETED,
+                accepted_at=now,
+                settled_at=now,
+            )
+        )
+    monkeypatch.setattr(get_settings(), "feed_signals_enabled", False)
+    monkeypatch.setattr("app.workers.feed_signals.SessionFactory", sm)
+
+    out = await recompute_taste_profiles({})
+
+    assert out == {"taste_upserted": 0, "positions_nulled": 0, "interactions_purged": 0}
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 0
+        assert await s.scalar(select(func.count()).select_from(ItemInteraction)) == 2  # сырьё цело
+
+    # Тот же вход при ВКЛЮЧЁННОМ флаге — профиль появляется (иначе тест зелен по любой причине).
+    monkeypatch.setattr(get_settings(), "feed_signals_enabled", True)
+    assert (await recompute_taste_profiles({}))["taste_upserted"] > 0
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) > 0
+
+
+async def test_deleted_account_drops_out_of_taste_scope(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """HIGH: `_opted_users_subq` был голым `select(User.id)` и его докстринг обещал, что
+    «удаление аккаунта чистит и так, CASCADE». Удаление МЯГКОЕ — CASCADE не срабатывает, и
+    профиль ушедшего не только переживал удаление, но и обновлялся каждую ночь.
+
+    Теперь охват — только живые, а первый шаг пересчёта сносит агрегат выпавших: удалившийся
+    теряет профиль на ПЕРВОМ же ночном прогоне, не дожидаясь grace ретеншна."""
+    gone = await _user(sm, "+79910000181")
+    alive = await _user(sm, "+79910000182")
+    await _raw(sm, gone, outcome=InteractionOutcome.FAVORITE, n=3)
+    await _raw(sm, alive, outcome=InteractionOutcome.FAVORITE, n=3)
+    settings = get_settings()
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=settings)
+    async with sm() as s:
+        assert {r.user_id for r in (await s.scalars(select(UserCategoryTaste))).all()} == {
+            gone,
+            alive,
+        }
+    async with sm() as s, s.begin():
+        u = await s.get(User, gone)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC)
+
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=settings)
+
+    async with sm() as s:
+        rows = (await s.scalars(select(UserCategoryTaste))).all()
+    assert {r.user_id for r in rows} == {alive}  # профиль ушедшей снесён, живой цел
 
 
 # --- одна голова alembic -----------------------------------------------------------------

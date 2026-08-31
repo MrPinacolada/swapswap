@@ -183,6 +183,21 @@ async def request(
         price = item.price_points  # int — narrowed by the guard; snapshot before any await
         if item.owner_id == user_id:
             raise AppError("self_request", "Нельзя забрать свою вещь.", 422)
+        # B-85 (гейт-прогон 2026-08-30): владелец ушёл — заявку принимать НЕКОМУ. Читающие ручки
+        # такие вещи с B-85 фильтруют, а пишущая не проверяла ничего: заявка создавалась, вещь
+        # уходила в PENDING_ACCEPTANCE (то есть из ленты — у всех остальных тоже), цена
+        # резервировалась овер-коммит-гардом (D-97), и человек досиживал до T1c-таймаута ради
+        # гарантированного отказа. Ручка обязана быть верной сама по себе — карточка могла
+        # приехать из избранного, старого пуша или дип-линка.
+        #
+        # 409, а не 404: вещь существует и человек её только что видел — «уже недоступна» это
+        # правда, а 404 «вещь не найдена» тут был бы враньём (и разошёлся бы с соседним
+        # `item_not_available` на том же экране). Текст свой: причина не «кто-то опередил».
+        owner = await session.get(User, item.owner_id)
+        if owner is None or owner.deleted_at is not None:
+            raise AppError(
+                "owner_unavailable", "Хозяйка вещи больше не в приложении — забрать не выйдет.", 409
+            )
         live = await session.scalar(
             select(Deal.id).where(Deal.item_id == item_id, Deal.status.in_(_LIVE))
         )
@@ -793,6 +808,30 @@ class IncomingRequestRow:
     requester_deal_count: int
 
 
+async def is_item_deal_party(session: AsyncSession, *, item_id: int, user_id: int) -> bool:
+    """B-87: `user_id` — сторона (giver или receiver) живой либо завершённой сделки по этой вещи.
+
+    Право читать карточку вещи даёт СДЕЛКА, а не интерес к вещи. Предикат специально совпадает
+    с `uq_deal_live_item` (partial unique по `item_id WHERE status <> 'CANCELLED'`): у вещи есть
+    ровно ОДИН такой слот, поэтому это поиск по уникальному частичному индексу, а не скан.
+
+    Почему `<> CANCELLED`, а не «был участником когда-нибудь»: отменённая сделка не должна давать
+    бессрочный доступ к чужой не-ACTIVE вещи — иначе достаточно один раз попросить и отменить,
+    чтобы навсегда получить окно в её карточку. И почему НЕ лайк/избранное: свайп вправо ничего
+    не резервирует (D-18) и ничего не обещает — это закладка, а не участие.
+    """
+    found = await session.scalar(
+        select(Deal.id)
+        .where(
+            Deal.item_id == item_id,
+            Deal.status != DealStatus.CANCELLED,
+            or_(Deal.giver_id == user_id, Deal.receiver_id == user_id),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 # Deal statuses where the counterparty profile is exposed (D-40): post-accept, where a real
 # meetup is being coordinated or happened. NOT REQUESTED (pre-accept; giver uses IncomingRequester)
 # and NOT CANCELLED (no meetup occurred → legal-minimization: close the profile).
@@ -1368,6 +1407,16 @@ async def moderator_restore_item(
             raise AppError("item_not_taken_down", "Вещь уже не в снятом состоянии.", 422)
         if item.price_points is None:
             raise AppError("item_unpriced", "У вещи нет цены — вернуть её в ленту нельзя.", 422)
+        # B-85: хозяйка удалила аккаунт после снятия вещи. `delete_account` её вещи закрывает, но
+        # REJECTED-снятую не трогает (она уже терминальна) — и этот путь вернул бы её в ленту БЕЗ
+        # хозяйки. Заявку по такой вещи принять некому: вход удалённому закрыт (403 в `deps`), так
+        # что заявка досидела бы до T1c-таймаута, всё это время держа резерв цены у заявителя
+        # (D-97). Единственный живой путь появления ACTIVE-вещи без владельца — закрываем здесь.
+        owner = await session.get(User, item.owner_id)
+        if owner is None or owner.deleted_at is not None:
+            raise AppError(
+                "owner_deleted", "Хозяйка удалила аккаунт — вернуть вещь в ленту нельзя.", 422
+            )
         if not item.photos:
             raise AppError(
                 "photos_purged",

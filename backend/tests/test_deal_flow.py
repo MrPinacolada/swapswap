@@ -826,3 +826,42 @@ async def test_request_unique_backstop_on_stale_completed_deal(
         s.add(Deal(item_id=item, giver_id=g, receiver_id=r1, status=DealStatus.COMPLETED))
     resp = await _request(api, item, r2)
     assert resp.status_code == 409 and resp.json()["error"] == "already_requested"
+
+
+# --- B-85: заявка на вещь ушедшего владельца (гейт-прогон 2026-08-30) -----------------
+
+
+async def test_request_on_item_of_deleted_owner_is_409(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Пишущий путь не проверял, жив ли владелец, — и заявка создавалась в пустоту.
+
+    Цена молчания: вещь уходила в PENDING_ACCEPTANCE (то есть из ленты у ВСЕХ), у заявителя
+    резервировалась цена овер-коммит-гардом (D-97), и он досиживал до T1c-таймаута ради
+    гарантированного отказа — принять заявку было некому (хозяйка получает 403 в `deps`).
+    Читающие ручки такие вещи с B-85 фильтруют, но карточка могла приехать из избранного,
+    старого пуша или дип-линка, поэтому ручка обязана быть верной сама по себе.
+    """
+    from datetime import UTC, datetime
+
+    giver = await _user(sm, "+791000601")
+    taker = await _user(sm, "+791000602")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 9)
+    async with sm() as s, s.begin():
+        u = await s.get(User, giver)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC)  # мягко: строка `users` и ACTIVE-вещь остаются
+
+    r = await _request(api, item, taker)
+
+    assert r.status_code == 409 and r.json()["error"] == "owner_unavailable"
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(Deal)) == 0
+        it = await s.get(Item, item)
+        assert it is not None and it.status == ItemStatus.ACTIVE  # вещь из ленты НЕ выдернута
+    # И цена не зарезервирована овер-коммит-гардом: committed остался нулём.
+    async with sm() as s:
+        _available, _held, committed = await get_balance_detail(s, taker)
+    assert committed == 0

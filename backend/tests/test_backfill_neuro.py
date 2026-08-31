@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -141,7 +142,7 @@ async def test_items_selection_skips_attributed_and_dead_and_urls(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
     """Кандидат — только живая вещь без блока; с блоком (любым), не-живая и URL-фото не зовутся."""
-    owner = await _user(sm, "+79990000001")
+    owner = await _user(sm, "+79990000001", consent=True)
     cid = await _category(sm)
     storage = MemoryStorageProvider()
     storage.store["items/a.jpg"] = b"jpeg-a"
@@ -187,7 +188,7 @@ async def test_items_empty_marker_written_and_blocks_second_call(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
     """Модель промолчала → маркер `{}` в мете; второй прогон денег уже не жжёт."""
-    owner = await _user(sm, "+79990000002")
+    owner = await _user(sm, "+79990000002", consent=True)
     cid = await _category(sm)
     storage = MemoryStorageProvider()
     storage.store["items/a.jpg"] = b"jpeg-a"
@@ -343,7 +344,7 @@ async def test_wardrobe_feed_copy_filled_from_meta(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
     """SQL-проход: FEED-копия с NULL получает снапшот блока из меты источника."""
-    owner = await _user(sm, "+79990000003")
+    owner = await _user(sm, "+79990000003", consent=True)
     keeper = await _user(sm, "+79990000004")
     cid = await _category(sm)
     storage = MemoryStorageProvider()
@@ -377,7 +378,7 @@ async def test_wardrobe_feed_copy_filled_from_meta(
 
 async def test_wardrobe_marker_stays_null(sm: async_sessionmaker[AsyncSession]) -> None:
     """Пустой блок-маркер в мете НЕ протекает в wardrobe — там остаётся NULL (как add_feed_item)."""
-    owner = await _user(sm, "+79990000005")
+    owner = await _user(sm, "+79990000005", consent=True)
     cid = await _category(sm)
     storage = MemoryStorageProvider()
     item_id = await _item(sm, owner, cid, photos=["items/a.jpg"], meta={"visual_attrs": {}})
@@ -451,6 +452,47 @@ async def test_warmth_default_applied_after_own_pass_atomic(
     assert (await _wi(sm, wi_id)).warmth is WardrobeWarmth.LIGHT
 
 
+async def test_phase1_skips_items_of_deleted_and_non_consenting_owners(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """HIGH (гейт-прогон 2026-08-30): у фазы 1 гейта владельца не было ВООБЩЕ — только статус и
+    предикат меты, — и бэкфилл отправлял за рубеж фото вещей ушедших людей и тех, кто
+    трансграничку не разрешал. У фазы 2 такой гейт был с самого начала.
+
+    Вещи ушедших живут в ACTIVE (ради этого написан `close_orphan_items.py`), а по политике
+    удаление аккаунта = отзыв согласия. Проверяем на `--estimate`: ни одного живого вызова.
+    """
+    keeper = await _user(sm, "+79990000041", consent=True)
+    refuser = await _user(sm, "+79990000042", consent=False)
+    quitter = await _user(sm, "+79990000043", consent=True)
+    cid = await _category(sm)
+    storage = MemoryStorageProvider()
+    storage.store["items/a.jpg"] = b"jpeg-a"
+
+    ok_id = await _item(sm, keeper, cid, photos=["items/a.jpg"])
+    await _item(sm, refuser, cid, photos=["items/a.jpg"])
+    await _item(sm, quitter, cid, photos=["items/a.jpg"])
+    async with sm() as s, s.begin():
+        u = await s.get(User, quitter)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC)  # мягкое удаление: строка `users` остаётся жить
+
+    attrs_fake, detect_fake = _fakes()
+    summary = await run_backfill(
+        sm, storage, get_settings(), estimate=True, attrs_call=attrs_fake, detect_call=detect_fake
+    )
+    assert summary.items_candidates == 1  # только вещь живого владельца с согласием
+    assert attrs_fake.calls == [] and detect_fake.calls == []
+
+    # И боевой прогон трогает ровно её (гейт живёт в `_item_filter`, а не в счётчике).
+    attrs_fake, detect_fake = _fakes()
+    summary = await run_backfill(
+        sm, storage, get_settings(), sleep_sec=0, attrs_call=attrs_fake, detect_call=detect_fake
+    )
+    assert summary.items_processed == 1 and len(attrs_fake.calls) == 1
+    assert (await _meta(sm, ok_id) or {})["visual_attrs"]["color_primary"] == "BLUE"
+
+
 # ── --limit и --estimate ─────────────────────────────────────────────────────────────────────
 
 
@@ -458,7 +500,7 @@ async def test_limit_is_shared_across_neuro_phases(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
     """--limit N — суммарный бюджет вызовов фаз 1+2: лента ест первой, гардеробу — остаток."""
-    owner = await _user(sm, "+79990000030")
+    owner = await _user(sm, "+79990000030", consent=True)
     keeper = await _user(sm, "+79990000031", consent=True)
     cid = await _category(sm)
     storage = MemoryStorageProvider()
@@ -496,7 +538,7 @@ async def test_estimate_counts_all_phases_without_calls_or_writes(
     sm: async_sessionmaker[AsyncSession],
 ) -> None:
     """--estimate: счёт кандидатов по КАЖДОЙ фазе и цена — ни вызова, ни записи."""
-    owner = await _user(sm, "+79990000006")
+    owner = await _user(sm, "+79990000006", consent=True)
     keeper = await _user(sm, "+79990000007", consent=True)
     refuser = await _user(sm, "+79990000008", consent=False)
     cid = await _category(sm)

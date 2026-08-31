@@ -29,6 +29,12 @@ camera-OWN вещей (category_key=None, warmth=None), которым оси о
 `trans_border_consent` не отправляются вовсе (то же правило, что у живого /vision/detect) и
 считаются в сводке отдельной строкой.
 
+Гейт-прогон 2026-08-30 (HIGH): тот же гейт согласия — И гейт «владелец не удалился» — теперь
+стоит и на ФАЗЕ 1. Раньше его там не было вовсе, а оговорка «фото ленты уже уходили провайдеру»
+покрывает не всех: у юзера без Цели 4 зарубежная модерация не бежала, и бэкфилл стал бы для него
+ПЕРВОЙ трансграничной передачей; у ушедшего аккаунта удаление и есть отзыв согласия, а вещи его
+живут в ACTIVE до разового добора (`close_orphan_items.py`). См. `_item_filter`.
+
 Идемпотентность (повторный прогон не жжёт деньги повторно):
 
 - Item: маркер «спросили — модель промолчала» = пустой dict под ключом `visual_attrs` в мете.
@@ -57,7 +63,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import httpx
-from sqlalchemy import ColumnElement, CursorResult, func, or_, select, update
+from sqlalchemy import ColumnElement, CursorResult, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -66,6 +72,7 @@ from app.models.enums import ItemStatus, WardrobeSourceType, WardrobeWarmth
 from app.models.item import Item
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
+from app.services.account_service import owner_deleted_clause
 from app.services.category_service import ATOMIC_TO_GROUP
 from app.services.moderation import (
     _ATTR_PROMPT,
@@ -175,10 +182,29 @@ class BackfillSummary:
 
 def _item_filter() -> tuple[ColumnElement[bool], ...]:
     """Фаза 1: живой сток без блока атрибутов. `meta -> 'visual_attrs' IS NULL` покрывает разом
-    и NULL-мету, и отсутствие ключа; маркер `{}` даёт non-NULL → скип в любом виде."""
+    и NULL-мету, и отсутствие ключа; маркер `{}` даёт non-NULL → скип в любом виде.
+
+    Два ГЕЙТА ВЛАДЕЛЬЦА, добавлены гейт-прогоном 2026-08-30 (HIGH). До них фильтр смотрел только
+    на статус и предикат меты — и фаза 1 отправляла за рубеж фото вещей людей, которые ушли или
+    трансграничку не разрешали, хотя у фазы 2 такой гейт был с самого начала.
+
+    · `~owner_deleted_clause` — вещи ушедших живут в ACTIVE (ровно ради этого написан соседний
+      `close_orphan_items.py`), а по политике удаление аккаунта = отзыв согласия. Отправить их
+      фото провайдеру значит обработать ПД человека, который обработку прекратил.
+    · `trans_border_consent` владельца — симметрично `_own_filter`. Оговорка в шапке про «фото
+      ленты УЖЕ уходили тому же провайдеру при модерации» покрывает только тех, кто согласие
+      дал: до Цели 4 модерация зарубежным провайдером у них не бежала, и ретро-прогон стал бы
+      ПЕРВОЙ передачей.
+
+    Форма — коррелированный EXISTS, а не join: у фазы 1 два call-site (счётчик `--estimate` и
+    выборка строк), и оба ходят по голому `Item` без `users`. Join пришлось бы добавить в оба,
+    EXISTS работает как есть.
+    """
     return (
         Item.status.in_(_LIVE_STATUSES),
         Item.moderation_meta["visual_attrs"].is_(None),
+        ~owner_deleted_clause(Item.owner_id),
+        exists().where((User.id == Item.owner_id) & User.trans_border_consent.is_(True)),
     )
 
 

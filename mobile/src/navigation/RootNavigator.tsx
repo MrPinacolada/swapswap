@@ -5,6 +5,7 @@ import { PhoneScreen } from '../screens/auth/PhoneScreen';
 import { ConsentGate } from '../screens/consent/ConsentScreen';
 import { DealChatScreen } from '../screens/deal/DealChatScreen';
 import { EventDetailScreen } from '../screens/events/EventDetailScreen';
+import { FeedbackComposeScreen } from '../screens/feedback/FeedbackComposeScreen';
 import { FeedbackScreen } from '../screens/feedback/FeedbackScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
@@ -65,8 +66,10 @@ export function RootNavigator() {
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
           {/* Play-P0 (D-63): список блокировок — drill-in из Профиля. */}
           <Stack.Screen name="BlockedUsers" component={BlockedUsersScreen} />
-          {/* D-72: «Написать нам» — форма обратной связи (drill-in из Профиля). */}
+          {/* D-72: «Написать нам» — история обращений (drill-in из Профиля); пока обращений
+              нет, этот же экран показывает форму. «Написать ещё» — она же отдельным пушем. */}
           <Stack.Screen name="Feedback" component={FeedbackScreen} />
+          <Stack.Screen name="FeedbackCompose" component={FeedbackComposeScreen} />
           {/* D-92-амендмент: гардероб переехал отсюда в нижний бар (`TabNavigator`). Здесь его
               больше нет — корень таба не может лежать в стеке над табами. */}
           {/* D-66 слайс-2: образы — список (drill-in из гардероба) + конструктор. */}

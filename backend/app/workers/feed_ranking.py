@@ -11,10 +11,10 @@ crash mid-flush at worst loses a few minutes of impressions (a non-financial sig
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from redis.asyncio import Redis
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import CursorResult, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -154,45 +154,66 @@ async def autohide_rejected(session: AsyncSession, *, settings: Any = None) -> i
 # brand-new AND unproven account (younger than cutoff AND with no accepted deal) counts `:damp`
 # (fake-farm guard — an aged account, or a new one that completed a real deal, counts full); round()
 # keeps favorite_count an integer. left_count/request_count are plain source counts.
+# Форма «CTE со значением → UPDATE только расходящихся строк» (2026-08-29). Прежняя редакция
+# переписывала ВСЕ нетерминальные строки каждую ночь и возвращала размер scope, поэтому метрика
+# `counters_healed: 91` читалась как «починили 91», хотя дрейфа могло не быть вовсе (разбор
+# прод-логов). Теперь `IS DISTINCT FROM` оставляет в записи только реально разошедшиеся строки:
+# rowcount становится ЧЕСТНЫМ числом починок, а ночной прогон перестаёт трогать диск впустую.
 _HEAL_LEFT_SQL = text(
-    "UPDATE items i SET left_count = COALESCE("
-    "(SELECT count(*) FROM swipe_lefts sl WHERE sl.item_id = i.id), 0) "
-    "WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')"
+    "WITH c AS (SELECT i.id, COALESCE("
+    "(SELECT count(*) FROM swipe_lefts sl WHERE sl.item_id = i.id), 0) AS v "
+    "FROM items i WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')) "
+    "UPDATE items i SET left_count = c.v FROM c "
+    "WHERE c.id = i.id AND i.left_count IS DISTINCT FROM c.v"
 )
 _HEAL_REQUEST_SQL = text(
-    "UPDATE items i SET request_count = COALESCE("
-    "(SELECT count(*) FROM deals d WHERE d.item_id = i.id), 0) "
-    "WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')"
+    "WITH c AS (SELECT i.id, COALESCE("
+    "(SELECT count(*) FROM deals d WHERE d.item_id = i.id), 0) AS v "
+    "FROM items i WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')) "
+    "UPDATE items i SET request_count = c.v FROM c "
+    "WHERE c.id = i.id AND i.request_count IS DISTINCT FROM c.v"
 )
 _HEAL_FAVORITE_SQL = text(
-    "UPDATE items i SET favorite_count = COALESCE((SELECT round(sum(CASE "
+    "WITH c AS (SELECT i.id, COALESCE((SELECT round(sum(CASE "
     "WHEN u.created_at > :cutoff AND NOT EXISTS ("
     "SELECT 1 FROM deals d WHERE (d.giver_id = u.id OR d.receiver_id = u.id) "
     "AND d.accepted_at IS NOT NULL) THEN :damp ELSE 1.0 END)) "
-    "FROM favorites f JOIN users u ON u.id = f.user_id WHERE f.item_id = i.id), 0) "
-    "WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')"
+    "FROM favorites f JOIN users u ON u.id = f.user_id WHERE f.item_id = i.id), 0) AS v "
+    "FROM items i WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')) "
+    "UPDATE items i SET favorite_count = c.v FROM c "
+    "WHERE c.id = i.id AND i.favorite_count IS DISTINCT FROM c.v"
 )
 
 
 async def heal_feed_counters(
     session: AsyncSession, *, now: datetime | None = None, settings: Any = None
-) -> int:
+) -> tuple[int, int]:
     """§8: set-based recompute of favorite/left/request counters from source, so the fast-path +1s
-    can stay dumb. Returns the count of non-terminal items in scope. Idempotent (pure recompute)."""
+    can stay dumb. Idempotent (pure recompute).
+
+    Returns `(fixed, scope)`: `fixed` — число реально исправленных счётчиков (0 = дрейфа не было,
+    быстрый путь считает верно), `scope` — сколько нетерминальных вещей проверено. Раньше отдавался
+    ОДИН scope под именем «healed», и метрика ночного крона всегда равнялась размеру каталога —
+    сказать по ней, есть ли дрейф, было невозможно (разбор прод-логов 2026-08-29)."""
     s = settings or get_settings()
     at = now or datetime.now(UTC)
     cutoff = at - timedelta(hours=s.feed_heal_young_hours)
-    await session.execute(_HEAL_LEFT_SQL)
-    await session.execute(_HEAL_REQUEST_SQL)
-    await session.execute(
-        _HEAL_FAVORITE_SQL, {"cutoff": cutoff, "damp": s.feed_favorite_young_damp}
+    def _n(res: Any) -> int:
+        return cast("CursorResult[Any]", res).rowcount or 0
+
+    fixed = _n(await session.execute(_HEAL_LEFT_SQL))
+    fixed += _n(await session.execute(_HEAL_REQUEST_SQL))
+    fixed += _n(
+        await session.execute(
+            _HEAL_FAVORITE_SQL, {"cutoff": cutoff, "damp": s.feed_favorite_young_damp}
+        )
     )
     scope = await session.scalar(
         select(func.count())
         .select_from(Item)
         .where(Item.status.in_([ItemStatus.ACTIVE, ItemStatus.NEEDS_REVIEW]))
     )
-    return scope or 0
+    return fixed, scope or 0
 
 
 async def heal_feed_counters_cron(
@@ -201,8 +222,10 @@ async def heal_feed_counters_cron(
     """Nightly cron entry (ctx unused). Bounds counter drift to 24h + applies the §5 dampener."""
     _ = ctx
     async with SessionFactory() as session, session.begin():
-        healed = await heal_feed_counters(session)
-    return {"counters_healed": healed}
+        fixed, scope = await heal_feed_counters(session)
+    # Два числа, а не одно: «сколько починили» без «сколько проверили» нечитаемо, а одно только
+    # scope и было прежней ложью («counters_healed: 91» при нулевом дрейфе).
+    return {"counters_fixed": fixed, "items_checked": scope}
 
 
 async def recompute_feed_scores(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dict[str, int]:

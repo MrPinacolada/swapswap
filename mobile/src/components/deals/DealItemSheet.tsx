@@ -15,12 +15,14 @@ import { getItem } from '../../api/items';
 import { pointsLabel } from '../../lib/format';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { conditionLabel } from '../../lib/itemText';
+import { photoRecyclingKey } from '../../lib/photoPager';
 import type { RootStackParamList } from '../../navigation/types';
 import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import type { Item } from '../../types/item';
 import { SegmentBar } from '../feed/SegmentBar';
+import { ItemDefects } from '../items/ItemDefects';
 import { Button } from '../ui/Button';
 import { Img, prefetchImages } from '../ui/Img';
 
@@ -129,7 +131,9 @@ export const DealItemSheet = forwardRef<DealItemHandle>(function DealItemSheet(_
                 <Img
                   uri={photos[shownIdx]!}
                   style={styles.photo}
-                  recyclingKey={`${deal.item_id}-${shownIdx}`}
+                  // B-82: ключ вещи, БЕЗ номера кадра — иначе expo-image стирает вьюху на
+                  // каждом тапе и кадр моргает через фон (см. lib/photoPager).
+                  recyclingKey={photoRecyclingKey(deal.item_id)}
                 />
               ) : (
                 <View style={[styles.photo, styles.photoEmpty]} />
@@ -182,6 +186,12 @@ export const DealItemSheet = forwardRef<DealItemHandle>(function DealItemSheet(_
                 ) : null}
               </View>
             ) : null}
+
+            {/* B-84: изъяны вещи. Поля приезжают с `getItem` (ItemRead) и до сих пор не рисовались
+                нигде, кроме ленты. В сделке это уже не помощь в выборе, а общая память двоих: на
+                встрече «а мне не сказали про пятно» решается не спором, а тем, что оба видят одну и
+                ту же строку. Блок и правило — общие (../items/ItemDefects). */}
+            <ItemDefects flags={item?.defect_flags} note={item?.condition_note} />
 
             {/* B-55/D-43: зона «примерно здесь» — тот же компонент и те же условия, что в шторке
                 избранного. Центр круга сдвинут сервером, точный адрес не отдаётся никогда, в том

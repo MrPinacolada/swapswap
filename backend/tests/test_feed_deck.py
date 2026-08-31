@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -872,3 +873,52 @@ async def test_session_boost_decay_and_clamp(
     await r.hset(feed_deck.sess_key(viewer), "TOPS", f"8.0|{time.time() - 15 * 60:.3f}")  # type: ignore[misc]
     boost = await feed_deck.session_boost(r, s_cfg, user_id=viewer)
     assert boost["TOPS"] == pytest.approx(4.0, abs=0.05)
+
+
+# ── B-85 (хвост): колода наследует скоуп ленты ───────────────────────────────────────────────
+
+
+async def test_deck_scope_drops_items_of_deleted_owner(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    r: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-85: `deck_scope = list(base_where)`, поэтому клауза «владелец не удалён» должна попадать
+    и в сборку колоды, и в её гидрацию — иначе снапшот и лента разошлись бы, и вещь ушедшего
+    владельца доезжала бы до экрана из кэша Valkey уже после того, как исчезла из ленты.
+
+    Проверяются ОБА конца §5. Гидрация — обязательно по курсору: page-1 (cursor=None) — это
+    ступень 1, полная пересборка, и на ней снапшот проверить нечем."""
+    _deck_on(monkeypatch, epsilon=0.0)
+    ghost = await _user(sm, "+79996085001")
+    alive = await _user(sm, "+79996085002")
+    viewer = await _user(sm, "+79996085003")
+    cid = await _category(sm)
+    head = await _item(sm, owner=alive, cid=cid, score=90.0)
+    doomed = await _item(sm, owner=ghost, cid=cid, score=80.0)
+    tail = await _item(sm, owner=alive, cid=cid, score=70.0)
+
+    first = await api.get("/items/feed?limit=1", headers=_auth(viewer))
+    assert [it["id"] for it in first.json()] == [head]
+    assert await r.lrange(feed_deck.deck_key(viewer), 0, -1) == [  # type: ignore[misc]
+        str(head),
+        str(doomed),
+        str(tail),
+    ]
+
+    async with sm() as s, s.begin():
+        u = await s.get(User, ghost)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC)
+
+    # Ступень 2 (гидрация живого снапшота): id остался в LIST, на страницу не выходит — ровно
+    # как у любой умершей вещи, добор дотягивает следующим id.
+    page2 = await api.get(f"/items/feed?limit=5&cursor={head}", headers=_auth(viewer))
+    assert [it["id"] for it in page2.json()] == [tail]
+    assert str(doomed) in await r.lrange(feed_deck.deck_key(viewer), 0, -1)  # type: ignore[misc]
+
+    # Ступень 1 (свежая сборка) — вещи нет уже и в кандидатах, то есть в самом снапшоте.
+    rebuilt = await api.get("/items/feed", headers=_auth(viewer))
+    assert [it["id"] for it in rebuilt.json()] == [head, tail]
+    assert str(doomed) not in await r.lrange(feed_deck.deck_key(viewer), 0, -1)  # type: ignore[misc]

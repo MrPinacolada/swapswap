@@ -547,3 +547,32 @@ async def test_takedown_requires_moderator_and_real_reason(
 async def _balance(sm: async_sessionmaker[AsyncSession], user_id: int) -> int:
     async with sm() as s:
         return await get_balance(s, user_id)
+
+
+async def test_restore_refuses_when_the_owner_deleted_her_account(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """B-85: единственный живой путь появления ACTIVE-вещи без владельца — обратный ход модератора.
+
+    `delete_account` открытые вещи закрывает, но СНЯТУЮ (уже REJECTED) не трогает — она терминальна.
+    Восстановление вернуло бы её в ленту без хозяйки: заявку по ней принять некому (вход удалённой
+    закрыт, 403 в `deps`), и заявитель досидел бы до T1c-таймаута, всё это время держа резерв цены
+    (D-97). Вещь обязана остаться снятой."""
+    mod = await _moderator(sm, "+79992220070")
+    owner = await _user(sm, "+79992220071")
+    item_id = await _item(sm, owner, await _category(sm))
+    assert (
+        await api.post(
+            f"/admin/moderation/items/{item_id}/takedown", json=_REASON, headers=_auth(mod)
+        )
+    ).status_code == 200
+    async with sm() as s, s.begin():  # хозяйка ушла уже после снятия
+        user = await s.get(User, owner)
+        assert user is not None
+        user.deleted_at = datetime.now(UTC)
+
+    r = await api.post(f"/admin/moderation/items/{item_id}/restore", headers=_auth(mod))
+    assert r.status_code == 422 and r.json()["error"] == "owner_deleted"
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None and item.status == ItemStatus.REJECTED

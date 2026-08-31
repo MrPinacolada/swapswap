@@ -13,9 +13,15 @@ export function getPublicProfile(userId: number): Promise<PublicProfile> {
   return api<PublicProfile>(`/users/${userId}/public`);
 }
 
-/** #41: that user's ACTIVE items for their public profile (offset-paginated catalogue). */
+/** B-86: размер страницы профиля. Экран сравнивает с ним длину пришедшей страницы («короче —
+ * значит последняя»), поэтому число обязано быть ОДНО: разъехавшись, оно даст либо лишний запрос
+ * на каждый профиль, либо молча обрезанный грид. Бэк зажимает limit в 1…50. */
+export const PROFILE_ITEMS_PAGE_SIZE = 20;
+
+/** #41: that user's ACTIVE items for their public profile (offset-paginated catalogue).
+ * B-86: `page` реально используется — экран догружает следующие страницы по скроллу. */
 export function getPublicProfileItems(userId: number, page = 1): Promise<FeedItem[]> {
-  return api<FeedItem[]>(`/users/${userId}/items?page=${page}&limit=20`);
+  return api<FeedItem[]>(`/users/${userId}/items?page=${page}&limit=${PROFILE_ITEMS_PAGE_SIZE}`);
 }
 
 /** B-04: partial profile update. Only the keys sent change server-side (model_fields_set); an

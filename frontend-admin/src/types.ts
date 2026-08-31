@@ -210,6 +210,16 @@ export type FeedbackKind = 'BUG' | 'WISH' | 'OTHER'
 export type FeedbackPlatform = 'IOS' | 'ANDROID'
 export type FeedbackStatus = 'NEW' | 'SEEN' | 'DONE'
 
+/** Ответ модератора на обращение. Автор виден только внутри CRM — это аудит общего входа
+ *  (D-50), наружу человек получает ответ без имени. `author_name` = null → показываем «—». */
+export interface AdminFeedbackReply {
+  id: number
+  author_id: number | null
+  author_name: string | null
+  text: string
+  created_at: string
+}
+
 export interface AdminFeedbackItem {
   id: number
   user_id: number
@@ -221,6 +231,9 @@ export interface AdminFeedbackItem {
   status: FeedbackStatus
   created_at: string
   resolved_at: string | null
+  replies: AdminFeedbackReply[]
+  // Мягкое удаление аккаунта: вход человеку закрыт, ответ он не прочитает никогда.
+  user_deleted: boolean
 }
 
 // ── D-78: заявки на вывоз (зеркало backend/app/schemas/pickup.py) ──────────────────────────

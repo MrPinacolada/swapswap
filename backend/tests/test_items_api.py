@@ -4,6 +4,7 @@ no lat/lon), re-submit cap, MyItems."""
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -13,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
-from app.models.enums import ItemCondition, ItemStatus
+from app.models.deal import Deal
+from app.models.enums import DealStatus, ItemCondition, ItemStatus
 from app.models.item import Item
 from app.models.user import User
 from app.services.moderation import StubModerationProvider
@@ -426,9 +428,13 @@ async def test_stranger_view_scrubs_recovery_meta(
             "suggested_category_key": "BOTTOMS_SHORTS",
             "photo_issues": ["too_dark"],
         }
+        # Гейт-прогон 2026-08-30: СВОБОДНЫЙ ТЕКСТ причины отказа. Вычищался только машинный
+        # `..._code`, а сам текст модератора ехал как есть.
+        item.rejected_reason = "Фото из интернета, снимите свою вещь."
     own = await api.get(f"/items/{item_id}", headers=_auth(owner))
     assert own.status_code == 200
     assert own.json()["suggested_category_key"] == "BOTTOMS_SHORTS"  # владелец видит
+    assert own.json()["rejected_reason"] == "Фото из интернета, снимите свою вещь."
 
     other = await api.get(f"/items/{item_id}", headers=_auth(stranger))
     assert other.status_code == 200
@@ -438,6 +444,7 @@ async def test_stranger_view_scrubs_recovery_meta(
     assert body["mismatch_kind"] is None
     assert body["photo_issues"] == []
     assert body["resubmits_left"] is None
+    assert body["rejected_reason"] is None
 
 
 async def test_feed_default_excludes_kids_kids_mode_returns_them(
@@ -505,3 +512,149 @@ async def test_request_item_requires_profile_name(
     r = await api.post(f"/items/{item_id}/request", headers=_auth(nameless))
     assert r.status_code == 403
     assert r.json()["error"] == "profile_name_required"
+
+
+# --- B-85 (хвост): лента и карточка не отдают вещь ушедшего владельца ---------------------------
+
+
+async def _delete_user(sm: async_sessionmaker[AsyncSession], user_id: int) -> None:
+    """Только маркер удаления. НЕ `delete_account`: он попутно закрывает вещи, и тест перестал бы
+    проверять то, ради чего написан — бэклог и гонку, где вещь ACTIVE, а владельца уже нет."""
+    async with sm() as s, s.begin():
+        u = await s.get(User, user_id)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC)
+
+
+async def _deal(
+    sm: async_sessionmaker[AsyncSession],
+    *,
+    item_id: int,
+    giver: int,
+    receiver: int,
+    status: DealStatus,
+) -> int:
+    """Сделка строкой в базе, без прохода по API: гейт чтения карточки смотрит именно на строку,
+    а поднимать ради него баланс, холд и accept — значит проверять чужие инварианты."""
+    async with sm() as s, s.begin():
+        deal = Deal(item_id=item_id, giver_id=giver, receiver_id=receiver, status=status)
+        s.add(deal)
+        await s.flush()
+        return deal.id
+
+
+async def test_feed_hides_items_of_deleted_owner(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """B-85: вещь ушедшего владельца не должна попадать в ленту. Забрать её нельзя в принципе —
+    хозяйка больше не войдёт (403 в `deps`), принять заявку некому, и заявитель досидел бы до
+    T1c-таймаута, всё это время держа резерв цены (D-97)."""
+    viewer = await _user(sm, "+79990085001", district="Хамовники")
+    ghost = await _user(sm, "+79990085002", district="Хамовники")
+    alive = await _user(sm, "+79990085003", district="Хамовники")
+    cid = await _category(sm)
+    await _active_item(sm, ghost, cid, "Хамовники")
+    await _active_item(sm, ghost, cid, "Хамовники")
+    kept = await _active_item(sm, alive, cid, "Хамовники")
+    await _delete_user(sm, ghost)
+
+    r = await api.get("/items/feed", headers=_auth(viewer))
+    assert r.status_code == 200, r.text
+    assert [it["id"] for it in r.json()] == [kept]  # живой владелец не задет
+
+
+async def test_get_item_404_when_owner_deleted(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """B-85: карточка достижима по прямой ссылке из ленты/избранного/чужого профиля — фильтра
+    в ленте мало, ручка обязана быть верной сама по себе. 404, а не 403: ветки видимости здесь
+    неразличимы снаружи (анти-энумерация Sprint-2)."""
+    viewer = await _user(sm, "+79990085004", district="Хамовники")
+    ghost = await _user(sm, "+79990085005", district="Хамовники")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, ghost, cid, "Хамовники")
+
+    before = await api.get(f"/items/{item_id}", headers=_auth(viewer))
+    assert before.status_code == 200, before.text
+
+    await _delete_user(sm, ghost)
+    after = await api.get(f"/items/{item_id}", headers=_auth(viewer))
+    assert after.status_code == 404 and after.json()["error"] == "not_found"
+
+
+# --- B-87: участник сделки читает вещь своей сделки ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("item_status", "deal_status"),
+    [
+        (ItemStatus.PENDING_ACCEPTANCE, DealStatus.REQUESTED),
+        (ItemStatus.RESERVED, DealStatus.AGREED),
+        (ItemStatus.HANDED_OVER, DealStatus.COMPLETED),
+    ],
+)
+async def test_deal_receiver_reads_item_of_own_deal(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    item_status: ItemStatus,
+    deal_status: DealStatus,
+) -> None:
+    """B-87 (найдено разбором B-84): после «Хочу забрать» вещь уходит из ACTIVE, и правило
+    «не-ACTIVE видно владельцу» отрезало ПОЛУЧАТЕЛЯ от карточки вещи, которую он ждёт — шторка
+    его собственной сделки вырождалась в одну строку без фактов."""
+    giver = await _user(sm, "+79990087001", district="Хамовники")
+    receiver = await _user(sm, "+79990087002", district="Хамовники")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, giver, cid, "Хамовники")
+    await _deal(sm, item_id=item_id, giver=giver, receiver=receiver, status=deal_status)
+    await _set_status(sm, item_id, item_status)
+
+    r = await api.get(f"/items/{item_id}", headers=_auth(receiver))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["id"] == item_id and body["status"] == item_status.value
+    # Owner-only восстановительная мета получателю не достаётся — гейт расширен, а не снят.
+    assert body["resubmits_left"] is None and body["photo_issues"] == []
+    # И свободный текст причины отказа тоже (гейт-прогон 2026-08-30): вещь в сделке может быть
+    # снята модератором или закрыта удалением владельца, и формулировка — не дело получателя.
+    assert body["rejected_reason"] is None
+
+    owner_view = await api.get(f"/items/{item_id}", headers=_auth(giver))
+    assert owner_view.status_code == 200  # владелец — как раньше
+
+
+async def test_non_party_still_404_on_non_active_item(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """B-87 не должен быть щелью: посторонний и участник ОТМЕНЁННОЙ сделки по-прежнему получают
+    404. Иначе достаточно один раз попросить вещь и отменить, чтобы навсегда получить окно в
+    её карточку."""
+    giver = await _user(sm, "+79990087003", district="Хамовники")
+    receiver = await _user(sm, "+79990087004", district="Хамовники")
+    stranger = await _user(sm, "+79990087005", district="Хамовники")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, giver, cid, "Хамовники")
+    await _deal(sm, item_id=item_id, giver=giver, receiver=receiver, status=DealStatus.CANCELLED)
+    await _set_status(sm, item_id, ItemStatus.PENDING)
+
+    for uid in (receiver, stranger):
+        r = await api.get(f"/items/{item_id}", headers=_auth(uid))
+        assert r.status_code == 404, uid
+
+
+async def test_deal_party_reads_item_even_if_owner_left(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+) -> None:
+    """Границы двух правил не должны схлопнуться: фильтр «владелец ушёл» стоит на ПУБЛИЧНОЙ
+    ветке (ACTIVE), а вещь внутри моей сделки — часть моей истории и обязана остаться читаемой
+    мне, даже если хозяйка ушла между заявкой и передачей."""
+    giver = await _user(sm, "+79990087006", district="Хамовники")
+    receiver = await _user(sm, "+79990087007", district="Хамовники")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, giver, cid, "Хамовники")
+    await _deal(sm, item_id=item_id, giver=giver, receiver=receiver, status=DealStatus.COMPLETED)
+    await _set_status(sm, item_id, ItemStatus.HANDED_OVER)
+    await _delete_user(sm, giver)
+
+    r = await api.get(f"/items/{item_id}", headers=_auth(receiver))
+    assert r.status_code == 200, r.text

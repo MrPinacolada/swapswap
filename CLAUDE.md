@@ -385,7 +385,7 @@ swapswap/
 ## Realtime / WebSocket архитектура
 
 1. Один WS-эндпоинт `/ws`, JWT в handshake → валидация → подключение в персональную комнату `user:{id}`.
-2. Сервер → клиент: `deal:requested` (отдающему «тебя просят отдать вещь»), `deal:accepted` / `deal:cancelled`, `deal:message` (сообщение чата), `item:moderated` (результат нейромодерации), `item:withdrawn`. Событий `interest:*` не существует — они из доD-18-й схемы.
+2. Сервер → клиент: `deal:requested` (отдающему «тебя просят отдать вещь»), `deal:accepted` / `deal:cancelled`, `deal:message` (сообщение чата), `item:moderated` (результат нейромодерации), `item:withdrawn`, `feedback:replied` (D-128: команда ответила на обращение). Событий `interest:*` не существует — они из доD-18-й схемы.
 3. Чат сделки: комната `deal:{dealId}`, оба участника. Сообщения **persist в БД до broadcast**.
 4. Typing-индикатор — ephemeral (Valkey), не persist, авто-истечение 3s на клиенте.
 5. Транспорт — WebSocket; для мобилы фолбэк на polling статусов через REST при разрыве.

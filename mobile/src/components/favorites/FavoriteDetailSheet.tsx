@@ -23,8 +23,9 @@ import { ApiClientError } from '../../api/client';
 import { runTryOn } from '../../api/tryon';
 import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import { pointsLabel } from '../../lib/format';
-import { conditionLabel, distanceLabel } from '../../lib/itemText';
+import { conditionLabel, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
+import { photoRecyclingKey } from '../../lib/photoPager';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { canTryOnGroup } from '../../lib/tryon';
 import { canImportFavorite, WARDROBE_ENABLED } from '../../lib/wardrobe';
@@ -33,6 +34,9 @@ import { PinchZoom } from '../ui/PinchZoom';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
+import { WardrobeSaveRow } from '../wardrobe/WardrobeSaveRow';
+import { wardrobeRowState } from '../wardrobe/wardrobeRow';
+import { ItemDefects } from '../items/ItemDefects';
 import { SegmentBar } from '../feed/SegmentBar';
 import { TryOnBadge } from '../feed/TryOnBadge';
 import { Button } from '../ui/Button';
@@ -52,6 +56,10 @@ export interface FavoriteDetailHandle {
 interface Props {
   onRequest: (itemId: number) => void;
   onRemove: (itemId: number) => void;
+  /** B-80: вещь уехала в гардероб — зовущий чинит СВОЙ снимок списка, из которого шторку и
+   * открывают. Без этого честное состояние появлялось бы только после перечитывания списка (фокус
+   * экрана / pull-to-refresh), а до тех пор повторное открытие снова звало добавить. */
+  onSavedToWardrobe?: (itemId: number) => void;
 }
 
 /** Try-on stage: idle CTA → busy → done (result + retry). Consent isn't a stage anymore — D-46
@@ -70,7 +78,7 @@ interface Slide {
  * «Убрать» actions. Try-on captures Цель 5 consent inline on first use (D-37).
  */
 export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
-  function FavoriteDetailSheet({ onRequest, onRemove }, ref) {
+  function FavoriteDetailSheet({ onRequest, onRemove, onSavedToWardrobe }, ref) {
     const insets = useSafeAreaInsets();
     const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const { width } = useWindowDimensions();
@@ -82,8 +90,11 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
     const [resultUri, setResultUri] = useState<string | null>(null);
     const [remaining, setRemaining] = useState<number | null>(null);
     const [slideIdx, setSlideIdx] = useState(0);
-    // D-66: whether this item is already saved to the wardrobe (idempotent add → «В гардеробе ✓»).
-    const [savedToWardrobe, setSavedToWardrobe] = useState(false);
+    // B-80: ТОЛЬКО оптимистичный отклик на тап в этой сессии шторки. Постоянный факт «вещь в
+    // гардеробе» живёт на сервере (`item.in_wardrobe`) — раньше его роль играл вот этот флаг,
+    // и он умирал вместе со шторкой, поэтому добавить можно было дважды. Правило сложения
+    // серверного и оптимистичного — в ../wardrobe/wardrobeRow (под тестом).
+    const [justSavedToWardrobe, setJustSavedToWardrobe] = useState(false);
     const [savingWardrobe, setSavingWardrobe] = useState(false);
     // Вещь забрали или сняли, пока шторка открыта (404 от from-feed): строку «В гардероб» убираем,
     // чтобы повторный тап не бил в ту же мёртвую ручку.
@@ -98,7 +109,7 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
           setResultUri(null);
           setRemaining(null);
           setSlideIdx(0);
-          setSavedToWardrobe(false);
+          setJustSavedToWardrobe(false);
           setSavingWardrobe(false);
           setRaceGone(false);
           // B-14: warm all photos so the tap-nav inside the sheet is instant.
@@ -123,6 +134,11 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
       const photos: Slide[] = (item?.photos ?? []).map((uri) => ({ uri, tryon: false }));
       return resultUri ? [{ uri: resultUri, tryon: true }, ...photos] : photos;
     }, [item, resultUri]);
+
+    const shownIdx = Math.min(slideIdx, Math.max(slides.length - 1, 0));
+    const shownSlide = slides[shownIdx];
+    // B-80: размер — та же строка и тот же чип, что в ленте (см. lib/itemText.sizeChipLabel).
+    const sizeLabel = sizeChipLabel(item?.size);
 
     const heroH = Math.round((width - space.gutter * 2) * 1.05);
     const stepSlide = useCallback(
@@ -171,11 +187,14 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
     // D-66: save this feed item's photo into the personal wardrobe (idempotent — a repeat tap just
     // re-confirms). A save, not a claim → neutral row, never the rose «беру» tint nor green «отдаю».
     const onSaveToWardrobe = useCallback(() => {
-      if (item == null || savedToWardrobe || savingWardrobe) return;
+      if (item == null || item.in_wardrobe === true || justSavedToWardrobe || savingWardrobe) return;
+      const itemId = item.item_id;
       setSavingWardrobe(true);
-      addFeedItemToWardrobe(item.item_id)
+      addFeedItemToWardrobe(itemId)
         .then(() => {
-          setSavedToWardrobe(true);
+          setJustSavedToWardrobe(true);
+          // Чиним снимок списка у зовущего — из него шторку открывают повторно (B-80).
+          onSavedToWardrobe?.(itemId);
           showToast('Добавлено в гардероб');
         })
         .catch((e: unknown) => {
@@ -192,11 +211,23 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
           showToast(e instanceof ApiClientError ? e.message : 'Не получилось добавить в гардероб.');
         })
         .finally(() => setSavingWardrobe(false));
-    }, [item, savedToWardrobe, savingWardrobe, showToast]);
+    }, [item, justSavedToWardrobe, savingWardrobe, showToast, onSavedToWardrobe]);
 
     // Правило «что примет from-feed» — общее с ImportFavoritesSheet, живёт в lib/wardrobe
     // и покрыто тестами (ревью правок 2026-08-20: две копии разошлись бы молча).
     const available = canImportFavorite(item?.state ?? '');
+
+    // B-80: одно правило на видимость и на состояние строки «В гардероб» — в
+    // ../wardrobe/wardrobeRow, под тестом. Серверный факт и оптимистичный отклик складываются там,
+    // а не тернарниками в разметке: именно размазанность этого решения и дала «добавить дважды».
+    const wardrobeState = wardrobeRowState({
+      enabled: WARDROBE_ENABLED,
+      available,
+      raceGone,
+      inWardrobe: item?.in_wardrobe,
+      justSaved: justSavedToWardrobe,
+      saving: savingWardrobe,
+    });
 
     return (
       <BottomSheetModal
@@ -225,13 +256,17 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
               {/* Hero photo — Tinder-style tap-nav (left=prev, right=next) + segment bar (B-13,
                   ux gate R-3). No horizontal pager → no axis conflict with the sheet's drag. */}
               <View style={[styles.hero, { height: heroH }]}>
-                {slides[Math.min(slideIdx, slides.length - 1)] ? (
+                {shownSlide ? (
                   // Пинч-зум фото/результата примерки (owner) — peek, отпустил → назад.
                   <PinchZoom style={styles.photo}>
                     <Img
-                      uri={slides[Math.min(slideIdx, slides.length - 1)]!.uri}
+                      uri={shownSlide.uri}
                       style={StyleSheet.absoluteFill}
-                      recyclingKey={`${item.item_id}-${slideIdx}`}
+                      // B-82: ключ вещи, БЕЗ номера кадра — с номером expo-image стирал вьюху на
+                      // каждом тапе, и кадр моргал через фон. Фото и результат примерки разведены
+                      // вариантом ключа намеренно: перетекание вещи в надетую вещь читается как
+                      // глюк, ровно как в TryOnSheet (подробности — lib/photoPager).
+                      recyclingKey={photoRecyclingKey(item.item_id, shownSlide.tryon ? 'tryon' : null)}
                     />
                   </PinchZoom>
                 ) : (
@@ -253,13 +288,21 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                     />
                   </View>
                 ) : null}
-                {slides[Math.min(slideIdx, slides.length - 1)]?.tryon ? (
+                {shownSlide?.tryon ? (
                   <View style={styles.tryonChip} pointerEvents="none">
                     <Ionicons name="sparkles" size={13} color={color.onAccent} />
                     <Text style={styles.tryonChipText}>Примерка</Text>
                   </View>
                 ) : null}
-                <SegmentBar count={slides.length} index={Math.min(slideIdx, slides.length - 1)} />
+                {/* Баллы — левый-верхний угол фото, вровень с чипом примерки справа: тот же
+                    приём, что на карточке деки (owner 2026-08-29). Рядом с заголовком пилюля
+                    конкурировала с названием вещи за первый взгляд; на фото она читается как
+                    факт о вещи, а не как акцент заголовка. `pointerEvents="none"` обязателен —
+                    под ней живёт левая зона тапа «предыдущее фото». */}
+                <View style={styles.pricePill} pointerEvents="none">
+                  <Text style={styles.priceText}>{pointsLabel(item.price_points)}</Text>
+                </View>
+                <SegmentBar count={slides.length} index={shownIdx} />
 
                 {/* Try-on — бейдж в правом-верхнем углу фото, как на свайп-карточке (owner
                     2026-07-25). Визуал TryOnBadge (pointerEvents none) + прозрачный хит-слой над ним
@@ -285,18 +328,20 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 ) : null}
               </View>
 
-              {/* Title + price */}
-              <View style={styles.headRow}>
-                <Text style={styles.title} numberOfLines={2}>
-                  {item.title}
-                </Text>
-                <View style={styles.pricePill}>
-                  <Text style={styles.priceText}>{pointsLabel(item.price_points)}</Text>
-                </View>
-              </View>
+              <Text style={styles.title} numberOfLines={2}>
+                {item.title}
+              </Text>
 
               {/* Facts */}
               <View style={styles.chips}>
+                {/* B-80: размер первым — по данным продукта он при выборе одежды обычно фактор
+                    №1, и в ряду фактов свайп-карточки он тоже стоит первым. Тот же текст
+                    («р. 44»), тот же чип: второго визуального языка для размера не заводим. */}
+                {sizeLabel ? (
+                  <View style={styles.chip}>
+                    <Text style={styles.chipText}>{sizeLabel}</Text>
+                  </View>
+                ) : null}
                 {item.condition ? (
                   <View style={styles.chip}>
                     <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>
@@ -312,6 +357,12 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                   <Text style={styles.chipText}>{item.category_name}</Text>
                 </View>
               </View>
+
+              {/* B-84: изъяны вещи — сразу после фактов, ДО кнопки «Хочу забрать». В избранном их
+                  не было ни в данных, ни в разметке; между «увидела в ленте» и «прошу вещь»
+                  проходят дни, и всё это время человек помнит карточку, а не изъяны на ней. Блок,
+                  правило и стили — общие с лентой и остальными шторками (../items/ItemDefects). */}
+              <ItemDefects flags={item.defect_flags} note={item.condition_note} />
 
               {/* UX-gate (item 4): владелец вещи → переход в профиль отдающего (паритет с feed-
                   карточкой #41). Скрыт opt-out'ом public_hidden → owner_id null → строки нет. */}
@@ -392,39 +443,12 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                   и from-feed теперь отвечает на неё 404. На забронированной/обновляемой/отданной
                   кнопка была мёртвой — человек жал её и получал «Вещь не найдена» про карточку,
                   которую в этот момент разглядывает. Строку прячем, а не гасим: для не-available
-                  внизу уже стоит statusNote(state), и второе объяснение рядом было бы дублем. */}
-              {WARDROBE_ENABLED && available && !raceGone ? (
-                <Pressable
-                  style={styles.wardrobeRow}
-                  onPress={onSaveToWardrobe}
-                  disabled={savedToWardrobe || savingWardrobe}
-                  accessibilityRole="button"
-                  accessibilityLabel={savedToWardrobe ? 'В гардеробе' : 'Добавить в гардероб'}
-                >
-                  <View style={styles.wardrobeIcon}>
-                    <Ionicons
-                      name={savedToWardrobe ? 'checkmark' : 'file-tray-stacked-outline'}
-                      size={20}
-                      color={color.primaryDeep}
-                    />
-                  </View>
-                  <View style={styles.wardrobeLabel}>
-                    <Text style={styles.wardrobeTitle}>
-                      {savedToWardrobe ? 'В гардеробе' : 'В гардероб'}
-                    </Text>
-                    <Text style={styles.wardrobeSub}>
-                      {savedToWardrobe
-                        ? 'Сохранили как референс для образов'
-                        : 'Сохранить фото как референс'}
-                    </Text>
-                  </View>
-                  {savingWardrobe ? (
-                    <ActivityIndicator color={color.muted} />
-                  ) : savedToWardrobe ? null : (
-                    <Ionicons name="chevron-forward" size={20} color={color.muted} />
-                  )}
-                </Pressable>
-              ) : null}
+                  внизу уже стоит statusNote(state), и второе объяснение рядом было бы дублем.
+                  B-80: само правило (что прячем, что показываем, откуда берём «уже в гардеробе»)
+                  живёт в `wardrobe/wardrobeRow`, B-83: сам рендер — в `wardrobe/WardrobeSaveRow`,
+                  общий со шторкой вещи из чужого профиля. Для человека это одна и та же вещь и
+                  одно и то же действие, второго визуального языка для него быть не должно. */}
+              <WardrobeSaveRow state={wardrobeState} onPress={onSaveToWardrobe} />
 
               {/* Primary actions */}
               {available ? (
@@ -474,7 +498,9 @@ const styles = StyleSheet.create({
   zone: { flex: 1 },
   tryonChip: {
     position: 'absolute',
-    top: 26,
+    // ПОД пилюлей баллов (та занимает 22…54): на слайде примерки оба чипа видны одновременно,
+    // и в одной точке они бы наложились. Стопка читается как «вещь за 10 баллов, это примерка».
+    top: 62,
     left: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -485,13 +511,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
   },
   tryonChipText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 12 },
-  headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  title: { flex: 1, fontFamily: font.display, fontSize: 22, letterSpacing: -0.5, color: color.ink },
+  title: { fontFamily: font.display, fontSize: 22, letterSpacing: -0.5, color: color.ink },
   pricePill: {
+    // Зеркало `SwipeCard.pointsPill`: та же точка (22/14) и та же высота, что у чипа примерки
+    // справа (`TryOnBadge`, top 22 / right 14) — чипы стоят вровень.
+    position: 'absolute',
+    top: 22,
+    left: 14,
     backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
     paddingVertical: 7,
     paddingHorizontal: 14,
+    zIndex: 3,
   },
   priceText: { color: color.onAccent, fontFamily: font.bold, fontSize: 14 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -531,25 +562,4 @@ const styles = StyleSheet.create({
   tryonNote: { fontFamily: font.regular, fontSize: 13, lineHeight: 19, color: color.muted },
   actions: { gap: 12, marginTop: 2 },
   statusNote: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted },
-  // D-66 «В гардероб» — a save, so a NEUTRAL row (surfaceSunk), never the rose «беру» tint above
-  // nor the green «отдаю» tint. Structural twin of tryonRow (row + circular icon + title/sub).
-  wardrobeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: color.surfaceSunk,
-    borderRadius: radius.lg,
-    padding: 14,
-  },
-  wardrobeIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: color.surface,
-  },
-  wardrobeLabel: { flex: 1, gap: 2 },
-  wardrobeTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
-  wardrobeSub: { fontFamily: font.regular, fontSize: 13, color: color.muted },
 });

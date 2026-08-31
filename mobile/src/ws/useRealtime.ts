@@ -6,11 +6,12 @@ import { getIncomingRequests } from '../api/deals';
 import { pointsLabel } from '../lib/format';
 import { haptics } from '../lib/haptics';
 import type { RootStackParamList } from '../navigation/types';
-import { useAuth } from '../store/auth';
+import { ensureFreshAccess, useAuth } from '../store/auth';
 import { useChatBridge } from '../store/chat';
 import { useDeals } from '../store/deals';
 import { useEvents } from '../store/events';
 import { useFavoritesSignal } from '../store/favorites';
+import { useFeedbackUnread } from '../store/feedback';
 import { usePoints } from '../store/points';
 import { useSignatureMoment } from '../store/signatureMoment';
 import { useToast } from '../store/toast';
@@ -35,7 +36,13 @@ export function useRealtime(): void {
 
   useEffect(() => {
     if (!token) return;
-    connectWs(token);
+    // B-79: сокету передаём не снимок токена, а доступ к живому. Переподключение по бэкоффу
+    // обязано брать АКТУАЛЬНЫЙ access (эффект пересоздаётся только на смене токена в сторе, а
+    // рукопожатие отбивают раньше) и уметь его обновить тем же одиночным рефрешем, что и REST.
+    connectWs({
+      current: () => useAuth.getState().accessToken,
+      ensureFresh: ensureFreshAccess,
+    });
     // A: pull requests that arrived while I was offline (deal:requested WS is live-only) so the
     // accept-card surfaces them on (re)connect. RECONCILE (not append) so requests that were
     // accepted/declined/removed server-side also drop off → no stuck phantom card.
@@ -212,6 +219,12 @@ export function useRealtime(): void {
           }
           break;
         }
+        case 'feedback:replied':
+          // D-72: команда ответила на обращение. В кадре только идентификаторы — текста ответа
+          // тут нет и не нужно: точка ведёт в историю, а история и есть источник правды.
+          // Экран, если он открыт, перечитает первую страницу по бампу этого же стора.
+          useFeedbackUnread.getState().onReplied();
+          break;
         case 'event:published':
         case 'event:updated':
           // D-49: a new/updated announcement for my city → refresh the banner only. The first-time

@@ -102,7 +102,10 @@ async def record_swipe(
     body: SwipeSignalIn,
 ) -> None:
     """§4.3, в транзакции существующего свайпа: дедуп interaction_id → клэмп photo_views до
-    len(item.photos) → INSERT item_interactions (если есть opt-in) → best-effort HINCRBY Valkey.
+    len(item.photos) → INSERT item_interactions → best-effort HINCRBY Valkey.
+
+    Никакого «если есть opt-in» тут НЕТ (гейт-прогон 2026-08-30 поправил формулировку): opt-in
+    снят в D-127, единственный выключатель записи — мастер-флаг `feed_signals_enabled` ниже.
     Вызывается ДО commit роутера — строка едет тем же коммитом, что Favorite/SwipeLeft
     («показ = решение»: строка на успешный ack, §12.1)."""
     settings = get_settings()

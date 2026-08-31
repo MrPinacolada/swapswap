@@ -16,6 +16,74 @@ export function sizeBadge(code: string): string {
   return code.startsWith('KIDS_H_') ? `${num} см` : `р. ${num}`;
 }
 
+/**
+ * B-80: показывать ли бейдж размера — и что на нём написать. ОДНО решение на все поверхности,
+ * где вещь показывается человеку: карточка ленты, шторка сохранённой вещи, шторка вещи из чужого
+ * профиля. До этого правило существовало только в карточке ленты (`item.size ? ... : null` прямо
+ * в разметке), а обе шторки про размер просто молчали — при том, что по данным продукта размер
+ * при выборе одежды обычно фактор №1, и человек шёл смотреть его обратно в ленту.
+ *
+ * `null` — бейджа НЕТ ВОВСЕ, а не прочерк. Пустой размер значит «one-size / не указали» (D-52), и
+ * это не факт о вещи, а его отсутствие: строка «Размер: —» занимает место фактов и ничего не
+ * сообщает. Сюда же попадает `undefined` — поле приезжает не со всех ручек одновременно (бэкенд
+ * и OTA катятся раздельно), и старый ответ не должен рисовать пустой чип.
+ */
+export function sizeChipLabel(code: string | null | undefined): string | null {
+  if (code == null || code === '') return null;
+  return sizeBadge(code);
+}
+
+/**
+ * Тот же размер, но словами — для скринридера. «р. 44» он читает как «эр точка сорок четыре»:
+ * сокращение придумано для узкой строки в гриде, а не для озвучки. Второго словаря тут нет,
+ * текст по-прежнему выводится из `sizeChipLabel` — детский рост («92 см») самоописателен и
+ * произносится как есть.
+ */
+export function sizeSpokenLabel(code: string | null | undefined): string | null {
+  const badge = sizeChipLabel(code);
+  if (badge == null) return null;
+  return badge.startsWith('р. ') ? `размер ${badge.slice(3)}` : badge;
+}
+
+/**
+ * Факты о вещи одной строкой: «р. 44 · почти новое».
+ *
+ * Нужна там, где на мету есть ОДНА строка (карточка в гриде чужого профиля): ряд чипов на
+ * ширине 130pt не помещался вдвоём и уезжал в два-три ряда, раздувая карточку. Пустое — это
+ * `null`, а не пустая строка: у строки фактов нет вида «пусто», её просто нет (то же правило,
+ * что у бейджа размера).
+ *
+ * Собирается из уже существующих словарей (`sizeChipLabel` + `conditionLabel`) — иначе у одной
+ * и той же вещи в ленте и в профиле оказались бы разные слова. Незнакомое состояние с бэка
+ * МОЛЧА выпадает: клиент обязан переживать значение, о котором ещё не слышал (мобилка ездит
+ * OTA отдельно от бэкенда).
+ */
+export function itemFactsLine(
+  size: string | null | undefined,
+  condition: ItemCondition | null | undefined,
+): string | null {
+  return joinFacts(sizeChipLabel(size), condition, ' · ');
+}
+
+/** То же для скринридера: «размер 44, почти новое» (запятая вместо точки-разделителя). */
+export function itemFactsSpoken(
+  size: string | null | undefined,
+  condition: ItemCondition | null | undefined,
+): string | null {
+  return joinFacts(sizeSpokenLabel(size), condition, ', ');
+}
+
+function joinFacts(
+  size: string | null,
+  condition: ItemCondition | null | undefined,
+  sep: string,
+): string | null {
+  const parts = [size, condition ? conditionLabel[condition] : null].filter(
+    (p): p is string => p != null,
+  );
+  return parts.length > 0 ? parts.join(sep) : null;
+}
+
 /** B-05: the upload-screen condition picker — title + always-visible criterion (UX-1). */
 export const conditionOptions: readonly { value: ItemCondition; title: string; hint: string }[] = [
   { value: 'NEW', title: 'Новое', hint: 'Не надевали, с бирками или без' },

@@ -49,6 +49,18 @@ class Feedback(Base, IdCreatedMixin):
     seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when → DONE; anchors the retention purge (workers/retention.purge_feedback).
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-128: до какого ответа команды обращение прочитано. ID реплики, а не время — прецедент
+    # D-110 (`Deal.giver_read_up_to`): индекс `ix_feedback_reply_feedback_id (feedback_id, id)`
+    # уже есть, порядок ответов тоже по `id`, и совпасть два `id` не могут (в отличие от
+    # `created_at`). Не FK — знак не должен откатываться назад из-за удаления строки.
+    #
+    # Курсор СЕРВЕРНЫЙ, а не в AsyncStorage: у обращения ровно один читатель, и «прочитал на
+    # телефоне — точка на iPad погасла» тут ожидаемое поведение, а не роскошь. Двигается только
+    # вперёд (GREATEST в `feedback_service.mark_read`).
+    # (`server_default` строкой, а не `sa.text("0")`: имя `text` в этом классе занято колонкой.)
+    user_read_up_to: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0", default=0
+    )
 
     __table_args__ = (
         # CRM queue: filter by status, newest-first — (status, id DESC) covers the scan.

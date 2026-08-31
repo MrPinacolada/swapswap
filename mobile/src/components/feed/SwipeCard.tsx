@@ -10,7 +10,8 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { pointsLabel } from '../../lib/format';
-import { conditionLabel, defectChips, distanceLabel, sizeBadge } from '../../lib/itemText';
+import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
+import { photoRecyclingKey } from '../../lib/photoPager';
 import { canTryOnGroup } from '../../lib/tryon';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
@@ -50,6 +51,9 @@ export function SwipeCard({
   // Незнакомые теги выпадают внутри `defectChips` — клиент переживает вокабуляр, о котором
   // ещё не слышал (бэк ездит независимо, магазина нет).
   const defects = defectChips(item.defect_flags);
+  // B-80: решение «показывать ли размер» переехало в lib/itemText — тем же хелпером им теперь
+  // пользуются обе шторки вещи, где размера не было вовсе.
+  const sizeLabel = sizeChipLabel(item.size);
 
   // First-session hint: fade two chevrons in the tap zones, then out (R-7). No persistence.
   const hint = useSharedValue(0);
@@ -94,7 +98,11 @@ export function SwipeCard({
           <Img
             uri={photo}
             style={StyleSheet.absoluteFill}
-            recyclingKey={`${item.id}-${idx}`}
+            // B-82: ключ вещи, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
+            // вьюху (ios/ImageView.swift:66, android/…Wrapper.kt:149) — кадр гас в фон карточки,
+            // и оттуда новый проявлялся за transition 180 мс. Это и было моргание. Подробности
+            // и почему TryOnSheet поступает наоборот — в lib/photoPager.
+            recyclingKey={photoRecyclingKey(item.id)}
             blurhash={item.photo_blurhashes?.[idx] ?? null}
             priority={active ? 'high' : 'normal'}
           />
@@ -159,9 +167,9 @@ export function SwipeCard({
               </Text>
             </View>
           ) : null}
-          {item.size ? (
+          {sizeLabel ? (
             <View style={styles.chip}>
-              <Text style={styles.chipText}>{sizeBadge(item.size)}</Text>
+              <Text style={styles.chipText}>{sizeLabel}</Text>
             </View>
           ) : null}
           {item.condition ? (

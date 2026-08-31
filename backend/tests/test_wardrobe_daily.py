@@ -1381,6 +1381,139 @@ async def test_used_up_rotation_is_not_reported_as_bad_weather(
     )
 
 
+async def _use_up_the_rotation(api: httpx.AsyncClient, sm: async_sessionmaker, uid: int) -> None:
+    """Показать оба возможных состава и отправить их во вчера-позавчера.
+
+    Шкаф из двух верхов и низа даёт РОВНО два разных образа. После этого сегодняшний день свободен,
+    а оба состава лежат в окне ротации — ровно то, что происходит за двое суток на самом деле."""
+    today = datetime.now(UTC).date()
+    for day_back in (2, 1):
+        body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+        assert body["looks"], "шкаф перестал собирать образы раньше, чем кончилась ротация"
+        async with sm() as s, s.begin():
+            await s.execute(
+                text("UPDATE looks SET daily_on = :d WHERE user_id = :u AND daily_on = :t"),
+                {"d": today - timedelta(days=day_back), "u": uid, "t": today},
+            )
+
+
+async def test_a_used_up_rotation_is_not_undone_by_adding_a_thing(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    hot_weather: None,
+    renders: _Renders,
+) -> None:
+    """B-81 (owner 2026-08-29): «зашёл в гардероб — увидел сообщение, что все возможные дневные
+    образы уже собрались — добавил шмотку в гардероб — образ вдруг автоматом начал собираться —
+    так не должно быть».
+
+    Решение «на сегодня свежих составов нет» нигде не фиксировалось и жило до конца запроса.
+    Добавленная вещь давала подбору новый состав, и следующее же открытие гардероба собирало образ
+    задним числом — вдобавок ПЛАТИЛО за отрисовку на модели. Отметка дня (`daily_look_exhausted_on`)
+    держит ответ до полуночи: и образа нет, и строки в `looks` не появилось, и рендер не поставлен.
+    """
+    uid = await _user(sm, "+79995559041")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+    await _use_up_the_rotation(api, sm, uid)
+
+    today = datetime.now(UTC).date()
+    spent = len(renders.jobs)
+    first = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert first["looks"] == []
+    assert first["rotation_exhausted"] is True
+
+    # Человек делает ровно то, что описал владелец: доносит вещь в шкаф и открывает гардероб снова.
+    await _add(api, uid, "TOPS")
+    again = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert again["looks"] == [], "добавленная вещь родила образ задним числом"
+    assert again["rotation_exhausted"] is True, "ответ дня передумал вслед за шкафом"
+    assert again["variety_short"] is False, "шкаф богат — валить пустоту на бедность нельзя"
+
+    async with sm() as s:
+        made = await s.scalar(
+            select(func.count())
+            .select_from(Look)
+            .where(Look.user_id == uid, Look.daily_on == today)
+        )
+    assert made == 0, "строка образа дня всё-таки создана — завтрашняя ротация уже отравлена"
+    assert len(renders.jobs) == spent, "за отменённое решение дня заплатили отрисовкой"
+
+
+async def test_the_frozen_rotation_lets_go_the_next_day(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    hot_weather: None,
+) -> None:
+    """B-81: заморозка на сутки, а не насовсем.
+
+    Отметка — ДАТА, поэтому отпускает сама: завтра она перестаёт совпадать с сегодняшним днём, и
+    вещь, добавленная вчера в ответ на «все сочетания уже показывали», работает как обещано. Ни
+    воркера, ни ночной чистки для этого не нужно — и именно поэтому дата, а не булев флаг."""
+    uid = await _user(sm, "+79995559042")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+    await _use_up_the_rotation(api, sm, uid)
+
+    assert (await api.get("/wardrobe/daily", headers=_auth(uid))).json()["rotation_exhausted"] is (
+        True
+    )
+    await _add(api, uid, "TOPS")
+
+    today = datetime.now(UTC).date()
+    async with sm() as s:
+        frozen_on = await s.scalar(select(User.daily_look_exhausted_on).where(User.id == uid))
+    assert frozen_on == today, "решение дня не записалось — держаться ему не на чем"
+
+    # Наступают следующие сутки. Отметка сдвигается во вчера тем же приёмом, каким соседние тесты
+    # сдвигают показанные слейты: часы процесса не переводятся, переводится история.
+    async with sm() as s, s.begin():
+        await s.execute(
+            text("UPDATE users SET daily_look_exhausted_on = :d WHERE id = :u"),
+            {"d": today - timedelta(days=1), "u": uid},
+        )
+
+    tomorrow = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert tomorrow["looks"] != [], "заморозка пережила сутки и заперла фичу насовсем"
+    assert tomorrow["rotation_exhausted"] is False
+
+
+async def test_a_poor_wardrobe_is_never_frozen_for_the_day(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, hot_weather: None
+) -> None:
+    """B-81, обратный случай — и он важнее самой заморозки.
+
+    `variety_short` («в шкафу один комплект») тоже отдаёт пустой слейт, но означает
+    ПРОТИВОПОЛОЖНОЕ: пустой экран прямо зовёт «добавь ещё пару вещей». Заморозь этот ответ на
+    сутки — и призыв станет ложью: человек сделает ровно то, о чём просили, и не получит ничего до
+    полуночи. Поэтому отметка дня ставится ТОЛЬКО на исчерпание ротации, и здесь она обязана
+    остаться пустой."""
+    uid = await _user(sm, "+79995559043")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+
+    body = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert body["looks"] == []
+    assert body["variety_short"] is True
+    assert body["rotation_exhausted"] is False
+
+    async with sm() as s:
+        frozen_on = await s.scalar(select(User.daily_look_exhausted_on).where(User.id == uid))
+    assert frozen_on is None, (
+        "бедный шкаф заморозили как исчерпанную ротацию — призыв «добавь вещей» становится ложью"
+    )
+
+    # И самое главное: вещь, добавленная в ответ на призыв, приводит к образу В ТОТ ЖЕ ДЕНЬ.
+    await _add(api, uid, "TOPS")
+    again = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert again["looks"] != [], "добавили вещь по просьбе экрана и остались без образа"
+    assert again["variety_short"] is False
+
+
 async def test_a_single_outfit_wardrobe_is_not_blamed_on_the_weather(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None, hot_weather: None
 ) -> None:
@@ -1616,6 +1749,46 @@ async def test_two_simultaneous_opens_make_one_slate(
     assert all([lk.id for lk in r.looks] == [rows[0].id] for r in results), (
         "параллельные вызовы вернули разные образы — человек увидит разное на двух экранах"
     )
+
+
+async def test_two_simultaneous_opens_respect_the_frozen_rotation(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """B-81: отметка «на сегодня свежих составов нет» читается ВНУТРИ того же advisory-лока.
+
+    Строку юзера роутер загружает ДО лока, поэтому соблазн проверить отметку по ней стоит дорого:
+    у второго из параллельных открытий это дозамочный снимок, отметки в нём ещё нет — и заморозка
+    протекает ровно в том случае, ради которого лок и заводили (мобилка на холодном старте легко
+    шлёт два запроса). Здесь пять одновременных вызовов после заморозки: ни одного нового образа,
+    ни одной оплаченной отрисовки.
+    """
+    uid = await _user(sm, "+79995559101")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+    await _use_up_the_rotation(api, sm, uid)
+    today = datetime.now(UTC).date()
+
+    assert (await api.get("/wardrobe/daily", headers=_auth(uid))).json()["rotation_exhausted"] is (
+        True
+    )
+    await _add(api, uid, "TOPS")  # свежий состав появился — соблазн собрать образ максимальный
+
+    async def _slate() -> daily_look_service.Slate:
+        async with sm() as s, s.begin():
+            return await daily_look_service.slate(s, user_id=uid, on_date=today, c=None)
+
+    results = await asyncio.gather(*(_slate() for _ in range(5)))
+    assert all(r.looks == [] and r.rotation_exhausted for r in results), (
+        "заморозка протекла на параллельном открытии — образ собран после решения дня"
+    )
+    async with sm() as s:
+        made = await s.scalar(
+            select(func.count())
+            .select_from(Look)
+            .where(Look.user_id == uid, Look.daily_on == today)
+        )
+    assert made == 0
 
 
 # ── D-125: разовый анонс образа дня тем, у кого шкаф пустой ──────────────────────────────────

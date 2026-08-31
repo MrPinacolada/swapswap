@@ -9,8 +9,10 @@ from __future__ import annotations
 import contextlib
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import ColumnElement, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.sql import Update
 
 from app.core.errors import AppError
 from app.models.deal import Deal
@@ -23,6 +25,68 @@ from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import model_presets
 from app.services.storage import StorageProvider
+
+# Причина, которой закрывается вещь ушедшего владельца. Одна строка на ДВА пути — штатное
+# `delete_account` и разовый добор бэклога (`app/scripts/close_orphan_items.py`): разъедься
+# формулировки, и на один и тот же факт в базе лежали бы две разные причины отказа.
+OWNER_DELETED_REASON = "Владелец удалил аккаунт."
+
+# Статусы, которые удаление аккаунта НЕ перезаписывает. HANDED_OVER/REJECTED — уже терминальны,
+# а WITHDRAWN вдобавок несёт смысл «хозяйка сама сняла»: перезапись его в REJECTED затёрла бы этот
+# факт и в метрике, и в причине отказа (terminal_at на нём уже стоит, ретеншн вещь и так заберёт).
+ITEM_STATUSES_KEPT_ON_DELETE = (
+    ItemStatus.HANDED_OVER,
+    ItemStatus.REJECTED,
+    ItemStatus.WITHDRAWN,
+)
+
+
+def owner_deleted_clause(
+    owner: ColumnElement[int] | InstrumentedAttribute[int],
+) -> ColumnElement[bool]:
+    """EXISTS по `users`: владелец из колонки `owner` — удалённый аккаунт (`deleted_at` стоит).
+
+    Форма выбрана под самый горячий запрос продукта — ленту (B-85). `NOT EXISTS` планировщик
+    сворачивает в анти-джойн по `users_pkey`, то есть один индексный зонд на КАЖДУЮ уже
+    отобранную строку, без второго прохода по `items` и без сортировки; ведущий индекс ленты
+    (`ix_items_feed_score_active`) остаётся ведущим. Джойна на страницу это не добавляет:
+    EXISTS коррелирован, а не соединён. См. планы в docs/BUGFIXES.md (B-85).
+    """
+    return exists().where((User.id == owner) & (User.deleted_at.is_not(None)))
+
+
+def retire_items_stmt(*where: ColumnElement[bool]) -> Update:
+    """UPDATE, закрывающий вещи ушедшего владельца: → REJECTED с причиной `OWNER_DELETED_REASON`.
+
+    Вынесен из `delete_account`, чтобы разовый добор бэклога закрывал вещи ТЕМ ЖЕ способом, а не
+    похожим (B-85). `where` — что именно закрываем: у штатного удаления это `owner_id ==`, у
+    скрипта — поимённый список безопасных id.
+
+    `terminal_at` проставляется ЯВНО. Слушатель `models/lifecycle.py` живёт на `before_flush` и
+    видит только ORM-присваивания — на массовый `update()` он не срабатывает вовсе, поэтому
+    прежний комментарий здесь («terminal_at stamped by the lifecycle listener») был неверен:
+    у закрытых удалением вещей якорь оставался NULL, а `purge_item_photos` берёт строки строго
+    по `terminal_at IS NOT NULL` — фото такой вещи не покрывались ретеншном НИКОГДА.
+    """
+    return (
+        update(Item)
+        .where(Item.status.not_in(ITEM_STATUSES_KEPT_ON_DELETE), *where)
+        .values(
+            status=ItemStatus.REJECTED,
+            rejected_reason=OWNER_DELETED_REASON,
+            terminal_at=func.now(),
+        )
+    )
+
+
+def unpin_geo_stmt(*where: ColumnElement[bool]) -> Update:
+    """M2 (security-audit / D-43): снять приватную точку самовывоза — истинная координата уходит
+    сразу, а не только после ретеншн-уборки. Второй общий кусок закрытия вещей (см. выше)."""
+    return (
+        update(Item)
+        .where(Item.geo_pinned.is_(True), *where)
+        .values(lat=None, lon=None, geo_pinned=False)
+    )
 
 
 async def delete_account(
@@ -79,27 +143,14 @@ async def delete_account(
         # BA-gap fix: retire the user's still-open items so a deleted account's giveaways leave the
         # feed and can't spawn a deal with an absent giver. Live-deal items can't exist here (the
         # 409 above blocks deletion) → every non-terminal item is safe to close → REJECTED (out of
-        # feed + terminal_at stamped by the lifecycle listener → retention purges photos, D-32).
-        await session.execute(
-            update(Item)
-            .where(
-                Item.owner_id == user_id,
-                # WITHDRAWN исключён: он уже терминален, а перезапись его в REJECTED затёрла бы
-                # факт «хозяйка сама сняла» причиной «не прошла проверку» — и в метрике, и в
-                # причине отказа. terminal_at на нём уже стоит, ретеншн вещь и так заберёт.
-                Item.status.not_in(
-                    [ItemStatus.HANDED_OVER, ItemStatus.REJECTED, ItemStatus.WITHDRAWN]
-                ),
-            )
-            .values(status=ItemStatus.REJECTED, rejected_reason="Владелец удалил аккаунт.")
-        )
-        # M2 (security-audit / D-43): null the private pickup point on this user's items too — so
-        # the true home-area coordinate is gone at once (not only after the retention purge fires).
-        await session.execute(
-            update(Item)
-            .where(Item.owner_id == user_id, Item.geo_pinned.is_(True))
-            .values(lat=None, lon=None, geo_pinned=False)
-        )
+        # feed + terminal_at → retention purges photos, D-32).
+        #
+        # ⚠️ Это РАЗОВАЯ подчистка в момент удаления, а не инвариант: мимо неё проходят строки,
+        # удалённые до появления этой правки (2026-07-13), и гонка публикации в окне удаления.
+        # Поэтому читающие ручки (лента, карточка, публичный профиль) обязаны фильтровать по
+        # `owner_deleted_clause` САМИ, а бэклог добирается скриптом — см. B-85.
+        await session.execute(retire_items_stmt(Item.owner_id == user_id))
+        await session.execute(unpin_geo_stmt(Item.owner_id == user_id))
         await session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
         # Примерочные композиты образов (§4.1) — ЛИЦО/ТЕЛО юзера на кадре: чистим сразу, как
         # аватар (security-review MEDIUM 2026-07-24). Ключи собираем в транзакции, файлы — после.

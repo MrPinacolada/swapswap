@@ -1,7 +1,9 @@
 import * as SecureStore from 'expo-secure-store';
+import { AppState } from 'react-native';
 import { create } from 'zustand';
 
 import { refreshTokens } from '../api/auth';
+import { isTokenExpiring } from '../lib/jwt';
 import { getMe } from '../api/users';
 import {
   ApiClientError,
@@ -147,6 +149,12 @@ const isSessionDead = (e: unknown): boolean =>
  *
  * В логах прода за 22-24 августа это 13 разлогинов на 100 успешных рефрешей: каждый девятый.
  * Медиана разрыва между успешным рефрешем и «кражей» — полсекунды.
+ *
+ * ⚠️ Одиночный полёт дедупит только ОДНОВРЕМЕННЫЕ вызовы, и этого мало. Запрос, улетевший ДО
+ * рефреша, но получивший свой 401 ПОСЛЕ его завершения, видит `inflight === null` и честно
+ * поднимает второй рефреш — в прод-логах 2026-08-29 это три открытия из двадцати (B-79). Вторая
+ * половина гонки закрыта НЕ здесь, а поколением токена в `api/client.ts`: такой 401 туда просто
+ * больше не доходит. Не «усиливайте» дедуп таймаутом — окно там не временное, а логическое.
  */
 let inflight: Promise<string | null> | null = null;
 
@@ -163,6 +171,10 @@ function refreshOnce(): Promise<string | null> {
     } catch (e) {
       if (isSessionDead(e)) {
         await clearRefresh();
+        // И зеркало в памяти: `clearRefresh` чистит только SecureStore, а читаем мы СНАЧАЛА
+        // зеркало. Без этой строки следующий `refreshOnce` — откуда бы он ни пришёл — снова унёс
+        // бы в сеть уже отозванный токен, то есть предъявил бы его второй раз (детектор кражи).
+        useAuth.setState({ refreshToken: null });
         return null;
       }
       throw e; // транзиент — наверх; экран покажет сетевую ошибку, сессия живёт
@@ -174,6 +186,44 @@ function refreshOnce(): Promise<string | null> {
 }
 
 setRefreshHandler(refreshOnce);
+
+/**
+ * B-79: «сначала рефреш, потом запросы». Обновляет access, если он протух или протухнет в
+ * ближайшую минуту; на живом токене — две проверки и выход, сети не касается.
+ *
+ * Точка входа одна и та же для трёх мест: возврата приложения из фона (ниже), переподключения
+ * сокета (`ws/socket.ts`) и опережающего рефреша в `api()`. Внутри — всё тот же `refreshOnce`,
+ * то есть НЕ новый путь оживления сессии, а вход в существующий одиночный полёт: параллельные
+ * вызовы делят один запрос `/auth/refresh` (иначе получаем ровно ту кражу, от которой чинились
+ * в B-07 и B-08).
+ *
+ * Возвращает актуальный access (или null, если сессию оживить не удалось). Транзиент глотаем:
+ * решение «сессия мертва» принимает только 401-путь клиента, у сокета и у фокуса такой власти нет.
+ */
+export async function ensureFreshAccess(): Promise<string | null> {
+  const { signedIn, accessToken } = useAuth.getState();
+  if (!signedIn) return null;
+  if (accessToken != null && !isTokenExpiring(accessToken)) return accessToken;
+  try {
+    return await refreshOnce();
+  } catch {
+    return null; // сеть/5xx — сессия жива, просто сейчас не достучались
+  }
+}
+
+/**
+ * Возврат в приложение — момент, когда access чаще всего уже мёртв: живёт он тридцать минут
+ * (`access_token_ttl_min`), а телефон убирают в карман на часы. Экраны на фокусе перезапрашивают
+ * данные пакетом, и без этой строки пакет уходил протухшим токеном: в проде это 45 ответов 401 за
+ * сутки восемью всплесками и 6 отбитых WS-рукопожатий (B-79).
+ *
+ * Слушатель здесь, а не в `App.tsx`: оживление сессии живёт в этом модуле (соседний
+ * холодный-стартовый revive ниже), и разносить два его входа по разным файлам — верный способ
+ * получить третий.
+ */
+AppState.addEventListener('change', (state) => {
+  if (state === 'active') void ensureFreshAccess();
+});
 
 // B-08 fix (owner-баг 2026-07-27, consent-bypass): revive-путь несёт только токены (RefreshOut —
 // «login-only facts»), consent_required терялся → после перезапуска гейт согласия пропадал и

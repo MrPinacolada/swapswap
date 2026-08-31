@@ -95,9 +95,21 @@ async def list_favorites(
             FavoriteItemRead(
                 item_id=v.item_id,
                 title=v.title,
-                photos=[storage.url(v.photo_keys[0])] if v.photo_keys else [],
+                # B-90: ВСЕ кадры, как в ленте и `GET /users/{id}/items`. Раньше здесь стоял
+                # `photo_keys[0]` — и шторка избранного, которая рисует полоску сегментов и
+                # зоны тапа ровно как дека, при единственном кадре не рисовала полоску вовсе
+                # (контракт `SegmentBar`): человек читал это как «переключателя тут нет».
+                # Список и шторка едят ОДИН объект, поэтому обрезка в списке была обрезкой в
+                # шторке. Ключи `items/` публичные (`_PUBLIC_PREFIXES`) — `storage.url` на них
+                # склеивает строку, не подписывает, так что лишних кадров это не стоит ничего.
+                photos=[storage.url(k) for k in v.photo_keys],
                 price_points=v.price_points,
                 condition=v.condition,
+                size=v.size,  # B-80: размер в шторке (D-52), зеркало карточки ленты
+                # B-84: изъяны — те же, что под фото в ленте. Заявка оформляется из этой шторки,
+                # значит и знать про катышки/пятно человек обязан здесь, а не только в ленте.
+                defect_flags=v.defect_flags,
+                condition_note=v.condition_note,
                 category_name=v.category_name,
                 distance_bucket=distance_bucket(user.district, v.item_district),
                 state=v.state,
@@ -107,6 +119,7 @@ async def list_favorites(
                 approx_radius_m=approx_radius,
                 tryon_photo_ok=v.tryon_photo_ok,
                 group_key=v.group_key,
+                in_wardrobe=v.in_wardrobe,  # B-80: правда о кнопке «В гардероб» — с сервера
                 owner_id=None if owner_hidden else v.owner_id,
                 owner_name=None if owner_hidden else v.owner_name,
                 owner_is_seed=(not owner_hidden and v.owner_is_seed),

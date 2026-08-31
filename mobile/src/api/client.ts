@@ -4,6 +4,7 @@
  * replay before the session is given up.
  * Backend Pydantic schemas are the source of truth; the generic <T> is the caller's job.
  */
+import { accessTokenExpiresAt, TOKEN_EXPIRY_SKEW_MS } from '../lib/jwt';
 import { reportTransport, setConnectivityProbe } from '../store/connectivity';
 import type { ApiError } from '../types/api';
 
@@ -24,8 +25,42 @@ export class ApiClientError extends Error {
 
 let accessToken: string | null = null;
 
+/**
+ * B-79: поколение access-токена. Растёт на КАЖДОЙ установке токена (логин, рефреш, разлогин).
+ *
+ * Зачем счётчик, а не таймштамп: запросу нужно ответить на один вопрос — «токен, с которым я
+ * улетел, всё ещё актуален?». Сравнение целых чисел отвечает на него точно, без окон и допусков,
+ * которые пришлось бы подбирать под сеть. Запрос запоминает поколение перед отправкой; если к
+ * моменту его 401 поколение уже другое — значит, рефреш случился ПОКА он летел, и это 401
+ * прошлой эпохи: надо переиграть запрос свежим токеном, а не поднимать второй рефреш.
+ */
+let tokenGeneration = 0;
+/** Момент истечения текущего access (мс эпохи) или null. Считается один раз на установку
+ * токена — разбирать JWT на каждый вызов `api()` незачем. */
+let accessExpiresAt: number | null = null;
+
+/**
+ * B-79 (продолжение): рефреш уже ответил «эту сессию не оживить». Это `null` от `refreshOnce` —
+ * дефинитивный отказ бэка на самом `/auth/refresh` (401/403), после которого refresh-токен уже
+ * стёрт из хранилища.
+ *
+ * Зачем это помнить. Опережающий рефреш такой ответ ронял молча: он приходил в ветку УСПЕХА, паузы
+ * не ставил, разлогина не звал. Запрос уходил протухшим access, ловил свой 401, поколение токена
+ * при этом не менялось (никто ничего не устанавливал) — и 401-путь ниже честно поднимал ВТОРОЙ
+ * рефреш. В сети это второе предъявление уже отозванного refresh-токена, то есть ровно тот
+ * детектор кражи, чью статистику чинил B-79, — только теперь кормим его мы сами.
+ *
+ * Отметка гасит второй поход и отдаёт 401 сразу штатному разлогину. Снимается установкой ЖИВОГО
+ * токена (логин или удавшийся рефреш); `setAccessToken(null)` её не снимает — это разлогин, и он
+ * как раз следствие отказа.
+ */
+let refreshRefused = false;
+
 export function setAccessToken(token: string | null): void {
   accessToken = token;
+  accessExpiresAt = accessTokenExpiresAt(token);
+  tokenGeneration += 1;
+  if (token != null) refreshRefused = false;
 }
 
 /** A 403 `account_deleted` means this session belongs to a soft-deleted account: every authed
@@ -60,6 +95,66 @@ let refreshHandler: (() => Promise<string | null>) | null = null;
 
 export function setRefreshHandler(handler: (() => Promise<string | null>) | null): void {
   refreshHandler = handler;
+}
+
+/**
+ * Пауза перед следующей попыткой опережающего рефреша после транзиентного отказа.
+ *
+ * Без неё правка ниже удваивала бы ожидание на сломанной сети: сначала пятнадцать секунд на
+ * рефреш, который не доедет, потом пятнадцать на сам запрос. Тридцать секунд — заметно больше
+ * времени одного таймаута (значит, подряд идущие вызовы не встают в очередь за мёртвым
+ * рефрешем) и заметно меньше жизни access-токена (значит, вернувшаяся связь чинится сама).
+ */
+const REFRESH_AHEAD_BACKOFF_MS = 30_000;
+let refreshAheadPausedUntil = 0;
+
+/**
+ * B-79: refresh-first. Если access УЖЕ протух (или протухнет через минуту) — обновляем его ДО
+ * отправки, а не узнаём об этом из 401.
+ *
+ * Почему это главный фикс, а не оптимизация. Пакет экранных запросов на старте/возврате из фона
+ * уходит одновременно; ответы 401 возвращаются вразнобой, и тот, чей 401 пришёл ПОСЛЕ уже
+ * завершившегося рефреша, поднимал второй рефреш — с ротированным токеном, в миллисекундах от
+ * первого. Одноразовый `jti` на бэке читает такое соседство как кражу и гасит всю семью токенов
+ * (`auth_service.rotate_refresh` → `bump_token_version`), то есть выбрасывает живую тридцатидневную
+ * сессию на экран ввода телефона и платную SMS. Не идти в сеть с заведомо мёртвым токеном дешевле
+ * любой защиты постфактум.
+ *
+ * Три вещи, которых тут сознательно НЕТ:
+ * — своего вызова `/auth/refresh`: только `refreshHandler` = единый одиночный полёт `refreshOnce`
+ *   (контракт B-08, у приложения ровно один путь к рефрешу);
+ * — ожидания уже летящего рефреша при ПУСТОМ токене (холодный старт офлайн): пришлось бы ждать
+ *   его таймаут вместо быстрого отказа, а сплэш специально устроен так, чтобы человек попадал в
+ *   приложение, а не смотрел в спиннер (SPLASH_MAX_WAIT_MS);
+ * — реакции на транзиентную ошибку: сессия при ней жива, запрос уходит как раньше и разбирается
+ *   по 401 штатным путём.
+ *
+ * Возвращает `null` СИНХРОННО, когда делать нечего (а это подавляющее большинство вызовов).
+ * Не микрооптимизация: иначе между вызовом `api()` и постановкой таймера-потолка вклинивается
+ * микротаск, и отмена по таймауту перестаёт быть синхронно наблюдаемой — а на ней держится
+ * защита от вечного спиннера (owner-фидбэк 2026-08-22).
+ */
+function refreshAheadIfExpired(): Promise<void> | null {
+  if (accessToken == null || accessExpiresAt == null || refreshHandler == null) return null;
+  const now = Date.now();
+  if (now < accessExpiresAt - TOKEN_EXPIRY_SKEW_MS) return null; // токен ещё жив — не мешаем
+  if (refreshRefused) return null; // отозванный токен второй раз не предъявляем
+  if (now < refreshAheadPausedUntil) return null; // прошлая попытка не доехала, не ждём дважды
+  return refreshHandler().then(
+    (fresh) => {
+      // `null` — НЕ успех, а отказ: бэк сказал «сессия мертва» на самом /auth/refresh. Тот же
+      // разбор, что у брошенного исключения (пауза), плюс отметка — иначе 401 этого же запроса
+      // поднимет второй рефреш отозванным токеном (см. `refreshRefused`).
+      if (fresh == null) {
+        refreshRefused = true;
+        refreshAheadPausedUntil = Date.now() + REFRESH_AHEAD_BACKOFF_MS;
+      }
+    },
+    () => {
+      // Сеть/5xx на рефреше — не смерть сессии (B-07). Молчим и пробуем запрос как есть.
+      refreshAheadPausedUntil = Date.now() + REFRESH_AHEAD_BACKOFF_MS;
+    },
+  );
 }
 
 function handleResponseError(data: unknown, status: number, statusText: string): never {
@@ -110,6 +205,13 @@ export async function api<T>(
   // касса, привязка Telegram). Всем остальным дефолта достаточно.
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
+  // B-79: не отправляем запрос с заведомо протухшим токеном. `null` = делать нечего, и тогда
+  // путь до `fetch` остаётся синхронным, как был.
+  const ahead = refreshAheadIfExpired();
+  if (ahead) await ahead;
+  // Поколение снимается ПОСЛЕ опережающего рефреша и ДО отправки — это и есть «токен, с которым
+  // я улетел». Всё, что случится с токеном дальше, отличимо от него сравнением чисел.
+  const sentGeneration = tokenGeneration;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((init.headers as Record<string, string> | undefined) ?? {}),
@@ -145,10 +247,21 @@ export async function api<T>(
   reportTransport(true);
 
   if (!res.ok) {
+    // B-79: пост-рефреш грация. 401 приехал, но токен за это время УЖЕ сменили — значит, это
+    // ответ прошлой эпохи, а не приговор текущему токену. Переигрываем свежим и НЕ зовём рефреш:
+    // именно этот второй рефреш (через 300–600 мс после первого, в трёх открытиях из двадцати)
+    // и подставлял сессию под детектор кражи. Убрано по построению, а не по таймауту.
+    if (res.status === 401 && !retried && accessToken && tokenGeneration !== sentGeneration) {
+      return api<T>(path, init, true, timeoutMs);
+    }
     // B-07: an expired access token → refresh once (single-flight) and replay before giving up.
     // Без требования accessToken: после холодного старта офлайн access пуст, а живой refresh в
     // SecureStore есть — 401 обязан уметь его поднять (owner-баг 2026-07-19).
-    if (res.status === 401 && !retried && refreshHandler) {
+    // `!refreshRefused` — вторая половина той же защиты, что грация выше: рефреш уже отказал
+    // (скорее всего на опережающем вызове), refresh-токен отозван и стёрт, и второй поход за ним
+    // не просто бесполезен — это повторное предъявление мёртвого токена, которое бэк читает как
+    // кражу. Такой 401 уходит сразу в штатный разлогин ниже.
+    if (res.status === 401 && !retried && refreshHandler && !refreshRefused) {
       let fresh: string | null = null;
       let transient = false;
       try {
@@ -157,9 +270,12 @@ export async function api<T>(
         transient = true; // сеть/5xx на /auth/refresh — сессия НЕ мертва, не разлогиниваем
       }
       if (fresh) return api<T>(path, init, true, timeoutMs);
-      if (!transient) onAuthExpired?.(); // дефинитивный отказ рефреша → сессия мертва
-    } else if (res.status === 401 && accessToken) {
-      onAuthExpired?.(); // повторный 401 после replay → session dead
+      if (!transient) {
+        refreshRefused = true; // дефинитивный отказ рефреша → сессия мертва
+        onAuthExpired?.();
+      }
+    } else if (res.status === 401 && (accessToken || refreshRefused)) {
+      onAuthExpired?.(); // повторный 401 после replay либо уже отказавший рефреш → session dead
     }
     handleResponseError(data, res.status, res.statusText);
   }
@@ -187,7 +303,7 @@ function rejectWithError(
  * raw Blob) so FastAPI still sees a real file (filename in the part = treated as UploadFile).
  * Content-Type is left unset on purpose so XHR derives the multipart boundary from the body.
  */
-export function apiForm<T>(
+export async function apiForm<T>(
   path: string,
   form: FormData,
   retried = false,
@@ -196,6 +312,11 @@ export function apiForm<T>(
   // запрос расходятся во времени (owner-баг 2026-08-21, автоопределение при загрузке вещи).
   timeoutMs = 120_000,
 ): Promise<T> {
+  // B-79: здесь опережающий рефреш ценнее, чем в `api()` — 401 на аплоаде означает повторную
+  // заливку фотографий с мобильного интернета, а не лишний раунд-трип на сотню байт.
+  const ahead = refreshAheadIfExpired();
+  if (ahead) await ahead;
+  const sentGeneration = tokenGeneration;
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${BASE_URL}${path}`);
@@ -214,6 +335,19 @@ export function apiForm<T>(
         resolve(data as T);
         return;
       }
+      // B-79: токен сменился, пока аплоад летел → 401 прошлой эпохи. Переигрываем свежим
+      // токеном без рефреша (тот же довод, что в `api()`: второй рефреш = детектор кражи).
+      if (status === 401 && accessToken && !retried && tokenGeneration !== sentGeneration) {
+        apiForm<T>(path, form, true, timeoutMs).then(resolve, reject);
+        return;
+      }
+      // Тот же отказ, что в `api()`: рефреш уже сказал «сессия мертва» — второй раз отозванный
+      // токен не предъявляем, иначе сами кормим детектор кражи.
+      if (status === 401 && refreshRefused) {
+        onAuthExpired?.();
+        rejectWithError(data, status, xhr.statusText, reject);
+        return;
+      }
       // B-07: a 401 → single-flight refresh + one replay before giving up.
       if (status === 401 && accessToken && !retried && refreshHandler) {
         refreshHandler().then(
@@ -221,6 +355,7 @@ export function apiForm<T>(
             if (fresh) {
               apiForm<T>(path, form, true, timeoutMs).then(resolve, reject);
             } else {
+              refreshRefused = true;
               onAuthExpired?.();
               rejectWithError(data, status, xhr.statusText, reject);
             }

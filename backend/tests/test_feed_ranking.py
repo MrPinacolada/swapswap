@@ -437,7 +437,10 @@ async def test_heal_recomputes_counters_from_source(sm: async_sessionmaker[Async
         it.left_count = it.request_count = it.favorite_count = 50  # inject drift
 
     async with sm() as s, s.begin():
-        await feed_worker.heal_feed_counters(s)
+        fixed, scope = await feed_worker.heal_feed_counters(s)
+    # Метрика честная: три счётчика одной вещи разошлись → три починки, и вещь в scope одна
+    # (прежняя редакция вернула бы scope под именем «healed» — см. правку 2026-08-29).
+    assert (fixed, scope) == (3, 1)
     async with sm() as s:
         it = await s.get(Item, item_id)
         assert it is not None
@@ -631,3 +634,19 @@ def test_season_penalty_off_season_to_tail() -> None:
     assert tops_jan == swim_jul  # несезонной группе штрафа нет
     assert outer_jul == swim_jul - s.feed_w_season  # пальто в июле — тоже в хвост
     assert swim_jan < 0 < swim_jul  # свежая красивая вещь всё равно уезжает под ноль
+
+
+async def test_healing_a_clean_catalog_fixes_nothing(sm: async_sessionmaker) -> None:
+    """Второй прогон подряд обязан вернуть fixed=0: дрейфа нет, значит и писать нечего. Раньше
+    ночной крон переписывал ВСЕ нетерминальные строки каждую ночь и рапортовал их числом
+    «counters_healed», по которому невозможно было понять, был ли дрейф (прод-логи 2026-08-29)."""
+    owner = await _user(sm, "+79993330077")
+    cid = await _category(sm)
+    item_id = await _active_item(sm, owner=owner, cid=cid)
+    async with sm() as s, s.begin():
+        first, scope = await feed_worker.heal_feed_counters(s)
+    async with sm() as s, s.begin():
+        second, scope_again = await feed_worker.heal_feed_counters(s)
+    assert scope == scope_again >= 1  # вещь в проверке участвует оба раза
+    assert second == 0, "чистый каталог не должен давать ни одной записи"
+    _ = first, item_id

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
@@ -324,6 +325,34 @@ async def has_any_item(session: AsyncSession, *, user_id: int) -> bool:
         select(WardrobeItem.id).where(WardrobeItem.user_id == user_id).limit(1)
     )
     return found is not None
+
+
+async def feed_items_in_wardrobe(
+    session: AsyncSession, *, user_id: int, item_ids: Sequence[int]
+) -> set[int]:
+    """Какие из этих вещей ленты УЖЕ лежат в гардеробе человека (B-80).
+
+    Один запрос на всю страницу (`item_id IN (…)`), а не подзапрос на элемент: список избранного
+    рисуется целиком, и пер-элементный EXISTS дал бы N обращений там, где хватает одного попадания
+    в индекс `ix_wardrobe_items_item_id`.
+
+    Только `FEED_ITEM`: у своих вещей (`OWN`) `item_id` NULL по определению, так что фильтр не
+    столько сужает выборку, сколько повторяет предикат партиал-юника `uq_wardrobe_user_feed_item`
+    — того самого, который и делает повторное добавление идемпотентным. Читать «уже добавлено»
+    надо ровно по нему, иначе ответ разойдётся с поведением записи.
+
+    Пустой вход — пустой ответ БЕЗ запроса: `IN ()` не бесплатен, а список избранного часто пуст.
+    """
+    if not item_ids:
+        return set()
+    rows = await session.scalars(
+        select(WardrobeItem.item_id).where(
+            WardrobeItem.user_id == user_id,
+            WardrobeItem.item_id.in_(item_ids),
+            WardrobeItem.source_type == WardrobeSourceType.FEED_ITEM,
+        )
+    )
+    return {i for i in rows if i is not None}
 
 
 def counts_of(rows: list[WardrobeItem]) -> tuple[dict[str, int], dict[int, int], int, int]:

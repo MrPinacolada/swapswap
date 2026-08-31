@@ -1,135 +1,253 @@
-import { useNavigation } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
-import { submitFeedback } from '../../api/feedback';
-import type { FeedbackKind } from '../../api/feedback';
-import { Button } from '../../components/ui/Button';
+import { FEEDBACK_PAGE_SIZE, listFeedback, markFeedbackRead } from '../../api/feedback';
+import type { FeedbackThread } from '../../api/feedback';
+import {
+  FeedbackThreadCard,
+  FeedbackThreadCardSkeleton,
+} from '../../components/feedback/FeedbackThreadCard';
 import { Screen } from '../../components/ui/Screen';
+import { appendUniquePage, canLoadMore, isLastPage } from '../../lib/paging';
 import type { RootStackParamList } from '../../navigation/types';
-import { useToast } from '../../store/toast';
-import { color, font, radius, space } from '../../theme';
+import { useFeedbackUnread } from '../../store/feedback';
+import { color, font, space } from '../../theme';
 
-// Diagnostic metadata (D-72): platform помогает воспроизвести баг (не ПД). app_version намеренно
-// НЕ шлём — как в clientLog: не тянем expo-constants ради одного поля на альфе (одна сборка в обороте).
-const PLATFORM: 'IOS' | 'ANDROID' = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
-const MAX = 2000;
+import { FeedbackComposeScreen } from './FeedbackComposeScreen';
+import {
+  feedbackScreenState,
+  hasUnreadReply,
+  isHistoryUnsupported,
+  markThreadRead,
+  shouldMarkRead,
+} from './feedbackThread';
 
-const KINDS: { value: FeedbackKind; label: string }[] = [
-  { value: 'BUG', label: 'Что-то сломалось' },
-  { value: 'WISH', label: 'Пожелание' },
-  { value: 'OTHER', label: 'Другое' },
-];
-
-/** D-72: «Написать нам» — the alpha bug/wish channel. Entry lives in Профиль (UX-gate). New UI →
- * built on the design system (Screen + chips + Button), no new primitives. */
+/**
+ * D-72: «Написать нам» — история своих обращений и ответы команды.
+ *
+ * Экран ВЕТВИТСЯ на входе, а не морфится по ходу: грузим → (ошибка | пусто → форма | список).
+ * Формы «пока грузим» тут нет намеренно. У вернувшегося человека она мелькнула бы неверным
+ * экраном, а успей он начать печатать — текст пришлось бы выдёргивать из-под пальцев ради
+ * списка, который приехал секундой позже.
+ *
+ * Форма при этом остаётся ровно той же: `FeedbackComposeScreen` рисуется целиком, без обёрток,
+ * и она же открывается отдельным пушем по иконке в шапке списка. Один компонент на два входа —
+ * чтобы «написать первое» и «написать ещё» не начали расходиться.
+ */
 export function FeedbackScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const showToast = useToast((s) => s.show);
-  const [kind, setKind] = useState<FeedbackKind | null>(null);
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
+  const setUnread = useFeedbackUnread((s) => s.set);
+  const signal = useFeedbackUnread((s) => s.signal);
 
-  const ready = kind != null && text.trim().length > 0 && !busy;
+  const [threads, setThreads] = useState<FeedbackThread[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [open, setOpen] = useState<readonly number[]>([]);
+  const openRef = useRef<readonly number[]>([]);
 
-  const send = async () => {
-    if (kind == null || !text.trim()) return;
-    setBusy(true);
-    try {
-      await submitFeedback({ kind, text: text.trim(), platform: PLATFORM });
-      showToast('Спасибо! Мы прочитаем каждое слово.');
-      nav.goBack();
-    } catch (e) {
-      showToast(e instanceof ApiClientError ? e.message : 'Не отправилось. Попробуй ещё раз.');
-    } finally {
-      setBusy(false);
+  const seq = useRef(0);
+  const nextPage = useRef(1);
+  const exhausted = useRef(false);
+  const fetchingMore = useRef(false);
+
+  const loadFirst = useCallback(() => {
+    const s = ++seq.current;
+    nextPage.current = 1;
+    exhausted.current = false;
+    fetchingMore.current = false;
+    listFeedback(1)
+      .then((list) => {
+        if (s !== seq.current) return;
+        exhausted.current = isLastPage(list.length, FEEDBACK_PAGE_SIZE);
+        nextPage.current = 2;
+        setThreads(list);
+        setFailed(false);
+      })
+      .catch((e: unknown) => {
+        if (s !== seq.current) return;
+        // Ручки истории на сервере ещё нет: OTA доезжает до людей раньше деплоя бэка (тот же
+        // перекос ловили на `/wardrobe/model`). Стена «не удалось загрузить» вместо рабочей
+        // формы была бы поломкой на ровном месте — писать нам можно и без истории.
+        if (e instanceof ApiClientError && isHistoryUnsupported(e.status)) {
+          exhausted.current = true;
+          setThreads([]);
+          setFailed(false);
+          return;
+        }
+        setFailed(true);
+      });
+  }, []);
+
+  // Перезагрузка на каждом фокусе: так список подхватывает только что отправленное обращение,
+  // когда человек возвращается из формы. Список на экране при этом не стирается — упавший
+  // перезаход оставляет уже показанное (правило в `feedbackScreenState`).
+  useFocusEffect(
+    useCallback(() => {
+      loadFirst();
+    }, [loadFirst]),
+  );
+
+  // Ответ прилетел по сокету, пока экран открыт. Бампа достаточно: сам ответ приезжает списком,
+  // и класть текст реплики в WS-кадр незачем.
+  const seenSignal = useRef(signal);
+  useEffect(() => {
+    if (seenSignal.current === signal) return;
+    seenSignal.current = signal;
+    loadFirst();
+  }, [signal, loadFirst]);
+
+  // Точка в профиле — производная от списка, а не второй источник правды.
+  useEffect(() => {
+    if (threads != null) setUnread(hasUnreadReply(threads));
+  }, [threads, setUnread]);
+
+  const retry = useCallback(() => {
+    setFailed(false);
+    setThreads(null);
+    loadFirst();
+  }, [loadFirst]);
+
+  const loadMore = useCallback(() => {
+    if (
+      !canLoadMore({
+        loading: fetchingMore.current,
+        exhausted: exhausted.current,
+        loaded: threads?.length ?? null,
+      })
+    ) {
+      return;
     }
-  };
+    const s = seq.current;
+    const page = nextPage.current;
+    fetchingMore.current = true;
+    setLoadingMore(true);
+    listFeedback(page)
+      .then((more) => {
+        if (s !== seq.current) return; // список перезагрузили — страница уже не о том
+        exhausted.current = isLastPage(more.length, FEEDBACK_PAGE_SIZE);
+        if (more.length > 0) {
+          nextPage.current = page + 1;
+          setThreads((cur) => appendUniquePage(cur, more));
+        }
+      })
+      // Молча: список на экране остаётся, следующий скролл попробует ту же страницу снова.
+      .catch(() => undefined)
+      .finally(() => {
+        if (s !== seq.current) return;
+        fetchingMore.current = false;
+        setLoadingMore(false);
+      });
+  }, [threads]);
+
+  /**
+   * Разворачивание карточки — и есть «прочитал». Не открытие списка: список показывает три
+   * строки СВОЕГО текста и ни слова из ответа, так что погасить точку на входе значило бы
+   * потерять ответ, который человек ещё не видел.
+   */
+  const toggle = useCallback((thread: FeedbackThread) => {
+    // Развёрнутое читается из ref, а не из state: `/read` зависит от того, РАЗВОРАЧИВАЕМ мы
+    // сейчас карточку или сворачиваем, и вычислять это внутри setState-апдейтера нельзя —
+    // апдейтер может быть вызван повторно, а запрос повторно уйти не должен.
+    const expanding = !openRef.current.includes(thread.id);
+    openRef.current = expanding
+      ? [...openRef.current, thread.id]
+      : openRef.current.filter((id) => id !== thread.id);
+    setOpen(openRef.current);
+    if (!shouldMarkRead({ expanding, thread })) return;
+    markFeedbackRead(thread.id)
+      .then(() => setThreads((cur) => markThreadRead(cur, thread.id)))
+      // Курсор серверный: не отметилось сейчас — отметится на следующем открытии. Ронять на
+      // это карточку с текстом ответа перед глазами было бы хуже самой ошибки.
+      .catch(() => undefined);
+  }, []);
+
+  const state = feedbackScreenState({ threads, failed });
+
+  // Обращений нет — экран это и есть форма, ровно сегодняшняя, без обёрток и отличий.
+  if (state === 'compose') return <FeedbackComposeScreen />;
+
+  if (state !== 'list') {
+    // Пока не знаем, что показывать, заголовок — тот же, по которому сюда пришли из меню: он
+    // верен в обеих развязках, а «Твои обращения» над будущей формой было бы враньём.
+    return (
+      <Screen title="Написать нам" onBack={() => nav.goBack()}>
+        {state === 'failed' ? (
+          <View style={styles.failure}>
+            {/* Тач-цель у текстовой ссылки добирается hitSlop'ом до 44pt: сама строка ниже. */}
+            <Pressable
+              onPress={retry}
+              hitSlop={{ top: 14, bottom: 14, left: 20, right: 20 }}
+              accessibilityRole="button"
+            >
+              <Text style={styles.retry}>Не удалось загрузить. Повторить</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.skeletons}>
+            <FeedbackThreadCardSkeleton />
+            <FeedbackThreadCardSkeleton />
+            <FeedbackThreadCardSkeleton />
+          </View>
+        )}
+      </Screen>
+    );
+  }
 
   return (
-    <Screen title="Написать нам" onBack={() => nav.goBack()}>
-      <ScrollView
-        contentContainerStyle={styles.body}
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
-      >
-        <Text style={styles.lead}>
-          Мы в самом начале и правда читаем всё. Нашла баг, чего-то не хватает или просто идея —
-          напиши, это очень помогает.
-        </Text>
-
-        <Text style={styles.label}>О чём это</Text>
-        <View style={styles.kinds}>
-          {KINDS.map((k) => {
-            const on = kind === k.value;
-            return (
-              <Pressable
-                key={k.value}
-                onPress={() => setKind(k.value)}
-                style={[styles.kindChip, on ? styles.kindChipOn : null]}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: on }}
-              >
-                <Text style={[styles.kindText, on ? styles.kindTextOn : null]}>{k.label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <Text style={styles.label}>Сообщение</Text>
-        <TextInput
-          style={styles.input}
-          value={text}
-          onChangeText={setText}
-          placeholder="Расскажи, что случилось или чего хочется…"
-          placeholderTextColor={color.muted}
-          multiline
-          maxLength={MAX}
-          textAlignVertical="top"
-        />
-        <Text style={styles.counter}>
-          {text.length}/{MAX}
-        </Text>
-
-        <Button label="Отправить" onPress={() => void send()} disabled={!ready} loading={busy} />
-      </ScrollView>
+    <Screen
+      title="Твои обращения"
+      onBack={() => nav.goBack()}
+      headerRight={
+        // «Написать ещё» — иконкой в шапке. Не плавающей кнопкой и не полосой внизу: полоса
+        // внизу читается как поле чата (а треда тут нет), FAB над списком из трёх карточек
+        // навязывает «пиши ещё».
+        <Pressable
+          onPress={() => nav.navigate('FeedbackCompose')}
+          hitSlop={12}
+          style={styles.headerBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Написать нам"
+        >
+          <Ionicons name="create-outline" size={22} color={color.ink} />
+        </Pressable>
+      }
+    >
+      <FlatList
+        data={threads ?? []}
+        keyExtractor={(t) => String(t.id)}
+        contentContainerStyle={styles.list}
+        renderItem={({ item }) => (
+          <FeedbackThreadCard
+            thread={item}
+            expanded={open.includes(item.id)}
+            onToggle={() => toggle(item)}
+          />
+        )}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.6}
+        ListFooterComponent={
+          loadingMore ? <ActivityIndicator color={color.muted} style={styles.more} /> : null
+        }
+      />
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  body: { padding: space.gutter, gap: 14 },
-  lead: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.muted },
-  label: { fontFamily: font.semibold, fontSize: 14, color: color.ink, marginTop: 2 },
-  kinds: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  kindChip: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingVertical: 9,
-    paddingHorizontal: 14,
-    borderRadius: radius.pill,
-    backgroundColor: color.surfaceSunk,
-    borderWidth: 1,
-    borderColor: color.line,
+  list: { padding: space.gutter, gap: 12 },
+  skeletons: { padding: space.gutter, gap: 12 },
+  failure: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
+  retry: {
+    fontFamily: font.semibold,
+    fontSize: 15,
+    color: color.primaryDeep,
+    textDecorationLine: 'underline',
+    textAlign: 'center',
   },
-  kindChipOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
-  kindText: { fontFamily: font.medium, fontSize: 14, color: color.ink },
-  kindTextOn: { fontFamily: font.semibold, color: color.onAccent },
-  input: {
-    minHeight: 150,
-    backgroundColor: color.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: color.line,
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 14,
-    fontSize: 16,
-    fontFamily: font.regular,
-    letterSpacing: 0,
-    color: color.ink,
-  },
-  counter: { fontFamily: font.regular, fontSize: 12, color: color.muted, alignSelf: 'flex-end', marginTop: -6 },
+  headerBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  more: { marginTop: 16 },
 });

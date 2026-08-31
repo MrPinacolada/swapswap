@@ -18,7 +18,12 @@ import { addFeedItemToWardrobe } from '../../api/wardrobe';
 import type { TabParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
-import { canImportFavorite, favoriteBlockedLabel, isFavoriteImportListed } from '../../lib/wardrobe';
+import {
+  canImportFavorite,
+  favoriteBlockedLabel,
+  favoriteImportCandidates,
+  favoriteImportTaken,
+} from '../../lib/wardrobe';
 import type { FavoriteItem } from '../../types/favorite';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
@@ -47,6 +52,12 @@ interface Props {
  * плашкой без кнопки, у ушедшей есть ×, чтобы убрать её из списка. Тап добавляет, «Готово»
  * закрывает.
  *
+ * B-89: в списке нет того, что УЖЕ в гардеробе. Раньше галочка «добавлено» жила только в
+ * локальном `Set` и умирала вместе со шторкой: закрыл, открыл — и вещь опять предлагает себя
+ * добавить. Фильтр по `in_wardrobe` снимается ОДИН РАЗ на открытии (`favoriteImportCandidates`),
+ * поэтому добавленное в этой сессии остаётся на месте с галочкой, а «Готово · N» продолжает
+ * считать ровно то, что человек добавил сейчас, — иначе счётчик показал бы весь шкаф.
+ *
  * ЧТО видно и ЧТО тапается решает `lib/wardrobe` (одна таблица, покрыта тестами) — здесь только
  * отрисовка. Раньше правило было размазано, и обе здешние копии — локальный `HIDDEN_STATES` и
  * гейт тапа «есть ли плашка» — были deny-list'ами, то есть падали ОТКРЫТО: новое состояние с
@@ -71,21 +82,30 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
   // перезапрашивать всё избранное ради одной плитки незачем, а плашка нужна сразу.
   const [raced, setRaced] = useState<Set<number>>(new Set());
   const [pendingId, setPendingId] = useState<number | null>(null);
+  // B-89: «пусто» стало значить два разных состояния — лайков нет вовсе или всё лайкнутое уже
+  // перенесено. Второму человеку «лайкни что-нибудь в ленте» врёт про его же работу.
+  const [allTaken, setAllTaken] = useState(false);
 
   useImperativeHandle(
     ref,
     () => ({
       open: () => {
         setItems(null);
+        setAllTaken(false);
         setAdded(new Set());
         setDismissed(new Set());
         setRaced(new Set());
         setPendingId(null);
         sheet.current?.present();
         getFavorites()
-          .then((favs) =>
-            setItems(favs.filter((f) => isFavoriteImportListed(f.state) && f.photos.length > 0)),
-          )
+          // B-89: снимок «что ещё НЕ в шкафу» берётся здесь, на открытии, и дальше не
+          // пересчитывается — иначе добавленная вещь исчезала бы из-под пальца, а счётчик
+          // «Готово · N» перестал бы совпадать с тем, что человек видит.
+          .then((favs) => {
+            const offer = favoriteImportCandidates(favs);
+            setAllTaken(offer.length === 0 && favoriteImportTaken(favs).length > 0);
+            setItems(offer);
+          })
           .catch(() => setItems([]));
       },
     }),
@@ -174,7 +194,9 @@ export const ImportFavoritesSheet = forwardRef<ImportFavoritesHandle, Props>(
         ) : visible.length === 0 ? (
           <View style={styles.center}>
             <Text style={styles.emptyText}>
-              Пока пусто. Лайкни что-нибудь в ленте — оно появится здесь.
+              {allTaken
+                ? 'Всё, что ты лайкнула, уже в гардеробе. Лайкни что-нибудь ещё, и оно появится здесь.'
+                : 'Пока пусто. Лайкни что-нибудь в ленте — оно появится здесь.'}
             </Text>
             {/* Раньше текст был тупиком: совет «сходи в ленту» без двери в ленту. */}
             <Button

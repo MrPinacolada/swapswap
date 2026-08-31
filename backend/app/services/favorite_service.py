@@ -12,14 +12,15 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import DealStatus, ItemCondition, ItemStatus
+from app.models.enums import DealStatus, ItemCondition, ItemSize, ItemStatus
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.user import User
-from app.services import analytics, item_service
+from app.services import analytics, item_service, wardrobe_service
 
 _LIVE_DEAL = (
     DealStatus.REQUESTED,
@@ -37,6 +38,11 @@ class FavoriteItemView:
     photo_keys: list[str]
     price_points: int
     condition: ItemCondition | None
+    size: ItemSize | None  # B-80 (D-52): в шторке избранного размера не было вовсе
+    # B-84 (B-05): теги изъянов от нейромодерации + приписка о состоянии. Тот же класс пропуска,
+    # что и `size`: в ленте показаны, в избранном не существовали, а заявка оформляется отсюда.
+    defect_flags: list[str]
+    condition_note: str | None
     category_name: str
     item_district: str | None
     # B-55: raw pin, kept in-process ONLY so the router can compute the obfuscated circle. Never
@@ -53,6 +59,9 @@ class FavoriteItemView:
     owner_avatar_key: str | None
     owner_public_hidden: bool
     owner_is_seed: bool  # D-86: сервисный профиль платформы
+    # B-80: вещь уже снята в гардероб (D-66). Правда о состоянии кнопки «В гардероб» приезжает с
+    # сервера — до этого она жила локальным стейтом шторки и умирала с её закрытием.
+    in_wardrobe: bool
 
 
 @dataclass(frozen=True)
@@ -168,6 +177,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 User.avatar_url,
                 User.public_hidden,
                 User.is_seed,
+                User.deleted_at,
             )
             .join(Favorite, Favorite.item_id == Item.id)
             .join(Category, Category.id == Item.category_id)
@@ -176,12 +186,35 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
             .order_by(Favorite.id.desc())
         )
     ).all()
+    # B-80: «уже в гардеробе» — ОДНИМ запросом на страницу, до цикла. Пер-элементный подзапрос дал
+    # бы N обращений на список, который человек открывает целиком. Мастер-флаг гардероба выключен
+    # → запрос не делаем вовсе: роутер `/wardrobe` в этом режиме отвечает 404, кнопки на клиенте
+    # нет, и ответ заведомо пуст.
+    in_wardrobe: set[int] = set()
+    if rows and get_settings().wardrobe_enabled:
+        in_wardrobe = await wardrobe_service.feed_items_in_wardrobe(
+            session, user_id=user_id, item_ids=[row[0].id for row in rows]
+        )
     views: list[FavoriteItemView] = []
     for row in rows:
         item, category_name, group_key = row[0], row[1], row[2]
         owner_name, owner_avatar_key, owner_hidden, owner_seed = row[3], row[4], row[5], row[6]
+        owner_gone = row[7] is not None
         if item.id in my_live:
             state = "mine"
+        elif owner_gone:
+            # B-85 (гейт-прогон 2026-08-30): джойн на `User` тут был, а `deleted_at` не читался —
+            # и вещь ушедшей хозяйки висела в избранном как `available`, с кнопкой «Хочу забрать».
+            # Забрать её нельзя в принципе: хозяйка больше не войдёт (403 в `deps`), принять
+            # заявку некому, заявитель досидел бы до T1c-таймаута, всё это время держа резерв цены
+            # (D-97). Лента такие вещи фильтрует с B-85, а этот список — нет: сюда они попали
+            # раньше, чем хозяйка ушла.
+            #
+            # `gone`, а НЕ «убрать строку»: карточку сохранил человек, и молча испарившееся
+            # избранное читается как баг приложения. Тот же исход, к которому привёл бы штатный
+            # путь: `delete_account` закрывает открытые вещи в REJECTED → `gone`. Мимо него
+            # проходят бэклог до 2026-07-13 и гонка публикации в окне удаления.
+            state = "gone"
         elif item.status == ItemStatus.ACTIVE:
             state = "available"
         elif item.status == ItemStatus.PENDING_ACCEPTANCE:
@@ -204,6 +237,11 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 photo_keys=list(item.photos),
                 price_points=item.price_points or 0,
                 condition=item.condition,
+                size=item.size,
+                # B-84: в БД колонка nullable (NULL = «модерация тегов не ставила»), наружу —
+                # всегда список, как в `FeedItemRead`: клиенту хватает «пусто/непусто».
+                defect_flags=list(item.defect_flags or []),
+                condition_note=item.condition_note,
                 category_name=category_name,
                 item_district=item.district,
                 geo_pinned=item.geo_pinned,
@@ -216,6 +254,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 owner_avatar_key=owner_avatar_key,
                 owner_public_hidden=owner_hidden,
                 owner_is_seed=owner_seed,
+                in_wardrobe=item.id in in_wardrobe,
             )
         )
     return views

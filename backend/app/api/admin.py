@@ -77,7 +77,14 @@ from app.schemas.admin import (
 )
 from app.schemas.billing import AdminAdjustIn, AdminAdjustOut
 from app.schemas.deal import DealRead
-from app.schemas.feedback import AdminFeedbackItem, FeedbackStatusIn
+from app.schemas.feedback import (
+    NO_AUTHOR_LABEL,
+    AdminFeedbackItem,
+    AdminFeedbackReplyCreated,
+    AdminFeedbackReplyItem,
+    FeedbackReplyIn,
+    FeedbackStatusIn,
+)
 from app.schemas.item import (
     ItemModerationActionResult,
     LiveItemRow,
@@ -966,7 +973,7 @@ async def unban_user(
     return AdminUserBanOut(banned_until=None)
 
 
-# ---- Feedback «Написать нам» (D-72): CRM triage queue ----------------------------------------
+# ---- Feedback «Написать нам» (D-72) + ответы команды (D-128): CRM triage queue ---------------
 
 
 @router.get("/feedback", response_model=list[AdminFeedbackItem])
@@ -979,7 +986,11 @@ async def list_feedback(
     limit: int = 20,
 ) -> list[AdminFeedbackItem]:
     """The feedback queue. No `status` → the OPEN queue (NEW+SEEN), mirroring /admin/user-reports'
-    default-open behaviour; a `status`/`kind` filters. Same page/limit clamp; newest-first."""
+    default-open behaviour; a `status`/`kind` filters. Same page/limit clamp; newest-first.
+
+    D-128: каждая строка несёт ветку ответов (с автором — это аудит «кто отвечал») и флаг
+    `user_deleted`. Флаг не косметика: аккаунт удаляется мягко, вход человеку закрыт, и ответ
+    ему писать бессмысленно — модератор должен видеть это ДО того, как потратит время."""
     limit = min(max(limit, 1), 50)
     offset = max(page - 1, 0) * limit
     rows = await feedback_service.list_feedback(
@@ -990,6 +1001,7 @@ async def list_feedback(
             id=r.id,
             user_id=r.user_id,
             user_name=r.user_name,
+            user_deleted=r.user_deleted,
             kind=r.kind,
             text=r.text,
             app_version=r.app_version,
@@ -997,6 +1009,16 @@ async def list_feedback(
             status=r.status,
             created_at=r.created_at,
             resolved_at=r.resolved_at,
+            replies=[
+                AdminFeedbackReplyItem(
+                    id=x.id,
+                    text=x.text,
+                    created_at=x.created_at,
+                    author_id=x.author_id,
+                    author_name=x.author_name,
+                )
+                for x in r.replies
+            ],
         )
         for r in rows
     ]
@@ -1009,6 +1031,54 @@ async def set_feedback_status(
     """Move a feedback row forward (NEW → SEEN → DONE). A non-forward move → 409 (forward-only)."""
     await feedback_service.set_status(sm, feedback_id=feedback_id, status=body.status)
     return Response(status_code=204)
+
+
+@router.post("/feedback/{feedback_id}/reply", status_code=201)
+async def reply_feedback(
+    feedback_id: int,
+    body: FeedbackReplyIn,
+    mod: ModeratorUser,
+    sm: SessionmakerDep,
+    request: Request,
+) -> AdminFeedbackReplyCreated:
+    """D-128: ответить автору обращения. Односторонний канал — юзер читает, но не отвечает.
+
+    Одна транзакция: вставка реплики + NEW → SEEN (ответ и есть просмотр; требовать до него
+    отдельный клик значит гарантированно получить очередь, где статус врёт). SEEN/DONE не
+    трогаем — forward-only не нарушаем, ответ на закрытое разрешён.
+
+    WS — ПОСЛЕ коммита и best-effort, по образцу `item:moderated`: пушей у нас нет (D-10), сокет
+    может быть отключён, и молчащий сокет не повод откатывать записанный ответ. Клиент
+    досогласуется рефетчем списка.
+
+    D-113 (гейт-прогон 2026-08-30): пишем в журнал модератора. Запись делает сам сервис — там
+    открыта транзакция вставки, а журнал обязан ехать ТЕМ ЖЕ коммитом; роутер отдаёт только IP,
+    единственное, что различает операторов при общем пароле CRM (D-49).
+    """
+    result = await feedback_service.add_reply(
+        sm,
+        feedback_id=feedback_id,
+        author_id=mod.id,
+        text=body.text,
+        moderator_ip=_client_ip(request),
+    )
+    await manager.send_to_user(
+        result.user_id,
+        {
+            "type": "feedback:replied",
+            "feedback_id": result.feedback_id,
+            "reply_id": result.reply_id,
+        },
+    )
+    return AdminFeedbackReplyCreated(
+        id=result.reply_id,
+        feedback_id=result.feedback_id,
+        text=body.text,
+        created_at=result.created_at,
+        author_id=mod.id,
+        author_name=mod.name or NO_AUTHOR_LABEL,
+        status=result.status,
+    )
 
 
 # ---- Заявки на вывоз «Заберём и выложим сами» (D-78): CRM-очередь ----------------------------

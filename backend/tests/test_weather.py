@@ -89,6 +89,23 @@ async def test_unknown_city_costs_nothing(redis: Redis) -> None:
     assert p.calls == 0
 
 
+async def test_city_outside_launch_list_is_logged_once(
+    redis: Redis, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Разбор прод-логов 2026-08-29: выход «не наш город» был НЕМЫМ, и человек из города вне
+    списка вечно получал подбор без погоды неотличимо от нормы. Теперь про город говорят —
+    но ровно один раз за жизнь процесса: клиент гардероба дёргает /daily по пять раз в минуту."""
+    weather._warned_cities.discard("Урюпинск")
+    s = get_settings()
+    p = _Counting()
+    with caplog.at_level("WARNING", logger="swap.weather"):
+        assert await weather.get(redis, p, s, "Урюпинск") is None
+        assert await weather.get(redis, p, s, "Урюпинск") is None
+    said = [r for r in caplog.records if "Урюпинск" in r.getMessage()]
+    assert len(said) == 1, "второй вызов обязан молчать — иначе лог утонет в повторах"
+    assert p.calls == 0  # наблюдаемость не стоит внешних вызовов
+
+
 async def test_broken_cache_entry_is_a_miss_not_a_crash(redis: Redis) -> None:
     """Формат снимка поменяется между выкатами — старая запись не должна ронять запрос."""
     s = get_settings()
