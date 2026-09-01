@@ -15,7 +15,10 @@ export function getFeed(opts?: {
   group?: string | null; // D-44: filter by type-group (replaces the 41-atomic category filter)
   condition?: ItemCondition | null;
   sizes?: string[]; // D-52: multi-select size filter (OR-matched)
-  includeWorn?: boolean; // §4: «Показывать и вещи с историей» — pull FAIR items into the deck
+  // §4: «Показывать и вещи с историей» — pull FAIR items into the deck. Шлём как есть: в
+  // deck-режиме сервер параметр игнорирует и сообщает об этом через
+  // `UserRead.feed_worn_filter_supported` (тогда тумблера в шторке просто нет).
+  includeWorn?: boolean;
 }): Promise<FeedItem[]> {
   const p = new URLSearchParams();
   p.set('limit', String(opts?.limit ?? 20));

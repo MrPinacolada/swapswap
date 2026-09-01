@@ -39,6 +39,13 @@ export interface User {
    *  сторона безопасности та же, что у `favorite_hint_seen`, только пишется наоборот
    *  (`=== true` вместо `!== false`). */
   daily_look_promo_due?: boolean;
+  /** Слушает ли сервер тумблер «Показывать и вещи с историей» (`include_worn` у ленты). FAIR-гейт
+   *  живёт только в legacy-ветке; в колоде (feed-deck-spec §4) параметр принимается и
+   *  игнорируется, при `feed_fair_blend_min = 0` гейта нет вовсе — сервер сводит оба случая сюда.
+   *  false → тумблер убираем из шторки и не считаем активным фильтром (см. `lib/wornFilter`), но
+   *  само значение НЕ сбрасываем: флаг обратим. Optional: старые бандлы (0.1.0/0.1.1) поля не
+   *  знают, и `undefined` = «поддерживает» — прежнее поведение, тумблер на месте. */
+  feed_worn_filter_supported?: boolean;
 }
 
 /** #41: another participant's public profile (GET /users/{id}/public) — mirrors backend

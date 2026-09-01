@@ -21,7 +21,7 @@ from app.core.errors import AppError
 from app.core.ratelimit import enforce_vision_detect_quota
 from app.schemas.vision import VisionDetectRead
 from app.services import wardrobe_service
-from app.services.images import InvalidImage, process_image, read_upload_capped
+from app.services.images import InvalidImage, process_image_async, read_upload_capped
 
 router = APIRouter(prefix="/vision", tags=["vision"])
 
@@ -58,7 +58,7 @@ async def detect(
 
     try:
         # process_image strips EXIF/GPS + resizes before the byte ever leaves РФ
-        data, mime, _ext = process_image(raw, _settings.image_max_dimension)
+        data, mime, _ext = await process_image_async(raw, _settings.image_max_dimension)
     except InvalidImage:
         return _EMPTY  # unreadable photo → manual entry, no wasted call/quota
 

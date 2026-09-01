@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import io
+import pathlib
+import threading
 
 import pytest
 from PIL import Image
@@ -51,3 +54,73 @@ def test_rejects_disallowed_format() -> None:
     img.save(buf, format="GIF")
     with pytest.raises(InvalidImage):
         process_image(buf.getvalue(), 1200)
+
+
+# --- Регрессия «CPU на event loop» (аудит прод-логов 2026-09-01) ------------------------------
+# Pillow-обработка кадра (verify → decode → LANCZOS → re-encode) вызывалась синхронно прямо из
+# async-хендлеров: на время загрузки чужой вещи (до 5 кадров по 8 МБ) event loop всего процесса
+# стоял, и вместе с ним лента у всех остальных. Ниже — обе половины гарантии: обёртка реально
+# уходит в поток, и ни один async-код её больше не обходит.
+
+
+async def test_heavy_work_runs_off_the_event_loop_thread() -> None:
+    """Синхронное ядро обязано исполняться НЕ на потоке event loop'а."""
+    from app.services import images
+
+    loop_thread = threading.get_ident()
+    ran_on: list[int] = []
+    real = images.process_image
+
+    def spy(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
+        ran_on.append(threading.get_ident())
+        return real(raw, max_dim)
+
+    images.process_image = spy  # type: ignore[assignment]
+    try:
+        await images.process_image_async(_jpeg_with_exif(1600, 900), 1200)
+        result = await images.process_image_full_async(_jpeg_with_exif(1600, 900), 1200)
+    finally:
+        images.process_image = real  # type: ignore[assignment]
+
+    assert len(ran_on) == 2
+    assert all(t != loop_thread for t in ran_on), "Pillow крутится на event loop — баг вернулся"
+    # ...и «полный» вариант по-прежнему отдаёт всё, что от него ждут вызывающие.
+    assert result.content_type == "image/jpeg" and result.ext == "jpg"
+    assert (result.width, result.height) == (1200, 675)
+
+
+def test_no_async_caller_bypasses_the_thread_wrapper() -> None:
+    """Ни одна `async def` в app/ не зовёт CPU-функции напрямую — только через *_async-обёртки.
+
+    Проверка структурная, а не по времени: тайминговый тест на «loop не встал» флапал бы, а
+    регрессия здесь ровно синтаксическая — кто-то опять пишет `process_image(...)` под await'ами.
+    Синхронные вложенные функции (тело `to_thread`) и не-async вызовы законны и не считаются."""
+    import app
+
+    heavy = {"process_image", "blurhash_for", "probe_size"}
+    offenders: list[str] = []
+
+    for path in sorted(pathlib.Path(app.__file__).parent.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        scopes: list[bool] = []  # True = ближайшая объемлющая функция асинхронная
+
+        def walk(node: ast.AST, scopes: list[bool] = scopes, path: pathlib.Path = path) -> None:
+            if isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef):
+                scopes.append(isinstance(node, ast.AsyncFunctionDef))
+                for child in ast.iter_child_nodes(node):
+                    walk(child)
+                scopes.pop()
+                return
+            if isinstance(node, ast.Call) and scopes and scopes[-1]:
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
+                if name in heavy:
+                    offenders.append(f"{path.name}:{node.lineno} {name}()")
+            for child in ast.iter_child_nodes(node):
+                walk(child)
+
+        walk(tree)
+
+    assert not offenders, "CPU-обработка фото вызвана из async-кода напрямую: " + ", ".join(
+        offenders
+    )

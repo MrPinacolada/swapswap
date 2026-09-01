@@ -48,6 +48,10 @@ interface ProfileState {
    *  пока /users/me не ответил или бэк поля не шлёт, анонс не показываем. Сервер — единственный
    *  источник true; все четыре условия он уже сложил в это поле сам. */
   dailyLookPromoDue: boolean;
+  /** Сервер слушает `include_worn` → тумблер «вещи с историей» показываем. Default TRUE
+   *  (fail-safe): пока /users/me не ответил или бэк поля не шлёт, ведём себя как раньше —
+   *  спрятать рабочую ручку хуже, чем показать мёртвую. Разбор правила — в `lib/wornFilter`. */
+  wornFilterSupported: boolean;
   loaded: boolean;
   refresh: () => Promise<void>;
   setDistrict: (district: string) => void;
@@ -74,6 +78,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   publicHidden: false,
   favoriteHintSeen: true,
   dailyLookPromoDue: false,
+  wornFilterSupported: true,
   loaded: false,
   refresh: async () => {
     try {
@@ -117,6 +122,8 @@ export const useProfile = create<ProfileState>((set, get) => ({
       // Зеркально сердечку, но знак другой: там «не показывать» — это `!== false`, здесь
       // `=== true`. Старый бэк поля не шлёт → анонса нет. Защёлка сессии бьёт отставший сервер.
       dailyLookPromoDue: me.id !== promoLatchUserId && me.daily_look_promo_due === true,
+      // Только явный false прячет тумблер; старый бэк поля не шлёт → всё как было.
+      wornFilterSupported: me.feed_worn_filter_supported !== false,
       loaded: true,
     });
     // B-08: /users/me is the authoritative consent-gate source on every start/reconnect, so a

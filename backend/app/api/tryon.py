@@ -34,7 +34,7 @@ from app.models.tryon_result import TryOnResult
 from app.schemas.tryon import TryOnOut, TryOnResultOut
 from app.services import analytics, billing_service, tg_bot_service
 from app.services import tryon as tryon_service
-from app.services.images import process_image, read_upload_capped
+from app.services.images import process_image_async, read_upload_capped
 from app.services.storage import storage_key
 
 router = APIRouter(tags=["tryon"])
@@ -111,7 +111,7 @@ async def run_tryon(
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
 
     # EXIF/GPS-strip + resize, RF-resident, BEFORE any foreign call (152-ФЗ hygiene).
-    body_data, body_ct, body_ext = process_image(raw, _settings.image_max_dimension)
+    body_data, body_ct, body_ext = await process_image_async(raw, _settings.image_max_dimension)
 
     # ст.18 ч.5: record the body photo in RF storage FIRST, then call abroad.
     body_key = storage_key(body_ext, "tryon-src")

@@ -10,6 +10,7 @@ from BOTH entrypoints (API `main.py` import + ARQ worker startup); `LOG_LEVEL` e
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 
 from app.core.config import get_settings
 
@@ -68,14 +69,53 @@ class _RedactSecrets(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if not self._secrets:
             return True
+        # Быстрый путь: фильтр висит на КАЖДОЙ строке лога, поэтому дальше форматирования и
+        # одного прохода `in` по короткому списку секретов тут делать нельзя.
         message = record.getMessage()
         if not any(secret in message for secret in self._secrets):
             return True
-        for secret in self._secrets:
-            message = message.replace(secret, "***")
-        record.msg = message
-        record.args = ()
+        # Маскируем ПО МЕСТУ, сохраняя форму записи: `msg` остаётся шаблоном, `args` — кортежем
+        # той же длины (или маппингом с теми же ключами). Схлопывать запись в готовую строку с
+        # `record.args = ()`, как делалось раньше, нельзя: `AccessFormatter` uvicorn распаковывает
+        # РОВНО пять аргументов (client_addr, method, full_path, http_version, status_code) и на
+        # пустом кортеже падает с `ValueError: not enough values to unpack (expected 5, got 0)`.
+        # Секрет же лежит именно в `full_path`, то есть внутри args, — значит схлопывание
+        # срабатывало ровно на тех двух путях, которые важнее всего видеть в access-логе:
+        # `POST /billing/webhook/*` (касса ЮKassa) и `POST /tg/webhook/*` (вход через бота).
+        # Вместо строки доступа в поток уезжал 85-строчный «--- Logging error ---», а самого
+        # запроса в access-логе не оставалось вообще — ни один фильтр и ни один график по нему
+        # эти запросы не видел (55 раз на проде за 21.08–30.08.2026, аудит логов 2026-09-01).
+        record.msg = self._mask(str(record.msg))
+        args = record.args
+        if isinstance(args, Mapping):
+            # `%(name)s`-стиль: logging кладёт в args сам маппинг, а не кортеж.
+            record.args = {key: self._mask_arg(value) for key, value in args.items()}
+        elif args:
+            record.args = tuple(self._mask_arg(value) for value in args)
+        try:
+            rendered: str | None = record.getMessage()
+        except Exception:
+            # Маскировка теоретически может сбить число `%`-подстановок (секрет с `%` внутри).
+            # Молчим и уходим в схлопывание ниже: исключение отсюда прилетело бы в код, который
+            # всего лишь позвал `logger.info(...)`.
+            rendered = None
+        # Последний рубеж. Секрет мог приехать не строкой, а внутри объекта (`%s` от dict'а или
+        # модели) — такие аргументы мы не трогаем. Если он всё ещё виден в готовом сообщении или
+        # запись перестала форматироваться — схлопываем, как делали раньше: потерянная строка
+        # доступа дешевле утёкшего секрета.
+        if rendered is None or any(secret in rendered for secret in self._secrets):
+            record.msg = self._mask(message)
+            record.args = ()
         return True
+
+    def _mask(self, text: str) -> str:
+        for secret in self._secrets:
+            text = text.replace(secret, "***")
+        return text
+
+    def _mask_arg(self, value: object) -> object:
+        """Не-строки отдаём как есть: в access-логе `status_code` — int, и `%d` на «***» упадёт."""
+        return self._mask(value) if isinstance(value, str) else value
 
 
 def _known_secrets() -> tuple[str, ...]:

@@ -1,50 +1,46 @@
-"""Скрины-креативы для листингов App Store и Google Play (owner 2026-08-28).
+"""Скрины-креативы для листингов App Store и Google Play (owner 2026-08-28, редизайн 2026-09-01).
 
     cd marketing && ../backend/.venv/bin/python store_screens.py
 
 Чем это отличается от play_screens.py: там ЧИСТЫЕ кадры приложения (решение owner 2026-08-13),
-здесь — креативы «подпись-бенефит + телефон в рамке», которые owner явно попросил 2026-08-28
-(«это просто скрины — нужны нормальные картинки-скрины-креативы»). Старый чистый набор не
-трогаем, он остаётся запасным.
+здесь — креативы. Старый чистый набор не трогаем, он остаётся запасным.
 
-Исходники — `photos/store-shots/`. Каждый кадр ПРОВЕРЕН на «фото ↔ подпись» (правило owner
-2026-08-28: на карточках подпись и картинка про одно и то же). Для этого 2026-08-28 в dev-базе
-чинились тайтлы сидовых вещей (пальто называлось «Шёлковая блузка» и т.п.) и кадры ленты/
-гардероба/образа переснимались с починенных данных. Кадры try-on НЕ используем: там живое фото
-человека, в стор без явного согласия нельзя.
+ПОЗИЦИОНИРОВАНИЕ (owner 2026-09-01, правка №1): историю «приложение для обмена вещами» из
+заголовков УБРАТЬ. Мы — «тиндер для гардероба» и виральный подбор вещей свайпами. Фраза про
+тиндер owner-approved (риск ст. 5 ФЗ-38 принят, из креативов не вырезать). «Даром» осталось
+в сабтайтле вторым планом — это правда модели и стор-модерация любит ясность, но истории
+обмена в заголовках больше нет.
 
-Гейты (2026-08-28): content-marketer APPROVE, ux-researcher REVISE — учтено:
-  · первый слайд — лента (механика читается за секунду), примерка НЕ первым слайдом
-    (по замеру wardrobe-adoption-week-one это фича глубины, а не входная ценность);
-  · Play-слайды несут ТОЛЬКО заголовок (миниатюры в выдаче мелкие), App Store — заголовок
-    + короткий сабтайтл (крупные вертикальные слайды);
-  · никаких выдуманных цифр/рейтингов и обещаний «за 72 часа»;
-  · слайды баллов и чата-безопасности отложены: чистых кадров нет (в профиле дев-баланс
-    1512, чата с данными нет). Как появятся кадры — добавить сюда же.
-  · слоган на feature graphic НЕ добавляем: решение owner 2026-08-13 в play_assets.py
-    (баннер = шапка бренда без продающей строки) старше рекомендации гейта.
+ДИЗАЙН (owner 2026-09-01, правка №2: «креативы так себе — включай дизайн»): вместо шаблонной
+пары «заголовок + телефон по центру» — грамматика KultTorg-баннеров, которая и есть голос
+бренда: мега-капс Unbounded ОДНИМ кеглем на слайд (кегль от самой широкой строки, флаш-лефт,
+урок banner_universal v3), маркиза сверху, телефон с лёгким наклоном и ПЛОСКОЙ тенью (без
+блюра), вылет телефона за нижний край — масштаб. Слайд 1 — drenched глубокой розой
+(идентити-слайд); отдельный бренд-хвост «6-brand» удалён (owner: «не понимаю зачем») — его
+смысл переехал в первый слайд.
 
-Про iOS-статусбар: в наборе для Play он срезается (в листинге Android-приложения iOS-строке
-делать нечего — та же логика, что в play_screens.py), в наборе App Store остаётся (время 09:41
-выставлено через simctl status_bar). Рамка телефона рисуется нейтральной: скруглённый ink-бейзел
-без выреза, чтобы одна и та же рамка честно работала для обоих сторов.
+Кадры (`photos/store-shots/`) проверены на «фото ↔ подпись» (owner 2026-08-28). Кадры образа
+дня и примерки — ЖИВОЙ прогон fashn на общей фигуре-пресете models/m.jpg (owner 2026-09-01:
+«прогони с живыми кредами»; пресет — сгенерированная фигура, не человек, согласий не требует).
 
-Форматы: App Store 6.9" = 1320×2868 (обязательный размер ASC), Google Play = 1080×1920
-(ровно 9:16, проходит слот «телефон»). Feature graphic здесь НЕ рендерится — см. play_assets.py.
+Гейты по копирайту (2026-08-28): без «сосед*», без длинного тире, без выдуманных цифр, баллы
+не деньги. Play-слайды несут ТОЛЬКО мега-заголовок (миниатюры мелкие), App Store — плюс
+сабтайтл. В Play-наборе iOS-статусбар срезан (в Android-листинге ему делать нечего).
+
+Форматы: App Store 6.9" = 1320×2868, Google Play = 1080×1920 (9:16). Feature graphic здесь
+НЕ рендерится — решение owner 2026-08-13 в play_assets.py (шапка бренда без продающей строки).
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from brand import (
     ACCENT,
     ACCENT_DEEP,
     BG,
-    GIVE_DEEP,
-    GOLOS_BOLD,
     GOLOS_MED,
     INK,
     MUTED,
@@ -52,210 +48,170 @@ from brand import (
     ON_DEEP_ACCENT,
     ON_DEEP_MUTED,
     PRIMARY_DEEP,
-    fit_mark,
-    draw_wordmark,
+    UNBOUNDED,
     font,
-    mark_metrics,
     marquee_band,
 )
 
 HERE = Path(__file__).parent
 SRC = HERE / "photos/store-shots"
-OUT_AS = HERE / "store/appstore"
-OUT_PLAY = HERE / "store/play"
+OUT = {"appstore": HERE / "store/appstore", "play": HERE / "store/play"}
 
-# Статусбар исходников, px: у кадров симулятора 16e (1170×2532) ~140, у кадров
-# 16 Pro Max с Desktop (1320×2868) — 205 (замер из play_screens.py).
+# Статусбар исходников, px: кадры симулятора 16e (1170×2532) ~140, кадры 16 Pro Max
+# с Desktop (1320×2868) — 205 (замер play_screens.py).
 STATUS_BAR = {2532: 140, 2868: 205}
 
 # ---------------------------------------------------------------------------
-# Слайды. Порядок = порядок показа в сторе (первые 2 видны в поиске).
-# head — список строк; (слово, цвет) красит одно слово, str — ink. Зелёный —
-# ТОЛЬКО у «отдаю»-семантики (DESIGN.md), роза — «беру»-сторона.
-# sub — только для App Store (UX-гейт: на мелких Play-миниатюрах сабтайтл нечитаем).
+# Слайды. head — строки мега-стека: [(текст, цвет), ...]; кегль ОДИН на стек.
+# sub — только App Store. deep=True — drenched-слайд глубокой розой.
 SLIDES: tuple[dict, ...] = (
     dict(
+        name="1-hook",
         shot="feed.png",
-        head=[[("Листай", INK), ("и", INK)], [("забирай", ACCENT_DEEP), ("даром", ACCENT_DEEP)]],
-        sub=["Одежду отдают рядом с домом.", "Нравится? Жми сердечко"],
+        deep=True,
+        head=[("ТИНДЕР", ON_DEEP), ("ДЛЯ ТВОЕГО", ON_DEEP), ("ГАРДЕРОБА", ON_DEEP_ACCENT)],
+        sub=["Свайпай вещи, влюбляйся,", "забирай себе"],
+        tilt=-3.5,
     ),
     dict(
-        shot="upload.png",
-        head=[[("Отдать", GIVE_DEEP), ("вещь?", GIVE_DEEP)], [("Пара", INK), ("минут", INK)]],
-        sub=["Сфоткай и опубликуй. Категорию", "и состояние подскажет нейросеть"],
+        name="2-swipe",
+        shot="feed-swipe.png",  # другая карточка, чем на слайде 1 (UX-гейт: дубли — трата слайдов)
+        deep=False,
+        head=[("НРАВИТСЯ?", INK), ("СВАЙП", ACCENT_DEEP), ("ВПРАВО", ACCENT_DEEP)],
+        sub=["Жми сердечко, вещь твоя.", "Даром, рядом с домом"],
+        tilt=3.5,
     ),
     dict(
+        name="3-wardrobe",
         shot="wardrobe.png",
-        head=[[("Весь", INK), ("гардероб", ACCENT_DEEP)], [("в", INK), ("телефоне", INK)]],
-        sub=["Свои вещи на полках: видно, что", "носишь, а что пора отдать"],
+        deep=False,
+        head=[("ВЕСЬ", INK), ("ГАРДЕРОБ", ACCENT_DEEP), ("В ТЕЛЕФОНЕ", INK)],
+        sub=["Свои вещи на полках приложения.", "Видно, что носить"],
+        tilt=-3.5,
     ),
     dict(
+        name="4-daily-look",
         shot="daily-look.png",
-        head=[[("Образ дня", ACCENT_DEEP)], [("под", INK), ("погоду", INK)]],
-        sub=["Каждое утро приложение собирает,", "что надеть. Сейчас +18°, в этом норм"],
+        deep=False,
+        head=[("ОБРАЗ ДНЯ", ACCENT_DEEP), ("ПОД ПОГОДУ", INK)],
+        sub=["SWAP смотрит прогноз и собирает,", "что надеть. Сейчас +16°, в этом норм"],
+        tilt=3.5,
     ),
     dict(
+        name="5-tryon",
         shot="composer.png",
-        head=[[("Собирай", INK), ("образы", INK)], [("и", INK), ("примеряй", ACCENT_DEEP)]],
-        sub=["Составь образ из своих вещей", "и примерь его на фото"],
+        deep=False,
+        head=[("ПРИМЕРЬ,", INK), ("НЕ НАДЕВАЯ", ACCENT_DEEP)],
+        sub=["Собери образ из вещей и посмотри,", "как сидит, на фото"],
+        tilt=-3.5,
     ),
-    dict(shot=None),  # финальный бренд-слайд, рисуется отдельно
 )
 
-# Закрывающий слайд: drenched-роза (грамматика блока «Баллы» лендинга). Фраза owner-approved
-# (marketing-tinder-phrase), из печатки не вырезается — здесь тот же статус.
-CLOSE_HEAD = ["Тиндер для твоего", "гардероба"]
-CLOSE_SUB = ["Отдай лишнее, забери нужное.", "Уже в Казани"]
+
+def _stack_font(d: ImageDraw.ImageDraw, lines: list[str], max_w: int) -> ImageFont.FreeTypeFont:
+    """Один кегль на весь стек: подбирается по самой широкой строке (урок banner v3 — рваный
+    правый край честнее, чем разные кегли построчно)."""
+    size = 400
+    f = font(UNBOUNDED, size)
+    widest = max(lines, key=lambda t: d.textlength(t, font=font(UNBOUNDED, 100)))
+    while d.textlength(widest, font=f) > max_w and size > 40:
+        size -= 4
+        f = font(UNBOUNDED, size)
+    return f
 
 
-def _phone(shot_path: Path, screen_w: int, *, crop_status: bool) -> Image.Image:
-    """Телефон: ink-бейзел + скрин со скруглёнными углами. Возвращает RGBA с прозрачью
-    вокруг. Рамка нейтральная (без выреза/кнопок) — одна на оба стора."""
+def _phone(shot_path: Path, screen_w: int, *, crop_status: bool, tilt: float) -> Image.Image:
+    """Телефон: ink-бейзел + скрин со скруглёнными углами, повёрнутый на tilt°."""
     shot = Image.open(shot_path).convert("RGB")
     if crop_status:
-        cut = STATUS_BAR[shot.height]
-        shot = shot.crop((0, cut, shot.width, shot.height))
-    sw = screen_w
-    sh = round(shot.height * sw / shot.width)
-    shot = shot.resize((sw, sh), Image.LANCZOS)
+        shot = shot.crop((0, STATUS_BAR[shot.height], shot.width, shot.height))
+    sh = round(shot.height * screen_w / shot.width)
+    shot = shot.resize((screen_w, sh), Image.LANCZOS)
 
-    bez = round(sw * 0.035)  # тонкий бейзел
-    r_screen = round(sw * 0.11)  # скругление экрана ~ реальный радиус айфона
-    pw, ph = sw + 2 * bez, sh + 2 * bez
-
+    bez = round(screen_w * 0.035)
+    r = round(screen_w * 0.11)
+    pw, ph = screen_w + 2 * bez, sh + 2 * bez
     phone = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
-    d = ImageDraw.Draw(phone)
-    d.rounded_rectangle((0, 0, pw - 1, ph - 1), radius=r_screen + bez, fill=INK)
-
-    mask = Image.new("L", (sw, sh), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, sw - 1, sh - 1), radius=r_screen, fill=255)
+    ImageDraw.Draw(phone).rounded_rectangle((0, 0, pw - 1, ph - 1), radius=r + bez, fill=INK)
+    mask = Image.new("L", (screen_w, sh), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, screen_w - 1, sh - 1), radius=r, fill=255)
     phone.paste(shot, (bez, bez), mask)
-    return phone
+    return phone.rotate(tilt, expand=True, resample=Image.BICUBIC)
 
 
-def _flat_shadow(base: Image.Image, phone: Image.Image, x: int, y: int, off: int) -> None:
-    """Плоская тень-подложка (без блюра — грамматика KultTorg-баннеров): силуэт телефона,
-    залитый розой, со сдвигом вправо-вниз."""
+def _flat_shadow(base: Image.Image, phone: Image.Image, x: int, y: int, off: int, color) -> None:
     sil = Image.new("RGBA", phone.size, (0, 0, 0, 0))
-    alpha = phone.split()[3]
-    sil.paste(Image.new("RGBA", phone.size, (*ACCENT, 255)), (0, 0), alpha)
+    sil.paste(Image.new("RGBA", phone.size, (*color, 255)), (0, 0), phone.split()[3])
     base.alpha_composite(sil, (x + off, y + off))
 
 
-def _text_line(d: ImageDraw.ImageDraw, words, f, x: int, y: int, space_w: int) -> int:
-    """Строка из (слово, цвет)-пар. Возвращает ширину."""
-    cx = x
-    for i, (w, fill) in enumerate(words):
-        d.text((cx, y), w, font=f, fill=fill)
-        cx += d.textlength(w, font=f) + (space_w if i < len(words) - 1 else 0)
-    return round(cx - x)
-
-
-def _head_block(d, head, f, x, y, line_h, max_w, tag) -> None:
-    for li, line in enumerate(head):
-        wds = [(w, c) for (w, c) in line] if isinstance(line[0], tuple) else [(w, INK) for w in line]
-        # ширина: сумма слов + пробелы
-        tw = sum(d.textlength(w, font=f) for w, _ in wds) + (len(wds) - 1) * round(f.size * 0.28)
-        assert tw <= max_w, f"{tag}: строка «{' '.join(w for w, _ in wds)}» шире колонки ({tw:.0f} > {max_w})"
-        _text_line(d, wds, f, x, y + li * line_h, round(f.size * 0.28))
-
-
-def _brand_close(W: int, H: int, head_px: int, sub_px: int, tag: str) -> Image.Image:
-    im = Image.new("RGBA", (W, H), (*PRIMARY_DEEP, 255))
-    d = ImageDraw.Draw(im)
-
-    band_h = round(H * 0.052)
-    marquee_band(im, 0, band_h, ACCENT, INK, fpx=round(band_h * 0.42), gap=round(band_h * 0.55))
-    marquee_band(im, H - band_h, band_h, ACCENT, INK, fpx=round(band_h * 0.42), gap=round(band_h * 0.55))
-
-    mark = fit_mark(round(W * 0.62), round(H * 0.09), round(W * 0.12))
-    _, _, mark_w, mark_h, _ = mark_metrics(mark)
-
-    # Вертикальная центровка блока (знак + заголовок + сабтайтл): первая версия ставила знак
-    # на фикс-30% высоты, и нижняя треть слайда пустовала.
-    gap1, gap2 = round(H * 0.06), round(H * 0.035)
-    block_h = (
-        mark_h + gap1 + len(CLOSE_HEAD) * round(head_px * 1.22)
-        + gap2 + len(CLOSE_SUB) * round(sub_px * 1.35)
-    )
-    mark_top = round(H * 0.47) - block_h // 2
-    draw_wordmark(d, mark, (W - mark_w) // 2, mark_top, top=ON_DEEP, bottom=ON_DEEP_ACCENT)
-
-    hf = font(GOLOS_BOLD, head_px)
-    y = mark_top + mark_h + gap1
-    for li, line in enumerate(CLOSE_HEAD):
-        tw = d.textlength(line, font=hf)
-        assert tw <= W * 0.9, f"{tag}: «{line}» шире холста"
-        fill = ON_DEEP if li == 0 else ON_DEEP_ACCENT
-        d.text(((W - tw) // 2, y + li * round(head_px * 1.22)), line, font=hf, fill=fill)
-
-    sf = font(GOLOS_MED, sub_px)
-    y2 = y + len(CLOSE_HEAD) * round(head_px * 1.22) + round(H * 0.035)
-    for li, line in enumerate(CLOSE_SUB):
-        tw = d.textlength(line, font=sf)
-        d.text(((W - tw) // 2, y2 + li * round(sub_px * 1.35)), line, font=sf, fill=ON_DEEP_MUTED)
-    return im
-
-
 def render_set(store: str) -> None:
-    """store: 'appstore' | 'play'."""
     if store == "appstore":
         W, H = 1320, 2868
-        out = OUT_AS
-        head_px, sub_px = 104, 54
+        sub_px = 56
         crop_status = False
         with_sub = True
     else:
         W, H = 1080, 1920
-        out = OUT_PLAY
-        head_px, sub_px = 88, 0
+        sub_px = 0
         crop_status = True
         with_sub = False
 
+    out = OUT[store]
     out.mkdir(parents=True, exist_ok=True)
-    pad = round(W * 0.075)
-    names = ("1-feed", "2-upload", "3-wardrobe", "4-daily-look", "5-composer", "6-brand")
+    for old in out.glob("*.png"):
+        old.unlink()  # набор пересобирается целиком, имена слайдов менялись
 
-    for idx, slide in enumerate(SLIDES):
-        tag = f"{store}/{names[idx]}"
-        if slide["shot"] is None:
-            im = _brand_close(W, H, round(head_px * 0.92), max(sub_px, 44), tag)
-            im.convert("RGB").save(out / f"{names[idx]}.png")
-            continue
+    pad = round(W * 0.065)
+    band_h = round(H * 0.028)
 
-        im = Image.new("RGBA", (W, H), (*BG, 255))
+    for slide in SLIDES:
+        tag = f"{store}/{slide['name']}"
+        deep = slide["deep"]
+        bg = PRIMARY_DEEP if deep else BG
+        im = Image.new("RGBA", (W, H), (*bg, 255))
         d = ImageDraw.Draw(im)
 
-        hf = font(GOLOS_BOLD, head_px)
-        line_h = round(head_px * 1.18)
-        _head_block(d, slide["head"], hf, pad, round(H * 0.045), line_h, W - 2 * pad, tag)
-        y_after = round(H * 0.045) + len(slide["head"]) * line_h
+        # Маркиза сверху — сигнатура набора (та же, что на баннерах и лендинге).
+        marquee_band(im, 0, band_h, ACCENT, INK, fpx=round(band_h * 0.42), gap=round(band_h * 0.6))
+
+        # Мега-стек одним кеглем, флаш-лефт.
+        lines = [t for t, _ in slide["head"]]
+        f = _stack_font(d, lines, W - 2 * pad)
+        # компенсация левого края и высоты — по референс-глифу «Н» (Й/б ломают bbox построчно)
+        ref = f.getbbox("Н")
+        # 1.28 капса: при 1.16 бреве «Й» задевала строку выше (проверено зумом 2026-09-01)
+        line_h = round((ref[3] - ref[1]) * 1.28)
+        y = band_h + round(H * 0.035) - ref[1]
+        for text, fill in slide["head"]:
+            d.text((pad - ref[0], y), text, font=f, fill=fill)
+            y += line_h
+        y += ref[1]  # вернуть базу после компенсации
 
         if with_sub:
             sf = font(GOLOS_MED, sub_px)
-            for li, line in enumerate(slide["sub"]):
-                tw = d.textlength(line, font=sf)
-                assert tw <= W - 2 * pad, f"{tag}: сабтайтл «{line}» шире колонки"
-                d.text((pad, y_after + round(H * 0.012) + li * round(sub_px * 1.4)), line, font=sf, fill=MUTED)
-            y_after += round(H * 0.012) + len(slide["sub"]) * round(sub_px * 1.4)
+            sub_fill = ON_DEEP_MUTED if deep else MUTED
+            y += round(H * 0.018)
+            for line in slide["sub"]:
+                assert d.textlength(line, font=sf) <= W - 2 * pad, f"{tag}: сабтайтл шире колонки"
+                d.text((pad, y), line, font=sf, fill=sub_fill)
+                y += round(sub_px * 1.38)
 
-        # Телефон: занимает остаток высоты с нижним полем; ширина от высоты.
-        top = y_after + round(H * 0.035)
-        avail_h = H - top - round(H * 0.035)
-        # подбираем ширину экрана так, чтобы телефон влез по высоте
+        # Телефон: центр, лёгкий наклон, вылет за нижний край (масштаб), плоская тень.
+        top = y + round(H * 0.03)
         shot0 = Image.open(SRC / slide["shot"])
         sh0 = shot0.height - (STATUS_BAR[shot0.height] if crop_status else 0)
-        ratio = sh0 / shot0.width
-        screen_w = round((avail_h) / (ratio + 0.07))  # 0.07 ~ два бейзела в долях ширины
-        screen_w = min(screen_w, W - 2 * pad - round(W * 0.02))
-        phone = _phone(SRC / slide["shot"], screen_w, crop_status=crop_status)
+        ratio = (sh0 / shot0.width) + 0.07  # + два бейзела в долях ширины
+        want_h = (H - top) * (1.10 if store == "play" else 1.06)  # вылет под нож
+        screen_w = min(round(want_h / ratio), W - 2 * pad)
+        phone = _phone(SRC / slide["shot"], screen_w, crop_status=crop_status, tilt=slide["tilt"])
         px_ = (W - phone.width) // 2
-        off = round(W * 0.018)
-        assert top + phone.height <= H - round(H * 0.02), f"{tag}: телефон вылез за низ"
-        _flat_shadow(im, phone, px_, top, off)
+        assert top + phone.height >= H, f"{tag}: телефон не достаёт до низа — вылет задуман"
+        shadow = ACCENT if not deep else tuple(round(c * 0.55) for c in PRIMARY_DEEP)
+        _flat_shadow(im, phone, px_, top, round(W * 0.016), shadow)
         im.alpha_composite(phone, (px_, top))
 
-        im.convert("RGB").save(out / f"{names[idx]}.png")
+        im.convert("RGB").save(out / f"{slide['name']}.png")
 
     print(f"✓ {store}: {len(SLIDES)} слайдов → {out.relative_to(HERE)}")
 

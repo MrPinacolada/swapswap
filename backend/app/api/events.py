@@ -30,7 +30,7 @@ from app.schemas.event import (
     EventDetail,
 )
 from app.services import event_service, push_service
-from app.services.images import process_image
+from app.services.images import process_image_async
 from app.services.storage import StorageProvider, storage_key
 from app.ws.manager import manager
 
@@ -70,7 +70,7 @@ async def _store_cover(cover: UploadFile, storage: StorageProvider) -> str:
     raw = await cover.read()
     if len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Обложка слишком большая. Попробуй другое фото.", 422)
-    data, content_type, ext = process_image(raw, _settings.image_max_dimension)
+    data, content_type, ext = await process_image_async(raw, _settings.image_max_dimension)
     key = storage_key(ext, prefix="events")
     await storage.put(key, data, content_type)
     return key

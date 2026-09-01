@@ -23,7 +23,7 @@ from app.models.enums import (
 from app.models.item import Item
 from app.models.user import User
 from app.services import analytics
-from app.services.images import blurhash_for, process_image
+from app.services.images import process_image_full_async
 from app.services.storage import StorageProvider, storage_key
 
 
@@ -69,11 +69,14 @@ async def _store_photos(
     keys: list[str] = []
     hashes: list[str | None] = []
     for raw in photos_raw:
-        data, content_type, ext = process_image(raw, max_dim)  # raises InvalidImage on bad input
-        key = storage_key(ext)
-        await storage.put(key, data, content_type)
+        # raises InvalidImage on bad input. Обработка + blurhash — одним прыжком в поток:
+        # синхронно эти пять кадров держали event loop всего процесса (лента у остальных
+        # вставала на время чужой публикации).
+        img = await process_image_full_async(raw, max_dim)
+        key = storage_key(img.ext)
+        await storage.put(key, img.data, img.content_type)
         keys.append(key)
-        hashes.append(blurhash_for(data))
+        hashes.append(img.blurhash)
     return keys, hashes
 
 

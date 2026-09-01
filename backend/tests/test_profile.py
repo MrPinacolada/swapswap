@@ -5,9 +5,11 @@ from __future__ import annotations
 import io
 
 import httpx
+import pytest
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.user import User
 from app.services.storage import MemoryStorageProvider
@@ -153,3 +155,36 @@ async def test_account_deletion_purges_avatar_and_bio(
     async with sm() as s:
         u = await s.get(User, uid)
         assert u is not None and u.avatar_url is None and u.bio is None
+
+
+async def test_me_reports_whether_worn_filter_is_supported(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Тумблер «Показывать и вещи с историей» осмыслен ровно там, где сервер честно держит FAIR
+    вне ленты. В колоде (feed-deck-spec §4) `include_worn` принимается и игнорируется, а при
+    `feed_fair_blend_min = 0` гейта нет вовсе — в обоих случаях мобилка убирает мёртвую ручку.
+
+    Настройки правим МУТАЦИЕЙ синглтона `get_settings()` (приём conftest'а и test_feed_deck), а не
+    `cache_clear()` — он стёр бы оверрайды соседних тестов вместе со своим."""
+    uid = await _user(sm, "+79994440009")
+    s = get_settings()
+
+    monkeypatch.setattr(s, "feed_deck_enabled", False)
+    monkeypatch.setattr(s, "feed_fair_blend_min", 12)
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.status_code == 200
+    assert r.json()["feed_worn_filter_supported"] is True
+
+    # Флип флага виден уже на СЛЕДУЮЩЕМ запросе: значение читается живым get_settings(), а не
+    # снимком уровня модуля, — иначе владелец включил бы колоду, а тумблер висел бы до деплоя.
+    monkeypatch.setattr(s, "feed_deck_enabled", True)
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.json()["feed_worn_filter_supported"] is False
+
+    # Второй способ обезоружить тумблер — выключенный FAIR-гейт в самой legacy-ветке.
+    monkeypatch.setattr(s, "feed_deck_enabled", False)
+    monkeypatch.setattr(s, "feed_fair_blend_min", 0)
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.json()["feed_worn_filter_supported"] is False

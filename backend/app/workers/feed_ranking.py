@@ -116,10 +116,18 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
 async def autohide_rejected(session: AsyncSession, *, settings: Any = None) -> int:
     """§5: the crowd self-moderates junk. Flip ACTIVE items with a high, statistically-sure
     left-rate → NEEDS_REVIEW (out of the deck, into the moderator queue). Gate = impressions ≥ N
-    AND Wilson-95% lower bound of the left-rate ≥ threshold AND unique left-swipers ≥ floor
-    (`left_count` is deduped 1/user by the SwipeLeft PK). Returns the count hidden. Silent to the
-    owner (ux hard-rule §3: never surface «тебя много скипают»). Idempotent — a hidden item isn't
-    ACTIVE anymore, so it won't re-trigger."""
+    AND Wilson-95% lower bound of the left-rate ≥ threshold AND unique left-swipers ≥ floor.
+    Returns the count hidden. Silent to the owner (ux hard-rule §3: never surface «тебя много
+    скипают»). Idempotent — a hidden item isn't ACTIVE anymore, so it won't re-trigger.
+
+    Про «уникальных»: `left_count` дедуплицирован 1/юзер уникальным ключом `swipe_lefts`, и
+    слагаемое `left_count_archived` это свойство ПОЧТИ сохраняет — архивные строки были дедуплю
+    ровно так же. Единственная щель: человек, чью строку унёс ретеншн, увидит вещь снова и может
+    скипнуть её второй раз — тогда один человек даст +2. Щель узкая (нужна вещь, прожившая в ленте
+    больше недели И повторно показанная тому же человеку) и работает в сторону БОЛЬШЕЙ строгости,
+    то есть чинит ровно ту проблему, ради которой заведён аккумулятор. Знаменатель при этом
+    задваивается тоже: повторный показ — это ещё один `impressions`, так что сама доля не врёт,
+    «поехать» может только floor уникальных."""
     s = settings or get_settings()
     rows = (
         await session.execute(
@@ -153,14 +161,21 @@ async def autohide_rejected(session: AsyncSession, *, settings: Any = None) -> i
 # ones the feed/score touch). The favorite recompute folds in the §5 dampener: a favorite from a
 # brand-new AND unproven account (younger than cutoff AND with no accepted deal) counts `:damp`
 # (fake-farm guard — an aged account, or a new one that completed a real deal, counts full); round()
-# keeps favorite_count an integer. left_count/request_count are plain source counts.
+# keeps favorite_count an integer. request_count is a plain source count; left_count adds the
+# retention accumulator to the live rows (см. комментарий у _HEAL_LEFT_SQL).
 # Форма «CTE со значением → UPDATE только расходящихся строк» (2026-08-29). Прежняя редакция
 # переписывала ВСЕ нетерминальные строки каждую ночь и возвращала размер scope, поэтому метрика
 # `counters_healed: 91` читалась как «починили 91», хотя дрейфа могло не быть вовсе (разбор
 # прод-логов). Теперь `IS DISTINCT FROM` оставляет в записи только реально разошедшиеся строки:
 # rowcount становится ЧЕСТНЫМ числом починок, а ночной прогон перестаёт трогать диск впустую.
+# `left_count` = архив + живые строки, а НЕ одни живые (аудит прод-логов 2026-09-01). Пересчёт
+# идёт в 03:15, ретеншн сносит `swipe_lefts` старше 7 суток в 03:00, и до правки эта пара честно
+# обнуляла числитель штрафа каждую неделю — при знаменателе `impressions`, который не режется
+# ничем и растёт вечно. Слагаемое `left_count_archived` кладёт туда то, что ретеншн уже унёс
+# (см. `retention.cleanup_swipe_lefts`): оно неперсонально и append-only, поэтому пересчёт из
+# источника остаётся честным, а окно хранения строк с `user_id` не сдвигается ни на час.
 _HEAL_LEFT_SQL = text(
-    "WITH c AS (SELECT i.id, COALESCE("
+    "WITH c AS (SELECT i.id, i.left_count_archived + COALESCE("
     "(SELECT count(*) FROM swipe_lefts sl WHERE sl.item_id = i.id), 0) AS v "
     "FROM items i WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')) "
     "UPDATE items i SET left_count = c.v FROM c "

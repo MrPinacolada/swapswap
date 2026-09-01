@@ -411,12 +411,46 @@ class BuildResult:
     build_ms: float
 
 
+def build_metrics_line(
+    *, user_id: int, result: BuildResult, overlap: tuple[int, int] | None = None
+) -> str:
+    """Единственное место, где живёт формат строки техметрик сборки (§9 фаза 1 / §12 п.4).
+
+    Namespace: `feed-deck <слово>:` — префикс С ПРОБЕЛОМ после `feed-deck` носят ТОЛЬКО
+    строки метрик, а все warning'и модуля — `feed-deck:` (двоеточие вплотную). Поэтому
+    `grep 'feed-deck '` собирает shadow-эру и боевую в одну выборку, не цепляя аварийные
+    логи; поля идут одним и тем же `ключ=значение` в одном и том же порядке, так что
+    выгрузки «до флипа» и «после» парсятся одним скриптом (владелец сравнивает именно
+    грепом — правка 2026-09-01).
+
+    `overlap` (пересечение топ-20 с legacy-выдачей) существует ТОЛЬКО в shadow: в боевом
+    режиме legacy-запрос не выполняется и сравнивать не с чем. Он же и различает префикс —
+    `feed-deck shadow:` (формат не менялся с начала shadow-фазы, старые выгрузки остаются
+    валидными) против `feed-deck build:` в бою.
+    """
+    tail = (
+        f"herfindahl20={result.herfindahl20:.3f} fair20={result.fair_share20:.2f} "
+        f"deck={len(result.ids)}"
+    )
+    if overlap is not None:
+        hit, total = overlap
+        return (
+            f"feed-deck shadow: user={user_id} build_ms={result.build_ms:.1f} "
+            f"overlap@20={hit}/{total} {tail}"
+        )
+    return f"feed-deck build: user={user_id} build_ms={result.build_ms:.1f} {tail}"
+
+
 async def build_snapshot(
     session: AsyncSession, redis: Redis, s: Settings, *, user_id: int, scope: Scope,
-    scope_sig: str = ""
+    scope_sig: str = "", log_metrics: bool = True
 ) -> BuildResult | None:
     """Собрать колоду и записать снапшот (RENAME-swap, §5). None — Valkey недоступен
-    (сборка не сохранилась → роутер уходит на legacy, §6 п.5)."""
+    (сборка не сохранилась → роутер уходит на legacy, §6 п.5).
+
+    `log_metrics=False` — только для shadow-ветки `api/items.py`: она печатает СВОЮ строку
+    того же формата плюс overlap@20, и без этого гашения на одну сборку выходило бы две
+    строки метрик (правка 2026-09-01)."""
     t0 = time.perf_counter()
     mark = time.time()  # метка сборки берётся ДО кандидат-запроса — окно вливания без дыр (§5)
     candidates = await _candidates(session, s, scope)
@@ -453,13 +487,22 @@ async def build_snapshot(
     except Exception:  # noqa: BLE001 — Valkey лёг: снапшота нет, честный фолбэк на legacy
         _log.warning("feed-deck: snapshot write failed (user %s) — falling back to legacy", user_id)
         return None
-    return BuildResult(
+    result = BuildResult(
         ids=deck.ids,
         explore_ids=deck.explore_ids,
         herfindahl20=deck.herfindahl20,
         fair_share20=deck.fair_share20,
         build_ms=(time.perf_counter() - t0) * 1000.0,
     )
+    if log_metrics:
+        # Техметрики — из САМОЙ сборки, а не из вызывающей ветки: до 2026-09-01 строку писала
+        # только shadow-ветка (`api/items.py`), и её условие `not deck_mode` погасило бы поток
+        # ровно в момент флипа `feed_deck_enabled` — новый алгоритм поехал бы вслепую.
+        # Точка эмиссии — после записи снапшота: build_ms тогда покрывает и Valkey-шаг, как в
+        # четырёхдневной shadow-выгрузке (сравнимость «до/после флипа»). Сборка, не доехавшая
+        # до снапшота, строки не даёт — тоже как в shadow (там `built is None` молчал).
+        _log.info("%s", build_metrics_line(user_id=user_id, result=result))
+    return result
 
 
 # ── Рантайм-вливание новых вещей (§5, owner 2026-08-28) ─────────────────────────────────────
@@ -783,6 +826,7 @@ __all__ = [  # noqa: RUF022 — сгруппировано по слоям, не
     "affinity_cached",
     "session_bump_for_item",
     "session_boost",
+    "build_metrics_line",
     "build_snapshot",
     "merge_new_items",
     "serve_page",

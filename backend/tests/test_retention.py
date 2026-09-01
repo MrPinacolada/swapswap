@@ -27,12 +27,14 @@ from app.models.enums import (
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
+from app.models.swipe_left import SwipeLeft
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
 from app.models.wardrobe_item import WardrobeItem
-from app.services import account_service
+from app.services import account_service, swipe_service
 from app.services.storage import MemoryStorageProvider
+from app.workers import feed_ranking as feed_worker
 from app.workers import retention
 from app.workers.moderation import sweep_stuck_wardrobe_bg
 
@@ -1119,3 +1121,121 @@ async def test_deleted_user_signals_batched_beyond_one_page(
 
     assert await retention.purge_deleted_user_signals(sm, batch=2, grace_days=30) == 9
     assert await _signal_rows(sm, gone) == (0, 0, 0)
+
+
+# ───────── кумулятивный числитель «мимо» (аудит прод-логов 2026-09-01) ─────────
+#
+# Ретеншн `swipe_lefts` (7 суток, в строках `user_id`) и ночной пересчёт `left_count` вместе
+# обнуляли числитель штрафа за отказы каждую неделю — при знаменателе `impressions`, который не
+# режется ничем. Вещь, которую все листают мимо, со временем всплывала обратно наверх.
+
+
+async def _item_with_lefts(
+    sm: async_sessionmaker[AsyncSession], *, old: int, fresh: int, phone_seed: int
+) -> tuple[int, list[int]]:
+    """ACTIVE-вещь + `old` протухших «мимо» и `fresh` свежих. `left_count` выставлен так, как его
+    оставил бы быстрый путь (`swipe_service.skip` инкрементит на каждый реальный insert)."""
+    owner = await _user(sm, f"+7999{phone_seed:07d}")
+    cid = await _category(sm)
+    stale_at = datetime.now(UTC) - timedelta(days=8)
+    viewers: list[int] = []
+    async with sm() as s, s.begin():
+        item = Item(
+            owner_id=owner,
+            category_id=cid,
+            photos=["a.jpg"],
+            title="x",
+            status=ItemStatus.ACTIVE,
+            left_count=old + fresh,
+        )
+        s.add(item)
+        await s.flush()
+        for i in range(old + fresh):
+            viewer = User(phone=f"+7998{phone_seed:04d}{i:03d}", name="Аня", city="moscow")
+            s.add(viewer)
+            await s.flush()
+            viewers.append(viewer.id)
+            row = SwipeLeft(user_id=viewer.id, item_id=item.id)
+            if i < old:
+                row.created_at = stale_at  # явный сет подавляет server_default
+            s.add(row)
+        return item.id, viewers
+
+
+async def _counters(sm: async_sessionmaker[AsyncSession], item_id: int) -> tuple[int, int, int]:
+    """(left_count, left_count_archived, живых строк swipe_lefts)."""
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None
+        live = await s.scalar(
+            select(func.count()).select_from(SwipeLeft).where(SwipeLeft.item_id == item_id)
+        )
+        return item.left_count, item.left_count_archived, live or 0
+
+
+async def test_cleanup_swipe_lefts_keeps_left_count_after_heal(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Главный регресс: строки удалены, а числитель штрафа НЕ просел.
+
+    До правки `heal_feed_counters` считал `left_count` из уже обрезанной таблицы и возвращал 1
+    вместо 3 — при `impressions`, которые не режутся ничем, штраф таял сам собой.
+    """
+    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100001)
+    assert await _counters(sm, item_id) == (3, 0, 3)
+
+    assert await retention.cleanup_swipe_lefts(sm, days=7) == 2  # унесены только протухшие
+    assert await _counters(sm, item_id) == (3, 2, 1)
+
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    # 2 архивных + 1 живой. Ключевое — что НЕ 1.
+    assert await _counters(sm, item_id) == (3, 2, 1)
+
+
+async def test_cleanup_swipe_lefts_does_not_double_count(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Идемпотентность: аккумулятор append-only, второго шанса ошибиться быть не должно.
+
+    Защита не от ключа, а от предиката — учтённые строки удалены тем же стейтментом, поэтому
+    следующий прогон их не видит. Проверяем и повторный прогон, и повторный heal (он тоже
+    выполняется каждую ночь и обязан быть чистым пересчётом).
+    """
+    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100002)
+    assert await retention.cleanup_swipe_lefts(sm, days=7) == 2
+
+    for _ in range(2):
+        assert await retention.cleanup_swipe_lefts(sm, days=7) == 0  # брать больше нечего
+        async with sm() as s, s.begin():
+            await feed_worker.heal_feed_counters(s)
+        assert await _counters(sm, item_id) == (3, 2, 1)
+
+
+async def test_live_left_increment_survives_the_archive(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Быстрый путь (`swipe_service.skip`, +1 на реальный insert) и аккумулятор складываются, а не
+    спорят: новый «мимо» после архивации даёт 4, а ночной пересчёт это подтверждает.
+
+    Заодно закрыт откат (`reclaim`): он снимает ЖИВУЮ строку (окно возврата 72ч короче ретеншна в
+    7 суток, так что архивной ему не достать) и честно уводит счётчик обратно к 3, не ниже архива.
+    """
+    item_id, _ = await _item_with_lefts(sm, old=2, fresh=1, phone_seed=5100003)
+    assert await retention.cleanup_swipe_lefts(sm, days=7) == 2
+
+    latecomer = await _user(sm, "+79995100399")
+    async with sm() as s, s.begin():
+        await swipe_service.skip(s, user_id=latecomer, item_id=item_id)
+    assert await _counters(sm, item_id) == (4, 2, 2)  # быстрый путь: 3 → 4
+
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    assert await _counters(sm, item_id) == (4, 2, 2)  # пересчёт согласен с быстрым путём
+
+    async with sm() as s, s.begin():
+        await swipe_service.reclaim(s, user_id=latecomer, item_id=item_id, within_hours=72)
+    assert await _counters(sm, item_id) == (3, 2, 1)  # откат не проваливается сквозь архив
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    assert await _counters(sm, item_id) == (3, 2, 1)

@@ -7,8 +7,9 @@ decompression bombs are capped via MAX_IMAGE_PIXELS + an explicit pixel guard.
 
 from __future__ import annotations
 
+import asyncio
 import io
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -104,3 +105,42 @@ def process_image(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
     else:
         img.save(out, format="PNG", optimize=True)
     return out.getvalue(), _CONTENT_TYPE[fmt], _EXT[fmt]
+
+
+class ProcessedImage(NamedTuple):
+    """Готовый кадр + всё, что считается по нему же: размеры (D-80) и blurhash (D-64)."""
+
+    data: bytes
+    content_type: str
+    ext: str
+    width: int
+    height: int
+    blurhash: str | None
+
+
+async def process_image_async(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
+    """`process_image` из async-кода — только так (аудит прод-логов 2026-09-01).
+
+    Pillow тут CPU-bound целиком: verify → decode → LANCZOS-ресайз → re-encode с optimize.
+    На кадре в 8 МБ это десятки-сотни миллисекунд, и внутри `async def` они шли синхронно, то
+    есть держали event loop ВСЕГО процесса: пока один человек грузит вещь (до 5 кадров), у
+    остальных стоит лента. Приём тот же, что в `storage.py` и `bg_removal.py` — там он был с
+    самого начала, про картинки просто забыли.
+
+    Контракт не меняется: `InvalidImage` прилетает из `await` и ловится теми же `except`."""
+    return await asyncio.to_thread(process_image, raw, max_dim)
+
+
+async def process_image_full_async(raw: bytes, max_dim: int) -> ProcessedImage:
+    """То же + размеры и blurhash, ОДНИМ прыжком в поток.
+
+    Не три `to_thread` подряд: всё считается по одним и тем же байтам, разрывать нечего, а три
+    пары переключений контекста ничего не выигрывают. `blurhash_for` остаётся best-effort (сам
+    глотает ошибки), `probe_size` читает заголовок уже НАШЕГО энкода — упасть там нечему."""
+
+    def _run() -> ProcessedImage:
+        data, content_type, ext = process_image(raw, max_dim)
+        width, height = probe_size(data)
+        return ProcessedImage(data, content_type, ext, width, height, blurhash_for(data))
+
+    return await asyncio.to_thread(_run)

@@ -207,3 +207,74 @@ async def test_gateway_rejection_still_refunds_everything() -> None:
     assert await redis.get(f"sms:code:{PHONE}") is None
     assert int(await redis.get(f"sms:req:{PHONE}") or 0) == 0
     assert await redis.get(f"sms:cd:{PHONE}") is None
+
+
+class _UnroutableProvider:
+    """Номер не РФ-мобильный: `SigmaSmsProvider.send` отсекает его ДО сетевого вызова, шлюз
+    вообще не звали (см. `is_routable_ru_mobile`)."""
+
+    async def send(self, phone: str, code: str) -> None:
+        from app.services.sms_service import SmsUnroutablePhone
+
+        raise SmsUnroutablePhone()
+
+
+async def test_unroutable_phone_kills_the_code_that_was_never_sent() -> None:
+    """Аудит прод-логов 2026-09-01: `SmsUnroutablePhone` — это `AppError`, а НЕ `SmsSendFailed`,
+    поэтому единственная ветка отката его не ловила, и записанный до отправки код доживал весь
+    TTL с обнулённым счётчиком попыток. Провайдера не звали, доставки заведомо не было —
+    угадываемому коду в Valkey взяться неоткуда (та же H-1 от 2026-08-19, вход через 400)."""
+    from app.services.sms_service import SmsUnroutablePhone
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _UnroutableProvider(), get_settings())
+    with pytest.raises(SmsUnroutablePhone) as e:
+        await svc.request_code(PHONE)
+
+    # контракт наружу не поменялся — тот же 400 с тем же кодом
+    assert e.value.status_code == 400
+    assert e.value.error == "phone_unroutable"
+    assert await redis.get(f"sms:code:{PHONE}") is None, "код на недоставляемый номер остался жив"
+    # и его не подобрать: verify ловит отсутствие кода раньше сверки
+    with pytest.raises(SmsCodeExpired):
+        await svc.verify_code(PHONE, "000000")
+
+
+async def test_unroutable_phone_keeps_cooldown_and_daily_cap_on_purpose() -> None:
+    """Намеренное решение, а не забытый откат — тест ровно про это.
+
+    В отличие от `SmsSendFailed` (там сломались МЫ, и держать человека в кулдауне за свою же
+    поломку нельзя — разбор 2026-08-17), здесь ошибка во вводе. Ключи `sms:cd:` / `sms:req:`
+    пофоновые: исправленный номер — ДРУГИЕ ключи, и на нём человек ничего не теряет. А перебор
+    по одному и тому же недоставляемому номеру ими и должен тормозиться: все 25 прод-срабатываний
+    за две недели пришли со сканерских IP. Откат сделал бы из 400 ручку без лимитов.
+    """
+    from app.services.sms_service import SmsUnroutablePhone
+
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _UnroutableProvider(), get_settings())
+    with pytest.raises(SmsUnroutablePhone):
+        await svc.request_code(PHONE)
+
+    assert await redis.get(f"sms:cd:{PHONE}") is not None, "кулдаун откатили — перебор дешевеет"
+    assert int(await redis.get(f"sms:req:{PHONE}") or 0) == 1, "суточный кап откатили"
+    # и следующая попытка на ТОТ ЖЕ номер упирается в кулдаун, а не заводит новый код
+    with pytest.raises(SmsRateLimited):
+        await svc.request_code(PHONE)
+
+
+async def test_unroutable_phone_does_not_burden_the_corrected_number() -> None:
+    """Оборотная сторона: счётчики пофоновые, поэтому человек, набравший номер заново правильно,
+    входит сразу — ни 429, ни потраченного капа на НОВОМ номере."""
+    from app.services.sms_service import SmsUnroutablePhone
+
+    other = "+79997654321"
+    redis = FakeRedis(decode_responses=True)
+    svc = SmsService(redis, _UnroutableProvider(), get_settings())
+    with pytest.raises(SmsUnroutablePhone):
+        await svc.request_code(PHONE)
+
+    # тот же сервис, но провайдер уже не откажет — эмулируем исправленный (маршрутизируемый) ввод
+    ok = SmsService(redis, DevSmsProvider(), get_settings())
+    code, _ = await ok.request_code(other)
+    await ok.verify_code(other, code)  # не бросает

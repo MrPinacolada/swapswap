@@ -48,7 +48,7 @@ from app.services import (
 from app.services.auth_service import ConsentCapture
 from app.services.declension import decline_name
 from app.services.geo import SUPPORTED_CITIES, distance_bucket, resolve_city
-from app.services.images import process_image, read_upload_capped
+from app.services.images import process_image_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 
 router = APIRouter(tags=["users"])
@@ -65,6 +65,11 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
     эндпоинтам молча — половина отдавала бы его, половина нет.
     """
     deals_done = await rating_service.count_completed_deals(session, user_id=user.id)
+    # Живой `get_settings()`, а не модульный снапшот `_settings` (образец —
+    # `require_wardrobe_enabled` в api/wardrobe.py): флаги ленты владелец флипает на проде
+    # перезапуском, без пересборки образа, и снапшот, снятый на импорте, продолжал бы врать
+    # мобилке до следующего деплоя.
+    settings = get_settings()
     return UserRead(
         id=user.id,
         phone=user.phone,
@@ -88,6 +93,13 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         public_hidden=user.public_hidden,
         favorite_hint_seen=user.favorite_hint_seen_at is not None,
         daily_look_promo_due=await daily_look_service.promo_due(session, user),
+        # Показывать ли тумблер «Показывать и вещи с историей» (см. схему). FAIR-гейт живёт
+        # только в legacy-ветке `GET /items/feed`: колода растворяет FAIR в сортировке и
+        # `include_worn` игнорирует (feed-deck-spec §4), а `feed_fair_blend_min = 0` выключает
+        # гейт совсем. В обоих случаях тумблер — мёртвая ручка, и висеть на экране ей незачем.
+        feed_worn_filter_supported=(
+            not settings.feed_deck_enabled and settings.feed_fair_blend_min > 0
+        ),
     )
 
 
@@ -413,7 +425,7 @@ async def upload_avatar(
     raw = await read_upload_capped(file, _settings.avatar_max_bytes)
     if len(raw) > _settings.avatar_max_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
-    data, content_type, ext = process_image(raw, _settings.avatar_max_dimension)
+    data, content_type, ext = await process_image_async(raw, _settings.avatar_max_dimension)
     old = user.avatar_url
     key = storage_key(ext, "avatars")
     await storage.put(key, data, content_type)

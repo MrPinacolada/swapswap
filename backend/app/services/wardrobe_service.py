@@ -33,7 +33,7 @@ from app.models.wardrobe_custom_category import WardrobeCustomCategory
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
-from app.services.images import process_image
+from app.services.images import process_image_async
 from app.services.moderation import parse_visual_attrs
 from app.services.storage import StorageProvider, storage_key
 from app.services.weather_score import default_warmth
@@ -429,7 +429,8 @@ async def add_own_item(
         raise AppError("wardrobe_full", f"В гардеробе уже {max_own_items} своих вещей.", 422)
     if custom_category_id is not None:  # D-94: чужая/несуществующая полка → 404 до заливки фото
         await _owned_custom_category(session, user_id, custom_category_id)
-    data, content_type, ext = process_image(photo_raw, max_dim)  # raises InvalidImage on bad input
+    # raises InvalidImage on bad input; в поток — CPU-ресайз не должен держать event loop
+    data, content_type, ext = await process_image_async(photo_raw, max_dim)
     key = storage_key(ext, "wardrobe")
     await storage.put(key, data, content_type)
     # FR-1.3, приоритет источников тепла: живой vision-warmth → дефолт по атомику → NULL (кривая
@@ -542,7 +543,7 @@ async def add_feed_item(
                 raw = resp.content
         else:
             raw = await storage.get(src)
-        data, content_type, ext = process_image(raw, max_dim)
+        data, content_type, ext = await process_image_async(raw, max_dim)
     except Exception as exc:  # noqa: BLE001 — bad/purged key (botocore ClientError), unreachable
         # URL, or non-image → graceful 422 (the source photo is out of our control), never a 500.
         raise AppError(

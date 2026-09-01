@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { conditionOptions } from '../../lib/itemText';
 import { windowFit } from '../../lib/narrowLayout';
+import { wornFilterState } from '../../lib/wornFilter';
 import { color, font, radius, space } from '../../theme';
 import type { CategoryGroup, SizeOption } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
@@ -31,6 +32,10 @@ interface Props {
   groupKey: string | null;
   condition: ItemCondition | null;
   includeWorn: boolean;
+  /** `UserRead.feed_worn_filter_supported`: сервер слушает `include_worn`. false (колода) →
+   * строки тумблера в шторке нет — управлять нечем. Значение `includeWorn` при этом НЕ
+   * трогаем ни здесь, ни на экране: флаг обратим (см. `lib/wornFilter`). */
+  wornFilterSupported: boolean;
   sizes: string[]; // D-52: selected size codes (multi-select)
   sizeScales: Record<string, SizeOption[]>; // scale → chips (from the catalog)
   groupScales: Record<string, string[]>; // group_key → the size scales present in it
@@ -55,6 +60,7 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
     groupKey,
     condition,
     includeWorn,
+    wornFilterSupported,
     sizes,
     sizeScales,
     groupScales,
@@ -71,6 +77,9 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
   const [cond, setCond] = useState<ItemCondition | null>(condition);
   const [worn, setWorn] = useState<boolean>(includeWorn);
   const [sizeSel, setSizeSel] = useState<string[]>(sizes);
+  // Видимость строки и её вклад в «есть что сбрасывать» — из одного правила, чтобы «Сбросить»
+  // не появлялось ради фильтра, которого на экране нет.
+  const wornRule = wornFilterState({ includeWorn: worn, supported: wornFilterSupported });
   // Kids-слайдеры: [lo, hi] индексы по каждой шкале; отсутствие ключа = полный диапазон.
   const [kidsRanges, setKidsRanges] = useState<Record<string, [number, number]>>({});
 
@@ -189,9 +198,15 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
           >
             Фильтры
           </Text>
-          {group != null || cond != null || worn || sizeSel.length > 0 ? (
+          {group != null || cond != null || wornRule.active || sizeSel.length > 0 ? (
             <Pressable
-              onPress={() => { pickGroup(null); setCond(null); setWorn(false); }}
+              onPress={() => {
+                pickGroup(null);
+                setCond(null);
+                // Спрятанный тумблер «Сбросить» не гасит: человек его не видит и снять не
+                // просил, а откат серверного флага обязан вернуть ему прежний выбор.
+                if (wornRule.visible) setWorn(false);
+              }}
               hitSlop={8}
             >
               <Text style={styles.reset}>Сбросить</Text>
@@ -270,7 +285,8 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
         <View style={styles.chips}>
           <FilterChip label="Любое" active={cond == null} onPress={() => setCond(null)} />
           {/* §4: FAIR («С историей») is NOT a condition chip here — it's held out of the deck by
-              default and controlled by the toggle below (no redundant «show only worn» filter). */}
+              default; where the server still gates it, the opt-in below is the only control
+              (no redundant «show only worn» filter). */}
           {conditionOptions
             .filter((o) => o.value !== 'FAIR')
             .map((o) => (
@@ -284,22 +300,27 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
         </View>
 
         {/* §4: FAIR is held out of the deck by default; this opt-in pulls it in. No «осторожно»
-            framing — worn is never tied to visibility in the copy (feed-algorithm.md §4). */}
-        <Pressable
-          onPress={() => setWorn((v) => !v)}
-          style={[styles.wornRow, worn ? styles.wornRowOn : null]}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: worn }}
-          accessibilityLabel="Показывать и вещи с историей"
-        >
-          <View style={styles.wornText}>
-            <Text style={styles.wornLabel}>Показывать и вещи с историей</Text>
-            <Text style={styles.wornHint}>Увидишь чуть больше вариантов рядом</Text>
-          </View>
-          <View style={[styles.track, worn ? styles.trackOn : null]}>
-            <View style={[styles.knob, worn ? styles.knobOn : null]} />
-          </View>
-        </Pressable>
+            framing — worn is never tied to visibility in the copy (feed-algorithm.md §4).
+            Строки нет, когда сервер `include_worn` не слушает (колода): мёртвой ручке на
+            экране не место. Секции у неё своей нет, а раскладка держится на `content.gap`,
+            поэтому исчезает она без сиротского заголовка и без дырки перед кнопкой. */}
+        {wornRule.visible ? (
+          <Pressable
+            onPress={() => setWorn((v) => !v)}
+            style={[styles.wornRow, worn ? styles.wornRowOn : null]}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: worn }}
+            accessibilityLabel="Показывать и вещи с историей"
+          >
+            <View style={styles.wornText}>
+              <Text style={styles.wornLabel}>Показывать и вещи с историей</Text>
+              <Text style={styles.wornHint}>Увидишь чуть больше вариантов рядом</Text>
+            </View>
+            <View style={[styles.track, worn ? styles.trackOn : null]}>
+              <View style={[styles.knob, worn ? styles.knobOn : null]} />
+            </View>
+          </Pressable>
+        ) : null}
 
         <Button label="Показать вещи" onPress={apply} style={styles.cta} />
       </BottomSheetScrollView>

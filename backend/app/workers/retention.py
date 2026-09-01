@@ -13,7 +13,9 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
   soft-delete не даёт сработать CASCADE, подобрать их больше некому.
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
-- cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window.
+- cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window; число
+  «мимо» при этом сворачивается в неперсональный `Item.left_count_archived`, иначе штраф за
+  отказы таял каждые семь суток при вечно растущих `impressions` (аудит прод-логов 2026-09-01).
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, and_, delete, exists, func, or_, select, update
+from sqlalchemy import CursorResult, and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
@@ -42,7 +44,6 @@ from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.pickup_request import PickupRequest
-from app.models.swipe_left import SwipeLeft
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
@@ -333,11 +334,56 @@ async def pseudonymize_phones(sm: async_sessionmaker[AsyncSession], *, settings:
     return count
 
 
+# Свернуть удаляемое в аккумулятор и удалить — ОДНИМ стейтментом (аудит прод-логов 2026-09-01).
+#
+# Зачем аккумулятор. `swipe_lefts` несут `user_id`, поэтому чистятся физически на 7-й день, и
+# трогать это окно нельзя. Но ночью в 03:15 `heal_feed_counters` пересчитывал `left_count` из уже
+# обрезанной таблицы, а знаменатель штрафа — `impressions` — не режется ретеншном ВООБЩЕ и растёт
+# вечно. Числитель обнулялся каждые семь суток, знаменатель нет: Wilson-LB в
+# `feed_ranking.compute_feed_score` таял сам собой, и вещь, которую все листают мимо, со временем
+# всплывала обратно наверх. `autohide_rejected` при этом переставал срабатывать в принципе —
+# у него ДВА условия по числителю (`left_count >= feed_autohide_min_unique` и порог по Wilson-LB),
+# и оба обнулялись вместе с ним. Прод за две недели: 3545 прогонов скоринга против 5 авто-скрытий
+# при 13 ночных парах retention(03:00) + heal(03:15). Краудовый отсев мусора был арифметически
+# недостижим.
+#
+# Почему один стейтмент, а не «посчитать → прибавить → удалить» в одной транзакции. Транзакция
+# дала бы ту же атомарность, но `DELETE ... RETURNING` внутри CTE закрывает ещё и окно между
+# подсчётом и удалением: агрегат считается РОВНО по тем строкам, которые этот же стейтмент забрал,
+# а не по тем, что подходили под предикат мгновением раньше. Разъехаться нечему: аккумулятор
+# append-only и восстановлению из исходных строк не подлежит — их к тому моменту уже нет.
+#
+# Идемпотентность — от предиката, а не от ключа: строки, ушедшие в аккумулятор, физически удалены
+# этим же стейтментом, поэтому повторный (и любой следующий) прогон их не увидит и второй раз не
+# прибавит. Падение посередине откатывает ОБЕ половины — счётчик остаётся честным, строки живут
+# до завтрашнего прогона.
+#
+# ПД сюда не переезжают: `user_id` остаётся в удаляемой строке, наверх поднимается обезличенное
+# число «сколько раз мимо». Обычная агрегация, разрешённая ст. 5 ч. 7 ровно потому, что
+# деанонимизировать в ней нечего.
+_ARCHIVE_SWIPE_LEFTS_SQL = text(
+    "WITH deleted AS ("
+    "  DELETE FROM swipe_lefts WHERE created_at < :cutoff RETURNING item_id"
+    "), agg AS ("
+    "  SELECT item_id, count(*) AS n FROM deleted GROUP BY item_id"
+    "), bumped AS ("
+    "  UPDATE items i SET left_count_archived = i.left_count_archived + agg.n"
+    "  FROM agg WHERE i.id = agg.item_id RETURNING i.id"
+    ") "
+    "SELECT (SELECT count(*) FROM deleted) AS rows_deleted, "
+    "(SELECT count(*) FROM bumped) AS items_bumped"
+)
+
+
 async def cleanup_swipe_lefts(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    """Физически снести «мимо» старше окна, свернув их в неперсональный `Item.left_count_archived`.
+
+    Возвращает число удалённых строк (контракт прежний — метрика `swipe_lefts` в отчёте прогона).
+    """
     cutoff = datetime.now(UTC) - timedelta(days=days)
     async with sm() as session, session.begin():
-        result = await session.execute(delete(SwipeLeft).where(SwipeLeft.created_at < cutoff))
-        return cast("CursorResult[Any]", result).rowcount or 0
+        row = (await session.execute(_ARCHIVE_SWIPE_LEFTS_SQL, {"cutoff": cutoff})).one()
+    return int(row.rows_deleted)
 
 
 async def purge_session_analytics(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:

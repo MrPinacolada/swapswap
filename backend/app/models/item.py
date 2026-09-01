@@ -119,6 +119,18 @@ class Item(Base, IdCreatedMixin):
         Integer, default=0, server_default="0", nullable=False
     )
     left_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # Кумулятивный «мимо», уже унесённый ретеншном (D-32: `swipe_lefts` физически чистятся на
+    # 7-й день — там `user_id`, окно стоит осознанно и не удлиняется). Без этой колонки числитель
+    # штрафа обнулялся каждую неделю, а знаменатель `impressions` не режется НИЧЕМ и растёт вечно:
+    # вещь, которую все листают мимо, со временем всплывала обратно наверх, а `autohide_rejected`
+    # переставал срабатывать вовсе (прод: 3545 прогонов скоринга → 5 авто-скрытий). Строка с
+    # `user_id` при этом не живёт ни секунды дольше — сюда переезжает только обезличенное ЧИСЛО.
+    # Пишется РОВНО в одном месте — `retention.cleanup_swipe_lefts`, одним стейтментом с DELETE.
+    # Стартует с нуля: удалённые до выката строки не восстановить, поэтому первые ~7 дней после
+    # раскатки дробь всё ещё занижена — это ожидаемо и лечится временем, а не бэкфиллом.
+    left_count_archived: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     request_count: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )

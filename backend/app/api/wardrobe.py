@@ -91,7 +91,7 @@ from app.services import (
     weather,
     weather_score,
 )
-from app.services.images import process_image, read_upload_capped
+from app.services.images import process_image_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 from app.services.weather import WeatherProvider, WeatherSnapshot
 
@@ -721,15 +721,15 @@ async def set_tryon_model_photo(
     исчезала бы у человека каждый день.
     """
     # Тот же дневной бакет, что у добавления вещи (H-4), и заведён он был ровно от этого:
-    # 8 МБ на вход и Pillow-ресайз, который в `async def` крутится синхронно и на время работы
-    # держит весь event loop процесса. Здесь нет даже потолка шкафа — фигура ОДНА, каждая новая
-    # затирает прежнюю, то есть повторять запрос можно бесконечно и бесплатно. Ручка соседняя,
-    # пайплайн тот же, кап пропустили.
+    # 8 МБ на вход и Pillow-ресайз (CPU; с 2026-09-01 хотя бы в отдельном потоке, а не поверх
+    # event loop). Здесь нет даже потолка шкафа — фигура ОДНА, каждая новая затирает прежнюю,
+    # то есть повторять запрос можно бесконечно и бесплатно. Ручка соседняя, пайплайн тот же,
+    # кап пропустили.
     await enforce_wardrobe_upload_quota(redis, _settings, user_id=user.id)
     raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
-    data, content_type, ext = process_image(raw, _settings.image_max_dimension)
+    data, content_type, ext = await process_image_async(raw, _settings.image_max_dimension)
     key = storage_key(ext, "tryon-model")
     await storage.put(key, data, content_type)
 
@@ -1185,7 +1185,7 @@ async def start_look_tryon(
         if not raw or len(raw) > settings.max_photo_bytes:
             raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)
         # EXIF/GPS-strip + resize, RF-first (ст.18 ч.5) — как в одиночном try-on.
-        body_data, body_ct, body_ext = process_image(raw, settings.image_max_dimension)
+        body_data, body_ct, body_ext = await process_image_async(raw, settings.image_max_dimension)
         body_key = storage_key(body_ext, "tryon-src")
         await storage.put(body_key, body_data, body_ct)
 

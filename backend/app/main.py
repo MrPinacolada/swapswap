@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -53,6 +54,62 @@ settings = get_settings()
 setup_logging()  # app-логгеры («swap.*») до этого падали в root-дефолт → INFO терялся
 
 _log = logging.getLogger("swap.startup")
+_heartbeat_log = logging.getLogger("swap.heartbeat")
+
+# Аптайм считаем по МОНОТОННЫМ часам, а не по wall-clock: перевод времени и рывок NTP не должны
+# рисовать в логе отрицательный или скакнувший аптайм — именно по нему и различают перезапуск.
+# Момент импорта модуля = момент старта процесса (uvicorn импортирует `app.main` при загрузке).
+_PROCESS_STARTED_AT = time.monotonic()
+
+# Хартбит: одна строка в минуту. Аудит прод-логов 2026-09-01 нашёл за 12 суток восемь окон полной
+# тишины API (8.5 / 10.3 / 10.4 / 14.3 / 17.1 / 17.2 / 36.2 / 45.1 минуты), и установить причину
+# было НЕЧЕМ. Postgres в те же минуты исправно писал checkpoint каждые 5 минут, ARQ крутил кроны
+# без пауз — молчал именно контейнер API. Дальше две независимые проверки разошлись и обе оказались
+# недоказуемы: версия «API замерзал» (но в пяти окнах из восьми перезапуска не было, процесс
+# продолжил писать сам) против версии «логи потерялись по пути promtail → Loki» (в окно 27.08 попал
+# штатный деплой ВМЕСТЕ с выводом alembic и graceful shutdown, чего при зависании быть не могло).
+#
+# Различить их нечем по построению: ВСЕ регулярные строки API рождаются от ВХОДЯЩИХ запросов —
+# 1470 строк `health ai:` = ровно 1470 строк `HEAD /health/deep` от внешнего UptimeRobot. Нет
+# запросов — нет строк, и «сервис лёг» выглядит в логе идентично «строки не доехали».
+#
+# Собственный тик разводит эти случаи однозначно:
+#   тик идёт сквозь окно                → процесс жив, потерялась ДОСТАВКА логов;
+#   тик оборвался и возобновился        → вставал процесс;
+#   тик есть, но аптайм сбросился в 0   → между строками был перезапуск.
+# Аптайм в строке — вся ценность фичи: он читается по ОДНОЙ строке, без сверки с соседними.
+#
+# Цена осознанная: 1440 строк в сутки, порядка 100 КБ. Это дороже всего трафика аптайм-монитора и
+# всё равно копейки — ровно та цена, которой покупается различимость «встал» и «не доехало».
+_HEARTBEAT_INTERVAL_SEC = 60.0
+
+
+async def _heartbeat(interval_sec: float = _HEARTBEAT_INTERVAL_SEC) -> None:
+    """Пишет `heartbeat uptime=<секунды>` раз в `interval_sec`, пока задачу не отменят.
+
+    Интервал — аргумент со значением по умолчанию, а НЕ поле `Settings`: соседние величины того же
+    рода живут константами модуля (`_LADDER_DEADLINE_SEC` в moderation_service, `_MIN_SECRET_LEN` в
+    logging_setup, `_FANOUT_CHANNEL` в ws/manager), а в `Settings` у нас попадает то, что реально
+    крутят на деплое из Coolify. Период тика снаружи крутить незачем, зато аргумент даёт тестам
+    миллисекунды вместо ожидания реальной минуты — и не плодит ещё одну переменную окружения.
+    """
+    while True:
+        try:
+            # Сон ПЕРВЫМ: старт и так пишет свои строки (`providers:`, `push:`), дублировать их
+            # тиком с нулевым аптаймом незачем. Он же — единственный источник ритма цикла.
+            await asyncio.sleep(interval_sec)
+            _heartbeat_log.info("heartbeat uptime=%ds", int(time.monotonic() - _PROCESS_STARTED_AT))
+        except asyncio.CancelledError:
+            # Пробрасываем, не глотаем: проглоченная отмена оставит `await heartbeat` в lifespan
+            # висеть навсегда, и shutdown — ровно то место, ради наблюдаемости которого всё это и
+            # заводилось, — превратится в зависший контейнер.
+            raise
+        except Exception:  # noqa: BLE001 — диагностический тик не имеет права уронить приложение
+            # Второй `suppress` не перестраховка: если сломан сам путь логирования (фильтр
+            # `_RedactSecrets` висит на своём хендлере, отвалился хендлер), то и попытка
+            # пожаловаться в лог упадёт — а цикл обязан пережить и это.
+            with contextlib.suppress(Exception):
+                _heartbeat_log.warning("heartbeat: тик упал, цикл продолжается", exc_info=True)
 
 
 def _check_consent_version() -> None:
@@ -136,12 +193,20 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     _log_push_state()
     manager.set_publisher(redis)
     fanout = asyncio.create_task(manager.run_fanout(redis))
+    # Тик живости процесса — см. блок про аудит логов 2026-09-01 над `_heartbeat`. Имя задаём
+    # явно: если задача всё же переживёт shutdown, предупреждение asyncio назовёт её по имени.
+    heartbeat = asyncio.create_task(_heartbeat(), name="heartbeat")
     try:
         yield
     finally:
+        # Отменяем обе сразу, ждём по очереди: так вторая сворачивается параллельно ожиданию
+        # первой, а не после него.
         fanout.cancel()
+        heartbeat.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await fanout
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
         await push_service.aclose_providers()
         await engine.dispose()
 

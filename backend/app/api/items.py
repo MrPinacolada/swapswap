@@ -675,26 +675,31 @@ async def feed(
         # наружу — только техметрики: латентность сборки, overlap@20 legacy-vs-deck (sanity),
         # Herfindahl топ-20, FAIR-доля@20. Warning про Herfindahl > 0.60 живёт в build_snapshot
         # и срабатывает при КАЖДОЙ сборке — и в shadow, и в бою.
+        #
+        # Сама строка метрик тоже эмитится из build_snapshot (правка 2026-09-01: иначе поток
+        # техметрик умирал бы ровно при флипе `feed_deck_enabled` — условие `not deck_mode`
+        # выше выключает эту ветку). Здесь она гасится (`log_metrics=False`) и печатается своя,
+        # ТОГО ЖЕ формата плюс overlap@20 — единственная метрика, которой в бою взяться неоткуда
+        # (legacy-запрос там не выполняется). Итог: ровно одна строка на одну сборку в ОБОИХ
+        # режимах, и формат shadow-строки не менялся — четырёхдневная выгрузка остаётся валидной.
         try:
             built = await feed_deck.build_snapshot(
-                session, redis, _settings, user_id=user.id, scope=deck_scope, scope_sig=deck_sig
+                session, redis, _settings, user_id=user.id, scope=deck_scope, scope_sig=deck_sig,
+                log_metrics=False,
             )
             if built is not None:
                 legacy_top = [item.id for item, _n, _g in rows[:20]]
                 overlap = len(set(legacy_top) & set(built.ids[:20]))
                 _log.info(
-                    "feed-deck shadow: user=%s build_ms=%.1f overlap@20=%d/%d "
-                    "herfindahl20=%.3f fair20=%.2f deck=%d",
-                    user.id,
-                    built.build_ms,
-                    overlap,
-                    len(legacy_top),
-                    built.herfindahl20,
-                    built.fair_share20,
-                    len(built.ids),
+                    "%s",
+                    feed_deck.build_metrics_line(
+                        user_id=user.id, result=built, overlap=(overlap, len(legacy_top))
+                    ),
                 )
         except Exception:  # noqa: BLE001 — shadow никогда не роняет боевой ответ
-            _log.warning("feed-deck shadow build failed (user %s)", user.id, exc_info=True)
+            # `feed-deck:` (двоеточие вплотную) — namespace аварийных логов; строки метрик носят
+            # `feed-deck <слово>:` с пробелом, чтобы `grep 'feed-deck '` давал только метрики.
+            _log.warning("feed-deck: shadow build failed (user %s)", user.id, exc_info=True)
     if (_settings.feed_ranking_enabled or deck_served) and rows:
         await _buffer_impressions(redis, [item.id for item, _n, _g in rows])
     if cursor is None:

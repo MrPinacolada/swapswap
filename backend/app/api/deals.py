@@ -43,7 +43,7 @@ from app.schemas.deal import (
 )
 from app.services import analytics, chat_service, deal_service, ops_notify, push_service
 from app.services.deal_service import DealActionView
-from app.services.images import blurhash_for, probe_size, process_image, read_upload_capped
+from app.services.images import process_image_full_async, read_upload_capped
 from app.services.storage import StorageProvider, storage_key
 from app.ws.manager import manager
 
@@ -645,10 +645,11 @@ async def chat_send_photo(
             raise AppError("photo_too_large", "Фото слишком большое. Нужно до 8 МБ.", 422)
         # Содержимое кадра НЕ проверяется (owner-decided, D-80): личное сообщение — не
         # публикация. Валидация здесь чисто техническая — формат по декодеру, размер, EXIF.
-        clean, content_type, ext = process_image(raw, settings.chat_photo_max_dimension)
-        width, height = probe_size(clean)
-        key = storage_key(ext, "chat")
-        await storage.put(key, clean, content_type)
+        # Ресайз, размеры и blurhash — один прыжок в поток: всё это CPU по одним и тем же
+        # байтам, а синхронно оно держало event loop на всё время обработки кадра.
+        img = await process_image_full_async(raw, settings.chat_photo_max_dimension)
+        key = storage_key(img.ext, "chat")
+        await storage.put(key, img.data, img.content_type)
 
         cleaned_caption = (caption or "").strip() or None
         if cleaned_caption is not None and len(cleaned_caption) > CHAT_TEXT_MAX:
@@ -659,9 +660,9 @@ async def chat_send_photo(
             user_id=user.id,
             deal_id=deal_id,
             image_key=key,
-            image_w=width,
-            image_h=height,
-            image_blurhash=blurhash_for(clean),
+            image_w=img.width,
+            image_h=img.height,
+            image_blurhash=img.blurhash,
             caption=cleaned_caption,
             session_id=analytics.session_hash(token),
         )

@@ -44,6 +44,7 @@ import { conditionLabel } from '../../lib/itemText';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
+import { wornFilterState } from '../../lib/wornFilter';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
@@ -103,8 +104,17 @@ export function FeedScreen() {
   const [filterCondition, setFilterCondition] = useState<ItemCondition | null>(null);
   const [filterIncludeWorn, setFilterIncludeWorn] = useState(false); // §4: «вещи с историей»
   const [filterSizes, setFilterSizes] = useState<string[]>([]); // D-52: multi-select size filter
+  // «Вещи с историей» — фильтр только пока сервер его слушает: в колоде (feed-deck-spec §4)
+  // `include_worn` игнорируется, тумблера в шторке нет, и числиться активным ему тоже нельзя —
+  // иначе получится призрак: точка на кнопке и полоска «с историей», которую нечем снять.
+  // Правило общее со шторкой, в `lib/wornFilter`.
+  const wornFilterSupported = useProfile((s) => s.wornFilterSupported);
+  const wornFilter = wornFilterState({
+    includeWorn: filterIncludeWorn,
+    supported: wornFilterSupported,
+  });
   const filtered =
-    filterGroup != null || filterCondition != null || filterIncludeWorn || filterSizes.length > 0;
+    filterGroup != null || filterCondition != null || wornFilter.active || filterSizes.length > 0;
   // SWAP Kids (ux-gate): РЕЖИМ ленты, не фильтр. В Kids вся лента детская; в общем режиме
   // группа «Детское» уходит из фильтра (вместо неё — мост в режим внутри шторки).
   const kids = useFeedMode((s) => s.kids);
@@ -115,12 +125,12 @@ export function FeedScreen() {
       setItems(null); // тот же reset-путь, что applyFilter: скелетон → load() по смене deps
       setFilterGroup(null); // фильтры режимов несовместимы (размеры взрослые ≠ рост) — чистый лист
       setFilterCondition(null);
-      setFilterIncludeWorn(false);
+      if (wornFilterSupported) setFilterIncludeWorn(false); // спрятанный тумблер не трогаем
       setFilterSizes([]);
       setKids(next);
       track('client:kids_mode_toggled', { on: next }); // D-58: метрика ux-гейта
     },
-    [setKids],
+    [setKids, wornFilterSupported],
   );
   const groups = useMemo(
     () => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'),
@@ -294,9 +304,11 @@ export function FeedScreen() {
     setItems(null);
     setFilterGroup(null);
     setFilterCondition(null);
-    setFilterIncludeWorn(false);
+    // Пока тумблер спрятан, «Сбросить фильтры» его не гасит: человек его не видит и снять не
+    // просил, а откат серверного флага обязан вернуть ему прежний выбор, а не пустоту.
+    if (wornFilterSupported) setFilterIncludeWorn(false);
     setFilterSizes([]);
-  }, []);
+  }, [wornFilterSupported]);
   // Kids: слайдерные диапазоны показываем по-человечески («рост 80–116 см · обувь 22–27»),
   // а не сырым счётчиком кодов («размер · 15» — owner-баг: два фильтра выглядели одним).
   const kidsSizeSummary = useMemo(() => {
@@ -320,7 +332,7 @@ export function FeedScreen() {
   const filterSummary = [
     filterGroup != null ? groups.find((g) => g.key === filterGroup)?.name : null,
     filterCondition != null ? conditionLabel[filterCondition] : null,
-    filterIncludeWorn ? 'с историей' : null,
+    wornFilter.active ? 'с историей' : null,
     filterSizes.length > 0 ? (kidsSizeSummary ?? `размер · ${filterSizes.length}`) : null,
   ]
     .filter(Boolean)
@@ -623,6 +635,7 @@ export function FeedScreen() {
         groupKey={filterGroup}
         condition={filterCondition}
         includeWorn={filterIncludeWorn}
+        wornFilterSupported={wornFilterSupported}
         sizes={filterSizes}
         sizeScales={catalog?.size_scales ?? {}}
         groupScales={groupScales}

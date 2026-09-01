@@ -788,6 +788,65 @@ async def test_herfindahl_warning_on_single_group(
     assert any("herfindahl20" in rec.message for rec in caplog.records)
 
 
+def _metrics_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Строки техметрик сборки: namespace — `feed-deck <слово>:` (пробел после `feed-deck`),
+    ровно то, что владелец достаёт из прода `grep 'feed-deck '`. Warning'и модуля пишутся как
+    `feed-deck:` (двоеточие вплотную) и в выборку не попадают."""
+    return [rec.message for rec in caplog.records if rec.message.startswith("feed-deck ")]
+
+
+async def test_live_deck_logs_build_metrics(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Правка 2026-09-01: техметрики сборки пишутся и в БОЕВОМ режиме. До неё их эмитила одна
+    только shadow-ветка `api/items.py` под условием `not deck_mode` — флип `feed_deck_enabled`
+    гасил поток вместе с ней, и новый алгоритм поехал бы к людям вслепую."""
+    _deck_on(monkeypatch, epsilon=0.0)
+    owner = await _user(sm, "+79996000200")
+    viewer = await _user(sm, "+79996000201")
+    tops = await _category(sm, "TOPS_TSHIRTS", "TOPS")
+    bottoms = await _category(sm, "BOTTOMS_JEANS", "BOTTOMS")
+    await _item(sm, owner=owner, cid=tops, score=90.0)
+    await _item(sm, owner=owner, cid=bottoms, score=80.0)  # две группы → H = 0.5, без warning
+    with caplog.at_level(logging.INFO):
+        assert (await api.get("/items/feed", headers=_auth(viewer))).status_code == 200
+    lines = _metrics_lines(caplog)
+    assert len(lines) == 1  # одна сборка — одна строка
+    assert lines[0].startswith(f"feed-deck build: user={viewer} build_ms=")
+    assert "herfindahl20=0.500 fair20=0.00 deck=2" in lines[0]
+    # overlap@20 сравнивает колоду с legacy-выдачей, а в бою legacy-запрос не выполняется —
+    # единственная метрика shadow-строки, которой в боевой взяться неоткуда.
+    assert "overlap@20" not in lines[0]
+
+
+async def test_shadow_logs_single_metrics_line(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Обратная сторона той же правки: shadow НЕ задваивает строки. Общая строка гасится
+    (`log_metrics=False`), печатается одна shadow-строка того же формата плюс overlap@20 —
+    формат не менялся, четырёхдневная выгрузка «до флипа» остаётся сравнимой."""
+    monkeypatch.setattr(get_settings(), "feed_deck_shadow", True)
+    monkeypatch.setattr(get_settings(), "feed_explore_epsilon", 0.0)
+    owner = await _user(sm, "+79996000210")
+    viewer = await _user(sm, "+79996000211")
+    tops = await _category(sm, "TOPS_TSHIRTS", "TOPS")
+    bottoms = await _category(sm, "BOTTOMS_JEANS", "BOTTOMS")
+    await _item(sm, owner=owner, cid=tops, score=90.0)
+    await _item(sm, owner=owner, cid=bottoms, score=80.0)
+    with caplog.at_level(logging.INFO):
+        assert (await api.get("/items/feed", headers=_auth(viewer))).status_code == 200
+    lines = _metrics_lines(caplog)
+    assert len(lines) == 1  # НЕ две: build-строка и shadow-строка не сосуществуют
+    assert lines[0].startswith(f"feed-deck shadow: user={viewer} build_ms=")
+    assert "overlap@20=2/2 herfindahl20=0.500 fair20=0.00 deck=2" in lines[0]
+
+
 # ── Сессионный буст (feed-signals §12.4, за флагом) ────────────────────────────────────────
 
 
