@@ -29,9 +29,11 @@ import {
   type BillingConfig,
 } from '../../lib/payments';
 import { windowFit } from '../../lib/narrowLayout';
+import { tryOnBlocksReload } from '../../lib/otaReload';
 import { assetToJpegFile } from '../../lib/pickItemPhotos';
 import { track } from '../../lib/telemetry';
 import { useCredits } from '../../store/credits';
+import { holdReload } from '../../store/fullScreen';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -96,6 +98,15 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
   // активности (галерея, браузер с оплатой) модалка может схлопнуться, оставив на экране один
   // бэкдроп, — и отличить «схлопнулась сама» от «юзер закрыл» больше нечем.
   const openRef = useRef(false);
+  // То же самое, но реактивно: занятость для автоприменения OTA считается при рендере (см. ниже),
+  // а ref перерисовку не двигает. Держим оба, потому что `openRef` читается внутри асинхронных
+  // обработчиков, где стейт был бы протухшим замыканием.
+  const [open, setOpen] = useState(false);
+  // Человек ушёл во ВНЕШНЮЮ активность прямо отсюда — галерея или браузер ЮKassa. Пока он не
+  // вернулся и не закрыл шторку, приложение обязано считать это серединой пути, а не «отошёл»:
+  // возврат из оплаты выглядит как обычное возвращение из фона, и перезагрузка на нём сломала бы
+  // ровно тот путь, который чинили в июле (см. обработчик AppState ниже).
+  const [externalPending, setExternalPending] = useState(false);
   // Баланс знаем заранее (стор грузится на входе в ленту) — поэтому шторка открывается сразу в
   // правильном состоянии, без прыжка. null = ещё ни разу не ответил сервер: показываем лоадер,
   // а не угадываем (owner 2026-07-30, «моргает стейт»).
@@ -140,6 +151,8 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
           setStage('idle');
         }
         openRef.current = true;
+        setOpen(true);
+        setExternalPending(false);
         onVisibleChange?.(true);
         sheet.current?.present();
         // Баланс спрашиваем СРАЗУ (owner 2026-07-30: «я всё ещё должен выбрать фото, загрузить,
@@ -178,6 +191,26 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
     return () => sub.remove();
   }, [noCredits]);
 
+  /**
+   * Занятость для автоприменения OTA (`lib/otaReload.ts` → `store/fullScreen.ts`). Самый дорогой
+   * из всех блокирующих случаев: результат примерки не сохраняется на бэке, он живёт в модульной
+   * переменной `lastTryOns` и умрёт вместе с рантаймом. За него платят баллами или деньгами через
+   * ЮKassa — то есть перезагрузка здесь означает «заплатил и не увидел ничего», причём без
+   * ошибки на экране.
+   *
+   * Критерий вынесен чистой функцией и заперт тестами: стадий у шторки пять, и «свободна» она
+   * ровно в одной.
+   */
+  const blocksReload = tryOnBlocksReload({
+    open,
+    stage,
+    hasResult: resultUri != null,
+    noCredits,
+    buying,
+    awaitingExternalReturn: externalPending,
+  });
+  useEffect(() => (blocksReload ? holdReload('tryon') : undefined), [blocksReload]);
+
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
       <BottomSheetBackdrop {...props} appearsOnIndex={0} disappearsOnIndex={-1} pressBehavior="close" />
@@ -187,7 +220,9 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
 
   const runWithPhoto = useCallback(async () => {
     if (item == null) return;
+    setExternalPending(true); // галерея — чужая активность, возвращение из неё не «человек отошёл»
     const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+    setExternalPending(false);
     // Галерея — отдельная активность; на возврате модалка схлопывалась и юзер 27 секунд
     // смотрел на голый бэкдроп, пока примерка считалась на сервере.
     sheet.current?.present();
@@ -251,10 +286,15 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
   const buy = useCallback(async () => {
     if (!pack) return;
     setBuying(true);
+    // Отметка снимается ТОЛЬКО закрытием шторки, а не возвращением из фона. Снять её в
+    // AppState-обработчике не выйдет: решение об автоперезагрузке принимается на том же событии,
+    // и порядок двух слушателей ничем не гарантирован — выиграл бы тот, кто раньше подписался.
+    setExternalPending(true);
     try {
       await startPurchase(pack); // внешний браузер ЮKassa; зачисление придёт по WS/боту
       setNoCredits(false);
     } catch (e) {
+      setExternalPending(false); // браузер так и не открылся — ждать оттуда некого
       setError(
         e instanceof ApiClientError && e.message ? e.message : 'Не получилось открыть оплату.',
       );
@@ -297,6 +337,8 @@ export const TryOnSheet = forwardRef<TryOnSheetHandle, Props>(function TryOnShee
       enablePanDownToClose
       onDismiss={() => {
         openRef.current = false;
+        setOpen(false);
+        setExternalPending(false);
         onVisibleChange?.(false);
       }}
       backdropComponent={renderBackdrop}

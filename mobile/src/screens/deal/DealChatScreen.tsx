@@ -59,6 +59,7 @@ import { pickChatPhotos } from '../../lib/pickChatPhoto';
 import type { RootStackParamList } from '../../navigation/types';
 import { useChatBridge } from '../../store/chat';
 import { useDeals } from '../../store/deals';
+import { holdReload } from '../../store/fullScreen';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
@@ -248,6 +249,13 @@ export function DealChatScreen() {
         loadingMore.current = false;
       });
   }, [deal.id, messages]);
+
+  // Занятость для автоприменения OTA (`lib/otaReload.ts` → `store/fullScreen.ts`). Черновика у
+  // чата нет ни в хранилище, ни на сервере: перезагрузка стирает набранное молча, без ошибки на
+  // экране. Поле не чистится и на время отправки (`setText('')` стоит в ветке успеха), поэтому
+  // одна эта метка закрывает и «пишет», и «отправляет».
+  const hasDraft = text.trim().length > 0;
+  useEffect(() => (hasDraft ? holdReload('chat-draft') : undefined), [hasDraft]);
 
   const onSend = useCallback(() => {
     const body = text.trim();

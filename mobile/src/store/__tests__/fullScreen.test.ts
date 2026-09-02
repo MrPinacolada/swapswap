@@ -27,7 +27,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 
 import { useDailyReveal } from '../dailyReveal';
 import { useEvents } from '../events';
-import { fullScreenBusy, onFullScreenFree } from '../fullScreen';
+import { fullScreenBusy, holdReload, holdReloadOverlay, onFullScreenFree, reloadBusy } from '../fullScreen';
 import { useItemSent } from '../itemSent';
 import { useReferralPrompt } from '../referralPrompt';
 import { useSignatureMoment } from '../signatureMoment';
@@ -98,6 +98,59 @@ describe('fullScreenBusy', () => {
   });
 });
 
+describe('reloadBusy — второй ярус, «можно ли убить рантайм»', () => {
+  it('свободно — значит, скачанное обновление можно применить', () => {
+    expect(reloadBusy()).toBe(false);
+  });
+
+  it('чужой полноэкранный занимает и его: перезагружаться поверх церемонии нельзя', () => {
+    useItemSent.setState({ card: {} as never });
+    expect(reloadBusy()).toBe(true);
+  });
+
+  it('метка держит перезагрузку, но НЕ занимает полноэкранное место', () => {
+    // Разница принципиальная: недописанное сообщение в чате никакой модалки не занимает, и если
+    // бы оно попадало в `fullScreenBusy`, у людей с непустым полем ввода молча перестали бы
+    // показываться анонс свопа, праймер уведомлений и разовый анонс образа дня.
+    const release = holdReload('chat-draft');
+    expect(reloadBusy()).toBe(true);
+    expect(fullScreenBusy()).toBe(false);
+    release();
+    expect(reloadBusy()).toBe(false);
+  });
+
+  it('одну метку держат двое — снятие первым не освобождает', () => {
+    // Два аплоада, две открытые формы: булев флаг вместо счётчика снял бы занятость на первом же
+    // завершении, пока второй ещё летит.
+    const a = holdReload('item-form');
+    const b = holdReload('item-form');
+    a();
+    expect(reloadBusy()).toBe(true);
+    b();
+    expect(reloadBusy()).toBe(false);
+  });
+
+  it('снятие идемпотентно — двойной вызов не уводит счётчик в минус', () => {
+    // Цена ошибки несимметрична: лишний плюс — пропущенное обновление, лишний минус — «свободно»
+    // навсегда, то есть перезагрузка поверх чужого черновика.
+    const release = holdReload('tryon');
+    release();
+    release();
+    const other = holdReload('tryon');
+    expect(reloadBusy()).toBe(true);
+    other();
+    expect(reloadBusy()).toBe(false);
+  });
+
+  it('оверлей автообновления — шестой полноэкранный, а не просто метка', () => {
+    const release = holdReloadOverlay();
+    expect(fullScreenBusy()).toBe(true);
+    expect(reloadBusy()).toBe(true);
+    release();
+    expect(fullScreenBusy()).toBe(false);
+  });
+});
+
 describe('onFullScreenFree', () => {
   it('место освободилось — зовёт один раз и отписывается', () => {
     useDailyReveal.setState({ checking: true });
@@ -143,6 +196,18 @@ describe('onFullScreenFree', () => {
     useItemSent.setState({ card: {} as never });
     useItemSent.setState({ card: null });
     expect(cb).not.toHaveBeenCalled();
+  });
+
+  it('оверлей автообновления погас — ждущий просыпается', () => {
+    // Отказ `reloadAsync` — единственный случай, когда оверлей уходит, не забрав с собой рантайм.
+    // Без подписки на реестр меток разовый показ соседа висел бы в ожидании до чужого изменения.
+    const release = holdReloadOverlay();
+    const cb = jest.fn();
+    onFullScreenFree(cb);
+    expect(cb).not.toHaveBeenCalled();
+
+    release();
+    expect(cb).toHaveBeenCalledTimes(1);
   });
 
   it('отписка снимает ожидание', () => {

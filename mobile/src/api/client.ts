@@ -7,6 +7,7 @@
 import { accessTokenExpiresAt, TOKEN_EXPIRY_SKEW_MS } from '../lib/jwt';
 import { reportTransport, setConnectivityProbe } from '../store/connectivity';
 import type { ApiError } from '../types/api';
+import { beginUpload } from './inflight';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
 
@@ -311,6 +312,26 @@ export async function apiForm<T>(
   // у которых на экране висит собственный индикатор, обязаны ставить свой — иначе индикатор и
   // запрос расходятся во времени (owner-баг 2026-08-21, автоопределение при загрузке вещи).
   timeoutMs = 120_000,
+): Promise<T> {
+  // Аплоад на середине переживает перезагрузку ровно никак, поэтому пока он летит, автоприменение
+  // OTA не имеет права убивать рантайм (см. `api/inflight.ts` → `store/fullScreen.ts`). Отметка
+  // снимается в `finally`, а не по терминальным веткам xhr: их шесть (успех, две ветки 401,
+  // ошибка, таймаут, рекурсивный ретрай), и забытая ветка означала бы навсегда выключённое
+  // автообновление. Вложенный ретрай считается вторым полётом: он проходит через эту же обёртку,
+  // внешний вызов ждёт его до конца, так что счёт сбалансирован.
+  const doneUploading = beginUpload();
+  try {
+    return await apiFormRequest<T>(path, form, retried, timeoutMs);
+  } finally {
+    doneUploading();
+  }
+}
+
+async function apiFormRequest<T>(
+  path: string,
+  form: FormData,
+  retried: boolean,
+  timeoutMs: number,
 ): Promise<T> {
   // B-79: здесь опережающий рефреш ценнее, чем в `api()` — 401 на аплоаде означает повторную
   // заливку фотографий с мобильного интернета, а не лишний раунд-трип на сотню байт.

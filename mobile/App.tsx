@@ -20,6 +20,7 @@ import { ReferralConfirmHost } from './src/components/referral/ReferralConfirmHo
 import { DailyLookHost } from './src/components/wardrobe/DailyLookHost';
 import { DailyLookPromoHost } from './src/components/wardrobe/DailyLookPromoHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
+import { OtaReloadHost } from './src/components/update/OtaReloadHost';
 import { AnchoredMenu } from './src/components/ui/AnchoredMenu';
 import { AppDialog } from './src/components/ui/AppDialog';
 import { AppToast } from './src/components/ui/AppToast';
@@ -149,6 +150,12 @@ export default function App() {
                   ПОСЛЕ тоста: если диалог спрашивает «удалить?», а сверху прилетает тост, вопрос
                   должен остаться читаемым. */}
               <AppDialog />
+              {/* Автоприменение скачанного OTA. Сосед навигатора по той же причине, что и
+                  церемония: собственная нативная модалка обязана лечь поверх табов и любой
+                  шторки. Ниже всех прочих хостов сознательно — за место он с ними не спорит, а
+                  спрашивает реестр занятости (store/fullScreen.ts) и молчит, пока чужой
+                  полноэкранный на экране. */}
+              <OtaReloadHost />
               {/* Листопад рисуется поверх всего и никогда не ловит касания. */}
               <AutumnLeavesOverlay />
               {/* Меню у кнопки «•••» (D-107). Ниже диалога: из меню выбирают действие, а

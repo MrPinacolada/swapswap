@@ -36,6 +36,7 @@ import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, notifyDialog, showDialog } from '../../store/dialog';
 import { useFeedMode } from '../../store/feedMode';
+import { holdReload } from '../../store/fullScreen';
 import { askPushPrimer } from '../../lib/pushPrimer';
 import { useItemSent } from '../../store/itemSent';
 import { useProfile } from '../../store/profile';
@@ -231,6 +232,32 @@ export function UploadItemScreen() {
     added: photos.length,
   });
   const dirty = editing && baseline != null && snapshot !== baseline;
+  // Пустая форма — тот же снимок, снятый с нулей. Литерал стоит вплотную к `snapshot` НАМЕРЕННО:
+  // сравнение идёт по строке, то есть поле, добавленное в один объект и забытое в другом, тихо
+  // сделало бы форму «всегда непустой». Что оба литерала перечисляют одни и те же ключи, держит
+  // тест (`lib/__tests__/otaReload.test.ts`).
+  const BLANK_SNAPSHOT = JSON.stringify({
+    title: '',
+    catId: null,
+    note: '',
+    size: null,
+    keep: [],
+    added: 0,
+  });
+  /**
+   * Занятость для автоприменения OTA (`lib/otaReload.ts` → `store/fullScreen.ts`): экран открыт и
+   * в форме уже что-то есть. Перезагрузка стирает недозаполненную вещь целиком — вместе с
+   * выбранными кадрами, которые придётся переснимать.
+   *
+   * Считаем по ТОМУ ЖЕ снимку, которым живёт гард несохранённого, а не разбираем поля по одному:
+   * список из восьми `useState` разъехался бы на первой же правке формы. `condition` и `pin`
+   * добавлены отдельно ровно потому, что снимок их не покрывает сознательно (в режиме правки
+   * первое менять нельзя, у второго своя ручка).
+   */
+  const formHasInput = editing
+    ? dirty
+    : snapshot !== BLANK_SNAPSHOT || condition != null || pin != null;
+  useEffect(() => (formHasInput ? holdReload('item-form') : undefined), [formHasInput]);
   // Правку можно сохранить не всегда: можно убрать все кадры и не добавить ни одного, или
   // стереть название. Тогда на выходе предлагать «Сохранить» нечестно — кнопка была бы мёртвой.
   const savable = photos.length + kept.length > 0 && title.trim().length > 0 && catId != null;
