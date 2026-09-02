@@ -30,6 +30,10 @@ class PointsTransaction(Base, IdCreatedMixin):
     # related_interest_id retires with Interest (D-18); related_deal_id is its successor.
     related_interest_id: Mapped[int | None] = mapped_column(BigInteger)
     related_deal_id: Mapped[int | None] = mapped_column(BigInteger)
+    # D-132: строка REFERRAL_REWARD ссылается на исход приглашения. Plain BigInteger без FK —
+    # тот же паттерн, что у related_deal_id: журнал append-only и переживает любую чистку связанных
+    # сущностей, а FK заставил бы либо каскадно резать баланс, либо учить ретеншн про журнал.
+    related_referral_id: Mapped[int | None] = mapped_column(BigInteger)
     # Retry-safety: a stable key per logical mutation (e.g. "signup:42", "hold:deal:99").
     idempotency_key: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
 

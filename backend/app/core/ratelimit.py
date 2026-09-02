@@ -8,15 +8,21 @@ rejected request consumes no budget. The two phases aren't a single atomic unit,
 burst of simultaneous requests may over-admit by a few; that tolerance is fine for an
 antibot guard and keeps us off Lua.
 
+Исключение одно — реферальная квота «разных номеров на токен» (D-132) внизу файла: там
+допуск лишнего номера означает лишний хэш чужого телефона в Valkey, а не лишний запрос,
+поэтому проверка и запись делаются одним Lua-шагом.
+
 Limits live in Settings (tunable without a migration, D-04).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import cast
 
 from redis.asyncio import Redis
 from starlette.requests import Request
@@ -52,6 +58,25 @@ def client_ip(request: Request, settings: Settings) -> str:
             if last:
                 return last
     return request.client.host if request.client else "unknown"
+
+
+def ip_bucket(ip: str) -> str:
+    """Адрес → подсеть-владелец: /24 для IPv4, /64 для IPv6.
+
+    Нужен там, где ключевать по ОДНОМУ адресу бессмысленно в обе стороны сразу. Отдельный адрес
+    и слишком узок (за мобильным CGNAT на одном выходе сидит пол-оператора), и слишком широк по
+    бюджету (арендованная /24 даёт злоумышленнику 256 отдельных квот по цене одной машины, а в
+    IPv6 провайдер выдаёт /64 целиком — там «отдельный адрес» вообще не единица измерения).
+
+    Неразобранное значение (`unknown`, мусор из заголовка) возвращается как есть: ключ всё равно
+    получится, а притворяться, что мы знаем подсеть, нельзя.
+    """
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    prefix = 24 if addr.version == 4 else 64
+    return str(ipaddress.ip_network(f"{ip}/{prefix}", strict=False).network_address)
 
 
 class RateLimited(AppError):
@@ -491,6 +516,195 @@ async def enforce_daily_look_render_quota(
         settings.daily_look_renders_max_per_day,
         DailyLookRenderQuotaExceeded,
     )
+
+
+# --- Реферальная форма «оставь номер» (D-132) ------------------------------------------------
+# ВТОРОЙ публичный неаутентифицированный POST в проекте. Стек слоёв — тот же, что у пикапа
+# (honeypot → IP-бурст → IP-сутки → капча), но бюджеты СВОИ и по ключам, и по числам: пикаповская
+# 1 заявка / 5 минут отбила бы живых людей за общим мобильным NAT, а общие ключи означали бы, что
+# одна форма молча съедает квоту другой.
+#
+# Сверх пикапа здесь есть третье измерение — ТОКЕН. Окна по IP ловят перебор с одного адреса, но
+# не ловят ровно тот сценарий, ради которого форму и стали бы абьюзить: владелец ссылки набивает
+# себе связи, подставляя чужие номера с разных адресов. Ключ там один и тот же — его токен.
+#
+# Ревью 2026-09-02 переразложило слои по адресу (оба гейта, независимо):
+#   - суточное окно по ОДНОМУ адресу осталось (и подросло), но рядом встало окно по /24-подсети:
+#     арендованная /24 давала 256 отдельных суточных квот по цене одной машины;
+#   - появился ГЛОБАЛЬНЫЙ суточный потолок — тот же «потолок ущерба при ботнете с ротацией IP»,
+#     что у пикапа. Подсетевое окно нужно именно рядом с ним: без него один /24 выедал бы весь
+#     глобальный бюджет и форма умирала бы для всех остальных.
+
+
+def _referral_claim_windows(settings: Settings, ip: str) -> list[Window]:
+    return [
+        Window(
+            f"rl:referral:ip:{ip}",
+            settings.referral_ip_burst_per_window,
+            settings.referral_ip_burst_window_sec,
+        ),
+        Window(f"rl:referral:ip:day:{ip}", settings.referral_ip_per_day, 86_400),
+        Window(
+            f"rl:referral:net:day:{ip_bucket(ip)}",
+            settings.referral_subnet_per_day,
+            86_400,
+        ),
+    ]
+
+
+def _referral_global_key() -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"rl:referral:global:{day}"
+
+
+async def enforce_referral_claim_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
+    """Check-and-count заявки: глобальный потолок + окна по адресу и по подсети.
+
+    Порядок — как в `enforce_pickup_quota`: глобальный cap проверяется ПЕРВЫМ и списывается
+    ПОСЛЕДНИМ, чтобы отбитый по IP запрос не съедал общий бюджет, а упёршийся в общий cap не
+    тратил личное окно посетителя. Отклонённая попытка бюджета не тратит (контракт `enforce`).
+    """
+    key = _referral_global_key()
+    raw = await redis.get(key)
+    if (int(raw) if raw is not None else 0) >= settings.referral_global_per_day:
+        raise RateLimited(_seconds_to_utc_midnight())
+    await enforce(redis, _referral_claim_windows(settings, ip))
+    pipe = redis.pipeline(transaction=False)
+    pipe.incr(key)
+    pipe.expire(key, 2 * 86_400)
+    await pipe.execute()
+
+
+async def enforce_referral_resolve_quota(redis: Redis, settings: Settings, *, ip: str) -> None:
+    """Бюджет публичного `GET /referrals/resolve/{token}` (ревью 2026-09-02).
+
+    Ручка неаутентифицированная и на каждый вызов делает SELECT в Postgres. Перебор токенов тут
+    не проблема (64 бита), проблема — стоимость: без единого потолка страницу приглашения можно
+    было держать в качестве бесплатного генератора запросов к базе.
+
+    Окно НАМЕРЕННО шире, чем у claim-формы: resolve вызывается на каждом открытии страницы, ещё
+    до всякого ввода, и по одному адресу за мобильным NAT их прилетает пачками. Ключ — точный
+    адрес, а не подсеть: тут мы ограничиваем стоимость, а не считаем «разных людей».
+    """
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:referral:resolve:{ip}",
+                settings.referral_resolve_ip_per_window,
+                settings.referral_resolve_ip_window_sec,
+            )
+        ],
+    )
+
+
+def _referral_token_phones_key(token: str, day: int | None = None) -> str:
+    # UTC day index — тот же приём, что у дневных капов выше.
+    return f"rl:referral:token:{token}:{int(time.time() // 86_400) if day is None else day}"
+
+
+def _referral_token_ip_key(token: str, ip: str) -> str:
+    day = int(time.time() // 86_400)
+    return f"rl:referral:token:{token}:net:{ip_bucket(ip)}:{day}"
+
+
+# Три обращения к Valkey (`SISMEMBER` → `SCARD`/`GET` → `SADD`) атомарности не давали: параллельные
+# запросы читали одно и то же «ещё не выбрано» и переступали лимит. Скрипт делает то же самое
+# одним неделимым шагом.
+#
+# KEYS[1] — СЧЁТЧИК пары (токен, подсеть); KEYS[2] — МНОЖЕСТВО hmac'ов токена.
+# ARGV: [1] hmac, [2] лимит пары, [3] потолок токена, [4] TTL.
+# Возврат: 0 — пропустить, 1 — упёрлись в пару (429), 2 — выбран потолок токена (тихий «ок»).
+#
+# Почему у пары счётчик, а у токена множество: hmac обязан лежать ровно в одном месте, из
+# которого его можно вычеркнуть по «Это не я» — а ключ пары строится из адреса, которого при
+# отказе уже нет. Заодно в счётчике нет ПД вовсе. Повтор ТОГО ЖЕ номера ловится по множеству
+# токена (первая строка) и бесплатен в обоих слоях.
+_PHONES_QUOTA_LUA = """
+local member = ARGV[1]
+if redis.call('SISMEMBER', KEYS[2], member) == 1 then
+  return 0
+end
+if redis.call('SCARD', KEYS[2]) >= tonumber(ARGV[3]) then
+  return 2
+end
+local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+if used >= tonumber(ARGV[2]) then
+  return 1
+end
+redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+redis.call('SADD', KEYS[2], member)
+redis.call('EXPIRE', KEYS[2], tonumber(ARGV[4]))
+return 0
+"""
+
+
+async def enforce_referral_token_phones_quota(
+    redis: Redis, settings: Settings, *, token: str, phone_hmac: str, ip: str
+) -> bool:
+    """Сколько РАЗНЫХ номеров заявлено с одного токена за сутки (§3 спеки D-132).
+
+    Возвращает True («пиши заявку») или False («ответь как обычно и НЕ пиши»); на исчерпании
+    узкого слоя поднимает `RateLimited`.
+
+    Два слоя вместо одного (ревью 2026-09-02, нашли оба гейта независимо). Раньше ключ был
+    голым токеном, лимит — 10 номеров, а на исчерпании наружу уходил 429. Токен публичный, так
+    что десять фиктивных номеров гасили ЧУЖУЮ ссылку до полуночи UTC, а сам 429 работал
+    индикатором «по этой ссылке сегодня уже было десять номеров». Этим же лимитом упиралась и
+    честная виральность: ссылку кидают в чат на тридцать человек.
+
+      1. `(токен, /24-подсеть)` — узкий рабочий лимит и единственный, кто отвечает 429. Погасить
+         им можно только собственную подсеть: у чужой ссылки на других адресах бюджет свой.
+      2. Сам токен — потолок ущерба, заметно выше, и ТИХИЙ. Ответ формы обязан быть одинаковым на
+         всех исходах (§3), поэтому исчерпание отдаётся обычным «ок»: наружу это неотличимо от
+         сохранённой заявки, и оракула не остаётся.
+
+    У слоя токена множество, а не счётчик, — потому что повторная отправка ТОГО ЖЕ номера
+    (ретрай, второй тап, обновление страницы) обязана быть бесплатной: иначе человек, у которого
+    ответ потерялся в сети, упрётся в лимит на собственном номере. Повтор гасится по этому
+    множеству первым же шагом скрипта, поэтому у слоя пары хватает обычного счётчика — и в нём
+    не лежит ничего, что относилось бы к человеку.
+
+    В Valkey ложится псевдоним (hmac), а не номер, и живёт двое суток — тот же класс данных, что и
+    в колонке `phone_hmac`, с тем же ключом. Сырого номера здесь нет и быть не может.
+    """
+    verdict = int(
+        await cast(
+            "Awaitable[int]",
+            redis.eval(
+                _PHONES_QUOTA_LUA,
+                2,
+                _referral_token_ip_key(token, ip),
+                _referral_token_phones_key(token),
+                phone_hmac,
+                str(settings.referral_token_phones_per_day),
+                str(settings.referral_token_phones_global_per_day),
+                str(2 * 86_400),
+            ),
+        )
+    )
+    if verdict == 1:
+        raise RateLimited(_seconds_to_utc_midnight())
+    return verdict == 0
+
+
+async def forget_referral_token_phone(redis: Redis, *, token: str, phone_hmac: str) -> None:
+    """Вычеркнуть hmac из множества квоты («Это не я», ревью 2026-09-02).
+
+    Инвариант 1 из §1 спеки заявлен абсолютно: отказ УДАЛЯЕТ след, а не помечает его. Строку в
+    БД `decline` сносит физически, но тот же hmac оставался лежать в Valkey и ещё двое суток
+    позволял восстановить связь «номер ↔ ссылка» — то есть ровно то, против чего человек и
+    возразил. Уборка чинит не поведение, а обещание.
+
+    Ключей два — сегодняшний и вчерашний: TTL множества двое суток, поэтому за пределами этой
+    пары члена не существует, а заявка могла быть оставлена вчера.
+    """
+    day = int(time.time() // 86_400)
+    pipe = redis.pipeline(transaction=False)
+    pipe.srem(_referral_token_phones_key(token, day), phone_hmac)
+    pipe.srem(_referral_token_phones_key(token, day - 1), phone_hmac)
+    await pipe.execute()
 
 
 async def enforce_pickup_repeat_quota(redis: Redis, settings: Settings, *, ip: str) -> None:

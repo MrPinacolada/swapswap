@@ -17,7 +17,9 @@ import { AvatarCropper } from '../../components/profile/AvatarCropper';
 import { AvatarPickerSheet } from '../../components/profile/AvatarPickerSheet';
 import { EditFieldSheet } from '../../components/profile/EditFieldSheet';
 import type { EditFieldHandle } from '../../components/profile/EditFieldSheet';
+import { ReferralCard } from '../../components/profile/ReferralCard';
 import { TgConnectSheet } from '../../components/telegram/TgConnectSheet';
+import { countProfileVisitAndDecide, resetProfileVisits } from '../../lib/tgNudge';
 import { Button } from '../../components/ui/Button';
 import { ConfirmSheet } from '../../components/ui/ConfirmSheet';
 import { ItemsIcon } from '../../components/ui/icons';
@@ -184,10 +186,23 @@ export function ProfileScreen() {
   const tgSheetRef = useRef<BottomSheetModal>(null);
   useFocusEffect(
     useCallback(() => {
-      void refreshTg().then(() => {
-        if (useTelegram.getState().linked === false) tgSheetRef.current?.present();
+      let alive = true;
+      void refreshTg().then(async () => {
+        if (!alive) return;
+        // Не при каждом заходе, а на 1, 11, 21-м — профиль открывают по несколько раз за сессию,
+        // и шторка поверх нужного экрана перестаёт читаться как предложение (owner 2026-09-02).
+        // Подключённому не показываем вовсе и счётчик обнуляем: отвяжет бота — отсчёт с начала.
+        if (useTelegram.getState().linked !== false) {
+          void resetProfileVisits();
+          return;
+        }
+        const show = await countProfileVisitAndDecide();
+        if (alive && show) tgSheetRef.current?.present();
       });
-      return () => tgSheetRef.current?.dismiss();
+      return () => {
+        alive = false;
+        tgSheetRef.current?.dismiss();
+      };
     }, [refreshTg]),
   );
   const onTgSheetConnect = useCallback(() => {
@@ -766,6 +781,11 @@ export function ProfileScreen() {
             body="Рейтинг надёжности растёт, и тебя выбирают чаще."
           />
         </View>
+
+        {/* D-132: единственная точка входа в приглашения. Стоит после правил и перед выходом —
+            внизу экрана, где человек уже понял, как работает продукт, и ниже всего, что он сюда
+            пришёл сделать. */}
+        <ReferralCard />
 
         {/* S-02 (QA-отчёт 2026-08-20): выход был в один тап, без вопроса. Цена промаха здесь выше
             обычной — обратно пускает ТОЛЬКО код по SMS, а это платный звонок с капом 3 в сутки на

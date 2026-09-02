@@ -122,6 +122,7 @@ async def apply_ledger_entry(
     related_item_id: int | None = None,
     related_interest_id: int | None = None,
     related_deal_id: int | None = None,
+    related_referral_id: int | None = None,
 ) -> LedgerResult:
     """Append one signed ledger entry atomically. Must be called inside `atomic()`."""
     # 1. serialize same-user mutations for the rest of this transaction
@@ -150,6 +151,7 @@ async def apply_ledger_entry(
             related_item_id=related_item_id,
             related_interest_id=related_interest_id,
             related_deal_id=related_deal_id,
+            related_referral_id=related_referral_id,
         )
         .on_conflict_do_nothing(index_elements=["idempotency_key"])
         .returning(PT.id)

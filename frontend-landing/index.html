@@ -128,9 +128,38 @@
         w.setTimeout(boot, 3500)
       })(window, document)
     </script>
+    <!-- ═══ Адрес страницы для счётчиков ═══════════════════════════════════════════════════
+         Реферальное приземление /i/<токен> уходить в Метрику и VK целиком НЕ ДОЛЖНО.
+         Токен — стабильный псевдоним пригласившей, ClientID счётчика — псевдоним посетителя;
+         из пары на стороне третьего лица собирается граф «кто кого позвал». Такой цели
+         обработки нет ни в политике ПД (backend/app/legal/pd-consent.md), ни в спеке
+         реферальной программы (docs/architecture/referral-spec.md) — значит, её и не должно
+         быть в данных счётчика. Вебвизор тут не при чём: он выключен, и номер телефона не
+         утекает; утекает именно СВЯЗЬ пригласившей и приглашённого.
+         Отозвать нельзя: попав в Метрику один раз, токен остаётся там навсегда — поэтому
+         подмена стоит до первого хита, а не «когда дойдут руки».
+         Все остальные страницы шлют полный адрес как раньше (UTM, разделы, /zaberem).
+         Зеркало этой функции для SPA-переходов — analyticsUrl() в src/lib/analytics.ts;
+         разделить их нельзя: этот код работает до бандла. Правим обе стороны вместе. -->
+    <script type="text/javascript">
+      window.__swapAnalyticsUrl = function () {
+        var l = window.location
+        // Регистр не важен: /I/<токен> тоже доедет до документа (SPA-фолбэк отдаёт index.html
+        // на любой путь), и подставлять там полный адрес было бы дырой в обход проверки.
+        return /^\/i\//i.test(l.pathname) ? l.origin + '/i/' : l.href
+      }
+    </script>
     <script type="text/javascript">
       var _tmr = window._tmr || (window._tmr = [])
-      _tmr.push({ id: '3784172', type: 'pageView', start: new Date().getTime() })
+      // `url` задан явно: без него code.js подставляет location.href сам — то есть вместе с
+      // реферальным токеном. На обычных страницах значение совпадает с тем, что счётчик
+      // вычислил бы сам, статистика не меняется.
+      _tmr.push({
+        id: '3784172',
+        type: 'pageView',
+        start: new Date().getTime(),
+        url: window.__swapAnalyticsUrl(),
+      })
       window.__swapDeferScript('https://top-fwz1.mail.ru/js/code.js', 'tmr-code')
     </script>
     <!-- Яндекс.Метрика (111239095). В head — чтобы hit ушёл до первой отрисовки.
@@ -157,7 +186,10 @@
         clickmap: true,
         ecommerce: 'dataLayer',
         referrer: document.referrer,
-        url: location.href,
+        // НЕ location.href: на /i/<токен> сюда уходит обезличенный /i/ (см. __swapAnalyticsUrl
+        // выше). `referrer` не трогаем — это адрес, ОТКУДА пришли (мессенджер), нашего токена
+        // в нём нет.
+        url: window.__swapAnalyticsUrl(),
         accurateTrackBounce: true,
         trackLinks: true,
       })
@@ -211,10 +243,21 @@
     </style>
   </head>
   <body>
+    <!-- Пиксели для посетителей с выключенным JS. Адрес страницы счётчик берёт ЗДЕСЬ не из
+         параметра, а из заголовка Referer запроса за картинкой — то есть подмена url в
+         сниппетах выше сюда не достаёт, и на /i/<токен> утёк бы полный адрес. `referrerpolicy`
+         — атрибут разметки, он работает и без JavaScript: за пределы сайта уходит только
+         `https://swapswap.ru/`, без пути и токена.
+         Обычные страницы это не ломает: браузеры с 2020-го по умолчанию режут реферер до
+         origin на кросс-доменных запросах, так что в отчётах эти хиты и сейчас лежат под
+         адресом главной — атрибут лишь делает поведение одинаковым во всех браузерах.
+         Второй слой (для браузеров, которые атрибут игнорируют) — заголовок Referrer-Policy в
+         nginx.conf / vercel.json. -->
     <noscript
       ><div>
         <img
           src="https://mc.yandex.ru/watch/111239095"
+          referrerpolicy="origin"
           style="position: absolute; left: -9999px"
           alt=""
       /></div
@@ -223,6 +266,7 @@
       ><div>
         <img
           src="https://top-fwz1.mail.ru/counter?id=3784172;js=na"
+          referrerpolicy="origin"
           style="position: absolute; left: -9999px"
           alt="Top.Mail.Ru"
       /></div

@@ -96,3 +96,68 @@ export async function submitPickupRequest(
   const data = (await res.json()) as { ticket?: string }
   return { ticket: data.ticket ?? '' }
 }
+
+// ── Реферальная ссылка (D-132, docs/architecture/referral-spec.md) ────────────────────────────
+
+/**
+ * GET {API_BASE}/referrals/resolve/{token} — жива ли ссылка.
+ *
+ * Ответ намеренно бедный: `{ valid }` и всё. Имени пригласившей бэк НЕ отдаёт (§3 спеки) —
+ * страница публичная, ссылку пересылают и скриншотят, и имя стало бы утечкой третьему лицу.
+ * На несуществующий токен бэк тоже отвечает 200 `{ valid: false }`, а не 404.
+ */
+export async function resolveReferral(
+  token: string,
+  signal?: AbortSignal,
+): Promise<{ valid: boolean }> {
+  const res = await fetch(`${API_BASE}/referrals/resolve/${encodeURIComponent(token)}`, {
+    headers: { Accept: 'application/json' },
+    signal,
+  })
+  if (!res.ok) throw new ApiError('resolve_failed', 'Не удалось проверить ссылку', res.status)
+  const data = (await res.json()) as { valid?: unknown }
+  return { valid: data.valid === true }
+}
+
+/** POST-тело `/referrals/claim-phone`. Поля — дословно §3 спеки, ни больше ни меньше:
+ *  контракт пишется параллельно на бэке, и лишнее поле здесь — это 422 у всех сразу. */
+export interface ReferralClaimIn {
+  token: string
+  phone: string
+  /** Honeypot: поле скрыто, человек его не видит и не заполняет. */
+  hp: string
+  /** Токен SmartCaptcha; пусто/undefined, если виджет не смонтировался. */
+  captcha_token?: string
+}
+
+/**
+ * POST {API_BASE}/referrals/claim-phone — «запомни этот номер за этой ссылкой».
+ *
+ * Сырой номер на бэке не сохраняется: он превращается в HMAC и живёт 30 дней (§2 спеки).
+ * Ответ ОДИНАКОВЫЙ независимо от исхода (номер уже зарегистрирован / самоприглашение / всё ок) —
+ * иначе форма превращается в оракул «этот номер есть в SWAP». Поэтому здесь не на что смотреть,
+ * кроме HTTP-статуса: успех — значит дальше в магазин.
+ */
+export async function claimReferralPhone(
+  body: ReferralClaimIn,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/referrals/claim-phone`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    let code = 'request_failed'
+    let message = 'Не получилось отправить номер.'
+    try {
+      const data = (await res.json()) as { error?: string; message?: string }
+      if (data.error) code = data.error
+      if (data.message) message = data.message
+    } catch {
+      /* тело не JSON (502 от прокси, обрыв) — оставляем дефолтную копию */
+    }
+    throw new ApiError(code, message, res.status)
+  }
+}

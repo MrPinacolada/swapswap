@@ -13,6 +13,8 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
   soft-delete не даёт сработать CASCADE, подобрать их больше некому.
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
+- purge_referral_claims: D-132 — заявки приглашений, у которых вышло 30-дневное окно на
+  установку: не дожили до входа приглашённого → хэш чужого номера без цели.
 - cleanup_swipe_lefts: physical cleanup of left-swipes older than the recovery window; число
   «мимо» при этом сворачивается в неперсональный `Item.left_count_archived`, иначе штраф за
   отказы таял каждые семь суток при вечно растущих `impressions` (аудит прод-логов 2026-09-01).
@@ -49,7 +51,7 @@ from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_report import UserReport
 from app.models.wardrobe_item import WardrobeItem
-from app.services import acquisition_service
+from app.services import acquisition_service, referral_service
 from app.services.storage import StorageProvider, make_storage
 
 _log = logging.getLogger("swap.retention")
@@ -744,6 +746,25 @@ async def purge_pickup_requests(
         return cast("CursorResult[Any]", result).rowcount or 0
 
 
+async def purge_referral_claims(sm: async_sessionmaker[AsyncSession]) -> int:
+    """D-132: физически снести заявки приглашений с вышедшим окном (`referral_claim_ttl_days`).
+
+    Заявка существует ровно затем, чтобы дожить до первого входа приглашённого. Не дожила —
+    это хэш чужого номера без цели, и держать его нечем оправдать (ст. 5 ч. 5, 152-ФЗ). Окно
+    считает не воркер: `expires_at` проставлен при создании, поэтому смена настройки не двигает
+    задним числом уже выданные обещания.
+
+    ⚠️ Физическое удаление, а не статус EXPIRED — та же логика, что у отказа «Это не я»
+    (инвариант 1 спеки): мягкий флаг при проверке читается как фиктивная чистка. Исход в
+    `referrals` это переживает: FK `claim_id` стоит на SET NULL.
+
+    Батчинг не нужен — объём заявок на порядки меньше свайпов, а строка узкая. Само окно
+    удаления при этом НИКОГДА не конвертирует молчание в начисление (инвариант 2): воркер только
+    удаляет и не создаёт ни одной строки `Referral`.
+    """
+    return await referral_service.purge_expired_claims(sm)
+
+
 _FAILED = -1  # sentinel in `result`: this pass raised and was skipped, NOT "0 rows matched"
 
 
@@ -855,6 +876,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
             max_age_days=settings.pickup_request_max_age_days,
         ),
     )
+    referral_claims = await _pass("referral_claims", purge_referral_claims(SessionFactory))
     # Сырьё/агрегат вкуса и закладки ушедших. Grace — тот же, что у гардероба и телефона: пока
     # `/auth/reactivate` может вернуть аккаунт, его ленту трогать нельзя.
     #
@@ -909,6 +931,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "tryon_composite_orphans": tryon_composites,
         "feedback": feedback_rows,
         "pickup_requests": pickup_rows,
+        "referral_claims": referral_claims,
         "wardrobes": wardrobes,
         "deleted_user_signals": signal_rows,
         "admin_audit": audit_rows,

@@ -96,6 +96,18 @@ const router = createRouter({
       component: () => import('./pages/PickupLandingPage.vue'),
       meta: { title: 'Заберём вещи' satisfies MetaTitle },
     },
+    // Приземление реферальной ссылки (D-132). ⚠️ ОБЯЗАТЕЛЬНО ВЫШЕ catch-all: он редиректит всё
+    // неизвестное на главную, и без этого маршрута ссылка из мессенджера молча роняла бы
+    // человека на лендинг — без токена, то есть без приглашения.
+    // `robots: noindex` — страница персональная по смыслу: у каждой свой токен, в поиске ей
+    // делать нечего. В robots.txt при этом НЕ запрещаем: запрет на обход мешает роботу
+    // прочитать сам noindex, и URL всё равно может попасть в выдачу голой строкой.
+    {
+      path: '/i/:token',
+      component: () => import('./pages/ReferralInvitePage.vue'),
+      props: true,
+      meta: { title: 'Приглашение' satisfies MetaTitle, robots: 'noindex, nofollow' },
+    },
     { path: '/oferta', redirect: '/legal/oferta' },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
@@ -116,9 +128,24 @@ router.afterEach((to, from) => {
   const title = typeof raw === 'function' ? raw(to) : raw
   document.title = title ? `${title} — SWAPSWAP` : DEFAULT_TITLE
 
+  // Персональные страницы (реферальная ссылка) закрываются от индексации на лету: тега в
+  // index.html нет, иначе он закрыл бы весь сайт. Ставим и СНИМАЕМ — SPA живёт одним
+  // документом, и оставленный noindex уехал бы на следующий маршрут вместе с человеком.
+  const robots = to.meta.robots as string | undefined
+  const robotsTag = document.querySelector<HTMLMetaElement>('meta[name="robots"]')
+  if (robots) {
+    const tag = robotsTag ?? document.createElement('meta')
+    tag.name = 'robots'
+    tag.content = robots
+    if (!robotsTag) document.head.appendChild(tag)
+  } else robotsTag?.remove()
+
   // Canonical всегда указывает на текущий маршрут нашего домена (SEO-гейт: был чужой swap.app).
+  // Для noindex-страниц canonical ведёт на главную: свой адрес у каждого приглашения свой, и
+  // канонизировать его на самого себя — значит предлагать поисковику отдельную страницу.
+  const publicPath = robots || to.path === '/' ? '/' : to.path
   const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')
-  if (canonical) canonical.href = `${ORIGIN}${to.path === '/' ? '/' : to.path}`
+  if (canonical) canonical.href = `${ORIGIN}${publicPath}`
   const description = document.querySelector<HTMLMetaElement>('meta[name="description"]')
   if (description) description.content = routeDescription(to)
   const ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]')

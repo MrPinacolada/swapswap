@@ -1,5 +1,5 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
-import type { StyleProp, ViewStyle } from 'react-native';
+import type { AccessibilityRole, StyleProp, ViewStyle } from 'react-native';
 
 import { color, font, radius } from '../../theme';
 
@@ -12,15 +12,33 @@ interface Props {
   disabled?: boolean;
   loading?: boolean;
   style?: StyleProp<ViewStyle>;
+  /**
+   * A11y-проброс. Примитив НЕ проставляет роль сам: `Pressable` её не ставит, и включить её
+   * разом для всех кнопок приложения — отдельный проход по всем экранам, а не побочный эффект
+   * чужой правки. Ставим точечно там, где скринридеру мало одного лейбла кнопки (D-132).
+   */
+  accessibilityRole?: AccessibilityRole;
+  accessibilityLabel?: string;
 }
 
-export function Button({ label, onPress, variant = 'primary', disabled, loading, style }: Props) {
+export function Button({
+  label,
+  onPress,
+  variant = 'primary',
+  disabled,
+  loading,
+  style,
+  accessibilityRole,
+  accessibilityLabel,
+}: Props) {
   const filled = variant !== 'ghost'; // primary + give both carry a white label
   const fill = variant === 'give' ? styles.give : variant === 'primary' ? styles.primary : styles.ghost;
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled || loading}
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
       style={({ pressed }) => [
         styles.base,
         fill,

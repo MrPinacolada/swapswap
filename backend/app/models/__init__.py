@@ -27,6 +27,8 @@ from app.models.enums import (
     PickupItemsEstimate,
     PickupRequestStatus,
     PointsTxType,
+    ReferralClaimStatus,
+    ReferralStatus,
     TasteSeason,
     TelegramLinkState,
     TryonCreditType,
@@ -47,6 +49,7 @@ from app.models.ops_notify_target import OpsNotifyTarget
 from app.models.payment import Payment
 from app.models.pickup_request import PickupRequest
 from app.models.points_transaction import PointsTransaction
+from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
@@ -99,6 +102,11 @@ __all__ = [
     "PickupRequestStatus",
     "PointsTransaction",
     "PointsTxType",
+    "Referral",
+    "ReferralClaimStatus",
+    "ReferralLink",
+    "ReferralPhoneClaim",
+    "ReferralStatus",
     "SwipeLeft",
     "TasteSeason",
     "TelegramLink",

@@ -16,6 +16,7 @@ import { TransBorderConsentHost } from './src/components/consent/TransBorderCons
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { ItemSentHost } from './src/components/moment/ItemSentHost';
 import { PushPrimerHost } from './src/components/push/PushPrimerHost';
+import { ReferralConfirmHost } from './src/components/referral/ReferralConfirmHost';
 import { DailyLookHost } from './src/components/wardrobe/DailyLookHost';
 import { DailyLookPromoHost } from './src/components/wardrobe/DailyLookPromoHost';
 import { SignatureMomentHost } from './src/components/moment/SignatureMomentHost';
@@ -133,6 +134,10 @@ export default function App() {
                   разных экранах: публикация первой вещи уводит в «Мои вещи», первая заявка живёт в
                   «Избранном». Внутри экрана его было не достать из чужого флоу. */}
               <PushPrimerHost />
+              {/* D-132: «Тебя пригласила N» при первом запуске после верификации. Сосед
+                  навигатора по той же причине, что и праймер: вопрос догоняет человека там, где
+                  он оказался после входа. Молчание ответом не считается — см. сам хост. */}
+              <ReferralConfirmHost />
               {/* Toast-хост — сосед НАВИГАТОРА, не табов: тосты с рут-стековых экранов
                   (PublicProfile «Жалоба отправлена», DealChat…) раньше рисовались ПОД ними. */}
               <AppToast />

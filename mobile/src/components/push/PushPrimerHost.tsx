@@ -99,7 +99,6 @@ export function PushPrimerHost() {
   return (
     <PushPrePrompt
       ref={sheetRef}
-      role={shown?.role ?? 'taker'}
       onAllow={onAllow}
       onNotNow={onNotNow}
       onDismiss={onDismiss}

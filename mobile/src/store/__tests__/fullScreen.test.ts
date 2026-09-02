@@ -29,6 +29,7 @@ import { useDailyReveal } from '../dailyReveal';
 import { useEvents } from '../events';
 import { fullScreenBusy, onFullScreenFree } from '../fullScreen';
 import { useItemSent } from '../itemSent';
+import { useReferralPrompt } from '../referralPrompt';
 import { useSignatureMoment } from '../signatureMoment';
 
 beforeEach(() => {
@@ -37,6 +38,7 @@ beforeEach(() => {
   useDailyReveal.setState({ card: null, checking: false });
   useSignatureMoment.setState({ current: null, queue: [] });
   useItemSent.setState({ card: null });
+  useReferralPrompt.setState({ invite: null });
 });
 
 describe('fullScreenBusy', () => {
@@ -52,6 +54,15 @@ describe('fullScreenBusy', () => {
   it('благодарность за отданную вещь — занято', () => {
     useItemSent.setState({ card: {} as never });
     expect(fullScreenBusy()).toBe(true);
+  });
+
+  it('шторка приглашения на экране — занято (D-132)', () => {
+    // Её видимость специально вынесена в стор: локальный `useState` компонента реестр прочитать
+    // не может, и ровно поэтому согласие на трансграничную передачу до сих пор невидимо соседям.
+    useReferralPrompt.getState().show('Аня');
+    expect(fullScreenBusy()).toBe(true);
+    useReferralPrompt.getState().hide();
+    expect(fullScreenBusy()).toBe(false);
   });
 
   it('образ дня ещё только запрашивается — уже занято', () => {
@@ -113,6 +124,16 @@ describe('onFullScreenFree', () => {
     expect(cb).not.toHaveBeenCalled(); // образ дня всё ещё запрашивается
 
     useDailyReveal.setState({ checking: false });
+    expect(cb).toHaveBeenCalledTimes(1);
+  });
+
+  it('закрылась шторка приглашения — место освободилось, ждущий просыпается', () => {
+    useReferralPrompt.getState().show('Аня');
+    const cb = jest.fn();
+    onFullScreenFree(cb);
+    expect(cb).not.toHaveBeenCalled();
+
+    useReferralPrompt.getState().hide();
     expect(cb).toHaveBeenCalledTimes(1);
   });
 

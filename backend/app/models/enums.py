@@ -18,6 +18,12 @@ class PointsTxType(enum.StrEnum):
     RELEASE = "RELEASE"
     CREDIT = "CREDIT"
     DEBIT = "DEBIT"
+    # D-132: награда пригласившей за подтверждённого друга (> 0). Пишется ровно один раз на
+    # `Referral`, ключ идемпотентности `referral:{id}`.
+    REFERRAL_REWARD = "REFERRAL_REWARD"
+    # D-132: разворот подтверждённого фрода админом (< 0). ЗАРЕЗЕРВИРОВАН и НЕ в success-path —
+    # зеркало того, как зарезервирован DEBIT (D-07). Success-path его не пишет никогда.
+    REFERRAL_CLAWBACK = "REFERRAL_CLAWBACK"
 
 
 class TryonCreditType(enum.StrEnum):
@@ -587,3 +593,44 @@ class TasteSeason(enum.StrEnum):
     SPRING = "SPRING"
     SUMMER = "SUMMER"
     AUTUMN = "AUTUMN"
+
+
+class ReferralClaimStatus(enum.StrEnum):
+    """D-132: жизнь заявки, оставленной на лендинге ДО регистрации. PENDING → CONSUMED | EXPIRED
+    | VOID, обратных переходов нет.
+
+    ⚠️ EXPIRED и VOID зарезервированы, но success-path их НЕ ставит, и это не недоделка.
+    Истёкшую заявку воркер ретеншна сносит ФИЗИЧЕСКИ (её единственная цель — дожить до входа
+    приглашённого, дальше это хэш чужого номера без цели), а «Это не я» удаляет строку тем же
+    способом — инвариант 1 спеки прямо запрещает мягкий флаг: он читается при проверке как
+    фиктивная реализация права субъекта. Значения оставлены в типе, потому что схема — контракт,
+    и админский путь аннулирования однажды может ими воспользоваться.
+    """
+
+    PENDING = "PENDING"
+    CONSUMED = "CONSUMED"
+    EXPIRED = "EXPIRED"
+    VOID = "VOID"
+
+
+class ReferralStatus(enum.StrEnum):
+    """D-132: исход приглашения, ровно один на приглашённого. Запись создаётся СРАЗУ терминальной
+    и только ПОСЛЕ того, как человек сам ответил на шторку, — промежуточных состояний нет.
+
+    CREDITED — связь подтверждена (награда пишется, если `referral_reward_points` > 0).
+    VOID_SELF — владелец ссылки и приглашённый один человек.
+    VOID_REFERRER_GONE — пригласившая удалена или под активным баном.
+    VOID_CAP_EXCEEDED — суточный лимит начислений на пригласившую.
+    VOID_FRAUD — админский разворот CREDITED из CRM (единственный переход после создания).
+
+    ⚠️ VOID_DECLINED из §3 спеки НЕ пишется: инвариант 1 (§1) сильнее и требует, чтобы при отказе
+    записи `Referral` не появлялось ВОВСЕ — она сохранила бы ровно ту связь, против которой
+    человек и возразил. Значение оставлено в типе как часть объявленного контракта схемы.
+    """
+
+    CREDITED = "CREDITED"
+    VOID_SELF = "VOID_SELF"
+    VOID_DECLINED = "VOID_DECLINED"
+    VOID_REFERRER_GONE = "VOID_REFERRER_GONE"
+    VOID_CAP_EXCEEDED = "VOID_CAP_EXCEEDED"
+    VOID_FRAUD = "VOID_FRAUD"

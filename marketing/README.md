@@ -24,6 +24,8 @@
 | `insta_zaberem.py`    | Инста-версия «Расхламим шкаф бесплатно» 4:5: фото из спасённого jpg, плита заново токенами → в `insta/`.        |
 | `store_screens.py`    | Скрины-креативы листингов: App Store + Play, по 5 слайдов из `photos/store-shots/` → в `store/`.                |
 | `logo.py`             | Вордмарк PNG: прозрачный `logo.png` (≈2500px) + стикер `logo-sticker.png` (белая обводка ~30px).                 |
+| `vk_ads_zero.py`      | Креативы VK Рекламы «ноль рублей»: drenched + мега-капс + телефон, 1:1 и 16:9 → в `vk/`.                        |
+| `post_tinder_zaberem.py` | Пост ТГ+ВК+инста 4:5: тиндер-стек + «заберём» + сторы с офиц. знаками → в `vk/`.                             |
 | `wordstat.py`         | Семантика под Директ: затравки → длинный хвост через Wordstat API, стоп-лист, минус-фразы → в `keywords/`.       |
 | `keywords/`           | Готовые к вставке списки фраз. Собираются прогоном, руками не правятся — см. `keywords/README.md`.               |
 | `photos/`             | Товарные кадры для генераторов. Лежат рядом, а не тянутся по сети: скрипт обязан работать офлайн.                |
@@ -42,6 +44,8 @@ cd marketing && ../backend/.venv/bin/python vk_howto.py
 cd marketing && ../backend/.venv/bin/python memo_upload.py
 cd marketing && ../backend/.venv/bin/python insta_zaberem.py
 cd marketing && ../backend/.venv/bin/python store_screens.py
+cd marketing && ../backend/.venv/bin/python vk_ads_zero.py
+cd marketing && ../backend/.venv/bin/python post_tinder_zaberem.py
 cd marketing && ../backend/.venv/bin/python booklet.py     # нужен qrcode: cd backend && uv pip install qrcode
 cd marketing && ../backend/.venv/bin/python wordstat.py expand
 ```

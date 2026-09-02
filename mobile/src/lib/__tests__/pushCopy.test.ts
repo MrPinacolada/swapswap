@@ -153,3 +153,29 @@ describe('каналы', () => {
     expect(pushChannelFor('deal:message')).not.toBe(pushChannelFor('deal:accepted'));
   });
 });
+
+describe('шторка перед системным диалогом: ОДИН текст на обе роли', () => {
+  const SHEET = readFileSync(
+    join(__dirname, '../../components/push/PushPrePrompt.tsx'),
+    'utf8',
+  );
+
+  it('несёт утверждённый владельцем текст дословно', () => {
+    expect(SHEET).toContain("const title = 'Позовём, когда будут новости';");
+    expect(SHEET).toContain(
+      'Заявку могут подтвердить не сразу, а твою вещь захотят забрать в любой момент',
+    );
+    expect(SHEET).toContain('Пришлём уведомление, чтобы ты не проверяла вручную.');
+  });
+
+  it('не ветвится по роли — иначе половина людей увидит текст не про себя', () => {
+    // На iOS системный диалог показывается ровно ОДИН раз за установку: промах ролью стоит
+    // не «неудачной формулировки», а единственной попытки объясниться (owner 2026-09-02).
+    expect(SHEET).not.toMatch(/role === 'giver'/);
+    expect(SHEET).not.toMatch(/PrimerRole/);
+    // Старые тексты не должны вернуться ни в каком виде.
+    expect(SHEET).not.toContain('Не пропусти заявку');
+    expect(SHEET).not.toContain('Позовём, когда ответят');
+    expect(SHEET).not.toContain('Хозяйка вещи отвечает не сразу');
+  });
+});
