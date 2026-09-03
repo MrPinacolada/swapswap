@@ -52,7 +52,14 @@ import {
   saveHidden,
   saveRevealedAt,
 } from '../../lib/chatPhotoState';
-import { cancelCopy, dealRole, dealStatusLabel, isChatWritable, statusChip } from '../../lib/deal';
+import {
+  cancelCopy,
+  dealExposesPartner,
+  dealRole,
+  dealStatusLabel,
+  isChatWritable,
+  statusChip,
+} from '../../lib/deal';
 import { trustLine } from '../../lib/format';
 import { haptics } from '../../lib/haptics';
 import { pickChatPhotos } from '../../lib/pickChatPhoto';
@@ -167,9 +174,11 @@ export function DealChatScreen() {
 
   const role = dealRole(deal, userId);
   const writable = isChatWritable(deal.status);
+  // D-40: в REQUESTED/CANCELLED ручка партнёра отвечает 404 ПО КОНТРАКТУ. Держим булево, а не
+  // сам статус, в зависимостях эффекта ниже: AGREED → GIVER_CONFIRMED → COMPLETED его не меняют,
+  // то есть перезапроса на каждом шаге сделки не будет.
+  const partnerVisible = dealExposesPartner(deal.status);
 
-  // Initial chat page + counterparty profile (D-40) — fetched in parallel on mount so the header
-  // can show who you're meeting. 404 (not a participant / status doesn't expose it) → no partner band.
   // D-110: пока этот экран в фокусе — сделка считается читаемой прямо сейчас. Флаг гасит тост и
   // счётчик по её сообщениям (useRealtime), а отметка прочтения уезжает на сервер.
   //
@@ -186,18 +195,39 @@ export function DealChatScreen() {
     }, [deal.id]),
   );
 
+  // Первая страница чата. Отдельным эффектом от профиля партнёра ниже, а не одним на двоих:
+  // условие показа профиля зависит от статуса, а перечитывать из-за смены статуса ещё и переписку
+  // незачем.
   useEffect(() => {
     let alive = true;
     getChat(deal.id)
       .then((page) => alive && setMessages(page))
       .catch(() => alive && setMessages([]));
+    return () => {
+      alive = false;
+    };
+  }, [deal.id]);
+
+  // Профиль второй стороны (D-40) — чтобы в шапке было видно, с кем встречаешься. Запрашиваем
+  // только там, где сервер его отдаёт: в отменённой сделке (её открывают из истории) и в ещё не
+  // принятой заявке ответ — гарантированный 404, и раньше мы честно ходили за ним каждый раз.
+  //
+  // На отказ по-прежнему падаем в `null`: это не только сеть — партнёр мог быть удалён, а гонка
+  // «статус уехал, пока летел запрос» никуда не делась. Шапка без партнёра рисует «Сделка», всё
+  // остальное (жалоба, шторка профиля, имя в панели действий) уже под `partner?.`.
+  //
+  // Ветку «статус не раскрывает» намеренно НЕ обнуляем: если сделку отменили при открытом чате,
+  // имя в шапке остаётся на месте — оно и было там секунду назад, мигать им незачем.
+  useEffect(() => {
+    if (!partnerVisible) return;
+    let alive = true;
     getDealPartner(deal.id)
       .then((p) => alive && setPartner(p))
       .catch(() => alive && setPartner(null));
     return () => {
       alive = false;
     };
-  }, [deal.id]);
+  }, [deal.id, partnerVisible]);
 
   // D-80: локальное состояние показа кадров. Пока не загрузилось — считаем «не раскрывала»,
   // то есть деградируем в сторону защиты, а не наоборот.

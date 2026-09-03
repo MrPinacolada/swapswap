@@ -220,6 +220,80 @@ async def test_the_promo_button_tap_is_not_dropped(
     }, "тап по кнопке анонса выброшен молча — числитель замера D-125 не собрать"
 
 
+# Таргеты, которые мобилка шлёт СЕГОДНЯ. Снимок сверки 2026-09-03 (`grep -rho "target: '[a-z_]*'"
+# mobile/src | sort -u` плюс два места, где `target` приходит переменной: `TodayStrip.Invitation`
+# из `dailyEmpty.ts` и `daily_pick_model` пропом). Список literal, а не производный от
+# `CLIENT_TAP_TARGETS`, — иначе тест повторял бы за кодом и разъезд, ради которого он написан,
+# прошёл бы мимо: три раза подряд (`kids_layer_open` 08-09, `wardrobe_add_open` 08-25,
+# `push_banner` 09-03) серверный список отставал от мобилки и события дропались молча.
+#
+# Обратная сторона списка (`event_banner`, `chat_open` в allowlist'е, но клиент их не шлёт) здесь
+# НЕ проверяется: лишнее разрешённое значение ничего не теряет, а старые APK ещё живы.
+_LIVE_CLIENT_TAP_TARGETS = (
+    "upload_start",
+    "filter_open",
+    "profile_open",
+    "kids_layer_open",
+    "tryon_open",
+    "look_tryon_open",
+    "look_build_from_item",
+    "wardrobe_add_open",
+    "wardrobe_add_photo",
+    "wardrobe_drawer_open",
+    "daily_look_open",
+    "daily_own_open",
+    "daily_compose",
+    "daily_add",
+    "daily_pick_model",
+    "daily_empty_compose",
+    "daily_retry",
+    "daily_look_promo_add",
+    "push_banner",
+)
+
+
+async def test_every_live_client_tap_target_is_accepted(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Сверка списков целиком, а не по одному таргету за инцидент.
+
+    Повод — прод-логи 31.08–03.09: пять `drop client:tap: unknown_tap_target (push_banner)`. Это
+    четвёртый случай одного и того же класса, поэтому проверяем весь набор разом: любой таргет,
+    который мобилка шлёт, обязан доезжать до `analytics_events`.
+
+    Незнакомый таргет при этом обязан по-прежнему дропаться молча (батч — 204): старый APK не
+    должен ронять весь запрос, а мусор в allowlist не пускаем.
+    """
+    uid = await _user(sm, "+79996001012")
+    headers, _token = _auth(uid)
+    events = [
+        {
+            "type": "client:tap",
+            "client_event_id": f"evt-live-tap-{i:03d}",
+            "props": {"target": t},
+        }
+        for i, t in enumerate(_LIVE_CLIENT_TAP_TARGETS)
+    ]
+    events.append(
+        {
+            "type": "client:tap",
+            "client_event_id": "evt-live-tap-bad",
+            "props": {"target": "definitely_not_a_target"},
+        }
+    )
+    r = await api.post(
+        "/analytics/batch",
+        json={"launch_id": "launch-0012-llll", "events": events},
+        headers=headers,
+    )
+    assert r.status_code == 204, r.text
+    stored = {row.props["target"] for row in await _rows(sm, "client:tap") if row.props}
+    assert stored == set(_LIVE_CLIENT_TAP_TARGETS), (
+        "мобилка шлёт таргеты, которых нет в CLIENT_TAP_TARGETS — они дропаются молча: "
+        f"{sorted(set(_LIVE_CLIENT_TAP_TARGETS) - stored)}"
+    )
+
+
 async def test_batch_structural_invalid_is_422(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:

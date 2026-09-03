@@ -41,6 +41,24 @@ export function isChatWritable(status: DealStatus): boolean {
   return status === 'AGREED' || status === 'GIVER_CONFIRMED' || status === 'DISPUTED';
 }
 
+/** Отдаёт ли сервер профиль второй стороны в этом статусе (D-40).
+ *
+ * Зеркало `deal_service._PARTNER_VISIBLE_STATUSES`: `GET /deals/{id}/partner` отвечает 404 в
+ * REQUESTED (заявка ещё не принята — знакомить стороны рано) и в CANCELLED, и это не сбой, а
+ * контракт. Клиент спрашивал ручку всегда, поэтому каждое открытие отменённой сделки стоило
+ * лишнего круга по сети и оставляло 404 в проде (14 штук за 31.08–03.09) — а на настоящую
+ * поломку в этом логе после такого фона уже не посмотришь.
+ *
+ * Строкой-источником правды остаётся бэк: при расширении набора там правится и это. */
+export function dealExposesPartner(status: DealStatus): boolean {
+  return (
+    status === 'AGREED' ||
+    status === 'GIVER_CONFIRMED' ||
+    status === 'DISPUTED' ||
+    status === 'COMPLETED'
+  );
+}
+
 /** Can THIS user cancel now (T4a/T4b)? Any side in AGREED; receiver-only in GIVER_CONFIRMED
  * (the giver can't cancel after «Я отдала» — sequencing). */
 export function canCancel(deal: Deal, role: DealRole): boolean {
