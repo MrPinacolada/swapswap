@@ -181,9 +181,15 @@ _HEAL_LEFT_SQL = text(
     "UPDATE items i SET left_count = c.v FROM c "
     "WHERE c.id = i.id AND i.left_count IS DISTINCT FROM c.v"
 )
+# Отозванные самим получателем заявки (CANCELLED + RECEIVER_WITHDRAW) — НЕ спрос: `withdraw()`
+# откатывает +1, который дал `request()`, и пересчёт обязан считать так же, иначе ночью дрейф
+# «цементировался» бы обратно (security-ревью «Корешок» 2026-09-03: цикл «забрать → отменить» из
+# корешка — два тапа, накрутка своей вещи к верху ленты через feed_w_req). Отказ хозяйки, таймаут
+# и все прочие исходы считаются как раньше — там намерение забрать было настоящим.
 _HEAL_REQUEST_SQL = text(
     "WITH c AS (SELECT i.id, COALESCE("
-    "(SELECT count(*) FROM deals d WHERE d.item_id = i.id), 0) AS v "
+    "(SELECT count(*) FROM deals d WHERE d.item_id = i.id "
+    "AND NOT (d.status = 'CANCELLED' AND d.cancel_reason = 'RECEIVER_WITHDRAW')), 0) AS v "
     "FROM items i WHERE i.status IN ('ACTIVE', 'NEEDS_REVIEW')) "
     "UPDATE items i SET request_count = c.v FROM c "
     "WHERE c.id = i.id AND i.request_count IS DISTINCT FROM c.v"
@@ -213,6 +219,7 @@ async def heal_feed_counters(
     s = settings or get_settings()
     at = now or datetime.now(UTC)
     cutoff = at - timedelta(hours=s.feed_heal_young_hours)
+
     def _n(res: Any) -> int:
         return cast("CursorResult[Any]", res).rowcount or 0
 

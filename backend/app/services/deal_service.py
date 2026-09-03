@@ -132,6 +132,15 @@ async def _lock_user(session: AsyncSession, user_id: int) -> None:
     await session.execute(select(func.pg_advisory_xact_lock(user_id)))
 
 
+def _already_requested(*, mine: bool) -> AppError:
+    """409 на занятую вещь. `details.mine` — чья заявка её держит: клиент по этому флагу
+    различает «ты уже попросила, ждём хозяйку» и «кто-то опередил» («Корешок», 2026-09-03).
+    Текст один на оба случая — на него завязаны тесты и клиентский фолбэк."""
+    return AppError(
+        "already_requested", "Эту вещь уже кто-то попросил.", 409, details={"mine": mine}
+    )
+
+
 def _view(
     deal: Deal,
     *,
@@ -168,7 +177,23 @@ async def request(
     sm: async_sessionmaker[AsyncSession], *, user_id: int, item_id: int
 ) -> DealRequestView:
     """«Хочу забрать» (T1a): Deal(REQUESTED), item→PENDING_ACCEPTANCE, drop the favorite.
-    NO hold (placed on accept). first-come single-slot via item lock + partial unique."""
+    NO hold (placed on accept). first-come single-slot via item lock + partial unique.
+
+    «Корешок» (2026-09-03, PM/BA-гейт): заявка теперь уходит в один тап прямо из ленты, и
+    ручка обзавелась тремя вещами, которых у неё не было:
+    · advisory-лок получателя (после Item-row — порядок модуля соблюдён): под ним считается
+      овер-коммит-гард D-97, и его TOCTOU закрыт. Потолка числа заявок НЕТ — владелец:
+      «замок это баллы», лимит сверху дублировал бы деньги;
+    · `details` в ошибках, по которым клиент рисует состояние корешка, а не тост
+      (`already_requested.mine`, `insufficient_points.need/free/committed`);
+    · серверная отметка `users.request_hint_seen_at` на первой успешной заявке.
+    Порядок проверок: not_found → блок пары (404) → МОЯ живая сделка (409 already_requested,
+    mine=true) → чужая живая сделка при PENDING_ACCEPTANCE (409 already_requested, mine=false)
+    → любой другой не-ACTIVE статус (409 item_not_available, без details) → self_request →
+    owner_unavailable → advisory-лок → гард D-97. Своя сделка идёт раньше статуса, иначе
+    повторный тап по своей заявке отвечал бы «кто-то опередил», и `mine` было бы не на чем
+    строить; чужая раскрывается только в PENDING_ACCEPTANCE — иначе это оракул «по вещи идёт
+    сделка» для RESERVED/GIVER_CONFIRMED/DISPUTED (security-ревью 2026-09-03)."""
     async with atomic(sm) as session:
         item = await session.get(Item, item_id, with_for_update=True)
         if item is None:
@@ -178,6 +203,20 @@ async def request(
         # reopen contact). Checked before the status branch so no richer error leaks.
         if await user_block_service.pair_blocked(session, user_id, item.owner_id):
             raise AppError("not_found", "Вещь не найдена.", 404)
+        # Живая сделка на вещь — не больше одной (uq_deal_live_item), поэтому scalar. Кто её
+        # держит, и есть `mine`; чужой id наружу не уходит — только булево.
+        live_receiver = await session.scalar(
+            select(Deal.receiver_id).where(Deal.item_id == item_id, Deal.status.in_(_LIVE))
+        )
+        if live_receiver == user_id:
+            raise _already_requested(mine=True)
+        # Чужая сделка раскрывается ТОЛЬКО пока вещь в PENDING_ACCEPTANCE — это и так видно из
+        # ленты (вещь пропала). RESERVED / GIVER_CONFIRMED / DISPUTED отвечают тем же
+        # `item_not_available` без details, что и снятая с публикации вещь: иначе перестановка
+        # проверок давала оракул «по вещи N идёт сделка» любому авторизованному (security-ревью
+        # «Корешок» 2026-09-03, LOW).
+        if live_receiver is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
+            raise _already_requested(mine=False)
         if item.status != ItemStatus.ACTIVE or item.price_points is None:
             raise AppError("item_not_available", "Вещь уже недоступна — кто-то опередил.", 409)
         price = item.price_points  # int — narrowed by the guard; snapshot before any await
@@ -198,39 +237,53 @@ async def request(
             raise AppError(
                 "owner_unavailable", "Хозяйка вещи больше не в приложении — забрать не выйдет.", 409
             )
-        live = await session.scalar(
-            select(Deal.id).where(Deal.item_id == item_id, Deal.status.in_(_LIVE))
-        )
-        if live is not None:
-            raise AppError("already_requested", "Эту вещь уже кто-то попросил.", 409)
+        # Advisory-лок получателя — ДЛЯ ГАРДА D-97 ниже («Корешок», 2026-09-03). Берётся ПОСЛЕ
+        # Item-row, как велит порядок локов модуля (Item-row → Deal-row → advisory(user); Deal-row
+        # здесь нет). До этого гард шёл без лока, и два параллельных request'а одного человека
+        # на разные вещи могли оба проскочить: каждый видел committed без другого (TOCTOU).
+        # Теперь они сериализуются здесь, и второй видит первого — READ COMMITTED снимает снапшот
+        # на каждый statement, то есть уже после того, как лок отпущен коммитом первого (та же
+        # пара «advisory + READ COMMITTED», что и в points_service). Заявка из ленты стала в
+        # один тап, и дырка, которую раньше прикрывал accept-time backstop, стала бы заметной.
+        await _lock_user(session, user_id)
         # B-17 (gate: PM + business-analyst): «баллы как тормоз» on the request itself, restoring
-        # spec §5.3.1 — no balls, no grab. Read-only snapshot (no advisory lock here → no deadlock
-        # risk); the accept-time check stays as the hard financial backstop for the request→accept
-        # race (taker requested a 2nd item in between). Read-only → invariant #1 untouched.
+        # spec §5.3.1 — no balls, no grab. The accept-time check stays as the hard financial
+        # backstop for the request→accept race. Read-only → invariant #1 untouched.
         # D-97 (gate: PM + BA, 2026-08-16): overcommit-гард — у REQUESTED холда нет, поэтому цены
-        # живых заявок резервируем этой проверкой: available = balance − Σ REQUESTED. Два
-        # параллельных request'а могут оба проскочить (TOCTOU как у B-17) — деньги всё равно
-        # защищает accept-time backstop (INSUFFICIENT_BALANCE).
+        # живых заявок резервируем этой проверкой: available = balance − Σ REQUESTED. Это и есть
+        # единственный замок на число одновременных заявок (owner 2026-09-03): отдельного
+        # потолка «не больше N» нет — он дублировал бы деньги.
         balance = await get_balance(session, user_id)
         committed = await get_committed(session, user_id)
         if balance - committed < price:
-            # have клампится в 0 для сообщения: при TOCTOU-перекоммите или админ-DEBIT'е
-            # (balance < committed) отрицательное «у тебя −4 свободно» читалось бы как баг.
+            # have клампится в 0 для сообщения: при админ-DEBIT'е (balance < committed)
+            # отрицательное «у тебя −4 свободно» читалось бы как баг.
             raise InsufficientPoints(
                 needed=price, have=max(balance - committed, 0), committed=committed
             )
-        deal = Deal(
-            item_id=item_id,
-            giver_id=item.owner_id,
-            receiver_id=user_id,
-            status=DealStatus.REQUESTED,
-        )
-        session.add(deal)
         try:
-            await session.flush()  # assigns deal.id; partial-unique backstops the race
+            # SAVEPOINT вокруг вставки: если сработает uq_deal_live_item, откатывается только он,
+            # а транзакция остаётся живой — и можно ЧЕСТНО дочитать, чья сделка нас опередила.
+            # Без savepoint'а после IntegrityError любой запрос падал бы, и `mine` пришлось бы
+            # выдумывать константой.
+            async with session.begin_nested():
+                deal = Deal(
+                    item_id=item_id,
+                    giver_id=item.owner_id,
+                    receiver_id=user_id,
+                    status=DealStatus.REQUESTED,
+                )
+                session.add(deal)
+                await session.flush()  # assigns deal.id; partial-unique backstops the race
         except IntegrityError as exc:
-            # uq_deal_live_item fired on a narrow interleave → surface 409, not a 500.
-            raise AppError("already_requested", "Эту вещь уже кто-то попросил.", 409) from exc
+            # uq_deal_live_item fired on a narrow interleave → surface 409, not a 500. Индекс
+            # шире пре-чека (status <> CANCELLED, т.е. и COMPLETED) — читаем его предикатом.
+            blocker = await session.scalar(
+                select(Deal.receiver_id)
+                .where(Deal.item_id == item_id, Deal.status != DealStatus.CANCELLED)
+                .limit(1)
+            )
+            raise _already_requested(mine=blocker == user_id) from exc
         item.status = ItemStatus.PENDING_ACCEPTANCE
         # Feed ranking: a request is the STRONG (with-hold) demand signal; and since the request
         # drops the favorite, keep favorite_count in step. item is locked → atomic with the txn.
@@ -242,6 +295,15 @@ async def request(
         )
         if fav_deleted is not None:
             item.favorite_count = max(item.favorite_count - 1, 0)
+        # «Корешок»: первая успешная заявка — сервер сам ставит отметку, клиент её только читает
+        # из /users/me (`request_hint_seen`). Идемпотентно (WHERE IS NULL), в той же транзакции:
+        # откат заявки откатит и отметку. Порядок локов: users-row после Item-row и
+        # advisory(user) — как в accept → _recompute_ratings.
+        await session.execute(
+            update(User)
+            .where(User.id == user_id, User.request_hint_seen_at.is_(None))
+            .values(request_hint_seen_at=func.now())
+        )
         analytics.emit(session, "deal_requested", item_id=item_id, deal_id=deal.id)
         # Trust-profile + countdown data for the giver's accept-card, carried on the WS event so it
         # matches the /deals/incoming fetch (D-13 / D-39). deal_count = the requester's own history.
@@ -377,6 +439,14 @@ async def withdraw(
         deal.cancel_reason = DealCancelReason.RECEIVER_WITHDRAW
         if item is not None and item.status == ItemStatus.PENDING_ACCEPTANCE:
             item.status = ItemStatus.ACTIVE
+        if item is not None:
+            # Security-ревью «Корешок» 2026-09-03 (MEDIUM): `request()` даёт вещи +1 к сигналу
+            # спроса (feed_w_req — самый тяжёлый вес ленты), а отзыв его не снимал, и ночной
+            # healer цементировал дрейф, считая отозванные сделки. Через корешок цикл
+            # «забрать → отменить» — два тапа, то есть накрутка своей вещи к верху ленты.
+            # Отзыв — не спрос: откатываем ровно то, что дал request(). Отказ хозяйки и таймаут
+            # НЕ откатываются — там намерение забрать было настоящим. item под FOR UPDATE.
+            item.request_count = max(item.request_count - 1, 0)
         analytics.emit(  # D-60: форма props едина с REQUEST_TIMEOUT (by + reason, BA-гейт)
             session,
             "deal_cancelled",

@@ -449,6 +449,49 @@ async def test_heal_recomputes_counters_from_source(sm: async_sessionmaker[Async
         assert it.favorite_count == 0  # no favorites → 0
 
 
+async def test_heal_request_count_skips_receiver_withdraw(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Security-ревью «Корешок» 2026-09-03 (MEDIUM): отозванная получателем заявка — не спрос.
+    `withdraw()` откатывает +1 от `request()`, и ночной пересчёт обязан считать так же, иначе он
+    цементировал бы накрутку «забрать → отменить». Отказ хозяйки и таймаут считаются как раньше."""
+    from app.models.enums import DealCancelReason
+
+    owner = await _user(sm, "+79995000310")
+    withdrawn, declined, timed_out = (
+        await _user(sm, "+79995000311"),
+        await _user(sm, "+79995000312"),
+        await _user(sm, "+79995000313"),
+    )
+    cid = await _category(sm)
+    item_id = await _active_item(sm, owner=owner, cid=cid)
+    async with sm() as s, s.begin():
+        for receiver, reason in (
+            (withdrawn, DealCancelReason.RECEIVER_WITHDRAW),
+            (declined, DealCancelReason.GIVER_DECLINE),
+            (timed_out, DealCancelReason.REQUEST_TIMEOUT),
+        ):
+            s.add(
+                Deal(
+                    item_id=item_id,
+                    giver_id=owner,
+                    receiver_id=receiver,
+                    status=DealStatus.CANCELLED,
+                    cancel_reason=reason,
+                )
+            )
+        it = await s.get(Item, item_id)
+        assert it is not None
+        it.request_count = 50  # inject drift
+
+    async with sm() as s, s.begin():
+        await feed_worker.heal_feed_counters(s)
+    async with sm() as s:
+        it = await s.get(Item, item_id)
+        assert it is not None
+        assert it.request_count == 2  # declined + timed out; the withdrawn one is not demand
+
+
 async def test_heal_young_favorite_dampener(sm: async_sessionmaker[AsyncSession]) -> None:
     """§5: a favorite from a young (< cutoff) OR never-completed-a-deal account counts ½ (fake-farm
     guard); an aged account or one with an accepted deal counts full. Recomputed in the §8 heal."""

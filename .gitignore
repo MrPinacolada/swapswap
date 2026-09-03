@@ -72,3 +72,6 @@ golden/*
 !golden/README.md
 !golden/LICENSES.md
 *.key
+
+# Скриншоты корешка для владельца (D-133): ~30 МБ бинарей, в историю не брать
+tmp-claimstub-preview/

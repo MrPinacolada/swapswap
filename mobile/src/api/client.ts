@@ -11,16 +11,26 @@ import { beginUpload } from './inflight';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
 
-/** Mirrors the backend `{error, message, status_code}` envelope as a throwable. */
+/** Mirrors the backend `{error, message, status_code, details?}` envelope as a throwable. */
 export class ApiClientError extends Error {
   readonly code: string;
   readonly status: number;
+  /** Необязательный структурный довесок конверта: `{need, free, committed}` у 422
+   * insufficient_points, `{mine}` у 409 already_requested. Старый бэк поля не шлёт → null;
+   * вызывающие обязаны уметь без него. */
+  readonly details: Record<string, unknown> | null;
 
-  constructor(code: string, message: string, status: number) {
+  constructor(
+    code: string,
+    message: string,
+    status: number,
+    details: Record<string, unknown> | null = null,
+  ) {
     super(message);
     this.name = 'ApiClientError';
     this.code = code;
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -168,7 +178,12 @@ function handleResponseError(data: unknown, status: number, statusText: string):
   if (code === 'trans_border_consent_required') {
     onTransBorderConsentMissing?.();
   }
-  throw new ApiClientError(code, e.message ?? statusText, status);
+  // `details` — только объект; массив/строка/число в поле — как будто поля нет.
+  const details =
+    typeof e.details === 'object' && e.details !== null && !Array.isArray(e.details)
+      ? (e.details as Record<string, unknown>)
+      : null;
+  throw new ApiClientError(code, e.message ?? statusText, status, details);
 }
 
 async function parseBody(res: Response): Promise<unknown> {

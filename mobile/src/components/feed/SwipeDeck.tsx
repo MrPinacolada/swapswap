@@ -1,7 +1,15 @@
 /* eslint-disable react-hooks/immutability -- Reanimated shared values (tx/ty) are mutated inside
    worklets by design; the React-Compiler immutability rule can't model the UI-thread mutation. */
 import { Ionicons } from '@expo/vector-icons';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import {
+  forwardRef,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -59,6 +67,15 @@ interface Props {
   /** §4.2: внешние паузы dwell-часов — фон приложения, лента не в фокусе, полноэкранный
    * оверлей. Паузу от собственного tg-нуджа дека добавляет сама. */
   signalsPaused?: boolean;
+  /** Корешок «Хочу забрать» (components/feed/ClaimStub): рендерится в cardArea ПОСЛЕ активной
+   * карточки (как TgNudgeCard) и над endOverlay, когда колода кончилась. Стейт — у FeedScreen;
+   * элемент передаётся всегда (внутри он сам решает, рисовать ли), чтобы уход доиграл. */
+  claimStub?: ReactNode;
+  /** Корешок на экране → dwell-часы верхней карточки на паузе: он закрывает её инфо-блок и
+   * нижние ~40% фото, как и tg-нудж. */
+  claimStubUp?: boolean;
+  /** Нудж бота лёг поверх колоды / ушёл — FeedScreen не показывает корешок, пока нудж наверху. */
+  onTgNudgeChange?: (up: boolean) => void;
 }
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
@@ -341,6 +358,9 @@ export function SwipeDeck({
   onOwnerPress,
   onTgConnect,
   signalsPaused,
+  claimStub,
+  claimStubUp,
+  onTgNudgeChange,
 }: Props) {
   const [cursor, setCursor] = useState(0);
   const [returning, setReturning] = useState<Direction | null>(null); // #3: a card mid-undo-return
@@ -366,7 +386,11 @@ export function SwipeDeck({
     photoViews: number;
     zoomed: boolean;
   } | null>(null);
-  const dwellPaused = (signalsPaused ?? false) || tgNudgeUp;
+  // Корешок «Хочу забрать» — та же пауза, что у tg-нуджа: он лежит на инфо-блоке следующей
+  // карточки, и без паузы dwell завышался бы у каждой второй карточки сессии, коррелированно
+  // с правым свайпом.
+  const dwellPaused = (signalsPaused ?? false) || tgNudgeUp || (claimStubUp ?? false);
+  useEffect(() => onTgNudgeChange?.(tgNudgeUp), [tgNudgeUp, onTgNudgeChange]);
   const currentId = current?.id;
   useEffect(() => {
     if (currentId != null && cardSignals.current?.itemId !== currentId) {
@@ -458,15 +482,20 @@ export function SwipeDeck({
     return (
       <View style={styles.root}>
         <View style={styles.deck}>
-          <View style={styles.endOverlay}>
-            <Text style={styles.endTitle}>Ты пересмотрела всё рядом</Text>
-            <Text style={styles.endBody}>
-              Новое появляется каждый день. А пока — может, дома есть вещь, которая ищет новую
-              хозяйку?
-            </Text>
-            {onGive ? (
-              <Button label="Отдать вещь" variant="give" onPress={onGive} style={styles.endCta} />
-            ) : null}
+          {/* Тот же cardArea, что у колоды: корешок обязан показываться и над концом ленты —
+              правый свайп по последней карточке ради него и досматривают до конца. */}
+          <View style={styles.cardArea}>
+            <View style={styles.endOverlay}>
+              <Text style={styles.endTitle}>Ты пересмотрела всё рядом</Text>
+              <Text style={styles.endBody}>
+                Новое появляется каждый день. А пока — может, дома есть вещь, которая ищет новую
+                хозяйку?
+              </Text>
+              {onGive ? (
+                <Button label="Отдать вещь" variant="give" onPress={onGive} style={styles.endCta} />
+              ) : null}
+            </View>
+            {claimStub}
           </View>
         </View>
       </View>
@@ -500,6 +529,9 @@ export function SwipeDeck({
             onOwnerPress={onOwnerPress}
             onSignal={onCardSignal}
           />
+          {/* Корешок — после активной карточки, до контролов (они рисуются поверх, как и над
+              карточкой). Под нуджем бота не показываем: карточку под ним не видно. */}
+          {!tgNudgeUp ? claimStub : null}
           {tgNudgeUp && onTgConnect ? (
             <TgNudgeCard
               onConnect={() => {

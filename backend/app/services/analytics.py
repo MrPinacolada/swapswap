@@ -132,6 +132,15 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # окупается ли категория до того, как её начнут глушить.
         "client:push_opened",  # props: {event_type}
         "client:push_registered",  # props: {platform}
+        # ── «Корешок» — заявка «Хочу забрать» прямо из ленты после свайпа вправо (2026-09-03) ──
+        # Одно событие с `props.event` вместо десятка типов: воронка корешка читается одним
+        # GROUP BY. `event` ∈ shown | claimed | dismissed | replaced | taken | already_sent |
+        # insufficient | name_required | error | cancelled; `first` (bool) — показ с развёрнутой
+        # подсказкой первого раза (`request_hint_seen` был false); `shown_ms` (int) — сколько
+        # корешок провисел; `reason` ∈ timeout | keep | swipe | close | nav | reset — ТОЛЬКО у
+        # dismissed. Значения — свободные строки, серверного enum'а нет (как у push_primer).
+        # ПД не несёт: ни id вещи, ни текста, ни чисел баланса.
+        "client:claim_stub",  # props: {event, first, shown_ms, reason?}
     }
 )
 # Реальные route-имена из mobile RootNavigator/TabNavigator (не свободный текст).

@@ -92,6 +92,7 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         push_transborder_consent=user.trans_border_consent,
         public_hidden=user.public_hidden,
         favorite_hint_seen=user.favorite_hint_seen_at is not None,
+        request_hint_seen=user.request_hint_seen_at is not None,
         daily_look_promo_due=await daily_look_service.promo_due(session, user),
         # Показывать ли тумблер «Показывать и вещи с историей» (см. схему). FAIR-гейт живёт
         # только в legacy-ветке `GET /items/feed`: колода растворяет FAIR в сортировке и

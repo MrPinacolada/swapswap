@@ -182,6 +182,9 @@ export function FavoritesScreen() {
     (itemId: number) => {
       requestItem(itemId)
         .then(() => {
+          // Первая заявка сделана: корешок в ленте больше не объясняет «хозяйка увидит профиль»
+          // (сервер ставит request_hint_seen сам, здесь — защёлка на сессию против гонки refresh).
+          useProfile.getState().markRequestHintSeen();
           // Feedback so «Хочу забрать» never feels like a no-op: the request is sent, the item
           // leaves «Сохранённые», and we wait on the owner to accept (then a deal + chat appear).
           showToast('Заявка отправлена. Когда хозяин подтвердит — появится сделка с чатом.');

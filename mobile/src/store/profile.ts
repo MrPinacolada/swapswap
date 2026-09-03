@@ -16,6 +16,10 @@ import { useAuth } from './auth';
 // отдавать false (POST в полёте или упал), и refresh() на фокусе воскресил бы показ в той же
 // сессии. Привязана к userId, а не глобально — смена аккаунта на устройстве её не наследует.
 let hintLatchUserId: number | null = null;
+// То же для корешка «первая заявка»: флаг ставит СЕРВЕР на первой успешной заявке (ручки нет),
+// и `refresh()` профиля, пришедший раньше, чем сервер записал, воскресил бы строку «первая
+// заявка» на следующем корешке той же сессии. Привязана к userId по той же причине.
+let requestLatchUserId: number | null = null;
 // То же самое для анонса образа дня (D-125), и по той же причине: POST в полёте, а refresh() на
 // фокусе успел перечитать профиль, где сервер всё ещё говорит «положен». Защёлка привязана к
 // userId — смена аккаунта на устройстве её не наследует.
@@ -44,6 +48,10 @@ interface ProfileState {
    * не ответил или бэк поля не шлёт, баннер не показываем — «не показать» дешевле, чем
    * показывать на каждом свайпе при рассинхроне. Сервер — единственный источник false. */
   favoriteHintSeen: boolean;
+  /** Корешок «Хочу забрать»: человек уже подавал заявку. Default TRUE (fail-safe, как у
+   * `favoriteHintSeen`): пока /users/me не ответил или бэк поля не шлёт, строку «первая заявка»
+   * не показываем. Сервер — единственный источник false. */
+  requestHintSeen: boolean;
   /** D-125: полноэкранный анонс образа дня человеку ещё положен. Default FALSE (fail-safe):
    *  пока /users/me не ответил или бэк поля не шлёт, анонс не показываем. Сервер — единственный
    *  источник true; все четыре условия он уже сложил в это поле сам. */
@@ -58,6 +66,9 @@ interface ProfileState {
   /** Баннер показан: оптимистично гасим локально (single-flight на rapid-свайпах — set
    * синхронный) и репортим на бэк fire-and-forget. */
   markFavoriteHintSeen: () => void;
+  /** Первая заявка ушла (любым путём: корешок, избранное, шторка). Только локально + защёлка
+   * сессии: на бэк ничего не шлём, он ставит `request_hint_seen` сам на той же заявке. */
+  markRequestHintSeen: () => void;
   /** D-125: анонс показан. Гасим локально (защёлка на эту сессию) и репортим на бэк
    *  fire-and-forget — экран уже на глазах, и от сети это не должно зависеть. */
   markDailyLookPromoSeen: () => void;
@@ -77,6 +88,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   telegramConsent: false,
   publicHidden: false,
   favoriteHintSeen: true,
+  requestHintSeen: true,
   dailyLookPromoDue: false,
   wornFilterSupported: true,
   loaded: false,
@@ -95,6 +107,11 @@ export const useProfile = create<ProfileState>((set, get) => ({
     // Фейл не откатываем: в этой сессии баннер уже показан, а на следующем старте сервер
     // (всё ещё false) даст показать снова — лучше редкий повтор, чем вечный незамеченный флаг.
     void postFavoriteHintSeen().catch(() => undefined);
+  },
+  markRequestHintSeen: () => {
+    if (get().requestHintSeen) return;
+    requestLatchUserId = get().userId;
+    set({ requestHintSeen: true });
   },
   markDailyLookPromoSeen: () => {
     if (!get().dailyLookPromoDue) return;
@@ -119,6 +136,9 @@ export const useProfile = create<ProfileState>((set, get) => ({
       // Только явный false открывает показ; undefined (старый бэк) = «видел» (fail-safe);
       // локальная защёлка этой сессии бьёт отставший сервер.
       favoriteHintSeen: me.id === hintLatchUserId || me.favorite_hint_seen !== false,
+      // Та же формула, что у сердечка: явный false открывает показ, undefined (старый бэк) =
+      // «видел», защёлка сессии бьёт отставший сервер.
+      requestHintSeen: me.id === requestLatchUserId || me.request_hint_seen !== false,
       // Зеркально сердечку, но знак другой: там «не показывать» — это `!== false`, здесь
       // `=== true`. Старый бэк поля не шлёт → анонса нет. Защёлка сессии бьёт отставший сервер.
       dailyLookPromoDue: me.id !== promoLatchUserId && me.daily_look_promo_due === true,

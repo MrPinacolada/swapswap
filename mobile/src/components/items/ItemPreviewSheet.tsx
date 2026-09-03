@@ -24,6 +24,7 @@ import {
 import type { RootStackParamList } from '../../navigation/types';
 import { usePoints } from '../../store/points';
 import { confirmDialog } from '../../store/dialog';
+import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -102,6 +103,9 @@ export const ItemPreviewSheet = forwardRef<ItemPreviewHandle, Props>(function It
     if (item == null) return;
     try {
       await requestItem(item.id);
+      // Первая заявка сделана: корешок в ленте больше не показывает состояние «первая заявка»
+      // (сервер ставит request_hint_seen сам; здесь — защёлка на сессию против гонки refresh).
+      useProfile.getState().markRequestHintSeen();
       dismiss();
       showToast('Заявка отправлена — ждём ответа.');
       void usePoints.getState().refresh(); // D-97: заявка заняла баллы → пилюля committed

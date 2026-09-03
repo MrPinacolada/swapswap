@@ -4,15 +4,16 @@ import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Location from 'expo-location';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
+import { requestItem, withdrawDeal } from '../../api/deals';
 import { getFeed } from '../../api/items';
 import { swipeLeft, swipeRight } from '../../api/swipes';
 import type { SwipeSignals } from '../../api/swipes';
 import { updateLocation } from '../../api/users';
-import { FavoriteHintBanner } from '../../components/feed/FavoriteHintBanner';
+import { ClaimStub } from '../../components/feed/ClaimStub';
 import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
 import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
@@ -31,6 +32,28 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { ApiClientError } from '../../api/client';
 import {
+  CLAIM_COPY,
+  CLAIM_IDLE,
+  CLAIM_TELEMETRY,
+  claimDismissalCounts,
+  claimFailureEvent,
+  claimReduce,
+  claimShowDelayMs,
+  freePoints,
+  isClaimSuppressed,
+  mapClaimError,
+  mapWithdrawError,
+  noteClaimDismissed,
+  noteClaimSucceeded,
+  toClaimItem,
+} from '../../lib/claimStub';
+import type {
+  ClaimDismissReason,
+  ClaimLive,
+  ClaimState,
+  ClaimTelemetryEvent,
+} from '../../lib/claimStub';
+import {
   clampSignal,
   DWELL_MS_MAX,
   newInteractionId,
@@ -40,7 +63,9 @@ import {
   recordPagePositions,
   SESSION_SEQ_MAX,
 } from '../../lib/feedSignals';
+import { haptics } from '../../lib/haptics';
 import { conditionLabel } from '../../lib/itemText';
+import { askPushPrimer } from '../../lib/pushPrimer';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
@@ -55,6 +80,7 @@ import { setFeedFocused, useDailyLookPromo } from '../../store/dailyLookPromo';
 import { useDailyReveal } from '../../store/dailyReveal';
 import { useEvents } from '../../store/events';
 import { useItemSent } from '../../store/itemSent';
+import { usePoints } from '../../store/points';
 import { useSignatureMoment } from '../../store/signatureMoment';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
@@ -216,6 +242,17 @@ export function FeedScreen() {
     });
     return () => sub.remove();
   }, [refreshCredits]);
+  // Баланс баллов — так же, как примерки: корешок «Хочу забрать» показывает «у тебя 15» и
+  // решает, хватает ли на вещь, по стору; стор обновлялся только из профиля и после заявки, то
+  // есть в ленте «у тебя 15» врало бы после любой сделки на другом устройстве.
+  const refreshPoints = usePoints((s) => s.refresh);
+  useEffect(() => {
+    void refreshPoints();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void refreshPoints();
+    });
+    return () => sub.remove();
+  }, [refreshPoints]);
   // D-120: «собрали образ на сегодня». Спрашиваем СЕРВЕР, показывать ли, на монтировании ленты и
   // на возвращении из фона — там же, где это делает анонс офлайн-свопа, и по той же причине:
   // полноэкранный экран не должен всплывать посреди жеста или поверх другого потока. Условия
@@ -402,13 +439,219 @@ export function FeedScreen() {
       });
   }, [kids, filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
 
-  // Баннер «сердечко ≠ заявка» (gates 2026-08-12): once-ever после первого УСПЕШНОГО свайпа
-  // вправо (ack сервера, не жест — оптимистичный офлайн-свайп сжёг бы показ впустую). Гейт по
-  // серверному флагу из /users/me; store.markFavoriteHintSeen синхронно гасит его локально,
-  // так что rapid-свайпы до прихода второго ack показ не задваивают.
-  const [hintVisible, setHintVisible] = useState(false);
-  const hideHint = useCallback(() => setHintVisible(false), []);
-  const openFavorites = useCallback(() => navigation.navigate('Favorites'), [navigation]);
+  // ── Корешок «Хочу забрать» (спека: docs/architecture/claim-prompt-spec.md, логика: lib/claimStub) ──
+  // Владелец стейта — здесь: ack свайпа, requestItem/withdrawDeal/повторный swipeRight, тосты и
+  // телеметрия. Дека только рендерит элемент в cardArea и ставит dwell на паузу.
+  //
+  // Баннера «сердечко ≠ заявка» (gates 2026-08-12) больше нет (BA FR-6): корешок в состоянии
+  // «первая заявка» объясняет тот же момент, а два объяснения разом хуже одного. Серверный флаг
+  // `favorite_hint_seen` и пульс сердца на табе (D-89) остались — это отдельный слой сигнала.
+  const [claim, dispatchClaim] = useReducer(claimReduce, CLAIM_IDLE);
+  const claimRef = useRef<ClaimState>(claim);
+  useEffect(() => {
+    claimRef.current = claim;
+  }, [claim]);
+  // Порядковый номер свайпа: ack старого свайпа не показывает корешок, если после него уже был
+  // другой; ожидающий показ (ждём конец полёта карточки) отменяется любым новым свайпом.
+  const swipeSeq = useRef(0);
+  const claimShowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Нудж бота поверх колоды: корешок под ним не показываем и не начинаем показывать.
+  const [tgNudgeUp, setTgNudgeUp] = useState(false);
+  const tgNudgeUpRef = useRef(false);
+  // D-129: пуш-праймер после первой заявки поднимаем, когда корешок УШЁЛ, а не на тапе.
+  const primerPending = useRef(false);
+  // Заявка в полёте (id вещи). СИНХРОННЫЙ замок против двойного тапа по «Хочу забрать»:
+  // `claimRef` догоняет стейт эффектом, то есть два тапа в одном кадре оба видят `offer` и
+  // шлют два requestItem — второй ловит 409 `mine: true`, а `stillMine()` к тому моменту уже
+  // false (фаза `sent`), и под корешком «Заявка отправлена» всплывал тост «Эту вещь уже кто-то
+  // попросил» (tester 2026-09-03). Ставится до любого await, снимается в finally.
+  const claimInFlight = useRef<number | null>(null);
+
+  const trackClaim = useCallback(
+    (event: ClaimTelemetryEvent, s: ClaimLive, extra?: { reason: ClaimDismissReason }) => {
+      track(CLAIM_TELEMETRY, {
+        event,
+        first: s.first,
+        shown_ms: Date.now() - s.shownAt,
+        ...extra,
+      });
+    },
+    [],
+  );
+
+  /** Закрытие без заявки. Явный отказ (крестик / «Оставить» / полный таймаут от живого
+   * предложения, на которое было чем ответить — см. claimDismissalCounts) идёт в счётчик
+   * подавления: после трёх корешок не появляется до холодного старта. Свайп, навигация и сброс
+   * колоды — не отказ. Причина уходит и в уход (свайп короче), и в телеметрию полем `reason`. */
+  const closeClaim = useCallback(
+    (reason: ClaimDismissReason) => {
+      const s = claimRef.current;
+      if (s.phase === 'idle') return;
+      if (claimDismissalCounts(s, reason)) noteClaimDismissed();
+      trackClaim('dismissed', s, { reason });
+      dispatchClaim({ type: 'dismiss', reason });
+    },
+    [trackClaim],
+  );
+
+  /** Показ (или замена содержимого на месте при серии правых свайпов). Замена — не отказ и в
+   * счётчик подавления не идёт: три сохранённые подряд вещи не должны выключать корешок. */
+  const offerClaim = useCallback(
+    (feedItem: FeedItem) => {
+      const prev = claimRef.current;
+      if (prev.phase !== 'idle') trackClaim('replaced', prev);
+      const pts = usePoints.getState();
+      const profile = useProfile.getState();
+      // «Первая заявка» — только по явному false с сервера (`request_hint_seen`); старый бэк
+      // поля не шлёт, стор держит true (fail-safe), и строки про хозяйку тогда нет.
+      const first = profile.loaded && !profile.requestHintSeen;
+      dispatchClaim({
+        type: 'offer',
+        item: toClaimItem(feedItem),
+        first,
+        free: freePoints(pts.available, pts.committed),
+        committed: pts.committed,
+        now: Date.now(),
+      });
+      track(CLAIM_TELEMETRY, { event: 'shown', first, shown_ms: 0 });
+    },
+    [trackClaim],
+  );
+
+  const onClaim = useCallback(() => {
+    const s = claimRef.current;
+    if ((s.phase !== 'offer' && s.phase !== 'error') || s.insufficient != null) return;
+    if (claimInFlight.current != null) return; // второй тап того же кадра — см. claimInFlight
+    const itemId = s.item.id;
+    const price = s.item.price;
+    claimInFlight.current = itemId;
+    haptics.commit(); // единственная хаптика корешка на пути «беру»; появление — молча
+    dispatchClaim({ type: 'tap' });
+    // Ответ мог прийти, когда корешок уже заменён следующим свайпом или ушёл: тогда состояние
+    // не трогаем (редьюсер и сам не примет), а говорим тостом.
+    const stillMine = (): ClaimLive | null => {
+      const c = claimRef.current;
+      return c.phase === 'sending' && c.item.id === itemId ? c : null;
+    };
+    requestItem(itemId)
+      .then((deal) => {
+        // Сервер ставит request_hint_seen сам на этой же заявке; локально — защёлка на сессию,
+        // чтобы refresh() профиля, обогнавший запись, не воскресил «первую заявку».
+        useProfile.getState().markRequestHintSeen();
+        noteClaimSucceeded();
+        void refreshPoints(); // D-97: заявка заняла баллы
+        primerPending.current = true;
+        const cur = stillMine();
+        if (cur) {
+          dispatchClaim({ type: 'sent', dealId: deal.id });
+          trackClaim('claimed', cur);
+        } else {
+          showToast(CLAIM_COPY.toast_sent);
+        }
+      })
+      .catch((e: unknown) => {
+        const pts = usePoints.getState();
+        const outcome = mapClaimError(e, {
+          price,
+          free: freePoints(pts.available, pts.committed),
+          committed: pts.committed,
+        });
+        // §2 хаптика: `oops` на «уже забрали» и на сетевую ошибку; нехватка, «сначала имя» и
+        // «заявка уже стоит» — пассивные состояния, без импульса.
+        if (outcome.phase === 'taken' || outcome.phase === 'owner_gone' || outcome.phase === 'error') {
+          haptics.oops();
+        }
+        if (outcome.phase === 'insufficient') void refreshPoints(); // стор устарел — сверим
+        const cur = stillMine();
+        if (cur) {
+          dispatchClaim({ type: 'failed', outcome });
+          trackClaim(claimFailureEvent(outcome), cur);
+        } else {
+          showToast(e instanceof ApiClientError ? e.message : CLAIM_COPY.error_sub);
+        }
+      })
+      .finally(() => {
+        claimInFlight.current = null;
+      });
+  }, [refreshPoints, showToast, trackClaim]);
+
+  const onClaimCancel = useCallback(() => {
+    const s = claimRef.current;
+    if (s.phase !== 'sent' || s.dealId == null) return;
+    const { dealId, item } = s;
+    dispatchClaim({ type: 'cancel' });
+    const stillMine = (): ClaimLive | null => {
+      const c = claimRef.current;
+      return c.phase === 'cancelling' && c.dealId === dealId ? c : null;
+    };
+    withdrawDeal(dealId) // T1d, D-97: без последствий
+      .then(async () => {
+        haptics.oops(); // «мы это откатили»
+        void refreshPoints();
+        // Owner: `request` на бэке удаляет Favorite. Чтобы «вещь в избранном» было правдой,
+        // кладём её обратно повторным swipeRight БЕЗ сигналов (204, идемпотентно, бесплатно).
+        // Ленту НЕ бампим: bump сбрасывает колоду в скелетон под пальцем.
+        let refavorited = true;
+        try {
+          await swipeRight(item.id);
+        } catch {
+          refavorited = false; // гонка/лимит: копия честно скажет «снова в ленте»
+        }
+        const cur = stillMine();
+        if (cur) {
+          dispatchClaim({ type: 'cancelled', refavorited });
+          trackClaim('cancelled', cur);
+        } else {
+          showToast(CLAIM_COPY.toast_cancelled);
+        }
+      })
+      .catch((e: unknown) => {
+        const { late } = mapWithdrawError(e); // 409: хозяйка уже приняла
+        // Приняла — значит HOLD уже стоит (spec §2/§4 п.7): «в заявках» стало «заморожено»,
+        // и карта баланса обязана это показать сразу, а не после следующего профиля.
+        if (late != null) void refreshPoints();
+        const cur = stillMine();
+        if (cur) dispatchClaim({ type: 'cancel_failed', late });
+        if (late == null) showToast(CLAIM_COPY.toast_cancel_failed);
+        else if (!cur) showToast(late);
+      });
+  }, [refreshPoints, showToast, trackClaim]);
+
+  const onClaimKeep = useCallback(() => closeClaim('keep'), [closeClaim]);
+  // Крестик: на предложении — то же, что «Оставить» (счётчик деградации через claimIgnored);
+  // после отправки — только спрятать, заявку не отзываем (отменить можно из «Сделок»).
+  const onClaimClose = useCallback(() => closeClaim('close'), [closeClaim]);
+  const onClaimExpire = useCallback(() => closeClaim('timeout'), [closeClaim]);
+  const onClaimGive = useCallback(() => {
+    closeClaim('nav');
+    navigation.navigate('Give');
+  }, [closeClaim, navigation]);
+  const onClaimProfile = useCallback(() => {
+    closeClaim('nav');
+    navigation.navigate('Profile');
+  }, [closeClaim, navigation]);
+  const onClaimHidden = useCallback((reason: ClaimDismissReason | null) => {
+    if (!primerPending.current) return;
+    primerPending.current = false;
+    // D-129: момент, ради которого праймер существует, — но не поверх скан-режима и не поверх
+    // полёта карточки: после ухода по свайпу ждём, пока карточка долетит.
+    setTimeout(() => void askPushPrimer('first_request', 'taker'), reason === 'swipe' ? 300 : 0);
+  }, []);
+  // Сброс колоды (фильтр/город/bump → скелетон, дека ремоунтится) уносит и корешок: иначе он
+  // въехал бы заново поверх новой колоды с устаревшей вещью.
+  useEffect(() => {
+    if (items === null) closeClaim('reset');
+  }, [items, closeClaim]);
+  useEffect(() => {
+    tgNudgeUpRef.current = tgNudgeUp;
+    if (tgNudgeUp) closeClaim('reset');
+  }, [tgNudgeUp, closeClaim]);
+  useEffect(
+    () => () => {
+      if (claimShowTimer.current) clearTimeout(claimShowTimer.current);
+    },
+    [],
+  );
 
   // §4.2: паузы dwell-часов деки. Лента смонтирована ВСЕГДА (`detachInactiveScreens=false`),
   // поэтому «карточка на экране» ≠ «карточка смонтирована»: фон приложения, уход с таба и
@@ -460,16 +703,41 @@ export function FeedScreen() {
         position: clampSignal(positions.current.get(item.id) ?? NaN, POSITION_MAX), // §12.1
         session_seq: clampSignal(nextFeedSessionSeq(), SESSION_SEQ_MAX),
       };
+      // Корешок (§5): левый свайп закрывает его сразу; правый заменит содержимое, когда придёт
+      // ack — до тех пор старый корешок остаётся (иначе серия правых стробит).
+      const seq = ++swipeSeq.current;
+      const swipeAt = Date.now();
+      if (claimShowTimer.current) {
+        clearTimeout(claimShowTimer.current);
+        claimShowTimer.current = null;
+      }
+      if (dir === 'skip') closeClaim('swipe');
       const call = dir === 'take' ? swipeRight(item.id, signals) : swipeLeft(item.id, signals);
       call
         .then(() => {
+          if (dir !== 'take') return;
+          // D-89: первый УСПЕШНЫЙ правый свайп (ack сервера, не жест — оптимистичный офлайн-свайп
+          // сжёг бы показ) — сердце на табе «Избранное» бьётся, пока туда не зайдут; серверный
+          // флаг гасим тут же, store.markFavoriteHintSeen синхронно защёлкивает его локально,
+          // так что rapid-свайпы до второго ack показ не задваивают. Баннера-объяснения больше
+          // нет (BA FR-6): его роль играет корешок в состоянии «первая заявка».
           const profile = useProfile.getState();
-          if (dir !== 'take' || !profile.loaded || profile.favoriteHintSeen) return;
-          profile.markFavoriteHintSeen();
-          setHintVisible(true);
-          // D-89: второй слой сигнала — сердце на табе бьётся, пока юзер не зайдёт в
-          // «Избранное»; дисмисс баннера его не гасит.
-          useFavoritesSignal.getState().startHintPulse();
+          if (profile.loaded && !profile.favoriteHintSeen) {
+            profile.markFavoriteHintSeen();
+            useFavoritesSignal.getState().startHintPulse();
+          }
+          // Корешок: показ не раньше конца полёта карточки + 120 мс; если после этого свайпа
+          // уже был другой — не для старой вещи; ack позже 4 с — пропускаем; под нуджем бота и
+          // после трёх явных отказов за сессию (крестик / «Оставить» / таймаут) — не показываем
+          // вовсе.
+          if (seq !== swipeSeq.current || tgNudgeUpRef.current || isClaimSuppressed()) return;
+          const delay = claimShowDelayMs(swipeAt, Date.now());
+          if (delay == null) return;
+          claimShowTimer.current = setTimeout(() => {
+            claimShowTimer.current = null;
+            if (seq !== swipeSeq.current || tgNudgeUpRef.current || isClaimSuppressed()) return;
+            offerClaim(item);
+          }, delay);
         })
         .catch((e: unknown) => {
           // §4.4: 429 — анти-DoS-потолок свайпов, не «нет связи»; врать про сеть нельзя.
@@ -480,7 +748,7 @@ export function FeedScreen() {
           }
         });
     },
-    [showToast],
+    [showToast, closeClaim, offerClaim],
   );
 
   // Undo-кнопка деки убрана (owner 2026-08-14): центр под карточкой занял диск «Отдать» из бара.
@@ -548,15 +816,6 @@ export function FeedScreen() {
           self-syncs /events/active + enqueues the first-time overlay on Feed mount / foreground. */}
       <EventBanner />
 
-      {/* Floating от верха экрана поверх шапки (полоса AppToast, owner): absolute от корня
-          Screen + insets.top внутри компонента. НЕ layout-слот — вставка в поток посреди
-          сессии дёрнула бы деку под пальцем. */}
-      <FavoriteHintBanner
-        visible={hintVisible}
-        onClose={hideHint}
-        onOpenFavorites={openFavorites}
-      />
-
       {items === null && loadFailed ? (
         <EmptyState
           title="Не получилось загрузить ленту"
@@ -608,6 +867,23 @@ export function FeedScreen() {
           onGive={onGive}
           onTgConnect={tgNudgeNeeded ? onTgConnect : undefined}
           signalsPaused={signalsPaused}
+          claimStub={
+            <ClaimStub
+              state={claim}
+              paused={signalsPaused}
+              onClaim={onClaim}
+              onKeep={onClaimKeep}
+              onClose={onClaimClose}
+              onCancel={onClaimCancel}
+              onRetry={onClaim}
+              onGive={onClaimGive}
+              onProfile={onClaimProfile}
+              onExpire={onClaimExpire}
+              onHidden={onClaimHidden}
+            />
+          }
+          claimStubUp={claim.phase !== 'idle'}
+          onTgNudgeChange={setTgNudgeUp}
           onTryOn={(item) => tryOnRef.current?.open(item)}
           onOwnerPress={(item) => {
             // Play-P0: пилюля владелицы → её публичный профиль (там же жалоба/блокировка).

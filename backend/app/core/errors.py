@@ -2,11 +2,20 @@
 
 Mirrors the client `ApiError` shape (CLAUDE.md §12). Register the handlers on the
 app so AppError, FastAPI HTTPException and request-validation errors all return it.
+
+«Корешок» (2026-09-03): у конверта появился НЕОБЯЗАТЕЛЬНЫЙ ключ `details` — структурные
+числа/флаги для тех ошибок, по которым клиент рисует состояние, а не показывает текст
+(`insufficient_points` → need/free/committed, `already_requested` → mine). Ключ кладётся
+ТОЛЬКО когда он не None: у всех остальных ошибок форма конверта
+не меняется — на неё завязаны тесты, клиентский `ApiError` и CLAUDE.md п.12. До этого мобилка
+выдирала числа регуляркой из русского текста тоста (mobile/src/lib/claimStub.ts), и любая
+правка формулировки молча ломала разбор.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -19,18 +28,28 @@ _log = logging.getLogger("swap.errors")
 class AppError(Exception):
     """Domain error with a stable machine code + human message + HTTP status."""
 
-    def __init__(self, error: str, message: str, status_code: int = status.HTTP_400_BAD_REQUEST):
+    def __init__(
+        self,
+        error: str,
+        message: str,
+        status_code: int = status.HTTP_400_BAD_REQUEST,
+        details: dict[str, Any] | None = None,
+    ):
         self.error = error
         self.message = message
         self.status_code = status_code
+        # Только JSON-скаляры/структуры без ПД: конверт уходит клиенту как есть.
+        self.details = details
         super().__init__(message)
 
 
-def _envelope(error: str, message: str, status_code: int) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={"error": error, "message": message, "status_code": status_code},
-    )
+def _envelope(
+    error: str, message: str, status_code: int, details: dict[str, Any] | None = None
+) -> JSONResponse:
+    content: dict[str, Any] = {"error": error, "message": message, "status_code": status_code}
+    if details is not None:  # ключ появляется только у ошибок, которые его несут (см. шапку)
+        content["details"] = details
+    return JSONResponse(status_code=status_code, content=content)
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -46,7 +65,7 @@ def register_error_handlers(app: FastAPI) -> None:
         # таким кодом» и есть весь нужный сигнал, а значения — это ПД (телефон, имя, текст).
         level = _log.warning if exc.status_code >= 500 else _log.info
         level("%s %s -> %s %s", request.method, request.url.path, exc.status_code, exc.error)
-        response = _envelope(exc.error, exc.message, exc.status_code)
+        response = _envelope(exc.error, exc.message, exc.status_code, exc.details)
         retry_after = getattr(exc, "retry_after", None)  # set by RateLimited (429)
         if retry_after is not None:
             response.headers["Retry-After"] = str(retry_after)

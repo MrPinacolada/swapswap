@@ -38,7 +38,7 @@ _HELD_DEAL_STATUSES = (DealStatus.AGREED, DealStatus.GIVER_CONFIRMED, DealStatus
 
 
 class InsufficientPoints(AppError):
-    def __init__(self, needed: int, have: int, committed: int = 0):
+    def __init__(self, needed: int, have: int, committed: int = 0, *, with_details: bool = True):
         # D-97 (BA-гейт): при перерасходе заявками `have` — ЭФФЕКТИВНЫЙ доступный (balance − Σ
         # REQUESTED), и хвост объясняет расхождение с цифрой профиля; при committed=0 формат
         # прежний (контракт «Нужно N, у тебя M» зафиксирован тестами и клиентским тостом).
@@ -51,6 +51,14 @@ class InsufficientPoints(AppError):
             error="insufficient_points",
             message=msg,
             status_code=422,  # D-07: a balance-rule violation is a 422, not a generic 400
+            # «Корешок» (2026-09-03): те же числа структурно — клиент рисует «не хватает N» по
+            # ним, а не регуляркой по тексту тоста. `free` уже клампнут вызывающим (см. request).
+            # ИНВАРИАНТ: `details` только там, где `have` — баланс ВЫЗЫВАЮЩЕГО (request-time,
+            # deal_service.request). Ledger-level raise (apply_ledger_entry) поднимается для
+            # user_id леджера, а вызывающий может быть другой стороной — см. `with_details`.
+            details={"need": needed, "free": have, "committed": committed}
+            if with_details
+            else None,
         )
 
 
@@ -138,7 +146,12 @@ async def apply_ledger_entry(
     balance = await get_balance(session, user_id)
     new_balance = balance + amount
     if new_balance < 0:
-        raise InsufficientPoints(needed=-amount, have=balance)
+        # ИНВАРИАНТ (security-ревью «Корешок» 2026-09-03, LOW): БЕЗ `details`. `balance` здесь —
+        # баланс `user_id` леджера, а HTTP-вызывающий может быть другой стороной сделки (HOLD на
+        # accept ставится получателю, жмёт хозяйка): структурный `free` уехал бы чужим балансом.
+        # Сегодня ветка на accept недостижима (пре-чек в deal_service.accept под тем же локом),
+        # но конверт сериализует `details` автоматически, и полагаться на недостижимость нельзя.
+        raise InsufficientPoints(needed=-amount, have=balance, with_details=False)
 
     # 4. append (ON CONFLICT DO NOTHING backstops the unique idempotency_key)
     inserted = await session.scalar(

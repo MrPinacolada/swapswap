@@ -34,7 +34,7 @@
 
 ### 3.2 Клиентские (D-60, `client:*` через /analytics/batch)
 
-`client:session_end {swipes_take, swipes_skip, feed_mode, screens_visited_count, duration_sec, launch_id}` (одно на эпизод, при уходе в фон; персистится до ACK) · `client:screen_view {screen}` (роуты навигации, дедуп подряд) · `client:feed_opened` · `client:deck_exhausted` · `client:kids_mode_toggled {on}` (метрика D-58) · `client:tap {target}` (allowlist: filter_open, tryon_open, …) · `client:tryon_viewed` · `client:undo`. Незнакомое значение сервер тихо дропает (warn-лог) — старый APK не ломает батч.
+`client:session_end {swipes_take, swipes_skip, feed_mode, screens_visited_count, duration_sec, launch_id}` (одно на эпизод, при уходе в фон; персистится до ACK) · `client:screen_view {screen}` (роуты навигации, дедуп подряд) · `client:feed_opened` · `client:deck_exhausted` · `client:kids_mode_toggled {on}` (метрика D-58) · `client:tap {target}` (allowlist: filter_open, tryon_open, …) · `client:tryon_viewed` · `client:undo` · `client:claim_stub {event, first, shown_ms, reason?}` (D-133, корешок «Хочу забрать» в ленте; числитель конверсии — серверный `deal_requested`, см. [claim-prompt-spec.md §7](claim-prompt-spec.md)). Незнакомое значение сервер тихо дропает (warn-лог) — старый APK не ломает батч.
 
 ### 3.3 Исходная таблица D-34-событий
 
