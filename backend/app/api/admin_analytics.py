@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter
 from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, union_all
 
-from app.api.deps import ModeratorUser, SessionDep, SessionmakerDep
+from app.api.deps import ModeratorUser, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.models.acquisition_click import AcquisitionClick
 from app.models.analytics_event import AnalyticsEvent
@@ -29,6 +29,7 @@ from app.models.enums import CreditWallet, ItemStatus, TryonCreditType
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.look import Look
+from app.models.look_item import LookItem
 from app.models.swipe_left import SwipeLeft
 from app.models.tryon_credit import TryonCredit
 from app.models.user import User
@@ -38,6 +39,8 @@ from app.schemas.admin_analytics import (
     AudienceOut,
     BotFunnelOut,
     BotFunnelWindow,
+    DailyLookItemRow,
+    DailyLookRow,
     DayCount,
     EventRow,
     FunnelsOut,
@@ -585,9 +588,7 @@ async def _codes_window(session: SessionDep, days: int | None) -> LoginCodesWind
 
 
 @router.get("/bot", response_model=BotFunnelOut)
-async def bot_funnel(
-    _mod: ModeratorUser, session: SessionDep, sm: SessionmakerDep
-) -> BotFunnelOut:
+async def bot_funnel(_mod: ModeratorUser, session: SessionDep, sm: SessionmakerDep) -> BotFunnelOut:
     """Бот-воронка (owner 2026-08-27): «сколько видят просьбу оплатить и почему не видят».
 
     Три окна одним ответом (7д/14д/всего — сравнение снапшотов, паттерн /summary), платёжные
@@ -664,3 +665,107 @@ async def events(
         )
         for e in rows
     ]
+
+
+@router.get("/daily-looks", response_model=list[DailyLookRow])
+async def daily_looks(
+    _mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    days: int = 14,
+    page: int = 1,
+    limit: int = 30,
+    seed: bool = False,
+) -> list[DailyLookRow]:
+    """Образы дня с подписью, которую ПРОЧИТАЛ человек (owner 2026-09-04).
+
+    Экран заводился под конкретный разбор: владелец смотрит кадр, говорит «тут не по погоде», и по
+    строке под ним должно быть видно, что пошло не так. Поэтому здесь ничего не пересчитывается по
+    сегодняшней погоде — всё берётся из снимка `looks.shown_as`, снятого в момент показа. Снимка
+    нет (образ до миграции или ни разу не открытый) — поля пустые, и так и надо показывать: пустота
+    честнее правдоподобного пересчёта, который человек никогда не видел.
+
+    Посевные аккаунты по умолчанию вычтены: их выдачу разбирать незачем, а ленту она забивает.
+    """
+    limit = min(max(limit, 1), 100)
+    offset = max(page - 1, 0) * limit
+    since = datetime.now(UTC).date() - timedelta(days=max(days, 1))
+
+    where = [Look.daily_on.is_not(None), Look.daily_on >= since]
+    if not seed:
+        where.append(User.is_seed.is_(False))
+    rows = (
+        await session.execute(
+            select(Look, User)
+            .join(User, User.id == Look.user_id)
+            .where(*where)
+            .order_by(Look.daily_on.desc(), Look.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).all()
+    if not rows:
+        return []
+
+    ids = [lk.id for lk, _ in rows]
+    members: dict[int, list[tuple[str, WardrobeItem]]] = {}
+    for look_id, slot, wi in (
+        await session.execute(
+            select(LookItem.look_id, LookItem.slot, WardrobeItem)
+            .join(WardrobeItem, WardrobeItem.id == LookItem.wardrobe_item_id)
+            .where(LookItem.look_id.in_(ids))
+            .order_by(LookItem.look_id, LookItem.slot)
+        )
+    ).all():
+        members.setdefault(look_id, []).append((str(slot), wi))
+    # Копия образа в лукбуке = человек оставил его себе. Самый сильный сигнал «попали».
+    saved = {
+        int(x)
+        for x in (
+            await session.scalars(select(Look.src_look_id).where(Look.src_look_id.in_(ids)))
+        ).all()
+        if x is not None
+    }
+
+    out: list[DailyLookRow] = []
+    for lk, u in rows:
+        shown: dict[str, Any] = lk.shown_as or {}
+        scores: dict[str, Any] = shown.get("scores") or {}
+        out.append(
+            DailyLookRow(
+                id=lk.id,
+                daily_on=str(lk.daily_on),
+                created_at=lk.created_at,
+                user_id=u.id,
+                user_name=u.name,
+                city=u.city,
+                frame_url=storage.url(lk.tryon_result_key) if lk.tryon_result_key else None,
+                shown_at=lk.shown_at,
+                caption=shown.get("caption"),
+                off_weather_line=shown.get("off_weather_line"),
+                badge_tone=shown.get("badge_tone"),
+                temp_c=shown.get("temp_c"),
+                feels_like_c=shown.get("feels_like_c"),
+                condition=shown.get("condition"),
+                t_ref=shown.get("t_ref"),
+                off_weather=lk.off_weather,
+                hidden_at=lk.hidden_at,
+                saved=lk.id in saved,
+                tryon_failed_slot=lk.tryon_failed_slot,
+                items=[
+                    DailyLookItemRow(
+                        wardrobe_item_id=wi.id,
+                        slot=slot,
+                        title=wi.title,
+                        group_key=wi.group_key,
+                        category_key=wi.category_key,
+                        warmth=wi.warmth.value if wi.warmth else None,
+                        source_type=wi.source_type.value,
+                        photo_url=storage.url(wi.cutout_photo_key or wi.original_photo_key),
+                        score=scores.get(str(wi.id)),
+                    )
+                    for slot, wi in members.get(lk.id, [])
+                ],
+            )
+        )
+    return out

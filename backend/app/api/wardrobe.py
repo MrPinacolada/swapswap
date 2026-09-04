@@ -14,6 +14,7 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from sqlalchemy import func, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     ActiveUser,
@@ -81,6 +82,7 @@ from app.services import (
     analytics,
     billing_service,
     daily_look_service,
+    look_caption,
     look_service,
     look_tryon,
     model_presets,
@@ -661,6 +663,71 @@ def _band_of(members: list[tuple[LookItem, WardrobeItem]]) -> ComfortBandRead | 
     return ComfortBandRead(min_c=lo, max_c=hi)
 
 
+async def _remember_shown(
+    session: AsyncSession,
+    looks: list[Look],
+    members: dict[int, list[tuple[LookItem, WardrobeItem]]],
+    snap: WeatherSnapshot,
+    badges: dict[int, WeatherBadgeRead | None],
+    bands: dict[int, ComfortBandRead | None],
+) -> None:
+    """Записать, ЧТО ИМЕННО увидел человек на карточке. Один раз на образ, дальше не трогаем.
+
+    Зачем вообще (owner 2026-09-04): владелец разбирает выдачу в CRM спустя дни и обязан видеть ту
+    подпись, что стояла под кадром в то утро. Пересчитать её потом невозможно — снимок погоды живёт
+    в Валки час и в БД не попадает, поэтому единственный момент, когда правду можно зафиксировать,
+    это сама выдача.
+
+    Почему запись однократная. Слейт запрашивается на каждом открытии гардероба, и перезапись
+    отвечала бы на другой вопрос — «что человек видел в последний раз», а не «что ему показали».
+    Гард стоит ДВАЖДЫ: по загруженному объекту (чтобы на горячем пути не слать UPDATE вообще) и в
+    самом `WHERE` (чтобы два одновременных открытия не переписали друг друга).
+
+    Баллы вещей кладутся снимком, а не считаются потом заново: у вещи могут переопределить
+    утепление или атомарную категорию, и пересчёт задним числом описывал бы решение, которого
+    подбор не принимал.
+    """
+    now = datetime.now(UTC)
+    c = weather_score.conditions_from(snap)
+    for lk in looks:
+        if lk.shown_as is not None:
+            continue
+        badge = badges.get(lk.id)
+        if badge is None:  # без баджа подписи на экране нет — записывать нечего
+            continue
+        band = bands.get(lk.id)
+        payload: dict[str, Any] = {
+            "at": now.isoformat(),
+            "temp_c": snap.temp_c,
+            "feels_like_c": snap.feels_like_c,
+            "condition": snap.condition,
+            "t_ref": round(c.t_ref, 2),
+            "badge_tone": badge.tone,
+            "badge_text": badge.text,
+            "caption": look_caption.caption(snap.feels_like_c, snap.condition, badge.text),
+            # Вторая строка есть ТОЛЬКО у образа, собранного мимо погоды, — ровно как на экране.
+            "off_weather_line": (
+                look_caption.off_weather_line(
+                    band.min_c if band else None, band.max_c if band else None
+                )
+                if lk.off_weather
+                else None
+            ),
+            "comfort_band": [band.min_c, band.max_c] if band else None,
+            "scores": {
+                str(wi.id): round(outfit_service.item_score(wi, c), 1)
+                for _, wi in members.get(lk.id, [])
+            },
+        }
+        await session.execute(
+            update(Look)
+            .where(Look.id == lk.id, Look.shown_as.is_(None))
+            .values(shown_at=now, shown_as=payload)
+        )
+        lk.shown_at, lk.shown_as = now, payload
+    await session.commit()
+
+
 @router.get("/model", response_model=TryOnModelRead)
 async def get_tryon_model(
     user: CurrentUser, storage: StorageDep, session: SessionDep
@@ -871,6 +938,14 @@ async def daily_slate(
     reveal = bool(looks) and looks[0].tryon_result_key is not None
     reveal = reveal and user.daily_look_revealed_on != today
 
+    # Бадж и полоса считаются ОДИН раз и переиспользуются: то, что уедет в ответ, и то, что ляжет
+    # в снимок для CRM, обязано быть одним и тем же значением, а не двумя одинаковыми на вид
+    # вычислениями. B-77 этап 2: полоса — только у образов мимо погоды (FR-4.1), остальным None.
+    badges = {lk.id: _badge_of(members.get(lk.id, []), snap) for lk in looks}
+    bands = {lk.id: (_band_of(members.get(lk.id, [])) if lk.off_weather else None) for lk in looks}
+    if snap is not None and looks:
+        await _remember_shown(session, looks, members, snap, badges, bands)
+
     return DailySlateRead(
         date=today,
         reveal=reveal,
@@ -883,11 +958,10 @@ async def daily_slate(
                 **_look_to_read(
                     lk, members.get(lk.id, []), storage, given_ids, lk.id in saved_srcs
                 ).model_dump(),
-                weather_badge=_badge_of(members.get(lk.id, []), snap),
+                weather_badge=badges[lk.id],
                 weather_note=_note_of(members.get(lk.id, []), snap),
                 tryon_pending=lk.id in rendering.pending,
-                # B-77 этап 2: полоса — только у образов мимо погоды (FR-4.1), остальным None.
-                comfort_band=_band_of(members.get(lk.id, [])) if lk.off_weather else None,
+                comfort_band=bands[lk.id],
             )
             for lk in looks
         ],

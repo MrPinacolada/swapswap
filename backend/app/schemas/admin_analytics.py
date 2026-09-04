@@ -152,3 +152,54 @@ class BotFunnelOut(BaseModel):
     login_codes_7d: LoginCodesWindow
     login_codes_14d: LoginCodesWindow
     connected: TelegramConnectedOut
+
+
+class DailyLookItemRow(BaseModel):
+    """Вещь в образе — вместе с баллом, который она имела В МОМЕНТ ПОКАЗА.
+
+    `score` приходит из снимка `looks.shown_as`, а не считается заново: у вещи могли переопределить
+    утепление или атомарную категорию, и свежий пересчёт описывал бы решение, которого подбор не
+    принимал. `None` — образ показан до появления снимка либо показан без погоды.
+    """
+
+    wardrobe_item_id: int
+    slot: str
+    title: str | None
+    group_key: str | None
+    category_key: str | None
+    warmth: str | None
+    source_type: str
+    photo_url: str | None
+    score: float | None
+
+
+class DailyLookRow(BaseModel):
+    """Один образ дня для разбора в CRM.
+
+    Ключевое: `caption` и `off_weather_line` — это то, что человек ПРОЧИТАЛ под кадром, снятое в
+    момент показа. Они не пересчитываются на текущую погоду, иначе владелец, открывший CRM через
+    неделю, разбирал бы не ту выдачу, которую видел человек (owner 2026-09-04).
+    """
+
+    id: int
+    daily_on: str
+    created_at: datetime
+    user_id: int
+    user_name: str | None
+    city: str | None
+    frame_url: str | None
+    #: `None` — снимка нет: образ либо показан до миграции, либо ни разу не открыт, либо открыт
+    #: без погоды. Это честное «не знаем», подставлять сегодняшний пересчёт нельзя.
+    shown_at: datetime | None
+    caption: str | None
+    off_weather_line: str | None
+    badge_tone: str | None
+    temp_c: float | None
+    feels_like_c: float | None
+    condition: str | None
+    t_ref: float | None
+    off_weather: bool
+    hidden_at: datetime | None
+    saved: bool
+    tryon_failed_slot: str | None
+    items: list[DailyLookItemRow]

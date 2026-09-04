@@ -680,3 +680,45 @@ export interface AdminUserDetail extends AdminUserListItem {
   rating_penalty: number
   items: AdminUserItemRow[]
 }
+
+/** Вещь в образе дня — с баллом, который она имела В МОМЕНТ ПОКАЗА (снимок, не пересчёт). */
+export interface DailyLookItemRow {
+  wardrobe_item_id: number
+  slot: string
+  title: string | null
+  group_key: string | null
+  category_key: string | null
+  warmth: string | null
+  source_type: string
+  photo_url: string | null
+  score: number | null
+}
+
+/**
+ * Образ дня для разбора. `caption` и `off_weather_line` — то, что человек ПРОЧИТАЛ под кадром,
+ * снятое в момент показа; они не пересчитываются по текущей погоде (owner 2026-09-04).
+ * `null` в них значит «снимка нет»: образ показан до появления колонок, либо ни разу не открыт,
+ * либо открыт без погоды.
+ */
+export interface DailyLookRow {
+  id: number
+  daily_on: string
+  created_at: string
+  user_id: number
+  user_name: string | null
+  city: string | null
+  frame_url: string | null
+  shown_at: string | null
+  caption: string | null
+  off_weather_line: string | null
+  badge_tone: string | null
+  temp_c: number | null
+  feels_like_c: number | null
+  condition: string | null
+  t_ref: number | null
+  off_weather: boolean
+  hidden_at: string | null
+  saved: boolean
+  tryon_failed_slot: string | null
+  items: DailyLookItemRow[]
+}

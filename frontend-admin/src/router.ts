@@ -27,6 +27,7 @@ export const router = createRouter({
     { path: '/seed-session/:id', component: () => import('./pages/SeedSessionPage.vue') },
     { path: '/analytics', component: () => import('./pages/AnalyticsPage.vue') },
     { path: '/analytics/events', component: () => import('./pages/AnalyticsEventsPage.vue') },
+    { path: '/analytics/looks', component: () => import('./pages/AnalyticsLooksPage.vue') },
   ],
 })
 

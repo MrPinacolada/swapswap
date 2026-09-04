@@ -15,8 +15,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Any
 
 from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Index, String, func, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -67,6 +69,20 @@ class Look(Base, IdCreatedMixin):
     # ротации (`_recently_shown` / `_shown_combos`), и без неё отвергнутый состав через несколько
     # дней вернулся бы как новый.
     hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # ЧТО УВИДЕЛ ЧЕЛОВЕК, и почему это вообще колонка (owner 2026-09-04). Подпись под кадром
+    # («Сейчас +17° · облачно · будет прохладно») пересчитывается на КАЖДОМ открытии по свежей
+    # погоде — в этом её смысл на экране и её же беда для разбора: снимок погоды живёт в Валки час
+    # и никуда не пишется, поэтому назавтра восстановить, что стояло под кадром, нечем. Владелец
+    # смотрит выдачу в CRM спустя дни и должен видеть ТУ подпись, а не сегодняшнюю.
+    #
+    # Пишется РОВНО ОДИН РАЗ, на первой выдаче слейта с погодой, и больше не трогается: вопрос
+    # «что показали в то утро» имеет один ответ, а перезапись превратила бы его в «что показали
+    # последний раз», то есть в ту же несохранённую текучку, от которой колонка и заводилась.
+    # Внутри — сырые величины, готовая фраза и баллы вещей на тот момент (`look_caption`,
+    # `api/wardrobe._remember_shown`). Баллы снимком, потому что у вещи потом могут переопределить
+    # утепление или категорию, и пересчёт задним числом соврал бы про принятое решение.
+    shown_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    shown_as: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

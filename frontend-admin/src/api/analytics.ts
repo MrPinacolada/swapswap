@@ -6,6 +6,7 @@ import type {
   AnalyticsFunnels,
   AnalyticsSummary,
   AnalyticsTimeseriesRow,
+  DailyLookRow,
   LiquidityRow,
 } from '../types'
 
@@ -41,4 +42,16 @@ export function listEvents(
 ): Promise<AnalyticsEventRow[]> {
   const q = eventType ? `&event_type=${encodeURIComponent(eventType)}` : ''
   return api<AnalyticsEventRow[]>(`/admin/analytics/events?page=${page}&limit=${limit}${q}`)
+}
+
+export function listDailyLooks(
+  days: number,
+  page: number,
+  limit = 30,
+  seed = false,
+): Promise<DailyLookRow[]> {
+  const q = seed ? '&seed=true' : ''
+  return api<DailyLookRow[]>(
+    `/admin/analytics/daily-looks?days=${days}&page=${page}&limit=${limit}${q}`,
+  )
 }
