@@ -9,11 +9,13 @@
  */
 import {
   CLAIM_COPY,
+  CLAIM_FIT_SLACK,
   CLAIM_IDLE,
   CLAIM_MS,
   CLAIM_SUPPRESS_AFTER,
   canAfford,
   claimA11yShown,
+  claimActionsFit,
   claimAllCopy,
   claimDismissalCounts,
   claimExitMs,
@@ -525,6 +527,52 @@ describe('маппинг ошибок withdraw', () => {
   });
 });
 
+// ── Ряд действий ──────────────────────────────────────────────────────────────────────────────
+
+describe('ряд действий: ряд или столбик (claimActionsFit)', () => {
+  // Замеры с симулятора (Golos, pt, внешние ширины с паддингами): CTA «Хочу забрать» ≈ 137,
+  // «Оставить в избранном» ≈ 166; при системном шрифте ×1.3 — 169 / 211. Ширина ряда =
+  // окно − 2×12 (дека) − 2×10 (корешок) − 2×14 (бумага): 390 → 318, 360 → 288, 320 → 248.
+  const gap = 12;
+  const normal = { cta: 137, gap, secondary: 166 };
+  const scaled = { cta: 169, gap, secondary: 211 };
+
+  it('окно 390: ряд; 360 (телефон владельца): столбик — не режем ни кнопку, ни фразу', () => {
+    expect(claimActionsFit({ row: 318, ...normal })).toBe('row');
+    expect(claimActionsFit({ row: 288, ...normal })).toBe('stack');
+  });
+
+  it('системный шрифт ×1.3: столбик уже на 390, и тем более на 360 и 320', () => {
+    expect(claimActionsFit({ row: 318, ...scaled })).toBe('stack');
+    expect(claimActionsFit({ row: 288, ...scaled })).toBe('stack');
+    expect(claimActionsFit({ row: 248, ...scaled })).toBe('stack');
+  });
+
+  it('узкое окно M-04 (~130 pt ряда): столбик; фраза не прячется и не сокращается', () => {
+    expect(claimActionsFit({ row: 130, ...normal })).toBe('stack');
+  });
+
+  it('граница с запасом на округление: ровно влезает → ряд, на 1 pt меньше → столбик', () => {
+    expect(CLAIM_FIT_SLACK).toBe(1);
+    const exact = normal.cta + gap + normal.secondary + CLAIM_FIT_SLACK;
+    expect(claimActionsFit({ row: exact, ...normal })).toBe('row');
+    expect(claimActionsFit({ row: exact - 1, ...normal })).toBe('stack');
+  });
+
+  it('короткая пара «В профиль / Позже» остаётся рядом даже в узком окне', () => {
+    const later = { cta: 112, gap, secondary: 60 };
+    expect(claimActionsFit({ row: 288, ...later })).toBe('row'); // 360 dp
+    expect(claimActionsFit({ row: 248, ...later })).toBe('row'); // 320 dp, самый узкий живой
+    expect(claimActionsFit({ row: 130, ...later })).toBe('stack'); // M-04, там не влезает ничто
+  });
+
+  it('до замера (нули) — ряд: первый кадр разложит `flexWrap`, а он даёт ту же геометрию', () => {
+    expect(claimActionsFit({ row: 0, ...normal })).toBe('row');
+    expect(claimActionsFit({ row: 318, ...normal, cta: 0 })).toBe('row');
+    expect(claimActionsFit({ row: 318, ...normal, secondary: 0 })).toBe('row');
+  });
+});
+
 // ── Копирайт ──────────────────────────────────────────────────────────────────────────────────
 
 describe('копирайт (§7)', () => {
@@ -553,6 +601,17 @@ describe('копирайт (§7)', () => {
     // Компактной строки и её CTA больше нет (owner 2026-09-03); потолок живых заявок снят —
     // копии под 422 request_limit тоже нет.
     for (const key of ['compact_cta', 'limit_title', 'limit_title_generic', 'limit_fallback', 'limit_cta']) {
+      expect(CLAIM_COPY).not.toHaveProperty(key);
+    }
+  });
+
+  it('второе действие только полной фразой: коротких ярлыков в таблице нет', () => {
+    // owner 2026-09-03 отклонил укорачивание: «Оставить» не отвечает на вопрос «оставить где?».
+    // Не влезает рядом с кнопкой — едет под неё (claimActionsFit), но текст остаётся целым.
+    expect(CLAIM_COPY.secondary).toBe('Оставить в избранном');
+    expect(CLAIM_COPY.insufficient_link).toBe('Отдать вещь →');
+    expect(CLAIM_COPY.name_secondary).toBe('Позже');
+    for (const key of ['secondary_short', 'insufficient_link_short']) {
       expect(CLAIM_COPY).not.toHaveProperty(key);
     }
   });

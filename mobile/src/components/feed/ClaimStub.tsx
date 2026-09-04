@@ -11,6 +11,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import type { LayoutChangeEvent } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -25,6 +26,7 @@ import {
   CLAIM_COPY,
   CLAIM_MS,
   claimA11yShown,
+  claimActionsFit,
   claimExitMs,
   claimFreeTail,
   claimInsufficientLine,
@@ -54,9 +56,14 @@ import { Img } from '../ui/Img';
  * Lottie, `moment`). Три различителя — наклон, миниатюра вещи, розовая CTA.
  *
  * Вид один — полный. Компактную полосу владелец снял (2026-09-03): 52 pt не закрывают
- * инфо-блок следующей карточки и режут либо её название, либо чипы. В узком окне (M-04,
- * `windowFit.narrow`) тот же полный вид, только без текстового «Оставить в избранном» / «Позже»:
- * крестик в углу — то же действие, а на ~180 pt бумаги двум кнопкам в ряд тесно.
+ * инфо-блок следующей карточки и режут либо её название, либо чипы.
+ *
+ * Ряд действий — по замеру (`ActionRow`, правило в `claimActionsFit`): главная кнопка ширину не
+ * уступает никогда (на окне 360 dp и при системном шрифте ×1.3 она резалась в «Хочу забр…»,
+ * owner 2026-09-03). Второе действие ярлык тоже не уступает: «Оставить в избранном» всегда
+ * целиком (owner 2026-09-03: «Оставить» не отвечает, где вещь). Уступает раскладка — не влезли
+ * рядом, значит второе действие едет второй строкой под кнопкой во всю ширину корешка. Корешок
+ * от этого выше на ~48 pt и растёт вверх (он прибит `bottom`), так что зазор до ✕/♥ не трогает.
  *
  * Крестик «Скрыть» в правом верхнем углу (owner 2026-09-03, «если захотят закрывать») — во всех
  * состояниях, кроме запроса в полёте. На предложении равен «Оставить в избранном»; после
@@ -119,6 +126,14 @@ const THUMB = 56;
 const THUMB_OVERHANG = 10;
 const PAD_TOP = 12;
 const PAD_H = 14;
+/** Ряд действий: зазор и паддинги кнопок — их знает замер (естественная ширина = ярлык + 2×). */
+const ACTIONS_GAP = 12;
+const CTA_PAD_H = 16;
+const TEXT_ACTION_PAD_H = 8;
+/** Зазор между строками, когда второе действие переехало под кнопку. Не 12: у текстового
+ * действия своя высота 44 вокруг ярлыка в 18, то есть сверху уже есть ~13 pt воздуха, и полный
+ * зазор развалил бы пару на два несвязанных блока. 4 + 13 читается как одна группа. */
+const ACTIONS_ROW_GAP = 4;
 /** Крестик: глиф 18, тап-зона 44 (hitSlop добивает), отступ 10/10 от угла. hitSlop в RN не
  * выходит за рамки родителя, поэтому зона живёт в отдельной абсолютной полосе прямо под
  * бумагой, а не внутри строки контента. */
@@ -384,7 +399,6 @@ export function ClaimStub({
           <Body
             s={s}
             busy={busy}
-            narrow={fit.narrow}
             checkAnim={checkAnim}
             onClaim={onClaim}
             onKeep={onKeep}
@@ -406,8 +420,6 @@ export function ClaimStub({
 interface BodyProps {
   s: ClaimLive;
   busy: boolean;
-  /** Узкое окно (M-04): без текстового «оставить» — его роль у крестика. */
-  narrow: boolean;
   onClaim: () => void;
   onKeep: () => void;
   onCancel: () => void;
@@ -520,39 +532,29 @@ function titleAndSub(s: ClaimLive): [string, string] {
 }
 
 /**
- * Ряд действий. Текстовое «оставить» (Оставить в избранном / Позже) в узком окне не рисуем:
- * крестик — то же самое действие, а «Отдать вещь →» остаётся: у него замены нет.
+ * Ряд действий по состоянию. Пары «CTA + второе действие» идут через `ActionRow` (замер);
+ * «Отменить» после отправки — одно действие справа, мерить нечего.
  */
-function Actions({
-  s,
-  busy,
-  narrow,
-  onClaim,
-  onKeep,
-  onCancel,
-  onRetry,
-  onGive,
-  onProfile,
-}: BodyProps) {
+function Actions({ s, busy, onClaim, onKeep, onCancel, onRetry, onGive, onProfile }: BodyProps) {
   switch (s.phase) {
     case 'offer':
     case 'sending':
     case 'insufficient': {
       const short = s.insufficient != null;
       return (
-        <View style={styles.actions}>
-          <Cta
-            label={CLAIM_COPY.cta}
-            onPress={onClaim}
-            disabled={short}
-            loading={s.phase === 'sending'}
-          />
-          {short ? (
-            <TextAction label={CLAIM_COPY.insufficient_link} onPress={onGive} tone="give" />
-          ) : narrow ? null : (
-            <TextAction label={CLAIM_COPY.secondary} onPress={onKeep} disabled={busy} />
-          )}
-        </View>
+        <ActionRow
+          cta={{
+            label: CLAIM_COPY.cta,
+            onPress: onClaim,
+            disabled: short,
+            loading: s.phase === 'sending',
+          }}
+          secondary={
+            short
+              ? { label: CLAIM_COPY.insufficient_link, onPress: onGive, tone: 'give' }
+              : { label: CLAIM_COPY.secondary, onPress: onKeep, disabled: busy }
+          }
+        />
       );
     }
     case 'sent':
@@ -569,23 +571,95 @@ function Actions({
       );
     case 'name_required':
       return (
-        <View style={styles.actions}>
-          <Cta label={CLAIM_COPY.name_cta} onPress={onProfile} />
-          {narrow ? null : <TextAction label={CLAIM_COPY.name_secondary} onPress={onKeep} />}
-        </View>
+        <ActionRow
+          cta={{ label: CLAIM_COPY.name_cta, onPress: onProfile }}
+          secondary={{ label: CLAIM_COPY.name_secondary, onPress: onKeep }}
+        />
       );
     case 'error':
       return (
-        <View style={styles.actions}>
-          <Cta label={CLAIM_COPY.error_cta} onPress={onRetry} />
-          {narrow ? null : <TextAction label={CLAIM_COPY.secondary} onPress={onKeep} />}
-        </View>
+        <ActionRow
+          cta={{ label: CLAIM_COPY.error_cta, onPress: onRetry }}
+          secondary={{ label: CLAIM_COPY.secondary, onPress: onKeep }}
+        />
       );
     default:
       // already_sent / cancelled / accepted / taken / owner_gone: сообщение без действий,
       // корешок гаснет сам (крестик остаётся).
       return null;
   }
+}
+
+interface CtaSpec {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  loading?: boolean;
+}
+
+interface SecondarySpec {
+  label: string;
+  onPress: () => void;
+  tone?: 'muted' | 'give';
+  disabled?: boolean;
+}
+
+/**
+ * «CTA + второе действие»: либо оба в ряд, либо кнопка во всю ширину и второе действие второй
+ * строкой под ней. Кнопка не сжимается и ярлык не режет (`flexShrink: 0`, `numberOfLines={1}`),
+ * второе действие ярлык не сокращает — уступает только раскладка.
+ *
+ * Решение — по живому замеру (`claimActionsFit`), а не по ширине окна: ряд отдаёт свою ширину
+ * через `onLayout`, оба ярлыка — тоже (`numberOfLines={1}` и без сжатия, поэтому замеренная
+ * ширина текста и есть его естественная ширина, уже с системным масштабом шрифта внутри).
+ * Таблица ширин здесь врала бы дважды: и про шрифт, и про окно (леттербокс M-04).
+ *
+ * Почему первый кадр не мигает. Замер приходит вторым проходом лэйаута, и на первом раскладка
+ * выбрана без него, поэтому важно, чтобы первый проход не мог оказаться уродливым:
+ *   1. ряд размечен `flexWrap` + `flexGrow` у кнопки — Yoga делает ту же арифметику нативно, в
+ *      том же проходе: не влезло, второе действие само уходит на вторую строку, а кнопка,
+ *      оставшись на первой одна, растягивается на всю ширину. То есть ГЕОМЕТРИЯ первого кадра
+ *      уже правильная, замер уточняет только косметику (растянуть второе действие на всю ширину
+ *      и центрировать ярлык, зажать межстрочный зазор);
+ *   2. этот кадр и так не виден: ряд монтируется либо на входе корешка (`alpha` 0 → 1), либо в
+ *      кроссфейде содержимого (`content` 0 → 1) — обе анимации начинаются с нуля. Смена ярлыков
+ *      без кроссфейда бывает только в паре offer↔sending, где ярлыки те же и мерить нечего.
+ * Оценка по `useWindowDimensions` + `PixelRatio.getFontScale()` дала бы то же самое, но ценой
+ * таблицы «ярлык → ширина в pt», которая молча устаревает с первой же правкой копии.
+ */
+function ActionRow({ cta, secondary }: { cta: CtaSpec; secondary: SecondarySpec }) {
+  const [rowW, setRowW] = useState(0);
+  const [ctaLabelW, setCtaLabelW] = useState(0);
+  const [secondaryLabelW, setSecondaryLabelW] = useState(0);
+  const measured = rowW > 0 && ctaLabelW > 0 && secondaryLabelW > 0;
+  const fit = measured
+    ? claimActionsFit({
+        row: rowW,
+        cta: ctaLabelW + CTA_PAD_H * 2,
+        gap: ACTIONS_GAP,
+        secondary: secondaryLabelW + TEXT_ACTION_PAD_H * 2,
+      })
+    : 'row';
+  const stack = fit === 'stack';
+  return (
+    <View
+      style={[styles.actions, stack ? styles.actionsStack : null]}
+      onLayout={(e: LayoutChangeEvent) => setRowW(e.nativeEvent.layout.width)}
+    >
+      <Cta {...cta} onLabelLayout={(e) => setCtaLabelW(e.nativeEvent.layout.width)} />
+      <TextAction
+        label={secondary.label}
+        onPress={secondary.onPress}
+        tone={secondary.tone}
+        disabled={secondary.disabled}
+        // Под кнопкой ярлыку разрешено сломаться на две строки: там он растянут на всю ширину
+        // корешка, и в окне уровня M-04 (~130 pt ряда) единственная альтернатива переносу —
+        // многоточие, то есть ровно та обрезанная фраза, ради которой всё и переделывалось.
+        wrap={stack}
+        onLabelLayout={(e) => setSecondaryLabelW(e.nativeEvent.layout.width)}
+      />
+    </View>
+  );
 }
 
 // ── Кнопки ────────────────────────────────────────────────────────────────────────────────────
@@ -625,18 +699,16 @@ function CloseButton({ disabled, onPress }: { disabled: boolean; onPress: () => 
 }
 
 /** CTA: заливка `primaryDeep` + белый текст (B-44, ≥6.5:1), `radius.btn` 13 — прямоугольник,
- * не пилюля. 48 pt. Disabled — как у `Button`. */
+ * не пилюля. 48 pt. Disabled — как у `Button`. Ярлык рисуется всегда, под спиннером —
+ * прозрачным: он держит ширину кнопки (иначе она схлопывалась бы вокруг спиннера) и даёт
+ * замер `onLabelLayout` для `ActionRow`. */
 function Cta({
   label,
   onPress,
   disabled,
   loading,
-}: {
-  label: string;
-  onPress: () => void;
-  disabled?: boolean;
-  loading?: boolean;
-}) {
+  onLabelLayout,
+}: CtaSpec & { onLabelLayout: (e: LayoutChangeEvent) => void }) {
   return (
     <Pressable
       onPress={onPress}
@@ -650,31 +722,37 @@ function Cta({
         disabled ? styles.ctaDisabled : null,
       ]}
     >
-      {loading ? (
-        <ActivityIndicator color={color.white} />
-      ) : (
-        <Text style={styles.ctaText} numberOfLines={1} maxFontSizeMultiplier={1.3}>
-          {label}
-        </Text>
-      )}
+      <Text
+        style={[styles.ctaText, loading ? styles.ctaTextHidden : null]}
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.3}
+        onLayout={onLabelLayout}
+      >
+        {label}
+      </Text>
+      {loading ? <ActivityIndicator color={color.white} style={StyleSheet.absoluteFill} /> : null}
     </Pressable>
   );
 }
 
 /** Вторичное текстовое действие, 44 pt. `give` — только для «Отдать вещь →» (закон цвета),
- * `rose` — «Отменить» после отправки. */
+ * `rose` — «Отменить» после отправки. `wrap` — ярлыку разрешены две строки (см. `ActionRow`). */
 function TextAction({
   label,
   onPress,
   tone = 'muted',
   disabled,
   loading,
+  wrap,
+  onLabelLayout,
 }: {
   label: string;
   onPress: () => void;
   tone?: 'muted' | 'give' | 'rose';
   disabled?: boolean;
   loading?: boolean;
+  wrap?: boolean;
+  onLabelLayout?: (e: LayoutChangeEvent) => void;
 }) {
   const tint = tone === 'give' ? color.giveDeep : tone === 'rose' ? color.primaryDeep : color.muted;
   return (
@@ -695,8 +773,9 @@ function TextAction({
       ) : (
         <Text
           style={[styles.textActionLabel, { color: tint }]}
-          numberOfLines={1}
+          numberOfLines={wrap ? 2 : 1}
           maxFontSizeMultiplier={1.3}
+          onLayout={onLabelLayout}
         >
           {label}
         </Text>
@@ -794,27 +873,49 @@ const styles = StyleSheet.create({
     color: color.muted,
     marginTop: 6,
   },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 10 },
+  // `flexWrap` — см. ActionRow: до замера Yoga сама уводит второе действие на вторую строку, а
+  // кнопка, оставшись на первой одна, растягивается на всю ширину (`flexGrow`). Первый кадр
+  // геометрически совпадает с `actionsStack`, поэтому подмена стиля после замера не «прыгает».
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: ACTIONS_GAP,
+    rowGap: ACTIONS_ROW_GAP,
+    marginTop: 10,
+  },
+  // Замер сказал «не влезаем»: столбик. `stretch` даёт кнопке всю ширину корешка, а текстовому
+  // действию под ней — полосу тапа во всю ширину с ярлыком по центру (44 pt высоты остаются).
+  // `nowrap` обязателен: в переносящем контейнере строка меряется по содержимому, а не по
+  // родителю, и `stretch` растягивал кнопку до ширины самого широкого ярлыка (172 pt вместо 288).
+  actionsStack: { flexDirection: 'column', flexWrap: 'nowrap', alignItems: 'stretch' },
   actionsEnd: { justifyContent: 'flex-end', marginTop: 2 },
+  // Не `flex: 1` (basis 0 → кнопке доставался остаток после второго действия — «Хочу забр…»):
+  // естественная ширина, рост в остаток, без сжатия. Уступает раскладка ряда (ActionRow).
   cta: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 0,
+    flexBasis: 'auto',
     minHeight: 48,
     borderRadius: radius.btn,
     backgroundColor: color.primaryDeep,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 16,
+    paddingHorizontal: CTA_PAD_H,
   },
   ctaPressed: { opacity: 0.85 },
   ctaDisabled: { opacity: 0.4 },
   ctaText: { fontFamily: font.semibold, fontSize: 15, color: color.white },
+  ctaTextHidden: { opacity: 0 },
   textAction: {
     minHeight: 44,
-    paddingHorizontal: 8,
+    paddingHorizontal: TEXT_ACTION_PAD_H,
     alignItems: 'center',
     justifyContent: 'center',
-    flexShrink: 1,
+    flexShrink: 0,
   },
   textActionPressed: { opacity: 0.6 },
-  textActionLabel: { fontFamily: font.medium, fontSize: 14 },
+  // `textAlign` нужен только для переноса в столбике (M-04): пока ярлык в одну строку, его
+  // центрирует контейнер, а вот две строки без него легли бы по левому краю.
+  textActionLabel: { fontFamily: font.medium, fontSize: 14, textAlign: 'center' },
 });
