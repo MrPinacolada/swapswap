@@ -18,7 +18,7 @@
 `source_type` держит непересечение с `uq_wardrobe_user_feed_item`.
 
 Revision ID: a1f7c4e02b95
-Revises: c7e4a91b60d3
+Revises: c4d5e6f7a8b9
 Create Date: 2026-09-07
 """
 
@@ -29,7 +29,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "a1f7c4e02b95"
-down_revision = "c7e4a91b60d3"
+down_revision = "c4d5e6f7a8b9"
 branch_labels = None
 depends_on = None
 
@@ -44,32 +44,51 @@ wardrobe_review_decision = postgresql.ENUM(
 
 
 def upgrade() -> None:
-    wardrobe_review_decision.create(op.get_bind(), checkfirst=True)
-    op.add_column(
-        "wardrobe_items", sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True)
-    )
-    op.add_column(
-        "wardrobe_items", sa.Column("review_decision", wardrobe_review_decision, nullable=True)
-    )
-    op.add_column("wardrobe_items", sa.Column("published_item_id", sa.BigInteger(), nullable=True))
-    op.create_foreign_key(
-        "fk_wardrobe_items_published_item_id",
-        "wardrobe_items",
-        "items",
-        ["published_item_id"],
-        ["id"],
-        ondelete="SET NULL",
-    )
-    op.create_index(
-        "uq_wardrobe_published_item",
-        "wardrobe_items",
-        ["published_item_id"],
-        unique=True,
-        postgresql_where=sa.text("source_type = 'OWN' AND published_item_id IS NOT NULL"),
-    )
+    # Идемпотентно (2026-09-07): dev-БД уже получала эти колонки под старой цепочкой
+    # (ревизия стояла до перецепки на c4d5e6f7a8b9, см. D-138 «Гейты»), и повторный
+    # `add_column` упал бы на живой схеме. На проде колонок нет — ветки ниже просто выполняются.
+    bind = op.get_bind()
+    insp = sa.inspect(bind)
+    cols = {c["name"] for c in insp.get_columns("wardrobe_items")}
+    fks = {fk["name"] for fk in insp.get_foreign_keys("wardrobe_items")}
+    idx = {i["name"] for i in insp.get_indexes("wardrobe_items")}
+
+    wardrobe_review_decision.create(bind, checkfirst=True)
+    if "reviewed_at" not in cols:
+        op.add_column(
+            "wardrobe_items", sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True)
+        )
+    if "review_decision" not in cols:
+        op.add_column(
+            "wardrobe_items", sa.Column("review_decision", wardrobe_review_decision, nullable=True)
+        )
+    if "published_item_id" not in cols:
+        op.add_column(
+            "wardrobe_items", sa.Column("published_item_id", sa.BigInteger(), nullable=True)
+        )
+    if "fk_wardrobe_items_published_item_id" not in fks:
+        op.create_foreign_key(
+            "fk_wardrobe_items_published_item_id",
+            "wardrobe_items",
+            "items",
+            ["published_item_id"],
+            ["id"],
+            ondelete="SET NULL",
+        )
+    if "uq_wardrobe_published_item" not in idx:
+        op.create_index(
+            "uq_wardrobe_published_item",
+            "wardrobe_items",
+            ["published_item_id"],
+            unique=True,
+            postgresql_where=sa.text("source_type = 'OWN' AND published_item_id IS NOT NULL"),
+        )
     # Колода разбора: «мои вещи, отсортированные по отметке». Ведущий `user_id` уже проиндексирован
     # одиночно, но тогда `reviewed_at` пришлось бы читать из строк.
-    op.create_index("ix_wardrobe_items_user_reviewed", "wardrobe_items", ["user_id", "reviewed_at"])
+    if "ix_wardrobe_items_user_reviewed" not in idx:
+        op.create_index(
+            "ix_wardrobe_items_user_reviewed", "wardrobe_items", ["user_id", "reviewed_at"]
+        )
 
 
 def downgrade() -> None:
