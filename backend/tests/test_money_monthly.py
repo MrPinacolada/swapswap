@@ -9,6 +9,10 @@
 4. **Ретрай модерации — второй оплаченный проход**, `text_only` — не проход.
 5. **Прогноз не растит постоянные**, деление на ноль — прочерк, при пустых данных сводка не падает.
 6. **Учётки CRM не активные** — ни в сетке, ни в отчёте, независимо от `seed`.
+7. **Граница инструментовки — день, не месяц.** До неё — боевые таблицы/события прогона, с неё —
+   журнал; внутри одного месяца оба складываются. Примерка образа до границы считается по дате
+   ПРОГОНА (события), а не по дате создания образа (прод 2026-09-07: 0 при 17 вызовах). Месяц с
+   границей внутри — с данными, но помечен «≈», а не показан нулём (QA F-2).
 """
 
 from __future__ import annotations
@@ -23,12 +27,14 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
-from app.models.enums import BgStatus, ItemStatus, WardrobeSourceType
+from app.models.enums import BgStatus, ItemStatus, LookSlot, WardrobeSourceType
 from app.models.feature_quota_hit import FeatureQuotaHit
 from app.models.feature_usage import FeatureUsage
 from app.models.fixed_cost import FixedCost
 from app.models.founder_hours_log import FounderHoursLog
 from app.models.item import Item
+from app.models.look import Look
+from app.models.look_item import LookItem
 from app.models.money_setting import MoneySetting
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
@@ -89,6 +95,13 @@ async def _usage(
 ) -> None:
     async with sm() as s, s.begin():
         s.add(FeatureUsage(feature=feature, user_id=uid, calls=calls, ref_id=ref_id, created_at=at))
+
+
+async def _event(
+    sm: async_sessionmaker, event_type: str, at: datetime, props: dict | None = None
+) -> None:
+    async with sm() as s, s.begin():
+        s.add(AnalyticsEvent(event_type=event_type, props=props, created_at=at))
 
 
 def _by_key(grid: money_monthly.FeaturesGrid, key: str) -> money_monthly.FeatureSeries:
@@ -201,7 +214,8 @@ class TestFeaturesGrid:
         assert detect.estimate_before == "2026-09-08"
         daily = _by_key(grid, "daily_look")
         assert daily.calls == [None, 0]
-        assert daily.no_data_before == "2026-09"
+        # Полная дата, не месяц: фронт печатает «нет данных с 08.09.2026», сентябрь — смешанный.
+        assert daily.no_data_before == "2026-09-08" and daily.estimate_before == "2026-09-08"
         assert "не различают образ дня" in daily.note
         assert daily.quota_hits_users == [None, 0]
         assert _by_key(grid, "login_code").quota_hits_users == [None, None]
@@ -250,8 +264,16 @@ class TestFeaturesGrid:
         assert detect.no_data_before is None
         assert detect.estimate_before == money_monthly.USAGE_SINCE.isoformat()
         assert "оценка" in detect.note and "по событиям" in detect.note
-        # Оценкой помечен только детект: у остальных до границы — сами строки вызовов.
-        assert all(f.estimate_before is None for f in grid.features if f.key != "detect")
+        # «≈» стоит там, где числа до границы — оценка (детект), смесь с образом дня (примерка
+        # образа) или дни до включения счётчика внутри месяца (образ дня, пэкшот). Примерка из
+        # ленты и код входа считаются по строкам своих вызовов всё время — без пометки.
+        marked = {f.key: f.estimate_before for f in grid.features if f.estimate_before}
+        assert marked == {
+            "detect": "2026-09-08",
+            "tryon_look": "2026-09-08",
+            "daily_look": "2026-09-08",
+            "wardrobe_add": "2026-09-07",
+        }
 
     async def test_упёрлись_событиями_до_журнала(self, sm: async_sessionmaker) -> None:
         # До `USAGE_SINCE` людей в «упёрлись» нет (журнал не писался), но есть анонимные 402
@@ -330,6 +352,91 @@ class TestFeaturesGrid:
         # 1 из таблицы (до границы) + 1 из журнала (после); строка таблицы после границы — мимо.
         assert wardrobe.calls == [2] and feed.calls == [2]
         assert "по журналу" in wardrobe.note and "по журналу" in feed.note
+
+    async def test_примерка_образа_до_границы_по_дате_прогона_а_не_создания_образа(
+        self, sm: async_sessionmaker
+    ) -> None:
+        # Прод 2026-09-07: «Примерка образа» за сентябрь — 0 при семи прогонах и 17 вызовах fashn
+        # за 1–7 сентября. Строка `looks` держит дату СОЗДАНИЯ образа и только последний кадр:
+        # прогоны сентября на августовском образе ложились в август, повторные прогоны терялись
+        # вовсе. Источник до `USAGE_SINCE` — события прогона (дата прогона × шагов); журнал пуст
+        # (сегодня 07.09, граница 08.09). Образ, созданный 03.09 и прогнанный в тот же день, —
+        # в сентябре; событие после границы — мимо (там считает журнал).
+        uid = await _user(sm, "+79990000260")
+        aug5 = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
+        aug20 = datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
+        sep3 = datetime(2026, 9, 3, 12, 0, tzinfo=UTC)
+        sep5 = datetime(2026, 9, 5, 12, 0, tzinfo=UTC)
+        sep10 = datetime(2026, 9, 10, 12, 0, tzinfo=UTC)
+        async with sm() as s, s.begin():
+            w = WardrobeItem(
+                user_id=uid,
+                source_type=WardrobeSourceType.FEED_ITEM,
+                original_photo_key="w.jpg",
+                bg_status=BgStatus.DONE,
+                created_at=aug5,
+            )
+            s.add(w)
+            await s.flush()
+            old = Look(user_id=uid, title="Август", tryon_result_key="tryon/a.jpg", created_at=aug5)
+            new = Look(
+                user_id=uid, title="Сентябрь", tryon_result_key="tryon/b.jpg", created_at=sep3
+            )
+            s.add_all([old, new])
+            await s.flush()
+            old_id = old.id
+            # Состав образов НЕ источник: по нему прежний код дал бы август 2 / сентябрь 3.
+            s.add_all(
+                [
+                    LookItem(look_id=old.id, wardrobe_item_id=w.id, slot=LookSlot.TOP),
+                    LookItem(look_id=old.id, wardrobe_item_id=w.id, slot=LookSlot.BOTTOM),
+                    LookItem(look_id=new.id, wardrobe_item_id=w.id, slot=LookSlot.TOP),
+                    LookItem(look_id=new.id, wardrobe_item_id=w.id, slot=LookSlot.BOTTOM),
+                    LookItem(look_id=new.id, wardrobe_item_id=w.id, slot=LookSlot.FOOTWEAR),
+                ]
+            )
+        steps = {"steps_total": 3, "duration_sec": 40.0}
+        await _event(sm, "look_tryon_succeeded", aug5, {"steps_done": 2, **steps})  # первый прогон
+        await _event(sm, "look_tryon_failed", aug20, {"steps_done": 0})  # упал на 1-м шаге → 1
+        await _event(sm, "look_tryon_succeeded", sep3, {"steps_done": 2, **steps})  # повтор старого
+        await _event(sm, "look_tryon_succeeded", sep3, {"steps_done": 3, **steps})  # образ от 03.09
+        await _event(
+            sm, "look_tryon_partial", sep5, {"steps_done": 1, **steps}
+        )  # упавший шаг — вызов
+        await _event(sm, "look_tryon_succeeded", sep10, {"steps_done": 5, **steps})  # после границы
+        await _usage(sm, "tryon_look", uid, sep10, calls=3, ref_id=old_id)  # …считает журнал
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=NOW)
+        assert grid.months == ["2026-08", "2026-09"]
+        look = _by_key(grid, "tryon_look")
+        assert look.calls == [2 + 1, 2 + 3 + (1 + 1) + 3]
+        assert look.rub[1] == pytest.approx(10 * look.unit_rub, abs=0.01)
+        assert look.no_data_before is None and look.estimate_before == "2026-09-08"
+        assert "по событиям прогона" in look.note and "образ дня" in look.note
+
+    async def test_граница_внутри_месяца_помечена_смешанным_а_не_нулём(
+        self, sm: async_sessionmaker
+    ) -> None:
+        # QA F-2: счётчики образа дня и пэкшота включены ВНУТРИ сентября (08.09 и 07.09), а
+        # `no_data_before` был месяцем — и «0» за 1–7 сентября читался как «было ноль». Теперь
+        # граница — полная дата (фронт печатает «нет данных с 08.09.2026»), сентябрь — с данными,
+        # но смешанный: «≈» через `estimate_before`. `_has_data` сравнивает по месяцу.
+        assert money_monthly._has_data("2026-09", "2026-09-08") is True
+        assert money_monthly._has_data("2026-08", "2026-09-08") is False
+        assert money_monthly._has_data("2026-09", "2026-09") is True
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=NOW)
+        wardrobe = _by_key(grid, "wardrobe_add")
+        daily = _by_key(grid, "daily_look")
+        look = _by_key(grid, "tryon_look")
+        assert wardrobe.no_data_before == "2026-09-07" and wardrobe.estimate_before == "2026-09-07"
+        assert daily.no_data_before == "2026-09-08" and daily.estimate_before == "2026-09-08"
+        assert look.no_data_before is None and look.estimate_before == "2026-09-08"
+        assert wardrobe.calls == [None, 0] and daily.calls == [None, 0] and look.calls == [0, 0]
+        # Куда делись рендеры образа дня до границы — сказано в обеих подписях.
+        assert "Примерке образа" in daily.note and "образа дня" in look.note
+        assert _by_key(grid, "tryon_feed").estimate_before is None
+        assert _by_key(grid, "login_code").estimate_before is None
 
     async def test_впустую_судится_по_utc_суткам_как_окно_показа(
         self, sm: async_sessionmaker

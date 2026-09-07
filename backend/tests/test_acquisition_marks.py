@@ -312,6 +312,58 @@ async def test_public_batch_drops_everything_else(
         assert list((await s.scalars(select(AnalyticsEvent))).all()) == []
 
 
+@pytest.mark.parametrize("screen", [{"a": 1}, ["Phone"]])
+async def test_public_batch_survives_unhashable_prop_value(
+    api: httpx.AsyncClient, sm: async_sessionmaker, screen: object
+) -> None:
+    """Security review 2026-09-07: `props.get("screen") not in FROZENSET` роняло `TypeError:
+    unhashable type` — то есть телом из двух строк и БЕЗ токена публичная ручка отдавала 500 с
+    трейсбэком в лог (а логи выдаются наружу `/admin/logs/dump`). Непримитив от клиента — это
+    дроп события, а не отказ ручки."""
+    r = await api.post(
+        "/analytics/public-batch",
+        json=_pub(
+            [
+                {
+                    "type": "client:screen_view",
+                    "client_event_id": "pub-unhash-01",
+                    "props": {"screen": screen},
+                }
+            ]
+        ),
+    )
+    assert r.status_code == 204, r.text
+    async with sm() as s:
+        assert list((await s.scalars(select(AnalyticsEvent))).all()) == []
+
+
+async def test_public_batch_rejects_launch_id_outside_charset(api: httpx.AsyncClient) -> None:
+    """`launch_id` — единственное свободное значение, которое неаутентифицированный клиент кладёт
+    в JSONB `props`. Набор символов закрыт (uuid клиента в него укладывается)."""
+    body = _pub([{"type": "client:app_open", "client_event_id": "pub-lid-00001"}])
+    body["launch_id"] = "<script>alert(1)</script>"
+    assert (await api.post("/analytics/public-batch", json=body)).status_code == 422
+
+
+async def test_public_batch_global_daily_cap_is_a_silent_drop(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Общий потолок поверх окна по IP и квоты на запуск: оба обходятся ротацией (адрес дёшев,
+    `launch_id` выбирает клиент). Упёрлись — тихий дроп и 204, не 429."""
+    monkeypatch.setattr(get_settings(), "public_analytics_global_per_day", 2)
+    for i in range(4):
+        r = await api.post(
+            "/analytics/public-batch",
+            json=_pub(
+                [{"type": "client:app_open", "client_event_id": f"pub-gcap-{i:05d}"}],
+                launch=f"launch-gcap-{i:04d}",
+            ),
+        )
+        assert r.status_code == 204, r.text
+    async with sm() as s:
+        assert len(list((await s.scalars(select(AnalyticsEvent))).all())) == 2
+
+
 async def test_public_batch_rejects_oversized_batch(api: httpx.AsyncClient) -> None:
     """Больше 10 событий — структурная невалидность, то есть 422 на запрос (не тихий дроп):
     столько на пути из трёх экранов взяться неоткуда."""

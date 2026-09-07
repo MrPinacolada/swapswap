@@ -34,18 +34,26 @@ _log = logging.getLogger("swap.acquisition")
 
 MATCH_WINDOW = timedelta(hours=72)
 # Чистка: окно матчинга 72ч, дальше строки — накопление псевдонимизированных ПД без цели.
-# Число переехало в настройки (P5.1, `acquisition_clicks_retention_days`); дефолт тот же 7,
-# поведение не менялось. Константа остаётся фолбэком для вызовов без настроек.
-RETENTION_DAYS = 7
+# Срок живёт ТОЛЬКО в настройках (`acquisition_clicks_retention_days`, P5.1): прежняя константа
+# `RETENTION_DAYS = 7` рядом с ними никем не читалась, а комментарий обещал «фолбэк для вызовов
+# без настроек», которого не существовало - два числа в одном файле разъехались бы молча
+# (код-ревью 2026-09-07, L-3).
+#
 # Известные имена параметра клик-идентификатора (P2.1 / BA A1-FR-01). Незнакомое имя не
 # записывается вовсе - вместе со значением: пара «значение + вид» без вида бесполезна, а
 # доверять произвольному имени от лендинга нельзя (это ключ, по которому потом пойдёт выгрузка
 # в кабинет площадки).
 CLICK_ID_KINDS = frozenset({"yclid", "gclid", "vk_clickid"})
-# Метки длиннее меток: у `utm_term` и `click_id` свой потолок (BA A1-FR-02, оба - допущение,
-# точных максимумов в справочниках набора нет).
-_TERM_LIMIT = 128
-_KIND_LIMIT = 16
+# Потолки ПУБЛИЧНЫЕ и живут в одном месте на весь проект: их читают и клик
+# (`record_click`), и заявка самовывоза (`schemas/pickup.py`). Пока числа стояли в двух файлах,
+# расхождение на единицу означало бы, что одна и та же метка одного визита обрезана по-разному в
+# двух таблицах - и связка «клик → лид» по ней не сходится (код-ревью 2026-09-07, L-2).
+# Значения совпадают с `String(...)` в моделях: 64 у меток, 128 у фразы и клик-идентификатора,
+# 16 у имени параметра (BA A1-FR-02; 128/16 - допущение, точных максимумов в справочниках нет).
+UTM_LIMIT = 64
+TERM_LIMIT = 128
+CLICK_ID_LIMIT = 128
+KIND_LIMIT = 16
 
 
 def ip_hash(ip: str) -> str:
@@ -63,9 +71,29 @@ def ip_hash(ip: str) -> str:
     return hmac.new(key, ip.encode(), hashlib.sha256).hexdigest()
 
 
-def clip(v: str | None, limit: int = 64) -> str | None:
+def clip(v: str | None, limit: int = UTM_LIMIT) -> str | None:
     v = (v or "").strip()
     return v[:limit] or None
+
+
+def normalize_click_id(click_id: str | None, kind: str | None) -> tuple[str | None, str | None]:
+    """Клик-идентификатор как НЕДЕЛИМАЯ пара «значение + вид» (код-ревью 2026-09-07, L-2).
+
+    Половина пары бесполезна в обе стороны: `click_id` без имени параметра некуда выгружать (мы
+    не знаем, чей это идентификатор), а имя без значения - строка, по которой в отчёте видно
+    площадку, которой не было. Раньше инвариант держался в двух местах и в обоих был неполным:
+    `record_click` обнулял пару только при незнакомом имени (значение без имени затирал, а имя
+    без значения писал), а валидатор заявки самовывоза - только в одну сторону (`click_id` без
+    вида). Теперь это одна функция на оба контура.
+
+    Возвращает пару целиком или (None, None). Обрезка и приведение имени к нижнему регистру
+    здесь же: сравнение с allowlist'ом обязано быть одним и тем же в обоих вызовах.
+    """
+    value = clip(click_id, CLICK_ID_LIMIT)
+    name = (clip(kind, KIND_LIMIT) or "").lower() or None
+    if value is None or name is None or name not in CLICK_ID_KINDS:
+        return None, None
+    return value, name
 
 
 @dataclass(frozen=True)
@@ -110,14 +138,9 @@ async def record_click(
     click_id: str | None = None,
     click_id_kind: str | None = None,
 ) -> None:
-    kind = clip(click_id_kind, _KIND_LIMIT)
-    value = clip(click_id, _TERM_LIMIT)
-    if kind is not None and kind.lower() in CLICK_ID_KINDS:
-        kind = kind.lower()
-    else:
-        # Незнакомое имя параметра (или значение без имени) - дропаем ПАРУ целиком и молча:
-        # аналитика не имеет права уронить скачивание, ответ остаётся 204 (G-01).
-        kind, value = None, None
+    # Незнакомое имя параметра, значение без имени, имя без значения - дропаем ПАРУ целиком и
+    # молча: аналитика не имеет права уронить скачивание, ответ остаётся 204 (G-01).
+    value, kind = normalize_click_id(click_id, click_id_kind)
     async with sm() as s, s.begin():
         s.add(
             AcquisitionClick(
@@ -126,7 +149,7 @@ async def record_click(
                 utm_medium=clip(utm_medium),
                 utm_campaign=clip(utm_campaign),
                 utm_content=clip(utm_content),
-                utm_term=clip(utm_term, _TERM_LIMIT),
+                utm_term=clip(utm_term, TERM_LIMIT),
                 click_id=value,
                 click_id_kind=kind,
                 platform=clip(platform, 32),

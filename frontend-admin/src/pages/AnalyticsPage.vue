@@ -99,14 +99,38 @@ const acquisitionRows = computed<AcqRow[]>(() => {
     },
   ]
 })
-const ACQ_COLUMNS: Column[] = [
+// Окно кликов подписывается тем, что реально есть в базе (`clicks_window_days`), а не числом из
+// имени поля: `clicks_14d` считается по 14 дням, но сами клики живут короче (сегодня 7), и
+// подпись «14д» обещала окно, которого нет. Пока число не приехало, окно не называем вовсе.
+function clicksLabel(days: number | undefined): string {
+  return days != null ? `Клики «скачать», ≤${days} дн.` : 'Клики «скачать»'
+}
+const acqColumns = computed<Column[]>(() => [
   { key: 'source', label: 'Источник' },
   { key: 'campaign', label: 'Кампания' },
   { key: 'content', label: 'Метка' },
-  { key: 'clicks_14d', label: 'Клики «скачать»', align: 'right', format: 'int' },
+  {
+    key: 'clicks_14d',
+    label: clicksLabel(audience.data?.clicks_window_days),
+    align: 'right',
+    format: 'int',
+  },
   { key: 'users_total', label: 'Регистраций', align: 'right', format: 'int' },
   { key: 'users_14d', label: 'за 14 дн', align: 'right', format: 'int' },
-]
+])
+
+// Топ фраз (P2.5): отдельная таблица, а не колонка в «Откуда пришли». Окно кликов у них общее,
+// поэтому подпись берётся той же функцией: разъедься они, владелец сравнивал бы разные окна.
+const termColumns = computed<Column[]>(() => [
+  { key: 'term', label: 'Фраза' },
+  {
+    key: 'clicks_14d',
+    label: clicksLabel(audience.data?.clicks_window_days),
+    align: 'right',
+    format: 'int',
+  },
+  { key: 'users_14d', label: 'Регистраций за 14 дн', align: 'right', format: 'int' },
+])
 
 // Бот: таблица «исход × окно».
 const BOT_COLUMNS: Column[] = [
@@ -234,11 +258,11 @@ function ratioPct(num: number, den: number): string {
         <!-- Откуда пришли: UTM-мост «клик на лендинге → регистрация» (owner 2026-08-12) -->
         <Section
           title="Откуда пришли"
-          meta="клики за 14 дн · регистрации за всё время"
+          :meta="`клики за ${audience.data.clicks_window_days} дн · регистрации за всё время`"
           explain="Как это работает: клик «Скачать» (или скан QR) на лендинге записывается с UTM-метками и хэшем IP; когда человек регистрируется в приложении, ищем его IP среди кликов за последние 72 часа — совпало, значит источник его. Атрибуция ПРИМЕРНАЯ: если несколько человек сидят за одним IP оператора, возможны ошибки. «Без метки» — клик с лендинга без UTM (пришёл сам: закладка, прямой заход, поиск без рекламы). «Не удалось опознать» — зарегистрировался, но клика с его IP не нашли (например, поставил APK по прямой ссылке от знакомых, или между кликом и регистрацией прошло больше 72 часов)."
         >
           <DataTable
-            :columns="ACQ_COLUMNS"
+            :columns="acqColumns"
             :rows="acquisitionRows"
             :row-class="(r) => (r.unattributed ? 'muted-row' : undefined)"
           >
@@ -251,6 +275,23 @@ function ratioPct(num: number, den: number): string {
             <template #cell-users_14d="{ row }">{{ row.unattributed ? '—' : int(row.users_14d) }}</template>
           </DataTable>
           <p v-if="!audience.data.acquisition.length" class="muted small">Кликов с метками пока нет.</p>
+        </Section>
+
+        <!-- Топ фраз (P2.5): отдельным блоком под «Откуда пришли», а не колонкой внутри него.
+             С фразой в ключе группировки таблица выше распалась бы на сотни строк по одной
+             регистрации, то есть перестала бы отвечать на свой вопрос. -->
+        <Section
+          title="Топ фраз"
+          meta="топ-30 по регистрациям"
+          explain="Фраза, по которой человек реально искал: Директ подставляет её в метку utm_term макросом {keyword}. Окно кликов то же, что в блоке выше, регистрации за 14 дней."
+        >
+          <DataTable
+            :columns="termColumns"
+            :rows="audience.data.acquisition_terms"
+            row-key="term"
+            dense
+            empty="Фраз нет: в ссылках Директа не стоит utm_term."
+          />
         </Section>
       </template>
     </AsyncBlock>
@@ -350,27 +391,41 @@ function ratioPct(num: number, den: number): string {
           </Section>
         </div>
 
-        <!-- Агрегатные ratio: НЕ воронки (нет per-record джойна — BA) -->
-        <Section
-          title="Конверсии-ratio"
-          :meta="`агрегаты за ${funnels.data.days} дн, без per-record связи`"
-          explain="Это НЕ воронки: числитель и знаменатель между собой не связаны (SMS-отправка не привязана к конкретному входу, «открытие ленты» — страница из многих вещей). Грубый ориентир «в какую сторону движется», а не точный процент."
-        >
-          <div class="stat-row">
-            <StatCard
-              flat
-              label="SMS → вход"
-              :value="ratioPct(funnels.data.sms_verified, funnels.data.sms_sent)"
-              :sub="`${funnels.data.sms_verified} из ${funnels.data.sms_sent} отправок`"
-            />
-            <StatCard
-              flat
-              label="Лента → свайп «беру»"
-              :value="ratioPct(funnels.data.swipe_right, funnels.data.feed_loaded)"
-              :sub="`${funnels.data.swipe_right} свайпов на ${funnels.data.feed_loaded} открытий ленты`"
-            />
-          </div>
-        </Section>
+        <div class="two-col">
+          <!-- Вход в приложение (P3.5): ряд стоит ВПЛОТНУЮ к SMS-ряду справа, и между ними
+               печатается серверная пометка. Иначе первое, что сделает читатель, это поделит
+               «дошли до кода» на «SMS отправлено» и получит красивое неверное число. -->
+          <Section
+            title="Вход в приложение"
+            :meta="`${funnels.data.days} дн · по запускам`"
+            explain="Первый шаг, который раньше не измерялся ничем: между «поставила приложение» и «ввела номер» событий не было, а на дешёвом трафике теряется там больше всего. Считается по уникальным запускам, поэтому повторный заход на тот же экран внутри запуска не удваивает цифру."
+          >
+            <FunnelBars :stages="funnels.data.app_entry" />
+            <p class="hint note">{{ funnels.data.app_entry_note }}</p>
+          </Section>
+
+          <!-- Агрегатные ratio: НЕ воронки (нет per-record джойна — BA) -->
+          <Section
+            title="Конверсии-ratio"
+            :meta="`агрегаты за ${funnels.data.days} дн, без per-record связи`"
+            explain="Это НЕ воронки: числитель и знаменатель между собой не связаны (SMS-отправка не привязана к конкретному входу, «открытие ленты» — страница из многих вещей). Грубый ориентир «в какую сторону движется», а не точный процент."
+          >
+            <div class="stat-row">
+              <StatCard
+                flat
+                label="SMS → вход"
+                :value="ratioPct(funnels.data.sms_verified, funnels.data.sms_sent)"
+                :sub="`${funnels.data.sms_verified} из ${funnels.data.sms_sent} отправок`"
+              />
+              <StatCard
+                flat
+                label="Лента → свайп «беру»"
+                :value="ratioPct(funnels.data.swipe_right, funnels.data.feed_loaded)"
+                :sub="`${funnels.data.swipe_right} свайпов на ${funnels.data.feed_loaded} открытий ленты`"
+              />
+            </div>
+          </Section>
+        </div>
       </template>
     </AsyncBlock>
   </div>
@@ -408,6 +463,11 @@ function ratioPct(num: number, den: number): string {
 }
 .bot-stats {
   margin-top: var(--s-4);
+}
+/* Пометка «это два ряда, а не воронка» живёт вплотную под столбиками, а не в общей пояснялке
+   внизу блока: её должен прочитать тот, кто смотрит на цифры, а не тот, кто дочитал до конца. */
+.note {
+  margin-top: var(--s-3);
 }
 :deep(tr.good-row td) {
   color: var(--ok);

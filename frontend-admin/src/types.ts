@@ -300,8 +300,21 @@ export interface AnalyticsAcquisitionRow {
   medium: string | null
   campaign: string | null
   content: string | null
+  /** Имя врёт про окно: считается по 14 дням, но клики физически живут
+   *  `AnalyticsAudience.clicks_window_days` (сегодня 7). Подпись колонки берём оттуда,
+   *  само поле не переименовано, чтобы не ломать рендер таблицы ради подписи. */
   clicks_14d: number
   users_total: number
+  users_14d: number
+}
+
+/** P2.5: одна ключевая фраза, `utm_term` из ссылки (Директ подставляет туда макрос {keyword}).
+ *  Отдельный срез, а не пятое поле ключа `AnalyticsAcquisitionRow`: с фразой в ключе группировки
+ *  таблица «Откуда пришли» распалась бы на сотни строк по одной регистрации и перестала бы
+ *  отвечать на вопрос, ради которого сделана. Зеркало AcquisitionTermRow. */
+export interface AnalyticsAcquisitionTermRow {
+  term: string
+  clicks_14d: number
   users_14d: number
 }
 
@@ -320,6 +333,11 @@ export interface AnalyticsAudience {
   look_users: number
   looks_total: number
   acquisition: AnalyticsAcquisitionRow[]
+  acquisition_terms: AnalyticsAcquisitionTermRow[] // топ-30 фраз за 14 дней (P2.5)
+  /** За сколько дней клики есть В ДЕЙСТВИТЕЛЬНОСТИ. Без этого числа регистрации делятся на
+   *  заведомо неполный знаменатель, и отчёт врёт молча: подпись «14д» обещала окно, которого
+   *  нет. Как только поднимут ретеншн кликов, число вырастет само. */
+  clicks_window_days: number
   users_unattributed: number
   platform_breakdown: PlatformRow[]
 }
@@ -374,6 +392,14 @@ export interface AnalyticsFunnels {
   items: FunnelStage[]
   deals: FunnelStage[]
   deals_attrition: FunnelStage[]
+  /** P3.5: «вход в приложение» по клиентским событиям pre-auth-канала: app_open, экран номера,
+   *  экран кода. Всё по уникальным запускам (session_id = sha256(launch_id)), а не по строкам
+   *  событий: повторный заход на тот же экран в том же запуске это не второй человек. */
+  app_entry: FunnelStage[]
+  /** Текст, который обязан ехать вместе с числами и печататься рядом с ними: `app_entry` и
+   *  `sms_*` ниже это два ряда рядом, а не одна воронка. Склеить их в когорту нечем (серверные
+   *  события launch_id не несут), деление одного на другое даст красивое неверное число. */
+  app_entry_note: string
   sms_sent: number
   sms_verified: number
   feed_loaded: number

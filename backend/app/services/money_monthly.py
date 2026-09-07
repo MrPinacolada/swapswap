@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -38,7 +38,6 @@ from app.models.feature_quota_hit import FeatureQuotaHit
 from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
 from app.models.look import Look
-from app.models.look_item import LookItem
 from app.models.tryon_result import TryOnResult
 from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
@@ -50,9 +49,13 @@ TZ = "Europe/Moscow"
 MSK = ZoneInfo(TZ)
 
 #: С какой даты живёт инструментовка этого файла: события `vision_detect`, журнал `feature_usage`
-#: (образы, показы) и `feature_quota_hits`. Месяцы до неё: там, где вызов оставляет строку в
-#: боевой таблице, — по ней (пэкшот, примерка, образ) или оценка по косвенным строкам (детект);
-#: где следа нет (образ дня, «упёрлись» людьми) — `null`.
+#: (образы, показы) и `feature_quota_hits`. ГРАНИЦА — ДЕНЬ, не месяц: строки раньше неё берутся из
+#: боевых таблиц/событий, начиная с неё — из журнала, и внутри одного месяца оба источника
+#: складываются (`_merge`). Месяцы до неё: там, где вызов оставляет строку в боевой таблице, — по
+#: ней (пэкшот, примерка) или по событию прогона (цепочка образа) или оценка по косвенным строкам
+#: (детект); где следа нет (образ дня отдельно от ручной примерки, «упёрлись» людьми) — `null`.
+#: Месяц, в который граница попадает не первым числом, — смешанный: фронт помечает его «≈»
+#: (`estimate_before`), иначе «0» за дни до включения читался бы как «было ноль» (QA F-2).
 USAGE_SINCE = date(2026, 9, 8)
 #: `wardrobe_items.bg_packshot` пишется с D-136; до того пэкшоты не помечались.
 WARDROBE_SINCE = date(2026, 9, 7)
@@ -107,6 +110,14 @@ NO_CREDITS_EVENTS: dict[str, str] = {
     "tryon_feed": "tryon_no_credits",
     "tryon_look": "look_tryon_no_credits",
 }
+
+#: События ПРОГОНА цепочки образа (`workers/look_tryon.py`): по одному на прогон, с датой прогона
+#: и числом шагов в `props`. До `USAGE_SINCE` — единственный след прогона, который не
+#: перезаписывается и не чистится: строка `looks` держит только ПОСЛЕДНИЙ кадр и дату создания
+#: образа, а образы дня живут 14 дней. Считать по `looks` значило класть все прогоны сентября на
+#: образ, созданный в августе, и терять повторные прогоны вовсе (прод 2026-09-07: 17 вызовов
+#: fashn за 1–7 сентября, в сетке — 0).
+LOOK_RUN_EVENTS = ("look_tryon_succeeded", "look_tryon_partial", "look_tryon_failed")
 
 
 # ── месяцы ───────────────────────────────────────────────────────────────────────────────────
@@ -375,39 +386,41 @@ async def _usage_by_month(
     return await _count_by_month(session, q.group_by(m))
 
 
+async def _look_runs_by_month(session: AsyncSession, *, before: datetime) -> dict[str, int]:
+    """Σ вызовов fashn по событиям прогона цепочки (`LOOK_RUN_EVENTS`), бакет — дата ПРОГОНА.
+
+    `look_tryon_succeeded` → `steps_done` (каждый шаг — вызов); `look_tryon_partial` →
+    `steps_done + 1` (упавший у провайдера шаг — тоже оплаченный вызов, 06 §2.6);
+    `look_tryon_failed` → 1 (нижняя граница, как в `money.report()`: цепочка дошла хотя бы до
+    первого шага). События анонимные — посев/CRM тут не отфильтровать, и это честно, как у
+    `_events_by_month`. С 2026-08-25 в них входят и рендеры образа дня: воркер один, событие одно,
+    и до журнала их не различить — поэтому до `USAGE_SINCE` «Образ дня» сидит внутри «Примерки
+    образа», а не показывается нулём."""
+    et = func.lower(AnalyticsEvent.event_type)
+    steps = func.coalesce(AnalyticsEvent.props["steps_done"].as_integer(), 0)
+    calls = case(
+        (et == "look_tryon_succeeded", steps),
+        (et == "look_tryon_partial", steps + 1),
+        else_=1,
+    )
+    m = _msk_month(AnalyticsEvent.created_at)
+    return await _count_by_month(
+        session,
+        select(m, func.sum(calls))
+        .where(et.in_(LOOK_RUN_EVENTS), AnalyticsEvent.created_at < before)
+        .group_by(m),
+    )
+
+
 async def _tryon_look_by_month(session: AsyncSession, *, include_seed: bool) -> dict[str, int]:
-    """Ручная примерка образа: до `USAGE_SINCE` — по строкам `looks` (приближение: дата создания
-    образа, а не прогона), после — точно по журналу. Граница одна на оба источника, чтобы ни один
-    прогон не считался дважды."""
+    """Примерка образа: до `USAGE_SINCE` — по событиям прогона (дата прогона, число шагов),
+    после — точно по журналу. Граница одна на оба источника, чтобы ни один прогон не считался
+    дважды. Прежний источник — строки `looks` по дате СОЗДАНИЯ образа — не видел ни повторных
+    прогонов, ни прогонов сентября на августовских образах (прод 2026-09-07: 0 при 17 вызовах)."""
     since = _since_utc(USAGE_SINCE)
-    excluded = _excluded_users(include_seed)
-    m = _msk_month(Look.created_at)
-    ok = await _count_by_month(
-        session,
-        select(m, func.count(LookItem.id))
-        .join(LookItem, LookItem.look_id == Look.id)
-        .where(
-            Look.daily_on.is_(None),
-            Look.tryon_result_key.is_not(None),
-            Look.created_at < since,
-            Look.user_id.notin_(excluded),
-        )
-        .group_by(m),
-    )
-    failed = await _count_by_month(
-        session,
-        select(m, func.count())
-        .where(
-            Look.daily_on.is_(None),
-            Look.tryon_result_key.is_(None),
-            Look.tryon_failed_slot.is_not(None),
-            Look.created_at < since,
-            Look.user_id.notin_(excluded),
-        )
-        .group_by(m),
-    )
+    runs = await _look_runs_by_month(session, before=since)
     exact = await _usage_by_month(session, "tryon_look", include_seed=include_seed, since=since)
-    return _merge(ok, failed, exact)
+    return _merge(runs, exact)
 
 
 async def _quota_hits_by_month(
@@ -544,7 +557,10 @@ def _pct(num: float, den: float | None) -> float | None:
 
 
 def _has_data(month: str, no_data_before: str | None) -> bool:
-    return no_data_before is None or month >= no_data_before
+    """`no_data_before` — `YYYY-MM` или полная дата `YYYY-MM-DD` (счётчик включён внутри месяца;
+    фронт печатает «нет данных с 08.09.2026»). Сравниваем по месяцу: месяц с границей внутри —
+    уже с данными, но смешанный (см. `estimate_before`)."""
+    return no_data_before is None or month >= no_data_before[:7]
 
 
 async def features_grid(
@@ -564,8 +580,9 @@ async def features_grid(
     r = money.rates(s, fx)
     feats = {f.key: f for f in money.features(s, fx)}
     usage_month = month_key(USAGE_SINCE)
+    usage_day = USAGE_SINCE.isoformat()
     tables_note = (
-        f"до {USAGE_SINCE.isoformat()} — по боевым таблицам (удалённые строки выпадают), "
+        f"до {usage_day} — по боевым таблицам (удалённые строки выпадают), "
         "дальше — по журналу расхода"
     )
 
@@ -592,14 +609,17 @@ async def features_grid(
         "wardrobe_add": (
             r.fashn_call_rub,
             "за пэкшот fashn",
-            tables_note,
-            month_key(WARDROBE_SINCE),
+            (
+                f"пэкшоты помечаются с {WARDROBE_SINCE.isoformat()}, раньше — нет данных; "
+                f"{tables_note}"
+            ),
+            WARDROBE_SINCE.isoformat(),
         ),
         "detect": (
             round(money._detect_call_rub(s, fx), 4),
             "за вызов Haiku",
             (
-                f"до {USAGE_SINCE.isoformat()} — оценка (≈) по добавленным своим вещам гардероба "
+                f"до {usage_day} — оценка (≈) по добавленным своим вещам гардероба "
                 "и выложенным вещам: детект зовётся по разу на каждую; партия из галереи "
                 "детекта не зовёт, брошенная форма следа не оставляет. Дальше — по событиям"
             ),
@@ -609,23 +629,36 @@ async def features_grid(
         "tryon_look": (
             r.fashn_call_rub,
             "за вызов fashn (шаг цепочки)",
-            f"до {USAGE_SINCE.isoformat()} — по дате создания образа, дальше — по журналу",
+            (
+                f"до {usage_day} — по событиям прогона (дата прогона × шагов); с 2026-08-25 "
+                "события не различают образ дня и ручную примерку, поэтому до границы рендеры "
+                "образа дня входят сюда. Дальше — по журналу, отдельно от образа дня"
+            ),
             None,
         ),
         "daily_look": (
             r.fashn_call_rub,
             "за вызов fashn (шаг цепочки)",
             (
-                f"до {USAGE_SINCE.isoformat()} истории нет: события примерки не различают образ "
-                "дня и ручную примерку, а строки образов дня чистятся через 14 дней"
+                f"до {usage_day} отдельной истории нет: события примерки не различают образ "
+                "дня и ручную примерку (рендеры учтены в «Примерке образа»), а строки образов "
+                "дня чистятся через 14 дней. Дальше — по журналу"
             ),
-            usage_month,
+            usage_day,
         ),
         "login_code": (r.sms_rub, "за код", "", None),
     }
-    #: С какой даты числа фичи перестают быть оценкой (только там, где до неё считали по косвенным
-    #: строкам, а не по самим вызовам).
-    estimate_before: dict[str, str] = {"detect": USAGE_SINCE.isoformat()}
+    #: С какой даты числа фичи — счёт вызовов, а не оценка/смесь. Фронт ставит «≈» на месяцы до
+    #: неё и на месяц, в который она попадает не первым числом (смешанный: часть дней не
+    #: считалась или считалась по косвенным строкам). Детект — оценка по вещам; примерка образа —
+    #: по событиям вместе с образом дня; образ дня и пэкшот — до своей даты просто не считались,
+    #: и без пометки их «0» за первую неделю сентября читался бы как «было ноль» (QA F-2).
+    estimate_before: dict[str, str] = {
+        "detect": usage_day,
+        "tryon_look": usage_day,
+        "daily_look": usage_day,
+        "wardrobe_add": WARDROBE_SINCE.isoformat(),
+    }
     quota = await _quota_hits_by_month(session, include_seed=include_seed)
     # Гейт — по месяцу, не по дню: событие внутри первого месяца до 16-го числа выпало бы из
     # колонки, которая при этом показывается числом.

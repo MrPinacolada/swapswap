@@ -61,22 +61,36 @@ function referrerUtm(): Utm | null {
  * Дописывает источник, когда метки пришли, а `utm_source` в них нет.
  *
  * Директ размечает ссылки как `utm_campaign=search&utm_content={ad_id}&utm_term={keyword}` -
- * без источника и канала (code-fixes.md §0). Прежний фолбэк по рефереру срабатывал только
- * когда меток нет ВООБЩЕ, поэтому такой клик уезжал с пустым `utm_source`: кампания в отчёте
- * записана, источник пуст, а строка при этом числится неатрибуцированной (P2, §2.2).
- * Уже пришедшие метки не трогаем - явный UTM честнее догадки.
+ * без источника и канала (data.md §A2, code-fixes.md §0). Прежний фолбэк по рефереру срабатывал
+ * только когда меток нет ВООБЩЕ, поэтому такой клик уезжал с пустым `utm_source`: кампания в
+ * отчёте записана, источник пуст, а строка при этом числится неатрибуцированной (P2, §2.2).
+ *
+ * Правило ОДНО, независимо от того, дописала площадка клик-идентификатор или нет. Первая
+ * редакция этой функции разводила два случая (`yclid` → `cpc`, рефер → `referral`) и тем самым
+ * ломала ровно то, что чинила: ключ группировки отчёта «откуда пришли» -
+ * `(source, medium, campaign, content)` (`api/admin_analytics.py:385`), а `yclid` Директ
+ * дописывает не в каждом клике. Одна кампания разложилась бы на две строки, отличающиеся только
+ * каналом. Поэтому источник и канал считаются по отдельности:
+ *  - источник: есть `yclid` → `yandex`, иначе догадка по рефереру (нет ни того ни другого -
+ *    не выдумываем, выходим);
+ *  - канал: пришёл свой `utm_medium` - не трогаем; иначе есть `utm_campaign` → `cpc`;
+ *    иначе `referral`.
+ *
+ * Почему наличие `utm_campaign` считается признаком платного трафика: имя кампании подставляет
+ * в ссылку рекламный кабинет, органическая выдача и обычные ссылки его не несут в принципе.
+ * Значит `utm_campaign` при пустом `utm_source` - это почти наверняка недоразмеченная ссылка из
+ * кабинета, а не переход из поиска или из чужого поста.
+ *
+ * На честно размеченные ссылки правило не влияет вообще: там стоит `utm_source`, и функция
+ * выходит на первой строке, ничего не додумывая. Уже пришедшие метки не затираются никогда -
+ * явный UTM честнее догадки.
  */
 function fillMissingSource(utm: Utm): void {
   if (utm.utm_source) return
-  if (utm.click_id_kind === 'yclid') {
-    utm.utm_source = 'yandex'
-    utm.utm_medium = utm.utm_medium ?? 'cpc'
-    return
-  }
-  const ref = referrerUtm()
-  if (!ref) return
-  utm.utm_source = ref.utm_source
-  utm.utm_medium = utm.utm_medium ?? ref.utm_medium
+  const source = utm.click_id_kind === 'yclid' ? 'yandex' : referrerUtm()?.utm_source
+  if (!source) return
+  utm.utm_source = source
+  utm.utm_medium = utm.utm_medium ?? (utm.utm_campaign ? 'cpc' : 'referral')
 }
 
 /** Вызывается один раз при загрузке страницы (main.ts), ДО того как роутер что-то сделает. */
@@ -172,3 +186,35 @@ export function sendAcquisition(platform: string): void {
     /* ignore */
   }
 }
+
+/**
+ * Примеры «вход → ожидаемый мост» для `captureUtm` + `fillMissingSource`.
+ * Автотестов в лендинге нет (нет раннера, новая зависимость требует гейта), поэтому проверять
+ * глазами: открыть URL, посмотреть `sessionStorage['swap.utm']` в консоли.
+ *
+ * 1. Директ дописал `yclid`, `utm_source` в ссылке нет (кампания `swap_search_all`):
+ *      URL     /?utm_campaign=search&utm_content=1234&utm_term=куда+отдать+вещи&yclid=987
+ *      Referer любой
+ *      Мост    { utm_campaign: 'search', utm_content: '1234', utm_term: 'куда отдать вещи',
+ *                click_id: '987', click_id_kind: 'yclid',
+ *                utm_source: 'yandex', utm_medium: 'cpc' }
+ *
+ * 2. Тот же клик той же кампании, но `yclid` не дописался; человек пришёл с поиска Яндекса:
+ *      URL     /?utm_campaign=search&utm_content=1234&utm_term=куда+отдать+вещи
+ *      Referer https://yandex.ru/search/?text=…
+ *      Мост    { utm_campaign: 'search', utm_content: '1234', utm_term: 'куда отдать вещи',
+ *                utm_source: 'yandex', utm_medium: 'cpc' }
+ *      Ключевое: `utm_medium` тот же `cpc`, что в (1). Случаи 1 и 2 склеиваются в ОДНУ строку
+ *      отчёта; до починки (2) уезжала отдельной строкой с `medium: 'referral'`.
+ *
+ * 3. Чистая органика: меток нет ни одной, пришёл с того же поиска Яндекса:
+ *      URL     /
+ *      Referer https://yandex.ru/search/?text=…
+ *      Мост    { utm_source: 'yandex', utm_medium: 'referral' }
+ *      `fillMissingSource` тут не вызывается вовсе (веткой ниже работает фолбэк по рефереру),
+ *      и платным этот заход не притворяется: `utm_campaign` нет. Отдельная строка отчёта - как
+ *      и должно быть, это другой канал с другой ценой.
+ *
+ * Контрольный случай, менять поведение которого нельзя: `?utm_source=vk&utm_campaign=…` уезжает
+ * ровно как пришёл - при заполненном `utm_source` функция выходит первой же строкой.
+ */

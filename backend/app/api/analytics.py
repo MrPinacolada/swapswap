@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
@@ -97,8 +98,9 @@ def _validate_event(ev: ClientEventIn) -> str | None:
     schema_v = _key(props.get("schema_v", 1))
     if schema_v not in analytics.CLIENT_SCHEMA_V_SUPPORTED:
         return "unsupported_schema_v"
-    if ev.type == "client:screen_view" and _key(props.get("screen")) not in analytics.CLIENT_SCREENS:
-        return "unknown_screen"
+    if ev.type == "client:screen_view":
+        if _key(props.get("screen")) not in analytics.CLIENT_SCREENS:
+            return "unknown_screen"
     if ev.type == "client:tap" and _key(props.get("target")) not in analytics.CLIENT_TAP_TARGETS:
         return "unknown_tap_target"
     return None
@@ -285,11 +287,22 @@ async def ingest_public_batch(
     лишним вопросом к legal. Плюс события одного запуска склеиваются между собой без нового
     идентификатора.
     """
-    ip = client_ip(request, get_settings())
+    settings = get_settings()
+    ip = client_ip(request, settings)
     # Зеркало действующего `rl:acq` по IP. ⚠️ Мобильный трафик сидит за CGNAT оператора, поэтому
     # лимит по IP может резать живых людей: считать 429 на этой ручке и через сутки после выката
     # поправить порог по факту, а не оставлять назначенным один раз (A3-FR-06).
     await enforce(redis, [Window(key=f"rl:pubanalytics:{ip}", limit=30, window_sec=60)])
+    # Третий уровень, ГЛОБАЛЬНЫЙ (security review 2026-09-07). Два предыдущих обходятся ротацией:
+    # `launch_id` выбирает сам клиент, адрес стоит копейки — то есть общего потолка на запись у
+    # ручки без токена не было вовсе. Проверка стоит ПЕРЕД циклом и списывается ПОСЛЕ него (тот же
+    # контракт «отказ не стоит бюджета», что у `enforce` и глобального капа заявок).
+    # Упёрлись — тихий дроп батча и 204, не 429: 429 научил бы клиент ретраить.
+    global_key = f"analytics:pubglobal:{datetime.now(UTC):%Y%m%d}"
+    spent = await redis.get(global_key)
+    if (int(spent) if spent is not None else 0) >= settings.public_analytics_global_per_day:
+        _log.warning("[analytics public] drop batch: global_daily_cap")
+        return Response(status_code=204)
     sid = analytics.launch_hash(body.launch_id)
     platform = body.platform if body.platform in ("android", "ios") else None
     accepted = 0
@@ -346,5 +359,11 @@ async def ingest_public_batch(
             continue
         accepted += 1
     if accepted:
+        # Общий бюджет списывается ровно на принятые события — отбитые allowlist'ом и дедупом
+        # строк не создают, значит и бюджета не стоят. TTL с запасом на сутки: ключ дневной.
+        pipe = redis.pipeline(transaction=False)
+        pipe.incrby(global_key, accepted)
+        pipe.expire(global_key, 2 * 86_400)
+        await pipe.execute()
         await session.commit()
     return Response(status_code=204)
