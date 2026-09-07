@@ -5,7 +5,7 @@ import QrGetCode from './QrGetCode.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_VERSION, APK_BUILD_DATE, APK_SHA256, APK_READY, isUpdateVisit } from '../lib/apk'
 import { reachDownloadGoal, reachInstallView } from '../lib/analytics'
-import { STORES, ANY_STORE_READY } from '../lib/stores'
+import { STORES, ANY_STORE_READY, storeHref } from '../lib/stores'
 
 const { open } = useLegalModal()
 
@@ -89,9 +89,12 @@ onBeforeUnmount(() => {
                когда владелец даст ссылки (пересобирать официальный арт нельзя — ux-гейт п.4). -->
           <div class="stores">
             <template v-for="s in badges" :key="s.id">
+              <!-- `s.url` остаётся признаком «стор живой», а href у Google Play собирается с
+                   `referrer=` (P1, code-fixes.md §1.2): бейджи рендерятся циклом, и прямая
+                   ссылка здесь была бы четвёртой неразмеченной копией. -->
               <a
                 v-if="s.url"
-                :href="s.url"
+                :href="storeHref(s)"
                 class="store-btn"
                 rel="noopener"
                 @click="reachDownloadGoal(s.goal)"

@@ -29,6 +29,7 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.enums import ItemStatus
+from app.models.feature_usage import FeatureUsage
 from app.models.item import Item
 from app.models.tryon_result import TryOnResult
 from app.schemas.tryon import TryOnOut, TryOnResultOut
@@ -96,7 +97,8 @@ async def run_tryon(
         tg_linked = await tg_bot_service.notify_no_credits(sm, redis, _settings, user.id)
         analytics.emit(session, "tryon_no_credits", props={"tg_linked": tg_linked})
         await session.commit()
-        raise billing_service.NoCredits()
+        # D-138 (draft): `user_id` → строка «упёрлись в лимит» (tryon_feed) из обработчика ошибок.
+        raise billing_service.NoCredits(user_id=user.id)
     item = await session.get(Item, item_id)
     if item is None or item.status != ItemStatus.ACTIVE or not item.photos:
         raise AppError("item_unavailable", "Эту вещь уже нельзя примерить.", 404)
@@ -176,6 +178,11 @@ async def run_tryon(
         # учётной записи»).
         saved = TryOnResult(user_id=user.id, item_id=tryon_item_id, result_key=result_key)
         session.add(saved)
+        await session.flush()
+        # D-138: журнал расхода рядом с результатом (ревью 14 W-4): `tryon_results` уходят
+        # CASCADE'ом вместе с аккаунтом, а вызов fashn уже оплачен — сетка «Фичи» после
+        # `USAGE_SINCE` считает примерки из ленты по этой строке.
+        session.add(FeatureUsage(feature="tryon_feed", user_id=user.id, calls=1, ref_id=saved.id))
         analytics.emit(
             session,
             "tryon_succeeded",

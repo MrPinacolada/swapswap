@@ -301,6 +301,10 @@ async def pseudonymize_phones(sm: async_sessionmaker[AsyncSession], *, settings:
                     User.deleted_at < pseudo_cut,
                     User.phone.not_like("pseudo:%"),
                     User.phone.not_like("purged:%"),
+                    # D-139 (draft), R-21: строку оператора CRM (`admin:{login}`) не трогать даже
+                    # при выставленном `deleted_at` — иначе журнал D-113 потеряет читаемое имя
+                    # человека. Сервис `deleted_at` админу не ставит никогда; это страховка.
+                    User.phone.not_like("admin:%"),
                 )
             )
         ).all()
@@ -830,8 +834,23 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "swipe_lefts",
         cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days),
     )
+    # P5.1: агрегат «кампания × день» СТРОГО ДО чистки — иначе он окажется пустым ровно за те
+    # дни, ради которых заведён. Отдельным джобом делать не стал: порядок «сложить, потом
+    # удалить» — единственное, что защищает агрегат от дыр, а два независимых расписания эту
+    # гарантию отдают за ничего. Окно пересчёта на день шире ретеншна: догоняющий запуск (джоба
+    # не бежала сутки) не должен оставить в сетке пропуск.
+    #
+    # ⚠️ `_pass` изолирует падение прохода, но не отменяет порядок: если rollup упал, чистка
+    # ниже всё равно унесёт сырьё. Это принятый размен — держать ПД сверх опубликованного срока
+    # ради полноты аналитики нельзя (legal-гейт §2.2 п. 5).
+    acq_rollup = await _pass(
+        "acq_daily_rollup",
+        acquisition_service.rollup_daily(
+            SessionFactory, days=settings.acquisition_clicks_retention_days + 1
+        ),
+    )
     # Клики атрибуции (UTM + хэш IP): окно матчинга 72ч, дальше держать незачем —
-    # псевдонимизированные ПД без цели (см. acquisition_service.RETENTION_DAYS).
+    # псевдонимизированные ПД без цели (см. acquisition_clicks_retention_days).
     acq_clicks = await _pass("acq_clicks", acquisition_service.cleanup_clicks(SessionFactory))
     analytics_rows = await _pass(
         "analytics",
@@ -920,6 +939,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
     )
     result = {
         "photos": photos,
+        "acq_daily_rollup": acq_rollup,
         "acq_clicks": acq_clicks,
         "geo": geo,
         "chats": chats,

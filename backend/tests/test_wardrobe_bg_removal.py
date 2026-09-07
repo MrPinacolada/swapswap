@@ -216,6 +216,16 @@ async def _events(sm: async_sessionmaker[AsyncSession]) -> list[str]:
         return [e.lower() for e in (await s.scalars(select(AnalyticsEvent.event_type))).all()]
 
 
+async def _usage(sm: async_sessionmaker[AsyncSession]) -> list[tuple[str, int | None, int, int]]:
+    from sqlalchemy import select
+
+    from app.models.feature_usage import FeatureUsage
+
+    async with sm() as s:
+        rows = (await s.scalars(select(FeatureUsage).order_by(FeatureUsage.id))).all()
+        return [(r.feature, r.user_id, r.calls, r.ref_id or 0) for r in rows]
+
+
 async def test_packshot_output_feeds_the_cutout(
     sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
 ) -> None:
@@ -235,6 +245,9 @@ async def test_packshot_output_feeds_the_cutout(
     assert item.cutout_photo_key is not None
     assert await mem_storage.get(item.cutout_photo_key) == b"cutout-of-packshot-png"
     assert "wardrobe_bg_packshot" in await _events(sm)
+    # D-138 (ревью 14 W-4): оплаченный кадр — строка журнала расхода в момент оплаты, не по
+    # `bg_packshot` задним числом (вещь удалят — расход за месяц худел бы).
+    assert await _usage(sm) == [("wardrobe_add", uid, 1, wid)]
 
 
 async def test_packshot_failure_falls_back_to_the_original(
@@ -256,6 +269,7 @@ async def test_packshot_failure_falls_back_to_the_original(
     events = await _events(sm)
     assert "wardrobe_bg_packshot_fallback" in events
     assert "wardrobe_bg_packshot" not in events
+    assert await _usage(sm) == []  # провайдер кадр не вернул — платить не за что
 
 
 async def test_packshot_timeout_falls_back_without_failing_the_item(

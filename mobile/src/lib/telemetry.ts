@@ -9,11 +9,16 @@
  *
  * Что НИКОГДА не трекаем (legal-gate): координаты тапов, свободный текст, содержимое полей/чата,
  * гео. screen/target — только значения из серверных allowlist'ов (незнакомое сервер тихо дропнет).
+ *
+ * P3 (code-fixes.md §3.3, гейт business-analyst FR-A3): до логина работает ВТОРАЯ, отдельная
+ * очередь `preQueue` → POST /analytics/public-batch без JWT. Две очереди не сообщаются между
+ * собой ни в одну сторону: гард в `flush()` ниже остаётся дословно, а `preQueue` очищается в
+ * момент появления токена и не персистится.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform } from 'react-native';
 
-import { api } from '../api/client';
+import { api, postNoAuth } from '../api/client';
 import { resetFeedSessionSeq } from './feedSignals';
 import { mediaCounters, resetMediaCounters } from './mediaErrors';
 import { useAuth } from '../store/auth';
@@ -25,11 +30,34 @@ interface ClientEvent {
   client_event_id: string;
   props?: Props;
 }
+/** Персистируемый `client:session_end`: событие + `launch_id` эпизода, в котором оно родилось.
+ * Досылка происходит на СЛЕДУЮЩЕМ холодном старте, где `launchId` уже другой (P3, §3.4). */
+interface PendingSessionEnd {
+  launch_id: string;
+  event: ClientEvent;
+}
 
 const PENDING_KEY = 'telemetry:pending_session_end';
 const FLUSH_MS = 10_000;
 const MAX_QUEUE = 60;
 const MAX_BATCH = 50;
+/** P3, code-fixes.md §3.2: публичный канал принимает не больше 10 событий в батче (больше - 422).
+ * Потолок очереди тот же: на pre-auth пути три экрана, копить больше неоткуда. */
+const PRE_MAX_BATCH = 10;
+
+/** Экраны, которые человек видит ДО логина (серверный `CLIENT_PREAUTH_EVENT_ALLOWLIST` - тот же
+ * набор, чужое сервер тихо дропнет). Подмножество `CLIENT_SCREENS`, не весь список. */
+const PREAUTH_SCREENS = new Set(['Splash', 'Phone', 'Code']);
+
+/** Что вообще разрешено копить до логина (P3, code-fixes.md §3.3). Список закрытый и совпадает с
+ * серверным: `client:session_end` сюда не попадает никогда - это единственное событие, кормящее
+ * KPI, и публичная ручка для его записи была бы ручкой для подделки KPI. */
+function isPreAuthEvent(type: string, props?: Props): boolean {
+  if (type === 'client:app_open') return true;
+  if (type !== 'client:screen_view') return false;
+  const screen = props?.screen;
+  return typeof screen === 'string' && PREAUTH_SCREENS.has(screen);
+}
 
 function uuid(): string {
   // id событий/запуска — не секрет, Math.random достаточно (не crypto-контекст).
@@ -48,11 +76,22 @@ const screensVisited = new Set<string>();
 const queue: ClientEvent[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function post(events: ClientEvent[]): Promise<void> {
+/** P3, code-fixes.md §3.3: очередь ДО логина. Живёт отдельно от `queue` и уезжает только в
+ * публичный канал; в авторизованную очередь не перекладывается никогда и в AsyncStorage не
+ * персистится (переживший перезапуск pre-auth хвост - ровно та протечка в чужую сессию, от
+ * которой стоит гард в `flush()`). Потери при офлайне допустимы: канал нужен для доли отвала на
+ * трёх экранах входа, а не для точного счёта. */
+const preQueue: ClientEvent[] = [];
+let preFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** `batchLaunchId` переопределяется только для досылки персистированного `client:session_end`:
+ * он мог быть записан в ПРОШЛОМ запуске, и штамповать его сегодняшним `launchId` значит смешать
+ * два эпизода (P3, code-fixes.md §3.4). */
+async function post(events: ClientEvent[], batchLaunchId: string = launchId): Promise<void> {
   if (!events.length) return;
   await api('/analytics/batch', {
     method: 'POST',
-    body: JSON.stringify({ events, launch_id: launchId, platform: Platform.OS }),
+    body: JSON.stringify({ events, launch_id: batchLaunchId, platform: Platform.OS }),
   });
 }
 
@@ -69,11 +108,59 @@ function flush(): void {
   post(events).catch(() => undefined); // телеметрия не имеет права шуметь
 }
 
+/** P3, code-fixes.md §3.2-3.3: pre-auth батч → POST /analytics/public-batch, БЕЗ JWT (`postNoAuth`,
+ * та же обёртка, что у /auth/refresh: без Authorization и без рефреш-ретрая). Идентификация -
+ * только `launch_id`, сервер считает из него `session_id`; ни device id, ни IP в строку не идут.
+ *
+ * Это чистый JS, то есть правка едет `eas update` (OTA) - публикует ВЛАДЕЛЕЦ по
+ * docs/operations/releasing.md, не агент. Серверная ручка должна быть на проде РАНЬШЕ бандла:
+ * иначе батчи час-другой стучатся в 404 и молча теряются (потери допустимы, но знать про них надо).
+ */
+function flushPre(): void {
+  preFlushTimer = null;
+  // Токен появился, пока копилось (обычный случай: восстановление сессии на сплэше). Хвост
+  // выбрасываем целиком, а не досылаем: под JWT серверный session_id = sha256(token) приписал бы
+  // анонимный эпизод этому аккаунту - на общем телефоне это приписка чужого поведения.
+  if (useAuth.getState().accessToken) {
+    preQueue.length = 0;
+    return;
+  }
+  const events = preQueue.splice(0, PRE_MAX_BATCH);
+  if (!events.length) return;
+  postNoAuth('/analytics/public-batch', {
+    events,
+    launch_id: launchId,
+    platform: Platform.OS,
+  }).catch(() => undefined); // телеметрия не имеет права шуметь
+}
+
 /** Обычное событие: очередь → батч раз в ~10s. Fire-and-forget, потеря при офлайне допустима. */
 export function track(type: string, props?: Props): void {
-  queue.push({ type, client_event_id: uuid(), ...(props ? { props } : {}) });
+  const event: ClientEvent = { type, client_event_id: uuid(), ...(props ? { props } : {}) };
+  if (!useAuth.getState().accessToken) {
+    // До логина событие либо едет публичным каналом, либо не едет вовсе. В `queue` оно не
+    // попадает даже на время: логин в пределах окна флаша утащил бы его под чужой JWT.
+    if (!isPreAuthEvent(type, props)) return;
+    preQueue.push(event);
+    if (preQueue.length > PRE_MAX_BATCH) preQueue.splice(0, preQueue.length - PRE_MAX_BATCH);
+    preFlushTimer ??= setTimeout(flushPre, FLUSH_MS);
+    return;
+  }
+  queue.push(event);
   if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
   flushTimer ??= setTimeout(flush, FLUSH_MS);
+}
+
+/** Факт запуска эпизода - один раз на холодный старт, из App.tsx рядом с `installTelemetry()`.
+ * На холодном старте токена ещё нет, поэтому событие уходит публичным каналом; у вернувшегося
+ * пользователя сессия восстановится раньше флаша и событие будет выброшено вместе с очередью.
+ * Значит `app_open` меряет ВХОД (доля дошедших до экрана номера), а не DAU - в отчёте это два
+ * разных ряда, складывать их нельзя. */
+let appOpenSent = false;
+export function trackAppOpen(): void {
+  if (appOpenSent) return;
+  appOpenSent = true;
+  track('client:app_open');
 }
 
 /** Счётчики свайпов текущего эпизода — уезжают одним client:session_end при уходе в фон
@@ -107,8 +194,10 @@ async function sendSessionEnd(): Promise<void> {
     },
   };
   // Персист ДО попытки отправки: если сеть/процесс умрут в фоне — доставим на следующем старте
-  // (тот же client_event_id → серверный dedup гасит возможный дубль).
-  await AsyncStorage.setItem(PENDING_KEY, JSON.stringify(event)).catch(() => undefined);
+  // (тот же client_event_id → серверный dedup гасит возможный дубль). Вместе с событием кладём
+  // `launch_id` ТЕКУЩЕГО эпизода: досылка случается уже в другом запуске (P3, §3.4).
+  const pending: PendingSessionEnd = { launch_id: launchId, event };
+  await AsyncStorage.setItem(PENDING_KEY, JSON.stringify(pending)).catch(() => undefined);
   try {
     await post([...queue.splice(0, MAX_BATCH - 1), event]);
     await AsyncStorage.removeItem(PENDING_KEY);
@@ -122,7 +211,12 @@ async function retryPending(): Promise<void> {
   const raw = await AsyncStorage.getItem(PENDING_KEY).catch(() => null);
   if (!raw) return;
   try {
-    await post([JSON.parse(raw) as ClientEvent]);
+    const parsed = JSON.parse(raw) as PendingSessionEnd | ClientEvent;
+    // Старая запись (APK/бандл до P3) - голое событие без launch_id. Восстановить настоящий уже
+    // нечем, штампуем текущим: один смешанный эпизод разово, дальше формат новый.
+    const pending: PendingSessionEnd =
+      'event' in parsed ? parsed : { launch_id: launchId, event: parsed };
+    await post([pending.event], pending.launch_id);
     await AsyncStorage.removeItem(PENDING_KEY);
   } catch {
     // ещё раз в следующий раз

@@ -16,30 +16,85 @@ Chrome UA), а регистрация — из приложения (okhttp/CFNe
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, desc, select, update
+from sqlalchemy import CursorResult, delete, desc, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models.acquisition_click import AcquisitionClick
+from app.core.config import get_settings
+from app.models.acquisition_click import AcquisitionClick, AcquisitionDaily
 from app.models.user import User
 
 _log = logging.getLogger("swap.acquisition")
 
 MATCH_WINDOW = timedelta(hours=72)
 # Чистка: окно матчинга 72ч, дальше строки — накопление псевдонимизированных ПД без цели.
+# Число переехало в настройки (P5.1, `acquisition_clicks_retention_days`); дефолт тот же 7,
+# поведение не менялось. Константа остаётся фолбэком для вызовов без настроек.
 RETENTION_DAYS = 7
+# Известные имена параметра клик-идентификатора (P2.1 / BA A1-FR-01). Незнакомое имя не
+# записывается вовсе - вместе со значением: пара «значение + вид» без вида бесполезна, а
+# доверять произвольному имени от лендинга нельзя (это ключ, по которому потом пойдёт выгрузка
+# в кабинет площадки).
+CLICK_ID_KINDS = frozenset({"yclid", "gclid", "vk_clickid"})
+# Метки длиннее меток: у `utm_term` и `click_id` свой потолок (BA A1-FR-02, оба - допущение,
+# точных максимумов в справочниках набора нет).
+_TERM_LIMIT = 128
+_KIND_LIMIT = 16
 
 
 def ip_hash(ip: str) -> str:
-    return hashlib.sha256(ip.encode()).hexdigest()
+    """HMAC-SHA256(секрет, ip) — НЕ голый sha256 (P2.7, legal-гейт §2.1).
+
+    Пространство IPv4 - 2^32 значений: перебор голого хэша делается за минуты на бытовой
+    видеокарте, то есть «псевдонимизация» без ключа была только на бумаге. Секрет живёт в
+    окружении (`ACQUISITION_IP_HMAC_SECRET`), не в БД, поэтому дамп таблицы сам по себе IP не
+    выдаёт.
+
+    ⚠️ Цена: клики, записанные до выката (и до любой ротации секрета), перестают матчиться -
+    72 часа слепоты, ровно окно матчинга. Это ожидаемое поведение, а не инцидент.
+    """
+    key = get_settings().acquisition_ip_hmac_secret.encode()
+    return hmac.new(key, ip.encode(), hashlib.sha256).hexdigest()
 
 
-def _clip(v: str | None, limit: int = 64) -> str | None:
+def clip(v: str | None, limit: int = 64) -> str | None:
     v = (v or "").strip()
     return v[:limit] or None
+
+
+@dataclass(frozen=True)
+class UtmMarks:
+    """Метки визита, приложенные лендингом к действию (P2.4).
+
+    Живёт здесь, а не в схеме заявки: набор полей и их лимиты обязаны быть ОДНИ на все места,
+    куда лендинг кладёт содержимое `swap.utm`, иначе клик и лид разъедутся по одному и тому же
+    визиту - ровно та поломка, из-за которой Директ выпал из отчёта (§0).
+    """
+
+    utm_source: str | None = None
+    utm_medium: str | None = None
+    utm_campaign: str | None = None
+    utm_content: str | None = None
+    utm_term: str | None = None
+    click_id: str | None = None
+    click_id_kind: str | None = None
+
+    def as_columns(self) -> dict[str, str | None]:
+        return {
+            "utm_source": self.utm_source,
+            "utm_medium": self.utm_medium,
+            "utm_campaign": self.utm_campaign,
+            "utm_content": self.utm_content,
+            "utm_term": self.utm_term,
+            "click_id": self.click_id,
+            "click_id_kind": self.click_id_kind,
+        }
 
 
 async def record_click(
@@ -51,16 +106,30 @@ async def record_click(
     utm_campaign: str | None,
     utm_content: str | None,
     platform: str | None,
+    utm_term: str | None = None,
+    click_id: str | None = None,
+    click_id_kind: str | None = None,
 ) -> None:
+    kind = clip(click_id_kind, _KIND_LIMIT)
+    value = clip(click_id, _TERM_LIMIT)
+    if kind is not None and kind.lower() in CLICK_ID_KINDS:
+        kind = kind.lower()
+    else:
+        # Незнакомое имя параметра (или значение без имени) - дропаем ПАРУ целиком и молча:
+        # аналитика не имеет права уронить скачивание, ответ остаётся 204 (G-01).
+        kind, value = None, None
     async with sm() as s, s.begin():
         s.add(
             AcquisitionClick(
                 ip_hash=ip_hash(ip),
-                utm_source=_clip(utm_source),
-                utm_medium=_clip(utm_medium),
-                utm_campaign=_clip(utm_campaign),
-                utm_content=_clip(utm_content),
-                platform=_clip(platform, 32),
+                utm_source=clip(utm_source),
+                utm_medium=clip(utm_medium),
+                utm_campaign=clip(utm_campaign),
+                utm_content=clip(utm_content),
+                utm_term=clip(utm_term, _TERM_LIMIT),
+                click_id=value,
+                click_id_kind=kind,
+                platform=clip(platform, 32),
             )
         )
 
@@ -89,23 +158,136 @@ async def match_registration(sm: async_sessionmaker[AsyncSession], user_id: int,
                 return
             await s.execute(
                 update(User)
-                .where(User.id == user_id, User.acq_source.is_(None))
+                .where(User.id == user_id, *unattributed_filter())
                 .values(
                     acq_source=click.utm_source,
                     acq_medium=click.utm_medium,
                     acq_campaign=click.utm_campaign,
                     acq_content=click.utm_content,
+                    acq_term=click.utm_term,
                 )
             )
     except Exception:  # noqa: BLE001 — аналитика не повод сломать вход
         _log.warning("acquisition match failed for user %s", user_id, exc_info=True)
 
 
+# ── «Штамп ставится один раз» ────────────────────────────────────────────────────────────────
+# Инвариант держался на `acq_source IS NULL`, и именно на этом Директ выпадал из отчёта
+# (code-fixes.md §0): в кампаниях стоит `utm_campaign=search&utm_content={ad_id}&utm_term=
+# {keyword}` БЕЗ `utm_source` и `utm_medium`, поэтому строка с записанной кампанией имела
+# `acq_source = NULL` - и одновременно не попадала в разбивку по источникам, и попадала в
+# `users_unattributed`. То есть знаменатель был завышен, а Директ выглядел нулём.
+#
+# Правильный признак - «ВСЕ acq_* пусты» / «хоть одно не пусто». Держим его одной парой
+# предикатов на весь проект: у отчёта (`api/admin_analytics.py`) и у штампа критерий обязан
+# совпадать буквально, иначе они разойдутся ровно так же, только тише.
+def unattributed_filter() -> tuple[Any, ...]:
+    """Строка человека, которого мы ещё ни к чему не привязали (все метки пусты)."""
+    return (
+        User.acq_source.is_(None),
+        User.acq_medium.is_(None),
+        User.acq_campaign.is_(None),
+        User.acq_content.is_(None),
+        User.acq_term.is_(None),
+    )
+
+
+def attributed_filter() -> Any:
+    """Хоть одна метка не пуста - человек атрибуцирован."""
+    return or_(
+        User.acq_source.is_not(None),
+        User.acq_medium.is_not(None),
+        User.acq_campaign.is_not(None),
+        User.acq_content.is_not(None),
+        User.acq_term.is_not(None),
+    )
+
+
+async def rollup_daily(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    """P5.1: сложить сырые клики и регистрации в бессрочный агрегат `acquisition_daily`.
+
+    Бежит ДО удаления сырых строк в том же ретеншн-проходе - иначе агрегат окажется пустым
+    ровно за те дни, ради которых он и заведён. Пересчитывает окно `days` целиком и
+    перезаписывает значения (upsert по (день × связке меток)), поэтому повторный прогон, второй
+    инстанс воркера и догоняющий запуск дают одно и то же число, а не удвоенное.
+
+    ПД в таблице нет: ни `ip_hash`, ни `utm_term`, ни `click_id` (см. докстринг модели).
+    """
+    since = datetime.now(UTC) - timedelta(days=days)
+    # День — UTC ЯВНО, а не `date(created_at)`: без приведения PostgreSQL режет timestamptz по
+    # таймзоне сессии, и одна и та же строка попадала бы в разные дни в зависимости от того,
+    # где запущен воркер. Это хранимый агрегат, а не экран, поэтому UTC (отчётный MSK-бакет
+    # `admin_analytics` живёт отдельно и на чтении).
+    ac, day = AcquisitionClick, func.date(func.timezone("UTC", AcquisitionClick.created_at))
+    # coalesce к '' здесь, а не в модели: NULL != NULL под уникальным индексом развалил бы
+    # идемпотентность (каждый пересчёт плодил бы новую строку «без меток»).
+    keys = (
+        func.coalesce(ac.utm_source, ""),
+        func.coalesce(ac.utm_medium, ""),
+        func.coalesce(ac.utm_campaign, ""),
+        func.coalesce(ac.utm_content, ""),
+    )
+    async with sm() as s, s.begin():
+        click_rows = (
+            await s.execute(
+                select(day, *keys, func.count()).where(ac.created_at >= since).group_by(day, *keys)
+            )
+        ).all()
+        uday = func.date(func.timezone("UTC", User.created_at))
+        ukeys = (
+            func.coalesce(User.acq_source, ""),
+            func.coalesce(User.acq_medium, ""),
+            func.coalesce(User.acq_campaign, ""),
+            func.coalesce(User.acq_content, ""),
+        )
+        user_rows = (
+            await s.execute(
+                select(uday, *ukeys, func.count())
+                .where(User.created_at >= since, attributed_filter())
+                .group_by(uday, *ukeys)
+            )
+        ).all()
+        merged: dict[tuple[Any, str, str, str, str], list[int]] = {}
+        for d, src, med, camp, cont, n in click_rows:
+            merged[(d, src, med, camp, cont)] = [int(n), 0]
+        for d, src, med, camp, cont, n in user_rows:
+            merged.setdefault((d, src, med, camp, cont), [0, 0])[1] = int(n)
+        for (d, src, med, camp, cont), (clicks, users) in merged.items():
+            stmt = pg_insert(AcquisitionDaily).values(
+                day=d,
+                utm_source=src,
+                utm_medium=med,
+                utm_campaign=camp,
+                utm_content=cont,
+                clicks=clicks,
+                attributed_users=users,
+            )
+            await s.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[
+                        AcquisitionDaily.day,
+                        AcquisitionDaily.utm_source,
+                        AcquisitionDaily.utm_medium,
+                        AcquisitionDaily.utm_campaign,
+                        AcquisitionDaily.utm_content,
+                    ],
+                    set_={"clicks": clicks, "attributed_users": users},
+                )
+            )
+        return len(merged)
+
+
 async def cleanup_clicks(
-    sm: async_sessionmaker[AsyncSession], *, days: int = RETENTION_DAYS
+    sm: async_sessionmaker[AsyncSession], *, days: int | None = None
 ) -> int:
-    """Физическая чистка кликов старше окна (см. RETENTION_DAYS). Возвращает число строк."""
-    cutoff = datetime.now(UTC) - timedelta(days=days)
+    """Физическая чистка кликов старше окна. Возвращает число строк.
+
+    Окно берётся из настроек (`acquisition_clicks_retention_days`, P5.1): срок в коде и срок в
+    Политике - одно число, и менять его должно быть можно переменной окружения, а не правкой.
+    Чистка остаётся физическим DELETE, а не флагом «скрыто» (legal-гейт §2.2 п. 5).
+    """
+    window = days if days is not None else get_settings().acquisition_clicks_retention_days
+    cutoff = datetime.now(UTC) - timedelta(days=window)
     async with sm() as s, s.begin():
         res = await s.execute(delete(AcquisitionClick).where(AcquisitionClick.created_at < cutoff))
         return int(cast("CursorResult[Any]", res).rowcount or 0)

@@ -75,6 +75,23 @@ class PickupRequest(Base, IdCreatedMixin):
     # только строки с NULL. Дедуп получается ТОЧНЫМ — одна строка в базе даёт одну конверсию,
     # потому что повторная заявка с того же телефона строки не создаёт (см. api/pickup.py).
     conversion_uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # ── Атрибуция лида (P2.4, code-fixes.md; BA A1-FR-06) ────────────────────────────────────
+    # Заявка с `/zaberem` - самый дешёвый конверсионный шаг воронки, и до этой правки он был
+    # единственным, о котором нельзя было сказать, какая кампания его привела: строка знала
+    # `ym_client_id`, но не метки. Лендинг прикладывает содержимое того же `sessionStorage`
+    # (`swap.utm`), что кормит `/analytics/acquisition`, - иначе клик и лид говорили бы о разных
+    # кампаниях по одному визиту, и расхождение нечем было бы объяснить.
+    #
+    # Все поля опциональны: отсутствие меток лид НЕ блокирует (аналитика не имеет права уронить
+    # заявку). Лимиты - те же, что в `acquisition_clicks`: 64 у меток, 128 у фразы и
+    # клик-идентификатора, 16 у его вида. Уходят вместе со строкой по её ретеншну.
+    utm_source: Mapped[str | None] = mapped_column(String(64))
+    utm_medium: Mapped[str | None] = mapped_column(String(64))
+    utm_campaign: Mapped[str | None] = mapped_column(String(64))
+    utm_content: Mapped[str | None] = mapped_column(String(64))
+    utm_term: Mapped[str | None] = mapped_column(String(128))
+    click_id: Mapped[str | None] = mapped_column(String(128))
+    click_id_kind: Mapped[str | None] = mapped_column(String(16))
 
     contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

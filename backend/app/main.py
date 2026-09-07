@@ -17,7 +17,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import admin as admin_api
+from app.api import admin_accounts as admin_accounts_api
 from app.api import admin_analytics as admin_analytics_api
+from app.api import admin_money as admin_money_api
+from app.api import admin_money_report as admin_money_report_api
 from app.api import analytics as analytics_api
 from app.api import app_version as app_version_api
 from app.api import auth as auth_api
@@ -48,6 +51,7 @@ from app.core.db import engine
 from app.core.errors import register_error_handlers
 from app.core.logging_setup import setup_logging
 from app.core.redis import redis
+from app.core.security import dummy_hash
 from app.services import legal_service, push, push_service
 from app.ws.manager import manager
 
@@ -192,6 +196,10 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     # process there, so the WS tests need no Valkey.)
     _check_consent_version()
     _log_push_state()
+    # D-139 R-18: dummy-хеш для неизвестного логина считается один раз на процесс (~150 мс
+    # scrypt). Греем здесь, в потоке, а не в первом `authenticate` — там он считался синхронно
+    # в event loop и на 150 мс замораживал все запросы (ревью 14 N-5).
+    await asyncio.to_thread(dummy_hash)
     manager.set_publisher(redis)
     fanout = asyncio.create_task(manager.run_fanout(redis))
     # Тик живости процесса — см. блок про аудит логов 2026-09-01 над `_heartbeat`. Имя задаём
@@ -255,6 +263,9 @@ app.include_router(events_api.router)
 app.include_router(events_api.admin_router)
 app.include_router(admin_api.router)
 app.include_router(admin_analytics_api.router)  # D-60: раздел «Аналитика» в CRM
+app.include_router(admin_money_api.router)  # D-138 (draft): «Деньги» — таблицы ввода + CSV
+app.include_router(admin_money_report_api.router)  # D-138 (draft): «Деньги» — сводка и «Фичи»
+app.include_router(admin_accounts_api.router)  # D-139 (draft): инвайты + именные учётки CRM
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)
 app.include_router(legal_api.router)

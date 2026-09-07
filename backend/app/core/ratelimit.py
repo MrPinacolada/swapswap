@@ -28,7 +28,11 @@ from redis.asyncio import Redis
 from starlette.requests import Request
 
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AppError, QuotaHit
+
+# D-138 (draft): отказы по квотам ПЛАТНЫХ фич наследуют `QuotaHit` и несут `feature` — ключ
+# строки листа «Фичи». Обработчик ошибок пишет по ним «упёрлись в лимит» (см. `core/errors.py`).
+# Квоты жалоб/фидбэка (не деньги) остаются обычными `AppError`.
 
 
 def client_ip(request: Request, settings: Settings) -> str:
@@ -173,12 +177,15 @@ async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int
 # uploads is a target-persona session, not abuse; this only stops wallet-DoS loops.
 
 
-class UploadQuotaExceeded(AppError):
-    def __init__(self) -> None:
+class UploadQuotaExceeded(QuotaHit):
+    feature = "item_upload"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
         super().__init__(
             error="upload_quota_exceeded",
             message="На сегодня загрузки закончились. Продолжишь завтра — вещи никуда не денутся.",
             status_code=429,
+            user_id=user_id,
         )
 
 
@@ -193,7 +200,7 @@ async def enforce_upload_quota(redis: Redis, settings: Settings, *, user_id: int
     key = _upload_quota_key(user_id)
     raw = await redis.get(key)
     if (int(raw) if raw is not None else 0) >= settings.items_max_uploads_per_day:
-        raise UploadQuotaExceeded()
+        raise UploadQuotaExceeded(user_id=user_id)
     pipe = redis.pipeline(transaction=False)
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
@@ -238,12 +245,15 @@ async def enforce_report_quota(redis: Redis, settings: Settings, *, user_id: int
 # (first photo only), so the cap is just a wallet-DoS backstop, not a UX limiter.
 
 
-class VisionDetectQuotaExceeded(AppError):
-    def __init__(self) -> None:
+class VisionDetectQuotaExceeded(QuotaHit):
+    feature = "detect"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
         super().__init__(
             error="vision_detect_quota_exceeded",
             message="Пока не получилось распознать вещь — заполни поля вручную.",
             status_code=429,
+            user_id=user_id,
         )
 
 
@@ -257,7 +267,7 @@ async def enforce_vision_detect_quota(redis: Redis, settings: Settings, *, user_
     key = _vision_detect_quota_key(user_id)
     raw = await redis.get(key)
     if (int(raw) if raw is not None else 0) >= settings.vision_detect_max_per_day:
-        raise VisionDetectQuotaExceeded()
+        raise VisionDetectQuotaExceeded(user_id=user_id)
     pipe = redis.pipeline(transaction=False)
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
@@ -416,8 +426,10 @@ async def enforce_pickup_no_captcha_quota(redis: Redis, settings: Settings, *, i
 # мгновенно. Дневной бакет на пользователя, как у upload/report/vision.
 
 
-class WardrobeUploadQuotaExceeded(AppError):
-    def __init__(self) -> None:
+class WardrobeUploadQuotaExceeded(QuotaHit):
+    feature = "wardrobe_add"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
         super().__init__(
             error="wardrobe_upload_quota_exceeded",
             # Бакет общий для ДВУХ ручек: добавление вещи и смена фото фигуры примерки
@@ -426,28 +438,40 @@ class WardrobeUploadQuotaExceeded(AppError):
             # не про то, что человек только что делал.
             message="На сегодня достаточно загрузок фото. Продолжишь завтра.",
             status_code=429,
+            user_id=user_id,
         )
 
 
-class LookTryOnQuotaExceeded(AppError):
-    def __init__(self) -> None:
+class LookTryOnQuotaExceeded(QuotaHit):
+    # Дневной кап — отдельно от 402 «кончились кредиты» (`NoCredits(LOOK)` → tryon_look_credits):
+    # в сетке «Фичи» строка «Примерка образа» показывает сумму и раскладку (06 §2.3).
+    feature = "tryon_look_day"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
         super().__init__(
             error="look_tryon_quota_exceeded",
             message="На сегодня примерок образов достаточно. Продолжишь завтра.",
             status_code=429,
+            user_id=user_id,
         )
 
 
-class DailyLookRenderQuotaExceeded(AppError):
+class DailyLookRenderQuotaExceeded(QuotaHit):
     """Кап отрисовок образа дня. Форма — как у соседей (429 + код), но наружу этот отказ не
     выходит: вызывающий его гасит и отдаёт слейт без новой картинки (см. `_enqueue_renders`).
-    Исключение здесь ради одного — чтобы `_enforce_day_bucket` остался одним на все квоты."""
+    Исключение здесь ради одного — чтобы `_enforce_day_bucket` остался одним на все квоты.
 
-    def __init__(self) -> None:
+    Раз до обработчика ошибок он не доходит, «упёрлись в лимит» для него пишет сам
+    `_enqueue_renders` в `except` (D-138 (draft), BA 02 §2.4 AC-12)."""
+
+    feature = "daily_look"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
         super().__init__(
             error="daily_look_render_quota_exceeded",
             message="На сегодня отрисовок образа дня достаточно. Продолжишь завтра.",
             status_code=429,
+            user_id=user_id,
         )
 
 
@@ -462,13 +486,24 @@ def _look_tryon_quota_key(user_id: int) -> str:
 
 
 async def _enforce_day_bucket(
-    redis: Redis, key: str, cap: int, exc: Callable[[], AppError]
+    redis: Redis,
+    key: str,
+    cap: int,
+    exc: Callable[[], AppError],
+    *,
+    user_id: int | None = None,
 ) -> None:
     """Check-and-count против дневного потолка. Считаем только допущенные — отклонённая попытка
-    бюджета не тратит (тот же контракт, что у `enforce`/`enforce_upload_quota`)."""
+    бюджета не тратит (тот же контракт, что у `enforce`/`enforce_upload_quota`).
+
+    `user_id` — для протокола `QuotaHit` (D-138 (draft)): отказ уносит с собой человека, и
+    обработчик ошибок пишет «упёрлись в лимит» без участия эндпоинта."""
     raw = await redis.get(key)
     if (int(raw) if raw is not None else 0) >= cap:
-        raise exc()
+        err = exc()
+        if isinstance(err, QuotaHit):
+            err.user_id = user_id
+        raise err
     pipe = redis.pipeline(transaction=False)
     pipe.incr(key)
     pipe.expire(key, 2 * 86_400)
@@ -482,6 +517,7 @@ async def enforce_wardrobe_upload_quota(redis: Redis, settings: Settings, *, use
         _wardrobe_upload_quota_key(user_id),
         settings.wardrobe_uploads_max_per_day,
         WardrobeUploadQuotaExceeded,
+        user_id=user_id,
     )
 
 
@@ -493,6 +529,7 @@ async def enforce_look_tryon_quota(redis: Redis, settings: Settings, *, user_id:
         _look_tryon_quota_key(user_id),
         settings.look_tryon_daily_cap,
         LookTryOnQuotaExceeded,
+        user_id=user_id,
     )
 
 
@@ -515,6 +552,7 @@ async def enforce_daily_look_render_quota(
         _daily_look_render_quota_key(user_id),
         settings.daily_look_renders_max_per_day,
         DailyLookRenderQuotaExceeded,
+        user_id=user_id,
     )
 
 

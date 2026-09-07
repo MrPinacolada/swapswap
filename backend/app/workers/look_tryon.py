@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.models.enums import CreditWallet
+from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
 from app.models.user import User
 from app.services import analytics, billing_service, model_presets, push_service
@@ -130,6 +131,30 @@ async def _render_still_permitted(
         return _render_permitted(await session.get(User, user_id), body_key)
 
 
+async def _record_usage(
+    sm: async_sessionmaker[AsyncSession], *, kind: str, user_id: int, look_id: int, calls: int
+) -> None:
+    """D-138 (draft): строка журнала расхода — сколько вызовов fashn РЕАЛЬНО ушло за эту цепочку.
+
+    Пишется при любом исходе, включая `stale` и частичный провал: деньги провайдеру уже
+    заплачены, и журнал — про них, а не про то, получил ли человек кадр. Считает ВЫЗОВЫ, а не
+    удачные шаги: упавший у провайдера шаг — тоже вызов (06 §2.6: «индекс failed_slot + 1»);
+    шаг, не дошедший до провайдера (вещь удалили до `storage.get`), — нет.
+
+    Своей транзакцией и под `try`: учёт не имеет права уронить цепочку — крах здесь означал бы
+    возврат честно потраченного кредита компенсацией в `process_look_tryon`.
+    """
+    if calls <= 0:
+        return
+    try:
+        async with sm() as session, session.begin():
+            session.add(FeatureUsage(feature=kind, user_id=user_id, calls=calls, ref_id=look_id))
+    except Exception:  # noqa: BLE001
+        _log.exception(
+            "look_tryon: учёт расхода не записан kind=%s look=%s calls=%s", kind, look_id, calls
+        )
+
+
 async def process_look_tryon(
     sm: async_sessionmaker[AsyncSession],
     storage: StorageProvider,
@@ -142,6 +167,7 @@ async def process_look_tryon(
     redis: Redis | None = None,  # снятие лока РУЧНОЙ примерки; None у всех остальных вызывающих
     persist_model: bool = False,  # §3.3: модель ПОСТОЯННАЯ — не удалять после прогона
     generation_mode: str | None = None,  # §3.3: режим на вызов; None — из настроек
+    kind: str = "tryon_look",  # D-138 (draft): строка листа «Фичи» — tryon_look | daily_look
 ) -> None:
     token = _charge_token(charge)
     try:
@@ -156,6 +182,7 @@ async def process_look_tryon(
                 charge=token,
                 persist_model=persist_model,
                 generation_mode=generation_mode,
+                kind=kind,
             )
         except BaseException as exc:
             # BaseException, а не Exception (security review 2026-08-19, M-8): `CancelledError`
@@ -226,11 +253,13 @@ async def _process_look_tryon(
     charge: str,
     persist_model: bool = False,
     generation_mode: str | None = None,
+    kind: str = "tryon_look",
 ) -> None:
     settings = get_settings()
     provider = make_tryon_provider(settings)
     total = len(plan)
     started = time.monotonic()
+    calls_made = 0  # D-138 (draft): сколько раз реально позвали провайдера (включая упавший шаг)
     _log.info(
         "look_tryon start user=%s look=%s steps=%s charge=%s",
         user_id,
@@ -286,6 +315,7 @@ async def _process_look_tryon(
             except Exception:  # noqa: BLE001 — вещь удалили между постановкой и прогоном
                 failed_slot = str(step["slot"])
                 break
+            calls_made += 1
             try:
                 output = await provider.run(
                     garment=garment,
@@ -311,6 +341,13 @@ async def _process_look_tryon(
         if not persist_model:
             with contextlib.suppress(Exception):
                 await storage.delete(body_key)
+        # Журнал расхода — в `finally`, а не после него (ревью 14 W-7): деньги провайдеру ушли
+        # одинаково при stale, провале, успехе — И при вылете из `try` исключением
+        # (`_render_still_permitted` упал на БД между шагами, `CancelledError` по `job_timeout`
+        # ARQ или редеплой посреди цепочки — инцидент 2026-08-25, когда fashn всё равно списал
+        # кредит). `finally` отрабатывает и на `BaseException`; сама запись под `try/except`
+        # внутри, цепочку не роняет.
+        await _record_usage(sm, kind=kind, user_id=user_id, look_id=look_id, calls=calls_made)
 
     duration = round(time.monotonic() - started, 1)
 
@@ -565,6 +602,7 @@ async def run_daily_look_render(
             # против которого этот воркер и выстраивал очередь (инцидент 2026-08-25).
             persist_model=True,
             generation_mode=mode,
+            kind="daily_look",  # D-138 (draft): в журнале расхода это «Образ дня», не примерка
         )
     finally:
         # Снимаем при ЛЮБОМ исходе: упавшая цепочка не имеет права держать очередь до TTL.

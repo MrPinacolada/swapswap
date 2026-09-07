@@ -32,7 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AppError, QuotaHit
 from app.models.enums import (
     AdminAuditAction,
     CreditWallet,
@@ -86,15 +86,33 @@ class UnknownProduct(AppError):
         super().__init__("unknown_product", "Такого пакета нет.", 422)
 
 
-class NoCredits(AppError):
+class NoCredits(QuotaHit):
     """402 — отличим от consent-гейта (403) и дневного анти-абьюз капа (429). Код зависит от
-    кошелька: клиенты открывают paywall с пакетами СВОЕГО кошелька."""
+    кошелька: клиенты открывают paywall с пакетами СВОЕГО кошелька.
 
-    def __init__(self, wallet: CreditWallet = CreditWallet.TRYON) -> None:
+    D-138 (draft): это и есть «упёрлись в пожизненную квоту» — `feature` по кошельку
+    (`tryon_feed` / `tryon_look_credits`), `user_id` передаёт вызывающий, дальше журнал ведёт
+    обработчик ошибок."""
+
+    def __init__(
+        self, wallet: CreditWallet = CreditWallet.TRYON, *, user_id: int | None = None
+    ) -> None:
         if wallet == CreditWallet.LOOK:
-            super().__init__("look_no_credits", "Примерки образов закончились.", 402)
+            super().__init__(
+                "look_no_credits",
+                "Примерки образов закончились.",
+                402,
+                user_id=user_id,
+                feature="tryon_look_credits",
+            )
         else:
-            super().__init__("tryon_no_credits", "Примерки закончились.", 402)
+            super().__init__(
+                "tryon_no_credits",
+                "Примерки закончились.",
+                402,
+                user_id=user_id,
+                feature="tryon_feed",
+            )
 
 
 class YookassaUnavailable(AppError):
@@ -170,6 +188,9 @@ async def _apply(
         return await _balance(session, user_id, wallet), False
     balance = await _balance(session, user_id, wallet)
     if balance + amount < 0:
+        # Без `user_id`: «упёрлись в лимит» пишет только `spend()` (ниже). Через `_apply` идёт
+        # и ADMIN_ADJUST — модератор, списавший больше баланса, получал бы 402, а человеку в
+        # сетку «Упёрлись» ложилась строка про paywall, в который он не упирался (ревью 14 W-5).
         raise NoCredits(wallet)
     inserted = await session.scalar(
         pg_insert(TC)
@@ -326,14 +347,20 @@ async def spend(
         await _lock(session, user_id)
         if wallet == CreditWallet.TRYON:
             await _ensure_welcome(session, s, user_id)
-        balance, _ = await _apply(
-            session,
-            user_id=user_id,
-            wallet=wallet,
-            tx_type=TryonCreditType.SPEND,
-            amount=-1,
-            idempotency_key=f"spend:{request_key}",
-        )
+        try:
+            balance, _ = await _apply(
+                session,
+                user_id=user_id,
+                wallet=wallet,
+                tx_type=TryonCreditType.SPEND,
+                amount=-1,
+                idempotency_key=f"spend:{request_key}",
+            )
+        except NoCredits as exc:
+            # D-138: только здесь отказ — это человек, упёршийся в paywall; обработчик ошибок
+            # запишет «упёрлись» (`tryon_feed` / `tryon_look_credits`) по `user_id`.
+            exc.user_id = user_id
+            raise
         return balance
 
 

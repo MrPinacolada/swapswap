@@ -96,6 +96,23 @@ async def sm() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
 
 
 @pytest.fixture(autouse=True)
+def _quota_hits_on_test_db(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """D-138: фоновая запись «упёрлись в лимит» (`quota_hits.record_detached`) идёт СВОЕЙ
+    сессией через `app.core.db.SessionFactory`, т.е. по `DATABASE_URL` процесса, а не по
+    `TEST_DATABASE_URL` — сессия запроса к моменту 429/402 может быть в откате, поэтому
+    `get_session_factory` её не накрывает (ревью 14 W-6). Любой тест, получивший 429/402 с
+    `user_id`, писал бы мимо тестовой базы: в dev-данные при совпадающих id (`RESTART IDENTITY`)
+    или в лог при отсутствующем FK. Подставляем фабрику тестовой базы ВСЕМ тестам, у которых она
+    есть; тесты без `sm` до БД не доходят и подмены не требуют.
+
+    `getfixturevalue`, а не параметр `sm`: иначе каждый чистый unit-тест поднимал бы движок."""
+    from app.services import quota_hits
+
+    if "sm" in request.fixturenames:
+        monkeypatch.setattr(quota_hits, "_factory", request.getfixturevalue("sm"))
+
+
+@pytest.fixture(autouse=True)
 def _stub_neuro_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """B-40: keep the neuro kill-switch OFF in tests. get_settings() reads backend/.env
     (NEURO_PROVIDER=anthropic + a real key), and moderate_item_text would otherwise fire LIVE

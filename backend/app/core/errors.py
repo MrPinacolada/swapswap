@@ -20,6 +20,7 @@ from typing import Any
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 _log = logging.getLogger("swap.errors")
@@ -41,6 +42,36 @@ class AppError(Exception):
         # Только JSON-скаляры/структуры без ПД: конверт уходит клиенту как есть.
         self.details = details
         super().__init__(message)
+
+
+class QuotaHit(AppError):
+    """Отказ по квоте ПЛАТНОЙ фичи (D-138 (draft)) — протокол «упёрлись в лимит».
+
+    Наследники (`UploadQuotaExceeded`, `NoCredits`, …) задают `feature` — ключ строки листа
+    «Фичи»; `user_id` проставляет тот, кто поднимает (`_enforce_day_bucket`, `NoCredits(...)`).
+    Обработчик `_app_error` ниже, увидев такой отказ с известным человеком, пишет строку в
+    `feature_quota_hits` фоновой задачей ПОСЛЕ ответа и своей сессией — эндпоинты о журнале не
+    знают, и ни один новый 429 его не обойдёт.
+
+    Без `user_id` (квота по номеру до входа, по IP) — ничего не пишется: это осознанный недосчёт,
+    тот же принцип, что у `sms_count` в D-136.
+    """
+
+    feature: str = ""
+
+    def __init__(
+        self,
+        error: str,
+        message: str,
+        status_code: int = status.HTTP_429_TOO_MANY_REQUESTS,
+        *,
+        user_id: int | None = None,
+        feature: str | None = None,
+    ):
+        super().__init__(error, message, status_code)
+        self.user_id = user_id
+        if feature is not None:
+            self.feature = feature
 
 
 def _envelope(
@@ -69,6 +100,14 @@ def register_error_handlers(app: FastAPI) -> None:
         retry_after = getattr(exc, "retry_after", None)  # set by RateLimited (429)
         if retry_after is not None:
             response.headers["Retry-After"] = str(retry_after)
+        if isinstance(exc, QuotaHit) and exc.user_id is not None and exc.feature:
+            # D-138 (draft): «упёрлись в лимит» — после ответа, своей сессией (сессия запроса
+            # может быть в откате). Ленивый импорт: сервис тянет модели, а этот модуль — база.
+            from app.services import quota_hits
+
+            response.background = BackgroundTask(
+                quota_hits.record_detached, exc.user_id, exc.feature
+            )
         return response
 
     @app.exception_handler(StarletteHTTPException)

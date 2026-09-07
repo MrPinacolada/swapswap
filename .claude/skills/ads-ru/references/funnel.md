@@ -135,10 +135,13 @@
 **Разъезд allowlist'ов уже стоил замеров минимум 5 раз** (зафиксированы даты: `wardrobe_add_open`/`wardrobe_drawer_open` 2026-08-25, `daily_own_open`/`daily_pick_model` 2026-08-26, `kids_layer_open` 02-09.08, `ConsentGate` 09.08, `BlockedUsers`/`Feedback` 18.08, `push_banner` 31.08-03.09). Перед любым замером кампании сверять грепом:
 
 ```
-grep -rho "target: '[a-z_]*'" mobile/src | sort -u
+grep -rhoE "target[:=] ?[\"'][a-z_]+[\"']" mobile/src | grep -oE "[a-z_]+[\"']$" | tr -d "\"'" | sort -u
+grep -rho "'client:[a-z_]*'" mobile/src | sort -u
 ```
 
-против набора в `CLIENT_TAP_TARGETS` (`backend/app/services/analytics.py`). Иначе числитель окажется нулём не потому, что не работает реклама.
+против наборов `CLIENT_TAP_TARGETS` и `CLIENT_EVENT_ALLOWLIST` (`backend/app/services/analytics.py`). Иначе числитель окажется нулём не потому, что не работает реклама.
+
+Прежняя однострочная команда (`grep -rho "target: '[a-z_]*'" mobile/src`) была **ложно-зелёной**: ловила только одинарные кавычки и пропускала JSX-пропы вида `target="daily_pick_model"` (`mobile/src/components/wardrobe/TodayStrip.tsx:353`). Второй строки в справочнике не было вовсе - поэтому шестой случай расхождения (`client:ota_reload_failed`) и жил незамеченным (`marketing/ads/2026-09-07-plan/code-fixes.md` §6.3).
 
 ### Анти-ПД guard, который ограничивает сам замер
 
@@ -236,14 +239,14 @@ https://swapswap.ru/?utm_source=offline&utm_medium=banner&utm_campaign=kulttorg&
 
 ## 9. Цифры, которые уже есть по откручённым кампаниям
 
-Единственные зафиксированные в репозитории. Все - утверждения репо, ни одной выгрузки Директа в `marketing/` нет.
+Единственные зафиксированные в репозитории. Строки без пометки «факт из кабинета» - утверждения репо по памяти; сверка с кабинетами от 07.09.2026 лежит в `marketing/ads/2026-09-07-postmortem/`.
 
 | Утверждение | Значение | Источник, дата |
 | --- | --- | --- |
-| ТГ-кампания `swap_tg_all` закрыта | CPC 50 ₽ при CTR 0,44 % | `marketing/direct_tg.py:5`, 2026-08-12 |
+| ТГ-кампания `swap_tg_all` закрыта | CPC **50,21 ₽** при CTR **0,41 %** (21 клик / 5 118 показов), кампания **713414644**, период 11-13.08.2026 | факт из кабинета, `marketing/ads/2026-09-07-postmortem/README.md` + `data.md`, 07.09.2026. Запись по памяти в `marketing/direct_tg.py:5` (CPC 50 ₽, CTR 0,44 %) по CTR не сходится: факт ниже, промежуточного 0,44 % нет ни за один день (11.08 - 0,38 %, 12.08 - 0,64 %) |
 | Поисковая кампания | CPC 4,50 ₽ | там же, 2026-08-12 |
 | Бюджет поисковой кампании на `/zaberem` | 2000 ₽ | `marketing/direct_creatives.py:19`, ~2026-08-05 |
-| Кампания на `/zaberem` 07.08.2026 | «простояла с нулями» | `frontend-landing/src/lib/analytics.ts` |
+| Кампания на `/zaberem` 07.08.2026 | по записи в коде «простояла с нулями»; **по кабинету** ЕПК №1 (713324797) потратила **2 074 ₽** при **0/10 конверсий** на обучении - не «простояла», а откручивалась без выхода из обучения | `frontend-landing/src/lib/analytics.ts`; уточнено `marketing/ads/2026-09-07-postmortem/README.md` + `data.md`, 07.09.2026 |
 | Неделя Директа на Казань | 74 аккаунта | `docs/research/shop-pivot-2026-08-22.md:698` |
 
 **Поправки фактчекера, обязательные к переносу:**

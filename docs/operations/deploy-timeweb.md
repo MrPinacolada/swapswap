@@ -51,6 +51,8 @@ TRUSTED_HOSTS=api.swap.<домен>                    # QS-L2 (через за�
 CORS_ORIGINS=https://swap.<домен>,https://admin.swap.<домен>
 ITEM_GEO_SECRET=<openssl rand -hex 32>            # B-55
 PHONE_HASH_SALT=<openssl rand -hex 32>            # D-32
+ACQUISITION_IP_HMAC_SECRET=<openssl rand -hex 32> # P2.7: хэш IP в acquisition_clicks; смена
+                                                  # значения = 72ч без матчинга «клик → регистрация»
 ADMIN_PASSWORD=<≥16 символов>                     # D-49 CRM; пусто = админка выключена
 ADMIN_USER_ID=<id сид-модератора>
 # Storage (шаг 1)

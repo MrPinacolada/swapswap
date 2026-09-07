@@ -495,9 +495,10 @@ async def test_stale_pending_count_sees_hung_payment(
 
 
 async def test_admin_adjust_is_idempotent_by_ticket(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mod = await _user(sm, "+79995552009", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: коррекция — супер-only
     uid = await _user(sm, "+79995552010")
     welcome = get_settings().tryon_welcome_credits
     body = {"user_id": uid, "amount": 1, "ticket": "SUP-42", "wallet": "tryon"}
@@ -531,9 +532,10 @@ async def test_admin_adjust_requires_moderator(
 
 
 async def test_admin_adjust_cannot_push_balance_negative(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mod = await _user(sm, "+79995552012", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: коррекция — супер-only
     uid = await _user(sm, "+79995552013")
     r = await api.post(
         "/admin/billing/adjust",
@@ -835,11 +837,12 @@ async def test_lost_refund_is_picked_up_by_reconcile(
 
 
 async def test_admin_adjust_same_ticket_two_users(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Один номер обращения может закрывать коррекцию нескольким людям. Глобально уникальный
     ключ применял бы только первую, молча отвечая 200 на остальные (ревью D-76)."""
     mod = await _user(sm, "+79995552022", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: коррекция — супер-only
     a = await _user(sm, "+79995552023")
     b = await _user(sm, "+79995552024")
     welcome = get_settings().tryon_welcome_credits
@@ -854,16 +857,21 @@ async def test_admin_adjust_same_ticket_two_users(
 
 
 async def test_admin_adjust_two_moderators_one_ticket_credit_once(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """…и наоборот: два модератора, разбирающие ОДНО обращение, не должны начислить дважды."""
+    """…и наоборот: два модератора, разбирающие ОДНО обращение, не должны начислить дважды.
+
+    После R-42 ручка супер-only, и супер один (`ADMIN_USER_ID`); проверяем прежний инвариант —
+    id оператора в ключ идемпотентности не входит — переключая, кто сейчас супер."""
     mod1 = await _user(sm, "+79995552025", moderator=True)
     mod2 = await _user(sm, "+79995552026", moderator=True)
     uid = await _user(sm, "+79995552027")
     welcome = get_settings().tryon_welcome_credits
     body = {"user_id": uid, "amount": 5, "ticket": "SUP-88"}
 
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod1)
     r1 = await api.post("/admin/billing/adjust", json=body, headers=_auth(mod1))
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod2)
     r2 = await api.post("/admin/billing/adjust", json=body, headers=_auth(mod2))
     assert r1.json()["balance"] == welcome + 5 and r2.json()["balance"] == welcome + 5
 

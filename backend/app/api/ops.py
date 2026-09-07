@@ -10,13 +10,13 @@ import jwt
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import ModeratorUser, RedisDep, SessionmakerDep
+from app.api.deps import RedisDep, SessionmakerDep, SuperAdminUser
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.security import decode_access_claims
 from app.models.user import User
-from app.services import ops_service
+from app.services import admin_account_service, ops_service
 
 router = APIRouter(tags=["meta"])
 _log = logging.getLogger("swap.ops")
@@ -40,12 +40,18 @@ async def _is_moderator(
     if not authorization or not authorization.lower().startswith("bearer "):
         return False  # анонимный путь — до БД вообще не доходим
     try:
-        user_id, _tv = decode_access_claims(authorization[7:].strip())
+        user_id, tv = decode_access_claims(authorization[7:].strip())
     except jwt.InvalidTokenError:
         return False
     async with sm() as session:
         user = await session.get(User, user_id)
-    return bool(user and user.is_moderator and user.deleted_at is None)
+        if user is None or not user.is_moderator or user.deleted_at is not None:
+            return False
+        # D-139 (draft), R-33: отозванная (bump tv) или отключённая учётка не читает
+        # `checks`/`balances`. Второй фактор здесь по-прежнему не требуется (M-12, best-effort).
+        if tv is not None and tv != user.token_version:
+            return False
+        return not await admin_account_service.is_disabled(session, user_id)
 
 
 # HEAD обязателен: аптайм-мониторы (UptimeRobot на бесплатном тарифе — по умолчанию) шлют HEAD,
@@ -95,9 +101,11 @@ async def health_deep(
 
 @router.get("/admin/logs/services", response_model=list[str])
 async def logs_services(
-    _mod: ModeratorUser, frm: str | None = None, to: str | None = None
+    _mod: SuperAdminUser, frm: str | None = None, to: str | None = None
 ) -> list[str]:
     """Какие значения метки `service` есть в Loki за период (дефолт — последний час).
+
+    D-139, R-42: супер-only (как и дамп ниже) — список меток описывает контейнеры хоста.
 
     Без неё дамп по сервису на проде был неюзабелен: Coolify пишет в метку ID контейнера, а не
     имя сервиса, поэтому `?service=backend` молча отдавал пустой файл с кодом 200 (разбор логов
@@ -110,12 +118,15 @@ async def logs_services(
 
 @router.get("/admin/logs/dump")
 async def logs_dump(
-    _mod: ModeratorUser,
+    _mod: SuperAdminUser,
     service: str = "all",
     frm: str | None = None,
     to: str | None = None,
 ) -> StreamingResponse:
     """Скачиваемый дамп логов за период (дефолт — последний час). Время — ISO-8601 (`frm`/`to`).
+
+    D-139, R-42: только супер-админ (`ADMIN_USER_ID`). Loki отдаёт логи ВСЕХ контейнеров хоста,
+    включая чужие проекты (D-87) — приглашённому оператору CRM с ключом этого не показываем.
 
     `service` — `all` либо ПОДСТРОКА значения метки. Фиксированного списка имён здесь больше
     нет: он обещал `backend | worker | landing`, а на проде работало только `postgres` —

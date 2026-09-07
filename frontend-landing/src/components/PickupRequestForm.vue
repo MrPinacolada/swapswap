@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { metrikaClientId, reachGoal } from '../lib/analytics'
+import { storedUtm } from '../lib/acquisition'
 import { ApiError, submitPickupRequest, type PickupItemsEstimate } from '../lib/api'
 import { useLegalModal } from '../lib/useLegalModal'
 import YandexCaptcha from './YandexCaptcha.vue'
@@ -165,6 +166,10 @@ async function submit() {
         hp_website: hpWebsite.value,
         form_open_ms: Date.now() - openedAt,
         ym_client_id: ymClientId.value ?? undefined,
+        // Метки визита прикладываем к самой заявке (P2, code-fixes.md §2.4): мост по хэшу IP
+        // связывает клик только с РЕГИСТРАЦИЕЙ в приложении, а заявка с /zaberem до него не
+        // доходит вовсе - без этих полей платный лид неотличим от органического.
+        ...storedUtm(),
       },
       controller.signal,
     )

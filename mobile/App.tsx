@@ -29,7 +29,7 @@ import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { installPushTokenSync } from './src/lib/pushTokenSync';
 import { installPushRuntime } from './src/lib/pushRuntime';
-import { installTelemetry, trackScreen } from './src/lib/telemetry';
+import { installTelemetry, trackAppOpen, trackScreen } from './src/lib/telemetry';
 import { AutumnLeavesOverlay, leafGestureMove, leafGestureStart } from './src/components/delight/AutumnLeaves';
 import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
@@ -62,6 +62,12 @@ if (mediaOrigin) void fetch(mediaOrigin, { method: 'HEAD' }).catch(() => undefin
 installGlobalErrorReporter();
 // D-60: клиентская телеметрия — AppState-граница эпизода (client:session_end) + ретрай pending.
 installTelemetry();
+// P3 (code-fixes.md §3.3): факт запуска. Один раз на холодный старт и до логина, поэтому уезжает
+// публичным каналом /analytics/public-batch - им меряется отвал «поставила, открыла, номер не
+// ввела», который сегодня не измеряется ничем. За DAU это событие не считать: у вернувшегося
+// пользователя сессия восстанавливается раньше флаша, и оно выбрасывается вместе с pre-auth
+// очередью (см. telemetry.ts).
+trackAppOpen();
 // D-129: приём пушей — обработчик показа (в форграунде молчим), маршрутизация тапа, холодный
 // старт по тапу, ротация токена. На модульном уровне, а НЕ хуком: тап поднимает приложение с нуля,
 // и слушатель обязан существовать раньше первого смонтированного экрана.

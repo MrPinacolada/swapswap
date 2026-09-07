@@ -139,6 +139,17 @@ async def test_tryon_succeeds_and_deletes_body_photo(
     # delete-after-fetch: the raw body shot is gone; only the generated result is retained (D-37).
     assert not any(k.startswith("tryon-src/") for k in mem_storage.store)
     assert any(k.startswith("tryon/") for k in mem_storage.store)
+    # D-138 (ревью 14 W-4): вызов fashn — строка журнала расхода рядом с результатом; сетка
+    # «Фичи» после USAGE_SINCE считает примерки из ленты по ней, а не по `tryon_results`.
+    from app.models.feature_usage import FeatureUsage
+    from app.models.tryon_result import TryOnResult
+
+    async with sm() as s:
+        result_id = await s.scalar(select(TryOnResult.id).where(TryOnResult.user_id == uid))
+        usage = (
+            await s.scalars(select(FeatureUsage).where(FeatureUsage.feature == "tryon_feed"))
+        ).all()
+    assert [(u.user_id, u.calls, u.ref_id) for u in usage] == [(uid, 1, result_id)]
 
 
 async def test_tryon_item_must_be_active_404(

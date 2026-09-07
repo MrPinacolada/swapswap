@@ -38,6 +38,7 @@ from app.core.ratelimit import (
 from app.models.enums import PickupItemsEstimate
 from app.schemas.pickup import PickupRequestCreatedOut, PickupRequestIn
 from app.services import ops_notify, pickup_service
+from app.services.acquisition_service import UtmMarks
 from app.services.captcha_service import CaptchaFailed, CaptchaService
 
 router = APIRouter(prefix="/pickup-requests", tags=["pickup"])
@@ -144,6 +145,18 @@ async def create_pickup_request(
         comment=body.comment,
         captcha_unavailable=captcha_unavailable,
         ym_client_id=body.ym_client_id,
+        # P2.4 (code-fixes.md): метки визита из того же `swap.utm`, что кормит
+        # `/analytics/acquisition`. Заявка с `/zaberem` - конверсионный шаг, у которого до этой
+        # правки не было ответа «какая кампания его привела» (разрыв №7).
+        utm=UtmMarks(
+            utm_source=body.utm_source,
+            utm_medium=body.utm_medium,
+            utm_campaign=body.utm_campaign,
+            utm_content=body.utm_content,
+            utm_term=body.utm_term,
+            click_id=body.click_id,
+            click_id_kind=body.click_id_kind,
+        ),
     )
     await session.commit()
     # Город и объём — не ПД и нужны для «куда ехать и на чём»; имени, телефона, района и

@@ -8,6 +8,7 @@ import {
   listSeedAccounts,
   setSeedAccountPaused,
 } from '../api/seedAccounts'
+import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
 import type { SeedAccountItem } from '../types'
 
@@ -227,7 +228,9 @@ async function enter(r: SeedAccountItem): Promise<void> {
             >
               {{ r.disabled_at ? 'Снять паузу' : 'Пауза' }}
             </button>
+            <!-- D-139 R-42: снос — только супер-админ; бэк вернёт 403 остальным, кнопку не рисуем -->
             <button
+              v-if="auth.isSuperadmin"
               class="btn small danger drop"
               type="button"
               :disabled="busy === r.id || r.deals_live > 0"

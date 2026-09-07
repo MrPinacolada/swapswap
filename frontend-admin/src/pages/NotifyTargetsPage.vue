@@ -10,6 +10,7 @@ import {
   setTargetEnabled,
 } from '../api/notifyTargets'
 import { fmtDate } from '../lib/format'
+import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
 import type { OpsNotifyCandidate, OpsNotifyTarget } from '../types'
 
@@ -177,7 +178,14 @@ async function test(): Promise<void> {
               <button class="btn small ghost" type="button" :disabled="busy" @click="toggle(r)">
                 {{ r.enabled ? 'Выключить' : 'Включить' }}
               </button>
-              <button class="btn small ghost" type="button" :disabled="busy" @click="remove(r)">
+              <!-- D-139 R-42: удаление — только супер-админ; бэк вернёт 403 остальным -->
+              <button
+                v-if="auth.isSuperadmin"
+                class="btn small ghost"
+                type="button"
+                :disabled="busy"
+                @click="remove(r)"
+              >
                 Убрать
               </button>
             </div>

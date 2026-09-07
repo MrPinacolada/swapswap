@@ -13,6 +13,16 @@ export function setUnauthorizedHandler(h: (() => void) | null): void {
   onUnauthorized = h
 }
 
+/** 403 `passkey_enrollment_required` на любом сессионном запросе (15 M8): именная учётка без
+ *  ключа попала в разделы (например, `me` не загрузился из-за сети, гард пропустил). Бэк
+ *  режет всё, кроме регистрации ключа — клиент должен увести туда же, а не показывать панель,
+ *  где каждый блок в ошибке. Код ошибки — `deps.py` (ENROLL_ALLOWLIST). */
+const ENROLL_REQUIRED = 'passkey_enrollment_required'
+let onEnrollRequired: (() => void) | null = null
+export function setEnrollRequiredHandler(h: (() => void) | null): void {
+  onEnrollRequired = h
+}
+
 export class ApiError extends Error {
   readonly code: string
   readonly status: number
@@ -30,8 +40,11 @@ async function parse(res: Response): Promise<unknown> {
 }
 
 function fail(data: unknown, res: Response, silent401 = false): never {
-  if (res.status === 401 && !silent401) onUnauthorized?.()
   const e = (data ?? {}) as { error?: string; message?: string }
+  // `silent401` = запрос шёл не сессией (bearer / noAuth): чужую сессию не трогаем ни по 401,
+  // ни по 403.
+  if (res.status === 401 && !silent401) onUnauthorized?.()
+  if (res.status === 403 && !silent401 && e.error === ENROLL_REQUIRED) onEnrollRequired?.()
   throw new ApiError(e.error ?? 'http_error', e.message ?? res.statusText, res.status)
 }
 
@@ -42,18 +55,34 @@ function authHeaders(base: Record<string, string> = {}): Record<string, string> 
 /** `bearer` — явный токен вместо сессионного (D-87: промежуточный токен второго фактора).
  *  Заодно глушит глобальный обработчик 401: на шаге проверки ключа сессии ещё нет, а дефолтный
  *  обработчик дёрнул бы auth.logout() и вычистил localStorage — то есть выкинул бы человека
- *  из соседней вкладки CRM из-за протухшего промежуточного токена в этой. */
-export async function api<T>(path: string, init: RequestInit & { bearer?: string } = {}): Promise<T> {
-  const { bearer, ...rest } = init
+ *  из соседней вкладки CRM из-за протухшего промежуточного токена в этой.
+ *
+ *  `noAuth` — запрос БЕЗ сессии вообще (R-48: страница инвайта не пользуется сессией админки,
+ *  даже если та открыта в соседней вкладке). Тоже глушит обработчик 401: чужая сессия не должна
+ *  погибнуть из-за невалидной ссылки. */
+export async function api<T>(
+  path: string,
+  init: RequestInit & { bearer?: string; noAuth?: boolean } = {},
+): Promise<T> {
+  const { bearer, noAuth, ...rest } = init
   const headers = {
     'Content-Type': 'application/json',
     ...((init.headers as Record<string, string> | undefined) ?? {}),
-    ...(bearer ? { Authorization: `Bearer ${bearer}` } : authHeaders()),
+    ...(bearer ? { Authorization: `Bearer ${bearer}` } : noAuth ? {} : authHeaders()),
   }
   const res = await fetch(`${BASE}${path}`, { ...rest, headers })
   const data = await parse(res)
-  if (!res.ok) fail(data, res, bearer != null)
+  if (!res.ok) fail(data, res, bearer != null || noAuth === true)
   return data as T
+}
+
+/** Скачать файл под сессией (CSV-экспорт «Денег»). Обычная ссылка `<a href>` тут не работает:
+ *  токен живёт в заголовке, а не в куке, и бэк ответил бы 401. Поэтому fetch + blob + временная
+ *  ссылка. Возвращает blob; имя файла решает вызывающий. */
+export async function apiBlob(path: string): Promise<Blob> {
+  const res = await fetch(`${BASE}${path}`, { headers: authHeaders() })
+  if (!res.ok) fail(await parse(res).catch(() => null), res)
+  return res.blob()
 }
 
 /** QS-M10 (B-65): fire-and-forget POST with an EXPLICIT bearer, bypassing the shared 401 handler

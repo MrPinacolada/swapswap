@@ -13,6 +13,11 @@ from app.schemas.deal import ChatMessageRead
 
 
 class AdminLoginIn(BaseModel):
+    # D-139 (draft), R-17: одна схема на оба пути. `login` отсутствует → супер-путь по общему
+    # паролю (D-49/D-87, байт в байт как раньше); задан → именная учётка. Формат логина здесь НЕ
+    # валидируется намеренно: 422 на «кривой» логин против 401 на «неверный» — лишний сигнал;
+    # что не совпало с `^[a-z0-9_.-]{3,32}$`, просто не найдётся.
+    login: str | None = Field(None, max_length=64)
     # QS-L4 (B-65): bound the login field so a multi-MB body can't be parsed before the
     # (rate-limited) compare. A real ADMIN_PASSWORD is a few dozen chars.
     password: str = Field(max_length=256)
@@ -28,6 +33,9 @@ class AdminTokenOut(BaseModel):
     access_token: str | None = None
     mfa_required: bool = False
     pending_token: str | None = None
+    # D-139 (draft): приглашённая учётка без ключа — сессия годится ТОЛЬКО для регистрации ключа
+    # (гейт R-26 на бэке); фронт сразу ведёт на enrollment.
+    must_enroll_passkey: bool = False
 
 
 class PasskeyOut(BaseModel):

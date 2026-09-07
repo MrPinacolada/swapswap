@@ -5,6 +5,7 @@ import type { FunnelStage } from '../../types'
 
 // D-60: горизонтальная воронка. Ширина — от ПЕРВОЙ ступени (честный per-record dropoff,
 // entity-joined по item_id/deal_id — в отличие от агрегатных ratio, у которых свой блок).
+// Одна серия, ordered-категории — один цвет на все ступени (dataviz: не ramp по величине).
 const props = withDefaults(
   defineProps<{ stages: FunnelStage[]; barColor?: string }>(),
   { barColor: 'var(--primary)' },
@@ -18,7 +19,7 @@ function pct(stage: FunnelStage): number {
 
 <template>
   <div class="funnel">
-    <div v-for="(s, i) in stages" :key="s.key" class="stage">
+    <div v-for="(s, i) in stages" :key="s.key" class="stage" :title="`${s.label}: ${s.count}`">
       <div class="label">
         <span>{{ s.label }}</span>
         <span class="nums">
@@ -48,14 +49,16 @@ function pct(stage: FunnelStage): number {
 .label {
   display: flex;
   justify-content: space-between;
-  font-size: 13px;
+  gap: var(--s-2);
+  font-size: var(--t-sm);
   margin-bottom: 3px;
 }
-.nums strong {
-  font-family: var(--font-body);
+.nums {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .track {
-  height: 10px;
+  height: 8px;
   border-radius: var(--r-pill);
   background: var(--surface-sunk);
   overflow: hidden;

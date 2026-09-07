@@ -1,8 +1,10 @@
 """Import all models so Base.metadata is fully populated (Alembic autogenerate, tests)."""
 
 from app.models import lifecycle  # noqa: F401 — registers the before_flush anchor listener
-from app.models.acquisition_click import AcquisitionClick
+from app.models.acquisition_click import AcquisitionClick, AcquisitionDaily
+from app.models.admin_account import AdminAccount
 from app.models.admin_audit_log import AdminAuditLog
+from app.models.admin_invite import AdminInvite
 from app.models.admin_passkey import AdminPasskey
 from app.models.analytics_event import AnalyticsEvent
 from app.models.base import Base
@@ -63,9 +65,22 @@ from app.models.wardrobe_custom_category import WardrobeCustomCategory  # noqa: 
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref  # noqa: F401 — metadata
 from app.models.wardrobe_item import WardrobeItem
 
+# isort: split
+# D-138 (draft): раздел «Деньги» в CRM — таблицы ввода + журналы расхода/квот. Блок append-only
+# (07-decisions: этот файл делят два агента), поэтому сортируется отдельно от основного списка.
+from app.models.acquisition_spend import AcquisitionSpend
+from app.models.feature_quota_hit import FeatureQuotaHit
+from app.models.feature_usage import FeatureUsage
+from app.models.fixed_cost import FixedCost
+from app.models.founder_hours_log import FounderHoursLog
+from app.models.money_setting import MoneySetting
+
 __all__ = [
     "AcquisitionClick",
+    "AcquisitionDaily",
+    "AdminAccount",
     "AdminAuditLog",
+    "AdminInvite",
     "AdminPasskey",
     "AnalyticsEvent",
     "Base",
@@ -125,4 +140,11 @@ __all__ = [
     "WardrobeDisplayMode",
     "WardrobeItem",
     "WardrobeSourceType",
+    # D-138 (draft)
+    "AcquisitionSpend",
+    "FeatureQuotaHit",
+    "FeatureUsage",
+    "FixedCost",
+    "FounderHoursLog",
+    "MoneySetting",
 ]

@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
-from sqlalchemy import func, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +39,7 @@ from app.core.ratelimit import (
     enforce_wardrobe_upload_quota,
 )
 from app.models.enums import CreditWallet, LookSlot, WardrobeWarmth
+from app.models.feature_usage import FeatureUsage
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
@@ -87,6 +89,7 @@ from app.services import (
     look_tryon,
     model_presets,
     outfit_service,
+    quota_hits,
     tg_bot_service,
     tryon_model,
     wardrobe_service,
@@ -606,6 +609,10 @@ async def _enqueue_renders(
             # быть при чём (сутки сменились, человек сменил фигуру).
             with contextlib.suppress(Exception):
                 await redis.delete(_RENDER_MARK.format(look_id=lk.id))
+            # D-138 (draft): отказ проглочен и до обработчика ошибок не дойдёт — «упёрлись в
+            # лимит» пишем здесь сами (BA 02 AC-12). Своей сессией, а не сессией запроса: в ней
+            # сейчас несохранённый слейт, и коммит посреди выдачи — не место для учёта.
+            await quota_hits.record_detached(lk.user_id, "daily_look")
             # `enqueued` намеренно не пополняем — ни этим образом, ни теми, до кого не дошли:
             # кап дневной и общий на юзера, остальным он откажет так же. Пустое место в наборе и
             # есть тот самый сигнал «картинки не будет», ради которого он возвращается.
@@ -990,7 +997,40 @@ async def mark_daily_look_revealed(user: CurrentUser, session: SessionDep) -> Re
     выдаче слейта нельзя: слейт запрашивается и тогда, когда человек просто зашёл в гардероб, и
     единственный за сутки показ сгорал бы, ни разу не показавшись.
     """
-    user.daily_look_revealed_on = datetime.now(UTC).date()
+    today = datetime.now(UTC).date()
+    user.daily_look_revealed_on = today
+    # D-138 (draft): показ — на КОНКРЕТНЫХ образах дня, а не только на человеке. Поле на юзере
+    # перезаписывается каждый день без истории, а строки образов живут 14 дней — поэтому факт
+    # показа уходит в append-only `feature_usage` (`daily_look_revealed`, calls=0, ref_id = id
+    # образа). Пара «daily_look без daily_look_revealed на тот же ref_id» и есть «рендер впустую».
+    # Идемпотентно НА УРОВНЕ БД: partial unique index `(feature, ref_id) WHERE
+    # feature='daily_look_revealed'` + `ON CONFLICT DO NOTHING` — два параллельных POST (двойной
+    # тап, ретрай сети) дают одну строку на образ, а не две (ревью 14 N-6: read-then-insert
+    # инвариант не держал).
+    look_ids = list(
+        await session.scalars(
+            select(Look.id).where(Look.user_id == user.id, Look.daily_on == today)
+        )
+    )
+    if look_ids:
+        await session.execute(
+            pg_insert(FeatureUsage)
+            .values(
+                [
+                    {
+                        "feature": "daily_look_revealed",
+                        "user_id": user.id,
+                        "calls": 0,
+                        "ref_id": look_id,
+                    }
+                    for look_id in look_ids
+                ]
+            )
+            .on_conflict_do_nothing(
+                index_elements=["feature", "ref_id"],
+                index_where=text("feature = 'daily_look_revealed'"),
+            )
+        )
     await session.commit()
     return Response(status_code=204)
 
@@ -1230,7 +1270,8 @@ async def start_look_tryon(
         )
         analytics.emit(session, "look_tryon_no_credits", props={"tg_linked": tg_linked})
         await session.commit()
-        raise billing_service.NoCredits(CreditWallet.LOOK)
+        # D-138 (draft): `user_id` → «упёрлись в лимит» (tryon_look_credits) из обработчика ошибок.
+        raise billing_service.NoCredits(CreditWallet.LOOK, user_id=user.id)
 
     # Дневной потолок цепочек (security review 2026-08-19, MED-3). Стоит ЗДЕСЬ, а не выше: бакет
     # считает только допущенные, а до этой строки запрос ещё мог отвалиться на 402 — списывать

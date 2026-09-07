@@ -18,7 +18,7 @@ from app.core.ratelimit import UserReportQuotaExceeded, enforce_user_report_quot
 from app.models.category import Category
 from app.models.enums import ItemStatus, TelegramLinkState
 from app.models.item import Item
-from app.models.user import User
+from app.models.user import User, is_admin_phone
 from app.schemas.item import FeedItemRead
 from app.schemas.user import (
     BlockedUserRead,
@@ -148,6 +148,11 @@ async def public_profile(
     if (
         target is None
         or target.public_hidden
+        # D-139, R-56: админ-строка (`admin:{login}`) не перечисляется через публичный профиль —
+        # та же анти-перечислительная семантика, что у opt-out. Критерий — ПРЕФИКС телефона, а не
+        # флаг `is_moderator`: у владельца флаг стоит на личном аккаунте с вещами в ленте, и по
+        # флагу его профиль уходил в «Профиль не найден» у всех живых юзеров (ревью 14 C-1).
+        or is_admin_phone(target.phone)
         or await user_block_service.pair_blocked(session, viewer.id, user_id)
     ):
         raise AppError("not_found", "Профиль не найден.", 404)
@@ -197,6 +202,8 @@ async def public_user_items(
     if (
         target is None
         or target.public_hidden
+        # D-139, R-56: префикс `admin:`, не флаг — см. `public_profile` выше.
+        or is_admin_phone(target.phone)
         or await user_block_service.pair_blocked(session, viewer.id, user_id)
     ):
         raise AppError("not_found", "Профиль не найден.", 404)

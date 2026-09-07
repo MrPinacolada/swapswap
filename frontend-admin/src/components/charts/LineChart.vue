@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 
 // D-60: рукописный SVG-график (без chart-зависимости — license/вес). Дни по X, значение по Y.
+// Одна серия — легенда не нужна (заголовок блока её называет); подписаны только максимум и
+// последняя точка, остальное — в title-подсказке точки (dataviz: не число на каждой точке).
 const props = withDefaults(
   defineProps<{
     points: { day: string; value: number }[]
@@ -39,16 +41,23 @@ const lastDay = computed(() => props.points[props.points.length - 1]?.day.slice(
 <template>
   <div v-if="!points.length" class="empty-chart muted">Пока нет данных.</div>
   <div v-else class="chart">
-    <svg :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" role="img">
+    <svg :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="none" role="img" :aria-label="`График по дням, ${points.length} точек`">
+      <line :x1="PAD" :x2="W - PAD" :y1="H - PAD" :y2="H - PAD" class="baseline" />
       <polyline
         :points="polyline"
         fill="none"
         :stroke="stroke"
-        stroke-width="2.5"
+        stroke-width="2"
         stroke-linejoin="round"
         stroke-linecap="round"
+        vector-effect="non-scaling-stroke"
       />
-      <circle v-for="p in scaled" :key="p.day" :cx="p.x" :cy="p.y" r="3" :fill="stroke" />
+      <g v-for="p in scaled" :key="p.day">
+        <circle :cx="p.x" :cy="p.y" r="3" :fill="stroke" class="dot" />
+        <circle :cx="p.x" :cy="p.y" r="12" fill="transparent" class="hit">
+          <title>{{ p.day }}: {{ p.value }}{{ suffix }}</title>
+        </circle>
+      </g>
       <text
         v-if="maxPoint"
         :x="Math.min(Math.max(maxPoint.x, 24), W - 24)"
@@ -72,19 +81,29 @@ const lastDay = computed(() => props.points[props.points.length - 1]?.day.slice(
   height: 120px;
   display: block;
 }
+.baseline {
+  stroke: var(--line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.hit:hover + .dot,
+.hit:hover {
+  cursor: default;
+}
 .value-label {
-  font: 700 12px var(--font-body);
+  font: 700 var(--t-cap) var(--font-body);
   fill: var(--ink);
 }
 .axis {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
-  margin-top: 4px;
+  font-size: var(--t-cap);
+  font-variant-numeric: tabular-nums;
+  margin-top: var(--s-1);
 }
 .empty-chart {
-  padding: 24px 0;
+  padding: var(--s-5) 0;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--t-sm);
 }
 </style>

@@ -59,7 +59,12 @@ async def test_seed_defaults_are_off(sm: async_sessionmaker) -> None:
 # ── CRM: заведение, список, пауза, удаление ─────────────────────────────────────────────────
 
 
-async def _moderator(sm: async_sessionmaker) -> dict[str, str]:
+async def _moderator(
+    sm: async_sessionmaker, superadmin: pytest.MonkeyPatch | None = None
+) -> dict[str, str]:
+    """Обычный оператор; с `superadmin=monkeypatch` — ещё и супер (`ADMIN_USER_ID`), что после
+    R-42 нужно для `DELETE /admin/seed-accounts/{id}`."""
+    from app.core.config import get_settings
     from app.core.security import create_access_token
 
     async with sm() as s, s.begin():
@@ -67,6 +72,8 @@ async def _moderator(sm: async_sessionmaker) -> dict[str, str]:
         s.add(u)
         await s.flush()
         uid = u.id
+    if superadmin is not None:
+        superadmin.setattr(get_settings(), "admin_user_id", uid)
     return {"Authorization": f"Bearer {create_access_token(uid)}"}
 
 
@@ -102,14 +109,14 @@ async def test_seed_slug_is_unique(api: httpx.AsyncClient, sm: async_sessionmake
 
 
 async def test_admin_routes_reject_non_seed_target(
-    api: httpx.AsyncClient, sm: async_sessionmaker
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Главный гард ручек: посевными операциями нельзя тронуть реального человека.
 
     Без него `POST /admin/seed-accounts/{id}/pause` с чужим id — это правка настоящего профиля
     из админки, и заметить такое можно было бы только по жалобе.
     """
-    h = await _moderator(sm)
+    h = await _moderator(sm, superadmin=monkeypatch)
     async with sm() as s, s.begin():
         victim = User(phone="+79996002901", name="Настоящая Оля")
         s.add(victim)

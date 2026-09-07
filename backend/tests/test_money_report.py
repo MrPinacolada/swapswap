@@ -99,9 +99,7 @@ class TestNeuroCost:
 
 @pytest.mark.asyncio
 class TestReport:
-    async def test_обязательная_часть_минимум_один_код(
-        self, sm: async_sessionmaker
-    ) -> None:
+    async def test_обязательная_часть_минимум_один_код(self, sm: async_sessionmaker) -> None:
         # Счётчик заведён позже людей: у старых аккаунтов ноль. Но аккаунт существует только
         # после введённого кода — значит один код оплачен заведомо.
         uid = await _user(sm, "+79990000001")
@@ -143,9 +141,7 @@ class TestReport:
         ids = [r.user_id for r in rep.rows]
         assert ids.index(loud) < ids.index(quiet)
 
-    async def test_посевные_аккаунты_вне_отчёта_по_умолчанию(
-        self, sm: async_sessionmaker
-    ) -> None:
+    async def test_посевные_аккаунты_вне_отчёта_по_умолчанию(self, sm: async_sessionmaker) -> None:
         seed = await _user(sm, "+79990000006", is_seed=True)
         async with sm() as s:
             plain = await money.report(s, _settings(), RATE)
@@ -175,9 +171,7 @@ class TestReport:
             rep.mandatory_total_rub + rep.neuro_total_rub + rep.fashn_total_rub, abs=0.05
         )
 
-    async def test_постоянные_расходы_не_размазаны_по_людям(
-        self, sm: async_sessionmaker
-    ) -> None:
+    async def test_постоянные_расходы_не_размазаны_по_людям(self, sm: async_sessionmaker) -> None:
         # 2800 ₽/мес платятся и при нуле пользователей. В строке человека их быть не должно —
         # иначе приход ещё одного читался бы как рост расходов.
         uid = await _user(sm, "+79990000011")
@@ -187,6 +181,27 @@ class TestReport:
         assert row.total_rub < rep.infra_monthly_rub
         assert rep.infra_monthly_rub == _settings().cost_infra_monthly_rub
 
+    async def test_постоянные_можно_передать_снаружи(self, sm: async_sessionmaker) -> None:
+        # D-138 (draft): роутер передаёт Σ `fixed_costs`; без аргумента — прежний env-скаляр.
+        await _user(sm, "+79990000017")
+        async with sm() as s:
+            rep = await money.report(s, _settings(), RATE, infra_monthly_rub=2500)
+            plain = await money.report(s, _settings(), RATE)
+        assert rep.infra_monthly_rub == 2500
+        assert rep.rates.infra_monthly_rub == 2500
+        assert plain.infra_monthly_rub == _settings().cost_infra_monthly_rub
+
+    async def test_учётка_crm_вне_отчёта_даже_с_посевом(self, sm: async_sessionmaker) -> None:
+        # Security R-58 / BA AC-25: приглашённый админ живёт в users как `admin:{login}` с
+        # is_moderator=True. Это не seed (семантика D-86 другая), и ни `include_seed`, ни фильтр
+        # по номерам его не касаются — исключение отдельное и безусловное.
+        mod = await _user(sm, "admin:anya", is_moderator=True)
+        async with sm() as s:
+            plain = await money.report(s, _settings(), RATE)
+            withseed = await money.report(s, _settings(), RATE, include_seed=True)
+        assert mod not in [r.user_id for r in plain.rows]
+        assert mod not in [r.user_id for r in withseed.rows]
+
 
 @pytest.mark.asyncio
 class TestEndpoint:
@@ -195,26 +210,45 @@ class TestEndpoint:
         from app.core.security import create_access_token
 
         token = create_access_token(str(uid))
-        resp = await api.get(
-            "/admin/analytics/money", headers={"Authorization": f"Bearer {token}"}
-        )
+        resp = await api.get("/admin/analytics/money", headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 403
 
     async def test_отдаёт_ставки_вместе_с_числами(self, api, sm: async_sessionmaker) -> None:
         # Отчёт о деньгах без ставок непроверяем: спорить с ним нечем, а верить нельзя.
         mod = await _user(sm, "+79990000013", is_moderator=True)
+        plain = await _user(sm, "+79990000015")
+        crm = await _user(sm, "admin:anya", is_moderator=True)
         from app.core.security import create_access_token
 
         token = create_access_token(str(mod))
-        resp = await api.get(
-            "/admin/analytics/money", headers={"Authorization": f"Bearer {token}"}
-        )
+        resp = await api.get("/admin/analytics/money", headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 200
         body = resp.json()
         assert body["rates"]["sms_rub"] == pytest.approx(_settings().cost_sms_unit_rub)
         assert body["rates"]["usd_rub"] > 0
         assert body["rates"]["usd_rub_source"]
+        assert any(r["user_id"] == plain for r in body["rows"])
+        # D-138, security R-58, ревью 14 W-1: критерий «учётка CRM» — префикс `admin:`, не флаг.
+        # Владелец-модератор с реальным телефоном получает коды и грузит вещи — его расход в
+        # отчёте обязан быть; строка `admin:{login}` — нет.
         assert any(r["user_id"] == mod for r in body["rows"])
+        assert all(r["user_id"] != crm for r in body["rows"])
+
+    async def test_постоянные_из_таблицы_fixed_costs(self, api, sm: async_sessionmaker) -> None:
+        # D-138 (draft): «Постоянные» — Σ `fixed_costs`; пустая таблица → прежний env-скаляр.
+        from app.core.security import create_access_token
+        from app.models.fixed_cost import FixedCost
+
+        mod = await _user(sm, "+79990000016", is_moderator=True)
+        headers = {"Authorization": f"Bearer {create_access_token(str(mod))}"}
+        empty = (await api.get("/admin/analytics/money", headers=headers)).json()
+        assert empty["infra_monthly_rub"] == _settings().cost_infra_monthly_rub
+        async with sm() as s, s.begin():
+            s.add(FixedCost(title="Сервер", period="monthly", amount_rub=1300))
+            s.add(FixedCost(title="Домен", period="yearly", amount_rub=1200))
+        filled = (await api.get("/admin/analytics/money", headers=headers)).json()
+        assert filled["infra_monthly_rub"] == 1400.0
+        assert filled["rates"]["infra_monthly_rub"] == 1400.0
 
 
 @pytest.mark.asyncio
@@ -533,9 +567,7 @@ class TestDealScope:
         by_id = {r.user_id: r for r in rep.rows}
         assert by_id[a].deals_period == 1 and by_id[b].deals_period == 1
 
-    async def test_передача_с_посевным_в_знаменатель_не_идёт(
-        self, sm: async_sessionmaker
-    ) -> None:
+    async def test_передача_с_посевным_в_знаменатель_не_идёт(self, sm: async_sessionmaker) -> None:
         # Посевные исключены из отчёта по умолчанию — значит и передачи с ними не рынок.
         seed = await _user(sm, "+79995550002", is_seed=True)
         human = await _user(sm, "+79161110004")

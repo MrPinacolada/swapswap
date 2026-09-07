@@ -207,7 +207,10 @@ async def list_users(
     if banned_only:
         stmt = stmt.where(User.banned_until.is_not(None), User.banned_until > datetime.now(UTC))
     if not include_seed:
-        stmt = stmt.where(User.is_seed.is_(False))
+        # D-139 (draft), R-59: строки операторов CRM (`admin:{login}`) — тот же класс «наши, не
+        # люди», что и посевные; тумблер `include_seed` возвращает и их (`is_moderator` в строке
+        # отличает оператора от посевного).
+        stmt = stmt.where(User.is_seed.is_(False), User.phone.not_like("admin:%"))
     if tg_only:
         stmt = stmt.where(
             TelegramLink.state == TelegramLinkState.ACTIVE, TelegramLink.chat_id.is_not(None)

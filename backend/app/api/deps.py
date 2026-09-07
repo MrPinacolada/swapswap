@@ -17,8 +17,8 @@ from app.core.db import SessionFactory, get_session
 from app.core.errors import AppError
 from app.core.redis import redis as _redis
 from app.core.security import decode_access_claims, decode_access_payload
-from app.models.user import User
-from app.services import passkey_service
+from app.models.user import User, is_admin_phone
+from app.services import admin_account_service, passkey_service
 from app.services.storage import StorageProvider, make_storage
 from app.services.vision_detect import VisionDetectProvider, make_vision_detect_provider
 from app.services.weather import WeatherProvider, make_weather_provider
@@ -121,9 +121,10 @@ async def _enforce_seed_token(
         )
 
 
-def _bearer_amr(authorization: str | None) -> list[str]:
+def bearer_amr(authorization: str | None) -> list[str]:
     """D-87: пройденные факторы из bearer'а (пусто, если их нет). Токен уже провалидирован
-    в get_current_user — здесь только читается клейм."""
+    в get_current_user — здесь только читается клейм. Публичная: `GET /admin/me` (R-25)
+    отдаёт её фронту."""
     if not authorization or not authorization.lower().startswith("bearer "):
         return []
     try:
@@ -186,10 +187,19 @@ async def get_current_user(
     if user.deleted_at is not None:  # account deleted (D-33) → block auth everywhere
         raise AppError("account_deleted", "Аккаунт удалён.", 403)
     # QS-L1 (B-65): an access token carrying a stale `tv` was revoked by a token_version bump
-    # (logout-all / theft response) — refuse it before its 30-min TTL. tv is None for admin CRM
-    # tokens (revoked via the M10 jti denylist) and legacy tokens → the check is skipped for them.
+    # (logout-all / theft response) — refuse it before its TTL. tv is None only for legacy tokens
+    # minted before the claim existed → the check is skipped for them. D-139 (R-34): admin CRM
+    # tokens carry `tv` too, so «отключить учётку» (bump) kills a live 12h session here.
     if tv is not None and tv != user.token_version:
         raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
+    # D-139, security M-3: токен именной учётки оператора (`admin:{login}`) — обычный `access`,
+    # и без этой строки он открывал бы все пользовательские ручки: `DELETE /users/me` ставил бы
+    # `deleted_at` на строку оператора (учётка мертва навсегда, `enable`/`reset` этого не снимают),
+    # тем же токеном можно было выдать себе согласия и публиковать вещи от админ-строки.
+    # Оператор — не пользователь: вне `/admin/*` — 403. Супер-админ сюда не попадает (у него
+    # обычный телефон). Настоящее закрытие — клейм `aud:"crm"` (R-60, TECHDEBT T-13).
+    if is_admin_phone(user.phone) and not request.url.path.startswith("/admin"):
+        raise AppError("forbidden", "Учётка оператора работает только в админке.", 403)
     # D-86: доступ, выданный модератором на посевной аккаунт, живёт по своим правилам.
     if payload.get("seed") is not None:
         await _enforce_seed_token(request, redis, user, payload)
@@ -204,7 +214,22 @@ async def get_active_user(user: User = Depends(get_current_user)) -> User:
     return user
 
 
+# D-139 (draft), R-26: куда пускает сессия приглашённой учётки БЕЗ ключа (amr=[pwd]). Точное
+# множество `(method, path)`, НЕ префикс: ничего с `{key_id}` (disable/enable/delete) здесь нет —
+# иначе сессия одного пароля могла бы снимать второй фактор.
+ENROLL_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/admin/me"),
+        ("POST", "/admin/logout"),
+        ("GET", "/admin/passkeys"),
+        ("POST", "/admin/passkeys/register/begin"),
+        ("POST", "/admin/passkeys/register/finish"),
+    }
+)
+
+
 async def get_moderator(
+    request: Request,
     authorization: Annotated[str | None, Header()] = None,
     user: User = Depends(get_current_user),
     redis: Redis = Depends(get_redis),
@@ -216,6 +241,11 @@ async def get_moderator(
     D-87: здесь же — и второй фактор. Именно здесь, а не на префиксе `/admin`: через эту
     зависимость ходят и `admin.py`, и `admin_analytics.py`, и `ops.py` с `GET /admin/logs/dump`,
     роутер которого лежит ВНЕ admin-префикса. Гейт на пути оставил бы дамп логов однофакторным.
+
+    D-139 (draft), R-26: две категории модераторов с РАЗНЫМИ правилами второго фактора.
+    Супер-админ (`ADMIN_USER_ID`, строки в `admin_accounts` нет) — D-87 как есть: гейт спит при
+    нуле ключей, слушает `WEBAUTHN_REQUIRED`. Приглашённая учётка (строка есть) — ключ обязателен
+    ВСЕГДА, флаг не участвует; без ключа доступен только enrollment (`ENROLL_ALLOWLIST`).
     """
     if not user.is_moderator:
         raise AppError("forbidden", "Недостаточно прав.", 403)
@@ -224,7 +254,24 @@ async def get_moderator(
     jti = _bearer_jti(authorization)
     if jti is not None and await redis.exists(admin_revoked_key(jti)):
         raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
-    await _require_passkey_factor(authorization, user, session)
+    acct = await admin_account_service.by_user_id(session, user.id)
+    if acct is None:
+        await _require_passkey_factor(authorization, user, session)
+        return user
+    # R-35 (belt-and-braces к bump'у tv): legacy-токен без `tv` в первые 12 ч после выката, или
+    # любой другой путь мимо версии, — отключённая учётка не проходит ни в одну ручку.
+    if acct.disabled_at is not None:
+        raise AppError("unauthorized", "Сессия завершена. Войди снова.", 401)
+    allowed = (request.method, request.url.path) in ENROLL_ALLOWLIST
+    if await passkey_service.count_keys(session, user.id) == 0:
+        if allowed:
+            return user
+        # 403, не 401: это «доделай регистрацию», а не «войди заново».
+        raise AppError("passkey_enrollment_required", "Сначала заведи ключ входа (passkey).", 403)
+    if "webauthn" not in bearer_amr(authorization):
+        if allowed:  # чтобы /me и /logout работали из сессии одного пароля
+            return user
+        raise AppError("passkey_required", "Нужен вход с ключом. Войди заново.", 401)
     return user
 
 
@@ -236,15 +283,26 @@ async def _require_passkey_factor(
     Это не послабление, а единственная защита от локаута: включить `WEBAUTHN_REQUIRED=true`
     раньше, чем заведён первый ключ, иначе значит закрыть админку навсегда, включая ручки, через
     которые ключ заводится. Порядок раскатки: выкатить с флагом → завести ДВА ключа → включить.
+
+    D-139: применяется ТОЛЬКО к супер-админу (строки в `admin_accounts` нет) — см. get_moderator.
     """
     s = get_settings()
     if not s.webauthn_required:
         return
     if await passkey_service.count_keys(session, user.id) == 0:
         return
-    if "webauthn" not in _bearer_amr(authorization):
+    if "webauthn" not in bearer_amr(authorization):
         # 401, а не 403: это «войди заново, теперь с ключом», а не «тебе сюда нельзя».
         raise AppError("passkey_required", "Нужен вход с ключом. Войди заново.", 401)
+
+
+async def get_superadmin(user: User = Depends(get_moderator)) -> User:
+    """D-139 (draft), R-39/R-41: супер-админ = `ADMIN_USER_ID` (и только он). Поверх
+    `get_moderator`, роль в токен не кладётся (как `is_moderator`, D-24). Приглашённый — 403;
+    фронт не рисует `/admins` не-суперу, но это удобство, не защита."""
+    if not admin_account_service.is_superadmin(user, get_settings()):
+        raise AppError("forbidden", "Только для владельца.", 403)
+    return user
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -295,6 +353,7 @@ def get_daily_render_enqueuer() -> DailyRenderEnqueuer:
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
+SuperAdminUser = Annotated[User, Depends(get_superadmin)]
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 SessionmakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 RedisDep = Annotated[Redis, Depends(get_redis)]

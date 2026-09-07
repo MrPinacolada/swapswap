@@ -7,7 +7,7 @@ import { detectPlatform, type Platform } from '../lib/device'
 import { reachDownloadGoal } from '../lib/analytics'
 import { qrSvg } from '../lib/qr'
 import { APK_READY } from '../lib/apk'
-import { APP_STORE_READY, APP_STORE_URL, GOOGLE_PLAY_READY, GOOGLE_PLAY_URL } from '../lib/stores'
+import { APP_STORE_READY, APP_STORE_URL, GOOGLE_PLAY_READY, playUrl } from '../lib/stores'
 import { useLegalModal } from '../lib/useLegalModal'
 
 /**
@@ -68,7 +68,11 @@ let redirectTimer: number | undefined
 // ── Магазин по платформе ─────────────────────────────────────────────────────────────────────
 // Тот же источник ссылок, что у остального лендинга (lib/stores.ts, значения из env на сборке).
 const isIos = computed(() => platform.value === 'ios')
-const storeUrl = computed(() => (isIos.value ? APP_STORE_URL : GOOGLE_PLAY_URL))
+// Play-ссылка идёт через playUrl (P1, code-fixes.md §1.2): в `referrer` уезжают только метки
+// визита из `swap.utm`. Токена приглашения там нет и быть не может - он живёт в пути роутера,
+// а мост наполняется из query-параметров (A2-FR-04: отдать токен наружу = слить граф «кто кого
+// позвал»).
+const storeUrl = computed(() => (isIos.value ? APP_STORE_URL : playUrl('invite')))
 const storeReady = computed(() => (isIos.value ? APP_STORE_READY : GOOGLE_PLAY_READY))
 const storeName = computed(() => (isIos.value ? 'App Store' : 'Google Play'))
 

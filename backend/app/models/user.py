@@ -12,6 +12,22 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
 
+# D-139 (draft): строка `users` под именную учётку оператора CRM (см. `models/admin_account.py`).
+# Тот же приём, что у посевных (`seed:{slug}` в `seed_service.SEED_PHONE_PREFIX`): телефон в этом
+# формате не проходит `normalize_phone` (буквы вырезаются, двоеточие тоже) — `/auth/*` для такой
+# строки структурно недостижим, а unique по `users.phone` даёт уникальность логина бесплатно.
+# Логин из одних цифр запрещён отдельно (R-16): `admin:7999…` после вырезания букв превращался бы
+# в правдоподобный номер.
+ADMIN_PHONE_PREFIX = "admin:"
+
+
+def admin_phone(login: str) -> str:
+    return f"{ADMIN_PHONE_PREFIX}{login}"
+
+
+def is_admin_phone(phone: str) -> bool:
+    return phone.startswith(ADMIN_PHONE_PREFIX)
+
 
 class User(Base, IdCreatedMixin):
     __tablename__ = "users"
@@ -21,6 +37,12 @@ class User(Base, IdCreatedMixin):
         # этот токен откроет весь /admin/* — то есть один недосмотр в галочке превращается в
         # полную выдачу админских прав. Такое стерегут ограничением, а не дисциплиной.
         CheckConstraint("NOT (is_seed AND is_moderator)", name="ck_users_seed_not_moderator"),
+        # D-139 (draft), R-22: админ-строка без роли модератора не должна появиться «из миграции
+        # данных» или ручной правки — иначе её логин и пароль ведут в пустоту, а журнал
+        # приписывает действия несуществующему оператору.
+        CheckConstraint(
+            "phone NOT LIKE 'admin:%' OR is_moderator", name="ck_users_admin_phone_is_moderator"
+        ),
     )
 
     # 80 chars to hold the pseudonymized form `pseudo:{hmac_sha256_hex}` after deletion (D-32).
@@ -156,6 +178,11 @@ class User(Base, IdCreatedMixin):
     acq_medium: Mapped[str | None] = mapped_column(String(64))
     acq_campaign: Mapped[str | None] = mapped_column(String(64))
     acq_content: Mapped[str | None] = mapped_column(String(64))
+    # P2.1: ключевая фраза кампании (`{keyword}` Директа), 128 знаков - фразы длиннее меток.
+    # `acq_click_id` рядом СОЗНАТЕЛЬНО нет: в `users` он жил бы бессрочно, в отличие от
+    # `acquisition_clicks`, и связал бы рекламный идентификатор площадки с аккаунтом навсегда.
+    # Заморожено до ответа владельца по сроку хранения (BA A1-FR-05, вопрос В-4).
+    acq_term: Mapped[str | None] = mapped_column(String(128))
     # Платформа ПОСЛЕДНЕЙ активности ('android'|'ios'), пишет /analytics/batch при смене
     # значения (owner 2026-08-27: «кто на ios кто на android»). NULL = клиент ещё не прислал
     # ни одного батча после выката колонки — в отчётах это честный бакет «неизвестно», не

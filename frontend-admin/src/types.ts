@@ -801,3 +801,373 @@ export interface MoneyOut {
   median_per_user_rub: number
   rows: MoneyUserRow[]
 }
+
+// ── D-138: раздел «Деньги» (зеркало backend/app/schemas/admin_money.py + admin_money_report.py)
+// Деньги — целые рубли; счётчики — `int | null` («не заполнено» ≠ 0); деление на ноль → `null`,
+// фронт рисует прочерк (BA 02 §0). Ключи каналов/периодов/занятий — enum'ы бэка, подписи к ним
+// бэк отдаёт полем `*_title`; локальные списки для селектов — lib/money.ts.
+
+export type AcquisitionChannel = 'vk_ads' | 'telegram_seeding' | 'other_ads' | 'offline_event'
+export type FixedCostPeriod = 'monthly' | 'yearly'
+/** «Что делали» — шесть значений из Excel. В БД String(32), список правится без миграции. */
+export type HoursActivity =
+  | 'pickup_trip'
+  | 'swap_event'
+  | 'shoot_publish'
+  | 'moderation'
+  | 'handover_chat'
+  | 'other'
+
+export type AcquisitionRowIn = {
+  spent_on: string // YYYY-MM-DD
+  channel: AcquisitionChannel
+  title: string | null
+  money_rub: number
+  hours: number | null
+  users_came: number | null
+  reached_feed: number | null
+  items_brought: number | null
+  comment: string | null
+}
+
+export type AcquisitionRowOut = AcquisitionRowIn & {
+  id: number
+  channel_title: string
+  rub_per_user: number | null
+  rub_per_item: number | null
+  created_at: string
+  updated_at: string
+}
+
+export type AcquisitionTotals = {
+  money_rub: number
+  hours: number
+  users_came: number
+  reached_feed: number
+  items_brought: number
+  rub_per_user: number | null
+  rub_per_item: number | null
+  feed_share_pct: number | null
+}
+
+/** Ровно четыре строки в порядке VK → Telegram → Другая → Офлайн, даже пустые. */
+export type ChannelTotals = {
+  channel: AcquisitionChannel
+  channel_title: string
+  money_rub: number
+  hours: number
+  users_came: number
+  reached_feed: number
+  items_brought: number
+  rub_per_user: number | null
+  rub_per_item: number | null
+}
+
+export interface AcquisitionListOut {
+  rows: AcquisitionRowOut[]
+  totals: AcquisitionTotals
+  by_channel: ChannelTotals[]
+}
+
+export type FixedCostIn = {
+  title: string
+  period: FixedCostPeriod
+  /** Сырая сумма за период: для `yearly` — годовая целиком, бэк сам делит на 12 (BA §A3). */
+  amount_rub: number
+  comment: string | null
+}
+
+export type FixedCostOut = FixedCostIn & {
+  id: number
+  period_title: string
+  monthly_rub: number
+  created_at: string
+  updated_at: string
+}
+
+export interface FixedCostsListOut {
+  rows: FixedCostOut[]
+  monthly_total_rub: number
+  /** Таблица пуста — баннер «не заполнены», а не тихий ноль. */
+  empty: boolean
+}
+
+export type HoursRowIn = {
+  worked_on: string // YYYY-MM-DD
+  activity: HoursActivity
+  hours: number
+  items_brought: number | null
+  items_listed: number | null
+  /** null = ещё не заполнено; заполняется через 14 дней после `worked_on`. */
+  handed_14d: number | null
+  comment: string | null
+}
+
+export type HoursRowOut = HoursRowIn & {
+  id: number
+  activity_title: string
+  /** worked_on + 14 дней — с этой даты строка «ждёт» (04-ux §4). */
+  fill_after: string
+  /** `fill_after <= сегодня AND handed_14d IS NULL` — считает бэк. */
+  pending: boolean
+  hours_per_handed: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface HoursTotals {
+  hours: number
+  items_brought: number
+  items_listed: number
+  handed_14d: number
+  pending_rows: number
+  hours_per_handed: number | null
+  hours_per_listed: number | null
+  handed_share_pct: number | null
+}
+
+export type HoursByMonth = {
+  month: string // YYYY-MM
+  hours: number
+  items_listed: number
+  handed_14d: number
+  hours_per_handed: number | null
+  hours_per_listed: number | null
+}
+
+export interface HoursListOut {
+  rows: HoursRowOut[]
+  totals: HoursTotals
+  by_month: HoursByMonth[]
+}
+
+export interface MoneySettingsOut {
+  capital_rub: number | null
+}
+
+/** Сводка!B5:C11 — по ВСЕМ строкам «Реклама и офлайн» (лист не режется по месяцу). */
+export interface SummaryAcquisition {
+  ads_total_rub: number
+  offline_total_rub: number
+  total_rub: number
+  hours: number
+  users_came: number
+  reached_feed: number
+  items_brought: number
+  rub_per_user_ads: number | null
+  rub_per_user_offline: number | null
+  rub_per_item_offline: number | null
+  rub_per_user: number | null
+  rub_per_item: number | null
+  feed_share_pct: number | null
+  by_channel: ChannelTotals[]
+}
+
+export interface SummaryMonthNow {
+  fixed_rub: number
+  fixed_costs_empty: boolean
+  variable_rub: number | null
+  total_rub: number | null
+  active_users: number
+  per_active_rub: number | null
+  variable_per_active_rub: number | null
+  fixed_share_pct: number | null
+  acq_rub: number
+}
+
+export interface SummaryTopFeature {
+  key: string
+  title: string
+  rub: number
+  share_pct: number | null
+  calls: number
+}
+
+export type SummaryForecastRow = {
+  k: number
+  active_users: number
+  fixed_rub: number
+  variable_rub: number | null
+  total_rub: number | null
+  per_active_rub: number | null
+}
+
+export type SummaryForecastFeature = {
+  key: string
+  title: string
+  calls: number | null
+  rub: number | null
+  share_pct: number | null
+}
+
+/** Сводка!C42:C43 — «Готовы вложить» ÷ «Всего в месяц». */
+export interface SummaryRunway {
+  capital_rub: number | null
+  monthly_total_rub: number | null
+  runway_months: number | null
+  runway_until: string | null
+}
+
+export interface SummaryHours {
+  hours_total: number
+  items_brought: number
+  items_listed: number
+  handed_14d: number
+  /** Строк, где 14 дней прошло, а «передано» пусто — плашка и бейдж (04-ux §4). */
+  pending_rows: number
+  hours_per_handed: number | null
+  hours_per_listed: number | null
+  handed_share_pct: number | null
+  target_share_pct: number
+  hours_per_handed_at_target: number | null
+  /** Сводка!C51: последний месяц, где передано > 0. */
+  hours_per_handed_last_month: number | null
+  last_month_with_handed: string | null
+  by_month: HoursByMonth[]
+}
+
+export interface MoneySummaryOut {
+  month: string // YYYY-MM
+  partial: boolean
+  last_completed_month: string
+  current_month: string
+  tz: string
+  usage_since: string
+  rates: MoneyRates
+  acquisition: SummaryAcquisition
+  month_now: SummaryMonthNow
+  top_feature: SummaryTopFeature | null
+  forecast: SummaryForecastRow[]
+  forecast_features_x10: SummaryForecastFeature[]
+  runway: SummaryRunway
+  hours: SummaryHours
+  /** «Формула словами» под каждой цифрой — серые комментарии Excel. Печатается как есть. */
+  explain: Record<string, string>
+}
+
+export interface FeatureMonthlyRow {
+  key: string
+  title: string
+  unit_rub: number
+  unit_label: string
+  calls: (number | null)[]
+  rub: (number | null)[]
+  per_active_rub: (number | null)[]
+  share_pct: (number | null)[]
+  /** Людей за месяц (DISTINCT); `null` — не считается (код входа) либо до журнала. */
+  quota_hits_users: (number | null)[]
+  /** «Упёрлись» СОБЫТИЯМИ (анонимные 402 до журнала) — не люди; только примерки, только до
+   *  `usage_since`, иначе `null`. Подпись — `quota_hits_note`. */
+  quota_hits_events: (number | null)[]
+  quota_hits_note: string
+  /** YYYY-MM, с которого по этой фиче есть данные; раньше — «нет данных с …». */
+  no_data_before: string | null
+  /** `YYYY-MM-DD`: до этой даты числа — оценка по косвенным строкам, рядом ставится «≈». */
+  estimate_before: string | null
+  /** Точность: у нейромодерации рубли — оценка по кадрам, у остальных — по строкам. */
+  note: string
+}
+
+export interface FeaturesMonthlyOut {
+  months: string[]
+  current_month: string
+  partial_last: boolean
+  usage_since: string
+  tz: string
+  rates: MoneyRates
+  features: FeatureMonthlyRow[]
+  totals: {
+    calls: (number | null)[]
+    rub: (number | null)[]
+    per_active_rub: (number | null)[]
+  }
+  active_users: number[]
+  daily_look_waste: {
+    renders: (number | null)[]
+    lost_rub: (number | null)[]
+  }
+}
+
+// ── D-139: именные админ-учётки и инвайты (зеркало backend/app/schemas/admin_accounts.py) ─────
+
+/** `GET /admin/me` — разрешён и в режиме «ключ ещё не заведён» (R-25/R-26). `amr` — из токена,
+ *  остальное — из БД на каждый запрос. */
+export interface AdminMe {
+  user_id: number
+  display_name: string
+  /** null у супер-админа: у него общий пароль, а не логин. */
+  login: string | null
+  is_superadmin: boolean
+  mfa_required: boolean
+  passkeys_enabled_count: number
+  amr: string[]
+  must_enroll_passkey: boolean
+}
+
+export interface AdminLoginOut {
+  access_token: string | null
+  mfa_required: boolean
+  pending_token: string | null
+  /** true — сессия есть, но она годится только для регистрации ключа (R-26). */
+  must_enroll_passkey: boolean
+}
+
+export type InviteStatus = 'pending' | 'used' | 'expired' | 'revoked'
+
+/** Список — без токена и без хеша (R-2). */
+export type InviteRow = {
+  id: number
+  label: string
+  created_by: number | null
+  created_at: string
+  expires_at: string
+  used_at: string | null
+  used_by_account_id: number | null
+  revoked_at: string | null
+  /** Не null — re-enroll существующей учётки после reset'а (R-30/R-31). */
+  account_id: number | null
+  status: InviteStatus
+}
+
+/** Ответ создания инвайта / reset'а. `token` приходит ОДИН раз и нигде больше не появится. */
+export interface InviteCreated {
+  id: number
+  label: string
+  token: string
+  expires_at: string
+  account_id: number | null
+}
+
+export interface InvitePreviewOut {
+  label: string
+  expires_at: string
+  /** У re-enroll-инвайта логин фиксирован — поле в форме блокируется. */
+  login: string | null
+  /** Версия текста согласия (legal 03 п.2) — фиксируется на бэке при accept. */
+  consent_version: string
+}
+
+export type AccountRow = {
+  id: number
+  user_id: number
+  login: string
+  display_name: string
+  created_at: string
+  invited_by: number | null
+  invite_id: number | null
+  disabled_at: string | null
+  /** false после reset: пароля нет, учётка ждёт повторного инвайта. */
+  password_set: boolean
+  consent_version: string
+  consent_at: string
+  last_login_at: string | null
+  last_login_ip: string | null
+  passkeys_enabled_count: number
+  /** «Ключа нет с …» (04-ux §5.4); null, когда ключ есть. */
+  no_passkey_since: string | null
+}
+
+export interface AccountResetOut {
+  account: AccountRow
+  invite: InviteCreated
+}

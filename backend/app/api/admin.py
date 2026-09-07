@@ -5,6 +5,7 @@ the DB per request). Surfaces: dispute resolution (Sprint 5) + the manual modera
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
@@ -24,6 +25,7 @@ from app.api.deps import (
     SessionDep,
     SessionmakerDep,
     StorageDep,
+    SuperAdminUser,
     admin_revoked_key,
     seed_token_key,
 )
@@ -103,6 +105,7 @@ from app.schemas.pickup import (
 from app.schemas.seed import SeedAccountCreate, SeedAccountItem, SeedTokenOut
 from app.services import (
     account_service,
+    admin_account_service,
     admin_service,
     admin_user_service,
     audit_service,
@@ -479,7 +482,12 @@ async def admin_login(
     body: AdminLoginIn, request: Request, sm: SessionmakerDep, redis: RedisDep
 ) -> AdminTokenOut:
     """Shared-password → a moderator access token for the CRM (D-49). Per-IP rate-limited
-    (brute-force guard), constant-time compare. Empty ADMIN_PASSWORD → 403 (panel disabled)."""
+    (brute-force guard), constant-time compare. Empty ADMIN_PASSWORD → 403 (panel disabled).
+
+    D-139 (draft): с `login` в теле — именная учётка (`_login_with_login`); без него — прежний
+    супер-путь, единственное изменение в котором — `tv` в токене (R-34)."""
+    if body.login is not None:
+        return await _login_with_login(body, request, sm, redis)
     await enforce(
         redis,
         [
@@ -514,7 +522,56 @@ async def admin_login(
             mfa_required=True,
             pending_token=create_admin_pending_token(_settings.admin_user_id),
         )
-    return AdminTokenOut(access_token=create_admin_access_token(_settings.admin_user_id))
+    return AdminTokenOut(
+        access_token=create_admin_access_token(
+            _settings.admin_user_id, token_version=user.token_version
+        )
+    )
+
+
+async def _login_with_login(
+    body: AdminLoginIn, request: Request, sm: SessionmakerDep, redis: RedisDep
+) -> AdminTokenOut:
+    """D-139 (draft), R-17…R-19: вход именной учётки. Порядок фиксирован и одинаков во всех
+    ветках: rate-limit → выборка → scrypt → сравнение → выдача. Неизвестный логин, отключённая
+    учётка и неверный пароль — ОДИН 401 `invalid_credentials`; scrypt считается и на неизвестном
+    логине (dummy-хеш), чтобы время ответа не выдавало существование."""
+    ip = _client_ip(request)
+    login = (body.login or "").strip().lower()
+    login_key = hashlib.sha256(login.encode("utf-8")).hexdigest()
+    await enforce(
+        redis,
+        [
+            Window(
+                f"rl:adminlogin:ip:{ip}",
+                _settings.admin_login_ip_per_window,
+                _settings.admin_login_ip_window_sec,
+            ),
+            # R-19: окно на логин считается для ЛЮБОГО логина, существующего или нет.
+            Window(
+                f"rl:adminlogin:login:{login_key[:16]}",
+                _settings.admin_login_login_per_window,
+                _settings.admin_login_login_window_sec,
+            ),
+        ],
+    )
+    auth = await admin_account_service.authenticate(sm, login=login, password=body.password)
+    if auth is None:
+        _log.info("admin login login=%s ip=%s outcome=bad_credentials", login_key[:8], ip)
+        raise AppError("invalid_credentials", "Неверный логин или пароль.", 401)
+    user = auth.user
+    async with sm() as session:
+        has_keys = await passkey_service.count_keys(session, user.id) > 0
+    if has_keys:
+        _log.info("admin login login=%s ip=%s outcome=mfa", login_key[:8], ip)
+        return AdminTokenOut(mfa_required=True, pending_token=create_admin_pending_token(user.id))
+    # Ключей нет — сессия одного пароля, годная только для enrollment (гейт R-26).
+    await admin_account_service.touch_login(sm, user_id=user.id, ip=ip)
+    _log.info("admin login login=%s ip=%s outcome=ok_enroll", login_key[:8], ip)
+    return AdminTokenOut(
+        access_token=create_admin_access_token(user.id, token_version=user.token_version),
+        must_enroll_passkey=True,
+    )
 
 
 # ---- D-87: passkey как второй фактор ---------------------------------------------------------
@@ -544,6 +601,9 @@ async def passkey_verify_begin(
 ) -> dict[str, Any]:
     user_id = await _pending_admin_id(authorization, redis)
     async with sm() as session:
+        # R-32: отключение в окне pending-токена не должно дать сессию.
+        if await admin_account_service.is_disabled(session, user_id):
+            raise AppError("unauthorized", "Начни вход заново.", 401)
         opts: dict[str, Any] = json.loads(
             await passkey_service.authentication_options(session, redis, _settings, user_id=user_id)
         )
@@ -553,21 +613,33 @@ async def passkey_verify_begin(
 @router.post("/passkeys/verify/finish", response_model=AdminTokenOut)
 async def passkey_verify_finish(
     body: PasskeyVerifyFinishIn,
+    request: Request,
     sm: SessionmakerDep,
     redis: RedisDep,
     authorization: Annotated[str | None, Header()] = None,
 ) -> AdminTokenOut:
     user_id = await _pending_admin_id(authorization, redis)
     async with sm() as session, session.begin():
+        # R-32: проверка `disabled_at` ДО выдачи access-токена.
+        if await admin_account_service.is_disabled(session, user_id):
+            raise AppError("unauthorized", "Начни вход заново.", 401)
         await passkey_service.authenticate_finish(
             session, redis, _settings, user_id=user_id, credential=body.credential
         )
+        user = await session.get(User, user_id)
+    if user is None:
+        raise AppError("unauthorized", "Начни вход заново.", 401)
     # Гасим промежуточный токен: он сделал ровно одно дело и больше не должен работать.
     payload = decode_admin_pending((authorization or "")[7:].strip())
     jti, exp = payload.get("jti"), payload.get("exp")
     if isinstance(jti, str) and isinstance(exp, int):
         await redis.set(admin_revoked_key(jti), "1", ex=max(1, exp - int(time.time())))
-    return AdminTokenOut(access_token=create_admin_access_token(user_id, with_passkey=True))
+    await admin_account_service.touch_login(sm, user_id=user_id, ip=_client_ip(request))  # R-46
+    return AdminTokenOut(
+        access_token=create_admin_access_token(
+            user_id, token_version=user.token_version, with_passkey=True
+        )
+    )
 
 
 @router.get("/passkeys", response_model=list[PasskeyOut])
@@ -592,9 +664,19 @@ async def passkey_register_begin(
 async def passkey_register_finish(
     body: PasskeyRegisterFinishIn, user: ModeratorUser, session: SessionDep, redis: RedisDep
 ) -> PasskeyOut:
+    """D-139, R-27 (ревью 14 W-2 / security L-1): у ПРИГЛАШЁННОЙ учётки первый рабочий ключ
+    гасит сессию одного пароля серверно — bump `tv` в той же транзакции, что и ключ. Иначе
+    токен `amr=[pwd]`, выданный на accept, ещё 12 часов проходил бы allowlist enrollment и мог
+    завести ВТОРОЙ ключ: утёкший до enrollment токен = постоянный ключ атакующего. Фронт после
+    этого ответа и так делает logout и вход заново; его `POST /admin/logout` получит 401 — это
+    ожидаемо. Супер-путь (строки в `admin_accounts` нет) не тронут — D-87."""
+    acct = await admin_account_service.by_user_id(session, user.id)
+    first_key = acct is not None and await passkey_service.count_keys(session, user.id) == 0
     key = await passkey_service.register_finish(
         session, redis, _settings, user_id=user.id, credential=body.credential, label=body.label
     )
+    if first_key:
+        await admin_account_service.bump_tv(session, user.id)
     await session.commit()
     return PasskeyOut.model_validate(key, from_attributes=True)
 
@@ -613,7 +695,13 @@ async def passkey_disable(
     Выключение последнего рабочего ключа РАЗРЕШЕНО, в отличие от удаления последнего: иначе
     выключатель не решал бы ту самую задачу, ради которой заведён. Это снимает второй фактор,
     поэтому пишется в журнал привилегированных действий — обратное включение не пишем, оно
-    защиту возвращает."""
+    защиту возвращает.
+
+    D-139 (draft), R-29: для ПРИГЛАШЁННОЙ учётки последний рабочий ключ выключить нельзя (409):
+    у неё нет общего пароля и «второго устройства под ним» — второе устройство это
+    синхронизированный passkey или второй ключ. Супер-путь — как было (owner 2026-08-22)."""
+    if await admin_account_service.by_user_id(session, user.id) is not None:
+        await admin_account_service.ensure_not_last_key(session, user_id=user.id, key_id=key_id)
     key = await passkey_service.set_key_enabled(
         session, user_id=user.id, key_id=key_id, enabled=False
     )
@@ -1201,9 +1289,11 @@ async def set_pickup_request_status(
 
 @router.post("/billing/adjust", response_model=AdminAdjustOut)
 async def adjust_credits(
-    body: AdminAdjustIn, mod: ModeratorUser, sm: SessionmakerDep, request: Request
+    body: AdminAdjustIn, mod: SuperAdminUser, sm: SessionmakerDep, request: Request
 ) -> AdminAdjustOut:
     """Вернуть или снять примерки по обращению в поддержку.
+
+    D-139, R-42: только супер-админ — единственное место, где оператор двигает ЧУЖИЕ деньги.
 
     Нужна, чтобы оферта была исполнима: п. 5.2 обещает восстановить единицу за дефектный
     результат, п. 2.10 — за неоказанную услугу, а единственная кредитующая операция кроме
@@ -1346,10 +1436,13 @@ async def _set_seed_disabled(
 
 @router.delete("/seed-accounts/{seed_id}", status_code=204, response_class=Response)
 async def delete_seed_account(
-    seed_id: int, mod: ModeratorUser, sm: SessionmakerDep, storage: StorageDep, request: Request
+    seed_id: int, mod: SuperAdminUser, sm: SessionmakerDep, storage: StorageDep, request: Request
 ) -> Response:
     """Полное сворачивание. Переиспользует общий `delete_account`: он же отдаёт 409 при живой
-    сделке и форсит открытые вещи в REJECTED — для удаления это верно, для паузы нет."""
+    сделке и форсит открытые вещи в REJECTED — для удаления это верно, для паузы нет.
+
+    D-139, R-42: только супер-админ — необратимо, уносит вещи и историю. Пауза и выдача токена
+    (`SEED_TOKEN_ISSUED`) остаются у обычного оператора."""
     async with sm() as session:
         await seed_service.get_seed(session, seed_id)  # 404, если это не посевной аккаунт
     await account_service.delete_account(sm, user_id=seed_id, storage=storage)
@@ -1488,9 +1581,11 @@ async def notify_target_patch(
 
 @router.delete("/notify-targets/{target_id}", status_code=204, response_class=Response)
 async def notify_target_delete(
-    target_id: int, mod: ModeratorUser, session: SessionDep, request: Request
+    target_id: int, mod: SuperAdminUser, session: SessionDep, request: Request
 ) -> Response:
     """Удалить адресата служебных уведомлений.
+
+    D-139, R-42: только супер-админ — отказ ops-алертинга проявляется тишиной.
 
     Последнего ВКЛЮЧЁННОГО удалить нельзя (tester-gate 2026-08-19): один клик иначе выключает
     ops-алертинг целиком, и отказ проявляется ТИШИНОЙ — ровно тем, что невозможно заметить.

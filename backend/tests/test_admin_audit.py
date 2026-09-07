@@ -62,6 +62,7 @@ async def test_billing_adjust_is_recorded_with_balance_before_and_after(
     """
     _enable_billing(monkeypatch)
     mod = await _user(sm, "+79995559001", mod=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: коррекция — супер-only
     victim = await _user(sm, "+79995559002")
 
     r = await api.post(
@@ -92,6 +93,7 @@ async def test_repeated_adjust_by_ticket_writes_no_second_row(
     выглядела бы как двойное начисление."""
     _enable_billing(monkeypatch)
     mod = await _user(sm, "+79995559003", mod=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: коррекция — супер-only
     victim = await _user(sm, "+79995559004")
     body = {"user_id": victim, "amount": 3, "ticket": "SUP-2", "wallet": "tryon"}
 
@@ -386,6 +388,7 @@ async def test_seed_account_deletion_is_recorded(
     """Снос посевного аккаунта необратим — он уносит вещи, чат и историю. Без записи о нём
     восстановить даже сам ФАКТ удаления потом не по чему: строки пользователя больше нет."""
     mod = await _user(sm, "+79995559025", mod=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: удаление — супер-only
     headers = _auth(mod) | _via_proxy(monkeypatch)
     created = await api.post(
         "/admin/seed-accounts",
@@ -439,6 +442,7 @@ async def test_notify_target_deletion_is_recorded(
     from app.models.ops_notify_target import OpsNotifyTarget
 
     mod = await _user(sm, "+79995559027", mod=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: удаление — супер-only
     other = await _user(sm, "+79995559028", mod=True)
     async with sm() as s, s.begin():
         doomed = OpsNotifyTarget(kind=OpsNotifyTargetKind.MODERATOR, user_id=mod)

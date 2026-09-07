@@ -568,6 +568,18 @@ class AdminAuditAction(enum.StrEnum):
     # действий панели это единственное, где модератор ГОВОРИТ ОТ ЛИЦА СЕРВИСА постороннему
     # человеку, и вопрос «кто это написал» встаёт ровно так же, как «кто забанил».
     FEEDBACK_REPLIED = "FEEDBACK_REPLIED"
+    # D-139 (draft), амендмент D-113 (07-decisions): приглашение, создание, отключение и сброс
+    # учётки оператора — раздача и отзыв ПРИВИЛЕГИЙ, то есть ровно то необратимое, ради чего
+    # журнал заведён. `ADMIN_ACCOUNT_ENABLED` пишем в отличие от `passkeys/enable`: включение
+    # учётки ВОЗВРАЩАЕТ человеку доступ к ПД пользователей, и вопрос «кто вернул» встаёт так же,
+    # как «кто отключил». В `reason` — только `label` инвайта или `invite:{id}`; ни токена, ни
+    # пароля, ни хеша (R-45).
+    ADMIN_INVITE_CREATED = "ADMIN_INVITE_CREATED"
+    ADMIN_INVITE_REVOKED = "ADMIN_INVITE_REVOKED"
+    ADMIN_ACCOUNT_CREATED = "ADMIN_ACCOUNT_CREATED"
+    ADMIN_ACCOUNT_DISABLED = "ADMIN_ACCOUNT_DISABLED"
+    ADMIN_ACCOUNT_ENABLED = "ADMIN_ACCOUNT_ENABLED"
+    ADMIN_ACCOUNT_RESET = "ADMIN_ACCOUNT_RESET"
 
 
 class InteractionOutcome(enum.StrEnum):

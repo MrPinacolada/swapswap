@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#9b3a57" />
     <meta name="robots" content="noindex, nofollow" />
+    <!-- R-53: ссылка-инвайт несёт токен во фрагменте адреса; фрагмент в Referer и так не уходит, но
+         ноль реферера с любой страницы админки — дешёвая страховка на будущие ссылки наружу. -->
+    <meta name="referrer" content="no-referrer" />
     <title>SWAP · Админка</title>
   </head>
   <body>

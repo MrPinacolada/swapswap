@@ -1,0 +1,211 @@
+/**
+ * P3 (code-fixes.md §3.3, гейт business-analyst FR-A3): очередь телеметрии ДО логина.
+ *
+ * Зачем под тестом. Ошибка здесь не видна ни на одном экране и не ловится ни тайпчеком, ни
+ * ревью диффа: она проявляется строкой в `analytics_events`, где анонимный pre-auth эпизод
+ * оказался приписан конкретному аккаунту (серверный `session_id = sha256(token)`). На общем
+ * телефоне или после logout это приписка чужого поведения — то, ради чего в `flush()` стоит гард.
+ * Поэтому под замком обе стороны границы: что pre-auth событие НЕ попадает в авторизованную
+ * очередь, и что накопленный хвост выбрасывается, а не досылается, как только появился токен.
+ *
+ * Второй замок — `launch_id` персистированного `client:session_end` (§3.4): он досылается на
+ * СЛЕДУЮЩЕМ холодном старте, и штамп текущим `launchId` молча смешивал два эпизода.
+ */
+const store = new Map<string, string>();
+let token: string | null = null;
+const authed: { path: string; body: Record<string, unknown> }[] = [];
+const published: { path: string; body: Record<string, unknown> }[] = [];
+
+jest.mock('react-native', () => ({
+  __esModule: true,
+  AppState: { addEventListener: () => ({ remove: () => undefined }) },
+  Platform: { OS: 'android' },
+}));
+
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  __esModule: true,
+  default: {
+    getItem: (k: string) => Promise.resolve(store.get(k) ?? null),
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+      return Promise.resolve();
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+      return Promise.resolve();
+    },
+  },
+}));
+
+jest.mock('../../api/client', () => ({
+  __esModule: true,
+  api: (path: string, init: { body: string }) => {
+    authed.push({ path, body: JSON.parse(init.body) as Record<string, unknown> });
+    return Promise.resolve(undefined);
+  },
+  postNoAuth: (path: string, body: Record<string, unknown>) => {
+    published.push({ path, body });
+    return Promise.resolve(undefined);
+  },
+}));
+
+jest.mock('../../store/auth', () => ({
+  __esModule: true,
+  useAuth: { getState: () => ({ accessToken: token }) },
+}));
+
+jest.mock('../../store/feedMode', () => ({
+  __esModule: true,
+  useFeedMode: { getState: () => ({ kids: false }) },
+}));
+
+jest.mock('../feedSignals', () => ({
+  __esModule: true,
+  resetFeedSessionSeq: () => undefined,
+}));
+
+jest.mock('../mediaErrors', () => ({
+  __esModule: true,
+  mediaCounters: () => ({ media_retry: 0, media_fail: 0 }),
+  resetMediaCounters: () => undefined,
+}));
+
+type Telemetry = typeof import('../telemetry');
+
+/** Свежий модуль на каждый тест: обе очереди, `launchId` и отметка `client:app_open` — состояние
+ * модуля, и протекание между тестами сделало бы их порядко-зависимыми. */
+function load(): Promise<Telemetry> {
+  jest.resetModules();
+  return import('../telemetry');
+}
+
+interface Batch {
+  events: { type: string; props?: Record<string, unknown> }[];
+  launch_id: string;
+  platform: string;
+}
+
+function batch(body: Record<string, unknown>): Batch {
+  return body as unknown as Batch;
+}
+
+beforeEach(() => {
+  store.clear();
+  token = null;
+  authed.length = 0;
+  published.length = 0;
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+describe('pre-auth очередь', () => {
+  it('уезжает в публичный канал, а не в авторизованный', async () => {
+    const t = await load();
+    t.trackAppOpen();
+    t.trackScreen('Phone');
+    jest.advanceTimersByTime(10_000);
+
+    expect(authed).toHaveLength(0);
+    expect(published).toHaveLength(1);
+    const b = batch(published[0]!.body);
+    expect(published[0]!.path).toBe('/analytics/public-batch');
+    expect(b.events.map((e) => e.type)).toEqual(['client:app_open', 'client:screen_view']);
+    expect(b.platform).toBe('android');
+    expect(b.launch_id).toEqual(expect.any(String));
+  });
+
+  it('появился токен — хвост выброшен, а не досланен под чужим JWT', async () => {
+    const t = await load();
+    t.trackAppOpen();
+    t.trackScreen('Phone');
+    token = 'jwt-of-whoever-logged-in';
+    jest.advanceTimersByTime(10_000);
+
+    expect(published).toHaveLength(0);
+    expect(authed).toHaveLength(0);
+
+    // И повторный флаш ничего не воскрешает: очередь пуста, перекладывать нечего.
+    t.track('client:tap', { target: 'feed_card' });
+    jest.advanceTimersByTime(10_000);
+    expect(batch(authed[0]!.body).events.map((e) => e.type)).toEqual(['client:tap']);
+  });
+
+  it('client:session_end до логина не копится нигде: публичная ручка = подделка KPI', async () => {
+    const t = await load();
+    t.track('client:session_end', { swipes_take: 3 });
+    jest.advanceTimersByTime(10_000);
+    expect(published).toHaveLength(0);
+    expect(authed).toHaveLength(0);
+  });
+
+  it('всё, чего нет в pre-auth allowlist, выбрасывается молча', async () => {
+    const t = await load();
+    t.trackScreen('Feed'); // экран не из {Splash, Phone, Code}
+    t.track('client:tap', { target: 'feed_card' });
+    jest.advanceTimersByTime(10_000);
+    expect(published).toHaveLength(0);
+
+    // Ключевое: событие не пролежало в авторизованной очереди до логина.
+    token = 'jwt';
+    jest.advanceTimersByTime(10_000);
+    expect(authed).toHaveLength(0);
+  });
+
+  it('батч не длиннее 10 событий — публичная ручка на 11-м отвечает 422', async () => {
+    const t = await load();
+    for (let i = 0; i < 15; i++) t.trackScreen('Code');
+    jest.advanceTimersByTime(10_000);
+    expect(published).toHaveLength(1);
+    expect(batch(published[0]!.body).events).toHaveLength(10);
+  });
+
+  it('после логина обычные события идут прежним путём', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.trackScreen('Feed');
+    jest.advanceTimersByTime(10_000);
+    expect(published).toHaveLength(0);
+    expect(authed[0]!.path).toBe('/analytics/batch');
+  });
+});
+
+describe('досылка client:session_end', () => {
+  it('уезжает под launch_id своего эпизода, а не сегодняшнего', async () => {
+    store.set(
+      'telemetry:pending_session_end',
+      JSON.stringify({
+        launch_id: 'launch-of-yesterday',
+        event: { type: 'client:session_end', client_event_id: 'e1', props: { swipes_take: 7 } },
+      }),
+    );
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+
+    expect(authed).toHaveLength(1);
+    const b = batch(authed[0]!.body);
+    expect(b.launch_id).toBe('launch-of-yesterday');
+    expect(b.events[0]!.type).toBe('client:session_end');
+    expect(store.has('telemetry:pending_session_end')).toBe(false);
+  });
+
+  it('запись старого формата (без launch_id) всё равно доезжает', async () => {
+    store.set(
+      'telemetry:pending_session_end',
+      JSON.stringify({ type: 'client:session_end', client_event_id: 'e2' }),
+    );
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+
+    expect(authed).toHaveLength(1);
+    const b = batch(authed[0]!.body);
+    expect(b.events[0]!.type).toBe('client:session_end');
+    expect(b.launch_id).toEqual(expect.any(String)); // настоящий восстановить нечем
+  });
+});

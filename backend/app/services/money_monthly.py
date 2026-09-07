@@ -1,0 +1,986 @@
+"""D-138 (draft): помесячная сетка «Фичи» и «Сводка» раздела «Деньги» в CRM.
+
+Воспроизводит листы «Фичи» и «Сводка» из `swap_dengi.xlsx` (дамп — BA-гейт 02 §1), только
+считает всё сама: в Excel владелец вписывал число вызовов и активных за месяц руками, здесь они
+идут из боевых таблиц и журнала `feature_usage`.
+
+ТРИ ПРАВИЛА, КОТОРЫЕ ЗДЕСЬ ВАЖНЕЕ ФОРМУЛ:
+
+1. **Месяц — календарный по Москве** (BA 02 §0/§2.1). Время в БД UTC, границы месяца — MSK-полночь,
+   переведённая в UTC. `created_at = 2026-08-31T21:30Z` — это уже сентябрь.
+2. **«Последний месяц» = последний ЗАВЕРШЁННЫЙ** (BA правка №1). Текущий всегда технически
+   «заполнен» (хоть нулём), и показ его как последнего занижал бы цифры первые дни каждого
+   месяца. Текущий — по явному выбору, с пометкой `partial`.
+3. **`null` ≠ 0.** Месяц до инструментовки фичи (`no_data_before`) — `null`, а не ноль: «мы не
+   считали» и «было ноль» — разные новости. Деление на ноль — тоже `null` (Excel `IF(x>0,…,"")`).
+
+Активные за месяц (`_active_in_month`) — тот же union источников, что у `money._active_30d`, но
+по календарному месяцу и БЕЗ учёток CRM (`admin:*`, security R-58). Это НОВАЯ функция, а не
+переиспользование скользящего окна: «за 30 дней» и «за месяц» по построению разойдутся, и рядом
+без разных подписей их показывать нельзя (BA 02 §2.1).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.models.analytics_event import AnalyticsEvent
+from app.models.enums import WardrobeSourceType
+from app.models.feature_quota_hit import FeatureQuotaHit
+from app.models.feature_usage import FeatureUsage
+from app.models.item import Item
+from app.models.look import Look
+from app.models.look_item import LookItem
+from app.models.tryon_result import TryOnResult
+from app.models.user import ADMIN_PHONE_PREFIX, User
+from app.models.wardrobe_item import WardrobeItem
+from app.schemas.admin_money import ChannelTotals
+from app.services import money, money_tables
+from app.services.fx import FxRate
+
+TZ = "Europe/Moscow"
+MSK = ZoneInfo(TZ)
+
+#: С какой даты живёт инструментовка этого файла: события `vision_detect`, журнал `feature_usage`
+#: (образы, показы) и `feature_quota_hits`. Месяцы до неё: там, где вызов оставляет строку в
+#: боевой таблице, — по ней (пэкшот, примерка, образ) или оценка по косвенным строкам (детект);
+#: где следа нет (образ дня, «упёрлись» людьми) — `null`.
+USAGE_SINCE = date(2026, 9, 8)
+#: `wardrobe_items.bg_packshot` пишется с D-136; до того пэкшоты не помечались.
+WARDROBE_SINCE = date(2026, 9, 7)
+#: `POST /vision/detect` существует с бэка альфы D-67 (2026-07-22). Раньше вызовов не было —
+#: ноль за те месяцы честный («не было»), а не «не считали». Оценка детекта до `USAGE_SINCE`
+#: строится по строкам, созданным не раньше этой даты.
+DETECT_SINCE = date(2026, 7, 22)
+#: События `tryon_no_credits` / `look_tryon_no_credits` (402 при пустом кошельке, D-55) — первое в
+#: базе 2026-08-16; до августа месяцы «упёрлись» по событиям — прочерк, не ноль.
+NO_CREDITS_EVENTS_SINCE = date(2026, 8, 16)
+
+#: Прогноз «при росте активных» (Сводка!C27:C30).
+FORECAST_KS = (2, 5, 10, 50)
+#: Потолок окна сетки — год с запасом; больше на экран не влезает, а запросов — по одному на
+#: месяц для активных.
+MAX_MONTHS = 24
+#: Границы года в `?month=` — за ними арифметика дат падает (см. `parse_month`).
+MIN_YEAR, MAX_YEAR = 1970, 2100
+#: «Срок жизни» дальше ста лет — уже не про сроки: `runway_until` не считаем, иначе
+#: `date(13930, …)` → ValueError → 500 на всей Сводке (ревью 14 W-3).
+RUNWAY_MONTHS_CAP = 1200
+#: Тот же потолок разбора вещей, что у `money.report()`.
+_MAX_ROWS = 200_000
+
+FEATURE_KEYS = (
+    "item_upload",
+    "wardrobe_add",
+    "detect",
+    "tryon_feed",
+    "tryon_look",
+    "daily_look",
+    "login_code",
+)
+
+#: Маппинг `feature_quota_hits.feature` → строка листа. У «Примерки образа» два источника:
+#: дневной кап (429) и пустой кошелёк (402) — в сетке сумма. У кода входа квота по номеру ДО
+#: входа — человека нет, не считается (прочерк).
+QUOTA_SOURCES: dict[str, tuple[str, ...]] = {
+    "item_upload": ("item_upload",),
+    "wardrobe_add": ("wardrobe_add",),
+    "detect": ("detect",),
+    "tryon_feed": ("tryon_feed",),
+    "tryon_look": ("tryon_look_day", "tryon_look_credits"),
+    "daily_look": ("daily_look",),
+}
+
+#: До `USAGE_SINCE` у «упёрлись» людей нет (журнал `feature_quota_hits` ещё не писался), но есть
+#: анонимные события 402 «кошелёк пуст». Это СОБЫТИЯ, не люди: один человек за месяц может
+#: упереться десять раз. Отдаются отдельным рядом `quota_hits_events`, чтобы не выдавать разы за
+#: людей. Дневной кап (429) событий не оставлял — по нему истории нет.
+NO_CREDITS_EVENTS: dict[str, str] = {
+    "tryon_feed": "tryon_no_credits",
+    "tryon_look": "look_tryon_no_credits",
+}
+
+
+# ── месяцы ───────────────────────────────────────────────────────────────────────────────────
+
+
+def month_key(d: date) -> str:
+    return d.strftime("%Y-%m")
+
+
+def parse_month(key: str) -> date:
+    """`YYYY-MM` → первое число; мусор → 422 (это параметр запроса)."""
+    try:
+        parsed = datetime.strptime(key, "%Y-%m")
+    except ValueError as exc:
+        raise AppError("invalid_month", "Месяц — в формате ГГГГ-ММ.", 422) from exc
+    # `0001-01` → `datetime(1,1,1,MSK).astimezone(UTC)` — OverflowError, `9999-12` + месяц —
+    # ValueError: оба были 500 вместо 422 (ревью 14 W-3 / security L-2). Продукта до 1970 не
+    # было, после 2100 — не будет.
+    if not MIN_YEAR <= parsed.year <= MAX_YEAR:
+        raise AppError("invalid_month", f"Год — от {MIN_YEAR} до {MAX_YEAR}.", 422)
+    return parsed.date().replace(day=1)
+
+
+def add_months(first: date, n: int) -> date:
+    y, m = divmod(first.month - 1 + n, 12)
+    return date(first.year + y, m + 1, 1)
+
+
+def msk_today(now: datetime | None = None) -> date:
+    return (now or datetime.now(UTC)).astimezone(MSK).date()
+
+
+def current_month(now: datetime | None = None) -> str:
+    return month_key(msk_today(now))
+
+
+def last_completed_month(now: datetime | None = None) -> str:
+    """Последний ПОЛНОСТЬЮ завершённый календарный месяц по Москве (BA правка №1)."""
+    return month_key(add_months(msk_today(now).replace(day=1), -1))
+
+
+def month_bounds_utc(key: str) -> tuple[datetime, datetime]:
+    """[начало месяца MSK, начало следующего MSK) в UTC — для сравнения с `created_at`."""
+    first = parse_month(key)
+    start = datetime(first.year, first.month, 1, tzinfo=MSK)
+    nxt = add_months(first, 1)
+    end = datetime(nxt.year, nxt.month, 1, tzinfo=MSK)
+    return start.astimezone(UTC), end.astimezone(UTC)
+
+
+def months_window(months: int, end: str) -> list[str]:
+    """`months` календарных месяцев, заканчивая `end` включительно, от старого к новому."""
+    months = max(1, min(months, MAX_MONTHS))
+    last = parse_month(end)
+    return [month_key(add_months(last, i - months + 1)) for i in range(months)]
+
+
+def _msk_month(col: Any) -> Any:
+    """`to_char(timezone('Europe/Moscow', col), 'YYYY-MM')` — бакет месяца по Москве."""
+    return func.to_char(func.timezone(TZ, col), "YYYY-MM")
+
+
+def _since_utc(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=MSK).astimezone(UTC)
+
+
+# ── кто считается ────────────────────────────────────────────────────────────────────────────
+
+
+def _excluded_users(include_seed: bool) -> Select[tuple[int]]:
+    """Учётки CRM (`admin:{login}`) — всегда вне счёта (R-58); посевные — по флагу `seed=true`.
+    Критерий — префикс телефона, не `is_moderator`: флаг стоит и на личном аккаунте владельца,
+    а он — обычный активный человек (ревью 14 W-1)."""
+    cond: ColumnElement[bool] = User.phone.like(f"{ADMIN_PHONE_PREFIX}%")
+    if not include_seed:
+        cond = or_(cond, User.is_seed.is_(True))
+    return select(User.id).where(cond)
+
+
+async def _active_in_month(
+    session: AsyncSession, start: datetime, end: datetime, *, include_seed: bool
+) -> int:
+    """Активные за календарный месяц: DISTINCT user_id из union четырёх таблиц (те же источники,
+    что у `money._active_30d`) с `created_at ∈ [start, end)`. Без посевных (по умолчанию) и без
+    учёток CRM (всегда)."""
+
+    def between(col: Any) -> Any:
+        return and_(col >= start, col < end)
+
+    q = select(func.count(func.distinct(User.id))).where(
+        User.id.in_(
+            select(Item.owner_id)
+            .where(between(Item.created_at))
+            .union(
+                select(TryOnResult.user_id).where(between(TryOnResult.created_at)),
+                select(Look.user_id).where(between(Look.created_at)),
+                select(WardrobeItem.user_id).where(between(WardrobeItem.created_at)),
+            )
+        ),
+        User.id.notin_(_excluded_users(include_seed)),
+    )
+    return int((await session.execute(q)).scalar() or 0)
+
+
+# ── источники по фичам ───────────────────────────────────────────────────────────────────────
+
+
+async def _count_by_month(session: AsyncSession, q: Select[Any]) -> dict[str, int]:
+    """Запрос вида `select(month, agg)` → {YYYY-MM: int}."""
+    return {str(m): int(n or 0) for m, n in (await session.execute(q)).all()}
+
+
+def _parse_at(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+async def _item_upload_by_month(
+    session: AsyncSession, s: Settings, fx: FxRate, *, include_seed: bool
+) -> tuple[dict[str, int], dict[str, float]]:
+    """Vision-проходы модерации по месяцам (`attempts[].at`, `pass != text_only`) + оценка рублей
+    по кадрам. Ретрай/переотправка — отдельный оплаченный проход (D-136). Проход без `at` (старые
+    строки) — по `items.created_at`. В Python, как `report()`: строк сотни, честный проход
+    дешевле агрегации по JSONB."""
+    rows = (
+        await session.execute(
+            select(Item.moderation_meta, Item.photos, Item.created_at)
+            .where(Item.owner_id.notin_(_excluded_users(include_seed)))
+            .limit(_MAX_ROWS)
+        )
+    ).all()
+    calls: dict[str, int] = {}
+    rub: dict[str, float] = {}
+    for meta, photos, created_at in rows:
+        attempts = (meta or {}).get("attempts") or []
+        per_pass = money._neuro_pass_rub(len(photos or []), s, fx)
+        for a in attempts:
+            if not isinstance(a, dict) or a.get("pass") == "text_only":
+                continue
+            at = _parse_at(a.get("at")) or created_at
+            key = month_key(at.astimezone(MSK))
+            calls[key] = calls.get(key, 0) + 1
+            rub[key] = rub.get(key, 0.0) + per_pass
+    return calls, rub
+
+
+def _merge(*sources: dict[str, int]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for src in sources:
+        for k, v in src.items():
+            out[k] = out.get(k, 0) + v
+    return out
+
+
+async def _wardrobe_add_by_month(session: AsyncSession, *, include_seed: bool) -> dict[str, int]:
+    """Пэкшоты: до `USAGE_SINCE` — по `wardrobe_items.bg_packshot` (приближение: вещи удаляются
+    и человеком, и ретеншном, и «расход за август» худеет задним числом — ревью 14 W-4), после —
+    по журналу `feature_usage(wardrobe_add)`, который пишет воркер в момент оплаты кадра."""
+    since = _since_utc(USAGE_SINCE)
+    m = _msk_month(WardrobeItem.created_at)
+    tables = await _count_by_month(
+        session,
+        select(m, func.count())
+        .where(
+            WardrobeItem.bg_packshot.is_(True),
+            WardrobeItem.created_at < since,
+            WardrobeItem.user_id.notin_(_excluded_users(include_seed)),
+        )
+        .group_by(m),
+    )
+    exact = await _usage_by_month(session, "wardrobe_add", include_seed=include_seed, since=since)
+    return _merge(tables, exact)
+
+
+async def _events_by_month(
+    session: AsyncSession, event_type: str, *, since: datetime | None = None
+) -> dict[str, int]:
+    """События без человека (`vision_detect`, `sms_sent`) — посев/CRM тут не отфильтровать, и для
+    них это честно: у посевного аккаунта ни входа по SMS, ни приложения (см. `_organic_only`)."""
+    m = _msk_month(AnalyticsEvent.created_at)
+    q = select(m, func.count()).where(func.lower(AnalyticsEvent.event_type) == event_type)
+    if since is not None:
+        q = q.where(AnalyticsEvent.created_at >= since)
+    return await _count_by_month(session, q.group_by(m))
+
+
+async def _detect_by_month(session: AsyncSession, *, include_seed: bool) -> dict[str, int]:
+    """Автодетект по фото (D-67): до `USAGE_SINCE` событий `vision_detect` не было, и вызов
+    восстанавливается по тому, что его вызывает. Мобилка зовёт `/vision/detect` ровно в двух
+    местах (`AddWardrobeSheet.runDetect` — одиночный кадр своей вещи из галереи или с камеры;
+    `UploadItemScreen.runDetect` — первый кадр чистой формы выкладки, не в правке), поэтому
+    оценка = своих вещей гардероба (`source_type = OWN`) + выложенных вещей за месяц.
+
+    Это ОЦЕНКА, и в обе стороны: партия из галереи (D-93) заводит вещи без детекта (завышает),
+    брошенная форма после детекта строки не оставляет (занижает), удалённые строки выпадают.
+    Ниже `DETECT_SINCE` эндпоинта не существовало — те строки не считаются. После границы —
+    точно, по событиям."""
+    since = _since_utc(USAGE_SINCE)
+    floor = _since_utc(DETECT_SINCE)
+    excluded = _excluded_users(include_seed)
+    m_w = _msk_month(WardrobeItem.created_at)
+    own = await _count_by_month(
+        session,
+        select(m_w, func.count())
+        .where(
+            WardrobeItem.source_type == WardrobeSourceType.OWN,
+            WardrobeItem.created_at >= floor,
+            WardrobeItem.created_at < since,
+            WardrobeItem.user_id.notin_(excluded),
+        )
+        .group_by(m_w),
+    )
+    m_i = _msk_month(Item.created_at)
+    feed = await _count_by_month(
+        session,
+        select(m_i, func.count())
+        .where(
+            Item.created_at >= floor,
+            Item.created_at < since,
+            Item.owner_id.notin_(excluded),
+        )
+        .group_by(m_i),
+    )
+    exact = await _events_by_month(session, "vision_detect", since=since)
+    return _merge(own, feed, exact)
+
+
+async def _tryon_feed_by_month(session: AsyncSession, *, include_seed: bool) -> dict[str, int]:
+    """Примерка из ленты: до `USAGE_SINCE` — по `tryon_results` (уходят CASCADE'ом при удалении
+    аккаунта), после — по журналу `feature_usage(tryon_feed)` рядом с созданием результата."""
+    since = _since_utc(USAGE_SINCE)
+    m = _msk_month(TryOnResult.created_at)
+    tables = await _count_by_month(
+        session,
+        select(m, func.count())
+        .where(
+            TryOnResult.created_at < since,
+            TryOnResult.user_id.notin_(_excluded_users(include_seed)),
+        )
+        .group_by(m),
+    )
+    exact = await _usage_by_month(session, "tryon_feed", include_seed=include_seed, since=since)
+    return _merge(tables, exact)
+
+
+async def _usage_by_month(
+    session: AsyncSession, feature: str, *, include_seed: bool, since: datetime | None = None
+) -> dict[str, int]:
+    """Σ `calls` журнала по месяцам. `user_id` в журнале SET NULL — строки удалённых аккаунтов
+    остаются в счёте (деньги-то потрачены)."""
+    m = _msk_month(FeatureUsage.created_at)
+    q = select(m, func.sum(FeatureUsage.calls)).where(
+        FeatureUsage.feature == feature,
+        or_(
+            FeatureUsage.user_id.is_(None),
+            FeatureUsage.user_id.notin_(_excluded_users(include_seed)),
+        ),
+    )
+    if since is not None:
+        q = q.where(FeatureUsage.created_at >= since)
+    return await _count_by_month(session, q.group_by(m))
+
+
+async def _tryon_look_by_month(session: AsyncSession, *, include_seed: bool) -> dict[str, int]:
+    """Ручная примерка образа: до `USAGE_SINCE` — по строкам `looks` (приближение: дата создания
+    образа, а не прогона), после — точно по журналу. Граница одна на оба источника, чтобы ни один
+    прогон не считался дважды."""
+    since = _since_utc(USAGE_SINCE)
+    excluded = _excluded_users(include_seed)
+    m = _msk_month(Look.created_at)
+    ok = await _count_by_month(
+        session,
+        select(m, func.count(LookItem.id))
+        .join(LookItem, LookItem.look_id == Look.id)
+        .where(
+            Look.daily_on.is_(None),
+            Look.tryon_result_key.is_not(None),
+            Look.created_at < since,
+            Look.user_id.notin_(excluded),
+        )
+        .group_by(m),
+    )
+    failed = await _count_by_month(
+        session,
+        select(m, func.count())
+        .where(
+            Look.daily_on.is_(None),
+            Look.tryon_result_key.is_(None),
+            Look.tryon_failed_slot.is_not(None),
+            Look.created_at < since,
+            Look.user_id.notin_(excluded),
+        )
+        .group_by(m),
+    )
+    exact = await _usage_by_month(session, "tryon_look", include_seed=include_seed, since=since)
+    return _merge(ok, failed, exact)
+
+
+async def _quota_hits_by_month(
+    session: AsyncSession, *, include_seed: bool
+) -> dict[str, dict[str, int]]:
+    """{feature_источник: {YYYY-MM: людей}} — `count(DISTINCT user_id)`, `hit_on` уже MSK-дата."""
+    m = func.to_char(FeatureQuotaHit.hit_on, "YYYY-MM")
+    rows = (
+        await session.execute(
+            select(FeatureQuotaHit.feature, m, func.count(func.distinct(FeatureQuotaHit.user_id)))
+            .where(FeatureQuotaHit.user_id.notin_(_excluded_users(include_seed)))
+            .group_by(FeatureQuotaHit.feature, m)
+        )
+    ).all()
+    out: dict[str, dict[str, int]] = {}
+    for feature, month, n in rows:
+        out.setdefault(str(feature), {})[str(month)] = int(n)
+    return out
+
+
+def _utc_day_start(now: datetime | None = None) -> datetime:
+    """Полночь UTC текущих UTC-суток: окно показа образа дня живёт по UTC-суткам (`daily_on`,
+    `daily_look_revealed_on` в `api/wardrobe.py`), значит и «день прошёл» судим по ним же — иначе
+    рендер в 23:00 МСК в 00:01 МСК уже «впустую», хотя открыть его можно до 03:00 МСК (ревью 14
+    N-2). Единственное место раздела, где часы не московские, — и оно про чужой инвариант."""
+    d = (now or datetime.now(UTC)).astimezone(UTC).date()
+    return datetime(d.year, d.month, d.day, tzinfo=UTC)
+
+
+async def _daily_waste_by_month(
+    session: AsyncSession, *, include_seed: bool, before: datetime
+) -> tuple[dict[str, int], dict[str, int]]:
+    """«Рендеров впустую»: `daily_look` за ПРОШЕДШИЕ сутки (`created_at < before`) без
+    `daily_look_revealed` на тот же образ (BA 02 §2.3). Сегодняшний рендер не считается — окно
+    показа ещё открыто. Возвращает ({месяц: образов}, {месяц: Σ вызовов}) — второе для рублей."""
+    m = _msk_month(FeatureUsage.created_at)
+    # Самосоединение через алиас: без него `exists` сравнил бы колонку саму с собой.
+    r = FeatureUsage.__table__.alias("revealed")
+    revealed = exists(
+        select(1)
+        .select_from(r)
+        .where(r.c.feature == "daily_look_revealed", r.c.ref_id == FeatureUsage.ref_id)
+    )
+    rows = (
+        await session.execute(
+            select(m, func.count(), func.sum(FeatureUsage.calls))
+            .where(
+                FeatureUsage.feature == "daily_look",
+                FeatureUsage.created_at < before,
+                ~revealed,
+                or_(
+                    FeatureUsage.user_id.is_(None),
+                    FeatureUsage.user_id.notin_(_excluded_users(include_seed)),
+                ),
+            )
+            .group_by(m)
+        )
+    ).all()
+    renders = {str(k): int(n) for k, n, _ in rows}
+    calls = {str(k): int(c or 0) for k, _, c in rows}
+    return renders, calls
+
+
+# ── сетка «Фичи» ─────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class FeatureSeries:
+    """Рубли, «на активного» и доли — СЫРЫЕ (не округлённые). Округление — только на выдаче
+    (`round2`/`round1` в роутере и при сборке `Summary`): Excel C27–C30 считает прогноз на
+    неокруглённом C18, и округлённое «на активного» × активных × 50 дрейфовало до 8 ₽
+    (ревью 14 W-8)."""
+
+    key: str
+    title: str
+    unit_rub: float
+    unit_label: str
+    note: str
+    no_data_before: str | None
+    #: До этой даты (`YYYY-MM-DD`) числа — оценка по косвенным строкам, а не счёт вызовов;
+    #: фронт ставит «≈» рядом с числом. `None` — оценкой не помечается.
+    estimate_before: str | None = None
+    #: «Упёрлись» СОБЫТИЯМИ (анонимные 402 до журнала) — отдельно от людей, см. `NO_CREDITS_EVENTS`.
+    quota_hits_note: str = ""
+    calls: list[int | None] = field(default_factory=list)
+    rub: list[float | None] = field(default_factory=list)
+    per_active_rub: list[float | None] = field(default_factory=list)
+    share_pct: list[float | None] = field(default_factory=list)
+    quota_hits_users: list[int | None] = field(default_factory=list)
+    quota_hits_events: list[int | None] = field(default_factory=list)
+
+
+@dataclass
+class FeaturesGrid:
+    months: list[str]
+    current_month: str
+    partial_last: bool
+    usage_since: str
+    rates: money.Rates
+    features: list[FeatureSeries]
+    totals_calls: list[int | None]
+    totals_rub: list[float | None]
+    totals_per_active: list[float | None]
+    active_users: list[int]
+    waste_renders: list[int | None]
+    waste_lost_rub: list[float | None]
+
+
+def _r2(value: float | None) -> float | None:
+    return None if value is None else round(value, 2)
+
+
+def _r1(value: float | None) -> float | None:
+    return None if value is None else round(value, 1)
+
+
+def round2(values: list[float | None]) -> list[float | None]:
+    """Выдача: рубли и «на активного» — 2 знака (BA 02 §0)."""
+    return [_r2(v) for v in values]
+
+
+def round1(values: list[float | None]) -> list[float | None]:
+    """Выдача: проценты — 1 знак."""
+    return [_r1(v) for v in values]
+
+
+def _div(num: float, den: int | float | None) -> float | None:
+    """`IF(den>0, num/den, "")` без округления — внутренняя арифметика сетки."""
+    return None if den is None or den <= 0 else num / den
+
+
+def _pct(num: float, den: float | None) -> float | None:
+    return None if den is None or den <= 0 else num / den * 100
+
+
+def _has_data(month: str, no_data_before: str | None) -> bool:
+    return no_data_before is None or month >= no_data_before
+
+
+async def features_grid(
+    session: AsyncSession,
+    s: Settings,
+    fx: FxRate,
+    *,
+    months: int = 12,
+    end_month: str | None = None,
+    include_seed: bool = False,
+    now: datetime | None = None,
+) -> FeaturesGrid:
+    """Лист «Фичи»: вызовы, рубли, на активного, доля, «впустую», «упёрлись» — по месяцам."""
+    cur = current_month(now)
+    end = end_month or cur
+    window = months_window(months, end)
+    r = money.rates(s, fx)
+    feats = {f.key: f for f in money.features(s, fx)}
+    usage_month = month_key(USAGE_SINCE)
+    tables_note = (
+        f"до {USAGE_SINCE.isoformat()} — по боевым таблицам (удалённые строки выпадают), "
+        "дальше — по журналу расхода"
+    )
+
+    upload_calls, upload_rub = await _item_upload_by_month(
+        session, s, fx, include_seed=include_seed
+    )
+    sources: dict[str, dict[str, int]] = {
+        "item_upload": upload_calls,
+        "wardrobe_add": await _wardrobe_add_by_month(session, include_seed=include_seed),
+        "detect": await _detect_by_month(session, include_seed=include_seed),
+        "tryon_feed": await _tryon_feed_by_month(session, include_seed=include_seed),
+        "tryon_look": await _tryon_look_by_month(session, include_seed=include_seed),
+        "daily_look": await _usage_by_month(session, "daily_look", include_seed=include_seed),
+        "login_code": await _events_by_month(session, "sms_sent"),
+    }
+    units: dict[str, tuple[float, str, str, str | None]] = {
+        # key: (₽ за раз, подпись единицы, точность, с какого месяца есть данные)
+        "item_upload": (
+            r.neuro_pass_rub_est,
+            "за проход модерации (оценка, 3 кадра)",
+            "рубли — оценка по числу проходов и кадров, не факт токенов",
+            None,
+        ),
+        "wardrobe_add": (
+            r.fashn_call_rub,
+            "за пэкшот fashn",
+            tables_note,
+            month_key(WARDROBE_SINCE),
+        ),
+        "detect": (
+            round(money._detect_call_rub(s, fx), 4),
+            "за вызов Haiku",
+            (
+                f"до {USAGE_SINCE.isoformat()} — оценка (≈) по добавленным своим вещам гардероба "
+                "и выложенным вещам: детект зовётся по разу на каждую; партия из галереи "
+                "детекта не зовёт, брошенная форма следа не оставляет. Дальше — по событиям"
+            ),
+            None,
+        ),
+        "tryon_feed": (r.fashn_call_rub, "за вызов fashn", tables_note, None),
+        "tryon_look": (
+            r.fashn_call_rub,
+            "за вызов fashn (шаг цепочки)",
+            f"до {USAGE_SINCE.isoformat()} — по дате создания образа, дальше — по журналу",
+            None,
+        ),
+        "daily_look": (
+            r.fashn_call_rub,
+            "за вызов fashn (шаг цепочки)",
+            (
+                f"до {USAGE_SINCE.isoformat()} истории нет: события примерки не различают образ "
+                "дня и ручную примерку, а строки образов дня чистятся через 14 дней"
+            ),
+            usage_month,
+        ),
+        "login_code": (r.sms_rub, "за код", "", None),
+    }
+    #: С какой даты числа фичи перестают быть оценкой (только там, где до неё считали по косвенным
+    #: строкам, а не по самим вызовам).
+    estimate_before: dict[str, str] = {"detect": USAGE_SINCE.isoformat()}
+    quota = await _quota_hits_by_month(session, include_seed=include_seed)
+    # Гейт — по месяцу, не по дню: событие внутри первого месяца до 16-го числа выпало бы из
+    # колонки, которая при этом показывается числом.
+    no_credits_month = month_key(NO_CREDITS_EVENTS_SINCE)
+    no_credits_events = {
+        key: await _events_by_month(session, event) for key, event in NO_CREDITS_EVENTS.items()
+    }
+    no_credits_note = (
+        f"до {USAGE_SINCE.isoformat()} — событий «кошелёк пуст» за месяц, не людей: один человек "
+        f"может упереться много раз; с {NO_CREDITS_EVENTS_SINCE.isoformat()}, дневной кап не "
+        "учтён"
+    )
+    waste_r, waste_c = await _daily_waste_by_month(
+        session, include_seed=include_seed, before=_utc_day_start(now)
+    )
+
+    active = [
+        await _active_in_month(session, *month_bounds_utc(m), include_seed=include_seed)
+        for m in window
+    ]
+
+    series: list[FeatureSeries] = []
+    for key in FEATURE_KEYS:
+        unit, label, note, no_data_before = units[key]
+        fs = FeatureSeries(
+            key=key,
+            title=feats[key].title,
+            unit_rub=round(unit, 2),
+            unit_label=label,
+            note=note,
+            no_data_before=no_data_before,
+            estimate_before=estimate_before.get(key),
+            quota_hits_note=no_credits_note if key in NO_CREDITS_EVENTS else "",
+        )
+        for i, m in enumerate(window):
+            if not _has_data(m, no_data_before):
+                fs.calls.append(None)
+                fs.rub.append(None)
+            else:
+                n = sources[key].get(m, 0)
+                fs.calls.append(n)
+                fs.rub.append(upload_rub.get(m, 0.0) if key == "item_upload" else n * unit)
+            # «Упёрлись»: журнал есть с USAGE_SINCE; у кода входа — не считается вовсе.
+            srcs = QUOTA_SOURCES.get(key)
+            if srcs is None or m < usage_month:
+                fs.quota_hits_users.append(None)
+            else:
+                fs.quota_hits_users.append(sum(quota.get(src, {}).get(m, 0) for src in srcs))
+            # «Упёрлись» событиями — только в окно «события уже есть, журнала ещё нет».
+            if key in NO_CREDITS_EVENTS and no_credits_month <= m < usage_month:
+                fs.quota_hits_events.append(no_credits_events[key].get(m, 0))
+            else:
+                fs.quota_hits_events.append(None)
+            rub_i = fs.rub[i]
+            fs.per_active_rub.append(None if rub_i is None else _div(rub_i, active[i]))
+        series.append(fs)
+
+    totals_calls: list[int | None] = []
+    totals_rub: list[float | None] = []
+    totals_per_active: list[float | None] = []
+    for i, _m in enumerate(window):
+        calls_i = [f.calls[i] for f in series if f.calls[i] is not None]
+        rub_i_all = [f.rub[i] for f in series if f.rub[i] is not None]
+        totals_calls.append(sum(c for c in calls_i if c is not None) if calls_i else None)
+        total = sum(x for x in rub_i_all if x is not None) if rub_i_all else None
+        totals_rub.append(total)
+        totals_per_active.append(None if total is None else _div(total, active[i]))
+        for f in series:
+            f.share_pct.append(None if f.rub[i] is None else _pct(f.rub[i] or 0.0, total))
+
+    waste_renders: list[int | None] = []
+    waste_lost: list[float | None] = []
+    for m in window:
+        if m < usage_month:
+            waste_renders.append(None)
+            waste_lost.append(None)
+        else:
+            waste_renders.append(waste_r.get(m, 0))
+            waste_lost.append(waste_c.get(m, 0) * r.fashn_call_rub)
+
+    return FeaturesGrid(
+        months=window,
+        current_month=cur,
+        partial_last=window[-1] == cur,
+        usage_since=USAGE_SINCE.isoformat(),
+        rates=r,
+        features=series,
+        totals_calls=totals_calls,
+        totals_rub=totals_rub,
+        totals_per_active=totals_per_active,
+        active_users=active,
+        waste_renders=waste_renders,
+        waste_lost_rub=waste_lost,
+    )
+
+
+# ── «Сводка» ─────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Summary:
+    month: str
+    partial: bool
+    last_completed_month: str
+    current_month: str
+    usage_since: str
+    rates: money.Rates
+    acquisition: dict[str, Any]
+    month_now: dict[str, Any]
+    top_feature: dict[str, Any] | None
+    forecast: list[dict[str, Any]]
+    forecast_features_x10: list[dict[str, Any]]
+    runway: dict[str, Any]
+    hours: dict[str, Any]
+    explain: dict[str, str]
+
+
+#: «Формула словами» под каждой цифрой сводки — серые комментарии Excel. Для владельца, не для
+#: разработчика: без терминов, с теми же названиями, что на экране.
+EXPLAIN: dict[str, str] = {
+    "acquisition.ads_total_rub": "сумма «Деньгами» по каналам VK, Telegram и «другая реклама»",
+    "acquisition.offline_total_rub": "сумма «Деньгами» по каналу «Офлайн-событие»",
+    "acquisition.total_rub": "реклама всего + офлайн-события всего",
+    "acquisition.rub_per_user_ads": (
+        "реклама всего ÷ пришедших пользователей из рекламы (офлайн не входит)"
+    ),
+    "acquisition.rub_per_user_offline": (
+        "деньги на офлайн-события ÷ пришедших с них пользователей"
+    ),
+    "acquisition.rub_per_item_offline": (
+        "деньги на офлайн-события ÷ привезённых с них вещей (сравнить с ценой вещи с выезда)"
+    ),
+    "acquisition.rub_per_user": "все деньги на привлечение ÷ все пришедшие пользователи",
+    "acquisition.rub_per_item": "все деньги на привлечение ÷ все привезённые вещи",
+    "acquisition.feed_share_pct": "дошли до ленты ÷ пришло пользователей × 100",
+    "month_now.fixed_rub": "сумма «В месяц» по таблице «Постоянные» (годовые суммы ÷ 12)",
+    "month_now.variable_rub": "сумма расхода по всем фичам за выбранный месяц",
+    "month_now.total_rub": "постоянные + расход на фичи за месяц",
+    "month_now.active_users": (
+        "людей, что-то сделавших в этом календарном месяце по Москве: выложили вещь, "
+        "примерили, собрали образ или пополнили гардероб (без посевных и учёток CRM)"
+    ),
+    "month_now.per_active_rub": "постоянные + расход на фичи за месяц ÷ активных за месяц",
+    "month_now.variable_per_active_rub": "расход на фичи за месяц ÷ активных за месяц",
+    "month_now.fixed_share_pct": (
+        "постоянные ÷ всего в месяц × 100 (пока близко к 100% — продукт ещё не живёт)"
+    ),
+    "month_now.acq_rub": "деньги на привлечение со строк, датированных этим месяцем",
+    "top_feature": "фича с наибольшим расходом за месяц; при равенстве — первая по списку",
+    "top_feature.share_pct": "её расход ÷ расход на все фичи за месяц × 100",
+    "forecast": (
+        "постоянные + (расход на фичи на одного активного × активных × N); постоянные не "
+        "растут — сервер при ×50 придётся расширять отдельно"
+    ),
+    "forecast.per_active_rub": "прогноз всего в месяц ÷ активных × N",
+    "forecast_features_x10": "расход фичи на одного активного за месяц × активных × 10",
+    "runway.runway_months": (
+        "«готовы вложить всего» ÷ всего в месяц (постоянные + фичи за выбранный месяц)"
+    ),
+    "runway.runway_until": "выбранный месяц + столько месяцев, на сколько хватит",
+    "hours.hours_per_handed": (
+        "часов всего ÷ передано за 14 дней всего — единственная цифра, которая решает спор "
+        "про толкач"
+    ),
+    "hours.hours_per_listed": "часов всего ÷ выложено всего",
+    "hours.handed_share_pct": "передано ÷ выложено × 100; цель — 30%",
+    "hours.hours_per_handed_at_target": (
+        "часов всего ÷ (выложено × 30%): сколько стоил бы час на вещь при целевой доле"
+    ),
+    "hours.hours_per_handed_last_month": (
+        "часов ÷ передано за последний месяц, где передано больше нуля; падает — хорошо, "
+        "стоит — плохо"
+    ),
+    "hours.pending_rows": "строк, где прошло 14 дней, а «передано» не заполнено",
+    "null": "прочерк — нет данных за месяц (инструментовка включена позже) либо делить не на что",
+}
+
+
+def _forecast_rows(fixed: int, vpa: float | None, active: int) -> list[dict[str, Any]]:
+    """Excel C27–C30: `C14 + C18 × C17 × N` на СЫРОМ C18 (`vpa`); округление — только в
+    ответе. Отсюда же следует, что `variable_k == variable × k` без дрейфа."""
+    rows: list[dict[str, Any]] = []
+    for k in FORECAST_KS:
+        active_k = active * k
+        if vpa is None:
+            rows.append(
+                {
+                    "k": k,
+                    "active_users": active_k,
+                    "fixed_rub": fixed,
+                    "variable_rub": None,
+                    "total_rub": None,
+                    "per_active_rub": None,
+                }
+            )
+            continue
+        variable_k = vpa * active_k
+        total_k = fixed + variable_k
+        rows.append(
+            {
+                "k": k,
+                "active_users": active_k,
+                "fixed_rub": fixed,
+                "variable_rub": _r2(variable_k),
+                "total_rub": _r2(total_k),
+                "per_active_rub": _r2(_div(total_k, active_k)),
+            }
+        )
+    return rows
+
+
+async def summary(
+    session: AsyncSession,
+    s: Settings,
+    fx: FxRate,
+    *,
+    month: str | None = None,
+    include_seed: bool = False,
+    now: datetime | None = None,
+) -> Summary:
+    """Лист «Сводка». По умолчанию — последний завершённый месяц; текущий — только явно."""
+    cur = current_month(now)
+    last = last_completed_month(now)
+    chosen = month or last
+    if parse_month(chosen) > parse_month(cur):
+        raise AppError("month_in_future", "Этот месяц ещё не наступил.", 422)
+    grid = await features_grid(
+        session, s, fx, months=1, end_month=chosen, include_seed=include_seed, now=now
+    )
+
+    # Привлечение — по всем строкам листа, как в Excel (Сводка ссылается на итоги листа).
+    acq_rows = await money_tables.list_acquisition(session)
+    totals = money_tables.acquisition_totals(acq_rows)
+    channels = money_tables.by_channel(acq_rows)
+    ads_rub, ads_users = money_tables.ads_totals(channels)
+    offline: ChannelTotals = next(c for c in channels if c.channel == "offline_event")
+    first, nxt = parse_month(chosen), add_months(parse_month(chosen), 1)
+    acq_month = sum(r.money_rub for r in acq_rows if first <= r.spent_on < nxt)
+    acquisition = {
+        "ads_total_rub": ads_rub,
+        "offline_total_rub": offline.money_rub,
+        "total_rub": ads_rub + offline.money_rub,
+        "hours": totals.hours,
+        "users_came": totals.users_came,
+        "reached_feed": totals.reached_feed,
+        "items_brought": totals.items_brought,
+        "rub_per_user_ads": money_tables.div_rub(ads_rub, ads_users),
+        "rub_per_user_offline": offline.rub_per_user,
+        "rub_per_item_offline": offline.rub_per_item,
+        "rub_per_user": totals.rub_per_user,
+        "rub_per_item": totals.rub_per_item,
+        "feed_share_pct": totals.feed_share_pct,
+        "by_channel": channels,
+    }
+
+    # «В месяц сейчас».
+    # «В месяц сейчас». Всё, что ниже, считается на сырых значениях сетки; `_r2`/`pct` — только
+    # в момент укладки в ответ (ревью 14 W-8).
+    fixed_total = await money_tables.fixed_costs_monthly_total(session)
+    fixed = money_tables.rub(fixed_total) or 0
+    variable = grid.totals_rub[0]
+    active = grid.active_users[0]
+    total = None if variable is None else fixed + variable
+    vpa = grid.totals_per_active[0]
+    month_now = {
+        "fixed_rub": fixed,
+        "fixed_costs_empty": fixed_total is None,
+        "variable_rub": _r2(variable),
+        "total_rub": _r2(total),
+        "active_users": active,
+        "per_active_rub": None if total is None else _r2(_div(total, active)),
+        "variable_per_active_rub": _r2(vpa),
+        "fixed_share_pct": None if total is None else _r1(_pct(fixed, total)),
+        "acq_rub": acq_month,
+    }
+
+    # Самая дорогая фича: MAX по расходу, ties → первая; все `null` → блока нет (AC-7).
+    top: dict[str, Any] | None = None
+    top_raw: float | None = None
+    for f in grid.features:
+        rub_v = f.rub[0]
+        if rub_v is None:
+            continue
+        if top_raw is None or rub_v > top_raw:
+            top_raw = rub_v
+            top = {
+                "key": f.key,
+                "title": f.title,
+                "rub": _r2(rub_v),
+                "share_pct": None if not variable else _r1(_pct(rub_v, variable)),
+                "calls": f.calls[0] or 0,
+            }
+
+    forecast = _forecast_rows(fixed, vpa, active)
+    forecast_features = [
+        {
+            "key": f.key,
+            "title": f.title,
+            "calls": None if f.calls[0] is None else f.calls[0] * 10,
+            # Сводка!C33–C39: «на активного» × активных × 10 на сыром «на активного».
+            "rub": None if f.per_active_rub[0] is None else _r2(f.per_active_rub[0] * active * 10),
+            "share_pct": _r1(f.share_pct[0]),
+        }
+        for f in grid.features
+    ]
+
+    capital = await money_tables.get_capital_rub(session)
+    runway_raw = _div(capital, total) if capital is not None and total else None
+    runway = {
+        "capital_rub": capital,
+        "monthly_total_rub": _r2(total),
+        "runway_months": _r2(runway_raw),
+        # Дальше ста лет — не про сроки: `add_months` ушёл бы за `date.max` → 500 (W-3).
+        "runway_until": None
+        if runway_raw is None or runway_raw > RUNWAY_MONTHS_CAP
+        else month_key(add_months(first, int(runway_raw))),
+    }
+
+    hours_rows = await money_tables.list_hours(session)
+    ht = money_tables.hours_totals(hours_rows, msk_today(now))
+    by_month = money_tables.hours_by_month(hours_rows)
+    last_handed = next((m for m in reversed(by_month) if m.handed_14d > 0), None)
+    hours = {
+        "hours_total": ht.hours,
+        "items_brought": ht.items_brought,
+        "items_listed": ht.items_listed,
+        "handed_14d": ht.handed_14d,
+        "pending_rows": ht.pending_rows,
+        "hours_per_handed": ht.hours_per_handed,
+        "hours_per_listed": ht.hours_per_listed,
+        "handed_share_pct": ht.handed_share_pct,
+        "target_share_pct": money_tables.HANDED_TARGET_SHARE_PCT,
+        "hours_per_handed_at_target": money_tables.div2(
+            ht.hours, ht.items_listed * money_tables.HANDED_TARGET_SHARE_PCT / 100
+        ),
+        "hours_per_handed_last_month": None
+        if last_handed is None
+        else last_handed.hours_per_handed,
+        "last_month_with_handed": None if last_handed is None else last_handed.month,
+        "by_month": by_month,
+    }
+
+    return Summary(
+        month=chosen,
+        partial=chosen == cur,
+        last_completed_month=last,
+        current_month=cur,
+        usage_since=USAGE_SINCE.isoformat(),
+        rates=grid.rates,
+        acquisition=acquisition,
+        month_now=month_now,
+        top_feature=top,
+        forecast=forecast,
+        forecast_features_x10=forecast_features,
+        runway=runway,
+        hours=hours,
+        explain=dict(EXPLAIN),
+    )

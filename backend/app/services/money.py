@@ -41,7 +41,7 @@ from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.payment import Payment
 from app.models.tryon_result import TryOnResult
-from app.models.user import User
+from app.models.user import ADMIN_PHONE_PREFIX, User
 from app.models.wardrobe_item import WardrobeItem
 from app.services.fx import FxRate
 
@@ -197,12 +197,16 @@ class MoneyReport:
     rows: list[UserSpend]
 
 
-def rates(s: Settings, fx: FxRate) -> Rates:
+def rates(s: Settings, fx: FxRate, *, infra_monthly_rub: float | None = None) -> Rates:
+    """`infra_monthly_rub` — Σ таблицы `fixed_costs` (D-138 (draft)); `None` = таблица пуста →
+    фолбэк на `cost_infra_monthly_rub` из env, чтобы прежний отчёт не терял цифру."""
     fashn = s.cost_fashn_credit_usd * fx.rate
     est_in = 3 * s.cost_photo_tokens_est + s.cost_prompt_tokens_est
     pass_rub = (
-        est_in * s.cost_neuro_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_out_usd_mtok
-    ) / 1_000_000 * fx.rate
+        (est_in * s.cost_neuro_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_out_usd_mtok)
+        / 1_000_000
+        * fx.rate
+    )
     return Rates(
         usd_rub=round(fx.rate, 4),
         usd_rub_source=fx.source,
@@ -211,7 +215,9 @@ def rates(s: Settings, fx: FxRate) -> Rates:
         sms_rub=s.cost_sms_unit_rub,
         fashn_call_rub=round(fashn, 4),
         neuro_pass_rub_est=round(pass_rub, 4),
-        infra_monthly_rub=s.cost_infra_monthly_rub,
+        infra_monthly_rub=(
+            s.cost_infra_monthly_rub if infra_monthly_rub is None else infra_monthly_rub
+        ),
     )
 
 
@@ -220,6 +226,16 @@ def _neuro_pass_rub(photos: int, s: Settings, fx: FxRate) -> float:
     tok_in = photos * s.cost_photo_tokens_est + s.cost_prompt_tokens_est
     usd = (tok_in * s.cost_neuro_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_out_usd_mtok) / 1e6
     return usd * fx.rate
+
+
+def _detect_call_rub(s: Settings, fx: FxRate) -> float:
+    """Один вызов «Определить вещь по фото» (Haiku, один кадр). Вынесено из `features()`, чтобы
+    помесячная сетка (`money_monthly`) считала по той же формуле, а не по своей копии."""
+    det_in = s.cost_photo_tokens_est + s.cost_prompt_tokens_est
+    det_usd = (
+        det_in * s.cost_neuro_text_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_text_out_usd_mtok
+    ) / 1e6
+    return det_usd * fx.rate
 
 
 def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
@@ -237,11 +253,7 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
     call = s.cost_fashn_credit_usd * fx.rate
     # Модерация: по ПОТОЛКУ кадров, а не по типичному — это таблица максимумов.
     mod = _neuro_pass_rub(s.max_photos, s, fx)
-    det_in = s.cost_photo_tokens_est + s.cost_prompt_tokens_est
-    det_usd = (
-        det_in * s.cost_neuro_text_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_text_out_usd_mtok
-    ) / 1e6
-    det = det_usd * fx.rate
+    det = _detect_call_rub(s, fx)
     chain = s.wardrobe_tryon_chain_max_garments
 
     return [
@@ -369,6 +381,7 @@ async def report(
     include_seed: bool = False,
     days: int = 30,
     exclude_phones: list[str] | None = None,
+    infra_monthly_rub: float | None = None,
 ) -> MoneyReport:
     """Полный разбор по всем пользователям. Пагинация — на уровне роутера: суммы и медиана
     считаются по ВСЕЙ базе, иначе «overall» на второй странице означал бы другое, чем на первой.
@@ -376,8 +389,16 @@ async def report(
     `exclude_phones` — префиксы номеров наших собственных аккаунтов. Исключение происходит ДО
     любых сумм: смысл фильтра именно в том, чтобы итог был «без нашего учёта», а не в том, чтобы
     спрятать строки из таблицы, оставив их в общей цифре.
+
+    Учётки CRM (`admin:{login}`) исключены ВСЕГДА, независимо от `include_seed` (D-138,
+    security R-58): приглашённый админ живёт в `users` как `admin:{login}`, кода входа не
+    получал и пользователем не является — а «минимум один код» подставил бы ему 1.89 ₽ расхода.
+    Критерий — ПРЕФИКС телефона, не `is_moderator`: флаг стоит и на личном аккаунте владельца,
+    у которого реальные коды, загрузки и примерки — их расход в отчёте обязан быть.
+
+    `infra_monthly_rub` — Σ `fixed_costs`; `None` → фолбэк на env (см. `rates()`).
     """
-    r = rates(s, fx)
+    r = rates(s, fx, infra_monthly_rub=infra_monthly_rub)
     feats = features(s, fx)
     since = datetime.now(UTC) - timedelta(days=days)
 
@@ -390,7 +411,7 @@ async def report(
         User.is_seed,
         User.deleted_at,
         User.sms_sent,
-    )
+    ).where(User.phone.not_like(f"{ADMIN_PHONE_PREFIX}%"))
     if not include_seed:
         users_q = users_q.where(User.is_seed.is_(False))
     all_rows = (await session.execute(users_q.limit(_MAX_ROWS))).all()
@@ -616,13 +637,18 @@ async def _active_30d(session: AsyncSession, *, include_seed: bool) -> int:
     q = select(func.count(func.distinct(User.id))).where(User.created_at.is_not(None))
     q = q.where(
         User.id.in_(
-            select(Item.owner_id).where(Item.created_at >= since).union(
+            select(Item.owner_id)
+            .where(Item.created_at >= since)
+            .union(
                 select(TryOnResult.user_id).where(TryOnResult.created_at >= since),
                 select(Look.user_id).where(Look.created_at >= since),
                 select(WardrobeItem.user_id).where(WardrobeItem.created_at >= since),
             )
         )
     )
+    # Учётки CRM (`admin:*`) — не пользователи (D-138, R-58); посев — по флагу. Не по
+    # `is_moderator`: владелец-даритель с флагом — активный человек, как любой другой.
+    q = q.where(User.phone.not_like(f"{ADMIN_PHONE_PREFIX}%"))
     if not include_seed:
         q = q.where(User.is_seed.is_(False))
     return int((await session.execute(q)).scalar() or 0)

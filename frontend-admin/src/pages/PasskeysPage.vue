@@ -10,12 +10,19 @@ import {
   registerBegin,
   registerFinish,
 } from '../api/passkeys'
+import { ApiError } from '../api/client'
 import { fmtDate } from '../lib/format'
+import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
 import type { PasskeyRow } from '../types'
 
 // D-87: управление ключами входа. Экран рабочий и редкий — сюда заходят дважды за всё время
 // (завести два ключа) и потом только когда сменилось устройство.
+// D-139: у именной учётки (не супер-админ) ключ обязателен всегда — последний рабочий ключ
+// выключить/удалить нельзя (бэк отдаёт 409 passkey_last_one, R-29); второе устройство —
+// синхронизированный ключ или второй ключ, заведённый из этой сессии.
+
+const personal = computed(() => auth.me != null && !auth.isSuperadmin)
 
 const rows = ref<PasskeyRow[]>([])
 const loading = ref(true)
@@ -78,6 +85,10 @@ async function toggle(r: PasskeyRow): Promise<void> {
   const off = r.disabled_at == null
   if (off) {
     const lastOne = rows.value.filter((x) => x.disabled_at == null).length <= 1
+    if (lastOne && personal.value) {
+      toast.warn('Это единственный рабочий ключ — без него в учётку не войти. Сначала заведи второй.')
+      return
+    }
     const tail = lastOne
       ? '\n\nЭто последний рабочий ключ: до включения обратно вход в панель будет только по паролю.'
       : ''
@@ -90,13 +101,25 @@ async function toggle(r: PasskeyRow): Promise<void> {
     rows.value = rows.value.map((x) => (x.id === next.id ? next : x))
     toast.ok(off ? 'Ключ выключен' : 'Ключ снова работает')
   } catch (e) {
-    toast.err(e)
+    toast.err(lastKeyError(e))
   } finally {
     busy.value = false
   }
 }
 
+/** R-29: 409 passkey_last_one — бэк не даёт снять последний ключ у именной учётки. */
+function lastKeyError(e: unknown): unknown {
+  return e instanceof ApiError && e.code === 'passkey_last_one'
+    ? new ApiError(e.code, 'Это единственный рабочий ключ — сначала заведи второй, потом снимай этот.', e.status)
+    : e
+}
+
 async function remove(r: PasskeyRow): Promise<void> {
+  const lastOne = rows.value.filter((x) => x.disabled_at == null && x.id !== r.id).length === 0
+  if (lastOne && personal.value && r.disabled_at == null) {
+    toast.warn('Это единственный рабочий ключ — без него в учётку не войти. Сначала заведи второй.')
+    return
+  }
   if (!confirm(`Удалить ключ «${r.label}»? Войти им больше будет нельзя.`)) return
   busy.value = true
   try {
@@ -104,7 +127,7 @@ async function remove(r: PasskeyRow): Promise<void> {
     rows.value = rows.value.filter((x) => x.id !== r.id)
     toast.ok('Ключ удалён')
   } catch (e) {
-    toast.err(e)
+    toast.err(lastKeyError(e))
   } finally {
     busy.value = false
   }
@@ -116,14 +139,24 @@ async function remove(r: PasskeyRow): Promise<void> {
     <h1>Ключи входа</h1>
   </div>
 
-  <section class="card lead">
+  <section v-if="personal" class="card lead">
+    <p>
+      Ключ — вторая половина входа в твою учётку: пароль без ключа сессии не даёт. Ключ привязан к
+      домену этой админки, поэтому на локальной машине и на проде это разные ключи.
+    </p>
+    <p class="muted small">
+      Последний рабочий ключ снять нельзя. Потеряла устройство — попроси владельца сбросить вход:
+      он выдаст ссылку, по которой задашь новый пароль и ключ.
+    </p>
+  </section>
+  <section v-else class="card lead">
     <p>
       Ключ — второй фактор к общему паролю: знать пароль станет недостаточно. Ключ привязан к
       домену этой админки, поэтому на локальной машине и на проде это разные ключи.
     </p>
     <p class="muted small">
       Персональный аудит это не чинит: учётка по-прежнему одна на всех, и в журнале действия
-      двух человек неотличимы.
+      двух человек неотличимы. Именные учётки для этого — в разделе «Админы».
     </p>
   </section>
 

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 
 from app.core.db import SessionFactory
 from app.core.security import decode_token
-from app.models.user import User
+from app.models.user import User, is_admin_phone
 from app.ws.manager import manager
 
 router = APIRouter()
@@ -51,6 +51,9 @@ async def ws_endpoint(websocket: WebSocket, token: str | None = Query(default=No
         user is None
         or user.deleted_at is not None
         or (user.banned_until is not None and user.banned_until > now)
+        # D-139, security M-3: оператор CRM (`admin:{login}`) — не пользователь; его токен вне
+        # `/admin/*` не работает и здесь (зеркало гарда в `deps.get_current_user`).
+        or is_admin_phone(user.phone)
     ):
         await websocket.close(code=4001)
         return

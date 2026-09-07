@@ -19,6 +19,7 @@ from app.core.errors import AppError
 from app.models.enums import PickupItemsEstimate, PickupRequestStatus
 from app.models.pickup_request import PickupRequest
 from app.models.user import User
+from app.services.acquisition_service import UtmMarks
 
 # Forward-only ранги (паттерн feedback_service._STATUS_RANK). DECLINED в шкале НЕТ: он не
 # «дальше по маршруту», а выход вбок из любой живой стадии — проверяется отдельной веткой.
@@ -58,6 +59,7 @@ async def create_request(
     comment: str | None,
     captcha_unavailable: bool,
     ym_client_id: str | None = None,
+    utm: UtmMarks | None = None,
 ) -> str:
     """Сохранить заявку (status=NEW). Commit — за вызывающим. Возвращает public_ref."""
     for attempt in range(_REF_ATTEMPTS):
@@ -77,6 +79,10 @@ async def create_request(
                         comment=comment,
                         captcha_unavailable=captcha_unavailable,
                         ym_client_id=ym_client_id,
+                        # P2.4: метки кампании визита, если лендинг их приложил. Пустой набор
+                        # (заявка без меток, старый кэш лендинга) лид не блокирует - все
+                        # колонки nullable.
+                        **(utm.as_columns() if utm is not None else {}),
                     )
                 )
                 await session.flush()

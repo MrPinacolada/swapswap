@@ -13,9 +13,24 @@
 import { API_BASE } from './api'
 
 const KEY = 'swap.utm'
-const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content'] as const
+const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const
 
-type Utm = Partial<Record<(typeof UTM_KEYS)[number], string>>
+/** utm_term режется по 128, а не по 64, как остальные ключи: в выгрузке Директа есть фразы вида
+ *  «пункт приема вещей для малоимущих казань», и на 64 разные запросы схлопнулись бы в общий
+ *  префикс и склеились в одну строку отчёта (P1, code-fixes.md §1.1). 128 - допущение: точного
+ *  максимума макроса {keyword} в справочниках набора нет. */
+const utmLimit = (k: (typeof UTM_KEYS)[number]): number => (k === 'utm_term' ? 128 : 64)
+
+/** Клик-идентификаторы площадок. Пара «значение + имя параметра» вместо колонки на площадку:
+ *  иначе каждая новая площадка требует миграции таблицы и переписывания отчёта (P1, §1.1).
+ *  ⚠️ Имя макроса VK для ссылки НА САЙТ в справочниках не зафиксировано (открытый вопрос В-1) -
+ *  строка стоит авансом, чтобы владелец мог дописать макрос в кабинете без релиза лендинга. */
+const CLICK_ID_KEYS = ['yclid', 'gclid', 'vk_clickid'] as const
+
+type Utm = Partial<Record<(typeof UTM_KEYS)[number], string>> & {
+  click_id?: string
+  click_id_kind?: (typeof CLICK_ID_KEYS)[number]
+}
 
 /** Реферер → источник: соцсети и поиск видны и без UTM (браузер сам говорит, откуда пришёл).
  *  Telegram/WhatsApp реферер НЕ шлют — их трафик без метки неотличим от прямого захода, это
@@ -42,6 +57,28 @@ function referrerUtm(): Utm | null {
   }
 }
 
+/**
+ * Дописывает источник, когда метки пришли, а `utm_source` в них нет.
+ *
+ * Директ размечает ссылки как `utm_campaign=search&utm_content={ad_id}&utm_term={keyword}` -
+ * без источника и канала (code-fixes.md §0). Прежний фолбэк по рефереру срабатывал только
+ * когда меток нет ВООБЩЕ, поэтому такой клик уезжал с пустым `utm_source`: кампания в отчёте
+ * записана, источник пуст, а строка при этом числится неатрибуцированной (P2, §2.2).
+ * Уже пришедшие метки не трогаем - явный UTM честнее догадки.
+ */
+function fillMissingSource(utm: Utm): void {
+  if (utm.utm_source) return
+  if (utm.click_id_kind === 'yclid') {
+    utm.utm_source = 'yandex'
+    utm.utm_medium = utm.utm_medium ?? 'cpc'
+    return
+  }
+  const ref = referrerUtm()
+  if (!ref) return
+  utm.utm_source = ref.utm_source
+  utm.utm_medium = utm.utm_medium ?? ref.utm_medium
+}
+
 /** Вызывается один раз при загрузке страницы (main.ts), ДО того как роутер что-то сделает. */
 export function captureUtm(): void {
   try {
@@ -49,9 +86,17 @@ export function captureUtm(): void {
     const utm: Utm = {}
     for (const k of UTM_KEYS) {
       const v = params.get(k)?.trim()
-      if (v) utm[k] = v.slice(0, 64)
+      if (v) utm[k] = v.slice(0, utmLimit(k))
+    }
+    // Первый найденный из allowlist: площадки не ставят два клик-идентификатора сразу, а если
+    // поставят - берём известный нам по порядку списка, а не случайный.
+    const kind = CLICK_ID_KEYS.find((k) => params.get(k)?.trim())
+    if (kind) {
+      utm.click_id = (params.get(kind) as string).trim().slice(0, 128)
+      utm.click_id_kind = kind
     }
     if (Object.keys(utm).length) {
+      fillMissingSource(utm)
       sessionStorage.setItem(KEY, JSON.stringify(utm))
       return
     }
@@ -66,7 +111,10 @@ export function captureUtm(): void {
   }
 }
 
-function storedUtm(): Utm {
+/** Мост визита. Экспортируется, потому что из него же строится `referrer=` Play-ссылки
+ *  (lib/stores.ts): один источник на оба канала, иначе `acquisition_clicks` и Install Referrer
+ *  скажут о разных кампаниях по одному клику и расхождение нечем будет объяснить (A2-FR-02). */
+export function storedUtm(): Utm {
   try {
     return JSON.parse(sessionStorage.getItem(KEY) ?? '{}') as Utm
   } catch {
@@ -74,11 +122,46 @@ function storedUtm(): Utm {
   }
 }
 
+/** Место, откуда человек уходит в магазин. Попадает в `utm_campaign` при пустом мосте. */
+export type ReferrerContext = 'cta' | 'install' | 'get' | 'invite'
+
+/** `&`, `=` и `#` внутри значения расклеили бы пару ключ-значение при разборе referrer'а на той
+ *  стороне: payload кодируется один раз ЦЕЛИКОМ (code-fixes.md §4.4), внутреннего экранирования
+ *  в нём нет. Метки приходят из URL, то есть от недоверенного клиента - режем здесь. */
+const referrerSafe = (v: string): string => v.replace(/[&=#]/g, ' ').trim()
+
+/**
+ * Значение параметра `referrer` для ссылки в Google Play (P1, code-fixes.md §1.2, гейт A2-FR-02).
+ *
+ * Возвращает СЫРОЙ payload `utm_source=..&utm_medium=..&..`; кодирует его целиком `playUrl`,
+ * ровно один раз - так выглядит образец в §4.4 плана, и так его разбирает Install Referrer.
+ *
+ * Клик-идентификатор сюда НЕ кладётся: формат гейта перечисляет только `utm_*`, а сам `click_id`
+ * и так уезжает в `acquisition_clicks` вместе с кликом.
+ * Реферальный токен `/i/<token>` попасть сюда не может ни при каком раскладе (A2-FR-04): он
+ * живёт в пути роутера, а мост наполняется исключительно из query-параметров (`captureUtm`).
+ */
+export function buildReferrer(context: ReferrerContext): string {
+  const utm = storedUtm()
+  const parts: string[] = []
+  for (const k of UTM_KEYS) {
+    const v = utm[k]?.trim()
+    if (v) parts.push(`${k}=${referrerSafe(v).slice(0, utmLimit(k))}`)
+  }
+  // Пусто - клик всё равно размечаем (A2-FR-03): иначе органика с лендинга и прямой заход в
+  // Play неразличимы, а это два канала с разной ценой.
+  if (!parts.length) return `utm_source=swapswap.ru&utm_medium=referral&utm_campaign=${context}`
+  return parts.join('&')
+}
+
 /** Клик скачивания / приземление QR: `platform` — что нажали (download_apk, get_ios, …). */
 export function sendAcquisition(platform: string): void {
   try {
     const utm = storedUtm()
     // Клик без меток тоже шлём: «органика с лендинга» в разбивке честнее дыры.
+    // Спред уносит и новые поля моста (utm_term, click_id, click_id_kind) - бэк принимает их
+    // как опциональные и режет по своим лимитам (P2, code-fixes.md §2.1); старый бэк лишние
+    // ключи просто игнорирует, ответ остаётся 204.
     void fetch(`${API_BASE}/analytics/acquisition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

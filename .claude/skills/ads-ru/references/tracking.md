@@ -87,8 +87,15 @@
 Сверка перед любым замером кампании (рекомендация в самом коде, `services/analytics.py:275-276`):
 
 ```
-grep -rho "target: '[a-z_]*'" mobile/src | sort -u   # против CLIENT_TAP_TARGETS
+grep -rhoE "target[:=] ?[\"'][a-z_]+[\"']" mobile/src | grep -oE "[a-z_]+[\"']$" | tr -d "\"'" | sort -u   # против CLIENT_TAP_TARGETS
+grep -rho "'client:[a-z_]*'" mobile/src | sort -u                                                          # против CLIENT_EVENT_ALLOWLIST
 ```
+
+Прежняя однострочная команда (`grep -rho "target: '[a-z_]*'" mobile/src`) была **ложно-зелёной**:
+ловила только одинарные кавычки и пропускала JSX-пропы вида `target="daily_pick_model"`
+(`mobile/src/components/wardrobe/TodayStrip.tsx:353`). Второй строки в справочнике не было вовсе -
+поэтому расхождение по типам событий (`client:ota_reload_failed`) и жило незамеченным
+(`marketing/ads/2026-09-07-plan/code-fixes.md` §6.3).
 
 Иначе числитель окажется нулём не потому, что не работает реклама.
 
@@ -173,6 +180,7 @@ iOS: у нас платного iOS-трафика нет и на альфе н�
 | **9** | Город NULL у части юзеров | `users.city` только из GPS или ручного выбора | Кто отказал в геолокации и не выбрал город, выпадает из `liquidity_cohort_sql` и из разбивки Москва / СПб / Казань. Для гиперлокальной кампании это прямой удар по замеру |
 | **10** | Разъезд allowlist'ов | сервер тихо дропает неизвестное событие | Числитель может оказаться нулём из-за релизного рассинхрона, а не из-за рекламы. Минимум 5 зафиксированных случаев |
 | **11** | Офлайн-конверсии выключены | `metrika_offline_conversions_enabled = False`, в `.env.prod` **ноль переменных `METRIKA_*`** | Конверсии людей с блокировщиками не доезжают в Метрику. При оплате за конверсии чужой блокировщик тихо душит кампанию (формулировка автора кода) |
+| **12** | Директ шлёт `utm_campaign` без `utm_source` | ссылки кампаний (`data.md` §A2: `utm_campaign=search&utm_content={ad_id}&utm_term={keyword}`) → `acquisition.ts:54-57` (раз хоть один `utm_*` есть, фолбэк по рефереру не срабатывает) → `acquisition_service.py:90-99` пишет `acq_campaign`, но `acq_source = NULL` → `api/admin_analytics.py:393` фильтрует разбивку по `acq_source IS NOT NULL`, `:434` считает `acq_source IS NULL` как `users_unattributed` | Человек с записанной кампанией одновременно **не попадает** в разбивку по источникам и **попадает** в «неатрибуцированные»: `users_unattributed` завышен, Директ в отчёте выглядит нулём. **Чинится P2 (три способа)** - `marketing/ads/2026-09-07-plan/code-fixes.md` §0 |
 
 ---
 
@@ -191,7 +199,7 @@ iOS: у нас платного iOS-трафика нет и на альфе н�
 
 ### P1. Чтобы вообще появилась атрибуция установок
 
-7. **Подключить AppMetrica SDK** (официальный React Native плагин, версия **3.3.0**, в ней добавлено описание подключения к Expo). Expo Go не подойдёт, нужен dev-client / prebuild - прецедент в проекте есть (`react-native-yamap-plus`). Гейты по HARD RULE #1: новый SaaS → `voltagent-biz:license-engineer` (AppMetrica - Яндекс, РФ-резидент, это плюс по 152-ФЗ) + `voltagent-biz:product-manager`.
+7. **Подключить AppMetrica SDK** (официальный React Native плагин `@appmetrica/react-native-analytics`, в npm-реестре на 07.09.2026 версия **4.2.0**, peer `react-native: >=0.76.0 <1.0.0` / `react: *` - `gates/license-engineer.md` §1; прежняя запись «3.3.0» устарела, у 4.2.0 другой peer-диапазон). Expo Go не подойдёт, нужен dev-client / prebuild - прецедент в проекте есть (`react-native-yamap-plus`). Гейты по HARD RULE #1: новый SaaS → `voltagent-biz:license-engineer` (AppMetrica - Яндекс, РФ-резидент, это плюс по 152-ФЗ) + `voltagent-biz:product-manager`.
 8. **Трекинговые ссылки под каждую площадку.** Для VK - обязательно `click_id={clickid}` и один из четырёх разрешённых доменов. Для Директа - трекер создаётся в AppMetrica с партнёром `Yandex.Direct`, **по одному трекеру на платформу**.
 9. **Постбэки AppMetrica → VK Ads (ex. myTarget)** с `&mt_app_id=<код из VK>`, шаблоны `Install_postback` / `Event_postback`, галка «только первая конверсия» снята.
 10. **Ключевое in-app событие - не установка, а `item_uploaded`** («выложил вещь»). Установка ленту не наполняет; дефицит у нас на стороне отдающих. В кабинеты как целевое передавать именно его, установка остаётся техническим подтверждением владения приложением в VK.

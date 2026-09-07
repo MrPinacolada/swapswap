@@ -36,6 +36,7 @@ from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.schemas.admin_analytics import (
     AcquisitionRow,
+    AcquisitionTermRow,
     AudienceOut,
     BotFunnelOut,
     BotFunnelWindow,
@@ -56,13 +57,16 @@ from app.schemas.admin_analytics import (
     TelegramConnectedOut,
     TimeseriesRow,
 )
-from app.services import fx, money
+from app.services import acquisition_service, fx, money, money_tables
 from app.services.admin_user_service import telegram_stats
 from app.services.analytics import liquidity_cohort_sql
 
 router = APIRouter(prefix="/admin/analytics", tags=["admin-analytics"])
 
 _TZ = "Europe/Moscow"
+# P2.5: усечение среза «топ фраз». У одной кампании Директа 40 фраз с расходом > 0 и десятки
+# без него — без потолка таблица становится не отчётом, а выгрузкой.
+_TERMS_TOP_N = 30
 
 
 def _msk_day(col: Any) -> Any:
@@ -390,7 +394,12 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
                 func.count().label("total"),
                 func.count().filter(User.created_at >= since_14d).label("recent"),
             )
-            .where(*real, User.acq_source.is_not(None))
+            # «Хоть одно acq_* не пусто», а НЕ `acq_source IS NOT NULL` (code-fixes.md §0):
+            # Директ размечает кампании без `utm_source`, поэтому по прежнему фильтру человек с
+            # записанной кампанией одновременно выпадал из этой разбивки и попадал в
+            # `users_unattributed` ниже. Критерий один на отчёт и на штамп —
+            # `acquisition_service.attributed_filter`, иначе они разъедутся снова, только тише.
+            .where(*real, acquisition_service.attributed_filter())
             .group_by(*key_cols)
         )
     ).all()
@@ -431,10 +440,43 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
     )
     users_unattributed = int(
         await session.scalar(
-            select(func.count()).select_from(User).where(*real, User.acq_source.is_(None))
+            select(func.count())
+            .select_from(User)
+            .where(*real, *acquisition_service.unattributed_filter())
         )
         or 0
     )
+
+    # P2.5: срез «топ фраз». ОТДЕЛЬНО от `acquisition[]`, а не пятым полем ключа группировки
+    # (BA A1-FR-07): у одной кампании Директа десятки фраз, и с `term` в ключе таблица «откуда
+    # пришли» превратилась бы в сотни строк по одной регистрации, то есть перестала бы отвечать
+    # на вопрос, ради которого сделана.
+    term_click_rows = (
+        await session.execute(
+            select(ac.utm_term, func.count())
+            .where(ac.created_at >= since_14d, ac.utm_term.is_not(None))
+            .group_by(ac.utm_term)
+        )
+    ).all()
+    term_user_rows = (
+        await session.execute(
+            select(User.acq_term, func.count())
+            .where(*real, User.acq_term.is_not(None), User.created_at >= since_14d)
+            .group_by(User.acq_term)
+        )
+    ).all()
+    terms: dict[str, list[int]] = {}
+    for term, clicks in term_click_rows:
+        terms[term] = [int(clicks), 0]
+    for term, users in term_user_rows:
+        terms.setdefault(term, [0, 0])[1] = int(users)
+    acquisition_terms = [
+        AcquisitionTermRow(term=t, clicks_14d=c, users_14d=u)
+        # Регистрации важнее кликов: фраза, давшая человека, интереснее фразы, давшей трафик.
+        for t, (c, u) in sorted(terms.items(), key=lambda kv: (-kv[1][1], -kv[1][0]))[
+            :_TERMS_TOP_N
+        ]
+    ]
 
     # iOS vs Android (owner 2026-08-27): по last_platform, NULL — честное «неизвестно»
     # (заполняется живыми батчами телеметрии; после выката там сперва ~все).
@@ -462,6 +504,14 @@ async def audience(_mod: ModeratorUser, session: SessionDep) -> AudienceOut:
         look_users=int(look_users or 0),
         looks_total=int(looks_total or 0),
         acquisition=acquisition,
+        acquisition_terms=acquisition_terms,
+        # Честная подпись окна кликов (P2.5). `clicks_14d` считается за 14 дней, а сами клики
+        # физически живут `acquisition_clicks_retention_days` (сегодня 7) — то есть колонка
+        # заведомо неполная, и без этого числа владелец делит регистрации на неполный
+        # знаменатель. Имя `clicks_14d` НЕ переименовано намеренно: по нему рендерится колонка
+        # в CRM (`frontend-admin/src/pages/AnalyticsPage.vue`), и переименование сломало бы
+        # отчёт ради подписи. Как только ретеншн поднимут (P5), число здесь вырастет само.
+        clicks_window_days=min(14, get_settings().acquisition_clicks_retention_days),
         users_unattributed=users_unattributed,
         platform_breakdown=[
             PlatformRow(platform=pl, users_total=int(c)) for pl, c in platform_rows
@@ -529,11 +579,45 @@ async def funnels(
         await stage("cancelled", "Отменено/таймаут", "deal_cancelled", did),
         await stage("disputed", "Споры", "deal_disputed", did),
     ]
+    # P3.5: «вход в приложение» — первый шаг, который до публичного канала (P3) не измерялся
+    # ничем: между «поставила» и «ввела номер» у нас не было ни одного события, а на дешёвом
+    # install-трафике теряется там больше всего.
+    #
+    # Уникальные `session_id`, а не строки: он равен sha256(launch_id)[:16], то есть считает
+    # ЗАПУСКИ, а не события. Повторный screen_view того же экрана в том же запуске — это не
+    # второй человек.
+    async def screen(key: str, label: str, name: str) -> FunnelStage:
+        # Экран лежит в props, а не в типе события, поэтому `_event_count` тут не подходит.
+        cnt_screen = await session.scalar(
+            select(func.count(func.distinct(AnalyticsEvent.session_id))).where(
+                _lower_type() == "client:screen_view",
+                AnalyticsEvent.created_at >= since,
+                AnalyticsEvent.props["screen"].astext == name,
+                AnalyticsEvent.session_id.is_not(None),
+            )
+        )
+        return FunnelStage(key=key, label=label, count=int(cnt_screen or 0))
+
+    app_entry = [
+        await stage("app_open", "Открыли приложение", "client:app_open", AnalyticsEvent.session_id),
+        await screen("screen_phone", "Дошли до ввода номера", "Phone"),
+        await screen("screen_code", "Дошли до ввода кода", "Code"),
+    ]
     return FunnelsOut(
         days=days,
         items=items,
         deals=deals,
         deals_attrition=attrition,
+        app_entry=app_entry,
+        # ⚠️ Ряд выше и серверные sms_sent/sms_verified ниже — ДВА РЯДА РЯДОМ, а не одна
+        # воронка. Серверные события `launch_id` не несут (SMS-эндпоинты о запуске приложения
+        # не знают), склеить их в когорту по человеку нечем, и деление одного на другое даст
+        # красивое неверное число. Пометка едет в ответе, а не только в комментарии: читает
+        # отчёт человек, а не ревьюер этого файла (BA A3-FR-11).
+        app_entry_note=(
+            "«Вход в приложение» и SMS — два независимых ряда, а не одна воронка: клиентские "
+            "события считаются по launch_id, серверные его не несут. Делить одно на другое нельзя."
+        ),
         sms_sent=await cnt("sms_sent"),
         sms_verified=await cnt("sms_verified"),
         feed_loaded=await cnt("feed_loaded"),
@@ -841,6 +925,8 @@ async def money_report(
         include_seed=seed,
         days=days,
         exclude_phones=money.phone_prefixes(exclude_phones),
+        # D-138 (draft): «Постоянные» — из таблицы `fixed_costs`; None (пусто) → фолбэк на env.
+        infra_monthly_rub=await money_tables.fixed_costs_monthly_total(session),
     )
     start = (page - 1) * limit
     return MoneyOut(

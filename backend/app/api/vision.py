@@ -11,6 +11,8 @@ make NO foreign call and return empty.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, UploadFile
@@ -19,13 +21,15 @@ from app.api.deps import ActiveUser, RedisDep, SessionDep, VisionDetectDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import enforce_vision_detect_quota
+from app.models.feature_usage import FeatureUsage
 from app.schemas.vision import VisionDetectRead
-from app.services import wardrobe_service
+from app.services import analytics, wardrobe_service
 from app.services.images import InvalidImage, process_image_async, read_upload_capped
 
 router = APIRouter(prefix="/vision", tags=["vision"])
 
 _settings = get_settings()
+_log = logging.getLogger("swap.vision")
 _FLOWS = {"feed", "wardrobe"}
 _EMPTY = VisionDetectRead()  # frozen-ish default; returned on every fail-to-empty branch
 
@@ -73,6 +77,18 @@ async def detect(
 
     # Count the paid Haiku call only now that we're actually going to make one (429 on the day cap).
     await enforce_vision_detect_quota(redis, _settings, user_id=user.id)
+    # D-138 (draft): учёт платного вызова — после квоты и ДО провайдера (считаем допущенные, как
+    # и квота). Событие без session_id (такие живут вечно — источник помесячной сетки «Фичи») +
+    # строка журнала с человеком. Ручка до этого в БД не писала; сбой коммита распознавание
+    # ронять не должен (06 §7.9) — деньги за вызов всё равно уйдут, лучше недосчёт, чем отказ.
+    try:
+        analytics.emit(session, "vision_detect")
+        session.add(FeatureUsage(feature="vision_detect", user_id=user.id))
+        await session.commit()
+    except Exception:  # noqa: BLE001 — учёт не имеет права ломать распознавание
+        _log.exception("vision_detect: учёт вызова не записан user=%s", user.id)
+        with contextlib.suppress(Exception):
+            await session.rollback()
     result = await provider.detect(
         image=data, mime=mime, custom_categories=custom, category_hint=hint
     )

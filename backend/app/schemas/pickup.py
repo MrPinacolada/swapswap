@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.enums import PickupItemsEstimate, PickupRequestStatus
+from app.services.acquisition_service import CLICK_ID_KINDS, clip
 from app.services.sms_service import normalize_phone
 
 
@@ -48,6 +49,17 @@ class PickupRequestIn(BaseModel):
     # Миллисекунды с монтирования формы. Человек физически не заполнит четыре поля за 3с.
     form_open_ms: int | None = Field(default=None, ge=0)
 
+    # P2.4: метки кампании из того же `sessionStorage` лендинга, что кормит
+    # `/analytics/acquisition`. Всё опционально и всё режется молча (см. валидатор ниже) -
+    # 422 из-за длинной метки означал бы потерянный лид ради строки в отчёте.
+    utm_source: str | None = Field(default=None, max_length=512)
+    utm_medium: str | None = Field(default=None, max_length=512)
+    utm_campaign: str | None = Field(default=None, max_length=512)
+    utm_content: str | None = Field(default=None, max_length=512)
+    utm_term: str | None = Field(default=None, max_length=512)
+    click_id: str | None = Field(default=None, max_length=512)
+    click_id_kind: str | None = Field(default=None, max_length=64)
+
     @field_validator("contact_name")
     @classmethod
     def _name(cls, v: str) -> str:
@@ -82,6 +94,35 @@ class PickupRequestIn(BaseModel):
             return None
         text = v.strip()
         return text or None
+
+    @field_validator("utm_source", "utm_medium", "utm_campaign", "utm_content")
+    @classmethod
+    def _utm(cls, v: str | None) -> str | None:
+        """Обрезка МОЛЧА, до размера колонки (P2.4). Те же 64, что в `acquisition_clicks`:
+        одна метка обязана выглядеть одинаково в обеих таблицах, иначе связка «клик → лид» по
+        ней не сойдётся."""
+        return clip(v, 64)
+
+    @field_validator("utm_term", "click_id")
+    @classmethod
+    def _utm_long(cls, v: str | None) -> str | None:
+        return clip(v, 128)
+
+    @field_validator("click_id_kind")
+    @classmethod
+    def _click_id_kind(cls, v: str | None) -> str | None:
+        """Имя параметра - только из allowlist сервиса атрибуции. Незнакомое имя означает, что
+        мы не знаем, чей это идентификатор, а значит и выгрузить его некуда."""
+        kind = clip(v, 16)
+        return kind.lower() if kind and kind.lower() in CLICK_ID_KINDS else None
+
+    @model_validator(mode="after")
+    def _click_id_pair(self) -> PickupRequestIn:
+        """Значение без вида - мусор: неизвестно, чей это идентификатор и куда его выгружать.
+        Дропаем пару целиком, как это делает `acquisition_service.record_click`."""
+        if self.click_id_kind is None:
+            self.click_id = None
+        return self
 
 
 class PickupRequestCreatedOut(BaseModel):

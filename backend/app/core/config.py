@@ -15,6 +15,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
 _DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev default, prod-guarded (B-55)
+# P2.7 (legal-гейт §2.1): ключ HMAC для хэша IP в acquisition_clicks.
+# Дев-дефолт, прод предупреждает.
+_DEFAULT_ACQ_IP_HMAC_SECRET = "dev-acq-ip-hmac-change-me"  # noqa: S105
 
 
 _NOT_B64 = re.compile(r"[^A-Za-z0-9+/=]")
@@ -299,6 +302,26 @@ class Settings(BaseSettings):
     metrika_conversion_target: str = "pickup_request_server"
     # Метрика принимает конверсию не позже N дней от визита; берём с запасом.
     metrika_conversion_max_age_days: int = 18
+    # ── Атрибуция кликов лендинга (acquisition_clicks) ───────────────────────────────────────
+    # P2.7 (code-fixes.md), условие legal-гейта §2.1: `ip_hash` перестаёт быть голым sha256.
+    # Пространство IPv4 - 2^32 значений, полный перебор хэшей делается за минуты на бытовой
+    # видеокарте, соли в коде не было вовсе; «псевдонимизация» держалась на слове. HMAC с
+    # секретом ВНЕ базы превращает «обратимо за минуты» в «обратимо только с ключом».
+    #
+    # ⚠️ Цена смены значения (и цена самого выката): клики, записанные под прежним хэшем,
+    # перестают матчиться - слепота ровно на окно матчинга, 72 часа. Выкатывать и ротировать в
+    # окно с наименьшим трафиком, факт записывать, а не расследовать потом.
+    #
+    # Дев-дефолт не секрет; в проде ловится предупреждением ниже (не raise: пустая переменная в
+    # Coolify не должна ронять контейнер ради аналитики - прецедент крэш-лупа биллинга 02-09.08).
+    acquisition_ip_hmac_secret: str = _DEFAULT_ACQ_IP_HMAC_SECRET
+    # P5.1: срок жизни СЫРЫХ строк кликов. Дефолт 7 - ровно сегодняшнее поведение (окно матчинга
+    # 72ч + запас), поведение этой правкой НЕ меняется. Подъём срока - отдельное решение
+    # владельца (В-10) и он законен только после публикации Цели 12 в Политике и Согласии
+    # (legal-гейт §2.2, потолок 90 дней). Агрегат `acquisition_daily` живёт бессрочно и от этого
+    # числа не зависит: в нём нет ни ip_hash, ни каких-либо ПД.
+    acquisition_clicks_retention_days: int = Field(7, ge=1, le=90)
+
     # Абсолютный потолок для заявок, не дошедших до терминального статуса (ревью D-78): без
     # него строка с чужим именем и телефоном живёт вечно, если до неё не дошли руки.
     pickup_request_max_age_days: int = Field(
@@ -1060,6 +1083,26 @@ class Settings(BaseSettings):
     admin_session_ttl_min: int = 720  # 12h — internal tool, longer than the app's 30-min access
     admin_login_ip_per_window: int = 10  # brute-force guard on the shared password
     admin_login_ip_window_sec: int = 300
+    # D-139 (draft): именные учётки операторов (`admin_accounts`) + инвайты. Окно на ЛОГИН (R-19)
+    # считается для любого логина, существующего или нет — иначе 429 против 401 становится
+    # оракулом существования. Постоянной блокировки учётки нет намеренно: это DoS-рычаг на чужой
+    # логин; окна достаточно при обязательном втором факторе.
+    admin_login_login_per_window: int = 10
+    admin_login_login_window_sec: int = 900
+    # Инвайт: TTL 72 ч (R-5), окна на обе публичные ручки (R-9). Accept считает scrypt, поэтому
+    # сверх per-IP у него есть ГЛОБАЛЬНОЕ окно — при ротации адресов одного per-IP мало.
+    admin_invite_ttl_hours: int = Field(72, ge=1)
+    admin_invite_preview_ip_per_window: int = 10
+    admin_invite_preview_ip_window_sec: int = 300
+    admin_invite_accept_ip_per_window: int = 10
+    admin_invite_accept_ip_window_sec: int = 300
+    admin_invite_accept_global_per_window: int = 30
+    admin_invite_accept_global_window_sec: int = 300
+    # Версия текста согласия оператора на странице инвайта (legal 03 п. 2). Поднимать при
+    # изменении формулировки — пишется в `admin_accounts.consent_version`.
+    # v2 (2026-09-07): «ознакомлена» → «мне известно» (гендерно-нейтральная форма, смысл тот же;
+    # см. docs/research/admin-money-invites-2026-09-07/19-fe-fix-report.md §F13).
+    admin_consent_version: str = "v2"
 
     # D-87: passkey (WebAuthn) вторым фактором к общему паролю. Общий пароль остаётся первым
     # фактором и один на всех — passkey закрывает «пароль утёк», но НЕ даёт персонального аудита.
@@ -1219,6 +1262,18 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ADMIN_PASSWORD must be >= 16 chars in prod (or unset to disable)."
                 )
+            # D-139 (draft), R-40: пароль задан, а супер-админ — нет. Раньше это ловилось только
+            # 403 `admin_misconfigured` на логине; с приглашёнными учётками симптом другой —
+            # «супер-функции исчезли» (никто не проходит `get_superadmin`, R-39). Громко, не
+            # фатально — прецедент крэш-лупа 02–09.08.
+            if self.admin_password and self.admin_user_id <= 0:
+                import warnings
+
+                warnings.warn(
+                    "ADMIN_PASSWORD is set but ADMIN_USER_ID is 0: nobody is super-admin — "
+                    "invites/accounts management (D-139) is unreachable. Set ADMIN_USER_ID.",
+                    stacklevel=2,
+                )
             # D-87: две самые частые ошибки конфигурации WebAuthn проявляются в браузере как
             # немой SecurityError без внятного текста — ловим их здесь, на старте.
             #
@@ -1263,6 +1318,26 @@ class Settings(BaseSettings):
             if self.item_geo_secret == _DEFAULT_ITEM_GEO_SECRET or len(self.item_geo_secret) < 32:
                 raise ValueError(
                     "ITEM_GEO_SECRET must be set in prod (>= 32 chars, not the dev default)."
+                )
+            # P2.7 / legal-гейт §2.1: без своего секрета `ip_hash` кликов - голый sha256 от IPv4,
+            # то есть перебирается за минуты, и вся конструкция «псевдонимизированный анонимный
+            # поток» держится на слове. Громко, НЕ фатально, и это осознанно: ip_geo_secret выше
+            # запирает домашний адрес человека, а здесь цена дефолта - обратимый хэш IP в таблице,
+            # которая и так живёт 7 дней. Ронять контейнер (а с ним вход и сделки) ради строки
+            # аналитики - худший размен, чем сутки со слабым хэшем; прецедент - крэш-луп биллинга
+            # 02-09.08.
+            if (
+                self.acquisition_ip_hmac_secret == _DEFAULT_ACQ_IP_HMAC_SECRET
+                or len(self.acquisition_ip_hmac_secret) < 32
+            ):
+                import warnings
+
+                warnings.warn(
+                    "ACQUISITION_IP_HMAC_SECRET is the dev default (or < 32 chars) in production: "
+                    "acquisition_clicks.ip_hash stays brute-forceable over the 2^32 IPv4 space "
+                    "(legal gate 2026-09-07 §2.1). Set it (openssl rand -hex 32) — note that "
+                    "rotating it blinds the 72h click→registration match for one window.",
+                    stacklevel=2,
                 )
             # Neuromoderation prod-guards (D-29, license-engineer checklist).
             if self.neuro_provider != "stub":

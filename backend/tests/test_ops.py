@@ -546,9 +546,10 @@ async def test_logs_dump_requires_moderator(
 
 @pytest.mark.asyncio
 async def test_logs_dump_bad_service_400(
-    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mod = await _user(sm, "+79995551002", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: дамп — супер-only
     r = await api.get("/admin/logs/dump", params={"service": "nope!;{}"}, headers=_auth(mod))
     assert r.status_code == 400
 
@@ -558,6 +559,7 @@ async def test_logs_dump_streams_file(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mod = await _user(sm, "+79995551003", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: дамп — супер-only
 
     async def ready(s: object) -> None:
         return None
@@ -599,6 +601,7 @@ async def test_logs_dump_loki_down_502(
     который рассчитан обработчик.
     """
     mod = await _user(sm, "+79995551004", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: дамп — супер-only
 
     async def _refused(self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("loki недоступен", request=request)
@@ -822,6 +825,7 @@ async def test_logs_services_lists_real_labels(
     """Без этой ручки дамп по сервису был неюзабелен: имена в докстринге на проде не существуют,
     а спросить, какие есть, было негде."""
     mod = await _user(sm, "+79995551009", moderator=True)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)  # R-42: список меток — супер-only
 
     async def ready(s: object) -> None:
         return None

@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { detectPlatform } from '../lib/device'
-import { APP_STORE_URL, APP_STORE_READY, GOOGLE_PLAY_URL, GOOGLE_PLAY_READY } from '../lib/stores'
+import { APP_STORE_URL, APP_STORE_READY, GOOGLE_PLAY_READY, playUrl } from '../lib/stores'
 import { reachDownloadGoal } from '../lib/analytics'
 import { sendAcquisition } from '../lib/acquisition'
 
@@ -23,6 +23,11 @@ import { sendAcquisition } from '../lib/acquisition'
 const router = useRouter()
 const state = ref<'detecting' | 'ios' | 'android' | 'desktop'>('detecting')
 
+// Play-ссылка с меткой источника установки (P1, code-fixes.md §1.2). Одно значение на обе точки
+// ухода - авто-редирект и ручную кнопку: разъехаться им нельзя, это один и тот же переход.
+// Мост `swap.utm` наполнен в main.ts до монтирования, считаем один раз на setup.
+const playHref = playUrl('get')
+
 onMounted(() => {
   const p = detectPlatform()
   // Приземление QR — это и есть «клик» офлайн-канала: шлём с UTM из URL (captureUtm в main.ts
@@ -40,7 +45,7 @@ onMounted(() => {
   if (p === 'android' && GOOGLE_PLAY_READY) {
     state.value = 'android'
     reachDownloadGoal('download_google_play')
-    window.setTimeout(() => window.location.replace(GOOGLE_PLAY_URL), 400)
+    window.setTimeout(() => window.location.replace(playHref), 400)
     return
   }
   if (p !== 'desktop') {
@@ -61,7 +66,7 @@ onMounted(() => {
     </template>
     <template v-else-if="state === 'android'">
       <h1 class="get__title">Открываем Google&nbsp;Play…</h1>
-      <a class="btn btn--primary" :href="GOOGLE_PLAY_URL" rel="noopener">Открыть Google Play</a>
+      <a class="btn btn--primary" :href="playHref" rel="noopener">Открыть Google Play</a>
       <!-- Телефон без Google-сервисов упрётся в пустой Play и вернётся сюда по «назад» —
            тогда эта строка единственное, что уводит его на рабочий путь. -->
       <router-link class="get__alt" to="/#download">Нет Google Play? Скачать APK напрямую</router-link>

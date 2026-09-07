@@ -43,6 +43,20 @@ class AcquisitionRow(BaseModel):
     users_14d: int
 
 
+class AcquisitionTermRow(BaseModel):
+    """P2.5: одна ключевая фраза (`utm_term`, макрос `{keyword}` Директа) за 14 дней.
+
+    Отдельный срез, а не пятое поле ключа `AcquisitionRow` (BA A1-FR-07): с фразой в ключе
+    таблица «откуда пришли» распалась бы на сотни строк по одной регистрации. `clicks_14d`
+    здесь ограничен тем же ретеншном кликов, что и в `AcquisitionRow` — см.
+    `AudienceOut.clicks_window_days`.
+    """
+
+    term: str
+    clicks_14d: int
+    users_14d: int
+
+
 class PlatformRow(BaseModel):
     """Разбивка юзеров по платформе последней активности. `platform=None` — честный
     бакет «неизвестно»: колонка заполняется только живыми батчами телеметрии, сразу после
@@ -70,6 +84,12 @@ class AudienceOut(BaseModel):
     look_users: int  # людей, собравших ≥1 образ
     looks_total: int
     acquisition: list[AcquisitionRow]  # разбивка «откуда пришли», клики + регистрации
+    acquisition_terms: list[AcquisitionTermRow]  # топ-30 ключевых фраз за 14 дней (P2.5)
+    # За сколько дней В ДЕЙСТВИТЕЛЬНОСТИ есть клики: `clicks_14d` считается по окну 14 дней, но
+    # сами строки живут `acquisition_clicks_retention_days` (сегодня 7). Без этого числа
+    # регистрации делятся на заведомо неполный знаменатель, и отчёт врёт молча. Отдельное поле,
+    # а не переименование колонки: по `clicks_14d` рендерится таблица в CRM.
+    clicks_window_days: int
     users_unattributed: int
     platform_breakdown: list[PlatformRow]  # регистраций без опознанного источника
 
@@ -93,6 +113,12 @@ class FunnelsOut(BaseModel):
     items: list[FunnelStage]
     deals: list[FunnelStage]
     deals_attrition: list[FunnelStage]  # declined/cancelled/disputed — контекст отвала
+    # P3.5: «вход в приложение» по клиентским событиям pre-auth-канала — app_open → экран
+    # номера → экран кода, всё по уникальным запускам (session_id = sha256(launch_id)).
+    app_entry: list[FunnelStage]
+    # Текст, который обязан ехать вместе с числами: `app_entry` и sms_* ниже — два ряда рядом,
+    # а не одна воронка (склеить их в когорту нечем, серверные события launch_id не несут).
+    app_entry_note: str
     # Агрегатные ratio (НЕ per-record: sms — pre-auth без коррелятора; feed — страница из N вещей).
     sms_sent: int
     sms_verified: int

@@ -62,6 +62,18 @@ export interface PickupRequestIn {
    * их видит. Необязателен: счётчик мог быть заблокирован или не успеть ответить.
    */
   ym_client_id?: string
+  /**
+   * Метки визита из моста `swap.utm` (P2, code-fixes.md §2.4). Заявка - вторая конверсия после
+   * скачивания, и без них платный трафик виден на клике и невидим на лиде: посчитать цену заявки
+   * по каналу нечем. Все поля опциональны, отсутствие меток лид не блокирует.
+   */
+  utm_source?: string
+  utm_medium?: string
+  utm_campaign?: string
+  utm_content?: string
+  utm_term?: string
+  click_id?: string
+  click_id_kind?: string
 }
 
 /**

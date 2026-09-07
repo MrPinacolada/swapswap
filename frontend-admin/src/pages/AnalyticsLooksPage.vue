@@ -2,8 +2,17 @@
 import { onMounted, ref } from 'vue'
 
 import { listDailyLooks } from '../api/analytics'
+import {
+  ANALYTICS_SUBNAV,
+  AsyncBlock,
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  Pager,
+  SubNav,
+  useBlock,
+} from '../components/ui'
 import { fmtDate } from '../lib/format'
-import { toast } from '../stores/toast'
 import type { DailyLookRow } from '../types'
 
 /**
@@ -20,32 +29,22 @@ import type { DailyLookRow } from '../types'
  * погоды. Тогда карточка честно говорит «подписи не было», а не подставляет правдоподобную.
  */
 const LIMIT = 30
-const rows = ref<DailyLookRow[]>([])
 const days = ref(14)
 const page = ref(1)
 const seed = ref(false)
-const loading = ref(true)
 const expanded = ref<number | null>(null)
 
-async function load(): Promise<void> {
-  loading.value = true
-  try {
-    rows.value = await listDailyLooks(days.value, page.value, LIMIT, seed.value)
-  } catch (e) {
-    toast.err(e)
-  } finally {
-    loading.value = false
-  }
-}
-onMounted(load)
+const looks = useBlock(() => listDailyLooks(days.value, page.value, LIMIT, seed.value))
+onMounted(() => void looks.load())
 
 function apply(): void {
   page.value = 1
-  void load()
+  void looks.load()
 }
-function go(delta: number): void {
-  page.value = Math.max(1, page.value + delta)
-  void load()
+function goTo(p: number): void {
+  page.value = Math.max(1, p)
+  expanded.value = null
+  void looks.load()
 }
 function toggle(id: number): void {
   expanded.value = expanded.value === id ? null : id
@@ -65,151 +64,108 @@ function flags(r: DailyLookRow): string[] {
 </script>
 
 <template>
-  <div class="page-head">
-    <h1>Образы дня</h1>
-    <RouterLink class="btn ghost link" to="/analytics">← К аналитике</RouterLink>
-  </div>
+  <PageHeader title="Образы дня" subtitle="Что человек видел под кадром в тот день — снимок, не пересчёт.">
+    <template #actions><SubNav :items="ANALYTICS_SUBNAV" /></template>
+  </PageHeader>
 
-  <p class="lede">
-    Плашка под кадром — то, что человек прочитал в тот день. Она снята в момент показа и не
-    пересчитывается по сегодняшней погоде. «Подписи не было» значит, что образ не открывали либо
-    погоды в тот момент не было.
-  </p>
+  <div class="page-body">
+    <p class="lede">
+      Плашка под кадром — то, что человек прочитал в тот день. Она снята в момент показа и не
+      пересчитывается по сегодняшней погоде. «Подписи не было» значит, что образ не открывали либо
+      погоды в тот момент не было.
+    </p>
 
-  <form class="filters" @submit.prevent="apply">
-    <label class="fld">
-      Дней
-      <input v-model.number="days" class="input" type="number" min="1" max="180" />
-    </label>
-    <label class="chk">
-      <input v-model="seed" type="checkbox" />
-      с посевными
-    </label>
-    <button class="btn small" type="submit">Показать</button>
-  </form>
+    <FilterBar submit-label="Показать" :busy="looks.loading" @submit="apply">
+      <label class="fld narrow">
+        Дней
+        <input v-model.number="days" type="number" min="1" max="180" />
+      </label>
+      <label class="chk">
+        <input v-model="seed" type="checkbox" />
+        с посевными
+      </label>
+    </FilterBar>
 
-  <div v-if="loading" class="row"><div class="spinner" /></div>
-  <div v-else-if="!rows.length" class="empty">
-    {{ page > 1 ? 'Дальше пусто — вернись назад.' : 'Образов за этот период нет.' }}
-  </div>
-
-  <div v-else class="grid">
-    <article v-for="r in rows" :key="r.id" class="card">
-      <div class="frame">
-        <img v-if="r.frame_url" :src="r.frame_url" :alt="`Образ ${r.id}`" loading="lazy" />
-        <!-- Кадр на своём фото человека не показываем: по согласию (Цель 7) результат примерки
-             виден только ему. Разбор «не по погоде» держится на подписи, баллах и составе. -->
-        <div v-else-if="r.frame_hidden" class="noframe">кадр на своём фото · скрыт</div>
-        <div v-else class="noframe">кадр не отрисован</div>
-      </div>
-
-      <div class="body">
-        <div class="head">
-          <span class="lid">look {{ r.id }}</span>
-          <span class="muted">{{ r.daily_on }}</span>
-        </div>
-
-        <p v-if="r.caption" class="chip">
-          <span v-if="r.badge_tone && ICON[r.badge_tone]">{{ ICON[r.badge_tone] }} </span>
-          {{ r.caption }}
-        </p>
-        <p v-else class="chip none">подписи не было</p>
-        <p v-if="r.off_weather_line" class="off">{{ r.off_weather_line }}</p>
-
-        <p class="meta">
-          user {{ r.user_id }} · {{ r.user_name || '—' }} · {{ r.city || 'город не указан' }}
-        </p>
-        <p v-if="flags(r).length" class="meta flags">{{ flags(r).join(' · ') }}</p>
-
-        <button class="btn small ghost" type="button" @click="toggle(r.id)">
-          {{ expanded === r.id ? 'скрыть состав' : `состав, ${r.items.length}` }}
-        </button>
-
-        <ul v-if="expanded === r.id" class="items">
-          <li v-for="it in r.items" :key="it.wardrobe_item_id" class="item">
-            <img v-if="it.photo_url" :src="it.photo_url" :alt="it.title || ''" loading="lazy" />
-            <div class="what">
-              <span class="ttl">{{ it.title || '—' }}</span>
-              <span class="sub">
-                {{ it.slot }} · wi{{ it.wardrobe_item_id }} · {{ it.group_key || '—' }}
-                <template v-if="it.category_key"> · {{ it.category_key }}</template>
-                · тепло {{ it.warmth || 'неизвестно' }}
-              </span>
+    <AsyncBlock :block="looks" skeleton="table">
+      <template v-if="looks.data">
+        <EmptyState
+          v-if="!looks.data.length"
+          :text="page > 1 ? 'Дальше пусто.' : 'Образов за этот период нет.'"
+          :hint="page > 1 ? 'Вернись на страницу назад.' : 'Увеличь окно в днях или включи посевные аккаунты.'"
+        />
+        <div v-else class="grid">
+          <article v-for="r in looks.data" :key="r.id" class="look">
+            <div class="frame">
+              <img v-if="r.frame_url" :src="r.frame_url" :alt="`Образ ${r.id}`" loading="lazy" />
+              <!-- Кадр на своём фото человека не показываем: по согласию (Цель 7) результат примерки
+                   виден только ему. Разбор «не по погоде» держится на подписи, баллах и составе. -->
+              <div v-else-if="r.frame_hidden" class="noframe">кадр на своём фото · скрыт</div>
+              <div v-else class="noframe">кадр не отрисован</div>
             </div>
-            <!-- Балл на момент показа. Порог отбора 30, порог комфорта 62 — ниже второго вещь
-                 уже тянет образ в предупреждение, и именно она обычно и есть ответ на вопрос
-                 «почему тут не по погоде». -->
-            <span
-              v-if="it.score != null"
-              class="score"
-              :class="{ warn: it.score < 62, bad: it.score < 30 }"
-              >{{ it.score.toFixed(0) }}</span
-            >
-            <span v-else class="score muted">—</span>
-          </li>
-          <li v-if="r.shown_at" class="cond">
-            в тот момент: {{ r.feels_like_c }}° ощущалось, {{ r.condition || '—' }}, опорная
-            {{ r.t_ref }}° · снято {{ fmtDate(r.shown_at) }}
-          </li>
-        </ul>
-      </div>
-    </article>
-  </div>
 
-  <div class="pager">
-    <button class="btn small ghost" type="button" :disabled="page <= 1 || loading" @click="go(-1)">
-      ← Назад
-    </button>
-    <span class="muted">стр. {{ page }}</span>
-    <button
-      class="btn small ghost"
-      type="button"
-      :disabled="rows.length < LIMIT || loading"
-      @click="go(1)"
-    >
-      Вперёд →
-    </button>
+            <div class="body">
+              <div class="head">
+                <span class="lid">look {{ r.id }}</span>
+                <span class="muted">{{ r.daily_on }}</span>
+              </div>
+
+              <p v-if="r.caption" class="chip">
+                <span v-if="r.badge_tone && ICON[r.badge_tone]">{{ ICON[r.badge_tone] }} </span>
+                {{ r.caption }}
+              </p>
+              <p v-else class="chip none">подписи не было</p>
+              <p v-if="r.off_weather_line" class="off">{{ r.off_weather_line }}</p>
+
+              <p class="meta">
+                user {{ r.user_id }} · {{ r.user_name || '—' }} · {{ r.city || 'город не указан' }}
+              </p>
+              <p v-if="flags(r).length" class="meta flags">{{ flags(r).join(' · ') }}</p>
+
+              <button class="btn small ghost" type="button" :aria-expanded="expanded === r.id" @click="toggle(r.id)">
+                {{ expanded === r.id ? 'скрыть состав' : `состав, ${r.items.length}` }}
+              </button>
+
+              <ul v-if="expanded === r.id" class="items">
+                <li v-for="it in r.items" :key="it.wardrobe_item_id" class="item">
+                  <img v-if="it.photo_url" :src="it.photo_url" :alt="it.title || ''" loading="lazy" />
+                  <div class="what">
+                    <span class="ttl">{{ it.title || '—' }}</span>
+                    <span class="sub">
+                      {{ it.slot }} · wi{{ it.wardrobe_item_id }} · {{ it.group_key || '—' }}
+                      <template v-if="it.category_key"> · {{ it.category_key }}</template>
+                      · тепло {{ it.warmth || 'неизвестно' }}
+                    </span>
+                  </div>
+                  <!-- Балл на момент показа. Порог отбора 30, порог комфорта 62 — ниже второго вещь
+                       уже тянет образ в предупреждение, и именно она обычно и есть ответ на вопрос
+                       «почему тут не по погоде». -->
+                  <span v-if="it.score != null" class="score" :class="{ warn: it.score < 62, bad: it.score < 30 }">
+                    {{ it.score.toFixed(0) }}
+                  </span>
+                  <span v-else class="score muted">—</span>
+                </li>
+                <li v-if="r.shown_at" class="cond">
+                  в тот момент: {{ r.feels_like_c }}° ощущалось, {{ r.condition || '—' }}, опорная
+                  {{ r.t_ref }}° · снято {{ fmtDate(r.shown_at) }}
+                </li>
+              </ul>
+            </div>
+          </article>
+        </div>
+        <Pager :page="page" :has-next="looks.data.length >= LIMIT" :disabled="looks.loading" @change="goTo" />
+      </template>
+    </AsyncBlock>
   </div>
 </template>
 
 <style scoped>
-.link {
-  text-decoration: none;
-}
-.lede {
-  max-width: 68ch;
-  color: var(--muted);
-  margin: 0 0 18px;
-}
-.filters {
-  display: flex;
-  align-items: flex-end;
-  gap: 14px;
-  margin-bottom: 18px;
-}
-.fld {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.fld .input {
-  width: 90px;
-}
-.chk {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--muted);
-}
 .grid {
   display: grid;
-  gap: 18px;
+  gap: var(--s-4);
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
 }
-.card {
+/* Своя карточка образа (не глобальный .card: у неё кадр во всю ширину и нулевой паддинг). */
+.look {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
@@ -232,23 +188,23 @@ function flags(r: DailyLookRow): string[] {
   place-items: center;
   height: 100%;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--t-sm);
 }
 .body {
-  padding: 12px 14px 14px;
+  padding: var(--s-3) 14px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s-2);
 }
 .head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--s-2);
 }
 .lid {
-  font-family: var(--font-display);
-  font-size: 15px;
+  font-weight: 700;
+  font-size: var(--t-body);
 }
 /* Плашка нарисована как в приложении: тёмный пилюльный чип сразу под кадром. Это единственная
    строка карточки, которую человек действительно читал, поэтому она и стоит первой. */
@@ -258,8 +214,8 @@ function flags(r: DailyLookRow): string[] {
   background: var(--ink);
   color: var(--on-deep);
   border-radius: var(--r-pill);
-  padding: 5px 12px;
-  font-size: 13px;
+  padding: 5px var(--s-3);
+  font-size: var(--t-sm);
 }
 .chip.none {
   background: var(--surface-sunk);
@@ -267,12 +223,12 @@ function flags(r: DailyLookRow): string[] {
 }
 .off {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--t-cap);
   color: var(--accent-deep);
 }
 .meta {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--t-cap);
   color: var(--muted);
 }
 .flags {
@@ -280,17 +236,17 @@ function flags(r: DailyLookRow): string[] {
 }
 .items {
   list-style: none;
-  margin: 4px 0 0;
+  margin: var(--s-1) 0 0;
   padding: 10px 0 0;
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--s-2);
 }
 .item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s-2);
 }
 .item img {
   width: 34px;
@@ -306,7 +262,7 @@ function flags(r: DailyLookRow): string[] {
   flex: 1;
 }
 .ttl {
-  font-size: 13px;
+  font-size: var(--t-sm);
 }
 .sub {
   font-size: 11px;
@@ -314,24 +270,18 @@ function flags(r: DailyLookRow): string[] {
 }
 .score {
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
-  color: var(--give-deep);
+  font-size: var(--t-sm);
+  color: var(--ok);
 }
 .score.warn {
-  color: var(--accent-deep);
+  color: var(--warn);
 }
 .score.bad {
-  color: var(--danger);
+  color: var(--bad);
   font-weight: 600;
 }
 .cond {
   font-size: 11px;
   color: var(--muted);
-}
-.pager {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 20px 0 24px;
 }
 </style>

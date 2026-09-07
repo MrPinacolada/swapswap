@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.models.enums import BgStatus
+from app.models.feature_usage import FeatureUsage
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
@@ -166,6 +167,15 @@ async def process_bg_removal(
         # D-135). NULL остаётся у вещей, обработанных без пэкшота вовсе: в отчёте это «не знаем».
         if packshot is not None and allow_foreign:
             item.bg_packshot = packshot_paid
+            if packshot_paid:
+                # D-138: журнал расхода — в момент оплаты кадра, а не по `bg_packshot` задним
+                # числом: вещь удалят (человек или ретеншн) — и «расход за август» худел бы
+                # (ревью 14 W-4). Сетка «Фичи» после `USAGE_SINCE` читает эту строку.
+                session.add(
+                    FeatureUsage(
+                        feature="wardrobe_add", user_id=item.user_id, calls=1, ref_id=item.id
+                    )
+                )
             # Две линии в аналитике — «доля вырезов через пэкшот» и «доля откатов». Вторая и есть
             # сторожевой пёс недокументированной модели: подскочила — значит, её переименовали,
             # кончились кредиты, лёг туннель ЛИБО маска перестала брать выход модели (откат

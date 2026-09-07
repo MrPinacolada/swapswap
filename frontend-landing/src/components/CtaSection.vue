@@ -4,9 +4,13 @@ import QrGetCode from './QrGetCode.vue'
 import { useLegalModal } from '../lib/useLegalModal'
 import { APK_URL, APK_READY } from '../lib/apk'
 import { reachDownloadGoal } from '../lib/analytics'
-import { APP_STORE_URL, APP_STORE_READY, GOOGLE_PLAY_URL, GOOGLE_PLAY_READY } from '../lib/stores'
+import { APP_STORE_URL, APP_STORE_READY, GOOGLE_PLAY_READY, playUrl } from '../lib/stores'
 
 const { open } = useLegalModal()
+
+// Play-ссылка с меткой источника установки (P1, code-fixes.md §1.2). Считается один раз на
+// setup: мост `swap.utm` наполняется в main.ts ДО монтирования и за жизнь страницы не меняется.
+const playHref = playUrl('cta')
 </script>
 
 <template>
@@ -26,7 +30,7 @@ const { open } = useLegalModal()
       <div class="cta__actions">
         <a
           v-if="GOOGLE_PLAY_READY"
-          :href="GOOGLE_PLAY_URL"
+          :href="playHref"
           class="btn btn--primary cta__btn"
           rel="noopener"
           @click="reachDownloadGoal('download_google_play')"
