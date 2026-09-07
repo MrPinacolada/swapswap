@@ -45,6 +45,13 @@ def test_caption_puts_now_in_front() -> None:
     )
 
 
+def test_band_label_sign_comes_from_the_raw_value_like_the_client() -> None:
+    """`bandLabel` на клиенте берёт знак от сырого числа, `weatherLine` — от округлённого.
+    На 0 < v < 0.5 это «+0°» против «0°»; зеркало обязано повторять каждую функцию по-своему."""
+    assert look_caption.band_label(0.3, None) == "от +0°"
+    assert look_caption.weather_line(0.3, None) == "0°"
+
+
 def test_band_label_shapes() -> None:
     assert look_caption.band_label(4.0, 20.0) == "+4°…+20°"
     assert look_caption.band_label(4.0, None) == "от +4°"

@@ -630,9 +630,36 @@ class Settings(BaseSettings):
 
     bg_removal_provider: str = "onnx"  # "stub" | "onnx"
     bg_removal_model: str = "u2netp"  # app/ml/<model>.onnx: u2netp | u2net | isnet-general-use
-    bg_removal_input_px: int = 512  # downscale before compositing → lower RAM peak
-    bg_removal_timeout_sec: int = 20
+    # ПОТОЛОК стороны кадра для склейки выреза, не рабочий размер. Было 512 «ради RAM» — и кадр
+    # 960×1280 выходил вырезом 384×512 (owner 2026-09-04: «шакалит»). Сеть смотрит на фиксированные
+    # 320×320 в любом случае, так что ужимание точности не давало. 1024, а не полный кадр
+    # (оригиналы ≤ `image_max_dimension` = 1200): вырез — RGBA-PNG без потерь, и сетка гардероба
+    # тянет их десятками; ×4 площади к прежним 512 хватает, чтобы не «шакалило», а тумбнейлы для
+    # сетки — отдельный заход (ревью 2026-09-04, F6).
+    bg_removal_input_px: int = 1024
+    bg_removal_timeout_sec: int = 20  # бюджет ЛОКАЛЬНОЙ вырезки; пэкшот считается отдельно
     bg_removal_max_retries: int = 2  # manual-retry cap (bg_retry_count)
+    # Пэкшот перед вырезкой (owner 2026-09-04): fashn `packshot` убирает вешалку и комнату и
+    # выпрямляет вещь — маска этого не умеет. Модель ЖИВАЯ, но НЕДОКУМЕНТИРОВАННАЯ (страницы в
+    # docs.fashn.ai нет, схема снята опросом API 2026-09-01): переименуют или уберут без
+    # объявления — воркер сам откатится на локальную вырезку по оригиналу. Цена замерена балансом:
+    # 1 кредит ≈ 6 ₽ за вещь на fast/1k, ~17 с. Ключ и адрес — общие с примеркой (`tryon_*`).
+    bg_removal_packshot_enabled: bool = False  # kill-switch; прод включает окружением
+    bg_removal_packshot_generation_mode: str = "fast"  # fast=1 кредит; balanced/quality дороже
+    bg_removal_packshot_resolution: str = "1k"
+    bg_removal_packshot_timeout_sec: int = 60  # run+poll; сверх — фолбэк, не FAILED
+    # Промпт — единственная ручка модели (ни фона, ни категории у неё нет). Env-переопределяемый,
+    # чтобы крутить формулировку без выката. Белый фон, а не прозрачный: прозрачности модель не
+    # отдаёт, альфу режет следующий шаг — наша маска, которой на белом работать проще всего.
+    bg_removal_packshot_prompt: str = (
+        "Clean product packshot of this garment only. Remove the hanger and the entire background; "
+        "place the garment on a plain pure white studio background, centred, front view, whole "
+        "garment in frame, no cast shadows. Ghost mannequin: natural three-dimensional worn shape, "
+        "shoulders and sleeves filled out, no body, no mannequin, no hanger. Preserve exactly the "
+        "original colour, fabric texture, buttons, pockets, sleeves and proportions. Let the "
+        "garment hang evenly and straight. Soft even studio lighting, neutral white balance, "
+        "no props, no text, no logo."
+    )
     # Look try-on (D-66, variant A = chained fashn calls). Unit = LOOK (owner): 1 free look-tryon /
     # user, SEPARATE quota from D-57 feed try-on. Promo: free for a window to NEW users only
     # (created_at ≥ *_new_after).

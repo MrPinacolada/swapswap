@@ -708,6 +708,8 @@ export interface DailyLookRow {
   user_name: string | null
   city: string | null
   frame_url: string | null
+  /** Кадр есть, но нарисован на своём фото человека — по согласию виден только ему. */
+  frame_hidden: boolean
   shown_at: string | null
   caption: string | null
   off_weather_line: string | null

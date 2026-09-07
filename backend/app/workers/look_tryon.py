@@ -402,7 +402,14 @@ async def _process_look_tryon(
             await session.execute(
                 update(Look)
                 .where(Look.id == look_id, Look.user_id == user_id)
-                .values(tryon_result_key=result_key, tryon_failed_slot=failed_slot)
+                .values(
+                    tryon_result_key=result_key,
+                    tryon_failed_slot=failed_slot,
+                    # На ком нарисовано — пишется ЗДЕСЬ, потому что потом не восстановить: фигуру
+                    # человек меняет, а кадр переживает смену (D-123). Читает CRM «Образы дня»:
+                    # композит на своём фото наружу не отдаётся (security review 2026-09-04).
+                    rendered_on_preset=model_presets.is_preset_key(body_key),
+                )
             )
             if user is not None:
                 remaining = max(0, settings.wardrobe_tryon_free_looks - user.wardrobe_tryon_used)

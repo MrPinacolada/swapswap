@@ -467,11 +467,15 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
           source: photoSource,
         });
         onAdded(created);
+        // Срок — в тосте, а не в плитке: фон теперь убирает пэкшот (вешалку и комнату маска не
+        // умела), это ~20–30 с, а не 1–2, и плитка всё это время «дышит» без единого слова. Без
+        // срока полминуты дыхания читались бы как зависание (owner 2026-09-04).
         if (keepOpen) {
           reset();
-          showToast('Вещь добавлена');
+          showToast('Вещь добавлена, разглаживаем');
         } else {
           dismiss();
+          showToast('Разглаживаем, подожди чуть-чуть');
         }
       } catch (e) {
         showToast(

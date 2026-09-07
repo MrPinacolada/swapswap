@@ -349,6 +349,13 @@ export function WardrobeScreen() {
   // Партия в полёте — от тапа «Добавить все» до вырезанного фона у ВСЕЙ партии (детали — у
   // блока прелоадера ниже).
   const batchActive = slots.length > 0 || bgCutting;
+  // Подпись прелоадера — по ФАЗЕ. Пока вещи ещё грузятся, «раскладываем»; когда все на месте и
+  // осталось только убрать фон — вторая фраза. Фон теперь убирает fashn-пэкшот (вешалку и
+  // комнату маска не умела), а это ~20–30 с на вещь, а не 1–2 с, как раньше: без своей подписи
+  // человек читал бы полминуты кота как зависание. Слово «разглаживаем» — owner 2026-09-04:
+  // оно про то, что видно на выходе (вещь выпрямлена), а не про технику.
+  const batchCaption =
+    slots.length === 0 && bgCutting ? 'Разглаживаем, подожди чуть-чуть' : 'Раскладываем по местам';
 
   // Возврат на экран → перечитываем данные (owner 2026-08-16: счётчик образов не рос после
   // создания образа). Экран уходит в «Образы»/композер, а там можно создать и удалить образ И
@@ -1137,8 +1144,11 @@ export function WardrobeScreen() {
               <View
                 style={styles.batchOverlay}
                 pointerEvents="none"
+                // `accessible`: без него роль progressbar на голом View не экспонируется, а
+                // скринридер читал подпись дважды — как лейбл и как обычный текст (ревью 2026-09-04).
+                accessible
                 accessibilityRole="progressbar"
-                accessibilityLabel="Раскладываем по местам"
+                accessibilityLabel={batchCaption}
               >
                 <LottieView
                   source={BATCH_ANIM}
@@ -1146,7 +1156,7 @@ export function WardrobeScreen() {
                   loop
                   style={styles.batchLottie}
                 />
-                <Text style={styles.batchCaption}>Раскладываем по местам</Text>
+                <Text style={styles.batchCaption}>{batchCaption}</Text>
               </View>
             ) : null}
 

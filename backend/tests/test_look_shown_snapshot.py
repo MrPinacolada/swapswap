@@ -253,3 +253,83 @@ async def test_admin_sees_the_stored_line_not_a_recount(
     assert row["shown_at"] is not None
     assert row["items"], "состав нужен для разбора"
     assert all(i["score"] is not None for i in row["items"]), "баллы приходят из снимка"
+
+
+async def test_admin_hides_frames_rendered_on_the_persons_own_photo(
+    api: httpx.AsyncClient, sm: async_sessionmaker, wardrobe_on: None
+) -> None:
+    """Кадр примерки в CRM — только на готовой фигуре (наш сток). На своём фото человека он по
+    согласию «доступен только самому пользователю» (security review 2026-09-04, HIGH-2).
+
+    Три случая на одном юзере, который СЕЙЧАС на стоке: (1) кадр помечен как стоковый — отдаём;
+    (2) помечен как «на своём фото» — прячем, хотя текущая фигура стоковая (тот самый опасный
+    дрейф «своё фото → сток»); (3) легаси без отметки — ПРЯЧЕМ: пресетный ключ сейчас не
+    исключает своего фото тогда (ревью 2026-09-04, N8). Легаси отдаётся только тому, кто фигуру
+    никогда не выбирал — четвёртым случаем ниже.
+    """
+    from datetime import date
+
+    from app.models.look import Look
+
+    uid = await _user(sm, "+79995551105")
+    async with sm() as s, s.begin():
+        me = await s.get(User, uid)
+        assert me is not None
+        me.tryon_model_key = "models/m.png"  # готовая фигура прямо сейчас
+        mod = User(phone="+79995551191", district="Вахитовский", city="Казань", is_moderator=True)
+        s.add(mod)
+        looks = [
+            Look(
+                user_id=uid,
+                daily_on=date.today(),
+                tryon_result_key="tryon/a.png",
+                rendered_on_preset=True,
+            ),
+            Look(
+                user_id=uid,
+                daily_on=date.today(),
+                tryon_result_key="tryon/b.png",
+                rendered_on_preset=False,
+            ),
+            Look(
+                user_id=uid,
+                daily_on=date.today(),
+                tryon_result_key="tryon/c.png",
+                rendered_on_preset=None,
+            ),
+        ]
+        s.add_all(looks)
+        await s.flush()
+        mod_id = mod.id
+        ids = [lk.id for lk in looks]
+
+    r = await api.get("/admin/analytics/daily-looks?days=3", headers=_auth(mod_id))
+    assert r.status_code == 200, r.text
+    by_id = {row["id"]: row for row in r.json() if row["user_id"] == uid}
+    assert set(by_id) == set(ids)
+
+    on_preset, on_own, legacy = (by_id[i] for i in ids)
+    assert on_preset["frame_url"] and not on_preset["frame_hidden"]
+    assert on_own["frame_url"] is None and on_own["frame_hidden"]
+    assert legacy["frame_url"] is None and legacy["frame_hidden"]
+
+    # Тот же юзер переключился на СВОЁ фото: помеченный стоковым — по-прежнему виден (отметка
+    # сильнее текущей фигуры), легаси — по-прежнему спрятан.
+    async with sm() as s, s.begin():
+        me = await s.get(User, uid)
+        assert me is not None
+        me.tryon_model_key = "tryon-model/own.jpg"
+    r = await api.get("/admin/analytics/daily-looks?days=3", headers=_auth(mod_id))
+    by_id = {row["id"]: row for row in r.json() if row["user_id"] == uid}
+    assert by_id[ids[0]]["frame_url"] and not by_id[ids[0]]["frame_hidden"]
+    assert by_id[ids[2]]["frame_url"] is None and by_id[ids[2]]["frame_hidden"]
+
+    # Четвёртый случай: человек фигуру никогда не выбирал (ключа нет) — рендер шёл на пресете по
+    # умолчанию, своего фото у него не было, легаси-кадр показать безопасно.
+    async with sm() as s, s.begin():
+        me = await s.get(User, uid)
+        assert me is not None
+        me.tryon_model_key = None
+    r = await api.get("/admin/analytics/daily-looks?days=3", headers=_auth(mod_id))
+    by_id = {row["id"]: row for row in r.json() if row["user_id"] == uid}
+    assert by_id[ids[2]]["frame_url"] and not by_id[ids[2]]["frame_hidden"]

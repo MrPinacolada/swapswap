@@ -689,6 +689,7 @@ async def _remember_shown(
     """
     now = datetime.now(UTC)
     c = weather_score.conditions_from(snap)
+    wrote = False
     for lk in looks:
         if lk.shown_as is not None:
             continue
@@ -725,7 +726,12 @@ async def _remember_shown(
             .values(shown_at=now, shown_as=payload)
         )
         lk.shown_at, lk.shown_as = now, payload
-    await session.commit()
+        wrote = True
+    # Коммит только когда что-то записали: после первого открытия за сутки все образы уже со
+    # снимком, и безусловный commit на каждом `/wardrobe/daily` был лишним round-trip'ом на
+    # горячем пути (ревью 2026-09-04, F13).
+    if wrote:
+        await session.commit()
 
 
 @router.get("/model", response_model=TryOnModelRead)

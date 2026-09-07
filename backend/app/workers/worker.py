@@ -15,6 +15,7 @@ from app.services import push, push_service
 from app.services.bg_removal import make_bg_removal_provider
 from app.services.moderation import make_moderation_provider
 from app.services.moderation_service import MAX_VISION_CALLS_PER_PASS
+from app.services.packshot import make_packshot_provider
 from app.services.storage import make_storage
 from app.workers.billing_reconcile import reconcile_payments
 from app.workers.deal_timeout import run_deal_timeouts
@@ -95,6 +96,24 @@ async def _startup(ctx: dict[str, Any]) -> None:
     ctx["moderation_provider"] = make_moderation_provider(_settings, storage)
     # D-66: self-host background removal (stub | onnx U2Net). Reads/writes photos via `storage`.
     ctx["bg_removal_provider"] = make_bg_removal_provider(_settings)
+    # Пэкшот перед вырезкой (fashn, платный, необязательный). `None` — выключен или без ключа:
+    # воркер режет оригинал, как раньше. Флаг живёт в окружении ВОРКЕРА, не API — в Coolify они
+    # задаются по ресурсам отдельно, и «включил у бэкенда, а у воркера нет» отсюда и видно.
+    ctx["packshot_provider"] = make_packshot_provider(_settings)
+    if _settings.bg_removal_provider != "onnx" and ctx["packshot_provider"] is not None:
+        # Стоп-кран вырезки (`stub`) без вырезки пэкшот бессмыслен: кредит потрачен, а маска
+        # всё равно ответит «выреза нет» — и линия откатов покажет 100%, соврав про модель
+        # (ревью 2026-09-04). Один флип env не должен ни платить, ни искажать сторожа.
+        logging.getLogger("swap.worker").warning(
+            "bg-removal: провайдер вырезки %r — пэкшот выключен вместе с ним",
+            _settings.bg_removal_provider,
+        )
+        ctx["packshot_provider"] = None
+    logging.getLogger("swap.worker").info(
+        "bg-removal: provider=%s packshot=%s",
+        _settings.bg_removal_provider,
+        "on" if ctx["packshot_provider"] is not None else "off",
+    )
     # Publish worker-originated WS events (item:moderated, deal timeouts) to the Valkey fanout so
     # they reach the socket living in the web process — the worker holds no sockets of its own.
     manager.set_publisher(redis)

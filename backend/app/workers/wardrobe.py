@@ -1,31 +1,44 @@
-"""ARQ task: self-host background removal for one WardrobeItem (D-66).
+"""ARQ task: удаление фона у одной вещи гардероба (D-66) — теперь в два шага.
 
-Idempotent — a re-run (crash replay / double enqueue) never re-processes a non-PENDING item. A
-failed cutout is never fatal: bg_status→FAILED and the UI falls back to the original photo. The slow
-CPU inference runs OUTSIDE any transaction, capped to one at a time (RAM: the box is shared, 8 GB).
-Provider is built once in the worker startup ctx (stub | onnx, kill-switch BG_REMOVAL_PROVIDER).
+1. **Пэкшот** (необязательный; fashn `packshot`, ЗАРУБЕЖНЫЙ, ~1 кредит ≈ 6 ₽, ~15–25 с). Превращает
+   снимок в товарный кадр: убирает вешалку и комнату, выпрямляет вещь — маска ничего из этого не
+   умеет. Шаг СЕТЕВОЙ и идёт ВНЕ семафора CPU: ждать чужой сервер под замком значило бы выстроить
+   партию из пяти вещей в очередь по двадцать секунд на каждую. Любой отказ или таймаут → шаг
+   молча пропускается, дальше идёт оригинал. Это фолбэк, а не ошибка: модель недокументирована и
+   может исчезнуть в любой день (`services/packshot.py`).
+2. **Вырезка** (локальный ONNX U2Net, CPU): альфа-маска по тому, что дал шаг 1. На белом пэкшоте
+   маска режет заметно чище, чем по вещи на тёмной двери. Под семафором (RAM) и под таймаутом.
 
-Logic lives in `process_bg_removal(sm, ...)` (testable with a memory session/storage); the ARQ
-`remove_background(ctx, id)` is a thin wrapper over the module SessionFactory (mirrors moderation).
+Идемпотентно: повтор (реплей после падения, двойная постановка) не трогает не-PENDING вещь.
+Провал вырезки не фатален: bg_status→FAILED, интерфейс показывает оригинал и даёт «Повторить».
+
+Логика — в `process_bg_removal(sm, ...)` (тестируется с памятью вместо БД и S3); ARQ-обёртка
+`remove_background(ctx, id)` — тонкая, поверх модульной SessionFactory (как у модерации).
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
 from app.models.enums import BgStatus
+from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
 from app.services.bg_removal import BgRemovalProvider
+from app.services.packshot import PackshotProvider
 from app.services.storage import StorageProvider, storage_key
 
-# One inference at a time per worker process — caps the RAM peak regardless of ARQ max_jobs (the
-# owner's 8 GB box already runs postgres+valkey+backend). Excess jobs queue on the semaphore.
+_log = logging.getLogger("swap.bg_removal")
+
+# Один инференс на процесс воркера — потолок пика RAM независимо от ARQ max_jobs (коробка на 8 ГБ
+# уже держит postgres+valkey+backend). Лишние задачи ждут на семафоре. Пэкшот семафор НЕ держит.
 _BG_SEMAPHORE = asyncio.Semaphore(1)
 
 
@@ -35,52 +48,128 @@ async def process_bg_removal(
     storage: StorageProvider,
     wardrobe_item_id: int,
     timeout_sec: int | None = None,
+    *,
+    packshot: PackshotProvider | None = None,
+    packshot_timeout_sec: int | None = None,
 ) -> None:
-    # 1) Read the work to do WITHOUT holding a row lock across the slow inference.
+    # 1) Прочитать работу БЕЗ удержания строки на время медленных шагов.
     async with sm() as session:
         item = await session.get(WardrobeItem, wardrobe_item_id)
         if item is None or item.bg_status != BgStatus.PENDING:
-            return  # gone / already DONE|FAILED (idempotent)
+            return  # удалена / уже DONE|FAILED (идемпотентность)
         original_key = item.original_photo_key
+        # Единое трансграничное согласие (152-ФЗ; legal/pd-consent.md, Цель 4, она же покрывает
+        # Цель 7). Пэкшот шлёт ОРИГИНАЛ кадра зарубежному провайдеру — а в оригинале домашней
+        # вещи бывает квартира. Тот же флаг и на том же активе уже гейтит детект
+        # (`api/vision.py`: без согласия — ни одного внешнего вызова). Читается ЗДЕСЬ, в момент
+        # задачи, а не при загрузке: отзыв согласия обязан остановить и вещи, уже стоящие в
+        # очереди (security review 2026-09-04, HIGH-1).
+        allow_foreign = bool(
+            await session.scalar(select(User.trans_border_consent).where(User.id == item.user_id))
+        )
 
     original = await storage.get(original_key)
 
-    # 2) Slow CPU inference, serialized (semaphore) и вне транзакции/локов, ПОД ТАЙМАУТОМ.
-    # Прод-инцидент 2026-08-16: обычная вырезка идёт 1-2с, но одна задача уехала на 134с —
-    # семафор всё это время держал очередь, а юзер смотрел на бесконечный шимер. Настройка
-    # bg_removal_timeout_sec существовала с самого начала и НИГДЕ не применялась. Патология
-    # обязана падать быстро: FAILED → интерфейс честно показывает оригинал и даёт «повторить».
-    try:
+    # 2) Пэкшот — сеть, вне семафора, под СВОИМ бюджетом. `asyncio.timeout` на выходе превращает
+    # отмену в TimeoutError, то есть обычный Exception — ловится ниже вместе с ошибками
+    # провайдера. Настоящую внешнюю отмену (остановка воркера) НЕ глотаем: она уходит наверх,
+    # вещь остаётся PENDING, и её подбирают два штатных механизма — ARQ перезапускает задачу
+    # (max_tries), а `sweep_stuck_wardrobe_bg` через 30 минут переводит хвосты в FAILED с
+    # «Повторить». Помечать FAILED прямо здесь было бы неверно: воркер не упал, его остановили.
+    #
+    # Без согласия шаг не «падает», а НЕ НАЧИНАЕТСЯ: это не отказ провайдера, и в линию откатов
+    # (сторож модели) он не попадает — иначе доля откатов росла бы от числа людей без галочки.
+    #
+    # mime — по расширению ключа: оригинал может быть PNG (скриншот из галереи, `images.py`
+    # хранит PNG как PNG), а data-URL с чужим mime провайдер вправе отклонить (ревью, F2).
+    shot: bytes | None = None
+    mime = "image/png" if original_key.lower().endswith(".png") else "image/jpeg"
+    if packshot is not None and allow_foreign:
+        try:
+            async with asyncio.timeout(packshot_timeout_sec or 60):
+                shot = await packshot.run(image=original, mime=mime)
+        except Exception as exc:  # noqa: BLE001 — любой отказ пэкшота = режем оригинал
+            _log.warning(
+                "bg-removal: packshot failed for item %s (%s) → cutout on original",
+                wardrobe_item_id,
+                type(exc).__name__,
+            )
+            shot = None
+
+    # 3) Медленная CPU-вырезка, последовательно (семафор), вне транзакции, ПОД ТАЙМАУТОМ.
+    # Прод-инцидент 2026-08-16: обычная вырезка 1-2 с, одна уехала на 134 с и держала семафором
+    # всю очередь; юзер смотрел на бесконечный шиммер. Патология обязана падать быстро:
+    # FAILED → интерфейс честно показывает оригинал и даёт «Повторить».
+    #
+    # Две попытки, когда есть пэкшот: сначала по его выходу, при провале — по оригиналу. Провал
+    # маски на чужом кадре — это отказ ПЭКШОТА, а не вещи (ревью 2026-09-04, F1): без второй
+    # попытки любая странность в выходе провайдера роняла бы вещь в FAILED, минуя обещанный
+    # фолбэк и минуя аналитику откатов.
+    async def _cut(source: bytes) -> bytes | None:
         async with _BG_SEMAPHORE:
             if timeout_sec is not None and timeout_sec > 0:
                 async with asyncio.timeout(timeout_sec):
-                    cutout = await provider.remove_background(image=original)
-            else:
-                cutout = await provider.remove_background(image=original)
+                    return await provider.remove_background(image=source)
+            return await provider.remove_background(image=source)
+
+    cutout: bytes | None = None
+    try:
+        if shot is not None:
+            try:
+                cutout = await _cut(shot)
+            except TimeoutError:
+                # Таймаут НЕ повторяем: вторая попытка удвоила бы удержание семафора до
+                # 2 × timeout_sec — ровно ту гарантию, которую купил инцидент 2026-08-16.
+                # Нечитаемый выход пэкшота падает за миллисекунды и сюда не доходит.
+                raise
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001 — выход пэкшота не режется
+                _log.warning(
+                    "bg-removal: cutout failed on packshot output for item %s → retry on original",
+                    wardrobe_item_id,
+                )
+                cutout = None
+            if cutout is None:
+                # «Выреза нет» (`bg_removal._run` → None на вырожденной маске) — на выходе
+                # пэкшота это тот же провал, что исключение: перерисованный кадр сеть могла не
+                # взять. Без повтора вещь стала бы DONE с вешалкой в кадре и записью об успехе.
+                shot = None
+                cutout = await _cut(original)
+        else:
+            cutout = await _cut(original)
     except (Exception, asyncio.CancelledError):  # noqa: BLE001 — фейл/таймаут → FAILED, UI на оригинале
         # CancelledError ловим намеренно: asyncio.timeout отменяет задачу изнутри, и без этого
-        # отмена ушла бы наверх, оставив вещь в PENDING навсегда (тот самый вечный шимер).
+        # отмена ушла бы наверх, оставив вещь в PENDING навсегда (тот самый вечный шиммер).
         await _mark_failed(sm, wardrobe_item_id)
         return
 
-    if cutout is None:  # stub / no-op — reuse the original as the "cutout"
+    if cutout is None:  # stub / no-op — оригинал и есть «вырез»
         cutout_key = original_key
     else:
         cutout_key = storage_key("png", "wardrobe")
         await storage.put(cutout_key, cutout, "image/png")
 
-    # 3) Commit under a row lock, re-checking PENDING (a concurrent run must not clobber DONE).
+    # 4) Коммит под строковым локом с перепроверкой PENDING (параллельный прогон не клобберит DONE).
     async with sm() as session, session.begin():
         item = await session.get(WardrobeItem, wardrobe_item_id, with_for_update=True)
         if item is None or item.bg_status != BgStatus.PENDING:
             return
         item.cutout_photo_key = cutout_key
         item.bg_status = BgStatus.DONE
+        if packshot is not None and allow_foreign:
+            # Две линии в аналитике — «доля вырезов через пэкшот» и «доля откатов». Вторая и есть
+            # сторожевой пёс недокументированной модели: подскочила — значит, её переименовали,
+            # кончились кредиты, лёг туннель ЛИБО маска перестала брать выход модели (откат
+            # считается по итогу «резали оригинал», а не по факту отказа провайдера). Какая из
+            # причин — в логе воркера: у каждой своя строка.
+            analytics.emit(
+                session,
+                "wardrobe_bg_packshot" if shot is not None else "wardrobe_bg_packshot_fallback",
+            )
 
 
 async def _mark_failed(sm: async_sessionmaker[AsyncSession], wardrobe_item_id: int) -> None:
-    """FAILED is a fallback, not fatal — the item stays fully usable on its original photo. Does NOT
-    touch bg_retry_count (that counts MANUAL retries, capped in the API retry endpoint)."""
+    """FAILED — фолбэк, не фатал: вещь полностью рабочая на оригинале. bg_retry_count не трогаем
+    (это счётчик РУЧНЫХ повторов, кап — в API-ручке повтора)."""
     async with sm() as session, session.begin():
         item = await session.get(WardrobeItem, wardrobe_item_id, with_for_update=True)
         if item is not None and item.bg_status == BgStatus.PENDING:
@@ -94,10 +183,13 @@ async def _mark_failed(sm: async_sessionmaker[AsyncSession], wardrobe_item_id: i
 
 
 async def remove_background(ctx: dict[str, Any], wardrobe_item_id: int) -> None:
+    s = get_settings()
     await process_bg_removal(
         SessionFactory,
         ctx["bg_removal_provider"],
         ctx["storage"],
         wardrobe_item_id,
-        timeout_sec=get_settings().bg_removal_timeout_sec,
+        timeout_sec=s.bg_removal_timeout_sec,
+        packshot=ctx.get("packshot_provider"),
+        packshot_timeout_sec=s.bg_removal_packshot_timeout_sec,
     )

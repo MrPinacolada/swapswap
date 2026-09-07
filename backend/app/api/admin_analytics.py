@@ -689,7 +689,9 @@ async def daily_looks(
     """
     limit = min(max(limit, 1), 100)
     offset = max(page - 1, 0) * limit
-    since = datetime.now(UTC).date() - timedelta(days=max(days, 1))
+    # Потолок как у соседних ручек: `days=10**9` иначе ронял timedelta в OverflowError → 500.
+    days = min(max(days, 1), 365)
+    since = datetime.now(UTC).date() - timedelta(days=days)
 
     where = [Look.daily_on.is_not(None), Look.daily_on >= since]
     if not seed:
@@ -731,6 +733,29 @@ async def daily_looks(
     for lk, u in rows:
         shown: dict[str, Any] = lk.shown_as or {}
         scores: dict[str, Any] = shown.get("scores") or {}
+        # Кадр примерки отдаём ТОЛЬКО если он нарисован на готовой фигуре — это наш сток из
+        # публичного бакета, а не изображение человека. На своём фото композит — «повышенно-
+        # чувствительная категория» по pd-consent.md (Цель 7), и там же обещано: «результат
+        # доступен только самому пользователю». В CRM такой кадр не показываем; разбор «не по
+        # погоде» держится на подписи, баллах и составе (security review 2026-09-04, HIGH-2).
+        #
+        # Источник правды — `rendered_on_preset`, записанный воркером в момент рендера. Судить по
+        # ТЕКУЩЕЙ фигуре человека нельзя, и опасен ровно один дрейф: рендер на своём фото → потом
+        # переход на сток → по текущей фигуре кадр выглядел бы стоковым и ПОКАЗАЛСЯ БЫ, хотя
+        # нарисован на его теле (кадры переживают смену фигуры, D-123). Обратный дрейф лишь
+        # пере-скрывает. Для легаси-строк без записи правды нет, и угадывать по текущей фигуре
+        # нельзя — пресетный ключ сейчас не исключает своего фото тогда (ревью 2026-09-04, N8).
+        # Единственный безопасный случай — человек фигуру НИКОГДА не выбирал (`tryon_model_key`
+        # пуст): рендер по умолчанию идёт на пресете M (`tryon_model.resolve_or_default`), своего
+        # фото у него не было. Остальные легаси-кадры прячем; окно короткое — строки образов дня
+        # живут ≤ 14 дней, дальше у всех стоит отметка.
+        if lk.rendered_on_preset is not None:
+            own_photo = not lk.rendered_on_preset
+        else:
+            own_photo = u.tryon_model_key is not None
+        frame_url = (
+            storage.url(lk.tryon_result_key) if lk.tryon_result_key and not own_photo else None
+        )
         out.append(
             DailyLookRow(
                 id=lk.id,
@@ -739,7 +764,8 @@ async def daily_looks(
                 user_id=u.id,
                 user_name=u.name,
                 city=u.city,
-                frame_url=storage.url(lk.tryon_result_key) if lk.tryon_result_key else None,
+                frame_url=frame_url,
+                frame_hidden=bool(lk.tryon_result_key) and own_photo,
                 shown_at=lk.shown_at,
                 caption=shown.get("caption"),
                 off_weather_line=shown.get("off_weather_line"),

@@ -97,6 +97,9 @@ function flags(r: DailyLookRow): string[] {
     <article v-for="r in rows" :key="r.id" class="card">
       <div class="frame">
         <img v-if="r.frame_url" :src="r.frame_url" :alt="`Образ ${r.id}`" loading="lazy" />
+        <!-- Кадр на своём фото человека не показываем: по согласию (Цель 7) результат примерки
+             виден только ему. Разбор «не по погоде» держится на подписи, баллах и составе. -->
+        <div v-else-if="r.frame_hidden" class="noframe">кадр на своём фото · скрыт</div>
         <div v-else class="noframe">кадр не отрисован</div>
       </div>
 

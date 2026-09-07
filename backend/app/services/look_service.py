@@ -339,6 +339,9 @@ async def copy_look(
         # раскладка: потерять её на сохранении значило бы выдать оговорку за одобрение.
         off_weather=src.off_weather,
         src_look_id=src.id,
+        # Кадр копируется под новым ключом (см. `save_daily_look`), а на ком он нарисован —
+        # свойство кадра, и оно едет вместе с ним: иначе CRM судила бы о копии по текущей фигуре.
+        rendered_on_preset=src.rendered_on_preset,
     )
     session.add(copy)
     await session.flush()

@@ -79,14 +79,24 @@ def caption(feels_like_c: float, condition: str | None, badge_text: str) -> str:
     return f"Сейчас {weather_line(feels_like_c, condition)} · {badge_text}"
 
 
+def _deg_raw_sign(value: float) -> str:
+    """Как `_deg`, но знак берётся от СЫРОГО значения — так делает клиентский `bandLabel`
+    (`v > 0 ? '+' : ''` при печати `Math.round(v)`), в отличие от `weatherLine`, где знак от
+    округлённого. Расхождение видно только на 0 < v < 0.5 («+0°» против «0°»), и сегодня оно
+    недостижимо — границы полосы идут шагом 0.5 — но модуль существует ради побайтового зеркала
+    (ревью 2026-09-04, F15)."""
+    rounded = math.floor(value + 0.5)
+    return f"{'+' if value > 0 else ''}{rounded}°"
+
+
 def band_label(min_c: float | None, max_c: float | None) -> str:
     """«+4°…+20°», «от +4°», «до +20°» — зеркало `bandLabel`."""
     if min_c is not None and max_c is not None:
-        return f"{_deg(min_c)}…{_deg(max_c)}"
+        return f"{_deg_raw_sign(min_c)}…{_deg_raw_sign(max_c)}"
     if min_c is not None:
-        return f"от {_deg(min_c)}"
+        return f"от {_deg_raw_sign(min_c)}"
     if max_c is not None:
-        return f"до {_deg(max_c)}"
+        return f"до {_deg_raw_sign(max_c)}"
     return ""
 
 
