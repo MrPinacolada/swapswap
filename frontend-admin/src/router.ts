@@ -28,6 +28,7 @@ export const router = createRouter({
     { path: '/analytics', component: () => import('./pages/AnalyticsPage.vue') },
     { path: '/analytics/events', component: () => import('./pages/AnalyticsEventsPage.vue') },
     { path: '/analytics/looks', component: () => import('./pages/AnalyticsLooksPage.vue') },
+  { path: '/analytics/money', component: () => import('./pages/AnalyticsMoneyPage.vue') },
   ],
 })
 

@@ -8,6 +8,7 @@ import type {
   AnalyticsTimeseriesRow,
   DailyLookRow,
   LiquidityRow,
+  MoneyOut,
 } from '../types'
 
 export function getSummary(): Promise<AnalyticsSummary> {
@@ -54,4 +55,16 @@ export function listDailyLooks(
   return api<DailyLookRow[]>(
     `/admin/analytics/daily-looks?days=${days}&page=${page}&limit=${limit}${q}`,
   )
+}
+
+export function getMoney(
+  page: number,
+  limit = 50,
+  seed = false,
+  days = 30,
+  excludePhones = '',
+): Promise<MoneyOut> {
+  const q = seed ? '&seed=true' : ''
+  const ex = excludePhones.trim() ? `&exclude_phones=${encodeURIComponent(excludePhones.trim())}` : ''
+  return api<MoneyOut>(`/admin/analytics/money?page=${page}&limit=${limit}&days=${days}${q}${ex}`)
 }

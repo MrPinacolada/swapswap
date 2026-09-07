@@ -94,6 +94,7 @@ function ratioPct(num: number, den: number): string {
   <div class="page-head">
     <h1>Аналитика</h1>
     <RouterLink class="btn ghost link" to="/analytics/looks">Образы дня →</RouterLink>
+    <RouterLink class="btn ghost link" to="/analytics/money">Деньги →</RouterLink>
     <RouterLink class="btn ghost link" to="/analytics/events">Сырые события →</RouterLink>
   </div>
 

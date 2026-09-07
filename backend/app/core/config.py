@@ -717,6 +717,43 @@ class Settings(BaseSettings):
     vision_detect_timeout_sec: int = 6  # synchronous UX call — short budget, fail-to-empty
     vision_detect_max_per_day: int = 60  # per-user Valkey sliding-window (anti-abuse)
 
+    # ---- Себестоимость: во что нам обходится пользователь (аналитика денег в CRM, D-136) ----
+    #
+    # Цены — ЕДИНСТВЕННОЕ место, где живут ставки. Меняются окружением без деплоя, потому что
+    # ровно это в них и меняется: тариф провайдера, цена кредита, курс. Все значения от владельца
+    # 2026-09-07, кроме прайса Anthropic (он публичный) — источник каждой строки в комментарии.
+    #
+    # ПОСТОЯННЫЕ: не зависят ни от числа людей, ни от их поведения (owner: Timeweb целиком 2200 +
+    # VDS в Казахстане 600). Домены, EAS, магазины владелец считать не просил — их тут нет
+    # намеренно, а не забыты. Хранение и трафик S3 сидят ВНУТРИ 2200, отдельной строкой не идут.
+    cost_infra_monthly_rub: float = 2800.0
+    # ОБЯЗАТЕЛЬНАЯ на человека: вход по номеру. Sigma берёт одинаково за флэш-звонок и за SMS.
+    cost_sms_unit_rub: float = 1.89
+    # ПЕРЕМЕННЫЕ. fashn: один вызов = один кредит (примерка, шаг образа, пэкшот).
+    cost_fashn_credit_usd: float = 0.075
+    # Anthropic, $/1M токенов. Модерация — claude-sonnet-5 (NEURO_MODEL_ID на проде), текстовый
+    # прескрин и детект — claude-haiku-4-5. Публичный прайс на 2026-09-07.
+    cost_neuro_in_usd_mtok: float = 2.0
+    cost_neuro_out_usd_mtok: float = 10.0
+    cost_neuro_text_in_usd_mtok: float = 1.0
+    cost_neuro_text_out_usd_mtok: float = 5.0
+    # Оценка токенов на ОДИН кадр для проходов, у которых нет фактического usage (всё, что до
+    # 2026-09-07). Anthropic считает картинку как ~(ширина×высота)/750; фото у нас режется до
+    # 1200 по длинной стороне, типичный портрет ~900×1200 → ~1440. Держим 1400 как круглую оценку.
+    cost_photo_tokens_est: int = 1400
+    cost_prompt_tokens_est: int = 1200  # текст запроса модерации помимо кадров
+    # Курс. Владелец 2026-09-07 забраковал ЦБ РФ («там врут»): по официальному курсу доллар не
+    # купить, а платим мы по рыночному. Поэтому источник — рынок, а сверху ДВЕ ручки: надбавка в
+    # процентах (реальная стоимость покупки выше котировки) и жёсткий override, если хочется
+    # поставить свою цифру. Обе видны на странице вместе с курсом и временем — цифра в отчёте о
+    # деньгах не имеет права быть непрослеживаемой.
+    fx_usd_rub_url: str = "https://open.er-api.com/v6/latest/USD"
+    fx_usd_rub_override: float = 0.0  # > 0 → берём это и не ходим в сеть
+    fx_usd_rub_markup_pct: float = 0.0
+    fx_usd_rub_fallback: float = 86.0  # источник недоступен и кэш пуст
+    fx_cache_ttl_sec: int = 12 * 3600
+    fx_timeout_sec: int = 6
+
     # Egress proxy for FOREIGN provider calls (moderation + try-on) behind RF border filtering
     # (D-05/D-37). When set, those httpx clients route through this CONNECT forward proxy on the KZ
     # VDS so RF-blocked hosts (Anthropic/fashn + fashn's output CDN) are reachable. CONNECT tunnels

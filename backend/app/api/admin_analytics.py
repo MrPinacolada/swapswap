@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import APIRouter
 from sqlalchemy import CompoundSelect, and_, func, or_, select, text, true, union_all
 
-from app.api.deps import ModeratorUser, SessionDep, SessionmakerDep, StorageDep
+from app.api.deps import ModeratorUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
 from app.core.config import get_settings
 from app.models.acquisition_click import AcquisitionClick
 from app.models.analytics_event import AnalyticsEvent
@@ -47,11 +47,15 @@ from app.schemas.admin_analytics import (
     FunnelStage,
     LiquidityRow,
     LoginCodesWindow,
+    MoneyOut,
+    MoneyRatesOut,
+    MoneyUserRow,
     PlatformRow,
     SummaryOut,
     TelegramConnectedOut,
     TimeseriesRow,
 )
+from app.services import fx, money
 from app.services.admin_user_service import telegram_stats
 from app.services.analytics import liquidity_cohort_sql
 
@@ -795,3 +799,99 @@ async def daily_looks(
             )
         )
     return out
+
+
+@router.get("/money", response_model=MoneyOut)
+async def money_report(
+    _mod: ModeratorUser,
+    session: SessionDep,
+    redis: RedisDep,
+    page: int = 1,
+    limit: int = 50,
+    seed: bool = False,
+    days: int = 30,
+    exclude_phones: str = "",
+) -> MoneyOut:
+    """D-136: во что нам обходится пользователь — обязательное, переменное и уже потраченное.
+
+    Суммы и медиана считаются по ВСЕЙ базе, а не по странице: «overall» обязан означать одно и то
+    же на первой странице и на третьей. Пагинация режет только таблицу людей, отсортированную по
+    убыванию потраченного — вопрос «на кого уходят деньги» читается с первой строки.
+
+    Ставки приезжают вместе с числами (`rates`) и печатаются на странице. Отчёт о деньгах, в
+    котором нельзя проверить, по какому курсу и по какому прайсу он собран, бесполезен: спорить
+    с ним нечем, а верить ему нельзя.
+
+    `exclude_phones` — префиксы номеров НАШИХ аккаунтов (через запятую или пробел, `+7999`
+    вырезает диапазон целиком). Они выбрасываются ДО всех сумм: смысл фильтра в том, чтобы итог
+    был «без нашего учёта», а не в том, чтобы спрятать строки, оставив их в общей цифре.
+    `days` управляет ТОЛЬКО колонкой сделок — деньги в отчёте накопительные, и подмешивать в них
+    окно значило бы отвечать на вопрос, которого никто не задавал.
+    """
+    limit = min(max(limit, 1), 200)
+    page = max(page, 1)
+    days = min(max(days, 1), 365)
+    s = get_settings()
+    rate = await fx.usd_rub(redis, s)
+    rep = await money.report(
+        session,
+        s,
+        rate,
+        include_seed=seed,
+        days=days,
+        exclude_phones=money.phone_prefixes(exclude_phones),
+    )
+    start = (page - 1) * limit
+    return MoneyOut(
+        rates=MoneyRatesOut(
+            usd_rub=rep.rates.usd_rub,
+            usd_rub_source=rep.rates.usd_rub_source,
+            usd_rub_at=rep.rates.usd_rub_at,
+            usd_rub_markup_pct=rep.rates.usd_rub_markup_pct,
+            sms_rub=rep.rates.sms_rub,
+            fashn_call_rub=rep.rates.fashn_call_rub,
+            neuro_pass_rub_est=rep.rates.neuro_pass_rub_est,
+            infra_monthly_rub=rep.rates.infra_monthly_rub,
+        ),
+        users_total=rep.users_total,
+        page=page,
+        limit=limit,
+        spend_total_rub=rep.spend_total_rub,
+        mandatory_total_rub=rep.mandatory_total_rub,
+        neuro_total_rub=rep.neuro_total_rub,
+        fashn_total_rub=rep.fashn_total_rub,
+        neuro_exact_share=rep.neuro_exact_share,
+        deals_period=rep.deals_period,
+        deals_total=rep.deals_total,
+        days=rep.days,
+        cost_per_deal_rub=rep.cost_per_deal_rub,
+        excluded_by_phone=rep.excluded_by_phone,
+        infra_monthly_rub=rep.infra_monthly_rub,
+        infra_per_active_user_rub=rep.infra_per_active_user_rub,
+        active_users_30d=rep.active_users_30d,
+        avg_per_user_rub=rep.avg_per_user_rub,
+        median_per_user_rub=rep.median_per_user_rub,
+        rows=[
+            MoneyUserRow(
+                user_id=x.user_id,
+                name=x.name,
+                city=x.city,
+                created_at=x.created_at,
+                is_seed=x.is_seed,
+                deleted=x.deleted,
+                sms_count=x.sms_count,
+                items=x.items,
+                neuro_passes=x.neuro_passes,
+                tryons=x.tryons,
+                look_calls=x.look_calls,
+                packshots=x.packshots,
+                deals_period=x.deals_period,
+                mandatory_rub=x.mandatory_rub,
+                neuro_rub=x.neuro_rub,
+                fashn_rub=x.fashn_rub,
+                total_rub=x.total_rub,
+                neuro_exact=x.neuro_exact,
+            )
+            for x in rep.rows[start : start + limit]
+        ],
+    )

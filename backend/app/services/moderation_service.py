@@ -429,6 +429,11 @@ async def process_item_moderation(
     # ── the ladder (B-53): Tier 0 main → Tier 1 retries → Tier 2 one focused re-reading ──
     started = time.monotonic()
     calls = 0
+    # D-136: фактический расход токенов ЗА ВЕСЬ проход. Копим здесь, а не в вердикте: лестница
+    # делает до MAX_VISION_CALLS_PER_PASS вызовов, наверх уходит только последний результат, и
+    # его usage — это цена одного вызова из шести. Ретраи внутри `call_with_retries` попадают
+    # сюда же: мы за них заплатили, значит они обязаны быть в отчёте о деньгах.
+    usage_acc: dict[str, int] = {"in": 0, "out": 0, "calls": 0}
     text_calls = 0  # PR-2: tail Haiku side-calls (group/label match), ≤ _MAX_TEXT_CALLS_PER_PASS
     base_meta = {"item_id": item_id}
 
@@ -443,7 +448,7 @@ async def process_item_moderation(
             if calls >= MAX_VISION_CALLS_PER_PASS:
                 raise _BudgetExceeded()
             calls += 1
-            return await provider.moderate(
+            res = await provider.moderate(
                 item_id=item_id,
                 category_id=category_id,
                 category_key=category_key,
@@ -454,6 +459,11 @@ async def process_item_moderation(
                 # этого не годится — там группа (KIDS), одна на игрушки и на детскую одежду.
                 declared_atomic=declared_atomic,
             )
+            spent = res.meta.get("usage")
+            if isinstance(spent, dict):
+                for k in ("in", "out", "calls"):
+                    usage_acc[k] += int(spent.get(k) or 0)
+            return res
 
         return await call_with_retries(one, retries=retries)
 
@@ -830,7 +840,9 @@ async def process_item_moderation(
                 return  # raced / duplicate job — another writer owns this item now
             result = tail
 
-    await _apply_verdict(sm, item_id, owner_id, result, threshold, text_result.meta, calls, epoch)
+    await _apply_verdict(
+        sm, item_id, owner_id, result, threshold, text_result.meta, calls, epoch, usage_acc
+    )
 
 
 # ── Пуш о вердикте (D-129 C1; D-30 обещал его таблицей, а вызова не было ни одного) ──────────
@@ -939,6 +951,7 @@ async def _apply_verdict(
     text_meta: dict[str, Any],
     vision_calls: int,
     epoch: int,
+    usage: dict[str, int] | None = None,
 ) -> None:
     """The single write path for every ladder outcome. MERGES moderation_meta (never overwrite —
     the append-only `attempts` history and the clarify block must survive re-passes, B-53 gate)
@@ -1059,6 +1072,16 @@ async def _apply_verdict(
             }
         )
         meta["attempts"] = attempts
+        # D-136: расход токенов НАКАПЛИВАЕТСЯ по вещи, как и `attempts`. Переотправка — это ещё
+        # один оплаченный проход; перезапись оставила бы в отчёте цену последнего, а платили мы за
+        # все. Вердикт от прошлой эпохи сюда не доходит (проверка выше), так что двойного учёта
+        # одного и того же прохода не будет.
+        if usage and usage.get("calls"):
+            prev_usage = prev.get("usage") if isinstance(prev.get("usage"), dict) else {}
+            meta["usage"] = {
+                k: int((prev_usage or {}).get(k) or 0) + int(usage.get(k) or 0)
+                for k in ("in", "out", "calls")
+            }
         item.moderation_meta = meta
         # D-60: lower() — единая конвенция составных event_type (раньше NEEDS_REVIEW верхним
         # регистром коллидировал с lower-вариантом из workers/moderation.py; читать — с lower()).

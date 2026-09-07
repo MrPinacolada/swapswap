@@ -6,12 +6,14 @@ import secrets
 
 from fastapi import APIRouter, Request
 from redis.asyncio import Redis
+from sqlalchemy import update
 
 from app.api.deps import RedisDep, SessionmakerDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import Window, client_ip, enforce
 from app.core.security import create_access_token, create_refresh_token
+from app.models.user import User
 from app.schemas.auth import (
     ReactivateIn,
     RefreshIn,
@@ -75,6 +77,18 @@ async def request_code(
     # агрегатным ratio (BA-gate: pre-auth, токена нет; pre-auth-коррелятор = псевдо-ПД).
     async with sm() as s, s.begin():
         analytics.emit(s, "sms_sent")
+        # D-136: отправка кода — единственная трата, которая случается у КАЖДОГО, и до этого
+        # счётчика назвать её было нельзя: событие выше анонимно (user_id в потоке нет by
+        # design), а rate-limit живёт в Valkey и стирается. Считаем по номеру, потому что здесь
+        # ещё pre-auth и юзера может не быть вовсе.
+        #
+        # Известный недосчёт, осознанный: коды, отправленные ДО первой верификации (строки ещё
+        # нет), сюда не попадают. Поэтому отчёт берёт минимум 1 на существующий аккаунт — за
+        # первый код мы заплатили заведомо. Заводить строку юзера раньше верификации ради
+        # точности счётчика нельзя: это создало бы аккаунт по чужому номеру без подтверждения.
+        await s.execute(
+            update(User).where(User.phone == body.phone).values(sms_sent=User.sms_sent + 1)
+        )
     # D-11: surface the code only in dev mode (config prod-guard forbids dev mode in prod).
     # channel — мобилке для правильной копии: voice = «продиктуем код», flashcall = «введи
     # последние 6 цифр номера»; каскад до СМС живёт на стороне Sigma, отдельного статуса нет.

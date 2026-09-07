@@ -83,11 +83,17 @@ async def process_bg_removal(
     # mime — по расширению ключа: оригинал может быть PNG (скриншот из галереи, `images.py`
     # хранит PNG как PNG), а data-URL с чужим mime провайдер вправе отклонить (ревью, F2).
     shot: bytes | None = None
+    # D-136: кредит потрачен ровно тогда, когда провайдер ВЕРНУЛ кадр. Дальше `shot` обнуляется
+    # ещё в одном месте — когда маска не взяла выход модели (ниже), — и там деньги уже списаны.
+    # Поэтому для отчёта нужен отдельный флаг, а не `shot is not None` на коммите: иначе расход
+    # на fashn занижался бы ровно на те случаи, где мы заплатили и ничего не получили.
+    packshot_paid = False
     mime = "image/png" if original_key.lower().endswith(".png") else "image/jpeg"
     if packshot is not None and allow_foreign:
         try:
             async with asyncio.timeout(packshot_timeout_sec or 60):
                 shot = await packshot.run(image=original, mime=mime)
+            packshot_paid = shot is not None
         except Exception as exc:  # noqa: BLE001 — любой отказ пэкшота = режем оригинал
             _log.warning(
                 "bg-removal: packshot failed for item %s (%s) → cutout on original",
@@ -155,7 +161,11 @@ async def process_bg_removal(
             return
         item.cutout_photo_key = cutout_key
         item.bg_status = BgStatus.DONE
+        # D-136. Пишем факт, а не «был ли включён флаг»: считать задним числом по текущему
+        # состоянию окружения нельзя — оно меняется, а строка остаётся (урок `rendered_on_preset`,
+        # D-135). NULL остаётся у вещей, обработанных без пэкшота вовсе: в отчёте это «не знаем».
         if packshot is not None and allow_foreign:
+            item.bg_packshot = packshot_paid
             # Две линии в аналитике — «доля вырезов через пэкшот» и «доля откатов». Вторая и есть
             # сторожевой пёс недокументированной модели: подскочила — значит, её переименовали,
             # кончились кредиты, лёг туннель ЛИБО маска перестала брать выход модели (откат

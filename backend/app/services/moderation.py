@@ -1404,7 +1404,20 @@ class AnthropicModerationProvider:
         if payload is None:
             # Forced tool didn't come back — a model flake, worth one more try.
             raise TransientModerationError("no tool_use block in response")
-        return _parse_gemini_payload(self._model_id, payload, provider="anthropic", branch=branch)
+        result = _parse_gemini_payload(self._model_id, payload, provider="anthropic", branch=branch)
+        # D-136: фактический расход токенов этого вызова. До него себестоимость модерации можно
+        # было только оценивать по числу кадров, а разброс там кратный: у вещи бывает один кадр,
+        # бывает пять, и лестница делает до шести вызовов на проход. Ответ провайдера цифру уже
+        # содержит — оставалось перестать её выбрасывать. Накопление по вещи — в
+        # `moderation_service._merge_usage`, здесь ровно один вызов.
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            result.meta["usage"] = {
+                "in": int(usage.get("input_tokens") or 0),
+                "out": int(usage.get("output_tokens") or 0),
+                "calls": 1,
+            }
+        return result
 
 
 def make_moderation_provider(

@@ -206,3 +206,64 @@ class DailyLookRow(BaseModel):
     saved: bool
     tryon_failed_slot: str | None
     items: list[DailyLookItemRow]
+
+
+class MoneyRatesOut(BaseModel):
+    """Ставки, из которых собраны все суммы. Отдаются наружу целиком и печатаются на странице:
+    цифра о деньгах без происхождения — это не отчёт, а слух."""
+
+    usd_rub: float
+    usd_rub_source: str  # override | market | cache | stale | fallback
+    usd_rub_at: str | None
+    usd_rub_markup_pct: float
+    sms_rub: float
+    fashn_call_rub: float
+    neuro_pass_rub_est: float
+    infra_monthly_rub: float
+
+
+class MoneyUserRow(BaseModel):
+    user_id: int
+    name: str | None
+    city: str | None
+    created_at: datetime
+    is_seed: bool
+    deleted: bool
+    sms_count: int
+    items: int
+    neuro_passes: int
+    tryons: int
+    look_calls: int
+    packshots: int
+    deals_period: int
+    mandatory_rub: float
+    neuro_rub: float
+    fashn_rub: float
+    total_rub: float
+    neuro_exact: bool
+
+
+class MoneyOut(BaseModel):
+    rates: MoneyRatesOut
+    users_total: int
+    page: int
+    limit: int
+    spend_total_rub: float
+    mandatory_total_rub: float
+    neuro_total_rub: float
+    fashn_total_rub: float
+    #: Какая доля нейро-расхода посчитана по фактическому usage, а не по оценке (0..1).
+    neuro_exact_share: float
+    #: Сделки — DISTINCT: у передачи две стороны, сумма по людям посчитала бы каждую дважды.
+    deals_period: int
+    deals_total: int
+    days: int
+    cost_per_deal_rub: float
+    #: Сколько аккаунтов убрал фильтр по номерам (наши собственные).
+    excluded_by_phone: int
+    infra_monthly_rub: float
+    infra_per_active_user_rub: float
+    active_users_30d: int
+    avg_per_user_rub: float
+    median_per_user_rub: float
+    rows: list[MoneyUserRow]

@@ -724,3 +724,59 @@ export interface DailyLookRow {
   tryon_failed_slot: string | null
   items: DailyLookItemRow[]
 }
+
+/** D-136: ставки, из которых собран отчёт о себестоимости. Печатаются на странице целиком. */
+export interface MoneyRates {
+  usd_rub: number
+  usd_rub_source: string
+  usd_rub_at: string | null
+  usd_rub_markup_pct: number
+  sms_rub: number
+  fashn_call_rub: number
+  neuro_pass_rub_est: number
+  infra_monthly_rub: number
+}
+
+export interface MoneyUserRow {
+  user_id: number
+  name: string | null
+  city: string | null
+  created_at: string
+  is_seed: boolean
+  deleted: boolean
+  sms_count: number
+  items: number
+  neuro_passes: number
+  tryons: number
+  look_calls: number
+  packshots: number
+  deals_period: number
+  mandatory_rub: number
+  neuro_rub: number
+  fashn_rub: number
+  total_rub: number
+  neuro_exact: boolean
+}
+
+export interface MoneyOut {
+  rates: MoneyRates
+  users_total: number
+  page: number
+  limit: number
+  spend_total_rub: number
+  mandatory_total_rub: number
+  neuro_total_rub: number
+  fashn_total_rub: number
+  neuro_exact_share: number
+  deals_period: number
+  deals_total: number
+  days: number
+  cost_per_deal_rub: number
+  excluded_by_phone: number
+  infra_monthly_rub: number
+  infra_per_active_user_rub: number
+  active_users_30d: number
+  avg_per_user_rub: number
+  median_per_user_rub: number
+  rows: MoneyUserRow[]
+}

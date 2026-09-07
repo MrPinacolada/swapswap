@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
@@ -59,6 +60,13 @@ class WardrobeItem(Base, IdCreatedMixin):
     bg_retry_count: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    # D-136: платный пэкшот fashn отработал на этой вещи (кредит списан). NULL — «не знаем»: всё,
+    # что заведено до 2026-09-07, и всё, что обработано при выключенном пэкшоте. Признак нужен
+    # именно на строке, а не в аналитике: поток `analytics_events` анонимен (user_id в нём нет by
+    # design, D-60), поэтому «на кого потрачены кредиты» из него не достаётся в принципе. Тот же
+    # приём, что `looks.rendered_on_preset` в D-135 — писать факт в момент события, а не выводить
+    # его задним числом из текущего состояния флагов.
+    bg_packshot: Mapped[bool | None] = mapped_column(Boolean)
     display_mode: Mapped[WardrobeDisplayMode] = mapped_column(
         Enum(WardrobeDisplayMode, name="wardrobe_display_mode"),
         default=WardrobeDisplayMode.AUTO,
