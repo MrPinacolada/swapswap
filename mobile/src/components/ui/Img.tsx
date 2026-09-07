@@ -1,5 +1,12 @@
 import { Image } from 'expo-image';
 import type { ComponentProps } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+import { noteMediaFailure, noteMediaRetry } from '../../lib/mediaErrors';
+
+/** Пауза перед единственным повтором. Секунда с небольшим — переживает моргание сети и смену
+ *  Wi-Fi↔LTE, но не превращается в «картинка появилась, когда карточку уже пролистали». */
+const _RETRY_MS = 1200;
 
 type ImgStyle = ComponentProps<typeof Image>['style'];
 type ContentFit = ComponentProps<typeof Image>['contentFit'];
@@ -43,12 +50,44 @@ export function Img({
   onLoad,
   accessibilityLabel,
 }: Props) {
+  // Один повтор на кадр (разбор обращения #3 от 06.09.2026). До него упавшая картинка молча
+  // оставалась размытым плейсхолдером НАВСЕГДА: expo-image сама не переспрашивает, а `Img` про
+  // ошибку не знал вовсе. Смена ключа = ремоунт вьюхи, то есть настоящий повторный запрос;
+  // адрес и cacheKey те же (кэш-бастер сломал бы и диск-кэш, и immutable-кэширование на CDN).
+  //
+  // Состояние хранит АДРЕС повтора, а не номер попытки: вьюхи в ленте переиспользуются, и
+  // «сбросить счётчик при смене uri» пришлось бы делать эффектом с setState. Здесь попытка
+  // выводится из пропа, поэтому смена адреса чинит себя сама, а таймер, доживший от прошлой
+  // карточки, запишет чужой адрес и просто ни на что не сойдётся.
+  const [retryOf, setRetryOf] = useState<string | null>(null);
+  const attempt = uri != null && retryOf === uri ? 1 : 0;
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    },
+    [],
+  );
+
+  function onError(event: { error?: string } | undefined): void {
+    if (!uri) return;
+    if (attempt === 0) {
+      noteMediaRetry();
+      retryTimer.current = setTimeout(() => setRetryOf(uri), _RETRY_MS);
+      return;
+    }
+    // Повтор тоже не взялся — человек этот кадр не увидел. Третьей попытки нет намеренно: на
+    // битом адресе (протухшая подпись, удалённый объект) она бы крутилась вечно.
+    noteMediaFailure(uri, event?.error ?? 'unknown');
+  }
+
   // Presigned-ссылки (аватары/чат/примерка) меняют query-подпись при каждой выдаче — без
   // стабильного cacheKey диск-кэш считает их «новыми» и перекачивает. Ключ = URL без query:
   // объектные ключи S3 неизменяемые (opaque UUID), так что кэшировать по пути безопасно.
   // Для публичных URL без query поведение не меняется (ключ совпадает с uri).
   return (
     <Image
+      key={attempt}
       source={uri ? { uri, cacheKey: uri.split('?')[0] } : null}
       style={style}
       contentFit={contentFit}
@@ -59,6 +98,7 @@ export function Img({
       priority={priority}
       placeholder={blurhash ? { blurhash } : null}
       onLoad={onLoad ? () => onLoad() : undefined}
+      onError={onError}
       // Без подписи картинка объявляется декоративной и прячется от озвучки: иначе скринридер
       // читает «изображение» на каждом кадре ленты и делает её непроходимой.
       accessible={accessibilityLabel != null}

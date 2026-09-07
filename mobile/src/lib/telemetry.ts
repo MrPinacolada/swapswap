@@ -15,6 +15,7 @@ import { AppState, Platform } from 'react-native';
 
 import { api } from '../api/client';
 import { resetFeedSessionSeq } from './feedSignals';
+import { mediaCounters, resetMediaCounters } from './mediaErrors';
 import { useAuth } from '../store/auth';
 import { useFeedMode } from '../store/feedMode';
 
@@ -99,6 +100,10 @@ async function sendSessionEnd(): Promise<void> {
       feed_mode: useFeedMode.getState().kids ? 'kids' : 'all',
       screens_visited_count: screensVisited.size,
       duration_sec: Math.round((Date.now() - episodeStartedAt) / 1000),
+      // Кадры, которые не доехали до экрана. Поток анонимный → это единственный способ узнать
+      // МАСШТАБ («один человек или каждый третий»), а не только факт из чьего-то обращения.
+      // Про имена ключей — предупреждение в `mediaErrors.mediaCounters`, читать перед правкой.
+      ...mediaCounters(),
     },
   };
   // Персист ДО попытки отправки: если сеть/процесс умрут в фоне — доставим на следующем старте
@@ -136,6 +141,7 @@ export function installTelemetry(): void {
       swipesTake = 0;
       swipesSkip = 0;
       screensVisited.clear();
+      resetMediaCounters();
       // §12.1: session_seq сигналов ленты живёт на ТЕХ ЖЕ границах, что эпизод D-60 —
       // бакеты усталости обязаны совпадать с сессиями, которыми меряется всё остальное.
       resetFeedSessionSeq();
