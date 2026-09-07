@@ -199,6 +199,27 @@ export function deleteWardrobeItem(id: number): Promise<void> {
   return api<void>(`/wardrobe/items/${id}`, { method: 'DELETE' });
 }
 
+/**
+ * FR-5 (вариант A «Витрина»): отметка разбора. Возвращает свежую строку — колода и сетка меняют
+ * свою копию целиком, как и на всех прочих мутациях гардероба.
+ *
+ * `reset` существует РАДИ UNDO и только ради него: тост «Отменить» обязан вернуть вещь ровно в то
+ * состояние, в котором она была до свайпа, а не «отметить ещё раз наоборот».
+ *
+ * Решения «отдаю» здесь нет намеренно. Оно не отметка о разборе, а стопка на публикацию: вещь
+ * ложится в локальный список сессии и уезжает в черновик `POST /items`. Отметить её как KEEP
+ * значило бы соврать — человек как раз решил её НЕ оставлять.
+ */
+export function reviewWardrobeItem(
+  id: number,
+  decision: 'keep' | 'later' | 'reset',
+): Promise<WardrobeItem> {
+  return api<WardrobeItem>(`/wardrobe/items/${id}/review`, {
+    method: 'POST',
+    body: JSON.stringify({ decision }),
+  });
+}
+
 /** Re-queue background removal — only valid when bg_status is FAILED (409 otherwise). */
 export function retryWardrobeBgRemoval(id: number): Promise<WardrobeItem> {
   return api<WardrobeItem>(`/wardrobe/items/${id}/retry-bg-removal`, { method: 'POST' });

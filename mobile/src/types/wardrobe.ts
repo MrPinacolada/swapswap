@@ -58,6 +58,36 @@ export interface WardrobeItem {
   has_cutout: boolean; // a real cutout exists → the «Без фона / Оригинал» toggle is live
   photo: string; // effective display URL per display_mode + bg_status
   given_away: boolean; // FEED_ITEM the owner GAVE away → grey + «Отдана» (wardrobe.md §7.4)
+
+  // ── Вариант A «Витрина» (wardrobe-home-variants.md §7). Все пять полей НЕОБЯЗАТЕЛЬНЫ в зеркале,
+  // хотя в Pydantic-контракте обязательны: OTA доезжает до людей раньше деплоя бэка, и `undefined`
+  // тут значит «сервер про поле ещё не знает», а не «нет». Тот же приём, что у `limits`,
+  // `in_wardrobe` и `size` — см. их комментарии.
+
+  /** FR-5: когда вещь последний раз разбирали. `null` — ни разу. */
+  reviewed_at?: string | null;
+  /** FR-5: что решили в прошлый раз. «Отдаю» решением НЕ является — оно не отметка, а стопка. */
+  review_decision?: 'KEEP' | 'LATER' | null;
+  /**
+   * FR-5: СЕРВЕРНЫЙ предикат «годится ли вещь в разбор прямо сейчас» (OWN + срок решения истёк +
+   * вещь созрела). Срок — предикат, не дата: считать его на клиенте значит завести вторую копию
+   * порогов `wardrobe_review_keep_days` / `_later_hours`, которая разъедется с первой.
+   *
+   * `undefined` (старый бэк) колода читает как «кандидат»: там разбора не было вовсе, значит не
+   * разобрано ничего, и это ровно правда. См. `sortSessionDeck`.
+   */
+  review_pending?: boolean;
+  /** FR-3: живая публикация этой вещи в ленте (`Item.id`) или `null`. Отдельная колонка от
+   *  `item_id` — та занята обратной ссылкой на ЧУЖУЮ вещь-источник у FEED_ITEM. */
+  published_item_id?: number | null;
+  /** FR-4: статус той публикации — шкаф показывает судьбу вещи («на проверке» / «в ленте»). */
+  item_status?: string | null;
+  /**
+   * FR-2: presigned ОРИГИНАЛ кадра (только OWN). Нужен ровно черновику «Отдать даром»: `photo` —
+   * display-ключ, и при `AUTO + DONE` это вырезка с альфой, публиковать её нельзя (единственный
+   * BLOCK гейта BA). Само фото в ленту копирует сервер; клиенту оригинал нужен для превью.
+   */
+  original_photo_url?: string | null;
 }
 
 /** Look slots (D-66), mirrors backend models/enums.py LookSlot. One item per slot EXCEPT ACCESSORY

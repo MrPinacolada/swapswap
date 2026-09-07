@@ -76,6 +76,19 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
   const tilt = TILTS[(item?.id ?? 0) % 4] ?? TILTS[0];
   const reduceMotion = useReducedMotion();
 
+  /**
+   * ОДИН текстовый слой на ячейку. В сетке из трёх колонок плитка ~115pt, и два подписанных
+   * объекта на ней (бэнд + название, пилюля + название) читаются как сор, а не как информация.
+   * Приоритет: статус вещи > её происхождение > имя. Имя — самое ценное из трёх, но и самое
+   * восстановимое: оно есть в шторке, а «Отдана» и «Избранное» больше нигде не видны.
+   *
+   * Сам `<Text>` при этом НЕ снимается, а гасится: он держит высоту ячейки (иначе ряды поедут
+   * разной высотой) — озвучку несёт `accessibilityLabel` на самой плитке.
+   */
+  const showGoneBand = item?.given_away === true;
+  const showSavedPill = !showGoneBand && item?.source_type === 'FEED_ITEM';
+  const showTitle = !showGoneBand && !showSavedPill;
+
   // reveal: 0 = полароид, 1 = свободный силуэт. Крутит сразу рамку, наклон и землю.
   const reveal = useSharedValue(showingCutout ? 1 : 0);
   // settle: разовый «осадок» силуэта при церемонии (−8 → 0); в покое всегда 0.
@@ -231,7 +244,7 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
               />
             </Animated.View>
             {showingCutout ? null : <View style={styles.frameEdge} pointerEvents="none" />}
-            {item?.given_away ? (
+            {showGoneBand ? (
               <View
                 style={[styles.gone, showingCutout ? null : styles.goneWash]}
                 pointerEvents="none"
@@ -243,20 +256,32 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
                 </View>
               </View>
             ) : null}
+            {/* «Витрина» §5: чужая вещь из «Сохранённого» помечена прямо на плитке — она годится
+                для образов и НЕ годится для отдачи, а по вырезанному силуэту это неотличимо.
+                39% медианного шкафа — такие снимки (D-108), то есть метка не про край.
+                Рисуется ПОСЛЕ бэнда «Отдана» и в другом углу: у отданной вещи метка тоже верна
+                (её отдавали через ленту), и две плашки не должны спорить за одно место. */}
+            {showSavedPill ? (
+              <View style={styles.savedPill} pointerEvents="none">
+                <Text style={styles.savedPillText} numberOfLines={1}>
+                  Избранное
+                </Text>
+              </View>
+            ) : null}
           </>
         )}
       </View>
       {/* Название придерживается до готовности: детект приносит его в середине пути, и его
           появление выдавало внутренние стадии (owner 2026-08-15). Призрак держит высоту ячейки. */}
-      {pending ? (
+      {pending || !showTitle || !item?.title ? (
         <Text style={[styles.title, styles.titleGhost]} numberOfLines={1}>
           {' '}
         </Text>
-      ) : item?.title ? (
+      ) : (
         <Text style={styles.title} numberOfLines={1}>
           {item.title}
         </Text>
-      ) : null}
+      )}
     </AnimatedPressable>
   );
 }
@@ -338,12 +363,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     letterSpacing: 0.5,
   },
+  // Метка импорта: тихая пилюля в ВЕРХНЕМ ЛЕВОМ углу — диагональ от «Отдана» (та по центру) и
+  // от подписи внизу. Роза-tint с accentDeep-текстом — та же пара, что у take-элементов
+  // (B-44: белый текст только на залитых primaryDeep, здесь фон светлый).
+  savedPill: {
+    position: 'absolute',
+    top: 4,
+    left: 4,
+    maxWidth: '86%',
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: radius.pill,
+    backgroundColor: color.accentTint,
+  },
+  savedPillText: { fontFamily: font.semibold, fontSize: 10, color: color.accentDeep },
   // По центру под вещью — левое выравнивание при разноширинных силуэтах давало рваный край.
   // 12px: в 3-колоночном гриде плитка ~115pt, 13px резал подписи слишком жадно.
+  // Название приглушено до `muted`: в сетке главный объект — сама вещь, а подпись под ней
+  // служебная. Полным ink'ом двенадцать подписей подряд спорили с вырезками за внимание.
   title: {
     fontFamily: font.medium,
     fontSize: 12,
-    color: color.ink,
+    color: color.muted,
     paddingHorizontal: 2,
     textAlign: 'center',
   },

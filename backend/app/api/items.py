@@ -36,6 +36,7 @@ from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
 from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
 from app.schemas.deal import DealRead
 from app.schemas.item import FeedItemRead, ItemGeoIn, ItemRead
 from app.services import (
@@ -49,6 +50,7 @@ from app.services import (
     push_service,
     swipe_service,
     user_block_service,
+    wardrobe_service,
 )
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.images import read_upload_capped
@@ -145,6 +147,8 @@ def _to_read(item: Item, storage: StorageProvider) -> ItemRead:
 
 
 async def _read_photos(photos: list[UploadFile]) -> list[bytes]:
+    """Кадры формы. Пустой набор здесь — ошибка: единственный путь опубликовать вещь без своих
+    файлов — это `wardrobe_item_id` (D-137), и он до сюда не доходит."""
     if not photos or len(photos) > _settings.max_photos:
         raise AppError("invalid_photos", f"Нужно от 1 до {_settings.max_photos} фото.", 422)
     raws: list[bytes] = []
@@ -154,6 +158,31 @@ async def _read_photos(photos: list[UploadFile]) -> list[bytes]:
             raise AppError("photo_too_large", "Это фото слишком большое. Попробуй другое.", 422)
         raws.append(raw)
     return raws
+
+
+async def _wardrobe_photo(wi: WardrobeItem, storage: StorageProvider) -> bytes:
+    """D-137 FR-2: байты ОРИГИНАЛА вещи шкафа для публикации в ленту.
+
+    `original_photo_key`, а НЕ `display_key`: при AUTO+DONE тот отдаёт ВЫРЕЗКУ (PNG с альфой), и в
+    ленту уехала бы она — единственный BLOCK BA-гейта. Дальше байты идут ТЕМ ЖЕ путём, что
+    мультипарт: `create_item` → `process_image_full_async` (ресайз, EXIF-strip, blurhash) →
+    `storage.put` под `items/`. Повторный прогон безопасен: оригинал уже прошёл его при заведении
+    вещи в шкаф, а ресайз идемпотентен по потолку `image_max_dimension`.
+
+    Копирует СЕРВЕР, а не клиент, и это не оптимизация: `expo-file-system` не в зависимостях,
+    RN-мультипарт принимает только локальный файл, а presigned-оригинала у клиента до D-137 не было
+    вовсе. Приём обкатан в обратную сторону — `wardrobe_service.add_feed_item`.
+
+    Нечитаемый ключ (подчищен ретеншном, хранилище моргнуло) → 422, не 500: там же и тот же приём.
+    """
+    try:
+        return await storage.get(wi.original_photo_key)
+    except Exception as exc:  # noqa: BLE001 — пропавший ключ (botocore ClientError / KeyError)
+        raise AppError(
+            "wardrobe_photo_unavailable",
+            "Не получилось взять фото этой вещи из шкафа. Добавь кадр вручную.",
+            422,
+        ) from exc
 
 
 def _validate_title(title: str) -> str:
@@ -234,16 +263,24 @@ async def create_item(
     storage: StorageDep,
     enqueue: EnqueueDep,
     redis: RedisDep,
-    photos: Annotated[list[UploadFile], File()],
     category_id: Annotated[int, Form()],
     title: Annotated[str, Form()],
     declared_condition: Annotated[ItemCondition, Form()],
+    photos: Annotated[list[UploadFile], File()] = [],  # noqa: B006 — FastAPI Form default
     description: Annotated[str | None, Form()] = None,
     condition_note: Annotated[str | None, Form()] = None,
     size: Annotated[ItemSize | None, Form()] = None,  # D-52: optional, validated vs category scale
     pin_lat: Annotated[float | None, Form()] = None,
     pin_lon: Annotated[float | None, Form()] = None,
+    # D-137 (мост «шкаф → лента», FR-2): публикация из гардероба. Без `photos` сервер САМ копирует
+    # оригинал вещи шкафа в `items/`. Вместе с `photos` — тоже валиден: человек мог доснять кадры,
+    # и провенанс всё равно проставляется, иначе метрика моста теряла бы именно тех, кто дошёл до
+    # конца формы.
+    wardrobe_item_id: Annotated[int | None, Form()] = None,
 ) -> ItemRead:
+    """D-137: `photos` стал необязательным. Пустой набор допустим ТОЛЬКО вместе с
+    `wardrobe_item_id` — тогда кадр берётся из шкафа, серверной копией. Ни того, ни другого →
+    прежний 422 `invalid_photos` (форма ответа не менялась)."""
     _require_profile_name(
         user, "Сначала добавь имя в профиле — получатели должны видеть, кто отдаёт вещь."
     )
@@ -254,7 +291,22 @@ async def create_item(
     # B-55: an OPTIONAL precise pickup pin (validated in-city, consent-gated). Without it, geo is
     # derived from the owner's verified location, never client-supplied (Sprint-2 geo-tamper).
     pin = _validate_pin(user, pin_lat, pin_lon)
-    raws = await _read_photos(photos)
+    # D-137: вещь шкафа резолвится и ЛОЧИТСЯ до всякой работы с фото — 404/422/409 не должны
+    # оставлять сирот в S3 (тот же порядок, что у гардеробных гардов в `add_own_item`). Строка
+    # держится под FOR UPDATE до конца транзакции, поэтому дабл-тап кнопки второй раз упрётся в
+    # 409 `wardrobe_item_already_published`, а не создаст вторую публикацию.
+    wi = (
+        await wardrobe_service.publishable_own_item(
+            session, user_id=user.id, wardrobe_item_id=wardrobe_item_id
+        )
+        if wardrobe_item_id is not None
+        else None
+    )
+    if photos or wi is None:
+        # Кадры формы. Их отсутствие БЕЗ вещи шкафа — прежний 422 `invalid_photos`.
+        raws = await _read_photos(photos)
+    else:
+        raws = [await _wardrobe_photo(wi, storage)]
     item = await item_service.create_item(
         session,
         owner=user,
@@ -271,7 +323,13 @@ async def create_item(
         geo_pinned=pin is not None,
         storage=storage,
         max_dim=_settings.image_max_dimension,
+        from_wardrobe=wi is not None,
     )
+    if wi is not None:
+        # FR-3: провенанс — В ТОЙ ЖЕ транзакции, до commit'а. PATCH вторым запросом отклонён BA:
+        # обрыв между двумя запросами теряет связь навсегда, а публиковать второй раз человек не
+        # станет — то есть бэнд «Отдана» и подпись «на проверке» у него не появятся уже никогда.
+        wi.published_item_id = item.id
     await session.commit()
     await enqueue(item.id)
     return _to_read(item, storage)

@@ -51,6 +51,16 @@ export interface CreateItemInput {
   // obfuscated circle. Backend 422s if the user lacks geo consent or the point is outside their city.
   pinLat?: number;
   pinLon?: number;
+  /**
+   * FR-2 (мост «шкаф → лента», wardrobe-home-variants.md §7): вещь из гардероба, из которой
+   * собран этот черновик. При пустых `photos` сервер сам копирует ОРИГИНАЛ её кадра
+   * (`original_photo_key`, не вырезку) — у клиента оригинала на диске нет вовсе, а скачивать
+   * presigned на устройство ради мультипарта дорого и незачем.
+   *
+   * Досняла свои кадры — уезжают ОБА поля: фото человека важнее нашей копии, а провенанс всё
+   * равно нужен (одна вещь — одна живая публикация, FR-3).
+   */
+  wardrobeItemId?: number;
 }
 
 function appendPhotos(form: FormData, photos: PhotoFile[]): void {
@@ -74,7 +84,12 @@ export function createItem(input: CreateItemInput): Promise<Item> {
     form.append('pin_lat', String(input.pinLat));
     form.append('pin_lon', String(input.pinLon));
   }
-  appendPhotos(form, input.photos);
+  // FR-2: провенанс уезжает всегда, когда он есть.
+  if (input.wardrobeItemId != null) form.append('wardrobe_item_id', String(input.wardrobeItemId));
+  // Ни одного кадра И есть вещь из шкафа — фото подставит сервер. Пустой `appendPhotos` и так
+  // ничего не добавил бы; условие стоит явно, чтобы правка «а давайте всегда слать placeholder»
+  // упёрлась в комментарий, а не в тихо сломанный мультипарт.
+  if (input.photos.length > 0 || input.wardrobeItemId == null) appendPhotos(form, input.photos);
   return apiForm<Item>('/items', form);
 }
 

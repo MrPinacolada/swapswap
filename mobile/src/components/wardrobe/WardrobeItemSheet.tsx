@@ -28,6 +28,7 @@ import {
   collapseToBucket,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
+import { hasLivePublication } from '../../lib/wardrobeHome';
 import { haptics } from '../../lib/haptics';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
@@ -182,6 +183,21 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
     nav.navigate('LookComposer', { prefillItemId: item.id });
   }, [item, nav]);
 
+  /**
+   * Мост «не ношу → отдаю» (J2, единственный job гардероба, который двигает главную метрику).
+   *
+   * Это НЕ однотаповая публикация и не третий вход в отдачу. Диск «Отдать» в баре отвечает на «я
+   * решила отдать — как опубликовать»; гардероб отвечает на «что мне вообще отдать», и его ответ —
+   * предзаполненный черновик: категорию по-прежнему выбирает человек (price safety-gate), состояние
+   * объявляется, модерация как у всех.
+   */
+  const onGive = useCallback(() => {
+    if (item == null) return;
+    haptics.commit();
+    sheet.current?.dismiss();
+    nav.navigate('WardrobeGive', { wardrobeItemId: item.id });
+  }, [item, nav]);
+
   const onSaveTitle = useCallback(() => {
     if (!item) return;
     const next = draftTitle.current.trim() || null;
@@ -287,6 +303,53 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               </View>
               <Ionicons name="chevron-forward" size={20} color={color.muted} />
             </Pressable>
+
+            {/* Мост в ленту. Три взаимоисключающие ветки, и разница между ними принципиальна:
+                своя вещь без публикации — предложение; своя с живой публикацией — СТАТУС без
+                действия (второй публикации одной вещи не бывает, FR-3, бэк отвечает 409, и звать
+                в форму значило бы потратить минуту человека на заведомый отказ); чужая — прямое
+                объяснение, почему отдать нельзя.
+
+                Строка, а не кнопка, и это тот же разбор, что у «Собрать образ» выше: шторку
+                открывают ПОСМОТРЕТЬ вещь, и два полноширинных призыва с обоих концов формы
+                владелец уже забраковал (2026-08-19). Зелёный тут — не украшение: в приложении он
+                значит ровно «отдаю» (DESIGN.md, диск в баре, `variant="give"`), и другого цвета у
+                этого действия быть не может. */}
+            {item.source_type === 'FEED_ITEM' ? (
+              <Text style={styles.foreignNote}>
+                Эта вещь чужая, из твоего избранного. Отдавать можно только свои вещи.
+              </Text>
+            ) : hasLivePublication(item) ? (
+              <View style={styles.publishedRow}>
+                <Ionicons name="checkmark-circle-outline" size={18} color={color.giveDeep} />
+                <Text style={styles.publishedText}>
+                  {item.item_status === 'PENDING' || item.item_status === 'NEEDS_REVIEW'
+                    ? 'На проверке'
+                    : 'В ленте'}
+                </Text>
+              </View>
+            ) : (
+              <Pressable
+                onPress={onGive}
+                disabled={busy}
+                style={({ pressed }) => [styles.giveRow, pressed ? styles.giveRowPressed : null]}
+                accessibilityRole="button"
+                accessibilityLabel="Отдать даром. Заполним карточку — и вещь появится в ленте"
+              >
+                {/* Знак — тот же плюс, что несёт диск «Отдать» в баре (гейт UX: крестик и любой
+                    «минус»-глиф читались бы как «выбросить», а вещь идёт человеку). */}
+                <View style={styles.giveGlyph}>
+                  <Ionicons name="add" size={18} color={color.white} />
+                </View>
+                <View style={styles.buildInfo}>
+                  <Text style={styles.giveTitle} numberOfLines={1}>
+                    Отдать даром
+                  </Text>
+                  <Text style={styles.buildSub}>Заполним карточку — и вещь появится в ленте</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={20} color={color.giveDeep} />
+              </Pressable>
+            )}
 
             {/* Граница «действие / правка», а не декор: ниже начинаются инструменты. */}
             <View style={styles.divider} />
@@ -443,6 +506,36 @@ const styles = StyleSheet.create({
   buildInfo: { flex: 1 },
   buildTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   buildSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 2 },
+  // Мост в ленту — та же строка-действие, что `buildRow`, но в зелёной семье: тонкий кант
+  // giveDeep + giveTint-заливка. Заливкой give она стала бы второй «главной кнопкой» шторки и
+  // перебила бы «Собрать образ», а это НЕ иерархия экрана: гардероб про образы, отдача — второй
+  // выход из него.
+  giveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 56,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    backgroundColor: color.giveTint,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: color.giveDeep,
+  },
+  giveRowPressed: { opacity: 0.72 },
+  giveGlyph: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: color.give,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  giveTitle: { fontFamily: font.semibold, fontSize: 16, color: color.giveDeep },
+  // Живая публикация: факт, а не действие — потому и без нажимаемости, канта и шеврона.
+  publishedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 24 },
+  publishedText: { fontFamily: font.medium, fontSize: 15, color: color.giveDeep },
+  foreignNote: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   divider: { height: 1, backgroundColor: color.line },
   // 16 вместо 4: удаление обязано сесть в свою зону, а не читаться продолжением списка полей.
   actions: { marginTop: space.md },

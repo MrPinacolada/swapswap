@@ -249,6 +249,12 @@ _LIVE_CLIENT_TAP_TARGETS = (
     "daily_retry",
     "daily_look_promo_add",
     "push_banner",
+    # D-137 «Витрина»: вписаны ВМЕСТЕ с серверным allowlist'ом, до релиза мобилки. Ровно этот
+    # порядок и есть вывод из четырёх прошлых инцидентов — список отставал от клиента, и события
+    # дропались молча неделями.
+    "wardrobe_item_open",
+    "wardrobe_sort_open",
+    "wardrobe_sort_give",
 )
 
 

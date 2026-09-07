@@ -33,11 +33,19 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import (
     DailyLookRenderQuotaExceeded,
+    Window,
+    enforce,
     enforce_daily_look_render_quota,
     enforce_look_tryon_quota,
     enforce_wardrobe_upload_quota,
 )
-from app.models.enums import CreditWallet, LookSlot, WardrobeWarmth
+from app.models.enums import (
+    CreditWallet,
+    ItemStatus,
+    LookSlot,
+    WardrobeSourceType,
+    WardrobeWarmth,
+)
 from app.models.look import Look
 from app.models.look_item import LookItem
 from app.models.user import User
@@ -62,6 +70,7 @@ from app.schemas.wardrobe import (
     ModelPresetRead,
     PhotoGuideRead,
     RenameLookIn,
+    ReviewItemIn,
     SetCustomCategoryIn,
     SetDisplayModeIn,
     SetGroupIn,
@@ -113,8 +122,17 @@ router = APIRouter(
 
 
 def _to_read(
-    wi: WardrobeItem, storage: StorageProvider, given_ids: frozenset[int] = frozenset()
+    wi: WardrobeItem,
+    storage: StorageProvider,
+    given_ids: frozenset[int] = frozenset(),
+    item_statuses: dict[int, ItemStatus] | None = None,
+    now: datetime | None = None,
 ) -> WardrobeItemRead:
+    # D-137: связанная вещь ленты — у OWN это её ПУБЛИКАЦИЯ, у FEED_ITEM вещь-ИСТОЧНИК. Оба флага
+    # ниже (`given_away`, `item_status`) обязаны смотреть на одну и ту же строку, поэтому она
+    # считается один раз и общим хелпером.
+    linked = wardrobe_service.linked_item_id(wi)
+    status = item_statuses.get(linked) if (item_statuses and linked is not None) else None
     return WardrobeItemRead(
         id=wi.id,
         source_type=wi.source_type,
@@ -127,8 +145,39 @@ def _to_read(
         display_mode=wi.display_mode,
         has_cutout=wardrobe_service.has_cutout(wi),
         photo=storage.url(wardrobe_service.display_key(wi)),
-        given_away=wi.item_id in given_ids,  # None in given_ids is False — safe for OWN
+        given_away=linked is not None and linked in given_ids,
+        reviewed_at=wi.reviewed_at,
+        review_decision=wi.review_decision.value if wi.review_decision is not None else None,
+        # Предикат считает СЕРВЕР (BA FR-5): сроки живут в настройках, и вторая их копия в бандле
+        # разъехалась бы с первой молча — обе выглядели бы правдоподобно.
+        review_pending=wardrobe_service.review_pending(
+            wi,
+            keep_days=_settings.wardrobe_review_keep_days,
+            later_hours=_settings.wardrobe_review_later_hours,
+            min_age_days=_settings.wardrobe_review_min_age_days,
+            now=now,
+        ),
+        published_item_id=wi.published_item_id,
+        item_status=status.value if status is not None else None,
+        # ОРИГИНАЛ, а не `photo`: в черновике публикации показывать вырезку нельзя — в ленту уедет
+        # именно оригинал (FR-2). Только для своих: у чужой вещи публиковать нечего.
+        original_photo_url=(
+            storage.url(wi.original_photo_key) if wi.source_type == WardrobeSourceType.OWN else None
+        ),
     )
+
+
+async def _read_item(
+    session: AsyncSession, storage: StorageProvider, wi: WardrobeItem
+) -> WardrobeItemRead:
+    """Одна вещь со ВСЕМИ серверными признаками (D-137): бэнд «Отдана» и статус публикации.
+
+    Существует, чтобы правки вещи и разбор отвечали ровно тем же набором полей, что список: до
+    D-137 каждая ручка собирала ответ сама, и новое поле пришлось бы дописывать в восемь мест.
+    """
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=wi.user_id))
+    statuses = await wardrobe_service.item_statuses_for(session, [wi])
+    return _to_read(wi, storage, given_ids, statuses)
 
 
 def _look_to_read(
@@ -272,8 +321,7 @@ async def add_feed_item(
         await enqueue_bg(wi.id)
     # A FEED_ITEM's source may already be handed-over by this user (giver) → compute the flag so a
     # re-add response matches GET /items (a fresh add can't be, but the idempotent re-add can).
-    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return _to_read(wi, storage, given_ids)
+    return await _read_item(session, storage, wi)
 
 
 @router.get("/items", response_model=None)
@@ -301,7 +349,11 @@ async def list_items(
     """
     items = await wardrobe_service.list_items(session, user_id=user.id)
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    rows = [_to_read(wi, storage, given_ids) for wi in items]
+    # D-137: статусы связанных вещей — ОДНИМ запросом на весь шкаф, и одно «сейчас» на весь ответ
+    # (иначе вещь на границе срока разбора попадала бы в колоду через строку).
+    statuses = await wardrobe_service.item_statuses_for(session, items)
+    now = datetime.now(UTC)
+    rows = [_to_read(wi, storage, given_ids, statuses, now) for wi in items]
     # Разбор нарочно мягкий: всё непонятное — «не просили». Объявленный `bool` отвечал 422 на
     # `?envelope=` и `?envelope` без значения, то есть ремень безопасности сам ронял экран на
     # пустом флаге (ревью 2026-08-19). Ручка обязана деградировать в старую форму, а не падать.
@@ -332,8 +384,7 @@ async def set_display_mode(
         session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, mode=body.display_mode
     )
     await session.commit()
-    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return _to_read(wi, storage, given_ids)
+    return await _read_item(session, storage, wi)
 
 
 @router.patch("/items/{wardrobe_item_id}/group", response_model=WardrobeItemRead)
@@ -348,8 +399,7 @@ async def set_group(
         session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, group_key=body.group_key
     )
     await session.commit()
-    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return _to_read(wi, storage, given_ids)
+    return await _read_item(session, storage, wi)
 
 
 # ---- D-94: пользовательские категории («полки») ----
@@ -456,8 +506,7 @@ async def set_custom_category(
         custom_category_id=body.custom_category_id,
     )
     await session.commit()
-    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return _to_read(wi, storage, given_ids)
+    return await _read_item(session, storage, wi)
 
 
 @router.patch("/items/{wardrobe_item_id}/title", response_model=WardrobeItemRead)
@@ -472,8 +521,35 @@ async def set_title(
         session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, title=body.title
     )
     await session.commit()
-    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return _to_read(wi, storage, given_ids)
+    return await _read_item(session, storage, wi)
+
+
+@router.post("/items/{wardrobe_item_id}/review", response_model=WardrobeItemRead)
+async def review_item(
+    wardrobe_item_id: int,
+    body: ReviewItemIn,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+) -> WardrobeItemRead:
+    """D-137: отметить решение сессии разбора («Витрина», §5).
+
+    `keep` — «Оставляю себе», `later` — «Потом», `reset` — Undo (обнуляет отметку целиком).
+    Отдаём вещь ЦЕЛИКОМ, а не 204: клиент перерисовывает плитку по тому же объекту, что пришёл в
+    списке, и второй формы ответа для одной сущности заводить не за чем.
+
+    Кап 300/час — не UX-лимитер: сессия разбора это десятки жестов с отменами (кап 8 карточек за
+    заход, но заходов за час может быть несколько), а 300 останавливает только скрипт. Окно
+    `enforce`, а не дневной бакет: разбор бёрстовый по природе, и дневной потолок либо мешал бы
+    живому человеку, либо не ловил бы вообще ничего.
+    """
+    await enforce(redis, [Window(f"rl:wardrobe-review:{user.id}", 300, 3600)])
+    wi = await wardrobe_service.set_review(
+        session, user_id=user.id, wardrobe_item_id=wardrobe_item_id, decision=body.decision
+    )
+    await session.commit()
+    return await _read_item(session, storage, wi)
 
 
 @router.delete("/items/{wardrobe_item_id}", status_code=204, response_class=Response)
@@ -503,8 +579,7 @@ async def retry_bg_removal(
     )
     await session.commit()
     await enqueue_bg(wi.id)
-    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
-    return _to_read(wi, storage, given_ids)
+    return await _read_item(session, storage, wi)
 
 
 # ---- Looks: compose garments into slotted outfits (D-66). Try-on is a separate later slice. ----

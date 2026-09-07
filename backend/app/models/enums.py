@@ -469,6 +469,28 @@ class WardrobeWarmth(enum.StrEnum):
     WARM = "WARM"
 
 
+class WardrobeReviewDecision(enum.StrEnum):
+    """D-137: что человек решил про свою вещь в сессии разбора (wardrobe-home-variants.md §5).
+
+    KEEP  — «Оставляю себе». Вещь не приходит в колоду `wardrobe_review_keep_days` дней.
+    LATER — «Потом». Короткая отсрочка на `wardrobe_review_later_hours` часов.
+
+    **NULL — полноправное значение**, а не дырка: «эту вещь ещё не разбирали». Именно поэтому
+    миграция идёт без бэкфилла — весь существующий шкаф честно неразобран.
+
+    Срок хранится ПРЕДИКАТОМ (`reviewed_at` + настройка), а не датой окончания: правка N применяется
+    ко всем строкам сразу, без второй data-миграции. Тот же приём, что у `Item.activated_at` в
+    72ч-метрике — считаем от отметки, а не пишем дедлайн.
+
+    Значения только эти два. «Отдаю даром» третьим значением НЕ становится: оно не отсрочка, а
+    переход в другую сущность (черновик публикации, `published_item_id`), и хранить его тут значило
+    бы завести второй, расходящийся источник правды о судьбе вещи.
+    """
+
+    KEEP = "KEEP"
+    LATER = "LATER"
+
+
 class LookSlot(enum.StrEnum):
     """D-66: the slot a WardrobeItem fills in a Look. One item per slot EXCEPT ACCESSORY (multiple,
     capped in the service). Only TOP/BOTTOM/DRESS/OUTERWEAR are try-on-able on the body (fashn

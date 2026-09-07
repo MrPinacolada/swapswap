@@ -97,6 +97,7 @@ async def create_item(
     storage: StorageProvider,
     max_dim: int,
     geo_pinned: bool = False,
+    from_wardrobe: bool = False,
 ) -> Item:
     category = await session.get(Category, category_id)
     if category is None:
@@ -126,7 +127,17 @@ async def create_item(
     _stamp_pending(item)
     session.add(item)
     await session.flush()
-    analytics.emit(session, "item_uploaded", item_id=item.id, props={"category_id": category_id})
+    # D-137 FR-7: `from_wardrobe` — устойчивая метрика вклада моста «шкаф → лента». Провенанс в
+    # `wardrobe_items.published_item_id` исчезает, если человек удалит вещь из шкафа после
+    # публикации (`delete_item` сносит строку), и доля вещей ленты, пришедших из гардероба,
+    # просела бы молча. Событие удаление переживает.
+    #
+    # Ключ пишется ТОЛЬКО когда он true: у обычной публикации форма props остаётся прежней, и
+    # старые выгрузки с ней сходятся. Отсутствие ключа = «не из шкафа» (в том числе всё до D-137).
+    props: dict[str, object] = {"category_id": category_id}
+    if from_wardrobe:
+        props["from_wardrobe"] = True
+    analytics.emit(session, "item_uploaded", item_id=item.id, props=props)
     return item
 
 

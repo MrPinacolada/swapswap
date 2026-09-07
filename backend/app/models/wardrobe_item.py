@@ -31,6 +31,7 @@ from app.models.base import Base, IdCreatedMixin
 from app.models.enums import (
     BgStatus,
     WardrobeDisplayMode,
+    WardrobeReviewDecision,
     WardrobeSourceType,
     WardrobeWarmth,
 )
@@ -107,6 +108,28 @@ class WardrobeItem(Base, IdCreatedMixin):
     # D-95: ручной порядок внутри шкафа (drag в открытом виде). NULL = не переставлялась —
     # такие идут ПЕРВЫМИ по новизне (свежая вещь всплывает наверх даже в упорядоченном шкафу).
     sort_order: Mapped[int | None] = mapped_column(Integer)
+    # D-137 (разбор, §5/§7 FR-5): когда про вещь в последний раз приняли решение и какое. Пара
+    # колонок, а не одна дата «показать после»: срок считается ПРЕДИКАТОМ от настройки, поэтому
+    # смена `wardrobe_review_keep_days` применяется сразу ко всему шкафу и без бэкфилла.
+    #
+    # Живут на СЕРВЕРЕ, а не в AsyncStorage, по трём причинам (BA FR-5): шкаф переживает
+    # переустановку и смену устройства (тот же довод, что у `EventSeen`), решение — это состояние
+    # ВЕЩИ, а не телефона, и знаменатель разбора из клиентского потока не собирается в принципе
+    # (`user_id` в props аналитики запрещён by design, D-60).
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_decision: Mapped[WardrobeReviewDecision | None] = mapped_column(
+        Enum(WardrobeReviewDecision, name="wardrobe_review_decision")
+    )
+    # D-137 (FR-3): ЭТА вещь шкафа опубликована в ленту вот этим `Item`. Отдельная колонка, а не
+    # `item_id`: та занята обратной ссылкой на чужую вещь-ИСТОЧНИК у FEED_ITEM, и одно поле на два
+    # противоположных смысла («откуда пришла» / «куда уехала») развалилось бы на первом же импорте
+    # своей же опубликованной вещи из ленты — такая пара строк штатна (см. §4 BA-гейта).
+    #
+    # SET NULL по той же причине, что у `item_id`: hard-delete публикации не должен уносить вещь
+    # из шкафа — снимок фото и название живут независимо.
+    published_item_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("items.id", ondelete="SET NULL")
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -121,4 +144,18 @@ class WardrobeItem(Base, IdCreatedMixin):
             unique=True,
             postgresql_where=text("source_type = 'FEED_ITEM'"),
         ),
+        # D-137 FR-3: одна публикация — одна вещь шкафа. Партиал (OWN + NOT NULL) не конфликтует с
+        # юником выше: тот покрывает только FEED_ITEM, этот только OWN, и пересечься они не могут.
+        # Повторная публикация после терминала ПЕРЕЗАПИСЫВАЕТ поле той же строки, поэтому
+        # уникальность держится и на втором заходе.
+        Index(
+            "uq_wardrobe_published_item",
+            "published_item_id",
+            unique=True,
+            postgresql_where=text("source_type = 'OWN' AND published_item_id IS NOT NULL"),
+        ),
+        # Колода разбора выбирается по (владелец, отметка) — «мои неразобранные и просроченные».
+        # Ведущий `user_id` уже есть отдельным индексом, но одиночный индекс заставляет читать
+        # строки ради `reviewed_at`; составной отвечает по индексу.
+        Index("ix_wardrobe_items_user_reviewed", "user_id", "reviewed_at"),
     )

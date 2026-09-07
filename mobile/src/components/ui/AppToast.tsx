@@ -18,6 +18,7 @@ export function AppToast({ chipAware = true }: { chipAware?: boolean }) {
   const tkey = useToast((s) => s.key);
   const variant = useToast((s) => s.variant);
   const onPress = useToast((s) => s.onPress);
+  const durationMs = useToast((s) => s.durationMs);
   const clear = useToast((s) => s.clear);
   // Верхняя полоса — общая на троих (статус связи / тост / обучающая подсказка). Пока чип
   // «Нет связи» стоит, тост уезжает под него: иначе они физически накладываются, и переживает
@@ -35,9 +36,10 @@ export function AppToast({ chipAware = true }: { chipAware?: boolean }) {
     anim.setValue(0);
     Animated.timing(anim, { toValue: 1, duration: 200, useNativeDriver: true }).start();
     // Action toasts linger a touch longer so there's a beat to tap; the badge persists regardless.
-    const t = setTimeout(() => clear(), isAction ? 4500 : 3200);
+    // `durationMs` перебивает дефолт там, где за окном стоит невозвратное решение (Undo-тосты).
+    const t = setTimeout(() => clear(), durationMs ?? (isAction ? 4500 : 3200));
     return () => clearTimeout(t);
-  }, [message, tkey, isAction, clear, anim]);
+  }, [message, tkey, isAction, durationMs, clear, anim]);
 
   if (message == null) return null;
 

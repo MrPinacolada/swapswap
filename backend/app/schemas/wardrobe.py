@@ -3,7 +3,8 @@ original); `bg_status` drives the «убираем фон…» skeleton on the c
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -32,9 +33,53 @@ class WardrobeItemRead(BaseModel):
     display_mode: WardrobeDisplayMode
     has_cutout: bool  # a real cutout exists (≠ original) → the «Без фона / Оригинал» toggle is live
     photo: str  # effective display URL per display_mode + bg_status
-    # FEED_ITEM the owner GAVE away (was giver + source Item HANDED_OVER) → grey + «Отдана»
-    # (wardrobe.md §7.4). OWN / receiver-side / non-terminal → False.
+    # Вещь, которую владелец ОТДАЛ (был giver + связанный Item в HANDED_OVER) → серая плитка и
+    # бэнд «Отдана» (wardrobe.md §7.4). Сторона получателя и нетерминальные — False.
+    #
+    # D-137: считается по СВЯЗАННОЙ публикации — `published_item_id` у OWN, `item_id` у FEED_ITEM.
+    # До моста у своих вещей ссылки не было вовсе, и флаг у них был вечным False.
     given_away: bool = False
+    # ── D-137: разбор («Витрина», §5) ──────────────────────────────────────────────────────────
+    #: Когда про вещь в последний раз приняли решение. None — не разбирали ни разу.
+    reviewed_at: datetime | None = None
+    #: Что решили: "KEEP" | "LATER" | None. Строкой, а не enum'ом, — клиенту нужна подпись в
+    #: расписке итога, а не тип.
+    review_decision: str | None = None
+    #: Вещь ждёт разбора ПРЯМО СЕЙЧАС. Серверный предикат, а не клиентская арифметика по двум
+    #: полям выше: сроки живут в настройках (`wardrobe_review_*`), и вторая их копия в бандле
+    #: разъехалась бы с первой при первой же правке — причём молча, потому что обе выглядели бы
+    #: правдоподобно. Клиент фильтрует колоду ровно по этому флагу.
+    #:
+    #: Для FEED_ITEM ВСЕГДА False: чужую вещь отдавать нельзя, и спрашивать про неё не о чем.
+    review_pending: bool = False
+    #: D-137 FR-3: этой вещью уже опубликована вещь в ленте (id публикации). None — не публиковали
+    #: либо публикация физически удалена (FK SET NULL).
+    published_item_id: int | None = None
+    #: Снимок статуса связанной публикации: OWN — по `published_item_id`, FEED_ITEM — по `item_id`.
+    #: Клиенту нужен, чтобы подписать плитку («на проверке» / «не прошла проверку») и решить, куда
+    #: ведёт шторка. None — связи нет либо вещь-источник не найдена.
+    #:
+    #: ⚠️ Заполняется на ручках, которые и так ходят за `given_away_item_ids` (список шкафа,
+    #: правки вещи, разбор). В составе ОБРАЗА (`LookItemRead.item`) остаётся None: карточке образа
+    #: судьба публикации не нужна, а лишний запрос там на горячем ежедневном пути.
+    item_status: str | None = None
+    #: Presigned-ссылка на ОРИГИНАЛ снимка — только для OWN (у FEED_ITEM None).
+    #:
+    #: Существует ради одного: превью черновика публикации. `photo` выше — display-ключ, и при
+    #: AUTO+DONE это ВЫРЕЗКА (PNG с альфой); показать её в черновике значит пообещать человеку, что
+    #: в ленту уедет она. В ленту уезжает оригинал — его сервер копирует сам (FR-2), клиент только
+    #: показывает.
+    original_photo_url: str | None = None
+
+
+class ReviewItemIn(BaseModel):
+    """D-137: решение сессии разбора. `reset` обязателен — им живёт Undo-тост (§4 п.6): без него
+    отменить решение можно было бы только вторым решением, а «Оставляю себе» вместо отмены «Отдаю
+    даром» — это не отмена, это другое решение с другим сроком.
+
+    Last-write-wins: повтор того же решения даёт то же состояние, порядок гонок безразличен."""
+
+    decision: Literal["keep", "later", "reset"]
 
 
 class WardrobeCounts(BaseModel):

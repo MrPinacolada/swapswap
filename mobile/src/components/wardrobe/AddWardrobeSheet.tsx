@@ -33,11 +33,22 @@ import type {
 import { Button } from '../ui/Button';
 import { WardrobeCategoryPicker } from './WardrobeCategoryPicker';
 
+/** Чем открывают шторку. `bucket` — предвыбор категории в пикере, `source` — сразу запустить
+ *  нужный путь выбора кадра, минуя вопрос «галерея или камера». */
+export interface AddWardrobeOpenOpts {
+  bucket?: WardrobePickerBucket;
+  source?: 'gallery' | 'camera';
+}
+
 export interface AddWardrobeHandle {
-  /** §3.3: `initialBucket` предвыбирает категорию в пикере. Нужен приглашению «не хватает вещей
+  /** §3.3: `bucket` предвыбирает категорию в пикере. Нужен приглашению «не хватает вещей
    * в категории „Низ"»: назвать группу и открыть общую шторку без прицела — это микро-версия
-   * того же обмана, что обещание, которое система не выполняет (гейт UX 2026-08-25). */
-  open: (initialBucket?: WardrobePickerBucket) => void;
+   * того же обмана, что обещание, которое система не выполняет (гейт UX 2026-08-25).
+   *
+   * Голый бакет строкой принимается по-прежнему — так зовут приглашения из ленты «Сегодня»;
+   * объект добавлен «Витриной» (§5): плитки-источника на пустом шкафу открывают галерею или
+   * камеру ОДНИМ тапом. */
+  open: (arg?: WardrobePickerBucket | AddWardrobeOpenOpts) => void;
 }
 
 /** Заглушка партии: локальное фото уже на руках — сетка показывает его сразу, не дожидаясь
@@ -186,33 +197,6 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     if (detectTimer.current) clearTimeout(detectTimer.current);
   }, []);
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      open: (initialBucket?: WardrobePickerBucket) => {
-        // D-115: знаменатель воронки заведения. Без него «сняли камерой N раз» не с чем
-        // сравнить: непонятно, это N из N открывших шторку или N из тысячи.
-        track('client:tap', { target: 'wardrobe_add_open' });
-        reset();
-        // ПОСЛЕ reset(), иначе он же и сотрёт предвыбор.
-        //
-        // ⚠️ НЕ через `setOverride`, хотя туда напрашивается. `override` — это ЯВНЫЙ выбор
-        // человека, и он перебивает ответ зрения (см. `selBucket` и сборку `groupKey` в
-        // `submit`). Предвыбор от приглашения таким правом не обладает: человек его не делал.
-        // Положить его в `override` значило бы записать в базу «Низ» для вещи, которую зрение
-        // уверенно распознало как пальто, — ровно та порча `group_key`, из-за которой 2026-08-25
-        // заводили строку «Верхняя одежда». Приглашение говорит, чего не хватает В ШКАФУ; фото
-        // говорит, что человек реально принёс. Второе сильнее.
-        if (initialBucket != null) setSuggested(initialBucket);
-        sheet.current?.present();
-        getWardrobeCategories()
-          .then(setCustoms)
-          .catch(() => undefined);
-      },
-    }),
-    [reset],
-  );
-
   const dismiss = useCallback(() => sheet.current?.dismiss(), []);
 
   const renderBackdrop = useCallback(
@@ -346,6 +330,43 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
     if (!titleTouched.current) setTitle('');
     runDetect(shot);
   }, [runDetect, pick]);
+
+  // Хэндл стоит ПОСЛЕ `pick`/`shoot` намеренно: «Витрина» открывает шторку сразу на нужном
+  // источнике, и вызывать их отсюда надо напрямую. Прокладка через стейт+эффект работала бы
+  // так же, но платила лишним рендером и ставила setState в эффект (линт).
+  useImperativeHandle(
+    ref,
+    () => ({
+      open: (arg?: WardrobePickerBucket | AddWardrobeOpenOpts) => {
+        const opts: AddWardrobeOpenOpts = typeof arg === 'string' ? { bucket: arg } : (arg ?? {});
+        // D-115: знаменатель воронки заведения. Без него «сняли камерой N раз» не с чем
+        // сравнить: непонятно, это N из N открывших шторку или N из тысячи.
+        track('client:tap', { target: 'wardrobe_add_open' });
+        reset();
+        // ПОСЛЕ reset(), иначе он же и сотрёт предвыбор.
+        //
+        // ⚠️ НЕ через `setOverride`, хотя туда напрашивается. `override` — это ЯВНЫЙ выбор
+        // человека, и он перебивает ответ зрения (см. `selBucket` и сборку `groupKey` в
+        // `submit`). Предвыбор от приглашения таким правом не обладает: человек его не делал.
+        // Положить его в `override` значило бы записать в базу «Низ» для вещи, которую зрение
+        // уверенно распознало как пальто, — ровно та порча `group_key`, из-за которой 2026-08-25
+        // заводили строку «Верхняя одежда». Приглашение говорит, чего не хватает В ШКАФУ; фото
+        // говорит, что человек реально принёс. Второе сильнее.
+        if (opts.bucket != null) setSuggested(opts.bucket);
+        sheet.current?.present();
+        getWardrobeCategories()
+          .then(setCustoms)
+          .catch(() => undefined);
+        // Плитка-источник на пустом шкафу («Витрина», §5): человек уже ответил на вопрос «откуда
+        // фото», и переспрашивать его тем же вопросом внутри шторки — лишний тап ровно там, где
+        // стоит единственный измеренный обрыв воронки (первая вещь, 8,1%). Шторка при этом
+        // остаётся: в ней живут превью, категория и название.
+        if (opts.source === 'gallery') void pick();
+        else if (opts.source === 'camera') void shoot();
+      },
+    }),
+    [reset, pick, shoot],
+  );
 
   /** Поворот кадра на 90°. В ленте он есть с августа («снятое боком нечем было поправить»), в
    *  гардеробе его не было — при галерее это не болело, человек видел превью до выбора. С

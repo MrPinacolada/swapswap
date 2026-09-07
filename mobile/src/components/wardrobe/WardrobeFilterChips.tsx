@@ -15,12 +15,13 @@ import {
   WARDROBE_PICKER_BUCKETS,
   type WardrobeBucket,
 } from '../../lib/wardrobe';
+import type { WardrobeFilter } from '../../lib/wardrobeHome';
 import { color, dur, easeOut, font, radius, space } from '../../theme';
 import type { WardrobeCustomCategory } from '../../types/wardrobe';
 
-/** The persistent wardrobe browse filter: «Все» (default), a coarse bucket, or a custom «полка»
- * (`c<id>`, D-94). */
-export type WardrobeFilter = WardrobeBucket | 'ALL' | `c${number}`;
+/** Тип фильтра переехал в `lib/wardrobeHome` (чистый модуль под jest) — здесь реэкспорт, чтобы
+ *  прежние импорты из компонента продолжали работать. */
+export type { WardrobeFilter };
 
 interface Props {
   counts: Record<WardrobeBucket, number>;
@@ -28,6 +29,9 @@ interface Props {
   customs: WardrobeCustomCategory[];
   customCounts: Record<number, number>;
   total: number;
+  /** Сколько в шкафу снимков из избранного. 0 — бирки «Избранное» нет вовсе: это не пустая
+   *  категория, а срез, которого у человека может не быть в принципе. */
+  feedCount: number;
   selected: WardrobeFilter;
   onSelect: (f: WardrobeFilter) => void;
   /** «+ Свой шкаф» в конце бара (на месте вечной бирки «Другое», owner 2026-08-15). */
@@ -106,6 +110,7 @@ export function WardrobeFilterChips({
   customs,
   customCounts,
   total,
+  feedCount,
   selected,
   onSelect,
   onCreate,
@@ -158,6 +163,19 @@ export function WardrobeFilterChips({
           count={counts.OTHER ?? 0}
           active={selected === 'OTHER'}
           onPress={() => pick('OTHER')}
+        />
+      ) : null}
+      {/* Импорт из «Сохранённого» — ПОПЕРЕЧНЫЙ срез, а не шестой шкаф: чужой снимок лежит в
+          «Верхе» ровно как свой, и от бирки требуется ответ на другой вопрос — «что из этого
+          вообще моё». Отсюда и слово: «Избранное», никогда не «из ленты» (то занято лентой
+          образов — «Скрыть из ленты»). Сумма бирок из-за среза больше total; инвариант уже
+          сломан полками (D-94) и сломан осознанно. */}
+      {feedCount > 0 ? (
+        <FilterChip
+          label="Избранное"
+          count={feedCount}
+          active={selected === 'FEED'}
+          onPress={() => pick('FEED')}
         />
       ) : null}
       <Pressable
