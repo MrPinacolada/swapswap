@@ -30,15 +30,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.deal import Deal
-from app.models.enums import DealStatus
+from app.models.enums import DealStatus, PaymentStatus
 from app.models.item import Item
 from app.models.look import Look
 from app.models.look_item import LookItem
+from app.models.payment import Payment
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
@@ -108,6 +109,28 @@ class Rates:
 
 
 @dataclass(frozen=True)
+class FeatureCost:
+    """Одна платная ДЛЯ НАС фича: во что обходится разовое использование и где у неё потолок."""
+
+    key: str
+    title: str
+    #: Что именно тратится за одно использование — словами, чтобы цена не выглядела магией.
+    what: str
+    unit_rub: float
+    #: Бесплатных раз, которые мы даём. Текстом: у одних квота пожизненная, у других её нет.
+    free: str
+    #: Замок, ограничивающий ущерб: пожизненная квота либо суточный лимит.
+    cap: str
+    ceiling_rub: float
+    #: "lifetime" — больше человек не съест никогда; "day" — столько в СУТКИ, и так каждый день.
+    ceiling_kind: str
+    #: Человек может доплатить и пользоваться сверх квоты. Тогда его платежи гасят наш расход —
+    #: см. колонку «доход» в таблице людей.
+    paid_by_user: bool = False
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class UserSpend:
     user_id: int
     name: str | None
@@ -129,6 +152,10 @@ class UserSpend:
     neuro_rub: float
     fashn_rub: float
     total_rub: float
+    #: Сколько человек нам заплатил (успешные платежи минус возвраты).
+    revenue_rub: float
+    #: Расход минус доход. Плюс — мы в минусе на эту сумму, минус — человек окупил себя.
+    net_rub: float
     #: Расход на нейро посчитан по фактическому usage, а не по оценке.
     neuro_exact: bool
 
@@ -142,6 +169,8 @@ class MoneyReport:
     mandatory_total_rub: float
     neuro_total_rub: float
     fashn_total_rub: float
+    revenue_total_rub: float
+    net_total_rub: float
     neuro_exact_share: float
     #: Сделки: за период и за всё время. Обе — DISTINCT: у сделки две стороны, и сумма по людям
     #: посчитала бы каждую дважды.
@@ -154,6 +183,11 @@ class MoneyReport:
     cost_per_deal_rub: float
     #: Сколько строк убрал фильтр по номерам (наши аккаунты).
     excluded_by_phone: int
+    features: list[FeatureCost]
+    #: Потолок на одного человека. Два числа, а не одно: пожизненные квоты человек выбирает
+    #: один раз навсегда, а суточные лимиты набегают заново КАЖДЫЕ сутки.
+    max_per_user_lifetime_rub: float
+    max_per_user_daily_rub: float
     #: Постоянные — отдельно от всего остального (см. докстринг модуля).
     infra_monthly_rub: float
     infra_per_active_user_rub: float
@@ -179,6 +213,115 @@ def rates(s: Settings, fx: FxRate) -> Rates:
         neuro_pass_rub_est=round(pass_rub, 4),
         infra_monthly_rub=s.cost_infra_monthly_rub,
     )
+
+
+def _neuro_pass_rub(photos: int, s: Settings, fx: FxRate) -> float:
+    """Во что обходится ОДИН проход модерации с заданным числом кадров."""
+    tok_in = photos * s.cost_photo_tokens_est + s.cost_prompt_tokens_est
+    usd = (tok_in * s.cost_neuro_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_out_usd_mtok) / 1e6
+    return usd * fx.rate
+
+
+def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
+    """Прайс-лист НАШИХ расходов: что стоит одно использование каждой фичи, сколько раз мы даём
+    бесплатно и каким замком ограничен ущерб от одного человека.
+
+    БЕСПЛАТНАЯ КВОТА И СУТОЧНЫЙ ЛИМИТ — РАЗНЫЕ ЗАМКИ, И СКЛАДЫВАТЬ ИХ НЕЛЬЗЯ. Пожизненная квота
+    (примерки) ограничивает человека навсегда: три раза и всё. Суточный лимит (гардероб, образ
+    дня) не ограничивает в сумме НИЧЕГО — он ограничивает скорость, и потолок по нему набегает
+    каждые сутки заново. Поэтому итог — два числа: сложить их значило бы соврать про обе половины.
+
+    Цены за раз берутся из тех же ставок, что и весь отчёт: цифры в этой таблице и в строках
+    людей обязаны сходиться, иначе одна из них врёт.
+    """
+    call = s.cost_fashn_credit_usd * fx.rate
+    # Модерация: по ПОТОЛКУ кадров, а не по типичному — это таблица максимумов.
+    mod = _neuro_pass_rub(s.max_photos, s, fx)
+    det_in = s.cost_photo_tokens_est + s.cost_prompt_tokens_est
+    det_usd = (
+        det_in * s.cost_neuro_text_in_usd_mtok + _OUT_TOKENS_EST * s.cost_neuro_text_out_usd_mtok
+    ) / 1e6
+    det = det_usd * fx.rate
+    chain = s.wardrobe_tryon_chain_max_garments
+
+    return [
+        FeatureCost(
+            key="item_upload",
+            title="Вещь в ленту",
+            what="проход нейромодерации",
+            unit_rub=round(mod, 2),
+            free="всегда бесплатно",
+            cap=f"{s.items_max_uploads_per_day} загрузок в сутки",
+            ceiling_rub=round(s.items_max_uploads_per_day * mod, 2),
+            ceiling_kind="day",
+            note=f"цена при потолке в {s.max_photos} кадров; переотправка — ещё один проход",
+        ),
+        FeatureCost(
+            key="wardrobe_add",
+            title="Вещь в гардероб",
+            what="пэкшот fashn перед вырезкой фона",
+            unit_rub=round(call, 2),
+            free="всегда бесплатно",
+            cap=f"{s.wardrobe_uploads_max_per_day} загрузок в сутки",
+            ceiling_rub=round(s.wardrobe_uploads_max_per_day * call, 2),
+            ceiling_kind="day",
+            note="при выключенном пэкшоте вырезка своя и бесплатная",
+        ),
+        FeatureCost(
+            key="detect",
+            title="Определить вещь по фото",
+            what="вызов дешёвой модели",
+            unit_rub=round(det, 2),
+            free="всегда бесплатно",
+            cap=f"{s.vision_detect_max_per_day} в сутки",
+            ceiling_rub=round(s.vision_detect_max_per_day * det, 2),
+            ceiling_kind="day",
+        ),
+        FeatureCost(
+            key="tryon_feed",
+            title="Примерка вещи из ленты",
+            what="вызов fashn",
+            unit_rub=round(call, 2),
+            free=f"{s.tryon_welcome_credits} на человека, пожизненно",
+            cap="дальше — платный пакет",
+            ceiling_rub=round(s.tryon_welcome_credits * call, 2),
+            ceiling_kind="lifetime",
+            paid_by_user=True,
+            note="сверх квоты платит человек (D-55) — его платежи вычитаются в колонке «чисто»",
+        ),
+        FeatureCost(
+            key="tryon_look",
+            title="Примерка образа",
+            what=f"до {chain} вызовов fashn (по вещи в образе)",
+            unit_rub=round(chain * call, 2),
+            free=f"{s.wardrobe_tryon_free_looks} на человека, пожизненно",
+            cap="дальше — кошелёк образов",
+            ceiling_rub=round(s.wardrobe_tryon_free_looks * chain * call, 2),
+            ceiling_kind="lifetime",
+            paid_by_user=True,
+        ),
+        FeatureCost(
+            key="daily_look",
+            title="Образ дня",
+            what=f"до {chain} вызовов fashn",
+            unit_rub=round(chain * call, 2),
+            free="бесплатно всегда (промо)",
+            cap=f"{s.daily_look_renders_max_per_day} рендера в сутки",
+            ceiling_rub=round(s.daily_look_renders_max_per_day * chain * call, 2),
+            ceiling_kind="day",
+            note="единственная фича, которая тратит деньги без действия человека",
+        ),
+        FeatureCost(
+            key="login_code",
+            title="Код входа",
+            what="флэш-звонок или SMS",
+            unit_rub=round(s.cost_sms_unit_rub, 2),
+            free="каждый вход",
+            cap=f"{s.sms_max_requests_per_day} в сутки на номер",
+            ceiling_rub=round(s.sms_max_requests_per_day * s.cost_sms_unit_rub, 2),
+            ceiling_kind="day",
+        ),
+    ]
 
 
 def _neuro_cost(
@@ -235,6 +378,7 @@ async def report(
     спрятать строки из таблицы, оставив их в общей цифре.
     """
     r = rates(s, fx)
+    feats = features(s, fx)
     since = datetime.now(UTC) - timedelta(days=days)
 
     users_q = select(
@@ -317,9 +461,18 @@ async def report(
         ).all()
     }
 
-    # Сделки: человек участвует в передаче с любой из двух сторон, и обе стоят нам одинаково.
-    # Считаем по обеим, но ОБЩЕЕ число берём отдельным DISTINCT-запросом: сумма по людям
-    # посчитала бы каждую сделку дважды и удвоила бы знаменатель себестоимости передачи.
+    # Сделки. Считаем ТОЛЬКО те, где ОБЕ стороны попали в отчёт, и вот почему.
+    #
+    # Первая версия засчитывала сделку, если в отчёте хоть одна сторона. Владелец сразу поймал:
+    # убираешь фильтром два своих аккаунта с восемью и четырьмя передачами — а общее число падает
+    # с 15 до 14. Потому что передача «наш аккаунт → живой человек» продолжала считаться по живой
+    # стороне. Но фильтр называется «убрать наши номера и считать БЕЗ нашего учёта»: сделка, одной
+    # стороной которой были мы сами, — это наша активность, а не рынок. То же и с посевными:
+    # они исключены из отчёта, значит и передачи с ними в знаменатель себестоимости не идут.
+    #
+    # Одним запросом и подсчётом на месте, а не тремя агрегатами: таблица сделок маленькая, зато
+    # колонка человека и общий итог считаются ОДНИМ правилом. Пока они считались разными
+    # запросами, они и разъехались.
     done_at = func.coalesce(
         Deal.settled_at,
         Deal.receiver_confirmed_at,
@@ -327,40 +480,43 @@ async def report(
         Deal.accepted_at,
         Deal.created_at,
     )
+    deal_rows = (
+        await session.execute(
+            select(Deal.giver_id, Deal.receiver_id, done_at.label("done_at"))
+            .where(Deal.status == DealStatus.COMPLETED)
+            .limit(_MAX_ROWS)
+        )
+    ).all()
     deals_by_user: dict[int, int] = {}
-    for side in (Deal.giver_id, Deal.receiver_id):
-        got = (
+    deals_period = 0
+    deals_total = 0
+    for giver_id, receiver_id, when in deal_rows:
+        if giver_id not in known or receiver_id not in known:
+            continue
+        deals_total += 1
+        if when is not None and when >= since:
+            deals_period += 1
+            for uid in (int(giver_id), int(receiver_id)):
+                deals_by_user[uid] = deals_by_user.get(uid, 0) + 1
+
+    # Доход. Без него отчёт врёт в одну сторону: примерки сверх бесплатной квоты человек
+    # оплачивает сам (D-55), и их вызовы fashn — не наш чистый расход. Показываем обе половины,
+    # а не вычитаем молча: «где минуса» видно только когда видно и то, и другое.
+    # Частичный возврат оставляет платёж SUCCEEDED и копится в `refunded_kop` — вычитаем его,
+    # иначе возвращённые деньги считались бы доходом.
+    revenue: dict[int, float] = {
+        int(uid): float(total or 0)
+        for uid, total in (
             await session.execute(
-                select(side, func.count())
-                .where(Deal.status == DealStatus.COMPLETED, done_at >= since)
-                .group_by(side)
+                select(
+                    Payment.user_id,
+                    func.sum(Payment.amount_rub - Payment.refunded_kop / 100.0),
+                )
+                .where(Payment.status.in_((PaymentStatus.SUCCEEDED, PaymentStatus.REFUNDED)))
+                .group_by(Payment.user_id)
             )
         ).all()
-        for uid, n in got:
-            if uid in known:
-                deals_by_user[int(uid)] = deals_by_user.get(int(uid), 0) + int(n)
-
-    def _deal_scope() -> list[Any]:
-        who = or_(Deal.giver_id.in_(known), Deal.receiver_id.in_(known)) if known else None
-        base = [Deal.status == DealStatus.COMPLETED]
-        return base + ([who] if who is not None else [])
-
-    deals_period = int(
-        (
-            await session.execute(
-                select(func.count(func.distinct(Deal.id))).where(*_deal_scope(), done_at >= since)
-            )
-        ).scalar()
-        or 0
-    )
-    deals_total = int(
-        (
-            await session.execute(
-                select(func.count(func.distinct(Deal.id))).where(*_deal_scope())
-            )
-        ).scalar()
-        or 0
-    )
+    }
 
     rows: list[UserSpend] = []
     exact_rub = 0.0
@@ -378,6 +534,7 @@ async def report(
         sms_count = max(int(u.sms_sent or 0), 1)
         mandatory = sms_count * r.sms_rub
         total = mandatory + neuro_rub + fashn_rub
+        earned = revenue.get(u.id, 0.0)
         if exact:
             exact_rub += neuro_rub
         rows.append(
@@ -399,18 +556,23 @@ async def report(
                 neuro_rub=round(neuro_rub, 2),
                 fashn_rub=round(fashn_rub, 2),
                 total_rub=round(total, 2),
+                revenue_rub=round(earned, 2),
+                net_rub=round(total - earned, 2),
                 neuro_exact=exact,
             )
         )
 
-    rows.sort(key=lambda x: (-x.total_rub, x.user_id))
+    # Сортируем по ЧИСТОМУ расходу: вопрос владельца — «где минуса», а не «кто много потребил».
+    # Человек, оплативший свои примерки, стоит нас меньше того, кто съел столько же бесплатно.
+    rows.sort(key=lambda x: (-x.net_rub, x.user_id))
     neuro_total = sum(x.neuro_rub for x in rows)
     fashn_total = sum(x.fashn_rub for x in rows)
     mandatory_total = sum(x.mandatory_rub for x in rows)
+    revenue_total = sum(x.revenue_rub for x in rows)
     spend_total = mandatory_total + neuro_total + fashn_total
 
     active = await _active_30d(session, include_seed=include_seed)
-    totals = sorted(x.total_rub for x in rows)
+    totals = sorted(x.net_rub for x in rows)
     median = totals[len(totals) // 2] if totals else 0.0
 
     return MoneyReport(
@@ -421,16 +583,27 @@ async def report(
         mandatory_total_rub=round(mandatory_total, 2),
         neuro_total_rub=round(neuro_total, 2),
         fashn_total_rub=round(fashn_total, 2),
+        revenue_total_rub=round(revenue_total, 2),
+        net_total_rub=round(spend_total - revenue_total, 2),
         neuro_exact_share=round(exact_rub / neuro_total, 3) if neuro_total > 0 else 1.0,
         deals_period=deals_period,
         deals_total=deals_total,
         days=days,
-        cost_per_deal_rub=round(spend_total / deals_total, 2) if deals_total else 0.0,
+        cost_per_deal_rub=round((spend_total - revenue_total) / deals_total, 2)
+        if deals_total
+        else 0.0,
         excluded_by_phone=excluded_by_phone,
+        features=feats,
+        max_per_user_lifetime_rub=round(
+            sum(f.ceiling_rub for f in feats if f.ceiling_kind == "lifetime"), 2
+        ),
+        max_per_user_daily_rub=round(
+            sum(f.ceiling_rub for f in feats if f.ceiling_kind == "day"), 2
+        ),
         infra_monthly_rub=r.infra_monthly_rub,
         infra_per_active_user_rub=round(r.infra_monthly_rub / active, 2) if active else 0.0,
         active_users_30d=active,
-        avg_per_user_rub=round(spend_total / len(rows), 2) if rows else 0.0,
+        avg_per_user_rub=round((spend_total - revenue_total) / len(rows), 2) if rows else 0.0,
         median_per_user_rub=round(median, 2),
         rows=rows,
     )

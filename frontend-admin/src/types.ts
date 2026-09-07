@@ -737,6 +737,20 @@ export interface MoneyRates {
   infra_monthly_rub: number
 }
 
+/** D-136: прайс-лист наших расходов на одну фичу. */
+export interface MoneyFeature {
+  key: string
+  title: string
+  what: string
+  unit_rub: number
+  free: string
+  cap: string
+  ceiling_rub: number
+  ceiling_kind: 'lifetime' | 'day'
+  paid_by_user: boolean
+  note: string
+}
+
 export interface MoneyUserRow {
   user_id: number
   name: string | null
@@ -755,6 +769,8 @@ export interface MoneyUserRow {
   neuro_rub: number
   fashn_rub: number
   total_rub: number
+  revenue_rub: number
+  net_rub: number
   neuro_exact: boolean
 }
 
@@ -767,12 +783,17 @@ export interface MoneyOut {
   mandatory_total_rub: number
   neuro_total_rub: number
   fashn_total_rub: number
+  revenue_total_rub: number
+  net_total_rub: number
   neuro_exact_share: number
   deals_period: number
   deals_total: number
   days: number
   cost_per_deal_rub: number
   excluded_by_phone: number
+  features: MoneyFeature[]
+  max_per_user_lifetime_rub: number
+  max_per_user_daily_rub: number
   infra_monthly_rub: number
   infra_per_active_user_rub: number
   active_users_30d: number

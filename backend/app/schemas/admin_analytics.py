@@ -240,7 +240,24 @@ class MoneyUserRow(BaseModel):
     neuro_rub: float
     fashn_rub: float
     total_rub: float
+    revenue_rub: float
+    net_rub: float
     neuro_exact: bool
+
+
+class MoneyFeatureRow(BaseModel):
+    """Прайс-лист НАШИХ расходов на одну фичу: разовая цена, бесплатная квота, потолок ущерба."""
+
+    key: str
+    title: str
+    what: str
+    unit_rub: float
+    free: str
+    cap: str
+    ceiling_rub: float
+    ceiling_kind: str  # lifetime | day
+    paid_by_user: bool
+    note: str
 
 
 class MoneyOut(BaseModel):
@@ -252,6 +269,8 @@ class MoneyOut(BaseModel):
     mandatory_total_rub: float
     neuro_total_rub: float
     fashn_total_rub: float
+    revenue_total_rub: float
+    net_total_rub: float
     #: Какая доля нейро-расхода посчитана по фактическому usage, а не по оценке (0..1).
     neuro_exact_share: float
     #: Сделки — DISTINCT: у передачи две стороны, сумма по людям посчитала бы каждую дважды.
@@ -261,6 +280,9 @@ class MoneyOut(BaseModel):
     cost_per_deal_rub: float
     #: Сколько аккаунтов убрал фильтр по номерам (наши собственные).
     excluded_by_phone: int
+    features: list[MoneyFeatureRow]
+    max_per_user_lifetime_rub: float
+    max_per_user_daily_rub: float
     infra_monthly_rub: float
     infra_per_active_user_rub: float
     active_users_30d: int

@@ -22,8 +22,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import get_settings
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import DealStatus, ItemStatus
+from app.models.enums import DealStatus, ItemStatus, PaymentStatus
 from app.models.item import Item
+from app.models.payment import Payment
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.services import money
@@ -357,3 +358,200 @@ def test_несколько_номеров_в_строку_через_плюс()
 
 def test_без_плюсов_разделяет_пробел() -> None:
     assert money.phone_prefixes("8999 8495") == ["+7999", "+7495"]
+
+
+@pytest.mark.asyncio
+class TestRevenue:
+    """Доход. Без него отчёт врёт в одну сторону: примерки сверх бесплатной квоты человек
+    оплачивает сам, и их вызовы fashn — не наш чистый расход. Владелец 2026-09-07: «показывать
+    расход/доход, чтобы мы понимали, где минуса»."""
+
+    async def test_платёж_гасит_расход(self, sm: async_sessionmaker) -> None:
+        uid = await _user(sm, "+79990000031")
+        async with sm() as s, s.begin():
+            s.add(TryOnResult(user_id=uid, item_id=None, result_key="tryon/p.png"))
+            s.add(
+                Payment(
+                    id="pay-1",
+                    user_id=uid,
+                    product_key="tryon_10",
+                    amount_rub=249,
+                    credits=10,
+                    status=PaymentStatus.SUCCEEDED,
+                    channel="yookassa",
+                )
+            )
+        async with sm() as s:
+            rep = await money.report(s, _settings(), RATE)
+        row = next(r for r in rep.rows if r.user_id == uid)
+        assert row.revenue_rub == 249
+        # Человек окупил себя с запасом: чистый расход отрицательный.
+        assert row.net_rub == pytest.approx(row.total_rub - 249, abs=0.05)
+        assert row.net_rub < 0
+
+    async def test_возврат_не_считается_доходом(self, sm: async_sessionmaker) -> None:
+        # Частичный возврат оставляет платёж SUCCEEDED и копится в refunded_kop. Не вычесть его —
+        # значит записать себе в доход деньги, которые мы уже вернули.
+        uid = await _user(sm, "+79990000032")
+        async with sm() as s, s.begin():
+            s.add(
+                Payment(
+                    id="pay-2",
+                    user_id=uid,
+                    product_key="tryon_10",
+                    amount_rub=249,
+                    credits=10,
+                    status=PaymentStatus.SUCCEEDED,
+                    channel="yookassa",
+                    refunded_kop=10_000,
+                )
+            )
+        async with sm() as s:
+            rep = await money.report(s, _settings(), RATE)
+        row = next(r for r in rep.rows if r.user_id == uid)
+        assert row.revenue_rub == pytest.approx(149.0)
+
+    async def test_незавершённый_платёж_не_доход(self, sm: async_sessionmaker) -> None:
+        uid = await _user(sm, "+79990000033")
+        async with sm() as s, s.begin():
+            s.add(
+                Payment(
+                    id="pay-3",
+                    user_id=uid,
+                    product_key="tryon_1",
+                    amount_rub=49,
+                    credits=1,
+                    status=PaymentStatus.PENDING,
+                    channel="yookassa",
+                )
+            )
+        async with sm() as s:
+            rep = await money.report(s, _settings(), RATE)
+        row = next(r for r in rep.rows if r.user_id == uid)
+        assert row.revenue_rub == 0
+
+    async def test_сортировка_по_чистому_расходу(self, sm: async_sessionmaker) -> None:
+        # Вопрос «где минуса» — про чистый расход. Тот, кто потребил столько же, но заплатил,
+        # обязан стоять ниже того, кто съел бесплатно.
+        payer = await _user(sm, "+79990000034")
+        freeloader = await _user(sm, "+79990000035")
+        async with sm() as s, s.begin():
+            for who in (payer, freeloader):
+                for i in range(3):
+                    s.add(TryOnResult(user_id=who, item_id=None, result_key=f"t{who}{i}.png"))
+            s.add(
+                Payment(
+                    id="pay-4",
+                    user_id=payer,
+                    product_key="tryon_10",
+                    amount_rub=249,
+                    credits=10,
+                    status=PaymentStatus.SUCCEEDED,
+                    channel="yookassa",
+                )
+            )
+        async with sm() as s:
+            rep = await money.report(s, _settings(), RATE)
+        ids = [r.user_id for r in rep.rows]
+        assert ids.index(freeloader) < ids.index(payer)
+
+
+class TestFeatures:
+    def test_пожизненные_и_суточные_потолки_не_смешиваются(self) -> None:
+        # Сложить их значило бы соврать про обе половины: пожизненная квота выбирается один раз
+        # навсегда, суточный лимит набегает заново каждые сутки.
+        feats = money.features(_settings(), RATE)
+        kinds = {f.ceiling_kind for f in feats}
+        assert kinds == {"lifetime", "day"}
+
+    def test_цена_вызова_fashn_совпадает_со_ставкой(self) -> None:
+        # Цифры в прайс-листе и в строках людей обязаны сходиться, иначе одна из них врёт.
+        s = _settings()
+        r = money.rates(s, RATE)
+        feats = {f.key: f for f in money.features(s, RATE)}
+        assert feats["wardrobe_add"].unit_rub == pytest.approx(r.fashn_call_rub, abs=0.01)
+        assert feats["login_code"].unit_rub == pytest.approx(r.sms_rub)
+
+    def test_платные_фичи_помечены(self) -> None:
+        feats = {f.key: f for f in money.features(_settings(), RATE)}
+        assert feats["tryon_feed"].paid_by_user
+        assert feats["tryon_look"].paid_by_user
+        assert not feats["daily_look"].paid_by_user
+
+
+@pytest.mark.asyncio
+class TestDealScope:
+    """Замок на находку владельца 2026-09-07: он убрал фильтром два своих аккаунта с восемью и
+    четырьмя передачами, а общее число сделок упало с 15 всего до 14. Причина — сделка считалась,
+    если в отчёте ХОТЬ ОДНА сторона. Но фильтр называется «считать без нашего учёта»: передача, где
+    одной стороной были мы сами, — наша активность, а не рынок."""
+
+    async def test_сделка_с_исключённым_аккаунтом_не_считается(
+        self, sm: async_sessionmaker
+    ) -> None:
+        ours = await _user(sm, "+79995550001")
+        theirs = await _user(sm, "+79161110001")
+        item_id = await _item(sm, ours, None)
+        async with sm() as s, s.begin():
+            s.add(
+                Deal(
+                    item_id=item_id,
+                    giver_id=ours,
+                    receiver_id=theirs,
+                    status=DealStatus.COMPLETED,
+                    settled_at=datetime.now(UTC),
+                )
+            )
+        async with sm() as s:
+            full = await money.report(s, _settings(), RATE)
+            filtered = await money.report(s, _settings(), RATE, exclude_phones=["+7999555"])
+        assert full.deals_total == 1
+        assert full.deals_period == 1
+        # Наш аккаунт убран → передача с ним из счёта уходит целиком, а не наполовину.
+        assert filtered.deals_total == 0
+        assert filtered.deals_period == 0
+        # И у оставшегося человека она тоже не висит: колонка и итог считаются одним правилом.
+        assert next(r for r in filtered.rows if r.user_id == theirs).deals_period == 0
+
+    async def test_сделка_между_двумя_живыми_остаётся(self, sm: async_sessionmaker) -> None:
+        a = await _user(sm, "+79161110002")
+        b = await _user(sm, "+79161110003")
+        item_id = await _item(sm, a, None)
+        async with sm() as s, s.begin():
+            s.add(
+                Deal(
+                    item_id=item_id,
+                    giver_id=a,
+                    receiver_id=b,
+                    status=DealStatus.COMPLETED,
+                    settled_at=datetime.now(UTC),
+                )
+            )
+        async with sm() as s:
+            rep = await money.report(s, _settings(), RATE, exclude_phones=["+7999555"])
+        assert rep.deals_total == 1
+        by_id = {r.user_id: r for r in rep.rows}
+        assert by_id[a].deals_period == 1 and by_id[b].deals_period == 1
+
+    async def test_передача_с_посевным_в_знаменатель_не_идёт(
+        self, sm: async_sessionmaker
+    ) -> None:
+        # Посевные исключены из отчёта по умолчанию — значит и передачи с ними не рынок.
+        seed = await _user(sm, "+79995550002", is_seed=True)
+        human = await _user(sm, "+79161110004")
+        item_id = await _item(sm, seed, None)
+        async with sm() as s, s.begin():
+            s.add(
+                Deal(
+                    item_id=item_id,
+                    giver_id=seed,
+                    receiver_id=human,
+                    status=DealStatus.COMPLETED,
+                    settled_at=datetime.now(UTC),
+                )
+            )
+        async with sm() as s:
+            plain = await money.report(s, _settings(), RATE)
+            withseed = await money.report(s, _settings(), RATE, include_seed=True)
+        assert plain.deals_total == 0
+        assert withseed.deals_total == 1

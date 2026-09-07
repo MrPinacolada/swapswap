@@ -56,6 +56,17 @@ function go(delta: number): void {
   void load()
 }
 
+/** Русское склонение по числу: «1 проверка», «2 проверки», «5 проверок». Без него в отчёте
+ *  появляются сокращения вроде «29 прох.», которые владелец справедливо не понял. */
+function plural(n: number, one: string, few: string, many: string): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  let word = many
+  if (mod10 === 1 && mod100 !== 11) word = one
+  else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) word = few
+  return `${n} ${word}`
+}
+
 /** Рубли: копейки нужны только на мелких суммах, на крупных они шум. */
 function rub(v: number): string {
   const digits = Math.abs(v) < 100 ? 2 : 0
@@ -102,14 +113,16 @@ const estShare = computed(() => {
 
     <section class="cards">
       <article class="c">
-        <span class="k">Потрачено всего</span>
-        <span class="v">{{ rub(data.spend_total_rub) }}</span>
-        <span class="s">за всё время, {{ data.users_total }} чел.</span>
+        <span class="k">Чистый расход</span>
+        <span class="v" :class="{ good: data.net_total_rub < 0 }">{{ rub(data.net_total_rub) }}</span>
+        <span class="s">
+          потрачено {{ rub(data.spend_total_rub) }} · получено {{ rub(data.revenue_total_rub) }}
+        </span>
       </article>
       <article class="c">
         <span class="k">В среднем на человека</span>
         <span class="v">{{ rub(data.avg_per_user_rub) }}</span>
-        <span class="s">медиана {{ rub(data.median_per_user_rub) }}</span>
+        <span class="s">чисто, медиана {{ rub(data.median_per_user_rub) }}</span>
       </article>
       <article class="c">
         <span class="k">Обязательно на человека</span>
@@ -124,6 +137,7 @@ const estShare = computed(() => {
             · {{ rub(data.cost_per_deal_rub) }} за передачу</template
           >
         </span>
+        <span class="s">только между людьми из отчёта</span>
       </article>
       <article class="c fixed">
         <span class="k">Постоянные</span>
@@ -204,6 +218,8 @@ const estShare = computed(() => {
           <th class="n">Обязат.</th>
           <th class="n">Нейро</th>
           <th class="n">fashn</th>
+          <th class="n">Заплатил</th>
+          <th class="n">Чисто</th>
           <th class="n">Сделок</th>
           <th>Из чего</th>
         </tr>
@@ -218,23 +234,81 @@ const estShare = computed(() => {
               <template v-if="r.deleted"> · удалён</template>
             </span>
           </td>
-          <td class="n strong">{{ rub(r.total_rub) }}</td>
+          <td class="n">{{ rub(r.total_rub) }}</td>
           <td class="n">{{ rub(r.mandatory_rub) }}</td>
           <td class="n">
             {{ rub(r.neuro_rub) }}
             <span v-if="r.neuro_exact" class="exact" title="посчитано по фактическому расходу">✓</span>
           </td>
-          <td class="n">{{ rub(r.fashn_rub) }}</td>
+          <td class="n">{{ r.revenue_rub ? rub(r.revenue_rub) : '—' }}</td>
+          <td class="n strong" :class="{ good: r.net_rub < 0 }">{{ rub(r.net_rub) }}</td>
           <td class="n">{{ r.deals_period || '—' }}</td>
           <td class="sub">
-            {{ r.sms_count }} код{{ r.sms_count === 1 ? '' : 'а' }}
-            <template v-if="r.items"> · {{ r.items }} вещ. / {{ r.neuro_passes }} прох.</template>
-            <template v-if="r.tryons"> · {{ r.tryons }} примерк.</template>
-            <template v-if="r.look_calls"> · {{ r.look_calls }} шаг. образа</template>
-            <template v-if="r.packshots"> · {{ r.packshots }} пэкшот.</template>
+            {{ plural(r.sms_count, 'код входа', 'кода входа', 'кодов входа') }}
+            <template v-if="r.items">
+              · {{ plural(r.items, 'вещь', 'вещи', 'вещей') }} в ленте,
+              {{ plural(r.neuro_passes, 'проверка', 'проверки', 'проверок') }} нейросетью
+            </template>
+            <template v-if="r.tryons">
+              · {{ plural(r.tryons, 'примерка', 'примерки', 'примерок') }}
+            </template>
+            <template v-if="r.look_calls">
+              · {{ plural(r.look_calls, 'кадр', 'кадра', 'кадров') }} в образах
+            </template>
+            <template v-if="r.packshots">
+              · {{ plural(r.packshots, 'пэкшот', 'пэкшота', 'пэкшотов') }} в гардеробе
+            </template>
           </td>
         </tr>
       </tbody>
+    </table>
+
+    <h2 class="h2">Что нам стоит каждая фича</h2>
+    <p class="lede">
+      Цена — наша, за одно использование. «Бесплатно» — сколько раз мы даём, не спрашивая денег.
+      Потолок — предел ущерба от одного человека: у пожизненной квоты он один на всю жизнь, у
+      суточного лимита набегает заново каждые сутки. Складывать их нельзя, поэтому итога два.
+    </p>
+    <table class="tbl feat">
+      <thead>
+        <tr>
+          <th>Фича</th>
+          <th class="n">За раз</th>
+          <th>Бесплатно</th>
+          <th>Замок</th>
+          <th class="n">Потолок на юзера</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="f in data.features" :key="f.key">
+          <td>
+            <span class="who">{{ f.title }}</span>
+            <span class="sub">
+              {{ f.what }}<template v-if="f.note"> · {{ f.note }}</template>
+            </span>
+          </td>
+          <td class="n">{{ rub(f.unit_rub) }}</td>
+          <td>
+            {{ f.free }}
+            <span v-if="f.paid_by_user" class="sub">дальше платит человек</span>
+          </td>
+          <td class="sub">{{ f.cap }}</td>
+          <td class="n">
+            {{ rub(f.ceiling_rub) }}
+            <span class="sub">{{ f.ceiling_kind === 'day' ? 'в сутки' : 'за всю жизнь' }}</span>
+          </td>
+        </tr>
+      </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="4">Максимум на одного человека</td>
+          <td class="n strong">
+            {{ rub(data.max_per_user_lifetime_rub) }}
+            <span class="sub">разово, по пожизненным квотам</span>
+            <span class="warn2">+ {{ rub(data.max_per_user_daily_rub) }} в сутки</span>
+          </td>
+        </tr>
+      </tfoot>
     </table>
 
     <div class="pager">
@@ -398,6 +472,23 @@ i.fashn {
 }
 .exact {
   color: var(--ok, #2f8f5b);
+}
+.h2 {
+  margin: 26px 0 6px;
+  font-size: 17px;
+}
+.tbl.feat tfoot td {
+  border-top: 2px solid var(--line);
+  border-bottom: none;
+  padding-top: 12px;
+}
+.good {
+  color: var(--ok, #2f8f5b);
+}
+.warn2 {
+  display: block;
+  font-size: 12px;
+  color: var(--warn, #a05a2c);
 }
 tr.gone {
   opacity: 0.55;
