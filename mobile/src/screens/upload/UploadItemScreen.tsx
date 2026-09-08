@@ -3,7 +3,7 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -18,6 +18,7 @@ import {
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { createItem, getItem, resubmitItem } from '../../api/items';
+import { getWardrobe } from '../../api/wardrobe';
 import type { PhotoFile } from '../../api/items';
 import { detectVision } from '../../api/vision';
 import { updateDistrict } from '../../api/users';
@@ -32,7 +33,9 @@ import { Screen } from '../../components/ui/Screen';
 import { cityCenter, resolveCity } from '../../lib/cityCenters';
 import { conditionOptions } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
+import { haptics } from '../../lib/haptics';
 import { MAX_PHOTOS, pickItemPhotos, rotateJpeg } from '../../lib/pickItemPhotos';
+import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog, notifyDialog, showDialog } from '../../store/dialog';
 import { useFeedMode } from '../../store/feedMode';
@@ -71,9 +74,26 @@ const PickupLocationPicker: typeof import('../../components/upload/PickupLocatio
  */
 export function UploadItemScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const route = useRoute<RouteProp<RootStackParamList, 'EditItem'>>();
-  const editItemId = route.params?.itemId ?? null;
+  const route = useRoute<RouteProp<RootStackParamList, 'EditItem' | 'WardrobeGive'>>();
+  // Три роута — один экран, и различают их только параметры: таб «Отдать» (params нет вовсе),
+  // `EditItem` (itemId) и `WardrobeGive` (wardrobeItemId). Каст к пересечению, потому что
+  // `RouteProp` над объединением отдаёт объединение параметров, а читать их надо по одному.
+  const params = route.params as
+    | Partial<RootStackParamList['EditItem'] & RootStackParamList['WardrobeGive']>
+    | undefined;
+  const editItemId = params?.itemId ?? null;
   const editing = editItemId != null;
+  /**
+   * FR-1: черновик из гардероба. Форма та же, но фото у неё СЕРВЕРНОЕ: `photo` вещи — display-ключ,
+   * при `AUTO + DONE` это вырезка с альфой, и публиковать её нельзя (единственный BLOCK гейта BA).
+   * Оригинал в ленту копирует сервер по `wardrobe_item_id`; экрану оригинал нужен только на превью.
+   */
+  const wardrobeGiveId = params?.wardrobeItemId ?? null;
+  const fromWardrobe = wardrobeGiveId != null;
+  /** Остальная стопка «отдаю» из сессии разбора: закончив карточку, открываем следующую. */
+  const giveQueue = useMemo(() => params?.queue ?? [], [params?.queue]);
+  /** Экран открыт пушем (есть «назад»), а не как корень таба. */
+  const pushed = editing || fromWardrobe;
   // B-55: anchor the pickup map on the user's own city (not a hardcoded Moscow) when no pin is set.
   const district = useProfile((s) => s.district);
   const setDistrict = useProfile((s) => s.setDistrict);
@@ -117,7 +137,11 @@ export function UploadItemScreen() {
   // Держим отдельным списком от `photos`, а не пытаемся выдать удалённый кадр за локальный файл:
   // у него нет ни файла для отправки, ни возможности повернуть его на устройстве.
   const [kept, setKept] = useState<{ url: string; idx: number }[]>([]);
-  const [loading, setLoading] = useState(editing);
+  /** FR-1: превью кадра вещи из шкафа. Файла на устройстве нет и не будет — это ссылка, и
+   *  единственное, что с ней можно сделать, это показать. Отсюда и отдельный стейт: в `kept`
+   *  лежат кадры УЖЕ ОПУБЛИКОВАННОЙ вещи, у которых есть позиция на бэке, а тут её нет. */
+  const [wardrobePhoto, setWardrobePhoto] = useState<string | null>(null);
+  const [loading, setLoading] = useState(editing || fromWardrobe);
   // Снимок «как было» для гарда несохранённого. Сравниваем ЗНАЧЕНИЯ, а не факт касания полей:
   // человек, открывший правку и передумавший, ничего не терял и вопроса заслуживать не должен.
   // Стейтом, а не ref'ом: снимок читается ПРИ РЕНДЕРЕ (из него считается `dirty`), а ref для
@@ -221,6 +245,53 @@ export function UploadItemScreen() {
     };
   }, [editItemId, nav]);
 
+  /**
+   * FR-1: подтягиваем вещь из шкафа и раскладываем в форму. Список целиком, а не ручка на одну
+   * вещь: такой ручки в контракте гардероба нет вовсе, шкаф капнут полусотней своих вещей, и
+   * лишний запрос тут дешевле лишнего эндпоинта.
+   *
+   * КАТЕГОРИЯ ОСТАЁТСЯ ПУСТОЙ. Это не забывчивость: цена вещи считается из категории и состояния
+   * (D-02), поэтому атомик не автоселектится нигде и никогда — ни по детекту, ни по шкафу. Шкаф
+   * гардероба («Верх») и категория ленты («Рубашки») — разные таксономии, и подставить одну в
+   * другую значит подсунуть человеку цену, которую он не выбирал.
+   */
+  useEffect(() => {
+    if (wardrobeGiveId == null) return;
+    let alive = true;
+    getWardrobe()
+      .then((page) => {
+        if (!alive) return;
+        const wi = page.items.find((i) => i.id === wardrobeGiveId);
+        if (wi == null) {
+          void notifyDialog({
+            title: 'Вещь не нашлась',
+            body: 'Похоже, её убрали из гардероба.',
+          }).then(() => nav.goBack());
+          return;
+        }
+        // Оригинал, а не `photo`: display-кадр при `AUTO + DONE` — вырезка с альфой. Нет
+        // оригинала (старый бэк поля не шлёт) — показываем что есть; в ленту сервер всё равно
+        // копирует оригинал сам.
+        setWardrobePhoto(wi.original_photo_url ?? wi.photo);
+        if (wi.title) {
+          setTitle((prev) => (!titleTouched.current && prev.trim() === '' ? wi.title! : prev));
+        }
+      })
+      .catch(() => {
+        if (!alive) return;
+        void notifyDialog({
+          title: 'Не получилось открыть вещь',
+          body: 'Проверь связь и попробуй ещё раз.',
+        }).then(() => nav.goBack());
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [wardrobeGiveId, nav]);
+
   // Что сейчас в форме — в том же виде, в каком снят `initial`. Строкой, а не объектом: сравнение
   // должно быть по значению, иначе любой ререндер выглядел бы как правка.
   const snapshot = JSON.stringify({
@@ -270,8 +341,12 @@ export function UploadItemScreen() {
     [],
   );
 
+  /** Кадр из шкафа занимает слот: сервер подставит его в набор сам (FR-2), и без учёта человек
+   *  собрал бы шесть фото на пятиместную вещь и получил 422 после заполненной формы. */
+  const usedSlots = photos.length + kept.length + (wardrobePhoto != null ? 1 : 0);
+
   const pick = async () => {
-    const remaining = MAX_PHOTOS - photos.length - kept.length;
+    const remaining = MAX_PHOTOS - usedSlots;
     if (remaining <= 0) {
       void notifyDialog({ title: 'Уже 5 фото', body: 'Можно прикрепить до 5 фото — этого достаточно.' });
       return;
@@ -280,12 +355,15 @@ export function UploadItemScreen() {
     const { photos: added, skippedBig, canceled } = await pickItemPhotos(remaining);
     if (canceled) return;
     if (added.length) {
-      const wasEmpty = photos.length === 0 && kept.length === 0;
+      const wasEmpty = usedSlots === 0;
       const first = added[0];
-      setPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS - kept.length));
+      setPhotos((prev) =>
+        [...prev, ...added].slice(0, MAX_PHOTOS - kept.length - (wardrobePhoto != null ? 1 : 0)),
+      );
       // D-67: автоопределение только на ПЕРВОМ кадре чистой формы. В правке его нет вовсе —
-      // категория уже выбрана, и подсказка поверх верного выбора только сбивает.
-      if (wasEmpty && first && !editing) runDetect(first);
+      // категория уже выбрана, и подсказка поверх верного выбора только сбивает. В черновике из
+      // шкафа тоже нет: название пришло из вещи, а вызов зрения стоит денег и дневной квоты.
+      if (wasEmpty && first && !editing && !fromWardrobe) runDetect(first);
     }
     if (skippedBig) {
       void notifyDialog({
@@ -336,7 +414,7 @@ export function UploadItemScreen() {
     if (catId == null || condition == null) return;
     setBusy(true);
     try {
-      await createItem({
+      const created = await createItem({
         categoryId: catId,
         title: title.trim(),
         declaredCondition: condition,
@@ -345,7 +423,32 @@ export function UploadItemScreen() {
         photos,
         pinLat: pin?.lat,
         pinLon: pin?.lon,
+        wardrobeItemId: wardrobeGiveId ?? undefined,
       });
+      /**
+       * FR-1: черновик из шкафа кончается иначе, чем обычная отдача.
+       *
+       * Ни благодарности во весь экран, ни ухода в «Мои вещи»: у сессии разбора стопка бывает из
+       * нескольких вещей, и полноэкранная церемония между каждой парой карточек превратила бы
+       * «заполнить и отдать» в полосу препятствий. Ответ на действие даёт тост, а следующая
+       * вещь открывается на месте текущей (`replace` — возвращаться в отправленный черновик
+       * не к чему).
+       */
+      if (fromWardrobe) {
+        track('client:tap', { target: 'wardrobe_sort_give' });
+        haptics.commit();
+        showToast(`«${created.title}» на проверке, скоро появится в ленте`);
+        const [nextId, ...rest] = giveQueue;
+        if (nextId != null) {
+          nav.replace('WardrobeGive', { wardrobeItemId: nextId, queue: rest });
+        } else {
+          // D-129: праймер уведомлений спрашиваем только у последней вещи стопки — иначе он
+          // ляжет поверх следующего черновика.
+          void askPushPrimer('first_item', 'giver');
+          nav.goBack();
+        }
+        return;
+      }
       // Owner-directed (#5): без промежуточного экрана «Проверяем» — сразу в «Мои вещи», где
       // карточка PENDING уже живёт и сама обновится вердиктом (WS item:moderated / focus-refetch).
       // Хаптику даёт сам экран благодарности — здесь она была бы вторым ударом подряд.
@@ -500,8 +603,11 @@ export function UploadItemScreen() {
 
   // В правке состояние не выбирают — требовать его в готовности формы значит запереть «Сохранить»
   // на вещи, которую ещё не оценила модерация (у PENDING/REJECTED состояния попросту нет).
+  // Кадр из шкафа считается за фото: своих кадров у человека тут может не быть вовсе, и требовать
+  // их значило бы заставить переснимать вещь, которая уже сфотографирована (FR-2 — фото копирует
+  // сервер). Досняла — уедут и её кадры тоже.
   const ready =
-    photos.length + kept.length > 0 &&
+    (photos.length + kept.length > 0 || wardrobePhoto != null) &&
     title.trim().length > 0 &&
     catId != null &&
     (editing || condition != null);
@@ -518,7 +624,7 @@ export function UploadItemScreen() {
   return (
     <Screen
       title={editing ? 'Редактировать вещь' : 'Отдать вещь'}
-      onBack={editing ? () => nav.goBack() : undefined}
+      onBack={pushed ? () => nav.goBack() : undefined}
       // Паттерн приглушён: здесь текст лежит ПРЯМО на фоне (подписи формы — `color.muted`,
       // запас по контрасту небольшой), в отличие от ленты, где поверх лежат непрозрачные карточки.
       background={<KidsBackdrop active={kids} strength={0.4} />}
@@ -541,7 +647,11 @@ export function UploadItemScreen() {
       >
         {/* Owner 2026-07-24: рамка ожиданий ДО съёмки — что сюда несут и каким должно быть фото
             (в паре с хард-баром нейромодерации по качеству кадра). */}
-        {editing ? null : (
+        {/* В черновике из шкафа рамки нет по той же причине, по какой её нет в правке: кадр уже
+            снят и уже прошёл нашу же обработку, а требования к съёмке поверх готового фото — это
+            инструкция к работе, которую делать не надо. Обещание модерации при этом никуда не
+            девается, оно стоит подписью под кнопкой. */}
+        {editing || fromWardrobe ? null : (
         <View style={styles.guide}>
           <Text style={styles.guideTitle}>Что можно отдавать</Text>
           {/* D-83: в детском слое едут ещё игрушки и книги — «постиранные» про них не работает. */}
@@ -559,7 +669,7 @@ export function UploadItemScreen() {
         </View>
         )}
 
-        {photos.length === 0 && kept.length === 0 ? (
+        {photos.length === 0 && kept.length === 0 && wardrobePhoto == null ? (
           <Pressable onPress={pick} style={styles.drop}>
             <View style={styles.dropPlus}>
               <View style={styles.plusH} />
@@ -571,6 +681,13 @@ export function UploadItemScreen() {
         ) : (
           <>
             <View style={styles.thumbs}>
+              {/* FR-1: кадр из шкафа. Без крестика и без поворота — файла на устройстве нет,
+                  убирать и крутить нечего; заменить его можно, досняв свои кадры. */}
+              {wardrobePhoto != null ? (
+                <View style={styles.thumbWrap}>
+                  <Image source={{ uri: wardrobePhoto }} style={styles.thumb} />
+                </View>
+              ) : null}
               {/* D-114: уже загруженные кадры идут первыми — первый из них обложка, и порядок
                   на экране обязан совпадать с тем, что уедет на бэк. Поворота у них нет: файла
                   на устройстве не существует, крутить нечего. */}
@@ -618,7 +735,7 @@ export function UploadItemScreen() {
                   </Pressable>
                 </View>
               ))}
-              {photos.length + kept.length < MAX_PHOTOS ? (
+              {usedSlots < MAX_PHOTOS ? (
                 <Pressable onPress={pick} style={styles.addTile}>
                   <View style={styles.plusH} />
                   <View style={styles.plusV} />
@@ -626,7 +743,9 @@ export function UploadItemScreen() {
               ) : null}
             </View>
             <Text style={styles.hint}>
-              {photos.length + kept.length} из {MAX_PHOTOS} · до 8 МБ каждое
+              {fromWardrobe
+                ? 'Фото из твоего гардероба. Можно добавить ещё кадры.'
+                : `${photos.length + kept.length} из ${MAX_PHOTOS} · до 8 МБ каждое`}
             </Text>
           </>
         )}
@@ -824,7 +943,12 @@ export function UploadItemScreen() {
         <Text style={styles.framing}>
           {editing
             ? 'Пока проверяем правки, вещь ненадолго пропадёт из ленты. Обычно это меньше минуты.'
-            : 'Категорию и баллы посчитает приложение по фото — оно же перепроверит состояние. Обычно меньше минуты.'}
+            : fromWardrobe
+              ? // Два страха разом: «меня будут судить строже, раз вещь из шкафа» и «вещь пропадёт
+                // из гардероба». Оба снимаются одной строкой; второе — правда контракта: строка
+                // шкафа остаётся, она референс для образов (wardrobe.md §1).
+                'Вещь пройдёт модерацию как любая другая. Из шкафа она не пропадёт.'
+              : 'Категорию и баллы посчитает приложение по фото — оно же перепроверит состояние. Обычно меньше минуты.'}
         </Text>
         <Button
           label={editing ? 'Сохранить' : 'Отдать даром'}

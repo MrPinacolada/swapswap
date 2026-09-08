@@ -14,6 +14,7 @@ import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { SplashScreen } from '../screens/SplashScreen';
+import { SortSession } from '../components/wardrobe/SortSession';
 import { LookComposerScreen } from '../screens/wardrobe/LookComposerScreen';
 import { LooksScreen } from '../screens/wardrobe/LooksScreen';
 import { useAuth } from '../store/auth';
@@ -62,6 +63,12 @@ export function RootNavigator() {
               Профиль (and from the upload done-state) with a ‹ back. */}
           <Stack.Screen name="MyItems" component={MyItemsScreen} />
         <Stack.Screen name="EditItem" component={UploadItemScreen} />
+          {/* «Витрина» FR-1: черновик отдачи из гардероба — тот же экран загрузки, свой роут
+              (параметр таба «Отдать» затёр бы недописанную вещь). */}
+          <Stack.Screen name="WardrobeGive" component={UploadItemScreen} />
+          {/* «Витрина» §5: сессия разбора. Стековый экран, не Modal — иначе шторка вещи, которую
+              открывает тап по карточке, окажется под ним (портал gorhom рисуется у навигатора). */}
+          <Stack.Screen name="WardrobeSort" component={SortSession} />
           {/* #41: another participant's public profile — pushed from the accept-card / partner sheet. */}
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
           {/* Play-P0 (D-63): список блокировок — drill-in из Профиля. */}

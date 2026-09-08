@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -25,6 +26,7 @@ from app.models.enums import (
     ItemStatus,
     LookSlot,
     WardrobeDisplayMode,
+    WardrobeReviewDecision,
     WardrobeSourceType,
     WardrobeWarmth,
 )
@@ -682,6 +684,151 @@ async def retry_bg_removal(
     wi.bg_retry_count += 1
     wi.bg_status = BgStatus.PENDING
     wi.cutout_photo_key = None
+    return wi
+
+
+# ── D-137: разбор гардероба + мост «шкаф → лента» ────────────────────────────────────────────
+
+# Статусы, в которых публикация СЧИТАЕТСЯ ЗАКОНЧЕННОЙ и вещь шкафа снова свободна. Список
+# РАЗРЕШЁННЫХ повторную публикацию, а не запрещённых, — тот же довод, что у `LIVE_ITEM_STATUSES`
+# (models/enums.py): новый статус, забытый в перечне запретов, молча открывает вторую живую
+# публикацию на одну вещь; забытый здесь — просто не пускает публиковать заново, и это видно сразу.
+PUBLISH_TERMINAL_STATUSES = frozenset(
+    {
+        ItemStatus.REJECTED,
+        ItemStatus.WITHDRAWN,
+        ItemStatus.HANDED_OVER,
+        ItemStatus.CHARITY_PENDING,
+    }
+)
+
+
+def linked_item_id(wi: WardrobeItem) -> int | None:
+    """Публикация/источник, к которым привязана вещь шкафа. У OWN это КУДА она уехала
+    (`published_item_id`, D-137), у FEED_ITEM — ОТКУДА пришла (`item_id`).
+
+    Одно место на оба смысла, потому что оба читателя (`given_away` и `item_status`) обязаны
+    смотреть на одну и ту же вещь: разъехавшись, они дали бы плитку «Отдана» без статуса и наоборот.
+    """
+    if wi.source_type == WardrobeSourceType.OWN:
+        return wi.published_item_id
+    return wi.item_id
+
+
+async def item_statuses_for(
+    session: AsyncSession, rows: Sequence[WardrobeItem]
+) -> dict[int, ItemStatus]:
+    """Статусы связанных вещей — ОДНИМ запросом на весь список (`id IN (…)`).
+
+    Пер-элементный `session.get` дал бы N обращений на шкаф в 200 строк, причём на самой горячей
+    ручке гардероба. Пустой вход — пустой ответ без запроса (`IN ()` не бесплатен, а у нового
+    человека шкаф пуст).
+    """
+    ids = {i for i in (linked_item_id(wi) for wi in rows) if i is not None}
+    if not ids:
+        return {}
+    result = await session.execute(select(Item.id, Item.status).where(Item.id.in_(ids)))
+    return {row_id: status for row_id, status in result}
+
+
+def review_pending(
+    wi: WardrobeItem,
+    *,
+    keep_days: int,
+    later_hours: int,
+    min_age_days: int,
+    now: datetime | None = None,
+) -> bool:
+    """Ждёт ли вещь разбора ПРЯМО СЕЙЧАС (D-137, BA FR-5).
+
+    Три условия, все обязательные:
+
+    1. вещь СВОЯ. Чужую (FEED_ITEM) отдавать нельзя — спрашивать про неё не о чем, и в колоду она
+       не попадает никогда;
+    2. вещь СОЗРЕЛА: прошло `min_age_days` с добавления. Спрашивать «носишь ли ты это?» про кадр,
+       сделанный десять минут назад, значит получить случайный ответ — человек только что сам
+       решил, что вещь нужна;
+    3. решения нет ИЛИ его срок истёк: KEEP держит `keep_days` дней, LATER — `later_hours` часов.
+
+    Срок считается ОТ отметки, а не хранится датой окончания: правка настройки применяется ко
+    всему шкафу сразу, без второй data-миграции.
+
+    `now` параметром — чтобы весь список считался по ОДНОМУ моменту времени: `datetime.now()` в
+    цикле по 200 строкам даёт 200 разных «сейчас», и вещь на самой границе срока попадала бы то в
+    колоду, то мимо неё в пределах одного ответа.
+    """
+    if wi.source_type != WardrobeSourceType.OWN:
+        return False
+    now = now or datetime.now(UTC)
+    if wi.created_at > now - timedelta(days=min_age_days):
+        return False
+    # `reviewed_at is None` при выставленном решении невозможно (пишутся вместе), но проверяется:
+    # такая строка означала бы отсрочку без точки отсчёта, то есть вечно скрытую вещь.
+    if wi.review_decision is None or wi.reviewed_at is None:
+        return True
+    ttl = (
+        timedelta(days=keep_days)
+        if wi.review_decision == WardrobeReviewDecision.KEEP
+        else timedelta(hours=later_hours)
+    )
+    return wi.reviewed_at <= now - ttl
+
+
+async def set_review(
+    session: AsyncSession, *, user_id: int, wardrobe_item_id: int, decision: str
+) -> WardrobeItem:
+    """Отметить решение разбора. `reset` обнуляет ОБЕ колонки — это Undo, а не третье решение.
+
+    Last-write-wins сознательно: сессия разбора — это десятки быстрых жестов с отменами, и
+    «правильный» порядок применения здесь не определён в принципе. Идемпотентность естественная:
+    повтор того же решения даёт то же состояние.
+    """
+    wi = await _owned(session, user_id, wardrobe_item_id)
+    if wi.source_type != WardrobeSourceType.OWN:
+        raise AppError("wardrobe_item_not_own", "Разбирать можно только свои вещи.", 422)
+    if decision == "reset":
+        wi.reviewed_at = None
+        wi.review_decision = None
+        return wi
+    wi.review_decision = (
+        WardrobeReviewDecision.KEEP if decision == "keep" else WardrobeReviewDecision.LATER
+    )
+    wi.reviewed_at = datetime.now(UTC)
+    return wi
+
+
+async def publishable_own_item(
+    session: AsyncSession, *, user_id: int, wardrobe_item_id: int
+) -> WardrobeItem:
+    """Вещь шкафа, из которой МОЖНО собрать публикацию (D-137 FR-2/FR-3). Три гарда по порядку
+    строгости; строка возвращается ЗАЛОЧЕННОЙ (`_owned` берёт FOR UPDATE), поэтому провенанс
+    проставляется дальше без гонки с параллельным дабл-тапом.
+
+    404 на чужую и несуществующую — по образцу `_owned`: разница «нет прав» и «нет вещи» и есть
+    утечка, которую закрывал Sprint-2-фикс.
+
+    409 на ЖИВУЮ публикацию — и это же защита от дабл-тапа кнопки. Терминальная публикация
+    (отклонена модерацией, снята, отдана, ушла в благотворительность) освобождает вещь: человек
+    вправе отдать её ещё раз, и `published_item_id` перезапишется на новую.
+
+    Публикация, физически удалённая из БД, приезжает сюда как `None` (FK стоит на SET NULL, но
+    гонка возможна) — считаем её законченной: держать вещь заложницей несуществующей строки нечем.
+    """
+    wi = await _owned(session, user_id, wardrobe_item_id)
+    if wi.source_type != WardrobeSourceType.OWN:
+        raise AppError(
+            "wardrobe_item_not_own",
+            "Эта вещь чужая, из твоего избранного. Отдавать можно только свои вещи.",
+            422,
+        )
+    if wi.published_item_id is not None:
+        published = await session.get(Item, wi.published_item_id)
+        if published is not None and published.status not in PUBLISH_TERMINAL_STATUSES:
+            raise AppError(
+                "wardrobe_item_already_published",
+                "Эта вещь уже в ленте.",
+                409,
+            )
     return wi
 
 
