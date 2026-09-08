@@ -172,6 +172,76 @@ def draw_wordmark(
     tracked(d, (x + offset, y + line_step - bbox[1]), MARK, font, bottom, track)
 
 
+# ── SWAP Kids вордмарк ──────────────────────────────────────────────────────────────────────
+# Зеркалит `mobile/src/components/kids/KidsIdentity.tsx` (D-83 §5.2), а не придуман заново —
+# та же логика, что у основного `draw_wordmark`/лендинга. Компонент рисует ОДНУ строку
+# «SWAP Kids», где КАЖДАЯ буква — свой цвет (owner-тюнинг из `KIDS_LETTERS` в компоненте, не
+# подбор на глаз); пробел между «SWAP» и «Kids» без цвета. Шрифт — тот же файл, что у основного
+# вордмарка (`font.display` в `theme.ts` = Unbounded 800 ExtraBold). Метрики компонента:
+# `fontSize: 21`, `letterSpacing: -0.6` (→ −0.6/21 em), `lineHeight: 26` (→ 26/21 em — в постере
+# не нужен, строка одна, храним для точности переноса, а не для использования).
+KIDS_MARK = "SWAP Kids"
+KIDS_MARK_COLORS: tuple[tuple[int, int, int] | None, ...] = (
+    (199, 144, 27),  # S — горчичный #C7901B
+    (244, 112, 126),  # W — лосось #F4707E
+    (63, 174, 176),  # A — мята #3FAEB0
+    (111, 110, 108),  # P — серый #6F6E6C
+    None,  # ' ' — пробел, без цвета в компоненте
+    (244, 112, 126),  # K — лосось
+    (199, 144, 27),  # i — горчичный
+    (63, 174, 176),  # d — мята
+    (111, 110, 108),  # s — серый
+)
+KIDS_MARK_TRACKING = -0.6 / 21  # em — letterSpacing/fontSize компонента
+KIDS_MARK_LINE_STEP = 26 / 21  # em — lineHeight/fontSize компонента (не используется, для справки)
+
+
+def fit_kids_mark(max_w: int, max_h: int, start: int) -> ImageFont.FreeTypeFont:
+    """Наибольший кегль, при котором «SWAP Kids» с трекингом компонента влезает в `max_w`×`max_h`."""
+    size = start
+    while size > 12:
+        f = ImageFont.truetype(str(UNBOUNDED), size)
+        w = tracked_width(f, KIDS_MARK, size * KIDS_MARK_TRACKING)
+        b = f.getbbox(KIDS_MARK)
+        h = b[3] - b[1]
+        if w <= max_w and h <= max_h:
+            return f
+        size -= 1
+    return ImageFont.truetype(str(UNBOUNDED), 12)
+
+
+def kids_mark_metrics(
+    font: ImageFont.FreeTypeFont,
+) -> tuple[float, int, tuple[int, int, int, int]]:
+    """(трекинг px, ширина строки, bbox) — однострочный аналог `mark_metrics` без сдвига/лесенки."""
+    track = font.size * KIDS_MARK_TRACKING
+    width = tracked_width(font, KIDS_MARK, track)
+    bbox = font.getbbox(KIDS_MARK)
+    return track, width, bbox
+
+
+def draw_kids_mark(d: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont, x: int, y: int) -> None:
+    """«SWAP Kids», буква-в-букву раскраска из `KIDS_MARK_COLORS`. `y` — верх строки (top bbox)."""
+    track, _, bbox = kids_mark_metrics(font)
+    cx = x
+    for ch, color in zip(KIDS_MARK, KIDS_MARK_COLORS):
+        d.text((round(cx), y - bbox[1]), ch, font=font, fill=color or INK)
+        cx += font.getlength(ch) + track
+
+
+# ── Официальные знаки сторов ────────────────────────────────────────────────────────────────
+# `mark-apple.png`/`mark-google-play.png` — вырезки из официальных бейджей (см.
+# `post_tinder_zaberem.py`, скачаны 2026-09-02), с прозрачными полями у google-варианта.
+def store_badge(path: Path, target_h: int) -> Image.Image:
+    """Знак стора, обрезанный по альфе и отмасштабированный под высоту строки текста.
+
+    Не тонируем: `mark-apple.png` уже белый (проверено — `(255,255,255)` внутри alpha-bbox,
+    годится на тёмную плашку как есть), `mark-google-play.png` — цветной треугольник."""
+    im = Image.open(path).convert("RGBA")
+    im = im.crop(im.split()[3].getbbox())
+    return im.resize((round(im.width * target_h / im.height), target_h), Image.LANCZOS)
+
+
 # ── Примитивы карточки ленты ────────────────────────────────────────────────────────────────
 # Жили в vk_howto.py, вынесены, когда карточка понадобилась второму генератору (direct_app.py).
 # Причина та же, по которой сюда переехал вордмарк: карточка ленты — узнаваемый объект продукта,
@@ -485,6 +555,22 @@ def find_card(im: Image.Image) -> tuple[int, int, int, int]:
     return left, top, right, bottom
 
 
+def _rounded_card(card: Image.Image, cw: int, r_ratio: float) -> Image.Image:
+    """Ресайз + скругление по радиусу — общий хвост для всех источников карточки
+    (вынесено при добавлении kids-варианта, чтобы не копировать resize/маску во второй раз)."""
+    scale = cw / card.width
+    card = card.resize((cw, round(card.height * scale)), Image.LANCZOS)
+    out = Image.new("RGBA", card.size, (0, 0, 0, 0))
+    mask = Image.new("L", card.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, card.width - 1, card.height - 1),
+        radius=round(r_ratio * cw),
+        fill=255,
+    )
+    out.paste(card, (0, 0), mask)
+    return out
+
+
 def card_from_shot(path: Path, cw: int) -> Image.Image:
     """Карточка ленты, вырезанная из скриншота и скруглённая по радиусу приложения."""
     shot = Image.open(path).convert("RGB")
@@ -497,14 +583,47 @@ def card_from_shot(path: Path, cw: int) -> Image.Image:
         f"{CARD_RATIO_SHOT:.3f} — скан зацепил не карточку"
     )
     card = shot.crop((left, top, right, top + round(h * CARD_CUT)))
-    scale = cw / card.width
-    card = card.resize((cw, round(card.height * scale)), Image.LANCZOS)
-    out = Image.new("RGBA", card.size, (0, 0, 0, 0))
-    mask = Image.new("L", card.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (0, 0, card.width - 1, card.height - 1),
-        radius=round(CARD_R_RATIO * cw),
-        fill=255,
+    return _rounded_card(card, cw, CARD_R_RATIO)
+
+
+# ── SWAP Kids (Android, 1080×2400) — фикс-бокс вместо скана ─────────────────────────────────
+# `find_card` не работает на этих кадрах: скан ищет первый пиксель, отличный от фона
+# `#f4ebef` (BG), а у kids-скриншотов фон белый с конфетти-паттерном (цветные треугольники) —
+# при сканe строки на 40% высоты «не-фоновым» оказывается почти весь кадр (шапка и таб-бар тоже
+# в конфетти), и «самый длинный вертикальный блок» через раз ловит не карточку, а разрыв на
+# белом тексте поверх фото (замерено при добавлении kids-варианта 2026-09-08: колонка через центр
+# карточки даёт разрыв на y≈1819 вместо настоящего низа ≈2095 — заголовок «Детское платье с
+# цветами» белым по фото рвёт «самый длинный run»).
+#
+# Экран у всех 5 kids-кадров ОДИН И ТОТ ЖЕ (различается только фото/текст внутри карточки), поэтому
+# вместо скана — фиксированный бокс, снятый питон-скриптом (поиск максимума градиента яркости по
+# строкам/столбцам) на `kids-1.app.jpg` и сверенный побайтно на kids-2..5 — левый/верхний/правый
+# край совпали день в день (33, 317, 1046 px), кнопки деки («мимо»/«беру») начинаются на
+# y≈1999-2010 (сердце выше крестика). Низ режем на y=1990 — тот же принцип, что CARD_CUT для
+# айфон-кадра (кнопки лежат ПОВЕРХ нижней кромки, резать нужно выше них, иначе вырезка тащит их
+# верхние половины).
+KIDS_SHOT_SIZE = (1080, 2400)
+KIDS_CARD_BOX = (33, 317, 1046, 1990)  # left, top, right, bottom(уже с обрезкой под кнопки)
+KIDS_CARD_RATIO_CUT = (KIDS_CARD_BOX[3] - KIDS_CARD_BOX[1]) / (
+    KIDS_CARD_BOX[2] - KIDS_CARD_BOX[0]
+)  # 1673/1013 ≈ 1.652 — соотношение ГОТОВОЙ (уже обрезанной) карточки, аналог CARD_RATIO_SHOT*CARD_CUT
+# Радиус скругления замерить точно градиентом не вышло — угол попадает на узор платья на фото
+# (шум глушит сигнал), оценки по разным углам разошлись 20-45px. Взят не «средний», а
+# ПРОВЕРЕННЫЙ: наименьший радиус, при котором на всех 4 углах не остаётся клина фона конфетти
+# (проверено визуально мозаикой по каждому углу после маски) — 70px раньше давал клин, 70px чистый.
+KIDS_CARD_R_RATIO = 70 / (KIDS_CARD_BOX[2] - KIDS_CARD_BOX[0])
+
+
+def card_from_shot_kids(path: Path, cw: int) -> Image.Image:
+    """Карточка SWAP Kids — вырезка ФИКСИРОВАННЫМ боксом `KIDS_CARD_BOX`, не сканом.
+
+    Ассерт на размер кадра — вместо ассерта на соотношение (тот у `card_from_shot` проверяет,
+    что скан нашёл именно карточку; здесь скана нет, зато бокс мерян под конкретное разрешение
+    экрана, и кадр другого размера тем же боксом резать нельзя)."""
+    shot = Image.open(path).convert("RGB")
+    assert shot.size == KIDS_SHOT_SIZE, (
+        f"{path.name}: кадр {shot.size}, а KIDS_CARD_BOX снят под {KIDS_SHOT_SIZE} — "
+        "бокс для другого разрешения не годится"
     )
-    out.paste(card, (0, 0), mask)
-    return out
+    card = shot.crop(KIDS_CARD_BOX)
+    return _rounded_card(card, cw, KIDS_CARD_R_RATIO)
