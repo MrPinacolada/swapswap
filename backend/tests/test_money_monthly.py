@@ -13,6 +13,10 @@
    журнал; внутри одного месяца оба складываются. Примерка образа до границы считается по дате
    ПРОГОНА (события), а не по дате создания образа (прод 2026-09-07: 0 при 17 вызовах). Месяц с
    границей внутри — с данными, но помечен «≈», а не показан нулём (QA F-2).
+8. **Образ дня до границы — из журнала, восстановленного миграцией** (амендмент D-138): живые
+   образы дня → строки `daily_look` (вызовы = надеваемые вещи до капа, момент = создание
+   образа), «Примерка образа» за тот же месяц — события минус эти строки, не ниже нуля;
+   повторный бэкфилл — ничего; «впустую» — только с `USAGE_SINCE` (показы не восстановимы).
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -39,7 +44,7 @@ from app.models.money_setting import MoneySetting
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import money_monthly
+from app.services import feature_usage_backfill, money_monthly
 from app.services.fx import FxRate
 
 RATE = FxRate(rate=100.0, source="override", at=None, markup_pct=0.0)
@@ -216,7 +221,7 @@ class TestFeaturesGrid:
         assert daily.calls == [None, 0]
         # Полная дата, не месяц: фронт печатает «нет данных с 08.09.2026», сентябрь — смешанный.
         assert daily.no_data_before == "2026-09-08" and daily.estimate_before == "2026-09-08"
-        assert "не различают образ дня" in daily.note
+        assert "уже вычищены" in daily.note and "Примерке образа" in daily.note
         assert daily.quota_hits_users == [None, 0]
         assert _by_key(grid, "login_code").quota_hits_users == [None, None]
         assert grid.waste_renders == [None, 0]
@@ -443,11 +448,11 @@ class TestFeaturesGrid:
     ) -> None:
         # Ревью 14 N-2: окно показа образа дня — UTC-сутки (`daily_on`), значит рендер в 23:00
         # МСК в 00:30 МСК ещё НЕ «впустую» (открыть можно до 03:00 МСК), а рендер за прошлые
-        # UTC-сутки — уже да.
+        # UTC-сутки — уже да. Даты — после `USAGE_SINCE`: раньше неё «впустую» не судится (п. 8).
         uid = await _user(sm, "+79990000210")
-        now = datetime(2026, 9, 6, 21, 30, tzinfo=UTC)  # 00:30 МСК 7 сентября
-        await _usage(sm, "daily_look", uid, datetime(2026, 9, 6, 20, 0, tzinfo=UTC), ref_id=201)
-        await _usage(sm, "daily_look", uid, datetime(2026, 9, 5, 23, 30, tzinfo=UTC), ref_id=202)
+        now = datetime(2026, 9, 13, 21, 30, tzinfo=UTC)  # 00:30 МСК 14 сентября
+        await _usage(sm, "daily_look", uid, datetime(2026, 9, 13, 20, 0, tzinfo=UTC), ref_id=201)
+        await _usage(sm, "daily_look", uid, datetime(2026, 9, 12, 23, 30, tzinfo=UTC), ref_id=202)
         async with sm() as s:
             grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=now)
         assert grid.months == ["2026-09"]
@@ -455,18 +460,24 @@ class TestFeaturesGrid:
 
     async def test_рендер_впустую(self, sm: async_sessionmaker) -> None:
         # AC-10: рендер за прошедший день без показа — впустую; с показом — нет; сегодняшний —
-        # ещё не считается (окно показа открыто).
+        # ещё не считается (окно показа открыто). «Сейчас» — после `USAGE_SINCE`: до неё показы
+        # не восстановимы, и рендер без пары «впустую» не считается (п. 8).
         uid = await _user(sm, "+79990000207")
-        yesterday = NOW - timedelta(days=1)
+        now = datetime(2026, 9, 14, 9, 0, tzinfo=UTC)
+        yesterday = now - timedelta(days=1)
         await _usage(sm, "daily_look", uid, yesterday, calls=3, ref_id=101)  # впустую
         await _usage(sm, "daily_look", uid, yesterday, calls=2, ref_id=102)
         await _usage(sm, "daily_look_revealed", uid, yesterday, calls=0, ref_id=102)  # показан
-        await _usage(sm, "daily_look", uid, NOW, calls=2, ref_id=103)  # сегодня — рано судить
+        await _usage(sm, "daily_look", uid, now, calls=2, ref_id=103)  # сегодня — рано судить
+        # Восстановленный рендер до границы без показа — НЕ впустую (показ не восстановим).
+        await _usage(sm, "daily_look", uid, datetime(2026, 9, 3, 12, 0, tzinfo=UTC), 2, ref_id=100)
         async with sm() as s:
-            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=NOW)
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=now)
         assert grid.waste_renders == [1]
         assert grid.waste_lost_rub == [round(3 * grid.rates.fashn_call_rub, 2)]
-        assert _by_key(grid, "daily_look").calls == [7]
+        assert _by_key(grid, "daily_look").calls == [9]
+        # Журнал начинается 03.09 — «нет данных с 03.09.2026», не с 08.09.
+        assert _by_key(grid, "daily_look").no_data_before == "2026-09-03"
 
     async def test_упёрлись_считает_людей_а_не_разы(self, sm: async_sessionmaker) -> None:
         # AC-11: PK (user, feature, день) — один человек трижды за день = 1; два дня = всё равно 1.
@@ -497,6 +508,206 @@ class TestFeaturesGrid:
         expected = [f.title for f in money.features(get_settings(), RATE)]
         assert [f.title for f in grid.features] == expected
         assert expected[0] == "Вещь в ленту" and expected[-1] == "Код входа"
+
+
+# ── бэкфилл образа дня (миграция d5e6f7a8b9c0) ───────────────────────────────────────────────
+
+SINCE_UTC = money_monthly._since_utc(money_monthly.USAGE_SINCE)
+CAP = get_settings().wardrobe_tryon_chain_max_garments
+
+
+async def _wardrobe_item(sm: async_sessionmaker, uid: int) -> int:
+    async with sm() as s, s.begin():
+        w = WardrobeItem(
+            user_id=uid,
+            source_type=WardrobeSourceType.OWN,
+            original_photo_key="w.jpg",
+            bg_status=BgStatus.DONE,
+        )
+        s.add(w)
+        await s.flush()
+        return w.id
+
+
+async def _look(
+    sm: async_sessionmaker,
+    uid: int,
+    wid: int,
+    *,
+    at: datetime,
+    slots: tuple[LookSlot, ...],
+    daily: bool = True,
+    key: str | None = "tryon/x.jpg",
+    failed_slot: str | None = None,
+) -> int:
+    async with sm() as s, s.begin():
+        lk = Look(
+            user_id=uid,
+            daily_on=at.date() if daily else None,
+            tryon_result_key=key,
+            tryon_failed_slot=failed_slot,
+            created_at=at,
+        )
+        s.add(lk)
+        await s.flush()
+        s.add_all([LookItem(look_id=lk.id, wardrobe_item_id=wid, slot=slot) for slot in slots])
+        return lk.id
+
+
+async def _journal(sm: async_sessionmaker, feature: str) -> list[tuple[int | None, int, datetime]]:
+    async with sm() as s:
+        rows = await s.execute(
+            select(FeatureUsage.ref_id, FeatureUsage.calls, FeatureUsage.created_at)
+            .where(FeatureUsage.feature == feature)
+            .order_by(FeatureUsage.ref_id)
+        )
+        return [(r, c, at) for r, c, at in rows.all()]
+
+
+@pytest.mark.asyncio
+class TestDailyLookBackfill:
+    async def test_рендер_образа_дня_переезжает_из_примерки_в_образ_дня(
+        self, sm: async_sessionmaker
+    ) -> None:
+        # Прод 2026-09-07: образ дня 03.09 (3 надеваемые вещи + аксессуар) прогнан цепочкой —
+        # событие `look_tryon_succeeded` со `steps_done=3`; 05.09 — ручная примерка на 2 шага.
+        # До бэкфилла всё сидит в «Примерке образа» (5), «Образ дня» — «нет данных с 08.09».
+        uid = await _user(sm, "+79990000270")
+        wid = await _wardrobe_item(sm, uid)
+        sep3 = datetime(2026, 9, 3, 12, 0, tzinfo=UTC)
+        sep5 = datetime(2026, 9, 5, 12, 0, tzinfo=UTC)
+        sep6 = datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
+        daily = await _look(
+            sm,
+            uid,
+            wid,
+            at=sep3,
+            slots=(LookSlot.TOP, LookSlot.BOTTOM, LookSlot.FOOTWEAR, LookSlot.ACCESSORY),
+        )
+        # Образ, который воркер УЖЕ записал (журнал включили вечером накануне границы): его
+        # бэкфилл не трогает, а откат — не удаляет (created_at строки ≠ created_at образа).
+        worker_logged = await _look(sm, uid, wid, at=sep6, slots=(LookSlot.TOP, LookSlot.BOTTOM))
+        await _usage(sm, "daily_look", uid, sep6 + timedelta(seconds=40), 2, ref_id=worker_logged)
+        steps = {"steps_total": 3, "duration_sec": 40.0}
+        await _event(sm, "look_tryon_succeeded", sep3, {"steps_done": 3, **steps})  # образ дня
+        await _event(sm, "look_tryon_succeeded", sep5, {"steps_done": 2, **steps})  # руками
+        await _event(sm, "look_tryon_succeeded", sep6, {"steps_done": 2, **steps})  # образ дня
+
+        async with sm() as s:
+            before = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=NOW)
+        assert _by_key(before, "tryon_look").calls == [0, 7 - 2]  # строка воркера уже вычтена
+        assert _by_key(before, "daily_look").calls == [None, 2]
+        assert _by_key(before, "daily_look").no_data_before == "2026-09-06"
+
+        async with sm() as s, s.begin():
+            inserted = await feature_usage_backfill.backfill_daily_look_usage(
+                s, since=SINCE_UTC, cap=CAP
+            )
+        assert inserted == 1
+        assert await _journal(sm, "daily_look") == [
+            (daily, 3, sep3),  # аксессуар в fashn не уходит: 3, не 4; момент — создание образа
+            (worker_logged, 2, sep6 + timedelta(seconds=40)),
+        ]
+
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=NOW)
+        assert grid.months == ["2026-08", "2026-09"]
+        look = _by_key(grid, "tryon_look")
+        daily_row = _by_key(grid, "daily_look")
+        assert look.calls == [0, 2]  # 7 по событиям − 3 − 2 из журнала
+        assert daily_row.calls == [None, 5]
+        assert daily_row.rub[1] == pytest.approx(5 * daily_row.unit_rub, abs=0.01)
+        assert grid.totals_calls == [0, 7]  # вызов не лёг в обе строки
+        # Граница данных — первая строка журнала, не `USAGE_SINCE`; сентябрь помечен смешанным.
+        assert daily_row.no_data_before == "2026-09-03"
+        assert daily_row.estimate_before == "2026-09-03"
+        assert "2026-09-03" in daily_row.note and "восстановлены" in daily_row.note
+        assert "минус рендеры" in look.note and "образ дня" in look.note
+        # Показов до границы нет и не будет — восстановленный рендер не «впустую».
+        assert grid.waste_renders == [None, 0]
+
+        # Идемпотентность: второй прогон не вставляет ничего.
+        async with sm() as s, s.begin():
+            assert (
+                await feature_usage_backfill.backfill_daily_look_usage(s, since=SINCE_UTC, cap=CAP)
+                == 0
+            )
+        assert len(await _journal(sm, "daily_look")) == 2
+
+        # Откат удаляет только вставленное бэкфиллом; строка воркера остаётся.
+        async with sm() as s, s.begin():
+            removed = await feature_usage_backfill.rollback_daily_look_usage(s, since=SINCE_UTC)
+        assert removed == 1
+        assert [r for r, _, _ in await _journal(sm, "daily_look")] == [worker_logged]
+
+    async def test_без_кадра_ручные_и_после_границы_мимо_кап_и_частичный_по_коду(
+        self, sm: async_sessionmaker
+    ) -> None:
+        uid = await _user(sm, "+79990000271")
+        wid = await _wardrobe_item(sm, uid)
+        sep2 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+        sep4 = datetime(2026, 9, 4, 12, 0, tzinfo=UTC)
+        sep10 = datetime(2026, 9, 10, 12, 0, tzinfo=UTC)
+        two = (LookSlot.TOP, LookSlot.BOTTOM)
+        await _look(sm, uid, wid, at=sep2, slots=two, key=None)  # кадра нет — вызовов не было
+        await _look(sm, uid, wid, at=sep2, slots=two, daily=False)  # ручной образ — не образ дня
+        await _look(sm, uid, wid, at=sep10, slots=two)  # после границы — пишет воркер
+        # Слоистый образ (D-98): 5 надеваемых шагов при капе 4 — пятый режется, как в
+        # `_enqueue_renders`.
+        layered = await _look(
+            sm,
+            uid,
+            wid,
+            at=sep2,
+            slots=(
+                LookSlot.BOTTOM,
+                LookSlot.TOP,
+                LookSlot.DRESS,
+                LookSlot.OUTERWEAR,
+                LookSlot.FOOTWEAR,
+            ),
+        )
+        # Частичный кадр: упал шаг OUTERWEAR — шаги до него включительно оплачены (06 §2.6),
+        # обувь после упавшего шага не запускалась.
+        partial = await _look(
+            sm,
+            uid,
+            wid,
+            at=sep4,
+            slots=(LookSlot.FOOTWEAR, LookSlot.OUTERWEAR, LookSlot.TOP, LookSlot.BOTTOM),
+            failed_slot="OUTERWEAR",
+        )
+        # Событий меньше, чем восстановленных вызовов (события анонимны и могли не дойти) —
+        # «Примерка образа» не уходит в минус.
+        await _event(sm, "look_tryon_succeeded", sep2, {"steps_done": 2, "steps_total": 2})
+
+        async with sm() as s, s.begin():
+            inserted = await feature_usage_backfill.backfill_daily_look_usage(
+                s, since=SINCE_UTC, cap=CAP
+            )
+        assert inserted == 2
+        assert [(r, c) for r, c, _ in await _journal(sm, "daily_look")] == [
+            (layered, 4),
+            (partial, 3),
+        ]
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=NOW)
+        assert _by_key(grid, "tryon_look").calls == [0]
+        assert _by_key(grid, "daily_look").calls == [7]
+        assert _by_key(grid, "daily_look").no_data_before == "2026-09-02"
+
+    async def test_пустая_база_и_пустой_журнал(self, sm: async_sessionmaker) -> None:
+        async with sm() as s, s.begin():
+            assert (
+                await feature_usage_backfill.backfill_daily_look_usage(s, since=SINCE_UTC, cap=CAP)
+                == 0
+            )
+            assert await feature_usage_backfill.rollback_daily_look_usage(s, since=SINCE_UTC) == 0
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=2, now=NOW)
+        # Без журнала граница образа дня — по-прежнему `USAGE_SINCE`.
+        assert _by_key(grid, "daily_look").no_data_before == "2026-09-08"
+        assert _by_key(grid, "daily_look").calls == [None, 0]
 
 
 # ── сводка ───────────────────────────────────────────────────────────────────────────────────

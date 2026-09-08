@@ -11,7 +11,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.enums import PickupItemsEstimate, PickupRequestStatus
-from app.services.acquisition_service import CLICK_ID_KINDS, clip
+from app.services.acquisition_service import TERM_LIMIT, UTM_LIMIT, clip, normalize_click_id
 from app.services.sms_service import normalize_phone
 
 
@@ -98,30 +98,25 @@ class PickupRequestIn(BaseModel):
     @field_validator("utm_source", "utm_medium", "utm_campaign", "utm_content")
     @classmethod
     def _utm(cls, v: str | None) -> str | None:
-        """Обрезка МОЛЧА, до размера колонки (P2.4). Те же 64, что в `acquisition_clicks`:
-        одна метка обязана выглядеть одинаково в обеих таблицах, иначе связка «клик → лид» по
-        ней не сойдётся."""
-        return clip(v, 64)
+        """Обрезка МОЛЧА, до размера колонки (P2.4). Лимит берётся из `acquisition_service`, а не
+        стоит здесь числом: одна метка обязана выглядеть одинаково в обеих таблицах, иначе связка
+        «клик → лид» по ней не сойдётся (код-ревью 2026-09-07, L-2)."""
+        return clip(v, UTM_LIMIT)
 
-    @field_validator("utm_term", "click_id")
+    @field_validator("utm_term")
     @classmethod
     def _utm_long(cls, v: str | None) -> str | None:
-        return clip(v, 128)
-
-    @field_validator("click_id_kind")
-    @classmethod
-    def _click_id_kind(cls, v: str | None) -> str | None:
-        """Имя параметра - только из allowlist сервиса атрибуции. Незнакомое имя означает, что
-        мы не знаем, чей это идентификатор, а значит и выгрузить его некуда."""
-        kind = clip(v, 16)
-        return kind.lower() if kind and kind.lower() in CLICK_ID_KINDS else None
+        return clip(v, TERM_LIMIT)
 
     @model_validator(mode="after")
     def _click_id_pair(self) -> PickupRequestIn:
-        """Значение без вида - мусор: неизвестно, чей это идентификатор и куда его выгружать.
-        Дропаем пару целиком, как это делает `acquisition_service.record_click`."""
-        if self.click_id_kind is None:
-            self.click_id = None
+        """Клик-идентификатор нормализуется той же функцией, что и клик на лендинге.
+
+        Раньше правило было своё и неполное: `click_id` без вида обнулялся, а вид без значения -
+        нет, и в заявке оставалось имя площадки, которой в этом визите не было. Инвариант общий,
+        значит и код общий (код-ревью 2026-09-07, L-2).
+        """
+        self.click_id, self.click_id_kind = normalize_click_id(self.click_id, self.click_id_kind)
         return self
 
 

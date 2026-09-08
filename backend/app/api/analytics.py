@@ -23,14 +23,14 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep, SessionmakerDep
 from app.core.config import get_settings
-from app.core.ratelimit import RateLimited, Window, client_ip, enforce
+from app.core.ratelimit import RateLimited, Window, client_ip, enforce, ip_bucket
 from app.services import acquisition_service, analytics
 
 router = APIRouter(tags=["analytics"])
@@ -228,15 +228,44 @@ async def acquisition(
 # отдельный неймспейс дедупа. Остаточный риск - искажение доли отвала pre-auth: не деньги и не
 # ПД, но `security-reviewer` смотрит дифф до выката (A3-AC-09).
 _MAX_PUBLIC_EVENTS = 10
-# Не более 10 ПРИНЯТЫХ событий на один запуск в сутки: pre-auth путь - три экрана, больше
-# десятка событий там взяться неоткуда. Число - допущение (A3-FR-06), правится по факту.
-_PUBLIC_LAUNCH_DAILY = 10
+# Пороги канала (окно по подсети и суточная квота на запуск) живут в Settings, а не здесь:
+# A3-FR-06 требует поправить их через сутки после выката по факту, а константа модуля означала бы
+# релиз бэкенда ради одного числа (код-ревью 2026-09-07, L-2). См. `public_analytics_*`.
+
+
+class PublicClientEventIn(ClientEventIn):
+    """Событие ПУБЛИЧНОГО канала: та же форма, но с закрытыми множествами значений.
+
+    Отдельный класс, а не ужесточение `ClientEventIn`, ровно по той причине, по которой
+    security-review не стал трогать общую схему: авторизованный батч приходит от установленных
+    APK разных возрастов, и 422 на весь батч из-за формата одного поля ломал бы старые сборки.
+    Публичный канал появился одной OTA-правкой вместе с клиентом, который его наполняет, поэтому
+    здесь можно требовать ровно то, что клиент и шлёт.
+    """
+
+    # M-6: `client_event_id` уезжает в ИМЯ ключа Valkey. Инъекции нет (ключи бинарно-безопасны,
+    # префикс фиксирован), но пробелы и переводы строк в именах ключей мешают разбирать дампы.
+    # Мобилка шлёт uuid v4 (36 символов) - в набор укладывается; строгий uuid не берём по той же
+    # причине, что и у `launch_id` (422 на весь батч за формат дороже пользы).
+    client_event_id: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    # M-2: потолок на размер полезной нагрузки события. Общего ограничения размера тела в
+    # репозитории НЕТ (грепал `main.py`, `core/`: ни middleware, ни чтения `Content-Length`) -
+    # это вопрос к конфигу прокси на edge (Coolify/Caddy `client_max_body_size`), и там его тоже
+    # нет; здесь чинится только то, что чинится схемой. Зато чинится до парсинга бизнес-уровнем:
+    # ключей не больше двух (allowlist и так `screen` + `platform`), значения - только строки не
+    # длиннее 32 символов. То есть суммарная длина props ограничена десятками байт, а не
+    # мегабайтами, и «10 событий по многомегабайтному props» перестаёт быть валидным телом.
+    # Цена: непримитив в props (`{"screen": {}}`) теперь 422 на батч, а не тихий дроп события.
+    # Для этого канала размен верный - клиент наш и шлёт ровно `{"screen": "<имя>"}`.
+    props: dict[str, Annotated[str, StringConstraints(max_length=32)]] | None = Field(
+        default=None, max_length=2
+    )
 
 
 class PublicAnalyticsBatchIn(BaseModel):
     """Форма - копия AnalyticsBatchIn, но с батчем вдесятеро меньше."""
 
-    events: list[ClientEventIn] = Field(min_length=1, max_length=_MAX_PUBLIC_EVENTS)
+    events: list[PublicClientEventIn] = Field(min_length=1, max_length=_MAX_PUBLIC_EVENTS)
     # Формат ЗАКРЫТ, в отличие от авторизованного батча (security review 2026-09-07): `launch_id`
     # — единственное свободное значение, которое неаутентифицированный клиент кладёт в `props`
     # (JSONB, потом читается людьми в CRM). Клиент шлёт uuid v4, тесты — `launch-…`; и то и другое
@@ -246,11 +275,12 @@ class PublicAnalyticsBatchIn(BaseModel):
     platform: str | None = Field(default=None, max_length=20)
 
 
-def _validate_public_event(ev: ClientEventIn) -> str | None:
+def _validate_public_event(ev: PublicClientEventIn) -> str | None:
     """Бизнес-уровень публичного канала: причина дропа или None.
 
     Строже авторизованного, и намеренно: там незнакомое значение - это старый APK, здесь -
-    это кто угодно.
+    это кто угодно. `_key` ниже после ужесточения схемы (props только строки) уже не нужен и
+    оставлен вторым эшелоном: он стоит копейки, а H-1 показал, чего стоит его отсутствие.
     """
     if ev.type not in analytics.CLIENT_PREAUTH_EVENT_ALLOWLIST:
         return "unknown_event_type"
@@ -289,10 +319,24 @@ async def ingest_public_batch(
     """
     settings = get_settings()
     ip = client_ip(request, settings)
-    # Зеркало действующего `rl:acq` по IP. ⚠️ Мобильный трафик сидит за CGNAT оператора, поэтому
-    # лимит по IP может резать живых людей: считать 429 на этой ручке и через сутки после выката
-    # поправить порог по факту, а не оставлять назначенным один раз (A3-FR-06).
-    await enforce(redis, [Window(key=f"rl:pubanalytics:{ip}", limit=30, window_sec=60)])
+    # M-3: окно ключуется ПОДСЕТЬЮ (`ip_bucket`: /24 у IPv4, /64 у IPv6), а не точным адресом.
+    # Точный адрес не является единицей измерения ни в одну сторону: арендованная /24 даёт 256
+    # отдельных квот по цене одной машины, а в IPv6 провайдер выдаёт /64 целиком. Тот же приём,
+    # что у реферальной формы (`rl:referral:net:day`), и по той же причине.
+    # ⚠️ Обратная сторона - CGNAT: за одним выходом оператора сидит много живых людей, и порог
+    # теперь общий на всех них. Именно поэтому оба числа переехали в Settings (L-2): считать 429
+    # первые сутки после выката и поднимать `PUBLIC_ANALYTICS_IP_PER_WINDOW` по факту (A3-FR-06),
+    # а не выбирать между «режем людей» и «релиз ради одной цифры».
+    await enforce(
+        redis,
+        [
+            Window(
+                key=f"rl:pubanalytics:net:{ip_bucket(ip)}",
+                limit=settings.public_analytics_ip_per_window,
+                window_sec=settings.public_analytics_ip_window_sec,
+            )
+        ],
+    )
     # Третий уровень, ГЛОБАЛЬНЫЙ (security review 2026-09-07). Два предыдущих обходятся ротацией:
     # `launch_id` выбирает сам клиент, адрес стоит копейки — то есть общего потолка на запись у
     # ручки без токена не было вовсе. Проверка стоит ПЕРЕД циклом и списывается ПОСЛЕ него (тот же
@@ -313,33 +357,40 @@ async def ingest_public_batch(
             # причину - этого хватает, чтобы отличить старый клиент от заливки мусора.
             _log.warning("[analytics public] drop %s: %s", ev.type, reason)
             continue
-        fresh = await redis.set(
-            # Отдельный неймспейс (A3-FR-08): публичный поток не должен иметь возможности
-            # влиять на дедуп авторизованного даже теоретически.
-            f"analytics:pubdedup:{ev.client_event_id}",
-            "1",
-            ex=_DEDUP_TTL,
-            nx=True,
-        )
+        # Дедуп-ключ - ЗАЯВКА на событие, а не отметка «принято» (M-5). Раньше он ставился и
+        # оставался лежать 48 часов, даже если событие тут же отбивала квота или ПД-гард: id
+        # сгорал, и честный сетевой ретрай (единственный сценарий, ради которого дедуп и нужен)
+        # уже не доезжал. Теперь при отказе ключ снимается (`redis.delete` в обеих ветках ниже).
+        #
+        # Порядок «заявка → квота», а не «квота → заявка», выбран сознательно: SET NX остаётся
+        # единственной атомарной точкой, поэтому ретрай уже принятого батча отсекается ДО
+        # квоты и не съедает бюджет запуска. Обратный порядок чинил бы M-5 без DEL, но вернул
+        # бы старую проблему. Остаточная цена - падение процесса между заявкой и снятием: id
+        # сгорает на 48ч, как раньше сгорал при каждом отказе.
+        #
+        # Неймспейс отдельный (A3-FR-08): публичный поток не должен иметь возможности влиять на
+        # дедуп авторизованного даже теоретически.
+        dedup_key = f"analytics:pubdedup:{ev.client_event_id}"
+        fresh = await redis.set(dedup_key, "1", ex=_DEDUP_TTL, nx=True)
         if not fresh:
             continue
         # Суточная квота на ЗАПУСК — по ПРИНЯТЫМ событиям, не по запросам: иначе один launch_id
-        # заливал бы по десять событий каждым запросом. Стоит ПОСЛЕ дедупа, чтобы сетевой ретрай
-        # того же батча не съедал бюджет запуска. Лишнее — тихий дроп, а не 429: отказом мы бы
-        # научили клиент ретраить то, что и так избыточно (A3-FR-06).
+        # заливал бы по десять событий каждым запросом. Лишнее - тихий дроп, а не 429: отказом мы
+        # бы научили клиент ретраить то, что и так избыточно (A3-FR-06).
         try:
             await enforce(
                 redis,
                 [
                     Window(
                         key=f"rl:pubanalytics:launch:{sid}",
-                        limit=_PUBLIC_LAUNCH_DAILY,
+                        limit=settings.public_analytics_launch_per_day,
                         window_sec=86_400,
                     )
                 ],
             )
         except RateLimited:
             _log.warning("[analytics public] drop %s: launch_daily_cap", ev.type)
+            await redis.delete(dedup_key)
             continue
         # props собираются ЗАНОВО из разрешённых ключей, а не копируются с фильтром: в
         # публичном канале «что не запрещено» и «что разрешено» обязаны быть одним списком.
@@ -355,7 +406,12 @@ async def ingest_public_batch(
         try:
             analytics.emit(session, ev.type, session_id=sid, props=props)
         except ValueError:
+            # ПД-гард отбил событие - строки не будет, значит и заявку на id надо снять
+            # (M-5). Тут это скорее дисциплина, чем польза: отказ детерминирован (те же props
+            # дадут его снова), но «ключ живёт ровно у принятых событий» должно быть правдой
+            # без оговорок, иначе следующий читатель кода будет гадать.
             _log.warning("[analytics public] drop %s: pd_key_in_props", ev.type)
+            await redis.delete(dedup_key)
             continue
         accepted += 1
     if accepted:

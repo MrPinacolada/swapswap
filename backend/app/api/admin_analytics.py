@@ -156,13 +156,22 @@ async def _event_count(
     *,
     distinct_col: Any | None = None,
     include_seed: bool = False,
+    extra_where: Any | None = None,
 ) -> int:
+    """`extra_where` - доп. предикат по строке события (например `props->>'screen'`).
+
+    Заведён, чтобы у стадий одной воронки не было двух путей подсчёта: срезы по props раньше
+    считались отдельным запросом мимо `_organic_only()`/`include_seed`, и соседние строки одного
+    ряда фильтровались по-разному (код-ревью 2026-09-07, app_entry).
+    """
     agg = func.count(func.distinct(distinct_col)) if distinct_col is not None else func.count()
     where: list[Any] = [_lower_type() == event_type]
     if since is not None:  # None = окно «всего», без нижней границы (бот-воронка)
         where.append(AnalyticsEvent.created_at >= since)
     if not include_seed:
         where.append(_organic_only())
+    if extra_where is not None:
+        where.append(extra_where)
     v = await session.scalar(select(agg).where(*where))
     return int(v or 0)
 
@@ -554,8 +563,10 @@ async def funnels(
     since = datetime.now(UTC) - timedelta(days=days)
     iid, did = AnalyticsEvent.item_id, AnalyticsEvent.deal_id
 
-    async def cnt(t: str, dc: Any | None = None) -> int:
-        return await _event_count(session, t, since, distinct_col=dc, include_seed=include_seed)
+    async def cnt(t: str, dc: Any | None = None, extra: Any | None = None) -> int:
+        return await _event_count(
+            session, t, since, distinct_col=dc, include_seed=include_seed, extra_where=extra
+        )
 
     # Знаменатель модерации — только item_uploaded (create); resubmit-попытки отдельным событием
     # (BA-gate: иначе числитель item_moderated:* > знаменателя и воронка врёт). DISTINCT item_id
@@ -587,16 +598,22 @@ async def funnels(
     # ЗАПУСКИ, а не события. Повторный screen_view того же экрана в том же запуске — это не
     # второй человек.
     async def screen(key: str, label: str, name: str) -> FunnelStage:
-        # Экран лежит в props, а не в типе события, поэтому `_event_count` тут не подходит.
-        cnt_screen = await session.scalar(
-            select(func.count(func.distinct(AnalyticsEvent.session_id))).where(
-                _lower_type() == "client:screen_view",
-                AnalyticsEvent.created_at >= since,
+        # Через тот же `_event_count`, что и «Открыли приложение» строкой ниже. Раньше здесь
+        # стоял свой запрос, и три стадии ОДНОГО ряда считались двумя путями: у первой стоял
+        # фильтр посева (`_organic_only`, `include_seed`), у двух других - нет. Ряд, у которого
+        # соседние строки отвечают на разные вопросы, врёт тем убедительнее, чем ближе числа
+        # (код-ревью 2026-09-07). Экран лежит в props, а не в типе события - отсюда `extra`.
+        # `count(distinct session_id)` NULL'ы не считает, поэтому отдельный `is_not(None)` не
+        # нужен.
+        return FunnelStage(
+            key=key,
+            label=label,
+            count=await cnt(
+                "client:screen_view",
+                AnalyticsEvent.session_id,
                 AnalyticsEvent.props["screen"].astext == name,
-                AnalyticsEvent.session_id.is_not(None),
-            )
+            ),
         )
-        return FunnelStage(key=key, label=label, count=int(cnt_screen or 0))
 
     app_entry = [
         await stage("app_open", "Открыли приложение", "client:app_open", AnalyticsEvent.session_id),

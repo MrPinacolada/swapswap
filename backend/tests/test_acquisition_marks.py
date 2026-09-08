@@ -12,11 +12,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import get_settings
@@ -225,6 +225,40 @@ async def test_pickup_request_without_utm_is_not_blocked(
         assert row.click_id is None and row.click_id_kind is None
 
 
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {"click_id_kind": "yclid"},  # вид без значения
+        {"click_id": "YCL-1"},  # значение без вида
+    ],
+)
+async def test_half_a_click_id_is_never_stored(
+    api: httpx.AsyncClient, sm: async_sessionmaker, pair: dict[str, str]
+) -> None:
+    """Код-ревью 2026-09-07 (L-2): пара «значение + вид» неделима в ОБЕ стороны и в обоих
+    контурах. Раньше клик писал вид без значения (в отчёте появлялась площадка, которой в этом
+    визите не было), а заявка самовывоза - наоборот, значение без вида.
+    """
+    assert (await api.post("/analytics/acquisition", json=pair)).status_code == 204
+    (click,) = await _clicks(sm)
+    assert click.click_id is None and click.click_id_kind is None
+
+    r = await api.post(
+        "/pickup-requests",
+        json={
+            "contact_name": "Ира",
+            "phone": "+79990000503",
+            "city": "Казань",
+            "items_estimate": "UP_TO_5",
+            **pair,
+        },
+    )
+    assert r.status_code == 201, r.text
+    async with sm() as s:
+        row = (await s.scalars(select(PickupRequest))).one()
+        assert row.click_id is None and row.click_id_kind is None
+
+
 # ── P3: публичный pre-auth канал ─────────────────────────────────────────────────────────────
 
 
@@ -261,7 +295,12 @@ async def test_public_batch_never_accepts_session_end(
     api: httpx.AsyncClient, sm: async_sessionmaker
 ) -> None:
     """A3-AC-03: единственное событие, кормящее KPI, публично не принимается никогда — иначе
-    открытая ручка записи становится открытой ручкой подделки KPI."""
+    открытая ручка записи становится открытой ручкой подделки KPI.
+
+    props строкой, а не числом: с код-ревью 2026-09-07 публичная схема принимает в props только
+    строки (M-2), и число дало бы 422 раньше, чем сработал бы allowlist типов - то есть тест
+    проверял бы не то, ради чего написан.
+    """
     r = await api.post(
         "/analytics/public-batch",
         json=_pub(
@@ -269,7 +308,7 @@ async def test_public_batch_never_accepts_session_end(
                 {
                     "type": "client:session_end",
                     "client_event_id": "pub-kpi-00001",
-                    "props": {"swipes_take": 999},
+                    "props": {"swipes_take": "999"},
                 }
             ]
         ),
@@ -300,7 +339,7 @@ async def test_public_batch_never_accepts_session_end(
         {
             "type": "client:app_open",
             "client_event_id": "pub-extra-0001",
-            "props": {"whatever": 1},
+            "props": {"whatever": "1"},
         },
     ],
 )
@@ -313,13 +352,18 @@ async def test_public_batch_drops_everything_else(
 
 
 @pytest.mark.parametrize("screen", [{"a": 1}, ["Phone"]])
-async def test_public_batch_survives_unhashable_prop_value(
+async def test_public_batch_refuses_unhashable_prop_value_without_500(
     api: httpx.AsyncClient, sm: async_sessionmaker, screen: object
 ) -> None:
     """Security review 2026-09-07: `props.get("screen") not in FROZENSET` роняло `TypeError:
     unhashable type` — то есть телом из двух строк и БЕЗ токена публичная ручка отдавала 500 с
-    трейсбэком в лог (а логи выдаются наружу `/admin/logs/dump`). Непримитив от клиента — это
-    дроп события, а не отказ ручки."""
+    трейсбэком в лог (а логи выдаются наружу `/admin/logs/dump`).
+
+    Проверяется главное: не 500 и не строка в БД. Код при этом с код-ревью 2026-09-07 (M-2) стал
+    422 вместо 204: props публичного канала теперь `dict[str, str]` (≤2 ключей, значения ≤32),
+    и словарь в значении - структурная невалидность тела, а не бизнес-невалидность события.
+    Размен описан в схеме `PublicClientEventIn`: клиент этого канала наш и шлёт только строки.
+    """
     r = await api.post(
         "/analytics/public-batch",
         json=_pub(
@@ -332,9 +376,56 @@ async def test_public_batch_survives_unhashable_prop_value(
             ]
         ),
     )
+    assert r.status_code == 422, r.text
+    async with sm() as s:
+        assert list((await s.scalars(select(AnalyticsEvent))).all()) == []
+
+
+@pytest.mark.parametrize("screen", [{"a": 1}, ["Phone"]])
+async def test_authorized_batch_survives_unhashable_prop_value(
+    api: httpx.AsyncClient, sm: async_sessionmaker, screen: object
+) -> None:
+    """H-1 на АВТОРИЗОВАННОМ канале: там `props` остаётся `dict[str, Any]` (батчи шлют APK
+    разных возрастов, и 422 за формат одного поля уронил бы весь батч старой сборки), поэтому
+    гард `_key` - единственное, что стоит между непримитивом и 500-й. Проверяем именно его."""
+    uid = await _user(sm, "+79990000802")
+    r = await api.post(
+        "/analytics/batch",
+        json={
+            "launch_id": "launch-unhash-1",
+            "events": [
+                {
+                    "type": "client:screen_view",
+                    "client_event_id": "evt-unhash-01",
+                    "props": {"screen": screen},
+                }
+            ],
+        },
+        headers=_auth(uid),
+    )
     assert r.status_code == 204, r.text
     async with sm() as s:
         assert list((await s.scalars(select(AnalyticsEvent))).all()) == []
+
+
+async def test_public_batch_rejects_client_event_id_outside_charset(
+    api: httpx.AsyncClient,
+) -> None:
+    """M-6: `client_event_id` уезжает в имя ключа Valkey. Пробелы и переводы строк в именах
+    ключей делают дампы неразбираемыми; uuid v4 мобилки в набор укладывается."""
+    body = _pub([{"type": "client:app_open", "client_event_id": "pub id\n0001"}])
+    assert (await api.post("/analytics/public-batch", json=body)).status_code == 422
+
+
+async def test_public_batch_rejects_oversized_props(api: httpx.AsyncClient) -> None:
+    """M-2: потолка размера тела в проекте нет ни в middleware, ни в edge-конфиге репозитория,
+    поэтому размер полезной нагрузки события ограничивает схема: ≤2 ключей и ≤32 символа в
+    значении. Иначе десять событий с многомегабайтным props парсились бы в память целиком."""
+    for props in ({"screen": "P" * 33}, {"screen": "Phone", "platform": "android", "x": "y"}):
+        body = _pub(
+            [{"type": "client:screen_view", "client_event_id": "pub-big-00001", "props": props}]
+        )
+        assert (await api.post("/analytics/public-batch", json=body)).status_code == 422
 
 
 async def test_public_batch_rejects_launch_id_outside_charset(api: httpx.AsyncClient) -> None:
@@ -402,6 +493,32 @@ async def test_public_batch_launch_daily_cap_is_a_silent_drop(
     async with sm() as s:
         rows = list((await s.scalars(select(AnalyticsEvent))).all())
     assert len(rows) == 10
+
+
+async def test_quota_drop_does_not_burn_the_client_event_id(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M-5: событие, отбитое суточной квотой запуска, не должно «сжигать» свой id.
+
+    Дедуп-ключ ставится ДО квоты (иначе сетевой ретрай уже принятого батча съедал бы бюджет
+    запуска), поэтому при отказе он снимается. Пока он оставался лежать 48 часов, честный
+    ретрай - единственный сценарий, ради которого дедуп и существует - молча терялся.
+    """
+    monkeypatch.setattr(get_settings(), "public_analytics_launch_per_day", 1)
+    body = _pub(
+        [
+            {"type": "client:app_open", "client_event_id": "pub-m5-000001"},
+            {"type": "client:app_open", "client_event_id": "pub-m5-000002"},
+        ]
+    )
+    assert (await api.post("/analytics/public-batch", json=body)).status_code == 204
+    # Порог подняли (ровно то, что A3-FR-06 предписывает сделать через сутки после выката) -
+    # и отбитое квотой событие доезжает повторной отправкой.
+    monkeypatch.setattr(get_settings(), "public_analytics_launch_per_day", 10)
+    assert (await api.post("/analytics/public-batch", json=body)).status_code == 204
+    async with sm() as s:
+        rows = list((await s.scalars(select(AnalyticsEvent))).all())
+    assert len(rows) == 2  # первое не задвоилось, второе доехало
 
 
 async def test_public_batch_dedups_in_its_own_namespace(
@@ -486,6 +603,13 @@ async def test_rollup_daily_fills_aggregate_and_is_idempotent(
         )
     uid = await _user(sm, "+79990000701")
     await acquisition_service.match_registration(sm, uid, "127.0.0.1")
+    # Сдвигаем клики и регистрацию во ВЧЕРА: сегодняшние сутки ещё идут, и с код-ревью
+    # 2026-09-07 они не сворачиваются (иначе в бессрочную таблицу уехало бы заведомо неполное
+    # число). Вчера - первые полные сутки, которые джоба видит.
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    async with sm() as s, s.begin():
+        await s.execute(update(AcquisitionClick).values(created_at=yesterday))
+        await s.execute(update(User).where(User.id == uid).values(created_at=yesterday))
 
     assert await acquisition_service.rollup_daily(sm, days=8) == 1
     # Повторный прогон (догоняющий запуск, второй воркер) не удваивает числа.
@@ -494,7 +618,43 @@ async def test_rollup_daily_fills_aggregate_and_is_idempotent(
         row = (await s.scalars(select(AcquisitionDaily))).one()
     assert row.clicks == 3 and row.attributed_users == 1
     assert row.utm_source == "yandex" and row.utm_content == ""  # метки без NULL под индексом
-    assert row.day == datetime.now(UTC).date()
+    assert row.day == yesterday.date()
+
+
+async def test_rollup_folds_only_whole_utc_days(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Граничный день окна (код-ревью 2026-09-07, rollup_daily).
+
+    Было `since = now - retention`: граница резала самые старые сутки посередине, их утренние
+    клики в агрегат не попадали, а upsert затирал этим огрызком полное число прошлого прогона.
+    Дальше сырьё удалялось - и заниженное число оставалось в бессрочной таблице навсегда.
+
+    Проверяем ровно границы: клик за секунду ДО начала окна (это уже предыдущие сутки) и за
+    секунду ПОСЛЕ (первая секунда окна - та самая, которую старая граница теряла), плюс вечерний
+    клик тех же суток и клик «сегодня», который сворачивать рано.
+    """
+    monkeypatch.setattr(get_settings(), "acquisition_clicks_retention_days", 7)
+    now = datetime.now(UTC)
+    midnight = datetime.combine(now.date(), time.min, tzinfo=UTC)
+    # Первые сутки, целиком пережившие чистку: `cleanup_clicks` режет по now-7д, то есть
+    # посередине суток (now-7д), значит целы только сутки начиная со следующих.
+    oldest = midnight - timedelta(days=6)
+    async with sm() as s, s.begin():
+        for at in (
+            oldest - timedelta(seconds=1),
+            oldest + timedelta(seconds=1),
+            oldest + timedelta(hours=23, minutes=59),
+            now,
+        ):
+            s.add(AcquisitionClick(ip_hash="h" * 64, utm_source="yandex", created_at=at))
+
+    assert await acquisition_service.rollup_daily(sm, days=8) == 1
+    await acquisition_service.rollup_daily(sm, days=8)  # идемпотентно и на границе
+    async with sm() as s:
+        row = (await s.scalars(select(AcquisitionDaily))).one()
+    assert row.day == oldest.date()
+    assert row.clicks == 2  # обе секунды внутри окна, соседние сутки не задеты
 
 
 async def test_cleanup_reads_the_retention_setting(

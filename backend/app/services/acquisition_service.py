@@ -19,7 +19,7 @@ import hashlib
 import hmac
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete, desc, func, or_, select, update
@@ -226,17 +226,51 @@ def attributed_filter() -> Any:
     )
 
 
+def _rollup_window(days: int, now: datetime) -> tuple[datetime, datetime]:
+    """Границы свёртки: только ЦЕЛЫЕ UTC-сутки, ни одних наполовину (код-ревью 2026-09-07).
+
+    Было `since = now - timedelta(days=days)` - граница посередине суток. Самый старый день окна
+    сворачивался частично (сутки в UTC начинаются раньше, чем `since`), а upsert перезаписывал
+    им ПОЛНОЕ значение, посчитанное прошлым прогоном. Дальше сырьё удалялось, и заниженное число
+    оставалось в бессрочном агрегате навсегда - то есть ошибка не самоисправлялась, а
+    консервировалась.
+
+    Верхняя граница - сегодняшняя полночь: текущие сутки ещё идут, и свернуть их сейчас значит
+    записать в вечную таблицу заведомо неполное число. Они свернутся следующим прогоном, когда
+    закончатся; сырьё к тому моменту живёт ещё `acquisition_clicks_retention_days` суток.
+
+    Нижняя граница - первые сутки, ЦЕЛИКОМ пережившие чистку. `cleanup_clicks` режет по
+    `now - retention`, то есть посередине суток `(now - retention).date()`: их сырьё уже неполно,
+    и пересчитывать их поздно (свернуты они были сутками раньше, когда были целы). Отсюда «+1
+    день»: между «день свёрнут целиком» и «у дня начали удаляться строки» ровно сутки запаса.
+    Формально день D сворачивается любым прогоном в интервале [D+1 сутки, D+retention); значит
+    ретеншн-джоба может пропустить до retention-1 суток подряд, дольше - день уедет в чистку не
+    свёрнутым вовсе.
+
+    `days` при этом остаётся верхним пределом окна (сколько полных суток назад заглядывать), а не
+    единственным источником границы: вызывающий не обязан знать про чистку.
+    """
+    midnight = datetime.combine(now.date(), time.min, tzinfo=UTC)
+    cut_day = (now - timedelta(days=get_settings().acquisition_clicks_retention_days)).date()
+    intact_from = datetime.combine(cut_day + timedelta(days=1), time.min, tzinfo=UTC)
+    return max(midnight - timedelta(days=days), intact_from), midnight
+
+
 async def rollup_daily(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
     """P5.1: сложить сырые клики и регистрации в бессрочный агрегат `acquisition_daily`.
 
-    Бежит ДО удаления сырых строк в том же ретеншн-проходе - иначе агрегат окажется пустым
-    ровно за те дни, ради которых он и заведён. Пересчитывает окно `days` целиком и
-    перезаписывает значения (upsert по (день × связке меток)), поэтому повторный прогон, второй
-    инстанс воркера и догоняющий запуск дают одно и то же число, а не удвоенное.
+    Бежит ДО удаления сырых строк в том же ретеншн-проходе (`workers/retention.py`: rollup, потом
+    `cleanup_clicks`) - иначе агрегат окажется пустым ровно за те дни, ради которых он и заведён.
+    Пересчитывает окно целиком и upsert'ит по (день × связке меток), поэтому повторный прогон,
+    второй инстанс воркера и догоняющий запуск дают одно и то же число, а не удвоенное.
+
+    Окно - только целые сутки, см. `_rollup_window`.
 
     ПД в таблице нет: ни `ip_hash`, ни `utm_term`, ни `click_id` (см. докстринг модели).
     """
-    since = datetime.now(UTC) - timedelta(days=days)
+    since, until = _rollup_window(days, datetime.now(UTC))
+    if since >= until:
+        return 0
     # День — UTC ЯВНО, а не `date(created_at)`: без приведения PostgreSQL режет timestamptz по
     # таймзоне сессии, и одна и та же строка попадала бы в разные дни в зависимости от того,
     # где запущен воркер. Это хранимый агрегат, а не экран, поэтому UTC (отчётный MSK-бакет
@@ -253,7 +287,9 @@ async def rollup_daily(sm: async_sessionmaker[AsyncSession], *, days: int) -> in
     async with sm() as s, s.begin():
         click_rows = (
             await s.execute(
-                select(day, *keys, func.count()).where(ac.created_at >= since).group_by(day, *keys)
+                select(day, *keys, func.count())
+                .where(ac.created_at >= since, ac.created_at < until)
+                .group_by(day, *keys)
             )
         ).all()
         uday = func.date(func.timezone("UTC", User.created_at))
@@ -266,7 +302,7 @@ async def rollup_daily(sm: async_sessionmaker[AsyncSession], *, days: int) -> in
         user_rows = (
             await s.execute(
                 select(uday, *ukeys, func.count())
-                .where(User.created_at >= since, attributed_filter())
+                .where(User.created_at >= since, User.created_at < until, attributed_filter())
                 .group_by(uday, *ukeys)
             )
         ).all()
@@ -294,7 +330,19 @@ async def rollup_daily(sm: async_sessionmaker[AsyncSession], *, days: int) -> in
                         AcquisitionDaily.utm_campaign,
                         AcquisitionDaily.utm_content,
                     ],
-                    set_={"clicks": clicks, "attributed_users": users},
+                    # GREATEST, а не слепая перезапись: число за прошедшие сутки может только
+                    # расти, поэтому меньшее значение при пересчёте означает не «стало меньше», а
+                    # «часть сырья уже удалена». Окно выше в такие сутки не заходит, но подъём
+                    # `acquisition_clicks_retention_days` (P5.1, В-10) сдвинет его назад по уже
+                    # почищенным дням - и без этого гарда бессрочный агрегат затёрло бы огрызком
+                    # (код-ревью 2026-09-07). Идемпотентность сохраняется: повтор того же дня
+                    # даёт то же число.
+                    set_={
+                        "clicks": func.greatest(AcquisitionDaily.clicks, stmt.excluded.clicks),
+                        "attributed_users": func.greatest(
+                            AcquisitionDaily.attributed_users, stmt.excluded.attributed_users
+                        ),
+                    },
                 )
             )
         return len(merged)

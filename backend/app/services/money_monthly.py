@@ -53,7 +53,9 @@ MSK = ZoneInfo(TZ)
 #: боевых таблиц/событий, начиная с неё — из журнала, и внутри одного месяца оба источника
 #: складываются (`_merge`). Месяцы до неё: там, где вызов оставляет строку в боевой таблице, — по
 #: ней (пэкшот, примерка) или по событию прогона (цепочка образа) или оценка по косвенным строкам
-#: (детект); где следа нет (образ дня отдельно от ручной примерки, «упёрлись» людьми) — `null`.
+#: (детект); где следа нет («упёрлись» людьми) — `null`. Образ дня до границы — по журналу же:
+#: миграция `d5e6f7a8b9c0` восстановила его строки из живых образов дня (амендмент D-138), и
+#: «Примерка образа» за те же месяцы считается за вычетом этих строк, чтобы вызов не лёг в обе.
 #: Месяц, в который граница попадает не первым числом, — смешанный: фронт помечает его «≈»
 #: (`estimate_before`), иначе «0» за дни до включения читался бы как «было ноль» (QA F-2).
 USAGE_SINCE = date(2026, 9, 8)
@@ -386,6 +388,30 @@ async def _usage_by_month(
     return await _count_by_month(session, q.group_by(m))
 
 
+async def _first_usage_day(session: AsyncSession, feature: str) -> date | None:
+    """MSK-дата самой ранней строки журнала по фиче — «с какого дня есть данные». Без фильтра по
+    людям: граница данных — свойство журнала, а не выборки."""
+    first = await session.scalar(
+        select(func.min(FeatureUsage.created_at)).where(FeatureUsage.feature == feature)
+    )
+    return None if first is None else first.astimezone(MSK).date()
+
+
+async def _daily_look_journal_before(session: AsyncSession, *, before: datetime) -> dict[str, int]:
+    """Σ `calls` строк `daily_look` до границы — те, что восстановила миграция `d5e6f7a8b9c0`
+    (плюс редкие строки воркера вечером 07.09). Вычитаются из событий прогона в
+    `_tryon_look_by_month`. БЕЗ фильтра по посеву/CRM намеренно: события анонимны и включают
+    всех, значит и вычитать надо всех — иначе рендер посевного аккаунта остался бы в «Примерке
+    образа», а в «Образе дня» его бы не было."""
+    m = _msk_month(FeatureUsage.created_at)
+    return await _count_by_month(
+        session,
+        select(m, func.sum(FeatureUsage.calls))
+        .where(FeatureUsage.feature == "daily_look", FeatureUsage.created_at < before)
+        .group_by(m),
+    )
+
+
 async def _look_runs_by_month(session: AsyncSession, *, before: datetime) -> dict[str, int]:
     """Σ вызовов fashn по событиям прогона цепочки (`LOOK_RUN_EVENTS`), бакет — дата ПРОГОНА.
 
@@ -413,14 +439,19 @@ async def _look_runs_by_month(session: AsyncSession, *, before: datetime) -> dic
 
 
 async def _tryon_look_by_month(session: AsyncSession, *, include_seed: bool) -> dict[str, int]:
-    """Примерка образа: до `USAGE_SINCE` — по событиям прогона (дата прогона, число шагов),
-    после — точно по журналу. Граница одна на оба источника, чтобы ни один прогон не считался
-    дважды. Прежний источник — строки `looks` по дате СОЗДАНИЯ образа — не видел ни повторных
-    прогонов, ни прогонов сентября на августовских образах (прод 2026-09-07: 0 при 17 вызовах)."""
+    """Примерка образа: до `USAGE_SINCE` — по событиям прогона (дата прогона, число шагов)
+    МИНУС восстановленные в журнал рендеры образа дня того же месяца (амендмент D-138: события не
+    различают виды цепочки, журнал — различает; без вычета вызов лежал бы в обеих строках), не
+    ниже нуля; после — точно по журналу. Граница одна на оба источника, чтобы ни один прогон не
+    считался дважды. Прежний источник — строки `looks` по дате СОЗДАНИЯ образа — не видел ни
+    повторных прогонов, ни прогонов сентября на августовских образах (прод 2026-09-07: 0 при
+    17 вызовах)."""
     since = _since_utc(USAGE_SINCE)
     runs = await _look_runs_by_month(session, before=since)
+    daily = await _daily_look_journal_before(session, before=since)
+    manual = {m: max(0, n - daily.get(m, 0)) for m, n in runs.items()}
     exact = await _usage_by_month(session, "tryon_look", include_seed=include_seed, since=since)
-    return _merge(runs, exact)
+    return _merge(manual, exact)
 
 
 async def _quota_hits_by_month(
@@ -455,7 +486,11 @@ async def _daily_waste_by_month(
 ) -> tuple[dict[str, int], dict[str, int]]:
     """«Рендеров впустую»: `daily_look` за ПРОШЕДШИЕ сутки (`created_at < before`) без
     `daily_look_revealed` на тот же образ (BA 02 §2.3). Сегодняшний рендер не считается — окно
-    показа ещё открыто. Возвращает ({месяц: образов}, {месяц: Σ вызовов}) — второе для рублей."""
+    показа ещё открыто. Только строки с `USAGE_SINCE`: рендеры раньше неё восстановлены миграцией
+    (амендмент D-138), а показы — нет (`users.daily_look_revealed_on` держит один последний день,
+    `looks.shown_at` — выдача слейта, не показ), и без границы каждый восстановленный рендер
+    выглядел бы «впустую». Возвращает ({месяц: образов}, {месяц: Σ вызовов}) — второе для
+    рублей."""
     m = _msk_month(FeatureUsage.created_at)
     # Самосоединение через алиас: без него `exists` сравнил бы колонку саму с собой.
     r = FeatureUsage.__table__.alias("revealed")
@@ -469,6 +504,7 @@ async def _daily_waste_by_month(
             select(m, func.count(), func.sum(FeatureUsage.calls))
             .where(
                 FeatureUsage.feature == "daily_look",
+                FeatureUsage.created_at >= _since_utc(USAGE_SINCE),
                 FeatureUsage.created_at < before,
                 ~revealed,
                 or_(
@@ -585,6 +621,13 @@ async def features_grid(
         f"до {usage_day} — по боевым таблицам (удалённые строки выпадают), "
         "дальше — по журналу расхода"
     )
+    # Образ дня: журнал начинается не с `USAGE_SINCE`, а с самой ранней строки — миграция
+    # `d5e6f7a8b9c0` восстановила рендеры из живых образов дня (они живут 14 дней, так что
+    # граница данных — это «14 дней до выката», и на каждой базе она своя). Пустой журнал —
+    # граница по-прежнему `USAGE_SINCE`.
+    daily_first = await _first_usage_day(session, "daily_look")
+    daily_since = min(daily_first, USAGE_SINCE) if daily_first else USAGE_SINCE
+    daily_day = daily_since.isoformat()
 
     upload_calls, upload_rub = await _item_upload_by_month(
         session, s, fx, include_seed=include_seed
@@ -630,9 +673,10 @@ async def features_grid(
             r.fashn_call_rub,
             "за вызов fashn (шаг цепочки)",
             (
-                f"до {usage_day} — по событиям прогона (дата прогона × шагов); с 2026-08-25 "
-                "события не различают образ дня и ручную примерку, поэтому до границы рендеры "
-                "образа дня входят сюда. Дальше — по журналу, отдельно от образа дня"
+                f"до {usage_day} — по событиям прогона (дата прогона × шагов) минус рендеры "
+                f"образа дня, восстановленные в журнал с {daily_day}; события не различают "
+                f"образ дня и ручную примерку, поэтому до {daily_day} рендеры образа дня "
+                "остаются здесь. Дальше — по журналу, отдельно от образа дня"
             ),
             None,
         ),
@@ -640,23 +684,24 @@ async def features_grid(
             r.fashn_call_rub,
             "за вызов fashn (шаг цепочки)",
             (
-                f"до {usage_day} отдельной истории нет: события примерки не различают образ "
-                "дня и ручную примерку (рендеры учтены в «Примерке образа»), а строки образов "
-                "дня чистятся через 14 дней. Дальше — по журналу"
+                f"до {daily_day} образы дня уже вычищены (строки живут 14 дней), их рендеры "
+                f"сидят в «Примерке образа». С {daily_day} — по журналу: рендеры до {usage_day} "
+                "восстановлены из живых образов дня (вызовы = надеваемые вещи образа, до капа "
+                "цепочки), дальше их пишет воркер"
             ),
-            usage_day,
+            daily_day,
         ),
         "login_code": (r.sms_rub, "за код", "", None),
     }
     #: С какой даты числа фичи — счёт вызовов, а не оценка/смесь. Фронт ставит «≈» на месяцы до
     #: неё и на месяц, в который она попадает не первым числом (смешанный: часть дней не
     #: считалась или считалась по косвенным строкам). Детект — оценка по вещам; примерка образа —
-    #: по событиям вместе с образом дня; образ дня и пэкшот — до своей даты просто не считались,
+    #: по событиям за вычетом образа дня; образ дня и пэкшот — до своей даты просто не считались,
     #: и без пометки их «0» за первую неделю сентября читался бы как «было ноль» (QA F-2).
     estimate_before: dict[str, str] = {
         "detect": usage_day,
         "tryon_look": usage_day,
-        "daily_look": usage_day,
+        "daily_look": daily_day,
         "wardrobe_add": WARDROBE_SINCE.isoformat(),
     }
     quota = await _quota_hits_by_month(session, include_seed=include_seed)
