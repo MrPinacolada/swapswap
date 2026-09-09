@@ -79,7 +79,7 @@ onBeforeUnmount(() => {
     <div class="points__grid">
       <div class="points__intro reveal">
         <h2 class="points__h2">
-          Обмен за баллы,<span class="points__hot"> а не за деньги</span>
+          Вещи за баллы,<span class="points__hot"> а не за деньги</span>
         </h2>
         <p class="points__lead">
           Первые баллы дарим при регистрации, <br> чтобы ты могла сразу что-то

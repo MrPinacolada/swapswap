@@ -24,5 +24,5 @@ export const SOCIALS: SocialLink[] = [
 /** Расшифровки звёздочек — рендерятся в футере под соцсетями. */
 export const SOCIAL_FOOTNOTES: string[] = [
   '* Официальный канал SWAPSWAP в Telegram.',
-  '** Instagram принадлежит Meta Platforms Inc. — организация признана экстремистской, её деятельность запрещена на территории РФ.',
+  '** Instagram принадлежит Meta Platforms Inc. - организация признана экстремистской, её деятельность запрещена на территории РФ.',
 ]

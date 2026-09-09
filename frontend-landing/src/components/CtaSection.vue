@@ -16,13 +16,13 @@ const playHref = playUrl('cta')
 <template>
   <section id="download" class="cta">
     <div class="container cta__inner reveal">
-      <p class="cta__kicker">Казань · по районам</p>
+      <p class="cta__kicker">Казань</p>
       <h2 class="cta__big">Твой шкаф<br />скажет <MarkerText>спасибо</MarkerText></h2>
       <!-- Копия под заголовком — owner 2026-07-30, дословно. Пара «Отдай / Забери» снята
            (owner): она дословно повторяла H1 в hero. -->
       <p class="cta__lead">
-        Бесплатный обмен одеждой в Казани. Дай вторую жизнь одежде, которая просто висит в шкафу.
-        Отдавай, забирай, знакомься — кто-то рядом уже ищет то, что у тебя пылится и не носится.
+        Одежда даром в Казани. Отдай то, что просто висит в шкафу.
+        Всё из телефона, без объявлений и торга.
       </p>
 
       <!-- Две платформы рядом: Android — живой путь (чёрная primary), iOS — обводка.
@@ -69,7 +69,7 @@ const playHref = playUrl('cta')
            Android-телефон именно сюда (#download), и на Huawei/прошивке без GMS кнопка Google
            Play — тупик. Строка тихая, потому что путь нишевый. -->
       <p v-if="GOOGLE_PLAY_READY && APK_READY" class="cta__alt">
-        Android без Google Play —
+        Android без Google Play -
         <a :href="APK_URL" @click="reachDownloadGoal('download_apk')">скачай APK напрямую</a>
       </p>
 
@@ -81,7 +81,7 @@ const playHref = playUrl('cta')
       </QrGetCode>
 
       <p class="cta__micro">
-        <template v-if="GOOGLE_PLAY_READY">Android — Google Play</template><template v-else>Android — APK ~60 МБ</template><template v-if="APP_STORE_READY"> · iPhone — App Store</template> · 18+.
+        <template v-if="GOOGLE_PLAY_READY">Android - Google Play</template><template v-else>Android - APK ~60 МБ</template><template v-if="APP_STORE_READY"> · iPhone - App Store</template> · 18+.
         Устанавливая, ты соглашаешься с
         <button type="button" class="cta__legal" @click="open('privacy')">Политикой конфиденциальности</button>
         и

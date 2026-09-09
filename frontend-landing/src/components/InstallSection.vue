@@ -77,11 +77,11 @@ onBeforeUnmount(() => {
                ⚠️ Формулировку ниже надо провести через content-marketer. -->
           <p class="lead">
             <template v-if="storeFirst">
-              Один тап в магазине — и приложение дальше обновляется само
+              Один тап в магазине - и приложение дальше обновляется само
             </template>
             <template v-else>
               Выбирай: Google Play, App Store или прямой APK для Android.
-              Это одно и то же приложение — скачивать безопасно
+              Это одно и то же приложение - скачивать безопасно
             </template>
           </p>
 
@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
 
           <!-- Строка вместо бейджа-близнеца: статус iOS не помогает конверсии Android-посетителя,
                ради которого весь экран, но и врать «скоро» молчанием не нужно. -->
-          <p v-if="storeFirst && soonNames" class="install__soon">Скоро — и в {{ soonNames }}</p>
+          <p v-if="storeFirst && soonNames" class="install__soon">Скоро - и в {{ soonNames }}</p>
 
           <!-- QR «с компа на телефон» (ux-гейт 2026-08-12): десктопный юзер иначе упирается в
                пересылку ссылки самому себе. Скан → /get, ОС определяет сам телефон. На
@@ -146,7 +146,7 @@ onBeforeUnmount(() => {
           <!-- Мостик-якорь (ux-гейт Q1): пока ни один стор не жив, а APK готов — секция не должна
                читаться как «всё недоступно»; единственный рабочий путь называется явно. -->
           <p v-if="!ANY_STORE_READY && APK_READY" class="install__bridge">
-            Сторы на модерации — рабочий способ прямо сейчас: <a href="#apk">APK напрямую →</a>
+            Сторы на модерации - рабочий способ прямо сейчас: <a href="#apk">APK напрямую →</a>
           </p>
 
           <p class="install__consent">
@@ -203,7 +203,7 @@ onBeforeUnmount(() => {
           <h3 v-if="!storeFirst" class="install__apk-h">Напрямую</h3>
           <p class="install__apk-text">
             <template v-if="storeFirst">
-              Huawei или прошивка без Google-сервисов? Ставь файлом с этой страницы —
+              Huawei или прошивка без Google-сервисов? Ставь файлом с этой страницы -
               приложение то же самое.
             </template>
             <template v-else>
@@ -237,12 +237,12 @@ onBeforeUnmount(() => {
           <!-- Owner 2026-07-19: свёрнуто всегда, без state-driven open (ux-гейт предлагал
                раскрывать при 0 живых сторов — владелец решил иначе). -->
           <details v-if="!storeFirst" class="install__how">
-            <summary>Как установить APK — 4 шага</summary>
+            <summary>Как установить APK - 4 шага</summary>
             <div class="install__how-body">
               <InstallSteps />
               <p class="install__xiaomi">
                 <strong>У тебя Xiaomi?</strong> Разреши установку из неизвестных источников
-                один раз — больше телефон не спросит.
+                один раз - больше телефон не спросит.
               </p>
             </div>
           </details>
@@ -254,7 +254,7 @@ onBeforeUnmount(() => {
               <InstallSteps />
               <p class="install__xiaomi">
                 <strong>У тебя Xiaomi?</strong> Разреши установку из неизвестных источников
-                один раз — больше телефон не спросит.
+                один раз - больше телефон не спросит.
               </p>
             </div>
           </div>

@@ -1,0 +1,52 @@
+giver-otdam	сдать
+giver-otdam	детские
+giver-otdam	ребенка
+giver-otdam	малыш
+giver-otdam	нуждающимся
+giver-otdam	нуждающихся
+giver-otdam	малоимущим
+giver-otdam	малоимущих
+giver-otdam	благотворительность
+giver-otdam	детский дом
+giver-otdam	авито
+giver-otdam	вконтакте
+giver-otdam	барахолка
+giver-sdat	детские
+giver-sdat	ребенка
+giver-sdat	малыш
+giver-sdat	нуждающимся
+giver-sdat	нуждающихся
+giver-sdat	малоимущим
+giver-sdat	малоимущих
+giver-sdat	благотворительность
+giver-sdat	авито
+giver-sdat	вконтакте
+giver-sdat	барахолка
+giver-sdat	пункт приема
+giver-sdat	пункты приема
+giver-sdat	приемный пункт
+giver-kids	нуждающимся
+giver-kids	нуждающихся
+giver-kids	малоимущим
+giver-kids	малоимущих
+giver-kids	благотворительность
+giver-kids	детский дом
+giver-kids	дом малютки
+giver-kids	авито
+giver-kids	вконтакте
+giver-kids	барахолка
+giver-charity	авито
+giver-charity	вконтакте
+giver-charity	барахолка
+giver-nav	детские
+giver-nav	нуждающимся
+giver-nav	малоимущим
+giver-declutter	услуга
+giver-declutter	заказать
+giver-declutter	авито
+giver-auto	с чем носить
+giver-auto	сочетание
+giver-auto	образы
+giver-auto	стильный образ
+giver-auto	капсульный гардероб
+giver-auto	базовый гардероб

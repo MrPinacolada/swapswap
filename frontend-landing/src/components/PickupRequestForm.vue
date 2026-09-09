@@ -293,10 +293,10 @@ onBeforeUnmount(() => controller?.abort())
            фокус, его подпись не читается скринридером и по контрасту он неотличим от
            активного. Настоящий select вернём, когда городов станет больше. -->
       <details class="pkf__more">
-        <summary class="pkf__moreS">Добавить район и комментарий</summary>
+        <summary class="pkf__moreS">Добавить место и комментарий</summary>
         <div class="pkf__moreBody">
           <label class="fld">
-            <span class="fld__l">Район или метро</span>
+            <span class="fld__l">Место или метро</span>
             <input
               v-model="district"
               class="fld__i"
