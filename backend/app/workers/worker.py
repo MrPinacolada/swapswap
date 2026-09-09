@@ -151,7 +151,7 @@ class WorkerSettings:
         # два часа крутился в краш-петле, а монитор был зелёным). Первым в списке намеренно:
         # это единственный крон, который ничего не делает и потому не может не отработать.
         cron(worker_heartbeat, minute=set(range(60))),
-        # Deal timeouts (T1c/T5/T6) + reminders, every 5 minutes (D-20/D-26).
+        # Deal timeouts (T1c/T6; T5 снят по D-141) + reminders, every 5 minutes (D-20/D-26).
         cron(run_deal_timeouts, minute=set(range(0, 60, 5))),
         # D-49: auto-end published events past ends_at, every 5 minutes.
         cron(run_event_sweep, minute=set(range(0, 60, 5))),

@@ -800,9 +800,11 @@ async def test_items_envelope_counts_d106(
     grouped = sum(body["counts"]["by_group"].values())
     shelf = sum(body["counts"]["by_category"].values())
     assert grouped + shelf == body["total"]
-    # Место под пагинацию занято и пусто — включение курсора останется аддитивным.
+    # Без `limit` курсора нет — прежнее поведение для всех сборок до OTA (D-142).
     assert body["next_cursor"] is None
-    assert body["limits"]["max_items"] == get_settings().wardrobe_max_items
+    # D-142: потолка размера шкафа нет вовсе, поле снято — оставлять число, которое ничего не
+    # ограничивает, значило бы врать клиенту.
+    assert "max_items" not in body["limits"]
 
 
 async def test_items_envelope_ungrouped_uses_empty_key(
@@ -821,40 +823,193 @@ async def test_items_envelope_ungrouped_uses_empty_key(
     assert body["total"] == 1
 
 
-async def test_feed_import_respects_total_cap_d106(
+async def test_wardrobe_has_no_size_cap_anymore(
     api: httpx.AsyncClient,
     sm: async_sessionmaker,
     mem_storage: MemoryStorageProvider,
-    monkeypatch: pytest.MonkeyPatch,
     enable_wardrobe: None,
 ) -> None:
-    """До D-106 импорт из ленты не имел капа вообще: 50 из D-66 держали только СВОИ фото, а размер
-    ответа списка (и число пресайнов в нём) не был ограничен ничем.
-
-    Кап висит ТОЛЬКО на импорте: свои фото он не блокирует никогда (ревью 2026-08-19 — иначе
-    человек, набравший импортом полный шкаф, не смог бы сфотографировать ни одной своей вещи).
-    Идемпотентный повтор на полном шкафу тоже обязан остаться успешным, иначе ретрай клиента
-    превращается в ошибку на ровном месте.
+    """D-142 (owner-directed): потолков РАЗМЕРА шкафа больше нет ни на импорт, ни на свои фото.
+    Темп держат суточные квоты, размер ответа — пагинация. Раньше здесь стоял кап D-106 на 200
+    вещей всего и D-66 на 50 своих; оба сняты, код `wardrobe_full` сервер больше не возвращает.
     """
-    monkeypatch.setattr(get_settings(), "wardrobe_max_items", 1)
     uid = await _user(sm, "+79995550062")
     owner = await _user(sm, "+79995550063")
     cat = await _category(sm)
-    first = await _feed_item(sm, mem_storage, owner, cat)
-    second = await _feed_item(sm, mem_storage, owner, cat)
+    items = [await _feed_item(sm, mem_storage, owner, cat) for _ in range(4)]
 
-    r1 = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": first})
-    assert r1.status_code == 201
-    r2 = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": second})
-    assert r2.status_code == 422 and r2.json()["error"] == "wardrobe_full"
-    # Повтор уже добавленной вещи на полном шкафу — успех, а не 422 (идемпотентность выше капа).
-    again = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": first})
-    assert again.status_code == 201 and again.json()["id"] == r1.json()["id"]
-    # А вот СВОЁ фото проходит: кап импорта не имеет права закрыть человеку его собственный шкаф.
-    own = await api.post(
+    for item_id in items:
+        r = await api.post(
+            "/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": item_id}
+        )
+        assert r.status_code == 201, r.text
+    for _ in range(3):
+        own = await api.post(
+            "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+        )
+        assert own.status_code == 201, own.text
+
+    body = (await api.get("/wardrobe/items?envelope=1", headers=_auth(uid))).json()
+    assert body["total"] == 7
+    assert body["own_total"] == 3
+
+
+async def test_idempotent_re_add_survives_a_double_tap(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Advisory-лок в `add_feed_item` брался ради снятого потолка. D-142 поднял его ВЫШЕ
+    идемпотентной проверки: без лока два одновременных запроса читают «строки нет» и второй падает
+    в IntegrityError-500 на партиал-юнике вместо повторного 201."""
+    uid = await _user(sm, "+79995550064")
+    owner = await _user(sm, "+79995550065")
+    cat = await _category(sm)
+    item = await _feed_item(sm, mem_storage, owner, cat)
+
+    first = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": item})
+    again = await api.post("/wardrobe/items/from-feed", headers=_auth(uid), json={"item_id": item})
+    assert first.status_code == again.status_code == 201
+    assert first.json()["id"] == again.json()["id"]
+
+
+async def test_deleting_an_account_purges_its_copies_from_other_wardrobes(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """D-142: снимок из «Избранного» — копия ЧУЖОГО фото, лежащая под чужим `user_id`. Прежняя
+    зачистка искала строки удаляющегося и такие копии не видела вовсе: фото человека, удалившего
+    аккаунт, жило в чужих шкафах бессрочно, вопреки обещанию «файл не живёт дольше своей ссылки».
+
+    Исключение — тот, кто вещь реально ПОЛУЧИЛ: она у него на руках и больше не чужая, гасить ей
+    фото значило бы стереть человеку его же гардероб за поступок постороннего."""
+    from app.services import account_service
+
+    owner = await _user(sm, "+79995550096")
+    saver = await _user(sm, "+79995550097")
+    receiver = await _user(sm, "+79995550098")
+    cid = await _category(sm)
+    saved_item = await _feed_item(sm, mem_storage, owner, cid)
+    given_item = await _feed_item(sm, mem_storage, owner, cid)
+
+    kept_by_saver = (
+        await api.post(
+            "/wardrobe/items/from-feed", headers=_auth(saver), json={"item_id": saved_item}
+        )
+    ).json()["id"]
+    kept_by_receiver = (
+        await api.post(
+            "/wardrobe/items/from-feed", headers=_auth(receiver), json={"item_id": given_item}
+        )
+    ).json()["id"]
+    await _complete_give(sm, given_item, owner, receiver)
+
+    async with sm() as s:
+        row = await s.get(WardrobeItem, kept_by_saver)
+        assert row is not None
+        purged_key = row.original_photo_key
+    assert purged_key in mem_storage.store
+
+    await account_service.delete_account(sm, user_id=owner, storage=mem_storage)
+
+    async with sm() as s:
+        gone = await s.get(WardrobeItem, kept_by_saver)
+        assert gone is None, "копия чужого фото пережила удаление аккаунта"
+        assert await s.get(WardrobeItem, kept_by_receiver) is not None, "у получателя вещь на руках"
+    assert purged_key not in mem_storage.store, "файл остался в хранилище без своей ссылки"
+
+
+async def test_pagination_walks_the_whole_wardrobe_without_gaps(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """D-142: keyset-курсор обязан обойти шкаф ровно один раз. Наивный кортежный курсор по
+    разнонаправленному порядку (`sort_order` ASC, `id` DESC) не падает — он тихо пропускает и
+    повторяет вещи в середине скролла, и замечают это как «вещь пропала из шкафа»."""
+    uid = await _user(sm, "+79995550091")
+    ids = []
+    for _ in range(5):
+        r = await api.post(
+            "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+        )
+        assert r.status_code == 201
+        ids.append(r.json()["id"])
+    # Часть вещей переставлена руками — именно смешанный порядок и ломал наивный курсор.
+    order = await api.put("/wardrobe/items-order", headers=_auth(uid), json={"ids": ids[:2]})
+    assert order.status_code == 204
+
+    whole = (await api.get("/wardrobe/items?envelope=1", headers=_auth(uid))).json()
+    expected = [i["id"] for i in whole["items"]]
+
+    seen: list[int] = []
+    cursor = None
+    for _ in range(10):  # с запасом; настоящих страниц три
+        url = "/wardrobe/items?envelope=1&limit=2" + (f"&cursor={cursor}" if cursor else "")
+        page = (await api.get(url, headers=_auth(uid))).json()
+        seen.extend(i["id"] for i in page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == expected  # ни пропусков, ни повторов, порядок тот же
+
+
+async def test_page_counters_describe_the_wardrobe_not_the_page(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Счётчики считаются SQL-агрегатом по всему шкафу. Считай их по отданным строкам — и человек
+    увидел бы на чипах размер страницы вместо размера шкафа."""
+    uid = await _user(sm, "+79995550092")
+    for group in ("TOPS", "TOPS", "BOTTOMS"):
+        r = await api.post(
+            "/wardrobe/items",
+            headers=_auth(uid),
+            files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+            data={"group_key": group},
+        )
+        assert r.status_code == 201
+
+    page = (await api.get("/wardrobe/items?envelope=1&limit=1", headers=_auth(uid))).json()
+    assert len(page["items"]) == 1  # страница короткая
+    assert page["total"] == 3  # а счётчики — про весь шкаф
+    assert page["own_total"] == 3
+    assert page["counts"]["by_group"] == {"TOPS": 2, "BOTTOMS": 1}
+    assert page["next_cursor"] is not None
+
+
+async def test_unknown_cursor_starts_from_the_beginning(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """Курсор приходит от клиента, который мог не обновиться. Ронять ему шкаф из-за устаревшей
+    закладки нечем — начинаем сначала."""
+    uid = await _user(sm, "+79995550093")
+    r = await api.post(
         "/wardrobe/items", headers=_auth(uid), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
     )
-    assert own.status_code == 201
+    assert r.status_code == 201
+    page = (
+        await api.get("/wardrobe/items?envelope=1&limit=5&cursor=999999", headers=_auth(uid))
+    ).json()
+    assert [i["id"] for i in page["items"]] == [r.json()["id"]]
+
+
+async def test_get_one_item_is_404_for_a_stranger(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """D-142: одна вещь по id — там, где клиент раньше искал её в полном списке. Со страницами
+    такой поиск находил бы вещь через раз."""
+    owner = await _user(sm, "+79995550094")
+    stranger = await _user(sm, "+79995550095")
+    r = await api.post(
+        "/wardrobe/items", headers=_auth(owner), files={"photo": ("x.jpg", _jpeg(), "image/jpeg")}
+    )
+    wid = r.json()["id"]
+
+    mine = await api.get(f"/wardrobe/items/{wid}", headers=_auth(owner))
+    assert mine.status_code == 200 and mine.json()["id"] == wid
+    assert (await api.get(f"/wardrobe/items/{wid}", headers=_auth(stranger))).status_code == 404
+    assert (await api.get("/wardrobe/items/999999", headers=_auth(owner))).status_code == 404
 
 
 async def test_items_bare_array_without_envelope_flag_d106(
@@ -933,6 +1088,78 @@ async def test_expired_ban_can_upload_again(
     assert r.status_code == 201, r.text
 
 
+async def test_banned_user_cannot_import_from_feed(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    bg_enqueued: list[int],
+    enable_wardrobe: None,
+) -> None:
+    """Добор M-7 (гейт security по гардеробу, 2026-09-08): импорт из ленты — тот же платный путь,
+    что и своё фото, а гейт бана стоял только на своём. Проверяем не только код ответа, но и что
+    ONNX-задача НЕ поставлена: иначе тест пройдёт и на ручке, которая отказывает уже после enqueue.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    owner = await _user(sm, "+79995550073")
+    taker = await _user(sm, "+79995550074")
+    cid = await _category(sm)
+    item = await _feed_item(sm, mem_storage, owner, cid)
+    async with sm() as s, s.begin():
+        u = await s.get(User, taker)
+        assert u is not None
+        u.banned_until = datetime.now(UTC) + timedelta(days=7)
+
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
+    assert r.status_code == 403
+    assert r.json()["error"] == "account_banned"
+    assert bg_enqueued == []
+
+
+async def test_expired_ban_can_import_from_feed_again(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Контроль к предыдущему: бан временный, истёк — импорт вернулся."""
+    from datetime import UTC, datetime, timedelta
+
+    owner = await _user(sm, "+79995550075")
+    taker = await _user(sm, "+79995550076")
+    cid = await _category(sm)
+    item = await _feed_item(sm, mem_storage, owner, cid)
+    async with sm() as s, s.begin():
+        u = await s.get(User, taker)
+        assert u is not None
+        u.banned_until = datetime.now(UTC) - timedelta(days=1)
+
+    r = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item})
+    assert r.status_code == 201, r.text
+
+
+async def test_banned_user_cannot_retry_bg_removal(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    bg_enqueued: list[int],
+    enable_wardrobe: None,
+) -> None:
+    """Вторая ручка того же класса: она затем и существует, чтобы поставить вырезку заново.
+    Потолок попыток на вещь входа забаненному не закрывал."""
+    from datetime import UTC, datetime, timedelta
+
+    uid = await _user(sm, "+79995550077")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.banned_until = datetime.now(UTC) + timedelta(days=7)
+
+    r = await api.post("/wardrobe/items/1/retry-bg-removal", headers=_auth(uid))
+    assert r.status_code == 403  # бан бьёт РАНЬШЕ 404 по несуществующей вещи
+    assert r.json()["error"] == "account_banned"
+    assert bg_enqueued == []
+
+
 async def test_upload_has_a_daily_ceiling(
     api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch,
     enable_wardrobe: None,
@@ -944,7 +1171,7 @@ async def test_upload_has_a_daily_ceiling(
     без всякой границы. Очередь ARQ одна и общая с `moderate_item`, воркер один, семафор фона — 1,
     так что шторм загрузок останавливал публикацию вещей у ВСЕХ пользователей платформы.
     """
-    monkeypatch.setattr(get_settings(), "wardrobe_uploads_max_per_day", 2)
+    monkeypatch.setattr(get_settings(), "wardrobe_own_uploads_max_per_day", 2)
     uid = await _user(sm, "+79995550081")
 
     codes = []
@@ -967,3 +1194,80 @@ async def test_upload_has_a_daily_ceiling(
         data={"group_key": "TOPS"},
     )
     assert r.status_code == 201, r.text
+
+
+async def test_feed_import_has_its_own_daily_ceiling(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_wardrobe: None,
+) -> None:
+    """D-142: у импорта из ленты своя квота. До неё ручку не метрировало вообще ничто, хотя платит
+    она столько же, сколько своё фото."""
+    monkeypatch.setattr(get_settings(), "wardrobe_feed_adds_max_per_day", 1)
+    owner = await _user(sm, "+79995550083")
+    taker = await _user(sm, "+79995550084")
+    cid = await _category(sm)
+    first = await _feed_item(sm, mem_storage, owner, cid)
+    second = await _feed_item(sm, mem_storage, owner, cid)
+
+    r1 = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": first})
+    assert r1.status_code == 201, r1.text
+    r2 = await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": second})
+    assert r2.status_code == 429
+    assert r2.json()["error"] == "wardrobe_feed_quota_exceeded"
+
+
+async def test_feed_quota_is_not_spent_on_an_idempotent_re_add(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_wardrobe: None,
+) -> None:
+    """Повтор той же вещи не создаёт строку и ничего не ставит в очередь — значит и бюджета не
+    тратит. Иначе ретрай на таймауте стоил бы человеку места в дневной квоте."""
+    monkeypatch.setattr(get_settings(), "wardrobe_feed_adds_max_per_day", 1)
+    owner = await _user(sm, "+79995550085")
+    taker = await _user(sm, "+79995550086")
+    cid = await _category(sm)
+    item = await _feed_item(sm, mem_storage, owner, cid)
+
+    for _ in range(3):
+        r = await api.post(
+            "/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": item}
+        )
+        assert r.status_code == 201, r.text
+
+
+async def test_feed_and_own_quotas_do_not_share_a_bucket(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_wardrobe: None,
+) -> None:
+    """Смысл разделения D-142: упёршись в один источник, человек продолжает пользоваться другим."""
+    monkeypatch.setattr(get_settings(), "wardrobe_feed_adds_max_per_day", 1)
+    monkeypatch.setattr(get_settings(), "wardrobe_own_uploads_max_per_day", 5)
+    owner = await _user(sm, "+79995550087")
+    taker = await _user(sm, "+79995550088")
+    cid = await _category(sm)
+    first = await _feed_item(sm, mem_storage, owner, cid)
+    second = await _feed_item(sm, mem_storage, owner, cid)
+
+    assert (
+        await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": first})
+    ).status_code == 201
+    assert (
+        await api.post("/wardrobe/items/from-feed", headers=_auth(taker), json={"item_id": second})
+    ).status_code == 429
+
+    own = await api.post(
+        "/wardrobe/items",
+        headers=_auth(taker),
+        files={"photo": ("x.jpg", _jpeg(), "image/jpeg")},
+        data={"group_key": "TOPS"},
+    )
+    assert own.status_code == 201, own.text

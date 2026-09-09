@@ -40,6 +40,12 @@ _log = logging.getLogger("swap.bg_removal")
 
 # Один инференс на процесс воркера — потолок пика RAM независимо от ARQ max_jobs (коробка на 8 ГБ
 # уже держит postgres+valkey+backend). Лишние задачи ждут на семафоре. Пэкшот семафор НЕ держит.
+# D-142: сколько раз мы готовы ЗАПЛАТИТЬ за пэкшот одной вещи. Первый заход плюс один ручной
+# повтор; дальше вырезка идёт только локальным ONNX. Не настройка: число живёт рядом с
+# `bg_removal_max_retries`, и разъехаться им нельзя — при потолке повторов 2 третьей попытки
+# просто не существует, и лишняя ручка в Coolify была бы ловушкой.
+PACKSHOT_PAID_ATTEMPTS = 2
+
 _BG_SEMAPHORE = asyncio.Semaphore(1)
 
 
@@ -59,6 +65,11 @@ async def process_bg_removal(
         if item is None or item.bg_status != BgStatus.PENDING:
             return  # удалена / уже DONE|FAILED (идемпотентность)
         original_key = item.original_photo_key
+        # D-142 (владелец 2026-09-09): «две попытки платно, с третьей бесплатно». Пэкшот — платный
+        # внешний вызов; если он не помог дважды, третий раз платить за него незачем, и вырезка
+        # идёт только локальным ONNX (он и так стоит фолбэком). `bg_retry_count` растёт лишь на
+        # РУЧНОМ повторе, поэтому первый заход всегда с пэкшотом, а урезаются именно повторы.
+        retries_done = item.bg_retry_count
         # Единое трансграничное согласие (152-ФЗ; legal/pd-consent.md, Цель 4, она же покрывает
         # Цель 7). Пэкшот шлёт ОРИГИНАЛ кадра зарубежному провайдеру — а в оригинале домашней
         # вещи бывает квартира. Тот же флаг и на том же активе уже гейтит детект
@@ -90,7 +101,8 @@ async def process_bg_removal(
     # на fashn занижался бы ровно на те случаи, где мы заплатили и ничего не получили.
     packshot_paid = False
     mime = "image/png" if original_key.lower().endswith(".png") else "image/jpeg"
-    if packshot is not None and allow_foreign:
+    paid_attempts_left = retries_done < PACKSHOT_PAID_ATTEMPTS
+    if packshot is not None and allow_foreign and paid_attempts_left:
         try:
             async with asyncio.timeout(packshot_timeout_sec or 60):
                 shot = await packshot.run(image=original, mime=mime)
@@ -165,7 +177,7 @@ async def process_bg_removal(
         # D-136. Пишем факт, а не «был ли включён флаг»: считать задним числом по текущему
         # состоянию окружения нельзя — оно меняется, а строка остаётся (урок `rendered_on_preset`,
         # D-135). NULL остаётся у вещей, обработанных без пэкшота вовсе: в отчёте это «не знаем».
-        if packshot is not None and allow_foreign:
+        if packshot is not None and allow_foreign and paid_attempts_left:
             item.bg_packshot = packshot_paid
             if packshot_paid:
                 # D-138: журнал расхода — в момент оплаты кадра, а не по `bg_packshot` задним

@@ -18,7 +18,7 @@ import {
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { createItem, getItem, resubmitItem } from '../../api/items';
-import { getWardrobe } from '../../api/wardrobe';
+import { getWardrobeItem } from '../../api/wardrobe';
 import type { PhotoFile } from '../../api/items';
 import { detectVision } from '../../api/vision';
 import { updateDistrict } from '../../api/users';
@@ -258,17 +258,13 @@ export function UploadItemScreen() {
   useEffect(() => {
     if (wardrobeGiveId == null) return;
     let alive = true;
-    getWardrobe()
-      .then((page) => {
+    // D-142: вещь по id, а не поиск в полном списке. Со страницами такой поиск находил бы её
+    // через раз — вещь просто не попала бы в первую страницу. Заодно ответ стал в разы легче:
+    // черновик тянул ВЕСЬ гардероб с подписанной ссылкой на каждое фото, и делал это на каждую
+    // вещь стопки разбора.
+    getWardrobeItem(wardrobeGiveId)
+      .then((wi) => {
         if (!alive) return;
-        const wi = page.items.find((i) => i.id === wardrobeGiveId);
-        if (wi == null) {
-          void notifyDialog({
-            title: 'Вещь не нашлась',
-            body: 'Похоже, её убрали из гардероба.',
-          }).then(() => nav.goBack());
-          return;
-        }
         // Оригинал, а не `photo`: display-кадр при `AUTO + DONE` — вырезка с альфой. Нет
         // оригинала (старый бэк поля не шлёт) — показываем что есть; в ленту сервер всё равно
         // копирует оригинал сам.
@@ -277,12 +273,19 @@ export function UploadItemScreen() {
           setTitle((prev) => (!titleTouched.current && prev.trim() === '' ? wi.title! : prev));
         }
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (!alive) return;
-        void notifyDialog({
-          title: 'Не получилось открыть вещь',
-          body: 'Проверь связь и попробуй ещё раз.',
-        }).then(() => nav.goBack());
+        // 404 — вещь убрали из шкафа, пока человек шёл сюда: отдельный честный текст вместо
+        // общего «проверь связь». Раньше этот случай ловился отсутствием вещи в списке.
+        const gone = e instanceof ApiClientError && e.status === 404;
+        void notifyDialog(
+          gone
+            ? { title: 'Вещь не нашлась', body: 'Похоже, её убрали из гардероба.' }
+            : {
+                title: 'Не получилось открыть вещь',
+                body: 'Проверь связь и попробуй ещё раз.',
+              },
+        ).then(() => nav.goBack());
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -424,6 +427,7 @@ export function UploadItemScreen() {
         pinLat: pin?.lat,
         pinLon: pin?.lon,
         wardrobeItemId: wardrobeGiveId ?? undefined,
+        wardrobeGiveSource: fromWardrobe ? (params?.source ?? 'sheet') : undefined,
       });
       /**
        * FR-1: черновик из шкафа кончается иначе, чем обычная отдача.
@@ -440,7 +444,11 @@ export function UploadItemScreen() {
         showToast(`«${created.title}» на проверке, скоро появится в ленте`);
         const [nextId, ...rest] = giveQueue;
         if (nextId != null) {
-          nav.replace('WardrobeGive', { wardrobeItemId: nextId, queue: rest });
+          nav.replace('WardrobeGive', {
+            wardrobeItemId: nextId,
+            queue: rest,
+            source: params?.source,
+          });
         } else {
           // D-129: праймер уведомлений спрашиваем только у последней вещи стопки — иначе он
           // ляжет поверх следующего черновика.

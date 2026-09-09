@@ -78,7 +78,7 @@ def test_heartbeat_chatter_is_dropped_but_other_crons_survive() -> None:
         log.info("  0.1s → cron:worker_heartbeat()")
         log.info("  0.1s ← cron:worker_heartbeat ● 'on'")
         # У остальных кронов строки старта и результата — единственный след их работы.
-        log.info("  1.2s ← cron:run_deal_timeouts ● {'agreed_timeouts': 2}")
+        log.info("  1.2s ← cron:run_deal_timeouts ● {'giver_confirmed_timeouts': 2}")
         log.info("  0.9s → cron:recompute_feed_scores()")
     finally:
         log.removeHandler(handler)

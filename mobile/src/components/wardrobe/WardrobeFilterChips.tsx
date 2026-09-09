@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -97,12 +97,40 @@ function FilterChip({ label, count, active, onPress }: ChipProps) {
       accessibilityState={{ selected: active }}
       accessibilityLabel={`${label}, ${count}`}
     >
-      {/* Пробитая дырочка бирки: всегда цвета бумаги — на активной заливке читается насквозь. */}
-      <View style={styles.hole} />
+      {/* «Дырочки» бирки больше нет (owner 2026-09-08: «убрать точку из чипа»): на главном
+          экране без комода бирочность не нужна, точка читалась как радио-кнопка. */}
       <Animated.Text style={[styles.label, labelStyle]}>{label}</Animated.Text>
       <Animated.Text style={[styles.count, countStyle]}> · {count}</Animated.Text>
     </AnimatedPressable>
   );
+}
+
+/**
+ * Есть ли ещё такая бирка в ряду. D-142 (владелец 2026-09-09: «надо кидать на первый чип массива»).
+ *
+ * Три бирки условные и умеют исчезнуть под выбранным фильтром: полка (её удалили), «Другое»
+ * (последнюю вещь перенесли) и «Избранное» (последний импорт удалили или отдали). Сетка тогда
+ * пустела, и НИ ОДИН чип не был подсвечен — шкаф выглядел потерянным, а причина не читалась ниоткуда.
+ *
+ * Правило одно на оба конца: ряд рисует бирку ровно тогда, когда эта функция возвращает true, а
+ * экран по ней же откатывает выбор на «Все». Разъедься они — вернётся ровно тот же баг.
+ */
+export function chipStillExists(
+  filter: WardrobeFilter,
+  ctx: {
+    counts: Partial<Record<string, number>>;
+    customs: readonly { id: number }[];
+    feedCount: number;
+  },
+): boolean {
+  if (filter === 'ALL') return true;
+  if (filter === 'FEED') return ctx.feedCount > 0;
+  if (filter === 'OTHER') return (ctx.counts.OTHER ?? 0) > 0;
+  if (filter.startsWith('c')) {
+    const id = Number(filter.slice(1));
+    return ctx.customs.some((c) => c.id === id);
+  }
+  return true; // базовые бакеты рисуются всегда, даже с нулём
 }
 
 export function WardrobeFilterChips({
@@ -157,7 +185,7 @@ export function WardrobeFilterChips({
       ))}
       {/* «Другое» — только когда там реально что-то лежит (промахи детекта / легаси): вечная
           бирка с нулём и была поводом D-94 (owner 2026-08-15). */}
-      {(counts.OTHER ?? 0) > 0 ? (
+      {chipStillExists('OTHER', { counts, customs, feedCount }) ? (
         <FilterChip
           label={BUCKET_LABEL.OTHER}
           count={counts.OTHER ?? 0}
@@ -170,7 +198,7 @@ export function WardrobeFilterChips({
           вообще моё». Отсюда и слово: «Избранное», никогда не «из ленты» (то занято лентой
           образов — «Скрыть из ленты»). Сумма бирок из-за среза больше total; инвариант уже
           сломан полками (D-94) и сломан осознанно. */}
-      {feedCount > 0 ? (
+      {chipStillExists('FEED', { counts, customs, feedCount }) ? (
         <FilterChip
           label="Избранное"
           count={feedCount}
@@ -204,15 +232,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     borderRadius: radius.btn,
     borderWidth: 1,
-  },
-  hole: {
-    width: 8,
-    height: 8,
-    borderRadius: radius.pill,
-    backgroundColor: color.bg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: color.line,
-    marginRight: 7,
   },
   label: { fontFamily: font.semibold, fontSize: 14 },
   count: { fontFamily: font.medium, fontSize: 14 },

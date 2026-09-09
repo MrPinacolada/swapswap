@@ -1,7 +1,11 @@
 # ARQ worker image — MIRROR of ./Dockerfile; ONLY the last two lines differ (no HTTP port, runs the
 # ARQ worker instead of uvicorn). Keep the deps/runtime stages IN SYNC with ./Dockerfile — if you
-# change dependencies or COPY steps there, change them here too. (Alternatively, drop this file and
-# run the API image with a Coolify "Custom Start Command": arq app.workers.worker.WorkerSettings.)
+# change dependencies or COPY steps there, change them here too.
+#
+# ⚠️ КОМАНДА ВОРКЕРА ЖИВЁТ ЗДЕСЬ, а не в UI Coolify: ресурс `worker` собирается из этого файла
+# (Build strategy = Dockerfile, Base directory = /backend, Dockerfile location = /Dockerfile.worker),
+# и поле «Custom Start Command» у него пустое. Значит менять команду надо правкой CMD ниже —
+# правка в UI ничего не даст, а забытая правка здесь тихо оставит воркер на старой команде.
 FROM python:3.12-slim AS deps
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 WORKDIR /app
@@ -23,4 +27,9 @@ COPY app ./app
 USER app
 # No EXPOSE / no HTTP server. Background ARQ worker: neuro-moderation, deal timeouts, expiry, feed
 # cron, retention. Needs the SAME env as the API (DATABASE_URL, REDIS_URL, secrets, S3, …).
-CMD ["arq", "app.workers.worker.WorkerSettings"]
+#
+# D-142: не `arq app.workers.worker.WorkerSettings`, а свой раннер — он поднимает ДВЕ очереди в
+# одном процессе. Вырезка фона делила очередь с нейромодерацией, и пачка добавлений в шкаф
+# задерживала публикацию вещей у всей платформы. `arq`-команда умеет читать только одну очередь,
+# поэтому запуск и переехал в модуль.
+CMD ["python", "-m", "app.workers.run"]

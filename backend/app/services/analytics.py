@@ -182,6 +182,20 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # Все четыре ключа проходят денилист (проверено тестом, а не глазами; ловушка — подстрока
         # `name`, которая уронила бы `group_name` / `item_name`).
         "client:wardrobe_home",  # props: {state, items_bucket, own_bucket, variant}
+        # D-142: воронка разбора одним типом события — образец `client:claim_stub`, вся воронка
+        # читается одним GROUP BY по `props.event`. Серверного enum'а под props нет (валидируются
+        # только `screen` и `tap.target`), поэтому словарь значений фиксируется здесь, иначе
+        # опечатка клиента будет невидима и потеряется молча.
+        #
+        #   event = opened  — вход на экран; props: {deck_size, own_total}
+        #   event = give    — решение «отдаю даром»; props: {position} (номер карточки в сессии)
+        #   event = ended   — итог; props: {seen, kept, given, undos, exhausted, reason, pile,
+        #                     duration_sec}, reason ∈ finished | closed | filled
+        #
+        # Три вещи знает ТОЛЬКО клиент, и на сервере их нет физически: сколько карточек показали,
+        # что человек решил «отдаю» (стопка локальная и до публикации на сервер не уходит) и чем
+        # сессия кончилась. Остальное сервер добирает сам — см. `wardrobe_reviewed` ниже.
+        "client:wardrobe_sort",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────

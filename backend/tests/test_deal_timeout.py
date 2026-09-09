@@ -1,5 +1,5 @@
-"""Sprint 6: deal timeouts (T1c/T5/T6), user-cancel (T4a/T4b), cascade-delete (D-23), and
-receiver reminders. Timeouts are tested by backdating accepted_at / giver_confirmed_at /
+"""Sprint 6: deal timeouts (T1c/T6; T5 снят по D-141), user-cancel (T4a/T4b), cascade-delete
+(D-23), and receiver reminders. Timeouts are tested by backdating accepted_at / giver_confirmed_at /
 created_at into the past and calling the sweep functions directly (no ARQ runtime). Covers
 idempotency (re-sweep → 0), freeze-on-DISPUTED, the worker-vs-T3 cross-path dedup, the cancel
 penalty matrix + idempotency, cascade by-status, and the Valkey-NX reminder ladder."""
@@ -161,50 +161,28 @@ async def test_t1c_request_timeout(api: httpx.AsyncClient, sm: async_sessionmake
     assert await deal_service.sweep_request_timeouts(sm, hours=6) == []
 
 
-# --- T5 · AGREED backstop ---------------------------------------------------------------
+# --- T5 · AGREED backstop снят (D-141, 2026-09-08): AGREED живёт до «Отменить» ---------
 
 
-async def test_t5_agreed_backstop(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+async def test_agreed_never_auto_cancels(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
+    """AGREED без движения сколь угодно долго НЕ закрывается воркером: ни RELEASE, ни штрафа,
+    вещь остаётся RESERVED. Закрыть её может только «Отменить» одной из сторон."""
     giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_1", price=7, grant=9)
-    await _backdate(sm, deal_id, accepted=_hours_ago(73))
+    await _backdate(sm, deal_id, accepted=_hours_ago(24 * 30))
 
-    swept = await deal_service.sweep_agreed_timeouts(sm, hours=72)
-    assert len(swept) == 1
+    # Свипа по AGREED в сервисе больше нет, а оставшиеся (T1c, T6) эту сделку не видят.
+    assert not hasattr(deal_service, "sweep_agreed_timeouts")
+    assert await deal_service.sweep_request_timeouts(sm, hours=6) == []
+    assert await deal_service.sweep_giver_confirmed_timeouts(sm, hours=72) == []
     async with sm() as s:
         deal = await s.get(Deal, deal_id)
         it = await s.get(Item, deal.item_id) if deal else None
-        assert deal is not None and deal.status == DealStatus.CANCELLED
-        assert it is not None and it.status == ItemStatus.ACTIVE
-        assert await get_balance(s, taker) == 9  # HOLD released → fully refunded
-        assert await get_balance(s, giver) == 0  # no CREDIT
+        assert deal is not None and deal.status == DealStatus.AGREED
+        assert it is not None and it.status == ItemStatus.RESERVED
+        assert await get_balance(s, taker) == 2  # HOLD 7 всё ещё заморожен
         t = await s.get(User, taker)
-        assert t is not None and t.rating_penalty == 0.05  # −0.05 unconditional (D-22)
-    # idempotent
-    assert await deal_service.sweep_agreed_timeouts(sm, hours=72) == []
-    assert await _count(sm, taker, PointsTxType.RELEASE) == 1  # exactly one RELEASE
-
-
-async def test_withdrawn_item_survives_t5_sweep(
-    api: httpx.AsyncClient, sm: async_sessionmaker
-) -> None:
-    """Снятие вещи с живой AGREED → свип T5 через 72ч НЕ пишет второй RELEASE.
-
-    Условие мержа, а не косметика. Ключи разные (`:cascade` против `:timeout`), поэтому дедуп
-    журнала здесь не спасает: без защиты баллы напечатались бы из воздуха в append-only журнале,
-    где откатить это уже нечем. И ломалось бы не в момент мержа, а тихо, через трое суток,
-    в воркере, без единого действия пользователя."""
-    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_w1", price=7, grant=9)
-    async with sm() as s:
-        item_id = (await s.get(Deal, deal_id)).item_id  # type: ignore[union-attr]
-    assert (await api.delete(f"/items/{item_id}", headers=_auth(giver))).status_code == 204
-    await _backdate(sm, deal_id, accepted=_hours_ago(73))
-
-    assert await deal_service.sweep_agreed_timeouts(sm, hours=72) == []
-    async with sm() as s:
-        assert await get_balance(s, taker) == 9  # ровно один возврат, не два
-        row = await s.get(Item, item_id)
-        assert row is not None and row.status == ItemStatus.WITHDRAWN  # не воскресла в ACTIVE
-    assert await _count(sm, taker, PointsTxType.RELEASE) == 1
+        assert t is not None and t.rating_penalty == 0.0
+    assert await _count(sm, taker, PointsTxType.RELEASE) == 0
 
 
 async def test_withdrawn_item_never_auto_settles(
@@ -228,16 +206,6 @@ async def test_withdrawn_item_never_auto_settles(
         assert row is not None and row.status == ItemStatus.WITHDRAWN
         t = await s.get(User, taker)
         assert t is not None and t.rating_penalty == 0.0  # получательница ни при чём (D-23)
-
-
-async def test_t5_frozen_on_disputed(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
-    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_2")
-    await _backdate(sm, deal_id, accepted=_hours_ago(73))
-    await api.post(f"/deals/{deal_id}/dispute", headers=_auth(taker))  # T7 wins the race
-    assert await deal_service.sweep_agreed_timeouts(sm, hours=72) == []  # frozen, no-op
-    async with sm() as s:
-        deal = await s.get(Deal, deal_id)
-        assert deal is not None and deal.status == DealStatus.DISPUTED  # untouched
 
 
 # --- T6 · GIVER_CONFIRMED auto-settle ---------------------------------------------------
@@ -362,27 +330,28 @@ async def test_honest_cancel_never_costs_more_than_ghosting(
 ) -> None:
     """Отдающей честная отмена не должна обходиться дороже молчания.
 
-    Раньше было ровно наоборот: «Отменить» стоило 0.1, а пропасть на 72 часа — ноль (T5 бьёт
-    только по получательнице), при том что вещь всё это время висела вне ленты. Продукт платил
-    тому, кто ведёт себя хуже. Тест сравнивает два исхода на одинаковых сделках."""
+    Раньше было ровно наоборот: «Отменить» стоило 0.1, а пропасть на 72 часа — ноль (тогдашний
+    T5 бил только по получательнице), при том что вещь всё это время висела вне ленты. Продукт
+    платил тому, кто ведёт себя хуже. С D-141 авто-отмены нет: «молчание» хозяйки — это сделка,
+    которую в итоге отменяет получательница. Тест сравнивает два исхода на одинаковых сделках."""
     cid = await _category(sm)  # одна на обе сделки: ключ категории уникален
 
-    async def _deal(tag: str) -> tuple[int, int]:
+    async def _deal(tag: str) -> tuple[int, int, int]:
         giver = await _user(sm, f"+793000_x{tag}1")
         taker = await _user(sm, f"+793000_x{tag}2")
         item = await _item(sm, giver, cid, price=7)
         await _grant(sm, taker, 9)
         did = (await _request(api, item, taker)).json()["id"]
         assert (await _accept(api, did, giver)).status_code == 200
-        return giver, did
+        return giver, taker, did
 
     # (а) хозяйка честно отменяет
-    giver_a, deal_a = await _deal("a")
+    giver_a, _, deal_a = await _deal("a")
     assert (await api.post(f"/deals/{deal_a}/cancel", headers=_auth(giver_a))).status_code == 200
-    # (б) хозяйка молчит 72 часа → T5
-    giver_b, deal_b = await _deal("b")
+    # (б) хозяйка молчит трое суток, отменять приходится получательнице
+    giver_b, taker_b, deal_b = await _deal("b")
     await _backdate(sm, deal_b, accepted=_hours_ago(73))
-    assert len(await deal_service.sweep_agreed_timeouts(sm, hours=72)) == 1
+    assert (await api.post(f"/deals/{deal_b}/cancel", headers=_auth(taker_b))).status_code == 200
 
     async with sm() as s:
         a = await s.get(User, giver_a)
@@ -540,9 +509,9 @@ async def test_agreed_reminders_reach_both_sides(
 ) -> None:
     """AGREED-сделку окликают ОБЕ стороны, и ключ дедупа не сталкивается с обычной лестницей.
 
-    До этого за все 72 часа до T5 не приходило ни одного напоминания: due_reminders брала только
-    GIVER_CONFIRMED. Молчаливый таймаут был единственным наказанием без предупреждения — потому
-    пропасть и было выгоднее, чем честно нажать «Отменить»."""
+    До этого за все 72 часа до тогдашнего T5 не приходило ни одного напоминания: due_reminders
+    брала только GIVER_CONFIRMED. После D-141 авто-отмены нет, и напоминание — единственное, что
+    не даёт паре молча держать вещь вне ленты."""
     giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_r1")
     redis: Redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
     try:
@@ -560,6 +529,59 @@ async def test_agreed_reminders_reach_both_sides(
         # ключи не пересекаются с обычной лестницей: та по этой сделке молчит (статус не тот)
         assert await deal_service.due_reminders(sm, redis, timepoints=tps) == []
     finally:
+        await redis.aclose()
+
+
+async def test_agreed_reminders_switch_to_a_daily_phase(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """D-142: часовая лестница отрабатывает один раз, дальше напоминание уходит раз в сутки и
+    бессрочно (решение владельца 2026-09-09).
+
+    Раньше вся лестница дедуплицировалась ключом с недельным сроком жизни, и это работало ровно
+    потому, что сделка не могла прожить дольше 72 часов. После снятия таймаута (D-141) ключ
+    протухал, и напоминание возвращалось само собой раз в неделю — поведение, которого никто не
+    заказывал."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_d1")
+    redis: Redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        tps = [24, 60]
+        # Пятые сутки: часовая лестница давно позади.
+        await _backdate(sm, deal_id, accepted=_hours_ago(24 * 5 + 1))
+        first = await deal_service.due_agreed_reminders(sm, redis, timepoints=tps)
+        assert [(r.deal_id, r.day) for r in first] == [(deal_id, 5)]
+
+        # Повтор в те же сутки — тишина: ключ суток уже стоит.
+        assert await deal_service.due_agreed_reminders(sm, redis, timepoints=tps) == []
+
+        # Следующие сутки — снова напоминание, и так бессрочно.
+        await _backdate(sm, deal_id, accepted=_hours_ago(24 * 6 + 1))
+        second = await deal_service.due_agreed_reminders(sm, redis, timepoints=tps)
+        assert [(r.deal_id, r.day) for r in second] == [(deal_id, 6)]
+    finally:
+        for day in (5, 6):
+            await redis.delete(deal_service.agreed_daily_guard_key(deal_id, day))
+        await redis.aclose()
+
+
+async def test_hourly_ladder_and_daily_phase_do_not_overlap(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """В день перехода человек не должен получить два напоминания подряд: суточная фаза начинается
+    с первых полных суток ПОСЛЕ верхней ступени лестницы."""
+    giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_d2")
+    redis: Redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        tps = [24, 60]
+        await _backdate(sm, deal_id, accepted=_hours_ago(61))  # верхняя ступень только что прошла
+        ladder = await deal_service.due_agreed_reminders(sm, redis, timepoints=tps)
+        assert [(r.timepoint, r.day) for r in ladder] == [(60, None)]
+        # Те же вторые сутки — суточная фаза ещё не началась.
+        assert await deal_service.due_agreed_reminders(sm, redis, timepoints=tps) == []
+    finally:
+        for tp in (24, 60):
+            await redis.delete(deal_service.agreed_reminder_guard_key(deal_id, tp))
+        await redis.delete(deal_service.agreed_daily_guard_key(deal_id, 2))
         await redis.aclose()
 
 
@@ -606,7 +628,8 @@ async def test_reminders_nx_and_highest_passed(
 
 async def test_timeout_config_lever(api: httpx.AsyncClient, sm: async_sessionmaker) -> None:
     giver, taker, deal_id = await _agreed_deal(api, sm, "+793000_g")
-    await _backdate(sm, deal_id, accepted=_hours_ago(2))  # 2h old
-    assert await deal_service.sweep_agreed_timeouts(sm, hours=100) == []  # threshold not reached
-    swept = await deal_service.sweep_agreed_timeouts(sm, hours=1)  # tighter threshold trips it
+    await _giver_confirm(api, deal_id, giver)
+    await _backdate(sm, deal_id, giver_confirmed=_hours_ago(2))  # 2h old
+    assert await deal_service.sweep_giver_confirmed_timeouts(sm, hours=100) == []  # not reached
+    swept = await deal_service.sweep_giver_confirmed_timeouts(sm, hours=1)  # tighter trips it
     assert len(swept) == 1

@@ -250,6 +250,38 @@ async def test_packshot_output_feeds_the_cutout(
     assert await _usage(sm) == [("wardrobe_add", uid, 1, wid)]
 
 
+async def test_the_third_attempt_stops_paying_for_the_packshot(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """D-142 (владелец 2026-09-09): «две попытки платно, с третьей бесплатно».
+
+    Пэкшот — платный внешний вызов. Если он не помог дважды, третий раз платить за него незачем:
+    вырезка идёт локальным ONNX, который и так стоит фолбэком. Проверяем именно РАСХОД, а не
+    результат: вещь остаётся рабочей в обоих случаях, и тест, смотрящий только на `bg_status`,
+    прошёл бы и на неограниченных тратах."""
+    uid = await _user(sm, "+79993331030")
+    wid = await _pending_item(sm, mem_storage, uid)
+    cut = _RecordingCutout()
+
+    async with sm() as s, s.begin():
+        item = await s.get(WardrobeItem, wid)
+        assert item is not None
+        item.bg_retry_count = 2  # два платных захода уже были
+
+    await wardrobe.process_bg_removal(sm, cut, mem_storage, wid, packshot=_OkPackshot())
+
+    assert cut.received == [b"jpeg-bytes"], "резали не оригинал — значит пэкшот вызвали"
+    async with sm() as s:
+        item = await s.get(WardrobeItem, wid)
+    assert item is not None
+    assert item.bg_status is BgStatus.DONE  # вещь рабочая, просто без платного шага
+    # None, а не False: False значит «пробовали и не вышло», а тут не пробовали вовсе — та же
+    # семантика, что при отсутствии провайдера или согласия.
+    assert item.bg_packshot is None
+    assert "wardrobe_bg_packshot" not in await _events(sm)
+    assert await _usage(sm) == [], "за третью попытку списали деньги"
+
+
 async def test_packshot_failure_falls_back_to_the_original(
     sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
 ) -> None:

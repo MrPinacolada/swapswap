@@ -5,7 +5,8 @@
 ЛЮДЕЙ, а не отказы (BA-гейт 02 §2.4). Пишется из обработчика ошибок (`core/errors.py`) для любого
 `QuotaHit`, поэтому эндпоинты об этом не знают.
 
-Значения `feature`: item_upload · wardrobe_add · detect · tryon_feed (402, кончились примерки) ·
+Значения `feature`: item_upload · wardrobe_add · wardrobe_add_feed (429, дневной кап импорта
+из ленты, D-142) · detect · tryon_feed (402, кончились примерки) ·
 tryon_look_day (429, дневной кап) · tryon_look_credits (402, кошелёк образов) · daily_look
 (кап отрисовок, наружу не выходит — пишется руками в `_enqueue_renders`).
 

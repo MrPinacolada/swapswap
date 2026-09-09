@@ -61,6 +61,14 @@ export interface CreateItemInput {
    * равно нужен (одна вещь — одна живая публикация, FR-3).
    */
   wardrobeItemId?: number;
+  /**
+   * D-142: ОТКУДА нажали «отдать даром» — из сессии разбора (`sort`) или из шторки вещи (`sheet`).
+   *
+   * Без этого конец воронки разбора неотличим от обычной отдачи из шкафа: признак «из гардероба»
+   * истинен в обоих случаях, и шаг «стопка доехала до ленты» посчитать нечем. Сервер принимает
+   * только эти два значения, всё остальное молча отбрасывает.
+   */
+  wardrobeGiveSource?: 'sort' | 'sheet';
 }
 
 function appendPhotos(form: FormData, photos: PhotoFile[]): void {
@@ -86,6 +94,9 @@ export function createItem(input: CreateItemInput): Promise<Item> {
   }
   // FR-2: провенанс уезжает всегда, когда он есть.
   if (input.wardrobeItemId != null) form.append('wardrobe_item_id', String(input.wardrobeItemId));
+  if (input.wardrobeGiveSource != null) {
+    form.append('wardrobe_give_source', input.wardrobeGiveSource);
+  }
   // Ни одного кадра И есть вещь из шкафа — фото подставит сервер. Пустой `appendPhotos` и так
   // ничего не добавил бы; условие стоит явно, чтобы правка «а давайте всегда слать placeholder»
   // упёрлась в комментарий, а не в тихо сломанный мультипарт.

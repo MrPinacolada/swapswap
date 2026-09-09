@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused, useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import LottieView, { type AnimationObject } from 'lottie-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,7 +14,6 @@ import {
   View,
 } from 'react-native';
 import Animated, { FadeIn, FadeOut, ReduceMotion, useReducedMotion } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   addFeedItemToWardrobe,
@@ -22,7 +22,7 @@ import {
   getLooks,
   hideDailyLook,
   unhideDailyLook,
-  getWardrobe,
+  getWardrobePage,
   getTryOnModel,
   getWardrobeCategories,
   setTryOnModelPreset,
@@ -52,7 +52,10 @@ import { ModelPickerScreen } from '../../components/wardrobe/ModelPickerScreen';
 import { AddWardrobeSheet } from '../../components/wardrobe/AddWardrobeSheet';
 import type { AnimatedGridCell } from '../../components/wardrobe/WardrobeAnimatedGrid';
 import { WardrobeAnimatedGrid } from '../../components/wardrobe/WardrobeAnimatedGrid';
-import { WardrobeFilterChips } from '../../components/wardrobe/WardrobeFilterChips';
+import {
+  chipStillExists,
+  WardrobeFilterChips,
+} from '../../components/wardrobe/WardrobeFilterChips';
 import type { ImportFavoritesHandle } from '../../components/wardrobe/ImportFavoritesSheet';
 import { ImportFavoritesSheet } from '../../components/wardrobe/ImportFavoritesSheet';
 import type { WardrobeItemHandle } from '../../components/wardrobe/WardrobeItemSheet';
@@ -79,6 +82,7 @@ import {
   DEFICIT_LINE_OWN_MIN,
   SEED_OWN_MAX,
   SORT_ENTRY_OWN_MIN,
+  WARDROBE_PAGE_SIZE,
   WARDROBE_CHIPS_FROM,
   WARDROBE_SEARCH_FROM,
   filterWardrobeItems,
@@ -86,8 +90,8 @@ import {
   wardrobeSizeBucket,
   type WardrobeFilter,
 } from '../../lib/wardrobeHome';
-import type { RootStackParamList } from '../../navigation/types';
-import { color, font, radius, shadow, space, type } from '../../theme';
+import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import { color, font, radius, space, type } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
 import type {
   DailySlate,
@@ -95,6 +99,7 @@ import type {
   TryOnModel,
   WardrobeCustomCategory,
   WardrobeItem,
+  WardrobePage,
 } from '../../types/wardrobe';
 
 const POLL_MS = 4000; // gentle refetch while any garment's background is still being removed
@@ -120,14 +125,6 @@ function pluralThings(n: number): string {
   if (m10 === 1 && m100 !== 11) return 'вещь';
   if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return 'вещи';
   return 'вещей';
-}
-
-function pluralLooks(n: number): string {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return 'образ';
-  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return 'образа';
-  return 'образов';
 }
 
 /**
@@ -158,7 +155,6 @@ export function WardrobeScreen() {
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const focused = useIsFocused();
   const showToast = useToast((st) => st.show);
-  const insets = useSafeAreaInsets();
   // Пока лукбук не загрузился, строка НЕ утверждает «пусто»: показывает нейтральное «Образы»
   // без счётчика и без подзаголовка-инструкции.
   const [items, setItems] = useState<WardrobeItem[] | null>(null);
@@ -171,7 +167,50 @@ export function WardrobeScreen() {
   const [createOpen, setCreateOpen] = useState(false);
   const [loadError, setLoadError] = useState(false);
   // Один фильтр над ОДНОЙ сеткой (не контейнер): «Все» — состояние сброса, а не шестой шкаф.
-  const [filter, setFilter] = useState<WardrobeFilter>('ALL');
+  const [rawFilter, setFilter] = useState<WardrobeFilter>('ALL');
+  // Seq-гард поллинга (ревью 2026-08-15): in-flight рефетч, стартовавший ДО optimistic-мутации
+  // шторки, мог лечь ПОСЛЕ её fresh-ответа и откатить сетку к до-PATCH снимку. Каждая мутация
+  // (onChanged/onAdded/onDeleted/батч) поднимает seq — устаревший ответ уходит в мусор.
+  const loadSeq = useRef(0);
+  // D-142: серверные агрегаты последней ЗАГРУЖЕННОЙ страницы (счётчики в них — про весь шкаф) и
+  // курсор следующей. `null` — ещё не отвечали либо старый бэк отдал голый массив: тогда экран
+  // считает всё сам по загруженным вещам, как считал раньше.
+  const [agg, setAgg] = useState<WardrobePage | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const loadingMore = useRef(false);
+  /** Сколько строк реально пришло с сервера за все загруженные страницы. Знаменатель поправки
+   *  счётчиков: всё, что на экране сверх него, — оптимистичная мутация, ещё не доехавшая до
+   *  агрегата. Состоянием, а не ref'ом: значение читается В РЕНДЕРЕ, а ref в рендере запрещён
+   *  (React Compiler) и дал бы нестабильный результат при повторном рендере. */
+  const [serverRows, setServerRows] = useState(0);
+  /** Дочитать следующую страницу. Идемпотентна по in-flight и по концу списка. */
+  const loadMore = useCallback(() => {
+    if (cursor == null || loadingMore.current) return;
+    loadingMore.current = true;
+    const seq = loadSeq.current;
+    getWardrobePage({ limit: WARDROBE_PAGE_SIZE, cursor })
+      .then((page) => {
+        // Мутация во время догрузки (добавили/удалили вещь) сдвигает список под курсором, и
+        // дочитанная страница легла бы в него дырой. Ответ выбрасываем: следующий `load()`
+        // перечитает с начала.
+        if (seq !== loadSeq.current) return;
+        setItems((prev) => {
+          const seen = new Set((prev ?? []).map((i) => i.id));
+          const fresh = page.items.filter(
+            (r) => !seen.has(r.id) && !deletedIds.current.has(r.id),
+          );
+          return [...(prev ?? []), ...fresh];
+        });
+        setServerRows((n) => n + page.items.length);
+        setAgg(page);
+        setCursor(page.next_cursor);
+      })
+      // Тихо: данные на экране есть, а следующая страница дочитается на следующем скролле.
+      .catch(() => undefined)
+      .finally(() => {
+        loadingMore.current = false;
+      });
+  }, [cursor]);
   const [query, setQuery] = useState('');
   // Поиск раскрывается в два шага: от 12 вещей — лупа в строке заголовка сетки (не новый ряд),
   // от 30 — поле развёрнуто сразу. Ниже 12 его нет вовсе: искать среди трёх вещей нечего.
@@ -217,16 +256,18 @@ export function WardrobeScreen() {
   // значение читается в рендере (cells) — линт react-hooks/refs.
   const [introDone, setIntroDone] = useState(false);
 
-  // Seq-гард поллинга (ревью 2026-08-15): in-flight рефетч, стартовавший ДО optimistic-мутации
-  // шторки, мог лечь ПОСЛЕ её fresh-ответа и откатить сетку к до-PATCH снимку. Каждая мутация
-  // (onChanged/onAdded/onDeleted/батч) поднимает seq — устаревший ответ уходит в мусор.
-  const loadSeq = useRef(0);
   const load = useCallback(() => {
     const seq = ++loadSeq.current;
-    getWardrobe()
+    // D-142: первая страница, а не весь шкаф. Дальше дочитываем по скроллу — потолка размера
+    // больше нет, и «отдать всё разом» перестало быть безопасным: тысяча вещей это тысяча
+    // подписанных ссылок в одном ответе.
+    getWardrobePage({ limit: WARDROBE_PAGE_SIZE })
       .then((page) => {
         if (seq !== loadSeq.current) return; // после запроса была мутация — ответ устарел
         setItems(page.items.filter((r) => !deletedIds.current.has(r.id)));
+        setServerRows(page.items.length);
+        setAgg(page);
+        setCursor(page.next_cursor);
       })
       // Первая загрузка упала → ЧЕСТНАЯ ошибка с «Повторить», НЕ пустой шкаф (critique P1:
       // false-empty читается как «гардероб пропал»). Фейл рефетча — тихий (данные есть).
@@ -376,7 +417,17 @@ export function WardrobeScreen() {
     setCustoms((prev) => (prev.some((c) => c.id === cat.id) ? prev : [...prev, cat]));
   }, []);
 
-  const openAdd = useCallback(() => addRef.current?.open(), []);
+  // Диск «＋» в баре (owner 2026-09-08) — единственный вход в добавление с этого экрана; он живёт
+  // вне экрана и шлёт запрос параметром роута. `handledSeq` отсекает повтор эффекта на ремаунте:
+  // параметр в состоянии навигации переживает экран, а шторка второй раз открываться не должна.
+  const route = useRoute<RouteProp<TabParamList, 'Wardrobe'>>();
+  const addSeq = route.params?.addSeq;
+  const handledSeq = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (addSeq == null || addSeq === handledSeq.current) return;
+    handledSeq.current = addSeq;
+    addRef.current?.open();
+  }, [addSeq]);
   const openImport = useCallback(() => importRef.current?.open(), []);
   const openLooks = useCallback(() => nav.navigate('Looks'), [nav]);
 
@@ -505,16 +556,29 @@ export function WardrobeScreen() {
   // Своих вещей — БЕЗ заглушек партии. Именно это отличие держит правило «блок материала
   // сворачивается только после появления первой готовой вещи, а не по старту партии»: иначе
   // экран перестраивается под пальцем, ровно в тот момент, когда человек смотрит на прелоадер.
-  const ownReady = useMemo(() => ready.filter((i) => i.source_type === 'OWN').length, [ready]);
-  const feedCount = useMemo(
+  // D-142: счётчики берутся с СЕРВЕРА — они про весь шкаф, а на экране лежит только загруженная
+  // часть. Локальный подсчёт остаётся фолбэком: старый бэк отдаёт голый массив, и там он верен.
+  //
+  // Исключение — партия: её заглушки ещё не долетели до сервера, а счётчик обязан отвечать на
+  // действие сразу (owner 2026-08-15). Поэтому серверное число складывается с локальными
+  // заглушками, а не заменяет их.
+  const ownLocal = useMemo(() => ready.filter((i) => i.source_type === 'OWN').length, [ready]);
+  const feedLocal = useMemo(
     () => ready.filter((i) => i.source_type === 'FEED_ITEM').length,
     [ready],
   );
+  const ownReady = agg?.own_live_total ?? agg?.own_total ?? ownLocal;
+  const feedCount = agg != null ? agg.total - agg.own_total : feedLocal;
   // Всего вещей: заглушки партии считаются с момента тапа «Добавить все» — счётчик обязан
   // ответить на действие сразу и дальше не прыгать на стыке стадий (owner 2026-08-15).
-  const total = ready.length + stubCount;
+  // D-142: агрегат приходит с сервера и устаревает в момент оптимистичной мутации — вещь уже
+  // исчезла из сетки, а число ещё старое. Поправка на разницу между тем, что сервер прислал в
+  // страницах, и тем, что реально лежит на экране: она равна ровно локальным добавлениям минус
+  // удаления, и обнуляется на следующем ответе.
+  const localDelta = agg == null ? 0 : ready.length - serverRows;
+  const total = (agg?.total ?? ready.length) + localDelta + stubCount;
 
-  const { counts, customCounts } = useMemo(() => {
+  const { counts: localCounts, customCounts: localCustomCounts } = useMemo(() => {
     const c = Object.fromEntries(WARDROBE_BUCKETS.map((b) => [b, 0])) as Record<
       WardrobeBucket,
       number
@@ -529,11 +593,50 @@ export function WardrobeScreen() {
     return { counts: c, customCounts: cc };
   }, [ready]);
 
+  // Серверная разбивка приходит по СЫРЫМ group_key — сводим в бакеты тем же `bucketOf`, что и
+  // локальная (D-94: полка приоритетнее группы, поэтому полки идут отдельным словарём).
+  const { counts, customCounts } = useMemo(() => {
+    if (agg == null) return { counts: localCounts, customCounts: localCustomCounts };
+    const c = Object.fromEntries(WARDROBE_BUCKETS.map((b) => [b, 0])) as Record<
+      WardrobeBucket,
+      number
+    >;
+    for (const [key, n] of Object.entries(agg.counts.by_group)) {
+      c[bucketOf({ group_key: key === '' ? null : key })] += n;
+    }
+    const cc: Record<number, number> = {};
+    for (const [id, n] of Object.entries(agg.counts.by_category)) cc[Number(id)] = n;
+    return { counts: c, customCounts: cc };
+  }, [agg, localCounts, localCustomCounts]);
+
   const seed = items != null && ownReady <= SEED_OWN_MAX;
   const showChips = total >= WARDROBE_CHIPS_FROM && !batchActive;
-  const searchAffordance = showChips;
-  const searchExpanded = searchAffordance && (searchOpen || total >= WARDROBE_SEARCH_FROM);
+  // D-142 (владелец 2026-09-09): лупа отвязана от бирок и появляется со своего порога, а строка
+  // РАСКРЫВАЕТСЯ ТОЛЬКО ТАПОМ. Раньше от тридцати вещей поле было раскрыто всегда, и кнопка
+  // превращалась в мёртвый переключатель: иконка постоянно «крестик», подпись постоянно «Закрыть
+  // поиск», а первый тап не менял ничего видимого — он гасил невидимый флаг.
+  const searchAffordance = total >= WARDROBE_SEARCH_FROM && !batchActive;
+  const searchExpanded = searchAffordance && searchOpen;
   const canSort = ownReady >= SORT_ENTRY_OWN_MIN;
+
+  // D-142: выбранная бирка могла исчезнуть — полку удалили, последнюю вещь из «Другого»
+  // перенесли, последний импорт отдали. Сетка тогда пустела, и ни один чип не был подсвечен:
+  // шкаф выглядел сломанным, а причина не читалась ниоткуда. Откатываемся на первую бирку ряда.
+  //
+  // ПРОИЗВОДНОЕ значение, а не откат состояния эффектом: setState в эффекте здесь запрещён
+  // линтом, и не зря — лишний рендер плюс мигание сетки. Побочный плюс: если бирка вернётся
+  // (человек снова лайкнул вещь), его выбор вернётся вместе с ней, а не потеряется навсегда.
+  const filter =
+    items != null && !chipStillExists(rawFilter, { counts, customs, feedCount })
+      ? 'ALL'
+      : rawFilter;
+
+  // D-142: под НЕ-«Все» биркой видно только то, что успело загрузиться, а счётчик на бирке
+  // считает весь шкаф — «Верх · 40» над тремя плитками читается как поломка. Дочитываем страницы,
+  // пока бирка выбрана: за пару кадров список догоняет счётчик.
+  useEffect(() => {
+    if (filter !== 'ALL' && cursor != null) loadMore();
+  }, [filter, cursor, loadMore]);
 
   const visible = useMemo(
     () => filterWardrobeItems(ready, filter, searchExpanded ? query : ''),
@@ -755,7 +858,14 @@ export function WardrobeScreen() {
    * переставленные вещи сервер сортирует ПОД непереставленными, так что перестановка в неполном
    * списке утащила бы вниз и всё остальное.
    */
-  const reorderable = !batchActive && filter === 'ALL' && query.trim() === '';
+  // D-142: перетаскивание запрещено, пока шкаф не дочитан ЦЕЛИКОМ (`cursor == null`).
+  //
+  // `PUT /wardrobe/items-order` пишет порядок ТОЛЬКО присланным id, остальные остаются без него, а
+  // сортировка кладёт вещи без порядка ПЕРВЫМИ. То есть одно перетаскивание на первой странице
+  // утащило бы все шестьдесят загруженных вещей ПОД непрогруженные: человек двинул одну вещь, а
+  // перевернулся весь шкаф. Дочитал до конца — перетаскивай.
+  const reorderable =
+    !batchActive && filter === 'ALL' && query.trim() === '' && cursor == null;
   const onReorderItem = useCallback(
     (id: number, toIndex: number) => {
       const prev = ready;
@@ -808,15 +918,32 @@ export function WardrobeScreen() {
     [data, batchActive, batchBgIds, introDone, slotKeys, localUris, openDetail, reorderable],
   );
 
-  const subtitle =
-    total === 0
-      ? null
-      : lookCount > 0
-        ? `${total} ${pluralThings(total)} · ${lookCount} ${pluralLooks(lookCount)}`
-        : `${total} ${pluralThings(total)}`;
+  // Только вещи. Число образов и вход в лукбук живут в полосе «Твои образы» («Все образы · N»),
+  // и дублировать их подписью и ссылкой в шапке значило бы поставить два одинаковых входа в
+  // сантиметре друг от друга (owner 2026-09-08: «как будто дублирование хедеров»).
+  const subtitle = total === 0 ? null : `${total} ${pluralThings(total)}`;
 
   return (
-    <Screen title="Гардероб">
+    <Screen
+      title="Гардероб"
+      // Единственный вход в лукбук — в строке заголовка. Ни подписи «13 вещей · 5 образов», ни
+      // шапки у полосы образов больше нет: две строки текста подряд читались как два хедера, а
+      // число вещей дублировалось с «Вещи · N» над сеткой (owner 2026-09-08).
+      headerRight={
+        looksKnown && lookCount > 0 ? (
+          <Pressable
+            onPress={openLooks}
+            hitSlop={10}
+            style={({ pressed }) => [styles.quietLink, pressed ? styles.pressed : null]}
+            accessibilityRole="button"
+            accessibilityLabel={`Все образы, ${lookCount}`}
+          >
+            <Text style={styles.quietLinkText}>Все образы · {lookCount}</Text>
+            <Ionicons name="chevron-forward" size={15} color={color.muted} />
+          </Pressable>
+        ) : null
+      }
+    >
       <View style={styles.body}>
         {items == null && loadError ? (
           <View style={styles.errorWrap}>
@@ -853,30 +980,30 @@ export function WardrobeScreen() {
                 как только p90 перевалит за полсотни, грид переезжает на FlatList numColumns={3}
                 (тогда придётся отдать layout-анимации вставки — их FlatList в колонках не умеет). */}
             <ScrollView
-              contentContainerStyle={[styles.grid, { paddingBottom: insets.bottom + 132 }]}
+              // Низ — под парящий над баром диск «＋» (TabNavigator): выступ над кромкой ~27 dp плюс
+              // воздух, чтобы последний ряд плиток дочитывался целиком.
+              contentContainerStyle={[styles.grid, { paddingBottom: space.xl + space.md }]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
+              // D-142: подгрузка следующей страницы. Порог в один экран, а не «долистал до дна»:
+              // страница должна прийти ДО того, как человек упрётся в пустоту. `scrollEventThrottle`
+              // на 16 мс здесь не нужен — событие раз в 200 мс дешевле и решает ту же задачу.
+              scrollEventThrottle={200}
+              onScroll={({ nativeEvent: e }) => {
+                const left =
+                  e.contentSize.height - e.contentOffset.y - e.layoutMeasurement.height;
+                if (left < e.layoutMeasurement.height) loadMore();
+              }}
             >
               <View style={styles.masthead}>
-                {subtitle != null ? (
+                {/* Счётчик вещей — отдельной строкой ТОЛЬКО когда полосы образов нет: при ней он
+                    уезжает в её шапку (owner 2026-09-08: две строки подряд читались как два
+                    хедера). */}
+                {subtitle != null && !showToday ? (
                   <View style={styles.metaRow}>
                     <Text style={styles.metaText} numberOfLines={1}>
                       {subtitle}
                     </Text>
-                    {/* Тихая ссылка, а не кнопка: образы — соседняя поверхность, а не действие
-                        этого экрана. Нет образов — нет и ссылки: вести в пустой лукбук незачем. */}
-                    {lookCount > 0 ? (
-                      <Pressable
-                        onPress={openLooks}
-                        hitSlop={10}
-                        style={({ pressed }) => [styles.quietLink, pressed ? styles.pressed : null]}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Образы, ${lookCount}`}
-                      >
-                        <Text style={styles.quietLinkText}>Образы</Text>
-                        <Ionicons name="chevron-forward" size={15} color={color.muted} />
-                      </Pressable>
-                    ) : null}
                   </View>
                 ) : null}
 
@@ -973,6 +1100,7 @@ export function WardrobeScreen() {
 
                 {showToday ? (
                   <TodayStrip
+                    title={null}
                     slate={slate}
                     slateFailure={slateFailure}
                     onRetrySlate={retrySlate}
@@ -991,16 +1119,21 @@ export function WardrobeScreen() {
                 ) : null}
 
                 {showChips ? (
-                  <WardrobeFilterChips
-                    counts={counts}
-                    customs={customs}
-                    customCounts={customCounts}
-                    total={total}
-                    feedCount={feedCount}
-                    selected={filter}
-                    onSelect={setFilter}
-                    onCreate={() => setCreateOpen(true)}
-                  />
+                  // Полоса чипов несёт свой гуттер (первый чип — ровно по полю экрана), поэтому
+                  // из паддинга контейнера её вынимаем: иначе первый чип стоял на 40pt вместо 20
+                  // (owner 2026-09-08: «отступ у первого чипа какой-то большой»).
+                  <View style={styles.chipsBleed}>
+                    <WardrobeFilterChips
+                      counts={counts}
+                      customs={customs}
+                      customCounts={customCounts}
+                      total={total}
+                      feedCount={feedCount}
+                      selected={filter}
+                      onSelect={setFilter}
+                      onCreate={() => setCreateOpen(true)}
+                    />
+                  </View>
                 ) : null}
 
                 {/* Заголовка «Вещи · 0» не бывает: считать нечего, и строка была бы подписью к
@@ -1150,27 +1283,9 @@ export function WardrobeScreen() {
               </View>
             ) : null}
 
-            {/* Пилюля добавления — только когда материал уже свёрнут: в seed-состоянии оба
-                источника стоят прямо на экране, и третий вход в то же самое был бы шумом.
-                Во время партии спрятана (owner 2026-08-15): пока грузится, второй заход не нужен. */}
-            {batchActive || seed ? null : (
-              <View
-                style={[styles.pillsWrap, { paddingBottom: Math.max(insets.bottom, space.md) }]}
-                pointerEvents="box-none"
-              >
-                <Pressable
-                  onPress={openAdd}
-                  style={({ pressed }) => [
-                    styles.pillDark,
-                    pressed ? styles.pillDarkPressed : null,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Добавить вещь"
-                >
-                  <Text style={styles.pillDarkText}>+ Добавить вещь</Text>
-                </Pressable>
-              </View>
-            )}
+            {/* Плавающей пилюли «+ Добавить вещь» больше нет (owner 2026-09-08): она закрывала
+                грид, а рядом в баре уже стоял второй «＋». Вход в добавление — диск в баре,
+                который на этом табе перекрашивается в графит (TabNavigator → `addSeq`). */}
           </>
         )}
       </View>
@@ -1237,7 +1352,10 @@ const styles = StyleSheet.create({
   skelRow: { flexDirection: 'row', gap: 12 },
   skel: { flex: 1 },
   // ---- masthead (шапка списка — уезжает со скроллом) ----
-  masthead: { gap: 14, paddingBottom: 4, paddingTop: 2 },
+  // paddingTop — воздух между строкой заголовка и первой карточкой образа: без него ряд
+  // прижимался к заголовку (owner 2026-09-08: «сильно прижато вверх»).
+  masthead: { gap: 14, paddingBottom: 2, paddingTop: 12 },
+  chipsBleed: { marginHorizontal: -space.gutter },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1361,27 +1479,6 @@ const styles = StyleSheet.create({
   stubTile: { width: '100%', gap: 8 },
   stubPhoto: { height: 'auto', aspectRatio: 1 },
   stubTitleLine: { alignSelf: 'center' },
-  // ---- floating pills ----
-  pillsWrap: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 10,
-  },
-  pillDark: {
-    minHeight: 52,
-    paddingHorizontal: 24,
-    borderRadius: radius.pill,
-    backgroundColor: color.btnBg,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...shadow.float,
-  },
-  pillDarkPressed: { backgroundColor: color.btnBgHover },
-  pillDarkText: { fontFamily: font.semibold, fontSize: 16, color: color.white },
   // ---- error state (critique P1: never fake-empty on a failed fetch) ----
   errorWrap: {
     flex: 1,

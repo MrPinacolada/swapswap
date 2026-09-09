@@ -28,7 +28,8 @@ EXPOSE 8000
 # X-Forwarded-For so per-IP rate-limit + TRUST_PROXY_HEADERS see the real client, not the proxy.
 # --forwarded-allow-ips=* is safe here: only the edge proxy can reach :8000. NB: no HEALTHCHECK in
 # the image on purpose — the worker runs this SAME image (CMD overridden to
-# `arq app.workers.worker.WorkerSettings`) and has no HTTP port; per-service health lives in
+# `python -m app.workers.run` — две очереди ARQ в одном процессе, D-142) and has no HTTP port;
+# per-service health lives in
 # Coolify (API → GET /health) / docker-compose instead.
 # Старт через start-api.sh: alembic + seed ИЗ ЭТОГО образа перед сервером (Coolify pre-deploy
 # бежит в старом контейнере и новых миграций не видит — инцидент 2026-07-15).

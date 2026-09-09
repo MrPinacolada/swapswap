@@ -9,6 +9,7 @@ import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
@@ -23,6 +24,7 @@ from app.api.deps import (
     CurrentUser,
     DailyRenderEnqueueDep,
     DailyRenderEnqueuer,
+    FeedBgRemovalEnqueueDep,
     LookTryOnEnqueueDep,
     RedisDep,
     SessionDep,
@@ -38,7 +40,9 @@ from app.core.ratelimit import (
     enforce,
     enforce_daily_look_render_quota,
     enforce_look_tryon_quota,
-    enforce_wardrobe_upload_quota,
+    enforce_tryon_model_photo_quota,
+    enforce_wardrobe_feed_quota,
+    enforce_wardrobe_own_upload_quota,
 )
 from app.models.enums import (
     CreditWallet,
@@ -124,18 +128,46 @@ router = APIRouter(
 )
 
 
+# D-142: наружу уходит ОГРУБЛЁННОЕ состояние публикации, а не сырой статус.
+#
+# Повод — гейт security: у чужой вещи из «Избранного» шкаф отдавал её сырой статус, включая
+# модераторское REJECTED, тогда как обычная ручка `GET /items/{id}` те же статусы прячет за 404.
+# Владелец 2026-09-09 принял цену импорта («такова цена»), но потребовал консистентности — она
+# здесь: одна вокабула на свои и чужие вещи, и подробностей о чужой модерации в ней нет.
+#
+# Своя вещь видит СЕБЯ полностью: это её публикация, и человек вправе знать, что с ней.
+_PUBLIC_STATUS = {
+    ItemStatus.PENDING: "PENDING",
+    ItemStatus.NEEDS_REVIEW: "PENDING",
+    ItemStatus.ACTIVE: "ACTIVE",
+    ItemStatus.PENDING_ACCEPTANCE: "RESERVED",
+    ItemStatus.RESERVED: "RESERVED",
+    ItemStatus.HANDED_OVER: "HANDED_OVER",
+}
+
+
+def _public_status(wi: WardrobeItem, st: wardrobe_service.PublicationState | None) -> str | None:
+    if st is None:
+        return None
+    if wi.source_type == WardrobeSourceType.OWN:
+        return st.status.value
+    # Чужая вещь: снятая и отклонённая одинаково «недоступна» — почему именно, посторонний знать
+    # не должен, и разница кодов сама по себе была бы утечкой решения модерации.
+    return _PUBLIC_STATUS.get(st.status, "UNAVAILABLE")
+
+
 def _to_read(
     wi: WardrobeItem,
     storage: StorageProvider,
     given_ids: frozenset[int] = frozenset(),
-    item_statuses: dict[int, ItemStatus] | None = None,
+    publication_states: dict[int, wardrobe_service.PublicationState] | None = None,
     now: datetime | None = None,
 ) -> WardrobeItemRead:
     # D-137: связанная вещь ленты — у OWN это её ПУБЛИКАЦИЯ, у FEED_ITEM вещь-ИСТОЧНИК. Оба флага
     # ниже (`given_away`, `item_status`) обязаны смотреть на одну и ту же строку, поэтому она
     # считается один раз и общим хелпером.
     linked = wardrobe_service.linked_item_id(wi)
-    status = item_statuses.get(linked) if (item_statuses and linked is not None) else None
+    st = publication_states.get(linked) if (publication_states and linked is not None) else None
     return WardrobeItemRead(
         id=wi.id,
         source_type=wi.source_type,
@@ -159,9 +191,21 @@ def _to_read(
             later_hours=_settings.wardrobe_review_later_hours,
             min_age_days=_settings.wardrobe_review_min_age_days,
             now=now,
+            # D-142: тот же фильтр, что у серверной колоды. Разъедься они — предикат в списке
+            # обещал бы разбор вещи, которой в колоде нет, и наоборот.
+            has_live_publication=(
+                st is not None and st.status not in wardrobe_service.PUBLISH_TERMINAL_STATUSES
+            ),
         ),
         published_item_id=wi.published_item_id,
-        item_status=status.value if status is not None else None,
+        item_status=_public_status(wi, st),
+        # D-142: сколько попыток исправить осталось у ОТКЛОНЁННОЙ публикации. Только для неё:
+        # у живой и у окончательно закрытой чинить нечего, и число там значило бы другое.
+        published_resubmits_left=(
+            max(0, _settings.item_max_resubmits - st.resubmit_count)
+            if st is not None and st.status == ItemStatus.REJECTED
+            else None
+        ),
         # ОРИГИНАЛ, а не `photo`: в черновике публикации показывать вырезку нельзя — в ленту уедет
         # именно оригинал (FR-2). Только для своих: у чужой вещи публиковать нечего.
         original_photo_url=(
@@ -179,7 +223,7 @@ async def _read_item(
     D-137 каждая ручка собирала ответ сама, и новое поле пришлось бы дописывать в восемь мест.
     """
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=wi.user_id))
-    statuses = await wardrobe_service.item_statuses_for(session, [wi])
+    statuses = await wardrobe_service.publication_states_for(session, [wi])
     return _to_read(wi, storage, given_ids, statuses)
 
 
@@ -276,10 +320,12 @@ async def add_own_item(
     # наполнением (§3.1 wardrobe-core) в том, какой источник реально работает.
     source: Annotated[str | None, Form()] = None,
 ) -> WardrobeItemRead:
-    # H-4: до этого ручку не метрировало НИЧТО. Потолки шкафа (50/200) — про размер, а не про
+    # H-4: до этого ручку не метрировало НИЧТО. Потолки шкафа (50/200) были про размер, а не про
     # темп: DELETE освобождает место мгновенно, так что цикл «загрузил → удалил» гонял ONNX на
-    # общем воркере без границы и вставал в ту же очередь, что публикация вещей.
-    await enforce_wardrobe_upload_quota(redis, _settings, user_id=user.id)
+    # общем воркере без границы и вставал в ту же очередь, что публикация вещей. С D-142 потолков
+    # размера нет вовсе, и этот бакет — ЕДИНСТВЕННЫЙ рубеж наполнения.
+    # D-142: бакет теперь только про СВОИ кадры — импорт из ленты считается отдельно.
+    await enforce_wardrobe_own_upload_quota(redis, _settings, user_id=user.id)
     raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Нужно фото до 8 МБ.", 422)
@@ -290,7 +336,6 @@ async def add_own_item(
         photo_raw=raw,
         group_key=group_key,
         title=title,
-        max_own_items=_settings.wardrobe_max_own_items,
         max_dim=_settings.image_max_dimension,
         custom_category_id=custom_category_id,
         warmth=warmth,
@@ -306,18 +351,28 @@ async def add_own_item(
 @router.post("/items/from-feed", response_model=WardrobeItemRead, status_code=201)
 async def add_feed_item(
     body: AddFeedItemIn,
-    user: CurrentUser,
+    # ActiveUser, не CurrentUser (D-22; добор по M-7, security review 2026-08-19): импорт из ленты —
+    # тот же платный путь, что и своё фото. Ручка читает исходник из S3, пережимает его и ставит в
+    # очередь ONNX-вырезку на общем с модерацией воркере. Соседняя `add_own_item` закрыта для
+    # забаненных именно за это, а здесь гейт забыли — цикл «добавил → удалил → добавил» гонял
+    # платную работу от лица человека, которому вход в продукт уже закрыт.
+    user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
-    enqueue_bg: BgRemovalEnqueueDep,
+    redis: RedisDep,
+    # D-142: постановка с ЗАДЕРЖКОЙ — окно отмены. См. `get_feed_bg_removal_enqueuer`.
+    enqueue_bg: FeedBgRemovalEnqueueDep,
 ) -> WardrobeItemRead:
     wi, created = await wardrobe_service.add_feed_item(
         session,
         storage,
         user_id=user.id,
         item_id=body.item_id,
-        max_items=_settings.wardrobe_max_items,
         max_dim=_settings.image_max_dimension,
+        # D-142: квота заряжается ВНУТРИ сервиса, а не здесь. Идемпотентный повтор той же вещи
+        # возвращает существующую строку и ничего не ставит в очередь — списывать за него бюджет
+        # значило бы наказывать за ретрай на таймауте.
+        charge_quota=partial(enforce_wardrobe_feed_quota, redis, _settings, user_id=user.id),
     )
     await session.commit()
     if created:  # idempotent re-add returns the existing row without re-processing
@@ -333,6 +388,8 @@ async def list_items(
     session: SessionDep,
     storage: StorageDep,
     envelope: Annotated[str | None, Query()] = None,
+    limit: Annotated[int | None, Query(ge=1)] = None,
+    cursor: Annotated[int | None, Query(ge=1)] = None,
 ) -> WardrobeItemsPage | list[WardrobeItemRead]:
     """§4.7 (D-106): энвелоп вместо голого массива — но ТОЛЬКО тому, кто его попросил.
 
@@ -349,12 +406,30 @@ async def list_items(
 
     Убрать вместе с флагом и с ветвью в `mobile/src/api/wardrobe.ts`, когда сборок без него не
     останется. Оба конца помечены D-106, чтобы их нашли одним грепом.
+
+    D-142: пагинация включается КЛИЕНТОМ через `limit`, а не выкатом бэка. Не прислал `limit` —
+    получил прежнее поведение: весь шкаф одним куском, `next_cursor = null`. Потолков размера
+    шкафа больше нет, поэтому у такого ответа есть свой предохранитель `wardrobe_list_hard_max`
+    (по умолчанию 200 — ровно прежний потолок, то есть ни один существующий шкаф не изменился).
     """
-    items = await wardrobe_service.list_items(session, user_id=user.id)
+    paged = limit is not None
+    next_cursor: int | None = None
+    if paged:
+        page_size = min(
+            limit or _settings.wardrobe_list_page_size,
+            _settings.wardrobe_list_max_page_size,
+        )
+        items, next_cursor = await wardrobe_service.list_items_page(
+            session, user_id=user.id, limit=page_size, cursor=cursor
+        )
+    else:
+        items = (await wardrobe_service.list_items(session, user_id=user.id))[
+            : _settings.wardrobe_list_hard_max
+        ]
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
     # D-137: статусы связанных вещей — ОДНИМ запросом на весь шкаф, и одно «сейчас» на весь ответ
     # (иначе вещь на границе срока разбора попадала бы в колоду через строку).
-    statuses = await wardrobe_service.item_statuses_for(session, items)
+    statuses = await wardrobe_service.publication_states_for(session, items)
     now = datetime.now(UTC)
     rows = [_to_read(wi, storage, given_ids, statuses, now) for wi in items]
     # Разбор нарочно мягкий: всё непонятное — «не просили». Объявленный `bool` отвечал 422 на
@@ -362,17 +437,66 @@ async def list_items(
     # пустом флаге (ревью 2026-08-19). Ручка обязана деградировать в старую форму, а не падать.
     if (envelope or "").strip().lower() not in {"1", "true", "yes", "on"}:
         return rows
-    by_group, by_category, total, own_total = wardrobe_service.counts_of(items)
+    # D-142: агрегаты по ВСЕМУ шкафу, а не по отданным строкам. На странице сведение из `items`
+    # показывало бы человеку размер страницы вместо размера шкафа.
+    agg = await wardrobe_service.aggregates(session, user_id=user.id)
     return WardrobeItemsPage(
         items=rows,
-        total=total,
-        own_total=own_total,
-        counts=WardrobeCounts(by_group=by_group, by_category=by_category),
+        total=agg.total,
+        own_total=agg.own_total,
+        own_live_total=agg.own_live_total,
+        counts=WardrobeCounts(by_group=agg.by_group, by_category=agg.by_category),
         limits=WardrobeLimits(
-            max_items=_settings.wardrobe_max_items,
             max_custom_categories=_settings.wardrobe_max_custom_categories,
         ),
+        next_cursor=str(next_cursor) if next_cursor is not None else None,
     )
+
+
+@router.get("/review-deck", response_model=list[WardrobeItemRead])
+async def review_deck(
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+    limit: Annotated[int, Query(ge=1, le=50)] = 8,
+) -> list[WardrobeItemRead]:
+    """Колода разбора с сервера (D-142). Дефолт 8 — клиентский `SORT_DECK_CAP`.
+
+    До пагинации клиент тянул весь шкаф и отбирал колоду у себя. Со страницами это перестало
+    работать: первая страница — не весь шкаф, и колода собиралась бы из его начала.
+
+    Порядок роутов важен: этот путь объявлен ДО `/items/{wardrobe_item_id}`, иначе FastAPI
+    попробовал бы разобрать «review-deck» как число и ответил 422.
+    """
+    items = await wardrobe_service.review_deck(
+        session,
+        user_id=user.id,
+        limit=limit,
+        keep_days=_settings.wardrobe_review_keep_days,
+        later_hours=_settings.wardrobe_review_later_hours,
+        min_age_days=_settings.wardrobe_review_min_age_days,
+    )
+    given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=user.id))
+    statuses = await wardrobe_service.publication_states_for(session, items)
+    # Одно «сейчас» на весь ответ — тот же довод, что в списке: иначе вещь на границе срока
+    # попадала бы в колоду через строку.
+    now = datetime.now(UTC)
+    return [_to_read(wi, storage, given_ids, statuses, now) for wi in items]
+
+
+@router.get("/items/{wardrobe_item_id}", response_model=WardrobeItemRead)
+async def get_item(
+    wardrobe_item_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    storage: StorageDep,
+) -> WardrobeItemRead:
+    """Одна вещь по id (D-142). Нужна там, где клиент раньше искал её в полном списке — со
+    страницами такой поиск находил бы вещь через раз. 404 и на чужую, и на несуществующую."""
+    wi = await wardrobe_service.get_owned_item(
+        session, user_id=user.id, wardrobe_item_id=wardrobe_item_id
+    )
+    return await _read_item(session, storage, wi)
 
 
 @router.patch("/items/{wardrobe_item_id}/display-mode", response_model=WardrobeItemRead)
@@ -569,7 +693,10 @@ async def delete_item(
 @router.post("/items/{wardrobe_item_id}/retry-bg-removal", response_model=WardrobeItemRead)
 async def retry_bg_removal(
     wardrobe_item_id: int,
-    user: CurrentUser,
+    # ActiveUser, не CurrentUser (D-22; добор по M-7): ручка затем и существует, чтобы поставить
+    # ONNX-вырезку заново. `bg_removal_max_retries` ограничивает число попыток НА ВЕЩЬ, но вход
+    # тому, кому платную работу драйвить нельзя, не закрывает.
+    user: ActiveUser,
     session: SessionDep,
     storage: StorageDep,
     enqueue_bg: BgRemovalEnqueueDep,
@@ -875,12 +1002,12 @@ async def set_tryon_model_photo(
     ретеншн-свипом через сутки (`retention.py`, осиротевшие фото тела), и выбранная модель молча
     исчезала бы у человека каждый день.
     """
-    # Тот же дневной бакет, что у добавления вещи (H-4), и заведён он был ровно от этого:
-    # 8 МБ на вход и Pillow-ресайз (CPU; с 2026-09-01 хотя бы в отдельном потоке, а не поверх
-    # event loop). Здесь нет даже потолка шкафа — фигура ОДНА, каждая новая затирает прежнюю,
-    # то есть повторять запрос можно бесконечно и бесплатно. Ручка соседняя, пайплайн тот же,
-    # кап пропустили.
-    await enforce_wardrobe_upload_quota(redis, _settings, user_id=user.id)
+    # Дневной бакет заведён от того, что здесь 8 МБ на вход и Pillow-ресайз (CPU; с 2026-09-01
+    # хотя бы в отдельном потоке, а не поверх event loop). Потолка шкафа тут нет вовсе — фигура
+    # ОДНА, каждая новая затирает прежнюю, то есть повторять запрос можно бесконечно.
+    # D-142: бакет СВОЙ, а не общий со шкафом. Общим он был исторически, и от этого отказ на смене
+    # фигуры съедал бюджет пополнения гардероба, хотя в очередь эта ручка не ставит ничего.
+    await enforce_tryon_model_photo_quota(redis, _settings, user_id=user.id)
     raw = await read_upload_capped(photo, _settings.max_photo_bytes)
     if not raw or len(raw) > _settings.max_photo_bytes:
         raise AppError("photo_too_large", "Фото слишком большое. Выбери меньше.", 422)

@@ -2,7 +2,7 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -121,9 +121,39 @@ const GIVE_SLOT_INDEX = 2;
  * лишь 0.812em, свой View даёт полный диаметр и контроль пропорции плюса; цвет плюса — `surface`,
  * чисто-белый на этой бумаге даёт холодную дырку).
  */
-function GiveDisc({ focused, onPress }: { focused: boolean; onPress: () => void }) {
+function GiveDisc({
+  focused,
+  flip,
+  mode,
+  onPress,
+}: {
+  focused: boolean;
+  /** Оборот диска: 0 = лицо «Отдать» (зелёный плюс), 1 = лицо «в шкаф» (графит, вещь).
+   *  Едет 0→1 как rotateY 0→180°, лица с `backfaceVisibility: hidden` меняются на 90°.
+   *  Reduce-motion — кроссфейд лиц без вращения. */
+  flip: Animated.Value;
+  mode: 'give' | 'wardrobe';
+  onPress: () => void;
+}) {
   const reduceMotion = useReducedMotion();
   const [press] = useState(() => new Animated.Value(0));
+  // Перспектива первой в списке — Android иначе рисует плоский оборот без ракурса.
+  const faceGive = reduceMotion
+    ? { opacity: flip.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }
+    : {
+        transform: [
+          { perspective: 600 },
+          { rotateY: flip.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] }) },
+        ],
+      };
+  const faceCloset = reduceMotion
+    ? { opacity: flip }
+    : {
+        transform: [
+          { perspective: 600 },
+          { rotateY: flip.interpolate({ inputRange: [0, 1], outputRange: ['180deg', '360deg'] }) },
+        ],
+      };
 
   const animate = (to: number): void => {
     Animated.timing(press, {
@@ -150,19 +180,37 @@ function GiveDisc({ focused, onPress }: { focused: boolean; onPress: () => void 
         // `tick`, не `commit`: commit занят моментом «решение приземлилось» (публикация в конце
         // формы), вход в форму его не заслуживает.
         haptics.tick();
-        track('client:tap', { target: 'upload_start' });
+        // В режиме шкафа `wardrobe_add_open` шлёт сама шторка (знаменатель воронки заведения),
+        // а `upload_start` тут был бы ложным входом в публикацию.
+        if (mode === 'give') track('client:tap', { target: 'upload_start' });
         onPress();
       }}
       accessibilityRole="button"
-      accessibilityLabel="Отдать вещь"
-      accessibilityHint="Открывает форму: фото, категория, публикация"
+      accessibilityLabel={mode === 'wardrobe' ? 'Добавить вещь в гардероб' : 'Отдать вещь'}
+      accessibilityHint={
+        mode === 'wardrobe'
+          ? 'Открывает выбор: из галереи или снять камерой'
+          : 'Открывает форму: фото, категория, публикация'
+      }
       hitSlop={4}
     >
-      <Animated.View
-        style={[styles.giveDisc, focused && styles.giveDiscOn, { transform: [{ scale }], opacity }]}
-      >
-        <View style={styles.givePlusH} />
-        <View style={styles.givePlusV} />
+      <Animated.View style={[styles.discBox, { transform: [{ scale }], opacity }]}>
+        {/* Два лица одного диска. Зелёный плюс — «Отдать». Графит с вещью — «в шкаф» (таб
+            гардероба): по DESIGN.md зелёный только «отдаю», а иконка меняется вместе с цветом,
+            чтобы оборот читался сменой кнопки, а не перекраской (owner 2026-09-08). Графит —
+            тот же `btnBg`, что у primary-кнопок. */}
+        <Animated.View style={[styles.giveDisc, focused && styles.giveDiscOn, faceGive]}>
+          <View style={styles.givePlusH} />
+          <View style={styles.givePlusV} />
+        </Animated.View>
+        <Animated.View style={[styles.giveDisc, styles.closetDisc, faceCloset]}>
+          {/* Вещь с плюсом на груди (owner 2026-09-08: «по иконке не очень понятно, что это
+              добавление» → «плюс в середину футболки»): одна вещь без плюса читалась как
+              «гардероб», а не «добавить». Плюс — графит диска, вырезом в белой футболке. */}
+          <Ionicons name="shirt" size={26} color={color.surface} />
+          <View style={styles.closetPlusH} />
+          <View style={styles.closetPlusV} />
+        </Animated.View>
       </Animated.View>
     </Pressable>
   );
@@ -204,9 +252,14 @@ export function TabNavigator() {
   // Диск живёт вне навигатора → фокус таба и клавиатуру приходится отслеживать руками:
   // `tabBarHideOnKeyboard` прячет бар, но не абсолютного соседа над ним.
   const [giveFocused, setGiveFocused] = useState(false);
-  // Парение — привилегия ГЛАВНОГО экрана (owner 2026-08-14): на ленте диск выплывает над бар,
-  // на остальных табах заплывает внутрь и стоит в своём пустом слоте как обычная иконка.
-  const [onFeed, setOnFeed] = useState(true);
+  // Парение — привилегия экранов с главным действием (owner 2026-08-14): на ленте диск выплывает
+  // над бар, на остальных табах заплывает внутрь и стоит в своём пустом слоте как обычная иконка.
+  const [onFeed, setOnFeed] = useState(initialTab === 'Feed');
+  // Owner 2026-09-08: на табе гардероба диск переиспользуется как «добавить вещь в шкаф» —
+  // плавающая пилюля «+ Добавить вещь» закрывала грид, а второй «＋» на одном экране путал.
+  // Там он тоже парит. Стартовое значение — от стартового таба: `state`-слушатель стреляет
+  // только на переключении.
+  const [onWardrobe, setOnWardrobe] = useState(initialTab === 'Wardrobe');
   const [keyboardUp, setKeyboardUp] = useState(false);
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardUp(true));
@@ -218,16 +271,41 @@ export function TabNavigator() {
   }, []);
   // Respect the OS "reduce motion" setting: a gentle cross-fade instead of the lateral shift.
   const reduceMotion = useReducedMotion();
-  // 0 = выплыл (лента), 1 = внутри бара. Едет на смене таба; reduce-motion — мгновенный скачок.
-  const [tuck] = useState(() => new Animated.Value(0));
+  // 0 = выплыл над бар, 1 = внутри бара. `flip`: 0 = лицо «Отдать», 1 = лицо «в шкаф».
+  // Хореография смены таба (owner 2026-09-08: «въезжает в навбар — анимация смены — выезжает»):
+  // если лицо меняется, диск сначала заплывает в бар, там оборачивается, и, если на новом табе
+  // ему положено парить, выплывает обратно. Без смены лица — просто заплыв или выплыв, как было.
+  // Reduce-motion — те же шаги мгновенно (оборот при этом кроссфейд, см. GiveDisc).
+  const floating = onFeed || onWardrobe;
+  const face = onWardrobe ? 1 : 0;
+  const [tuck] = useState(() => new Animated.Value(floating ? 0 : 1));
+  const [flip] = useState(() => new Animated.Value(face));
+  const faceRef = useRef(face);
+  const runRef = useRef<Animated.CompositeAnimation | null>(null);
   useEffect(() => {
-    Animated.timing(tuck, {
-      toValue: onFeed ? 0 : 1,
-      duration: reduceMotion ? 0 : dur.d2,
-      easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
-      useNativeDriver: true,
-    }).start();
-  }, [onFeed, reduceMotion, tuck]);
+    const step = (v: Animated.Value, to: number): Animated.CompositeAnimation =>
+      Animated.timing(v, {
+        toValue: to,
+        duration: reduceMotion ? 0 : dur.d2,
+        easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
+        useNativeDriver: true,
+      });
+    const steps: Animated.CompositeAnimation[] = [];
+    if (faceRef.current !== face) {
+      // Оборот — только внутри бара: над кромкой вращающийся диск задевал бы впадину.
+      steps.push(step(tuck, 1), step(flip, face));
+      if (floating) steps.push(step(tuck, 0));
+    } else {
+      steps.push(step(tuck, floating ? 0 : 1));
+    }
+    faceRef.current = face;
+    // Прерванная хореография (быстрый перебор табов) не доигрывается: новая едет из текущих
+    // значений, `timing` их и берёт.
+    runRef.current?.stop();
+    const run = Animated.sequence(steps);
+    runRef.current = run;
+    run.start();
+  }, [floating, face, reduceMotion, tuck, flip]);
   // B-27: lift the tab bar off the physical bottom edge. Under Android edge-to-edge (B-23, hidden
   // system nav bar) `insets.bottom` is ~0, so a floor keeps the bar from gluing to the screen edge.
   // −10 от системного инсета (owner 2026-08-14: «нижний отступ слишком большой»): полный
@@ -264,6 +342,7 @@ export function TabNavigator() {
             const name = s.routes[s.index]?.name;
             setGiveFocused(name === 'Give');
             setOnFeed(name === 'Feed');
+            setOnWardrobe(name === 'Wardrobe');
           },
         }}
         screenOptions={{
@@ -412,7 +491,13 @@ export function TabNavigator() {
           >
             <GiveDisc
               focused={giveFocused}
-              onPress={() => nav.navigate('Tabs', { screen: 'Give' })}
+              flip={flip}
+              mode={onWardrobe ? 'wardrobe' : 'give'}
+              onPress={() =>
+                onWardrobe
+                  ? nav.navigate('Tabs', { screen: 'Wardrobe', params: { addSeq: Date.now() } })
+                  : nav.navigate('Tabs', { screen: 'Give' })
+              }
             />
           </Animated.View>
         </>
@@ -451,9 +536,13 @@ const styles = StyleSheet.create({
   // Диск (см. GiveDisc). Кольцо — полотно бара, дальше просвет впадины. Плюс — два absolute-бара,
   // пропорция штриха глифовая (0.461 диаметра): 20×3 при диске 44.
   giveDisc: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
     width: GIVE_OUTER,
     height: GIVE_OUTER,
     borderRadius: GIVE_OUTER / 2,
+    backfaceVisibility: 'hidden',
     borderWidth: GIVE_RING,
     borderColor: color.surface,
     backgroundColor: color.give,
@@ -461,6 +550,28 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   giveDiscOn: { backgroundColor: color.giveDeep },
+  // Коробка оборота: оба лица лежат в ней абсолютом, вращается каждое своё (см. GiveDisc).
+  discBox: { width: GIVE_OUTER, height: GIVE_OUTER },
+  // Лицо «в шкаф»: графит primary-кнопок, повёрнуто на 180° и спрятано, пока диск смотрит
+  // лицом «Отдать». `backfaceVisibility` — на обоих лицах через giveDisc.
+  closetDisc: { backgroundColor: color.btnBg },
+  // Плюс на груди: центр тела футболки у глифа `shirt` лежит чуть ниже центра диска.
+  closetPlusH: {
+    position: 'absolute',
+    width: 10,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: color.btnBg,
+    transform: [{ translateY: 3 }],
+  },
+  closetPlusV: {
+    position: 'absolute',
+    width: 2,
+    height: 10,
+    borderRadius: 1,
+    backgroundColor: color.btnBg,
+    transform: [{ translateY: 3 }],
+  },
   givePlusH: { position: 'absolute', width: 20, height: 3, borderRadius: 1.5, backgroundColor: color.surface },
   givePlusV: { position: 'absolute', width: 3, height: 20, borderRadius: 1.5, backgroundColor: color.surface },
   // D-89 reduce-motion фолбэк: статичная точка вместо пульса (паттерн triggerDot из FeedScreen).

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Annotated
 
 import jwt
@@ -339,6 +340,17 @@ def get_bg_removal_enqueuer() -> ModerationEnqueuer:
     return enqueue_bg_removal
 
 
+def get_feed_bg_removal_enqueuer() -> ModerationEnqueuer:
+    """D-142: та же постановка вырезки, но С ЗАДЕРЖКОЙ — для вещей, добавленных ИЗ ЛЕНТЫ.
+
+    Спека обещала окно отмены, интерфейс показывает его тостом, а платный пэкшот стартовал в
+    момент тапа: «Отменить» возвращал строку уже после того, как деньги ушли. Отдельная
+    зависимость, а не параметр на общей: у своего фото окна отмены нет и в интерфейсе, и задержка
+    там была бы просто торможением.
+    """
+    return partial(enqueue_bg_removal, delay_sec=get_settings().wardrobe_feed_bg_delay_sec)
+
+
 def get_look_tryon_enqueuer() -> LookTryOnEnqueuer:
     """§4.1: enqueue the look try-on chain (worker + WS transport)."""
     return enqueue_look_tryon
@@ -362,5 +374,6 @@ VisionDetectDep = Annotated[VisionDetectProvider, Depends(get_vision_detect_prov
 EnqueueDep = Annotated[ModerationEnqueuer, Depends(get_moderation_enqueuer)]
 RemoderateDep = Annotated[ModerationEnqueuer, Depends(get_remoderation_enqueuer)]
 BgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_bg_removal_enqueuer)]
+FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_removal_enqueuer)]
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]

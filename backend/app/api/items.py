@@ -55,7 +55,7 @@ from app.services import (
 from app.services.geo import distance_bucket, feed_districts, obfuscate_point, resolve_city
 from app.services.images import read_upload_capped
 from app.services.moderation import PHOTO_ISSUES, sanitize_item_label
-from app.services.storage import StorageProvider
+from app.services.storage import StorageProvider, is_missing_object
 from app.ws.manager import manager
 
 router = APIRouter(prefix="/items", tags=["items"])
@@ -173,15 +173,25 @@ async def _wardrobe_photo(wi: WardrobeItem, storage: StorageProvider) -> bytes:
     RN-мультипарт принимает только локальный файл, а presigned-оригинала у клиента до D-137 не было
     вовсе. Приём обкатан в обратную сторону — `wardrobe_service.add_feed_item`.
 
-    Нечитаемый ключ (подчищен ретеншном, хранилище моргнуло) → 422, не 500: там же и тот же приём.
+    D-142: два исхода, а не один. Объекта НЕТ (подчищен ретеншном, битый ключ) — это состояние
+    данных, честно просим перефотографировать, 422. Хранилище НЕДОСТУПНО (таймаут, 5xx) — это наш
+    сбой: 503 и запись в лог. До этого оба случая отвечали одинаково, и человека просили чинить
+    нашу поломку, а мониторинг видел 422 вместо инцидента.
     """
     try:
         return await storage.get(wi.original_photo_key)
-    except Exception as exc:  # noqa: BLE001 — пропавший ключ (botocore ClientError / KeyError)
+    except Exception as exc:  # noqa: BLE001 — botocore ClientError / KeyError, разбираем ниже
+        if is_missing_object(exc):
+            raise AppError(
+                "wardrobe_photo_unavailable",
+                "Фото этой вещи не нашлось в шкафу. Добавь кадр вручную.",
+                422,
+            ) from exc
+        _log.error("wardrobe photo read failed: %s", wi.original_photo_key, exc_info=True)
         raise AppError(
-            "wardrobe_photo_unavailable",
-            "Не получилось взять фото этой вещи из шкафа. Добавь кадр вручную.",
-            422,
+            "storage_unavailable",
+            "Хранилище сейчас недоступно. Попробуй ещё раз через минуту.",
+            503,
         ) from exc
 
 
@@ -277,14 +287,29 @@ async def create_item(
     # и провенанс всё равно проставляется, иначе метрика моста теряла бы именно тех, кто дошёл до
     # конца формы.
     wardrobe_item_id: Annotated[int | None, Form()] = None,
+    wardrobe_give_source: Annotated[str | None, Form()] = None,
 ) -> ItemRead:
     """D-137: `photos` стал необязательным. Пустой набор допустим ТОЛЬКО вместе с
     `wardrobe_item_id` — тогда кадр берётся из шкафа, серверной копией. Ни того, ни другого →
-    прежний 422 `invalid_photos` (форма ответа не менялась)."""
+    прежний 422 `invalid_photos` (форма ответа не менялась).
+
+    При выключенном `WARDROBE_ENABLED` любой запрос с `wardrobe_item_id` — 422 `wardrobe_disabled`:
+    мост закрывается вместе с фичей, обычная публикация с фото продолжает работать."""
     _require_profile_name(
         user, "Сначала добавь имя в профиле — получатели должны видеть, кто отдаёт вещь."
     )
     _require_trans_border_consent(user)
+    # D-66/D-137: мост «шкаф → лента» — единственная дверь гардероба ВНЕ роутера /wardrobe, и
+    # `require_wardrobe_enabled` её не закрывал: с выключенным флагом шкаф отвечает 404 везде, а
+    # отдать вещь ИЗ него всё ещё было можно — сервер копировал оригинал и проставлял провенанс.
+    # Гард стоит ДО `publishable_own_item`, иначе флаг превращается в оракул: по коду ответа
+    # (404 против 409) стало бы видно, существует ли чужая вещь шкафа с таким id.
+    if wardrobe_item_id is not None and not _settings.wardrobe_enabled:
+        raise AppError(
+            "wardrobe_disabled",
+            "Гардероб сейчас недоступен. Добавь фото вещи и опубликуй как обычно.",
+            422,
+        )
     # B-53 cost-guard: the moderation ladder spends up to ~6 vision calls per pass — cap the
     # per-user daily create+resubmit volume (wallet-DoS brake, generous for real declutterers).
     await enforce_upload_quota(redis, _settings, user_id=user.id)
@@ -295,18 +320,31 @@ async def create_item(
     # оставлять сирот в S3 (тот же порядок, что у гардеробных гардов в `add_own_item`). Строка
     # держится под FOR UPDATE до конца транзакции, поэтому дабл-тап кнопки второй раз упрётся в
     # 409 `wardrobe_item_already_published`, а не создаст вторую публикацию.
-    wi = (
-        await wardrobe_service.publishable_own_item(
+    # D-142: вместе со строкой шкафа лочится и её ПРОШЛАЯ публикация, если та способна вернуться
+    # в ленту (отклонена модерацией). Такую надо закрыть, иначе на один предмет окажутся две живые
+    # карточки — новая и починенная старая.
+    wi: WardrobeItem | None = None
+    superseded: Item | None = None
+    if wardrobe_item_id is not None:
+        wi, superseded = await wardrobe_service.publishable_own_item(
             session, user_id=user.id, wardrobe_item_id=wardrobe_item_id
         )
-        if wardrobe_item_id is not None
-        else None
-    )
-    if photos or wi is None:
+    if wi is None:
         # Кадры формы. Их отсутствие БЕЗ вещи шкафа — прежний 422 `invalid_photos`.
         raws = await _read_photos(photos)
-    else:
+    elif not photos:
         raws = [await _wardrobe_photo(wi, storage)]
+    else:
+        # D-142: человек доснял свои кадры к вещи из шкафа. Раньше кадр шкафа в этой ветке молча
+        # выбрасывался, хотя черновик его показывает и резервирует под него первый слот — то есть
+        # в ленту уезжало не то, что человек видел перед отправкой.
+        #
+        # Кадр шкафа идёт ПЕРВЫМ: он и есть главный снимок вещи, а досъёмка — дополнение (бирка,
+        # дефект, вид сзади). Обрезка по потолку `max_photos` с конца: лишними оказываются
+        # последние добавленные, а не главный кадр.
+        raws = [await _wardrobe_photo(wi, storage), *await _read_photos(photos)][
+            : _settings.max_photos
+        ]
     item = await item_service.create_item(
         session,
         owner=user,
@@ -324,12 +362,21 @@ async def create_item(
         storage=storage,
         max_dim=_settings.image_max_dimension,
         from_wardrobe=wi is not None,
+        # Whitelist, а не сырое поле: props уезжают в аналитику как есть, и произвольная строка
+        # от клиента раздула бы словарь значений мусором. Без вещи шкафа источник бессмысленен.
+        give_source=(wardrobe_give_source if wardrobe_give_source in ("sort", "sheet") else None)
+        if wi is not None
+        else None,
     )
     if wi is not None:
         # FR-3: провенанс — В ТОЙ ЖЕ транзакции, до commit'а. PATCH вторым запросом отклонён BA:
         # обрыв между двумя запросами теряет связь навсегда, а публиковать второй раз человек не
         # станет — то есть бэнд «Отдана» и подпись «на проверке» у него не появятся уже никогда.
         wi.published_item_id = item.id
+        # D-142: прошлая отклонённая публикация закрывается ВМЕСТЕ с провенансом, в той же
+        # транзакции. Отдельным шагом после commit'а обрыв связи оставил бы две живые карточки.
+        if superseded is not None:
+            await wardrobe_service.close_superseded_publication(session, superseded)
     await session.commit()
     await enqueue(item.id)
     return _to_read(item, storage)

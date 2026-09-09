@@ -8,8 +8,8 @@ import {
   filterWardrobeItems,
   hasLivePublication,
   ownCount,
-  sortSessionDeck,
   sortSummaryLines,
+  tileMarker,
   wardrobeHomeState,
   wardrobeSizeBucket,
 } from '../wardrobeHome';
@@ -67,12 +67,16 @@ describe('wardrobeHomeState', () => {
 });
 
 describe('пороги раскрытия', () => {
-  it('идут по возрастанию: seed → разбор → бирки → поиск', () => {
+  it('идут по возрастанию: seed → нехватка → разбор и поиск → бирки', () => {
     // Разъезд этих чисел с доком ловится тут, а не глазами на четырёх состояниях экрана.
     expect(SEED_OWN_MAX).toBeLessThan(DEFICIT_LINE_OWN_MIN);
     expect(DEFICIT_LINE_OWN_MIN).toBeLessThan(SORT_ENTRY_OWN_MIN);
-    expect(SORT_ENTRY_OWN_MIN).toBeLessThan(WARDROBE_CHIPS_FROM);
-    expect(WARDROBE_CHIPS_FROM).toBeLessThan(WARDROBE_SEARCH_FROM);
+    // D-142: разбор и поиск открываются ОДНОВРЕМЕННО (владелец: «от 10 вещей... ровно как и
+    // возможность текстового поиска по ним»). Порог разбора считается по СВОИМ вещам, поиска — по
+    // всем, поэтому равенство чисел не значит равенство условий: у шкафа из чужих снимков поиск
+    // появится раньше разбора, и это правильно — искать есть что, разбирать нечего.
+    expect(SORT_ENTRY_OWN_MIN).toBe(WARDROBE_SEARCH_FROM);
+    expect(WARDROBE_SEARCH_FROM).toBeLessThan(WARDROBE_CHIPS_FROM);
   });
 });
 
@@ -101,45 +105,6 @@ describe('ownCount', () => {
     expect(
       ownCount([item({ id: 1 }), item({ id: 2, source_type: 'FEED_ITEM' }), item({ id: 3 })]),
     ).toBe(2);
-  });
-});
-
-describe('sortSessionDeck', () => {
-  it('offers the oldest items first, by id — not by response order', () => {
-    // Ответ шкафа приходит «новые первыми», и легаси-сортировка кладёт переставленные вещи ПОД
-    // непереставленные: полагаться на порядок массива нельзя, id монотонен.
-    const deck = sortSessionDeck([item({ id: 30 }), item({ id: 4 }), item({ id: 17 })]);
-    expect(deck.map((d) => d.id)).toEqual([4, 17, 30]);
-  });
-
-  it('never asks about someone else’s item or an item already given away', () => {
-    const deck = sortSessionDeck([
-      item({ id: 1, source_type: 'FEED_ITEM' }),
-      item({ id: 2, given_away: true }),
-      item({ id: 3 }),
-    ]);
-    expect(deck.map((d) => d.id)).toEqual([3]);
-  });
-
-  it('respects the server predicate and keeps a silent backend fully eligible', () => {
-    const deck = sortSessionDeck([
-      item({ id: 1, review_pending: false }),
-      item({ id: 2, review_pending: true }),
-      item({ id: 3 }), // старый бэк: поля нет вовсе → разбора не было, вещь кандидат
-    ]);
-    expect(deck.map((d) => d.id)).toEqual([2, 3]);
-  });
-
-  it('caps one sitting', () => {
-    const many = Array.from({ length: 40 }, (_, i) => item({ id: i + 1 }));
-    expect(sortSessionDeck(many)).toHaveLength(SORT_DECK_CAP);
-    expect(sortSessionDeck(many, 3).map((d) => d.id)).toEqual([1, 2, 3]);
-  });
-
-  it('does not mutate the caller’s list', () => {
-    const src = [item({ id: 9 }), item({ id: 2 })];
-    sortSessionDeck(src);
-    expect(src.map((s) => s.id)).toEqual([9, 2]);
   });
 });
 
@@ -182,18 +147,58 @@ describe('filterWardrobeItems', () => {
 
 describe('sortSummaryLines', () => {
   it('prints only what actually happened, in a fixed order', () => {
-    expect(sortSummaryLines({ keep: 5, give: 2, later: 1 }).map((r) => r.text)).toEqual([
+    expect(sortSummaryLines({ keep: 5, give: 2 }).map((r) => r.text)).toEqual([
       'Оставила себе — 5',
       'Отдаю даром — 2',
-      'Отложила — 1',
     ]);
   });
 
   it('drops zero rows', () => {
-    expect(sortSummaryLines({ keep: 0, give: 3, later: 0 }).map((r) => r.key)).toEqual(['give']);
+    expect(sortSummaryLines({ keep: 0, give: 3 }).map((r) => r.key)).toEqual(['give']);
   });
 
   it('says nothing at all when nothing was decided', () => {
-    expect(sortSummaryLines({ keep: 0, give: 0, later: 0 })).toEqual([]);
+    expect(sortSummaryLines({ keep: 0, give: 0 })).toEqual([]);
+  });
+});
+
+describe('tileMarker', () => {
+  const it_ = (over: Record<string, unknown>) =>
+    ({ given_away: false, item_status: null, ...over }) as never;
+
+  it('доступная вещь метки не получает — иначе метку получат почти все', () => {
+    expect(tileMarker(it_({}))).toBeNull();
+    expect(tileMarker(it_({ item_status: undefined }))).toBeNull();
+  });
+
+  it('публикация в ленте и на модерации вещь НЕ забирает', () => {
+    // Вещь лежит в шкафу, из неё собирают образы. Метка тут была бы шумом — владелец срезал её
+    // прямо на просмотре первой версии.
+    for (const st of ['ACTIVE', 'PENDING', 'NEEDS_REVIEW', 'REJECTED', 'WITHDRAWN'] as const) {
+      expect(tileMarker(it_({ item_status: st }))).toBeNull();
+    }
+  });
+
+  it('недоступна — когда вещи фактически нет или она вот-вот уедет', () => {
+    for (const st of ['HANDED_OVER', 'RESERVED', 'PENDING_ACCEPTANCE', 'UNAVAILABLE'] as const) {
+      expect(tileMarker(it_({ item_status: st }))).toEqual({ label: 'Недоступна' });
+    }
+  });
+
+  it('своя отданная вещь называется своим словом', () => {
+    expect(tileMarker(it_({ given_away: true, item_status: 'HANDED_OVER' }))).toEqual({
+      label: 'Отдана',
+    });
+  });
+
+  it('состояние снимается само: сделку отменили — вещь снова доступна', () => {
+    expect(tileMarker(it_({ item_status: 'RESERVED' }))).not.toBeNull();
+    expect(tileMarker(it_({ item_status: 'ACTIVE' }))).toBeNull();
+  });
+
+  it('незнакомый статус читается как ДОСТУПНА, а не наоборот', () => {
+    // OTA доезжает раньше сервера. Прочитай мы «всё кроме известного» как недоступное — новый
+    // статус завесил бы плашками половину шкафа.
+    expect(tileMarker(it_({ item_status: 'SOMETHING_NEW' }))).toBeNull();
   });
 });

@@ -264,9 +264,10 @@ async def test_takedown_releases_hold_and_spares_both_ratings(
 async def test_timeout_sweep_does_not_double_release_after_takedown(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Второй RELEASE идёт по ДРУГОМУ ключу (`:timeout` против `:takedown`), поэтому дедуп
-    журнала его не поймает — защищает только проверка статуса вещи. Была бы она сравнением с
-    одним WITHDRAWN, takedown прошёл бы мимо неё и напечатал баллы из воздуха."""
+    """Авто-зачёт T6 идёт по своему ключу CREDIT, а takedown уже вернул холд по `:takedown` —
+    дедуп журнала тут не спасает, защищает только проверка статуса вещи. Была бы она сравнением
+    с одним WITHDRAWN, takedown прошёл бы мимо неё: снятой вещи дописали бы CREDIT хозяйке и
+    HANDED_OVER. (До D-141 то же самое проверялось на свипе T5; его больше нет.)"""
     mod = await _moderator(sm, "+79992220020")
     owner = await _user(sm, "+79992220021")
     receiver = await _user(sm, "+79992220022")
@@ -278,18 +279,21 @@ async def test_timeout_sweep_does_not_double_release_after_takedown(
     )
     assert r.status_code == 200
 
-    # Свип видит сделку «просроченной» и попытается вернуть холд ещё раз.
+    # Свип видит сделку «просроченной» и попытался бы закрыть её в пользу хозяйки.
     async with sm() as s, s.begin():
         deal = await s.get(Deal, deal_id)
         assert deal is not None
-        deal.status = DealStatus.AGREED
-        deal.accepted_at = datetime.now(UTC) - timedelta(days=30)
+        deal.status = DealStatus.GIVER_CONFIRMED
+        deal.giver_confirmed_at = datetime.now(UTC) - timedelta(days=30)
     assert (
-        await deal_service._timeout_agreed(sm, deal_id, datetime.now(UTC) - timedelta(hours=72))
+        await deal_service._timeout_giver_confirmed(
+            sm, deal_id, datetime.now(UTC) - timedelta(hours=72)
+        )
         is None
     )
     assert await _releases(sm, receiver) == [7]
     assert await _balance(sm, receiver) == 9
+    assert await _balance(sm, owner) == 0
 
 
 async def test_takedown_blocked_on_dispute_and_handed_over(

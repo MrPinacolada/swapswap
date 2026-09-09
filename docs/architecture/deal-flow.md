@@ -57,7 +57,7 @@
         ▼                    └──│ вещь скрыта, холд,  │──┘            │
   ┌─────────────┐               │ чат                 │               │
   │  CANCELLED  │   72ч оба     └─────────┬──────────┘               │
-  │ RELEASE Лене│   молчат  ◄─────────────┤ (T5 backstop)            │
+  │ RELEASE Лене│   молчат  ◄─────────────┤ (T5 снят, D-141)            │
   │ item→ACTIVE │               Маша:«Я отдала» (T2)                 ▼
   │ no CREDIT   │                         ▼                   ┌──────────────┐
   └─────────────┘            ┌──────────────────────────┐     │   DISPUTED   │
@@ -121,14 +121,14 @@ Guard `status==REQUESTED & current==receiver`. **Без последствий:*
 ### T4b · `GIVER_CONFIRMED` → `CANCELLED` (**только Лена**)
 Маша после «Я отдала» отменить не может (sequencing) → 422. Эффект как T4a (Лена −0.05).
 
-### T5 · `AGREED` → `CANCELLED` (backstop-таймаут 72ч, worker)
-Оба молчат 72ч от `accepted_at` → авто-отмена: RELEASE Лене, item→ACTIVE. `key=release:deal:{id}:timeout`. **Лена −0.05 безусловно** (чат не смягчает: вето исчерпано на T1c, T5 = обоюдное бездействие, исход = T4b; BA+PM approve 2026-06-27). WS-копи нейтральная (D-14).
+### T5 · `AGREED` → `CANCELLED` (backstop-таймаут 72ч, worker) — **СНЯТ, D-141 (owner 2026-09-08)**
+Было: оба молчат 72ч от `accepted_at` → авто-отмена, RELEASE Лене, item→ACTIVE, Лена −0.05. Стало: AGREED живёт до «Отменить» любой из сторон (T4a); воркер AGREED не трогает, штрафа за молчание нет. Напоминания 24/60ч обеим сторонам остались (owner 2026-08-03), они теперь единственный толчок к «Отменить». Старые строки с `cancel_reason=AGREED_TIMEOUT` и ключ `release:deal:{id}:timeout` остаются в журнале как история.
 
 ### T6 · `GIVER_CONFIRMED` → `COMPLETED` (авто-зачёт 72ч, worker) — **в пользу Маши**
 Маша подтвердила, Лена 72ч **не подтвердила И не оспорила** → авто-завершение: `CREDIT(+P, key=credit:deal:{id})` Маше · HOLD Лены = burn · item→HANDED_OVER · `receiver_confirmed_at=now()`(система). Рейтинг: Маше +, Лене нейтрально. *Тот же ключ что в T3 → `ON CONFLICT` от двойного CREDIT.*
 
 ### T7 · `AGREED`/`GIVER_CONFIRMED` → `DISPUTED` (любая «проблема»)
-`disputed_at=now()`, таймеры (T5/T6) **заморожены**, HOLD Лены заморожен, item RESERVED, **no CREDIT** → ручная очередь. («Out» Лены, если Маша соврала про передачу.)
+`disputed_at=now()`, таймер T6 **заморожен**, HOLD Лены заморожен, item RESERVED, **no CREDIT** → ручная очередь. («Out» Лены, если Маша соврала про передачу.)
 
 ### T8 · `DISPUTED` → `COMPLETED` / `CANCELLED` (модератор)
 - **В пользу Маши:** `CREDIT(+P, key=credit:deal:{id})` · item→HANDED_OVER · COMPLETED.
@@ -144,7 +144,7 @@ Guard `status==REQUESTED & current==receiver`. **Без последствий:*
 | --- | --- | --- | --- |
 | отказ/таймаут на REQUESTED (T1c) / отзыв Лены (T1d) | — | B | M |
 | happy (принять→отдала→забрала) / авто-зачёт T6 / спор-за-Машу | HOLD(−P) Лене (burn) ; CREDIT(+P) Маше (mint) | B−P | M+P |
-| отмена после accept (T4a/T4b/T5) / спор-за-Лену | HOLD(−P)→RELEASE(+P) Лене | B | M |
+| отмена после accept (T4a/T4b; T5 снят D-141) / спор-за-Лену | HOLD(−P)→RELEASE(+P) Лене | B | M |
 
 `balance = Σ amount`. Списание Лены (burn) и награда Маши (mint) — отдельные idempotency-keyed строки → отмена/спор разносятся независимо. Двойной CREDIT/RELEASE невозможен (key + status-guard под локом).
 
@@ -188,7 +188,7 @@ Guard `status==REQUESTED & current==receiver`. **Без последствий:*
 | --- | --- | --- |
 | **R1** | first-come vs giver-accept | **Accept-gate** (owner-выбор): клик = запрос (вещь out-of-feed, без холда); резерв+холд при «Принять» Маши; отказ — без штрафа. *Заменяет ранний «мгновенный reserve».* |
 | **R2** | молчание Лены после «отдала» | **Авто-зачёт в пользу Маши** (owner-locked) |
-| **R3** | таймауты сделки | **72ч** на AGREED-backstop (T5) и GIVER_CONFIRMED-авто-зачёт (T6) |
+| **R3** | таймауты сделки | **72ч** на GIVER_CONFIRMED-авто-зачёт (T6); AGREED-backstop (T5) снят D-141 |
 | **R8** | спор | **DISPUTED в MVP**, кнопка «проблема» у каждой, → ручная модерация, два выхода (T8) |
 | R-new | **таймаут окна accept** (REQUESTED) | старт **~6ч** → авто-отклон (вещь в ленту, Маша не авто-коммитится). Тюнинг по фидбеку. |
 | R4 | штраф-матрица (D-22, заменяет D-09) | giver-cancel(после accept) −0.1 · receiver-cancel −0.05 · decline-на-REQUESTED 0 · receiver-no-confirm 0 · fraud-в-споре Маше **−1.0/врем.бан** (owner) |

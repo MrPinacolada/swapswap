@@ -20,7 +20,7 @@ Postgres разрывает, убивая одну из транзакций —
 что до лока прочитанный статус ничего не гарантирует.
 
 История: QS-L8 развернул порядок в семействе withdraw/cancel/cascade_delete_item, но семейство
-confirm (accept / receiver_confirm / admin_resolve / _timeout_agreed) осталось Deal-first, и пара
+confirm (accept / receiver_confirm / admin_resolve / снятый T5) осталось Deal-first, и пара
 «хозяйка снимает вещь» ↔ «получатель подтверждает „я забрала“» — обе кнопки живые и нажимаются
 одновременно — давала дедлок вплоть до security review 2026-08-19 (MED-4). Журналу это не
 угрожало (транзакция откатывается целиком, холд остаётся замороженным), но пользователь получал
@@ -775,8 +775,8 @@ async def list_deals(
 
     Returns (deal, item_title, photo_key, group_key). `group_key` — D-83 §5.3: клиент делит
     список сделок на слои ЗАГОЛОВКАМИ секций. Именно группировка, не фильтрация: спрятанная
-    сделка стоит человеку рейтинга (`_timeout_agreed` ниже — AGREED без движения 72 ч →
-    CANCELLED + получателю −0.05, см. D-22). Оба джойна внутренние: `Item.category_id` и
+    сделка держит холд и вещь вне ленты, пока одна из сторон её не закроет (авто-отмены AGREED
+    больше нет, D-141). Оба джойна внутренние: `Item.category_id` и
     `Category.id` — NOT NULL с FK, строка без категории существовать не может."""
     stmt = (
         select(Deal, Item.title, Item.photos, Category.group_key)
@@ -1002,7 +1002,6 @@ async def list_incoming_requests(
 
 # --- Sprint 6: user-cancel, cascade-delete, timeout sweeps, reminders -------------------
 # System chat messages (sender_id NULL) — neutral register, docs/ux/sprint-6-microcopy.md.
-_MSG_T5 = "Сделка отменилась автоматически — время на встречу истекло. Вещь снова в ленте."
 #
 # ⚠️ БЕЗ ИМЁН. «Маша» и «Лена» — UX-персоны из docs/ux (см. chat_service: «первый экран, который
 # видят Маша и Лена»), и они утекли прямо в живую переписку: в сделке между двумя реальными
@@ -1048,18 +1047,23 @@ class ReminderDue:
 class AgreedReminderDue:
     """Напоминание по AGREED-сделке, где встреча ещё не случилась (owner 2026-08-03).
 
-    Раньше за все 72 часа до T5 человека не окликали НИ РАЗУ: `due_reminders` брала только
-    GIVER_CONFIRMED. Молчаливый таймаут был единственным наказанием в продукте, прилетающим без
-    предупреждения, — и именно поэтому пропасть было выгоднее, чем честно нажать «Отменить».
+    Раньше за все 72 часа до авто-отмены человека не окликали НИ РАЗУ: `due_reminders` брала
+    только GIVER_CONFIRMED. С D-141 авто-отмены AGREED нет вовсе — сделку закрывает только
+    «Отменить» одной из сторон — и напоминание стало единственным, что не даёт паре молча
+    держать вещь вне ленты неделями.
 
-    Уходит ОБЕИМ сторонам, но тексты у них разные: T5 штрафует только получательницу, поэтому
-    обещать хозяйке те же последствия было бы враньём."""
+    Уходит ОБЕИМ сторонам, но тексты у них разные: хозяйке говорим то, что правда её касается
+    (вещь не видна другим), получательнице — что холд её баллов висит, пока она не решит."""
 
     deal_id: int
     receiver_id: int
     giver_id: int
     item_title: str
     timepoint: int
+    #: D-142: сутки жизни сделки, если напоминание уже в СУТОЧНОЙ фазе; `None` — часовая лестница.
+    #: Тексты у фаз разные: часовая ещё уговаривает договориться, суточная говорит правду —
+    #: сделка сама не закроется, и висит она до чьей-то кнопки.
+    day: int | None = None
 
 
 async def _has_free_cancel(session: AsyncSession, user_id: int) -> bool:
@@ -1539,62 +1543,6 @@ async def _timeout_request(
         return _view(deal, favoriter_ids=favoriters)
 
 
-async def _timeout_agreed(
-    sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
-) -> DealActionView | None:
-    """T5 backstop: AGREED idle 72h → CANCELLED + RELEASE + receiver −0.05. Frozen if disputed
-    (re-checked under the row-lock, D-26 B-1). Lock order: Item-row → deal-row → advisory (B-2)."""
-    async with atomic(sm) as session:
-        deal = await session.get(Deal, deal_id)  # unlocked: нужен только item_id
-        if deal is None:
-            return None
-        item = await session.get(Item, deal.item_id, with_for_update=True)  # Item-first
-        await session.refresh(deal, with_for_update=True)  # затем сделка + перечитать под локом
-        if deal.status != DealStatus.AGREED or deal.disputed_at is not None:
-            return None
-        if deal.accepted_at is None or deal.accepted_at >= cutoff:
-            return None
-        if item is None or item.price_points is None:
-            return None
-        if item.status in ITEM_OUT_OF_CIRCULATION:
-            # Вещь выведена из оборота — её сделки уже закрыты тем, кто её выводил, ключом
-            # `:cascade` (снятие хозяйкой) или `:takedown` (D-103, модератор). Второй RELEASE
-            # пошёл бы по ключу `:timeout`, дедуп бы не сработал, и баллы напечатались бы из
-            # воздуха в append-only журнале, где это не откатывается.
-            return None
-        await apply_ledger_entry(
-            session,
-            user_id=deal.receiver_id,
-            tx_type=PointsTxType.RELEASE,
-            amount=item.price_points,
-            idempotency_key=f"release:deal:{deal.id}:timeout",
-            related_item_id=deal.item_id,
-            related_deal_id=deal.id,
-        )
-        deal.status = DealStatus.CANCELLED
-        # cancelled_by СОЗНАТЕЛЬНО остаётся NULL: кнопку никто не нажал. Такая сделка считается
-        # обеим сторонам — молчание не должно быть дешевле честной отмены (иначе продукт платит
-        # тому, кто ведёт себя хуже).
-        deal.cancel_reason = DealCancelReason.AGREED_TIMEOUT
-        item.status = ItemStatus.ACTIVE
-        analytics.emit(  # D-60
-            session,
-            "deal_cancelled",
-            item_id=deal.item_id,
-            deal_id=deal.id,
-            props={"by": "agreed_timeout"},
-        )
-        await rating_service.apply_penalty(
-            session, user_id=deal.receiver_id, amount=_settings.agreed_timeout_penalty
-        )
-        chat_service.add_system_message(session, deal.id, _MSG_T5)
-        favoriters = tuple(
-            await session.scalars(select(Favorite.user_id).where(Favorite.item_id == deal.item_id))
-        )
-        await session.flush()
-        return _view(deal, favoriter_ids=favoriters)
-
-
 async def _timeout_giver_confirmed(
     sm: async_sessionmaker[AsyncSession], deal_id: int, cutoff: datetime
 ) -> DealActionView | None:
@@ -1645,23 +1593,6 @@ async def sweep_request_timeouts(
     return [v for did in ids if (v := await _timeout_request(sm, did, cutoff)) is not None]
 
 
-async def sweep_agreed_timeouts(
-    sm: async_sessionmaker[AsyncSession], *, hours: int
-) -> list[DealActionView]:
-    cutoff = datetime.now(UTC) - timedelta(hours=hours)
-    async with sm() as session:
-        ids = list(
-            await session.scalars(
-                select(Deal.id).where(
-                    Deal.status == DealStatus.AGREED,
-                    Deal.disputed_at.is_(None),
-                    Deal.accepted_at < cutoff,
-                )
-            )
-        )
-    return [v for did in ids if (v := await _timeout_agreed(sm, did, cutoff)) is not None]
-
-
 async def sweep_giver_confirmed_timeouts(
     sm: async_sessionmaker[AsyncSession], *, hours: int
 ) -> list[DealActionView]:
@@ -1701,6 +1632,17 @@ def agreed_reminder_guard_key(deal_id: int, timepoint: int) -> str:
     """То же для лестницы AGREED. Префикс `agreed:` намеренный: у той же сделки те же timepoint'ы
     встречаются в обеих лестницах, без префикса они глушили бы друг друга."""
     return f"reminder:agreed:{deal_id}:{timepoint}"
+
+
+def agreed_daily_guard_key(deal_id: int, day: int) -> str:
+    """Ключ суточной фазы (D-142): свой на КАЖДЫЕ сутки жизни сделки.
+
+    Раньше вся лестница дедуплицировалась ключом с недельным сроком жизни, и это работало ровно
+    потому, что сделка не могла прожить дольше 72 часов. С отменой таймаута (D-141) сделка живёт
+    вечно, ключ протухал — и напоминание возвращалось само собой раз в неделю. Отдельный ключ на
+    сутки делает повтор ЯВНЫМ и управляемым: одно напоминание в день, ровно как решил владелец.
+    """
+    return f"reminder:agreed:daily:{deal_id}:{day}"
 
 
 async def due_request_expiry_warnings(
@@ -1773,10 +1715,24 @@ async def due_agreed_reminders(
             )
         ).all()
     due: list[AgreedReminderDue] = []
+    ladder_top = max(timepoints) if timepoints else 0
     for deal_id, receiver_id, giver_id, accepted_at, title in rows:
         if accepted_at is None:
             continue
         elapsed_h = (now - accepted_at).total_seconds() / 3600
+        # D-142, СУТОЧНАЯ ФАЗА. Часовая лестница отрабатывает один раз, дальше — раз в сутки,
+        # бессрочно (решение владельца 2026-09-09). Обе фазы не пересекаются: суточная начинается
+        # с первых полных суток ПОСЛЕ верхней ступени лестницы, иначе в день перехода человек
+        # получил бы два напоминания подряд.
+        day = int(elapsed_h // 24)
+        if elapsed_h >= ladder_top and day >= int(ladder_top // 24) + 1:
+            # Срок жизни ключа — двое суток, а не неделя: у каждых суток он свой, и переживать
+            # следующие сутки ему незачем.
+            if await redis.set(agreed_daily_guard_key(deal_id, day), "1", ex=2 * 86_400, nx=True):
+                due.append(
+                    AgreedReminderDue(deal_id, receiver_id, giver_id, title, ladder_top, day=day)
+                )
+            continue
         passed = sorted(tp for tp in timepoints if elapsed_h >= tp)
         if not passed:
             continue

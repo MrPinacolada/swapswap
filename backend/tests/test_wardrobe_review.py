@@ -141,6 +141,31 @@ async def _age_review(
         wi.reviewed_at = wi.reviewed_at - delta
 
 
+async def _publish_from_wardrobe(
+    sm: async_sessionmaker[AsyncSession], user_id: int, wi_id: int, status: ItemStatus
+) -> int:
+    """Связать вещь шкафа с публикацией нужного статуса — без прохода через ручку: тесту нужен
+    факт связи, а не пайплайн модерации."""
+    async with sm() as s, s.begin():
+        cat = Category(key="TOPS_X", name="Верх", base_price_points=6, group_key="TOPS")
+        s.add(cat)
+        await s.flush()
+        it = Item(
+            owner_id=user_id,
+            category_id=cat.id,
+            photos=["items/x.jpg"],
+            title="Свитер",
+            status=status,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        wi = await s.get(WardrobeItem, wi_id)
+        assert wi is not None
+        wi.published_item_id = it.id
+        return it.id
+
+
 async def _review(api: httpx.AsyncClient, uid: int, wi_id: int, decision: str) -> httpx.Response:
     return await api.post(
         f"/wardrobe/items/{wi_id}/review", headers=_auth(uid), json={"decision": decision}
@@ -155,6 +180,87 @@ async def _pending(api: httpx.AsyncClient, uid: int) -> dict[int, bool]:
 
 
 # ── ручка ────────────────────────────────────────────────────────────────────────────────────
+
+
+async def test_a_published_item_leaves_the_deck(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """D-142, самая согласованная находка гейта (шесть линий независимо). Колода предлагала отдать
+    вещь, которая уже лежит в ленте: отказ прилетал ПОСЛЕ заполненной карточки, и вместе с ним
+    терялась вся оставшаяся стопка.
+
+    Терминальная публикация вещь освобождает — отклонённую и снятую отдавать снова можно, и
+    спрашивать про неё в разборе честно."""
+    uid = await _user(sm, "+79995551103")
+    wi_id = await _own_item(sm, mem_storage, uid)
+    deck = (await api.get("/wardrobe/review-deck", headers=_auth(uid))).json()
+    assert [i["id"] for i in deck] == [wi_id]
+
+    item_id = await _publish_from_wardrobe(sm, uid, wi_id, ItemStatus.ACTIVE)
+    assert (await api.get("/wardrobe/review-deck", headers=_auth(uid))).json() == []
+    pending = await _pending(api, uid)
+    assert pending[wi_id] is False, "предикат списка обязан совпасть с колодой"
+
+    # Публикация закончилась — вещь снова кандидат.
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item_id)
+        assert row is not None
+        row.status = ItemStatus.WITHDRAWN
+    back = (await api.get("/wardrobe/review-deck", headers=_auth(uid))).json()
+    assert [i["id"] for i in back] == [wi_id]
+
+
+async def test_review_deck_endpoint_mirrors_the_pending_predicate(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D-142: колода приезжает с сервера, а не собирается клиентом из всего шкафа — со страницами
+    клиентский отбор брал бы начало списка вместо колоды. Предикат обязан совпасть с
+    `review_pending` до вещи: своя, созревшая, без живого решения."""
+    # Созревание задаём явно: с D-142 дефолт нулевой, и «свежая вещь вне колоды» проверялось бы
+    # тогда впустую.
+    monkeypatch.setattr(get_settings(), "wardrobe_review_min_age_days", 3)
+    uid = await _user(sm, "+79995551101")
+    mature = await _own_item(sm, mem_storage, uid, age_days=30)
+    fresh = await _own_item(sm, mem_storage, uid, age_days=0)  # не созрела
+    foreign = await _feed_wardrobe_item(sm, mem_storage, uid)  # чужая — отдавать нельзя
+
+    r = await api.get("/wardrobe/review-deck", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    ids = [i["id"] for i in r.json()]
+    assert ids == [mature]
+    assert fresh not in ids and foreign not in ids
+
+    # Решение убирает вещь из колоды, отмена возвращает — та же механика, что у предиката.
+    assert (await _review(api, uid, mature, "keep")).status_code == 200
+    assert (await api.get("/wardrobe/review-deck", headers=_auth(uid))).json() == []
+    assert (await _review(api, uid, mature, "reset")).status_code == 200
+    back = (await api.get("/wardrobe/review-deck", headers=_auth(uid))).json()
+    assert [i["id"] for i in back] == [mature]
+
+
+async def test_review_deck_asks_about_the_oldest_first(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Порядок колоды — по возрастанию id, то есть от самого давнего. Спрашивать про свежекупленное
+    первым значит получить «оставляю» на всё подряд (persona-fit, §7 спеки)."""
+    uid = await _user(sm, "+79995551102")
+    first = await _own_item(sm, mem_storage, uid, age_days=30)
+    second = await _own_item(sm, mem_storage, uid, age_days=29)
+    third = await _own_item(sm, mem_storage, uid, age_days=28)
+
+    r = await api.get("/wardrobe/review-deck?limit=2", headers=_auth(uid))
+    assert [i["id"] for i in r.json()] == [first, second]
+    assert third not in [i["id"] for i in r.json()]
 
 
 async def test_keep_marks_the_row_and_takes_it_out_of_the_deck(
@@ -322,21 +428,23 @@ async def test_a_fresh_item_does_not_enter_the_deck_until_it_matures(
     enable_wardrobe: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Созревание (`wardrobe_review_min_age_days`). Спрашивать «носишь ли ты это?» про вещь,
-    заведённую сегодня, — способ получить случайный ответ: человек только что сам решил, что она
-    нужна, иначе бы её не фотографировал.
+    """Созревание (`wardrobe_review_min_age_days`). Довод механизма: спрашивать «носишь ли ты
+    это?» про вещь, заведённую сегодня, — способ получить случайный ответ, человек только что сам
+    решил, что она нужна.
 
-    Фикстуры `review_now` здесь намеренно НЕТ — проверяется как раз она.
+    D-142: ДЕФОЛТ теперь 0 — владелец выключил созревание, потому что кнопка разбора открывалась по
+    числу вещей, а колода набиралась по сроку, и свежий шкаф первые трое суток вёл в пустой экран.
+    Сам механизм остался и обязан работать: тест задаёт срок явно, а не опирается на дефолт.
     """
     uid = await _user(sm, "+79995551009")
     fresh = await _own_item(sm, mem_storage, uid, age_days=0)
     ripe = await _own_item(sm, mem_storage, uid, age_days=10)
 
+    monkeypatch.setattr(get_settings(), "wardrobe_review_min_age_days", 3)
     pending = await _pending(api, uid)
     assert pending == {fresh: False, ripe: True}
 
-    # Ноль — осмысленное значение настройки («созревание выключено»), и оно обязано работать:
-    # именно им на альфе проверяют саму механику, не дожидаясь трёх дней.
+    # Ноль — рабочее значение, а не «оператор сломал настройку»: сегодня это дефолт.
     monkeypatch.setattr(get_settings(), "wardrobe_review_min_age_days", 0)
     pending = await _pending(api, uid)
     assert pending == {fresh: True, ripe: True}
@@ -352,6 +460,65 @@ async def test_review_is_invisible_while_the_wardrobe_flag_is_off(
 
 
 # ── телеметрия «Витрины» (FR-6) ──────────────────────────────────────────────────────────────
+
+
+async def test_sort_funnel_event_is_accepted_and_review_is_recorded_server_side(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """D-142: воронка разбора строится на двух слоях, и оба нужны.
+
+    Клиент — единственный, кто знает, сколько карточек показали, что человек решил «отдаю» (стопка
+    локальная и до публикации на сервер не уходит) и чем кончилась сессия. Сервер добирает то, что
+    нельзя доверять батчу: «оставила себе» и отмена приходят по HTTP и переживают потерю телеметрии
+    — на убитом приложении батч не долетает вовсе."""
+    uid = await _user(sm, "+79995551012")
+    body = {
+        "launch_id": "launch-d142-0001",
+        "events": [
+            {
+                "type": "client:wardrobe_sort",
+                "client_event_id": "evt-d142-sort-01",
+                "props": {"event": "opened", "deck_size": 8, "own_total": 13},
+            },
+            {
+                "type": "client:wardrobe_sort",
+                "client_event_id": "evt-d142-sort-02",
+                "props": {"event": "give", "position": 3},
+            },
+            {
+                "type": "client:wardrobe_sort",
+                "client_event_id": "evt-d142-sort-03",
+                "props": {
+                    "event": "ended",
+                    "seen": 8,
+                    "kept": 5,
+                    "given": 3,
+                    "undos": 1,
+                    "exhausted": True,
+                    "reason": "finished",
+                    "pile": 3,
+                    "duration_sec": 47,
+                },
+            },
+        ],
+    }
+    assert (await api.post("/analytics/batch", json=body, headers=_auth(uid))).status_code == 204
+
+    wi_id = await _own_item(sm, mem_storage, uid)
+    assert (await _review(api, uid, wi_id, "keep")).status_code == 200
+    assert (await _review(api, uid, wi_id, "reset")).status_code == 200
+
+    async with sm() as s:
+        rows = list((await s.scalars(select(AnalyticsEvent))).all())
+    sort_events = [r for r in rows if r.event_type == "client:wardrobe_sort"]
+    assert len(sort_events) == 3, "тип дропнут молча — воронки разбора не будет"
+    assert {r.props["event"] for r in sort_events if r.props} == {"opened", "give", "ended"}
+
+    reviewed = [r for r in rows if r.event_type == "wardrobe_reviewed"]
+    assert [r.props["decision"] for r in reviewed if r.props] == ["keep", "reset"]
 
 
 async def test_wardrobe_home_event_and_sort_targets_are_accepted(

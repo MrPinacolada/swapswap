@@ -29,6 +29,43 @@ export function getWardrobe(): Promise<WardrobePage> {
   return api<WardrobePage | WardrobeItem[]>('/wardrobe/items?envelope=1').then(toPage);
 }
 
+/**
+ * D-142: страница шкафа. Пагинация включается КЛИЕНТОМ — попросил `limit`, получил страницу и
+ * курсор; не попросил, как `getWardrobe` выше, получил весь шкаф, как было.
+ *
+ * `getWardrobe` не трогаем и не заменяем: её зовут сборщик образа и черновик публикации, и им
+ * нужен полный набор, а не первая страница.
+ *
+ * Курсор приходит строкой (форма поля из D-106), а наружу отдаём как есть — склеивать его в
+ * число незачем, единственный его потребитель передаёт его обратно.
+ */
+export function getWardrobePage(opts?: {
+  limit?: number;
+  cursor?: string | null;
+}): Promise<WardrobePage> {
+  const q = new URLSearchParams({ envelope: '1', limit: String(opts?.limit ?? 60) });
+  if (opts?.cursor) q.set('cursor', opts.cursor);
+  return api<WardrobePage | WardrobeItem[]>(`/wardrobe/items?${q.toString()}`).then(toPage);
+}
+
+/** D-142: одна вещь по id. До пагинации клиент искал её в полном списке — со страницами такой
+ *  поиск находил бы вещь через раз. */
+export function getWardrobeItem(id: number): Promise<WardrobeItem> {
+  return api<WardrobeItem>(`/wardrobe/items/${id}`);
+}
+
+/**
+ * D-142: колода разбора с сервера. Раньше клиент тянул весь шкаф и отбирал её сам; с первой
+ * страницей он собирал бы колоду из начала шкафа, а не из того, что реально ждёт разбора.
+ *
+ * Предикат живёт на сервере целиком: сроки решений — настройки, и вторая их копия в бандле
+ * разъехалась бы с первой молча.
+ */
+export function getReviewDeck(limit?: number): Promise<WardrobeItem[]> {
+  const q = limit != null ? `?limit=${limit}` : '';
+  return api<WardrobeItem[]>(`/wardrobe/review-deck${q}`);
+}
+
 function toPage(res: WardrobePage | WardrobeItem[]): WardrobePage {
   if (!Array.isArray(res)) return res;
   // Старый бэк. Считаем ровно по тому же правилу, что и сервер (D-94: полка приоритетнее

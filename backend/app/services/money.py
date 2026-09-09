@@ -274,8 +274,13 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
             what="пэкшот fashn перед вырезкой фона",
             unit_rub=round(call, 2),
             free="всегда бесплатно",
-            cap=f"{s.wardrobe_uploads_max_per_day} загрузок в сутки",
-            ceiling_rub=round(s.wardrobe_uploads_max_per_day * call, 2),
+            cap=(
+                f"{s.wardrobe_own_uploads_max_per_day} своих + "
+                f"{s.wardrobe_feed_adds_max_per_day} из ленты в сутки"
+            ),
+            ceiling_rub=round(
+                (s.wardrobe_own_uploads_max_per_day + s.wardrobe_feed_adds_max_per_day) * call, 2
+            ),
             ceiling_kind="day",
             note="при выключенном пэкшоте вырезка своя и бесплатная",
         ),

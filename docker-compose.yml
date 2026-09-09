@@ -79,7 +79,10 @@ services:
 
   worker:
     <<: *backend-image
-    command: ["arq", "app.workers.worker.WorkerSettings"]
+    # D-142: две очереди ARQ в одном процессе — вырезка фона больше не делит очередь с
+    # нейромодерацией. На проде эта строка не работает (файл туда не доезжает), там команду
+    # задаёт CMD в `backend/Dockerfile.worker` — он и правится, а не поле в UI Coolify.
+    command: ["python", "-m", "app.workers.run"]
     # Воркер не слушает HTTP вовсе. Без этой метки traefik всё равно пытается собрать для него
     # маршрут и раз за разом пишет `service "backend-worker-…" error: port is missing` — 120
     # строк за неделю 02–09.08. Ошибка безобидна, но она приучает пролистывать логи прокси.

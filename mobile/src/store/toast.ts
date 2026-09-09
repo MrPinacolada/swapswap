@@ -2,8 +2,10 @@ import { create } from 'zustand';
 
 /** 'default' = plain error/confirmation (tap dismisses). 'action' = tappable high-salience toast
  * (B-35 incoming-request signal): distinct visual treatment + a tap that runs `onPress`, not just
- * dismiss. */
-export type ToastVariant = 'default' | 'action';
+ * dismiss. 'undo' = отмена только что сделанного (разбор гардероба, D-137): тоже тап → `onPress`,
+ * но на графите и со стрелкой отмены — роза здесь значила бы «беру чужое», а шеврон «вперёд»
+ * обучен вести в другой экран (гейт UX 2026-09-08). */
+export type ToastVariant = 'default' | 'action' | 'undo';
 
 /** Окно отмены для Undo-тостов (§4 п.6 wardrobe-home-variants.md: «Любое решение отменяется одним
  *  тапом Undo-тостом (5 с, «Отменить»)»). Дефолтные 4.5 с у action-тоста заведены под другой

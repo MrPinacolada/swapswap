@@ -55,6 +55,26 @@ class StorageProvider(Protocol):
     async def list_keys(self, prefix: str) -> list[tuple[str, datetime]]: ...
 
 
+def is_missing_object(exc: BaseException) -> bool:
+    """Различает «объекта нет» и «хранилище недоступно» (D-142).
+
+    Разница не педантичная: первое — состояние данных, за него честно просят перефотографировать;
+    второе — НАШ сбой, и выдавать его за действие пользователя значит просить человека чинить нашу
+    поломку, а заодно прятать отказ хранилища от мониторинга (422 не выглядит инцидентом).
+
+    Классифицируем ЗДЕСЬ, а не у вызывающего: коды ошибок botocore — знание слоя хранилища, и
+    вторая его копия в роутере разъехалась бы с первой.
+    """
+    if isinstance(exc, KeyError):  # MemoryStorageProvider
+        return True
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    code = response.get("Error", {}).get("Code")
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in {"NoSuchKey", "NoSuchBucket", "404"} or status == 404
+
+
 class MemoryStorageProvider:
     """In-process storage for tests (no MinIO/docker needed)."""
 

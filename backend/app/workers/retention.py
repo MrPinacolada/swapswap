@@ -124,6 +124,13 @@ def _chat_purge_predicate(cutoff: datetime, hard_cutoff: datetime) -> Any:
     законных интересов). Иначе жалоба на фото приводила бы к тому, что улика исчезает по
     расписанию раньше, чем модератор до неё дошёл.
 
+    Брошенная живая сделка (D-142). До снятия таймаута T5 сделка в AGREED не могла прожить дольше
+    72 часов и гарантированно становилась терминальной — значит попадала в обычную ветку. После
+    D-141 она живёт вечно, и якоря у неё не было ВООБЩЕ: фото такой переписки доживали до годового
+    потолка вместо тридцати дней. Якорь — `accepted_at`, окно то же: сделка, в которой за месяц
+    никто ничего не нажал, доказательной ценности не несёт, а лица, интерьеры и номера подъездов в
+    ней лежат ровно те же. Legal hold (открытый пост-спор, неразобранная жалоба) действует и здесь.
+
     Абсолютный потолок: всё старше `hard_cutoff` по created_at, БЕЗ оглядки на hold. Это
     сознательное решение, а не дыра в hold'е: сделка, зависшая в споре на год, — не идущее
     разбирательство, а брошенная строка, и вечно хранить в ней лица и интерьеры квартир нечем
@@ -131,6 +138,27 @@ def _chat_purge_predicate(cutoff: datetime, hard_cutoff: datetime) -> Any:
     """
     open_report = exists().where(
         UserReport.source_deal_id == Deal.id, UserReport.resolved_at.is_(None)
+    )
+    # Якорь — ПОСЛЕДНЯЯ АКТИВНОСТЬ, а не `accepted_at`. Первая версия правки смотрела только на
+    # момент принятия, и переписка пары, которая месяц спокойно договаривается о встрече, теряла
+    # кадры прямо посреди разговора — «брошенная» и «долгая» это разные вещи, и различает их
+    # только то, писал ли кто-нибудь. `coalesce` на случай сделки вообще без сообщений: тогда
+    # честный якорь — принятие.
+    last_message = (
+        select(func.max(ChatMessage.created_at))
+        .where(ChatMessage.deal_id == Deal.id)
+        # `correlate(Deal)` обязателен: внешний запрос сам выбирает из `chat_messages`, и без
+        # явного указания SQLAlchemy скоррелировала бы обе таблицы — подзапрос остался бы вовсе
+        # без FROM и падал бы на построении.
+        .correlate(Deal)
+        .scalar_subquery()
+    )
+    abandoned = and_(
+        Deal.status == DealStatus.AGREED,
+        Deal.accepted_at.is_not(None),
+        func.coalesce(last_message, Deal.accepted_at) < cutoff,
+        Deal.disputed_at.is_(None),
+        ~open_report,
     )
     normal = and_(
         Deal.status.in_(_DEAL_TERMINAL),
@@ -145,7 +173,7 @@ def _chat_purge_predicate(cutoff: datetime, hard_cutoff: datetime) -> Any:
         ),
         ~open_report,
     )
-    return or_(normal, Deal.created_at < hard_cutoff)
+    return or_(normal, abandoned, Deal.created_at < hard_cutoff)
 
 
 async def purge_chat_photos(

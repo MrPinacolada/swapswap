@@ -28,7 +28,12 @@ import {
   collapseToBucket,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
-import { hasLivePublication } from '../../lib/wardrobeHome';
+import {
+  hasLivePublication,
+  needsPublicationFix,
+  PUBLICATION_LABEL,
+  tileMarker,
+} from '../../lib/wardrobeHome';
 import { haptics } from '../../lib/haptics';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
@@ -195,7 +200,16 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
     if (item == null) return;
     haptics.commit();
     sheet.current?.dismiss();
-    nav.navigate('WardrobeGive', { wardrobeItemId: item.id });
+    nav.navigate('WardrobeGive', { wardrobeItemId: item.id, source: 'sheet' });
+  }, [item, nav]);
+
+  /** D-142: увести чинить ОТКЛОНЁННУЮ публикацию. Тот же экран правки, что из «Моих вещей», —
+   *  заводить для этого второй маршрут незачем. */
+  const onFixPublication = useCallback(() => {
+    if (item?.published_item_id == null) return;
+    haptics.tick();
+    sheet.current?.dismiss();
+    nav.navigate('EditItem', { itemId: item.published_item_id });
   }, [item, nav]);
 
   const onSaveTitle = useCallback(() => {
@@ -319,13 +333,51 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               <Text style={styles.foreignNote}>
                 Эта вещь чужая, из твоего избранного. Отдавать можно только свои вещи.
               </Text>
+            ) : tileMarker(item) != null ? (
+              /* D-142 (владелец 2026-09-09): вещи фактически нет — отдана, забронирована,
+                 попросили. Предлагать «Отдать даром» здесь значит звать человека заполнять
+                 карточку ради отказа: сервер такую публикацию не примет, а на отданной вещи это
+                 ещё и прямая неправда — шторка сама пишет, что вещь ушла.
+                 Состояние снимается само: отменили сделку — строка пропадёт. */
+              <View style={styles.publishedRow}>
+                <Ionicons name="lock-closed-outline" size={18} color={color.muted} />
+                <Text style={styles.unavailableText}>
+                  {item.given_away
+                    ? 'Эту вещь ты отдала'
+                    : (PUBLICATION_LABEL[item.item_status ?? ''] ?? 'Сейчас недоступна')}
+                </Text>
+              </View>
+            ) : needsPublicationFix(item) ? (
+              /* D-142: у отклонённой публикации ещё есть попытки — ведём чинить ЕЁ, а не заводить
+                 вторую карточку на тот же предмет (так и предписывал FR-4). «Отдать даром» ниже
+                 останется, когда попытки кончатся: тогда сервер закроет прошлую сам. */
+              <Pressable
+                onPress={onFixPublication}
+                disabled={busy}
+                style={({ pressed }) => [styles.giveRow, pressed ? styles.giveRowPressed : null]}
+                accessibilityRole="button"
+                accessibilityLabel="Не прошла проверку. Исправить карточку"
+              >
+                <View style={[styles.giveGlyph, styles.fixGlyph]}>
+                  <Ionicons name="alert" size={18} color={color.white} />
+                </View>
+                <View style={styles.buildInfo}>
+                  <Text style={styles.giveTitle} numberOfLines={1}>
+                    Не прошла проверку
+                  </Text>
+                  <Text style={styles.buildSub}>Исправить карточку и отправить снова</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={20} color={color.giveDeep} />
+              </Pressable>
             ) : hasLivePublication(item) ? (
               <View style={styles.publishedRow}>
                 <Ionicons name="checkmark-circle-outline" size={18} color={color.giveDeep} />
                 <Text style={styles.publishedText}>
-                  {item.item_status === 'PENDING' || item.item_status === 'NEEDS_REVIEW'
-                    ? 'На проверке'
-                    : 'В ленте'}
+                  {/* D-142: «В ленте» больше не значит «в любом живом статусе». Забронированную
+                      под чужую сделку вещь так и подписывали, и после снятия таймаута (D-141) это
+                      состояние стало вечным — человек читал «в ленте» про вещь, которой в ленте
+                      нет уже неделю. */}
+                  {PUBLICATION_LABEL[item.item_status ?? ''] ?? 'В ленте'}
                 </Text>
               </View>
             ) : (
@@ -531,9 +583,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Отказ модерации — не «отдаю»: зелёный тут значил бы, что действие ведёт вещь к человеку, а
+  // оно ведёт человека чинить карточку. Роза — тот же цвет, что у всех «требуется твоё внимание».
+  fixGlyph: { backgroundColor: color.primaryDeep },
   giveTitle: { fontFamily: font.semibold, fontSize: 16, color: color.giveDeep },
   // Живая публикация: факт, а не действие — потому и без нажимаемости, канта и шеврона.
   publishedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 24 },
+  unavailableText: { fontFamily: font.medium, fontSize: 14, color: color.muted, flexShrink: 1 },
   publishedText: { fontFamily: font.medium, fontSize: 15, color: color.giveDeep },
   foreignNote: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
   divider: { height: 1, backgroundColor: color.line },

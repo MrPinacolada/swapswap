@@ -236,7 +236,14 @@ async def slate(
     if frozen_on == on_date:
         return Slate([], False, rotation_exhausted=True)
 
-    items = await wardrobe_service.list_items(session, user_id=user_id)
+    # D-142: только НОСИБЕЛЬНОЕ. Раньше слейт собирался из всего шкафа, и человека могли одеть в
+    # вещь, которую он уже отдал, или в зарезервированную под чужую сделку — причём за отрисовку
+    # такого комплекта мы платим внешнему сервису.
+    items = await wardrobe_service.wearable_items(
+        session,
+        user_id=user_id,
+        rows=await wardrobe_service.list_items(session, user_id=user_id),
+    )
     seed = _seed(user_id, on_date)
 
     # ПОРОГ ВХОДА (owner 2026-08-26): образ дня показывается только тем, у кого из шкафа набирается
@@ -313,8 +320,15 @@ def _seed(user_id: int, on_date: date) -> int:
 
 
 async def missing(session: AsyncSession, *, user_id: int) -> list[str]:
-    """Каких групп не хватает, чтобы подбор заработал. Пусто — работает."""
-    items = await wardrobe_service.list_items(session, user_id=user_id)
+    """Каких групп не хватает, чтобы подбор заработал. Пусто — работает.
+
+    Считается по тому же носибельному набору, что и сам слейт (D-142): иначе строка сказала бы
+    «всё есть», а подбор не собрался бы — расхождение объяснить человеку нечем."""
+    items = await wardrobe_service.wearable_items(
+        session,
+        user_id=user_id,
+        rows=await wardrobe_service.list_items(session, user_id=user_id),
+    )
     return outfit_service.missing_for_skeleton(items)
 
 

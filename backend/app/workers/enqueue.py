@@ -31,10 +31,23 @@ async def enqueue_remoderation(item_id: int) -> None:
     await pool.enqueue_job("remoderate_item", item_id)
 
 
-async def enqueue_bg_removal(wardrobe_item_id: int) -> None:
-    """D-66: self-host background removal for a newly added / retried wardrobe item."""
+async def enqueue_bg_removal(wardrobe_item_id: int, *, delay_sec: int = 0) -> None:
+    """D-66: self-host background removal for a newly added / retried wardrobe item.
+
+    D-142: уезжает в ОТДЕЛЬНУЮ очередь. Раньше она была общей с нейромодерацией, и пачка
+    добавлений в шкаф задерживала публикацию вещей у всей платформы: вырезка держит семафор и
+    минуты CPU, а очередь одна на всех.
+    """
     pool = await _get_pool()
-    await pool.enqueue_job("remove_background", wardrobe_item_id)
+    await pool.enqueue_job(
+        "remove_background",
+        wardrobe_item_id,
+        _queue_name=_settings.arq_media_queue,
+        # D-142: задержка — окно отмены. Вещь, добавленную из ленты, человек может убрать тостом
+        # за пять секунд, и платить провайдеру за неё к тому моменту не за что. Удалённая вещь
+        # задачу не роняет: воркер читает строку и молча выходит, если её уже нет.
+        _defer_by=delay_sec if delay_sec > 0 else None,
+    )
 
 
 async def enqueue_look_tryon(

@@ -419,26 +419,58 @@ async def enforce_pickup_no_captcha_quota(redis: Redis, settings: Settings, *, i
     await pipe.execute()
 
 
-# --- Wardrobe cost-guards (D-66; security review 2026-08-19, H-4 / MED-3) -------------------
-# Обе ручки ниже ставят задачу в ЕДИНСТВЕННУЮ очередь ARQ, которую воркер делит с `moderate_item`.
-# Размерные потолки шкафа (`wardrobe_max_own_items` / `wardrobe_max_items`) тут не помогают: они
-# про то, сколько лежит, а не сколько раз в час это можно перезалить — DELETE освобождает место
-# мгновенно. Дневной бакет на пользователя, как у upload/report/vision.
+# --- Wardrobe cost-guards (D-66; security review 2026-08-19, H-4 / MED-3; D-142) ------------
+# Пополнить шкаф можно ДВУМЯ путями, и оба ставят задачу в очередь ARQ, которую воркер делит с
+# `moderate_item`: своё фото и импорт чужой вещи из ленты. Размерные потолки шкафа тут не помогают
+# — они про то, сколько лежит, а не сколько раз в час это можно перезалить: DELETE освобождает
+# место мгновенно.
+#
+# D-142: раньше бакет был ОДИН на 120, висел на своих фото и на смене фото фигуры, а импорт из
+# ленты не метрировало вообще ничто. Теперь три независимых бакета по источнику: разная цена,
+# разные потолки, и отказ в одном не гасит остальные. Смена фото фигуры в очередь не ставит
+# ничего и живёт отдельно просто потому, что делила бакет со шкафом исторически.
 
 
-class WardrobeUploadQuotaExceeded(QuotaHit):
+class WardrobeOwnUploadQuotaExceeded(QuotaHit):
     feature = "wardrobe_add"
 
     def __init__(self, *, user_id: int | None = None) -> None:
         super().__init__(
+            # Код ошибки НЕ меняется: на него завязан `BATCH_STOP_CODES` в мобилке, и переименование
+            # тихо сломало бы остановку партии на полпути.
             error="wardrobe_upload_quota_exceeded",
-            # Бакет общий для ДВУХ ручек: добавление вещи и смена фото фигуры примерки
-            # (обе — загрузка фото плюс тяжёлая обработка на общем воркере). Поэтому текст
-            # намеренно не называет гардероб: на смене фигуры «загрузок в гардероб» звучало бы
-            # не про то, что человек только что делал.
-            message="На сегодня достаточно загрузок фото. Продолжишь завтра.",
+            message="На сегодня хватит новых вещей в шкафу. Продолжишь завтра.",
             status_code=429,
             user_id=user_id,
+        )
+
+
+class WardrobeFeedAddQuotaExceeded(QuotaHit):
+    # Своя строка в сетке «Фичи»: импорт из ленты платит столько же, сколько своё фото, но упирается
+    # в свой потолок — смешав их в одном источнике, мы не увидели бы, какой из путей жжёт бюджет.
+    feature = "wardrobe_add_feed"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
+        super().__init__(
+            error="wardrobe_feed_quota_exceeded",
+            message=(
+                "На сегодня хватит вещей из ленты. "
+                "Продолжишь завтра — избранное никуда не денется."
+            ),
+            status_code=429,
+            user_id=user_id,
+        )
+
+
+class TryOnModelPhotoQuotaExceeded(AppError):
+    """Смена фото фигуры примерки. НЕ `QuotaHit`: в очередь она ничего не ставит и в помесячную
+    сетку расходов не идёт — считать её отказом фичи значило бы приписать шкафу чужой расход."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "tryon_model_photo_quota_exceeded",
+            "На сегодня хватит смен фото фигуры. Продолжишь завтра.",
+            429,
         )
 
 
@@ -475,9 +507,19 @@ class DailyLookRenderQuotaExceeded(QuotaHit):
         )
 
 
-def _wardrobe_upload_quota_key(user_id: int) -> str:
+def _wardrobe_own_upload_quota_key(user_id: int) -> str:
     day = int(time.time() // 86_400)  # UTC day index
-    return f"wardrobe:upload:{user_id}:{day}"
+    return f"wardrobe:own:{user_id}:{day}"
+
+
+def _wardrobe_feed_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"wardrobe:feed:{user_id}:{day}"
+
+
+def _tryon_model_photo_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"tryon:model_photo:{user_id}:{day}"
 
 
 def _look_tryon_quota_key(user_id: int) -> str:
@@ -510,14 +552,42 @@ async def _enforce_day_bucket(
     await pipe.execute()
 
 
-async def enforce_wardrobe_upload_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+async def enforce_wardrobe_own_upload_quota(
+    redis: Redis, settings: Settings, *, user_id: int
+) -> None:
     """H-4: одна загрузка = один self-host ONNX-инференс на общем воркере."""
     await _enforce_day_bucket(
         redis,
-        _wardrobe_upload_quota_key(user_id),
-        settings.wardrobe_uploads_max_per_day,
-        WardrobeUploadQuotaExceeded,
+        _wardrobe_own_upload_quota_key(user_id),
+        settings.wardrobe_own_uploads_max_per_day,
+        WardrobeOwnUploadQuotaExceeded,
         user_id=user_id,
+    )
+
+
+async def enforce_wardrobe_feed_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """D-142: импорт из ленты стоит столько же, сколько своё фото — ONNX плюс платный пэкшот.
+    Заряжается на СОЗДАНИИ строки, а не на входе в ручку: идемпотентный повтор той же вещи ничего
+    не ставит в очередь и бюджета тратить не должен."""
+    await _enforce_day_bucket(
+        redis,
+        _wardrobe_feed_quota_key(user_id),
+        settings.wardrobe_feed_adds_max_per_day,
+        WardrobeFeedAddQuotaExceeded,
+        user_id=user_id,
+    )
+
+
+async def enforce_tryon_model_photo_quota(
+    redis: Redis, settings: Settings, *, user_id: int
+) -> None:
+    """D-142: свой бакет вместо общего со шкафом. `user_id` не передаётся в исключение — оно не
+    `QuotaHit` и в помесячную сетку расходов не идёт (см. класс)."""
+    await _enforce_day_bucket(
+        redis,
+        _tryon_model_photo_quota_key(user_id),
+        settings.tryon_model_photo_max_per_day,
+        TryOnModelPhotoQuotaExceeded,
     )
 
 

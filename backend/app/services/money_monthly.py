@@ -97,7 +97,9 @@ FEATURE_KEYS = (
 #: входа — человека нет, не считается (прочерк).
 QUOTA_SOURCES: dict[str, tuple[str, ...]] = {
     "item_upload": ("item_upload",),
-    "wardrobe_add": ("wardrobe_add",),
+    # D-142: у фичи «Вещь в гардероб» ДВА источника отказа — свои кадры и импорт из ленты
+    # (прецедент двух источников — tryon_look). Лист остаётся одной строкой.
+    "wardrobe_add": ("wardrobe_add", "wardrobe_add_feed"),
     "detect": ("detect",),
     "tryon_feed": ("tryon_feed",),
     "tryon_look": ("tryon_look_day", "tryon_look_credits"),

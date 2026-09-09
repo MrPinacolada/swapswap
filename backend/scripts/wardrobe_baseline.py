@@ -155,6 +155,83 @@ ORDER BY 1
 """
 
 
+# D-142: ПЕРВИЧНЫЙ КРИТЕРИЙ ВЫКАТА из §9 спеки — доля новых аккаунтов, у кого на 7-й день жизни
+# в шкафу ≥6 вещей в ≥3 группах, из них ≥4 своих. До этого его не считал ни один скрипт и ни одна
+# ручка, то есть решение о выкате принимать было не по чему.
+#
+# Читается двояко, поэтому печатаем ОБА счёта рядом:
+#   мягкий  — 6 вещей и 3 группы по ВСЕМУ шкафу (включая импорт), 4 своих;
+#   строгий — и 6, и 3 группы считаются только по СВОИМ вещам.
+# Разница видна на первом же прогоне, и выбор остаётся за владельцем, а не прячется в SQL.
+#
+# Вещь без группы (`group_key IS NULL` — автоопределение промолчало) в счёт ГРУПП не идёт, но
+# печатается отдельной колонкой: это дырка данных, и прятать её нельзя.
+#
+# «На 7-й день» = состояние шкафа на момент `created_at + 7 дней`, поэтому в когорту берутся
+# только аккаунты старше недели. Удалённые вещи из истории не восстановить (строки удаляются
+# физически), так что счёт идёт по тому, что лежит сейчас, и это ЗАНИЖЕННАЯ оценка.
+ACTIVATION_SQL = """
+WITH cohort AS (
+    SELECT id, created_at
+    FROM users
+    WHERE NOT is_seed
+      AND created_at <= now() - interval '7 days'
+      AND created_at >= now() - make_interval(days => %(days)s)
+), at_d7 AS (
+    SELECT c.id,
+           count(wi.id)                                                        AS items,
+           count(wi.id) FILTER (WHERE wi.source_type = 'OWN')                  AS own_items,
+           count(DISTINCT wi.group_key) FILTER (WHERE wi.group_key IS NOT NULL) AS groups,
+           count(DISTINCT wi.group_key) FILTER (
+               WHERE wi.group_key IS NOT NULL AND wi.source_type = 'OWN'
+           )                                                                    AS own_groups,
+           count(wi.id) FILTER (WHERE wi.group_key IS NULL)                     AS ungrouped
+    FROM cohort c
+    LEFT JOIN wardrobe_items wi
+           ON wi.user_id = c.id
+          AND wi.created_at <= c.created_at + interval '7 days'
+    GROUP BY c.id
+)
+SELECT count(*)                                                                 AS cohort_size,
+       count(*) FILTER (WHERE items >= 6 AND groups >= 3 AND own_items >= 4)     AS soft_pass,
+       count(*) FILTER (WHERE own_items >= 6 AND own_groups >= 3)                AS strict_pass,
+       count(*) FILTER (WHERE items > 0)                                         AS any_items,
+       coalesce(sum(ungrouped), 0)                                               AS ungrouped_items
+FROM at_d7
+"""
+
+# Воронка разбора одним GROUP BY. Клиентские шаги приходят типом `client:wardrobe_sort` с
+# `props.event`, серверные — своими типами: `wardrobe_reviewed` переживает потерю телеметрии
+# (батч на убитом приложении не долетает вовсе), `item_uploaded` с `give_source = sort` отмечает
+# конец воронки — стопка реально доехала до ленты.
+SORT_FUNNEL_SQL = """
+SELECT CASE
+         WHEN event_type = 'client:wardrobe_sort' AND props->>'event' = 'opened'
+              THEN 'разбор 1. открыл экран'
+         WHEN event_type = 'client:wardrobe_sort' AND props->>'event' = 'give'
+              THEN 'разбор 2. решение «отдаю»'
+         WHEN event_type = 'client:wardrobe_sort' AND props->>'event' = 'ended'
+              THEN 'разбор 3. сессия закончилась'
+         WHEN event_type = 'wardrobe_reviewed' AND props->>'decision' = 'keep'
+              THEN 'разбор ~  «оставляю» (сервер)'
+         WHEN event_type = 'wardrobe_reviewed' AND props->>'decision' = 'reset'
+              THEN 'разбор ~  отмена решения (сервер)'
+         WHEN event_type = 'item_uploaded' AND props->>'give_source' = 'sort'
+              THEN 'разбор 4. доехало до ленты'
+         WHEN event_type = 'item_uploaded' AND props->>'give_source' = 'sheet'
+              THEN 'шкаф   —  отдали из шторки вещи'
+         ELSE      'шкаф   —  отдали из шкафа (источник не размечен)'
+       END AS step,
+       count(*) AS n
+FROM analytics_events
+WHERE created_at >= now() - make_interval(days => %(days)s)
+  AND (event_type IN ('client:wardrobe_sort', 'wardrobe_reviewed')
+       OR (event_type = 'item_uploaded' AND props->>'from_wardrobe' = 'true'))
+GROUP BY 1
+ORDER BY 1
+"""
+
+
 def _resolve_url() -> str | None:
     """Адрес базы: переменная окружения, иначе настройки приложения.
 
@@ -198,6 +275,15 @@ async def main() -> int:
         ).one()
         tryon = (
             await conn.execute(text(TRYON_SQL.replace("%(days)s", ":days")), {"days": days})
+        ).all()
+        # Окно когорты шире отчётного: за 14 дней новых аккаунтов старше недели почти нет.
+        activation = (
+            await conn.execute(
+                text(ACTIVATION_SQL.replace("%(days)s", ":days")), {"days": max(days, 90)}
+            )
+        ).one()
+        sort_funnel = (
+            await conn.execute(text(SORT_FUNNEL_SQL.replace("%(days)s", ":days")), {"days": days})
         ).all()
     await engine.dispose()
 
@@ -254,6 +340,29 @@ async def main() -> int:
             "  `look_build_from_item` появится только после выката D-107 — "
             "сейчас его быть не должно"
         )
+
+    print("\n═══ КРИТЕРИЙ ВЫКАТА (§9 D-137) — состояние шкафа на 7-й день ═══")
+    if activation.cohort_size == 0:
+        print("  когорта пуста: аккаунтов старше недели нет — считать нечего")
+    else:
+        soft = activation.soft_pass / activation.cohort_size * 100
+        strict = activation.strict_pass / activation.cohort_size * 100
+        print(f"  когорта:          {activation.cohort_size} чел. (старше 7 дней, без посевных)")
+        print(f"  завели хоть что:  {activation.any_items}")
+        print(f"  мягкий счёт:      {activation.soft_pass} ({soft:.1f}%)  "
+              f"— 6 вещей в 3 группах по всему шкафу, из них 4 свои")
+        print(f"  строгий счёт:     {activation.strict_pass} ({strict:.1f}%)  "
+              f"— 6 своих вещей в 3 группах")
+        print(f"  вещей без группы: {activation.ungrouped_items}  "
+              f"(в счёт групп не идут — дырка автоопределения)")
+        print("  ⚠️ ЗАНИЖЕНО: удалённые вещи из истории не восстановить, строки удаляются физически")
+
+    print(f"\n═══ РАЗБОР (за {days} дн.) ═══")
+    if not sort_funnel:
+        print("  событий нет — экран разбора либо не выкачен, либо им не пользуются")
+    else:
+        for row in sort_funnel:
+            print(f"    {row.n:>5}  {row.step}")
 
     print(
         "\n⚠️ Доля СЕССИЙ, а не людей: user_id в событиях запрещён (D-60), связать сессии с "

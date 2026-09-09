@@ -9,11 +9,12 @@ BA-гейта, поэтому тест сравнивает БАЙТЫ: опуб
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 from PIL import Image, ImageStat
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -208,15 +209,19 @@ async def test_provenance_is_written_in_the_same_transaction(
     assert (await _wi(sm, wi_id)).published_item_id == r.json()["id"]
 
 
-async def test_photos_from_the_form_win_but_provenance_still_lands(
+async def test_extra_shots_are_added_to_the_wardrobe_frame_not_instead_of_it(
     api: httpx.AsyncClient,
     sm: async_sessionmaker[AsyncSession],
     mem_storage: MemoryStorageProvider,
     enable_wardrobe: None,
 ) -> None:
-    """Человек мог доснять кадры прямо в черновике. Тогда публикуются ЕГО фото — но связь со
-    шкафом всё равно проставляется: иначе метрика моста теряла бы именно тех, кто дошёл до конца
-    формы и постарался."""
+    """D-142: человек доснял кадры прямо в черновике. Раньше кадр шкафа в этой ветке молча
+    выбрасывался, хотя черновик показывает его первым слотом и подписан «можно добавить ещё
+    кадры» — то есть в ленту уезжало не то, что человек видел перед отправкой.
+
+    Кадр шкафа идёт первым: он и есть главный снимок вещи, досъёмка — дополнение (бирка, дефект,
+    вид сзади). Связь со шкафом проставляется в любом случае, иначе метрика моста теряла бы именно
+    тех, кто дошёл до конца формы и постарался."""
     uid = await _user(sm, "+79995552003")
     cid = await _category(sm)
     wi_id, original = await _cut_out_own_item(sm, mem_storage, uid)
@@ -225,10 +230,67 @@ async def test_photos_from_the_form_win_but_provenance_still_lands(
     r = await _publish(api, uid, cid, wi_id, photos=[("photos", ("new.jpg", fresh, "image/jpeg"))])
     assert r.status_code == 201, r.text
     item = await _item(sm, r.json()["id"])
-    published = _mean_rgb(mem_storage.store[item.photos[0]])
-    assert _close(published, _mean_rgb(fresh)), "взяли кадр из шкафа вместо досъёмки"
-    assert not _close(published, _mean_rgb(original))
+    assert len(item.photos) == 2, "досъёмка обязана ДОБАВИТЬСЯ, а не заменить кадр шкафа"
+    assert _close(_mean_rgb(mem_storage.store[item.photos[0]]), _mean_rgb(original))
+    assert _close(_mean_rgb(mem_storage.store[item.photos[1]]), _mean_rgb(fresh))
     assert (await _wi(sm, wi_id)).published_item_id == item.id
+
+
+async def test_extra_shots_are_capped_and_the_wardrobe_frame_survives(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Обрезка по потолку идёт С КОНЦА: лишними оказываются последние добавленные кадры, а не
+    главный снимок вещи."""
+    uid = await _user(sm, "+79995552004")
+    cid = await _category(sm)
+    wi_id, original = await _cut_out_own_item(sm, mem_storage, uid)
+    cap = get_settings().max_photos
+    extra = [
+        ("photos", (f"n{i}.jpg", _jpeg((10 * i, 20, 200)), "image/jpeg")) for i in range(cap)
+    ]
+
+    r = await _publish(api, uid, cid, wi_id, photos=extra)
+    assert r.status_code == 201, r.text
+    item = await _item(sm, r.json()["id"])
+    assert len(item.photos) == cap
+    assert _close(_mean_rgb(mem_storage.store[item.photos[0]]), _mean_rgb(original))
+
+
+async def test_missing_photo_asks_to_rephotograph_but_storage_outage_is_a_5xx(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_wardrobe: None,
+) -> None:
+    """D-142: два разных исхода. Объекта НЕТ — состояние данных, честно просим переснять. Хранилище
+    НЕДОСТУПНО — наш сбой, и выдавать его за действие пользователя значит просить человека чинить
+    нашу поломку, а заодно прятать отказ от мониторинга: 422 не выглядит инцидентом."""
+    uid = await _user(sm, "+79995552031")
+    cid = await _category(sm)
+    wi_id, _ = await _cut_out_own_item(sm, mem_storage, uid)
+
+    async with sm() as s:
+        wi = await s.get(WardrobeItem, wi_id)
+        assert wi is not None
+        key = wi.original_photo_key
+    mem_storage.store.pop(key)  # ключ подчищен ретеншном
+    gone = await _publish(api, uid, cid, wi_id)
+    assert gone.status_code == 422
+    assert gone.json()["error"] == "wardrobe_photo_unavailable"
+
+    mem_storage.store[key] = _jpeg((180, 60, 60))
+
+    async def _boom(_key: str) -> bytes:
+        raise TimeoutError("s3 unreachable")
+
+    monkeypatch.setattr(mem_storage, "get", _boom)
+    down = await _publish(api, uid, cid, wi_id)
+    assert down.status_code == 503
+    assert down.json()["error"] == "storage_unavailable"
 
 
 async def test_publishing_without_photos_and_without_wardrobe_item_is_422(
@@ -244,6 +306,174 @@ async def test_publishing_without_photos_and_without_wardrobe_item_is_422(
 
 
 # ── FR-3: чьё, что и сколько раз можно публиковать ───────────────────────────────────────────
+
+
+async def test_republish_over_a_rejected_publication_closes_it(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """D-142: REJECTED — единственный «терминал», умеющий вернуться в ленту через пересдачу.
+    Пока шкаф считал такую публикацию законченной, человек мог получить ДВЕ живые карточки на один
+    предмет: новую из шкафа и починенную старую. По второй придёт заявка, на принятие заморозятся
+    чужие баллы, а отдавать будет нечего."""
+    owner = await _user(sm, "+79995552021")
+    cid = await _category(sm)
+    wi_id, _ = await _cut_out_own_item(sm, mem_storage, owner)
+
+    first = await _publish(api, owner, cid, wi_id)
+    assert first.status_code == 201, first.text
+    item_a = first.json()["id"]
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item_a)
+        assert row is not None
+        row.status = ItemStatus.REJECTED
+
+    second = await _publish(api, owner, cid, wi_id)
+    assert second.status_code == 201, second.text
+    item_b = second.json()["id"]
+    assert item_b != item_a
+
+    async with sm() as s:
+        a = await s.get(Item, item_a)
+        assert a is not None and a.status == ItemStatus.WITHDRAWN  # вытеснена, не воскреснет
+        wi = await s.get(WardrobeItem, wi_id)
+        assert wi is not None and wi.published_item_id == item_b
+        assert await s.scalar(select(func.count()).select_from(Item)) == 2
+
+
+async def test_rejected_publication_reports_its_remaining_attempts(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """D-142: по этому числу шторка выбирает между «увести чинить» и «отдать заново». У живой и у
+    закрытой публикации чинить нечего — там None, иначе число значило бы другое."""
+    owner = await _user(sm, "+79995552024")
+    cid = await _category(sm)
+    wi_id, _ = await _cut_out_own_item(sm, mem_storage, owner)
+    item_a = (await _publish(api, owner, cid, wi_id)).json()["id"]
+
+    live = (await api.get("/wardrobe/items?envelope=1", headers=_auth(owner))).json()["items"][0]
+    assert live["published_resubmits_left"] is None  # PENDING — чинить нечего
+
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item_a)
+        assert row is not None
+        row.status = ItemStatus.REJECTED
+        row.resubmit_count = 1
+
+    body = (await api.get("/wardrobe/items?envelope=1", headers=_auth(owner))).json()
+    rejected = body["items"][0]
+    assert rejected["item_status"] == "REJECTED"
+    assert rejected["published_resubmits_left"] == get_settings().item_max_resubmits - 1
+
+
+async def test_a_superseded_publication_cannot_come_back_to_the_feed(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """Смысл WITHDRAWN вместо удаления: карточка остаётся историей в «Моих вещах», но кнопка
+    «Исправить и отправить снова» гаснет — пересдача пускает обратно только ACTIVE, REJECTED и
+    NEEDS_REVIEW."""
+    owner = await _user(sm, "+79995552022")
+    cid = await _category(sm)
+    wi_id, _ = await _cut_out_own_item(sm, mem_storage, owner)
+
+    first = await _publish(api, owner, cid, wi_id)
+    item_a = first.json()["id"]
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item_a)
+        assert row is not None
+        row.status = ItemStatus.REJECTED
+    assert (await _publish(api, owner, cid, wi_id)).status_code == 201
+
+    again = await api.post(
+        f"/items/{item_a}/resubmit",
+        headers=_auth(owner),
+        data={"category_id": str(cid), "title": "Тёплый свитер", "declared_condition": "GOOD"},
+        files=[("photos", ("a.jpg", _jpeg((10, 20, 30)), "image/jpeg"))],
+    )
+    assert again.status_code == 409
+    assert again.json()["error"] == "item_not_editable"
+
+
+async def test_terminal_at_survives_being_superseded(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+    enable_wardrobe: None,
+) -> None:
+    """`terminal_at` отмечает, когда вещь ВЫШЛА из оборота — это случилось в момент отказа, а не
+    в момент вытеснения. Перезапись сдвинула бы вещь в 72-часовой метрике ликвидности задним
+    числом."""
+    owner = await _user(sm, "+79995552023")
+    cid = await _category(sm)
+    wi_id, _ = await _cut_out_own_item(sm, mem_storage, owner)
+
+    item_a = (await _publish(api, owner, cid, wi_id)).json()["id"]
+    stamped = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item_a)
+        assert row is not None
+        row.status = ItemStatus.REJECTED
+    # Метка ставится ВТОРОЙ транзакцией: слушатель жизненного цикла штампует `terminal_at` на
+    # before_flush той же транзакции, где менялся статус, и затёр бы значение из теста.
+    async with sm() as s, s.begin():
+        row = await s.get(Item, item_a)
+        assert row is not None
+        row.terminal_at = stamped
+    assert (await _publish(api, owner, cid, wi_id)).status_code == 201
+
+    async with sm() as s:
+        a = await s.get(Item, item_a)
+        assert a is not None and a.terminal_at == stamped
+
+
+async def test_bridge_is_closed_when_the_wardrobe_is_off(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Гейт security по гардеробу 2026-09-08: мост «шкаф → лента» — единственная дверь гардероба
+    вне роутера /wardrobe, и `require_wardrobe_enabled` её не закрывал. Фикстуры `enable_wardrobe`
+    здесь НЕТ намеренно: проверяем поведение при выключенном флаге."""
+    owner = await _user(sm, "+79995552011")
+    cid = await _category(sm)
+    wi_id, _ = await _cut_out_own_item(sm, mem_storage, owner)
+
+    r = await _publish(api, owner, cid, wi_id)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"] == "wardrobe_disabled"
+
+    # Строки Item не появилось, провенанс не проставлен: отказ отработал ДО всякой работы.
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(Item)) == 0
+        wi = await s.get(WardrobeItem, wi_id)
+        assert wi is not None and wi.published_item_id is None
+
+
+async def test_disabled_bridge_answers_the_same_for_a_foreign_item(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Флаг не должен становиться оракулом существования: по чужому id при выключенном гардеробе
+    ответ обязан быть тем же, что и по своему, иначе разница кодов выдаёт наличие чужой вещи."""
+    owner = await _user(sm, "+79995552012")
+    stranger = await _user(sm, "+79995552013")
+    cid = await _category(sm)
+    wi_id, _ = await _cut_out_own_item(sm, mem_storage, owner)
+
+    mine = await _publish(api, owner, cid, wi_id)
+    foreign = await _publish(api, stranger, cid, wi_id)
+    missing = await _publish(api, stranger, cid, 999999)
+    assert mine.status_code == foreign.status_code == missing.status_code == 422
+    assert mine.json()["error"] == foreign.json()["error"] == missing.json()["error"]
 
 
 async def test_foreign_wardrobe_item_is_404(

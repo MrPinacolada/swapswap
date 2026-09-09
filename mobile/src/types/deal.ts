@@ -22,7 +22,7 @@ export interface Deal {
   item_photo_url: string | null;
   /** D-83 §5.3: type-group вещи (KIDS / TOPS / …) — по нему список сделок делится на слои
    * ЗАГОЛОВКАМИ секций. Только в списочном ответе; на ответах действий null. Фильтровать по
-   * нему нельзя: невидимая сделка доживёт до T5-таймаута и получатель поймает −0.05 рейтинга. */
+   * нему нельзя: невидимая сделка повиснет с холдом навсегда — авто-отмены нет (D-141). */
   item_group_key: string | null;
   /** Populated by GET /deals (list); null on action responses. Drives the REQUESTED-row
    * «осталось ~Xч» accept-window countdown (D-39). */

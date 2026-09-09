@@ -381,7 +381,7 @@ async def cancel(deal_id: int, user: CurrentUser, sm: SessionmakerDep) -> DealRe
     # Пуш ТОЛЬКО второй стороне: инициатор нажал «Отменить» секунду назад и смотрит на ответ
     # этого запроса — уведомление о собственном действии он и есть тот шум, ради которого
     # `push_to` вообще появился (ср. /withdraw и /decline, где адресат выбран правильно).
-    # В ветке воркера (T1c/T5) пуш идёт обеим — там инициатора нет, сделку закрыло время.
+    # В ветке воркера (T1c) пуш идёт обеим — там инициатора нет, сделку закрыло время.
     other = view.giver_id if user.id == view.receiver_id else view.receiver_id
     await _broadcast(view, "deal:cancelled", sm, push_to=[other])
     for uid in view.favoriter_ids:

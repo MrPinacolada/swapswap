@@ -1,4 +1,4 @@
-"""ARQ cron: deal timeouts (T1c/T5/T6) + receiver reminders. Runs every 5 minutes.
+"""ARQ cron: deal timeouts (T1c/T6) + receiver reminders. Runs every 5 minutes.
 
 ЗДЕСЬ ЖИВУТ САМЫЕ ЦЕННЫЕ ПУШИ, и это не совпадение: пуш нужен ровно тогда, когда приложение
 закрыто, а закрытому приложению пишет именно воркер (D-129). До 2026-08-31 `push_service` не
@@ -45,16 +45,15 @@ _REMINDER_TEXT: dict[int, str] = {
 }
 
 
-# Напоминания по AGREED — РАЗНЫЕ по ролям (owner 2026-08-03). T5 через 72 часа штрафует только
-# получательницу, поэтому обещать хозяйке те же последствия было бы враньём; ей вместо этого
-# говорим то, что правда её касается: вещь всё это время не видна другим.
+# Напоминания по AGREED — РАЗНЫЕ по ролям (owner 2026-08-03). Авто-закрытия по времени больше
+# нет (D-141), поэтому ни одной стороне ничего не «грозит» — говорим то, что правда её касается:
+# хозяйке — вещь всё это время не видна другим, получательнице — её баллы висят в холде.
 # Порог мягкости отмены здесь не называется — ни числом, ни стадией (см. cancelCopy в мобилке).
 _AGREED_REMINDER_RECEIVER: dict[int, str] = {
     24: "Вы договорились про «{title}», но ещё не встретились. Напиши пару слов в чат.",
     60: (
         "Вы так и не встретились. Если планы изменились — лучше отменить сейчас, "
-        "это почти ничего не стоит. Если сделка закроется сама по времени, "
-        "это отразится на твоём показателе надёжности."
+        "это почти ничего не стоит, а баллы вернутся сразу. Сама сделка не закроется."
     ),
 }
 # Пушим НЕ каждую ступень лестницы (D-129 A6). Ступень 24 не несёт нового смысла против 4, а 48
@@ -62,8 +61,23 @@ _AGREED_REMINDER_RECEIVER: dict[int, str] = {
 # одной сделке, глушит не ступень, а весь продукт. WS-напоминания при этом идут все — они видны
 # только внутри приложения и ничего не стоят.
 _PUSH_REMINDER_TIMEPOINTS = frozenset({4, 71})
-# По AGREED пушим только 60: это последняя ступень перед T5, где отмена ещё дешёвая.
+# По AGREED пушим только 60: одного пуша на сделку достаточно, чтобы напомнить про «Отменить».
 _PUSH_AGREED_TIMEPOINTS = frozenset({60})
+
+# D-142 (владелец 2026-09-09): после часовой лестницы напоминание уходит РАЗ В СУТКИ и бессрочно —
+# пушем в том числе. Решение принято с озвученным риском: сделка, о которой обе стороны забыли,
+# будет напоминать о себе на телефон каждый день, пока кто-нибудь не нажмёт «Отменить».
+#
+# Текст суточной фазы отличается от лестничного и говорит правду: сделка сама не закроется. Обещать
+# обратное было бы враньём — авто-отмену сняли решением D-141.
+_AGREED_DAILY_RECEIVER = (
+    "Сделка по «{title}» всё ещё открыта, и твои баллы в ней заморожены. "
+    "Если планы изменились — отмени, они вернутся сразу."
+)
+_AGREED_DAILY_GIVER = (
+    "Сделка по «{title}» всё ещё открыта, и вещь всё это время не видна другим. "
+    "Если встретиться не выходит — отмени, это почти ничего не стоит."
+)
 
 _AGREED_REMINDER_GIVER: dict[int, str] = {
     24: "Вы договорились про «{title}», но ещё не встретились. Напиши пару слов в чат.",
@@ -141,9 +155,8 @@ async def run_deal_timeouts(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) ->
     t1c = await deal_service.sweep_request_timeouts(sm, hours=_settings.deal_request_timeout_hours)
     for v in t1c:
         await _fanout_cancelled(v)
-    t5 = await deal_service.sweep_agreed_timeouts(sm, hours=_settings.deal_agreed_timeout_hours)
-    for v in t5:
-        await _fanout_cancelled(v)
+    # T5 (авто-отмена AGREED через 72 ч) снят по D-141: сделку до «Я отдала» закрывает только
+    # «Отменить» одной из сторон.
     t6 = await deal_service.sweep_giver_confirmed_timeouts(
         sm, hours=_settings.deal_giver_confirmed_timeout_hours
     )
@@ -186,35 +199,45 @@ async def run_deal_timeouts(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) ->
         sm, redis, timepoints=_settings.deal_agreed_reminder_hours
     )
     for a in agreed_reminders:
-        for uid, table in (
-            (a.receiver_id, _AGREED_REMINDER_RECEIVER),
-            (a.giver_id, _AGREED_REMINDER_GIVER),
+        daily = a.day is not None
+        for uid, table, daily_text in (
+            (a.receiver_id, _AGREED_REMINDER_RECEIVER, _AGREED_DAILY_RECEIVER),
+            (a.giver_id, _AGREED_REMINDER_GIVER, _AGREED_DAILY_GIVER),
         ):
+            text = (
+                daily_text.format(title=a.item_title)
+                if daily
+                else table.get(a.timepoint, "").format(title=a.item_title)
+            )
             await manager.send_to_user(
                 uid,
                 {
                     "type": "deal:reminder",
                     "deal_id": a.deal_id,
                     "timepoint": a.timepoint,
-                    "text": table.get(a.timepoint, "").format(title=a.item_title),
+                    "text": text,
                 },
             )
-        if a.timepoint in _PUSH_AGREED_TIMEPOINTS:
+        if daily or a.timepoint in _PUSH_AGREED_TIMEPOINTS:
+            # `dedup` включает сутки: без этого второй суточный пуш по той же сделке схлопнулся бы
+            # с первым, и «раз в сутки» превратилось бы в «один раз за всё время».
             outcome = await push_service.notify(
                 sm,
                 user_ids=[a.receiver_id, a.giver_id],
                 event_type="deal:reminder",
                 entity_id=a.deal_id,
-                dedup=f"agreed:{a.timepoint}",
+                dedup=f"agreed:day{a.day}" if daily else f"agreed:{a.timepoint}",
             )
-            await _defer_guard(
-                deal_service.agreed_reminder_guard_key(a.deal_id, a.timepoint), outcome
+            guard = (
+                deal_service.agreed_daily_guard_key(a.deal_id, a.day)
+                if daily and a.day is not None
+                else deal_service.agreed_reminder_guard_key(a.deal_id, a.timepoint)
             )
+            await _defer_guard(guard, outcome)
 
     return {
         "request_expiry_warnings": len(warnings),
         "request_timeouts": len(t1c),
-        "agreed_timeouts": len(t5),
         "giver_confirmed_timeouts": len(t6),
         "reminders": len(reminders),
         "agreed_reminders": len(agreed_reminders),

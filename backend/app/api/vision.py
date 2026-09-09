@@ -69,6 +69,12 @@ async def detect(
     # D-94: кастомные «полки» юзера уходят в промпт (wardrobe-флоу) — Haiku может сматчить вещь
     # на одну из них. Имена в БД уже прошли whitelist-нормализацию; хинт нормализуем той же
     # функцией (это тоже юзер-текст в промпте).
+    # D-66: при выключенном WARDROBE_ENABLED шкафа для клиента нет, а wardrobe-флоу детекта всё
+    # равно жёг платный вызов Haiku и дневную квоту ради фичи, которая отвечает 404. Отдаём
+    # документированный fail-to-empty, как при отсутствии трансграничного согласия, а не 4xx:
+    # контракт ручки — «поля могли не заполниться», и клиент это уже умеет.
+    if flow == "wardrobe" and not _settings.wardrobe_enabled:
+        return _EMPTY
     custom: list[tuple[int, str]] = []
     if flow == "wardrobe" and _settings.wardrobe_enabled:
         cats = await wardrobe_service.list_custom_categories(session, user_id=user.id)

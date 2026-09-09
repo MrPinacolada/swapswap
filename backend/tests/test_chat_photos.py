@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -505,6 +505,73 @@ async def test_moderator_removes_photo_leaving_the_message(
 
 
 # ────────────────────────────── ретеншн ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_photos_of_an_abandoned_live_deal_still_get_purged(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """D-142: у брошенной ЖИВОЙ сделки якоря ретеншна не было вовсе.
+
+    До снятия таймаута T5 сделка в AGREED не могла прожить дольше 72 часов и гарантированно
+    становилась терминальной. После D-141 она живёт вечно — и фото такой переписки доживали до
+    ГОДОВОГО потолка вместо тридцати дней. Сделка, в которой за месяц никто ничего не нажал,
+    доказательной ценности не несёт, а лица и интерьеры квартир в ней лежат ровно те же."""
+    g = await _user(sm, "+79991004201")
+    r = await _user(sm, "+79991004202")
+    did = await _deal(sm, giver=g, receiver=r)
+    await api.post(
+        f"/deals/{did}/chat/photo",
+        headers=_auth(g),
+        files=_files(),
+        data={"client_message_id": "abandoned001", "caption": "вот она"},
+    )
+    async with sm() as s, s.begin():
+        deal = await s.get(Deal, did)
+        assert deal is not None
+        deal.status = DealStatus.AGREED  # никто ничего не нажал
+        deal.accepted_at = datetime.now(UTC) - timedelta(days=31)
+        # Якорь — последняя АКТИВНОСТЬ: без сдвига сообщений сделка считалась бы живой беседой.
+        await s.execute(
+            update(ChatMessage)
+            .where(ChatMessage.deal_id == did)
+            .values(created_at=datetime.now(UTC) - timedelta(days=31))
+        )
+
+    assert await retention.purge_chat_photos(sm, mem_storage, settings=get_settings()) == 1
+    assert mem_storage.store == {}
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_live_deal_keeps_its_photos(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    mem_storage: MemoryStorageProvider,
+) -> None:
+    """Контроль к предыдущему: живая сделка, где люди ещё договариваются, кадры не теряет.
+
+    Проверяется именно ЯКОРЬ ПО АКТИВНОСТИ: сделка принята давно, но переписка свежая — значит
+    пара не бросила её, а долго договаривается, и вырывать кадры из живого разговора нельзя."""
+    g = await _user(sm, "+79991004203")
+    r = await _user(sm, "+79991004204")
+    did = await _deal(sm, giver=g, receiver=r)
+    await api.post(
+        f"/deals/{did}/chat/photo",
+        headers=_auth(g),
+        files=_files(),
+        data={"client_message_id": "freshdeal001", "caption": "вот она"},
+    )
+    async with sm() as s, s.begin():
+        deal = await s.get(Deal, did)
+        assert deal is not None
+        deal.status = DealStatus.AGREED
+        deal.accepted_at = datetime.now(UTC) - timedelta(days=40)  # принята давно…
+
+    # …но переписка свежая: сообщение только что отправлено ручкой выше.
+    assert await retention.purge_chat_photos(sm, mem_storage, settings=get_settings()) == 0
+    assert mem_storage.store != {}
 
 
 @pytest.mark.asyncio

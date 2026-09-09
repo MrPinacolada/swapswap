@@ -29,7 +29,10 @@ export function AppToast({ chipAware = true }: { chipAware?: boolean }) {
   const chipShown = useConnectivity((c) => c.offline || c.recovered) && chipAware;
   const [anim] = useState(() => new Animated.Value(0));
 
-  const isAction = variant === 'action' && onPress != null;
+  // 'undo' ведёт себя как 'action' (тап зовёт `onPress`), отличается только материалом: графит и
+  // стрелка отмены вместо розы и шеврона.
+  const isUndo = variant === 'undo' && onPress != null;
+  const isAction = (variant === 'action' && onPress != null) || isUndo;
 
   useEffect(() => {
     if (message == null) return;
@@ -60,13 +63,16 @@ export function AppToast({ chipAware = true }: { chipAware?: boolean }) {
         },
       ]}
     >
-      <Pressable style={[styles.toast, isAction && styles.toastAction]} onPress={handlePress}>
+      <Pressable
+        style={[styles.toast, isAction && !isUndo && styles.toastAction]}
+        onPress={handlePress}
+      >
         {isAction ? (
           <View style={styles.actionRow}>
             <Text style={styles.text} numberOfLines={2}>
               {message}
             </Text>
-            <Ionicons name="chevron-forward" size={18} color={color.white} />
+            <Ionicons name={isUndo ? 'arrow-undo' : 'chevron-forward'} size={18} color={color.white} />
           </View>
         ) : (
           <Text style={styles.text}>{message}</Text>

@@ -81,7 +81,10 @@ export interface LookHint {
 // Пропорция кадра — та же, что отдаёт примерка (768×1376): фигура ложится без обрезки и полей.
 // Высота карточки задаётся пропорцией кадра примерки (768×1376): она тут самая длинная, и по ней
 // ряд и выравнивается.
-const STAGE_H_PX = Math.round(94 * (1376 / 768));
+// 74 → бокс 106×133: три карточки в кадре плюс край четвёртой (20 + 3×106 + 2×10 = 358 при
+// ширине 390). До 2026-09-08 стояло 94 (134×168) — в кадр влезали две с половиной, а сетка
+// вещей под полосой почти не была видна (owner: «самого грида вещей почти не видно»).
+const STAGE_H_PX = Math.round(74 * (1376 / 768));
 
 
 // Свой образ рисуется коллажем на манекене — той же сценой, что плитка лукбука (D-119), а не
@@ -113,6 +116,10 @@ function todayCaption(weatherText: string | null): string {
 
 
 export interface TodayStripProps {
+  /** Заголовок полосы. По умолчанию «Твои образы». `null` — шапки у полосы нет вовсе: главный
+   *  экран гардероба (owner 2026-09-08) держит «Все образы · N» в строке заголовка экрана, а
+   *  своя шапка полосы под ним читалась вторым хедером и дублировала счётчик. */
+  title?: string | null;
   /** Перечитать слейт: рендер образа доехал по вебсокету, и карточке нужна свежая ссылка. */
   onRendered: () => void;
   /** §3.3: на ком рендерить. `null` — ещё грузим; `chosen_url` пуст — человек не выбирал. */
@@ -163,6 +170,7 @@ export interface TodayStripProps {
 }
 
 export const TodayStrip = memo(function TodayStrip({
+  title,
   slate,
   slateFailure,
   onRetrySlate,
@@ -272,13 +280,16 @@ export const TodayStrip = memo(function TodayStrip({
 
   return (
     <View style={styles.wrap}>
+      {title === null ? null : (
       <View style={styles.head}>
         <View style={styles.headText}>
           {/* «Сегодня» здесь больше не стоит: с 2026-08-26 в ленте лежат и свои образы, собранные
               когда угодно, и заголовок про сегодняшний день начинал врать на второй карточке.
               Строка погоды ушла вместе с ним — она объясняет ОДНО предложение, а не архив, и
               теперь стоит подписью под первой карточкой, где ей и место. */}
-          <Text style={styles.title}>Твои образы</Text>
+          <Text style={styles.title} numberOfLines={1}>
+            {title ?? 'Твои образы'}
+          </Text>
         </View>
         <Pressable
           onPress={() => {
@@ -299,6 +310,7 @@ export const TodayStrip = memo(function TodayStrip({
           <Ionicons name="chevron-forward" size={15} color={color.muted} />
         </Pressable>
       </View>
+      )}
 
       {/* Скелетон — ТОЛЬКО пока ответа нет. Условие смотрит на карточки, а не на `ownLooks == null`
           (свои образы могли приехать ПУСТЫМ списком, и человек в первую секунду читал «нечего
@@ -366,10 +378,11 @@ export const TodayStrip = memo(function TodayStrip({
             }}
             style={({ pressed }) => [styles.composeRow, pressed ? styles.pressed : null]}
             accessibilityRole="button"
-            accessibilityLabel="Собрать образ самой"
+            accessibilityLabel="Собрать образ"
           >
             <Ionicons name="add" size={17} color={color.primaryDeep} />
-            <Text style={styles.composeRowText}>Собрать образ самой</Text>
+            {/* Без «самой»: owner 2026-09-08. */}
+            <Text style={styles.composeRowText}>Собрать образ</Text>
           </Pressable>
           {/* Свои образы есть, а сегодняшнего предложения нет. Текст тот же, что и когда лента
               пуста целиком: причина одна и та же, меняется только место — строкой под лентой, а
@@ -736,6 +749,10 @@ const styles = StyleSheet.create({
   cardPressed: { opacity: 0.82 },
   // Пунктир — язык «сюда можно положить», уже занятый на этом экране плиткой «+ новый шкаф»
   // (`WardrobeDrawerTile`) и пустым слотом композера: он отличает действие от содержимого.
+  // Пунктирная коробка на всю ширину. Ужимать её до тихой строки пробовали 2026-09-08 ради места
+  // под сетку — owner вернул коробку («кнопка раньше была лучше»); место сетке дали карточки
+  // образов и слитый заголовок. Отдельной строкой под лентой, а не карточкой в ней: карточкой
+  // вход дважды уезжал за правый край.
   composeRow: {
     flexDirection: 'row',
     alignItems: 'center',

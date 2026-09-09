@@ -68,7 +68,14 @@ export function RootNavigator() {
           <Stack.Screen name="WardrobeGive" component={UploadItemScreen} />
           {/* «Витрина» §5: сессия разбора. Стековый экран, не Modal — иначе шторка вещи, которую
               открывает тап по карточке, окажется под ним (портал gorhom рисуется у навигатора). */}
-          <Stack.Screen name="WardrobeSort" component={SortSession} />
+          {/* D-142: краевой свайп выключен. Стопка «отдаю» живёт только на экране, и уход с
+              непустой стопкой обязан спросить — а жест отменить нечем, он завершается раньше,
+              чем можно показать диалог. Аппаратную стрелку Android перехватывает сам экран. */}
+          <Stack.Screen
+            name="WardrobeSort"
+            component={SortSession}
+            options={{ gestureEnabled: false }}
+          />
           {/* #41: another participant's public profile — pushed from the accept-card / partner sheet. */}
           <Stack.Screen name="PublicProfile" component={PublicProfileScreen} />
           {/* Play-P0 (D-63): список блокировок — drill-in из Профиля. */}

@@ -98,6 +98,7 @@ async def create_item(
     max_dim: int,
     geo_pinned: bool = False,
     from_wardrobe: bool = False,
+    give_source: str | None = None,
 ) -> Item:
     category = await session.get(Category, category_id)
     if category is None:
@@ -137,6 +138,12 @@ async def create_item(
     props: dict[str, object] = {"category_id": category_id}
     if from_wardrobe:
         props["from_wardrobe"] = True
+    # D-142: ОТКУДА нажали «отдать даром». Без этого конец воронки разбора неотличим от публикации
+    # из шторки вещи: `from_wardrobe` истинен в обоих случаях, и шаг «стопка доехала до ленты»
+    # посчитать нечем. Ключ пишется, только когда он есть — форма props обычной публикации не
+    # меняется, старые выгрузки сходятся.
+    if give_source is not None:
+        props["give_source"] = give_source
     analytics.emit(session, "item_uploaded", item_id=item.id, props=props)
     return item
 

@@ -13,6 +13,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { haptics } from '../../lib/haptics';
+import { tileMarker } from '../../lib/wardrobeHome';
 import { color, dur, easeOut, font, radius } from '../../theme';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Img } from '../ui/Img';
@@ -85,9 +86,16 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
    * Сам `<Text>` при этом НЕ снимается, а гасится: он держит высоту ячейки (иначе ряды поедут
    * разной высотой) — озвучку несёт `accessibilityLabel` на самой плитке.
    */
-  const showGoneBand = item?.given_away === true;
-  const showSavedPill = !showGoneBand && item?.source_type === 'FEED_ITEM';
-  const showTitle = !showGoneBand && !showSavedPill;
+  // D-142: два состояния, один приём — диагональная плашка (владелец 2026-09-09). Отбор в
+  // `tileMarker`, здесь только отрисовка: правило «доступна / нет» одно на плитку и на шторку.
+  const marker = item != null ? tileMarker(item) : null;
+  const showGoneBand = marker != null;
+  // Приоритет прежний: состояние важнее происхождения. Иначе на 115pt оказались бы две плашки и
+  // подпись — сор.
+  const showSavedPill = marker == null && item?.source_type === 'FEED_ITEM';
+  // Название есть и у вещи с пилюлей — owner 2026-09-08: «нужно добавить подпись как у
+  // остальных». Гасится только под диагональной плашкой, где ему физически нет места.
+  const showTitle = !showGoneBand;
 
   // reveal: 0 = полароид, 1 = свободный силуэт. Крутит сразу рамку, наклон и землю.
   const reveal = useSharedValue(showingCutout ? 1 : 0);
@@ -185,13 +193,6 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
     };
   });
 
-  const groundStyle = useAnimatedStyle(() => ({
-    opacity: reveal.value,
-    transform: reduceMotion
-      ? [{ scaleY: 0.5 }]
-      : [{ scaleX: 1 - pressed.value * 0.1 }, { scaleY: 0.5 }],
-  }));
-
   return (
     <AnimatedPressable
       style={[styles.tile, pressStyle]}
@@ -200,7 +201,13 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
       onPressOut={handlePressOut}
       disabled={item == null}
       accessibilityRole="button"
-      accessibilityLabel={item?.title ?? 'Вещь в гардеробе'}
+      // D-142: состояние озвучивается ВМЕСТЕ с названием. Метка нарисована на снимке и для
+      // скринридера невидима, а «Забронирована» — единственное, что отличает эту вещь от соседней.
+      accessibilityLabel={
+        marker != null
+          ? `${item?.title ?? 'Вещь в гардеробе'}, ${marker.label.toLowerCase()}`
+          : (item?.title ?? 'Вещь в гардеробе')
+      }
     >
       {/* Полароидный материал ОБРЕЗАЕТСЯ по карточке (photoAreaClip): без обрезки фото и чип
           выходили за рамку (owner 2026-08-14). Свободный силуэт НЕ обрезается намеренно —
@@ -223,7 +230,8 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
                 ставится в 1 сразу, и рамке анимироваться нечего — рендерим по условию, чтобы на
                 первом кадре DONE не мелькала белая карточка (ревью 2026-09-04). */}
             {showingCutout ? null : <View style={styles.frameFill} pointerEvents="none" />}
-            <Animated.View style={[styles.ground, groundStyle]} pointerEvents="none" />
+            {/* «Земли» (тени-эллипса под вещью) больше нет — owner 2026-09-08: «убрать тени у всех
+                шмоток». Силуэт стоит на голой бумаге. */}
             {/* Коробка (воздух 6 со всех сторон + радиус меньше рамочного) — у ВСЕГО полароидного
                 материала, не только у пендинга: готовый «оригинал» вылезал из рамки точно так же
                 (owner 2026-08-15). Свободный силуэт остаётся на старой геометрии. */}
@@ -244,14 +252,18 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
               />
             </Animated.View>
             {showingCutout ? null : <View style={styles.frameEdge} pointerEvents="none" />}
-            {showGoneBand ? (
+            {marker != null ? (
               <View
                 style={[styles.gone, showingCutout ? null : styles.goneWash]}
                 pointerEvents="none"
               >
                 <View style={styles.goneBand}>
-                  <Text style={styles.goneText} numberOfLines={1}>
-                    Отдана
+                  <Text
+                    style={styles.goneText}
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={1.2}
+                  >
+                    {marker.label}
                   </Text>
                 </View>
               </View>

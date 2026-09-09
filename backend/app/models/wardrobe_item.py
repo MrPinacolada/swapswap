@@ -154,8 +154,26 @@ class WardrobeItem(Base, IdCreatedMixin):
             unique=True,
             postgresql_where=text("source_type = 'OWN' AND published_item_id IS NOT NULL"),
         ),
-        # Колода разбора выбирается по (владелец, отметка) — «мои неразобранные и просроченные».
-        # Ведущий `user_id` уже есть отдельным индексом, но одиночный индекс заставляет читать
-        # строки ради `reviewed_at`; составной отвечает по индексу.
-        Index("ix_wardrobe_items_user_reviewed", "user_id", "reviewed_at"),
+        # D-142. Здесь стоял `ix_wardrobe_items_user_reviewed` на (user_id, reviewed_at), и он был
+        # МЁРТВЫМ: предикат колоды считался на питоне, по `reviewed_at` не фильтровал и не
+        # сортировал ни один запрос, а платили за него на каждой отметке разбора. Теперь предикат
+        # уехал в SQL (`review_deck`), но и там (user_id, reviewed_at) не помог бы: диапазона по
+        # `reviewed_at` в нём нет вовсе — порог зависит от `review_decision`, то есть это дизъюнкция
+        # трёх условий, а селективность дают `source_type` и `created_at`.
+        Index(
+            "ix_wardrobe_items_review_deck",
+            "user_id",
+            "created_at",
+            postgresql_where=text("source_type = 'OWN'"),
+        ),
+        # Keyset-курсор списка (D-142). Три выражения ровно в том порядке, в котором сортирует
+        # `_ORDER_KEY`, все по возрастанию. Без индекса Postgres берёт `ix_wardrobe_items_user_id`
+        # и досортировывает — на шкафу в тысячи вещей это сорт на каждой странице.
+        Index(
+            "ix_wardrobe_items_user_order",
+            "user_id",
+            text("(sort_order IS NOT NULL)"),
+            text("COALESCE(sort_order, 0)"),
+            text("(-id)"),
+        ),
     )

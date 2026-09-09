@@ -18,7 +18,7 @@
 `source_type` держит непересечение с `uq_wardrobe_user_feed_item`.
 
 Revision ID: a1f7c4e02b95
-Revises: c4d5e6f7a8b9
+Revises: d5e6f7a8b9c0
 Create Date: 2026-09-07
 """
 

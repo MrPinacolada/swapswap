@@ -17,7 +17,12 @@ from sqlalchemy.sql import Update
 from app.core.errors import AppError
 from app.models.deal import Deal
 from app.models.device_token import DeviceToken
-from app.models.enums import LIVE_DEAL_STATUSES, ItemStatus
+from app.models.enums import (
+    LIVE_DEAL_STATUSES,
+    DealStatus,
+    ItemStatus,
+    WardrobeSourceType,
+)
 from app.models.item import Item
 from app.models.look import Look
 from app.models.tryon_result import TryOnResult
@@ -195,6 +200,42 @@ async def delete_account(
             if k
         ]
         await session.execute(delete(WardrobeItem).where(WardrobeItem.user_id == user_id))
+        # D-142: КОПИИ его вещей в ЧУЖИХ шкафах. Тот же довод, что абзацем выше, только дыра
+        # шире: снимок из «Избранного» — это копия чужого фото, лежащая под чужим `user_id`,
+        # поэтому предыдущая зачистка её не видела вовсе. Фото одежды снимают дома, и обещание
+        # «файл не живёт дольше своей ссылки» распространяется на копии ровно так же.
+        #
+        # ИСКЛЮЧЕНИЕ — тот, кто вещь реально ПОЛУЧИЛ. У него она физически на руках, и это
+        # больше не чужая вещь, а его собственная: гасить ей фото значило бы стереть человеку
+        # его же гардероб за поступок постороннего. Сделка COMPLETED — единственный признак,
+        # который это подтверждает.
+        received = select(Deal.item_id).where(
+            Deal.giver_id == user_id, Deal.status == DealStatus.COMPLETED
+        )
+        copies = (
+            await session.execute(
+                select(
+                    WardrobeItem.id,
+                    WardrobeItem.original_photo_key,
+                    WardrobeItem.cutout_photo_key,
+                )
+                .join(Item, Item.id == WardrobeItem.item_id)
+                .where(
+                    WardrobeItem.source_type == WardrobeSourceType.FEED_ITEM,
+                    Item.owner_id == user_id,
+                    WardrobeItem.user_id != user_id,
+                    WardrobeItem.item_id.not_in(received),
+                )
+            )
+        ).all()
+        if copies:
+            wardrobe_keys += [k for _, orig, cut in copies for k in (orig, cut) if k]
+            # Строку удаляем целиком, а не гасим ключ: пустая плитка без фото в чужом шкафу — это
+            # мусор, который человек не может ни починить, ни объяснить. Слоты образов
+            # освобождаются каскадом по FK LookItem, как при обычном удалении вещи.
+            await session.execute(
+                delete(WardrobeItem).where(WardrobeItem.id.in_([c[0] for c in copies]))
+            )
     # After commit: best-effort purge of the avatar object from storage (B-04 legal req 12 — no
     # file kept past its reference). A stored key only; seeded http:// URLs aren't ours to delete.
     if old_avatar and not old_avatar.startswith("http"):

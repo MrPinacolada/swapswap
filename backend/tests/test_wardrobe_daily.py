@@ -154,6 +154,126 @@ async def test_a_top_and_a_bottom_make_a_slate(
     assert {"TOP", "BOTTOM"} <= slots
 
 
+async def test_a_given_away_garment_never_enters_the_slate(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """D-142: образ дня собирался из ВСЕГО шкафа без единого фильтра по состоянию публикации —
+    человека могли одеть в вещь, которую он уже отдал, или в зарезервированную под чужую сделку.
+    За отрисовку такого комплекта мы ещё и платим внешнему сервису."""
+    from app.models.category import Category
+    from app.models.enums import ItemStatus
+    from app.models.item import Item
+    from app.models.wardrobe_item import WardrobeItem
+
+    uid = await _user(sm, "+79995550031")
+    top_a = await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "BOTTOMS")
+
+    before = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert before["missing_groups"] == []
+
+    # Первый верх уехал получателю: строка в шкафу осталась, вещи у человека — нет.
+    async with sm() as s, s.begin():
+        cat = Category(key="TOPS_GONE", name="Верх", base_price_points=6, group_key="TOPS")
+        s.add(cat)
+        await s.flush()
+        it = Item(
+            owner_id=uid,
+            category_id=cat.id,
+            photos=["items/x.jpg"],
+            title="Свитер",
+            status=ItemStatus.HANDED_OVER,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        wi = await s.get(WardrobeItem, top_a)
+        assert wi is not None
+        wi.published_item_id = it.id
+
+    # Слейт на день уже посчитан и заморожен — спрашиваем состав напрямую.
+    from app.services import daily_look_service
+
+    async with sm() as s:
+        items = await daily_look_service.wardrobe_service.wearable_items(
+            s,
+            user_id=uid,
+            rows=await daily_look_service.wardrobe_service.list_items(s, user_id=uid),
+        )
+    assert top_a not in [i.id for i in items], "отданная вещь осталась носибельной"
+
+
+async def test_a_received_garment_stays_wearable(
+    api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
+) -> None:
+    """HANDED_OVER значит противоположное для двух сторон сделки. Первая правка фильтра выкидывала
+    из образа дня вещь, которую человек ПОЛУЧИЛ через приложение: она у него на руках, снимок
+    лежит в его шкафу, а образ дня делал вид, что вещи нет."""
+    from app.models.category import Category
+    from app.models.deal import Deal
+    from app.models.enums import DealStatus, ItemStatus, WardrobeSourceType
+    from app.models.item import Item
+    from app.models.wardrobe_item import WardrobeItem
+    from app.services import wardrobe_service
+
+    me = await _user(sm, "+79995550032")
+    owner = await _user(sm, "+79995550033")
+    async with sm() as s, s.begin():
+        cat = Category(key="TOPS_GOT", name="Верх", base_price_points=6, group_key="TOPS")
+        s.add(cat)
+        await s.flush()
+        it = Item(
+            owner_id=owner,
+            category_id=cat.id,
+            photos=["items/y.jpg"],
+            title="Свитер",
+            status=ItemStatus.HANDED_OVER,
+            district="Хамовники",
+        )
+        s.add(it)
+        await s.flush()
+        s.add(
+            Deal(item_id=it.id, giver_id=owner, receiver_id=me, status=DealStatus.COMPLETED)
+        )
+        mine = WardrobeItem(
+            user_id=me,
+            source_type=WardrobeSourceType.FEED_ITEM,
+            item_id=it.id,
+            original_photo_key="wardrobe/got.jpg",
+            group_key="TOPS",
+            title="Свитер",
+        )
+        s.add(mine)
+        await s.flush()
+        mine_id = mine.id
+
+    async with sm() as s:
+        items = await wardrobe_service.wearable_items(
+            s, user_id=me, rows=await wardrobe_service.list_items(s, user_id=me)
+        )
+    assert mine_id in [i.id for i in items], "полученную вещь выкинули из образа дня"
+
+    # Контроль: тот же снимок у ПОСТОРОННЕГО — вещь ушла не ему, носить нечего.
+    stranger = await _user(sm, "+79995550034")
+    async with sm() as s, s.begin():
+        s.add(
+            WardrobeItem(
+                user_id=stranger,
+                source_type=WardrobeSourceType.FEED_ITEM,
+                item_id=it.id,
+                original_photo_key="wardrobe/got2.jpg",
+                group_key="TOPS",
+                title="Свитер",
+            )
+        )
+    async with sm() as s:
+        theirs = await wardrobe_service.wearable_items(
+            s, user_id=stranger, rows=await wardrobe_service.list_items(s, user_id=stranger)
+        )
+    assert theirs == []
+
+
 async def test_the_slate_does_not_change_during_the_day(
     api: httpx.AsyncClient, sm: async_sessionmaker, enable_wardrobe: None
 ) -> None:

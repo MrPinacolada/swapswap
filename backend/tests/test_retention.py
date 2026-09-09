@@ -477,7 +477,7 @@ def test_retention_window_rejects_zero(field: str) -> None:
 @pytest.mark.parametrize(
     "field",
     [
-        "wardrobe_uploads_max_per_day",
+        "wardrobe_own_uploads_max_per_day",
         "look_tryon_daily_cap",
         # §3.3: кап отрисовок образа дня. Приехал после этого теста и в список не попал, а устроен
         # он ровно так же — при cap=0 гардероб перестал бы показывать картинку у ВСЕХ и с первого

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import (
 from app.api.deps import (
     get_bg_removal_enqueuer,
     get_daily_render_enqueuer,
+    get_feed_bg_removal_enqueuer,
     get_moderation_enqueuer,
     get_redis,
     get_remoderation_enqueuer,
@@ -351,6 +352,10 @@ async def api(
     app.dependency_overrides[get_moderation_enqueuer] = lambda: _enqueue
     app.dependency_overrides[get_remoderation_enqueuer] = lambda: _remoderate
     app.dependency_overrides[get_bg_removal_enqueuer] = lambda: _bg_enqueue
+    # D-142: у импорта из ленты своя зависимость (постановка с задержкой — окно отмены). Дубль
+    # обязан покрывать ОБА входа: иначе from-feed уходит в живой ARQ, тест видит пустой
+    # `bg_enqueued` и падает с чужой ошибкой про event loop, а не с внятным «задачу не поставили».
+    app.dependency_overrides[get_feed_bg_removal_enqueuer] = lambda: _bg_enqueue
     app.dependency_overrides[get_daily_render_enqueuer] = lambda: _daily_render
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

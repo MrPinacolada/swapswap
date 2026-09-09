@@ -410,14 +410,14 @@ Backend-образ — общий для migrate/backend/worker: multi-stage `py
 | Переход | Условие | Порог (config) | Что делает |
 | --- | --- | --- | --- |
 | T1c авто-отклон | `REQUESTED` старше окна | `deal_request_timeout_hours = 6` ч | `→ CANCELLED`, `Item → ACTIVE`. Без журнала, без штрафа |
-| T5 backstop | `AGREED` без активности от `accepted_at`, не в споре | `deal_agreed_timeout_hours = 72` ч | `→ CANCELLED` + `RELEASE` получателю + получатель −`0.05` (`agreed_timeout_penalty`, безусловно) |
+| ~~T5 backstop~~ **СНЯТ (D-141, 2026-09-08)** | было: `AGREED` без активности от `accepted_at` | — | Авто-отмены нет. Сделку до «Я отдала» закрывает только «Отменить» любой из сторон (T4a). Напоминания 24/60 ч, дальше раз в сутки бессрочно (D-142) |
 | T6 авто-зачёт | `GIVER_CONFIRMED` без активности от `giver_confirmed_at`, не в споре | `deal_giver_confirmed_timeout_hours = 72` ч | `→ COMPLETED` в пользу отдающей: `CREDIT`, `Item → HANDED_OVER`, получатель нейтрально, `settled_by = AUTO` |
 
 Плюс лестница напоминаний получателю о неподтверждённой передаче на `deal_reminder_hours = [4, 24, 48, 71]` ч после `giver_confirmed_at` (`due_reminders`, тексты в `deal_timeout.py`).
 
 ### 4.6 Спор (T7 → T8) и пост-спор после авто-зачёта (D-59)
 
-**T7 — «Есть проблема»:** `POST /deals/{deal_id}/dispute` → `deal_service.dispute`. Доступна **любому участнику** (иначе `404`, анти-энумерация) из статусов `AGREED` или `GIVER_CONFIRMED`. Переводит в `DISPUTED`, **замораживает таймеры T5/T6 и HOLD**, записи в журнал нет, идемпотентно. Уходит в ручную очередь модерации (CRM). В мобилке кнопка «Есть проблема» — низковесная ссылка под разделителем в `DealActionBar.tsx`, никогда не равновесна основной кнопке.
+**T7 — «Есть проблема»:** `POST /deals/{deal_id}/dispute` → `deal_service.dispute`. Доступна **любому участнику** (иначе `404`, анти-энумерация) из статусов `AGREED` или `GIVER_CONFIRMED`. Переводит в `DISPUTED`, **замораживает таймер T6 и HOLD** (T5 снят, D-141), записи в журнал нет, идемпотентно. Уходит в ручную очередь модерации (CRM). В мобилке кнопка «Есть проблема» — низковесная ссылка под разделителем в `DealActionBar.tsx`, никогда не равновесна основной кнопке.
 
 **T8 — вердикт модератора:** `deal_service.admin_resolve` (через admin/CRM).
 - Исход `giver` → сеттлмент как завершённая передача (`CREDIT`, `COMPLETED`, `Item → HANDED_OVER`, `settled_by = ADMIN`).
@@ -440,7 +440,7 @@ Backend-образ — общий для migrate/backend/worker: multi-stage `py
 | «Отклонить»/таймаут окна (T1c) | — | без изменений | — |
 | «Я отдала» (GIVER_CONFIRMED, T2) | — | −price (всё ещё в холде) | — |
 | «Я забрала» / авто-зачёт T6 / спор-за-отдающую (COMPLETED) | `CREDIT(+price)` отдающей; HOLD получателя остаётся как burn | −price (постоянно) | +price |
-| Отмена T4a/T4b / backstop T5 / спор-за-получателя | `RELEASE(+price)` получателю | возврат к исходному | — |
+| Отмена T4a/T4b (T5 снят) / спор-за-получателя | `RELEASE(+price)` получателю | возврат к исходному | — |
 
 Стартовый бонус — `SIGNUP_BONUS = 9` баллов (D-01, `config.py::signup_bonus_points`), один раз на номер. Все суммы целочисленные; цена вещи = `round(base_price_points × condition_factor)` (D-02, `backend/app/services/pricing.py`).
 
@@ -451,7 +451,7 @@ Backend-образ — общий для migrate/backend/worker: multi-stage `py
 ```
 REQUESTED ──accept(T1b)──► AGREED ──giver-confirm(T2)──► GIVER_CONFIRMED ──receiver-confirm(T3)/авто-72ч(T6)──► COMPLETED
     │                        │                                 │
-    │ decline/таймаут-6ч     │ cancel(T4a) / backstop-72ч(T5)  │ cancel получателем(T4b)
+    │ decline/таймаут-6ч     │ cancel(T4a) — авто-отмены нет   │ cancel получателем(T4b)
     │ (T1c)                  ▼                                 ▼
     └──────────────────► CANCELLED ◄─────────────────────────┘
                               ▲
@@ -2411,7 +2411,7 @@ ARQ-cron **раз в сутки в 03:00 UTC** (`backend/app/workers/worker.py`:
 | `cleanup_swipe_lefts` | `swipe_left_retention_days=7` | физически чистит старые left-свайпы |
 | `purge_session_analytics` | `analytics_session_retention_days=365` | удаляет строки `analytics_events` **с** session-псевдонимом старше 12 мес (D-60); чисто агрегатные (`session_id IS NULL`) — вечные by design |
 
-Смежные cron-джобы (`worker.py`): `run_deal_timeouts` (T1c/T5/T6 + reminder), `recompute_feed_scores`, `run_event_sweep` — каждые 5 минут; `heal_feed_counters_cron` в 03:15, `offer_handoff_cron` в 03:30, `sweep_stuck_pending` в :00/:30. (ARQ `functions` образа — `moderate_item`, `remoderate_item`.)
+Смежные cron-джобы (`worker.py`): `run_deal_timeouts` (T1c/T6 + reminder; T5 снят D-141), `recompute_feed_scores`, `run_event_sweep` — каждые 5 минут; `heal_feed_counters_cron` в 03:15, `offer_handoff_cron` в 03:30, `sweep_stuck_pending` в :00/:30. (ARQ `functions` образа — `moderate_item`, `remoderate_item`.)
 
 ### 16.5 Аналитика-воронка (D-34/D-60)
 

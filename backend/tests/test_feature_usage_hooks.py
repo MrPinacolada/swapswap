@@ -225,7 +225,7 @@ async def test_429_гардероба_и_образа_идут_через_обр
 ) -> None:
     # Ревью 14 N-10: путь `_enforce_day_bucket` → обработчик ошибок → строка для `wardrobe_add`
     # и `tryon_look_day` (до этого покрыты были только detect, 402 и проглоченный daily_look).
-    monkeypatch.setattr(get_settings(), "wardrobe_uploads_max_per_day", 1)
+    monkeypatch.setattr(get_settings(), "wardrobe_own_uploads_max_per_day", 1)
     monkeypatch.setattr(get_settings(), "look_tryon_daily_cap", 1)
     uid = await _user(sm, "+79997770112", trans_border_consent=True)
     await _add_wardrobe(api, uid, "TOPS")
