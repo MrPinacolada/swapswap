@@ -247,7 +247,10 @@ GIVERS_VK = Set(
     age_slot=True,
 )
 
-SETS = (ZABEREM, GIVERS, GIVERS_BANNERS, GIVERS_VK)
+# Owner 2026-09-09: типографические наборы `givers-otday-*` удалены («нравится [телефон],
+# остальные удаляй»), собирается только живой `zaberem`. Определения GIVERS* оставлены: из них
+# `direct_givers_v2.py` берёт форматы, подписи и слот метки.
+SETS = (ZABEREM,)
 
 
 def _age_slot(w: int, h: int, pad: int) -> tuple[int, int, int, int]:

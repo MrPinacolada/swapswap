@@ -34,6 +34,7 @@ Unbounded одним кеглем + ТЕЛЕФОН в ink-рамке с НАСТ
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,8 +73,17 @@ from direct_creatives import (
 )
 
 HERE = Path(__file__).parent
-SHOT = HERE / "photos/feed-shots/cardigan-yellow.webp"
-SHOT_STATUS_BAR = 0  # у этого кадра статусбара нет: скриншот начинается с шапки «Лента»
+
+# Экраны ленты - только НАСТОЯЩИЕ скриншоты. Второе число - сколько пикселей срезать сверху:
+# статусбар с часами выглядит в рамке случайным, а в дев-кадрах в шапке ещё и синяя шестерёнка
+# отладки, которой на проде нет. Owner 2026-09-10: «взять шмотку покрасивее, платье».
+SHOTS = {
+    "cardigan": (HERE / "photos/feed-shots/cardigan-yellow.webp", 0),  # шапка «Лента» без статусбара
+    "dress-summer": (HERE / "photos/feed-shots/dress-summer.webp", 88),  # «Платье летнее», SwapSwap; кадр ads-zero
+    "dress-black": (HERE / "photos/feed-shots/feed-card-dress.png", 300),  # «Чёрное платье с цветами», дев-лента: срезаны статусбар и шапка с шестерёнкой
+}
+SHOT_KEY = os.environ.get("GIVERS_SHOT", "dress-summer")  # owner 2026-09-10: «первый вариант норм»
+SHOT, SHOT_STATUS_BAR = SHOTS[SHOT_KEY]
 PHONE_TILT = -4.0
 
 
