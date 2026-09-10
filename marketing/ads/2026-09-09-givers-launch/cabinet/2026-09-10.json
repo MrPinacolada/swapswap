@@ -1,0 +1,2465 @@
+{
+ "campaigns": [
+  {
+   "ClientInfo": null,
+   "Id": 714292676,
+   "Name": "swap-search-giver",
+   "StartDate": "2026-09-09",
+   "Type": "TEXT_CAMPAIGN",
+   "Status": "MODERATION",
+   "State": "ON",
+   "StatusPayment": "ALLOWED",
+   "StatusClarification": "Нет активных объявлений",
+   "Currency": "RUB",
+   "DailyBudget": {
+    "Amount": 42857143,
+    "Mode": "STANDARD"
+   },
+   "EndDate": null,
+   "NegativeKeywords": {
+    "Items": [
+     "!за деньги",
+     "!своими руками",
+     "!что говорят",
+     "roblox",
+     "robux",
+     "steam",
+     "адрес",
+     "акпп",
+     "аренда",
+     "багаж",
+     "банковский",
+     "без регистрации",
+     "биржа",
+     "бохо",
+     "бывшей",
+     "вакансия",
+     "валюта",
+     "вывезти",
+     "вывоз",
+     "выдача",
+     "газель",
+     "госуслуги",
+     "график",
+     "грузчики",
+     "двигайся",
+     "двигатель",
+     "дешево",
+     "диван",
+     "донат",
+     "доска объявлений",
+     "доставка",
+     "зачем",
+     "зеленоград",
+     "игра",
+     "интернет магазин",
+     "карточки",
+     "каталог",
+     "ковер",
+     "коды",
+     "комиссион",
+     "комиссионка",
+     "контракт",
+     "коробка",
+     "кредитный",
+     "крипта",
+     "купить",
+     "ленинградская",
+     "ломбард",
+     "магазин",
+     "макулатура",
+     "мебель",
+     "металлолом",
+     "мкпп",
+     "мода",
+     "можно ли",
+     "мос ру",
+     "москва",
+     "московская",
+     "мотор",
+     "мужской",
+     "мужчины",
+     "мусор",
+     "мытищи",
+     "недорого",
+     "нормы",
+     "озон",
+     "онлайн",
+     "оптом",
+     "органайзер",
+     "отдайте",
+     "перевозка",
+     "переделка",
+     "переезд",
+     "переработка",
+     "петербург",
+     "печать",
+     "питер",
+     "поделки",
+     "подмосковье",
+     "положение вещей",
+     "поставочный",
+     "посуда",
+     "прайс",
+     "прачечная",
+     "продажа",
+     "продать",
+     "прокат",
+     "промокод",
+     "процентный",
+     "работа",
+     "раздеть",
+     "райтман",
+     "расчетный",
+     "роблокс",
+     "робукс",
+     "свалка",
+     "секонд",
+     "скачать",
+     "скидки",
+     "скин",
+     "сколько стоит",
+     "скупка",
+     "скупщик",
+     "смотреть",
+     "спб",
+     "специальной",
+     "спецодежда",
+     "стим",
+     "стоимость",
+     "стройматериалы",
+     "техника",
+     "тока бока",
+     "тутор",
+     "умершего",
+     "утилизация",
+     "файл подкачки",
+     "форекс",
+     "халявщики",
+     "хенд",
+     "химчистка",
+     "холодильник",
+     "холодно",
+     "цена",
+     "чистка",
+     "шкаф"
+    ]
+   },
+   "ExcludedSites": null,
+   "TextCampaign": {
+    "BiddingStrategy": {
+     "Search": {
+      "BiddingStrategyType": "HIGHEST_POSITION"
+     },
+     "Network": {
+      "BiddingStrategyType": "SERVING_OFF"
+     }
+    },
+    "Settings": [
+     {
+      "Option": "ADD_METRICA_TAG",
+      "Value": "NO"
+     },
+     {
+      "Option": "ADD_OPENSTAT_TAG",
+      "Value": "NO"
+     },
+     {
+      "Option": "ADD_TO_FAVORITES",
+      "Value": "NO"
+     },
+     {
+      "Option": "CAMPAIGN_EXACT_PHRASE_MATCHING_ENABLED",
+      "Value": "NO"
+     },
+     {
+      "Option": "DAILY_BUDGET_ALLOWED",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_AREA_OF_INTEREST_TARGETING",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_COMPANY_INFO",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_EXTENDED_AD_TITLE",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_SITE_MONITORING",
+      "Value": "NO"
+     },
+     {
+      "Option": "EXCLUDE_PAUSED_COMPETING_ADS",
+      "Value": "NO"
+     },
+     {
+      "Option": "MAINTAIN_NETWORK_CPC",
+      "Value": "NO"
+     },
+     {
+      "Option": "REQUIRE_SERVICING",
+      "Value": "NO"
+     },
+     {
+      "Option": "SHARED_ACCOUNT_ENABLED",
+      "Value": "YES"
+     },
+     {
+      "Option": "ALTERNATIVE_TEXTS_ENABLED",
+      "Value": "YES"
+     }
+    ],
+    "TrackingParams": "utm_source=yandex&utm_medium=cpc&utm_campaign=swap-search-giver&utm_content={ad_id}&utm_term={keyword}",
+    "PriorityGoals": {
+     "Items": [
+      {
+       "GoalId": 592997609,
+       "Value": 100000000,
+       "IsMetrikaSourceOfValue": "NO"
+      }
+     ]
+    },
+    "CounterIds": {
+     "Items": [
+      111239095
+     ]
+    },
+    "RelevantKeywords": null,
+    "AttributionModel": "AUTO"
+   },
+   "TimeTargeting": {
+    "HolidaysSchedule": null,
+    "Schedule": {
+     "Items": [
+      "1,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "2,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "3,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "4,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "5,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "6,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "7,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100"
+     ]
+    },
+    "ConsiderWorkingWeekends": "YES"
+   }
+  },
+  {
+   "ClientInfo": null,
+   "Id": 714293396,
+   "Name": "swap-net-giver",
+   "StartDate": "2026-09-09",
+   "Type": "TEXT_CAMPAIGN",
+   "Status": "MODERATION",
+   "State": "ON",
+   "StatusPayment": "ALLOWED",
+   "StatusClarification": "Нет активных объявлений",
+   "Currency": "RUB",
+   "DailyBudget": null,
+   "EndDate": null,
+   "NegativeKeywords": {
+    "Items": [
+     "!за деньги",
+     "!своими руками",
+     "!что говорят",
+     "roblox",
+     "robux",
+     "steam",
+     "адрес",
+     "акпп",
+     "аренда",
+     "багаж",
+     "банковский",
+     "без регистрации",
+     "биржа",
+     "бохо",
+     "бывшей",
+     "вакансия",
+     "валюта",
+     "вывезти",
+     "вывоз",
+     "выдача",
+     "газель",
+     "госуслуги",
+     "график",
+     "грузчики",
+     "двигайся",
+     "двигатель",
+     "дешево",
+     "диван",
+     "донат",
+     "доска объявлений",
+     "доставка",
+     "зачем",
+     "зеленоград",
+     "игра",
+     "интернет магазин",
+     "карточки",
+     "каталог",
+     "ковер",
+     "коды",
+     "комиссион",
+     "комиссионка",
+     "контракт",
+     "коробка",
+     "кредитный",
+     "крипта",
+     "купить",
+     "ленинградская",
+     "ломбард",
+     "магазин",
+     "макулатура",
+     "мебель",
+     "металлолом",
+     "мкпп",
+     "мода",
+     "можно ли",
+     "мос ру",
+     "москва",
+     "московская",
+     "мотор",
+     "мужской",
+     "мужчины",
+     "мусор",
+     "мытищи",
+     "недорого",
+     "нормы",
+     "озон",
+     "онлайн",
+     "оптом",
+     "органайзер",
+     "отдайте",
+     "перевозка",
+     "переделка",
+     "переезд",
+     "переработка",
+     "петербург",
+     "печать",
+     "питер",
+     "поделки",
+     "подмосковье",
+     "положение вещей",
+     "поставочный",
+     "посуда",
+     "прайс",
+     "прачечная",
+     "продажа",
+     "продать",
+     "прокат",
+     "промокод",
+     "процентный",
+     "работа",
+     "раздеть",
+     "райтман",
+     "расчетный",
+     "роблокс",
+     "робукс",
+     "свалка",
+     "секонд",
+     "скачать",
+     "скидки",
+     "скин",
+     "сколько стоит",
+     "скупка",
+     "скупщик",
+     "смотреть",
+     "спб",
+     "специальной",
+     "спецодежда",
+     "стим",
+     "стоимость",
+     "стройматериалы",
+     "техника",
+     "тока бока",
+     "тутор",
+     "умершего",
+     "утилизация",
+     "файл подкачки",
+     "форекс",
+     "халявщики",
+     "хенд",
+     "химчистка",
+     "холодильник",
+     "холодно",
+     "цена",
+     "чистка",
+     "шкаф"
+    ]
+   },
+   "ExcludedSites": {
+    "Items": [
+     "com.edadeal.android",
+     "com.pixel.art.coloring.color.number",
+     "dsp-inneractive.yandex.ru",
+     "ru.zen.android",
+     "ura.news"
+    ]
+   },
+   "TextCampaign": {
+    "BiddingStrategy": {
+     "Search": {
+      "BiddingStrategyType": "SERVING_OFF"
+     },
+     "Network": {
+      "BiddingStrategyType": "PAY_FOR_CONVERSION",
+      "PayForConversion": {
+       "Cpa": 120000000,
+       "GoalId": 592997609,
+       "WeeklySpendLimit": 1540000000,
+       "BudgetType": "WEEKLY_BUDGET",
+       "BudgetIncreasePercent": 10
+      }
+     }
+    },
+    "Settings": [
+     {
+      "Option": "ADD_METRICA_TAG",
+      "Value": "NO"
+     },
+     {
+      "Option": "ADD_OPENSTAT_TAG",
+      "Value": "NO"
+     },
+     {
+      "Option": "ADD_TO_FAVORITES",
+      "Value": "NO"
+     },
+     {
+      "Option": "CAMPAIGN_EXACT_PHRASE_MATCHING_ENABLED",
+      "Value": "NO"
+     },
+     {
+      "Option": "DAILY_BUDGET_ALLOWED",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_AREA_OF_INTEREST_TARGETING",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_COMPANY_INFO",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_EXTENDED_AD_TITLE",
+      "Value": "YES"
+     },
+     {
+      "Option": "ENABLE_SITE_MONITORING",
+      "Value": "NO"
+     },
+     {
+      "Option": "EXCLUDE_PAUSED_COMPETING_ADS",
+      "Value": "NO"
+     },
+     {
+      "Option": "MAINTAIN_NETWORK_CPC",
+      "Value": "NO"
+     },
+     {
+      "Option": "REQUIRE_SERVICING",
+      "Value": "NO"
+     },
+     {
+      "Option": "SHARED_ACCOUNT_ENABLED",
+      "Value": "YES"
+     },
+     {
+      "Option": "ALTERNATIVE_TEXTS_ENABLED",
+      "Value": "YES"
+     }
+    ],
+    "TrackingParams": "utm_source=yandex&utm_medium=cpc&utm_campaign=swap-net-giver&utm_content={ad_id}&utm_term={keyword}",
+    "PriorityGoals": null,
+    "CounterIds": {
+     "Items": [
+      111239095
+     ]
+    },
+    "RelevantKeywords": null,
+    "AttributionModel": "AUTO"
+   },
+   "TimeTargeting": {
+    "HolidaysSchedule": null,
+    "Schedule": {
+     "Items": [
+      "1,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "2,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "3,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "4,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "5,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "6,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100",
+      "7,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100"
+     ]
+    },
+    "ConsiderWorkingWeekends": "YES"
+   }
+  }
+ ],
+ "adgroups": [
+  {
+   "Id": 5797386496,
+   "Name": "giver-otdam",
+   "CampaignId": 714292676,
+   "Status": "ACCEPTED",
+   "Type": "TEXT_AD_GROUP",
+   "Subtype": "NONE",
+   "ServingStatus": "ELIGIBLE",
+   "RegionIds": [
+    43
+   ],
+   "NegativeKeywords": {
+    "Items": [
+     "авито",
+     "барахолка",
+     "благотворительность",
+     "вконтакте",
+     "детские",
+     "детский дом",
+     "малоимущим",
+     "малыш",
+     "нуждающимся",
+     "ребенка",
+     "сдать"
+    ]
+   },
+   "TrackingParams": ""
+  },
+  {
+   "Id": 5797389168,
+   "Name": "giver-sdat",
+   "CampaignId": 714292676,
+   "Status": "ACCEPTED",
+   "Type": "TEXT_AD_GROUP",
+   "Subtype": "NONE",
+   "ServingStatus": "ELIGIBLE",
+   "RegionIds": [
+    43
+   ],
+   "NegativeKeywords": {
+    "Items": [
+     "авито",
+     "барахолка",
+     "благотворительность",
+     "вконтакте",
+     "детские",
+     "малоимущим",
+     "малыш",
+     "нуждающимся",
+     "приемный пункт",
+     "пункт приема",
+     "ребенка"
+    ]
+   },
+   "TrackingParams": ""
+  },
+  {
+   "Id": 5797390038,
+   "Name": "giver-auto",
+   "CampaignId": 714293396,
+   "Status": "ACCEPTED",
+   "Type": "TEXT_AD_GROUP",
+   "Subtype": "NONE",
+   "ServingStatus": "ELIGIBLE",
+   "RegionIds": [
+    43
+   ],
+   "NegativeKeywords": {
+    "Items": [
+     "!с !чем носить",
+     "базовый гардероб",
+     "капсульный гардероб",
+     "образы",
+     "сочетание",
+     "стильный образ"
+    ]
+   },
+   "TrackingParams": ""
+  }
+ ],
+ "ads": [
+  {
+   "Id": 1920901860173378218,
+   "CampaignId": 714292676,
+   "AdGroupId": 5797386496,
+   "Status": "MODERATION",
+   "State": "OFF",
+   "StatusClarification": "Ожидает модерации.",
+   "AgeLabel": null,
+   "Type": "TEXT_AD",
+   "Subtype": "NONE",
+   "TextAd": {
+    "Text": "Фото, название, категория, состояние. Проверка - и вещь в ленте.",
+    "Title": "Отдать даром в Казани: выложи вещь в приложени",
+    "Title2": null,
+    "FinalUrl": null,
+    "Href": "https://swapswap.ru/",
+    "Mobile": "NO",
+    "DisplayDomain": "swapswap.ru",
+    "DisplayUrlPath": "otdat-darom",
+    "ButtonExtension": null,
+    "VideoExtension": null,
+    "TurboPageId": null,
+    "BusinessId": null,
+    "TrackingPhoneId": null,
+    "ErirAdDescription": null,
+    "AutogeneratedErirAdDescription": null,
+    "VCardId": null,
+    "AdImageHash": "tqPMR29nDJ9AA7cctY4gKQ",
+    "SitelinkSetId": 1509265735,
+    "AdImageModeration": {
+     "Status": "ACCEPTED"
+    },
+    "AdExtensions": [
+     {
+      "AdExtensionId": 43922458,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 43871230,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360123,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360125,
+      "Type": "CALLOUT"
+     }
+    ]
+   }
+  },
+  {
+   "Id": 1920952308860139550,
+   "CampaignId": 714292676,
+   "AdGroupId": 5797386496,
+   "Status": "MODERATION",
+   "State": "OFF",
+   "StatusClarification": "Ожидает модерации.",
+   "AgeLabel": null,
+   "Type": "TEXT_AD",
+   "Subtype": "NONE",
+   "TextAd": {
+    "Text": "Фото, название, категория, состояние. Проверка - и вещь в ленте.",
+    "Title": "Отдать даром в Казани: выложи вещь в приложени",
+    "Title2": null,
+    "FinalUrl": null,
+    "Href": "https://swapswap.ru/",
+    "Mobile": "NO",
+    "DisplayDomain": "swapswap.ru",
+    "DisplayUrlPath": "otdat-darom",
+    "ButtonExtension": null,
+    "VideoExtension": null,
+    "TurboPageId": null,
+    "BusinessId": null,
+    "TrackingPhoneId": null,
+    "ErirAdDescription": null,
+    "AutogeneratedErirAdDescription": null,
+    "VCardId": null,
+    "AdImageHash": "FQuK5QJYtuCcSJ1L9MZk5w",
+    "SitelinkSetId": 1509265735,
+    "AdImageModeration": {
+     "Status": "ACCEPTED"
+    },
+    "AdExtensions": [
+     {
+      "AdExtensionId": 43922458,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 43871230,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360123,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360125,
+      "Type": "CALLOUT"
+     }
+    ]
+   }
+  },
+  {
+   "Id": 1920903122893803997,
+   "CampaignId": 714292676,
+   "AdGroupId": 5797389168,
+   "Status": "MODERATION",
+   "State": "OFF",
+   "StatusClarification": "Ожидает модерации.",
+   "AgeLabel": null,
+   "Type": "TEXT_AD",
+   "Subtype": "NONE",
+   "TextAd": {
+    "Text": "Сфотографируй вещь, добавь название, категорию и состояние.",
+    "Title": "Куда сдать одежду в Казани? Отдай даром",
+    "Title2": null,
+    "FinalUrl": null,
+    "Href": "https://swapswap.ru/",
+    "Mobile": "NO",
+    "DisplayDomain": "swapswap.ru",
+    "DisplayUrlPath": "sdat-odezhdu",
+    "ButtonExtension": null,
+    "VideoExtension": null,
+    "TurboPageId": null,
+    "BusinessId": null,
+    "TrackingPhoneId": null,
+    "ErirAdDescription": null,
+    "AutogeneratedErirAdDescription": null,
+    "VCardId": null,
+    "AdImageHash": "tqPMR29nDJ9AA7cctY4gKQ",
+    "SitelinkSetId": 1509265694,
+    "AdImageModeration": {
+     "Status": "ACCEPTED"
+    },
+    "AdExtensions": [
+     {
+      "AdExtensionId": 43871230,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 43922458,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360162,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360125,
+      "Type": "CALLOUT"
+     }
+    ]
+   }
+  },
+  {
+   "Id": 1920952271283288057,
+   "CampaignId": 714292676,
+   "AdGroupId": 5797389168,
+   "Status": "MODERATION",
+   "State": "OFF",
+   "StatusClarification": "Ожидает модерации.",
+   "AgeLabel": null,
+   "Type": "TEXT_AD",
+   "Subtype": "NONE",
+   "TextAd": {
+    "Text": "Сфотографируй вещь, добавь название, категорию и состояние.",
+    "Title": "Куда сдать одежду в Казани? Отдай даром",
+    "Title2": null,
+    "FinalUrl": null,
+    "Href": "https://swapswap.ru/",
+    "Mobile": "NO",
+    "DisplayDomain": "swapswap.ru",
+    "DisplayUrlPath": "sdat-odezhdu",
+    "ButtonExtension": null,
+    "VideoExtension": null,
+    "TurboPageId": null,
+    "BusinessId": null,
+    "TrackingPhoneId": null,
+    "ErirAdDescription": null,
+    "AutogeneratedErirAdDescription": null,
+    "VCardId": null,
+    "AdImageHash": "FQuK5QJYtuCcSJ1L9MZk5w",
+    "SitelinkSetId": 1509265694,
+    "AdImageModeration": {
+     "Status": "ACCEPTED"
+    },
+    "AdExtensions": [
+     {
+      "AdExtensionId": 43871230,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 43922458,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360162,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360125,
+      "Type": "CALLOUT"
+     }
+    ]
+   }
+  },
+  {
+   "Id": 1920904017323160301,
+   "CampaignId": 714293396,
+   "AdGroupId": 5797390038,
+   "Status": "MODERATION",
+   "State": "OFF",
+   "StatusClarification": "Ожидает модерации.",
+   "AgeLabel": null,
+   "Type": "TEXT_AD",
+   "Subtype": "NONE",
+   "TextAd": {
+    "Text": "Вещь из шкафа - в приложение: фото, название, категория, состояние.",
+    "Title": "Разбери шкаф и отдай то, что не носишь",
+    "Title2": null,
+    "FinalUrl": null,
+    "Href": "https://swapswap.ru/",
+    "Mobile": "NO",
+    "DisplayDomain": "swapswap.ru",
+    "DisplayUrlPath": "otdat-veschi",
+    "ButtonExtension": null,
+    "VideoExtension": null,
+    "TurboPageId": null,
+    "BusinessId": null,
+    "TrackingPhoneId": null,
+    "ErirAdDescription": null,
+    "AutogeneratedErirAdDescription": "Разбери шкаф и отдай то, что не носишь Вещь из шкафа - в приложение: фото, название, категория, состояние.",
+    "VCardId": null,
+    "AdImageHash": "FQuK5QJYtuCcSJ1L9MZk5w",
+    "SitelinkSetId": 1509265694,
+    "AdImageModeration": {
+     "Status": "ACCEPTED"
+    },
+    "AdExtensions": [
+     {
+      "AdExtensionId": 43922458,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360123,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360125,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360372,
+      "Type": "CALLOUT"
+     }
+    ]
+   }
+  },
+  {
+   "Id": 1920952384022309376,
+   "CampaignId": 714293396,
+   "AdGroupId": 5797390038,
+   "Status": "MODERATION",
+   "State": "OFF",
+   "StatusClarification": "Ожидает модерации.",
+   "AgeLabel": null,
+   "Type": "TEXT_AD",
+   "Subtype": "NONE",
+   "TextAd": {
+    "Text": "Вещь из шкафа - в приложение: фото, название, категория, состояние.",
+    "Title": "Разбери шкаф и отдай то, что не носишь",
+    "Title2": null,
+    "FinalUrl": null,
+    "Href": "https://swapswap.ru/",
+    "Mobile": "NO",
+    "DisplayDomain": "swapswap.ru",
+    "DisplayUrlPath": "otdat-veschi",
+    "ButtonExtension": null,
+    "VideoExtension": null,
+    "TurboPageId": null,
+    "BusinessId": null,
+    "TrackingPhoneId": null,
+    "ErirAdDescription": null,
+    "AutogeneratedErirAdDescription": null,
+    "VCardId": null,
+    "AdImageHash": "tqPMR29nDJ9AA7cctY4gKQ",
+    "SitelinkSetId": 1509265694,
+    "AdImageModeration": {
+     "Status": "ACCEPTED"
+    },
+    "AdExtensions": [
+     {
+      "AdExtensionId": 43922458,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360123,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360125,
+      "Type": "CALLOUT"
+     },
+     {
+      "AdExtensionId": 44360372,
+      "Type": "CALLOUT"
+     }
+    ]
+   }
+  }
+ ],
+ "keywords": [
+  {
+   "Id": 58025025726,
+   "Keyword": "отдам даром -казань -бесплатно -вещь -одежда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025727,
+   "Keyword": "отдать вещи -казань -куда -хороший -старый -бесплатно -дар -хотеть -бу -ненужный",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025728,
+   "Keyword": "отдам даром казань",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025729,
+   "Keyword": "отдать вещи казань -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025730,
+   "Keyword": "куда отдать вещи -казань -можно -хороший -старый -ненужный -бу -носить -взрослый -бесплатно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025731,
+   "Keyword": "отдать одежду -казань -куда -ненужный -старый -где -другой -хороший -дар -бу",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025732,
+   "Keyword": "куда отдать вещи казань -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025733,
+   "Keyword": "отдам даром бесплатно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025734,
+   "Keyword": "куда можно отдать вещи -казань -ненужный -старый -хороший -бесплатно -поносить",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025735,
+   "Keyword": "куда можно отдать вещи казань",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025736,
+   "Keyword": "отдать одежду казань -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025737,
+   "Keyword": "куда отдать одежду -казань -можно -старый -хороший -ненужный -бу",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025738,
+   "Keyword": "отдам хорошие вещи -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025739,
+   "Keyword": "куда отдать одежду казань -старый",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025740,
+   "Keyword": "отдать старые вещи -куда -бесплатно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025741,
+   "Keyword": "отдам вещи бесплатно -где -куда -старый",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025742,
+   "Keyword": "куда можно отдать одежду -старый -хороший -ненужный",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025743,
+   "Keyword": "куда отдать вещи б +у -можно -хороший",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025744,
+   "Keyword": "отдам вещи б +у -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025745,
+   "Keyword": "куда отдать хорошие вещи -состояние -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025746,
+   "Keyword": "отдать вещи даром -бесплатный",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025747,
+   "Keyword": "хочу отдать вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025748,
+   "Keyword": "куда можно отдать вещи б +у",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025749,
+   "Keyword": "отдам вещи бу -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025750,
+   "Keyword": "отдам +в руки даром",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025751,
+   "Keyword": "куда отдать старые вещи -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025752,
+   "Keyword": "ненужная одежда отдать -куда -где",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025753,
+   "Keyword": "отдать ненужные вещи -куда -где",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025754,
+   "Keyword": "куда отдать ненужные вещи -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025755,
+   "Keyword": "куда отдать вещи бу",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025756,
+   "Keyword": "куда отдать вещи в хорошем состоянии",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025757,
+   "Keyword": "куда отдать старую одежду -казань -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025758,
+   "Keyword": "старая одежда отдать -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025759,
+   "Keyword": "куда можно отдать ненужные вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025760,
+   "Keyword": "куда отдать старую одежду казань",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025761,
+   "Keyword": "где отдать одежду -можно -ненужный",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025762,
+   "Keyword": "отдать свою одежду другому -человек",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025763,
+   "Keyword": "куда можно отдать старую одежду",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025764,
+   "Keyword": "куда можно отдать старые вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025765,
+   "Keyword": "куда отдать хорошие вещи б +у",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025766,
+   "Keyword": "куда можно отдать хорошие вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025767,
+   "Keyword": "где бесплатно отдать вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025768,
+   "Keyword": "куда можно отдать хорошую одежду",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025769,
+   "Keyword": "куда отдать хорошую одежду -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025770,
+   "Keyword": "отдам хорошую одежду -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025771,
+   "Keyword": "отдам даром одежду",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025772,
+   "Keyword": "куда можно отдать ненужную одежду",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025773,
+   "Keyword": "куда отдать ненужную одежду -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025774,
+   "Keyword": "отдать одежду где можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025775,
+   "Keyword": "куда отдать вещи которые не носишь",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025776,
+   "Keyword": "куда отдать взрослые вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025777,
+   "Keyword": "куда можно отдать вещи бесплатно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025778,
+   "Keyword": "куда отдать бесплатно вещи -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025779,
+   "Keyword": "куда отдать бу одежду",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025780,
+   "Keyword": "отдать одежду бу -куда",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025781,
+   "Keyword": "отдать одежду другим людям",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025782,
+   "Keyword": "где отдать ненужную одежду",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025783,
+   "Keyword": "куда деть старую одежду",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025784,
+   "Keyword": "куда можно отдать поношенные вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025785,
+   "Keyword": "отдам даром бесплатный вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025786,
+   "Keyword": "отдам старые вещи бесплатно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025787,
+   "Keyword": "где можно отдать ненужные вещи",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025025788,
+   "Keyword": "где отдать ненужные вещи -можно",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086271,
+   "Keyword": "куда сдать одежду -казань -можно -старый -бесплатно -ненужный -ношеный -носить -обувь -вещь -хороший -верхний",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086272,
+   "Keyword": "куда сдать одежду в казани -можно -старый -бесплатно -ненужный",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086273,
+   "Keyword": "куда можно сдать одежду -казань -старый -ненужный -носить -бесплатно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086274,
+   "Keyword": "куда можно сдать одежду в казани -старый -ненужный",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086275,
+   "Keyword": "куда сдать старую одежду -казань -можно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086276,
+   "Keyword": "куда сдать старую одежду казань -можно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086277,
+   "Keyword": "куда можно сдать старую одежду -казань -бесплатно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086278,
+   "Keyword": "куда можно сдать старую одежду в казани",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086279,
+   "Keyword": "куда сдать одежду бесплатно -казань -можно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086280,
+   "Keyword": "куда сдать одежду в казани бесплатно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086281,
+   "Keyword": "куда сдать ненужную одежду -казань -можно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086282,
+   "Keyword": "куда сдать ненужную одежду казань -можно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086283,
+   "Keyword": "куда можно сдать ненужную одежду -казань",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086284,
+   "Keyword": "казань куда можно сдать ненужную одежду",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086285,
+   "Keyword": "куда сдать ношеную одежду",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086286,
+   "Keyword": "куда можно сдать ношенную одежду",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086287,
+   "Keyword": "куда сдать ношенную одежду -можно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086288,
+   "Keyword": "куда сдать одежду и обувь",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086289,
+   "Keyword": "куда сдать вещи одежду",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086290,
+   "Keyword": "куда можно сдать б +у одежду",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086291,
+   "Keyword": "куда сдать б +у одежду -можно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086292,
+   "Keyword": "куда можно сдать одежду бесплатно -старый",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086293,
+   "Keyword": "куда можно сдать старую одежду бесплатно",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086294,
+   "Keyword": "куда сдать хорошую одежду",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 58025086295,
+   "Keyword": "куда сдают верхнюю одежду",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE"
+  },
+  {
+   "Id": 205797386496,
+   "Keyword": "---autotargeting",
+   "AdGroupId": 5797386496,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "AutotargetingSearchBidIsAuto": "NO",
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE",
+   "AutotargetingCategories": {
+    "Items": [
+     {
+      "Category": "EXACT",
+      "Value": "YES"
+     },
+     {
+      "Category": "ALTERNATIVE",
+      "Value": "NO"
+     },
+     {
+      "Category": "COMPETITOR",
+      "Value": "YES"
+     },
+     {
+      "Category": "BROADER",
+      "Value": "NO"
+     },
+     {
+      "Category": "ACCESSORY",
+      "Value": "NO"
+     }
+    ]
+   },
+   "AutotargetingBrandOptions": {
+    "Items": [
+     {
+      "Option": "WITHOUT_BRANDS",
+      "Value": "YES"
+     },
+     {
+      "Option": "WITH_ADVERTISER_BRAND",
+      "Value": "YES"
+     }
+    ]
+   }
+  },
+  {
+   "Id": 205797389168,
+   "Keyword": "---autotargeting",
+   "AdGroupId": 5797389168,
+   "CampaignId": 714292676,
+   "Bid": 15000000,
+   "AutotargetingSearchBidIsAuto": "NO",
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE",
+   "AutotargetingCategories": {
+    "Items": [
+     {
+      "Category": "EXACT",
+      "Value": "YES"
+     },
+     {
+      "Category": "ALTERNATIVE",
+      "Value": "NO"
+     },
+     {
+      "Category": "COMPETITOR",
+      "Value": "YES"
+     },
+     {
+      "Category": "BROADER",
+      "Value": "NO"
+     },
+     {
+      "Category": "ACCESSORY",
+      "Value": "NO"
+     }
+    ]
+   },
+   "AutotargetingBrandOptions": {
+    "Items": [
+     {
+      "Option": "WITHOUT_BRANDS",
+      "Value": "YES"
+     },
+     {
+      "Option": "WITH_ADVERTISER_BRAND",
+      "Value": "YES"
+     }
+    ]
+   }
+  },
+  {
+   "Id": 205797390038,
+   "Keyword": "---autotargeting",
+   "AdGroupId": 5797390038,
+   "CampaignId": 714293396,
+   "Bid": 300000,
+   "AutotargetingSearchBidIsAuto": "NO",
+   "ContextBid": 300000,
+   "StrategyPriority": "NORMAL",
+   "State": "ON",
+   "Status": "ACCEPTED",
+   "UserParam1": null,
+   "UserParam2": null,
+   "ServingStatus": "ELIGIBLE",
+   "AutotargetingCategories": {
+    "Items": [
+     {
+      "Category": "EXACT",
+      "Value": "YES"
+     },
+     {
+      "Category": "ALTERNATIVE",
+      "Value": "YES"
+     },
+     {
+      "Category": "COMPETITOR",
+      "Value": "YES"
+     },
+     {
+      "Category": "BROADER",
+      "Value": "YES"
+     },
+     {
+      "Category": "ACCESSORY",
+      "Value": "YES"
+     }
+    ]
+   },
+   "AutotargetingBrandOptions": {
+    "Items": [
+     {
+      "Option": "WITHOUT_BRANDS",
+      "Value": "YES"
+     },
+     {
+      "Option": "WITH_ADVERTISER_BRAND",
+      "Value": "YES"
+     }
+    ]
+   }
+  }
+ ],
+ "sitelinks": [
+  {
+   "Id": 1509265694,
+   "Sitelinks": [
+    {
+     "Title": "Что видно другим",
+     "Href": "https://swapswap.ru/#faq",
+     "Description": "Фото и описание вещи. Номер телефона не показываем."
+    },
+    {
+     "Title": "Данные и приватность",
+     "Href": "https://swapswap.ru/legal/privacy",
+     "Description": "Что мы храним и как удалить аккаунт."
+    }
+   ]
+  },
+  {
+   "Id": 1509265735,
+   "Sitelinks": [
+    {
+     "Title": "Вопросы",
+     "Href": "https://swapswap.ru/#faq",
+     "Description": "Что можно отдавать и как проходит передача вещи."
+    },
+    {
+     "Title": "Данные и приватность",
+     "Href": "https://swapswap.ru/legal/privacy",
+     "Description": "Что мы храним и как удалить аккаунт."
+    }
+   ]
+  }
+ ],
+ "adimages": [
+  {
+   "Name": "givers-paper-1x1.png",
+   "Subtype": "NONE",
+   "AdImageHash": "tqPMR29nDJ9AA7cctY4gKQ",
+   "Type": "REGULAR",
+   "OriginalUrl": "https://direct.yandex.ru/images/direct/4797691/tqPMR29nDJ9AA7cctY4gKQ",
+   "PreviewUrl": "https://direct.yandex.ru/images/direct/4797691/tqPMR29nDJ9AA7cctY4gKQ/x90"
+  },
+  {
+   "Name": "givers-rose-1x1.png",
+   "Subtype": "NONE",
+   "AdImageHash": "FQuK5QJYtuCcSJ1L9MZk5w",
+   "Type": "REGULAR",
+   "OriginalUrl": "https://direct.yandex.ru/images/direct/5221091/FQuK5QJYtuCcSJ1L9MZk5w",
+   "PreviewUrl": "https://direct.yandex.ru/images/direct/5221091/FQuK5QJYtuCcSJ1L9MZk5w/x90"
+  }
+ ],
+ "adextensions": [
+  {
+   "Id": 43871230,
+   "Type": "CALLOUT",
+   "Callout": {
+    "CalloutText": "По Казани"
+   },
+   "State": "ON",
+   "Status": "ACCEPTED"
+  },
+  {
+   "Id": 43922458,
+   "Type": "CALLOUT",
+   "Callout": {
+    "CalloutText": "Отдают даром"
+   },
+   "State": "ON",
+   "Status": "ACCEPTED"
+  },
+  {
+   "Id": 44360123,
+   "Type": "CALLOUT",
+   "Callout": {
+    "CalloutText": "Фото вещи из шкафа"
+   },
+   "State": "ON",
+   "Status": "ACCEPTED"
+  },
+  {
+   "Id": 44360125,
+   "Type": "CALLOUT",
+   "Callout": {
+    "CalloutText": "Номер не показываем"
+   },
+   "State": "ON",
+   "Status": "ACCEPTED"
+  },
+  {
+   "Id": 44360162,
+   "Type": "CALLOUT",
+   "Callout": {
+    "CalloutText": "Из рук в руки"
+   },
+   "State": "ON",
+   "Status": "ACCEPTED"
+  },
+  {
+   "Id": 44360372,
+   "Type": "CALLOUT",
+   "Callout": {
+    "CalloutText": "Снять вещь можно самой"
+   },
+   "State": "ON",
+   "Status": "ACCEPTED"
+  }
+ ],
+ "bidmodifiers": [
+  {
+   "CampaignId": 714292676,
+   "AdGroupId": null,
+   "Id": 112116416060,
+   "Level": "CAMPAIGN",
+   "Type": "DEMOGRAPHICS_ADJUSTMENT",
+   "DemographicsAdjustment": {
+    "Gender": "GENDER_FEMALE",
+    "Age": "AGE_0_17",
+    "BidModifier": 0,
+    "Enabled": "YES"
+   }
+  },
+  {
+   "CampaignId": 714292676,
+   "AdGroupId": null,
+   "Id": 112116416061,
+   "Level": "CAMPAIGN",
+   "Type": "DEMOGRAPHICS_ADJUSTMENT",
+   "DemographicsAdjustment": {
+    "Gender": "GENDER_MALE",
+    "Age": null,
+    "BidModifier": 0,
+    "Enabled": "YES"
+   }
+  },
+  {
+   "CampaignId": 714293396,
+   "AdGroupId": null,
+   "Id": 112116416242,
+   "Level": "CAMPAIGN",
+   "Type": "DEMOGRAPHICS_ADJUSTMENT",
+   "DemographicsAdjustment": {
+    "Gender": "GENDER_FEMALE",
+    "Age": "AGE_0_17",
+    "BidModifier": 0,
+    "Enabled": "YES"
+   }
+  },
+  {
+   "CampaignId": 714293396,
+   "AdGroupId": null,
+   "Id": 112116416243,
+   "Level": "CAMPAIGN",
+   "Type": "DEMOGRAPHICS_ADJUSTMENT",
+   "DemographicsAdjustment": {
+    "Gender": "GENDER_MALE",
+    "Age": null,
+    "BidModifier": 0,
+    "Enabled": "YES"
+   }
+  },
+  {
+   "CampaignId": 714292676,
+   "AdGroupId": null,
+   "Id": 282116405607,
+   "Level": "CAMPAIGN",
+   "Type": "DESKTOP_ONLY_ADJUSTMENT",
+   "DesktopOnlyAdjustment": {
+    "BidModifier": 0
+   }
+  },
+  {
+   "CampaignId": 714293396,
+   "AdGroupId": null,
+   "Id": 282116410927,
+   "Level": "CAMPAIGN",
+   "Type": "DESKTOP_ONLY_ADJUSTMENT",
+   "DesktopOnlyAdjustment": {
+    "BidModifier": 0
+   }
+  }
+ ],
+ "units": "1/119317/120000"
+}
