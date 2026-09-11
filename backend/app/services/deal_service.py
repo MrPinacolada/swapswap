@@ -174,7 +174,7 @@ def _view(
 
 
 async def request(
-    sm: async_sessionmaker[AsyncSession], *, user_id: int, item_id: int
+    sm: async_sessionmaker[AsyncSession], *, user_id: int, item_id: int, source: str | None = None
 ) -> DealRequestView:
     """«Хочу забрать» (T1a): Deal(REQUESTED), item→PENDING_ACCEPTANCE, drop the favorite.
     NO hold (placed on accept). first-come single-slot via item lock + partial unique.
@@ -304,7 +304,17 @@ async def request(
             .where(User.id == user_id, User.request_hint_seen_at.is_(None))
             .values(request_hint_seen_at=func.now())
         )
-        analytics.emit(session, "deal_requested", item_id=item_id, deal_id=deal.id)
+        # D-133 §7 / doors-card-spec §5.1: у заявки появился ВТОРОЙ вход (детальный экран рядом с
+        # корешком), и без разреза по входу дашборд не отличит их друг от друга. `source` уже
+        # прошёл allowlist роутера; ключа в props нет вовсе, когда его не прислали — иначе старые
+        # клиенты писали бы `null`, и «нет разреза» было бы неотличимо от «вход неизвестен».
+        analytics.emit(
+            session,
+            "deal_requested",
+            item_id=item_id,
+            deal_id=deal.id,
+            props={"source": source} if source else None,
+        )
         # Trust-profile + countdown data for the giver's accept-card, carried on the WS event so it
         # matches the /deals/incoming fetch (D-13 / D-39). deal_count = the requester's own history.
         # created_at is a server_default → expired after flush; refresh it (async can't lazy-load).

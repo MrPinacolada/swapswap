@@ -102,7 +102,8 @@ export const ItemPreviewSheet = forwardRef<ItemPreviewHandle, Props>(function It
   const onClaim = useCallback(async () => {
     if (item == null) return;
     try {
-      await requestItem(item.id);
+      // Шторку открывает ТОЛЬКО чужой публичный профиль (`PublicProfileScreen`) — отсюда `profile`.
+      await requestItem(item.id, 'profile');
       // Первая заявка сделана: корешок в ленте больше не показывает состояние «первая заявка»
       // (сервер ставит request_hint_seen сам; здесь — защёлка на сессию против гонки refresh).
       useProfile.getState().markRequestHintSeen();

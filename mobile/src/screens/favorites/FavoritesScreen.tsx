@@ -180,7 +180,7 @@ export function FavoritesScreen() {
 
   const onRequest = useCallback(
     (itemId: number) => {
-      requestItem(itemId)
+      requestItem(itemId, 'favorites')
         .then(() => {
           // Первая заявка сделана: корешок в ленте больше не объясняет «хозяйка увидит профиль»
           // (сервер ставит request_hint_seen сам, здесь — защёлка на сессию против гонки refresh).

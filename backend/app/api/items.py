@@ -486,6 +486,12 @@ async def _notify_ops_on_seed_request(
     )
 
 
+# D-133 §7 / doors-card-spec §5.1: откуда пришла заявка. Allowlist в РОУТЕРЕ, не в схеме:
+# неизвестное значение молча становится None, а не 422 — старые клиенты шлют параметр вообще без
+# значения, и разрез аналитики не имеет права ронять саму заявку.
+CLAIM_SOURCES = frozenset({"feed_prompt", "favorites", "profile", "feed_detail"})
+
+
 @router.post("/{item_id}/request", response_model=DealRead)
 async def request_item(
     item_id: int,
@@ -494,15 +500,23 @@ async def request_item(
     sm: SessionmakerDep,
     redis: RedisDep,
     storage: StorageDep,
+    source: Annotated[str | None, Query()] = None,
 ) -> DealRead:
     """«Хочу забрать» (T1a, D-18): create a REQUESTED deal; the giver accept-gates it.
     No hold here — points freeze only when the giver accepts. Rate-limited (D-04).
-    Temp-banned users are blocked (ActiveUser, D-22)."""
+    Temp-banned users are blocked (ActiveUser, D-22).
+
+    `?source=` — атрибуция входа (D-133 §7, doors-card-spec §5.1), только для аналитики."""
     _require_profile_name(
         user, "Сначала добавь имя в профиле — хозяйка вещи видит, кто хочет её забрать."
     )
     await enforce_request(redis, _settings, user_id=user.id, ip=_client_ip(request))
-    view = await deal_service.request(sm, user_id=user.id, item_id=item_id)
+    view = await deal_service.request(
+        sm,
+        user_id=user.id,
+        item_id=item_id,
+        source=source if source in CLAIM_SOURCES else None,
+    )
     if _settings.feed_sess_enabled:
         # feed-signals §12.4 (за флагом, дефолт OFF): заявка — сильнейшее сессионное намерение
         # (+4) → эфемерный буст группы в персональной колоде. Best-effort внутри.

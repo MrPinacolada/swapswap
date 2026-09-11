@@ -19,6 +19,10 @@ import { color, font, radius } from '../../theme';
 // Warm peach premium accent (theme `onDeepAccent`) — reads on the dark-glass pill over any photo.
 const SPARKLE = '#f5c6a6';
 
+/** Тон кадра под бейджем: `dark` — тёмное стекло с белым словом (как было), `light` — светлая
+ *  заливка с чернильным. Считается по blurhash'у ВЕРХА фото (`lib/bandLuma`). */
+export type TryOnTone = 'dark' | 'light';
+
 /** One twinkling star: fades + scales + rotates in a staggered loop, so a cluster shimmers. */
 function Sparkle({ pos, size, delay }: { pos: ViewStyle; size: number; delay: number }) {
   const t = useSharedValue(0);
@@ -60,16 +64,34 @@ function Sparkle({ pos, size, delay }: { pos: ViewStyle; size: number; delay: nu
  *
  * @param compact — без слова, только рубашка с искрами. Аффорданс держится иконкой: в окне
  * шириной ~194 dp слово «Примерить» физически не соседствует с пилюлей баллов.
+ * @param tone — тон кадра ПОД бейджем (см. `lib/bandLuma`). По умолчанию `dark` = прежний вид:
+ * тёмное стекло с белым текстом. На светлом фото оно растворялось вместе со словом, поэтому
+ * `light` переворачивает материал — светлая заливка с чернильным текстом, тот же силуэт.
  */
-export function TryOnBadge({ compact = false }: { compact?: boolean }) {
+export function TryOnBadge({
+  compact = false,
+  tone = 'dark',
+}: {
+  compact?: boolean;
+  tone?: TryOnTone;
+}) {
+  const light = tone === 'light';
+  const fg = light ? color.ink : color.white;
   return (
-    <View style={[styles.pill, compact && styles.pillCompact]} pointerEvents="none">
+    <View
+      style={[styles.pill, compact && styles.pillCompact, light && styles.pillLight]}
+      pointerEvents="none"
+    >
       {compact ? null : (
-        <Text style={styles.text} numberOfLines={1} maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}>
+        <Text
+          style={[styles.text, light && styles.textLight]}
+          numberOfLines={1}
+          maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
+        >
           Примерить
         </Text>
       )}
-      <Ionicons name="shirt-outline" size={16} color={color.white} />
+      <Ionicons name="shirt-outline" size={16} color={fg} />
       {/* Sparkles cluster on the shirt icon so the «magic» emanates from it. */}
       <Sparkle pos={{ top: -4, right: 6 }} size={11} delay={0} />
       <Sparkle pos={{ top: 8, right: -4 }} size={9} delay={300} />
@@ -96,6 +118,9 @@ const styles = StyleSheet.create({
   },
   // Без слова пилюля становится круглой: боковые поля выравниваются под одну иконку.
   pillCompact: { paddingLeft: 9, paddingRight: 9 },
+  // Светлый кадр: материал переворачивается. Персиковая обводка остаётся — она и есть «премиум».
+  pillLight: { backgroundColor: 'rgba(255,255,255,0.82)' },
   text: { color: color.white, fontFamily: font.semibold, fontSize: 14 },
+  textLight: { color: color.ink },
   sparkle: { position: 'absolute' },
 });

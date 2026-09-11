@@ -1,10 +1,17 @@
 import type { CounterpartyProfile, Deal, IncomingRequest } from '../types/deal';
 import { api } from './client';
 
+/** Откуда пришла заявка (D-133 §7). Зеркалит `CLAIM_SOURCES` в `backend/app/api/items.py`
+ * (там ещё есть `feed_detail` — вход детального экрана, снесённого 2026-09-11; значение вне
+ * набора сервер молча игнорирует, заявку не роняет). */
+export type ClaimSource = 'feed_prompt' | 'favorites' | 'profile';
+
 /** «Хочу забрать» → create a REQUESTED deal; the giver accept-gates it.
- * 409 already_requested / item_not_available · 422 self_request · 429 rate-limited. */
-export function requestItem(itemId: number): Promise<Deal> {
-  return api<Deal>(`/items/${itemId}/request`, { method: 'POST' });
+ * 409 already_requested / item_not_available · 422 self_request · 429 rate-limited.
+ * `source` — только атрибуция входа для аналитики, на экономику не влияет. */
+export function requestItem(itemId: number, source?: ClaimSource): Promise<Deal> {
+  const q = source == null ? '' : `?source=${source}`;
+  return api<Deal>(`/items/${itemId}/request${q}`, { method: 'POST' });
 }
 
 /** Giver «Принять» → HOLD + RESERVED + AGREED (422 receiver_insufficient if the taker can't afford). */

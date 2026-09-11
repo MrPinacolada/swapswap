@@ -1,29 +1,47 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Easing,
+  ReduceMotion,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withDelay,
+  withSequence,
   withTiming,
 } from 'react-native-reanimated';
 
+import { getItem } from '../../api/items';
+import type { BandTheme } from '../../lib/bandLuma';
 import { pointsLabel } from '../../lib/format';
-import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
-import { CARD_CHIP_MAX_FONT_SCALE, windowFit } from '../../lib/narrowLayout';
+import { conditionLabel, distanceLabel, sizeChipLabel } from '../../lib/itemText';
+import { MAPS_ENABLED } from '../../lib/maps';
 import { photoRecyclingKey } from '../../lib/photoPager';
-import { canTryOnGroup } from '../../lib/tryon';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
-import type { FeedItem } from '../../types/item';
+import type { FeedItem, Item } from '../../types/item';
+import { ItemDefects } from '../items/ItemDefects';
 import { Img } from '../ui/Img';
-import { SegmentBar } from './SegmentBar';
-import { TryOnBadge } from './TryOnBadge';
+import { Skeleton } from '../ui/Skeleton';
+import { CardChrome, chromeStyles, HANDLE_CHEVRON, HANDLE_H, OwnerAvatar } from './CardChrome';
 
 // One-time per cold start (ux gate R-7): the first multi-photo card shows a faint left/right
 // chevron hint that fades on its own. Module-scoped so it survives remounts but resets on relaunch.
 let hintShown = false;
+// Тот же приём для ручки «Подробнее»: на ПЕРВОЙ активной карточке холодного старта кольцо пилюли
+// один раз пульсирует. Без единственного движения её читают как ещё один декоративный чип — а это
+// единственная подсказка, что у карточки есть второй экран.
+let handleHintShown = false;
+const HANDLE_HINT_DELAY_MS = 900;
+export { HANDLE_H } from './CardChrome';
+
+/** Слайд между экранами карточки. */
+const INFO_SLIDE_MS = 320;
+/** Поле второго экрана карточки; фрейм пилюли «‹ Фото» считается от него. */
+const INFO_PAD = 18;
+
+type Frame = { x: number; y: number; w: number; h: number };
 
 interface Props {
   item: FeedItem;
@@ -31,35 +49,59 @@ interface Props {
   photoIndex?: number;
   /** True for the top card — gates the one-time tap hint. */
   active?: boolean;
+  /** Тема подписи под текущий кадр (её считает дека по blurhash'у этого же idx).
+      Белый текст пропадает на светлых фото — на них полоса переключается в ink. */
+  bandTheme: BandTheme;
+  /** Тон ВЕРХА кадра (те же 16% высоты, что накрывают сегмент-бар и «Примерить»). Полоса внизу
+      и элементы наверху живут над разными кусками фотографии, и одной темы им не хватает:
+      кадр «светлая стена сверху, тёмный пол снизу» разводит их в противоположные стороны. */
+  tone?: BandTheme;
+  /** Тон ПРАВЫХ 30% полосы — под пилюлей «Подробнее». Отдельно от `bandTheme` по той же причине:
+      на кадре «светлая стена слева, чёрная рубашка справа» общая тема печатала ink-пилюлю поверх
+      чёрного. По умолчанию идёт за `bandTheme` — вызовы без раздельного замера не меняются. */
+  pillTone?: BandTheme;
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. Ряд чипов
       плавает по высоте (дефекты/заметка сдвигают), поэтому меряем onLayout'ами, не константой. */
-  onOwnerFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
+  onOwnerFrame?: (frame: Frame) => void;
+  /** Фрейм всего инфо-блока в координатах карточки — тап по нему открывает второй экран. */
+  onInfoLayout?: (frame: Frame) => void;
   /** Сигналы ленты (§4.1): состоявшийся пинч-зум фото. */
   onZoom?: () => void;
+  /**
+   * Второй экран карточки (владелец 2026-09-11, итоговая механика): по тапу на инфо-полосу
+   * содержимое карточки уезжает влево, справа въезжает вся информация без фото. Свайп колоды
+   * работает на обоих экранах (это тот же слот и тот же pan). Стейт — у деки: она же ловит тапы
+   * по зонам второго экрана (фреймы ниже, в координатах карточки).
+   */
+  infoOpen?: boolean;
+  onBackPillFrame?: (frame: Frame) => void;
+  onOwnerRowFrame?: (frame: Frame) => void;
 }
 
-/** Big photo-dominant card for the swipe deck. Info sits on a dark bar at the bottom. */
+/** Big photo-dominant card for the swipe deck. Info sits on a dark bar at the bottom.
+ *
+ *  Вся «одежда» поверх фотографии (полоска кадров, баллы, примерка, инфо-полоса) живёт в
+ *  `./CardChrome`. Здесь — сама фотография с пинч-зумом, одноразовые подсказки, плечи для жестов
+ *  деки и второй экран карточки (`CardInfoPage`). */
 export function SwipeCard({
   item,
   photoIndex = 0,
   active = false,
+  bandTheme,
+  tone = 'dark',
+  pillTone,
   onOwnerFrame,
+  onInfoLayout,
   onZoom,
+  infoOpen = false,
+  onBackPillFrame,
+  onOwnerRowFrame,
 }: Props) {
-  // M-04: чипы верхней полосы (баллы слева, «Примерить» справа) больше не два независимых
-  // абсолюта, а один ряд — см. `chipRow` ниже. Ширина окна нужна только чтобы решить, помещается
-  // ли слово в правой пилюле; на живых портретах решение всегда «да».
   const { width } = useWindowDimensions();
-  const fit = windowFit(width);
+  void width; // ширина нужна только `CardChrome` — он читает её сам
   const count = item.photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
   const photo = item.photos[idx];
-  // Незнакомые теги выпадают внутри `defectChips` — клиент переживает вокабуляр, о котором
-  // ещё не слышал (бэк ездит независимо, магазина нет).
-  const defects = defectChips(item.defect_flags);
-  // B-80: решение «показывать ли размер» переехало в lib/itemText — тем же хелпером им теперь
-  // пользуются обе шторки вещи, где размера не было вовсе.
-  const sizeLabel = sizeChipLabel(item.size);
 
   // First-session hint: fade two chevrons in the tap zones, then out (R-7). No persistence.
   const hint = useSharedValue(0);
@@ -78,150 +120,265 @@ export function SwipeCard({
   }, [active, count, hint]);
   const hintStyle = useAnimatedStyle(() => ({ opacity: hint.value }));
 
-  // Владелица-чип: складываем три onLayout'а (info → row → chip) в фрейм относительно карточки.
-  // info — прямой ребёнок card, row — прямой ребёнок info, чип — первый в row.
-  const infoY = useRef(0);
-  const rowXY = useRef({ x: 0, y: 0 });
-  const chipFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
-  const reportOwnerFrame = useCallback(() => {
-    const c = chipFrame.current;
-    if (!onOwnerFrame || c.w === 0) return;
-    onOwnerFrame({
-      x: rowXY.current.x + c.x,
-      y: infoY.current + rowXY.current.y + c.y,
-      w: c.w,
-      h: c.h,
+  // Одноразовый пульс кольца пилюли «Подробнее». Ровно один раз на холодный старт, на первой же
+  // активной карточке, с задержкой — чтобы движение попало на уже прочитанную карточку, а не
+  // смешалось с её появлением. Reduced motion: без пульса (и флаг не жжём — вернуть нечего).
+  //
+  // Задержка — НАСТОЯЩИЙ таймер, а не `withDelay`, и флаг сгорает внутри него. С `withDelay`
+  // единственный на весь холодный старт хинт сжигался в момент запуска: свайпнула карточку за
+  // те же 900 мс — анимация уехала вместе с ней, флаг остался взведён, и пилюлю никто не показал
+  // уже никогда. Таймер снимается на размонтировании, поэтому «не показали» = «не потратили».
+  const reduceMotion = useReducedMotion();
+  const handlePulse = useSharedValue(1);
+  useEffect(() => {
+    if (!active || handleHintShown || reduceMotion) return;
+    const easing = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
+    const timer = setTimeout(() => {
+      handleHintShown = true;
+      handlePulse.value = withSequence(
+        withTiming(1.06, { duration: dur.d2 / 2, easing }),
+        withTiming(1, { duration: dur.d2 / 2, easing }),
+      );
+    }, HANDLE_HINT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [active, reduceMotion, handlePulse]);
+  const handleStyle = useAnimatedStyle(() => ({ transform: [{ scale: handlePulse.value }] }));
+
+  // Два экрана карточки в одном клипе, слайд по ширине карточки. Второй экран до первого layout'а
+  // стоит далеко справа, чтобы не мелькнуть поверх фото.
+  const cardW = useSharedValue(0);
+  const slide = useSharedValue(0);
+  useEffect(() => {
+    slide.value = withTiming(infoOpen ? 1 : 0, {
+      duration: INFO_SLIDE_MS,
+      easing: Easing.out(Easing.cubic),
+      reduceMotion: ReduceMotion.System,
     });
-  }, [onOwnerFrame]);
+  }, [infoOpen, slide]);
+  const photoPageStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: -cardW.value * slide.value }],
+  }));
+  const infoPageStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: cardW.value > 0 ? cardW.value * (1 - slide.value) : 10000 }],
+  }));
 
   return (
-    <View style={styles.card}>
-      {photo ? (
-        // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
-        <PinchZoom style={styles.photo} onZoom={onZoom}>
-          {/* D-64 perf: blurhash — мгновенный размытый кадр до скачивания; активная карточка
-              качается с приоритетом (сосед в деке подождёт). */}
-          <Img
-            uri={photo}
-            style={StyleSheet.absoluteFill}
-            // B-82: ключ вещи, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
-            // вьюху (ios/ImageView.swift:66, android/…Wrapper.kt:149) — кадр гас в фон карточки,
-            // и оттуда новый проявлялся за transition 180 мс. Это и было моргание. Подробности
-            // и почему TryOnSheet поступает наоборот — в lib/photoPager.
-            recyclingKey={photoRecyclingKey(item.id)}
-            blurhash={item.photo_blurhashes?.[idx] ?? null}
-            priority={active ? 'high' : 'normal'}
-          />
-        </PinchZoom>
-      ) : (
-        <View style={[styles.photo, styles.photoEmpty]} />
-      )}
-      <SegmentBar count={count} index={idx} />
-      {/* Скрима нет (owner, 2026-07-15): фото чистое. Читаемость текста держит text-shadow. */}
-      {count > 1 ? (
-        <Animated.View pointerEvents="none" style={[styles.hint, hintStyle]}>
-          <Ionicons name="chevron-back" size={30} color="rgba(255,255,255,0.82)" />
-          <Ionicons name="chevron-forward" size={30} color="rgba(255,255,255,0.82)" />
-        </Animated.View>
-      ) : null}
-      {/* Верхняя полоса карточки: баллы слева, «Примерить» справа. ОДИН ряд, а не две абсолютные
-          пилюли (M-04): раньше каждая знала только свой край и в узком окне они наезжали друг на
-          друга. `space-between` делает наложение невозможным, а не просто редким; координаты те
-          же — top 22, поля 14, — поэтому на обычном телефоне карточка не изменилась. */}
-      <View
-        style={[styles.chipRow, { left: fit.cardChipInset, right: fit.cardChipInset }]}
-        pointerEvents="none"
-      >
-        <View style={styles.pointsPill}>
-          <Text
-            style={styles.pointsText}
-            numberOfLines={1}
-            maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
-          >
+    <View
+      style={styles.card}
+      onLayout={(e) => {
+        cardW.value = e.nativeEvent.layout.width;
+      }}
+    >
+      <Animated.View style={[StyleSheet.absoluteFill, photoPageStyle]}>
+        {photo ? (
+          // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
+          <PinchZoom style={styles.photo} onZoom={onZoom}>
+            {/* D-64 perf: blurhash — мгновенный размытый кадр до скачивания; активная карточка
+                качается с приоритетом (сосед в деке подождёт). */}
+            <Img
+              uri={photo}
+              style={StyleSheet.absoluteFill}
+              // B-82: ключ вещи, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
+              // вьюху (ios/ImageView.swift:66, android/…Wrapper.kt:149) — кадр гас в фон карточки,
+              // и оттуда новый проявлялся за transition 180 мс. Это и было моргание. Подробности
+              // и почему TryOnSheet поступает наоборот — в lib/photoPager.
+              recyclingKey={photoRecyclingKey(item.id)}
+              blurhash={item.photo_blurhashes?.[idx] ?? null}
+              priority={active ? 'high' : 'normal'}
+            />
+          </PinchZoom>
+        ) : (
+          <View style={[styles.photo, styles.photoEmpty]} />
+        )}
+        {/* Скрима нет (owner, 2026-07-15): фото чистое. Читаемость текста держит text-shadow. */}
+        {count > 1 ? (
+          <Animated.View pointerEvents="none" style={[styles.hint, hintStyle]}>
+            <Ionicons name="chevron-back" size={30} color="rgba(255,255,255,0.82)" />
+            <Ionicons name="chevron-forward" size={30} color="rgba(255,255,255,0.82)" />
+          </Animated.View>
+        ) : null}
+        <CardChrome
+          item={item}
+          photoIndex={idx}
+          bandTheme={bandTheme}
+          tone={tone}
+          pillTone={pillTone}
+          handleStyle={handleStyle}
+          onOwnerFrame={onOwnerFrame}
+          onInfoLayout={onInfoLayout}
+        />
+      </Animated.View>
+      <Animated.View style={[StyleSheet.absoluteFill, infoPageStyle]}>
+        <CardInfoPage
+          item={item}
+          visible={infoOpen}
+          onBackPillFrame={onBackPillFrame}
+          onOwnerRowFrame={onOwnerRowFrame}
+        />
+      </Animated.View>
+    </View>
+  );
+}
+
+// B-55: ленивый require — `PickupZoneMap` статически тянет react-native-yamap-plus, чей barrel
+// роняет Expo Go на импорте. Тот же приём, что в `FavoriteDetailSheet`.
+const PickupZoneMap: typeof import('../favorites/PickupZoneMap').PickupZoneMap | null = MAPS_ENABLED
+  ? // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('../favorites/PickupZoneMap').PickupZoneMap
+  : null;
+/** Мини-карта на втором экране карточки: 150, дважды +15 % (owner 2026-09-11). */
+const INFO_MAP_H = 198;
+
+type FullState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'ready'; full: Item }
+  | { status: 'failed' };
+
+/**
+ * Второй экран карточки: вся информация без фото. Описания и точки самовывоза в `FeedItem` нет —
+ * полная вещь подтягивается один раз при первом показе экрана. Тап-зоны деки две — пилюля
+ * «‹ Фото» и ряд хозяйки (→ её профиль), их фреймы (в координатах карточки) уезжают деке.
+ * Мини-карта сама по себе глухая (`interactiveDisabled`), поэтому свайп колоды поверх неё
+ * работает; тап по ней открывает большую карту, как в избранном.
+ */
+function CardInfoPage({
+  item,
+  visible,
+  onBackPillFrame,
+  onOwnerRowFrame,
+}: {
+  item: FeedItem;
+  visible: boolean;
+  onBackPillFrame?: (frame: Frame) => void;
+  onOwnerRowFrame?: (frame: Frame) => void;
+}) {
+  const [loaded, setLoaded] = useState<FullState>({ status: 'idle' });
+  const requested = useRef(false);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!visible || requested.current) return;
+    requested.current = true;
+    setLoaded({ status: 'loading' });
+    getItem(item.id)
+      .then((full) => {
+        if (mounted.current) setLoaded({ status: 'ready', full });
+      })
+      .catch(() => {
+        if (mounted.current) setLoaded({ status: 'failed' });
+      });
+  }, [visible, item.id]);
+
+  const facts = [
+    item.category_name,
+    sizeChipLabel(item.size ?? null),
+    item.condition ? conditionLabel[item.condition] : null,
+  ].filter((v): v is string => v != null);
+  const hasOwner = item.owner_id != null && !!item.owner_name;
+  const full = loaded.status === 'ready' ? loaded.full : null;
+  const descText = full?.description?.trim() ?? '';
+  const zone =
+    PickupZoneMap &&
+    full?.has_precise_location &&
+    full.approx_lat != null &&
+    full.approx_lon != null
+      ? { lat: full.approx_lat, lon: full.approx_lon, radius: full.approx_radius_m ?? 400 }
+      : null;
+
+  return (
+    <View style={styles.infoPage}>
+      <View style={styles.infoTop}>
+        <View
+          style={styles.backPill}
+          accessibilityRole="button"
+          accessibilityLabel="К фото"
+          onLayout={(e) => {
+            const { x, y, width: w, height: h } = e.nativeEvent.layout;
+            // Ряд — первый ребёнок страницы с полем INFO_PAD, поэтому координаты складываются.
+            onBackPillFrame?.({ x: INFO_PAD + x, y: INFO_PAD + y, w, h });
+          }}
+        >
+          <Ionicons name="chevron-back" size={HANDLE_CHEVRON} color={color.ink} />
+          <Text style={styles.backText} numberOfLines={1}>
+            Фото
+          </Text>
+        </View>
+        <View style={chromeStyles.pointsPill}>
+          <Text style={chromeStyles.pointsText} numberOfLines={1}>
             {pointsLabel(item.price_points)}
           </Text>
         </View>
-        {/* D-46: try-on affordance on fit-relevant groups. Visual only — the tap is caught by the
-            deck's tap gesture (top-right hit-zone), so it never fights the swipe / photo-nav. */}
-        {canTryOnGroup(item.group_key) ? <TryOnBadge compact={fit.tryOnCompact} /> : null}
       </View>
-      <View
-        style={styles.info}
-        onLayout={(e) => {
-          infoY.current = e.nativeEvent.layout.y;
-          reportOwnerFrame();
-        }}
-      >
-        <Text style={styles.title} numberOfLines={1}>
-          {item.title}
-        </Text>
+      <Text style={styles.infoTitle} numberOfLines={2}>
+        {item.title}
+      </Text>
+      {hasOwner ? (
         <View
-          style={styles.row}
+          style={styles.ownerRow}
+          accessibilityRole="button"
+          accessibilityLabel="Профиль отдающего"
           onLayout={(e) => {
-            rowXY.current = { x: e.nativeEvent.layout.x, y: e.nativeEvent.layout.y };
-            reportOwnerFrame();
+            // Прямой ребёнок страницы: layout уже включает её поле.
+            const { x, y, width: w, height: h } = e.nativeEvent.layout;
+            onOwnerRowFrame?.({ x, y, w, h });
           }}
         >
-          {/* Play-P0 (UGC): владелица → её публичный профиль (жалоба/блок там). Первый чип общего
-              ряда (owner-правка 2026-07-16, 3-я итерация). Visual only — тап ловит жест деки по
-              фрейму из onLayout. Скрытые профили (#41) приходят без owner_* — чипа нет. */}
-          {item.owner_name && item.owner_id ? (
-            <View
-              style={styles.ownerChip}
-              onLayout={(e) => {
-                const { x, y, width: w, height: h } = e.nativeEvent.layout;
-                chipFrame.current = { x, y, w, h };
-                reportOwnerFrame();
-              }}
-            >
-              {item.owner_avatar_url ? (
-                <Img uri={item.owner_avatar_url} style={styles.ownerAvatar} />
-              ) : (
-                <View style={[styles.ownerAvatar, styles.ownerAvatarEmpty]}>
-                  <Text style={styles.ownerInitial}>
-                    {item.owner_name.slice(0, 1).toUpperCase()}
-                  </Text>
-                </View>
-              )}
-              <Text style={styles.ownerName} numberOfLines={1}>
-                {item.owner_name}
-              </Text>
+          <OwnerAvatar item={item} size={40} />
+          <View style={styles.ownerText}>
+            <Text style={styles.ownerName} numberOfLines={1}>
+              {item.owner_name}
+            </Text>
+            <Text style={styles.ownerSub} numberOfLines={1}>
+              {item.distance_bucket === 'neighbor'
+                ? `${distanceLabel.neighbor} · Профиль отдающего`
+                : 'Профиль отдающего'}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color={color.muted} />
+        </View>
+      ) : null}
+      {facts.length > 0 ? (
+        <View style={styles.chips}>
+          {facts.map((label) => (
+            <View key={label} style={styles.chip}>
+              <Text style={styles.chipText}>{label}</Text>
             </View>
-          ) : null}
-          {sizeLabel ? (
-            <View style={styles.chip}>
-              <Text style={styles.chipText}>{sizeLabel}</Text>
-            </View>
-          ) : null}
-          {item.condition ? (
-            <View style={styles.chip}>
-              <Text style={styles.chipText}>{conditionLabel[item.condition]}</Text>
-            </View>
-          ) : null}
-          {/* B-45: «твой город» (own) избыточен — лента всегда в городе смотрящего; показываем чип
-              только когда вещь в СОСЕДНЕМ районе («рядом»), это единственный полезный сигнал. */}
-          {item.distance_bucket === 'neighbor' ? (
-            <View style={styles.chip}>
-              <Text style={styles.chipText}>{distanceLabel[item.distance_bucket]}</Text>
-            </View>
+          ))}
+        </View>
+      ) : null}
+      <ItemDefects flags={item.defect_flags} note={item.condition_note ?? null} />
+      {/* Карта — до описания: экран невысокий, длинное описание обрезается низом карточки, а карту
+          владелец хочет видеть (2026-09-11). Плейсхолдер точного размера стоит, пока вещь грузится. */}
+      {PickupZoneMap && (loaded.status !== 'ready' || zone) ? (
+        <View style={styles.mapSlot}>
+          {zone ? (
+            <PickupZoneMap
+              approxLat={zone.lat}
+              approxLon={zone.lon}
+              radiusM={zone.radius}
+              height={INFO_MAP_H}
+            />
           ) : null}
         </View>
-        {/* B-05: neuro defect tags + optional note — factual context before a personal pickup. */}
-        {defects.length > 0 ? (
-          <View style={styles.row}>
-            {defects.map((label) => (
-              <View key={label} style={styles.defectChip}>
-                <Text style={styles.defectText}>{label}</Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
-        {item.condition_note ? (
-          <Text style={styles.note} numberOfLines={1}>
-            {item.condition_note}
-          </Text>
-        ) : null}
-      </View>
+      ) : null}
+      {loaded.status === 'loading' || loaded.status === 'idle' ? (
+        <View style={styles.descSkeleton}>
+          <Skeleton height={14} />
+          <Skeleton height={14} width="72%" />
+        </View>
+      ) : loaded.status === 'failed' ? (
+        <Text style={styles.descFailed}>Описание не загрузилось</Text>
+      ) : descText ? (
+        <Text style={styles.desc} numberOfLines={4}>
+          {descText}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -247,88 +404,41 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 18,
   },
-  // Ряд верхних чипов. `left`/`right` приходят из windowFit — в норме те же 14, что стояли
-  // раньше у каждой пилюли по отдельности.
-  chipRow: {
-    position: 'absolute',
-    top: 22,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 8,
-    zIndex: 3,
-  },
-  pointsPill: {
-    // B-32: deep-rose «Баллы» brand colour so the requested WHITE text reads (≈6:1 AA/AAA); white on
-    // the medium accent was only ~3.2:1 (fails AA for this size).
-    backgroundColor: color.primaryDeep,
-    borderRadius: radius.pill,
-    paddingVertical: 7,
-    paddingHorizontal: 14,
-    // Если места всё же не хватит, ужимается ЭТА пилюля: число баллов с многоточием остаётся
-    // читаемым фактом, а обрезанная иконка примерки перестаёт быть аффордансом.
-    flexShrink: 1,
-  },
-  pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
-  // Владелица: первый чип в общем ряду, та же высота 28px, но НЕ тот же материал — сплошной белый
-  // с тёмным текстом (owner-правка 2026-07-16: полупрозрачный сливался с чипами категорий).
-  // Непрозрачность отделяет «человека-ссылку» от translucent-фактов о вещи; контраст ink/white ≫ AA.
-  ownerChip: {
+  // Второй экран карточки.
+  infoPage: { flex: 1, backgroundColor: color.surface, padding: INFO_PAD, gap: 14 },
+  infoTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  backPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.94)',
-    borderRadius: radius.pill,
-    paddingVertical: 4,
-    paddingLeft: 4,
+    gap: 3,
+    height: HANDLE_H,
+    paddingLeft: 6,
     paddingRight: 12,
-    maxWidth: 150,
-    flexShrink: 1,
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: 'rgba(39,33,40,0.85)',
   },
-  ownerAvatar: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: 'rgba(39,33,40,0.12)',
+  backText: { fontFamily: font.semibold, fontSize: 12, color: color.ink },
+  infoTitle: { fontFamily: font.bold, fontSize: 22, lineHeight: 28, color: color.ink },
+  ownerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  ownerText: { flex: 1 },
+  ownerName: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  ownerSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    backgroundColor: color.surfaceSunk,
+    borderRadius: radius.pill,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
   },
-  ownerAvatarEmpty: {
-    backgroundColor: color.primarySoft,
-    alignItems: 'center',
-    justifyContent: 'center',
+  chipText: { color: color.ink, fontFamily: font.semibold, fontSize: 13 },
+  mapSlot: {
+    height: INFO_MAP_H,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    backgroundColor: color.surfaceSunk,
   },
-  ownerInitial: { color: color.white, fontSize: 11, fontFamily: font.bold },
-  ownerName: { color: color.ink, fontSize: 13, fontFamily: font.semibold, flexShrink: 1 },
-  // D-46 try-on affordance now lives in the animated <TryOnBadge /> (premium sparkle shimmer).
-  info: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    // Sits just above the ~34px the straddling buttons overlap onto the card's bottom edge.
-    bottom: 46,
-    paddingHorizontal: 18,
-    gap: 10,
-  },
-  // Тень вместо скрима: на тёмных фото не видна, на светлых не даёт заголовку раствориться.
-  title: {
-    color: color.white,
-    fontFamily: font.bold,
-    fontSize: 22,
-    textShadowColor: 'rgba(0,0,0,0.45)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 6,
-  },
-  row: { flexDirection: 'row', gap: 8 },
-  chip: { backgroundColor: 'rgba(255,255,255,0.22)', borderRadius: radius.pill, paddingVertical: 5, paddingHorizontal: 12 },
-  chipText: { color: color.white, fontSize: 13, fontFamily: font.semibold },
-  defectChip: { backgroundColor: 'rgba(0,0,0,0.32)', borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 11 },
-  defectText: { color: 'rgba(255,255,255,0.92)', fontSize: 12, fontFamily: font.medium },
-  note: {
-    color: 'rgba(255,255,255,0.86)',
-    fontSize: 13,
-    fontFamily: font.regular,
-    textShadowColor: 'rgba(0,0,0,0.45)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
-  },
+  desc: { fontFamily: font.regular, fontSize: 15, lineHeight: 22, color: color.ink },
+  descFailed: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
+  descSkeleton: { gap: 8 },
 });

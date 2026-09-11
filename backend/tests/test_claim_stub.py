@@ -80,8 +80,11 @@ async def _grant(sm: async_sessionmaker, user_id: int, amount: int, *, key: str 
         )
 
 
-async def _request(api: httpx.AsyncClient, item_id: int, user_id: int) -> httpx.Response:
-    return await api.post(f"/items/{item_id}/request", headers=_auth(user_id))
+async def _request(
+    api: httpx.AsyncClient, item_id: int, user_id: int, *, source: str | None = None
+) -> httpx.Response:
+    url = f"/items/{item_id}/request" + (f"?source={source}" if source is not None else "")
+    return await api.post(url, headers=_auth(user_id))
 
 
 async def _live_requested(sm: async_sessionmaker, receiver_id: int) -> int:
@@ -336,6 +339,72 @@ async def test_claim_stub_event_is_accepted(api: httpx.AsyncClient, sm: async_se
     assert rows[1].props is not None
     assert rows[1].props["reason"] == "timeout" and rows[1].props["shown_ms"] == 4200
     assert rows[1].props["first"] is True and rows[1].props["launch_id"] == "launch-claim-0001"
+
+
+# --- атрибуция входа заявки (D-133 §7, doors-card-spec §5.1) ------------------------------------
+
+
+async def _deal_requested_props(sm: async_sessionmaker, deal_id: int) -> dict | None:
+    async with sm() as s:
+        row = await s.scalar(
+            select(AnalyticsEvent).where(
+                AnalyticsEvent.event_type == "deal_requested",
+                AnalyticsEvent.deal_id == deal_id,
+            )
+        )
+        assert row is not None, "серверное событие deal_requested не записалось"
+        return row.props
+
+
+async def test_claim_source_lands_in_deal_requested_props(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """`?source=` из allowlist'а уезжает в `deal_requested.props.source` — ровно тот разрез, ради
+    которого атрибуция и заводилась: у детального экрана («двери») нет счётчика подавления, и без
+    метки его заявки неотличимы от корешковых."""
+    giver = await _user(sm, "+79991100141")
+    taker = await _user(sm, "+79991100142")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 40)
+
+    r = await _request(api, item, taker, source="feed_detail")
+    assert r.status_code == 200, r.text
+    assert await _deal_requested_props(sm, r.json()["id"]) == {"source": "feed_detail"}
+
+
+async def test_unknown_claim_source_is_ignored_not_rejected(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Значение вне allowlist'а — НЕ 422: мобилка живёт отдельным релизным циклом, и опечатка в
+    разрезе аналитики не имеет права отменить заявку. Ключа `source` в props при этом нет."""
+    giver = await _user(sm, "+79991100151")
+    taker = await _user(sm, "+79991100152")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 40)
+
+    r = await _request(api, item, taker, source="garbage")
+    assert r.status_code == 200, r.text
+    props = await _deal_requested_props(sm, r.json()["id"])
+    assert props is None or "source" not in props
+
+
+async def test_missing_claim_source_writes_no_prop(
+    api: httpx.AsyncClient, sm: async_sessionmaker
+) -> None:
+    """Старый клиент без параметра: 200 и props без `source` — «нет разреза» не превращается в
+    ряд со значением `null`."""
+    giver = await _user(sm, "+79991100161")
+    taker = await _user(sm, "+79991100162")
+    cid = await _category(sm)
+    item = await _item(sm, giver, cid, price=7)
+    await _grant(sm, taker, 40)
+
+    r = await _request(api, item, taker)
+    assert r.status_code == 200, r.text
+    props = await _deal_requested_props(sm, r.json()["id"])
+    assert props is None or "source" not in props
 
 
 # --- security-ревью 2026-09-03: три правки по находкам ------------------------------------------

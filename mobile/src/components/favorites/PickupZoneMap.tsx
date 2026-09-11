@@ -10,6 +10,9 @@ interface Props {
   approxLat: number;
   approxLon: number;
   radiusM: number;
+  /** Высота мини-карты. По умолчанию — прежние 160 (шторка избранного не меняется); детальный
+   *  экран «дверей» просит вдвое больше (владелец 2026-09-10: на нём карта — не сноска). */
+  height?: number;
 }
 
 /**
@@ -23,14 +26,14 @@ interface Props {
  * живёт над bottom-sheet'ом, жесты карты не дерутся с жестами шторки). Мини-карта остаётся
  * статичной картинкой-кнопкой: скролл шторки поверх неё не цепляет пан карты.
  */
-export function PickupZoneMap({ approxLat, approxLon, radiusM }: Props) {
+export function PickupZoneMap({ approxLat, approxLon, radiusM, height }: Props) {
   const [expanded, setExpanded] = useState(false);
   const insets = useSafeAreaInsets();
 
   return (
     <View style={styles.wrap}>
       <Pressable
-        style={styles.map}
+        style={[styles.map, height != null ? { height } : null]}
         onPress={() => setExpanded(true)}
         accessibilityRole="button"
         accessibilityLabel="Открыть карту зоны встречи"

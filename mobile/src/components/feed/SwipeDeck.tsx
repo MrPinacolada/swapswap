@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -23,6 +24,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { bandThemeFor, blurhashBandLuma } from '../../lib/bandLuma';
 import { DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap, tryOnHitWidth } from '../../lib/narrowLayout';
@@ -40,6 +42,7 @@ const PREFETCH_AT = 5; // pull the next page when this few cards remain
 const PREFETCH_CARDS = 3; // warm the first photo of this many upcoming cards
 
 type Direction = 'take' | 'skip';
+type Frame = { x: number; y: number; w: number; h: number };
 
 /** Сигналы, собранные ДЕКОЙ по верхней карточке (§4.1): её время видимости с паузами §4.2,
  * счётчик пролистанных фото и факт зума. Позицию/сессию/interaction_id добирает FeedScreen. */
@@ -86,9 +89,24 @@ const DECK_PAD_H = 12;
 // Play-P0: слоп вокруг чипа владелицы — сам чип 28pt, добираем тап-таргет до ~44pt по вертикали.
 const OWNER_SLOP_X = 6;
 const OWNER_SLOP_Y = 9;
+// Слоп вокруг инфо-блока. Блок и так крупный (вся нижняя полоса), 6 px нужны только чтобы тап по
+// самому его краю не проваливался в листание фото.
+const INFO_SLOP = 6;
 
 interface CardHandle {
   fling: (dir: Direction) => void;
+}
+
+/** Хит-тест точки по фрейму со слопом — для ворклета тапа. Пустой фрейм (ещё не измерен) не бьёт. */
+function inFrame(f: Frame, x: number, y: number, slopX: number, slopY: number): boolean {
+  'worklet';
+  return (
+    f.w > 0 &&
+    x >= f.x - slopX &&
+    x <= f.x + f.w + slopX &&
+    y >= f.y - slopY &&
+    y <= f.y + f.h + slopY
+  );
 }
 
 /**
@@ -121,64 +139,190 @@ const Card = forwardRef<
   { item, active, onSwiped, dragProgress, returning, onTryOn, onOwnerPress, onSignal },
   ref,
 ) {
-    const { width } = useWindowDimensions();
-    // M-04: тап-зона примерки была константой 148 dp. На карточке 336 dp (окно 360) это верхняя
-    // правая треть, на карточке 170 dp (леттербокс) — почти вся верхняя полоса, и пролистывание
-    // фото в ней переставало работать. Потолок в половину карточки на живых телефонах не
-    // срабатывает: 320 dp окна → карточка 296 → те же 148.
-    const tryOnHitW = tryOnHitWidth(width - DECK_PAD_H * 2);
-    const offX = width * 1.4; // how far off-screen a committed card flies
-    const threshold = width * 0.25;
-    // #3: an undone card mounts at the edge it flew to, then springs home — no teleport.
-    const tx = useSharedValue(returning ? (returning === 'take' ? offX : -offX) : 0);
-    const ty = useSharedValue(0);
-    const cardW = useSharedValue(width);
-    const crossed = useSharedValue(false); // #1 detent hysteresis: are we currently past the line?
-    const [photoIndex, setPhotoIndex] = useState(0);
-    const photoCount = item.photos.length;
+  const { width } = useWindowDimensions();
+  // M-04: тап-зона примерки была константой 148 dp. На карточке 336 dp (окно 360) это верхняя
+  // правая треть, на карточке 170 dp (леттербокс) — почти вся верхняя полоса, и пролистывание
+  // фото в ней переставало работать. Потолок в половину карточки на живых телефонах не
+  // срабатывает: 320 dp окна → карточка 296 → те же 148.
+  const tryOnHitW = tryOnHitWidth(width - DECK_PAD_H * 2);
+  const offX = width * 1.4; // how far off-screen a committed card flies
+  const threshold = width * 0.25;
+  // #3: an undone card mounts at the edge it flew to, then springs home — no teleport.
+  const tx = useSharedValue(returning ? (returning === 'take' ? offX : -offX) : 0);
+  const ty = useSharedValue(0);
+  const cardW = useSharedValue(width);
+  const crossed = useSharedValue(false); // #1 detent hysteresis: are we currently past the line?
+  const [photoIndex, setPhotoIndex] = useState(0);
+  const photoCount = item.photos.length;
 
-    const stepPhoto = useCallback(
-      (delta: number) => {
-        setPhotoIndex((i) => Math.min(Math.max(i + delta, 0), Math.max(photoCount - 1, 0)));
-      },
-      [photoCount],
-    );
-    // Сигнал photo_views (§4.1): считаем РЕАЛЬНЫЕ смены кадра, не тапы (упор в край индекс не
-    // меняет — эффект не срабатывает). Эффектом, а не внутри stepPhoto: колбэк из setState-
-    // апдейтера — побочный эффект в чистой функции, а чтение ref в самом stepPhoto утаскивает
-    // ref в render-созданный жест (react-hooks/refs).
-    const prevPhotoIndex = useRef(0);
-    useEffect(() => {
-      if (photoIndex === prevPhotoIndex.current) return;
-      prevPhotoIndex.current = photoIndex;
-      onSignal?.('photo');
-    }, [photoIndex, onSignal]);
-    const onZoom = useCallback(() => onSignal?.('zoom'), [onSignal]);
+  const stepPhoto = useCallback(
+    (delta: number) => {
+      setPhotoIndex((i) => Math.min(Math.max(i + delta, 0), Math.max(photoCount - 1, 0)));
+    },
+    [photoCount],
+  );
+  // Сигнал photo_views (§4.1): считаем РЕАЛЬНЫЕ смены кадра, не тапы (упор в край индекс не
+  // меняет — эффект не срабатывает). Эффектом, а не внутри stepPhoto: колбэк из setState-
+  // апдейтера — побочный эффект в чистой функции, а чтение ref в самом stepPhoto утаскивает
+  // ref в render-созданный жест (react-hooks/refs).
+  const prevPhotoIndex = useRef(0);
+  useEffect(() => {
+    if (photoIndex === prevPhotoIndex.current) return;
+    prevPhotoIndex.current = photoIndex;
+    onSignal?.('photo');
+  }, [photoIndex, onSignal]);
+  const onZoom = useCallback(() => onSignal?.('zoom'), [onSignal]);
 
-    // #1: the detent «ЩЁЛК» — a light notch the moment the drag enters the commit zone. The
-    // heavier «беру vs мимо» weight lands on release (onSwiped), not here.
-    const detent = useCallback(() => haptics.tick(), []);
+  // #1: the detent «ЩЁЛК» — a light notch the moment the drag enters the commit zone. The
+  // heavier «беру vs мимо» weight lands on release (onSwiped), not here.
+  const detent = useCallback(() => haptics.tick(), []);
 
-    // D-46: try-on offered only on fit-relevant groups; the tap lands in the card's top-right
-    // corner (handled in the tap gesture below) and opens the sheet over the deck.
-    const canTryOn = canTryOnGroup(item.group_key);
-    const openTryOn = useCallback(() => onTryOn?.(item), [onTryOn, item]);
-    // Play-P0: чип владелицы — первый в нижнем ряду чипов; его позиция плавает по контенту
-    // (дефекты/заметка сдвигают ряд), поэтому фрейм приходит из SwipeCard через onLayout.
-    const hasOwner = item.owner_id != null && !!item.owner_name && !!onOwnerPress;
-    const openOwner = useCallback(() => onOwnerPress?.(item), [onOwnerPress, item]);
-    const ownerFrame = useSharedValue({ x: 0, y: 0, w: 0, h: 0 });
-    const onOwnerFrame = useCallback(
-      (f: { x: number; y: number; w: number; h: number }) => {
-        ownerFrame.value = f;
-      },
-      [ownerFrame],
-    );
+  // D-46: try-on offered only on fit-relevant groups; the tap lands in the card's top-right
+  // corner (handled in the tap gesture below) and opens the sheet over the deck.
+  const canTryOn = canTryOnGroup(item.group_key);
+  const openTryOn = useCallback(() => onTryOn?.(item), [onTryOn, item]);
+  // Play-P0: чип владелицы — первый в нижнем ряду чипов; его позиция плавает по контенту
+  // (дефекты/заметка сдвигают ряд), поэтому фрейм приходит из SwipeCard через onLayout.
+  const hasOwner = item.owner_id != null && !!item.owner_name && !!onOwnerPress;
+  const openOwner = useCallback(() => onOwnerPress?.(item), [onOwnerPress, item]);
+  const ownerFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
+  const onOwnerFrame = useCallback(
+    (f: Frame) => {
+      ownerFrame.value = f;
+    },
+    [ownerFrame],
+  );
 
-    // Button path (✕/✓): set from JS, commit when the fling finishes.
-    const fling = useCallback(
-      (dir: Direction) => {
-        dragProgress.value = withTiming(1, { duration: FLING_MS, reduceMotion: ReduceMotion.System });
+  // Второй экран карточки (владелец 2026-09-11, итоговая механика вместо «дверей»): тап по
+  // инфо-полосе — содержимое карточки уезжает влево, справа въезжает вся информация без фото.
+  // Свайп на обоих экранах работает как обычно — это тот же pan на том же слоте. Стейт здесь:
+  // тап по зонам ловит жест деки по их фреймам, а зеркало в shared value читает ворклет тапа.
+  const [infoOpen, setInfoOpen] = useState(false);
+  const infoOpenSV = useSharedValue(false);
+  useEffect(() => {
+    infoOpenSV.value = infoOpen;
+  }, [infoOpen, infoOpenSV]);
+  const backPillFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
+  const onBackPillFrame = useCallback(
+    (f: Frame) => {
+      backPillFrame.value = f;
+    },
+    [backPillFrame],
+  );
+  const ownerRowFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
+  const onOwnerRowFrame = useCallback(
+    (f: Frame) => {
+      ownerRowFrame.value = f;
+    },
+    [ownerRowFrame],
+  );
+  const openInfo = useCallback(() => {
+    haptics.tick();
+    setInfoOpen(true);
+  }, []);
+  const closeInfo = useCallback(() => {
+    haptics.tick();
+    setInfoOpen(false);
+  }, []);
+
+  // Тема подписи считается по blurhash'у ТЕКУЩЕГО кадра и меняется вместе с ним, без анимации
+  // (фото само меняется резко). Декод — тридцать строк арифметики на смену кадра, но держать его
+  // в мемо всё равно правильнее: рендер карточки идёт и от драга соседа.
+  //
+  // Тонов ТРИ, и это не дубль: каждый меряет свой кусок фотографии, потому что элементы лежат
+  // на разных её местах. Заголовок и чипы — левые 70% низа; пилюля «Подробнее» — правые 30% той
+  // же полосы (кадр «светлая стена слева, чёрная рубашка справа» разводит их в разные стороны,
+  // и общая тема печатала ink-пилюлю поверх чёрного); сегмент-бар и «Примерить» — верхние 16%.
+  // Все три в одном мемо: хэш декодируется один раз, лишние проходы считают только сетку сэмплов.
+  const { bandTheme, topTone, pillTone } = useMemo(() => {
+    const hash = item.photo_blurhashes?.[photoIndex];
+    return {
+      bandTheme: bandThemeFor(blurhashBandLuma(hash)),
+      topTone: bandThemeFor(blurhashBandLuma(hash, 0, 1, 0.16)),
+      pillTone: bandThemeFor(blurhashBandLuma(hash, 0.62, 1, 1, 0.7)),
+    };
+  }, [item.photo_blurhashes, photoIndex]);
+
+  // Фрейм инфо-блока (в координатах карточки) — тап-зона второго экрана: вся полоса, не пилюля.
+  const infoFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
+  const onInfoLayout = useCallback(
+    (f: Frame) => {
+      infoFrame.value = f;
+    },
+    [infoFrame],
+  );
+
+  // Button path (✕/✓): set from JS, commit when the fling finishes.
+  const fling = useCallback(
+    (dir: Direction) => {
+      dragProgress.value = withTiming(1, { duration: FLING_MS, reduceMotion: ReduceMotion.System });
+      tx.value = withTiming(
+        dir === 'take' ? offX : -offX,
+        { duration: FLING_MS, reduceMotion: ReduceMotion.System },
+        (finished) => {
+          if (finished) runOnJS(onSwiped)(dir);
+        },
+      );
+    },
+    [tx, offX, onSwiped, dragProgress],
+  );
+  useImperativeHandle(ref, () => ({ fling }), [fling]);
+
+  // #3: replay the fly-in for a card handed back by undo — it was initialised off-screen above.
+  const didEnter = useRef(false);
+  useEffect(() => {
+    if (didEnter.current || !returning) return;
+    didEnter.current = true;
+    tx.value = withSpring(0, SPRING);
+  }, [returning, tx]);
+
+  // Шаг «кисточки» считается В ворклете: runOnJS-мостик дёргается только раз на ~26px
+  // пути пальца, а не каждый кадр (иначе 60-120 вызовов/с на JS-поток во время свайпа).
+  const brushLastX = useSharedValue(0);
+  const brushLastY = useSharedValue(0);
+
+  const pan = Gesture.Pan()
+    .enabled(active)
+    // Пинч-зум фото (PinchZoom в SwipeCard): второй палец должен доставаться пинчу,
+    // а не превращаться в двухпальцевый свайп карточки.
+    .maxPointers(1)
+    .onBegin((e) => {
+      crossed.value = false;
+      brushLastX.value = e.absoluteX;
+      brushLastY.value = e.absoluteY;
+    })
+    .onUpdate((e) => {
+      tx.value = e.translationX;
+      ty.value = e.translationY;
+      // Сезонная «кисточка» (owner 2026-08-27): захваченный декой пан обрывает сырые
+      // touch-события к корню App — след листьев на главном жесте приложения кормится отсюда.
+      const bdx = e.absoluteX - brushLastX.value;
+      const bdy = e.absoluteY - brushLastY.value;
+      if (bdx * bdx + bdy * bdy >= 26 * 26) {
+        brushLastX.value = e.absoluteX;
+        brushLastY.value = e.absoluteY;
+        runOnJS(leafGestureMove)(e.absoluteX, e.absoluteY);
+      }
+      // #2: feed the drag intensity to the deck so the card behind breathes up toward «its turn».
+      dragProgress.value = Math.min(Math.abs(e.translationX) / threshold, 1);
+      // #1: one detent the instant the drag crosses into the commit zone; hysteresis re-arms it
+      // only once you pull well back inside, so hovering on the line never machine-guns.
+      const past = Math.abs(e.translationX) > threshold;
+      if (past && !crossed.value) {
+        crossed.value = true;
+        runOnJS(detent)();
+      } else if (!past && crossed.value && Math.abs(e.translationX) < threshold * 0.72) {
+        crossed.value = false;
+      }
+    })
+    .onEnd((e) => {
+      const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
+      if (past) {
+        const dir: Direction = e.translationX > 0 ? 'take' : 'skip';
+        dragProgress.value = withTiming(1, {
+          duration: FLING_MS,
+          reduceMotion: ReduceMotion.System,
+        });
         tx.value = withTiming(
           dir === 'take' ? offX : -offX,
           { duration: FLING_MS, reduceMotion: ReduceMotion.System },
@@ -186,167 +330,124 @@ const Card = forwardRef<
             if (finished) runOnJS(onSwiped)(dir);
           },
         );
-      },
-      [tx, offX, onSwiped, dragProgress],
-    );
-    useImperativeHandle(ref, () => ({ fling }), [fling]);
-
-    // #3: replay the fly-in for a card handed back by undo — it was initialised off-screen above.
-    const didEnter = useRef(false);
-    useEffect(() => {
-      if (didEnter.current || !returning) return;
-      didEnter.current = true;
-      tx.value = withSpring(0, SPRING);
-    }, [returning, tx]);
-
-    // Шаг «кисточки» считается В ворклете: runOnJS-мостик дёргается только раз на ~26px
-    // пути пальца, а не каждый кадр (иначе 60-120 вызовов/с на JS-поток во время свайпа).
-    const brushLastX = useSharedValue(0);
-    const brushLastY = useSharedValue(0);
-
-    const pan = Gesture.Pan()
-      .enabled(active)
-      // Пинч-зум фото (PinchZoom в SwipeCard): второй палец должен доставаться пинчу,
-      // а не превращаться в двухпальцевый свайп карточки.
-      .maxPointers(1)
-      .onBegin((e) => {
+      } else {
         crossed.value = false;
-        brushLastX.value = e.absoluteX;
-        brushLastY.value = e.absoluteY;
-      })
-      .onUpdate((e) => {
-        tx.value = e.translationX;
-        ty.value = e.translationY;
-        // Сезонная «кисточка» (owner 2026-08-27): захваченный декой пан обрывает сырые
-        // touch-события к корню App — след листьев на главном жесте приложения кормится отсюда.
-        const bdx = e.absoluteX - brushLastX.value;
-        const bdy = e.absoluteY - brushLastY.value;
-        if (bdx * bdx + bdy * bdy >= 26 * 26) {
-          brushLastX.value = e.absoluteX;
-          brushLastY.value = e.absoluteY;
-          runOnJS(leafGestureMove)(e.absoluteX, e.absoluteY);
-        }
-        // #2: feed the drag intensity to the deck so the card behind breathes up toward «its turn».
-        dragProgress.value = Math.min(Math.abs(e.translationX) / threshold, 1);
-        // #1: one detent the instant the drag crosses into the commit zone; hysteresis re-arms it
-        // only once you pull well back inside, so hovering on the line never machine-guns.
-        const past = Math.abs(e.translationX) > threshold;
-        if (past && !crossed.value) {
-          crossed.value = true;
-          runOnJS(detent)();
-        } else if (!past && crossed.value && Math.abs(e.translationX) < threshold * 0.72) {
-          crossed.value = false;
-        }
-      })
-      .onEnd((e) => {
-        const past = Math.abs(e.translationX) > threshold || Math.abs(e.velocityX) > 800;
-        if (past) {
-          const dir: Direction = e.translationX > 0 ? 'take' : 'skip';
-          dragProgress.value = withTiming(1, { duration: FLING_MS, reduceMotion: ReduceMotion.System });
-          tx.value = withTiming(
-            dir === 'take' ? offX : -offX,
-            { duration: FLING_MS, reduceMotion: ReduceMotion.System },
-            (finished) => {
-              if (finished) runOnJS(onSwiped)(dir);
-            },
-          );
-        } else {
-          crossed.value = false;
-          dragProgress.value = withSpring(0, SPRING);
-          tx.value = withSpring(0, SPRING);
-          ty.value = withSpring(0, SPRING);
-        }
-      });
-
-    // Tap-nav: left half → previous photo, right half → next (no wrap). D-46: the top-right corner
-    // is a THIRD zone (checked first) that opens try-on — one tap handler, no second recognizer, so
-    // it never fights the pan or the photo-nav (per the ux gate). Race(pan, tap): a drag activates
-    // pan, a stationary tap activates tap — they never both win.
-    const tap = Gesture.Tap()
-      .enabled(active && (photoCount > 1 || canTryOn || hasOwner))
-      .maxDuration(250)
-      .onEnd((e, success) => {
-        if (!success) return;
-        if (canTryOn && e.y < TRYON_HIT_H && e.x > cardW.value - tryOnHitW) {
-          runOnJS(openTryOn)();
-          return;
-        }
-        // Play-P0: чип владелицы (первый в ряду чипов) → публичный профиль. Хит-тест по фрейму,
-        // измеренному в SwipeCard, + слоп до ~44pt. Проверяется ДО фото-нав, чтобы не листать фото.
-        const f = ownerFrame.value;
-        if (
-          hasOwner &&
-          f.w > 0 &&
-          e.x >= f.x - OWNER_SLOP_X &&
-          e.x <= f.x + f.w + OWNER_SLOP_X &&
-          e.y >= f.y - OWNER_SLOP_Y &&
-          e.y <= f.y + f.h + OWNER_SLOP_Y
-        ) {
-          runOnJS(openOwner)();
-          return;
-        }
-        if (photoCount > 1) runOnJS(stepPhoto)(e.x < cardW.value / 2 ? -1 : 1);
-      });
-
-    const cardStyle = useAnimatedStyle(() => {
-      // Back card (#2): rests slightly lower & smaller, then breathes UP as the top card is dragged
-      // toward commit — the physical «манок» that pulls you into the next decision. Sprung so the
-      // rest⇄active handoff (and every undo) stays smooth, never a pop.
-      if (!active) {
-        return {
-          transform: [
-            { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [8, 2]), SPRING) },
-            { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.96, 0.99]), SPRING) },
-          ],
-        };
+        dragProgress.value = withSpring(0, SPRING);
+        tx.value = withSpring(0, SPRING);
+        ty.value = withSpring(0, SPRING);
       }
+    });
+
+  // Tap-nav: left half → previous photo, right half → next (no wrap). D-46: the top-right corner
+  // is a THIRD zone (checked first) that opens try-on — one tap handler, no second recognizer, so
+  // it never fights the pan or the photo-nav (per the ux gate). Race(pan, tap): a drag activates
+  // pan, a stationary tap activates tap — they never both win.
+  const tap = Gesture.Tap()
+    .enabled(active)
+    .maxDuration(250)
+    .onEnd((e, success) => {
+      if (!success) return;
+      // Второй экран карточки: зоны — пилюля «‹ Фото» и ряд хозяйки. Фото не листаются: их
+      // тап-зоны уехали вместе с первым экраном.
+      if (infoOpenSV.value) {
+        if (inFrame(backPillFrame.value, e.x, e.y, OWNER_SLOP_X, OWNER_SLOP_Y)) {
+          runOnJS(closeInfo)();
+        } else if (hasOwner && inFrame(ownerRowFrame.value, e.x, e.y, 0, OWNER_SLOP_Y)) {
+          runOnJS(openOwner)();
+        }
+        return;
+      }
+      if (canTryOn && e.y < TRYON_HIT_H && e.x > cardW.value - tryOnHitW) {
+        runOnJS(openTryOn)();
+        return;
+      }
+      // Play-P0: чип владелицы (первый в ряду чипов) → публичный профиль. Хит-тест по фрейму,
+      // измеренному в SwipeCard, + слоп до ~44pt. Проверяется ДО фото-нав, чтобы не листать фото.
+      if (hasOwner && inFrame(ownerFrame.value, e.x, e.y, OWNER_SLOP_X, OWNER_SLOP_Y)) {
+        runOnJS(openOwner)();
+        return;
+      }
+      // Весь инфо-блок — ручка второго экрана. Стоит ПОСЛЕ owner-чипа (он внутри полосы и ведёт
+      // в профиль) и ДО фото-нав: тап по нижней трети карточки открывает второй экран, а листание
+      // остаётся тапом по фото выше полосы (сознательный регресс, ux-гейт дверей §2).
+      if (inFrame(infoFrame.value, e.x, e.y, INFO_SLOP, INFO_SLOP)) {
+        runOnJS(openInfo)();
+        return;
+      }
+      if (photoCount > 1) runOnJS(stepPhoto)(e.x < cardW.value / 2 ? -1 : 1);
+    });
+
+  const cardStyle = useAnimatedStyle(() => {
+    // Back card (#2): rests slightly lower & smaller, then breathes UP as the top card is dragged
+    // toward commit — the physical «манок» that pulls you into the next decision. Sprung so the
+    // rest⇄active handoff (and every undo) stays smooth, never a pop.
+    if (!active) {
       return {
         transform: [
-          { translateX: tx.value },
-          { translateY: ty.value },
-          { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
-          { scale: withSpring(1, SPRING) }, // peek → grow when it becomes active
+          { translateY: withSpring(interpolate(dragProgress.value, [0, 1], [8, 2]), SPRING) },
+          { scale: withSpring(interpolate(dragProgress.value, [0, 1], [0.96, 0.99]), SPRING) },
         ],
       };
-    }, [active, width]);
-    const takeOpacity = useAnimatedStyle(() => ({
-      opacity: active ? interpolate(tx.value, [0, threshold], [0, 1], 'clamp') : 0,
-    }));
-    const skipOpacity = useAnimatedStyle(() => ({
-      opacity: active ? interpolate(tx.value, [-threshold, 0], [1, 0], 'clamp') : 0,
-    }));
+    }
+    return {
+      transform: [
+        { translateX: tx.value },
+        { translateY: ty.value },
+        { rotate: `${interpolate(tx.value, [-width, 0, width], [-10, 0, 10])}deg` },
+        { scale: withSpring(1, SPRING) }, // peek → grow when it becomes active
+      ],
+    };
+  }, [active, width]);
+  const takeOpacity = useAnimatedStyle(() => ({
+    opacity: active ? interpolate(tx.value, [0, threshold], [0, 1], 'clamp') : 0,
+  }));
+  const skipOpacity = useAnimatedStyle(() => ({
+    opacity: active ? interpolate(tx.value, [-threshold, 0], [1, 0], 'clamp') : 0,
+  }));
 
-    return (
-      <GestureDetector gesture={Gesture.Race(pan, tap)}>
+  return (
+    <GestureDetector gesture={Gesture.Race(pan, tap)}>
+      <Animated.View
+        style={[styles.cardSlot, cardStyle]}
+        pointerEvents={active ? 'auto' : 'none'}
+        onLayout={(e) => {
+          cardW.value = e.nativeEvent.layout.width;
+        }}
+      >
+        <SwipeCard
+          item={item}
+          photoIndex={photoIndex}
+          active={active}
+          bandTheme={bandTheme}
+          tone={topTone}
+          pillTone={pillTone}
+          onOwnerFrame={onOwnerFrame}
+          onInfoLayout={onInfoLayout}
+          onZoom={onZoom}
+          infoOpen={infoOpen}
+          onBackPillFrame={onBackPillFrame}
+          onOwnerRowFrame={onOwnerRowFrame}
+        />
         <Animated.View
-          style={[styles.cardSlot, cardStyle]}
-          pointerEvents={active ? 'auto' : 'none'}
-          onLayout={(e) => {
-            cardW.value = e.nativeEvent.layout.width;
-          }}
+          style={[styles.overlay, styles.overlayLeft, takeOpacity]}
+          pointerEvents="none"
         >
-          <SwipeCard
-            item={item}
-            photoIndex={photoIndex}
-            active={active}
-            onOwnerFrame={onOwnerFrame}
-            onZoom={onZoom}
-          />
-          <Animated.View style={[styles.overlay, styles.overlayLeft, takeOpacity]} pointerEvents="none">
-            <View style={[styles.badge, styles.take]}>
-              <Text style={[styles.badgeText, styles.takeText]}>СОХРАНИТЬ</Text>
-            </View>
-          </Animated.View>
-          <Animated.View style={[styles.overlay, styles.overlayRight, skipOpacity]} pointerEvents="none">
-            <View style={[styles.badge, styles.skip]}>
-              <Text style={[styles.badgeText, styles.skipText]}>МИМО</Text>
-            </View>
-          </Animated.View>
+          <View style={[styles.badge, styles.take]}>
+            <Text style={[styles.badgeText, styles.takeText]}>СОХРАНИТЬ</Text>
+          </View>
         </Animated.View>
-      </GestureDetector>
-    );
-  },
-);
+        <Animated.View
+          style={[styles.overlay, styles.overlayRight, skipOpacity]}
+          pointerEvents="none"
+        >
+          <View style={[styles.badge, styles.skip]}>
+            <Text style={[styles.badgeText, styles.skipText]}>МИМО</Text>
+          </View>
+        </Animated.View>
+      </Animated.View>
+    </GestureDetector>
+  );
+});
 
 /** Tinder-style deck: active card on top, next card statically behind (same component, id-keyed). */
 export function SwipeDeck({

@@ -9,6 +9,9 @@
                                                                     # картинки, быстрые ссылки, уточнения, минус-фразы
     python3 marketing/direct_api.py report 714292676 714293396 --from 2026-09-10 --to 2026-09-17
                                                                     # статистика по дням (Reports API), TSV в stdout
+    python3 marketing/direct_api.py report 714292676 --from 2026-09-10 --to 2026-09-17 --by query
+                                                                    # поисковые запросы: фраза, запрос, клики, цена
+    python3 marketing/direct_api.py bids 714292676                  # ручная ставка против входа в аукцион по фразам
     python3 marketing/direct_api.py units                           # остаток суточной квоты
 
 Токен: файл `.env.direct` в корне репо (в .gitignore через `.env.*`), строка `TOKEN=...`;
@@ -300,29 +303,84 @@ def cmd_dump(ns: argparse.Namespace) -> None:
     print(f"объектов: {n}; units: {data['units']}", file=sys.stderr)
 
 
+def cmd_bids(ns: argparse.Namespace) -> None:
+    """Ручная ставка каждой фразы против минимальной ставки входа в аукцион (наименьший объём трафика).
+
+    Фраза, у которой вход выше ставки, на поиске не показывается вовсе; так выглядит «показы идут
+    с ограничениями» в интерфейсе (найдено 2026-09-11 на swap-search-giver: 31 фраза из 88).
+    """
+    names = {
+        k["Id"]: k["Keyword"] for k in get_all(
+            "keywords", {"SelectionCriteria": {"CampaignIds": ns.ids}, "FieldNames": ["Id", "Keyword"]},
+            "Keywords",
+        )
+    }
+    rows = []
+    for b in get_all(
+        "keywordbids",
+        {
+            "SelectionCriteria": {"CampaignIds": ns.ids},
+            "FieldNames": ["KeywordId", "AdGroupId", "ServingStatus"],
+            "SearchFieldNames": ["Bid", "AuctionBids"],
+        },
+        "KeywordBids",
+    ):
+        s = b.get("Search") or {}
+        items = (s.get("AuctionBids") or {}).get("AuctionBidItems") or []
+        bid = (s.get("Bid") or 0) / MICRO
+        if not items:
+            rows.append((names.get(b["KeywordId"], "?"), bid, None, None, None))
+            continue
+        lo = min(items, key=lambda x: x["TrafficVolume"])
+        hi = max(items, key=lambda x: x["TrafficVolume"])
+        rows.append((names.get(b["KeywordId"], "?"), bid, lo["Bid"] / MICRO, lo["TrafficVolume"], hi["Bid"] / MICRO))
+    below = [r for r in rows if r[2] is not None and r[2] > r[1]]
+    ok = [r for r in rows if r[2] is not None and r[2] <= r[1]]
+    print(f"фраз {len(rows)}; входят в аукцион {len(ok)}; вход выше ставки {len(below)}; без данных {len(rows) - len(ok) - len(below)}")
+    print("фраза | ставка | вход (мин. объём) | ставка за макс. объём")
+    for r in sorted(below, key=lambda r: -r[2]):
+        print(f"  НЕ ПОКАЗЫВАЕТСЯ  {r[0]!r} | {r[1]:g} | {r[2]:g} (объём {r[3]}) | {r[4]:g}")
+    for r in sorted(ok, key=lambda r: -r[2])[: ns.top]:
+        print(f"  ok  {r[0]!r} | {r[1]:g} | {r[2]:g} (объём {r[3]}) | {r[4]:g}")
+    if below:
+        need = max(r[2] for r in below)
+        print(f"ставка, при которой входят все фразы: {need:g} ₽ (без НДС)")
+    print(f"units: {LAST_UNITS}", file=sys.stderr)
+
+
 def cmd_report(ns: argparse.Namespace) -> None:
-    """Reports API: по дням и кампаниям. 200 - готово, 201/202 - подождать retryIn секунд."""
-    body = {
-        "params": {
-            "SelectionCriteria": {
-                "Filter": [{"Field": "CampaignId", "Operator": "IN", "Values": [str(i) for i in ns.ids]}],
-                "DateFrom": ns.date_from,
-                "DateTo": ns.date_to,
-            },
+    """Reports API: по дням и кампаниям (или по поисковым запросам с --by query).
+    200 - готово, 201/202 - подождать retryIn секунд."""
+    sel = {
+        "Filter": [{"Field": "CampaignId", "Operator": "IN", "Values": [str(i) for i in ns.ids]}],
+        "DateFrom": ns.date_from,
+        "DateTo": ns.date_to,
+    }
+    if ns.by == "query":
+        params = {
+            "SelectionCriteria": sel,
+            "FieldNames": ["Date", "CampaignName", "AdGroupName", "Criterion", "Query", "Impressions", "Clicks", "Cost", "AvgCpc"],
+            "ReportType": "SEARCH_QUERY_PERFORMANCE_REPORT",
+        }
+    else:
+        params = {
+            "SelectionCriteria": sel,
             "FieldNames": [
                 "Date", "CampaignId", "CampaignName", "Impressions", "Clicks", "Ctr", "Cost",
                 "AvgCpc", "Conversions", "ConversionRate", "CostPerConversion",
             ],
-            "ReportName": f"swap-{ns.date_from}-{ns.date_to}-{'-'.join(map(str, ns.ids))}",
             "ReportType": "CUSTOM_REPORT",
-            "DateRangeType": "CUSTOM_DATE",
-            "Format": "TSV",
-            "IncludeVAT": "YES",
         }
-    }
-    if ns.goals:
-        body["params"]["Goals"] = [str(g) for g in ns.goals]
-        body["params"]["AttributionModels"] = ["LSC"]
+        if ns.goals:
+            params["Goals"] = [str(g) for g in ns.goals]
+            params["AttributionModels"] = ["LSC"]
+    params.update({
+        "ReportName": f"swap-{ns.by}-{ns.date_from}-{ns.date_to}-{'-'.join(map(str, ns.ids))}",
+        "DateRangeType": "CUSTOM_DATE",
+        "Format": "TSV",
+        "IncludeVAT": "YES",  # цены в отчёте с НДС 20 %, ставки в bids/keywords - без
+    })
+    body = {"params": params}
     extra = {
         "processingMode": "auto",
         "returnMoneyInMicros": "false",
@@ -364,7 +422,12 @@ def main() -> None:
     r.add_argument("--from", dest="date_from", required=True)
     r.add_argument("--to", dest="date_to", required=True)
     r.add_argument("--goal", dest="goals", type=int, action="append", help="ID цели Метрики; можно несколько")
+    r.add_argument("--by", choices=["day", "query"], default="day", help="day: по дням и кампаниям; query: поисковые запросы")
     r.set_defaults(fn=cmd_report)
+    b = sub.add_parser("bids")
+    b.add_argument("ids", type=int, nargs="+")
+    b.add_argument("--top", type=int, default=10, help="сколько входящих фраз показать (самые дорогие)")
+    b.set_defaults(fn=cmd_bids)
     sub.add_parser("units").set_defaults(fn=cmd_units)
     ns = p.parse_args()
     ns.fn(ns)

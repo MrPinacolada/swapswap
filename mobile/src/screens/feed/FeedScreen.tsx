@@ -158,10 +158,7 @@ export function FeedScreen() {
     },
     [setKids, wornFilterSupported],
   );
-  const groups = useMemo(
-    () => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'),
-    [catalog],
-  );
+  const groups = useMemo(() => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'), [catalog]);
   // D-52: which size scales appear in each type-group (KIDS spans height + shoe; FOOTWEAR = shoe;
   // bags/accessories = none) → the sheet reveals the right chips once a group is picked.
   const groupScales = useMemo<Record<string, string[]>>(() => {
@@ -324,7 +321,13 @@ export function FeedScreen() {
   useEffect(() => track('client:feed_opened'), []);
 
   const applyFilter = useCallback(
-    (kidsNext: boolean, g: string | null, cond: ItemCondition | null, worn: boolean, sizes: string[]) => {
+    (
+      kidsNext: boolean,
+      g: string | null,
+      cond: ItemCondition | null,
+      worn: boolean,
+      sizes: string[],
+    ) => {
       setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
       if (kidsNext !== useFeedMode.getState().kids) {
         track('client:kids_mode_toggled', { on: kidsNext }); // D-58 — только реальная смена режима
@@ -356,7 +359,9 @@ export function FeedScreen() {
       ['KIDS_SHOE', 'обувь'],
     ] as const) {
       const opts = catalog.size_scales[scale] ?? [];
-      const idxs = opts.map((o, i) => (filterSizes.includes(o.code) ? i : -1)).filter((i) => i >= 0);
+      const idxs = opts
+        .map((o, i) => (filterSizes.includes(o.code) ? i : -1))
+        .filter((i) => i >= 0);
       if (idxs.length === 0) continue;
       const strip = (l: string): string => l.replace(' см', '');
       const lo = strip(opts[Math.min(...idxs)]!.label);
@@ -533,7 +538,7 @@ export function FeedScreen() {
       const c = claimRef.current;
       return c.phase === 'sending' && c.item.id === itemId ? c : null;
     };
-    requestItem(itemId)
+    requestItem(itemId, 'feed_prompt')
       .then((deal) => {
         // Сервер ставит request_hint_seen сам на этой же заявке; локально — защёлка на сессию,
         // чтобы refresh() профиля, обогнавший запись, не воскресил «первую заявку».
@@ -558,7 +563,11 @@ export function FeedScreen() {
         });
         // §2 хаптика: `oops` на «уже забрали» и на сетевую ошибку; нехватка, «сначала имя» и
         // «заявка уже стоит» — пассивные состояния, без импульса.
-        if (outcome.phase === 'taken' || outcome.phase === 'owner_gone' || outcome.phase === 'error') {
+        if (
+          outcome.phase === 'taken' ||
+          outcome.phase === 'owner_gone' ||
+          outcome.phase === 'error'
+        ) {
           haptics.oops();
         }
         if (outcome.phase === 'insufficient') void refreshPoints(); // стор устарел — сверим

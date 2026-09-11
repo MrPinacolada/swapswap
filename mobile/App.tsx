@@ -30,7 +30,11 @@ import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { installPushTokenSync } from './src/lib/pushTokenSync';
 import { installPushRuntime } from './src/lib/pushRuntime';
 import { installTelemetry, trackAppOpen, trackScreen } from './src/lib/telemetry';
-import { AutumnLeavesOverlay, leafGestureMove, leafGestureStart } from './src/components/delight/AutumnLeaves';
+import {
+  AutumnLeavesOverlay,
+  leafGestureMove,
+  leafGestureStart,
+} from './src/components/delight/AutumnLeaves';
 import { navigationRef } from './src/navigation/ref';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { color } from './src/theme';
@@ -115,7 +119,11 @@ export default function App() {
       <ErrorBoundary>
         <SafeAreaProvider>
           <BottomSheetModalProvider>
-            <NavigationContainer ref={navigationRef} theme={navTheme} onStateChange={onNavStateChange}>
+            <NavigationContainer
+              ref={navigationRef}
+              theme={navTheme}
+              onStateChange={onNavStateChange}
+            >
               <RootNavigator />
               {/* #37/#13 signature ceremony — sibling of the navigator so its native <Modal> floats
                   above the tab bar and any bottom sheet; navigates via navigationRef. */}
