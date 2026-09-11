@@ -139,6 +139,12 @@ export const ModelPhotoSheet = forwardRef<ModelPhotoHandle, Props>(function Mode
       (shot.denied === 'blocked' ? permBlockedSheet : permOnceSheet).current?.present();
       return;
     }
+    if (shot.failed) {
+      // Камера не открылась вовсе. Молчать тут нельзя: тап по «Снять фото» выглядел бы сломанной
+      // кнопкой. Выход рядом — кнопка галереи стоит в этом же окне.
+      showToast('Камера не открылась. Можно выбрать фото из галереи');
+      return;
+    }
     if (shot.tooBig) {
       showToast('Кадр слишком тяжёлый. Попробуй ещё раз.');
       return;

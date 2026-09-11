@@ -16,7 +16,14 @@ import { detectVision } from '../../api/vision';
 import type { VisualAttrs } from '../../api/vision';
 import { track } from '../../lib/telemetry';
 import { addOwnWardrobeItem, getWardrobeCategories } from '../../api/wardrobe';
-import { pickItemPhotos, rotateJpeg, shootItemPhoto } from '../../lib/pickItemPhotos';
+import { nativeCameraAvailable } from '../../lib/nativeCamera';
+import {
+  cameraAccess,
+  NO_SHOT,
+  pickItemPhotos,
+  rotateJpeg,
+  shootItemPhoto,
+} from '../../lib/pickItemPhotos';
 import {
   BUCKET_LABEL,
   collapseToBucket,
@@ -31,6 +38,7 @@ import type {
   WardrobeWarmth,
 } from '../../types/wardrobe';
 import { Button } from '../ui/Button';
+import { ItemCamera, type ItemCameraHandle } from './ItemCamera';
 import { WardrobeCategoryPicker } from './WardrobeCategoryPicker';
 
 /** Чем открывают шторку. `bucket` — предвыбор категории в пикере, `source` — сразу запустить
@@ -38,6 +46,13 @@ import { WardrobeCategoryPicker } from './WardrobeCategoryPicker';
 export interface AddWardrobeOpenOpts {
   bucket?: WardrobePickerBucket;
   source?: 'gallery' | 'camera';
+}
+
+/** Как запущен выбор кадра. `auto` — шторку открыли СРАЗУ на источнике (плитка пустого шкафа), и
+ *  сама по себе она человеку не нужна: она лишь довозит до галереи или камеры. Отсюда разное
+ *  поведение на пустых руках — см. `pick`. */
+interface SourceRun {
+  auto?: boolean;
 }
 
 export interface AddWardrobeHandle {
@@ -118,6 +133,7 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
 ) {
   const insets = useSafeAreaInsets();
   const sheet = useRef<BottomSheetModal>(null);
+  const cameraRef = useRef<ItemCameraHandle>(null);
   const showToast = useToast((s) => s.show);
 
   const [photo, setPhoto] = useState<PhotoFile | null>(null);
@@ -236,31 +252,166 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       });
   }, []);
 
-  const pick = useCallback(async () => {
-    const { photos, skippedBig, canceled } = await pickItemPhotos(BATCH_CAP);
-    if (canceled) return;
-    if (photos.length === 0) {
-      void notifyDialog({
-        title: skippedBig ? 'Фото слишком большие' : 'Не получилось открыть фото',
-        body: skippedBig ? 'Нужны фото до 8 МБ.' : 'Попробуй другие.',
+  const pick = useCallback(
+    async (opts?: SourceRun) => {
+      const { photos, skippedBig, canceled } = await pickItemPhotos(BATCH_CAP);
+      if (canceled) {
+        // Шторку в этом заходе открыли ТОЛЬКО чтобы довести до галереи — вопрос «откуда кадр» был
+        // задан и отвечен ещё плиткой на пустом шкафу. Вернуться из галереи с пустыми руками и
+        // упереться в шторку с тремя кнопками значит получить тот же вопрос второй раз, уже после
+        // отказа на него отвечать (owner 2026-09-11: «наверное не надо открывать шторку»).
+        // Ручной заход (кнопка ВНУТРИ шторки) закрывать нельзя: там шторка — исходная точка,
+        // человек в ней стоял до галереи и должен остаться после.
+        if (opts?.auto) dismiss();
+        return;
+      }
+      if (photos.length === 0) {
+        void notifyDialog({
+          title: skippedBig ? 'Фото слишком большие' : 'Не получилось открыть фото',
+          body: skippedBig ? 'Нужны фото до 8 МБ.' : 'Попробуй другие.',
+        });
+        return;
+      }
+      if (skippedBig) showToast('Кадры больше 8 МБ пропущены');
+      const single = photos.length === 1 ? photos[0] : null;
+      // Источник разводим на три значения, а не два: партия из галереи и одиночный кадр — разные
+      // пути в коде и разное поведение, под одним ярлыком «галерея» число не прочитать.
+      track('client:tap', {
+        target: 'wardrobe_add_photo',
+        source: single ? 'gallery_single' : 'batch',
       });
-      return;
-    }
-    if (skippedBig) showToast('Кадры больше 8 МБ пропущены');
-    const single = photos.length === 1 ? photos[0] : null;
-    // Источник разводим на три значения, а не два: партия из галереи и одиночный кадр — разные
-    // пути в коде и разное поведение, под одним ярлыком «галерея» число не прочитать.
-    track('client:tap', {
-      target: 'wardrobe_add_photo',
-      source: single ? 'gallery_single' : 'batch',
-    });
-    if (single) {
-      // Одиночный флоу: селект категории, название, детект на выбранном кадре. «Заменить фото»
-      // сбрасывает подсказки ПРОШЛОГО кадра (ревью: детект нового мог fail-to-empty, и старая
-      // категория/название прилипали к чужому фото); руками введённое название сохраняем.
+      if (single) {
+        // Одиночный флоу: селект категории, название, детект на выбранном кадре. «Заменить фото»
+        // сбрасывает подсказки ПРОШЛОГО кадра (ревью: детект нового мог fail-to-empty, и старая
+        // категория/название прилипали к чужому фото); руками введённое название сохраняем.
+        setBatch([]);
+        setPhotoSource('gallery_single');
+        setPhoto(single);
+        setDetected(null);
+        setDetectedCustom(null);
+        setDetectedWarmth(null);
+        setDetectedCategory(null);
+        setDetectedAttrs(null);
+        setOverride(null);
+        if (!titleTouched.current) setTitle('');
+        runDetect(single); // D-67 on the picked photo
+      } else {
+        setPhoto(null);
+        setBatch(photos);
+      }
+    },
+    [runDetect, showToast, dismiss],
+  );
+
+  /** Один кадр камерой (D-115). Дальше — тот же одиночный флоу, что у выбранного из галереи:
+   *  детект, шкаф, название. Отдельной формы у камеры нет намеренно — быстрый ввод не должен
+   *  превращаться в анкету. */
+  const shoot = useCallback(
+    async (opts?: SourceRun) => {
+      // Чья камера снимает — решает СБОРКА, а не человек и не настройка. Есть нативная часть
+      // (линия 0.1.1) — снимаем сами и видим свои ошибки; нет (0.1.0) — уходим в системную, как
+      // жили раньше. Ветка ровно одна на сборку: два пути съёмки, доступные одновременно, — это
+      // два набора текстов и состояний, которые неизбежно разъедутся (T-15).
+      const { photo: shot, denied, tooBig, canceled, failed, toGallery } = nativeCameraAvailable
+        ? await (cameraRef.current?.capture() ??
+            Promise.resolve({ photo: null, ...NO_SHOT, failed: true, toGallery: false }))
+        : { ...(await shootItemPhoto()), toGallery: false };
+      // Исход камеры — отдельным событием. Успех и так виден по `wardrobe_add_photo`, а вот отказы
+      // и аварии запуска до сих пор не считались нигде: жалоба «камера не открывается» приходила
+      // словами одного человека, и понять, это одно устройство или каждый десятый, было нечем.
+      track('client:wardrobe_add_camera', {
+        // Какая камера снимала — часть исхода, а не деталь реализации: без этого нельзя будет
+        // сказать, стало ли на 0.1.1 лучше, чем на системной.
+        own: nativeCameraAvailable,
+        outcome: failed
+          ? 'failed'
+          : denied != null
+            ? `denied_${denied}`
+            : toGallery
+              ? 'to_gallery'
+              : canceled
+                ? 'canceled'
+                : tooBig
+                  ? 'too_big'
+                  : shot
+                    ? 'shot'
+                    : 'unreadable',
+      });
+      // Человек сам ушёл в галерею с экрана камеры. Это не отмена: он продолжает заводить вещь,
+      // просто другим путём, и шторку в авто-заходе закрывать нельзя — она ему сейчас нужна.
+      if (toGallery) {
+        void pick(opts);
+        return;
+      }
+      if (canceled) {
+        if (opts?.auto) dismiss(); // см. тот же разбор в `pick`
+        return;
+      }
+      // Авария запуска — ещё не диагноз. Между нашим запросом доступа и запуском камеры разрешение
+      // могло уйти: его отзывают руками, Android снимает его сам у давно не открывавшихся
+      // приложений, прошивка держит свой слой поверх системного. Поэтому перед тем, как сказать
+      // «камера занята», спрашиваем систему заново — и если доступа нет, ведём в настройки, а не
+      // советуем перезагрузить телефон, который тут ни при чём (owner 2026-09-11).
+      const access = failed ? await cameraAccess() : 'granted';
+      const gate = access === 'granted' || access === 'unknown' ? denied : access;
+      if (gate === 'blocked') {
+        // Тупик: система больше не спросит. Единственный выход — настройки, и его надо ДАТЬ,
+        // а не сообщить о проблеме и оставить человека с ней наедине.
+        const go = await confirmDialog({
+          title: 'Нет доступа к камере',
+          body: 'Телефон больше не спросит про камеру — доступ включается в настройках. Или добавь фото из галереи.',
+          confirmLabel: 'Открыть настройки',
+          cancelLabel: 'Из галереи',
+          danger: false,
+        });
+        // В настройки уходим — шторку ОСТАВЛЯЕМ открытой даже в авто-заходе: человек вернётся из
+        // системного экрана с включённым доступом, и ему нужна кнопка под пальцем, а не пустой шкаф.
+        if (go) void Linking.openSettings();
+        else void pick(opts);
+        return;
+      }
+      if (gate === 'once') {
+        // Отказ, который система разрешает переспросить (Android до «больше не спрашивать»).
+        // Переспрашивать тут же, вторым системным окном подряд, — травля: человек только что
+        // сказал «нет». Система спросит СНОВА сама, при следующем тапе по «Снять фото», — и это
+        // и есть «переспрашивать, когда надо». А прямо сейчас человеку нужен не спор о доступе,
+        // а способ всё-таки завести вещь, поэтому предлагаем галерею одним тапом.
+        const toGallery = await confirmDialog({
+          title: 'Нужен доступ к камере',
+          body: 'Без него снять вещь не получится. Можно добавить фото из галереи.',
+          confirmLabel: 'Выбрать из галереи',
+          cancelLabel: 'Не сейчас',
+          danger: false,
+        });
+        if (toGallery) void pick(opts);
+        else if (opts?.auto) dismiss();
+        return;
+      }
+      if (failed) {
+        // Доступ есть (только что переспросили), а камера всё равно не поднялась. Человеку тут
+        // нужен не диагноз, а способ всё-таки завести вещь.
+        const toGallery = await confirmDialog({
+          title: 'Камера не открылась',
+          body: 'Похоже, её держит другое приложение или она недоступна прямо сейчас. Обычно помогает перезапуск телефона. А вещь можно добавить из галереи.',
+          confirmLabel: 'Выбрать из галереи',
+          cancelLabel: 'Не сейчас',
+          danger: false,
+        });
+        if (toGallery) void pick(opts);
+        else if (opts?.auto) dismiss();
+        return;
+      }
+      if (tooBig || !shot) {
+        void notifyDialog({
+          title: tooBig ? 'Кадр слишком большой' : 'Не получилось снять',
+          body: tooBig ? 'Нужен кадр до 8 МБ.' : 'Попробуй ещё раз.',
+        });
+        return;
+      }
+      track('client:tap', { target: 'wardrobe_add_photo', source: 'camera' });
       setBatch([]);
-      setPhotoSource('gallery_single');
-      setPhoto(single);
+      setPhotoSource('camera');
+      setPhoto(shot);
       setDetected(null);
       setDetectedCustom(null);
       setDetectedWarmth(null);
@@ -268,69 +419,10 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
       setDetectedAttrs(null);
       setOverride(null);
       if (!titleTouched.current) setTitle('');
-      runDetect(single); // D-67 on the picked photo
-    } else {
-      setPhoto(null);
-      setBatch(photos);
-    }
-  }, [runDetect, showToast]);
-
-  /** Один кадр камерой (D-115). Дальше — тот же одиночный флоу, что у выбранного из галереи:
-   *  детект, шкаф, название. Отдельной формы у камеры нет намеренно — быстрый ввод не должен
-   *  превращаться в анкету. */
-  const shoot = useCallback(async () => {
-    const { photo: shot, denied, tooBig, canceled } = await shootItemPhoto();
-    if (canceled) return;
-    if (denied === 'blocked') {
-      // Тупик: система больше не спросит. Единственный выход — настройки, и его надо ДАТЬ,
-      // а не сообщить о проблеме и оставить человека с ней наедине.
-      const go = await confirmDialog({
-        title: 'Нет доступа к камере',
-        body: 'Телефон больше не спросит про камеру — доступ включается в настройках. Или добавь фото из галереи.',
-        confirmLabel: 'Открыть настройки',
-        cancelLabel: 'Из галереи',
-        danger: false,
-      });
-      if (go) void Linking.openSettings();
-      else void pick();
-      return;
-    }
-    if (denied === 'once') {
-      // Отказ, который система разрешает переспросить (Android до «больше не спрашивать»).
-      // Переспрашивать тут же, вторым системным окном подряд, — травля: человек только что
-      // сказал «нет». Система спросит СНОВА сама, при следующем тапе по «Снять фото», — и это
-      // и есть «переспрашивать, когда надо». А прямо сейчас человеку нужен не спор о доступе,
-      // а способ всё-таки завести вещь, поэтому предлагаем галерею одним тапом.
-      const toGallery = await confirmDialog({
-        title: 'Нужен доступ к камере',
-        body: 'Без него снять вещь не получится. Можно добавить фото из галереи.',
-        confirmLabel: 'Выбрать из галереи',
-        cancelLabel: 'Не сейчас',
-        danger: false,
-      });
-      if (toGallery) void pick();
-      return;
-    }
-    if (tooBig || !shot) {
-      void notifyDialog({
-        title: tooBig ? 'Кадр слишком большой' : 'Не получилось снять',
-        body: tooBig ? 'Нужен кадр до 8 МБ.' : 'Попробуй ещё раз.',
-      });
-      return;
-    }
-    track('client:tap', { target: 'wardrobe_add_photo', source: 'camera' });
-    setBatch([]);
-    setPhotoSource('camera');
-    setPhoto(shot);
-    setDetected(null);
-    setDetectedCustom(null);
-    setDetectedWarmth(null);
-    setDetectedCategory(null);
-    setDetectedAttrs(null);
-    setOverride(null);
-    if (!titleTouched.current) setTitle('');
-    runDetect(shot);
-  }, [runDetect, pick]);
+      runDetect(shot);
+    },
+    [runDetect, pick, dismiss],
+  );
 
   // Хэндл стоит ПОСЛЕ `pick`/`shoot` намеренно: «Витрина» открывает шторку сразу на нужном
   // источнике, и вызывать их отсюда надо напрямую. Прокладка через стейт+эффект работала бы
@@ -362,8 +454,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         // фото», и переспрашивать его тем же вопросом внутри шторки — лишний тап ровно там, где
         // стоит единственный измеренный обрыв воронки (первая вещь, 8,1%). Шторка при этом
         // остаётся: в ней живут превью, категория и название.
-        if (opts.source === 'gallery') void pick();
-        else if (opts.source === 'camera') void shoot();
+        if (opts.source === 'gallery') void pick({ auto: true });
+        else if (opts.source === 'camera') void shoot({ auto: true });
       },
     }),
     [reset, pick, shoot],
@@ -555,6 +647,11 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
   );
 
   return (
+    <>
+      {/* Своя камера — СОСЕДОМ шторки, а не внутри неё: нативный Modal обязан жить вне портала
+          gorhom, иначе он унаследует его слой. На сборке без нативной части (0.1.0) компонент
+          рисует `null`, и съёмка молча остаётся системной. */}
+      <ItemCamera ref={cameraRef} />
     <BottomSheetModal
       ref={sheet}
       enableDynamicSizing
@@ -615,7 +712,9 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
               {photo ? (
                 <>
                   <Text style={styles.photoHint}>Фон уберём автоматически.</Text>
-                  <Pressable onPress={pick} hitSlop={6} accessibilityRole="button">
+                  {/* Стрелка, а не голый `pick`: обработчик нажатия первым аргументом отдал бы
+                      сюда событие, и оно прочиталось бы как опции запуска. */}
+                  <Pressable onPress={() => void pick()} hitSlop={6} accessibilityRole="button">
                     <Text style={styles.replace}>Заменить фото</Text>
                   </Pressable>
                 </>
@@ -731,7 +830,8 @@ export const AddWardrobeSheet = forwardRef<AddWardrobeHandle, Props>(function Ad
         onCreated={onCreatedCategory}
         onClose={() => setPickerOpen(false)}
       />
-    </BottomSheetModal>
+</BottomSheetModal>
+    </>
   );
 });
 
