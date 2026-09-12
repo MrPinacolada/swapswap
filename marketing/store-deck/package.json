@@ -1,0 +1,12 @@
+{
+  "name": "swap-store-deck",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Генератор .pptx дека для магазинов (pptxgenjs)",
+  "scripts": {
+    "build": "node generate.js content.json ../../../../Downloads/SWAP_для_магазинов.pptx"
+  },
+  "dependencies": {
+    "pptxgenjs": "^4.0.1"
+  }
+}

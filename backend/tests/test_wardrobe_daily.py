@@ -2132,3 +2132,36 @@ async def test_the_promo_cohort_query_counts_who_added_a_thing_after_seeing_it(
     assert row.added_7d == 2, "восьмой день — уже не про экран"
     assert row.added_24h == 1
     assert float(row.conversion_pct) == 50.0
+
+
+async def test_the_render_switch_turns_off_frames_but_not_the_slate(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker,
+    enable_wardrobe: None,
+    renders: _Renders,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`DAILY_LOOK_RENDER_ENABLED=false` (owner 2026-09-12): образ собирается, кадр не заказывается.
+
+    Ровно отрисовка, а не витрина: слейт приходит, и клиент получает то же «кадра не будет», что
+    при упоре в кап, но БЕЗ признака капа — иначе карточка подписала бы человеку лимит, в который
+    он не упирался. Отдельно держим, что выключатель не трогает ни маркер «уже поставлено», ни
+    дневной бакет: включили обратно — первое же открытие рисует, а не ждёт полуночи."""
+    monkeypatch.setattr(get_settings(), "daily_look_render_enabled", False)
+    uid = await _user(sm, "+79995559071")
+    await _consent(sm, uid)
+    await _add(api, uid, "TOPS")
+    await _add(api, uid, "TOPS")  # порог разнообразия (MIN_VARIETY)
+    await _add(api, uid, "BOTTOMS")
+
+    off = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert off["looks"] != [], "выключатель отрисовки погасил саму витрину"
+    assert renders.jobs == [], "цепочка поставлена при выключенной отрисовке"
+    assert off["looks"][0]["tryon_pending"] is False, "карточка ждёт кадра, которого не будет"
+    assert off["tryon_quota_reached"] is False, "выключатель выдан за упор в кап"
+
+    # Включили обратно — рисуем сразу, без следов от выключенного состояния.
+    monkeypatch.setattr(get_settings(), "daily_look_render_enabled", True)
+    on = (await api.get("/wardrobe/daily", headers=_auth(uid))).json()
+    assert len(renders.jobs) == 1, "после включения кадр не заказан"
+    assert on["looks"][0]["tryon_pending"] is True

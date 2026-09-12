@@ -776,6 +776,12 @@ async def _enqueue_renders(
     pending = [lk for lk in looks if lk.tryon_result_key is None]
     if not pending:
         return _RenderOutcome(set(), False)
+    # Выключатель отрисовки (`DAILY_LOOK_RENDER_ENABLED=false`). До маркера и до квоты: ни то, ни
+    # другое трогать нельзя, иначе после включения первое открытие упёрлось бы в «уже поставлено»
+    # или в сожжённый впустую бакет. Наружу — «кадра не будет, и это не кап»: клиент рисует
+    # раскладку вещей, а не спиннер и не подпись про лимит.
+    if not _settings.daily_look_render_enabled:
+        return _RenderOutcome(set(), False)
     enqueued: set[int] = set()
     members = await look_service.members_for(session, [lk.id for lk in pending])
     for lk in pending:
