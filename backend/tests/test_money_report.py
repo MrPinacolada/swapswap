@@ -22,11 +22,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import get_settings
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import DealStatus, ItemStatus, PaymentStatus
+from app.models.enums import BgStatus, DealStatus, ItemStatus, PaymentStatus, WardrobeSourceType
 from app.models.item import Item
 from app.models.payment import Payment
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
+from app.models.wardrobe_item import WardrobeItem
 from app.services import money
 from app.services.fx import FxRate
 
@@ -128,6 +129,34 @@ class TestReport:
         row = next(r for r in rep.rows if r.user_id == uid)
         assert row.tryons == 2
         assert row.fashn_rub == pytest.approx(2 * rep.rates.fashn_call_rub, abs=0.01)
+
+    async def test_пэкшот_в_строке_человека_идёт_по_ставке_режима(
+        self, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Цифра в строке человека обязана сходиться с прайс-листом: примерка — один кредит,
+        # пэкшот — столько, сколько задаёт режим. Иначе одна из таблиц врёт.
+        monkeypatch.setattr(_settings(), "bg_removal_packshot_generation_mode", "balanced")
+        uid = await _user(sm, "+79990000033")
+        async with sm() as s, s.begin():
+            s.add(TryOnResult(user_id=uid, item_id=None, result_key="tryon/c.png"))
+            s.add(
+                WardrobeItem(
+                    user_id=uid,
+                    source_type=WardrobeSourceType.OWN,
+                    original_photo_key="w.jpg",
+                    bg_status=BgStatus.DONE,
+                    bg_packshot=True,
+                )
+            )
+        async with sm() as s:
+            rep = await money.report(s, _settings(), RATE)
+        row = next(r for r in rep.rows if r.user_id == uid)
+        assert (row.tryons, row.packshots) == (1, 1)
+        assert rep.rates.packshot_credits == 2
+        assert row.fashn_rub == pytest.approx(
+            rep.rates.fashn_call_rub + rep.rates.packshot_rub, abs=0.01
+        )
+        assert row.fashn_rub == pytest.approx(3 * rep.rates.fashn_call_rub, abs=0.01)
 
     async def test_сортировка_по_убыванию_трат(self, sm: async_sessionmaker) -> None:
         # Вопрос «на кого уходят деньги» должен читаться с первой строки, а не со скролла.
@@ -503,8 +532,26 @@ class TestFeatures:
         s = _settings()
         r = money.rates(s, RATE)
         feats = {f.key: f for f in money.features(s, RATE)}
-        assert feats["wardrobe_add"].unit_rub == pytest.approx(r.fashn_call_rub, abs=0.01)
+        assert feats["wardrobe_add"].unit_rub == pytest.approx(r.packshot_rub, abs=0.01)
         assert feats["login_code"].unit_rub == pytest.approx(r.sms_rub)
+
+    def test_пэкшот_стоит_столько_кредитов_сколько_задаёт_режим(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Owner 2026-09-12: fast 1 кредит, дальше по +1. Раньше пэкшот везде считался одним
+        # кредитом, и на balanced/quality отчёт молча занижал расход. Ставка одна на прайс-лист,
+        # строки людей и помесячную сетку — здесь держим, что прайс-лист и ставка сходятся.
+        s = _settings()
+        for mode, credits in (("fast", 1), ("balanced", 2), ("quality", 3), ("Quality ", 3)):
+            monkeypatch.setattr(s, "bg_removal_packshot_generation_mode", mode)
+            r = money.rates(s, RATE)
+            assert r.packshot_credits == credits, mode
+            assert r.packshot_rub == pytest.approx(credits * r.fashn_call_rub, abs=0.001)
+            feats = {f.key: f for f in money.features(s, RATE)}
+            assert feats["wardrobe_add"].unit_rub == pytest.approx(r.packshot_rub, abs=0.01)
+        # Опечатка в Coolify — не повод считать деньги с потолка: по минимуму, как у fast.
+        monkeypatch.setattr(s, "bg_removal_packshot_generation_mode", "ultra")
+        assert money.rates(s, RATE).packshot_credits == 1
 
     def test_платные_фичи_помечены(self) -> None:
         feats = {f.key: f for f in money.features(_settings(), RATE)}

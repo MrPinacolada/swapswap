@@ -229,7 +229,7 @@ const ratesLine = computed(() => {
   const r = d.value?.rates
   if (!r) return ''
   const when = r.usd_rub_at ? `, ${fmtDate(r.usd_rub_at)}` : ''
-  return `Ставки: код входа ${rub(r.sms_rub)} · вызов fashn ${rub(r.fashn_call_rub)} · проход модерации ≈ ${rub(r.neuro_pass_rub_est)} · доллар ${r.usd_rub.toLocaleString('ru-RU')}${NBSP}₽ (${r.usd_rub_source}${when}).`
+  return `Ставки: код входа ${rub(r.sms_rub)} · вызов fashn ${rub(r.fashn_call_rub)} · пэкшот ${rub(r.packshot_rub)} (${r.packshot_credits} кр.) · проход модерации ≈ ${rub(r.neuro_pass_rub_est)} · доллар ${r.usd_rub.toLocaleString('ru-RU')}${NBSP}₽ (${r.usd_rub_source}${when}).`
 })
 
 // Бейдж в сайдбаре берёт то же число, что плашка, прямо из этого ответа (15 M3): второго

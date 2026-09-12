@@ -652,8 +652,8 @@ async def features_grid(
             None,
         ),
         "wardrobe_add": (
-            r.fashn_call_rub,
-            "за пэкшот fashn",
+            r.packshot_rub,
+            f"за пэкшот fashn ({r.packshot_credits} кр.)",
             (
                 f"пэкшоты помечаются с {WARDROBE_SINCE.isoformat()}, раньше — нет данных; "
                 f"{tables_note}"

@@ -207,7 +207,9 @@ function ceilingKind(f: MoneyFeature): string {
             </ul>
             <p class="rates">
               Ставки: код входа {{ rub(money.data.rates.sms_rub) }} · вызов fashn
-              {{ rub(money.data.rates.fashn_call_rub) }} · проход модерации ≈
+              {{ rub(money.data.rates.fashn_call_rub) }} · пэкшот
+              {{ rub(money.data.rates.packshot_rub) }} ({{ money.data.rates.packshot_credits }} кр.)
+              · проход модерации ≈
               {{ rub(money.data.rates.neuro_pass_rub_est) }} · доллар
               {{ money.data.rates.usd_rub.toLocaleString('ru-RU') }} ₽ ({{ src }})
             </p>

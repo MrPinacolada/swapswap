@@ -759,6 +759,9 @@ export interface MoneyRates {
   usd_rub_markup_pct: number
   sms_rub: number
   fashn_call_rub: number
+  /** Пэкшот — кредитов по режиму (fast 1 · balanced 2 · quality 3), ставка отдельная. */
+  packshot_credits: number
+  packshot_rub: number
   neuro_pass_rub_est: number
   infra_monthly_rub: number
 }

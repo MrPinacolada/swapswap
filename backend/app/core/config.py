@@ -14,6 +14,9 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "dev-insecure-change-me-not-for-production"  # noqa: S105 — dev default, prod-guarded
+# Кредитов fashn за один пэкшот по `generation_mode` (owner 2026-09-12: fast 1, дальше +1).
+# Читается через `Settings.packshot_credits`; в отчёте денег пэкшот стоит столько кредитов.
+_PACKSHOT_CREDITS: dict[str, int] = {"fast": 1, "balanced": 2, "quality": 3}
 _DEFAULT_ITEM_GEO_SECRET = "dev-item-geo-secret-change-me"  # noqa: S105 — dev default, prod-guarded (B-55)
 # P2.7 (legal-гейт §2.1): ключ HMAC для хэша IP в acquisition_clicks.
 # Дев-дефолт, прод предупреждает.
@@ -835,7 +838,10 @@ class Settings(BaseSettings):
     cost_infra_monthly_rub: float = 2800.0
     # ОБЯЗАТЕЛЬНАЯ на человека: вход по номеру. Sigma берёт одинаково за флэш-звонок и за SMS.
     cost_sms_unit_rub: float = 1.89
-    # ПЕРЕМЕННЫЕ. fashn: один вызов = один кредит (примерка, шаг образа, пэкшот).
+    # ПЕРЕМЕННЫЕ. fashn: один вызов = один кредит (примерка, шаг образа). Пэкшот — по режиму:
+    # `packshot_credits` ниже читает `bg_removal_packshot_generation_mode` и отдаёт fast=1,
+    # balanced=2, quality=3 (owner 2026-09-12: «fast 1 кредит и далее +1»). Раньше пэкшот везде
+    # считался одним кредитом, и при переключении режима отчёт денег молча занижал бы расход.
     cost_fashn_credit_usd: float = 0.075
     # Anthropic, $/1M токенов. Модерация — claude-sonnet-5 (NEURO_MODEL_ID на проде), текстовый
     # прескрин и детект — claude-haiku-4-5. Публичный прайс на 2026-09-07.
@@ -1234,6 +1240,16 @@ class Settings(BaseSettings):
     @property
     def is_prod(self) -> bool:
         return self.environment.lower() in {"prod", "production"}
+
+    @property
+    def packshot_credits(self) -> int:
+        """Сколько кредитов fashn стоит ОДИН пэкшот при текущем режиме генерации.
+
+        Шкала владельца (2026-09-12): fast = 1, дальше по +1 — balanced = 2, quality = 3. Незнакомый
+        режим считаем по минимуму: у fashn других режимов нет, и такое значение означает опечатку в
+        Coolify, на которой сам пэкшот отвалится в фолбэк на свою вырезку — то есть кредитов не
+        потратит вовсе."""
+        return _PACKSHOT_CREDITS.get(self.bg_removal_packshot_generation_mode.strip().lower(), 1)
 
     @property
     def neuro_is_trans_border(self) -> bool:

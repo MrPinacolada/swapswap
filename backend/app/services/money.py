@@ -102,6 +102,11 @@ class Rates:
     usd_rub_markup_pct: float
     sms_rub: float
     fashn_call_rub: float
+    #: Пэкшот — НЕ один вызов fashn: кредитов за него столько, сколько задаёт режим
+    #: (`Settings.packshot_credits`: fast 1, balanced 2, quality 3). Отдельной ставкой, чтобы
+    #: строки людей, прайс-лист и помесячная сетка брали одно и то же число.
+    packshot_credits: int
+    packshot_rub: float
     #: Справочно: сколько стоит ОДИН оценочный проход модерации (3 кадра) — чтобы порядок
     #: величины читался без калькулятора.
     neuro_pass_rub_est: float
@@ -214,6 +219,8 @@ def rates(s: Settings, fx: FxRate, *, infra_monthly_rub: float | None = None) ->
         usd_rub_markup_pct=fx.markup_pct,
         sms_rub=s.cost_sms_unit_rub,
         fashn_call_rub=round(fashn, 4),
+        packshot_credits=s.packshot_credits,
+        packshot_rub=round(fashn * s.packshot_credits, 4),
         neuro_pass_rub_est=round(pass_rub, 4),
         infra_monthly_rub=(
             s.cost_infra_monthly_rub if infra_monthly_rub is None else infra_monthly_rub
@@ -251,6 +258,7 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
     людей обязаны сходиться, иначе одна из них врёт.
     """
     call = s.cost_fashn_credit_usd * fx.rate
+    packshot = call * s.packshot_credits
     # Модерация: по ПОТОЛКУ кадров, а не по типичному — это таблица максимумов.
     mod = _neuro_pass_rub(s.max_photos, s, fx)
     det = _detect_call_rub(s, fx)
@@ -271,15 +279,19 @@ def features(s: Settings, fx: FxRate) -> list[FeatureCost]:
         FeatureCost(
             key="wardrobe_add",
             title="Вещь в гардероб",
-            what="пэкшот fashn перед вырезкой фона",
-            unit_rub=round(call, 2),
+            what=(
+                f"пэкшот fashn перед вырезкой фона "
+                f"({s.bg_removal_packshot_generation_mode}: {s.packshot_credits} кр.)"
+            ),
+            unit_rub=round(packshot, 2),
             free="всегда бесплатно",
             cap=(
                 f"{s.wardrobe_own_uploads_max_per_day} своих + "
                 f"{s.wardrobe_feed_adds_max_per_day} из ленты в сутки"
             ),
             ceiling_rub=round(
-                (s.wardrobe_own_uploads_max_per_day + s.wardrobe_feed_adds_max_per_day) * call, 2
+                (s.wardrobe_own_uploads_max_per_day + s.wardrobe_feed_adds_max_per_day) * packshot,
+                2,
             ),
             ceiling_kind="day",
             note="при выключенном пэкшоте вырезка своя и бесплатная",
@@ -548,13 +560,10 @@ async def report(
     exact_rub = 0.0
     for u in users:
         neuro_rub, passes, exact = _neuro_cost(metas.get(u.id, []), s, fx)
-        calls = (
-            int(tryons.get(u.id, 0))
-            + int(look_ok.get(u.id, 0))
-            + int(look_failed.get(u.id, 0))
-            + int(packshots.get(u.id, 0))
-        )
-        fashn_rub = calls * r.fashn_call_rub
+        # Пэкшот — по своей ставке (кредитов по режиму), остальные вызовы fashn — по одному
+        # кредиту. Раньше всё шло одним счётом, и на balanced/quality отчёт занижал расход.
+        calls = int(tryons.get(u.id, 0)) + int(look_ok.get(u.id, 0)) + int(look_failed.get(u.id, 0))
+        fashn_rub = calls * r.fashn_call_rub + int(packshots.get(u.id, 0)) * r.packshot_rub
         # Кодов не может быть ноль: аккаунт существует, потому что человек ввёл код. Счётчик
         # заведён 2026-09-07, у всех, кто зарегистрировался раньше, он нулевой — берём минимум.
         sms_count = max(int(u.sms_sent or 0), 1)

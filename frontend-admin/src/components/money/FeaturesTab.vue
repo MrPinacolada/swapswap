@@ -143,7 +143,7 @@ const ratesLine = computed(() => {
   const src = map[r.usd_rub_source] ?? r.usd_rub_source
   const when = r.usd_rub_at ? `, ${fmtDate(r.usd_rub_at)}` : ''
   const markup = r.usd_rub_markup_pct ? `, надбавка ${r.usd_rub_markup_pct}%` : ''
-  return `Ставки: код входа ${rub(r.sms_rub)} · вызов fashn ${rub(r.fashn_call_rub)} · проход модерации ≈ ${rub(r.neuro_pass_rub_est)} · доллар ${r.usd_rub.toLocaleString('ru-RU')}${NBSP}₽ (${src}${when}${markup}). Цены за раз из дашборда, курс на момент отчёта.`
+  return `Ставки: код входа ${rub(r.sms_rub)} · вызов fashn ${rub(r.fashn_call_rub)} · пэкшот ${rub(r.packshot_rub)} (${r.packshot_credits} кр.) · проход модерации ≈ ${rub(r.neuro_pass_rub_est)} · доллар ${r.usd_rub.toLocaleString('ru-RU')}${NBSP}₽ (${src}${when}${markup}). Цены за раз из дашборда, курс на момент отчёта.`
 })
 </script>
 
