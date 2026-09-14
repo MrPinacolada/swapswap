@@ -249,14 +249,25 @@ describe('тон ВЕРХА кадра: сегмент-бар и «Пример�
     expect(TRYON).toMatch(/export type TryOnTone = 'dark' \| 'light'/);
   });
 
-  it('светлый вариант — чернильный, а не «чуть менее белый»', () => {
+  it('светлый вариант сегмент-бара — чернильный, а не «чуть менее белый»', () => {
     expect(SEGMENT).toMatch(/segActiveLight: \{ backgroundColor: 'rgba\(39,33,40,0\.85\)' \}/);
     expect(SEGMENT).toMatch(/segLight: \{ backgroundColor: 'rgba\(39,33,40,0\.25\)' \}/);
-    expect(TRYON).toMatch(/pillLight: \{ backgroundColor: 'rgba\(255,255,255,0\.82\)' \}/);
-    expect(TRYON).toMatch(/textLight: \{ color: color\.ink \}/);
-    // Иконка рубашки красится тем же тоном, что и слово: половинчатый бейдж читается как баг.
-    expect(TRYON).toMatch(/const fg = light \? color\.ink : color\.white/);
-    expect(TRYON).toMatch(/size=\{16\} color=\{fg\}/);
+  });
+
+  it('«Try on» — белая пилюля в градиентной рамке с искрами, от тона не зависит (референс 2026-09-14)', () => {
+    // Тон принимается ради общего интерфейса ряда, но материал не переворачивает: белое с
+    // чернильным словом стоит на любом фото. Рамка — растянутый растр под клипом пилюли, без
+    // SVG и масок; слово по-английски по решению владельца.
+    for (const part of ['l', 'm', 'r']) {
+      expect(TRYON).toContain(`require('../../assets/tryon-ring-${part}.png')`);
+    }
+    expect(TRYON).toMatch(/ring: \{\s*height: PILL_H,\s*borderRadius: radius\.pill,\s*overflow: 'hidden',\s*padding: RING_W/);
+    expect(TRYON).toMatch(/backgroundColor: 'rgba\(255,255,255,0\.62\)',\s*\}/);
+    expect(TRYON).toMatch(/text: \{ color: color\.ink, fontFamily: font\.medium/);
+    expect(TRYON).toMatch(/const RING_W = 1;/);
+    expect(TRYON).toMatch(/name="sparkles-outline"/);
+    expect(TRYON).toMatch(/>\s*Try on\s*</);
+    expect(TRYON).not.toMatch(/withRepeat|pillLight|shirt-outline|>\s*Примерить\s*</);
   });
 });
 
@@ -347,5 +358,78 @@ describe('второй экран карточки (итог владельца 
   it('свайп работает на обоих экранах: жесты деки зависят только от active', () => {
     expect(DECK).toMatch(/Gesture\.Pan\(\)\s*\.enabled\(active\)/);
     expect(DECK).toMatch(/Gesture\.Tap\(\)\s*\.enabled\(active\)/);
+  });
+});
+
+describe('«полароид» — копия карточки по концепту SOMI (owner 2026-09-14)', () => {
+  // Четыре поправки владельца к концепту, каждая — отдельный замок. Копия, а не режим: прежняя
+  // одежда (`CardChrome`) не трогается, переключает `lib/feedCard.ts`.
+  const POLAROID = read('CardChromePolaroid.tsx');
+  const FLAG = readFileSync(join(__dirname, '..', '..', '..', 'lib', 'feedCard.ts'), 'utf8');
+
+  it('переключатель один, и его читают и карточка, и дека', () => {
+    expect(FLAG).toMatch(/export const FEED_CARD_POLAROID = (true|false);/);
+    expect(SWIPE_CARD).toMatch(/FEED_CARD_POLAROID \? \(/);
+    expect(DECK).toMatch(/FEED_CARD_POLAROID \? null : \(/);
+    expect(CHROME).not.toMatch(/FEED_CARD_POLAROID|Polaroid/);
+  });
+
+  it('1: короткие чёрточки по центру вместо длинных полос', () => {
+    expect(POLAROID).toMatch(/dash: \{ width: 16, height: 3/);
+    expect(POLAROID).toMatch(/justifyContent: 'center'/);
+    expect(POLAROID).not.toMatch(/SegmentBar/);
+  });
+
+  it('2: «Примерить» там же, где была, а кнопки «в избранное» нет вовсе', () => {
+    expect(POLAROID).toMatch(/<TryOnBadge compact=\{fit\.tryOnCompact\} tone=\{tone\} \/>/);
+    expect(POLAROID).toMatch(/chipRow: \{\s*position: 'absolute',\s*top: 22/);
+    expect(POLAROID).not.toMatch(/name="heart/);
+    expect(POLAROID).not.toMatch(/<Pressable|onPress=/);
+  });
+
+  it('3: бейдж баллов на своём месте и той же пилюлей, что у прежней карточки', () => {
+    expect(POLAROID).toMatch(/style=\{chromeStyles\.pointsPill\}/);
+    expect(POLAROID).toMatch(/pointsLabel\(item\.price_points\)/);
+  });
+
+  it('4: «Подробнее» — в белой полосе под фото, той же высоты, что «‹ Фото» на втором экране', () => {
+    const strip = POLAROID.indexOf('style={styles.strip}');
+    const handle = POLAROID.indexOf('accessibilityLabel="Подробнее о вещи"');
+    expect(strip).toBeGreaterThan(0);
+    expect(handle).toBeGreaterThan(strip);
+    expect(POLAROID).toMatch(/height: HANDLE_H/);
+  });
+
+  it('ручка второго экрана — только пилюля, а не вся полоса (owner 2026-09-14)', () => {
+    // Полоса под фото — подпись, кнопка — кнопка: деке уезжает фрейм пилюли, у самой полосы
+    // `onInfoLayout` не зовётся.
+    expect(POLAROID).toMatch(/const reportHandleFrame = useCallback/);
+    expect(POLAROID).toMatch(/handleFrame\.current = \{ x, y, w, h \}/);
+    expect(POLAROID).not.toMatch(/onInfoLayout\?\.\(\{ x, y, w, h \}\)/);
+  });
+
+  it('изъяны остались на закрытой карточке — B-84 действует и в полароиде', () => {
+    expect(POLAROID).toMatch(/defectChips\(item\.defect_flags\)/);
+    expect(POLAROID).toMatch(/styles\.defectChip/);
+  });
+
+  it('дека под флагом не рисует круги ✕/♥, но `fling` и undo не выпилены', () => {
+    expect(DECK).toMatch(/deckPolaroid/);
+    expect(DECK).toMatch(/activeRef\.current\?\.fling\('take'\)/);
+  });
+
+  it('без кругов жест показывает сама карточка: влево до «МИМО», вправо до «ХОЧУ», пока не тронут', () => {
+    // Демо едет по `tx` до полного порога в обе стороны и повторяется с паузой; первое касание
+    // колоды гасит его до перезапуска и снимает бегущую анимацию прямо в onBegin пана, а лайк И
+    // дизлайк — насовсем (`lib/swipeDemo`, кэш приложения): дека пишет каждое решение.
+    expect(DECK).toMatch(/if \(!FEED_CARD_POLAROID \|\| !active \|\| returning \|\| reduceMotion \|\| !shouldDemo\(\)\) return;/);
+    expect(DECK).toMatch(/timer = setTimeout\(cycle, DEMO_REPEAT_MS\);/);
+    expect(DECK).toMatch(/runOnJS\(noteTouched\)\(\);\s*cancelAnimation\(tx\);/);
+    expect(DECK).toMatch(/noteSwipe\(dir\);/);
+    expect(DECK).toMatch(/withTiming\(-threshold, \{ duration: DEMO_OUT_MS/);
+    expect(DECK).toMatch(/withTiming\(threshold, \{ duration: DEMO_OUT_MS/);
+    expect(DECK).toMatch(/tx\.value = e\.translationX;/);
+    expect(DECK).toMatch(/>ХОЧУ</);
+    expect(DECK).not.toMatch(/СОХРАНИТЬ/);
   });
 });

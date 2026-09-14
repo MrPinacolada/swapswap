@@ -1,0 +1,82 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&amp;family=Unbounded:wght@800&amp;display=swap">
+  <style>
+    body { margin: 0; background: #f4ebef; font-family: 'Golos Text', system-ui, -apple-system, sans-serif; color: #272128; -webkit-font-smoothing: antialiased; }
+    a { color: #9b3a57; } a:hover { color: #a84563; }
+    .u { font-family: 'Unbounded', 'Golos Text', system-ui, sans-serif; font-weight: 800; }
+  </style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; background: #f4ebef;">
+
+  <!-- Фото товара во всю ширину -->
+  <div style="position: absolute; top: 0; left: 0; width: 390px; height: 430px; background: linear-gradient(180deg, #f7f0f3 0%, #e9dde3 100%); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+    <svg width="250" height="375" viewBox="0 0 200 300" fill="none" style="margin-top: 30px;">
+      <path d="M78 42 C86 58 114 58 122 42 L146 52 L136 118 L164 272 C124 292 76 292 36 272 L64 118 L54 52 Z" fill="#d9c6ce"></path>
+      <path d="M78 42 C86 58 114 58 122 42" stroke="#c9b3bd" stroke-width="2" stroke-linecap="round"></path>
+      <path d="M100 62 L100 268" stroke="#cbb5bf" stroke-width="1.6" stroke-dasharray="3 6" stroke-linecap="round"></path>
+    </svg>
+    <!-- назад -->
+    <div style="position: absolute; top: 58px; left: 16px; width: 36px; height: 36px; border-radius: 18px; background: rgba(255,255,255,0.94); display: flex; align-items: center; justify-content: center;">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#272128" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6l-6 6 6 6"></path></svg>
+    </div>
+    <!-- «Примерить» на том же месте, что и в ленте -->
+    <div style="position: absolute; top: 60px; right: 16px; display: flex; align-items: center; gap: 6px; padding: 7px 12px 7px 13px; border-radius: 999px; background: rgba(31,25,30,0.5); border: 1px solid rgba(245,198,166,0.55);">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="#ffffff"><path d="M12 3l1.9 5.4L19.4 10l-5.5 1.6L12 17l-1.9-5.4L4.6 10l5.5-1.6z"></path><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"></path></svg>
+      <span style="color: #ffffff; font-weight: 600; font-size: 14px; line-height: 18px;">Примерить</span>
+    </div>
+  </div>
+
+  <!-- Контент -->
+  <div style="position: absolute; top: 430px; left: 0; right: 0; padding: 18px 20px 0 20px; display: flex; flex-direction: column; gap: 14px;">
+    <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;">
+      <div style="flex: 1; font-weight: 700; font-size: 22px; line-height: 27px; color: #272128;">Платье-рубашка из льна</div>
+      <div style="display: flex; align-items: center; padding: 8px 14px; border-radius: 999px; background: rgba(31,25,30,0.85); border: 1px solid rgba(245,198,166,0.55); flex-shrink: 0;"><span class="u" style="font-size: 18px; line-height: 22px; letter-spacing: -0.5px; color: #f5c6a6; white-space: nowrap;">2 400 ₽</span></div>
+    </div>
+
+    <!-- Карточка магазина: реквизиты и точки — по закону и по делу -->
+    <div style="display: flex; align-items: center; gap: 12px; background: #fdf7f9; border: 1px solid #e6d6dc; border-radius: 20px; padding: 12px 14px;">
+      <div style="width: 40px; height: 40px; border-radius: 12px; background: #ece0e5; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#272128" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l1.2-5h13.6L20 10"></path><path d="M5 10v9h14v-9"></path><path d="M10 19v-5h4v5"></path></svg>
+      </div>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;">
+        <div style="font-weight: 600; font-size: 16px; color: #272128;">Second Friends</div>
+        <div style="font-size: 13px; color: #6b5e64;">2 точки в городе</div>
+      </div>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9b3a57" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg>
+    </div>
+
+    <!-- Размер — обязательный шаг между свайпом и любыми деньгами -->
+    <div style="display: flex; flex-direction: column; gap: 10px;">
+      <div style="font-weight: 500; font-size: 13px; color: #6b5e64;">Размер</div>
+      <div style="display: flex; gap: 8px;">
+        <div style="height: 40px; padding: 0 18px; border-radius: 999px; background: #272128; display: flex; align-items: center;"><span style="font-weight: 600; font-size: 15px; color: #ffffff;">S</span></div>
+        <div style="height: 40px; padding: 0 18px; border-radius: 999px; background: #ece0e5; display: flex; align-items: center;"><span style="font-weight: 500; font-size: 15px; color: #272128;">M</span></div>
+        <div style="height: 40px; padding: 0 18px; border-radius: 999px; background: #ece0e5; display: flex; align-items: center;"><span style="font-weight: 500; font-size: 15px; color: #272128;">L</span></div>
+        <div style="height: 40px; padding: 0 18px; border-radius: 999px; background: #ece0e5; display: flex; align-items: center; opacity: 0.4;"><span style="font-weight: 500; font-size: 15px; color: #272128; text-decoration: line-through;">XL</span></div>
+      </div>
+    </div>
+
+    <div style="font-size: 14px; line-height: 20px; color: #6b5e64;">Лён, свободный крой, длина миди. Наличие — по данным магазина на сегодня.</div>
+  </div>
+
+  <!-- Путь А: уход к магазину -->
+  <div style="position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 20px 34px 20px; background: linear-gradient(180deg, rgba(244,235,239,0) 0%, #f4ebef 22%); display: flex; flex-direction: column; gap: 10px;">
+    <div style="height: 56px; border-radius: 13px; background: #232323; display: flex; align-items: center; justify-content: center; gap: 8px;">
+      <span style="font-weight: 600; font-size: 16px; color: #ffffff;">У магазина</span>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"></path><path d="M9 7h8v8"></path></svg>
+    </div>
+    <div style="font-size: 13px; line-height: 18px; color: #6b5e64; text-align: center;">Оформление и оплата — на сайте магазина</div>
+  </div>
+
+</div>
+</x-dc>
+</body>
+</html>

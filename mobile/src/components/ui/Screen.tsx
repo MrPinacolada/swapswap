@@ -26,6 +26,9 @@ interface Props {
   titlePressHint?: string;
   /** Full-bleed layer UNDER header + content (e.g. the Kids-mode backdrop image). */
   background?: ReactNode;
+  /** Нижний отступ корня: лента отдаёт сюда высоту таб-бара (он лежит поверх экрана), чтобы
+   * колода кончалась над баром, а не под ним. Остальные экраны вместо этого паддят списки. */
+  bottomInset?: number;
   children: ReactNode;
 }
 
@@ -38,6 +41,7 @@ export function Screen({
   onTitlePress,
   titlePressHint,
   background,
+  bottomInset = 0,
   children,
 }: Props) {
   const insets = useSafeAreaInsets();
@@ -107,7 +111,7 @@ export function Screen({
   );
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
+    <View style={[styles.root, { paddingTop: insets.top, paddingBottom: bottomInset }]}>
       {background}
       {hasNav ? (
         <View style={[styles.header, narrowGutter]}>

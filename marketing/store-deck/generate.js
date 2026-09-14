@@ -177,7 +177,7 @@ function assertFits(name, bottom) {
   s.addShape(pres.shapes.RECTANGLE, { x: M, y: lineY, w: 1.2, h: 0.04, fill: { color: T.on_deep_accent }, line: { color: T.on_deep_accent, width: 0 } });
   const lineSize = fitSize(S.title.line, 13.5, textW, 0.9, 11.5);
   const lb = text(s, S.title.line, M, lineY + 0.2, textW, lineSize, { color: T.on_deep });
-  s.addText(S.title.meta, { x: M, y: Math.max(lb + 0.3, 4.55), w: textW, h: 0.3, margin: 0, align: "left", fontSize: 10.5, fontFace: T.font_body, color: T.on_deep_muted, charSpacing: 1 });
+  s.addText(S.title.meta, { x: M, y: Math.max(lb + 0.3, 4.55), w: textW, h: 0.3, margin: 0, align: "left", fontSize: 10, fontFace: T.font_body, color: T.on_deep_muted, charSpacing: 0.5 });
   if (hasImg) {
     const ih = 4.75, iw = ih * (390 / 844);
     const ix = W - M - iw, iy = 0.45;
@@ -229,6 +229,24 @@ function assertFits(name, bottom) {
   chrome(s);
 }
 
+// ── 3б. Удержание: гардероб + алгоритм (светлый, две колонки с иконками) ───────
+{
+  const s = pres.addSlide();
+  s.background = { color: T.paper };
+  label(s, S.retention.label);
+  const hb = headline(s, S.retention.headline);
+  const ib = text(s, S.retention.intro, M, hb + 0.12, CW, 12.5, { color: T.muted });
+  const y0 = ib + 0.22;
+  const gap = 0.3, pad = 0.24;
+  const cw = (CW - gap) / 2;
+  const avail = SAFE_BOTTOM - y0;
+  const { titleSize, textSize, need } = fitCards(S.retention.cols, cw, avail, 15, 12, pad);
+  const cardH = Math.min(need, avail);
+  S.retention.cols.forEach((c, i) => iconCard(s, c, M + i * (cw + gap), y0, cw, cardH, { titleSize, textSize, accent: i === 0 ? T.give : T.primary, accentSide: "top", pad, iconColor: i === 0 ? T.give : T.primary }));
+  assertFits("retention", y0 + cardH);
+  chrome(s);
+}
+
 // ── 4. Аудитория (тёмный, три карточки с иконками) ─────────────────────────────
 {
   const s = pres.addSlide();
@@ -273,28 +291,6 @@ function assertFits(name, bottom) {
     if (cap) s.addText(cap, { x, y: y0 + imgH + 0.06, w: imgW, h: 0.2, margin: 0, align: "center", fontSize: 9, color: T.muted, fontFace: T.font_body });
   });
   assertFits("card", y0 + imgH + 0.26);
-  chrome(s);
-}
-
-// ── 6. Выдача в ленте (светлый, сетка 2 × 2 с иконками) ────────────────────────
-{
-  const s = pres.addSlide();
-  s.background = { color: T.paper };
-  label(s, S.visibility.label);
-  const hb = headline(s, S.visibility.headline);
-  const y0 = hb + 0.25;
-  const cols = 2, gap = 0.22, pad = 0.22;
-  const cw = (CW - gap) / cols;
-  const items = S.visibility.items;
-  const rows = Math.ceil(items.length / cols);
-  const availV = (SAFE_BOTTOM - y0 - gap * (rows - 1)) / rows;
-  const { titleSize, textSize, need } = fitCards(items, cw, availV, 13.5, 11.5, pad);
-  const cardH = Math.min(need, availV);
-  items.forEach((it, i) => {
-    const r = Math.floor(i / cols), c = i % cols;
-    iconCard(s, it, M + c * (cw + gap), y0 + r * (cardH + gap), cw, cardH, { titleSize, textSize, pad });
-  });
-  assertFits("visibility", y0 + rows * cardH + (rows - 1) * gap);
   chrome(s);
 }
 
@@ -352,6 +348,41 @@ function assertFits(name, bottom) {
   const fy = y0 + mH + 0.22;
   text(s, S.payment.footer, M, fy, CW, footerSize);
   assertFits("payment", fy + footerH);
+  chrome(s);
+}
+
+// ── 8б. QR-коды на сторы (светлый) ──────────────────────────────────────────────
+{
+  const s = pres.addSlide();
+  s.background = { color: T.paper };
+  label(s, S.download.label);
+  const hb = headline(s, S.download.headline);
+  const ib = text(s, S.download.intro, M, hb + 0.12, CW, 12.5, { color: T.muted });
+  const y0 = ib + 0.25;
+  const footerSize = 11;
+  const footerH = textH(S.download.footer, footerSize, CW) + 0.05;
+  const gap = 0.5;
+  const n = S.download.qrs.length;
+  const cw = (CW - gap * (n - 1)) / n;
+  const cardH = SAFE_BOTTOM - y0 - 0.22 - footerH;
+  const qrSize = Math.min(cardH - 1.1, 2.1);
+  S.download.qrs.forEach((q, i) => {
+    const x = M + i * (cw + gap);
+    card(s, x, y0, cw, cardH, { fill: T.surface });
+    const qp = path.resolve(baseDir, q.file);
+    const qx = x + (cw - qrSize) / 2;
+    if (fs.existsSync(qp)) s.addImage({ path: qp, x: qx, y: y0 + 0.25, w: qrSize, h: qrSize });
+    s.addText(
+      [
+        { text: q.title, options: { bold: true, fontSize: 15, color: T.ink, breakLine: true, paraSpaceAfter: 2 } },
+        { text: q.sub, options: { fontSize: 11.5, color: T.muted } },
+      ],
+      { x, y: y0 + 0.25 + qrSize + 0.12, w: cw, h: cardH - qrSize - 0.45, margin: 0, align: "center", valign: "top", fontFace: T.font_body }
+    );
+  });
+  const fy = y0 + cardH + 0.22;
+  text(s, S.download.footer, M, fy, CW, footerSize);
+  assertFits("download", fy + footerH);
   chrome(s);
 }
 

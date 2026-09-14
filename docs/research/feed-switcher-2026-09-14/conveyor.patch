@@ -1,0 +1,851 @@
+diff --git a/DESIGN.md b/DESIGN.md
+index d3afe9a..242c2bc 100644
+--- a/DESIGN.md
++++ b/DESIGN.md
+@@ -250,6 +250,9 @@ export const easeOut = Easing.bezier(0.16, 1, 0.3, 1) // reanimated
+ ### SwipeCard (ядро приложения)
+ Карточка вещи в ленте. Фото (4:3+), `+N балла`-pill (accent) сверху-слева, мета (title `step-0` 600 + гео `step--1` muted) снизу. На мобилке — **drag like/skip**, `expo-haptics` на коммит свайпа, undo-жест, плавная пружина возврата на той же `ease-out`. Это ключевой UX-узел: визуал и микро-взаимодействия (drag, undo, haptics) — обязательно через `impeccable` + `mobile-design`.
+ 
++### FeedTabs: переключатель лент в шапке («Конвейер», 2026-09-14)
++Имена лент висят на рельсе: волосяная линия 1pt цвета `primary` через всю ширину шапки, от края до края экрана (и над иконкой фильтров: рельса уходит «в стену», иконка на ней не висит). У каждого имени прямой стержень 1×12pt к рельсе, он касается верха прописных. Активное имя первое у левого поля и оно же заголовок экрана (`type.screen`); остальные висят следом в масштабе 0.8 (рендер в кегле заголовка, масштаб только вниз) и цветом `muted`; вордмарк Kids не перекрашивается, гаснет до 0.7. Порядок кольцевой: свайп по строке шапки крутит кольцо, паттерн слоя идёт за пальцем (opacity фона = доля пути, поэтому фон Kids больше не едет свои 520 мс, а идёт с жестом и доездом кольца). Правила: стержень прямой, никаких форм крючка (J, колечко, прищепка); `primary` в роли рельсы это новая роль токена, `primary-soft` для линий не брать (1.9:1 на бумаге не читается); доезд пружиной без перелёта, тап 320 ease-out, наклон имён по скорости пальца ≤3° и только под пальцем; ни подчёркиваний, ни заливок, ни точек-пагинации (тише D-58).
++
+ ### Wallet card (фигура блока «Баллы»)
+ `surface` поверх drenched-розы, `rounded xl`, `shadow-float`. Баланс — Unbounded крупно `primary-deep`, единицы `muted`. Ledger-строки: дебет/кредит цветными amount-чипами (give-deep / accent-deep тинты), count-up 0→N на reveal. Демонстрирует механику give⇄take.
+ 
+diff --git a/mobile/src/components/kids/KidsIdentity.tsx b/mobile/src/components/kids/KidsIdentity.tsx
+index 8eedc31..e51734d 100644
+--- a/mobile/src/components/kids/KidsIdentity.tsx
++++ b/mobile/src/components/kids/KidsIdentity.tsx
+@@ -18,6 +18,7 @@ import Animated, {
+   useSharedValue,
+   withTiming,
+ } from 'react-native-reanimated';
++import type { SharedValue } from 'react-native-reanimated';
+ 
+ import { dur, easeOut, font } from '../../theme';
+ 
+@@ -83,18 +84,26 @@ interface BackdropProps {
+    * одежда»): там паттерн на полную съедает контраст подписей (`color.muted` — 4.6:1 на bg,
+    * запаса почти нет). */
+   strength?: number;
++  /** Доля «детскости» 0…1 от переключателя лент (FeedTabs): паттерн идёт за пальцем, а не за
++   * коммитом, и с ним же уходит назад, если отпустить до порога. Когда задана, `active` только
++   * задаёт стартовое значение: длительность 520 (dur.d3) сменяется ходом жеста и доездом кольца
++   * (320 / пружина без перелёта), это сознательная смена по гейту impeccable 2026-09-14. */
++  drive?: SharedValue<number>;
+ }
+ 
+-export function KidsBackdrop({ active, strength = 1 }: BackdropProps) {
++export function KidsBackdrop({ active, strength = 1, drive }: BackdropProps) {
+   const opacity = useSharedValue(active ? strength : 0);
+   useEffect(() => {
++    if (drive) return;
+     opacity.value = withTiming(active ? strength : 0, {
+       duration: dur.d3,
+       easing: EASE,
+       reduceMotion: ReduceMotion.System,
+     });
+-  }, [active, strength, opacity]);
+-  const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
++  }, [active, strength, opacity, drive]);
++  const style = useAnimatedStyle(() => ({
++    opacity: drive ? drive.value * strength : opacity.value,
++  }));
+   return <Animated.Image source={KIDS_BG} resizeMode="repeat" style={[styles.bg, style]} />;
+ }
+ 
+diff --git a/mobile/src/components/ui/Screen.tsx b/mobile/src/components/ui/Screen.tsx
+index fb7f749..d9ddbbe 100644
+--- a/mobile/src/components/ui/Screen.tsx
++++ b/mobile/src/components/ui/Screen.tsx
+@@ -191,7 +191,8 @@ const styles = StyleSheet.create({
+   titleTap: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+   titleTapPressed: { opacity: 0.55 },
+   // Слова заголовка: по базовой линии друг с другом; сам блок центрируется в строке.
+-  titleWords: { flexDirection: 'row', alignItems: 'baseline', gap: 10, flexShrink: 1 },
++  // flexGrow — чтобы аксессуар без заголовка (табы ленты) мог занять всю строку кластера.
++  titleWords: { flexDirection: 'row', alignItems: 'baseline', gap: 10, flexShrink: 1, flexGrow: 1 },
+   // Гэп кластера (8) для каретки великоват — она должна читаться частью заголовка.
+   caret: { marginLeft: -2 },
+   titleFill: { flex: 1 },
+diff --git a/mobile/src/screens/feed/FeedScreen.tsx b/mobile/src/screens/feed/FeedScreen.tsx
+index aee8398..5eb3979 100644
+--- a/mobile/src/screens/feed/FeedScreen.tsx
++++ b/mobile/src/screens/feed/FeedScreen.tsx
+@@ -6,6 +6,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+ import * as Location from 'expo-location';
+ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+ import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
++import { useSharedValue } from 'react-native-reanimated';
+ 
+ import { getCategories } from '../../api/categories';
+ import { requestItem, withdrawDeal } from '../../api/deals';
+@@ -17,7 +18,8 @@ import { ClaimStub } from '../../components/feed/ClaimStub';
+ import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
+ import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
+ import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
+-import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
++import { FeedTabs } from '../../components/feed/FeedTabs';
++import type { FeedPosition } from '../../components/feed/FeedTabs';
+ import { EventBanner } from '../../components/events/EventBanner';
+ import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
+ import { GeoPicker } from '../../components/feed/GeoPicker';
+@@ -107,7 +109,6 @@ export function FeedScreen() {
+   const geoRef = useRef<BottomSheetModal>(null);
+   const prePromptRef = useRef<BottomSheetModal>(null);
+   const filterRef = useRef<FeedFilterHandle>(null);
+-  const layerRef = useRef<BottomSheetModal>(null); // D-83 §5.1: выбор слоя из заголовка
+   const tryOnRef = useRef<TryOnSheetHandle>(null);
+   // D-55 PR-M1: нудж бота в деке живёт только когда ТОЧНО знаем, что бот не подключён.
+   const tgLinked = useTelegram((s) => s.linked);
+@@ -158,6 +159,17 @@ export function FeedScreen() {
+     },
+     [setKids, wornFilterSupported],
+   );
++  // Позиции ленты для переключателя в шапке. Kids несёт свой вордмарк и паттерн.
++  const feedPositions = useMemo<FeedPosition[]>(
++    () => [
++      { key: 'free', label: 'Лента' },
++      { key: 'kids', label: 'SWAP Kids', kids: true, render: (size) => <KidsWordmark size={size} /> },
++    ],
++    [],
++  );
++  const switchPosition = useCallback((i: number) => switchKids(i === 1), [switchKids]);
++  // Доля «детскости» под пальцем: табы пишут, фон читает (паттерн идёт за жестом, не за коммитом).
++  const kidsAffinity = useSharedValue(kids ? 1 : 0);
+   const groups = useMemo(() => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'), [catalog]);
+   // D-52: which size scales appear in each type-group (KIDS spans height + shoe; FOOTWEAR = shoe;
+   // bags/accessories = none) → the sheet reveals the right chips once a group is picked.
+@@ -768,18 +780,19 @@ export function FeedScreen() {
+ 
+   return (
+     <Screen
+-      // В детском слое вордмарк САМ становится заголовком, а не приписывается к «Ленте»:
+-      // «Лента SWAP Kids» — это два названия одного места, и на узких экранах первое из них
+-      // всё равно уезжало в многоточие. Куда ты попала, при этом видно: таб внизу подписан
+-      // «Лента», так что слово из шапки не теряется.
+-      title={kids ? undefined : 'Лента'}
+-      background={<KidsBackdrop active={kids} />}
+-      titleAccessory={kids ? <KidsWordmark /> : null}
+-      onTitlePress={() => {
+-        track('client:tap', { target: 'kids_layer_open' });
+-        layerRef.current?.present();
+-      }}
+-      titlePressHint="Открывает выбор ленты"
++      // Слои ленты — «Конвейер» в шапке (owner 2026-09-14): имена висят на рельсе, активное первое
++      // и оно же заголовок, свайп по строке крутит кольцо, паттерн Kids идёт за пальцем. Заменили
++      // каретку со шторкой (D-83 §5.1): про второй слой за ней не догадывались. Список позиций,
++      // не булев kids: третья лента (Shop) встанет в тот же ряд.
++      background={<KidsBackdrop active={kids} drive={kidsAffinity} />}
++      titleAccessory={
++        <FeedTabs
++          positions={feedPositions}
++          index={kids ? 1 : 0}
++          onChange={switchPosition}
++          kidsAffinity={kidsAffinity}
++        />
++      }
+       headerRight={
+         <Pressable
+           onPress={() => {
+@@ -912,7 +925,6 @@ export function FeedScreen() {
+           load(); // refresh the feed for the chosen city
+         }}
+       />
+-      <KidsLayerSheet ref={layerRef} kids={kids} onPick={switchKids} />
+       <FeedFilterSheet
+         ref={filterRef}
+         kids={kids}
+diff --git a/mobile/src/components/feed/FeedTabs.tsx b/mobile/src/components/feed/FeedTabs.tsx
+new file mode 100644
+index 0000000..1881dfb
+--- /dev/null
++++ b/mobile/src/components/feed/FeedTabs.tsx
+@@ -0,0 +1,513 @@
++/* eslint-disable react-hooks/immutability -- Reanimated shared values (кольцо, ширины, наклон)
++   мутируются в ворклетах и onLayout по замыслу; правило React Compiler этого не моделирует. Тот же
++   приём, что в SwipeDeck. */
++import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
++import type { ReactNode } from 'react';
++import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
++import { Gesture, GestureDetector } from 'react-native-gesture-handler';
++import Animated, {
++  cancelAnimation,
++  Easing,
++  interpolateColor,
++  ReduceMotion,
++  runOnJS,
++  useAnimatedReaction,
++  useAnimatedStyle,
++  useReducedMotion,
++  useSharedValue,
++  withSpring,
++  withTiming,
++} from 'react-native-reanimated';
++import type { SharedValue } from 'react-native-reanimated';
++
++import { at, ring, ringWidth, slots } from '../../lib/feedRing';
++import { haptics } from '../../lib/haptics';
++import { windowFit } from '../../lib/narrowLayout';
++import { color, dur, easeOut, space, type as textStyle } from '../../theme';
++
++/**
++ * Позиция ленты в шапке. Сегодня их две («Лента», «SWAP Kids»), скоро три (Shop · Детям · Даром,
++ * shop-concept-2026-09-10 §3): компонент принимает список, а не булев `kids`.
++ */
++export interface FeedPosition {
++  key: string;
++  /** Имя позиции. Активная позиция и есть заголовок экрана, поэтому набирается как `type.screen`. */
++  label: string;
++  /** Готовый узел вместо текста (вордмарк Kids с раскраской по буквам). Получает кегль заголовка. */
++  render?: (size: number) => ReactNode;
++  /** Слой несёт паттерн Kids: по нему считается `kidsAffinity` для фона. */
++  kids?: boolean;
++}
++
++interface Props {
++  positions: FeedPosition[];
++  index: number;
++  onChange: (index: number) => void;
++  /** Доля «детскости» под пальцем, 0…1. Пишется из ворклетов; `KidsBackdrop` читает её напрямую,
++   * поэтому паттерн поднимается ровно на долю пути и уходит назад, если отпустить до порога. */
++  kidsAffinity?: SharedValue<number>;
++}
++
++/** Зазор между висящими именами; тесный, если ряд не влезает до иконки фильтров. */
++const GAP = 16;
++const GAP_TIGHT = 12;
++/** Масштаб неактивных имён. Рендерятся все в кегле заголовка и масштабируются только ВНИЗ:
++ *  апскейл растрового Unbounded мылится на Android. 0.8 это пол, 0.72 только при переполнении. */
++const SMALL = 0.8;
++const SMALL_TIGHT = 0.72;
++/** Рельса: от верха строки шапки (paddingTop 16). Стержень идёт от неё к верху прописных. */
++const RAIL_Y = 8;
++const STEM_H = 12;
++/** Сколько line-box'а Unbounded 21/26 лежит над верхом прописных: стержень заходит на столько,
++ *  чтобы касаться буквы без зазора, а не висеть над строкой засечкой. */
++const CAP_INSET = 5;
++/** Доля пути до соседнего слота, после которой отпущенный палец переключает позицию. */
++const COMMIT = 0.35;
++/** Флик: скорость, при которой хватает и малого пути. */
++const FLICK_V = 500;
++const FLICK_MIN = 0.08;
++/** Наклон висящих имён по скорости пальца, градусы. Отклик материала на касание: мёртв в покое. */
++const LEAN_MAX = 3;
++const LEAN_K = 0.01;
++/** Доезд пружиной без перелёта (закон системы «без bounce», а не «без пружины»). */
++const SPRING = { damping: 34, stiffness: 340, overshootClamping: true, reduceMotion: ReduceMotion.System };
++const EASE = Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
++/** Воздух между последним именем и кромкой окна (иконка фильтров сразу за ней). */
++const TAIL_AIR = 8;
++
++/**
++ * Переключатель позиций ленты: «Конвейер» (owner 2026-09-14, панель из пяти концептов + гейты
++ * ux-researcher и impeccable; см. артефакт «Переключатель лент»).
++ *
++ * Источник приёма: рельса гардероба и конвейер химчистки. Имена лент ВИСЯТ на рельсе: волосяная
++ * линия через всю ширину шапки, от края до края экрана, у каждого имени короткий стержень к
++ * рельсе. Активное имя первое, у левого поля, и это заголовок экрана; остальные висят следом,
++ * меньше и тише. Все позиции видны всегда, ни одна не обрезана (кроме узкого окна M-04).
++ *
++ * Порядок кольцевой: активное всегда первое, остальные объезжают сзади. Свайп по строке шапки
++ * влево увозит первое имя за левый край экрана (оно гаснет на первой половине пути), следующее
++ * едет один к одному с пальцем к полю и растёт до заголовка, а уехавшее проявляется в конце ряда
++ * на второй половине пути. Свайп вправо крутит кольцо назад. Два экземпляра одного имени никогда
++ * не видны разом. В кольце из трёх любая позиция на расстоянии одного свайпа.
++ *
++ * Что здесь свайпается: САМИ ИМЕНА, а не содержимое. Горизонтальный жест по ленте занят колодой.
++ *
++ * Тише D-58 (сегмент в шапке владелец завернул за громкость): ни заливок, ни рамок, ни точек,
++ * ни подчёркиваний. Слова, линия 1pt и прямые стержни. Никаких форм крючка (J, колечко,
++ * прищепка): панель уже сняла ярлык с дырочкой как «Etsy».
++ */
++export function FeedTabs({ positions, index, onChange, kidsAffinity }: Props) {
++  const n = positions.length;
++  const { width: W } = useWindowDimensions();
++  const fit = windowFit(W);
++  const G = fit.gutter;
++  const size = fit.narrow ? fit.titleFontSize : (textStyle.screen.fontSize ?? 21);
++  const lineH = fit.narrow ? fit.titleLineHeight : (textStyle.screen.lineHeight ?? 26);
++  const tagH = STEM_H - CAP_INSET + lineH;
++  const reduceMotion = useReducedMotion();
++  const kidsFlags = useMemo(() => positions.map((p) => p.kids === true), [positions]);
++
++  // Кольцо живёт целиком в shared values: ворклет позиций читает active/progress/widths, а не
++  // React-пропсы, поэтому смена активного и сброс progress в 0 попадают в один кадр без прыжка.
++  const active = useSharedValue(index);
++  const progress = useSharedValue(0);
++  const widths = useSharedValue<number[]>(positions.map(() => 0));
++  // JS-зеркало ширин: чтение массива из shared value на JS-потоке сразу после записи отдаёт старую
++  // копию, и второй onLayout затирал первый. Источник правды для записи здесь, shared value только
++  // раздаёт ворклетам.
++  const widthsRef = useRef<number[]>(positions.map(() => 0));
++  const gap = useSharedValue(GAP);
++  const small = useSharedValue(SMALL);
++  const lean = useSharedValue(0);
++  const settling = useSharedValue(false);
++  const armed = useSharedValue(false);
++  // Ширина окна имён: от края экрана до иконки фильтров. До первого onLayout считаем по геометрии
++  // шапки (поле + зазор 12 + кнопка фильтров 40), потом берём замер.
++  const winW = useSharedValue(W - 52);
++  // React-зеркало активного слота: только для accessibilityState, ничего не двигает.
++  const [activeState, setActiveState] = useState(index);
++  // Индекс, который мы сами отдали наверх: когда он вернётся пропом, крутить второй раз не надо.
++  const pendingRef = useRef<number | null>(null);
++
++  const tick = useCallback(() => haptics.tick(), []);
++
++  // Ширины имён меряются onLayout (масштаб на layout не влияет). Ряд считается по худшему активному,
++  // чтобы метрика не переключалась посреди кручения; клип допускается только в узком окне.
++  const measure = useCallback(
++    (j: number, w: number) => {
++      const next = widthsRef.current.slice();
++      if (next[j] === w) return;
++      next[j] = w;
++      widthsRef.current = next;
++      widths.value = next;
++      if (next.some((x) => x === 0)) return;
++      const avail = winW.value - G - TAIL_AIR;
++      if (ringWidth(next, SMALL, GAP) <= avail) {
++        gap.value = GAP;
++        small.value = SMALL;
++      } else {
++        gap.value = GAP_TIGHT;
++        small.value = SMALL_TIGHT;
++      }
++    },
++    [G, gap, small, widths, winW],
++  );
++
++  const finishTurn = useCallback((next: number) => setActiveState(next), []);
++
++  /** Крутит кольцо на шаг. `dir` +1 вперёд (первое имя уезжает влево), −1 назад. */
++  const settle = useCallback(
++    (dir: 1 | -1 | 0, velocity: number, notify: boolean) => {
++      'worklet';
++      settling.value = true;
++      const done = (fin?: boolean) => {
++        'worklet';
++        if (!fin) return;
++        if (dir !== 0) {
++          active.value = (active.value + dir + n) % n;
++          runOnJS(finishTurn)(active.value);
++        }
++        progress.value = 0;
++        settling.value = false;
++        armed.value = false;
++      };
++      if (dir !== 0 && notify) runOnJS(onChange)((active.value + dir + n) % n);
++      progress.value = withSpring(dir, { ...SPRING, velocity }, done);
++    },
++    [active, armed, finishTurn, n, onChange, progress, settling],
++  );
++
++  /** Тап по имени или смена индекса снаружи (шторка фильтров): один шаг в короткую сторону. */
++  const rotateTo = useCallback(
++    (target: number, notify: boolean) => {
++      if (settling.value || progress.value !== 0) return;
++      const k = (target - active.value + n) % n;
++      if (k === 0) return;
++      const dir: 1 | -1 = k === n - 1 && n > 2 ? -1 : 1;
++      settling.value = true;
++      if (notify) {
++        pendingRef.current = target;
++        onChange(target);
++      }
++      progress.value = withTiming(
++        dir,
++        { duration: dur.d2, easing: EASE, reduceMotion: ReduceMotion.System },
++        (fin) => {
++          'worklet';
++          if (!fin) return;
++          active.value = (active.value + dir + n) % n;
++          runOnJS(finishTurn)(active.value);
++          progress.value = 0;
++          settling.value = false;
++        },
++      );
++    },
++    [active, finishTurn, n, onChange, progress, settling],
++  );
++
++  useEffect(() => {
++    if (pendingRef.current === index) {
++      pendingRef.current = null;
++      return;
++    }
++    if (index !== active.value) rotateTo(index, false);
++  }, [index, active, rotateTo]);
++
++  // Фон слоя идёт за пальцем: доля «детскости» между активной и целевой позициями.
++  useAnimatedReaction(
++    () => [progress.value, active.value] as const,
++    ([p, a]) => {
++      if (!kidsAffinity) return;
++      const q = Math.min(1, Math.abs(p));
++      const dir = p > 0 ? 1 : p < 0 ? -1 : 0;
++      const t = (a + dir + n) % n;
++      const from = kidsFlags[a] ? 1 : 0;
++      const to = kidsFlags[t] ? 1 : 0;
++      kidsAffinity.value = from + (to - from) * q;
++    },
++    [kidsFlags, n],
++  );
++
++  const pan = useMemo(
++    () =>
++      Gesture.Pan()
++        // Ждём горизонтального сдвига: вертикальный жест и простой тап уходят именам.
++        .activeOffsetX([-8, 8])
++        .failOffsetY([-12, 12])
++        .onBegin(() => {
++          if (settling.value) return;
++          cancelAnimation(progress);
++        })
++        .onUpdate((e) => {
++          if (settling.value || n < 2) return;
++          const w = widths.value;
++          const a = active.value;
++          const g = gap.value;
++          // Путь пальца до коммита = путь входящего имени: вперёд оно идёт из второго слота к полю,
++          // назад входит из-за левого края на ширину последнего имени плюс зазор.
++          const dFwd = at(w, a) + g;
++          const dBack = at(w, (a + n - 1) % n) + g;
++          const p = e.translationX < 0 ? -e.translationX / dFwd : -e.translationX / dBack;
++          progress.value = Math.max(-1, Math.min(1, p));
++          lean.value = reduceMotion ? 0 : Math.max(-LEAN_MAX, Math.min(LEAN_MAX, -e.velocityX * LEAN_K));
++          const over = Math.abs(progress.value) >= COMMIT;
++          if (over !== armed.value) {
++            armed.value = over;
++            runOnJS(tick)();
++          }
++        })
++        .onEnd((e) => {
++          if (settling.value || n < 2) return;
++          const p = progress.value;
++          const fwd = p >= COMMIT || (e.velocityX <= -FLICK_V && p >= FLICK_MIN);
++          const back = p <= -COMMIT || (e.velocityX >= FLICK_V && p <= -FLICK_MIN);
++          const w = widths.value;
++          const a = active.value;
++          const d = p > 0 ? at(w, a) + gap.value : at(w, (a + n - 1) % n) + gap.value;
++          settle(fwd ? 1 : back ? -1 : 0, -e.velocityX / d, true);
++        })
++        .onFinalize(() => {
++          lean.value = withTiming(0, { duration: dur.d1, easing: EASE, reduceMotion: ReduceMotion.System });
++        }),
++    [active, armed, gap, lean, n, progress, reduceMotion, settle, settling, tick, widths],
++  );
++
++  if (n === 0) return null;
++
++  return (
++    <View
++      style={[styles.root, { marginLeft: -G, height: lineH }]}
++      onLayout={(e) => {
++        winW.value = e.nativeEvent.layout.width;
++      }}
++    >
++      {/* Рельса: от края до края экрана, и над иконкой фильтров тоже. Она уходит «в стену», кольцо
++          продолжается за экран; иконка на ней не висит (у неё нет стержня), потому что фильтр
++          это не лента. */}
++      <View style={[styles.rail, { top: RAIL_Y - space.md, width: W }]} pointerEvents="none" />
++      <GestureDetector gesture={pan}>
++        <View
++          style={[styles.win, { top: -space.md, height: space.md + lineH + space.md }]}
++          accessibilityRole="tablist"
++        >
++          {positions.map((pos, j) => (
++            <Tag
++              key={pos.key}
++              j={j}
++              n={n}
++              pos={pos}
++              ghost={false}
++              size={size}
++              lineH={lineH}
++              tagH={tagH}
++              gutter={G}
++              selected={j === activeState}
++              onPress={() => rotateTo(j, true)}
++              onMeasure={measure}
++              sv={{ active, progress, widths, gap, small, lean }}
++            />
++          ))}
++          {/* Призраки: уехавшее имя проявляется в конце ряда (вперёд) или гаснет там (назад).
++              Отдельный узел, чтобы один экземпляр никогда не «телепортировался» на глазах. */}
++          {n > 1
++            ? positions.map((pos, j) => (
++                <Tag
++                  key={`ghost-${pos.key}`}
++                  j={j}
++                  n={n}
++                  pos={pos}
++                  ghost
++                  size={size}
++                  lineH={lineH}
++                  tagH={tagH}
++                  gutter={G}
++                  selected={false}
++                  sv={{ active, progress, widths, gap, small, lean }}
++                />
++              ))
++            : null}
++        </View>
++      </GestureDetector>
++    </View>
++  );
++}
++
++interface TagSV {
++  active: SharedValue<number>;
++  progress: SharedValue<number>;
++  widths: SharedValue<number[]>;
++  gap: SharedValue<number>;
++  small: SharedValue<number>;
++  lean: SharedValue<number>;
++}
++
++function Tag({
++  j,
++  n,
++  pos,
++  ghost,
++  size,
++  lineH,
++  tagH,
++  gutter,
++  selected,
++  onPress,
++  onMeasure,
++  sv,
++}: {
++  j: number;
++  n: number;
++  pos: FeedPosition;
++  ghost: boolean;
++  size: number;
++  lineH: number;
++  tagH: number;
++  gutter: number;
++  selected: boolean;
++  onPress?: () => void;
++  onMeasure?: (j: number, w: number) => void;
++  sv: TagSV;
++}) {
++  const frame = useAnimatedStyle(() => {
++    const w = sv.widths.value;
++    const a = sv.active.value;
++    const p = sv.progress.value;
++    const q = Math.min(1, Math.abs(p));
++    const g = sv.gap.value;
++    const sm = sv.small.value;
++    const cur = ring(a, n);
++    const k = cur.indexOf(j);
++    const curX = slots(cur, w, g, sm, gutter);
++    let x = at(curX, k);
++    let s = k === 0 ? 1 : sm;
++    let op = ghost ? 0 : 1;
++    if (q > 0 && n > 1) {
++      if (p > 0) {
++        // Вперёд: первое имя уезжает за левый край, остальные сдвигаются на слот к полю.
++        const tgt = ring((a + 1) % n, n);
++        const tX = slots(tgt, w, g, sm, gutter);
++        const d = at(curX, 1) - gutter;
++        if (k === 0) {
++          if (ghost) {
++            x = at(tX, n - 1);
++            s = sm;
++            op = Math.max(0, (q - 0.5) / 0.5);
++          } else {
++            x = gutter - q * d;
++            s = 1 - (1 - sm) * q;
++            op = Math.max(0, 1 - q / 0.5);
++          }
++        } else if (!ghost) {
++          const k2 = k - 1;
++          x = at(curX, k) + (at(tX, k2) - at(curX, k)) * q;
++          s = k2 === 0 ? sm + (1 - sm) * q : sm;
++        }
++      } else {
++        // Назад: последнее имя входит из-за левого края и встаёт первым, остальные едут вправо.
++        const tgt = ring((a + n - 1) % n, n);
++        const tX = slots(tgt, w, g, sm, gutter);
++        const last = n - 1;
++        const d = at(tX, 1) - gutter;
++        if (k === last) {
++          if (ghost) {
++            x = at(curX, last);
++            s = sm;
++            op = Math.max(0, 1 - q / 0.5);
++          } else {
++            x = gutter - d + q * d;
++            s = sm + (1 - sm) * q;
++            op = Math.max(0, (q - 0.5) / 0.5);
++          }
++        } else if (!ghost) {
++          const k2 = k + 1;
++          x = at(curX, k) + (at(tX, k2) - at(curX, k)) * q;
++          s = k === 0 ? 1 - (1 - sm) * q : sm;
++        }
++      }
++    }
++    // До замера ширин все имена стоят у поля друг на друге: не показывать.
++    if (at(w, j) === 0) op = 0;
++    // `x` это ВИДИМАЯ левая кромка; масштаб идёт вокруг центра по горизонтали, поэтому layout-кромку
++    // сдвигаем на половину усадки, иначе слоты считались бы по одним кромкам, а рисовались по другим.
++    const tx = x - (at(w, j) * (1 - s)) / 2;
++    return {
++      opacity: op,
++      // Ось масштаба и наклона в крючке (верх по центру): сдвиг к оси, поворот, масштаб, сдвиг назад.
++      transform: [
++        { translateX: tx },
++        { translateY: -tagH / 2 },
++        { rotate: `${sv.lean.value}deg` },
++        { scale: s },
++        { translateY: tagH / 2 },
++      ],
++    };
++  }, [n, ghost, tagH, gutter, j]);
++
++  const tone = useAnimatedStyle(() => {
++    const a = sv.active.value;
++    const p = sv.progress.value;
++    const q = Math.min(1, Math.abs(p));
++    const cur = ring(a, n);
++    const k = cur.indexOf(j);
++    let t = k === 0 ? 1 : 0;
++    if (q > 0 && n > 1) {
++      if (p > 0) t = k === 0 ? (ghost ? 0 : 1 - q) : k === 1 ? q : 0;
++      else t = k === 0 ? 1 - q : k === n - 1 ? (ghost ? 0 : q) : 0;
++    }
++    return pos.render
++      ? { opacity: 0.7 + 0.3 * t }
++      : { color: interpolateColor(t, [0, 1], [color.muted, color.ink]) };
++  }, [n, ghost, j, pos.render]);
++
++  const content = pos.render ? (
++    <Animated.View style={[styles.node, { marginTop: -CAP_INSET }, tone]}>{pos.render(size)}</Animated.View>
++  ) : (
++    <Animated.Text
++      style={[styles.label, { fontSize: size, lineHeight: lineH, marginTop: -CAP_INSET }, tone]}
++      numberOfLines={1}
++      maxFontSizeMultiplier={1}
++    >
++      {pos.label}
++    </Animated.Text>
++  );
++
++  return (
++    <Animated.View
++      style={[styles.tag, { top: RAIL_Y }, frame]}
++      pointerEvents={ghost ? 'none' : 'box-none'}
++      onLayout={onMeasure ? (e) => onMeasure(j, e.nativeEvent.layout.width) : undefined}
++      renderToHardwareTextureAndroid
++    >
++      <View style={styles.stem} />
++      {ghost ? (
++        content
++      ) : (
++        <Pressable
++          onPress={onPress}
++          hitSlop={{ top: 12, bottom: 16, left: 6, right: 6 }}
++          accessibilityRole="tab"
++          accessibilityState={{ selected }}
++          accessibilityLabel={pos.label}
++        >
++          {content}
++        </Pressable>
++      )}
++    </Animated.View>
++  );
++}
++
++const styles = StyleSheet.create({
++  // Корень занимает строку кластера (flex 1) и заезжает на поле, чтобы окно имён начиналось с
++  // физического края экрана: уход имени за край становится клипом по экрану.
++  root: { flex: 1 },
++  rail: { position: 'absolute', left: 0, height: 1, backgroundColor: color.primary },
++  win: { position: 'absolute', left: 0, right: 0, overflow: 'hidden' },
++  tag: { position: 'absolute', left: 0, alignItems: 'center' },
++  stem: { width: 1, height: STEM_H, backgroundColor: color.primary },
++  label: {
++    ...textStyle.screen,
++    // Android добавляет над прописными свой воздух; стержень должен касаться буквы, а не висеть.
++    ...(Platform.OS === 'android' ? { includeFontPadding: false as const } : null),
++  },
++  node: {},
++});
+diff --git a/mobile/src/lib/feedRing.ts b/mobile/src/lib/feedRing.ts
+new file mode 100644
+index 0000000..c8e0128
+--- /dev/null
++++ b/mobile/src/lib/feedRing.ts
+@@ -0,0 +1,49 @@
++/**
++ * Геометрия кольца имён в шапке ленты (FeedTabs, «Конвейер»). Чистые функции с директивой
++ * `'worklet'`: их зовут и ворклеты Reanimated на UI-потоке, и jest на Node, где директива
++ * просто строка.
++ *
++ * Кольцо: активная позиция всегда первая, остальные идут за ней по кругу. Слоты считаются от
++ * левого поля по видимым кромкам: первое имя в кегле заголовка, остальные в масштабе `sm`.
++ */
++
++/** Чтение массива в ворклете под noUncheckedIndexedAccess: до замера ширины нули, не undefined. */
++export function at(arr: number[], i: number): number {
++  'worklet';
++  return arr[i] ?? 0;
++}
++
++/** Порядок позиций при активной `a`: [a, a+1, …] по кольцу из `n`. */
++export function ring(a: number, n: number): number[] {
++  'worklet';
++  const out: number[] = [];
++  for (let k = 0; k < n; k++) out.push((a + k) % n);
++  return out;
++}
++
++/** Левые кромки слотов кольца: первое имя в кегле заголовка, остальные в масштабе `sm`. */
++export function slots(order: number[], w: number[], g: number, sm: number, gutter: number): number[] {
++  'worklet';
++  const out: number[] = [];
++  let x = gutter;
++  for (let k = 0; k < order.length; k++) {
++    out.push(x);
++    x += at(w, at(order, k)) * (k === 0 ? 1 : sm) + g;
++  }
++  return out;
++}
++
++/**
++ * Ширина ряда по худшему активному имени: чтобы метрика (масштаб и зазор) не переключалась
++ * посреди кручения, ряд обязан влезать при ЛЮБОЙ активной позиции.
++ */
++export function ringWidth(w: number[], sm: number, g: number): number {
++  'worklet';
++  let worst = 0;
++  for (let i = 0; i < w.length; i++) {
++    let total = at(w, i);
++    for (let k = 0; k < w.length; k++) if (k !== i) total += at(w, k) * sm;
++    if (total > worst) worst = total;
++  }
++  return worst + Math.max(0, w.length - 1) * g;
++}
+diff --git a/mobile/src/lib/__tests__/feedRing.test.ts b/mobile/src/lib/__tests__/feedRing.test.ts
+new file mode 100644
+index 0000000..80aad81
+--- /dev/null
++++ b/mobile/src/lib/__tests__/feedRing.test.ts
+@@ -0,0 +1,113 @@
++/**
++ * Кольцо имён в шапке ленты («Конвейер», owner 2026-09-14) — арифметика слотов + замки на
++ * решения гейтов (ux-researcher revise → must-fix, impeccable 7.5 ship): без подчёркиваний и
++ * заливок, рельса в `primary` (primary-soft на бумаге 1.9:1 не читается), пружина без перелёта,
++ * наклон ≤3°, один тик хаптики на пороге, два экземпляра одного имени не видны разом.
++ *
++ * Этот jest компонентов не рендерит, поэтому геометрия вынесена в чистый модуль, а решения
++ * ловятся по исходнику, как в `swipeCard.test.ts`.
++ */
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++
++import { at, ring, ringWidth, slots } from '../feedRing';
++
++const src = (rel: string): string => readFileSync(join(__dirname, '..', '..', rel), 'utf8');
++
++describe('ring', () => {
++  it('активная позиция всегда первая, остальные по кругу', () => {
++    expect(ring(0, 3)).toEqual([0, 1, 2]);
++    expect(ring(1, 3)).toEqual([1, 2, 0]);
++    expect(ring(2, 3)).toEqual([2, 0, 1]);
++    expect(ring(1, 2)).toEqual([1, 0]);
++  });
++
++  it('в кольце из трёх любая позиция на расстоянии одного шага в какую-то сторону', () => {
++    for (let a = 0; a < 3; a++) {
++      const order = ring(a, 3);
++      // Шаг вперёд приводит слот 1, шаг назад приводит слот 2: оба соседа достижимы за один свайп.
++      expect(ring((a + 1) % 3, 3)[0]).toBe(order[1]);
++      expect(ring((a + 2) % 3, 3)[0]).toBe(order[2]);
++    }
++  });
++});
++
++describe('slots', () => {
++  const W = [68, 92, 90]; // Shop · Детям · Даром на 21pt (ориентиры)
++
++  it('первое имя у поля в полном кегле, остальные в масштабе, зазор между', () => {
++    expect(slots(ring(0, 3), W, 16, 0.8, 20)).toEqual([20, 104, 104 + 92 * 0.8 + 16]);
++  });
++
++  it('три имени на 390pt влезают до иконки фильтров при любой активной', () => {
++    // Окно: 390 − 20 (поле) − 12 (зазор) − 40 (кнопка фильтров) = 318 от края экрана; минус поле и воздух.
++    const avail = 318 - 20 - 8;
++    expect(ringWidth(W, 0.8, 16)).toBeLessThanOrEqual(avail);
++    // Две позиции сегодня: «Лента» ≈ 82, «SWAP Kids» ≈ 141.
++    expect(ringWidth([82, 141], 0.8, 16)).toBeLessThanOrEqual(avail);
++  });
++
++  it('ряд считается по худшему активному, чтобы метрика не переключалась посреди кручения', () => {
++    // Худший случай: активна самая широкая, остальные в масштабе.
++    expect(ringWidth(W, 0.8, 16)).toBe(92 + (68 + 90) * 0.8 + 2 * 16);
++  });
++
++  it('до замера ширины читаются нулями, а не undefined', () => {
++    expect(at([1], 5)).toBe(0);
++    expect(slots([0, 1], [0, 0], 16, 0.8, 20)).toEqual([20, 36]);
++  });
++});
++
++describe('FeedTabs: замки на решения гейтов', () => {
++  const tabs = src('components/feed/FeedTabs.tsx');
++  const screen = src('screens/feed/FeedScreen.tsx');
++  const kids = src('components/kids/KidsIdentity.tsx');
++
++  it('без подчёркиваний, заливок и точек: слова, рельса 1pt и прямые стержни', () => {
++    expect(tabs).not.toMatch(/borderBottom|underline|borderRadius/);
++    expect(tabs).toMatch(/rail: \{ position: 'absolute', left: 0, height: 1, backgroundColor: color\.primary \}/);
++    expect(tabs).toMatch(/stem: \{ width: 1, height: STEM_H, backgroundColor: color\.primary \}/);
++    expect(tabs).not.toMatch(/primarySoft/);
++  });
++
++  it('пружина без перелёта, тап по системному таймингу, наклон в потолке 3° и гаснет за d1', () => {
++    expect(tabs).toMatch(/overshootClamping: true/);
++    expect(tabs).toMatch(/duration: dur\.d2, easing: EASE/);
++    expect(tabs).toMatch(/const LEAN_MAX = 3;/);
++    expect(tabs).toMatch(/lean\.value = withTiming\(0, \{ duration: dur\.d1/);
++    expect(tabs).toMatch(/lean\.value = reduceMotion \? 0 :/);
++  });
++
++  it('порог 35 % или флик; один тик хаптики на пороге, без тика на коммите', () => {
++    expect(tabs).toMatch(/const COMMIT = 0\.35;/);
++    expect(tabs).toMatch(/const FLICK_V = 500;/);
++    expect(tabs).toMatch(/if \(over !== armed\.value\)/);
++    expect(tabs).not.toMatch(/haptics\.commit/);
++  });
++
++  it('два экземпляра одного имени не видны разом: уходящее гаснет до 50 %, призрак проявляется после', () => {
++    expect(tabs).toMatch(/op = Math\.max\(0, 1 - q \/ 0\.5\);/);
++    expect(tabs).toMatch(/op = Math\.max\(0, \(q - 0\.5\) \/ 0\.5\);/);
++  });
++
++  it('имена рендерятся в кегле заголовка и масштабируются только вниз; Kids не перекрашивается', () => {
++    expect(tabs).toMatch(/const SMALL = 0\.8;/);
++    expect(tabs).toMatch(/opacity: 0\.7 \+ 0\.3 \* t/);
++    expect(tabs).toMatch(/includeFontPadding: false/);
++  });
++
++  it('скринридер: tablist и tab с selected, без подсказки про жест', () => {
++    expect(tabs).toMatch(/accessibilityRole="tablist"/);
++    expect(tabs).toMatch(/accessibilityRole="tab"/);
++    expect(tabs).not.toMatch(/accessibilityHint/);
++  });
++
++  it('список позиций, не булев kids; фон Kids идёт за пальцем через shared value', () => {
++    expect(tabs).toMatch(/positions: FeedPosition\[\]/);
++    expect(screen).toMatch(/positions=\{feedPositions\}/);
++    expect(screen).toMatch(/<KidsBackdrop active=\{kids\} drive=\{kidsAffinity\} \/>/);
++    expect(kids).toMatch(/drive\?: SharedValue<number>/);
++    expect(kids).toMatch(/opacity: drive \? drive\.value \* strength : opacity\.value/);
++    expect(screen).not.toMatch(/KidsLayerSheet|onTitlePress/);
++  });
++});

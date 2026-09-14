@@ -13,6 +13,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { TransBorderConsentHost } from './src/components/consent/TransBorderConsentHost';
+import { PHOSPHOR_FONT } from './src/lib/phosphor';
 import { EventAnnouncementHost } from './src/components/events/EventAnnouncementHost';
 import { ItemSentHost } from './src/components/moment/ItemSentHost';
 import { PushPrimerHost } from './src/components/push/PushPrimerHost';
@@ -100,6 +101,8 @@ export default function App() {
     GolosText_500Medium,
     GolosText_600SemiBold,
     GolosText_700Bold,
+    // Иконки таб-бара (Phosphor, сабсет 18 КБ): вместе с текстовыми, чтобы бар не мигал квадратами.
+    Phosphor: PHOSPHOR_FONT,
   });
 
   if (!fontsLoaded) {

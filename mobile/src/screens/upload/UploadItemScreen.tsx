@@ -47,6 +47,7 @@ import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
+import { useTabBarInset } from '../../navigation/FloatingTabBar';
 
 // B-55: lazy — PickupLocationPicker statically imports react-native-yamap-plus, whose barrel
 // crashes Expo Go on import. Require it only when maps are enabled (dev-client + key); null in Expo
@@ -73,6 +74,7 @@ const PickupLocationPicker: typeof import('../../components/upload/PickupLocatio
  * церемонии «Спасибо, что отдаёшь» (она про отдачу, а не про исправленную запятую).
  */
 export function UploadItemScreen() {
+  const tabBarInset = useTabBarInset(); // бар лежит поверх экрана стеклом
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, 'EditItem' | 'WardrobeGive'>>();
   // Три роута — один экран, и различают их только параметры: таб «Отдать» (params нет вовсе),
@@ -649,7 +651,7 @@ export function UploadItemScreen() {
       {/* automaticallyAdjustKeyboardInsets — iOS-only: клавиатура не накрывает инпуты формы
           (Android ужимается сам через adjustResize). */}
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={[styles.scroll, { paddingBottom: space.gutter + tabBarInset }]}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >

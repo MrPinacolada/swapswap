@@ -14,12 +14,17 @@ import {
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
+  Easing,
   interpolate,
   ReduceMotion,
   runOnJS,
   type SharedValue,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
+  withDelay,
+  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -36,6 +41,9 @@ import type { FeedItem } from '../../types/item';
 import { TgNudgeCard } from '../telegram/TgNudgeCard';
 import { Button } from '../ui/Button';
 import { prefetchImages } from '../ui/Img';
+import { FEED_CARD_POLAROID } from '../../lib/feedCard';
+import { noteSwipe, noteTouched, shouldDemo } from '../../lib/swipeDemo';
+import { pointsLabel } from '../../lib/format';
 import { SwipeCard } from './SwipeCard';
 
 const PREFETCH_AT = 5; // pull the next page when this few cards remain
@@ -83,6 +91,17 @@ interface Props {
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
+// Демонстрация свайпа (owner 2026-09-14, полароид). Кругов ✕/♥ на кромке больше нет, и зрячему
+// человеку без них нечем понять, что карточку решают жестом. Карточка показывает жест сама:
+// уезжает влево до штампа «МИМО», держит его, возвращается, потом так же вправо до «ХОЧУ» — и
+// повторяет с паузой. Когда показывать и когда перестать навсегда — решает `lib/swipeDemo`:
+// первое касание гасит до перезапуска, лайк И дизлайк — насовсем (кэш приложения).
+// Первый заход с задержкой после подсказок фото и ручки, чтобы движения не наслаивались.
+const DEMO_DELAY_MS = 1700;
+const DEMO_REPEAT_MS = 7000;
+const DEMO_OUT_MS = 460;
+const DEMO_HOLD_MS = 900;
+const DEMO_GAP_MS = 260;
 const TRYON_HIT_H = 62; // top strip height of the try-on tap-zone (D-46)
 /** Горизонтальные поля колоды — из `styles.deck`. Нужны, чтобы посчитать ширину карточки. */
 const DECK_PAD_H = 12;
@@ -225,6 +244,25 @@ const Card = forwardRef<
     setInfoOpen(false);
   }, []);
 
+  // Действия для VoiceOver/TalkBack (полароид, owner 2026-09-14). Без кругов ✕/♥ решение
+  // принимается только жестом, а жест скринридеру не назвать: у кнопок были подписи, у свайпа
+  // нет. Карточка становится одним элементом с ротором действий — «Беру», «Мимо», «Подробнее»
+  // (на втором экране — «Фото»), плюс «Примерить» и «Профиль хозяйки», когда они есть. Зрячий
+  // пользователь этого не видит и не трогает: жесты и тап-зоны те же.
+  const a11yActions = useMemo(
+    () => [
+      { name: 'take', label: 'Хочу' },
+      { name: 'skip', label: 'Мимо' },
+      { name: 'info', label: infoOpen ? 'Фото' : 'Подробнее' },
+      ...(canTryOn ? [{ name: 'tryon', label: 'Примерить' }] : []),
+      ...(hasOwner ? [{ name: 'owner', label: 'Профиль хозяйки' }] : []),
+    ],
+    [infoOpen, canTryOn, hasOwner],
+  );
+  const a11yLabel = `${item.title}, ${pointsLabel(item.price_points)}${
+    hasOwner ? `, отдаёт ${item.owner_name}` : ''
+  }`;
+
   // Тема подписи считается по blurhash'у ТЕКУЩЕГО кадра и меняется вместе с ним, без анимации
   // (фото само меняется резко). Декод — тридцать строк арифметики на смену кадра, но держать его
   // в мемо всё равно правильнее: рендер карточки идёт и от драга соседа.
@@ -276,6 +314,30 @@ const Card = forwardRef<
     tx.value = withSpring(0, SPRING);
   }, [returning, tx]);
 
+  // Демо свайпа — см. константы наверху. Под reduced motion не показывается: движение здесь и
+  // есть сообщение, статичной замены у него нет. Таймеры настоящие и снимаются вместе с
+  // карточкой: ушла раньше срока — следующая начнёт свой отсчёт заново.
+  const reduceMotion = useReducedMotion();
+  useEffect(() => {
+    if (!FEED_CARD_POLAROID || !active || returning || reduceMotion || !shouldDemo()) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const cycle = () => {
+      if (!shouldDemo()) return;
+      const easing = Easing.out(Easing.cubic);
+      // До ПОЛНОГО штампа, а не до половины: цель демо — показать слово, а не намекнуть на него.
+      // Порог коммита при этом не срабатывает: детент и коммит живут в пане, не в `tx`.
+      tx.value = withSequence(
+        withTiming(-threshold, { duration: DEMO_OUT_MS, easing }),
+        withDelay(DEMO_HOLD_MS, withSpring(0, SPRING)),
+        withDelay(DEMO_GAP_MS, withTiming(threshold, { duration: DEMO_OUT_MS, easing })),
+        withDelay(DEMO_HOLD_MS, withSpring(0, SPRING)),
+      );
+      timer = setTimeout(cycle, DEMO_REPEAT_MS);
+    };
+    timer = setTimeout(cycle, DEMO_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [active, returning, reduceMotion, threshold, tx]);
+
   // Шаг «кисточки» считается В ворклете: runOnJS-мостик дёргается только раз на ~26px
   // пути пальца, а не каждый кадр (иначе 60-120 вызовов/с на JS-поток во время свайпа).
   const brushLastX = useSharedValue(0);
@@ -290,6 +352,11 @@ const Card = forwardRef<
       crossed.value = false;
       brushLastX.value = e.absoluteX;
       brushLastY.value = e.absoluteY;
+      // Первое касание гасит демо свайпа до перезапуска и снимает его бегущую анимацию — иначе
+      // карточка, пойманная на полпути, доигрывала бы демо поверх пальца.
+      runOnJS(noteTouched)();
+      cancelAnimation(tx);
+      tx.value = withSpring(0, SPRING);
     })
     .onUpdate((e) => {
       tx.value = e.translationX;
@@ -413,6 +480,30 @@ const Card = forwardRef<
         onLayout={(e) => {
           cardW.value = e.nativeEvent.layout.width;
         }}
+        accessible={FEED_CARD_POLAROID && active}
+        accessibilityLabel={FEED_CARD_POLAROID && active ? a11yLabel : undefined}
+        accessibilityActions={FEED_CARD_POLAROID && active ? a11yActions : undefined}
+        onAccessibilityAction={(e) => {
+          switch (e.nativeEvent.actionName) {
+            case 'take':
+              fling('take');
+              return;
+            case 'skip':
+              fling('skip');
+              return;
+            case 'info':
+              (infoOpen ? closeInfo : openInfo)();
+              return;
+            case 'tryon':
+              openTryOn();
+              return;
+            case 'owner':
+              openOwner();
+              return;
+            default:
+              return;
+          }
+        }}
       >
         <SwipeCard
           item={item}
@@ -433,7 +524,7 @@ const Card = forwardRef<
           pointerEvents="none"
         >
           <View style={[styles.badge, styles.take]}>
-            <Text style={[styles.badgeText, styles.takeText]}>СОХРАНИТЬ</Text>
+            <Text style={[styles.badgeText, styles.takeText]}>ХОЧУ</Text>
           </View>
         </Animated.View>
         <Animated.View
@@ -554,6 +645,8 @@ export function SwipeDeck({
         // a frictionless dismiss — so the frequent skip never fatigues but every take feels chosen.
         if (dir === 'take') haptics.commit();
         else haptics.tick();
+        // Демо жеста: лайк И дизлайк — механика понята, подсказка больше не нужна (кэш).
+        noteSwipe(dir);
         // §4.1: собранные декой сигналы карточки едут вместе с решением. Запись сверяется по
         // itemId (гонка ремоунта/сброса не должна приклеить чужие часы), промах → null-довесок.
         const rec = cardSignals.current;
@@ -582,7 +675,7 @@ export function SwipeDeck({
   if (!current) {
     return (
       <View style={styles.root}>
-        <View style={styles.deck}>
+        <View style={[styles.deck, FEED_CARD_POLAROID && styles.deckPolaroid]}>
           {/* Тот же cardArea, что у колоды: корешок обязан показываться и над концом ленты —
               правый свайп по последней карточке ради него и досматривают до конца. */}
           <View style={styles.cardArea}>
@@ -605,7 +698,7 @@ export function SwipeDeck({
 
   return (
     <View style={styles.root}>
-      <View style={styles.deck}>
+      <View style={[styles.deck, FEED_CARD_POLAROID && styles.deckPolaroid]}>
         <View style={styles.cardArea}>
           {/* `next` is rendered first (behind). When the cursor advances it keeps its id-key and
               becomes `current` → same instance, no remount, no flicker. */}
@@ -654,6 +747,10 @@ export function SwipeDeck({
           Лайкнуть вещь под ноджем нельзя: человек её не видит, и «беру» вслепую — это заявка,
           которой он не делал. Поэтому оба контрола здесь значат ровно то же, что свайп самой
           карточки в любую сторону: убрать её. */}
+      {/* «Полароид» (lib/feedCard.ts): кругов на кромке нет — решение принимается свайпом, а
+          под карточкой теперь белая полоса, и кнопкам на ней негде стоять. Undo-жест и
+          `fling` в Card сохранены: контролы могут вернуться другой поверхностью. */}
+      {FEED_CARD_POLAROID ? null : (
       <View style={[styles.controls, { gap: controlsGap }]}>
         <Pressable
           onPress={() => (tgNudgeUp ? setTgNudgeUp(false) : activeRef.current?.fling('skip'))}
@@ -674,6 +771,7 @@ export function SwipeDeck({
           <Ionicons name="heart" size={30} color={color.white} />
         </Pressable>
       </View>
+      )}
     </View>
   );
 }
@@ -683,6 +781,11 @@ const styles = StyleSheet.create({
   // paddingBottom leaves a strip below the card so the controls can STRADDLE its bottom edge
   // (Tinder: buttons half-on the card, half hanging below) instead of sitting fully over the photo.
   deck: { flex: 1, paddingHorizontal: DECK_PAD_H, paddingBottom: 38 },
+  // Полароид: кругов на кромке нет, и диск «Отдать» на ленте больше не выглядывает из бара
+  // (TabNavigator под тем же флагом) — карточке остаётся только воздух до бара. Сорок было
+  // коридором под диск, и без него полоса читалась пустой (owner 2026-09-14: «пространство
+  // между нав-баром и карточкой осиротело»).
+  deckPolaroid: { paddingBottom: 12 },
   cardArea: { flex: 1 },
   cardSlot: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   overlay: { position: 'absolute', top: 30 },

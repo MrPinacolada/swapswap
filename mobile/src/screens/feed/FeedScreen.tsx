@@ -74,6 +74,7 @@ import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
+import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import { useProfile } from '../../store/profile';
 import { useCredits } from '../../store/credits';
 import { setFeedFocused, useDailyLookPromo } from '../../store/dailyLookPromo';
@@ -143,6 +144,8 @@ export function FeedScreen() {
     filterGroup != null || filterCondition != null || wornFilter.active || filterSizes.length > 0;
   // SWAP Kids (ux-gate): РЕЖИМ ленты, не фильтр. В Kids вся лента детская; в общем режиме
   // группа «Детское» уходит из фильтра (вместо неё — мост в режим внутри шторки).
+  // Таб-бар лежит поверх экрана; на ленте карточка обязана кончаться над ним.
+  const tabBarInset = useTabBarInset();
   const kids = useFeedMode((s) => s.kids);
   const setKids = useFeedMode((s) => s.setKids);
   const switchKids = useCallback(
@@ -773,6 +776,7 @@ export function FeedScreen() {
       // всё равно уезжало в многоточие. Куда ты попала, при этом видно: таб внизу подписан
       // «Лента», так что слово из шапки не теряется.
       title={kids ? undefined : 'Лента'}
+      bottomInset={tabBarInset}
       background={<KidsBackdrop active={kids} />}
       titleAccessory={kids ? <KidsWordmark /> : null}
       onTitlePress={() => {

@@ -1,72 +1,48 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect } from 'react';
+import { Image } from 'expo-image';
 import { StyleSheet, Text, View } from 'react-native';
-import type { ViewStyle } from 'react-native';
-import Animated, {
-  Easing,
-  ReduceMotion,
-  useAnimatedStyle,
-  useSharedValue,
-  withDelay,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
 
 import { CARD_CHIP_MAX_FONT_SCALE } from '../../lib/narrowLayout';
 import { color, font, radius } from '../../theme';
 
-// Warm peach premium accent (theme `onDeepAccent`) — reads on the dark-glass pill over any photo.
-const SPARKLE = '#f5c6a6';
-
-/** Тон кадра под бейджем: `dark` — тёмное стекло с белым словом (как было), `light` — светлая
- *  заливка с чернильным. Считается по blurhash'у ВЕРХА фото (`lib/bandLuma`). */
+/** Тон кадра под бейджем. Принимается ради общего интерфейса верхнего ряда (сегмент-бар красится
+ *  по нему), но САМ бейдж от тона не зависит: белая пилюля с чернильным словом читается и на
+ *  светлом, и на тёмном фото — ей не нужно переворачивать материал. */
 export type TryOnTone = 'dark' | 'light';
 
-/** One twinkling star: fades + scales + rotates in a staggered loop, so a cluster shimmers. */
-function Sparkle({ pos, size, delay }: { pos: ViewStyle; size: number; delay: number }) {
-  const t = useSharedValue(0);
-  useEffect(() => {
-    t.value = withDelay(
-      delay,
-      withRepeat(
-        withSequence(
-          withTiming(1, { duration: 620, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System }),
-          withTiming(0, { duration: 640, easing: Easing.in(Easing.quad), reduceMotion: ReduceMotion.System }),
-        ),
-        -1,
-        false,
-      ),
-    );
-  }, [t, delay]);
-  const style = useAnimatedStyle(() => ({
-    opacity: 0.2 + t.value * 0.8,
-    transform: [{ scale: 0.5 + t.value * 0.6 }, { rotate: `${t.value * 30}deg` }],
-  }));
-  return (
-    <Animated.View style={[styles.sparkle, pos, style]} pointerEvents="none">
-      <Ionicons name="sparkles" size={size} color={SPARKLE} />
-    </Animated.View>
-  );
-}
+/** Градиентное кольцо (бирюза → зелёный → фиолетовый → маджента) из трёх кусков: левая крышка,
+ *  растяжимая середина, правая крышка. Внутри кольца прозрачно, поэтому заливка пилюли может быть
+ *  стеклянной. Середина — две волосяные линии, растягивать её можно на любую ширину без
+ *  искажений; крышки — полукруги радиусом в половину высоты, их не трогаем. Растр, потому что ни
+ *  `react-native-svg`, ни `expo-linear-gradient` в сборке нет. Толщина 1 pt (owner: «бордер
+ *  тоньше»), высота ровно `PILL_H`. */
+const RING_L = require('../../assets/tryon-ring-l.png');
+const RING_M = require('../../assets/tryon-ring-m.png');
+const RING_R = require('../../assets/tryon-ring-r.png');
+const RING_W = 1;
+/** Высота пилюли — та же, что у пилюли баллов (~32 px); кольцо нарисовано ровно под неё. */
+const PILL_H = 32;
+const CAP_W = PILL_H / 2;
 
 /**
- * Premium «Примерить» affordance (D-46 — будущая платная фича). Dark-glass pill with a warm peach
- * hairline + a shimmer of stars around the shirt icon, so it reads as a treat, not a plain control.
- * Visual only (pointerEvents none): the tap is caught by the deck gesture (SwipeDeck try-on hit-zone),
- * so the shimmer never fights the swipe / photo-nav. reduce-motion freezes the twinkle.
+ * «Try on» — белая пилюля в градиентной рамке с искрами слева (референс владельца 2026-09-14,
+ * «Try It»). Слово по-английски намеренно, решение владельца.
  *
- * M-04: пилюля БОЛЬШЕ НЕ позиционирует себя сама. Раньше здесь стоял `position: absolute` с
- * top/right, а слева, в такой же абсолютной пилюле, сидели баллы — две абсолютные соседки не
- * знают друг о друге и в узком окне наезжали одна на другую. Теперь обе живут в одном ряду
- * (`justifyContent: 'space-between'`), и наложение стало невозможным как класс, а не
- * маловероятным по арифметике. Координаты при этом те же: ряд стоит на top 22 между полями 14.
+ * Как сделана рамка без градиентов в сборке: три картинки-куска кольца лежат под содержимым
+ * (см. `RING_L/M/R`), заливка пилюли внутри них полупрозрачная. Никаких масок и SVG.
  *
- * @param compact — без слова, только рубашка с искрами. Аффорданс держится иконкой: в окне
- * шириной ~194 dp слово «Примерить» физически не соседствует с пилюлей баллов.
- * @param tone — тон кадра ПОД бейджем (см. `lib/bandLuma`). По умолчанию `dark` = прежний вид:
- * тёмное стекло с белым текстом. На светлом фото оно растворялось вместе со словом, поэтому
- * `light` переворачивает материал — светлая заливка с чернильным текстом, тот же силуэт.
+ * Visual only (pointerEvents none): the tap is caught by the deck gesture (SwipeDeck try-on
+ * hit-zone), so the badge never fights the swipe / photo-nav.
+ *
+ * M-04: раньше бейдж стоял абсолютом top/right, а слева, в такой же абсолютной пилюле, сидели
+ * баллы — две абсолютные соседки не знают друг о друге и в узком окне наезжали одна на другую.
+ * Теперь обе живут в одном ряду (`justifyContent: 'space-between'`), и наложение стало
+ * невозможным как класс, а не маловероятным по арифметике. Координаты при этом те же: ряд стоит
+ * на top 22 между полями 14.
+ *
+ * @param compact — без слова, только искры. Аффорданс держится ими: в окне шириной ~194 dp слово
+ * физически не соседствует с пилюлей баллов.
+ * @param tone — см. `TryOnTone`: принимается, на вид не влияет.
  */
 export function TryOnBadge({
   compact = false,
@@ -75,52 +51,58 @@ export function TryOnBadge({
   compact?: boolean;
   tone?: TryOnTone;
 }) {
-  const light = tone === 'light';
-  const fg = light ? color.ink : color.white;
+  void tone;
   return (
-    <View
-      style={[styles.pill, compact && styles.pillCompact, light && styles.pillLight]}
-      pointerEvents="none"
-    >
-      {compact ? null : (
-        <Text
-          style={[styles.text, light && styles.textLight]}
-          numberOfLines={1}
-          maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
-        >
-          Примерить
-        </Text>
-      )}
-      <Ionicons name="shirt-outline" size={16} color={fg} />
-      {/* Sparkles cluster on the shirt icon so the «magic» emanates from it. */}
-      <Sparkle pos={{ top: -4, right: 6 }} size={11} delay={0} />
-      <Sparkle pos={{ top: 8, right: -4 }} size={9} delay={300} />
-      <Sparkle pos={{ bottom: -3, right: 14 }} size={10} delay={560} />
+    <View style={styles.ring} pointerEvents="none">
+      <View style={styles.ringArt}>
+        <Image source={RING_L} style={styles.cap} contentFit="fill" />
+        <Image source={RING_M} style={styles.mid} contentFit="fill" />
+        <Image source={RING_R} style={styles.cap} contentFit="fill" />
+      </View>
+      <View style={[styles.pill, compact && styles.pillCompact]}>
+        <Ionicons name="sparkles-outline" size={14} color={color.ink} />
+        {compact ? null : (
+          <Text
+            style={styles.text}
+            numberOfLines={1}
+            maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
+          >
+            Try on
+          </Text>
+        )}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    // Match the «баллы» chip: same paddingVertical + pill radius → same height (~32px), not bulky.
-    paddingVertical: 7,
-    paddingLeft: 13,
-    paddingRight: 12,
+  ring: {
+    height: PILL_H,
     borderRadius: radius.pill,
-    backgroundColor: 'rgba(31,25,30,0.5)',
-    borderWidth: 1,
-    borderColor: 'rgba(245,198,166,0.55)', // warm peach hairline — a subtle «premium» frame
+    overflow: 'hidden',
+    padding: RING_W,
     // Ряд ужимает соседа, а не эту пилюлю: она и так на грани минимального тап-таргета.
     flexShrink: 0,
   },
-  // Без слова пилюля становится круглой: боковые поля выравниваются под одну иконку.
-  pillCompact: { paddingLeft: 9, paddingRight: 9 },
-  // Светлый кадр: материал переворачивается. Персиковая обводка остаётся — она и есть «премиум».
-  pillLight: { backgroundColor: 'rgba(255,255,255,0.82)' },
-  text: { color: color.white, fontFamily: font.semibold, fontSize: 14 },
-  textLight: { color: color.ink },
-  sparkle: { position: 'absolute' },
+  ringArt: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'row' },
+  cap: { width: CAP_W, height: PILL_H },
+  mid: { flex: 1, height: PILL_H },
+  pill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingLeft: 11,
+    paddingRight: 13,
+    borderRadius: radius.pill,
+    // «Стекло» (owner 2026-09-14): полупрозрачная заливка, фото просвечивает. Настоящего блюра
+    // нет: `expo-blur` — нативный модуль, его нет ни в зависимостях, ни в сборках 0.1.0/0.1.1
+    // (проверено разбором APK), по OTA он не приедет. Когда появится в следующей нативной сборке,
+    // сюда встаёт BlurView под тем же клипом, заливка остаётся его подложкой.
+    backgroundColor: 'rgba(255,255,255,0.62)',
+  },
+  // Без слова пилюля становится круглой: боковые поля выравниваются под одни искры.
+  pillCompact: { paddingLeft: 7, paddingRight: 7 },
+  // Средний, не жирный (owner: «слишком жирное»); контур искр вместо заливки по той же причине.
+  text: { color: color.ink, fontFamily: font.medium, fontSize: 14, lineHeight: 18 },
 });

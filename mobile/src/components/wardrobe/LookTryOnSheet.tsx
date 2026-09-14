@@ -399,7 +399,7 @@ export const LookTryOnSheet = forwardRef<LookTryOnHandle, object>(
             )}
             {stage === 'done' && resultUri ? (
               <View style={styles.chip} pointerEvents="none">
-                <Ionicons name="sparkles" size={13} color={color.onAccent} />
+                <Ionicons name="body-outline" size={13} color={color.onAccent} />
                 <Text style={styles.chipText}>Примерка</Text>
               </View>
             ) : null}

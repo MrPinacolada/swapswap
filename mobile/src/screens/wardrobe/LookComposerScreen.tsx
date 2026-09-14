@@ -1214,7 +1214,7 @@ export function LookComposerScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Примерить образ на себе"
                 >
-                  <Ionicons name="sparkles" size={15} color={color.accentDeep} />
+                  <Ionicons name="body-outline" size={15} color={color.accentDeep} />
                   <Text style={styles.tryPillText}>Примерить</Text>
                 </Pressable>
               ) : null}

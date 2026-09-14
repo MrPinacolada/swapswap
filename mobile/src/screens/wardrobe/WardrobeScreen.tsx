@@ -93,6 +93,7 @@ import {
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { color, font, radius, space, type } from '../../theme';
 import type { FavoriteItem } from '../../types/favorite';
+import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type {
   DailySlate,
   Look,
@@ -152,6 +153,7 @@ function pluralThings(n: number): string {
  * полным шкафом материал — шум.
  */
 export function WardrobeScreen() {
+  const tabBarInset = useTabBarInset();
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const focused = useIsFocused();
   const showToast = useToast((st) => st.show);
@@ -980,9 +982,9 @@ export function WardrobeScreen() {
                 как только p90 перевалит за полсотни, грид переезжает на FlatList numColumns={3}
                 (тогда придётся отдать layout-анимации вставки — их FlatList в колонках не умеет). */}
             <ScrollView
-              // Низ — под парящий над баром диск «＋» (TabNavigator): выступ над кромкой ~27 dp плюс
-              // воздух, чтобы последний ряд плиток дочитывался целиком.
-              contentContainerStyle={[styles.grid, { paddingBottom: space.xl + space.md }]}
+              // Низ — под таб-бар, который лежит поверх экрана стеклом: высота бара плюс воздух,
+              // чтобы последний ряд плиток дочитывался целиком.
+              contentContainerStyle={[styles.grid, { paddingBottom: tabBarInset + space.md }]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
               // D-142: подгрузка следующей страницы. Порог в один экран, а не «долистал до дна»:

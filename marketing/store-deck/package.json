@@ -7,6 +7,7 @@
     "build": "node generate.js content.json ../../../../Downloads/SWAP_для_магазинов.pptx"
   },
   "dependencies": {
-    "pptxgenjs": "^4.0.1"
+    "pptxgenjs": "^4.0.1",
+    "qrcode": "^1.5.4"
   }
 }

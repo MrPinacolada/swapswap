@@ -292,7 +292,7 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                 ) : null}
                 {shownSlide?.tryon ? (
                   <View style={styles.tryonChip} pointerEvents="none">
-                    <Ionicons name="sparkles" size={13} color={color.onAccent} />
+                    <Ionicons name="body-outline" size={13} color={color.onAccent} />
                     <Text style={styles.tryonChipText}>Примерка</Text>
                   </View>
                 ) : null}

@@ -46,6 +46,7 @@ import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { TryOnModel } from '../../types/wardrobe';
+import { useTabBarInset } from '../../navigation/FloatingTabBar';
 
 /** «1 вещь / 2 вещи / 5 вещей» — RU plural for the «Мои вещи» row subtitle. */
 function pluralItems(n: number): string {
@@ -93,6 +94,7 @@ function Rule({ sign, tint, ink, title, body }: { sign: string; tint: string; in
 }
 
 export function ProfileScreen() {
+  const tabBarInset = useTabBarInset(); // бар лежит поверх экрана стеклом
   const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const signOut = useAuth((s) => s.signOut);
   const available = usePoints((s) => s.available);
@@ -440,7 +442,7 @@ export function ProfileScreen() {
 
   return (
     <Screen title="Профиль">
-      <ScrollView contentContainerStyle={styles.body}>
+      <ScrollView contentContainerStyle={[styles.body, { paddingBottom: space.gutter + tabBarInset }]}>
         {/* B-04 public zone: avatar + name + reliability + «о себе». Shown to deal participants. */}
         <View style={styles.zone}>
           <ZoneLabel icon="eye-outline" text="Видят участники сделки" />

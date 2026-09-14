@@ -24,7 +24,9 @@ import type { FeedItem, Item } from '../../types/item';
 import { ItemDefects } from '../items/ItemDefects';
 import { Img } from '../ui/Img';
 import { Skeleton } from '../ui/Skeleton';
+import { FEED_CARD_POLAROID } from '../../lib/feedCard';
 import { CardChrome, chromeStyles, HANDLE_CHEVRON, HANDLE_H, OwnerAvatar } from './CardChrome';
+import { CardChromePolaroid } from './CardChromePolaroid';
 
 // One-time per cold start (ux gate R-7): the first multi-photo card shows a faint left/right
 // chevron hint that fades on its own. Module-scoped so it survives remounts but resets on relaunch.
@@ -162,6 +164,37 @@ export function SwipeCard({
     transform: [{ translateX: cardW.value > 0 ? cardW.value * (1 - slide.value) : 10000 }],
   }));
 
+  // Фото и подсказки — одни и те же узлы для обеих раскладок карточки: меняется только рамка
+  // вокруг них, а не то, как грузится и зумится кадр.
+  const photoNode = photo ? (
+    // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
+    <PinchZoom style={styles.photo} onZoom={onZoom}>
+      {/* D-64 perf: blurhash — мгновенный размытый кадр до скачивания; активная карточка
+          качается с приоритетом (сосед в деке подождёт). */}
+      <Img
+        uri={photo}
+        style={StyleSheet.absoluteFill}
+        // B-82: ключ вещи, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
+        // вьюху (ios/ImageView.swift:66, android/…Wrapper.kt:149) — кадр гас в фон карточки,
+        // и оттуда новый проявлялся за transition 180 мс. Это и было моргание. Подробности
+        // и почему TryOnSheet поступает наоборот — в lib/photoPager.
+        recyclingKey={photoRecyclingKey(item.id)}
+        blurhash={item.photo_blurhashes?.[idx] ?? null}
+        priority={active ? 'high' : 'normal'}
+      />
+    </PinchZoom>
+  ) : (
+    <View style={[styles.photo, styles.photoEmpty]} />
+  );
+  // Скрима нет (owner, 2026-07-15): фото чистое. Читаемость текста держит text-shadow.
+  const hintNode =
+    count > 1 ? (
+      <Animated.View pointerEvents="none" style={[styles.hint, hintStyle]}>
+        <Ionicons name="chevron-back" size={30} color="rgba(255,255,255,0.82)" />
+        <Ionicons name="chevron-forward" size={30} color="rgba(255,255,255,0.82)" />
+      </Animated.View>
+    ) : null;
+
   return (
     <View
       style={styles.card}
@@ -170,43 +203,36 @@ export function SwipeCard({
       }}
     >
       <Animated.View style={[StyleSheet.absoluteFill, photoPageStyle]}>
-        {photo ? (
-          // Пинч-зум «как на карте» (owner): peek-зум внутри окна карточки, отпустил — назад.
-          <PinchZoom style={styles.photo} onZoom={onZoom}>
-            {/* D-64 perf: blurhash — мгновенный размытый кадр до скачивания; активная карточка
-                качается с приоритетом (сосед в деке подождёт). */}
-            <Img
-              uri={photo}
-              style={StyleSheet.absoluteFill}
-              // B-82: ключ вещи, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
-              // вьюху (ios/ImageView.swift:66, android/…Wrapper.kt:149) — кадр гас в фон карточки,
-              // и оттуда новый проявлялся за transition 180 мс. Это и было моргание. Подробности
-              // и почему TryOnSheet поступает наоборот — в lib/photoPager.
-              recyclingKey={photoRecyclingKey(item.id)}
-              blurhash={item.photo_blurhashes?.[idx] ?? null}
-              priority={active ? 'high' : 'normal'}
-            />
-          </PinchZoom>
+        {FEED_CARD_POLAROID ? (
+          // «Полароид» (lib/feedCard.ts): фото внутри рамки, под ним белая полоса. Сама
+          // фотография и подсказки — те же узлы, что и в прежней раскладке, ниже.
+          <CardChromePolaroid
+            item={item}
+            photoIndex={idx}
+            tone={tone}
+            handleStyle={handleStyle}
+            onOwnerFrame={onOwnerFrame}
+            onInfoLayout={onInfoLayout}
+          >
+            {photoNode}
+            {hintNode}
+          </CardChromePolaroid>
         ) : (
-          <View style={[styles.photo, styles.photoEmpty]} />
+          <>
+            {photoNode}
+            {hintNode}
+            <CardChrome
+              item={item}
+              photoIndex={idx}
+              bandTheme={bandTheme}
+              tone={tone}
+              pillTone={pillTone}
+              handleStyle={handleStyle}
+              onOwnerFrame={onOwnerFrame}
+              onInfoLayout={onInfoLayout}
+            />
+          </>
         )}
-        {/* Скрима нет (owner, 2026-07-15): фото чистое. Читаемость текста держит text-shadow. */}
-        {count > 1 ? (
-          <Animated.View pointerEvents="none" style={[styles.hint, hintStyle]}>
-            <Ionicons name="chevron-back" size={30} color="rgba(255,255,255,0.82)" />
-            <Ionicons name="chevron-forward" size={30} color="rgba(255,255,255,0.82)" />
-          </Animated.View>
-        ) : null}
-        <CardChrome
-          item={item}
-          photoIndex={idx}
-          bandTheme={bandTheme}
-          tone={tone}
-          pillTone={pillTone}
-          handleStyle={handleStyle}
-          onOwnerFrame={onOwnerFrame}
-          onInfoLayout={onInfoLayout}
-        />
       </Animated.View>
       <Animated.View style={[StyleSheet.absoluteFill, infoPageStyle]}>
         <CardInfoPage

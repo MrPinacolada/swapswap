@@ -37,6 +37,7 @@ import { useDeals } from '../../store/deals';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
 import { usePoints } from '../../store/points';
+import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, space } from '../../theme';
@@ -47,6 +48,8 @@ import type { MissedItem } from '../../types/missed';
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 export function FavoritesScreen() {
+  // Таб-бар лежит поверх экрана стеклом: список уезжает под него, последний ряд дочитывается над ним.
+  const tabBarInset = useTabBarInset();
   const nav = useNavigation<Nav>();
   // B-35: the selected segment lives in the deals store so the incoming-request toast can jump
   // straight to «Сделки» from its tap handler (no setState-in-effect, no nav params).
@@ -458,7 +461,7 @@ export function FavoritesScreen() {
             data={items}
             keyExtractor={(f) => String(f.item_id)}
             renderItem={renderFavorite}
-            contentContainerStyle={styles.list}
+            contentContainerStyle={[styles.list, { paddingBottom: space.gutter + tabBarInset }]}
             refreshControl={refreshControl}
           />
         )
@@ -475,7 +478,7 @@ export function FavoritesScreen() {
             data={dealRows}
             keyExtractor={(item) => ('header' in item ? `h:${item.header}` : String(item.id))}
             renderItem={renderDealRow}
-            contentContainerStyle={styles.list}
+            contentContainerStyle={[styles.list, { paddingBottom: space.gutter + tabBarInset }]}
             refreshControl={refreshControl}
           />
         )
@@ -491,7 +494,7 @@ export function FavoritesScreen() {
           data={missed}
           keyExtractor={(m) => String(m.id)}
           renderItem={renderMissed}
-          contentContainerStyle={styles.list}
+          contentContainerStyle={[styles.list, { paddingBottom: space.gutter + tabBarInset }]}
           refreshControl={refreshControl}
         />
       )}
