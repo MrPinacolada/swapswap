@@ -1,0 +1,13 @@
+{
+  "name": "swap-kids-deck",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Генератор .pptx дека для детских организаций (pptxgenjs); node_modules — симлинк на ../store-deck",
+  "scripts": {
+    "build": "node generate.js content.json ../../../../Downloads/SWAP_Kids_для_детских_садов.pptx"
+  },
+  "dependencies": {
+    "pptxgenjs": "^4.0.1",
+    "qrcode": "^1.5.4"
+  }
+}

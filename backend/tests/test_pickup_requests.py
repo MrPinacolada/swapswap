@@ -892,8 +892,18 @@ def tg_ops(api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> list[dict
     """Настроенный служебный чат + перехват Bot API. Зависит от `api`, чтобы тестовый клиент
     успел собраться на настоящем httpx.AsyncClient до подмены (паттерн фикстуры `yandex`)."""
     s = get_settings()
-    monkeypatch.setattr(s, "tg_bot_token", "tok-123")
-    monkeypatch.setattr(s, "tg_ops_chat_id", "555")
+    # Бот включён целиком, как в `test_tg_bot.bot_on`: с 2026-08-10 `ops_notify.send` гейтится на
+    # `bot_enabled`, которому нужны username и оба секрета вебхука, а не только токен. Одним
+    # токеном тест проходил только там, где остальное подтягивалось из локального `.env`, и
+    # падал в CI, где `.env` нет.
+    for field, value in (
+        ("tg_bot_token", "tok-123"),
+        ("tg_bot_username", "swap_test_bot"),
+        ("tg_webhook_path_secret", "pathsecret-16chars"),
+        ("tg_webhook_header_secret", "headsecret-16chars"),
+        ("tg_ops_chat_id", "555"),
+    ):
+        monkeypatch.setattr(s, field, value)
     sent: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

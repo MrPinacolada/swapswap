@@ -166,20 +166,26 @@ function assertFits(name, bottom) {
   const imgP = S.title.image ? path.resolve(baseDir, S.title.image) : null;
   const hasImg = imgP && fs.existsSync(imgP);
   const textW = hasImg ? 5.6 : CW;
-  s.addText(S.title.headline, {
-    x: M, y: 0.75, w: textW, h: 0.9, margin: 0, align: "left", valign: "middle",
-    fontSize: 44, bold: true, fontFace: T.font_header, color: T.on_deep, charSpacing: 4,
-  });
+  // Двухстрочный вордмарк SWAP/SWAP из marketing/brand.py (draw_wordmark), готовый PNG.
+  const logoP = S.title.logo ? path.resolve(baseDir, S.title.logo) : null;
+  const logoSize = 1.35; // высота локапа; ширина по соотношению сторон PNG (2.371)
+  if (logoP && fs.existsSync(logoP)) {
+    s.addImage({ path: logoP, x: M - 0.08, y: 0.7, w: logoSize * 2.371, h: logoSize });
+  } else {
+    s.addText(S.title.headline, { x: M, y: 0.75, w: textW, h: logoSize, margin: 0, align: "left", valign: "middle", fontSize: 40, bold: true, fontFace: T.font_header, color: T.on_deep });
+  }
   const subSize = fitSize(S.title.subtitle, 17, textW, 1.2, 13, FH);
   const subH = textH(S.title.subtitle, subSize, textW, FH) + 0.1;
-  s.addText(S.title.subtitle, { x: M, y: 1.75, w: textW, h: subH, margin: 0, align: "left", valign: "top", fontSize: subSize, bold: true, fontFace: T.font_header, color: T.on_deep_accent });
-  const lineY = 1.75 + subH + 0.18;
+  const subY = 0.7 + logoSize + 0.35;
+  s.addText(S.title.subtitle, { x: M, y: subY, w: textW, h: subH, margin: 0, align: "left", valign: "top", fontSize: subSize, bold: true, fontFace: T.font_header, color: T.on_deep_accent });
+  const lineY = subY + subH + 0.18;
   s.addShape(pres.shapes.RECTANGLE, { x: M, y: lineY, w: 1.2, h: 0.04, fill: { color: T.on_deep_accent }, line: { color: T.on_deep_accent, width: 0 } });
   const lineSize = fitSize(S.title.line, 13.5, textW, 0.9, 11.5);
   const lb = text(s, S.title.line, M, lineY + 0.2, textW, lineSize, { color: T.on_deep });
   s.addText(S.title.meta, { x: M, y: Math.max(lb + 0.3, 4.55), w: textW, h: 0.3, margin: 0, align: "left", fontSize: 10, fontFace: T.font_body, color: T.on_deep_muted, charSpacing: 0.5 });
   if (hasImg) {
-    const ih = 4.75, iw = ih * (390 / 844);
+    const ratio = S.title.image_ratio || 390 / 844; // ширина/высота кадра
+    const ih = 4.75, iw = ih * ratio;
     const ix = W - M - iw, iy = 0.45;
     s.addShape(pres.shapes.RECTANGLE, { x: ix - 0.06, y: iy - 0.06, w: iw + 0.12, h: ih + 0.12, fill: { color: "3A3238" }, line: { color: "4A4148", width: 0.75 }, shadow: makeShadow() });
     s.addImage({ path: imgP, x: ix, y: iy, w: iw, h: ih });
@@ -229,7 +235,7 @@ function assertFits(name, bottom) {
   chrome(s);
 }
 
-// ── 3б. Удержание: гардероб + алгоритм (светлый, две колонки с иконками) ───────
+// ── 3б. Удержание: три механики + два реальных экрана справа ────────────────────
 {
   const s = pres.addSlide();
   s.background = { color: T.paper };
@@ -237,13 +243,28 @@ function assertFits(name, bottom) {
   const hb = headline(s, S.retention.headline);
   const ib = text(s, S.retention.intro, M, hb + 0.12, CW, 12.5, { color: T.muted });
   const y0 = ib + 0.22;
-  const gap = 0.3, pad = 0.24;
-  const cw = (CW - gap) / 2;
+  const shots = (S.retention.shots || []).filter((sh) => fs.existsSync(path.resolve(baseDir, sh.file)));
+  const ratio = S.retention.shot_ratio || 1170 / 2532;
+  const shotH = SAFE_BOTTOM - 0.28 - y0;
+  const shotW = shotH * ratio;
+  const shotGap = 0.18;
+  const shotsW = shots.length ? shots.length * shotW + (shots.length - 1) * shotGap : 0;
+  const colsW = CW - (shots.length ? shotsW + 0.35 : 0);
+  const n = S.retention.cols.length;
+  const gap = 0.16, pad = 0.16;
+  const cw = (colsW - gap * (n - 1)) / n;
   const avail = SAFE_BOTTOM - y0;
-  const { titleSize, textSize, need } = fitCards(S.retention.cols, cw, avail, 15, 12, pad);
-  const cardH = Math.min(need, avail);
-  S.retention.cols.forEach((c, i) => iconCard(s, c, M + i * (cw + gap), y0, cw, cardH, { titleSize, textSize, accent: i === 0 ? T.give : T.primary, accentSide: "top", pad, iconColor: i === 0 ? T.give : T.primary }));
-  assertFits("retention", y0 + cardH);
+  const { titleSize, textSize, need } = fitCards(S.retention.cols, cw, avail, 12.5, 10, pad, 0.34, 9);
+  const cardH = Math.min(Math.max(need, shots.length ? shotH + 0.28 : 0), avail);
+  const accents = [T.give, T.primary, T.accent];
+  S.retention.cols.forEach((c, i) => iconCard(s, c, M + i * (cw + gap), y0, cw, cardH, { titleSize, textSize, accent: accents[i % accents.length], accentSide: "top", pad, iconSize: 0.34 }));
+  shots.forEach((sh, i) => {
+    const x = M + colsW + 0.35 + i * (shotW + shotGap);
+    s.addShape(pres.shapes.RECTANGLE, { x: x - 0.04, y: y0 - 0.04, w: shotW + 0.08, h: shotH + 0.08, fill: { color: T.surface_sunk }, line: { color: T.line, width: 0.75 }, shadow: makeShadow() });
+    s.addImage({ path: path.resolve(baseDir, sh.file), x, y: y0, w: shotW, h: shotH });
+    if (sh.caption) s.addText(sh.caption, { x: x - 0.1, y: y0 + shotH + 0.06, w: shotW + 0.2, h: 0.2, margin: 0, align: "center", fontSize: 8.5, color: T.muted, fontFace: T.font_body });
+  });
+  assertFits("retention", y0 + Math.max(cardH, shotH + 0.28));
   chrome(s);
 }
 
@@ -271,24 +292,29 @@ function assertFits(name, bottom) {
   const hb = headline(s, S.card.headline);
   const y0 = hb + 0.25;
   const imgH = SAFE_BOTTOM - 0.3 - y0;
-  const imgW = imgH * (390 / 844);
+  // у кадров разные пропорции (реальный скрин 1170×2532, макет 390×844): ширина по каждому файлу
+  const imgs = (S.card.images || []).slice(0, 2).map((rel, i) => ({
+    rel, p: path.resolve(baseDir, rel),
+    w: imgH * ((S.card.image_ratios || [])[i] || 390 / 844),
+    cap: (S.card.image_captions || [])[i],
+  }));
   const imgGap = 0.25;
-  const imgX0 = W - M - (imgW * 2 + imgGap);
+  const imgsW = imgs.reduce((a, im) => a + im.w, 0) + imgGap * (imgs.length - 1);
+  const imgX0 = W - M - imgsW;
   const textW = imgX0 - M - 0.4;
   const tSize = fitSize(S.card.body, 13, textW - 0.45, imgH - 0.9, 11);
   const tH = textH(S.card.body, tSize, textW - 0.45) + 0.45;
   card(s, M, y0, textW, tH, { accent: T.primary });
   text(s, S.card.body, M + 0.27, y0 + 0.2, textW - 0.45, tSize, { paraSpace: 8 });
   text(s, S.card.caption, M, y0 + tH + 0.18, textW, 9.5, { color: T.muted, italic: true });
-  (S.card.images || []).slice(0, 2).forEach((rel, i) => {
-    const x = imgX0 + i * (imgW + imgGap);
-    const p = path.resolve(baseDir, rel);
-    if (fs.existsSync(p)) {
-      s.addShape(pres.shapes.RECTANGLE, { x: x - 0.04, y: y0 - 0.04, w: imgW + 0.08, h: imgH + 0.08, fill: { color: T.surface_sunk }, line: { color: T.line, width: 0.75 }, shadow: makeShadow() });
-      s.addImage({ path: p, x, y: y0, w: imgW, h: imgH });
+  let x = imgX0;
+  imgs.forEach((im) => {
+    if (fs.existsSync(im.p)) {
+      s.addShape(pres.shapes.RECTANGLE, { x: x - 0.04, y: y0 - 0.04, w: im.w + 0.08, h: imgH + 0.08, fill: { color: T.surface_sunk }, line: { color: T.line, width: 0.75 }, shadow: makeShadow() });
+      s.addImage({ path: im.p, x, y: y0, w: im.w, h: imgH });
     }
-    const cap = (S.card.image_captions || [])[i];
-    if (cap) s.addText(cap, { x, y: y0 + imgH + 0.06, w: imgW, h: 0.2, margin: 0, align: "center", fontSize: 9, color: T.muted, fontFace: T.font_body });
+    if (im.cap) s.addText(im.cap, { x: x - 0.1, y: y0 + imgH + 0.06, w: im.w + 0.2, h: 0.2, margin: 0, align: "center", fontSize: 9, color: T.muted, fontFace: T.font_body });
+    x += im.w + imgGap;
   });
   assertFits("card", y0 + imgH + 0.26);
   chrome(s);
@@ -308,14 +334,18 @@ function assertFits(name, bottom) {
   const pad = 0.2, titleSize = 13, textSize = 11;
   const footerSize = 11;
   const footerH = textH(S.integration.footer, footerSize, CW) + 0.05;
-  const need = Math.max(...S.integration.steps.map((it) => iconCardH(it, cw, titleSize, textSize, pad))) + 0.1;
+  // шаги без иконок: крупный номер вместо пиктограммы
+  const NUM = 0.5;
+  const steps = S.integration.steps.map((it) => ({ title: it.title, text: it.text }));
+  const need = Math.max(...steps.map((it) => 2 * pad + NUM + 0.12 + titledH(it, cw - 2 * pad, titleSize, textSize) + 0.08)) + 0.1;
   const cardH = Math.min(need, SAFE_BOTTOM - y0 - 0.2 - footerH);
-  S.integration.steps.forEach((it, i) => {
+  steps.forEach((it, i) => {
     const x = M + i * (cw + arrowW + 2 * gap);
-    iconCard(s, it, x, y0, cw, cardH, { titleSize, textSize, pad, accent: T.primary, accentSide: "top" });
-    // номер шага в правом верхнем углу карточки
-    s.addShape(pres.shapes.OVAL, { x: x + cw - pad - 0.34, y: y0 + pad, w: 0.34, h: 0.34, fill: { color: T.accent_tint }, line: { color: T.accent_tint, width: 0 } });
-    s.addText(String(i + 1), { x: x + cw - pad - 0.34, y: y0 + pad, w: 0.34, h: 0.34, margin: 0, align: "center", valign: "middle", fontSize: 11, bold: true, fontFace: T.font_body, color: T.primary_deep });
+    card(s, x, y0, cw, cardH, { accent: T.primary, accentSide: "top" });
+    s.addShape(pres.shapes.OVAL, { x: x + pad, y: y0 + pad, w: NUM, h: NUM, fill: { color: T.primary }, line: { color: T.primary, width: 0 } });
+    s.addText(String(i + 1), { x: x + pad, y: y0 + pad, w: NUM, h: NUM, margin: 0, align: "center", valign: "middle", fontSize: 16, bold: true, fontFace: T.font_header, color: T.surface });
+    const ty = y0 + pad + NUM + 0.12;
+    s.addText(titledRuns(it, titleSize, textSize, { gapAfterTitle: 6 }), { x: x + pad, y: ty, w: cw - 2 * pad, h: y0 + cardH - pad - ty, margin: 0, valign: "top", fontFace: T.font_body });
     if (i < n - 1) {
       const ax = x + cw + gap, ay = y0 + cardH / 2;
       s.addShape(pres.shapes.LINE, { x: ax, y: ay, w: arrowW, h: 0, line: { color: T.primary_soft, width: 2, endArrowType: "triangle" } });
@@ -396,7 +426,19 @@ function assertFits(name, bottom) {
   s.addShape(pres.shapes.RECTANGLE, { x: M, y: hb + 0.08, w: 1.2, h: 0.05, fill: { color: T.on_deep_accent }, line: { color: T.on_deep_accent, width: 0 } });
   const bSize = fitSize(S.next.body, 16, CW, 1.5, 13);
   const bb = text(s, S.next.body, M, hb + 0.35, CW, bSize, { color: T.on_deep, paraSpace: 6 });
-  text(s, S.next.contact, M, Math.max(bb + 0.35, 3.7), CW, 13, { color: T.on_deep_accent, bold: true });
+  // контакты — кликабельные плашки-ссылки (гиперссылки переживают экспорт Keynote → PDF)
+  const links = S.next.links || [];
+  const ly = Math.max(bb + 0.35, 3.55);
+  const lh = 0.5, lgap = 0.18;
+  let lx = M;
+  links.forEach((l) => {
+    const lw = Math.max(1.6, l.label.length * 0.105 + 0.75);
+    // Keynote перекрашивает гиперссылку в текстовом поле в синий с подчёркиванием, поэтому
+    // подпись рисуем отдельно, а кликабельной делаем саму фигуру-плашку.
+    s.addShape(pres.shapes.ROUNDED_RECTANGLE, { x: lx, y: ly, w: lw, h: lh, rectRadius: 0.12, fill: { color: "8A3350" }, line: { color: T.on_deep_accent, width: 1 }, hyperlink: { url: l.url, tooltip: l.url } });
+    s.addText(l.label, { x: lx, y: ly, w: lw, h: lh, margin: 0, align: "center", valign: "middle", fontSize: 13, bold: true, fontFace: T.font_body, color: T.on_deep_accent });
+    lx += lw + lgap;
+  });
   text(s, S.next.legal, M, 4.75, CW, 9, { color: T.on_deep_muted, italic: true });
   chrome(s, { dark: true });
 }
