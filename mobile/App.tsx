@@ -95,17 +95,20 @@ function onNavStateChange(): void {
 }
 
 export default function App() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     Unbounded_800ExtraBold,
     GolosText_400Regular,
     GolosText_500Medium,
     GolosText_600SemiBold,
     GolosText_700Bold,
-    // Иконки таб-бара (Phosphor, сабсет 18 КБ): вместе с текстовыми, чтобы бар не мигал квадратами.
+    // Иконки таб-бара (Phosphor, сабсет 22 КБ): вместе с текстовыми, чтобы бар не мигал квадратами.
     Phosphor: PHOSPHOR_FONT,
   });
 
-  if (!fontsLoaded) {
+  // Не удалось загрузить какой-то шрифт: идём дальше на системном фолбэке (иконки покажут
+  // квадраты, текст останется), а не держим пустой экран навсегда. До 2026-09-14 ошибка
+  // молча оставляла приложение на этой заглушке.
+  if (!fontsLoaded && !fontError) {
     return <View style={{ flex: 1, backgroundColor: color.bg }} />;
   }
 
