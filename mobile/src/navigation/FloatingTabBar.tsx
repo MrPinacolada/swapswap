@@ -58,12 +58,6 @@ const RE_EASE = ReEasing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
 
 export type DiscMode = 'give' | 'wardrobe';
 
-interface Props extends BottomTabBarProps {
-  /** Лицо диска: «Отдать» (зелёный плюс) или «в шкаф» (футболка с плюсом) на табе гардероба. */
-  discMode: DiscMode;
-  onDiscPress: (mode: DiscMode) => void;
-}
-
 /**
  * Плавающий таб-бар по референсу владельца (2026-09-14): пилюля с четырьмя иконками без подписей,
  * активная на круге чернил, и отдельный круг «Отдать» справа. Иконки одной коллекции (Phosphor,
@@ -79,7 +73,7 @@ interface Props extends BottomTabBarProps {
  *
  * Узкое окно M-04 (~194dp): отдельному кругу места нет, «Отдать» встаёт пятым слотом в пилюлю.
  */
-export function FloatingTabBar({ state, descriptors, navigation, discMode, onDiscPress }: Props) {
+export function FloatingTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const compact = windowFit(width).narrow;
@@ -109,39 +103,65 @@ export function FloatingTabBar({ state, descriptors, navigation, discMode, onDis
   const slotRoutes = compact ? routes : routes.filter((r) => r.name !== 'Give');
   const activeSlot = slotRoutes.findIndex((r) => r.name === activeName);
   const giveFocused = activeName === 'Give';
+  // Owner 2026-09-08: на табе гардероба диск переиспользуется как «добавить вещь в шкаф»:
+  // плавающая пилюля «+ Добавить вещь» закрывала грид, а второй «＋» на одном экране путал.
+  const discMode: DiscMode = activeName === 'Wardrobe' ? 'wardrobe' : 'give';
+  const onDiscPress = useCallback(
+    (mode: DiscMode) => {
+      if (mode === 'wardrobe') navigation.navigate('Wardrobe', { addSeq: Date.now() });
+      else navigation.navigate('Give');
+    },
+    [navigation],
+  );
 
-  // Круг активного слота едет между слотами: позиция в слотах, дробная в дороге.
-  const pos = useSharedValue(activeSlot < 0 ? -1 : activeSlot);
+  // Круг активного слота едет между слотами: позиция в слотах, дробная в дороге. На «Отдать»
+  // (не слот) он не едет никуда, а гаснет на месте (`shown`): с профиля до левого края это
+  // проезд через всю пилюлю, и он читался как баг (owner 2026-09-14). Обратно круг проявляется
+  // сразу в нужном слоте.
+  const pos = useSharedValue(Math.max(0, activeSlot));
+  const shown = useSharedValue(activeSlot < 0 ? 0 : 1);
   const [slotW, setSlotW] = useState(0);
-  // Куда круг уже послан. Он стартует ПРЯМО ИЗ НАЖАТИЯ, до navigate: смена таба грузит JS-поток
-  // (монтирование сцены, фокус-эффекты), и если ждать нового state, круг трогается с опозданием
-  // и читается как лаг. Эффект ниже только догоняет состояние (шторка, deep link, «Отдать»),
-  // а повторный посыл в ту же цель не перезапускает анимацию, иначе был бы рывок на полпути.
+  // Куда круг уже послан. Круг трогается вместе с новым состоянием навигации, а не из нажатия:
+  // пробовали стартовать из нажатия (2026-09-14), но смена таба стоит JS-потоку 100…400 мс в
+  // дебаге (Favorites и Wardrobe перечитывают данные на фокусе и перерисовывают списки, трасса
+  // Time Profiler), и круг, ушедший вперёд экрана, делал эту задержку видимой: две стадии вместо
+  // одной читались как лаг. Повторный посыл в ту же цель не перезапускает анимацию.
   const sentRef = useRef(activeSlot < 0 ? -1 : activeSlot);
   const send = useCallback(
     (slot: number) => {
       if (sentRef.current === slot) return;
+      const wasHidden = sentRef.current < 0;
       sentRef.current = slot;
       // Тайминг, не пружина: тот же d2 и та же кривая, что у сдвига сцен, круг и экран едут вместе.
-      pos.value = withTiming(slot, {
+      const timing = {
         duration: reduceMotion ? 0 : dur.d2,
         easing: RE_EASE,
         reduceMotion: ReduceMotion.System,
-      });
+      };
+      if (slot < 0) {
+        shown.value = withTiming(0, timing);
+        return;
+      }
+      if (wasHidden) {
+        // Из «Отдать»: не ехать из старого слота, встать в новый и проявиться там.
+        pos.value = slot;
+        shown.value = withTiming(1, timing);
+        return;
+      }
+      pos.value = withTiming(slot, timing);
     },
-    [pos, reduceMotion],
+    [pos, shown, reduceMotion],
   );
   useEffect(() => {
-    // На «Отдать» (не слот) круг уходит за левую кромку пилюли и гаснет там (см. circleStyle).
     send(activeSlot < 0 ? -1 : activeSlot);
   }, [activeSlot, send]);
-  const circleStyle = useAnimatedStyle(() => {
-    const p = pos.value;
-    return {
-      opacity: p < 0 ? Math.max(0, 1 + p) : 1,
-      transform: [{ translateX: p * slotW + (slotW - m.activeD) / 2 }],
-    };
-  }, [slotW, m.activeD]);
+  const circleStyle = useAnimatedStyle(
+    () => ({
+      opacity: shown.value,
+      transform: [{ translateX: pos.value * slotW + (slotW - m.activeD) / 2 }],
+    }),
+    [slotW, m.activeD],
+  );
 
   if (keyboardUp) return null;
 
@@ -162,10 +182,15 @@ export function FloatingTabBar({ state, descriptors, navigation, discMode, onDis
       {/* Стекло с тенью лежит ОТДЕЛЬНЫМ статичным слоем под содержимым. iOS считает тень по
           альфа-маске слоя, и если в том же слое едет круг, тень пересчитывается каждый кадр
           (офскрин-проход на всю пилюлю), анимация лагает. Пустой слой без детей CoreAnimation
-          кеширует. Клип на слое содержимого: overflow hidden на iOS резал бы и собственную тень,
-          а клип нужен, чтобы круг, уезжая за кромку на «Отдать», не вылезал наружу. */}
+          кеширует, `shouldRasterizeIOS` закрепляет это битмапом. Клипа на содержимом нет: круг
+          больше не уезжает за кромку (на «Отдать» гаснет на месте), а overflow hidden со
+          скруглением заставлял бы iOS рендерить пилюлю офскрин на каждом кадре движения. */}
       <View style={[styles.pill, { height: m.barH }]}>
-        <View style={[styles.glass, { borderRadius: m.barH / 2 }]} pointerEvents="none" />
+        <View
+          style={[styles.glass, { borderRadius: m.barH / 2 }]}
+          pointerEvents="none"
+          shouldRasterizeIOS
+        />
         <View
           style={[styles.pillClip, { borderRadius: m.barH / 2 }]}
           accessibilityRole="tablist"
@@ -200,14 +225,10 @@ export function FloatingTabBar({ state, descriptors, navigation, discMode, onDis
               });
               if (isGive) {
                 haptics.tick();
-                send(-1);
                 onDiscPress(discMode);
                 return;
               }
-              if (!focused && !event.defaultPrevented) {
-                send(i);
-                navigation.navigate(route.name);
-              }
+              if (!focused && !event.defaultPrevented) navigation.navigate(route.name);
             };
             return (
               <Pressable
@@ -231,7 +252,7 @@ export function FloatingTabBar({ state, descriptors, navigation, discMode, onDis
                     size={m.icon}
                     slot={i}
                     pos={pos}
-                    focused={focused}
+                    shown={shown}
                   />
                 )}
               </Pressable>
@@ -250,10 +271,7 @@ export function FloatingTabBar({ state, descriptors, navigation, discMode, onDis
             haptics.tick();
             // В режиме шкафа `wardrobe_add_open` шлёт сама шторка (знаменатель воронки заведения),
             // а `upload_start` тут был бы ложным входом в публикацию.
-            if (discMode === 'give') {
-              track('client:tap', { target: 'upload_start' });
-              send(-1);
-            }
+            if (discMode === 'give') track('client:tap', { target: 'upload_start' });
             onDiscPress(discMode);
           }}
         />
@@ -275,20 +293,21 @@ function SlotIcon({
   size,
   slot,
   pos,
-  focused,
+  shown,
 }: {
   render: ((p: { focused: boolean; color: string; size: number }) => React.ReactNode) | undefined;
   size: number;
   slot: number;
   pos: Reanimated.SharedValue<number>;
-  focused: boolean;
+  shown: Reanimated.SharedValue<number>;
 }) {
+  // Белый слой виден ровно настолько, насколько круг под ним: и по положению, и по видимости.
   const onStyle = useAnimatedStyle(
-    () => ({ opacity: Math.max(0, 1 - Math.abs(pos.value - slot)) }),
+    () => ({ opacity: Math.max(0, 1 - Math.abs(pos.value - slot)) * shown.value }),
     [slot],
   );
   const offStyle = useAnimatedStyle(
-    () => ({ opacity: Math.min(1, Math.abs(pos.value - slot)) }),
+    () => ({ opacity: 1 - Math.max(0, 1 - Math.abs(pos.value - slot)) * shown.value }),
     [slot],
   );
   if (!render) return null;
@@ -297,8 +316,10 @@ function SlotIcon({
       <Reanimated.View style={offStyle}>
         {render({ focused: false, color: color.muted, size })}
       </Reanimated.View>
+      {/* Белый слой всегда рендерится как активный: у него нет ни пульса, ни точек, он только
+          принимает круг. Иначе сердце D-89 било бы двумя петлями RN Animated на главном потоке. */}
       <Reanimated.View style={[styles.iconOn, onStyle]}>
-        {render({ focused, color: color.surface, size })}
+        {render({ focused: true, color: color.surface, size })}
       </Reanimated.View>
     </View>
   );
@@ -408,7 +429,11 @@ function GiveDisc({
     >
       <Animated.View style={[round, { transform: [{ scale }], opacity }]}>
         {/* Стекло с тенью отдельным статичным слоем, как у пилюли: лица меняются над ним. */}
-        <View style={[styles.glass, round, focused && styles.discOn]} pointerEvents="none" />
+        <View
+          style={[styles.glass, round, focused && styles.discOn]}
+          pointerEvents="none"
+          shouldRasterizeIOS
+        />
         <Animated.View style={[styles.disc, round, faceGive]}>
           <DiscFace mode="give" size={iconSize} tint={focused ? color.surface : undefined} />
         </Animated.View>
@@ -442,7 +467,7 @@ const styles = StyleSheet.create({
     backgroundColor: GLASS,
     ...shadow.float,
   },
-  pillClip: { flex: 1, flexDirection: 'row', overflow: 'hidden' },
+  pillClip: { flex: 1, flexDirection: 'row' },
   // Круг активного слота: глубокая роза, не чернила референса (owner 2026-09-14, по замечанию
   // ux-гейта: графит в системе зарезервирован под действие, а это состояние «ты здесь»).
   circle: { position: 'absolute', left: 0, backgroundColor: color.primaryDeep },

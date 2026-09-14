@@ -1,7 +1,6 @@
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { useNavigation } from '@react-navigation/native';
-import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useState } from 'react';
+import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { useEffect, useState } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 
@@ -19,8 +18,7 @@ import { useProfile } from '../store/profile';
 import { color, dur, easeOut } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
 import { FloatingTabBar } from './FloatingTabBar';
-import type { DiscMode } from './FloatingTabBar';
-import type { RootStackParamList, TabParamList } from './types';
+import type { TabParamList } from './types';
 
 const Tab = createBottomTabNavigator<TabParamList>();
 
@@ -93,58 +91,45 @@ const initialTab: keyof TabParamList =
  * целиком вместе с её хореографией; оборот лица диска на гардеробе (owner 2026-09-08) остался и
  * живёт в баре.
  */
+/** Опции навигатора вынесены из рендера: новый объект на каждый рендер заставлял бы навигатор
+ *  пересчитывать дескрипторы всех пяти сцен на каждое переключение. */
+const SCREEN_OPTIONS = {
+  headerShown: false,
+  // Tab switches animate so a screen doesn't just pop in: a small lateral shift + cross-fade
+  // (directional, matches tab order), on our ease-out-expo curve. Owner 2026-09-14 хотел оставить
+  // слайд. Цена по трассе Time Profiler: ≈0,7 мс главного потока на кадр перехода (RN Animated
+  // на Fabric прогоняет пропсы синхронно), лаг переключения не отсюда, а из JS экранов на фокусе.
+  animation: 'shift' as const,
+  transitionSpec: {
+    animation: 'timing' as const,
+    config: {
+      duration: dur.d2,
+      easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
+    },
+  },
+};
+
+const renderTabBar = (props: BottomTabBarProps) => <FloatingTabBar {...props} />;
+
 export function TabNavigator() {
   useRealtime(); // connect WS + route deal events into the stores
-  const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  // Owner 2026-09-08: на табе гардероба диск переиспользуется как «добавить вещь в шкаф» —
-  // плавающая пилюля «+ Добавить вещь» закрывала грид, а второй «＋» на одном экране путал.
-  // Стартовое значение — от стартового таба: `state`-слушатель стреляет только на переключении.
-  const [onWardrobe, setOnWardrobe] = useState(initialTab === 'Wardrobe');
-  const discMode: DiscMode = onWardrobe ? 'wardrobe' : 'give';
-  const onDiscPress = useCallback(
-    (mode: DiscMode) =>
-      mode === 'wardrobe'
-        ? nav.navigate('Tabs', { screen: 'Wardrobe', params: { addSeq: Date.now() } })
-        : nav.navigate('Tabs', { screen: 'Give' }),
-    [nav],
-  );
-  // Respect the OS "reduce motion" setting: a gentle cross-fade instead of the lateral shift.
-  const reduceMotion = useReducedMotion();
   // Load the profile once so `userId` (giver/receiver role) is available app-wide.
   useEffect(() => {
     void useProfile.getState().refresh();
   }, []);
 
+  // У навигатора нет ни состояния, ни колбэков с замыканиями: любой его ре-рендер это новые
+  // пропсы всем пяти сценам. Режим диска («Отдать» / «в шкаф») и переходы по нему бар считает
+  // сам из состояния навигации.
   return (
     <Tab.Navigator
       initialRouteName={initialTab}
       // iOS: таб-`animation` + отсоединение неактивных сцен даёт СЛУЧАЙНУЮ пустую сцену при
       // возврате на таб (react-native-screens#3550, react-navigation#12755 — «пустой профиль»).
-      // Держим сцены прикреплёнными: 5 табов в памяти — приемлемая цена, анимация остаётся.
+      // Держим сцены прикреплёнными: 5 табов в памяти — приемлемая цена.
       detachInactiveScreens={false}
-      tabBar={(props) => <FloatingTabBar {...props} discMode={discMode} onDiscPress={onDiscPress} />}
-      screenListeners={{
-        // «Мы на гардеробе» для лица диска: бар получает режим пропом, а не вычисляет сам, чтобы
-        // тот же режим знал и навигатор (куда вести по нажатию).
-        state: (e) => {
-          const s = e.data?.state;
-          if (!s) return;
-          setOnWardrobe(s.routes[s.index]?.name === 'Wardrobe');
-        },
-      }}
-      screenOptions={{
-        headerShown: false,
-        // Tab switches animate so a screen doesn't just pop in: a small lateral shift + cross-fade
-        // (directional, matches tab order), on our ease-out-expo curve. Reduced-motion → plain fade.
-        animation: reduceMotion ? 'fade' : 'shift',
-        transitionSpec: {
-          animation: 'timing',
-          config: {
-            duration: reduceMotion ? dur.d1 : dur.d2,
-            easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
-          },
-        },
-      }}
+      tabBar={renderTabBar}
+      screenOptions={SCREEN_OPTIONS}
     >
       <Tab.Screen
         name="Feed"

@@ -422,7 +422,11 @@ describe('«полароид» — копия карточки по концеп
     // Демо едет по `tx` до полного порога в обе стороны и повторяется с паузой; первое касание
     // колоды гасит его до перезапуска и снимает бегущую анимацию прямо в onBegin пана, а лайк И
     // дизлайк — насовсем (`lib/swipeDemo`, кэш приложения): дека пишет каждое решение.
-    expect(DECK).toMatch(/if \(!FEED_CARD_POLAROID \|\| !active \|\| returning \|\| reduceMotion \|\| !shouldDemo\(\)\) return;/);
+    // `screenFocused`: сцены табов держатся смонтированными, демо не должно крутить карточку под
+    // невидимой лентой (трасса Time Profiler 2026-09-14).
+    expect(DECK).toMatch(
+      /if \(!FEED_CARD_POLAROID \|\| !active \|\| !screenFocused \|\| returning \|\| reduceMotion \|\| !shouldDemo\(\)\)\s*return;/,
+    );
     expect(DECK).toMatch(/timer = setTimeout\(cycle, DEMO_REPEAT_MS\);/);
     expect(DECK).toMatch(/runOnJS\(noteTouched\)\(\);\s*cancelAnimation\(tx\);/);
     expect(DECK).toMatch(/noteSwipe\(dir\);/);

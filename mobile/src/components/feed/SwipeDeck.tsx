@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/immutability -- Reanimated shared values (tx/ty) are mutated inside
    worklets by design; the React-Compiler immutability rule can't model the UI-thread mutation. */
 import { Ionicons } from '@expo/vector-icons';
+import { useIsFocused } from '@react-navigation/native';
 import {
   forwardRef,
   type ReactNode,
@@ -318,8 +319,13 @@ const Card = forwardRef<
   // есть сообщение, статичной замены у него нет. Таймеры настоящие и снимаются вместе с
   // карточкой: ушла раньше срока — следующая начнёт свой отсчёт заново.
   const reduceMotion = useReducedMotion();
+  // Только пока лента на экране: сцены табов держатся смонтированными, и без этого демо крутило
+  // бы карточку под невидимой лентой, отъедая главный поток у перехода между табами
+  // (трасса Time Profiler 2026-09-14).
+  const screenFocused = useIsFocused();
   useEffect(() => {
-    if (!FEED_CARD_POLAROID || !active || returning || reduceMotion || !shouldDemo()) return;
+    if (!FEED_CARD_POLAROID || !active || !screenFocused || returning || reduceMotion || !shouldDemo())
+      return;
     let timer: ReturnType<typeof setTimeout>;
     const cycle = () => {
       if (!shouldDemo()) return;
@@ -336,7 +342,7 @@ const Card = forwardRef<
     };
     timer = setTimeout(cycle, DEMO_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [active, returning, reduceMotion, threshold, tx]);
+  }, [active, screenFocused, returning, reduceMotion, threshold, tx]);
 
   // Шаг «кисточки» считается В ворклете: runOnJS-мостик дёргается только раз на ~26px
   // пути пальца, а не каждый кадр (иначе 60-120 вызовов/с на JS-поток во время свайпа).
