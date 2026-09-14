@@ -20,6 +20,7 @@ import Reanimated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
+import type { SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../lib/haptics';
@@ -298,8 +299,8 @@ function SlotIcon({
   render: ((p: { focused: boolean; color: string; size: number }) => React.ReactNode) | undefined;
   size: number;
   slot: number;
-  pos: Reanimated.SharedValue<number>;
-  shown: Reanimated.SharedValue<number>;
+  pos: SharedValue<number>;
+  shown: SharedValue<number>;
 }) {
   // Белый слой виден ровно настолько, насколько круг под ним: и по положению, и по видимости.
   const onStyle = useAnimatedStyle(
