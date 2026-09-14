@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -341,9 +341,9 @@ function CardInfoPage({
           </Text>
         </View>
       </View>
-      <Text style={styles.infoTitle} numberOfLines={2}>
-        {item.title}
-      </Text>
+      {/* Полное название: на второй странице места хватает, обрезать нечем (owner 2026-09-14);
+          в полосе полароида оно по-прежнему до двух строк. */}
+      <Text style={styles.infoTitle}>{item.title}</Text>
       {hasOwner ? (
         <View
           style={styles.ownerRow}
@@ -416,6 +416,10 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: color.surface,
     ...shadow.float,
+    // Android: без тени. Elevation рисует серую тень, и у задней карточки (сдвинута вниз на
+    // 12) она вылезала серой полосой под белой полосой полароида (owner 2026-09-14, реальное
+    // устройство). Белый полароид на розовой бумаге читается и без тени; iOS оставляет розовую.
+    ...(Platform.OS === 'android' ? { elevation: 0 } : null),
   },
   photo: { flex: 1 },
   photoEmpty: { backgroundColor: color.surfaceSunk },
