@@ -1,7 +1,9 @@
 /**
  * B-46/B-55: city → centre coords, a hand-mirror of backend `app/services/geo.py` CITY_CENTERS
- * (the same 30 RF cities, same order). Used to anchor the pickup-location map on the user's city
- * when there's no precise pin yet. Keep in sync with the backend list in the SAME PR.
+ * (the same cities, same order: population top-30, then launch additions). Used to anchor the
+ * pickup-location map on the user's city when there's no precise pin yet, and by `resolveCity` to
+ * accept a pin — a city missing HERE shows up in the picker but can't take a pin.
+ * Keep in sync with the backend list in the SAME PR.
  * Centroids © OpenStreetMap contributors (ODbL) — reference points, not precise geometry.
  */
 export interface LatLon {
@@ -40,6 +42,7 @@ export const CITY_CENTERS: Record<string, LatLon> = {
   Оренбург: { lat: 51.7682, lon: 55.0969 },
   Томск: { lat: 56.4847, lon: 84.9482 },
   Кемерово: { lat: 55.3547, lon: 86.0873 },
+  Сочи: { lat: 43.5855, lon: 39.7231 },
 };
 
 /** Centre of a supported city by name (District field holds a city name at alpha, B-46), or null. */

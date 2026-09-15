@@ -18,6 +18,9 @@ import math
 
 # Top-30 RF cities (D-17 manual fallback set) WITH centroids (B-46: coordinate→city). Insertion
 # order = the picker's display order. SUPPORTED_CITIES derives from this — one source of truth.
+# Launch cities outside the population top-30 go AFTER it (Сочи, owner 2026-09-15) — the top-30
+# block keeps its population order, and the 120 km match radius must not overlap a neighbour
+# (Сочи↔Краснодар = 172 km). Mirror every change in mobile `lib/cityCenters.ts` in the same PR.
 CITY_CENTERS: dict[str, tuple[float, float]] = {
     "Москва": (55.7558, 37.6173),
     "Санкт-Петербург": (59.9391, 30.3159),
@@ -49,6 +52,7 @@ CITY_CENTERS: dict[str, tuple[float, float]] = {
     "Оренбург": (51.7682, 55.0969),
     "Томск": (56.4847, 84.9482),
     "Кемерово": (55.3547, 86.0873),
+    "Сочи": (43.5855, 39.7231),
 }
 
 # Geo-denied MANUAL fallback (D-17): the picker offers top-30 RF cities — a district means nothing

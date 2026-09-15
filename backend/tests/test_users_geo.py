@@ -67,6 +67,15 @@ def test_resolve_city_out_of_range_is_none() -> None:
     assert resolve_city(48.8566, 2.3522) is None  # Paris — no supported RF city near
 
 
+def test_resolve_city_sochi_does_not_steal_krasnodar() -> None:
+    """Сочи добавлен вне топ-30 (2026-09-15): 172 км до Краснодара при радиусе 120 — два
+    самостоятельных города, побережье уходит в Сочи, Новороссийск остаётся за Краснодаром."""
+    assert resolve_city(43.5855, 39.7231) == "Сочи"
+    assert resolve_city(43.43, 39.92) == "Сочи"  # Адлер
+    assert resolve_city(45.0355, 38.9753) == "Краснодар"
+    assert resolve_city(44.72, 37.77) == "Краснодар"  # Новороссийск
+
+
 async def test_patch_me_coords_auto_resolve_city(
     api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession]
 ) -> None:
