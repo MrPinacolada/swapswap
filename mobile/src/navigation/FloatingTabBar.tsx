@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptics } from '../lib/haptics';
 import { windowFit } from '../lib/narrowLayout';
 import { Phosphor } from '../lib/phosphor';
+import { TAB_BAR_FLOATING } from '../lib/tabBar';
 import { track } from '../lib/telemetry';
 import { color, dur, easeOut, shadow } from '../theme';
 
@@ -47,10 +48,12 @@ const GLASS = 'rgba(255,255,255,0.9)';
 /**
  * Высота бара для экранов под ним: списки добавляют её к нижнему отступу контента, чтобы последний
  * ряд дочитывался над стеклом, а лента отдаёт её корню экрана (там бар непрозрачный). Вне таб-
- * навигатора (пушнутые экраны) даёт 0.
+ * навигатора (пушнутые экраны) даёт 0. Под классическим баром (`lib/tabBar.ts`) тоже 0: он стоит в
+ * потоке вёрстки и ничего не перекрывает, а контекст высоты бара отдаёт число и там.
  */
 export function useTabBarInset(): number {
-  return useContext(BottomTabBarHeightContext) ?? 0;
+  const h = useContext(BottomTabBarHeightContext) ?? 0;
+  return TAB_BAR_FLOATING ? h : 0;
 }
 
 // Две кривые одной формы: RN Animated (оборот и нажатие диска) и Reanimated (круг в пилюле).

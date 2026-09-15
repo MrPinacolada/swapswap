@@ -14,6 +14,7 @@ import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { chromeStyles, HANDLE_CHEVRON, HANDLE_H, OwnerAvatar } from './CardChrome';
+import { PhotoDashes } from './PhotoDashes';
 import { TryOnBadge } from './TryOnBadge';
 
 /**
@@ -109,22 +110,8 @@ export function CardChromePolaroid({
     <View style={styles.page}>
       <View style={styles.photoArea}>
         {children}
-        {/* Короткие чёрточки по центру верха (принято владельцем). Как и у длинных полос, ничего
-            не рисуем для одного кадра: одинокая чёрточка читалась бы как шум. */}
-        {count > 1 ? (
-          <View style={styles.dashes} pointerEvents="none">
-            {Array.from({ length: count }).map((_, i) => (
-              <View
-                key={i}
-                style={[
-                  styles.dash,
-                  tone === 'light' && styles.dashLight,
-                  i === idx && (tone === 'light' ? styles.dashOnLight : styles.dashOn),
-                ]}
-              />
-            ))}
-          </View>
-        ) : null}
+        {/* Короткие чёрточки по центру верха (принято владельцем); общие с прежней раскладкой. */}
+        <PhotoDashes count={count} index={idx} tone={tone} />
         {/* Верхний ряд — те же места, что у прежней карточки: баллы слева, «Примерить» справа
             (владелец: не двигать). Один ряд со `space-between`, чтобы в узком окне они не
             наезжали друг на друга. */}
@@ -231,20 +218,6 @@ const styles = StyleSheet.create({
   page: { flex: 1, flexDirection: 'column', backgroundColor: color.white },
   // Фото — всё, что осталось над полосой. Скругление даёт клип самой карточки.
   photoArea: { flex: 1, overflow: 'hidden', backgroundColor: color.surfaceSunk },
-  dashes: {
-    position: 'absolute',
-    top: 9,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 5,
-    zIndex: 2,
-  },
-  dash: { width: 16, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.38)' },
-  dashOn: { backgroundColor: 'rgba(255,255,255,0.95)' },
-  dashLight: { backgroundColor: 'rgba(39,33,40,0.25)' },
-  dashOnLight: { backgroundColor: 'rgba(39,33,40,0.85)' },
   chipRow: {
     position: 'absolute',
     top: 22,

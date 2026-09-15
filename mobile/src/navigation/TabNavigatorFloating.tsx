@@ -87,9 +87,9 @@ const initialTab: keyof TabParamList =
 /**
  * Бар — свой, плавающий (FloatingTabBar, owner 2026-09-14 по референсу): пилюля с иконками без
  * подписей и отдельный круг «Отдать» справа. Прежняя раскладка (диск в центре пяти слотов, парит
- * над кромкой на ленте и гардеробе, впадина в кромке, заплыв внутрь на остальных табах) снята
- * целиком вместе с её хореографией; оборот лица диска на гардеробе (owner 2026-09-08) остался и
- * живёт в баре.
+ * над кромкой на ленте и гардеробе, впадина в кромке, заплыв внутрь на остальных табах) живёт в
+ * `TabNavigatorClassic`; выбор делает флаг `lib/tabBar.ts` (owner 2026-09-15: вернуть классику,
+ * пилюлю сохранить под флип). Оборот лица диска на гардеробе (owner 2026-09-08) есть в обоих.
  */
 /** Опции навигатора вынесены из рендера: новый объект на каждый рендер заставлял бы навигатор
  *  пересчитывать дескрипторы всех пяти сцен на каждое переключение. */
@@ -111,7 +111,7 @@ const SCREEN_OPTIONS = {
 
 const renderTabBar = (props: BottomTabBarProps) => <FloatingTabBar {...props} />;
 
-export function TabNavigator() {
+export function TabNavigatorFloating() {
   useRealtime(); // connect WS + route deal events into the stores
   // Load the profile once so `userId` (giver/receiver role) is available app-wide.
   useEffect(() => {

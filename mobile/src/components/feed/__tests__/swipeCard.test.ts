@@ -45,9 +45,10 @@ describe('закрытая карточка стала тише (§1)', () => {
     expect(CARD).toMatch(/styles\.defectChip/);
   });
 
-  it('скрима по-прежнему нет — читаемость держит тень (решение владельца)', () => {
+  it('скрима-плиты нет, есть виньетка; тень заголовка остаётся (owner 2026-09-15)', () => {
     expect(CARD).toMatch(/Скрима нет \(owner/);
     expect(CARD).toMatch(/textShadowColor/);
+    expect(CHROME).toMatch(/const VIGNETTE_H = 290;/);
   });
 });
 
@@ -186,7 +187,12 @@ describe('тема полосы под фото (§3)', () => {
     // тема печатала ink-кольцо и ink-текст поверх чёрного — «…добнее ›».
     expect(DECK).toMatch(/pillTone: bandThemeFor\(blurhashBandLuma\(hash, 0\.62, 1, 1, 0\.7\)\)/);
     expect(DECK).toMatch(/pillTone=\{pillTone\}/);
-    expect(CARD).toMatch(/const pill = BAND\[pillTone \?\? bandTheme\]/);
+    // Под виньеткой (2026-09-15) полоса и пилюля всегда тёмные, но идут по-прежнему разными
+    // ссылками: снять виньетку значит вернуть `BAND[bandTheme]` / `BAND[pillTone ?? bandTheme]`.
+    expect(CARD).toMatch(/const band = BAND\.dark;/);
+    expect(CARD).toMatch(/const pill = BAND\.dark;/);
+    expect(CARD).toMatch(/source=\{VIGNETTE\}/);
+    expect(CARD).toMatch(/resizeMode="stretch"/);
     // Все три части пилюли идут за pill, а не за band: половинчатая пилюля — тот же баг, вид сбоку.
     for (const key of ['handle', 'handleText', 'handleFg']) {
       expect(CARD).toMatch(new RegExp(`pill\\.${key}\\b`));
@@ -233,7 +239,7 @@ describe('тон ВЕРХА кадра: сегмент-бар и «Пример�
   });
 
   it('карточка раздаёт тон обоим верхним элементам', () => {
-    expect(CARD).toMatch(/<SegmentBar count=\{count\} index=\{idx\} tone=\{tone\} \/>/);
+    expect(CARD).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{tone\} \/>/);
     expect(CARD).toMatch(/<TryOnBadge compact=\{fit\.tryOnCompact\} tone=\{tone\} \/>/);
     // Ценовой чип не трогаем: у него собственная заливка primaryDeep, он читается на любом фото.
     expect(CARD).toMatch(/backgroundColor: color\.primaryDeep/);
@@ -261,7 +267,9 @@ describe('тон ВЕРХА кадра: сегмент-бар и «Пример�
     for (const part of ['l', 'm', 'r']) {
       expect(TRYON).toContain(`require('../../assets/tryon-ring-${part}.png')`);
     }
-    expect(TRYON).toMatch(/ring: \{\s*height: PILL_H,\s*borderRadius: radius\.pill,\s*overflow: 'hidden',\s*padding: RING_W/);
+    expect(TRYON).toMatch(
+      /ring: \{\s*height: PILL_H,\s*borderRadius: radius\.pill,\s*overflow: 'hidden',\s*padding: RING_W/,
+    );
     expect(TRYON).toMatch(/backgroundColor: 'rgba\(255,255,255,0\.62\)',\s*\}/);
     expect(TRYON).toMatch(/text: \{ color: color\.ink, fontFamily: font\.medium/);
     expect(TRYON).toMatch(/const RING_W = 1;/);
@@ -374,10 +382,13 @@ describe('«полароид» — копия карточки по концеп
     expect(CHROME).not.toMatch(/FEED_CARD_POLAROID|Polaroid/);
   });
 
-  it('1: короткие чёрточки по центру вместо длинных полос', () => {
-    expect(POLAROID).toMatch(/dash: \{ width: 16, height: 3/);
-    expect(POLAROID).toMatch(/justifyContent: 'center'/);
+  it('1: короткие чёрточки по центру вместо длинных полос (общий PhotoDashes, с 15.09 и в классике)', () => {
+    const DASHES = read('PhotoDashes.tsx');
+    expect(DASHES).toMatch(/dash: \{ width: 16, height: 3/);
+    expect(DASHES).toMatch(/justifyContent: 'center'/);
+    expect(POLAROID).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{tone\} \/>/);
     expect(POLAROID).not.toMatch(/SegmentBar/);
+    expect(CARD).not.toMatch(/SegmentBar/);
   });
 
   it('2: «Примерить» там же, где была, а кнопки «в избранное» нет вовсе', () => {

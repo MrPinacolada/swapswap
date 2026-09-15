@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useRef } from 'react';
-import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Image, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import type { AnimatedStyle } from 'react-native-reanimated';
@@ -13,7 +13,7 @@ import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius } from '../../theme';
 import type { FeedItem } from '../../types/item';
 import { Img } from '../ui/Img';
-import { SegmentBar } from './SegmentBar';
+import { PhotoDashes } from './PhotoDashes';
 import { TryOnBadge } from './TryOnBadge';
 
 /** Высота пилюли «Подробнее». Экспортируется: второй экран карточки строит свою пилюлю «‹ Фото»
@@ -26,17 +26,24 @@ export const HANDLE_CHEVRON = 12;
 export const HANDLE_PAD_X = 10;
 /** Аватар в чипе владелицы. */
 export const OWNER_CHIP_AVATAR = 20;
+/** Виньетка под инфо-полосой (owner 2026-09-15, «примерим вариант 2»): затемнение к нижнему краю
+ *  кадра, PNG 2×128, растянутый на нижние VIGNETTE_H карточки. Чёрный с альфой: плато 0,66 на
+ *  нижних 120 pt (там лежат название и чипы, полоса стоит на 46 над низом), выше спад к нулю по
+ *  кривой 1,4, верхняя кромка невидима. Градиентного модуля в сборке нет, картинка едет по OTA.
+ *  Под ней полоса всегда в тёмной теме: белый текст, чипы 22 % белого. */
+const VIGNETTE = require('../../assets/card-vignette.png') as number;
+const VIGNETTE_H = 290;
 
 interface Props {
   item: FeedItem;
   /** Active photo (Tinder tap-nav, driven by the deck's tap gesture). */
   photoIndex?: number;
-  /** Тема подписи под текущий кадр (её считает дека по blurhash'у этого же idx).
-      Белый текст пропадает на светлых фото — на них полоса переключается в ink. */
+  /** Тема подписи по blurhash'у кадра (её считает дека). Под виньеткой полоса всегда тёмная, поэтому
+      сейчас не читается; проп оставлен: дека считает его одним мемо с тоном верха (`tone`). */
   bandTheme: BandTheme;
-  /** Тон ВЕРХА кадра (те же 16 % высоты, что накрывают сегмент-бар и «Примерить»). */
+  /** Тон ВЕРХА кадра (те же 16 % высоты, что накрывают чёрточки и «Примерить»). */
   tone?: BandTheme;
-  /** Тон ПРАВЫХ 30 % полосы — под пилюлей «Подробнее». По умолчанию идёт за `bandTheme`. */
+  /** Тон правых 30 % полосы под пилюлей «Подробнее»: как `bandTheme`, под виньеткой не читается. */
   pillTone?: BandTheme;
   /** Пульс ручки на карточке (одноразовый хинт). */
   handleStyle?: AnimatedStyle<StyleProp<ViewStyle>>;
@@ -47,7 +54,7 @@ interface Props {
 }
 
 /**
- * «Одежда» карточки поверх фотографии: полоска кадров, ряд баллов и примерки, нижняя инфо-полоса
+ * «Одежда» карточки поверх фотографии: чёрточки кадров, ряд баллов и примерки, нижняя инфо-полоса
  * с названием, ручкой «Подробнее», чипами владелицы и фактов и чипами изъянов.
  *
  * Отдельный компонент, потому что карточка — это два экрана (`SwipeCard`): фото с одеждой и
@@ -60,9 +67,7 @@ interface Props {
 export function CardChrome({
   item,
   photoIndex = 0,
-  bandTheme,
   tone = 'dark',
-  pillTone,
   handleStyle,
   onOwnerFrame,
   onInfoLayout,
@@ -85,10 +90,10 @@ export function CardChrome({
   const hasOwner = Boolean(item.owner_name && item.owner_id);
   const hasTryOn = canTryOnGroup(item.group_key);
 
-  // Тема полосы: цвета из таблицы, геометрия общая. Пилюля живёт над своим куском фотографии и
-  // берёт цвета из СВОЕЙ строки таблицы; без раздельного замера идёт за полосой.
-  const band = BAND[bandTheme];
-  const pill = BAND[pillTone ?? bandTheme];
+  // Тема полосы: под виньеткой низ кадра всегда тёмный, поэтому тема одна, тёмная, и для полосы, и
+  // для пилюли. Таблица BAND целиком остаётся: светлая строка нужна, если виньетку снимут.
+  const band = BAND.dark;
+  const pill = BAND.dark;
 
   // Владелица-чип: складываем три onLayout'а (info → row → chip) в фрейм относительно карточки.
   const infoY = useRef(0);
@@ -107,7 +112,7 @@ export function CardChrome({
 
   return (
     <>
-      <SegmentBar count={count} index={idx} tone={tone} />
+      <PhotoDashes count={count} index={idx} tone={tone} />
       {/* Верхняя полоса карточки: баллы слева, «Примерить» справа. `space-between` делает
           наложение невозможным, а не просто редким; координаты те же — top 22, поля из windowFit. */}
       <View
@@ -127,6 +132,7 @@ export function CardChrome({
         {hasTryOn ? <TryOnBadge compact={fit.tryOnCompact} tone={tone} /> : null}
       </View>
 
+      <Image source={VIGNETTE} style={styles.vignette} resizeMode="stretch" accessible={false} />
       <View
         style={styles.info}
         onLayout={(e) => {
@@ -281,6 +287,17 @@ const styles = StyleSheet.create({
   },
   ownerInitial: { color: color.white, fontSize: 11, fontFamily: font.bold },
   ownerName: { color: color.ink, fontSize: 13, fontFamily: font.semibold, flexShrink: 1 },
+  // Растянутая маска: ширина карточки, нижние VIGNETTE_H. Скругление углов даёт сама карточка.
+  vignette: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    // `width: 100%`, а не только left/right: у Image есть свой размер (2 px), и Yoga берёт его.
+    width: '100%',
+    height: VIGNETTE_H,
+    pointerEvents: 'none',
+  },
   info: {
     position: 'absolute',
     left: 0,
@@ -333,8 +350,9 @@ const styles = StyleSheet.create({
 export const chromeStyles = styles;
 
 /**
- * Таблица цветов полосы. Скрима под ней НЕТ (решение владельца) — читаемость держат тень заголовка
- * и заливка чипов, а на светлых кадрах вся полоса переключается в ink. Значения откалиброваны по
+ * Таблица цветов полосы. Скрима-плиты под ней нет (решение владельца 2026-07-15); с 2026-09-15
+ * под полосой виньетка, и полоса всегда тёмная: белый заголовок с тенью, чипы 22 % белого. Светлая
+ * строка таблицы остаётся на случай, если виньетку снимут (тогда тема снова по яркости кадра). Значения откалиброваны по
  * живым карточкам, включая «неровные» альфы, а не выведены из палитры.
  */
 const bandStyles = StyleSheet.create({
