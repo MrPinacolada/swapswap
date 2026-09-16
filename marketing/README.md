@@ -24,6 +24,7 @@
 | `insta_zaberem.py`    | Инста-версия «Расхламим шкаф бесплатно» 4:5: фото из спасённого jpg, плита заново токенами → в `insta/`.        |
 | `store_screens.py`    | Скрины-креативы листингов: App Store + Play, по 5 слайдов из `photos/store-shots/` → в `store/`.                |
 | `logo.py`             | Вордмарк PNG: прозрачный `logo.png` (≈2500px) + стикер `logo-sticker.png` (белая обводка ~30px).                 |
+| `token3d.py`          | Фишка офлайн-свопа под 3D-печать: Ø40×4 мм, вордмарк с обеих сторон (выдавлен/утоплен) → STL/OBJ/превью в `token/`. |
 | `vk_ads_zero.py`      | Креативы VK Рекламы «ноль рублей»: drenched + мега-капс + телефон, 1:1 и 16:9 → в `vk/`.                        |
 | `post_tinder_zaberem.py` | Пост ТГ+ВК+инста 4:5: тиндер-стек + «заберём» + сторы с офиц. знаками → в `vk/`.                             |
 | `post_referral.py`    | Пост-анонс рефералки «Позови подругу»: макет владельца в наших токенах, 4:5 → в `vk/`.                          |
@@ -50,6 +51,7 @@ cd marketing && ../backend/.venv/bin/python post_tinder_zaberem.py
 cd marketing && ../backend/.venv/bin/python post_referral.py
 cd marketing && ../backend/.venv/bin/python booklet.py     # нужен qrcode: cd backend && uv pip install qrcode
 cd marketing && ../backend/.venv/bin/python wordstat.py expand
+cd marketing && uv run token3d.py                          # 3D: зависимости в шапке файла (PEP 723), venv не нужен
 ```
 
 **Списки фраз — исключение из правила «одноразовое живёт в скретчпаде».** Они не рисуются

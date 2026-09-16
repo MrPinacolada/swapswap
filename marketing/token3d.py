@@ -1,27 +1,28 @@
 """Фишка офлайн-свопа — модель под 3D-печать: STL + OBJ + превью → в `token/`.
 
     cd marketing && uv run token3d.py                # swap-token.stl / .obj / .png
-    cd marketing && uv run token3d.py --hole         # с ушком под кольцо для ключей
-    cd marketing && uv run token3d.py --back 1       # на обороте «1» вместо «ДАРОМ» (--back "" — пусто)
     cd marketing && uv run token3d.py --two-tier     # две высоты букв — под трёхцветную печать
-    cd marketing && uv run token3d.py --diameter 45  # другой размер, всё остальное подстроится
+    cd marketing && uv run token3d.py --diameter 45  # другой размер, кегль подберётся сам
 
 Зависимости — в шапке файла (PEP 723): `uv` ставит их в свой кэш, venv бэкенда не трогаем.
 Первый запуск качает manifold3d/trimesh/matplotlib (~1 мин), дальше — секунды.
 
 ЧТО ЭТО ЗА ПРЕДМЕТ. Монета Ø40 × 4 мм (чуть крупнее покерной фишки), фаска 45° по верхней и
-нижней кромке. Лицо — вордмарк из `brand.py` (тот же `SWAP` над `SWAP`, тот же трекинг, шаг и
-сдвиг, что на лендинге), выдавленный на 0,8 мм. Оборот — слово «ДАРОМ» (первое слово маркизы),
-утопленное на 0,6 мм. Больше на фишке ничего нет: смелость в масштабе, а не в бортиках и
-надписях по кругу (см. шапку `brand.py`).
+нижней кромке. Ø40 — не «на глаз»: владелец хотел 30 («40 чет здоровая»), но замер контуров
+показал, что зазор между строками вордмарка на Ø30 — 0,33 мм, и сопло 0,4 сольёт две строки в
+одну плиту; на Ø40 зазор 0,47 мм — впритык, но печатается. Метрики марки трогать нельзя
+(brand.py), поэтому меньше 40 — только с соплом 0,2. С обеих сторон — вордмарк из `brand.py` (тот же `SWAP` над `SWAP`, тот же
+трекинг, шаг и сдвиг, что на лендинге): на лице выдавлен на 0,8 мм, на обороте утоплен на
+0,6 мм. Больше на фишке ничего нет (owner 2026-09-16: «на обоих сторонах swapswap просто,
+без дырки») — смелость в масштабе, а не в бортиках и надписях по кругу (см. шапку `brand.py`).
 
 ПОЧЕМУ ГЕОМЕТРИЯ ИМЕННО ТАКАЯ — всё под FDM-печать без поддержек, лицом вверх:
 
 - Лицо ВЫДАВЛЕНО, оборот УТОПЛЕН. Выступающие буквы на стороне, лежащей на столе, напечатать
   нельзя (пришлось бы печатать на поддержках или переворачивать), а канавки в нижней грани
   выходят чёткими: потолок канавки 0,6 мм перекрывает ширину буквы (≤2 мм) без провисаний.
-- Оборот ЗЕРКАЛЕН в модели — иначе после переворота фишки слово читалось бы задом наперёд.
-  Переворот «вокруг вертикали» (как медаль): ушко, если есть, остаётся сверху.
+- Оборот ЗЕРКАЛЕН в модели — иначе после переворота фишки марка читалась бы задом наперёд.
+  Переворот «вокруг вертикали» (как медаль): верх остаётся верхом.
 - Фаска 1,0 мм сверху — приятная кромка; 0,5 мм снизу — съедает «слоновью ногу» первого
   слоя, из-за которой край иначе выходит с наплывом. 45° печатаются без поддержек.
 - Буквы 0,8 мм = 4 слоя по 0,2. Двухцветная фишка без мультиматериала: смена филамента на
@@ -36,6 +37,10 @@
 ОСОБЕННОСТЬ ШРИФТА. У Unbounded петля «P» — ОДИН самопересекающийся контур, а не внешний +
 внутренний, как у «A». Правило заливки поэтому NonZero, а не EvenOdd: EvenOdd рвёт P на три
 куска (проверено на контурах 2026-09-16).
+
+ПРЕВЬЮ — свой z-buffer на numpy (см. `rasterize`), matplotlib здесь только достаёт контуры
+шрифта. Файл называется token3d, а не token: `token.py` в папке скрипта перекрывает
+stdlib-модуль `token`, и падает уже `import inspect`.
 """
 
 # /// script
@@ -53,7 +58,6 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -86,14 +90,11 @@ RELIEF = 0.8  # высота букв на лице
 RELIEF_TWO_TIER = (0.6, 1.2)  # верхняя / нижняя строка при --two-tier
 RECESS = 0.6  # глубина букв на обороте
 MARGIN = 1.5  # поле от начала фаски до букв
-HOLE_D = 4.5  # ушко под кольцо (--hole)
-HOLE_INSET = 4.5  # центр ушка от кромки: стенка 2,25 мм на полной толщине
-HOLE_CLEAR = 1.2  # буквы не ближе к ушку, чем на столько
 SEGMENTS = 256  # сегментов окружности: грань 0,5 мм на Ø40, на печати не видна
-BACK_TEXT = "ДАРОМ"
 FONT_UNITS = 1000  # TextPath рисует в этих единицах на em, потом делим
 
 Rings = list[np.ndarray]  # контуры одной буквы, (n, 2) в мм
+Lockup = list[list[Rings]]  # [верхняя строка, нижняя строка], строка — список букв
 
 # ── Контуры букв ────────────────────────────────────────────────────────────────────────────
 _props = FontProperties(fname=str(UNBOUNDED))
@@ -105,8 +106,6 @@ _upm = _tt["head"].unitsPerEm
 
 def glyph(ch: str) -> tuple[Rings, float]:
     """Контуры буквы в em (1.0 = кегль) и её advance в em — по hmtx, как `font.getlength` в PIL."""
-    if ord(ch) not in _cmap:
-        raise SystemExit(f"в Unbounded нет глифа для {ch!r}")
     rings = TextPath((0, 0), ch, size=FONT_UNITS, prop=_props).to_polygons()
     return (
         [np.asarray(r, dtype=float)[:, :2] / FONT_UNITS for r in rings],
@@ -125,70 +124,42 @@ def line(text: str, size: float, x0: float, y0: float, tracking_em: float) -> li
     return out
 
 
-def centred(groups: list[list[Rings]], shift_y: float) -> list[list[Rings]]:
-    """Сдвигает bbox всех контуров центром в (0, shift_y)."""
-    pts = np.vstack([r for g in groups for rings in g for r in rings])
-    lo, hi = pts.min(axis=0), pts.max(axis=0)
-    d = -(lo + hi) / 2 + (0, shift_y)
-    return [[[r + d for r in rings] for rings in g] for g in groups]
-
-
-def wordmark(size: float, shift_y: float) -> list[list[Rings]]:
-    """Локап `SWAP`/`SWAP`: [верхняя строка, нижняя строка] — метрики из brand.py, не подобранные."""
+def wordmark(size: float) -> Lockup:
+    """Локап `SWAP`/`SWAP` центром в (0, 0) — метрики из brand.py, не подобранные."""
     top = line(MARK, size, 0, 0, MARK_TRACKING)
     bottom = line(MARK, size, MARK_OFFSET * size, -MARK_LINE_STEP * size, MARK_TRACKING)
-    return centred([top, bottom], shift_y)
+    pts = np.vstack([r for g in (top, bottom) for rings in g for r in rings])
+    d = -(pts.min(axis=0) + pts.max(axis=0)) / 2
+    return [[[r + d for r in rings] for rings in g] for g in (top, bottom)]
 
 
-def word(text: str, size: float, shift_y: float) -> list[list[Rings]]:
-    return centred([line(text, size, 0, 0, 0.0)], shift_y)
-
-
-# ── Подбор кегля ────────────────────────────────────────────────────────────────────────────
-Circle = tuple[float, float, float]  # cx, cy, r
-
-
-def fits(groups: list[list[Rings]], r_fit: float, avoid: list[Circle]) -> bool:
-    pts = np.vstack([r for g in groups for rings in g for r in rings])
-    if np.hypot(pts[:, 0], pts[:, 1]).max() > r_fit:
-        return False
-    return all(np.hypot(pts[:, 0] - cx, pts[:, 1] - cy).min() >= r for cx, cy, r in avoid)
-
-
-def fit(
-    build: Callable[[float], list[list[Rings]]],
-    r_fit: float,
-    avoid: list[Circle],
-    start: float = 30.0,
-    step: float = 0.05,
-) -> tuple[float, list[list[Rings]]]:
-    """Наибольший кегль, при котором все вершины внутри круга и вне запретных зон (ушко)."""
+def fit(r_fit: float, start: float = 30.0, step: float = 0.05) -> tuple[float, Lockup]:
+    """Наибольший кегль, при котором все вершины локапа внутри круга радиуса `r_fit`."""
     size = start
     while size > 1.0:
-        groups = build(size)
-        if fits(groups, r_fit, avoid):
-            return size, groups
+        lockup = wordmark(size)
+        pts = np.vstack([r for g in lockup for rings in g for r in rings])
+        if np.hypot(pts[:, 0], pts[:, 1]).max() <= r_fit:
+            return size, lockup
         size -= step
-    raise SystemExit("надпись не помещается на фишку даже кеглем 1 мм — проверь --diameter/--back")
+    raise SystemExit("вордмарк не помещается даже кеглем 1 мм — проверь --diameter")
 
 
 # ── Тела ────────────────────────────────────────────────────────────────────────────────────
-def cross_section(groups: list[list[Rings]], mirror_x: bool = False) -> CrossSection:
+def cross_section(letters: list[Rings], mirror_x: bool = False) -> CrossSection:
     """Объединение букв. NonZero — см. шапку про петлю P. Зеркало — знаком X: NonZero к
     направлению обхода безразлично, поэтому отдельно переворачивать контуры не нужно."""
     sx = -1.0 if mirror_x else 1.0
     cs = CrossSection()
-    for g in groups:
-        for rings in g:
-            if rings:
-                cs = cs + CrossSection(
-                    [(r * (sx, 1.0)).tolist() for r in rings], fillrule=FillRule.NonZero
-                )
+    for rings in letters:
+        cs = cs + CrossSection(
+            [(r * (sx, 1.0)).tolist() for r in rings], fillrule=FillRule.NonZero
+        )
     return cs
 
 
-def body(radius: float, thickness: float, hole: bool) -> Manifold:
-    """Тело вращения: фаска снизу и сверху, при --hole — сквозное ушко у верхней кромки."""
+def body(radius: float, thickness: float) -> Manifold:
+    """Тело вращения с фаской снизу и сверху."""
     profile = [
         (0.0, 0.0),
         (radius - CHAMFER_BOTTOM, 0.0),
@@ -197,98 +168,133 @@ def body(radius: float, thickness: float, hole: bool) -> Manifold:
         (radius - CHAMFER_TOP, thickness),
         (0.0, thickness),
     ]
-    m = Manifold.revolve(CrossSection([profile]), circular_segments=SEGMENTS)
-    if hole:
-        drill = Manifold.cylinder(thickness + 2, HOLE_D / 2, HOLE_D / 2, 64)
-        m = m - drill.translate((0, radius - HOLE_INSET, -1))
-    return m
+    return Manifold.revolve(CrossSection([profile]), circular_segments=SEGMENTS)
 
 
-def build(
-    diameter: float, thickness: float, hole: bool, back: str, two_tier: bool
-) -> tuple[Manifold, dict[str, float]]:
+def build(diameter: float, thickness: float, two_tier: bool) -> tuple[Manifold, float, float]:
     radius = diameter / 2
-    hole_c = (0.0, radius - HOLE_INSET)
-    avoid = [(*hole_c, HOLE_D / 2 + HOLE_CLEAR)] if hole else []
-    # С ушком локап уезжает чуть вниз — иначе подбор кегля упирается в ушко верхним углом и
-    # мельчит всю марку ради пары миллиметров.
-    shift = -1.5 if hole else 0.0
+    m = body(radius, thickness)
 
-    m = body(radius, thickness, hole)
-
-    size_front, lines = fit(
-        lambda s: wordmark(s, shift), radius - CHAMFER_TOP - MARGIN, avoid
-    )
+    size_front, lockup = fit(radius - CHAMFER_TOP - MARGIN)
     heights = RELIEF_TWO_TIER if two_tier else (RELIEF, RELIEF)
-    for group, h in zip(lines, heights):
-        m = m + Manifold.extrude(cross_section([group]), h).translate((0, 0, thickness))
+    for letters, h in zip(lockup, heights):
+        # n_divisions=1 при --two-tier — стенки нижней строки делятся ровно на высоте второй
+        # смены филамента, и превью красит их так, как выйдет из принтера.
+        prism = Manifold.extrude(cross_section(letters), h, n_divisions=1 if two_tier else 0)
+        m = m + prism.translate((0, 0, thickness))
 
-    size_back = 0.0
-    if back:
-        size_back, groups = fit(
-            lambda s: word(back, s, shift), radius - CHAMFER_BOTTOM - MARGIN, avoid
-        )
-        # Режем с запасом снизу (z от −1), чтобы дно канавки не совпадало с гранью тела.
-        cut = Manifold.extrude(cross_section(groups, mirror_x=True), RECESS + 1)
-        m = m - cut.translate((0, 0, -1))
-    return m, {"size_front": size_front, "size_back": size_back}
+    size_back, lockup = fit(radius - CHAMFER_BOTTOM - MARGIN)
+    # Режем с запасом снизу (z от −1), чтобы дно канавки не совпадало с гранью тела.
+    cut = Manifold.extrude(
+        cross_section([ltr for letters in lockup for ltr in letters], mirror_x=True),
+        RECESS + 1,
+    )
+    m = m - cut.translate((0, 0, -1))
+    return m, size_front, size_back
 
 
 # ── Превью ──────────────────────────────────────────────────────────────────────────────────
+# Свой z-buffer на numpy, а не matplotlib 3D: тот сортирует полигоны painter'ом и на длинных
+# треугольниках верхней грани рисует «лучи» сквозь буквы (и с `zsort=max`, и с `min` — для
+# выступов помогает одно, для канавок другое, и ни одно для обоих). Восемь тысяч треугольников
+# растеризуются циклом за секунду — дешевле, чем тащить OpenGL-рендер ради картинки-подсказки.
+ELEV = 50.0  # градусов над плоскостью фишки
+AZIM = -18.0  # поворот фишки в плоскости, чтобы марка не лежала строго горизонтально
+PX_PER_MM = 11
+SUPERSAMPLE = 2
+
+
+def rasterize(
+    tm: trimesh.Trimesh, colours: np.ndarray, size: tuple[int, int], bg: tuple[int, int, int]
+) -> "Image.Image":
+    """Ортографический рендер с плоским ламбертом. `colours` — (F, 3) в 0..255 на грань."""
+    from PIL import Image
+
+    e, a = np.radians(ELEV), np.radians(AZIM)
+    rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    # Экран: x → вправо, y → смесь y и z (наклон), глубина → к камере. Тройка правая, поэтому
+    # нормали через cross сохраняют направление «наружу».
+    view = np.array([[1, 0, 0], [0, np.sin(e), np.cos(e)], [0, -np.cos(e), np.sin(e)]])
+    v = tm.vertices @ rz.T @ view.T
+    tri = v[tm.faces]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+    light = np.array([-0.35, 0.45, 0.82])
+    light /= np.linalg.norm(light)
+    shade = 0.42 + 0.58 * np.clip(n @ light, 0, 1)
+
+    W, H = size[0] * SUPERSAMPLE, size[1] * SUPERSAMPLE
+    s = PX_PER_MM * SUPERSAMPLE
+    sx = tri[:, :, 0] * s + W / 2
+    sy = H / 2 - tri[:, :, 1] * s
+    depth = tri[:, :, 2]
+    img = np.empty((H, W, 3), dtype=float)
+    img[:] = bg
+    zbuf = np.full((H, W), -np.inf)
+
+    for f in np.nonzero(n[:, 2] > 0)[0]:  # задние грани не рисуем
+        (x0, x1, x2), (y0, y1, y2), (z0, z1, z2) = sx[f], sy[f], depth[f]
+        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(area) < 1e-9:
+            continue
+        xa, xb = max(int(np.floor(min(x0, x1, x2))), 0), min(int(np.ceil(max(x0, x1, x2))) + 1, W)
+        ya, yb = max(int(np.floor(min(y0, y1, y2))), 0), min(int(np.ceil(max(y0, y1, y2))) + 1, H)
+        if xa >= xb or ya >= yb:
+            continue
+        X, Y = np.meshgrid(np.arange(xa, xb) + 0.5, np.arange(ya, yb) + 0.5)
+        w0 = ((x1 - X) * (y2 - Y) - (x2 - X) * (y1 - Y)) / area
+        w1 = ((x2 - X) * (y0 - Y) - (x0 - X) * (y2 - Y)) / area
+        w2 = 1 - w0 - w1
+        z = w0 * z0 + w1 * z1 + w2 * z2
+        sub = zbuf[ya:yb, xa:xb]
+        hit = (w0 >= 0) & (w1 >= 0) & (w2 >= 0) & (z > sub)
+        sub[hit] = z[hit]
+        img[ya:yb, xa:xb][hit] = colours[f] * shade[f]
+
+    out = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
+    return out.resize(size, Image.LANCZOS)
+
+
 def preview(
     tm: trimesh.Trimesh, path: Path, thickness: float, two_tier: bool, radius: float
 ) -> None:
-    """Две проекции — лицо и оборот — с раскраской «как после смены филамента»: корпус в
-    светлой розе, буквы в ink, при --two-tier нижняя строка в accent-deep."""
-    import matplotlib
+    """Лицо и оборот рядом, раскраска «как после смены филамента»: корпус в светлой розе,
+    буквы в ink, при --two-tier нижняя строка в accent-deep. Дно канавки на обороте чуть
+    темнее — иначе при глубине 0,6 мм её выдают только стенки, и марка на превью не читается."""
+    from PIL import Image, ImageDraw
 
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib.colors import LightSource
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-
-    def rgb(c: tuple[int, int, int]) -> tuple[float, float, float]:
-        return tuple(v / 255 for v in c)
+    from brand import GOLOS_MED, MUTED, font
 
     def flipped(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
-        """Поворот на 180° вокруг вертикали (как переворачивают медаль) — оборотом вверх."""
+        """Поворот на 180° вокруг вертикали (как переворачивают медаль) — оборотом вверх.
+        Поворот, не зеркало: обход граней не трогаем, иначе нормали смотрят внутрь."""
         v = mesh.vertices.copy()
         v[:, 0] = -v[:, 0]
         v[:, 2] = thickness - v[:, 2]
-        # Поворот, не зеркало — обход граней не трогаем, иначе нормали смотрят внутрь и
-        # оборот рисуется чёрным.
         return trimesh.Trimesh(vertices=v, faces=mesh.faces, process=False)
 
-    fig = plt.figure(figsize=(12, 6), facecolor="white")
-    views = [("лицо", tm, True), ("оборот", flipped(tm), False)]
-    for i, (title, mesh, colour_letters) in enumerate(views):
-        ax = fig.add_subplot(1, 2, i + 1, projection="3d")
-        tris = mesh.vertices[mesh.faces]
-        zmax = tris[:, :, 2].max(axis=1)
-        colours = np.tile(rgb(ACCENT_TINT), (len(tris), 1))
-        if colour_letters:
-            colours[zmax > thickness + 1e-6] = rgb(INK)
-            if two_tier:
-                colours[zmax > thickness + RELIEF_TWO_TIER[0] + 1e-6] = rgb(ACCENT_DEEP)
-        pc = Poly3DCollection(
-            tris,
-            facecolors=colours,
-            edgecolor="none",
-            antialiased=False,  # иначе стыки треугольников просвечивают «паутиной»
-            shade=True,
-            lightsource=LightSource(azdeg=315, altdeg=55),
-        )
-        ax.add_collection3d(pc)
-        ax.set_xlim(-radius, radius)
-        ax.set_ylim(-radius, radius)
-        ax.set_zlim(-radius * 0.35, radius * 0.35)
-        ax.set_box_aspect((1, 1, 0.35))
-        ax.view_init(elev=48, azim=-62)
-        ax.set_axis_off()
-        ax.set_title(title, fontsize=13, y=0.88)
-    fig.subplots_adjust(left=0, right=1, top=1, bottom=0, wspace=0)
-    fig.savefig(path, dpi=110)
-    plt.close(fig)
+    panel = (int(radius * 2 * PX_PER_MM * 1.25), int(radius * 2 * PX_PER_MM * 0.95))
+    bg = (255, 255, 255)
+    sheet = Image.new("RGB", (panel[0] * 2, panel[1] + 48), bg)
+    d = ImageDraw.Draw(sheet)
+    f = font(GOLOS_MED, 22)
+
+    zmax = tm.vertices[tm.faces][:, :, 2].max(axis=1)
+    zmin = tm.vertices[tm.faces][:, :, 2].min(axis=1)
+    front = np.tile(np.array(ACCENT_TINT, dtype=float), (len(tm.faces), 1))
+    front[zmax > thickness + 1e-6] = INK
+    if two_tier:
+        front[zmax > thickness + RELIEF_TWO_TIER[0] + 1e-6] = ACCENT_DEEP
+    back = np.tile(np.array(ACCENT_TINT, dtype=float), (len(tm.faces), 1))
+    back[(zmin > 1e-6) & (zmax < RECESS + 1e-6)] = np.array(ACCENT_TINT) * 0.86  # дно канавки
+
+    for i, (title, mesh, colours) in enumerate(
+        [("лицо", tm, front), ("оборот", flipped(tm), back)]
+    ):
+        sheet.paste(rasterize(mesh, colours, panel, bg), (i * panel[0], 48))
+        tw = f.getlength(title)
+        d.text((i * panel[0] + (panel[0] - tw) / 2, 14), title, font=f, fill=MUTED)
+    sheet.save(path, "PNG", optimize=True)
 
 
 # ── Запуск ──────────────────────────────────────────────────────────────────────────────────
@@ -296,15 +302,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--diameter", type=float, default=DIAMETER, help="мм, по умолчанию 40")
     ap.add_argument("--thickness", type=float, default=THICKNESS, help="мм, по умолчанию 4")
-    ap.add_argument("--hole", action="store_true", help="ушко Ø4,5 под кольцо у верхней кромки")
-    ap.add_argument("--back", default=BACK_TEXT, help='текст оборота, "" — без оборота')
     ap.add_argument(
         "--two-tier", action="store_true", help="нижняя строка выше верхней — под 3 цвета"
     )
     ap.add_argument("--no-preview", action="store_true", help="не рисовать PNG (быстрее)")
     a = ap.parse_args()
 
-    m, info = build(a.diameter, a.thickness, a.hole, a.back, a.two_tier)
+    m, size_front, size_back = build(a.diameter, a.thickness, a.two_tier)
     mesh = m.to_mesh()
     tm = trimesh.Trimesh(
         vertices=np.asarray(mesh.vert_properties)[:, :3],
@@ -314,7 +318,7 @@ def main() -> None:
     assert tm.is_watertight, "меш не замкнут — слайсер такое не возьмёт"
 
     OUT.mkdir(exist_ok=True)
-    stem = "swap-token" + ("-hole" if a.hole else "") + ("-2tier" if a.two_tier else "")
+    stem = "swap-token" + ("-2tier" if a.two_tier else "")
     for ext in ("stl", "obj"):
         tm.export(OUT / f"{stem}.{ext}")
     if not a.no_preview:
@@ -322,17 +326,13 @@ def main() -> None:
 
     grams = m.volume() / 1000 * 1.24  # PLA
     lo, hi = tm.bounds
+    heights = "/".join(str(h) for h in (RELIEF_TWO_TIER if a.two_tier else (RELIEF,)))
     print(
         f"{stem}: {hi[0] - lo[0]:.1f}×{hi[1] - lo[1]:.1f}×{hi[2] - lo[2]:.1f} мм, "
         f"{len(tm.faces)} треугольников, ≈{grams:.1f} г PLA"
     )
-    print(
-        f"  лицо: вордмарк кеглем {info['size_front']:.2f} мм "
-        f"(капитель ≈{info['size_front'] * 0.75:.1f} мм), высота букв "
-        f"{'/'.join(str(h) for h in (RELIEF_TWO_TIER if a.two_tier else (RELIEF,)))} мм"
-    )
-    if a.back:
-        print(f"  оборот: «{a.back}» кеглем {info['size_back']:.2f} мм, глубина {RECESS} мм")
+    print(f"  лицо: кегль {size_front:.2f} мм (капитель ≈{size_front * 0.75:.1f}), буквы {heights} мм вверх")
+    print(f"  оборот: кегль {size_back:.2f} мм, буквы {RECESS} мм вглубь, зеркально")
     print(f"  → {OUT.relative_to(HERE.parent)}/{stem}.stl / .obj" + ("" if a.no_preview else " / .png"))
 
 

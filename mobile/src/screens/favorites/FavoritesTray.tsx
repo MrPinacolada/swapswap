@@ -23,7 +23,8 @@ import { DealItemSheet } from '../../components/deals/DealItemSheet';
 import type { DealItemHandle } from '../../components/deals/DealItemSheet';
 import { FavoriteDetailSheet } from '../../components/favorites/FavoriteDetailSheet';
 import type { FavoriteDetailHandle } from '../../components/favorites/FavoriteDetailSheet';
-import { LIST_GAP, SavedRow } from '../../components/favorites/SavedRow';
+import { GhostRow, LIST_GAP, SavedRow } from '../../components/favorites/SavedRow';
+import type { RowFrame } from '../../components/favorites/SavedRow';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { MissedShelf } from '../../components/favorites/MissedShelf';
 import {
@@ -88,6 +89,14 @@ interface SentClaim {
   cancelling: boolean;
 }
 
+/** Призрак уходящей строки: что рисовать и где (в координатах контейнера списка). */
+interface Ghost {
+  key: number;
+  item: FavoriteItem;
+  claim: SentClaim | null;
+  frame: RowFrame;
+}
+
 /** Переезд ячеек при изменении списка: та же кривая и длительность, что у остальных переходов. */
 const LIST_MOVE = LinearTransition.duration(260)
   .easing(Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]))
@@ -139,6 +148,13 @@ export function FavoritesTray() {
   const [items, setItems] = useState<FavoriteItem[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sent, setSent] = useState<Record<number, SentClaim>>({});
+  // Уходящая строка (мусорка, заявка из карточки, срок корешка) рисуется ПРИЗРАКОМ поверх списка на
+  // своём месте и гаснет там, а из данных уходит сразу: соседи подъезжают тем же движением через
+  // `itemLayoutAnimation`, без пустого места и без второго такта. Снимок `exiting` reanimated не
+  // подошёл: тень сквозь полупрозрачный снимок давала серый след, а ячейка со снимком держала
+  // зазор списка до конца анимации, и сосед доезжал вторым прыжком (owner 2026-09-16).
+  const [ghost, setGhost] = useState<Ghost | null>(null);
+  const listBoxRef = useRef<View>(null);
   // `sent` в ref для колбэков строк: иначе каждая заявка пересоздавала бы их и перерисовывала все
   // карточки списка (VirtualizedList жаловался на медленное обновление).
   const sentRef = useRef(sent);
@@ -261,6 +277,42 @@ export function FavoritesTray() {
 
   // Заявка из полосы карточки: вместо тоста карточка на месте сменяется корешком «отправлено»
   // с «Отменить» на три секунды (favorites-2026-09-15 §4б). Ошибки те же, что у шторки.
+  // Строка измеряет себя (`measureRow` в SavedRow), контейнер списка измеряет себя, и призрак
+  // встаёт ровно на место строки в тот же коммит, что и смена данных. Без замера (строка уже
+  // размонтирована, окно не готово) данные просто меняются.
+  const rowMeasures = useRef<Record<number, () => Promise<RowFrame | null>>>({});
+  const withGhost = useCallback(
+    (item: FavoriteItem, claim: SentClaim | null, change: () => void) => {
+      const measure = rowMeasures.current[item.item_id];
+      const box = listBoxRef.current;
+      if (!measure || !box) {
+        change();
+        return;
+      }
+      void measure().then((frame) => {
+        if (!frame) {
+          change();
+          return;
+        }
+        box.measureInWindow((bx, by) => {
+          setGhost({
+            key: item.item_id,
+            item,
+            claim,
+            frame: { ...frame, x: frame.x - bx, y: frame.y - by },
+          });
+          change();
+        });
+      });
+    },
+    [],
+  );
+  const registerMeasure = useCallback((id: number, fn: (() => Promise<RowFrame | null>) | null) => {
+    if (fn) rowMeasures.current[id] = fn;
+    else delete rowMeasures.current[id];
+  }, []);
+  const onGhostDone = useCallback(() => setGhost(null), []);
+
   const onRequestFromCard = useCallback(
     (item: FavoriteItem) => {
       const index = (items ?? []).findIndex((f) => f.item_id === item.item_id);
@@ -268,10 +320,9 @@ export function FavoritesTray() {
         .then((deal) => {
           useProfile.getState().markRequestHintSeen();
           haptics.commit();
-          setSent((cur) => ({
-            ...cur,
-            [item.item_id]: { item, dealId: deal.id, index, cancelling: false },
-          }));
+          const claim: SentClaim = { item, dealId: deal.id, index, cancelling: false };
+          // Карточка гаснет призраком на своём месте, а корешок встаёт под ним сразу.
+          withGhost(item, null, () => setSent((cur) => ({ ...cur, [item.item_id]: claim })));
           void usePoints.getState().refresh(); // D-97: заявка заняла баллы → пилюля committed
           void askPushPrimer('first_request', 'taker');
         })
@@ -291,22 +342,24 @@ export function FavoritesTray() {
           loadFavorites();
         });
     },
-    [items, loadFavorites, showToast, nav],
+    [items, loadFavorites, showToast, nav, withGhost],
   );
 
-  // Три секунды прошли: корешок уходит (соседи подъезжают), списки перечитываем, вещь уходит из
-  // сохранённых, лоток считает новую заявку.
+  // Три секунды прошли: корешок уходит призраком, соседи подъезжают, списки перечитываем, вещь
+  // уходит из сохранённых, лоток считает новую заявку.
   const onSentExpire = useCallback(
     (item: FavoriteItem) => {
-      setSent((cur) => {
-        const { [item.item_id]: _gone, ...rest } = cur;
-        return rest;
+      withGhost(item, sentRef.current[item.item_id] ?? null, () => {
+        setSent((cur) => {
+          const { [item.item_id]: _gone, ...rest } = cur;
+          return rest;
+        });
+        setItems((cur) => (cur == null ? cur : cur.filter((f) => f.item_id !== item.item_id)));
+        loadFavorites();
+        loadDeals();
       });
-      setItems((cur) => (cur == null ? cur : cur.filter((f) => f.item_id !== item.item_id)));
-      loadFavorites();
-      loadDeals();
     },
-    [loadFavorites, loadDeals],
+    [withGhost, loadFavorites, loadDeals],
   );
 
   // «Отменить» на корешке: отзыв без последствий (T1d, D-97), затем повторный favorite, чтобы
@@ -361,8 +414,11 @@ export function FavoritesTray() {
     },
     [loadFavorites],
   );
-  // Мусорка на карточке: то же, что «Убрать» в шторке.
-  const onRemoveFromCard = useCallback((it: FavoriteItem) => onRemove(it.item_id), [onRemove]);
+  // Мусорка на карточке: то же, что «Убрать» в шторке, карточка уходит призраком.
+  const onRemoveFromCard = useCallback(
+    (it: FavoriteItem) => withGhost(it, null, () => onRemove(it.item_id)),
+    [withGhost, onRemove],
+  );
 
   // B-80: вещь уехала в гардероб — чиним снимок в списке, из которого шторку и открывают.
   const onSavedToWardrobe = useCallback((itemId: number) => {
@@ -583,6 +639,7 @@ export function FavoritesTray() {
                 onRemove={onRemoveFromCard}
                 onCancel={onSentCancel}
                 onExpire={onSentExpire}
+                registerMeasure={registerMeasure}
               />
             </View>
           );
@@ -650,6 +707,7 @@ export function FavoritesTray() {
       openDetail,
       onSentCancel,
       onSentExpire,
+      registerMeasure,
       onReclaim,
       shopStub,
       shopMissed,
@@ -672,17 +730,18 @@ export function FavoritesTray() {
           <ActivityIndicator color={color.primary} />
         </View>
       ) : (
+        <View ref={listBoxRef} style={styles.listBox} collapsable={false}>
         <Animated.FlatList
           ref={listRef}
           data={rows}
           keyExtractor={rowKey}
           renderItem={renderRow}
-          // Изменения списка (мусорка, карточка → корешок, уход корешка) анимирует reanimated в
-          // UI-потоке: ячейки едут layout-переходом, содержимое строк гаснет/проявляется своими
-          // entering/exiting (`SavedRow`). Первый OTA D-147 вёл `height` строки руками: на Android
-          // это полный layout FlatList на каждый кадр, удаление шло рывками. RN `LayoutAnimation`
-          // не вариант: на новой архитектуре reanimated подменяет её драйвер
-          // (`setAnimationDelegate`), и `configureNext` молча ничего не делает.
+          // Изменения списка (мусорка, карточка → корешок, уход корешка): уходящая строка сразу
+          // покидает данные и гаснет призраком поверх списка на своём месте (`GhostRow`), а
+          // переезд ячеек ведёт layout-переход reanimated в UI-потоке, одним движением. Первый
+          // OTA D-147 вёл `height` строки руками: на Android это полный layout FlatList на каждый
+          // кадр, удаление шло рывками. RN `LayoutAnimation` не вариант: на новой архитектуре
+          // reanimated подменяет её драйвер (`setAnimationDelegate`), `configureNext` молчит.
           itemLayoutAnimation={LIST_MOVE}
           // Android по умолчанию отсоединяет вью за экраном; с layout-анимациями это мигание
           // уходящих строк у нижней кромки. Список короткий, память не аргумент.
@@ -695,6 +754,16 @@ export function FavoritesTray() {
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={color.primary} />
           }
         />
+        {ghost ? (
+          <GhostRow
+            key={ghost.key}
+            item={ghost.item}
+            claim={ghost.claim}
+            frame={ghost.frame}
+            onDone={onGhostDone}
+          />
+        ) : null}
+        </View>
       )}
 
       <FavoriteDetailSheet
@@ -716,6 +785,8 @@ export function FavoritesTray() {
 
 const styles = StyleSheet.create({
   list: { paddingTop: 4, gap: LIST_GAP },
+  // Контейнер списка: система координат призрака уходящей строки.
+  listBox: { flex: 1 },
   gutter: { paddingHorizontal: space.gutter },
   // Имя слоя рядом с заголовком: тихое, по базовой линии (кластер `Screen` выравнивает слова).
   layerAcc: { fontFamily: font.semibold, fontSize: 13, color: color.muted },

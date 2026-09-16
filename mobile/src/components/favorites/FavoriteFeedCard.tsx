@@ -177,8 +177,10 @@ interface SentProps {
   /** Идёт отзыв заявки: кнопка сменяется индикатором, таймер угасания стоит. */
   cancelling: boolean;
   onCancel: (item: FavoriteItem) => void;
-  /** Три секунды прошли, строка угасла: хост перечитывает списки и убирает её. */
+  /** Три секунды прошли: хост убирает строку (призраком) и перечитывает списки. */
   onExpire: (item: FavoriteItem) => void;
+  /** Призрак уходящего корешка (`GhostRow`): без таймера и без «Отменить», только картинка. */
+  frozen?: boolean;
 }
 
 /**
@@ -191,7 +193,7 @@ interface SentProps {
  * реагирует. Пока идёт отзыв, таймер стоит: иначе строка исчезла бы под пальцем посреди запроса.
  * При reduced motion срок тот же, гаснет без анимации.
  */
-export function SentClaimRow({ item, cancelling, onCancel, onExpire }: SentProps) {
+export function SentClaimRow({ item, cancelling, onCancel, onExpire, frozen = false }: SentProps) {
   // Колбэк в ref: таймер стартует один раз на монтирование, а хост пересоздаёт onExpire на каждом
   // рендере списка.
   const expireRef = useRef(onExpire);
@@ -202,10 +204,10 @@ export function SentClaimRow({ item, cancelling, onCancel, onExpire }: SentProps
   // Сама строка не гаснет: уход (сжатие с угасанием, соседи подтягиваются) ведёт обёртка
   // `SavedRow`, здесь только срок. Пока идёт отзыв, таймер стоит.
   useEffect(() => {
-    if (cancelling) return;
+    if (cancelling || frozen) return;
     const t = setTimeout(() => expireRef.current(item), SENT_ROW_MS);
     return () => clearTimeout(t);
-  }, [cancelling, item]);
+  }, [cancelling, frozen, item]);
 
   return (
     <View style={styles.sent} accessibilityLiveRegion="polite">
