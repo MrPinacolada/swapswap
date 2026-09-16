@@ -18,7 +18,7 @@ const cards = [...props.items, ...props.items]
 const root = ref<HTMLElement | null>(null)
 const track = ref<HTMLElement | null>(null)
 
-// Cross-fade each photo in on load so a late Unsplash image never hard-cuts mid-scroll (gate #9).
+// Cross-fade each photo in on load so a late image never hard-cuts mid-scroll (gate #9).
 const onLoad = (e: Event): void => {
   ;(e.currentTarget as HTMLElement).classList.add('is-loaded')
 }
@@ -163,7 +163,10 @@ onBeforeUnmount(() => cleanup?.())
   <div ref="root" class="ribbon" aria-hidden="true">
     <div ref="track" class="ribbon__track">
       <article v-for="(it, i) in cards" :key="i" class="rcard">
-        <img class="rcard__img" :src="it.photo" alt="" fetchpriority="high" decoding="async" @load="onLoad" />
+        <picture>
+          <source type="image/avif" :srcset="it.photo.avif" />
+          <img class="rcard__img" :src="it.photo.webp" alt="" fetchpriority="high" decoding="async" @load="onLoad" />
+        </picture>
         <div class="rcard__shade"></div>
         <span class="pill pill--points rcard__pts">{{ pointsLabel(it.points) }}</span>
         <div class="rcard__meta">
@@ -207,6 +210,11 @@ onBeforeUnmount(() => cleanup?.())
   border: 1px solid var(--line);
   transform-origin: center;
   will-change: transform;
+}
+/* <picture> — только переключатель формата (AVIF → WebP), своей коробки ему не положено: по
+   умолчанию это inline, и любой будущий отступ/line-height на нём сдвинул бы карточку. */
+.rcard picture {
+  display: contents;
 }
 .rcard__img {
   position: absolute;

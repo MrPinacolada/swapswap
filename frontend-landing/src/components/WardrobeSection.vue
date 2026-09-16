@@ -66,7 +66,10 @@ const tilt = [-1.6, 0.9, -0.6, 1.4, -1.1]
           class="wr__item"
           :style="{ '--tilt': `${tilt[i % tilt.length]}deg` }"
         >
-          <img :src="it.photo" :alt="`${it.title}, ${it.cond}`" loading="lazy" decoding="async" />
+          <picture>
+            <source type="image/avif" :srcset="it.photo.avif" />
+            <img :src="it.photo.webp" :alt="`${it.title}, ${it.cond}`" loading="lazy" decoding="async" />
+          </picture>
         </li>
       </ul>
 
@@ -148,6 +151,10 @@ const tilt = [-1.6, 0.9, -0.6, 1.4, -1.1]
 }
 .wr__item:hover {
   transform: rotate(0deg) translateY(-4px);
+}
+/* <picture> — только переключатель формата (AVIF → WebP), своей коробки ему не положено. */
+.wr__item picture {
+  display: contents;
 }
 .wr__item img {
   width: 100%;

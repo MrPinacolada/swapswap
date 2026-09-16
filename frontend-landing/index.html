@@ -5,10 +5,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <!-- SVG для современных браузеров, PNG/ICO — фолбэк для тех, кто SVG-иконку не ест -->
-    <!-- Фото герой-ленты живут на четвёртом origin, и запрос к ним уходит только после mount'а
-         Vue (preload-сканер их не видит: #app пуст, <img> в шаблоне). Без этой строки DNS+TCP+TLS
-         к нему — ещё ~3 RTT, начинающиеся в самый поздний момент. -->
-    <link rel="preconnect" href="https://images.unsplash.com" crossorigin />
+    <!-- Сторонних origin'ов у страницы нет: шрифты через @fontsource, фото колоды и секций — в
+         src/assets/ (с 2026-09-16, раньше тянулись с images.unsplash.com, который из РФ без VPN
+         не открывается). Новый внешний хост под картинки не заводить без preconnect и без
+         проверки доступности из РФ. -->
     <link rel="icon" type="image/svg+xml" href="/swap-logo.svg" />
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
     <link rel="icon" type="image/x-icon" sizes="48x48" href="/favicon.ico" />

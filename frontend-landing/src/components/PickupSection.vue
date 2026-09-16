@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import PickupRequestModal from './PickupRequestModal.vue'
+import photoAvif from '../assets/pickup-stack.avif'
+import photoWebp from '../assets/pickup-stack.webp'
 
 /**
  * Третья секция разреза: офлайн-услуга «приедем и заберём».
@@ -34,25 +36,30 @@ import PickupRequestModal from './PickupRequestModal.vue'
  */
 const modalOpen = ref(false)
 
-// Стопка сложенных вещей в руках, домашний свет, тёплая стена. Кадр сверен по CDN 2026-07-31
-// (200 · image/jpeg). Ни с одним изображением страницы не пересекается: колода data/items.ts и
-// сгенерированный кадр примерки заняты, повтор читался бы как переиспользованный сток.
-const photo =
-  // 800/q=62 вместо 1200/q=80: секция ниже сгиба, но качается в той же волне и отбирает канал
-  // у героя (см. комментарий про размеры в data/items.ts).
-  'https://images.unsplash.com/photo-1777394615575-ec1da2f97c31?w=800&h=800&fit=crop&q=62&auto=format'
+// Стопка сложенных вещей в руках, домашний свет, тёплая стена. Ни с одним изображением страницы
+// не пересекается: колода data/items.ts и сгенерированный кадр примерки заняты, повтор читался
+// бы как переиспользованный сток.
+//
+// Кадр лежит в репозитории (2026-09-16), а не тянется с Unsplash: из РФ без VPN их CDN не
+// открывается. Исходник — photo-1777394615575-ec1da2f97c31, скачан по прежнему URL с теми же
+// параметрами (w=800&h=800&fit=crop&q=62): 800/q=62 вместо 1200/q=80, потому что секция ниже
+// сгиба, но качается в той же волне и отбирает канал у героя (см. data/items.ts). AVIF + WebP —
+// по той же причине, что и в колоде.
 </script>
 
 <template>
   <section class="pickup">
     <div class="pickup__stage">
       <figure class="pickup__photo reveal">
-        <img
-          :src="photo"
-          alt="Стопка сложенных вещей в руках: собрали дома и увозим"
-          loading="lazy"
-          decoding="async"
-        />
+        <picture>
+          <source type="image/avif" :srcset="photoAvif" />
+          <img
+            :src="photoWebp"
+            alt="Стопка сложенных вещей в руках: собрали дома и увозим"
+            loading="lazy"
+            decoding="async"
+          />
+        </picture>
       </figure>
 
       <!-- Текст живёт на плотной поверхности, ни одна строка не едет по фото: контраст
@@ -102,6 +109,10 @@ const photo =
   border-radius: clamp(24px, 4vw, 40px);
   overflow: clip;
   background: var(--surface-sunk); /* подложка на время загрузки, без прыжка макета */
+}
+/* <picture> — только переключатель формата (AVIF → WebP), своей коробки ему не положено. */
+.pickup__photo picture {
+  display: contents;
 }
 .pickup__photo img {
   width: 100%;
