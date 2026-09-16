@@ -40,6 +40,7 @@ import math
 from pathlib import Path
 
 from brand import (
+    ACCENT,
     ACCENT_DEEP,
     BG,
     CARD_CUT,
@@ -48,6 +49,7 @@ from brand import (
     card_from_shot_kids,
     draw_kids_mark,
     fit_kids_mark,
+    GIVE_DEEP,
     GOLOS_BOLD,
     GOLOS_MED,
     GOLOS_REG,
@@ -66,6 +68,7 @@ from brand import (
     fit_mark,
     font,
     mark_metrics,
+    marquee_band,
     place,
     tracked,
     tracked_width,
@@ -108,6 +111,20 @@ EVENT_KIDS = {
     "sub": "Отдай, что не носит. Забери, что понравится.",
     "slug": "kids-tg",
 }
+
+# Своп «SWAP стендап» в Jeffrey's Coffeeshop с «Подругой подруг» (owner 2026-09-16).
+# Название события предложили партнёры; их лого лежит в photos/partners/ и рисуется в шапке
+# рядом с вордмарком (цвета чужого лого не трогаем — это их знак). Плашка — обычная ивентовая.
+EVENT_STANDUP = {
+    "eyebrow": "Казань · Своп в кафе",
+    "lead": "STANDUP",  # на инглише (owner 2026-09-16)
+    "sub": "Отдай, что не носишь. Забери, что понравится.",
+    "date": "20 сентября",
+    "time": "Начало в 11:30",
+    "place": "Jeffrey's Coffeeshop · ул. Островского, 43",
+    "slug": "standup-jeffreys-20-09",
+}
+PARTNER_LOGO = HERE / "photos/partners/podruga-podrug.png"
 
 EYEBROW_TRACK = 0.09  # em — капслок без разрядки слипается
 
@@ -207,6 +224,54 @@ def _top_block_kids(base: Image.Image, event: dict[str, str]) -> int:
         d.text((G, y - lb[1]), line, font=lead_f, fill=ACCENT_DEEP)
         y += round((lb[3] - lb[1]) * 1.22)
     y += round(ms * 0.24)
+
+    sub_f = fit(GOLOS_REG, event["sub"], inner, round(lead_f.size * 0.56))
+    sub_b = sub_f.getbbox(event["sub"])
+    d.text((G, y - sub_b[1]), event["sub"], font=sub_f, fill=MUTED)
+    return y + (sub_b[3] - sub_b[1])
+
+
+def _top_block_partner(base: Image.Image, event: dict[str, str]) -> int:
+    """Шапка партнёрского свопа: надзаголовок → «SWAP × лого партнёра» → строка-ход → подпись.
+
+    Лого партнёра — картинкой из photos/partners/ (обрезка по альфе), высотой чуть больше
+    нашей марки; «×» между ними — Golos, приглушённый: связка, а не третий логотип.
+    """
+    d = ImageDraw.Draw(base)
+    inner = W - 2 * G
+
+    mark = fit_mark(round(W * 0.325), round(H * 0.12), 240)
+    ms = mark.size
+    _, _, mark_w, mark_h, _ = mark_metrics(mark)
+
+    eb = event["eyebrow"].upper()
+    eb_f = font(GOLOS_BOLD, round(ms * 0.175))
+    eb_track = eb_f.size * EYEBROW_TRACK
+    assert tracked_width(eb_f, eb, eb_track) <= inner, "надзаголовок шире поля"
+    eb_b = eb_f.getbbox(eb)
+    y = G_TOP
+    tracked(d, (G, y - eb_b[1]), eb, eb_f, ACCENT_DEEP, eb_track)
+    y += (eb_b[3] - eb_b[1]) + round(ms * 0.55)
+
+    draw_wordmark(d, mark, G, y)
+    logo = Image.open(PARTNER_LOGO).convert("RGBA")
+    logo = logo.crop(logo.split()[3].getbbox())
+    lh = round(mark_h * 1.30)
+    logo = logo.resize((round(logo.width * lh / logo.height), lh), Image.LANCZOS)
+    x_f = font(GOLOS_BOLD, round(ms * 0.52))
+    xb = x_f.getbbox("×")
+    xx = G + mark_w + round(ms * 0.42)
+    lx = xx + (xb[2] - xb[0]) + round(ms * 0.42)
+    assert lx + logo.width <= W - G, "лого партнёра не влезает справа от марки"
+    lockup_cy = y + mark_h // 2
+    d.text((xx, lockup_cy - (xb[3] - xb[1]) // 2 - xb[1]), "×", font=x_f, fill=MUTED)
+    base.alpha_composite(logo, (lx, lockup_cy - logo.height // 2))
+    y += mark_h + round(ms * 0.62)
+
+    lead_f = fit(GOLOS_BOLD, event["lead"], round(inner * 0.9), round(ms * 0.68))
+    lead_b = lead_f.getbbox(event["lead"])
+    d.text((G, y - lead_b[1]), event["lead"], font=lead_f, fill=ACCENT_DEEP)
+    y += (lead_b[3] - lead_b[1]) + round(ms * 0.34)
 
     sub_f = fit(GOLOS_REG, event["sub"], inner, round(lead_f.size * 0.56))
     sub_b = sub_f.getbbox(event["sub"])
@@ -413,6 +478,98 @@ FAN_KIDS = (
 # Вариант рендера: словарь текстов, набор карточек веера, папка со скринами, функция вырезки
 # карточки, соотношение ГОТОВОЙ (после обрезки под кнопки) карточки. Обычный вариант — байт-в-
 # байт то же поведение, что было до параметризации; просто явные аргументы вместо глобалов.
+def _render_standup_gig() -> Path:
+    """Афиша «SWAP STANDUP» в Jeffrey's — раскладка owner (2026-09-16, пятый заход):
+    СВЕРХУ два лого (наш вордмарк × губы «Подруги подруг»), НИЖЕ стек действий
+    «отдай/забери» (owner-approved пара, give/take-цвета), имя события — строкой под
+    стеком, плита даты внизу. Губы — чужой знак, цвета не трогаем.
+
+    История заходов: v1 конвейер («скучно, веер 100500 раз»), v2 гиг-сэндвич («не понятно
+    про что»), v3 «ПОСМЕЙСЯ» (комика не будет — комедию не обещать), v4 стек без лого
+    сверху. Композиция v5 — прямая раскладка владельца.
+    """
+    ev = EVENT_STANDUP
+    im = Image.new("RGBA", (W, H), (*BG, 255))
+    d = ImageDraw.Draw(im)
+
+    band_h = round(H * 0.045)
+    marquee_band(im, 0, band_h, ACCENT, INK, fpx=round(band_h * 0.42), gap=round(band_h * 0.6))
+    inner = W - 2 * G
+
+    # Локап двух лого: вордмарк × губы, группой по центру.
+    mark = fit_mark(round(W * 0.34), round(H * 0.13), 240)
+    ms = mark.size
+    _, _, mark_w, mark_h, _ = mark_metrics(mark)
+    logo = Image.open(PARTNER_LOGO).convert("RGBA")
+    logo = logo.crop(logo.split()[3].getbbox())
+    lh = round(mark_h * 1.55)
+    logo = logo.resize((round(logo.width * lh / logo.height), lh), Image.LANCZOS)
+    x_f = font(GOLOS_BOLD, round(ms * 0.55))
+    xb = x_f.getbbox("×")
+    gap = round(ms * 0.5)
+    total_w = mark_w + gap + (xb[2] - xb[0]) + gap + logo.width
+    assert total_w <= inner, f"локап шире поля ({total_w} > {inner})"
+    lx = G + (inner - total_w) // 2
+    y = band_h + round(H * 0.055)
+    lockup_cy = y + max(mark_h, logo.height) // 2
+    draw_wordmark(d, mark, lx, lockup_cy - mark_h // 2)
+    xx = lx + mark_w + gap
+    d.text((xx - xb[0], lockup_cy - (xb[3] - xb[1]) // 2 - xb[1]), "×", font=x_f, fill=MUTED)
+    im.alpha_composite(logo, (xx + (xb[2] - xb[0]) + gap, lockup_cy - logo.height // 2))
+    y += max(mark_h, logo.height) + round(H * 0.055)
+
+    # Стек действий (owner-approved пара; зелёный ТОЛЬКО про «отдаю» — DESIGN.md).
+    stack = (
+        ("ОТДАЙ", GIVE_DEEP),
+        ("ЧТО НЕ НОСИШЬ", INK),
+        ("ЗАБЕРИ", ACCENT_DEEP),
+        ("ЧТО ПОНРАВИТСЯ", INK),
+    )
+    size = 220
+    while size > 40:
+        f = font(UNBOUNDED, size)
+        if max(d.textlength(t, font=f) for t, _ in stack) <= inner:
+            break
+        size -= 3
+    ref = f.getbbox("Н")
+    line_h = round((ref[3] - ref[1]) * 1.30)
+    y -= ref[1]
+    for text, fill in stack:
+        d.text((G - ref[0], y), text, font=f, fill=fill)
+        y += line_h
+    y = y - line_h + ref[3] + round(H * 0.045)
+
+    # Имя события — крупно и нарядно (owner: «покрасивее и побольше»): Unbounded во всю
+    # ширину, «SWAP» ink + «STANDUP» глубокой розой; пояснение мелкой строкой под ним.
+    name_words = (("SWAP", INK), ("STANDUP", ACCENT_DEEP))
+    nsize = 200
+    while nsize > 40:
+        nf = font(UNBOUNDED, nsize)
+        space_w = round(nsize * 0.30)
+        nw = sum(d.textlength(t, font=nf) for t, _ in name_words) + space_w
+        if nw <= inner:
+            break
+        nsize -= 3
+    nb = nf.getbbox("SWAP STANDUP")
+    nx = G + (inner - nw) // 2
+    for t, fill in name_words:
+        d.text((nx, y - nb[1]), t, font=nf, fill=fill)
+        nx += d.textlength(t, font=nf) + space_w
+    y += (nb[3] - nb[1]) + round(H * 0.022)
+
+    desc = "своп одежды в кофейне"
+    desc_f = font(GOLOS_MED, 38)
+    db = desc_f.getbbox(desc)
+    d.text((G + (inner - (db[2] - db[0])) // 2 - db[0], y - db[1]), desc, font=desc_f, fill=MUTED)
+
+    _band(im, ev)
+
+    OUT.mkdir(exist_ok=True)
+    path = OUT / f"poster-{ev['slug']}-1080x1350.png"
+    im.convert("RGB").save(path)
+    return path
+
+
 VARIANTS = {
     "default": {
         "event": EVENT,
@@ -534,6 +691,8 @@ def render(variant: str = "default") -> Path:
 
 
 if __name__ == "__main__":
-    for variant in VARIANTS:
+    for variant in ("default", "kids"):
         p = render(variant)
         print(f"✓ {p.relative_to(HERE)}  ({p.stat().st_size // 1024} КБ)")
+    p = _render_standup_gig()
+    print(f"✓ {p.relative_to(HERE)}  ({p.stat().st_size // 1024} КБ)")
