@@ -753,12 +753,15 @@ def test_text_prompt_is_data_minimized() -> None:
     body = _TEXT_PROMPT.format(
         open="<<<U>>>",
         close="<<<E>>>",
+        category="Куртки",
         title="Куртка Zara",
         description="звоните +79990001122",
         condition_note="отдам за 500р, пиши в тг",
     )
     assert "Куртка Zara" in body and "звоните" in body
     assert "отдам за 500р" in body  # заметка реально доезжает до модератора
+    # #150: категория из НАШЕГО списка стоит ВНЕ ограждения как подсказка, не как данные юзера
+    assert "«Куртки»" in body and body.index("«Куртки»") < body.index("<<<U>>>")
     # B-56: user text is fenced as DATA between per-request nonce markers (injection-hardening).
     assert "<<<U>>>" in body and "<<<E>>>" in body
     for leaked in ("user_id", "phone_hash", "district", "avatar", "owner_id"):
@@ -786,6 +789,47 @@ def test_text_prompt_covers_kids_catalogue_and_age_limit() -> None:
     # прежние правила гардероба на месте — расширение не должно было их вытеснить
     for clause in ("НИЖНЕЕ БЕЛЬЁ", "НОСКИ", "КУПАЛЬНИКИ", "продать за"):
         assert clause in _TEXT_PROMPT, f"старая клауза потеряна при расширении: {clause}"
+
+
+def test_text_prompt_does_not_read_tops_as_underwear() -> None:
+    """Обращение #150 (2026-09-15): «Белый кружевной топ» отбит ТЕКСТОМ как бельё, до фото не
+    дошло. Живой прогон Haiku (`scripts/text_screen_eval.py`, числа в его докстринге): до правки
+    ложно отбивались кружевной топ, топ на бретелях, спортивный топ, боди, бралетт, комбинация,
+    ночная сорочка. Замок держит клаузы промпта, а не поведение модели (оно стоит денег);
+    категория уезжает подсказкой вне ограждения."""
+    for clause in (
+        "только однозначные названия белья",
+        "термобельё",
+        "топы и майки",
+        "кружевные",
+        "бралетты",
+        "ставь prohibited=false: фотографии проверяются отдельно",
+        "Категорию вещи человек выбрал из списка площадки: «{category}»",
+    ):
+        assert clause in _TEXT_PROMPT, f"клауза про верх/бельё пропала: {clause}"
+    # однозначные слова белья и купальников по-прежнему названы поимённо
+    for word in ("трусы", "бюстгальтер", "купальник", "носки"):
+        assert word in _TEXT_PROMPT
+
+
+async def test_text_screen_passes_category_and_no_temperature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#150: имя атомарной категории («Топы», как в справочнике) доезжает до промпта. И замок
+    контракта: `temperature` НЕ шлётся, как у живого vision-провайдера — на новых Claude параметр
+    даёт 400, а этот вызов fail-open, то есть при бампе модели скрин выключился бы молча."""
+    captured: dict[str, Any] = {}
+    _patch_text_http(monkeypatch, _anthropic_text_response({"prohibited": False}), captured)
+    r = await moderate_item_text(
+        _anthropic_text_settings(),
+        title="Белый кружевной топ",
+        description=None,
+        category_name="Топы",
+    )
+    assert r.approved and r.meta["text_checked"] is True
+    assert "temperature" not in captured["json"]
+    content = captured["json"]["messages"][0]["content"]
+    assert "«Топы»" in content and "Белый кружевной топ" in content
 
 
 # ─────────────────────────── B-53: label sanitizer (trust boundary) ───────────────────────────

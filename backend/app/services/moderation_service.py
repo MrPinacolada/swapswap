@@ -386,6 +386,7 @@ async def process_item_moderation(
         declared_group = category.group_key if category else ""
         category_key = declared_group or str(category_id)
         declared_atomic = category.key if category else ""  # PR-3: атомарная сверка (spec §4.6)
+        category_name = category.name if category else None  # #150: подсказка текстовому скрину
         photo_keys = list(item.photos)
         owner_id = item.owner_id
         declared = item.declared_condition
@@ -410,7 +411,11 @@ async def process_item_moderation(
     # B-40: cheap Haiku text screen FIRST — prohibited text (banned goods, contacts-to-bypass,
     # selling-for-money, toxic) → REJECT before the pricier vision call. Fail-open in the helper.
     text_result = await moderate_item_text(
-        settings, title=title, description=description, condition_note=condition_note
+        settings,
+        title=title,
+        description=description,
+        condition_note=condition_note,
+        category_name=category_name,
     )
     if not text_result.approved:
         reject = ModerationResult(
