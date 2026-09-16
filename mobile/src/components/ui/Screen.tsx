@@ -118,8 +118,8 @@ export function Screen({
           {onBack != null ? (
             <Pressable
               onPress={onBack}
-              hitSlop={12}
-              style={styles.navBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 16, right: 12 }}
+              style={styles.navBtnBack}
               accessibilityRole="button"
               accessibilityLabel="Назад"
             >
@@ -134,8 +134,8 @@ export function Screen({
           {onClose != null ? (
             <Pressable
               onPress={onClose}
-              hitSlop={12}
-              style={styles.navBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 16 }}
+              style={styles.navBtnClose}
               accessibilityRole="button"
               accessibilityLabel="Закрыть"
             >
@@ -199,8 +199,13 @@ const styles = StyleSheet.create({
   // Гэп кластера (8) для каретки великоват — она должна читаться частью заголовка.
   caret: { marginLeft: -2 },
   titleFill: { flex: 1 },
-  navBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-  // ‹ — bottom+left borders on a square rotated 45° point the corner left.
+  // Глифы прижаты к полям экрана, а не к центру своей коробки (owner 2026-09-16: «хедер не в
+  // линию по контейнеру»): «‹» начинается ровно там же, где строки списка под ним, «✕»
+  // кончается там же, где кончаются они. Коробки узкие, цель касания добирает hitSlop (≥ 48).
+  navBtnBack: { width: 24, height: 32, alignItems: 'flex-start', justifyContent: 'center' },
+  navBtnClose: { width: 18, height: 32, alignItems: 'center', justifyContent: 'center' },
+  // ‹ — bottom+left borders on a square rotated 45° point the corner left. Левый угол
+  // повёрнутого квадрата выступает за его коробку на ~2 pt: marginLeft 2 ставит его на поле.
   back: {
     width: 10,
     height: 10,
@@ -208,7 +213,7 @@ const styles = StyleSheet.create({
     borderLeftWidth: 2.5,
     borderColor: color.ink,
     transform: [{ rotate: '45deg' }],
-    marginLeft: 3,
+    marginLeft: 2,
   },
   closeBar: { position: 'absolute', width: 18, height: 2.5, borderRadius: 2, backgroundColor: color.ink },
   closeA: { transform: [{ rotate: '45deg' }] },

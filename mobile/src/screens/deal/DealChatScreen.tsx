@@ -447,7 +447,9 @@ export function DealChatScreen() {
     runAction(cancelDeal);
   }, [runAction]);
 
-  const chip = statusChip(deal.status);
+  // Роль в чип и подпись: «Забрала» розой у получательницы, «Отдала» зелёным у отдающей
+  // (favorites-2026-09-15 §4б), та же таблица, что в строке списка.
+  const chip = statusChip(deal.status, role);
   const cc = role ? cancelCopy(deal, role) : { title: '', body: '' };
 
   return (
@@ -492,7 +494,9 @@ export function DealChatScreen() {
           </Text>
         )}
         <View style={[styles.chip, { backgroundColor: chip.bg }]}>
-          <Text style={[styles.chipText, { color: chip.fg }]}>{dealStatusLabel(deal.status)}</Text>
+          <Text style={[styles.chipText, { color: chip.fg }]}>
+            {dealStatusLabel(deal.status, role)}
+          </Text>
         </View>
       </View>
 

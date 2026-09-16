@@ -54,7 +54,7 @@ export function LegalDocScreen({ route, navigation }: Props) {
       <View style={styles.header}>
         <Pressable
           onPress={() => navigation.goBack()}
-          hitSlop={10}
+          hitSlop={{ top: 6, bottom: 6, left: 20, right: 10 }}
           style={styles.back}
           accessibilityRole="button"
           accessibilityLabel="Назад"
@@ -99,7 +99,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: color.line,
   },
-  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  // Шеврон на поле контента (gutter 20 при полях шапки 16), а не в центре коробки 44
+  // (owner 2026-09-16: «хедер не в линию по контейнеру»); цель касания добирает hitSlop.
+  back: { width: 28, height: 44, alignItems: 'flex-start', justifyContent: 'center', marginLeft: 4 },
   chevron: { width: 12, height: 18, justifyContent: 'center' },
   chevronTop: {
     position: 'absolute',

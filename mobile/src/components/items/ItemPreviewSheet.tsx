@@ -28,7 +28,7 @@ import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { FeedItem } from '../../types/item';
-import { SegmentBar } from '../feed/SegmentBar';
+import { PhotoDashes } from '../feed/PhotoDashes';
 import { Button } from '../ui/Button';
 import { Img, prefetchImages } from '../ui/Img';
 import { WardrobeSaveRow } from '../wardrobe/WardrobeSaveRow';
@@ -241,7 +241,7 @@ export const ItemPreviewSheet = forwardRef<ItemPreviewHandle, Props>(function It
               <View style={styles.pricePill} pointerEvents="none">
                 <Text style={styles.priceText}>{pointsLabel(item.price_points)}</Text>
               </View>
-              <SegmentBar count={photos.length} index={shownIdx} />
+              <PhotoDashes count={photos.length} index={shownIdx} />
             </View>
 
             <Text style={styles.title} numberOfLines={2}>

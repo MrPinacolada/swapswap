@@ -225,7 +225,7 @@ describe('тема полосы под фото (§3)', () => {
 });
 
 describe('тон ВЕРХА кадра: сегмент-бар и «Примерить» (§3)', () => {
-  const SEGMENT = read('SegmentBar.tsx');
+  const DASHES = read('PhotoDashes.tsx');
   const TRYON = read('TryOnBadge.tsx');
 
   it('верх меряется отдельно от полосы — это разные куски фотографии', () => {
@@ -246,18 +246,29 @@ describe('тон ВЕРХА кадра: сегмент-бар и «Пример�
   });
 
   it('по умолчанию тон «dark» — прежний вид для вызовов, которым считать его неоткуда', () => {
-    // Детальный экран переиспользует SegmentBar до загрузки вещи; молчаливая смена вида там была
-    // бы регрессом, а не фичей.
+    // Шторки вещи ставят чёрточки без тона (blurhash там не считается); молчаливая смена вида
+    // там была бы регрессом, а не фичей.
     expect(CARD).toMatch(/tone = 'dark',/);
-    expect(SEGMENT).toMatch(/tone = 'dark' \}: Props/);
+    expect(DASHES).toMatch(/tone = 'dark' \}: Props/);
     expect(TRYON).toMatch(/tone = 'dark',/);
-    expect(SEGMENT).toMatch(/export type SegmentTone = 'dark' \| 'light'/);
     expect(TRYON).toMatch(/export type TryOnTone = 'dark' \| 'light'/);
   });
 
-  it('светлый вариант сегмент-бара — чернильный, а не «чуть менее белый»', () => {
-    expect(SEGMENT).toMatch(/segActiveLight: \{ backgroundColor: 'rgba\(39,33,40,0\.85\)' \}/);
-    expect(SEGMENT).toMatch(/segLight: \{ backgroundColor: 'rgba\(39,33,40,0\.25\)' \}/);
+  it('светлый вариант чёрточек — чернильный, а не «чуть менее белый»', () => {
+    expect(DASHES).toMatch(/dashOnLight: \{ backgroundColor: 'rgba\(39,33,40,0\.85\)' \}/);
+    expect(DASHES).toMatch(/dashLight: \{ backgroundColor: 'rgba\(39,33,40,0\.25\)' \}/);
+  });
+
+  it('длинных полос SegmentBar больше нет нигде: шторки вещи тоже на чёрточках (owner 2026-09-16)', () => {
+    for (const f of [
+      '../favorites/FavoriteDetailSheet.tsx',
+      '../deals/DealItemSheet.tsx',
+      '../items/ItemPreviewSheet.tsx',
+    ]) {
+      const src = read(f);
+      expect(src).not.toMatch(/SegmentBar/);
+      expect(src).toMatch(/<PhotoDashes count=/);
+    }
   });
 
   it('«Try on» — белая пилюля в градиентной рамке с искрами, от тона не зависит (референс 2026-09-14)', () => {

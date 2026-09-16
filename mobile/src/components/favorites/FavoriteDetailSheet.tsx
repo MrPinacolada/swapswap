@@ -37,7 +37,7 @@ import type { FavoriteItem } from '../../types/favorite';
 import { WardrobeSaveRow } from '../wardrobe/WardrobeSaveRow';
 import { wardrobeRowState } from '../wardrobe/wardrobeRow';
 import { ItemDefects } from '../items/ItemDefects';
-import { SegmentBar } from '../feed/SegmentBar';
+import { PhotoDashes } from '../feed/PhotoDashes';
 import { CARD_CHIP_MAX_FONT_SCALE, windowFit } from '../../lib/narrowLayout';
 import { TryOnBadge } from '../feed/TryOnBadge';
 import { Button } from '../ui/Button';
@@ -323,7 +323,7 @@ export const FavoriteDetailSheet = forwardRef<FavoriteDetailHandle, Props>(
                     <TryOnBadge compact={fit.tryOnCompact} />
                   ) : null}
                 </View>
-                <SegmentBar count={slides.length} index={shownIdx} />
+                <PhotoDashes count={slides.length} index={shownIdx} />
 
                 {available && canTryOnGroup(item.group_key) && stage !== 'busy' ? (
                   <Pressable
@@ -557,7 +557,7 @@ const styles = StyleSheet.create({
   ownerName: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
   ownerSub: { fontFamily: font.regular, fontSize: 13, color: color.muted, marginTop: 1 },
   // Try-on — бейдж на фото (owner 2026-07-25). Прозрачный хит-слой над визуальным TryOnBadge (тот
-  // pointerEvents none) ловит тап; поверх zones/SegmentBar. Покрывает бейдж (top:22 right:14).
+  // pointerEvents none) ловит тап; поверх zones/PhotoDashes. Покрывает бейдж (top:22 right:14).
   tryonBadgeHit: { position: 'absolute', top: 14, right: 8, height: 46, zIndex: 4 },
   tryonBusyOverlay: {
     position: 'absolute',

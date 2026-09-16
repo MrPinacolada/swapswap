@@ -7,6 +7,7 @@ import { DealChatScreen } from '../screens/deal/DealChatScreen';
 import { EventDetailScreen } from '../screens/events/EventDetailScreen';
 import { FeedbackComposeScreen } from '../screens/feedback/FeedbackComposeScreen';
 import { FeedbackScreen } from '../screens/feedback/FeedbackScreen';
+import { SwapsScreen } from '../screens/favorites/SwapsScreen';
 import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
@@ -59,6 +60,8 @@ export function RootNavigator() {
           ) : null}
           <Stack.Screen name="Tabs" component={TabNavigator} />
           <Stack.Screen name="DealChat" component={DealChatScreen} />
+          {/* Примерка favorites-2026-09-15 §4в: список сделок своим экраном, из лотка «Свопы». */}
+          <Stack.Screen name="Swaps" component={SwapsScreen} />
           {/* B-12: «Загрузить» merged into the «Отдать» tab; «Мои вещи» is a drill-in pushed from
               Профиль (and from the upload done-state) with a ‹ back. */}
           <Stack.Screen name="MyItems" component={MyItemsScreen} />

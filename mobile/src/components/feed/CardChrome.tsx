@@ -252,13 +252,24 @@ const styles = StyleSheet.create({
     // the medium accent was only ~3.2:1 (fails AA for this size).
     backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
-    paddingVertical: 7,
+    // Поля НЕ симметричные (owner 2026-09-16, «текст не по центру чипа»): у Golos подъём строки
+    // заметно больше спуска, и строчный текст в чипе с равными полями сидит на ~1,5 pt ниже
+    // середины (замер по скриншоту: «р. 44» и «с историей»). Полтора пункта сверху переносим вниз,
+    // высота чипа та же. То же у чипов фактов и изъянов ниже; `includeFontPadding: false` на
+    // тексте, чтобы Android не добавлял к подъёму ещё и свои поля строки.
+    paddingTop: 5.5,
+    paddingBottom: 8.5,
     paddingHorizontal: 14,
     // Если места всё же не хватит, ужимается ЭТА пилюля: число баллов с многоточием остаётся
     // читаемым фактом, а обрезанная иконка примерки перестаёт быть аффордансом.
     flexShrink: 1,
   },
-  pointsText: { color: color.white, fontFamily: font.bold, fontSize: 14 },
+  pointsText: {
+    color: color.white,
+    fontFamily: font.bold,
+    fontSize: 14,
+    includeFontPadding: false,
+  },
   // Владелица: первый чип в общем ряду, та же высота 28px, но НЕ тот же материал — сплошной белый
   // с тёмным текстом (owner-правка 2026-07-16: полупрозрачный сливался с чипами категорий).
   ownerChip: {
@@ -340,10 +351,11 @@ const styles = StyleSheet.create({
   // Текст пилюли тоже НЕ сжимается: это он резался в «Подробне ›».
   handleText: { flexShrink: 0, fontFamily: font.semibold, fontSize: 12 },
   row: { flexDirection: 'row', gap: 8 },
-  chip: { borderRadius: radius.pill, paddingVertical: 5, paddingHorizontal: 12 },
-  chipText: { fontSize: 13, fontFamily: font.semibold },
-  defectChip: { borderRadius: radius.pill, paddingVertical: 4, paddingHorizontal: 11 },
-  defectText: { fontSize: 12, fontFamily: font.medium },
+  // Поля 3,5/6,5 и 3/5 вместо 5/5 и 4/4: см. комментарий у `pointsPill`, сумма прежняя.
+  chip: { borderRadius: radius.pill, paddingTop: 3.5, paddingBottom: 6.5, paddingHorizontal: 12 },
+  chipText: { fontSize: 13, fontFamily: font.semibold, includeFontPadding: false },
+  defectChip: { borderRadius: radius.pill, paddingTop: 3, paddingBottom: 5, paddingHorizontal: 11 },
+  defectText: { fontSize: 12, fontFamily: font.medium, includeFontPadding: false },
 });
 
 /** Стили фурнитуры — наружу: чип баллов на втором экране карточки это тот же чип, что на первом. */

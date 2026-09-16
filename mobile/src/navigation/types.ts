@@ -23,6 +23,9 @@ export type RootStackParamList = {
   // B-12: nested params so a pushed screen (e.g. «Мои вещи» empty-state) can pop back and select a tab.
   Tabs: NavigatorScreenParams<TabParamList>;
   DealChat: { deal: Deal };
+  // Примерка favorites-2026-09-15 §4в (`lib/favoritesLayout.ts`): сделки ушли из сегмента
+  // «Избранного» на свой стек-экран «Свопы» с ‹ назад; в «Избранном» от них остался лоток.
+  Swaps: undefined;
   // B-12: «Мои вещи» is a drill-in pushed from Профиль (with a ‹ back); «Загрузить» merged into the
   // «Отдать» tab itself (a normal tab, not a pushed screen), so it isn't a root route.
   MyItems: undefined;

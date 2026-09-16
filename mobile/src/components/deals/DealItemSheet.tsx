@@ -21,7 +21,7 @@ import { useProfile } from '../../store/profile';
 import { color, font, radius, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import type { Item } from '../../types/item';
-import { SegmentBar } from '../feed/SegmentBar';
+import { PhotoDashes } from '../feed/PhotoDashes';
 import { ItemDefects } from '../items/ItemDefects';
 import { Button } from '../ui/Button';
 import { Img, prefetchImages } from '../ui/Img';
@@ -154,7 +154,7 @@ export const DealItemSheet = forwardRef<DealItemHandle>(function DealItemSheet(_
                   />
                 </View>
               ) : null}
-              <SegmentBar count={photos.length} index={shownIdx} />
+              <PhotoDashes count={photos.length} index={shownIdx} />
             </View>
 
             <View style={styles.headRow}>

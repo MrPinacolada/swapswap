@@ -1,3 +1,17 @@
+/**
+ * Русское склонение при числительном: `pluralRu(3, 'день', 'дня', 'дней')` → «дня». Общий
+ * хелпер для мест, где слово меняется, а не только число (`pointsLabel`/`dealsLabel` держат свои
+ * словари по-прежнему: у них слово одно и в подписи, и в ленте).
+ */
+export function pluralRu(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(n) % 100;
+  const last = abs % 10;
+  if (abs >= 11 && abs <= 14) return many;
+  if (last === 1) return one;
+  if (last >= 2 && last <= 4) return few;
+  return many;
+}
+
 /** RU plural for points: 1 балл · 2 балла · 5 баллов. */
 export function pointsLabel(n: number): string {
   const abs = Math.abs(n) % 100;

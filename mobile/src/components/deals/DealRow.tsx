@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   dealRole,
   dealStatusLabel,
-  isMyTurn,
+  giverAgreedNudge,
   isTerminalDeal,
   requestCountdownLabel,
   roleChip,
@@ -13,11 +13,20 @@ import { color, font, radius } from '../../theme';
 import type { Deal } from '../../types/deal';
 import { Img } from '../ui/Img';
 
-/** A deal card in the «Сделки» segment. «Твой ход» chip when waiting on the current user; for a
- * pending request (B-16) the giver sees «Хотят забрать» (tap → re-open accept-card), the receiver
- * «Ждём ответа хозяина» (no chat yet → not navigable). Otherwise a muted status; tap → the chat. */
+/** A deal card in the «Сделки» segment / on the «Свопы» screen. For a pending request (B-16) the
+ * giver sees «Хотят забрать» (tap → re-open accept-card), the receiver «Ждём ответа хозяйки» (no
+ * chat yet → not navigable). Otherwise a status chip by the owner's table (favorites-2026-09-15
+ * §4б); tap → the chat.
+ *
+ * Чипа «Твой ход» больше нет: он был один на два разных действия («отметь передачу» у отдающей и
+ * «подтверди получение» у получательницы), и строка не говорила, какое именно. Теперь громкий чип
+ * называет действие словами, а у отдающей в AGREED он появляется только через сутки после
+ * принятия: первые сутки стороны договариваются, и торопить некуда. `isMyTurn` в lib/deal.ts
+ * остаётся для других мест, здесь им не пользуемся. */
 /** Тихая плашка для состояний ожидания: форма как у всех, вес — самый низкий в списке. */
 const QUIET_CHIP = { bg: color.surfaceSunk, fg: color.muted };
+/** Громкий чип «ход за тобой»: залитый primaryDeep с белым текстом (B-44). */
+const LOUD_CHIP = { bg: color.primaryDeep, fg: color.onAccent };
 
 function StatusChip({ palette, label }: { palette: { bg: string; fg: string }; label: string }) {
   return (
@@ -48,10 +57,12 @@ export function DealRow({
   // #3: tap the photo → item sheet (works regardless of `navigable`); the rest → chat/accept.
   onPressPhoto: (deal: Deal) => void;
 }) {
-  const myTurn = isMyTurn(deal, userId);
   const requested = deal.status === 'REQUESTED';
   const role = dealRole(deal, userId);
   const giverRequested = requested && role === 'giver';
+  // Отдающая в AGREED: первые сутки тихое «Договариваетесь», дальше «Отметь передачу» + давность.
+  const agreedNudge =
+    role === 'giver' && deal.status === 'AGREED' ? giverAgreedNudge(deal.accepted_at) : null;
   // Роль строки: до этого по «Джинсы · Твой ход» было не понять, отдать вещь или забрать —
   // giver/receiver не рендерились вообще (жалоба владельца 2026-08-03). Пилюля стоит ПЕРЕД
   // названием: слева она собирается в вертикальную колонку и читается одним взглядом на весь
@@ -68,14 +79,14 @@ export function DealRow({
   //
   // Тихая палитра живёт ЗДЕСЬ, а не в `statusChip`: ту же функцию читает шапка чата
   // (DealChatScreen), и правка там перекрасила бы заодно её.
-  const chip = terminal || deal.status === 'DISPUTED' ? statusChip(deal.status) : QUIET_CHIP;
+  const chip = terminal || deal.status === 'DISPUTED' ? statusChip(deal.status, role) : QUIET_CHIP;
   // REQUESTED has no chat yet (opens at AGREED). Giver can tap to re-surface the accept-card;
   // the receiver's row is informational (just waiting).
   const navigable = !requested || giverRequested;
   return (
     <View style={styles.row}>
       {/* #3: тап по ФОТО → шторка вещи (как в избранном), всегда активен — даже на неактивной
-          строке «Ждём ответа хозяина» (посмотреть вещь безвредно). Своя press-подсветка. */}
+          строке «Ждём ответа хозяйки» (посмотреть вещь безвредно). Своя press-подсветка. */}
       <Pressable
         onPress={() => onPressPhoto(deal)}
         accessibilityRole="button"
@@ -126,23 +137,28 @@ export function DealRow({
           </View>
           {giverRequested ? (
             <View style={styles.requestedRow}>
-              <View style={styles.turnChip}>
-                <Text style={styles.turnText}>Хотят забрать</Text>
-              </View>
+              <StatusChip palette={LOUD_CHIP} label="Хотят забрать" />
               {deal.created_at ? (
                 <Text style={styles.countdown}>{requestCountdownLabel(deal.created_at)}</Text>
               ) : null}
             </View>
-          ) : myTurn ? (
-            <View style={styles.turnChip}>
-              <Text style={styles.turnText}>Твой ход</Text>
+          ) : agreedNudge != null ? (
+            // Сутки прошли: отметка передачи живёт в чате, строка зовёт туда и говорит, сколько
+            // сделка уже стоит (напоминания D-141).
+            <View style={styles.requestedRow}>
+              <StatusChip palette={LOUD_CHIP} label="Отметь передачу" />
+              <Text style={styles.countdown} numberOfLines={1}>
+                {agreedNudge}
+              </Text>
             </View>
+          ) : role === 'receiver' && deal.status === 'GIVER_CONFIRMED' ? (
+            <StatusChip palette={LOUD_CHIP} label={dealStatusLabel(deal.status, role)} />
           ) : requested && role === 'receiver' && onWithdraw != null ? (
             // T1d: у получателя на ожидающей заявке — статус + тихая кнопка отзыва. Кнопка живёт
             // в НЕнавигабельной зоне строки (rest отключён на REQUESTED-receiver) — конфликта
             // жестов нет.
             <View style={styles.requestedRow}>
-              <StatusChip palette={chip} label="Ждём ответа хозяина" />
+              <StatusChip palette={chip} label={dealStatusLabel(deal.status, role)} />
               <Pressable
                 onPress={() => onWithdraw(deal)}
                 hitSlop={8}
@@ -154,10 +170,9 @@ export function DealRow({
               </Pressable>
             </View>
           ) : (
-            <StatusChip
-              palette={chip}
-              label={requested ? 'Ждём ответа хозяина' : dealStatusLabel(deal.status)}
-            />
+            // AGREED у обеих ролей в первые сутки, GIVER_CONFIRMED у отдающей, спор и завершённые:
+            // подпись из таблицы, палитра тихая, кроме спора и терминальных.
+            <StatusChip palette={chip} label={dealStatusLabel(deal.status, role)} />
           )}
         </View>
         {navigable ? <Text style={styles.chevron}>›</Text> : null}
@@ -207,7 +222,7 @@ const styles = StyleSheet.create({
   rolePill: { borderRadius: radius.pill, borderWidth: 1, paddingVertical: 1, paddingHorizontal: 8 },
   rolePillText: { fontFamily: font.semibold, fontSize: 12 },
   requestedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  // T1d: тихая рамочная пилюля — действие второго плана, не конкурирует с «Твой ход».
+  // T1d: тихая рамочная пилюля — действие второго плана, не конкурирует с громким чипом.
   withdrawChip: {
     borderRadius: radius.pill,
     borderWidth: 1,
@@ -216,15 +231,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   withdrawText: { fontFamily: font.semibold, fontSize: 12, color: color.muted },
-  turnChip: {
-    alignSelf: 'flex-start',
-    backgroundColor: color.primaryDeep,
-    borderRadius: radius.pill,
-    paddingVertical: 3,
-    paddingHorizontal: 10,
-  },
-  turnText: { fontFamily: font.semibold, fontSize: 12, color: color.onAccent },
-  countdown: { fontFamily: font.medium, fontSize: 12, color: color.muted },
+  // Отсчёт у «Хотят забрать» и давность у «Отметь передачу»: ужимается текст, не чип.
+  countdown: { fontFamily: font.medium, fontSize: 12, color: color.muted, flexShrink: 1 },
   // B-37: terminal-deal treatment — dimmed thumb/title + a colour status chip (statusChip palette).
   dim: { opacity: 0.55 },
   titleDim: { color: color.muted },

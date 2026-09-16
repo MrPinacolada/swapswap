@@ -1,5 +1,6 @@
 import { color } from '../theme';
 import type { Deal, DealStatus } from '../types/deal';
+import { pluralRu } from './format';
 
 export type DealRole = 'giver' | 'receiver';
 
@@ -123,13 +124,21 @@ export function autoSettleHoursLeft(giverConfirmedAt: string | null): number | n
   return ms <= 0 ? 0 : Math.ceil(ms / 3_600_000);
 }
 
-/** Short neutral status label for a deal card (receiver/giver-agnostic). */
-export function dealStatusLabel(status: DealStatus): string {
+/**
+ * Подпись статуса сделки для строки списка и шапки чата. Таблица владельца (favorites-2026-09-15
+ * §4б, «пересмотреть имена статусов»): прежнее «Договорились» врало, сделка только открылась, а
+ * «Ждём получателя» и «Передано» не говорили, с какой стороны на них смотрят. Поэтому подпись
+ * знает роль: у завершённой сделки отдающая «Отдала», получательница «Забрала»; без роли (шапка
+ * чата до загрузки партнёра, чужой список) остаётся нейтральное «Передано».
+ */
+export function dealStatusLabel(status: DealStatus, role?: DealRole | null): string {
   switch (status) {
+    case 'REQUESTED':
+      return 'Ждём ответа хозяйки';
     case 'AGREED':
-      return 'Договорились';
+      return 'Договариваетесь';
     case 'GIVER_CONFIRMED':
-      return 'Ждём получателя';
+      return role === 'receiver' ? 'Подтверди получение' : 'Ждём подтверждения';
     case 'DISPUTED':
       // Владелец 2026-08-03: «непонятно, что именно на рассмотрении». Голое «На рассмотрении» не
       // называло событие и вдобавок совпадало с ярлыком вещи на нейромодерации (FavoriteCard) —
@@ -138,21 +147,27 @@ export function dealStatusLabel(status: DealStatus): string {
       // другое (репорт на пользователя/сообщение, D-63), путать их нельзя.
       return 'Открыт спор';
     case 'COMPLETED':
+      if (role === 'giver') return 'Отдала';
+      if (role === 'receiver') return 'Забрала';
       return 'Передано';
     case 'CANCELLED':
       return 'Отменена';
-    default:
-      return 'Запрос';
   }
 }
 
 /** B-37: colour convention for a deal-status chip (shared by DealRow's terminal rows + the DealChat
  * header, so the two never drift). COMPLETED/GIVER_CONFIRMED = give-green «отдано» (the only green
- * semantic in the system, DESIGN.md); CANCELLED = muted neutral; DISPUTED = neutral-ink. */
-export function statusChip(status: DealStatus): { bg: string; fg: string } {
+ * semantic in the system, DESIGN.md); CANCELLED = muted neutral; DISPUTED = neutral-ink.
+ *
+ * Роль (favorites-2026-09-15 §4б): «Забрала» у получательницы красится розой «беру» — зелёный в
+ * системе значит только «отдаю», и завершённая сделка с той стороны в зелёном чипе называла бы
+ * человека отдающим. Спор остаётся чернилами на sunk в обеих ролях. */
+export function statusChip(status: DealStatus, role?: DealRole | null): { bg: string; fg: string } {
   switch (status) {
-    case 'GIVER_CONFIRMED':
     case 'COMPLETED':
+      if (role === 'receiver') return { bg: color.accentTint, fg: color.accentDeep };
+      return { bg: color.giveTint, fg: color.giveDeep };
+    case 'GIVER_CONFIRMED':
       return { bg: color.giveTint, fg: color.giveDeep };
     case 'DISPUTED':
       return { bg: color.surfaceSunk, fg: color.ink };
@@ -161,6 +176,25 @@ export function statusChip(status: DealStatus): { bg: string; fg: string } {
     default:
       return { bg: color.accentTint, fg: color.accentDeep };
   }
+}
+
+/** Через сколько часов после принятия тихое «Договариваетесь» у отдающей сменяется на
+ * «Отметь передачу» (favorites-2026-09-15 §4б: «первые сутки, потом»). */
+export const GIVER_AGREED_NUDGE_HOURS = 24;
+
+/**
+ * Подпись-напоминание отдающей в AGREED: null первые сутки после `accepted_at` (сделка только
+ * открылась, торопить некуда), дальше «договорились N дн. назад», и строка рядом с ней зовёт
+ * отметить передачу. Считается от `accepted_at`, не от `created_at`: заявка могла провисеть
+ * часы до ответа, и это время не в счёт. Без даты (старый ответ сервера) напоминания нет: лучше
+ * промолчать, чем дёргать по выдуманному сроку.
+ */
+export function giverAgreedNudge(acceptedAt: string | null, now: number = Date.now()): string | null {
+  if (!acceptedAt) return null;
+  const ms = now - new Date(acceptedAt).getTime();
+  if (Number.isNaN(ms) || ms < GIVER_AGREED_NUDGE_HOURS * 3_600_000) return null;
+  const days = Math.floor(ms / 86_400_000);
+  return `договорились ${days} ${pluralRu(days, 'день', 'дня', 'дней')} назад`;
 }
 
 /** B-37: terminal deals (COMPLETED / CANCELLED) sink below the active ones in «Сделки». */
