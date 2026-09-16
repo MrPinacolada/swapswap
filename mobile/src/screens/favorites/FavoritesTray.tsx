@@ -11,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import Animated, { Easing, LinearTransition, ReduceMotion } from 'react-native-reanimated';
 
 import { ApiClientError } from '../../api/client';
 import { getIncomingRequests, getMyDeals, requestItem, withdrawDeal } from '../../api/deals';
@@ -52,7 +53,7 @@ import { useFeedSignal } from '../../store/feed';
 import { usePoints } from '../../store/points';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
-import { color, font, space } from '../../theme';
+import { color, easeOut, font, space } from '../../theme';
 import type { Deal } from '../../types/deal';
 import type { FavoriteItem } from '../../types/favorite';
 import type { MissedItem } from '../../types/missed';
@@ -86,6 +87,11 @@ interface SentClaim {
   index: number;
   cancelling: boolean;
 }
+
+/** Переезд ячеек при изменении списка: та же кривая и длительность, что у остальных переходов. */
+const LIST_MOVE = LinearTransition.duration(260)
+  .easing(Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]))
+  .reduceMotion(ReduceMotion.System);
 
 const rowKey = (r: Row): string => {
   switch (r.kind) {
@@ -133,9 +139,6 @@ export function FavoritesTray() {
   const [items, setItems] = useState<FavoriteItem[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [sent, setSent] = useState<Record<number, SentClaim>>({});
-  // Строки, которые сейчас уходят (мусорка, срок корешка): из данных их убирает `onLeft`, когда
-  // сжатие доиграло, иначе соседи прыгнули бы на высоту строки.
-  const [leaving, setLeaving] = useState<Record<number, true>>({});
   // `sent` в ref для колбэков строк: иначе каждая заявка пересоздавала бы их и перерисовывала все
   // карточки списка (VirtualizedList жаловался на медленное обновление).
   const sentRef = useRef(sent);
@@ -291,11 +294,20 @@ export function FavoritesTray() {
     [items, loadFavorites, showToast, nav],
   );
 
-  // Три секунды прошли, корешок погас: списки перечитываем, вещь уходит из сохранённых, лоток
-  // считает новую заявку.
-  const onSentExpire = useCallback((item: FavoriteItem) => {
-    setLeaving((cur) => ({ ...cur, [item.item_id]: true }));
-  }, []);
+  // Три секунды прошли: корешок уходит (соседи подъезжают), списки перечитываем, вещь уходит из
+  // сохранённых, лоток считает новую заявку.
+  const onSentExpire = useCallback(
+    (item: FavoriteItem) => {
+      setSent((cur) => {
+        const { [item.item_id]: _gone, ...rest } = cur;
+        return rest;
+      });
+      setItems((cur) => (cur == null ? cur : cur.filter((f) => f.item_id !== item.item_id)));
+      loadFavorites();
+      loadDeals();
+    },
+    [loadFavorites, loadDeals],
+  );
 
   // «Отменить» на корешке: отзыв без последствий (T1d, D-97), затем повторный favorite, чтобы
   // вещь честно вернулась в сохранённые (паттерн `onClaimCancel` в ленте: `request` на бэке
@@ -349,34 +361,8 @@ export function FavoritesTray() {
     },
     [loadFavorites],
   );
-  // Мусорка на карточке без «Хочу забрать»: то же, что «Убрать» в шторке, но сначала строка
-  // сжимается (`SavedRow`), а данные меняются в `onLeft`.
-  const onRemoveFromCard = useCallback((it: FavoriteItem) => {
-    setLeaving((cur) => ({ ...cur, [it.item_id]: true }));
-  }, []);
-
-  // Сжатие доиграло: корешок → списки перечитываем (вещь уходит из сохранённых, лоток считает
-  // новую заявку); карточка → убираем из избранного.
-  const onLeft = useCallback(
-    (it: FavoriteItem) => {
-      setLeaving((cur) => {
-        const { [it.item_id]: _done, ...rest } = cur;
-        return rest;
-      });
-      if (sentRef.current[it.item_id]) {
-        setSent((cur) => {
-          const { [it.item_id]: _gone, ...rest } = cur;
-          return rest;
-        });
-        setItems((cur) => (cur == null ? cur : cur.filter((f) => f.item_id !== it.item_id)));
-        loadFavorites();
-        loadDeals();
-      } else {
-        onRemove(it.item_id);
-      }
-    },
-    [loadFavorites, loadDeals, onRemove],
-  );
+  // Мусорка на карточке: то же, что «Убрать» в шторке.
+  const onRemoveFromCard = useCallback((it: FavoriteItem) => onRemove(it.item_id), [onRemove]);
 
   // B-80: вещь уехала в гардероб — чиним снимок в списке, из которого шторку и открывают.
   const onSavedToWardrobe = useCallback((itemId: number) => {
@@ -592,13 +578,11 @@ export function FavoritesTray() {
               <SavedRow
                 item={row.item}
                 claim={row.claim}
-                leaving={leaving[row.item.item_id] === true}
                 onPress={openDetail}
                 onRequest={onRequestFromCard}
                 onRemove={onRemoveFromCard}
                 onCancel={onSentCancel}
                 onExpire={onSentExpire}
-                onLeft={onLeft}
               />
             </View>
           );
@@ -663,11 +647,9 @@ export function FavoritesTray() {
       scrollToMissed,
       onRequestFromCard,
       onRemoveFromCard,
-      leaving,
       openDetail,
       onSentCancel,
       onSentExpire,
-      onLeft,
       onReclaim,
       shopStub,
       shopMissed,
@@ -690,11 +672,21 @@ export function FavoritesTray() {
           <ActivityIndicator color={color.primary} />
         </View>
       ) : (
-        <FlatList
+        <Animated.FlatList
           ref={listRef}
           data={rows}
           keyExtractor={rowKey}
           renderItem={renderRow}
+          // Изменения списка (мусорка, карточка → корешок, уход корешка) анимирует reanimated в
+          // UI-потоке: ячейки едут layout-переходом, содержимое строк гаснет/проявляется своими
+          // entering/exiting (`SavedRow`). Первый OTA D-147 вёл `height` строки руками: на Android
+          // это полный layout FlatList на каждый кадр, удаление шло рывками. RN `LayoutAnimation`
+          // не вариант: на новой архитектуре reanimated подменяет её драйвер
+          // (`setAnimationDelegate`), и `configureNext` молча ничего не делает.
+          itemLayoutAnimation={LIST_MOVE}
+          // Android по умолчанию отсоединяет вью за экраном; с layout-анимациями это мигание
+          // уходящих строк у нижней кромки. Список короткий, память не аргумент.
+          removeClippedSubviews={false}
           // Горизонтальных полей у списка нет: их ставит каждая строка сама, а полка «Мимо»
           // едет от края до края. Снизу: gutter + запас под верхнюю половину впадины диска
           // «Отдать» на кромке классического бара (§4в) + инсет плавающего бара, если он.
