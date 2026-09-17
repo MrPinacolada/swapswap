@@ -402,6 +402,11 @@ async def _explore_candidates(
     return [DeckCandidate(id=r[0], feed_score=r[1], group_key=r[2], condition=r[3]) for r in rows]
 
 
+#: Минимальный размер колоды, при котором Herfindahl-топ-20 читается как сигнал пузыря, а не как
+#: следствие того, что карточек меньше двадцати.
+_BUBBLE_MIN_DECK = 20
+
+
 @dataclass(frozen=True)
 class BuildResult:
     ids: list[int]
@@ -460,7 +465,10 @@ async def build_snapshot(
     boost = await session_boost(redis, s, user_id=user_id)
     deck = build_deck(s, candidates, affinity=affinity, explore=explore, session_boost=boost)
     # §9/§12 п.4: Herfindahl топ-20 — при КАЖДОЙ сборке, и в бою тоже (монитор пузыря).
-    if deck.herfindahl20 > 0.60:
+    # Но только когда топ-20 есть: на колоде из одной-двух карточек H = 1.0 по арифметике, а не
+    # по пузырю, и за 03–17.09 такой warning сработал 112 раз на `deck=1` (разбор 2026-09-17),
+    # заглушив монитор, ради которого он заведён. Метрика в строке техметрик пишется всегда.
+    if deck.herfindahl20 > 0.60 and len(deck.ids) >= _BUBBLE_MIN_DECK:
         _log.warning(
             "feed-deck: herfindahl20=%.3f > 0.60 (user %s, deck=%d) — пузырь топ-20",
             deck.herfindahl20,

@@ -18,7 +18,9 @@ from app.core.logging_setup import setup_logging
 @pytest.fixture(autouse=True)
 def _restore_levels() -> None:
     """Тест крутит глобальное состояние logging — возвращаем как было."""
-    names = ["", "botocore", "httpcore", "httpx", "PIL", "urllib3", "arq", "swap.tryon"]
+    names = [
+        "", "botocore", "httpcore", "httpx", "PIL", "urllib3", "arq", "swap.tryon", "hpack", "h2"
+    ]
     saved = {n: logging.getLogger(n).level for n in names}
     yield
     for n, lvl in saved.items():
@@ -32,7 +34,9 @@ def test_debug_keeps_app_verbose_but_muzzles_third_party(monkeypatch: pytest.Mon
     # Свои логгеры реально уходят в DEBUG — иначе отладка в проде невозможна.
     assert logging.getLogger("swap.tryon").isEnabledFor(logging.DEBUG)
     # А чужой шум — нет: именно он и надувал лог до 16 МБ.
-    for noisy in ("botocore", "httpcore", "PIL", "urllib3"):
+    # `hpack`/`h2` — HTTP/2 под APNs: на DEBUG печатают каждый заголовок, включая токен устройства
+    # в `:path` (разбор логов 2026-09-17: 55 % объёма дампа).
+    for noisy in ("botocore", "httpcore", "PIL", "urllib3", "hpack", "h2"):
         assert not logging.getLogger(noisy).isEnabledFor(logging.DEBUG), noisy
     # httpx на INFO полезен (строка на запрос), но не на DEBUG.
     assert logging.getLogger("httpx").isEnabledFor(logging.INFO)

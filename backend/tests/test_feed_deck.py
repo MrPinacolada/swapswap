@@ -776,7 +776,9 @@ async def test_herfindahl_warning_on_single_group(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """§9/§12 п.4: Herfindahl топ-20 считается при КАЖДОЙ сборке; > 0.60 → warning-лог
-    (одна группа → H = 1.0)."""
+    (одна группа → H = 1.0). Но только на колоде, где топ-20 вообще есть: на двух карточках
+    H = 1.0 по арифметике, и такой warning 112 раз за две недели сработал на `deck=1`
+    (разбор логов 2026-09-17), похоронив монитор в шуме."""
     _deck_on(monkeypatch, epsilon=0.0)
     owner = await _user(sm, "+79996000190")
     viewer = await _user(sm, "+79996000191")
@@ -785,7 +787,32 @@ async def test_herfindahl_warning_on_single_group(
     await _item(sm, owner=owner, cid=cid, score=80.0)
     with caplog.at_level(logging.WARNING, logger="app.services.feed_deck"):
         assert (await api.get("/items/feed", headers=_auth(viewer))).status_code == 200
-    assert any("herfindahl20" in rec.message for rec in caplog.records)
+    # Две карточки одной группы: метрика в строке техметрик есть, warning'а про пузырь нет.
+    assert not any(
+        rec.levelno == logging.WARNING and "пузырь" in rec.message for rec in caplog.records
+    )
+
+
+async def test_herfindahl_warning_fires_on_full_single_group_deck(
+    api: httpx.AsyncClient,
+    sm: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Двадцать карточек одной группы — вот это уже пузырь, и монитор обязан кричать.
+    Отдельный тест, а не второй запрос в предыдущем: снапшот колоды живёт `feed_deck_ttl_sec`,
+    и повторный GET отдал бы кэш, собранный из двух карточек."""
+    _deck_on(monkeypatch, epsilon=0.0)
+    owner = await _user(sm, "+79996000192")
+    viewer = await _user(sm, "+79996000193")
+    cid = await _category(sm)
+    for i in range(20):
+        await _item(sm, owner=owner, cid=cid, score=90.0 - i)
+    with caplog.at_level(logging.WARNING, logger="app.services.feed_deck"):
+        assert (await api.get("/items/feed", headers=_auth(viewer))).status_code == 200
+    assert any(
+        rec.levelno == logging.WARNING and "пузырь" in rec.message for rec in caplog.records
+    )
 
 
 def _metrics_lines(caplog: pytest.LogCaptureFixture) -> list[str]:

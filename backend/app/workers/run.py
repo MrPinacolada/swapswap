@@ -92,7 +92,14 @@ async def _run() -> None:
 
 
 def main() -> None:
-    asyncio.run(_run())
+    try:
+        asyncio.run(_run())
+    except asyncio.CancelledError:
+        # SIGTERM при деплое: arq отменяет главную задачу основного воркера, и отмена выходила из
+        # `asyncio.run` трейсбеком на каждый рестарт (пять за 03–17.09, разбор 2026-09-17). Это
+        # штатная остановка, а не сбой; настоящие ошибки задач сюда не попадают — их arq логирует
+        # сам и в `j_failed`.
+        pass
 
 
 if __name__ == "__main__":

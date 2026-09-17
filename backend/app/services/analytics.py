@@ -196,6 +196,14 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # что человек решил «отдаю» (стопка локальная и до публикации на сервер не уходит) и чем
         # сессия кончилась. Остальное сервер добирает сам — см. `wardrobe_reviewed` ниже.
         "client:wardrobe_sort",
+        # D-130: исход СЪЁМКИ при заведении вещи в шкаф (`AddWardrobeSheet.tsx`). Мобилка шлёт с
+        # 11.09, а список не знал — три дропа `unknown_event_type` в логах 03–17.09 (разбор
+        # 2026-09-17), то есть метрика «камера не открывается» не писалась вовсе.
+        #   props: {own: bool — своя камера (expo-camera) или системная;
+        #           outcome ∈ shot | failed | denied_<что> | to_gallery | canceled | too_big |
+        #                     unreadable}
+        # ПД не несёт; ключи проходят денилист (`own`, `outcome`).
+        "client:wardrobe_add_camera",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────
@@ -229,6 +237,11 @@ CLIENT_SCREENS = frozenset(
         "Feed",
         "Give",
         "Favorites",
+        # D-147: экран «Свопы» (сделки, вынесенные из «Избранного» в лоток). Заведён 16.09,
+        # дропался как unknown_screen четыре раза за первые сутки (разбор логов 2026-09-17), и
+        # тест `test_screen_allowlist_covers_the_whole_navigation` это поймал — ровно для этого
+        # он и читает навигатор, а не копию списка.
+        "Swaps",
         "Profile",
         "MyItems",
         "EditItem",  # D-114: правка вещи — отдельный роут поверх «Моих вещей»

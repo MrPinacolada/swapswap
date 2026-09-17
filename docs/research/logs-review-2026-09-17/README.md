@@ -112,3 +112,18 @@ code-signing (T из памяти). Пока сборки нет, ничего �
 применён): бэк `dfk3s7x1t86ed3xdc0x4p8fi`, воркер `f6dmyawmon8779oz6bf38ool`, лендинг
 `v10ou0u9fc4bhgpakt1wt6gw`, админка `w3pvjo2ekz97vmqyruwdxl8k`. Список за период:
 `GET /admin/logs/services?frm=…&to=…`. Дамп по 6 часов укладывается в кап 100k даже с DEBUG.
+
+## 5. Статус правок (2026-09-17, вечер)
+
+| # | Что сделано | Где |
+| --- | --- | --- |
+| 1 | сборка 0.1.2 подготовлена и собрана (D-148): свежий встроенный JS, `fallbackToCacheTimeout` 3000, подпись OTA, expo-blur, сплэш в палитре | `docs/operations/build-0.1.2.md` |
+| 2 | `Swaps` в `CLIENT_SCREENS`, тест навигации снова зелёный | `backend/app/services/analytics.py` |
+| 3 | `client:wardrobe_add_camera` в allowlist событий | там же |
+| 4 | `hpack`/`h2` в пол логгеров (WARNING), тест; `LOG_LEVEL=INFO` в Coolify — за владельцем | `backend/app/core/logging_setup.py` |
+| 5 | warning о пузыре только при колоде ≥ 20, два теста | `backend/app/services/feed_deck.py` |
+| 7 | `CancelledError` на SIGTERM больше не печатается трейсбеком | `backend/app/workers/run.py` |
+| 6, 8–11 | не трогали: наблюдать после 0.1.2 (B-79 теперь и во встроенном бандле); шум | — |
+
+Правки бэка едут по HARD RULE #4: `./scripts/preflight.sh --backend` → backend → worker тем же коммитом,
+миграций нет. Две проверки на живом устройстве (тап по пушу на iOS, праймер на Android) — в чеклисте сборки.
