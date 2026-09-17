@@ -26,10 +26,18 @@ import {
   shouldCheckForOtaUpdate,
 } from '../../lib/otaReload';
 import { track } from '../../lib/telemetry';
+import { isNewer } from '../../lib/version';
 import { holdReloadOverlay, reloadBusy } from '../../store/fullScreen';
 import { color, dur, easeOut, font, space } from '../../theme';
 
 const MARK = require('../../../assets/splash-icon.png');
+
+/** Линии 0.1.0 и 0.1.1 собраны со сплэшем прежнего цвета (`color.splashBgLegacy`), в 0.1.2 сплэш
+ *  выровнен под `bg` (D-148). OTA один на все линии, а оверлей обязан повторять кадр СВОЕЙ
+ *  сборки — иначе шов вернётся ровно там, где его убирали. В деве (runtimeVersion пуст) берём
+ *  новый цвет. Снять вместе с токеном, когда старые линии перестанут получать OTA. */
+const LEGACY_SPLASH =
+  Updates.runtimeVersion != null && !isNewer(Updates.runtimeVersion, '0.1.1');
 
 /**
  * Применение скачанного OTA-обновления, пока человека не было.
@@ -247,7 +255,10 @@ export function OtaReloadHost() {
     <Modal transparent statusBarTranslucent animationType="none" visible onRequestClose={() => undefined}>
       {/* Поле НЕПРОЗРАЧНОЕ и на весь экран, включая статус-бар: сквозь него не должно просвечивать
           ничего — ни ленты, ни тёмного фото примерки. */}
-      <Animated.View style={[styles.field, { opacity: fade }]} accessibilityViewIsModal>
+      <Animated.View
+        style={[styles.field, LEGACY_SPLASH && styles.fieldLegacy, { opacity: fade }]}
+        accessibilityViewIsModal
+      >
         <View style={styles.center} pointerEvents="none">
           <Image
             source={MARK}
@@ -274,6 +285,7 @@ const MARK_SIZE = 160;
 
 const styles = StyleSheet.create({
   field: { flex: 1, backgroundColor: color.splashBg }, // см. шапку: совпадение со сплэшем — суть приёма
+  fieldLegacy: { backgroundColor: color.splashBgLegacy }, // линии до 0.1.2, см. LEGACY_SPLASH
   // Абсолютный центр ЭКРАНА, а не центр колонки с текстом: марка обязана стоять там же, где её
   // ставит нативный сплэш, иначе на границе перезагрузки появится прыжок.
   center: {

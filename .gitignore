@@ -9,6 +9,9 @@
 *.p8
 *.mobileprovision
 credentials.json
+# Приватный ключ подписи OTA (D-148): второй файл класса keystore — не в git, потеря = нельзя
+# обновлять установленные сборки 0.1.2+. Сертификат (mobile/certs/certificate.pem) — публичный, в git.
+mobile/credentials/ota-signing/
 # Push / Google services (FCM, google-services Gradle plugin) — keep off RF-resident concern + git
 # Ключ сервис-аккаунта FCM скачивается с именем вида swap-app-firebase-adminsdk-ab12c-0123.json
 # и НИ ПОД ОДИН шаблон выше не подпадал. Правильный путь — не давать файлу лечь на диск вовсе
@@ -80,3 +83,5 @@ tmp-wardrobe-a-preview/
 # Дампы логов прода для разбора (не в историю)
 tmp-logs-3d/
 tmp-packshot/
+# Выгрузка сырых analytics_events с прода (не в историю)
+tmp-analytics-export/

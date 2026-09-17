@@ -2,7 +2,7 @@
   "expo": {
     "name": "SWAP",
     "slug": "swap",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "swap",
@@ -13,8 +13,13 @@
     "updates": {
       "enabled": true,
       "url": "https://u.expo.dev/6fad9bac-1b7b-434e-bc8b-7fbad842d2cd",
-      "fallbackToCacheTimeout": 0,
-      "checkAutomatically": "ON_LOAD"
+      "fallbackToCacheTimeout": 3000,
+      "checkAutomatically": "ON_LOAD",
+      "codeSigningCertificate": "./certs/certificate.pem",
+      "codeSigningMetadata": {
+        "keyid": "main",
+        "alg": "rsa-v1_5-sha256"
+      }
     },
     "ios": {
       "bundleIdentifier": "ru.swap.app",
@@ -70,15 +75,15 @@
           "microphonePermission": false
         }
       ],
-    [
-      "expo-camera",
-      {
-        "cameraPermission": "SWAP использует камеру, чтобы сфотографировать вещь или сделать аватар.",
-        "microphonePermission": false,
-        "recordAudioAndroid": false,
-        "barcodeScannerEnabled": false
-      }
-    ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "SWAP использует камеру, чтобы сфотографировать вещь или сделать аватар.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": false
+        }
+      ],
       [
         "expo-build-properties",
         {
@@ -101,7 +106,7 @@
           "image": "./assets/splash-icon.png",
           "imageWidth": 160,
           "resizeMode": "contain",
-          "backgroundColor": "#F7E0DE"
+          "backgroundColor": "#f4ebef"
         }
       ],
       [
@@ -121,9 +126,11 @@
         "navBar": "B-23: `expo-navigation-bar { hidden: true }` hides the Android system nav bar natively via an app-theme style. Applies ONLY in real builds — Expo Go ignores the custom theme, so dev stays clean (no white strip). Edge-to-edge is mandatory in SDK 56, so the freed area is painted by the app (no strip) in builds."
       },
       "_otaNotes": {
-        "url": "Self-hosted OTA manifest (expo-open-ota), RF-hosted per 152-ФЗ. The host above is a PLACEHOLDER — point it at the production endpoint (e.g. https://ota.swap.ru/manifest) before any release. Self-hosting (not Expo's EAS Update CDN) keeps update payloads on RF infrastructure (D-16/D-30).",
+        "url": "OTA живёт на EAS Update CDN (u.expo.dev). Self-hosted RF-OTA (expo-open-ota, D-16/D-30) не сделан и в этой сборке не планируется; заметка оставлена как напоминание, а не как незакрытый TODO перед релизом.",
         "runtimeVersion": "policy=appVersion: OTA bundles only apply to clients whose native app version matches. Bump version (and ship a new APK) whenever native code / a native dep changes; JS-only changes ship over OTA on the same runtime.",
-        "codeSigning": "TODO(D-16): enable expo-updates code signing before production OTA. Generate a key pair (npx expo-updates codesigning:generate), add codeSigningCertificate + codeSigningMetadata here, and serve signed manifests from the OTA host. Keep the private key as a secret, NOT in git. Without it, a compromised OTA host could push arbitrary JS.",
+        "fallbackToCacheTimeout": "D-148 (сборка 0.1.2): 3000 мс, было 0. Ноль означал, что ПЕРВЫЙ запуск после установки идёт на JS, зашитом в сборку, а OTA применяется только на следующем холодном старте; так все новые установки 0.1.1 две недели жили первую сессию на бандле от 31.08 с крашем праймера пушей (разбор логов 2026-09-17). Три секунды — потолок ожидания скачивания на старте: на LTE обновление успевает, на 3G не успеет и применится следующим запуском. Больше 3000 не ставить без замера: при обрывах мобильного интернета это удлиняет каждый холодный старт.",
+        "codeSigning": "D-148 (сборка 0.1.2): подпись OTA ВКЛЮЧЕНА. Сертификат ./certs/certificate.pem вшивается в сборку; приватный ключ mobile/credentials/ota-signing/private-key.pem (gitignored, класс keystore: потеря = нельзя обновлять установленные сборки 0.1.2+). Каждый `eas update` — с `--private-key-path credentials/ota-signing/private-key.pem` (из mobile/): без флага eas-cli отказывается публиковать («Must specify --private-key-path»), так что неподписанное OTA случайно не уедет; а обновление, подписанное чужим ключом, сборки 0.1.2+ скачают и НЕ применят. Линии 0.1.0/0.1.1 сертификата не несут и подпись игнорируют, поэтому одна подписанная публикация закрывает все линии. Ротация ключа = новый runtimeVersion. Срок сертификата 10 лет (до 2036-09).",
+        "splash": "D-148 (сборка 0.1.2): фон нативного сплэша выровнен под color.bg (#f4ebef); до этого #F7E0DE, и оверлей OTA (OtaReloadHost) держит прежний цвет для линий 0.1.0/0.1.1 через color.splashBgLegacy.",
         "pushPlugin": "D-129: пуши включены. Нативная часть — плагин `expo-notifications` (иконка/цвет/канал по умолчанию/aps-environment) плюс собственный `./plugins/withPushNativeGuards.js`: он гасит Firebase auto-init (иначе FID уезжает в Google до согласия) и роняет Android-сборку с внятным текстом, если рядом нет google-services.json. Файл в git НЕ кладём (.gitignore); для облачной сборки — EAS-секрет типа file с именем GOOGLE_SERVICES_JSON (значение = путь). GoogleService-Info.plist проекту не нужен: на iOS Firebase нет, APNs идёт напрямую с бэка. plugins/withRustorePush.js — мёртвый артефакт, подключать НЕЛЬЗЯ: его withGoogleServicesGradle продублировал бы apply plugin google-services и уронил Gradle.",
         "pushChannels": "Набор Android-каналов (`src/lib/pushChannels.ts`) — необратим: importance/звук/вибрация существующего канала приложением больше не меняются. Канал `discovery` («Подборки») НЕ создаётся — категория едет релизом 2 и требует отдельного согласия.",
         "pushTimeSensitive": "СНЯТ 2026-08-31 при сборке 0.1.1. Сборка упала на подписи: профиль не содержал ни Push Notifications, ни Time Sensitive. Push Notifications включены через App Store Connect API (у App ID была только IN_APP_PURCHASE), а time-sensitive в API НЕ ПРЕДСТАВЛЕН — четыре варианта имени возвращают 409, включается только руками в Developer-портале, доступ к которому у владельца индивидуального аккаунта. Решение владельца: катим без него. Влияет на один пуш — deal:giver_confirmed не пробивает режим фокусировки. Вернуть можно любой следующей нативной сборкой: строка сюда + capability в портале.",

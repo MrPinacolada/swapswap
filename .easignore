@@ -22,6 +22,9 @@
 *.p8
 *.mobileprovision
 credentials.json
+# Приватный ключ подписи OTA (D-148): в архив сборки не нужен, в сборку вшивается только
+# сертификат mobile/certs/certificate.pem (он НЕ игнорируется намеренно).
+mobile/credentials/ota-signing/
 # Push / Google services (FCM, google-services Gradle plugin) — keep off RF-resident concern + git
 # Ключ сервис-аккаунта FCM скачивается с именем вида swap-app-firebase-adminsdk-ab12c-0123.json
 # и НИ ПОД ОДИН шаблон выше не подпадал. Правильный путь — не давать файлу лечь на диск вовсе
@@ -85,3 +88,10 @@ golden/*
 !golden/README.md
 !golden/LICENSES.md
 *.key
+
+# --- Локальные выгрузки/превью из .gitignore (синк 2026-09-17) ---
+tmp-claimstub-preview/
+tmp-wardrobe-a-preview/
+tmp-logs-3d/
+tmp-packshot/
+tmp-analytics-export/

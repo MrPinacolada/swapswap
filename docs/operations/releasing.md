@@ -21,10 +21,14 @@
 └──────────────────────────────────────────────┘
 ```
 
-OTA-обновление прилетает на **канал** (сейчас `production`) и применяется только клиентам с тем же **runtimeVersion**. У нас `runtimeVersion.policy = "appVersion"` → runtimeVersion = версия приложения (сейчас **0.1.1** — боевая; `0.1.0` ещё поддерживается, см. про две линии ниже). Пока версия не меняется — весь JS-код одной линии обновляется по воздуху.
+OTA-обновление прилетает на **канал** (сейчас `production`) и применяется только клиентам с тем же **runtimeVersion**. У нас `runtimeVersion.policy = "appVersion"` → runtimeVersion = версия приложения (с выходом сборки 0.1.2 — **0.1.2** боевая; `0.1.1` и `0.1.0` ещё живые, см. про линии ниже и [build-0.1.2.md](./build-0.1.2.md)). Пока версия не меняется — весь JS-код одной линии обновляется по воздуху.
 
-**Важно про применение (переписано 2026-09-02 — поведение изменилось).** `fallbackToCacheTimeout: 0`
-→ приложение не ждёт обновление на старте, а качает его в фоне. Дальше есть ДВА пути применения:
+**Важно про применение (переписано 2026-09-02, дополнено 2026-09-17).** До сборки 0.1.2 стояло
+`fallbackToCacheTimeout: 0` → приложение не ждало обновление на старте, а качало его в фоне. Со
+сборки 0.1.2 это **3000 мс**: на холодном старте приложение до трёх секунд ждёт скачивания и, если
+успело, стартует сразу на новом JS. Причина (разбор логов 2026-09-17): при нуле ПЕРВАЯ сессия каждой
+новой установки шла на JS, зашитом в сборку (у 0.1.1 — бандл от 31.08 с крашем праймера пушей), и
+никакое OTA этого не чинило. Не успело за три секунды — работают два пути ниже:
 
 1. **Сам холодный старт.** Скачанное применяется на СЛЕДУЮЩЕМ холодном запуске — то самое
    «закрыть-открыть два раза». Это по-прежнему работает и остаётся страховкой.
@@ -272,9 +276,31 @@ mv /tmp/env_backup .env
 
 ## Операционные правила именно для SWAP
 
-- **runtimeVersion = версия приложения** (сейчас `0.1.1`; линия `0.1.0` ещё живая). Канал OTA = `production`.
-- **Орфанинг старых установок при бампе версии.** Как только выпускаешь билд `0.1.1`, его runtimeVersion становится `0.1.1`. OTA на канал `production` теперь целится в `0.1.1`. Установки `0.1.0` **перестают получать OTA**, пока не обновятся до нового билда из стора. То есть после бампа версии живут ДВЕ линии; если надо чинить обе — публикуй OTA под обе runtimeVersion.
-- **OTA сейчас на EAS Update CDN** (`u.expo.dev/6fad9bac-...` в app.json). Заметки в `app.json._otaNotes` про self-hosted RF-OTA (`expo-open-ota`) и про **code-signing (D-16)** — это **TODO, ещё не сделано**. До code-signing компрометация OTA-хоста = произвольный JS у юзеров; включить перед серьёзным ростом.
+- **runtimeVersion = версия приложения** (`0.1.2` со сборки D-148; линии `0.1.1` и `0.1.0` ещё живые). Канал OTA = `production`.
+- **Орфанинг старых установок при бампе версии.** Как только выпускаешь билд `0.1.2`, его runtimeVersion становится `0.1.2`. OTA на канал `production` теперь целится в `0.1.2`. Установки `0.1.1`/`0.1.0` **перестают получать OTA**, пока не обновятся до нового билда из стора. То есть после бампа живут ТРИ линии, и одна публикация закрывает только одну. Процедура публикации под все линии сразу:
+
+  ```bash
+  cd mobile && mv .env /tmp/env_backup && trap 'mv /tmp/env_backup .env; git checkout -- app.json' EXIT
+  export EXPO_PUBLIC_API_URL="https://api.swapswap.ru" \
+         EXPO_PUBLIC_MEDIA_ORIGIN="https://uploads.swapswap.ru" \
+         EXPO_PUBLIC_YANDEX_MAPKIT_KEY="fd5721f9-2a4c-4319-97e1-22b95fe6a59a" \
+         EXPO_PUBLIC_WARDROBE_ENABLED="1"
+  unset EXPO_PUBLIC_DEV_TOKEN
+  KEY=credentials/ota-signing/private-key.pem
+  # боевая линия — версия из app.json
+  CI=1 eas update --branch production --clear-cache --non-interactive --private-key-path "$KEY" -m "..."
+  # старые линии — временно подменяем version (runtimeVersion = appVersion), app.json вернёт trap
+  for v in 0.1.1 0.1.0; do
+    sed -i '' "s/\"version\": \"0\.1\.2\"/\"version\": \"$v\"/" app.json
+    CI=1 eas update --branch production --clear-cache --non-interactive --private-key-path "$KEY" -m "... ($v)"
+    git checkout -- app.json
+  done
+  ```
+
+  Линию `0.1.0` можно перестать обновлять, когда она опустеет: по `client-logs` (`v=0.1.0+…`) и
+  `device_tokens.app_version` на проде.
+- **OTA на EAS Update CDN** (`u.expo.dev/6fad9bac-...` в app.json). Self-hosted RF-OTA (`expo-open-ota`, D-16) не сделан и не планируется в этой сборке.
+- **Подпись OTA включена со сборки 0.1.2 (D-148).** Сертификат `mobile/certs/certificate.pem` вшит в сборку; приватный ключ `mobile/credentials/ota-signing/private-key.pem` — gitignored, класс keystore (бэкап туда же, куда `swap-signing-key.zip`; потеря = сборки 0.1.2+ больше не обновить). Каждый `eas update` идёт с `--private-key-path`: без флага eas-cli **отказывается публиковать** («Must specify --private-key-path argument to sign update»), так что неподписанное OTA случайно не уедет; обновление, подписанное не тем ключом, сборки 0.1.2+ скачают и не применят (в client-logs `ota reload failed`). Линии 0.1.0/0.1.1 сертификата не несут и подпись игнорируют (`expo-updates` проверяет только при `codeSigningConfiguration != null`), так что одна подписанная публикация закрывает все линии. Ротация ключа = новый runtimeVersion (новая сборка). Сертификат на 10 лет, до 2036-09.
 - **Раздаваемые сборки сидят на каналах `production` и `play`, но обновления у них общие.** iOS (профиль `production-ios`, distribution `store`) — и TestFlight, и App Store: это одна линия, OTA прилетает в обе. Android APK собирается профилем `local`, который `extends: preview`, но **явно переопределяет `channel` на `production`** (`eas.json`), поэтому прод-OTA долетает и до него. ⚠️ Раньше здесь было написано обратное («Android на `preview`, прод-OTA не долетает») — это устарело и проверено 2026-08-01 по `eas build:list`. Канал определяется полем `channel` профиля, а не тем, от кого профиль наследуется.
 - **Play-сборка (профиль `production`, AAB) — на отдельном канале `play`, указывающем на ТУ ЖЕ ветку `production`.** Публикация OTA по-прежнему одна команда (`eas update --branch production`), обе аудитории получают один и тот же бандл. Канал разведён не ради разных обновлений, а чтобы JS мог отличить магазинную установку от APK с лендинга: `Updates.channel` пишется в нативную часть при сборке и апдейтом не переписывается (в отличие от `EXPO_PUBLIC_*`, которые перевпекаются на каждом `eas update`). На этом стоял [lib/distribution.ts](../../mobile/src/lib/distribution.ts): он гасил баннер «скачай новую версию APK» в Play-сборке, потому что самообновление мимо магазина запрещено политикой Device and Network Abuse. С 2026-08-31 баннер ведёт В МАГАЗИН и показывается всем, так что потребителей у файла не осталось (он помечен как кандидат на уборку). **Не переводи Play-профиль обратно на канал `production`** — потеряется единственный признак, по которому сборки различимы изнутри JS.
 
@@ -319,16 +345,24 @@ Legacy: `ANDROID_APK_VERSION` / `ANDROID_APK_URL` ещё читаются как
 ## Команды
 
 ```bash
-# OTA (JS-only изменение) — прилетит на канал production, применится на 2-м холодном старте
-eas update --branch production -m "краткое описание"
+# OTA (JS-only изменение) — прилетит на канал production; со сборки 0.1.2 ТОЛЬКО с ключом подписи
+# и под каждую живую линию (полная процедура с подменой version — в «Операционных правилах» выше)
+CI=1 eas update --branch production --clear-cache --non-interactive \
+  --private-key-path credentials/ota-signing/private-key.pem -m "краткое описание"
 
-# Новая сборка iOS (нативное изменение / бамп версии) → TestFlight → App Store
-eas build -p ios --profile production-ios
-eas submit -p ios --profile production --latest
+# Новая сборка Android. Порядок обязателен: сначала Play (autoIncrement поднимает общий
+# versionCode), потом APK профилем local (подхватит поднятый номер). JAVA_HOME 17, .env убран.
+CI=1 eas build -p android --profile production --local --output ../build/swap-0.1.2.aab
+CI=1 eas build -p android --profile local --local --output ../build/swap-0.1.2.apk
 
-# Новая сборка Android (локально, JAVA_HOME 17) — для раздачи APK
-eas build -p android --profile local
+# Новая сборка iOS (облако; ASC-ключ через env, см. ios-distribution) → TestFlight → App Store
+export EXPO_ASC_API_KEY_PATH="$HOME/Desktop/AuthKey_N9PNB4Y2DD.p8" EXPO_ASC_KEY_ID="N9PNB4Y2DD" \
+       EXPO_ASC_ISSUER_ID="84104061-874c-443c-87e2-a004aa9ffe47"
+eas build -p ios --profile production-ios --non-interactive
+eas submit -p ios --profile production --latest --non-interactive
 ```
+
+Чеклист конкретной сборки 0.1.2 (что вошло, что проверить до и после) — [build-0.1.2.md](./build-0.1.2.md).
 
 ## Быстрая проверка «а мне вообще нужен новый билд?»
 
