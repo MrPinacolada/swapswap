@@ -361,6 +361,8 @@ class _Hydrated:
     products: dict[int, ShopProduct] = field(default_factory=dict)
     stores: dict[int, ShopStore] = field(default_factory=dict)
     skus: dict[int, list[ShopSku]] = field(default_factory=dict)
+    # category_key → group_key (D-44): карточка гейтит «Try on» по тип-группе, как вещь.
+    groups: dict[str, str] = field(default_factory=dict)
 
 
 async def _hydrate(session: AsyncSession, ids: Sequence[int]) -> _Hydrated:
@@ -383,6 +385,12 @@ async def _hydrate(session: AsyncSession, ids: Sequence[int]) -> _Hydrated:
     )
     for sku in skus:
         h.skus.setdefault(sku.product_id, []).append(sku)
+    keys = {p.category_key for p in h.products.values() if p.category_key}
+    if keys:
+        cats = await session.execute(
+            select(Category.key, Category.group_key).where(Category.key.in_(list(keys)))
+        )
+        h.groups = {k: g for k, g in cats.all()}
     return h
 
 
@@ -412,7 +420,11 @@ def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictu
 
 
 def _card(
-    storage: StorageProvider, prod: ShopProduct, st: ShopStore, skus: Sequence[ShopSku]
+    storage: StorageProvider,
+    prod: ShopProduct,
+    st: ShopStore,
+    skus: Sequence[ShopSku],
+    group_key: str | None = None,
 ) -> ShopProductCard:
     meta = _picture_meta(storage, prod)
     pictures = [m.url for m in meta]
@@ -440,6 +452,7 @@ def _card(
         sizes_in_stock=sizes_in_stock,
         photo_count=len(pictures),
         status=prod.status,
+        group_key=group_key,
     )
 
 
@@ -449,7 +462,15 @@ def cards_for(storage: StorageProvider, h: _Hydrated, ids: Sequence[int]) -> lis
         product = h.products.get(pid)
         if product is None:
             continue
-        out.append(_card(storage, product, h.stores[product.store_id], h.skus.get(pid, ())))
+        out.append(
+            _card(
+                storage,
+                product,
+                h.stores[product.store_id],
+                h.skus.get(pid, ()),
+                h.groups.get(product.category_key or ""),
+            )
+        )
     return out
 
 
@@ -814,7 +835,13 @@ async def list_saved(
         drop = fav.saved_price - prod.price
         out.append(
             SavedProduct(
-                card=_card(storage, prod, st, h.skus.get(prod.id, ())),
+                card=_card(
+                    storage,
+                    prod,
+                    st,
+                    h.skus.get(prod.id, ()),
+                    h.groups.get(prod.category_key or ""),
+                ),
                 saved_at=fav.created_at,
                 saved_price=fav.saved_price,
                 current_price=prod.price,

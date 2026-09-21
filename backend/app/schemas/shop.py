@@ -60,6 +60,9 @@ class ShopProductCard(BaseModel):
     photo_count: int
     # ACTIVE в ленте; SOLD_OUT — штамп «РАСПРОДАНО» в сохранённых (19-feed-mapping §5 п.3).
     status: ShopProductStatus
+    # Тип-группа нашего атомика (D-44): карточка гейтит «Try on» по ней, как у вещи; None пока
+    # узел фида не смаплен.
+    group_key: str | None = None
 
 
 class ShopSkuRead(BaseModel):
