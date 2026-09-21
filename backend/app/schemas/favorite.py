@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from app.models.enums import ItemCondition, ItemSize
+from app.schemas.shop import ShopProductCard
 
 
 class FavoriteItemRead(BaseModel):
@@ -60,3 +64,36 @@ class FavoriteItemRead(BaseModel):
     # `/wardrobe` в этом режиме отвечает 404, строки «В гардероб» на клиенте нет, и лишний запрос
     # ради заведомо пустого ответа не нужен.
     in_wardrobe: bool = False
+
+
+# ── D-0.36: единое избранное «вещи + товары» (08-ui-final §1.5, экран 17) ──────────────────
+
+
+class FavoriteProductRead(ShopProductCard):
+    """Сохранённый товар (D-0.21). Карточка та же, что в ленте, плюс цена на момент сохранения:
+    `price_drop` = saved − current, только если > 0 — чип «Дешевле на N ₽» без зачёркнутой цены
+    (D-0.25). `sold_out` — штамп «РАСПРОДАНО»: товара нет в фиде два снятия подряд или магазин
+    выключен; строка остаётся, кнопка «Смотреть» гаснет."""
+
+    saved_price: int
+    current_price: int
+    price_drop: int | None = None
+    sold_out: bool
+    # false = ещё не просмотрен во вкладке (входил в счётчик на сердце до `POST /favorites/seen`).
+    seen: bool
+
+
+class FavoriteEntryRead(BaseModel):
+    """Элемент `GET /favorites/all`: ровно одно из `item` / `product` заполнено по `kind`.
+    Порядок — по `saved_at`, новые первыми; вещи и товары вперемешку."""
+
+    kind: Literal["item", "product"]
+    saved_at: datetime
+    item: FavoriteItemRead | None = None
+    product: FavoriteProductRead | None = None
+
+
+class FavoritesUnseenRead(BaseModel):
+    # Счётчик на сердце в баре (D-0.21): сохранённые товары, не просмотренные во вкладке.
+    # Гасится `POST /favorites/seen`. 0 при выключенном Shop.
+    count: int = Field(ge=0)

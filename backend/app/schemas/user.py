@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import UserReportReason
+
+
+class OnboardingFacts(BaseModel):
+    """Слайд 0 онбординга v2 существующим (08-ui-final §2.4): три факта о человеке в SWAP."""
+
+    items: int  # вещей выложено (без отклонённых модерацией)
+    points: int  # текущий баланс баллов (Σ журнала)
+    deals: int  # завершённых сделок (обе роли)
 
 
 class UserRead(BaseModel):
@@ -72,6 +82,38 @@ class UserRead(BaseModel):
     # Значение глобально-серверное, но едет именно здесь: /users/me мобилка дёргает на каждом
     # холодном старте, поэтому флип флага доезжает до людей за один перезапуск приложения.
     feed_worn_filter_supported: bool
+    # ── D-0.36 / 08-ui-final §1.6: онбординг v2, позиция ленты, разовые подсказки ────────────
+    # true → мобилка показывает единый обязательный онбординг (D-0.29) и по завершении шлёт
+    # `POST /users/me/onboarding/complete`. Считается сервером: `onboarding_version < 2` И Shop
+    # включён (пока `SHOP_FEED_ENABLED` выключен — всегда false, старый онбординг живёт как жил).
+    onboarding_required: bool
+    # true → слайд 0 «Теперь в SWAP есть магазины» с тремя фактами (`onboarding_facts`).
+    # Критерий — возраст аккаунта: `created_at` старше 24 ч в момент чтения профиля. Выбран
+    # вместо «есть вещь/сделка/баллы кроме бонуса»: одно сравнение без запросов, и «существующий»
+    # здесь означает «пользовался до переворота», а не «успел что-то сделать».
+    onboarding_existing: bool
+    # true → слайд 5 «Твой город» (D-0.30): в базе нет ни города, ни координат.
+    onboarding_needs_city: bool
+    onboarding_facts: OnboardingFacts
+    # Разовые подсказки (08-ui-final §2.1): тултип переключателя лент при первом открытии Shop и
+    # тултип диска «Отдать» при первом входе в Даром. Мобилка репортит показ через
+    # `POST /users/me/hints/{shop_switcher|free_disc}/seen`.
+    hint_shop_switcher_seen: bool
+    hint_free_disc_seen: bool
+    # Серверная позиция ленты `main | kids | free` (D-0.3 / D-0.26). `free` у всех до переворота;
+    # после онбординга v2 клиент ставит `main` (`PUT /users/me/feed-position`).
+    feed_position: str
+
+
+FeedPosition = Literal["main", "kids", "free"]
+
+
+class FeedPositionIn(BaseModel):
+    position: FeedPosition
+
+
+class FeedPositionRead(BaseModel):
+    position: FeedPosition
 
 
 class PublicProfileRead(BaseModel):

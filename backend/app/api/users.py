@@ -23,6 +23,9 @@ from app.schemas.item import FeedItemRead
 from app.schemas.user import (
     BlockedUserRead,
     ConsentIn,
+    FeedPositionIn,
+    FeedPositionRead,
+    OnboardingFacts,
     PublicProfileRead,
     TelegramConsentIn,
     TgLinkStatusOut,
@@ -40,6 +43,7 @@ from app.services import (
     favorite_service,
     item_service,
     legal_service,
+    onboarding_service,
     rating_service,
     tg_bot_service,
     user_block_service,
@@ -70,6 +74,7 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
     # перезапуском, без пересборки образа, и снапшот, снятый на импорте, продолжал бы врать
     # мобилке до следующего деплоя.
     settings = get_settings()
+    onboarding_required = onboarding_service.required(user)
     return UserRead(
         id=user.id,
         phone=user.phone,
@@ -101,6 +106,20 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         feed_worn_filter_supported=(
             not settings.feed_deck_enabled and settings.feed_fair_blend_min > 0
         ),
+        # 08-ui-final §1.6: онбординг v2 считает сервер целиком (см. onboarding_service). Факты —
+        # три запроса, но только когда онбординг вообще предстоит: профиль читается на каждом
+        # холодном старте, и платить за слайд 0 всем и всегда незачем.
+        onboarding_required=onboarding_required,
+        onboarding_existing=onboarding_service.existing(user),
+        onboarding_needs_city=onboarding_service.needs_city(user),
+        onboarding_facts=(
+            await onboarding_service.facts(session, user_id=user.id)
+            if onboarding_required
+            else OnboardingFacts(items=0, points=0, deals=0)
+        ),
+        hint_shop_switcher_seen=user.shop_switcher_hint_seen_at is not None,
+        hint_free_disc_seen=user.free_disc_tip_seen_at is not None,
+        feed_position=user.feed_position,
     )
 
 
@@ -494,6 +513,51 @@ async def daily_look_promo_seen(user: CurrentUser, session: SessionDep) -> Respo
     await daily_look_service.mark_promo_seen(session, user_id=user.id)
     await session.commit()
     return Response(status_code=204)
+
+
+# ── D-0.36 / 08-ui-final §1.6: онбординг v2, подсказки, позиция ленты ───────────────────────
+
+
+@router.post("/users/me/onboarding/complete", response_model=UserRead)
+async def onboarding_complete(
+    user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> UserRead:
+    """Единый онбординг пройден (D-0.29): `onboarding_version = 2`. Идемпотентен — повтор
+    ничего не пишет. Возвращает свежий профиль, чтобы клиент одним ответом увидел
+    `onboarding_required = false`."""
+    await onboarding_service.complete(session, user=user)
+    await session.commit()
+    return await _user_read(session, user, storage=storage)
+
+
+@router.post(
+    "/users/me/hints/{hint}/seen", status_code=204, response_class=Response
+)
+async def hint_seen(
+    hint: onboarding_service.Hint, user: CurrentUser, session: SessionDep
+) -> Response:
+    """Разовая подсказка показана: `shop_switcher` (тултип переключателя лент при первом
+    открытии Shop) или `free_disc` (тултип диска при первом входе в Даром). Как у
+    `favorite-hint-seen`: в момент показа, идемпотентно."""
+    await onboarding_service.mark_hint_seen(session, user_id=user.id, hint=hint)
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.get("/users/me/feed-position", response_model=FeedPositionRead)
+async def get_feed_position(user: CurrentUser) -> FeedPositionRead:
+    return FeedPositionRead.model_validate({"position": user.feed_position})
+
+
+@router.put("/users/me/feed-position", response_model=FeedPositionRead)
+async def put_feed_position(
+    body: FeedPositionIn, user: CurrentUser, session: SessionDep
+) -> FeedPositionRead:
+    """Серверная позиция ленты `main | kids | free` (D-0.3 / D-0.26). Пока Shop выключен,
+    принимается только `free` (422 `shop_disabled`)."""
+    await onboarding_service.set_feed_position(session, user=user, position=body.position)
+    await session.commit()
+    return FeedPositionRead(position=body.position)
 
 
 @router.post("/users/me/tryon-consent", response_model=UserRead)
