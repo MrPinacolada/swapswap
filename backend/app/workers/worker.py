@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from arq import cron
+from arq import cron, func
 from arq.connections import RedisSettings
 
 from app.core.config import get_settings
@@ -34,6 +34,13 @@ from app.workers.look_tryon import run_daily_look_render, run_look_tryon
 from app.workers.metrika_conversions import run_pickup_conversion_upload
 from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
+from app.workers.shop import (
+    MEDIA_JOB_TIMEOUT_SEC,
+    SYNC_JOB_TIMEOUT_SEC,
+    shop_media,
+    shop_sync_all,
+    shop_sync_store,
+)
 from app.workers.wardrobe import remove_background
 from app.ws.manager import manager
 
@@ -145,6 +152,13 @@ class WorkerSettings:
         remove_background,
         run_look_tryon,
         run_daily_look_render,
+        # SWAP Shop (08-ui-final §1.4): снятие фида одного магазина — свой бюджет времени,
+        # общий `job_timeout` считан под модерацию и файл Admitad в него не укладывается.
+        # Ставится кроном `shop_sync_all` и вручную из CRM; идемпотентно (upsert + Valkey-лок).
+        func(shop_sync_store, timeout=SYNC_JOB_TIMEOUT_SEC),
+        # `shop_media` ЖИВЁТ В ОЧЕРЕДИ МЕДИА (`run.py`, D-142); здесь — ради того же переходного
+        # окна, что у `remove_background`: задача, попавшая в общую очередь, не должна зависнуть.
+        func(shop_media, timeout=MEDIA_JOB_TIMEOUT_SEC),
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
@@ -180,6 +194,11 @@ class WorkerSettings:
         # оплате за конверсии нужен свежий сигнал, иначе он перестаёт откручивать; при этом
         # чаще незачем, заявок единицы. Выключено флагом, пока не проверен приём в Директе.
         cron(run_pickup_conversion_upload, minute=set(range(7, 60, 10))),
+        # SWAP Shop (08-ui-final §1.4): ежесуточное снятие фидов в `shop_sync_hour_utc` (2:00 UTC =
+        # 5:00 МСК, ночь у всех трёх городов). Минута 10 — мимо слотов :00/:15/:20 ретеншна и
+        # ранжирования. Сам крон только раскладывает `shop_sync_store` по коннекторам; спит,
+        # пока `shop_feed_enabled` выключен.
+        cron(shop_sync_all, hour=_settings.shop_sync_hour_utc, minute=10),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns

@@ -1,0 +1,344 @@
+"""ARQ-задачи SWAP Shop (08-ui-final §1.4): снятие фидов и медиа товаров.
+
+- `shop_sync_all(ctx)` — крон раз в сутки в `shop_sync_hour_utc`:10. Спит, пока
+  `shop_feed_enabled` выключен. Сам ничего не качает: ставит `shop_sync_store` на КАЖДЫЙ коннектор
+  реестра (и выключенный тоже — его каталог надо спрятать), по задаче на магазин, чтобы у каждой
+  был свой бюджет времени и своя запись в `last_sync_stats`.
+- `shop_sync_store(ctx, connector_key)` — одно снятие магазина; её же ставит CRM для ручного
+  запуска. Под Valkey-локом (SET NX EX): крон и ручной запуск в одну минуту не должны применять
+  один фид дважды.
+- `shop_media(ctx, product_id)` — превью + полоса (D-0.20) для одной карточки; едет в очередь
+  медиа (`arq_media_queue`, D-142), отдельно от снятия и модерации: пачка в тысячи картинок не
+  должна задерживать ни публикацию вещей, ни следующий фид.
+
+Сеть — только у адаптера коннектора (`fetch_store` / `fetch_catalog`) и у скачивания картинок;
+секреты сетей живут в адаптерах и в лог не попадают: здесь логируются ключ коннектора, счётчики и
+тип исключения.
+
+Логика снятия (`sync_store`) отделена от ARQ-обёрток и принимает пакет коннекторов объектом
+(`ShopPackage`): тесты подставляют фейковый с in-memory продуктами. Реальный пакет подключается
+`load_shop_package()` через `importlib`, потому что писался параллельно и на момент этого модуля
+его в дереве нет; статический импорт уронил бы весь воркер (модерацию, таймауты сделок) при
+отсутствии одного пакета.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.core.db import SessionFactory
+from app.core.logging_setup import _known_secrets
+from app.core.redis import redis as core_redis
+from app.models.shop import ShopStore
+from app.services import ops_notify
+from app.services import shop_sync_service as svc
+from app.services.shop_media import DOWNLOAD_TIMEOUT_SEC, make_fetch, process_product_media
+from app.services.shop_media import url_allowed as media_url_allowed
+from app.services.shop_sync_service import SyncStats
+from app.shop.ports import ShopPackage, StoreConnector
+
+_log = logging.getLogger("swap.shop.sync")
+
+JOB_SHOP_SYNC_STORE = "shop_sync_store"
+JOB_SHOP_MEDIA = "shop_media"
+# Лок снятия одного магазина. TTL — страховка от упавшего держателя; нормальное снятие
+# укладывается в минуты.
+SYNC_LOCK_TTL_SEC = 3600
+# Бюджет одной задачи снятия: Admitad отдаёт файл на десятки МБ, GdeSlon листает по 100. Больше
+# общего `job_timeout` воркера (тот считан под модерацию).
+SYNC_JOB_TIMEOUT_SEC = 1800
+MEDIA_JOB_TIMEOUT_SEC = 300
+
+EnqueueMedia = Callable[[int], Awaitable[None]]
+
+
+def load_shop_package() -> ShopPackage | None:
+    """Реальный пакет коннекторов (`app/shop/registry.py`, `app/shop/sync.py`) → `ShopPackage`.
+    None + строка в лог, если пакета ещё нет: крон отработает вхолостую, воркер живёт."""
+    try:
+        registry = importlib.import_module("app.shop.registry")
+        sync = importlib.import_module("app.shop.sync")
+    except ImportError as exc:
+        _log.error("shop: connectors package unavailable (%s), sync skipped", exc)
+        return None
+    return ShopPackage(
+        connectors=registry.CONNECTORS,
+        enabled_connectors=registry.enabled_connectors,
+        build_products=sync.build_products,
+    )
+
+
+def sync_lock_key(connector_key: str) -> str:
+    return f"shop:sync:lock:{connector_key}"
+
+
+# ── Снятие одного магазина ───────────────────────────────────────────────────────────────────
+
+
+async def sync_store(
+    sm: async_sessionmaker[AsyncSession],
+    pkg: ShopPackage,
+    connector: StoreConnector,
+    settings: Settings,
+    *,
+    redis: Redis | None = None,
+    now: datetime | None = None,
+    enqueue_media: EnqueueMedia | None = None,
+) -> SyncStats:
+    """Одно снятие магазина от сети до `last_sync_stats`. Никогда не поднимает исключение
+    наружу: ошибка ложится в `last_sync_stats.error` (если строка магазина уже есть) и в лог.
+
+    Порядок: выключен (env или CRM) → спрятать каталог без сети; иначе сеть ВНЕ транзакции
+    (магазин, каталог, нормализация), затем одна транзакция на магазин (upsert магазина под
+    `FOR UPDATE`, применение снятия, статистика), и уже ПОСЛЕ коммита — медиа-задачи и тревога.
+    """
+    started = time.monotonic()
+    now = now or datetime.now(UTC)
+    key = connector.key
+    stats = SyncStats()
+
+    try:
+        if svc.connector_env_disabled(settings, key) or await _crm_disabled(sm, key):
+            return await _apply_disabled(sm, connector, settings, now, started)
+
+        info = await connector.adapter.fetch_store(connector)
+        raw = await connector.adapter.fetch_catalog(connector)
+        products, report = pkg.build_products(connector, raw)
+
+        previous: dict[str, Any] | None
+        async with sm() as session, session.begin():
+            store = await svc.upsert_store(session, connector, info, settings=settings)
+            previous = dict(store.last_sync_stats) if store.last_sync_stats else None
+            stats = await svc.apply_products(session, store, products, now)
+            stats.offers_total = int(report.offers_total)
+            stats.duration_ms = _elapsed_ms(started)
+            store.last_sync_stats = stats.as_json()
+            store.last_sync_at = now
+            store_id = store.id
+        if info.tariffs is not None:
+            _log.info("shop sync %s: tariffs=%s", key, _short(info.tariffs))
+        _log.info(
+            "shop sync %s: offers=%d products=%d created=%d updated=%d unchanged=%d "
+            "missing=%d active=%d unmapped=%d hidden=%d sold_out=%d excluded=%s %dms",
+            key,
+            stats.offers_total,
+            stats.products_total,
+            stats.created,
+            stats.updated,
+            stats.unchanged,
+            stats.missing,
+            stats.active,
+            stats.unmapped,
+            stats.hidden,
+            stats.sold_out,
+            stats.excluded_by_reason,
+            stats.duration_ms,
+        )
+    except Exception as exc:  # noqa: BLE001 — один магазин не должен ронять остальные
+        stats.error = _safe_error(exc)
+        stats.duration_ms = _elapsed_ms(started)
+        _log.exception("shop sync %s failed: %s", key, type(exc).__name__)
+        await _record_error(sm, key, stats, now)
+        return stats
+
+    if enqueue_media is not None:
+        for product_id in stats.media_product_ids:
+            try:
+                await enqueue_media(product_id)
+            except Exception as exc:  # noqa: BLE001 — медиа догонит следующим снятием
+                _log.warning(
+                    "shop sync %s: enqueue media for product %s failed (%s)",
+                    key,
+                    product_id,
+                    type(exc).__name__,
+                )
+                break
+
+    dropped = svc.catalog_dropped(previous, stats)
+    if dropped is not None:
+        prev_active, cur_active = dropped
+        _log.warning(
+            "shop sync %s: active catalog dropped %d -> %d (store %s)",
+            key,
+            prev_active,
+            cur_active,
+            store_id,
+        )
+        await ops_notify.send(
+            sm,
+            redis if redis is not None else core_redis,
+            settings,
+            event=ops_notify.OpsEvent.SHOP_CATALOG_DROP,
+            entity_id=f"{key}:{now.date().isoformat()}",
+            payload={"connector_key": key, "previous_active": prev_active, "active": cur_active},
+        )
+    return stats
+
+
+async def _crm_disabled(sm: async_sessionmaker[AsyncSession], connector_key: str) -> bool:
+    async with sm() as session:
+        enabled = await session.scalar(
+            select(ShopStore.enabled).where(ShopStore.connector_key == connector_key)
+        )
+    return enabled is False
+
+
+async def _apply_disabled(
+    sm: async_sessionmaker[AsyncSession],
+    connector: StoreConnector,
+    settings: Settings,
+    now: datetime,
+    started: float,
+) -> SyncStats:
+    """D-0.34: каталог выключенного магазина → HIDDEN, сеть не трогаем. Магазина ещё нет в базе →
+    прятать нечего, строку без данных сети не заводим."""
+    stats = SyncStats()
+    async with sm() as session, session.begin():
+        store = await session.scalar(
+            select(ShopStore).where(ShopStore.connector_key == connector.key).with_for_update()
+        )
+        if store is None:
+            _log.info("shop sync %s: disabled, no store row yet, nothing to hide", connector.key)
+            return stats
+        if svc.connector_env_disabled(settings, connector.key):
+            store.enabled = False
+        stats = await svc.apply_products(session, store, [], now)
+        stats.duration_ms = _elapsed_ms(started)
+        store.last_sync_stats = stats.as_json()
+        store.last_sync_at = now
+    _log.info("shop sync %s: disabled, %d product(s) hidden", connector.key, stats.hidden)
+    return stats
+
+
+async def _record_error(
+    sm: async_sessionmaker[AsyncSession], connector_key: str, stats: SyncStats, now: datetime
+) -> None:
+    try:
+        async with sm() as session, session.begin():
+            store = await session.scalar(
+                select(ShopStore).where(ShopStore.connector_key == connector_key).with_for_update()
+            )
+            if store is None:
+                return
+            store.last_sync_stats = stats.as_json()
+            store.last_sync_at = now
+    except Exception:  # noqa: BLE001 — запись ошибки не должна прятать саму ошибку
+        _log.warning("shop sync %s: could not record error stats", connector_key, exc_info=True)
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
+
+
+def _safe_error(exc: BaseException) -> str:
+    """Текст ошибки для `last_sync_stats.error` (его показывает CRM). Сообщение httpx может нести
+    URL запроса, а у GdeSlon токен лежит прямо в query — вырезаем известные секреты тем же
+    списком, что и маскировка логов. Лог сам по себе защищён фильтром, jsonb в базе — нет."""
+    text = str(exc)
+    for secret in _known_secrets():
+        text = text.replace(secret, "***")
+    return f"{type(exc).__name__}: {text[:200]}"
+
+
+def _short(value: Any, limit: int = 300) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+# ── ARQ ──────────────────────────────────────────────────────────────────────────────────────
+
+
+def _media_enqueuer(arq_redis: Any, settings: Settings) -> EnqueueMedia:
+    async def _enqueue(product_id: int) -> None:
+        await arq_redis.enqueue_job(
+            JOB_SHOP_MEDIA, product_id, _queue_name=settings.arq_media_queue
+        )
+
+    return _enqueue
+
+
+async def shop_sync_all(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Крон: по задаче `shop_sync_store` на каждый коннектор реестра. `_job_id` с датой —
+    двойной запуск крона в один день (рестарт воркера) не ставит второй комплект."""
+    settings = get_settings()
+    if not settings.shop_feed_enabled:
+        return {"skipped": "shop_feed_disabled"}
+    pkg = load_shop_package()
+    if pkg is None:
+        return {"skipped": "no_package"}
+    today = datetime.now(UTC).date().isoformat()
+    enqueued: list[str] = []
+    for key in pkg.connectors:
+        job = await ctx["redis"].enqueue_job(
+            JOB_SHOP_SYNC_STORE, key, _job_id=f"shop_sync:{key}:{today}"
+        )
+        if job is not None:
+            enqueued.append(key)
+    _log.info("shop sync: enqueued %d of %d connector(s)", len(enqueued), len(pkg.connectors))
+    return {"enqueued": enqueued}
+
+
+async def shop_sync_store(ctx: dict[str, Any], connector_key: str) -> dict[str, Any]:
+    """Одно снятие магазина (крон или ручной запуск из CRM). Под Valkey-локом на коннектор."""
+    settings = get_settings()
+    pkg = load_shop_package()
+    if pkg is None:
+        return {"skipped": "no_package"}
+    connector = pkg.connectors.get(connector_key)
+    if connector is None:
+        _log.warning("shop sync: unknown connector %r", connector_key)
+        return {"skipped": "unknown_connector"}
+    arq_redis = ctx["redis"]
+    lock = sync_lock_key(connector_key)
+    if not await arq_redis.set(lock, "1", nx=True, ex=SYNC_LOCK_TTL_SEC):
+        _log.info("shop sync %s: already running, skipped", connector_key)
+        return {"skipped": "locked"}
+    try:
+        stats = await sync_store(
+            SessionFactory,
+            pkg,
+            connector,
+            settings,
+            redis=core_redis,
+            enqueue_media=_media_enqueuer(arq_redis, settings),
+        )
+    finally:
+        await arq_redis.delete(lock)
+    result = stats.as_json()
+    result.pop("unmapped_nodes", None)  # в результате задачи (Valkey) — только числа
+    return result
+
+
+async def shop_media(ctx: dict[str, Any], product_id: int) -> dict[str, int]:
+    """Превью + полоса для карточки. Идемпотентно по `src` (`services/shop_media.py`)."""
+    settings = get_settings()
+
+    async def _guard(request: httpx.Request) -> None:
+        # Хук срабатывает и на редиректах: CDN магазина не должен уводить нас на внутренний хост.
+        if not media_url_allowed(str(request.url)):
+            raise httpx.RequestError("url rejected", request=request)
+
+    async with httpx.AsyncClient(
+        timeout=DOWNLOAD_TIMEOUT_SEC,
+        follow_redirects=True,
+        event_hooks={"request": [_guard]},
+    ) as client:
+        processed = await process_product_media(
+            SessionFactory,
+            ctx["storage"],
+            product_id,
+            fetch=make_fetch(client, max_bytes=settings.max_photo_bytes),
+            max_dim=settings.image_max_dimension,
+        )
+    return {"processed": processed}

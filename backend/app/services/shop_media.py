@@ -1,0 +1,273 @@
+"""Медиа товара SWAP Shop: оригинал с CDN магазина → превью + пред-размытая нижняя полоса (D-0.20).
+
+Полоса — это само фото под тёмным стеклом: нижние 144/720 высоты карточки, гауссов блюр 3 pt,
+скрим `rgba(39,33,40,0.10)`, верхняя кромка мягкая 40 pt (альфа 0 → 1). Считается на бэке один
+раз на картинку, потому что на линиях 0.1.0/0.1.1 нет `expo-blur`, а при 3 px и 10 % живой блюр
+в колоде и не нужен (00-roadmap, запись 2026-09-19). Размеры в pt заданы в масштабе карточки
+высотой 720; превью выше — множитель `H / 720`.
+
+Ключи S3 публичные (`shop/…`, см. `storage._PUBLIC_PREFIXES`): товарные фото магазина — не ПД.
+Ключ картинки — `shop/{store_id}/{product_id}/{digest(src)}.{ext}`: `storage.put` ставит
+`immutable`-кэш на год, поэтому индексный ключ (`0.jpg`) при смене первой картинки отдавал бы
+старую на всех клиентах до конца жизни установки. Дайджест `src` — это и есть идемпотентность
+«по src».
+
+Скачивание: только http(s), не IP-литералы приватных диапазонов (фид — полудоверенный источник:
+ссылку в нём пишет магазин), только `image/*`, потоково с потолком `max_photo_bytes` (8 МБ, как у
+вещей). Провал одной картинки не роняет карточку: элемент остаётся необработанным (строкой) и
+подбирается следующим запуском.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import ipaddress
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+from PIL import Image, ImageFilter
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.models.shop import ShopProduct
+from app.services.images import InvalidImage, process_image_full_async
+from app.services.shop_sync_service import picture_src
+from app.services.storage import StorageProvider
+
+_log = logging.getLogger("swap.shop.media")
+
+# Геометрия карточки (D-0.20) в pt при высоте карточки 720.
+CARD_HEIGHT_PT = 720
+BAND_HEIGHT_PT = 144
+BAND_BLUR_PT = 3.0
+BAND_EDGE_PT = 40
+BAND_SCRIM_RGB = (39, 33, 40)
+BAND_SCRIM_ALPHA = 0.10
+
+DOWNLOAD_TIMEOUT_SEC = 20.0
+# Параллельных скачиваний на одну карточку: CDN магазина — не наш, и пачка из пяти картинок
+# по одной карточке не должна выглядеть как скан.
+DOWNLOADS_PER_PRODUCT = 3
+
+Fetch = Callable[[str], Awaitable[bytes | None]]
+
+
+# ── Полоса ───────────────────────────────────────────────────────────────────────────────────
+
+
+def band_geometry(height: int) -> tuple[int, float, int]:
+    """(высота полосы px, радиус блюра px, высота мягкой кромки px) для превью высотой `height`."""
+    scale = height / CARD_HEIGHT_PT
+    band_h = max(1, round(BAND_HEIGHT_PT * scale))
+    radius = BAND_BLUR_PT * scale
+    edge = min(band_h, max(1, round(BAND_EDGE_PT * scale)))
+    return band_h, radius, edge
+
+
+def make_band_png(preview: bytes) -> bytes:
+    """PNG с альфой: нижняя полоса превью, размытая, под скримом, с мягкой верхней кромкой.
+
+    Блюр считается по области чуть выше полосы и потом обрезается: иначе у верхнего края полосы
+    гаусс смешивался бы с пустотой и давал светлую линию ровно там, где кромка должна быть
+    незаметной.
+    """
+    with Image.open(io.BytesIO(preview)) as src:
+        img = src.convert("RGB")
+    width, height = img.size
+    band_h, radius, edge = band_geometry(height)
+    margin = int(radius * 3) + 1
+    top = max(0, height - band_h - margin)
+    region = img.crop((0, top, width, height))
+    if radius > 0:
+        region = region.filter(ImageFilter.GaussianBlur(radius))
+    band = region.crop((0, region.height - band_h, width, region.height))
+
+    scrim = Image.new("RGB", band.size, BAND_SCRIM_RGB)
+    band = Image.blend(band, scrim, BAND_SCRIM_ALPHA)
+
+    # Маска: 0 на самом верху, линейно до 255 на высоте кромки, ниже — сплошная.
+    mask = Image.new("L", (width, band_h), 255)
+    ramp = Image.new("L", (1, edge))
+    ramp.putdata([round(255 * y / (edge - 1)) if edge > 1 else 0 for y in range(edge)])
+    mask.paste(ramp.resize((width, edge), Image.Resampling.NEAREST), (0, 0))
+    band.putalpha(mask)
+
+    out = io.BytesIO()
+    band.save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+# ── Скачивание ───────────────────────────────────────────────────────────────────────────────
+
+
+def url_allowed(url: str) -> bool:
+    """http(s), с хостом, не loopback/приватный/link-local IP-литерал и не localhost."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    host = parts.hostname.lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (
+        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+    )
+
+
+async def download_image(client: httpx.AsyncClient, url: str, *, max_bytes: int) -> bytes | None:
+    """Байты картинки или None (не image/*, больше потолка, не 200, сетевой сбой). Причина —
+    в лог без URL: ссылка CDN сама по себе не секрет, но в логах ей делать нечего."""
+    if not url_allowed(url):
+        _log.warning("shop media: url rejected (scheme/host)")
+        return None
+    try:
+        async with client.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                _log.warning("shop media: http %s", resp.status_code)
+                return None
+            ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if not ctype.startswith("image/"):
+                _log.warning("shop media: not an image (%s)", ctype or "no content-type")
+                return None
+            declared = resp.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > max_bytes:
+                _log.warning("shop media: content-length over cap")
+                return None
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                buf += chunk
+                if len(buf) > max_bytes:
+                    _log.warning("shop media: body over cap")
+                    return None
+            return bytes(buf)
+    except httpx.HTTPError as exc:
+        _log.warning("shop media: download failed (%s)", type(exc).__name__)
+        return None
+
+
+def make_fetch(client: httpx.AsyncClient, *, max_bytes: int) -> Fetch:
+    async def _fetch(url: str) -> bytes | None:
+        return await download_image(client, url, max_bytes=max_bytes)
+
+    return _fetch
+
+
+# ── Обработка карточки ───────────────────────────────────────────────────────────────────────
+
+
+def picture_key(store_id: int, product_id: int, src: str, ext: str) -> str:
+    digest = hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
+    return f"shop/{store_id}/{product_id}/{digest}.{ext}"
+
+
+def band_key_for(picture_key_: str) -> str:
+    stem = picture_key_.rsplit(".", 1)[0]
+    return f"{stem}-band.png"
+
+
+def is_processed(entry: Any) -> bool:
+    return isinstance(entry, dict) and bool(entry.get("preview_key")) and bool(entry.get("src"))
+
+
+async def process_one_picture(
+    src: str,
+    *,
+    store_id: int,
+    product_id: int,
+    fetch: Fetch,
+    storage: StorageProvider,
+    max_dim: int,
+) -> dict[str, Any] | None:
+    raw = await fetch(src)
+    if raw is None:
+        return None
+    try:
+        img = await process_image_full_async(raw, max_dim)
+    except InvalidImage as exc:
+        _log.warning("shop media: product %s: %s", product_id, exc.message)
+        return None
+    band = await asyncio.to_thread(make_band_png, img.data)
+    preview_key = picture_key(store_id, product_id, src, img.ext)
+    band_key = band_key_for(preview_key)
+    await storage.put(preview_key, img.data, img.content_type)
+    await storage.put(band_key, band, "image/png")
+    return {
+        "src": src,
+        "preview_key": preview_key,
+        "band_key": band_key,
+        "blurhash": img.blurhash,
+        "w": img.width,
+        "h": img.height,
+    }
+
+
+async def process_product_media(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    product_id: int,
+    *,
+    fetch: Fetch,
+    max_dim: int,
+) -> int:
+    """Обработать необработанные элементы `pictures` карточки. Возвращает число обработанных.
+
+    Идемпотентно по `src`: элементы-словари с `preview_key` не трогаются. Сеть и Pillow — вне
+    транзакции; запись назад — короткой транзакцией под `FOR UPDATE` со слиянием по `src`,
+    потому что снятие фида могло поменять список, пока качались картинки.
+    """
+    async with sm() as session:
+        product = await session.get(ShopProduct, product_id)
+        if product is None:
+            return 0
+        store_id = product.store_id
+        todo = [
+            src
+            for entry in (product.pictures or [])
+            if not is_processed(entry) and (src := picture_src(entry)) is not None
+        ]
+    if not todo:
+        return 0
+
+    sem = asyncio.Semaphore(DOWNLOADS_PER_PRODUCT)
+
+    async def _one(src: str) -> tuple[str, dict[str, Any] | None]:
+        async with sem:
+            return src, await process_one_picture(
+                src,
+                store_id=store_id,
+                product_id=product_id,
+                fetch=fetch,
+                storage=storage,
+                max_dim=max_dim,
+            )
+
+    results = dict(await asyncio.gather(*(_one(src) for src in todo)))
+    done = {src: entry for src, entry in results.items() if entry is not None}
+    if not done:
+        return 0
+
+    async with sm() as session, session.begin():
+        product = await session.get(ShopProduct, product_id, with_for_update=True)
+        if product is None:
+            return 0
+        merged: list[Any] = []
+        for entry in product.pictures or []:
+            src = picture_src(entry)
+            if src is not None and not is_processed(entry) and src in done:
+                merged.append(done[src])
+            else:
+                merged.append(entry)
+        product.pictures = merged
+        first = next((e for e in merged if is_processed(e)), None)
+        product.picture_blur = str(first["band_key"]) if first else None
+    return len(done)

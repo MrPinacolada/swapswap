@@ -1,0 +1,807 @@
+"""Снятие фидов SWAP Shop (08-ui-final §1.4, 19-feed-mapping §5) и медиа товаров (D-0.20).
+
+Коннектор — фейковый по контракту `app/shop/ports.py`: in-memory `StoreInfo` + список
+`NormalizedProduct`; сеть и настоящий пакет коннекторов здесь не участвуют. Проверяется
+жизненный цикл карточки (ACTIVE / UNMAPPED / HIDDEN / SOLD_OUT), карта категорий, выключатели
+(env и CRM), тревога о просевшем каталоге, и медиа: геометрия полосы и идемпотентность по `src`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from PIL import Image
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import get_settings
+from app.models.category import Category
+from app.models.enums import (
+    ItemSize,
+    ShopCategoryMapStatus,
+    ShopNetwork,
+    ShopPlacement,
+    ShopProductStatus,
+)
+from app.models.shop import ShopCategoryMap, ShopProduct, ShopSku, ShopStore
+from app.services import ops_notify, shop_media
+from app.services.storage import MemoryStorageProvider
+from app.shop.ports import (
+    NormalizedProduct,
+    NormalizedSku,
+    RawOffer,
+    ShopPackage,
+    StoreConnector,
+    StoreInfo,
+    SyncReport,
+)
+from app.workers.shop import sync_store
+
+SM = async_sessionmaker[AsyncSession]
+
+CAT = "OUTERWEAR_COATS"
+NODE = "c-1"
+NODE_PATH = "Женщинам / Одежда / Пальто"
+UNMAPPED_NODE = "c-9"
+T0 = datetime(2026, 9, 21, 2, 10, tzinfo=UTC)
+
+
+def _at(day: int) -> datetime:
+    return T0 + timedelta(days=day)
+
+
+# ── Фейковый пакет коннекторов по контракту ports.py ────────────────────────────────────────
+
+
+@dataclass
+class FakeAdapter:
+    info: StoreInfo
+    catalog: list[NormalizedProduct] = field(default_factory=list)
+    calls: int = 0
+
+    async def fetch_store(self, connector: StoreConnector) -> StoreInfo:
+        return self.info
+
+    async def fetch_catalog(self, connector: StoreConnector) -> Iterable[RawOffer]:
+        self.calls += 1
+        return list(self.catalog)
+
+
+@dataclass
+class FakeConnector:
+    adapter: FakeAdapter
+    key: str = "fake_store"
+    network: ShopNetwork = ShopNetwork.ADMITAD
+    external_id: str = "115422"
+    placement: ShopPlacement = ShopPlacement.MAIN
+
+
+def _build_products(
+    connector: StoreConnector, raw: Iterable[RawOffer]
+) -> tuple[Sequence[NormalizedProduct], SyncReport]:
+    products = list(raw)
+    # У Finn Flare строка фида = размер: `offers_total` больше числа карточек.
+    return products, SyncReport(offers_total=sum(max(1, len(p.skus)) for p in products))
+
+
+def _package(connector: FakeConnector) -> ShopPackage:
+    return ShopPackage(
+        connectors={connector.key: connector},
+        enabled_connectors=lambda s: [connector],
+        build_products=_build_products,
+    )
+
+
+def _info() -> StoreInfo:
+    return StoreInfo(
+        external_id="115422",
+        name="Магазин А",
+        legal_name="ООО «Магазин А»",
+        inn="7701234567",
+        site_url="https://shop-a.example",
+        logo_url="https://cdn.example/logo.png",
+        ad_mark_text="Реклама · ООО «Магазин А»",
+        erid_default="2Vtzq",
+        tariffs=[{"id": 1, "title": "Оплаченный заказ", "percent": 8}],
+    )
+
+
+def _product(
+    key: str,
+    *,
+    title: str = "Пальто шерстяное",
+    price: int = 12990,
+    old_price: int | None = None,
+    category_key: str | None = CAT,
+    node: str | None = NODE,
+    path: str | None = NODE_PATH,
+    pictures: Sequence[str] = ("https://cdn.example/1.jpg",),
+    skus: Sequence[NormalizedSku] = (),
+    exclusion_reason: str | None = None,
+    available: bool = True,
+) -> NormalizedProduct:
+    fingerprint = "|".join(
+        [
+            key,
+            title,
+            str(price),
+            str(old_price),
+            ",".join(pictures),
+            ",".join(f"{s.external_id}:{s.size_label}:{s.stock}" for s in skus),
+        ]
+    )
+    return NormalizedProduct(
+        external_key=key,
+        title=title,
+        vendor="Vendor",
+        category_key=category_key,
+        group_key=key.split(":")[0],
+        external_category_id=node,
+        external_category_path=path,
+        price=price,
+        old_price=old_price,
+        pictures=list(pictures),
+        attrs={"color": "синий", "branch": "women"},
+        has_sizes=bool(skus),
+        out_url=f"https://ad.example/g/{key}/?subid={{subid}}",
+        destination_url=f"https://shop-a.example/p/{key}",
+        erid=None,
+        available=available,
+        skus=list(skus),
+        exclusion_reason=exclusion_reason,
+        content_hash=hashlib.sha256(fingerprint.encode()).hexdigest(),
+    )
+
+
+def _skus() -> list[NormalizedSku]:
+    return [
+        NormalizedSku("sku-44", "44", ItemSize.APPAREL_44, stock=3),
+        NormalizedSku("sku-46", "46", ItemSize.APPAREL_46, stock=0),
+    ]
+
+
+async def _seed_categories(sm: SM) -> None:
+    async with sm() as s, s.begin():
+        s.add(Category(key=CAT, name="Пальто", base_price_points=9))
+
+
+async def _run(
+    sm: SM,
+    connector: FakeConnector,
+    day: int,
+    *,
+    media: list[int] | None = None,
+) -> Any:
+    async def _enqueue(product_id: int) -> None:
+        if media is not None:
+            media.append(product_id)
+
+    return await sync_store(
+        sm, _package(connector), connector, get_settings(), now=_at(day), enqueue_media=_enqueue
+    )
+
+
+async def _products(sm: SM) -> dict[str, ShopProduct]:
+    async with sm() as s:
+        rows = (await s.execute(select(ShopProduct))).scalars().all()
+        return {p.external_key: p for p in rows}
+
+
+async def _store(sm: SM) -> ShopStore:
+    async with sm() as s:
+        return (await s.execute(select(ShopStore))).scalar_one()
+
+
+@pytest.fixture
+def connector() -> FakeConnector:
+    return FakeConnector(adapter=FakeAdapter(info=_info()))
+
+
+# ── Снятие ───────────────────────────────────────────────────────────────────────────────────
+
+
+async def test_first_sync_creates_store_products_skus_and_category_map(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Первое снятие: магазин из `StoreInfo`, карточки, SKU, узлы фида в карте (AUTO у
+    смапленного, PENDING у несмапленного), медиа-задача на каждую карточку с картинками."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [
+        _product("g1:синий", skus=_skus()),
+        _product("g2:белый", category_key=None, node=UNMAPPED_NODE, path="Женщинам / Жакеты"),
+    ]
+    media: list[int] = []
+    stats = await _run(sm, connector, 0, media=media)
+
+    assert stats.error is None
+    assert stats.offers_total == 3 and stats.products_total == 2 and stats.created == 2
+    assert stats.active == 1 and stats.unmapped == 1 and stats.hidden == 0
+    assert stats.unmapped_nodes == [
+        {
+            "external_category_id": UNMAPPED_NODE,
+            "external_path": "Женщинам / Жакеты",
+            "products": 1,
+            "examples": ["Пальто шерстяное"],
+        }
+    ]
+
+    store = await _store(sm)
+    assert store.connector_key == "fake_store" and store.network is ShopNetwork.ADMITAD
+    assert store.enabled is True and store.placement is ShopPlacement.MAIN
+    assert store.legal_name == "ООО «Магазин А»" and store.inn == "7701234567"
+    assert store.ad_mark_text == "Реклама · ООО «Магазин А»" and store.erid_default == "2Vtzq"
+    assert store.last_sync_at == _at(0)
+    assert store.last_sync_stats is not None and store.last_sync_stats["active"] == 1
+
+    products = await _products(sm)
+    p1, p2 = products["g1:синий"], products["g2:белый"]
+    assert p1.status is ShopProductStatus.ACTIVE and p1.category_key == CAT
+    assert p1.has_sizes is True and p1.price == 12990 and p1.attrs["color"] == "синий"
+    assert p1.first_seen_at == _at(0) and p1.last_seen_at == _at(0) and p1.missing_streak == 0
+    assert p1.pictures == ["https://cdn.example/1.jpg"]  # оригиналы, до медиа-воркера
+    assert p2.status is ShopProductStatus.UNMAPPED and p2.category_key is None
+    assert sorted(media) == sorted([p1.id, p2.id])
+
+    async with sm() as s:
+        skus = (await s.execute(select(ShopSku).where(ShopSku.product_id == p1.id))).scalars().all()
+        assert {x.external_id: (x.size, x.stock) for x in skus} == {
+            "sku-44": (ItemSize.APPAREL_44, 3),
+            "sku-46": (ItemSize.APPAREL_46, 0),
+        }
+        nodes = {
+            m.external_category_id: m
+            for m in (await s.execute(select(ShopCategoryMap))).scalars().all()
+        }
+    assert nodes[NODE].status is ShopCategoryMapStatus.AUTO and nodes[NODE].category_key == CAT
+    assert nodes[UNMAPPED_NODE].status is ShopCategoryMapStatus.PENDING
+    assert nodes[UNMAPPED_NODE].category_key is None
+    assert nodes[UNMAPPED_NODE].external_path == "Женщинам / Жакеты"
+
+
+async def test_repeat_without_changes_touches_only_last_seen(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Тот же `content_hash` → поля и SKU не трогаются (те же строки), только `last_seen_at`;
+    медиа-задача не ставится, если картинки уже обработаны (необработанные — повторяются: это
+    страховка от упавшего CDN). Смена хэша → поля и SKU обновляются, лишний SKU удаляется."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("g1:синий", skus=_skus())]
+    await _run(sm, connector, 0)
+    before = await _products(sm)
+    async with sm() as s:
+        sku_ids_before = set(
+            (await s.execute(select(ShopSku.id).where(ShopSku.product_id == before["g1:синий"].id)))
+            .scalars()
+            .all()
+        )
+
+    # Медиа-воркер ещё не отработал (элемент — строка) → повтор снятия ставит задачу заново.
+    media: list[int] = []
+    stats = await _run(sm, connector, 1, media=media)
+    assert stats.unchanged == 1 and media == [before["g1:синий"].id]
+
+    # Отработал (элемент — словарь с `preview_key`) → повтор без изменений ничего не ставит.
+    processed = {
+        "src": "https://cdn.example/1.jpg",
+        "preview_key": "shop/1/1/abc.jpg",
+        "band_key": "shop/1/1/abc-band.png",
+        "blurhash": "LKO2",
+        "w": 800,
+        "h": 1000,
+    }
+    async with sm() as s, s.begin():
+        row = await s.get(ShopProduct, before["g1:синий"].id)
+        assert row is not None
+        row.pictures = [processed]
+    media.clear()
+    stats = await _run(sm, connector, 1, media=media)
+    assert stats.unchanged == 1 and stats.updated == 0 and stats.created == 0
+    assert media == []
+    after = await _products(sm)
+    p = after["g1:синий"]
+    assert p.last_seen_at == _at(1) and p.first_seen_at == _at(0)
+    assert p.title == before["g1:синий"].title and p.price == 12990
+    async with sm() as s:
+        sku_ids_after = set(
+            (await s.execute(select(ShopSku.id).where(ShopSku.product_id == p.id))).scalars().all()
+        )
+    assert sku_ids_after == sku_ids_before
+
+    # Цена и набор размеров изменились → хэш другой → UPDATE + SKU-синк (46 ушёл, 48 пришёл).
+    connector.adapter.catalog = [
+        _product(
+            "g1:синий",
+            price=9990,
+            old_price=12990,
+            skus=[
+                NormalizedSku("sku-44", "44", ItemSize.APPAREL_44, stock=1),
+                NormalizedSku("sku-48", "48", ItemSize.APPAREL_48, stock=2),
+            ],
+        )
+    ]
+    stats = await _run(sm, connector, 2, media=media)
+    assert stats.updated == 1 and stats.unchanged == 0
+    assert media == []  # картинки те же — медиа не переделывается
+    p = (await _products(sm))["g1:синий"]
+    assert p.price == 9990 and p.old_price == 12990
+    assert p.pictures == [processed]  # обработанная запись пережила UPDATE
+    async with sm() as s:
+        skus = (await s.execute(select(ShopSku).where(ShopSku.product_id == p.id))).scalars().all()
+    assert {x.external_id: x.stock for x in skus} == {"sku-44": 1, "sku-48": 2}
+
+
+async def test_missing_twice_becomes_sold_out_and_returns_active(
+    sm: SM, connector: FakeConnector
+) -> None:
+    await _seed_categories(sm)
+    a, b = _product("a"), _product("b")
+    connector.adapter.catalog = [a, b]
+    await _run(sm, connector, 0)
+
+    connector.adapter.catalog = [a]
+    stats = await _run(sm, connector, 1)
+    pb = (await _products(sm))["b"]
+    assert stats.missing == 1
+    # Один пропуск — ещё не SOLD_OUT.
+    assert pb.missing_streak == 1 and pb.status is ShopProductStatus.ACTIVE
+
+    stats = await _run(sm, connector, 2)
+    pb = (await _products(sm))["b"]
+    assert pb.missing_streak == 2 and pb.status is ShopProductStatus.SOLD_OUT
+    assert stats.sold_out == 1 and stats.active == 1
+    assert pb.last_seen_at == _at(0)
+
+    connector.adapter.catalog = [a, b]
+    stats = await _run(sm, connector, 3)
+    pb = (await _products(sm))["b"]
+    assert pb.status is ShopProductStatus.ACTIVE and pb.missing_streak == 0
+    assert pb.last_seen_at == _at(3) and pb.first_seen_at == _at(0)
+    assert stats.sold_out == 0 and stats.active == 2
+
+
+async def test_excluded_product_is_not_created_and_existing_becomes_hidden(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """D-0.35: исключённая карточка не импортируется; уже импортированная гаснет в HIDDEN
+    (на неё могут ссылаться сохранённые), и пропуском в снятии не считается."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [
+        _product("coat"),
+        _product("bra", exclusion_reason="underwear"),
+    ]
+    stats = await _run(sm, connector, 0)
+    products = await _products(sm)
+    assert set(products) == {"coat"}
+    assert stats.excluded_by_reason == {"underwear": 1} and stats.products_total == 2
+
+    connector.adapter.catalog = [
+        _product("coat", exclusion_reason="swimwear"),
+        _product("bra", exclusion_reason="underwear"),
+    ]
+    stats = await _run(sm, connector, 1)
+    coat = (await _products(sm))["coat"]
+    assert coat.status is ShopProductStatus.HIDDEN
+    assert coat.last_seen_at == _at(1) and coat.missing_streak == 0
+    assert stats.excluded_by_reason == {"swimwear": 1, "underwear": 1}
+    assert stats.hidden == 1 and stats.active == 0 and stats.missing == 0
+
+
+async def test_unmapped_node_is_pending_and_product_not_active(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Узел без словаря → PENDING в карте, карточки UNMAPPED; примеры названий — в отчёте (до
+    трёх на узел), повтор снятия узел не дублирует."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [
+        _product(f"j{i}", title=f"Жакет {i}", category_key=None, node="c-7", path="Жакеты")
+        for i in range(5)
+    ]
+    stats = await _run(sm, connector, 0)
+    assert stats.active == 0 and stats.unmapped == 5
+    assert stats.unmapped_nodes[0]["products"] == 5
+    assert stats.unmapped_nodes[0]["examples"] == ["Жакет 0", "Жакет 1", "Жакет 2"]
+    await _run(sm, connector, 1)
+    async with sm() as s:
+        nodes = (await s.execute(select(ShopCategoryMap))).scalars().all()
+    assert len(nodes) == 1 and nodes[0].status is ShopCategoryMapStatus.PENDING
+    assert all(p.status is ShopProductStatus.UNMAPPED for p in (await _products(sm)).values())
+
+
+async def test_resolved_node_activates_products_on_next_sync(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Модератор решил узел в CRM (MANUAL) → следующее снятие делает карточки ACTIVE без участия
+    коннектора; IGNORED → карточки HIDDEN. Решение MANUAL сильнее словаря коннектора."""
+    await _seed_categories(sm)
+    async with sm() as s, s.begin():
+        s.add(Category(key="TOPS_JACKETS", name="Жакеты", base_price_points=6))
+    connector.adapter.catalog = [
+        _product("j1", category_key=None, node="c-7", path="Жакеты"),
+        _product("s1", category_key=None, node="c-8", path="Купальники"),
+        _product("coat", node=NODE),  # словарь коннектора говорит CAT
+    ]
+    await _run(sm, connector, 0)
+    assert {k: p.status for k, p in (await _products(sm)).items()} == {
+        "j1": ShopProductStatus.UNMAPPED,
+        "s1": ShopProductStatus.UNMAPPED,
+        "coat": ShopProductStatus.ACTIVE,
+    }
+
+    async with sm() as s, s.begin():
+        nodes = {
+            m.external_category_id: m
+            for m in (await s.execute(select(ShopCategoryMap))).scalars().all()
+        }
+        nodes["c-7"].category_key = "TOPS_JACKETS"
+        nodes["c-7"].status = ShopCategoryMapStatus.MANUAL
+        nodes["c-8"].status = ShopCategoryMapStatus.IGNORED
+        # Модератор переназначил и узел пальто — его решение сильнее словаря коннектора.
+        nodes[NODE].category_key = "TOPS_JACKETS"
+        nodes[NODE].status = ShopCategoryMapStatus.MANUAL
+
+    stats = await _run(sm, connector, 1)
+    products = await _products(sm)
+    assert products["j1"].status is ShopProductStatus.ACTIVE
+    assert products["j1"].category_key == "TOPS_JACKETS"
+    assert products["s1"].status is ShopProductStatus.HIDDEN
+    assert products["coat"].category_key == "TOPS_JACKETS"
+    assert stats.excluded_by_reason == {"ignored_node": 1}
+    assert stats.active == 2 and stats.hidden == 1 and stats.unmapped == 0
+
+
+async def test_unknown_category_key_from_connector_stays_unmapped(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Словарь коннектора обогнал сид категорий: ключа нет в `categories` → карточка ждёт как
+    UNMAPPED, узел в очереди CRM, снятие не падает на FK."""
+    connector.adapter.catalog = [_product("x", category_key="NOT_SEEDED_YET")]
+    stats = await _run(sm, connector, 0)
+    assert stats.error is None
+    p = (await _products(sm))["x"]
+    assert p.status is ShopProductStatus.UNMAPPED and p.category_key is None
+    assert stats.excluded_by_reason == {"unknown_category_key": 1}
+
+
+async def test_env_disabled_connector_hides_catalog_and_skips_network(
+    sm: SM, connector: FakeConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-0.34: коннектор в `SHOP_DISABLED_CONNECTORS` → каталог HIDDEN, фид не снимается,
+    магазин выключен. Регистр и пробелы в env не спасают коннектор."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("a"), _product("b")]
+    await _run(sm, connector, 0)
+    assert connector.adapter.calls == 1
+
+    monkeypatch.setattr(get_settings(), "shop_disabled_connectors", " Fake_Store ,")
+    stats = await _run(sm, connector, 1)
+    assert connector.adapter.calls == 1  # сети не было
+    assert stats.hidden == 2 and stats.active == 0 and stats.error is None
+    store = await _store(sm)
+    assert store.enabled is False and store.last_sync_at == _at(1)
+    assert store.last_sync_stats is not None and store.last_sync_stats["hidden"] == 2
+    assert all(p.status is ShopProductStatus.HIDDEN for p in (await _products(sm)).values())
+
+    # Вернули в env → магазин остаётся выключенным, пока CRM не включит (env сильнее, но не вместо).
+    monkeypatch.setattr(get_settings(), "shop_disabled_connectors", "")
+    await _run(sm, connector, 2)
+    assert connector.adapter.calls == 1
+    assert (await _store(sm)).enabled is False
+
+    async with sm() as s, s.begin():
+        row = (await s.execute(select(ShopStore))).scalar_one()
+        row.enabled = True
+    stats = await _run(sm, connector, 3)
+    assert connector.adapter.calls == 2
+    assert stats.active == 2
+    assert all(p.status is ShopProductStatus.ACTIVE for p in (await _products(sm)).values())
+
+
+async def test_crm_disabled_store_hides_catalog_and_skips_network(
+    sm: SM, connector: FakeConnector
+) -> None:
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("a")]
+    await _run(sm, connector, 0)
+    async with sm() as s, s.begin():
+        row = (await s.execute(select(ShopStore))).scalar_one()
+        row.enabled = False
+    stats = await _run(sm, connector, 1)
+    assert connector.adapter.calls == 1 and stats.hidden == 1
+    assert (await _products(sm))["a"].status is ShopProductStatus.HIDDEN
+
+
+async def test_catalog_drop_over_half_warns_and_notifies_ops(
+    sm: SM,
+    connector: FakeConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Активных стало на 60 % меньше, чем в прошлом снятии → warning в лог + событие в ops-канал
+    (без ПД: ключ коннектора и два числа, дедуп по дню)."""
+    await _seed_categories(sm)
+    sent: list[dict[str, Any]] = []
+
+    async def _fake_send(*_args: Any, **kwargs: Any) -> int:
+        sent.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(ops_notify, "send", _fake_send)
+    caplog.set_level(logging.WARNING, logger="swap.shop.sync")
+    connector.adapter.catalog = [_product(f"p{i}") for i in range(10)]
+    await _run(sm, connector, 0)
+
+    connector.adapter.catalog = [_product(f"p{i}") for i in range(4)]  # 10 → 4, −60 %
+    # Пропавшие карточки после первого пропуска ещё ACTIVE, активных по-прежнему 10 — тревоги нет.
+    stats = await _run(sm, connector, 1)
+    assert stats.active == 10 and sent == []
+
+    # Второй пропуск → SOLD_OUT, активных 4 против 10 в прошлом снятии.
+    stats = await _run(sm, connector, 2)
+    assert stats.active == 4 and stats.sold_out == 6
+    assert len(sent) == 1 and sent[0]["event"] is ops_notify.OpsEvent.SHOP_CATALOG_DROP
+    assert sent[0]["payload"] == {
+        "connector_key": "fake_store",
+        "previous_active": 10,
+        "active": 4,
+    }
+    assert sent[0]["entity_id"] == f"fake_store:{_at(2).date().isoformat()}"
+    assert any("dropped 10 -> 4" in r.getMessage() for r in caplog.records if r.levelno >= 30)
+
+    # Следующее снятие без изменений: база сравнения — уже 4, тревога не повторяется.
+    stats = await _run(sm, connector, 3)
+    assert stats.active == 4 and len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("previous", "active", "expected"),
+    [
+        ({"active": 10}, 4, (10, 4)),  # −60 %
+        ({"active": 10}, 6, None),  # −40 %
+        ({"active": 10}, 5, None),  # ровно половина — не «больше чем на 50 %»
+        ({"active": 0}, 0, None),  # пустое прошлое снятие — не база
+        ({"active": 10, "error": "boom"}, 0, None),  # прошлое снятие упало
+        (None, 0, None),
+    ],
+)
+def test_catalog_drop_threshold(
+    previous: dict[str, Any] | None, active: int, expected: tuple[int, int] | None
+) -> None:
+    from app.services.shop_sync_service import SyncStats, catalog_dropped
+
+    assert catalog_dropped(previous, SyncStats(active=active)) == expected
+
+
+async def test_network_failure_lands_in_stats_error(sm: SM, connector: FakeConnector) -> None:
+    """Сеть упала на втором снятии → `last_sync_stats.error` без исключения наружу, каталог не
+    тронут (карточки не считаются пропавшими)."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("a")]
+    await _run(sm, connector, 0)
+
+    async def _boom(_connector: StoreConnector) -> Iterable[RawOffer]:
+        raise RuntimeError("feed unavailable https://x.example/?_gs_at=SECRET")
+
+    monkeypatch_target = connector.adapter
+    monkeypatch_target.fetch_catalog = _boom  # type: ignore[method-assign]
+    stats = await _run(sm, connector, 1)
+    assert stats.error is not None and stats.error.startswith("RuntimeError")
+    store = await _store(sm)
+    assert store.last_sync_stats is not None and store.last_sync_stats["error"] == stats.error
+    p = (await _products(sm))["a"]
+    assert p.status is ShopProductStatus.ACTIVE and p.missing_streak == 0
+
+
+# ── Медиа (D-0.20) ───────────────────────────────────────────────────────────────────────────
+
+
+def _jpeg(width: int, height: int, color: tuple[int, int, int] = (200, 40, 40)) -> bytes:
+    img = Image.new("RGB", (width, height), color)
+    # Градиент по высоте, чтобы блюру было что размывать и полоса не была плоской заливкой.
+    for y in range(height):
+        for x in range(0, width, max(1, width // 8)):
+            img.putpixel((x, y), ((y * 7) % 256, (x * 3) % 256, 90))
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=85)
+    return out.getvalue()
+
+
+def test_band_geometry_matches_card_spec() -> None:
+    """При превью 1200 px по высоте: полоса 240 px (144/720), блюр 5 px (3 pt), кромка 67 px."""
+    band_h, radius, edge = shop_media.band_geometry(1200)
+    assert band_h == 240 and radius == pytest.approx(5.0) and edge == 67
+    band_h, radius, edge = shop_media.band_geometry(720)
+    assert band_h == 144 and radius == pytest.approx(3.0) and edge == 40
+
+
+def test_band_png_has_soft_top_edge_and_solid_bottom() -> None:
+    preview = _jpeg(600, 1200)
+    png = shop_media.make_band_png(preview)
+    with Image.open(io.BytesIO(png)) as band:
+        assert band.format == "PNG" and band.mode == "RGBA"
+        assert band.size == (600, 240)
+        alpha = band.getchannel("A")
+        assert alpha.getpixel((0, 0)) == 0 and alpha.getpixel((599, 0)) == 0
+        assert alpha.getpixel((300, 239)) == 255 and alpha.getpixel((300, 120)) == 255
+        # Кромка монотонно растёт сверху вниз до высоты 67 px.
+        column = [alpha.getpixel((300, y)) for y in range(67)]
+        assert column == sorted(column) and column[-1] == 255
+        # Скрим тёмный: полоса темнее исходного низа (10 % к rgb(39,33,40)).
+        with Image.open(io.BytesIO(preview)) as src:
+            src_px = src.convert("RGB").getpixel((300, 1199))
+        band_px = band.convert("RGB").getpixel((300, 239))
+        assert sum(band_px) < sum(src_px)
+
+
+async def _seed_product_with_pictures(sm: SM, pictures: list[Any]) -> int:
+    async with sm() as s, s.begin():
+        store = ShopStore(
+            connector_key="fake_store",
+            network=ShopNetwork.ADMITAD,
+            external_id="1",
+            name="Магазин А",
+        )
+        s.add(store)
+        await s.flush()
+        p = ShopProduct(
+            store_id=store.id,
+            external_key="g1",
+            title="Пальто",
+            price=1000,
+            out_url="https://ad.example/?subid={subid}",
+            pictures=pictures,
+        )
+        s.add(p)
+        await s.flush()
+        return p.id
+
+
+async def test_media_is_idempotent_by_src(sm: SM) -> None:
+    """Повторный запуск не перекачивает обработанные `src`; смена набора картинок сохраняет
+    обработанные и докачивает только новые. Ключи публичные (`shop/…`), полоса — PNG."""
+    storage = MemoryStorageProvider()
+    fetched: list[str] = []
+
+    async def _fetch(url: str) -> bytes | None:
+        fetched.append(url)
+        return _jpeg(800, 1000) if url.endswith(".jpg") else None
+
+    a, b, c = "https://cdn.example/a.jpg", "https://cdn.example/b.jpg", "https://cdn.example/c.jpg"
+    product_id = await _seed_product_with_pictures(sm, [a, b])
+
+    n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)
+    assert n == 2 and sorted(fetched) == [a, b]
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        entries = p.pictures
+    assert [e["src"] for e in entries] == [a, b]
+    for e in entries:
+        assert e["preview_key"].startswith(f"shop/{p.store_id}/{product_id}/")
+        assert e["preview_key"].endswith(".jpg") and e["band_key"].endswith("-band.png")
+        assert e["w"] == 800 and e["h"] == 1000 and e["blurhash"]
+        assert e["preview_key"] in storage.store and e["band_key"] in storage.store
+        assert storage.url(e["preview_key"]).startswith("memory://")
+    assert p.picture_blur == entries[0]["band_key"]
+    with Image.open(io.BytesIO(storage.store[entries[0]["band_key"]])) as band:
+        assert band.size == (800, 200) and band.mode == "RGBA"
+
+    fetched.clear()
+    n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)
+    assert n == 0 and fetched == []
+
+    # Снятие фида поменяло набор: b остался, a ушла, c новая → обработанная b переживает слияние.
+    from app.services.shop_sync_service import merge_pictures
+
+    async with sm() as s, s.begin():
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        p.pictures = merge_pictures(p.pictures, [b, c])
+    n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)
+    assert n == 1 and fetched == [c]
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        assert [e["src"] for e in p.pictures] == [b, c]
+        assert p.pictures[0] == entries[1]  # та же запись, без перекачки
+        assert p.picture_blur == entries[1]["band_key"]
+
+
+async def test_media_failed_picture_stays_unprocessed(sm: SM) -> None:
+    """Сбой скачивания одной картинки не роняет карточку: элемент остаётся строкой и
+    подберётся следующим запуском; обработанные соседи записываются."""
+    storage = MemoryStorageProvider()
+
+    async def _fetch(url: str) -> bytes | None:
+        return _jpeg(400, 400) if "ok" in url else None
+
+    ok, bad = "https://cdn.example/ok.jpg", "https://cdn.example/bad.jpg"
+    product_id = await _seed_product_with_pictures(sm, [bad, ok])
+    n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)
+    assert n == 1
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        assert p.pictures[0] == bad and p.pictures[1]["src"] == ok
+        assert p.picture_blur == p.pictures[1]["band_key"]
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://cdn.example/a.jpg", True),
+        ("http://cdn.example/a.jpg", True),
+        ("ftp://cdn.example/a.jpg", False),
+        ("https://localhost/a.jpg", False),
+        ("http://127.0.0.1/a.jpg", False),
+        ("http://10.0.0.5/a.jpg", False),
+        ("http://169.254.169.254/latest/meta-data", False),
+        ("not a url", False),
+    ],
+)
+def test_media_url_guard(url: str, allowed: bool) -> None:
+    assert shop_media.url_allowed(url) is allowed
+
+
+# ── Регистрация в воркерах (по образцу test_worker_queues.py) ───────────────────────────────
+
+
+def test_shop_tasks_are_registered_where_they_run() -> None:
+    """`shop_media` — в очереди медиа (D-142) и, на переходное окно, в основной; `shop_sync_store`
+    — в основной; крон `shop_sync_all` — в `shop_sync_hour_utc`:10. Задача медиа читает
+    `ctx["storage"]`, поэтому у медиа-воркера обязан быть тот же `on_startup`."""
+    import inspect
+
+    from app.workers import run as worker_run
+    from app.workers import shop as shop_worker
+
+    media = worker_run._media_worker()
+    main = worker_run._main_worker()
+    assert "shop_media" in {f.name for f in media.functions.values()}
+    assert {"shop_media", "shop_sync_store"} <= {f.name for f in main.functions.values()}
+    assert media.on_startup is main.on_startup
+    assert 'ctx["storage"]' in inspect.getsource(shop_worker.shop_media)
+    crons = [c for c in main.cron_jobs if c.name == "cron:shop_sync_all"]
+    assert crons and crons[0].hour == get_settings().shop_sync_hour_utc and crons[0].minute == 10
+
+
+async def test_shop_sync_all_sleeps_while_feature_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Мастер-флаг выключен → крон ничего не ставит и в реестр не ходит."""
+    from app.workers import shop as shop_worker
+
+    class _NoRedis:
+        async def enqueue_job(self, *_a: Any, **_kw: Any) -> None:
+            raise AssertionError("крон не должен ставить задачи при выключенном флаге")
+
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", False)
+    assert await shop_worker.shop_sync_all({"redis": _NoRedis()}) == {
+        "skipped": "shop_feed_disabled"
+    }
+
+
+async def test_shop_sync_all_enqueues_every_connector_once_a_day(
+    monkeypatch: pytest.MonkeyPatch, connector: FakeConnector
+) -> None:
+    """Флаг включён → по задаче на КАЖДЫЙ коннектор реестра (и выключенный — его каталог надо
+    спрятать), `_job_id` с датой против двойного запуска в один день."""
+    from app.workers import shop as shop_worker
+
+    calls: list[tuple[Any, ...]] = []
+
+    class _Redis:
+        async def enqueue_job(self, *args: Any, **kwargs: Any) -> object:
+            calls.append((args, kwargs))
+            return object()
+
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    monkeypatch.setattr(shop_worker, "load_shop_package", lambda: _package(connector))
+    result = await shop_worker.shop_sync_all({"redis": _Redis()})
+    assert result == {"enqueued": ["fake_store"]}
+    assert calls[0][0] == ("shop_sync_store", "fake_store")
+    assert calls[0][1]["_job_id"].startswith("shop_sync:fake_store:")

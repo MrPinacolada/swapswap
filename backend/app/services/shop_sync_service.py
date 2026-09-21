@@ -1,0 +1,552 @@
+"""Снятие фида магазина в `shop_*` (08-ui-final §1.4, 19-feed-mapping §5).
+
+Чистая логика поверх сессии: сюда приходит уже нормализованный список карточек
+(`app/shop/ports.py::NormalizedProduct`), отсюда уходит `SyncStats`. Сети здесь нет, транзакцией
+владеет вызывающий (`workers/shop.py`): одно снятие магазина = одна транзакция, батчи по 500
+карточек между `flush`.
+
+Жизненный цикл карточки (статусы `ShopProductStatus`):
+
+- есть в снятии, узел смаплен            → ACTIVE, `last_seen_at = now`, `missing_streak = 0`
+- есть в снятии, узел без решения        → UNMAPPED + узел PENDING в `shop_category_map`
+- есть в снятии, исключена (D-0.35)      → не создаётся; если уже была — HIDDEN
+- нет в снятии                           → `missing_streak += 1`; два подряд → SOLD_OUT
+- вернулась после SOLD_OUT               → снова ACTIVE/UNMAPPED, streak 0
+- магазин выключен (CRM или env)         → все карточки HIDDEN, снятие не применяется
+
+Приоритет источников категории: решение модератора в карте (MANUAL / IGNORED) сильнее словаря
+коннектора, словарь сильнее AUTO-записи прошлых снятий, PENDING ничего не даёт. Решённый узел
+подхватывается следующим снятием без участия коннектора: карточки узла становятся ACTIVE.
+
+`content_hash` (считает коннектор, вместе с SKU): совпал → UPDATE полей и SKU пропускается,
+трогаются только `last_seen_at` / `missing_streak` / статус / `category_key`. Не совпал → все
+поля, SKU (upsert по `external_id`, лишние удаляются) и, при смене набора `pictures`, постановка
+медиа-задачи (через `SyncStats.media_product_ids`, ставит вызывающий ПОСЛЕ коммита).
+
+`pictures` в базе — список, где элемент либо `str` (оригинал, ещё не обработан), либо
+`{src, preview_key, band_key, blurhash, w, h}` (обработан `shop_media`). При смене набора уже
+обработанные записи с тем же `src` сохраняются — медиа-воркер идемпотентен по `src`.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, cast
+
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.models.category import Category
+from app.models.enums import ShopCategoryMapStatus, ShopProductStatus
+from app.models.shop import ShopCategoryMap, ShopProduct, ShopSku, ShopStore
+from app.shop.ports import NormalizedProduct, StoreConnector, StoreInfo
+
+_log = logging.getLogger("swap.shop.sync")
+
+BATCH_SIZE = 500
+# Два пропуска подряд → SOLD_OUT (19-feed-mapping §5 п.3).
+SOLD_OUT_AFTER_MISSES = 2
+# Сколько несматченных узлов кладём в `last_sync_stats` (остальные — в карте категорий).
+UNMAPPED_NODES_IN_STATS = 20
+UNMAPPED_EXAMPLES_PER_NODE = 3
+# Порог тревоги: активных стало меньше половины от прошлого снятия (08-ui-final §1.4).
+CATALOG_DROP_RATIO = 0.5
+
+# Код причины для карточек, чей узел модератор пометил IGNORED (D-0.35) — считается в
+# `excluded_by_reason` рядом с причинами коннектора.
+IGNORED_NODE_REASON = "ignored_node"
+# Код причины для `category_key`, которого нет в `categories` (словарь коннектора обогнал сид).
+UNKNOWN_CATEGORY_REASON = "unknown_category_key"
+
+
+@dataclass(slots=True)
+class SyncStats:
+    """Счётчики одного снятия. `as_json()` — то, что ложится в `shop_stores.last_sync_stats`."""
+
+    offers_total: int = 0
+    products_total: int = 0
+    created: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    missing: int = 0
+    duplicates: int = 0
+    active: int = 0
+    unmapped: int = 0
+    hidden: int = 0
+    sold_out: int = 0
+    excluded_by_reason: dict[str, int] = field(default_factory=dict)
+    unmapped_nodes: list[dict[str, Any]] = field(default_factory=list)
+    duration_ms: int = 0
+    error: str | None = None
+    # Карточки, которым нужна медиа-задача (новые / со сменой `pictures`). В jsonb не пишется:
+    # это план действий вызывающего, а не итог снятия.
+    media_product_ids: list[int] = field(default_factory=list)
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "offers_total": self.offers_total,
+            "products_total": self.products_total,
+            "created": self.created,
+            "updated": self.updated,
+            "unchanged": self.unchanged,
+            "missing": self.missing,
+            "duplicates": self.duplicates,
+            "active": self.active,
+            "unmapped": self.unmapped,
+            "hidden": self.hidden,
+            "sold_out": self.sold_out,
+            "excluded_by_reason": dict(self.excluded_by_reason),
+            "unmapped_nodes": list(self.unmapped_nodes),
+            "duration_ms": self.duration_ms,
+            "error": self.error,
+        }
+
+
+# ── Магазин ──────────────────────────────────────────────────────────────────────────────────
+
+
+def connector_env_disabled(settings: Settings, connector_key: str) -> bool:
+    """D-0.34: env-выключатель сильнее CRM. Сравнение по lower/strip — см. Settings."""
+    return connector_key.strip().lower() in settings.shop_disabled_connector_keys
+
+
+async def upsert_store(
+    session: AsyncSession,
+    connector: StoreConnector,
+    info: StoreInfo,
+    *,
+    settings: Settings,
+) -> ShopStore:
+    """Строка `shop_stores` по `connector_key`: создать или обновить то, что приходит из сети.
+
+    `enabled`: env-выключатель (`SHOP_DISABLED_CONNECTORS`) всегда гасит; иначе на создании
+    магазин включён, а на обновлении сохраняется значение из CRM. Иначе ежесуточное снятие
+    молча возвращало бы магазин, выключенный модератором (модель: «env-выключатель отдельный,
+    сильнее этого» — сильнее, но не вместо).
+
+    `cities` и `placement` из CRM не трогаются: сеть про них не знает (D-0.28).
+    """
+    store = await session.scalar(
+        select(ShopStore).where(ShopStore.connector_key == connector.key).with_for_update()
+    )
+    env_disabled = connector_env_disabled(settings, connector.key)
+    if store is None:
+        store = ShopStore(
+            connector_key=connector.key,
+            network=connector.network,
+            external_id=info.external_id or connector.external_id,
+            name=info.name,
+            placement=connector.placement,
+            enabled=not env_disabled,
+        )
+        session.add(store)
+    elif env_disabled:
+        store.enabled = False
+    store.network = connector.network
+    store.external_id = info.external_id or connector.external_id
+    store.name = info.name[:120]
+    store.legal_name = _clip(info.legal_name, 300)
+    store.inn = _clip(info.inn, 12)
+    store.site_url = _clip(info.site_url, 500)
+    store.logo_url = _clip(info.logo_url, 500)
+    store.ad_mark_text = _clip(info.ad_mark_text, 300)
+    store.erid_default = _clip(info.erid_default, 60)
+    await session.flush()
+    return store
+
+
+async def hide_store_products(session: AsyncSession, store: ShopStore) -> int:
+    """Магазин выключен (CRM или env): весь его каталог → HIDDEN. Возвращает число переведённых."""
+    result = await session.execute(
+        update(ShopProduct)
+        .where(ShopProduct.store_id == store.id, ShopProduct.status != ShopProductStatus.HIDDEN)
+        .values(status=ShopProductStatus.HIDDEN)
+    )
+    return int(cast("CursorResult[Any]", result).rowcount or 0)
+
+
+# ── Снятие ───────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(slots=True)
+class _NodeAcc:
+    external_category_id: str
+    external_path: str | None
+    products: int = 0
+    examples: list[str] = field(default_factory=list)
+
+
+async def apply_products(
+    session: AsyncSession,
+    store: ShopStore,
+    products: Sequence[NormalizedProduct],
+    now: datetime,
+) -> SyncStats:
+    """Применить снятие к каталогу магазина. Вызывающий держит транзакцию и `store` под локом.
+
+    Магазин выключен → каталог в HIDDEN, снятие не применяется (счётчики только по статусам).
+    """
+    stats = SyncStats(products_total=len(products))
+    if not store.enabled:
+        stats.hidden = await hide_store_products(session, store)
+        await _count_statuses(session, store, stats)
+        return stats
+
+    known_keys = set((await session.scalars(select(Category.key))).all())
+    cat_map = await _load_category_map(session, store)
+    unmapped_nodes: dict[str, _NodeAcc] = {}
+
+    deduped = _dedupe(products, stats)
+    for start in range(0, len(deduped), BATCH_SIZE):
+        batch = deduped[start : start + BATCH_SIZE]
+        existing = await _load_existing(session, store, [p.external_key for p in batch])
+        for p in batch:
+            await _apply_one(
+                session,
+                store,
+                p,
+                existing.get(p.external_key),
+                now=now,
+                known_keys=known_keys,
+                cat_map=cat_map,
+                unmapped_nodes=unmapped_nodes,
+                stats=stats,
+            )
+        await session.flush()
+
+    stats.missing = await _mark_missing(session, store, now)
+    await _count_statuses(session, store, stats)
+    stats.unmapped_nodes = _nodes_for_stats(unmapped_nodes)
+    return stats
+
+
+def _dedupe(products: Sequence[NormalizedProduct], stats: SyncStats) -> list[NormalizedProduct]:
+    """Один `external_key` — одна карточка; повторы (склейка вариантов у коннектора дала дубль)
+    считаем и берём первый: поля те же, а второй UPDATE в одном батче — гонка сама с собой."""
+    seen: set[str] = set()
+    out: list[NormalizedProduct] = []
+    for p in products:
+        if p.external_key in seen:
+            stats.duplicates += 1
+            continue
+        seen.add(p.external_key)
+        out.append(p)
+    if stats.duplicates:
+        _log.warning("shop sync: %d duplicate external_key(s) in snapshot", stats.duplicates)
+    return out
+
+
+async def _load_category_map(session: AsyncSession, store: ShopStore) -> dict[str, ShopCategoryMap]:
+    rows = await session.scalars(
+        select(ShopCategoryMap).where(ShopCategoryMap.store_id == store.id)
+    )
+    return {row.external_category_id: row for row in rows}
+
+
+async def _load_existing(
+    session: AsyncSession, store: ShopStore, keys: Iterable[str]
+) -> dict[str, ShopProduct]:
+    rows = await session.scalars(
+        select(ShopProduct).where(
+            ShopProduct.store_id == store.id, ShopProduct.external_key.in_(list(keys))
+        )
+    )
+    return {row.external_key: row for row in rows}
+
+
+def _resolve_category(
+    p: NormalizedProduct,
+    *,
+    cat_map: dict[str, ShopCategoryMap],
+    known_keys: set[str],
+    session: AsyncSession,
+    store: ShopStore,
+    stats: SyncStats,
+) -> tuple[str | None, str | None]:
+    """→ (category_key, exclusion_reason). Карта категорий обновляется по ходу:
+
+    - MANUAL / IGNORED — решение модератора, оно сильнее словаря коннектора;
+    - словарь коннектора дал ключ → узел AUTO (создать или поднять из PENDING);
+    - ключа нет и записи нет → узел PENDING (очередь CRM).
+    """
+    node_id = p.external_category_id
+    row = cat_map.get(node_id) if node_id else None
+
+    if row is not None and row.status is ShopCategoryMapStatus.IGNORED:
+        return None, IGNORED_NODE_REASON
+    if row is not None and row.status is ShopCategoryMapStatus.MANUAL and row.category_key:
+        return row.category_key, None
+
+    key = p.category_key
+    if key is not None and key not in known_keys:
+        # Словарь коннектора обогнал сид категорий: в ленту не пускаем, но и не теряем —
+        # карточка ждёт как UNMAPPED, узел уходит в очередь CRM.
+        _bump(stats.excluded_by_reason, UNKNOWN_CATEGORY_REASON)
+        key = None
+
+    if key is not None:
+        if node_id and row is None:
+            row = ShopCategoryMap(
+                store_id=store.id,
+                external_category_id=node_id,
+                external_path=_clip(p.external_category_path, 500),
+                category_key=key,
+                status=ShopCategoryMapStatus.AUTO,
+            )
+            session.add(row)
+            cat_map[node_id] = row
+        elif row is not None and row.status is ShopCategoryMapStatus.PENDING:
+            row.category_key = key
+            row.status = ShopCategoryMapStatus.AUTO
+        return key, None
+
+    if row is not None and row.status is ShopCategoryMapStatus.AUTO and row.category_key:
+        return row.category_key, None
+
+    if node_id and row is None:
+        row = ShopCategoryMap(
+            store_id=store.id,
+            external_category_id=node_id,
+            external_path=_clip(p.external_category_path, 500),
+            status=ShopCategoryMapStatus.PENDING,
+        )
+        session.add(row)
+        cat_map[node_id] = row
+    return None, None
+
+
+async def _apply_one(
+    session: AsyncSession,
+    store: ShopStore,
+    p: NormalizedProduct,
+    existing: ShopProduct | None,
+    *,
+    now: datetime,
+    known_keys: set[str],
+    cat_map: dict[str, ShopCategoryMap],
+    unmapped_nodes: dict[str, _NodeAcc],
+    stats: SyncStats,
+) -> None:
+    exclusion = p.exclusion_reason
+    category_key: str | None = None
+    if not exclusion:
+        category_key, exclusion = _resolve_category(
+            p, cat_map=cat_map, known_keys=known_keys, session=session, store=store, stats=stats
+        )
+
+    if exclusion:
+        _bump(stats.excluded_by_reason, exclusion)
+        if existing is not None:
+            # Уже была в каталоге, теперь исключена — гаснет, но остаётся строкой: на неё могут
+            # ссылаться сохранённые (штамп «недоступно»).
+            existing.status = ShopProductStatus.HIDDEN
+            existing.last_seen_at = now
+            existing.missing_streak = 0
+        return
+
+    target = ShopProductStatus.ACTIVE if category_key else ShopProductStatus.UNMAPPED
+    if category_key is None and p.external_category_id:
+        acc = unmapped_nodes.setdefault(
+            p.external_category_id,
+            _NodeAcc(p.external_category_id, _clip(p.external_category_path, 500)),
+        )
+        acc.products += 1
+        if len(acc.examples) < UNMAPPED_EXAMPLES_PER_NODE:
+            acc.examples.append(p.title[:120])
+
+    if existing is None:
+        product = ShopProduct(
+            store_id=store.id,
+            external_key=p.external_key[:120],
+            category_key=category_key,
+            status=target,
+            first_seen_at=now,
+            last_seen_at=now,
+            missing_streak=0,
+            pictures=list(p.pictures),
+        )
+        _assign_fields(product, p)
+        session.add(product)
+        await session.flush()
+        await _sync_skus(session, product, p, existing_skus={})
+        stats.created += 1
+        if p.pictures:
+            stats.media_product_ids.append(product.id)
+        return
+
+    existing.last_seen_at = now
+    existing.missing_streak = 0
+    existing.status = target
+    existing.category_key = category_key
+    if existing.content_hash == p.content_hash:
+        stats.unchanged += 1
+        if any(isinstance(entry, str) for entry in existing.pictures or []):
+            # Прошлая медиа-задача не дошла (CDN лежал, картинка битая) — снятие даёт ей ещё
+            # один шанс раз в сутки; обработанные элементы воркер не трогает.
+            stats.media_product_ids.append(existing.id)
+        return
+
+    old_srcs = picture_srcs(existing.pictures)
+    _assign_fields(existing, p)
+    if old_srcs != list(p.pictures):
+        existing.pictures = merge_pictures(existing.pictures, p.pictures)
+        if p.pictures:
+            stats.media_product_ids.append(existing.id)
+    current = await session.scalars(select(ShopSku).where(ShopSku.product_id == existing.id))
+    await _sync_skus(session, existing, p, existing_skus={s.external_id: s for s in current})
+    stats.updated += 1
+
+
+def _assign_fields(product: ShopProduct, p: NormalizedProduct) -> None:
+    product.title = p.title[:300]
+    product.vendor = _clip(p.vendor, 120)
+    product.external_category_id = _clip(p.external_category_id, 60)
+    product.external_category_path = _clip(p.external_category_path, 500)
+    product.price = int(p.price)
+    product.old_price = int(p.old_price) if p.old_price is not None else None
+    product.attrs = dict(p.attrs)
+    product.has_sizes = bool(p.has_sizes)
+    product.out_url = p.out_url[:2000]
+    product.destination_url = _clip(p.destination_url, 2000)
+    product.erid = _clip(p.erid, 60)
+    product.available = bool(p.available)
+    product.content_hash = p.content_hash[:64]
+
+
+async def _sync_skus(
+    session: AsyncSession,
+    product: ShopProduct,
+    p: NormalizedProduct,
+    *,
+    existing_skus: dict[str, ShopSku],
+) -> None:
+    """SKU upsert по `external_id`; отсутствующие в снятии удаляются (размер кончился — его нет
+    и на сайте магазина, хранить нечего)."""
+    keep: set[str] = set()
+    for sku in p.skus:
+        ext = sku.external_id[:120]
+        if ext in keep:
+            continue
+        keep.add(ext)
+        row = existing_skus.get(ext)
+        if row is None:
+            row = ShopSku(product_id=product.id, external_id=ext, size_label=sku.size_label[:40])
+            session.add(row)
+        row.size_label = sku.size_label[:40]
+        row.size = sku.size
+        row.stock = sku.stock
+        row.price = int(sku.price) if sku.price is not None else None
+        row.out_url = _clip(sku.out_url, 2000)
+    for ext, row in existing_skus.items():
+        if ext not in keep:
+            await session.delete(row)
+
+
+async def _mark_missing(session: AsyncSession, store: ShopStore, now: datetime) -> int:
+    """Карточки магазина, которых не было в снятии: у всех увиденных `last_seen_at == now`,
+    значит «не увидены» — это `last_seen_at < now`. Два пропуска подряд → SOLD_OUT; HIDDEN не
+    трогаем (исключённая или выключенная карточка и так не в ленте)."""
+    bumped = await session.execute(
+        update(ShopProduct)
+        .where(ShopProduct.store_id == store.id, ShopProduct.last_seen_at < now)
+        .values(missing_streak=ShopProduct.missing_streak + 1)
+    )
+    await session.execute(
+        update(ShopProduct)
+        .where(
+            ShopProduct.store_id == store.id,
+            ShopProduct.last_seen_at < now,
+            ShopProduct.missing_streak >= SOLD_OUT_AFTER_MISSES,
+            ShopProduct.status.in_([ShopProductStatus.ACTIVE, ShopProductStatus.UNMAPPED]),
+        )
+        .values(status=ShopProductStatus.SOLD_OUT)
+    )
+    return int(cast("CursorResult[Any]", bumped).rowcount or 0)
+
+
+async def _count_statuses(session: AsyncSession, store: ShopStore, stats: SyncStats) -> None:
+    rows = await session.execute(
+        select(ShopProduct.status, func.count())
+        .where(ShopProduct.store_id == store.id)
+        .group_by(ShopProduct.status)
+    )
+    counts = {status: int(n) for status, n in rows.all()}
+    stats.active = counts.get(ShopProductStatus.ACTIVE, 0)
+    stats.unmapped = counts.get(ShopProductStatus.UNMAPPED, 0)
+    stats.hidden = counts.get(ShopProductStatus.HIDDEN, 0)
+    stats.sold_out = counts.get(ShopProductStatus.SOLD_OUT, 0)
+
+
+def _nodes_for_stats(nodes: dict[str, _NodeAcc]) -> list[dict[str, Any]]:
+    top = sorted(nodes.values(), key=lambda n: (-n.products, n.external_category_id))
+    return [
+        {
+            "external_category_id": n.external_category_id,
+            "external_path": n.external_path,
+            "products": n.products,
+            "examples": list(n.examples),
+        }
+        for n in top[:UNMAPPED_NODES_IN_STATS]
+    ]
+
+
+# ── Картинки ─────────────────────────────────────────────────────────────────────────────────
+
+
+def picture_src(entry: Any) -> str | None:
+    """`src` элемента `pictures` в любом из двух видов (см. шапку модуля)."""
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        src = entry.get("src")
+        return src if isinstance(src, str) else None
+    return None
+
+
+def picture_srcs(pictures: Any) -> list[str]:
+    if not isinstance(pictures, list):
+        return []
+    return [src for src in (picture_src(e) for e in pictures) if src is not None]
+
+
+def merge_pictures(current: Any, new_srcs: Sequence[str]) -> list[Any]:
+    """Новый порядок из фида, обработанные записи с тем же `src` переживают смену набора."""
+    processed = {
+        src: entry
+        for entry in (current if isinstance(current, list) else [])
+        if isinstance(entry, dict) and (src := picture_src(entry)) is not None
+    }
+    return [processed.get(src, src) for src in new_srcs]
+
+
+# ── Тревога ──────────────────────────────────────────────────────────────────────────────────
+
+
+def catalog_dropped(
+    previous_stats: dict[str, Any] | None, current: SyncStats
+) -> tuple[int, int] | None:
+    """(было, стало), если активных стало меньше половины от прошлого снятия; иначе None.
+    Прошлое снятие с ошибкой или без активных карточек базой не считается."""
+    if not previous_stats or previous_stats.get("error"):
+        return None
+    prev = previous_stats.get("active")
+    if not isinstance(prev, int) or prev <= 0:
+        return None
+    if current.active < prev * CATALOG_DROP_RATIO:
+        return prev, current.active
+    return None
+
+
+def _bump(counter: dict[str, int], key: str) -> None:
+    counter[key] = counter.get(key, 0) + 1
+
+
+def _clip(value: str | None, limit: int) -> str | None:
+    if value is None:
+        return None
+    return value[:limit]
