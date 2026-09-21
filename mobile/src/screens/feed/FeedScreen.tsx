@@ -26,6 +26,7 @@ import { GeoPrePrompt } from '../../components/feed/GeoPrePrompt';
 import { SwipeDeck } from '../../components/feed/SwipeDeck';
 import type { CardSignals } from '../../components/feed/SwipeDeck';
 import { PushBanner } from '../../components/push/PushBanner';
+import { HintTooltip } from '../../components/shop/HintTooltip';
 import { UpdateBanner } from '../../components/ui/UpdateBanner';
 import { TryOnSheet } from '../../components/feed/TryOnSheet';
 import type { TryOnSheetHandle } from '../../components/feed/TryOnSheet';
@@ -67,8 +68,9 @@ import {
 import { haptics } from '../../lib/haptics';
 import { conditionLabel } from '../../lib/itemText';
 import { askPushPrimer } from '../../lib/pushPrimer';
-import { feedHeader } from '../../lib/shopFeed';
+import { feedHeader, SHOP_FEED } from '../../lib/shopFeed';
 import type { FeedPosition } from '../../lib/shopFeed';
+import { SHOP_COPY } from '../../lib/shopScreen';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
@@ -97,7 +99,25 @@ import type { FeedItem, ItemCondition } from '../../types/item';
 // (across launches) waits on a storage layer — not a dependency yet (best-effort, D-03).
 let geoPrePromptShown = false;
 
+// D-0.36 (SWAP Shop): лента магазинов живёт своим экраном и подключается ЛЕНИВО под флагом.
+// Ленивый require, а не импорт (приём `PickupZoneMap` в SwipeCard): с выключенным `SHOP_FEED`
+// модуль экрана и вся его ветка (`api/shop`, стор Shop, колода товаров) в рантайме не
+// загружаются вовсе, а не просто не рендерятся. Заперто `screens/shop/__tests__/shopFeedLock.test.ts`.
+const ShopFeedScreen: typeof import('../shop/ShopFeedScreen').ShopFeedScreen | null = SHOP_FEED
+  ? // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('../shop/ShopFeedScreen').ShopFeedScreen
+  : null;
+
+/** Развилка лент по позиции (D-0.26): магазинные позиции (`main`, `kids`) под флагом уезжают в
+ * `ShopFeedScreen`, Даром — прежняя лента ниже. Один хук до развилки, порядок хуков постоянен. */
 export function FeedScreen() {
+  const feedPosition = useFeedMode((s) => s.feedPosition);
+  if (ShopFeedScreen != null && feedPosition !== 'free') return <ShopFeedScreen />;
+  return <FreeFeedScreen />;
+}
+
+/** Лента SWAP Даром: вещи от людей, свайп вправо = избранное, корешок «Хочу забрать». */
+function FreeFeedScreen() {
   const [items, setItems] = useState<FeedItem[] | null>(null);
   const district = useProfile((s) => s.district);
   const profileLoaded = useProfile((s) => s.loaded);
@@ -338,6 +358,24 @@ export function FeedScreen() {
   // D-60: «открыл ленту» на клиенте (дополняет серверный feed_loaded: фиксирует и показ из памяти
   // без сетевого фетча — таб-переключение обратно на ленту).
   useEffect(() => track('client:feed_opened'), []);
+
+  // D-0.36 (спек §2.1): разовый тултип диска «Отдать» при первом входе в Даром после переворота.
+  // Серверный флаг `hint_free_disc_seen` (fail-safe: без флага Shop и без явного false — молчим),
+  // показывается поверх живой колоды, гасится тапом, сам уходит через восемь секунд.
+  const hintFreeDiscSeen = useProfile((s) => s.hintFreeDiscSeen);
+  const markHintSeen = useProfile((s) => s.markHintSeen);
+  const [discHintUp, setDiscHintUp] = useState(false);
+  useEffect(() => {
+    if (!SHOP_FEED || !profileLoaded || hintFreeDiscSeen || items == null || !feedFocused) return;
+    const show = setTimeout(() => setDiscHintUp(true), 600);
+    return () => clearTimeout(show);
+  }, [profileLoaded, hintFreeDiscSeen, items, feedFocused]);
+  useEffect(() => {
+    if (!discHintUp) return;
+    markHintSeen('free_disc');
+    const hide = setTimeout(() => setDiscHintUp(false), 8000);
+    return () => clearTimeout(hide);
+  }, [discHintUp, markHintSeen]);
 
   const applyFilter = useCallback(
     (
@@ -930,6 +968,16 @@ export function FeedScreen() {
           }}
         />
       )}
+      {discHintUp ? (
+        // Носиком в диск «Отдать», который выглядывает из бара под лентой (кадр 19 обхода).
+        <HintTooltip
+          text={SHOP_COPY.freeDiscHint}
+          placement="above"
+          maxWidth={300}
+          onDismiss={() => setDiscHintUp(false)}
+          style={styles.discHint}
+        />
+      ) : null}
       <GeoPrePrompt ref={prePromptRef} onAllowGeo={onAllowGeo} onPickManually={onPickManually} />
       <GeoPicker
         ref={geoRef}
@@ -987,4 +1035,6 @@ const styles = StyleSheet.create({
   },
   activeText: { fontFamily: font.semibold, fontSize: 13, color: color.accentDeep, maxWidth: 260 },
   activeClear: { alignItems: 'center', justifyContent: 'center' },
+  // Над диском «Отдать»: диск торчит из бара на ~24 pt, плашка встаёт чуть выше его макушки.
+  discHint: { left: 0, right: 0, bottom: 34, alignItems: 'center' },
 });

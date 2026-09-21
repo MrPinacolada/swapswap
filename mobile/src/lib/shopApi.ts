@@ -1,0 +1,211 @@
+/**
+ * Чистые помощники API SWAP Shop: сборка query-строки колоды и терпимый разбор ответов. Без RN
+ * и без сети, чтобы запереть тестом (`lib/__tests__/shopApi.test.ts`). Сами вызовы — в
+ * `api/shop.ts`.
+ *
+ * Зачем разбор, если у нас типы: мобилка ездит по OTA независимо от бэка, и поле, которого
+ * сервер ещё (или уже) не шлёт, не должно ронять ленту `undefined is not an object`. Пустые
+ * массивы и `null` — честные дефолты: карточка без `pictures_meta` рисует полосу сама, без
+ * `photo_count` считает кадры по `pictures`.
+ */
+import type {
+  ShopFeedPage,
+  ShopFeedQuery,
+  ShopFilters,
+  ShopPictureMeta,
+  ShopProductAttrs,
+  ShopProductCard,
+  ShopProductDetail,
+  ShopProductStatus,
+  ShopSku,
+  ShopStoreBrief,
+  ShopStoreDetailBrief,
+  ShopStoreRead,
+} from '../types/shopApi';
+
+/** Страница колоды по умолчанию — как у `/items/feed`. */
+export const SHOP_FEED_PAGE_SIZE = 20;
+
+/** `GET /shop/feed?…`: повторяемые параметры списками (`categories=A&categories=B`), пустое не
+ * шлём вовсе — сервер трактует отсутствие как «без фильтра», и строка остаётся короткой. */
+export function buildShopFeedQuery(q: ShopFeedQuery): string {
+  const p = new URLSearchParams();
+  p.set('position', q.position);
+  p.set('limit', String(q.limit ?? SHOP_FEED_PAGE_SIZE));
+  if (q.cursor != null && q.cursor !== '') p.set('cursor', q.cursor);
+  for (const c of q.categories ?? []) p.append('categories', c);
+  for (const s of q.sizes ?? []) p.append('sizes', s);
+  if (q.price_max != null) p.set('price_max', String(q.price_max));
+  for (const id of q.stores ?? []) p.append('stores', String(id));
+  if (q.discount) p.set('discount', 'true');
+  return p.toString();
+}
+
+type Raw = Record<string, unknown>;
+
+const obj = (v: unknown): Raw => (v != null && typeof v === 'object' ? (v as Raw) : {});
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const int = (v: unknown, fallback = 0): number => {
+  const n = num(v);
+  return n == null ? fallback : Math.round(n);
+};
+const strList = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+
+const STATUSES: readonly ShopProductStatus[] = ['active', 'sold_out', 'unmapped', 'hidden'];
+function parseStatus(v: unknown): ShopProductStatus {
+  const s = typeof v === 'string' ? v.toLowerCase() : '';
+  return (STATUSES as readonly string[]).includes(s) ? (s as ShopProductStatus) : 'active';
+}
+
+export function parseStoreBrief(raw: unknown): ShopStoreBrief {
+  const r = obj(raw);
+  return { id: int(r.id), name: str(r.name) ?? '', logo_url: str(r.logo_url) };
+}
+
+export function parseStoreDetailBrief(raw: unknown): ShopStoreDetailBrief {
+  const r = obj(raw);
+  return {
+    ...parseStoreBrief(r),
+    legal_name: str(r.legal_name),
+    inn: str(r.inn),
+    site_url: str(r.site_url),
+    conditions_text: str(r.conditions_text),
+  };
+}
+
+export function parsePictureMeta(raw: unknown): ShopPictureMeta | null {
+  const r = obj(raw);
+  const url = str(r.url);
+  if (url == null) return null;
+  return {
+    url,
+    band_url: str(r.band_url),
+    blurhash: str(r.blurhash),
+    w: num(r.w),
+    h: num(r.h),
+  };
+}
+
+/** Карточка колоды / сетки / избранного. `photo_count` без поля = число кадров; `pictures_meta`
+ * без поля = по одному пустому мета на кадр, чтобы индексы всегда совпадали с `pictures`. */
+export function parseProductCard(raw: unknown): ShopProductCard {
+  const r = obj(raw);
+  const pictures = strList(r.pictures);
+  const metaRaw = Array.isArray(r.pictures_meta) ? r.pictures_meta : [];
+  const meta = metaRaw.map(parsePictureMeta).filter((m): m is ShopPictureMeta => m != null);
+  const pictures_meta =
+    meta.length === pictures.length
+      ? meta
+      : pictures.map(
+          (url, i) => meta[i] ?? { url, band_url: null, blurhash: null, w: null, h: null },
+        );
+  return {
+    id: int(r.id),
+    title: str(r.title) ?? '',
+    price: int(r.price),
+    pictures,
+    pictures_meta,
+    band_blur_url: str(r.band_blur_url) ?? pictures_meta[0]?.band_url ?? null,
+    store: parseStoreBrief(r.store),
+    has_sizes: r.has_sizes === true,
+    sizes_in_stock: strList(r.sizes_in_stock),
+    photo_count: Math.max(int(r.photo_count, pictures.length), 0),
+    status: parseStatus(r.status),
+  };
+}
+
+export function parseFeedPage(raw: unknown): ShopFeedPage {
+  const r = obj(raw);
+  const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];
+  return { items, next_cursor: str(r.next_cursor) };
+}
+
+function parseSku(raw: unknown): ShopSku | null {
+  const r = obj(raw);
+  const id = num(r.id);
+  if (id == null) return null;
+  return {
+    id: Math.round(id),
+    size_label: str(r.size_label) ?? '',
+    size: str(r.size),
+    stock: num(r.stock),
+    price: num(r.price),
+  };
+}
+
+function parseAttrs(raw: unknown): ShopProductAttrs {
+  const r = obj(raw);
+  return { materials: strList(r.materials), season: str(r.season), color: str(r.color) };
+}
+
+export function parseProductDetail(raw: unknown): ShopProductDetail {
+  const r = obj(raw);
+  const card = parseProductCard(r);
+  const skus = Array.isArray(r.skus) ? r.skus.map(parseSku).filter((s): s is ShopSku => s != null) : [];
+  return {
+    ...card,
+    skus,
+    vendor: str(r.vendor),
+    attrs: parseAttrs(r.attrs),
+    ad_mark_text: str(r.ad_mark_text),
+    erid: str(r.erid),
+    store: parseStoreDetailBrief(r.store),
+    destination_host: str(r.destination_host),
+  };
+}
+
+export function parseStoreRead(raw: unknown): ShopStoreRead {
+  const r = obj(raw);
+  const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];
+  return {
+    id: int(r.id),
+    name: str(r.name) ?? '',
+    legal_name: str(r.legal_name),
+    inn: str(r.inn),
+    site_url: str(r.site_url),
+    logo_url: str(r.logo_url),
+    conditions_text: str(r.conditions_text),
+    ad_mark_text: str(r.ad_mark_text),
+    cities: strList(r.cities),
+    products_count: Math.max(int(r.products_count, items.length), 0),
+    items,
+    next_cursor: str(r.next_cursor),
+  };
+}
+
+/** Пресеты цены по умолчанию (спек §2.3): сервер их тоже шлёт, но старый ответ без поля не должен
+ * оставить секцию «Цена» пустой. */
+export const DEFAULT_PRICE_PRESETS: readonly number[] = [2000, 5000, 10000];
+
+export function parseFilters(raw: unknown): ShopFilters {
+  const r = obj(raw);
+  const only = obj(r.only);
+  const presets = Array.isArray(r.price_presets)
+    ? r.price_presets.map((v) => num(v)).filter((v): v is number => v != null && v > 0)
+    : [];
+  return {
+    categories: (Array.isArray(r.categories) ? r.categories : [])
+      .map((c) => obj(c))
+      .filter((c) => typeof c.key === 'string')
+      .map((c) => ({ key: c.key as string, name: str(c.name) ?? (c.key as string), count: int(c.count) })),
+    sizes: (Array.isArray(r.sizes) ? r.sizes : [])
+      .map((s) => obj(s))
+      .filter((s) => typeof s.key === 'string')
+      .map((s) => ({ key: s.key as string, label: str(s.label) ?? (s.key as string), count: int(s.count) })),
+    price_presets: presets.length > 0 ? presets : [...DEFAULT_PRICE_PRESETS],
+    stores: (Array.isArray(r.stores) ? r.stores : [])
+      .map((s) => obj(s))
+      .filter((s) => num(s.id) != null)
+      .map((s) => ({ id: int(s.id), name: str(s.name) ?? '', count: int(s.count) })),
+    only: { discount: only.discount === true, my_size: only.my_size === true },
+  };
+}
+
+export function parseUnseenCount(raw: unknown): number {
+  const r = obj(raw);
+  // Ручки избранного отвечают `{count}`, ручки товара — `{unseen_count}`; читаем обе формы.
+  const n = num(r.unseen_count) ?? num(r.count) ?? 0;
+  return Math.max(Math.round(n), 0);
+}

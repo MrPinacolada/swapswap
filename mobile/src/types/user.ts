@@ -51,6 +51,15 @@ export interface User {
    *  само значение НЕ сбрасываем: флаг обратим. Optional: старые бандлы (0.1.0/0.1.1) поля не
    *  знают, и `undefined` = «поддерживает» — прежнее поведение, тумблер на месте. */
   feed_worn_filter_supported?: boolean;
+  /** D-0.36 / 08-ui-final §1.6: серверная позиция ленты `main | kids | free`. Читается на
+   *  каждом `/users/me` и перекрывает диск, пока человек не переключил ленту сам в этой сессии
+   *  (`store/feedModeSync`). Optional: старый бэк поля не шлёт — стор живёт диском, как раньше. */
+  feed_position?: string;
+  /** Разовые подсказки Shop (§2.1): тултип переключателя лент при первом открытии Shop и тултип
+   *  диска при первом входе в Даром. Optional и fail-safe как `favorite_hint_seen`: только явный
+   *  `false` открывает показ, `undefined` (старый бэк) = «видел». */
+  hint_shop_switcher_seen?: boolean;
+  hint_free_disc_seen?: boolean;
 }
 
 /** #41: another participant's public profile (GET /users/{id}/public) — mirrors backend

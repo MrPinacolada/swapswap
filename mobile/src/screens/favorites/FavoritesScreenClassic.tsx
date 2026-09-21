@@ -37,6 +37,7 @@ import { useChatBridge } from '../../store/chat';
 import { confirmDialog } from '../../store/dialog';
 import { useDeals } from '../../store/deals';
 import { useFavoritesSignal } from '../../store/favorites';
+import { useShop } from '../../store/shop';
 import { useFeedSignal } from '../../store/feed';
 import { usePoints } from '../../store/points';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
@@ -124,6 +125,9 @@ export function FavoritesScreenClassic() {
       loadMissed();
       // D-89: юзер дошёл до избранного — пульс сердца на табе сделал своё, гасим насовсем.
       useFavoritesSignal.getState().stopHintPulse();
+      // D-0.21 (SWAP Shop): вход на вкладку гасит счётчик непросмотренных товаров на сердце
+      // (`POST /favorites/seen`). Без флага `SHOP_FEED` метод — no-op.
+      useShop.getState().markSeen();
     }, [loadFavorites, loadDeals, loadMissed]),
   );
 
