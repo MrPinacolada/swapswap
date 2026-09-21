@@ -15,6 +15,10 @@ export interface FavoriteItem {
   item_id: number;
   title: string;
   photos: string[];
+  /** D-0.20: blurhash'и по индексу фото, как у `FeedItem` — цвет стекла и тема текста на
+   * карточке избранного. НЕОБЯЗАТЕЛЬНОЕ: `FavoriteRead` на бэке поля пока не шлёт; без него
+   * заливка скримом (тёмное стекло), как под виньеткой. */
+  photo_blurhashes?: (string | null)[] | null;
   price_points: number;
   condition: ItemCondition | null;
   category_name: string;

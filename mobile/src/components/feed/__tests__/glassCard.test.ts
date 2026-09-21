@@ -1,0 +1,211 @@
+/**
+ * Карточка-стекло, одна на три ленты (D-0.20, спек 08-ui-final §2.2, обход §7 кадры 22–24).
+ *
+ * Этот jest компонентов не рендерит (jest.config.js — не jest-expo), поэтому замки по ИСХОДНИКУ:
+ * тот же приём, что в `swipeCard.test.ts`. Что заперто:
+ *
+ *   1. БЕЗ ФЛАГА НИ ПИКСЕЛЯ: `CardChrome` по-прежнему тянет `card-vignette.png` и ставит его в
+ *      ветке «не стекло»; `GlassBand` живёт только в ветке `cardBand() === 'glass'`; кроп фото
+ *      идёт через `cardPhotoPosition()` (без флага `undefined`). Сам флаг в репозитории выключен.
+ *   2. ПОЛОСА — ОДНО `expo-image`: без `expo-blur`, blur-вью и `backdrop`, `pointerEvents="none"`,
+ *      `memo`, ключ ресайкла; в режиме заливки — альфа-маска, покрашенная `tintColor`.
+ *   3. ГРАММАТИКИ: пилюля цены графитом (`color.btnBg`) на тех же метриках, что баллы; чип
+ *      магазина — та же белая пилюля с квадратным логотипом; чип размеров ужимается в одну строку;
+ *      чёрточки — по числу кадров товара.
+ *   4. ТОВАР В КАРТОЧКЕ: `kind="product"` в `SwipeCard`/`CardChrome`; второй экран только у вещи;
+ *      полароид товара не знает.
+ */
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { cardBand, cardPhotoPosition } from '../../../lib/glassBand';
+import { SHOP_FEED } from '../../../lib/shopFeed';
+
+const read = (name: string): string => {
+  const text = readFileSync(join(__dirname, '..', name), 'utf8');
+  // Промах по пути (файл переименовали) обязан упасть, а не тихо пройти пустой строкой.
+  expect(text.length).toBeGreaterThan(0);
+  return text;
+};
+
+const CHROME = read('CardChrome.tsx');
+const CARD = read('SwipeCard.tsx');
+const BAND = read('GlassBand.tsx');
+const TYPES = readFileSync(join(__dirname, '..', '..', '..', 'types', 'shop.ts'), 'utf8');
+
+/** Ветка тернарника `cond ? (A) : (B)` из исходника: [A, B]. */
+const branches = (src: string, cond: string): [string, string] => {
+  const at = src.indexOf(cond);
+  expect(at).toBeGreaterThan(0); // мета-замок: пустой разбор прошёл бы toMatch молча
+  const rest = src.slice(at + cond.length);
+  const elseAt = rest.indexOf('\n      ) : (\n');
+  expect(elseAt).toBeGreaterThan(0);
+  const tail = rest.slice(elseAt);
+  const endAt = tail.indexOf('\n      )}\n');
+  expect(endAt).toBeGreaterThan(0);
+  return [rest.slice(0, elseAt), tail.slice(0, endAt)];
+};
+
+describe('без флага карточка не меняется ни на пиксель', () => {
+  it('флаг в репозитории выключен', () => {
+    expect(SHOP_FEED).toBe(false);
+    expect(cardBand()).toBe('vignette');
+    expect(cardPhotoPosition()).toBeUndefined();
+  });
+
+  it('CardChrome по-прежнему импортирует виньетку и ставит её в ветке «не стекло»', () => {
+    expect(CHROME).toMatch(/const VIGNETTE = require\('\.\.\/\.\.\/assets\/card-vignette\.png'\) as number;/);
+    expect(CHROME).toMatch(/const VIGNETTE_H = 290;/);
+    const [glass, vignette] = branches(CHROME, "{cardBand() === 'glass' ? (");
+    expect(glass).toMatch(/<GlassBand\b/);
+    expect(glass).not.toMatch(/VIGNETTE/);
+    expect(vignette).toMatch(/<Image source=\{VIGNETTE\} style=\{styles\.vignette\} resizeMode="stretch"/);
+    expect(vignette).not.toMatch(/GlassBand/);
+    // `GlassBand` в разметке ровно один раз — только в ветке стекла.
+    expect(CHROME.match(/<GlassBand\b/g)).toHaveLength(1);
+  });
+
+  it('кроп фото — через cardPhotoPosition(): без флага центр, как сегодня', () => {
+    expect(CARD).toMatch(/contentPosition=\{cardPhotoPosition\(\)\}/);
+    expect(CARD).not.toMatch(/contentPosition="top"/);
+  });
+
+  it('тема полосы без флага — прежний BAND.dark для полосы и пилюли', () => {
+    expect(CHROME).toMatch(/const band = SHOP_FEED \? BAND\[glass\.theme\] : BAND\.dark;/);
+    expect(CHROME).toMatch(/const pill = SHOP_FEED \? BAND\[glass\.pillTheme\] : BAND\.dark;/);
+  });
+});
+
+describe('GlassBand: одно expo-image, без блюра и blur-вью', () => {
+  it('никакого expo-blur, BlurView, backdrop — на линиях 0.1.0/0.1.1 нативного блюра нет', () => {
+    // Импорты и разметка, не слова в комментариях (шапка `GlassBand` объясняет, почему их нет).
+    for (const src of [BAND, CHROME, CARD]) {
+      expect(src).not.toMatch(/from 'expo-blur'|require\('expo-blur'\)|<BlurView|nativeBlur\(|backdropFilter|blurRadius/);
+    }
+  });
+
+  it('полоса — expo-image, презентационная, с ключом ресайкла', () => {
+    expect(BAND).toMatch(/import \{ Image \} from 'expo-image';/);
+    expect(BAND).toMatch(/export const GlassBand = memo\(function GlassBand\(/);
+    expect(BAND).toMatch(/pointerEvents="none"/);
+    expect(BAND).not.toMatch(/<Pressable|onPress=|Gesture/);
+    expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-band`\}/);
+    expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-wash`\}/);
+    // В одном рендере одна картинка: либо серверная полоса, либо заливка.
+    expect(BAND).toMatch(/\{geometry && bandUrl \? \(/);
+    expect(BAND.match(/<Image\b/g)).toHaveLength(2);
+  });
+
+  it('серверная полоса выровнена с фото (геометрия из lib), не растянута на 144', () => {
+    expect(BAND).toMatch(/glassBandGeometry\(card, picture\)/);
+    expect(BAND).toMatch(/left: geometry\.left,\s*bottom: 0,\s*width: geometry\.width,\s*height: geometry\.height,/);
+    expect(BAND).toMatch(/contentFit="fill"/);
+    // Не скачалась — заливка, а не голое фото под текстом.
+    expect(BAND).toMatch(/onError=\{\(\) => setFailedUrl\(bandUrl\)\}/);
+  });
+
+  it('заливка — альфа-маска кромки, покрашенная tintColor в цвет низа фото', () => {
+    expect(BAND).toMatch(/const EDGE = require\('\.\.\/\.\.\/assets\/glass-edge\.png'\) as number;/);
+    expect(BAND).toMatch(/source=\{EDGE\}/);
+    expect(BAND).toMatch(/tintColor=\{wash\.color\}/);
+    expect(BAND).toMatch(/const wash = useMemo\(\(\) => glassWash\(blurhash\), \[blurhash\]\);/);
+    // Плотность идёт от кадра: по хэшу 92 %, без хэша плато виньетки (избранное до blurhash'ей).
+    expect(BAND).toMatch(/opacity: wash\.opacity/);
+    expect(BAND).toMatch(/width: '100%'/);
+  });
+
+  it('во время драга не перерисовывается: стейт только замер карточки и провал загрузки', () => {
+    expect(BAND.match(/useState/g)).toHaveLength(3); // импорт + два стейта
+    expect(BAND).not.toMatch(/useEffect|useAnimatedStyle|useSharedValue/);
+    // Повторный замер той же величины не меняет ссылку — лишнего рендера нет.
+    expect(BAND).toMatch(/prev && prev\.width === width && prev\.height === h \? prev :/);
+  });
+});
+
+describe('грамматики товара против вещи (обход §7, кадр 24)', () => {
+  it('пилюля: цена графитом на метриках пилюли баллов, баллы по-прежнему розой', () => {
+    expect(CHROME).toMatch(/pricePill: \{ backgroundColor: color\.btnBg \}/);
+    expect(CHROME).toMatch(/style=\{\[styles\.pointsPill, subject\.pill\.kind === 'price' && styles\.pricePill\]\}/);
+    expect(CHROME).toMatch(/backgroundColor: color\.primaryDeep/);
+    expect(CHROME).toMatch(/pill: \{ kind: 'price', label: priceLabel\(product\) \}/);
+    expect(CHROME).toMatch(/pill: \{ kind: 'points', label: pointsLabel\(item\.price_points\) \}/);
+    // Только финальная цена (D-0.25): зачёркнутой в карточке нет.
+    expect(CHROME).not.toMatch(/old_price|line-through|lineThrough/);
+  });
+
+  it('чип магазина — та же белая пилюля, что у хозяйки, с квадратным логотипом 20', () => {
+    expect(CHROME).toMatch(/export function StoreLogo\(/);
+    expect(CHROME).toMatch(/<StoreLogo store=\{subject\.store\} \/>/);
+    expect(CHROME).toMatch(/borderRadius: STORE_CHIP_LOGO_RADIUS/);
+    expect(CHROME).toMatch(/storeLogoEmpty: \{ backgroundColor: color\.ink/);
+    // Оба чипа в одном стиле `ownerChip`: у товара нет второго материала.
+    expect(CHROME.match(/style=\{styles\.ownerChip\}/g)).toHaveLength(2);
+    // Хозяйки у товара нет, магазина у вещи нет.
+    expect(CHROME).toMatch(/owner: null,\s*store: product\.store,/);
+    expect(CHROME).toMatch(/store: null,/);
+  });
+
+  it('чип размеров: только has_sizes, одна строка с многоточием', () => {
+    expect(CHROME).toMatch(/sizes: sizesChipLabel\(product\),/);
+    const chip = /\{subject\.sizes \? \([\s\S]*?\) : null\}/.exec(CHROME);
+    expect(chip).not.toBeNull();
+    expect(chip?.[0]).toMatch(/numberOfLines=\{1\}/);
+    expect(chip?.[0]).toMatch(/styles\.sizesChip/);
+    expect(CHROME).toMatch(/sizesChip: \{ flexShrink: 1, minWidth: 0 \}/);
+  });
+
+  it('чёрточки — по числу кадров товара; у вещи как раньше', () => {
+    expect(CHROME).toMatch(/props\.kind === 'product' \? productPhotoCount\(props\.product\) : props\.item\.photos\.length/);
+    expect(CHROME).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{tone\} \/>/);
+  });
+
+  it('изъянов у товара нет, Try on — по группе, как у вещи', () => {
+    expect(CHROME).toMatch(/defects: \[\],\s*hasTryOn: canTryOnGroup\(product\.group_key\),/);
+    expect(CHROME).toMatch(/hasTryOn: canTryOnGroup\(item\.group_key\),/);
+  });
+});
+
+describe('товар в SwipeCard', () => {
+  it('союз пропсов: вещь без kind, товар с kind="product"', () => {
+    expect(CHROME).toMatch(/\| \{ kind\?: 'item'; item: FeedItem; product\?: undefined \}/);
+    expect(CHROME).toMatch(/\| \{ kind: 'product'; product: ShopProductCard; item\?: undefined \}/);
+    expect(CARD).toMatch(/type Props = CardSubjectProps & \{/);
+    expect(CARD).toMatch(/<CardChrome\s+\{\.\.\.subject\}/);
+  });
+
+  it('кадры товара из pictures[] (превью → src), ключ ресайкла по товару без номера кадра', () => {
+    expect(CARD).toMatch(/photos: productPhotoUris\(props\.product\.pictures\)/);
+    expect(CARD).toMatch(/blurhashes: productBlurhashes\(props\.product\.pictures\)/);
+    expect(CARD).toMatch(/variant: 'shop',/);
+    expect(CARD).toMatch(/recyclingKey=\{photoRecyclingKey\(subjectId, subjectVariant\)\}/);
+  });
+
+  it('второй экран только у вещи; полароид товара не знает', () => {
+    expect(CARD).toMatch(/\{item \? \(\s*<Animated\.View style=\{\[StyleSheet\.absoluteFill, infoPageStyle\]\}>\s*<CardInfoPage/);
+    expect(CARD).toMatch(/FEED_CARD_POLAROID && item \? \(/);
+  });
+
+  it('GlassBand получает кадр из пропсов, ключ — от общей формы предмета', () => {
+    expect(CHROME).toMatch(/<GlassBand picture=\{picture\} blurhash=\{blurhash\} recyclingKey=\{subject\.recyclingKey\} \/>/);
+    expect(CHROME).toMatch(/props\.kind === 'product' \? \(props\.product\.pictures\[idx\] \?\? null\) : null/);
+    // Мемо плана стекла — по кадру, а не по объекту предмета (React Compiler: неизменяемые деп-ы).
+    expect(CHROME).toMatch(/const glass = useMemo\(\(\) => glassPlan\(picture, blurhash\), \[picture, blurhash\]\);/);
+    expect(CHROME).toMatch(/recyclingKey: photoRecyclingKey\(product\.id, 'shop'\),/);
+    expect(CHROME).toMatch(/recyclingKey: photoRecyclingKey\(item\.id\),/);
+  });
+});
+
+describe('контракт pictures[] (types/shop.ts)', () => {
+  it('поля из воркера shop_media: src, preview_url, band_url, blurhash, w, h (+ band_h)', () => {
+    for (const field of ['src: string;', 'preview_url: string | null;', 'band_url: string | null;', 'blurhash: string | null;', 'w: number | null;', 'h: number | null;', 'band_h?: number | null;']) {
+      expect(TYPES).toContain(field);
+    }
+    for (const field of ['has_sizes: boolean;', 'sizes_in_stock: string[];', 'photo_count: number;', 'status: ShopProductStatus;', 'store: ShopStoreBrief;', 'price: number;']) {
+      expect(TYPES).toContain(field);
+    }
+    expect(TYPES).toMatch(/'ACTIVE' \| 'UNMAPPED' \| 'HIDDEN' \| 'SOLD_OUT'/);
+    // Поля `old_price` в типе нет (D-0.25); упоминание в комментарии — не поле.
+    expect(TYPES).not.toMatch(/old_price\??:/);
+  });
+});
