@@ -42,7 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.category import Category
-from app.models.enums import ShopCategoryMapStatus, ShopProductStatus
+from app.models.enums import ShopCategoryMapStatus, ShopNetwork, ShopPlacement, ShopProductStatus
 from app.models.shop import ShopCategoryMap, ShopProduct, ShopSku, ShopStore
 from app.shop.ports import NormalizedProduct, StoreConnector, StoreInfo
 
@@ -135,19 +135,24 @@ async def upsert_store(
         select(ShopStore).where(ShopStore.connector_key == connector.key).with_for_update()
     )
     env_disabled = connector_env_disabled(settings, connector.key)
+    # Реальные коннекторы (`app/shop/connectors`) держат сеть и размещение строчными литералами
+    # (`"admitad"`, `"main"`), колонки — PG-enum'ы с верхним регистром: приводим здесь, в
+    # единственной точке записи, иначе первое живое снятие падает на INSERT (находка CRM-линии).
+    network = ShopNetwork(str(connector.network).upper())
+    placement = ShopPlacement(str(connector.placement).upper())
     if store is None:
         store = ShopStore(
             connector_key=connector.key,
-            network=connector.network,
+            network=network,
             external_id=info.external_id or connector.external_id,
             name=info.name,
-            placement=connector.placement,
+            placement=placement,
             enabled=not env_disabled,
         )
         session.add(store)
     elif env_disabled:
         store.enabled = False
-    store.network = connector.network
+    store.network = network
     store.external_id = info.external_id or connector.external_id
     store.name = info.name[:120]
     store.legal_name = _clip(info.legal_name, 300)

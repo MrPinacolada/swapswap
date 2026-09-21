@@ -817,3 +817,32 @@ async def test_shop_sync_all_enqueues_every_connector_once_a_day(
     assert result == {"enqueued": ["fake_store"]}
     assert calls[0][0] == ("shop_sync_store", "fake_store")
     assert calls[0][1]["_job_id"].startswith("shop_sync:fake_store:")
+
+
+# ── Регресс: реальный коннектор пишет сеть/размещение строчными литералами, колонки — enum ──
+async def test_upsert_store_accepts_real_connector_literals(sm: SM) -> None:
+    """Находка CRM-линии 21.09: `AdmitadFinnFlareConnector.network == "admitad"`, а PG-enum
+    `shop_network` знает только `ADMITAD`; фейк в этих тестах прячет расхождение enum'ом."""
+    from app.services.shop_sync_service import upsert_store
+    from app.shop.dto import StoreInfo as RealStoreInfo
+    from app.shop.registry import CONNECTORS
+
+    connector = CONNECTORS["gdeslon_zarina"]
+    info = RealStoreInfo(
+        external_id="110385",
+        name="Магазин Ф",
+        legal_name=None,
+        inn=None,
+        site_url=None,
+        logo_url=None,
+        ad_mark_text=None,
+        erid_default=None,
+    )
+    async with sm() as session, session.begin():
+        store = await upsert_store(session, connector, info, settings=get_settings())
+        assert store.network is ShopNetwork.GDESLON
+        assert store.placement is ShopPlacement.MAIN
+    # Повторный upsert по той же строке идёт через UPDATE-ветку и тоже не должен упасть.
+    async with sm() as session, session.begin():
+        again = await upsert_store(session, connector, info, settings=get_settings())
+        assert again.id == store.id and again.network is ShopNetwork.GDESLON
