@@ -30,6 +30,7 @@ import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import type { FeedPosition } from '../../lib/shopFeed';
 import {
   catalogProductCount,
+  deckEndBody,
   estimateFilteredCount,
   filterAppliedProps,
   filteredEmptyBody,
@@ -186,6 +187,7 @@ export function ShopFeedScreen() {
   }, [position]);
 
   // ── Разовая указка на переключатель (кадр 8) ─────────────────────────────────────────────────
+  const city = useProfile((s) => s.city);
   const profileLoaded = useProfile((s) => s.loaded);
   const hintSeen = useProfile((s) => s.hintShopSwitcherSeen);
   const markHintSeen = useProfile((s) => s.markHintSeen);
@@ -309,7 +311,10 @@ export function ShopFeedScreen() {
   const deckEnd = (
     <ShopEmptyState
       title={SHOP_COPY.deckEndTitle}
-      body={SHOP_COPY.deckEndBody}
+      // Спек §2.5: «А пока посмотри, что люди отдают даром в <городе>». Город из профиля —
+      // другого источника у этого экрана нет (`/shop/feed` его не отдаёт, ленту Даром Shop не
+      // запрашивает); без города строка собирается без него.
+      body={deckEndBody(city)}
       cta={SHOP_COPY.openFree}
       onCta={openFree}
       secondary={{ label: SHOP_COPY.deckEndSaved, onPress: openSaved }}

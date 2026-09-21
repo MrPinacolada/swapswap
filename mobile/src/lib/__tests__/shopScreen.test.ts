@@ -5,6 +5,7 @@
 import {
   adMarkLine,
   attrsLine,
+  deckEndBody,
   estimateFilteredCount,
   filterAppliedProps,
   filteredEmptyBody,
@@ -13,6 +14,7 @@ import {
   pickShopFeedState,
   pricePresetLabel,
   returnBannerText,
+  stayedForm,
   SHOP_COPY,
   SHOP_FILTERS_EMPTY,
   shopFilterSummary,
@@ -91,8 +93,52 @@ describe('деньги и подписи', () => {
     expect(showProductsLabel(11)).toBe('Показать 11 товаров');
     expect(showProductsLabel(null)).toBe('Показать товары');
   });
-  it('плашка возврата (кадр 9)', () => {
+  // QA-10: раньше здесь на любой заголовок стоял средний род («Куртка осталось»). Род берётся
+  // из окончания первого слова; там, где окончание не решает, имя вещи из строки уходит вовсе.
+  it('плашка возврата (кадр 9): род по заголовку', () => {
     expect(returnBannerText(' Пальто ')).toBe('Пальто осталось в сохранённых, если передумаешь');
+    expect(returnBannerText('Куртка джинсовая')).toBe(
+      'Куртка джинсовая осталась в сохранённых, если передумаешь',
+    );
+    expect(returnBannerText('Свитер оверсайз')).toBe(
+      'Свитер оверсайз остался в сохранённых, если передумаешь',
+    );
+    expect(returnBannerText('Джинсы прямые')).toBe(
+      'Джинсы прямые остались в сохранённых, если передумаешь',
+    );
+  });
+
+  it('плашка возврата: неоднозначный заголовок — без имени вещи, а не с чужим родом', () => {
+    // «Шаль» женского рода, «Ремень» мужского: мягкий знак не решает ничего.
+    expect(returnBannerText('Шаль кашемировая')).toBe(
+      'Товар остался в сохранённых, если передумаешь',
+    );
+    expect(returnBannerText('Zarina пальто')).toBe('Товар остался в сохранённых, если передумаешь');
+    expect(returnBannerText('   ')).toBe('Товар остался в сохранённых, если передумаешь');
+  });
+
+  it('род слова: окончания и несклоняемые', () => {
+    expect(stayedForm('Юбка')).toBe('осталась');
+    expect(stayedForm('Платье')).toBe('осталось');
+    expect(stayedForm('Кардиган')).toBe('остался');
+    expect(stayedForm('Кроссовки')).toBe('остались');
+    expect(stayedForm('Худи')).toBe('осталось');
+    expect(stayedForm('Ремень')).toBeNull();
+    expect(stayedForm('42')).toBeNull();
+  });
+
+  it('конец колоды (кадр 11): город из профиля; без города строка та же, но короче', () => {
+    expect(deckEndBody('Казань')).toBe(
+      'Новые товары приходят каждый день. А пока посмотри, что люди отдают даром в Казани.',
+    );
+    expect(deckEndBody('Нижний Новгород')).toContain('в Нижнем Новгороде.');
+    const noCity = 'Новые товары приходят каждый день. А пока посмотри, что люди отдают даром.';
+    expect(deckEndBody(null)).toBe(noCity);
+    expect(deckEndBody('Урюпинск')).toBe(noCity);
+  });
+
+  it('конец колоды: чисел не выдумываем (их бэк на этом экране не отдаёт)', () => {
+    expect(deckEndBody('Москва')).not.toMatch(/\d/);
   });
   it('состав и сезон одной строкой; пусто → null', () => {
     expect(attrsLine({ materials: ['Шерсть 70 %', 'полиэстер 30 %'], season: 'осень', color: 'синий' })).toBe(
@@ -186,7 +232,15 @@ describe('тексты (§0, §2.5)', () => {
   });
 
   it('запрещённых слов и длинного тире нет ни в одной строке', () => {
-    const all = Object.values(SHOP_COPY).join('\n');
+    // Собранные строки тоже: с QA-5 и QA-10 конец колоды и плашка возврата — функции, и мимо
+    // `SHOP_COPY` они бы проехали без проверки.
+    const all = [
+      ...Object.values(SHOP_COPY),
+      deckEndBody('Казань'),
+      deckEndBody(null),
+      returnBannerText('Куртка'),
+      returnBannerText('Шаль'),
+    ].join('\n');
     expect(all).not.toMatch(/сосед|рядом|в твоём районе|матч/i);
     expect(all).not.toContain('—');
     // «Try on» не переводим: русской «примерки» в копии Shop быть не должно.

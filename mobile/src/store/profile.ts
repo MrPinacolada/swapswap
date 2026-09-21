@@ -37,6 +37,10 @@ interface ProfileState {
   bio: string | null;
   rating: number | null;
   dealsDone: number | null;
+  /** Город из `/users/me` (B-46: при альфе в `district` лежит имя города, а здесь — он же полем
+   *  контракта). Нужен копии, которая называет город словами: конец колоды Shop (спек §2.5).
+   *  `null` — профиль не отвечал либо город не определён; строка тогда собирается без него. */
+  city: string | null;
   district: string | null;
   /** B-13/D-37 (Цель 5): try-on body-photo consent on file. The try-on flow shows the consent
    * step first when this is false; the grant endpoint returns a fresh User that flips it. */
@@ -110,6 +114,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   bio: null,
   rating: null,
   dealsDone: null,
+  city: null,
   district: null,
   tryonConsent: false,
   telegramConsent: false,
@@ -172,6 +177,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
       bio: me.bio,
       rating: me.rating,
       dealsDone: me.deals_done,
+      city: me.city,
       district: me.district,
       tryonConsent: me.tryon_consent,
       telegramConsent: me.telegram_consent,

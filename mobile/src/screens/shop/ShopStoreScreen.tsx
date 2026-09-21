@@ -23,9 +23,11 @@ type Nav = NativeStackNavigationProp<RootStackParamList, 'ShopStore'>;
 /**
  * Экран магазина (кадр 14) в грамматике `PublicProfileScreen` (D-0.23): та же шапка (аватар 84,
  * имя в Unbounded, строка под именем) и та же сетка в две колонки, что у профиля человека.
- * Вместо рейтинга — «юрлицо · ИНН», вместо «Пожаловаться» — условия строкой: «Доставка по
- * России · Оплата на сайте магазина» и «Продавец и условия покупки на сайте магазина»
- * (`conditions_text`). Сетка догружается по курсору.
+ * Вместо рейтинга — «юрлицо · ИНН», вместо «Пожаловаться» — условия: строка `conditions_text`
+ * магазина (если он её прислал) и ВСЕГДА обязательная фраза «Продавец и условия покупки на
+ * сайте магазина» (спек §2.5). Раньше `conditions_text` её вытеснял, а над ними висела
+ * захардкоженная «Доставка по России · Оплата на сайте магазина» — обещание за магазин, которого
+ * никто не давал (QA-10). Сетка догружается по курсору.
  */
 export function ShopStoreScreen() {
   const nav = useNavigation<Nav>();
@@ -118,6 +120,9 @@ export function ShopStoreScreen() {
   const legal = store
     ? [store.legal_name, store.inn ? `ИНН ${store.inn}` : null].filter(Boolean).join(' · ')
     : '';
+  // Условия магазина от него самого; обязательную фразу они НЕ заменяют (QA-10, спек §2.5).
+  const own = store?.conditions_text?.trim() ?? '';
+  const conditions = own && own !== SHOP_COPY.storeConditions ? own : null;
 
   const header = (
     <View style={styles.head}>
@@ -144,8 +149,11 @@ export function ShopStoreScreen() {
               {legal}
             </Text>
           ) : null}
-          <Text style={styles.cond}>{SHOP_COPY.storeDelivery}</Text>
-          <Text style={styles.cond}>{store.conditions_text?.trim() || SHOP_COPY.storeConditions}</Text>
+          {/* Условия магазина, если он их прислал, и ОБЯЗАТЕЛЬНАЯ фраза (спек §2.5) всегда:
+              она говорит, кто продавец и где договор, и подменять её условиями доставки нельзя.
+              Если магазин прислал ровно её же — не повторяем дважды. */}
+          {conditions ? <Text style={styles.cond}>{conditions}</Text> : null}
+          <Text style={styles.cond}>{SHOP_COPY.storeConditions}</Text>
           <Text style={styles.section}>{`Товары · ${store.products_count}`}</Text>
         </>
       )}

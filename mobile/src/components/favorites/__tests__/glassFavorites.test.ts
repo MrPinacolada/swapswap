@@ -34,15 +34,22 @@ describe('FavoriteFeedCard: та же полоса, что в ленте', () =>
     const at = FEED_CARD.indexOf("{cardBand() === 'glass' ? (");
     expect(at).toBeGreaterThan(0);
     const block = FEED_CARD.slice(at, FEED_CARD.indexOf('{stamp != null ? (', at));
-    expect(block).toMatch(/<GlassBand picture=\{null\} blurhash=\{blurhash\} recyclingKey=\{`favorite-\$\{item\.item_id\}`\} \/>/);
+    // D-0.36: карточка стала союзной (вещь / товар), поэтому кадр приходит из `subject`: у вещи
+    // серверной полосы нет (`picture: null`), у товара это `pictures_meta[0]`.
+    expect(block).toMatch(
+      /<GlassBand picture=\{picture\} blurhash=\{blurhash\} recyclingKey=\{`favorite-\$\{subject\.recyclingKey\}`\} \/>/,
+    );
     expect(block).toMatch(/\) : \(\s*<Image source=\{VIGNETTE\}/);
     // Полоса стоит ПОД скримом штампа (zIndex 4) и под инфо-полосой (zIndex 5): порядок в дереве.
     expect(FEED_CARD.indexOf('<GlassBand')).toBeLessThan(FEED_CARD.indexOf('style={styles.scrim}'));
   });
 
   it('тема текста под стеклом — по цвету заливки; без флага прежний BAND.dark', () => {
-    expect(FEED_CARD).toMatch(/const band = SHOP_FEED \? BAND\[glassPlan\(null, blurhash\)\.theme\] : BAND\.dark;/);
-    expect(FEED_CARD).toMatch(/const blurhash = item\.photo_blurhashes\?\.\[0\] \?\? null;/);
+    expect(FEED_CARD).toMatch(/const band = SHOP_FEED \? BAND\[glassPlan\(picture, blurhash\)\.theme\] : BAND\.dark;/);
+    // У вещи серверной полосы не бывает: `glassPlan` для неё получает ровно тот же `null`, что и
+    // до союза, — заливка по blurhash'у кадра.
+    expect(FEED_CARD).toMatch(/picture: null,/);
+    expect(FEED_CARD).toMatch(/blurhash: item\.photo_blurhashes\?\.\[0\] \?\? null,/);
   });
 
   it('кроп фото сверху под флагом, blurhash-плейсхолдер — тем же кадром', () => {

@@ -15,7 +15,8 @@ import Animated, { Easing, LinearTransition, ReduceMotion } from 'react-native-r
 
 import { ApiClientError } from '../../api/client';
 import { getIncomingRequests, getMyDeals, requestItem, withdrawDeal } from '../../api/deals';
-import { getFavorites, removeFavorite } from '../../api/favorites';
+import { getFavoriteEntries, removeFavorite } from '../../api/favorites';
+import { unfavoriteProduct } from '../../api/shop';
 import { getMissed, reclaimMissed, swipeRight } from '../../api/swipes';
 import { AcceptCard } from '../../components/deals/AcceptCard';
 import type { AcceptCardHandle } from '../../components/deals/AcceptCard';
@@ -23,6 +24,7 @@ import { DealItemSheet } from '../../components/deals/DealItemSheet';
 import type { DealItemHandle } from '../../components/deals/DealItemSheet';
 import { FavoriteDetailSheet } from '../../components/favorites/FavoriteDetailSheet';
 import type { FavoriteDetailHandle } from '../../components/favorites/FavoriteDetailSheet';
+import { FavoriteFeedCard } from '../../components/favorites/FavoriteFeedCard';
 import { GhostRow, LIST_GAP, SavedRow } from '../../components/favorites/SavedRow';
 import type { RowFrame } from '../../components/favorites/SavedRow';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
@@ -40,6 +42,7 @@ import { SwapsTray } from '../../components/favorites/SwapsTray';
 import { LayerWordmark } from '../../components/feed/LayerWordmark';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
+import { entryItems } from '../../lib/favoriteEntries';
 import { SHOP_PREVIEW } from '../../lib/favoritesLayout';
 import { haptics } from '../../lib/haptics';
 import { LAYER_SIZE } from '../../lib/layerWordmark';
@@ -60,7 +63,7 @@ import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, easeOut, font, space } from '../../theme';
 import type { Deal } from '../../types/deal';
-import type { FavoriteItem } from '../../types/favorite';
+import type { FavoriteEntry, FavoriteItem, FavoriteProduct } from '../../types/favorite';
 import type { MissedItem } from '../../types/missed';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -75,6 +78,9 @@ type Row =
    *  один ключ на оба состояния: переход карточка ↔ корешок ведёт `SavedRow` внутри той же
    *  ячейки, а не размонтированием. */
   | { kind: 'saved'; item: FavoriteItem; claim: SentClaim | null }
+  /** D-0.36 (экран 17): сохранённый товар магазина в том же списке, по времени сохранения. Та же
+   *  карточка-стекло, ручка «Смотреть», заявок и корешков у него нет. */
+  | { kind: 'savedProduct'; product: FavoriteProduct }
   | { kind: 'missedHeader'; count: number }
   | { kind: 'missed' }
   /** Слой Shop (превью, `SHOP_PREVIEW`): корзина вместо лотка, свопы тихой строкой, карточки
@@ -110,6 +116,8 @@ const rowKey = (r: Row): string => {
   switch (r.kind) {
     case 'saved':
       return `f:${r.item.item_id}`;
+    case 'savedProduct':
+      return `p:${r.product.id}`;
     case 'shopCard':
       return `shop:${r.item.id}`;
     default:
@@ -149,7 +157,12 @@ export function FavoritesTray() {
   const [shopMissed] = useState(() => shopMissedFixture(Date.now()));
 
   // --- Saved (favorites) ---------------------------------------------------------------
-  const [items, setItems] = useState<FavoriteItem[] | null>(null);
+  // D-0.36: один список «вещи + товары» по времени сохранения (`GET /favorites/all`). Без
+  // `SHOP_FEED` сюда приезжает прежний `/favorites`, завёрнутый в те же строки, и список
+  // состоит из одних вещей — ровно как раньше.
+  const [entries, setEntries] = useState<FavoriteEntry[] | null>(null);
+  // Вещи отдельно: заявки, корешки, призраки и «в гардероб» работают только с ними.
+  const items = useMemo(() => (entries == null ? null : entryItems(entries)), [entries]);
   const [refreshing, setRefreshing] = useState(false);
   const [sent, setSent] = useState<Record<number, SentClaim>>({});
   // Уходящая строка (мусорка, заявка из карточки, срок корешка) рисуется ПРИЗРАКОМ поверх списка на
@@ -167,9 +180,16 @@ export function FavoritesTray() {
   }, [sent]);
 
   const loadFavorites = useCallback(() => {
-    getFavorites()
-      .then(setItems)
-      .catch(() => setItems([]));
+    getFavoriteEntries()
+      .then(setEntries)
+      .catch(() => setEntries([]));
+  }, []);
+
+  /** Убрать вещь из списка строк, не трогая сохранённые товары. */
+  const dropItem = useCallback((itemId: number) => {
+    setEntries((cur) =>
+      cur == null ? cur : cur.filter((e) => !(e.kind === 'item' && e.item?.item_id === itemId)),
+    );
   }, []);
 
   // --- Deals (лоток) ------------------------------------------------------------------
@@ -237,7 +257,7 @@ export function FavoritesTray() {
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     Promise.all([
-      getFavorites().then(setItems),
+      getFavoriteEntries().then(setEntries),
       getMyDeals('all').then(setDeals),
       getMissed().then(setMissed),
     ])
@@ -322,7 +342,10 @@ export function FavoritesTray() {
 
   const onRequestFromCard = useCallback(
     (item: FavoriteItem) => {
-      const index = (items ?? []).findIndex((f) => f.item_id === item.item_id);
+      // Место корешка — индекс СТРОКИ списка, а не вещи: между вещами могут стоять товары.
+      const index = (entries ?? []).findIndex(
+        (e) => e.kind === 'item' && e.item?.item_id === item.item_id,
+      );
       requestItem(item.item_id, 'favorites')
         .then((deal) => {
           useProfile.getState().markRequestHintSeen();
@@ -349,7 +372,7 @@ export function FavoritesTray() {
           loadFavorites();
         });
     },
-    [items, loadFavorites, showToast, nav, withGhost],
+    [entries, loadFavorites, showToast, nav, withGhost],
   );
 
   // Три секунды прошли: корешок уходит призраком, соседи подъезжают, списки перечитываем, вещь
@@ -361,12 +384,12 @@ export function FavoritesTray() {
           const { [item.item_id]: _gone, ...rest } = cur;
           return rest;
         });
-        setItems((cur) => (cur == null ? cur : cur.filter((f) => f.item_id !== item.item_id)));
+        dropItem(item.item_id);
         loadFavorites();
         loadDeals();
       });
     },
-    [withGhost, loadFavorites, loadDeals],
+    [withGhost, dropItem, loadFavorites, loadDeals],
   );
 
   // «Отменить» на корешке: отзыв без последствий (T1d, D-97), затем повторный favorite, чтобы
@@ -416,10 +439,10 @@ export function FavoritesTray() {
 
   const onRemove = useCallback(
     (itemId: number) => {
-      setItems((cur) => (cur ?? []).filter((f) => f.item_id !== itemId));
+      dropItem(itemId);
       removeFavorite(itemId).catch(() => loadFavorites());
     },
-    [loadFavorites],
+    [dropItem, loadFavorites],
   );
   // Мусорка на карточке: то же, что «Убрать» в шторке, карточка уходит призраком.
   const onRemoveFromCard = useCallback(
@@ -427,11 +450,40 @@ export function FavoritesTray() {
     [withGhost, onRemove],
   );
 
+  // D-0.36: мусорка на карточке товара — `DELETE /shop/products/{id}/favorite` (идемпотентно).
+  // Строка уходит сразу; призрака у товара нет (он измеряется через `SavedRow`, а товар едет
+  // карточкой напрямую — заявок и корешков у него не бывает). Ответ несёт свежий счётчик
+  // непросмотренного: сердце в баре обязано согласиться со списком в ту же секунду.
+  const onRemoveProduct = useCallback(
+    (product: FavoriteProduct) => {
+      setEntries((cur) =>
+        cur == null ? cur : cur.filter((e) => !(e.kind === 'product' && e.product?.id === product.id)),
+      );
+      unfavoriteProduct(product.id)
+        .then((count) => useShop.getState().dispatchUnseen({ type: 'server', count }))
+        .catch(() => loadFavorites());
+    },
+    [loadFavorites],
+  );
+
+  // Карточка товара и ручка «Смотреть» ведут в одно место — экран товара (12), `saved: true`.
+  const openProduct = useCallback(
+    (product: FavoriteProduct) => nav.navigate('ShopProduct', { id: product.id, saved: true }),
+    [nav],
+  );
+
   // B-80: вещь уехала в гардероб — чиним снимок в списке, из которого шторку и открывают.
   const onSavedToWardrobe = useCallback((itemId: number) => {
     // `null` — список ещё грузится; `?? []` подменил бы загрузку пустым состоянием.
-    setItems((cur) =>
-      cur == null ? cur : cur.map((f) => (f.item_id === itemId ? { ...f, in_wardrobe: true } : f)),
+    setEntries((cur) =>
+      cur == null
+        ? cur
+        : cur.map((e) => {
+            const it = e.kind === 'item' ? e.item : null;
+            return it != null && it.item_id === itemId
+              ? { ...e, item: { ...it, in_wardrobe: true } }
+              : e;
+          }),
     );
   }, []);
 
@@ -537,21 +589,25 @@ export function FavoritesTray() {
         { kind: 'shopMissed' },
       ];
     }
+    const list = entries ?? [];
     const favs = items ?? [];
     const missedCount = missed?.length ?? 0;
     const sentList = Object.values(sent);
     const out: Row[] = [{ kind: 'tray' }];
     const nothing =
-      favs.length === 0 && sentList.length === 0 && summary.total === 0 && missedCount === 0;
+      list.length === 0 && sentList.length === 0 && summary.total === 0 && missedCount === 0;
     if (nothing) {
       out.push({ kind: 'empty' });
       return out;
     }
-    // Карточки: сохранённые по порядку, корешок на месте своей карточки. Если список перечитали
-    // раньше, чем корешок погас, вещи в нём уже нет: ставим корешок туда, где стояла карточка.
-    const saved: Row[] = favs.map((item) => {
-      const claim = sent[item.item_id] ?? null;
-      return { kind: 'saved', item: claim ? claim.item : item, claim };
+    // Карточки: сохранённое по порядку сервера (вещи и товары вперемешку по времени), корешок на
+    // месте своей карточки. Если список перечитали раньше, чем корешок погас, вещи в нём уже нет:
+    // ставим корешок туда, где стояла карточка.
+    const saved: Row[] = list.flatMap<Row>((e) => {
+      if (e.kind === 'product') return e.product ? [{ kind: 'savedProduct', product: e.product }] : [];
+      if (!e.item) return [];
+      const claim = sent[e.item.item_id] ?? null;
+      return [{ kind: 'saved', item: claim ? claim.item : e.item, claim }];
     });
     for (const claim of sentList) {
       if (favs.some((f) => f.item_id === claim.item.item_id)) continue;
@@ -561,14 +617,14 @@ export function FavoritesTray() {
         claim,
       });
     }
-    out.push({ kind: 'savedHeader', count: favs.length });
+    out.push({ kind: 'savedHeader', count: list.length });
     if (saved.length === 0) out.push({ kind: 'savedHint' });
     else out.push(...saved);
     if (missedCount > 0) {
       out.push({ kind: 'missedHeader', count: missedCount }, { kind: 'missed' });
     }
     return out;
-  }, [items, missed, sent, summary.total, shop, shopMissed]);
+  }, [entries, items, missed, sent, summary.total, shop, shopMissed]);
 
   // Превью Shop: действий за карточками нет, отвечаем тостом.
   const shopStub = useCallback(
@@ -650,6 +706,17 @@ export function FavoritesTray() {
               />
             </View>
           );
+        case 'savedProduct':
+          return (
+            <View style={styles.gutter}>
+              <FavoriteFeedCard
+                kind="product"
+                product={row.product}
+                onPress={openProduct}
+                onRemove={onRemoveProduct}
+              />
+            </View>
+          );
         case 'missedHeader':
           return (
             // Подпись справа говорит, что делает тап по плитке (owner 2026-09-16: ярлыки под
@@ -711,6 +778,8 @@ export function FavoritesTray() {
       scrollToMissed,
       onRequestFromCard,
       onRemoveFromCard,
+      onRemoveProduct,
+      openProduct,
       openDetail,
       onSentCancel,
       onSentExpire,

@@ -10,13 +10,14 @@
  *   - `/favorites/unseen` → `{count}` и favorite → `{unseen_count}` оба читаются парсером;
  *   - терпимый парсер держит РЕАЛЬНУЮ форму ответа бэка (полный объект по схеме).
  *
- * Что зеркала НЕТ (см. `it.todo` внизу): `GET /favorites/all` (`FavoriteEntryRead`,
- * `FavoriteProductRead`: `kind`, `saved_at`, `saved_price`, `current_price`, `price_drop`,
- * `sold_out`, `seen`) мобилка в этой ветке не читает вовсе — экран 17 спека не собран.
+ * `GET /favorites/all` (`FavoriteEntryRead` / `FavoriteProductRead`) в первой редакции этого
+ * файла стоял `it.todo`: зеркала не было, экран 17 не был собран. С правкой дефекта QA-4 он
+ * собран, зеркало в `types/favorite.ts`, и сверка тут же — рядом с остальным контрактом Shop.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { parseFavoriteEntries } from '../../lib/favoriteEntries';
 import { parseProductCard, parseProductDetail, parseStoreRead, parseUnseenCount } from '../../lib/shopApi';
 
 const MOBILE_SRC = join(__dirname, '..', '..');
@@ -169,9 +170,72 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
     expect(tsFields(readTs('types/user.ts'), 'OnboardingFacts')).toEqual(['items', 'points', 'deals']);
   });
 
-  it.todo(
-    'GET /favorites/all (FavoriteEntryRead: kind, saved_at, item|product; FavoriteProductRead: saved_price, current_price, price_drop, sold_out, seen) — зеркала в мобилке нет, экран «Избранное» (17) в ветке не собран',
-  );
+  // Зеркало появилось вместе с экраном 17 (дефект QA-4): `FavoriteEntryRead` /
+  // `FavoriteProductRead` → `types/favorite.ts`.
+  it('FavoriteEntryRead → FavoriteEntry: kind / saved_at / item / product', () => {
+    const PY = readPy('schemas/favorite.py');
+    const TS = readTs('types/favorite.ts') + '\n' + readTs('types/shop.ts');
+    const back = pyAllFields(PY, 'FavoriteEntryRead');
+    const front = tsFields(TS, 'FavoriteEntry');
+    expect(back).toEqual(['kind', 'saved_at', 'item', 'product']);
+    for (const f of back) expect(front).toContain(f);
+    for (const f of front) expect(back).toContain(f);
+    // `kind` — тот же литеральный союз, что `Literal["item", "product"]` бэка.
+    expect(PY).toMatch(/kind: Literal\["item", "product"\]/);
+    expect(readTs('types/favorite.ts')).toMatch(/kind: 'item' \| 'product';/);
+  });
+
+  it('FavoriteProductRead → FavoriteProduct: та же карточка плюс цена на момент сохранения', () => {
+    const PY = readPy('schemas/favorite.py');
+    const TS = readTs('types/favorite.ts') + '\n' + readTs('types/shop.ts');
+    // Родитель живёт в ДРУГОМ файле (`schemas/shop.py`), поэтому наследование сверяем вручную:
+    // `pyAllFields` рекурсию туда не уводит.
+    expect(pyParent(PY, 'FavoriteProductRead')).toBe('ShopProductCard');
+    expect(readTs('types/favorite.ts')).toMatch(
+      /export interface FavoriteProduct extends ShopProductCard \{/,
+    );
+    const own = pyFields(PY, 'FavoriteProductRead');
+    expect(own).toEqual(['saved_price', 'current_price', 'price_drop', 'sold_out', 'seen']);
+    const inherited = pyFields(readPy('schemas/shop.py'), 'ShopProductCard');
+    const front = tsFields(TS, 'FavoriteProduct');
+    for (const f of [...inherited, ...own]) expect(front).toContain(f);
+    for (const f of front) expect([...inherited, ...own]).toContain(f);
+  });
+
+  it('терпимый разбор /favorites/all держит полную форму ответа бэка', () => {
+    const card = {
+      id: 11,
+      title: 'Пальто',
+      price: 7999,
+      pictures: ['https://cdn/a.jpg'],
+      pictures_meta: [
+        { url: 'https://cdn/a.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
+      ],
+      band_blur_url: null,
+      store: { id: 3, name: 'магазин', logo_url: null },
+      has_sizes: false,
+      sizes_in_stock: [],
+      photo_count: 1,
+      status: 'SOLD_OUT',
+      group_key: null,
+    };
+    const rows = parseFavoriteEntries([
+      {
+        kind: 'product',
+        saved_at: '2026-09-21T10:00:00Z',
+        item: null,
+        product: { ...card, saved_price: 8999, current_price: 7999, price_drop: 1000, sold_out: true, seen: false },
+      },
+    ]);
+    expect(rows[0]?.product).toEqual({
+      ...card,
+      saved_price: 8999,
+      current_price: 7999,
+      price_drop: 1000,
+      sold_out: true,
+      seen: false,
+    });
+  });
 });
 
 describe('терпимый парсер держит полный ответ по схеме бэка', () => {

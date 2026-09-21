@@ -47,7 +47,8 @@ interface Props {
  * открытии; смена ленты сбрасывает фильтры на экране, не здесь.
  *
  * «Есть мой размер»: своего размера в профиле нет (бэк, `FeedFilters`), поэтому чип это то же
- * самое, что выбранные размеры: горит, когда размер выбран; тап по горящему снимает размеры.
+ * самое, что выбранные размеры. Без выбранных размеров его НЕТ вовсе (QA-11): чип, который на
+ * тап отвечает подсказкой «Выбери размер выше», это ручка без действия.
  */
 export const ShopFilterSheet = forwardRef<ShopFilterHandle, Props>(function ShopFilterSheet(
   { position, catalog, applied, countFor, onApply, onVisibleChange },
@@ -88,8 +89,11 @@ export const ShopFilterSheet = forwardRef<ShopFilterHandle, Props>(function Shop
 
   const presets = catalog?.price_presets ?? [];
   const showDiscount = catalog?.only.discount ?? false;
-  const showMySize = (catalog?.only.my_size ?? false) && (catalog?.sizes.length ?? 0) > 0;
   const mySizeOn = draft.sizes.length > 0;
+  // Чип показываем ТОЛЬКО когда размеры уже выбраны (QA-11): «моего» размера в профиле нет, и
+  // без выбора тап по чипу не делал ничего — оставалась подсказка «Выбери размер выше», то есть
+  // мёртвая ручка с инструкцией вместо действия. Нет выбора — нет и чипа.
+  const showMySize = (catalog?.only.my_size ?? false) && (catalog?.sizes.length ?? 0) > 0 && mySizeOn;
   const count = countFor ? countFor(draft) : null;
 
   return (
@@ -210,13 +214,12 @@ export const ShopFilterSheet = forwardRef<ShopFilterHandle, Props>(function Shop
                 />
               ) : null}
               {showMySize ? (
+                // Чип есть только при выбранных размерах, поэтому он всегда горит, а тап по
+                // нему их снимает — одно действие, без подсказок (QA-11).
                 <FilterChip
                   label={SHOP_COPY.filtersMySize}
-                  active={mySizeOn}
-                  onPress={() => {
-                    if (mySizeOn) patch({ sizes: [] });
-                  }}
-                  hint={mySizeOn ? undefined : 'Выбери размер выше'}
+                  active
+                  onPress={() => patch({ sizes: [] })}
                 />
               ) : null}
             </View>
