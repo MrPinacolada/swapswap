@@ -141,11 +141,15 @@ async def test_admitad_oauth_and_streamed_feed() -> None:
 
 
 def test_admitad_out_url_and_legal_parsing() -> None:
-    adapter = AdmitadAdapter(CLIENT_ID, CLIENT_SECRET, WEBSITE_ID)
+    # INFO-15 гейта 21.09: подстановка subid живёт в ОДНОМ месте — `shop_service.build_out_url`
+    # (у адаптера был второй такой же метод, которого никто не звал).
+    from app.models.enums import ShopNetwork
+    from app.services.shop_service import build_out_url
+
     url = "https://track.example/g/abc/?erid=X1&ulp=https%3A%2F%2Fs.example%2Fp%2F1"
-    assert adapter.out_url(url, "sess-hash") == url + "&subid=sess-hash"
-    assert adapter.out_url("https://track.example/g/abc/", "a b") == (
-        "https://track.example/g/abc/?subid=a%20b"
+    assert build_out_url(ShopNetwork.ADMITAD, url, "sess-hash").endswith("&subid=sess-hash")
+    assert build_out_url(ShopNetwork.ADMITAD, "https://track.example/g/abc/", "a b") == (
+        "https://track.example/g/abc/?subid=a+b"
     )
     assert parse_legal_info('ООО "ФФ СТАЙЛ", ИНН: 7724660935') == ('ООО "ФФ СТАЙЛ"', "7724660935")
     assert parse_legal_info("ИП Иванова ИНН 772400000000") == ("ИП Иванова", "772400000000")
@@ -547,7 +551,10 @@ async def test_gdeslon_fetch_store_from_shops_xml() -> None:
         ("1898", "Оплаченный заказ", "8.0"),
         ("1899", "Оплаченный заказ с применением промокода", "2.0"),
     ]
-    assert adapter.out_url("https://af.example/cm/k/?mid=1&goto=x", "sess") == (
+    from app.models.enums import ShopNetwork
+    from app.services.shop_service import build_out_url
+
+    assert build_out_url(ShopNetwork.GDESLON, "https://af.example/cm/k/?mid=1&goto=x", "sess") == (
         "https://af.example/cm/k/?mid=1&goto=x"
     ), "имя SubID-параметра у сети не выяснено: ссылка как есть"
     assert parse_erid("… https://fixture.example/ erid 2SDnjAbC") == "2SDnjAbC"
@@ -741,3 +748,67 @@ def test_adapter_for_refuses_without_credentials() -> None:
         adapter_for(CONNECTORS["admitad_finn_flare"], _S(admitad_client_id="id"))
     with pytest.raises(NetworkNotConfigured):
         adapter_for(CONNECTORS["gdeslon_zarina"], _S())
+
+
+# ── L-2 (security 21.09): потолки на размер фида и число фото ────────────────────────────────
+
+
+async def test_endless_feed_stream_is_aborted_by_byte_cap() -> None:
+    """Сеть отдаёт поток без конца: разбор обязан оборваться `NetworkError`, а не держать
+    задачу до `SYNC_JOB_TIMEOUT_SEC`, растя дерево не-offer элементов."""
+    from app.shop.networks.base import YmlStream, iter_yml_offers
+
+    async def endless():  # type: ignore[no-untyped-def]  # AsyncIterator[bytes]
+        yield b"<yml_catalog><shop><offers>"
+        while True:
+            yield b"<junk>" + b"x" * 1024 + b"</junk>"
+
+    got: list[object] = []
+    with pytest.raises(NetworkError) as exc:
+        async for offer in iter_yml_offers(
+            endless(), YmlStream(), source="https://feed.example/f.xml", max_bytes=64 * 1024
+        ):
+            got.append(offer)
+    assert "exceeds" in str(exc.value) and got == []
+
+
+def test_normalized_card_keeps_at_most_eight_pictures() -> None:
+    """`<picture>` пишет магазин, и каждая ссылка — скачивание в медиа-воркере: у карточки их
+    не больше восьми (в фикстуре Admitad их десять)."""
+    from app.shop.connectors.base import MAX_PICTURES
+
+    connector = CONNECTORS["admitad_finn_flare"]
+    raw = RawOffer(
+        id="1",
+        group_key="g1",
+        title="Пальто шерстяное",
+        price=9990,
+        old_price=None,
+        pictures=[f"https://cdn.example/{i}.jpg" for i in range(12)],
+        url="https://ad.example/g/1/",
+        destination_url=None,
+        category_id="c1",
+        category_path=("Женщинам", "Одежда", "Пальто"),
+        params={"Размер": ["44"]},
+    )
+    card = connector.normalize([raw])
+    assert len(card.pictures) == MAX_PICTURES == 8
+    assert card.pictures[0] == "https://cdn.example/0.jpg"
+
+
+# ── QA 21.09, дефект 2: след происхождения категории ─────────────────────────────────────────
+
+
+def test_node_category_key_marks_where_the_atomic_came_from(
+    admitad_offers: list[RawOffer], zarina_offers: list[RawOffer]
+) -> None:
+    """У Finn Flare атомик даёт узел дерева (`node_category_key` заполнен), у Zarina —
+    слово названия (`node_category_key` пуст, и слой данных не клеит узел к атомику)."""
+    ff, _r = build_products(CONNECTORS["admitad_finn_flare"], admitad_offers)
+    mapped = [p for p in ff if p.category_key]
+    assert mapped and all(p.node_category_key for p in mapped)
+
+    zar, _r2 = build_products(CONNECTORS["gdeslon_zarina"], zarina_offers)
+    by_title = {p.title: p for p in zar if p.category_key}
+    jeans = by_title["Джинсы широкие с высокой посадкой"]
+    assert jeans.category_key == "BOTTOMS_JEANS" and jeans.node_category_key is None

@@ -9,7 +9,8 @@
 Что воркер использует и как:
 
 - `NormalizedProduct` целиком ложится в `shop_products` (поле в поле, см. `apply_products`);
-  `group_key` НЕ хранится (колонки нет) и нужен только коннектору для склейки вариантов.
+  `group_key` НЕ хранится (колонки нет) и нужен только коннектору для склейки вариантов,
+  `node_category_key` тоже не хранится — из него считается колонка `category_from_title`.
 - `content_hash` считается коннектором по нормализованной карточке ВМЕСТЕ с SKU: воркер при
   совпадении хэша не трогает ни поля, ни SKU, только `last_seen_at`/`missing_streak`/статус.
 - `exclusion_reason` не пустой → карточка не импортируется (D-0.35: бельё, купальники и т.д.);
@@ -76,6 +77,10 @@ class NormalizedProduct:
     skus: Sequence[NormalizedSku]
     exclusion_reason: str | None
     content_hash: str
+    # Атомик, который даёт САМ узел фида (словарь коннектора). None = узел даёт только группу,
+    # и атомик (если он есть в `category_key`) пришёл из слова названия — тогда AUTO-строку на
+    # узел заводить нельзя, иначе соседи по узлу унаследуют чужую категорию (QA 21.09, дефект 2).
+    node_category_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

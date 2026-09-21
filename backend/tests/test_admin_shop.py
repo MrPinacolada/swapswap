@@ -275,8 +275,21 @@ async def test_patch_города_и_размещение(api: httpx.AsyncClient
     assert r.status_code == 400 and r.json()["error"] == "unknown_city"
     r = await api.get("/admin/shop/stores", headers=_auth(mod))
     assert {row["connector_key"]: row for row in r.json()}[KEY_A]["cities"] == ["Москва", "Казань"]
-    # Смена городов не считается привилегированным действием — журнал пуст.
-    assert await _audit(sm, AdminAuditAction.SHOP_STORE_TOGGLED) == []
+    # QA 21.09, дефект 7 (= security L-5): города и размещение двигают, что видно в ленте, —
+    # это журналируется тем же действием, что рубильник. Отклонённый PATCH записи не оставляет.
+    log = await _audit(sm, AdminAuditAction.SHOP_STORE_TOGGLED)
+    assert [row.reason for row in log] == [
+        f"{KEY_A}: cities=Казань→Москва,Казань placement=MAIN→KIDS"
+    ]
+
+    # Те же значения повторно — изменения нет, второй строки в журнале тоже.
+    r = await api.patch(
+        f"/admin/shop/stores/{KEY_A}",
+        headers=_auth(mod),
+        json={"cities": ["Москва", "Казань"], "placement": "kids"},
+    )
+    assert r.status_code == 200
+    assert len(await _audit(sm, AdminAuditAction.SHOP_STORE_TOGGLED)) == 1
 
 
 @pytest.mark.asyncio
@@ -387,6 +400,34 @@ async def test_sync_ставит_задачу_и_пишет_журнал(
 
     r = await api.post("/admin/shop/stores/nope/sync", headers=_auth(mod))
     assert r.status_code == 404 and sync_calls == [KEY_B, KEY_A]
+
+
+@pytest.mark.asyncio
+async def test_sync_при_идущем_снятии_409_и_задача_не_ставится(
+    api: httpx.AsyncClient, sm: SM, sync_enqueuer: None, sync_calls: list[str]
+) -> None:
+    """QA 21.09, дефект 6 (= security L-3): пока живёт Valkey-лок коннектора, ручное снятие —
+    409, а не 202 с задачей, которая молча выйдет по локу. Лок снят → снова 202."""
+    from redis.asyncio import Redis
+
+    from app.services.shop_sync_service import sync_lock_key
+
+    mod = await _moderator(sm)
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await redis.set(sync_lock_key(KEY_A), "1", ex=60)
+        r = await api.post(f"/admin/shop/stores/{KEY_A}/sync", headers=_auth(mod))
+        assert r.status_code == 409, r.text
+        assert r.json()["error"] == "shop_sync_running"
+        assert sync_calls == []
+        assert await _audit(sm, AdminAuditAction.SHOP_SYNC_REQUESTED) == []
+
+        await redis.delete(sync_lock_key(KEY_A))
+        r = await api.post(f"/admin/shop/stores/{KEY_A}/sync", headers=_auth(mod))
+        assert r.status_code == 202 and sync_calls == [KEY_A]
+    finally:
+        await redis.delete(sync_lock_key(KEY_A))
+        await redis.aclose()
 
 
 @pytest.mark.asyncio
@@ -523,6 +564,80 @@ async def test_решение_ignored_прячет_карточки_и_обра�
     assert after["a3"] == ("SOLD_OUT", "DRESSES_DRESSES")
 
     assert len(await _audit(sm, AdminAuditAction.SHOP_CATEGORY_DECIDED)) == 2
+
+
+@pytest.mark.asyncio
+async def test_решение_manual_не_трогает_карточки_с_атомиком_из_названия(
+    api: httpx.AsyncClient, sm: SM
+) -> None:
+    """QA 21.09, дефект 2: у магазина с узлом-подсказкой группы (Zarina) в одном узле лежат
+    юбки, куртки и джинсы. Решение «этот узел — футболки» применяется только к карточкам, у
+    которых атомика из названия нет; и не оживляет то, что коннектор выбросил (дефект 8)."""
+    mod = await _moderator(sm)
+    store_id = await _seed_store(sm)
+    async with sm() as s, s.begin():
+        map_id = await s.scalar(
+            select(ShopCategoryMap.id).where(ShopCategoryMap.external_category_id == NODE_PENDING)
+        )
+        s.add_all(
+            [
+                _product(
+                    store_id,
+                    "t1",
+                    status=ShopProductStatus.ACTIVE,
+                    external_category_id=NODE_PENDING,
+                    category_key="DRESSES_DRESSES",
+                    category_from_title=True,
+                ),
+                _product(
+                    store_id,
+                    "x1",
+                    status=ShopProductStatus.HIDDEN,
+                    external_category_id=NODE_PENDING,
+                    exclusion_reason="excluded_word:носки",
+                ),
+            ]
+        )
+
+    r = await api.put(
+        f"/admin/shop/category-map/{map_id}",
+        headers=_auth(mod),
+        json={"category_key": "TOPS_TSHIRTS"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["products_affected"] == 3  # только p1, p2, p3
+
+    after = await _statuses(sm, store_id)
+    assert after["p1"] == after["p2"] == after["p3"] == ("ACTIVE", "TOPS_TSHIRTS")
+    assert after["t1"] == ("ACTIVE", "DRESSES_DRESSES")  # атомик из названия остаётся
+    assert after["x1"] == ("HIDDEN", None)  # носки не оживают
+
+
+@pytest.mark.asyncio
+async def test_включение_магазина_не_оживляет_исключённые_карточки(
+    api: httpx.AsyncClient, sm: SM
+) -> None:
+    """Дефект 8 со стороны рубильника: карточка, погашенная по слову названия (D-0.35), при
+    включении магазина остаётся HIDDEN — раньше она оживала до ближайшего ночного снятия."""
+    mod = await _moderator(sm)
+    store_id = await _seed_store(sm, enabled=False)
+    async with sm() as s, s.begin():
+        s.add(
+            _product(
+                store_id,
+                "x1",
+                status=ShopProductStatus.HIDDEN,
+                external_category_id=NODE_AUTO,
+                category_key="DRESSES_DRESSES",
+                exclusion_reason="excluded_word:трусы",
+            )
+        )
+
+    r = await api.patch(f"/admin/shop/stores/{KEY_A}", headers=_auth(mod), json={"enabled": True})
+    assert r.status_code == 200, r.text
+    after = await _statuses(sm, store_id)
+    assert after["x1"][0] == "HIDDEN"
+    assert after["a1"] == ("ACTIVE", "DRESSES_DRESSES")
 
 
 @pytest.mark.asyncio

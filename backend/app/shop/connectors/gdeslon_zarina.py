@@ -18,7 +18,12 @@ from __future__ import annotations
 from typing import ClassVar
 
 from app.services.category_service import ATOMIC_TO_GROUP
-from app.shop.connectors.base import StoreConnector, normalize_text, tokens
+from app.shop.connectors.base import (
+    CategoryResolution,
+    StoreConnector,
+    normalize_text,
+    tokens,
+)
 from app.shop.dto import Branch, NetworkKey, Placement, RawOffer
 
 _MENS_PREFIX = "мужск"  # мужской / мужская / мужские / мужское — 3 оффера на весь каталог
@@ -52,14 +57,23 @@ class GdeSlonZarinaConnector(StoreConnector):
             return raw.id
         return normalize_text(article.split("-", 1)[0]).upper()
 
-    def resolve_category(self, raw: RawOffer) -> tuple[str | None, str | None, bool]:
+    def resolve_category(self, raw: RawOffer) -> CategoryResolution:
+        """Слово названия сильнее узла, но узел, помеченный «не импортируем», сильнее слова.
+
+        `node_category_key` почти всегда None: словарь держит ГРУППЫ-подсказки, и атомик
+        карточки — это слово названия. Отсюда следствие для слоя данных: соседи по узлу этот
+        атомик не наследуют, а решение модератора по узлу их не переклеивает (QA 21.09, дефект 2).
+        """
+        node = self.node_key(raw)
+        known = node is not None and node in self._category_map
+        target = self._category_map[node] if known and node is not None else None
+        if known and target is None:
+            return CategoryResolution(None, None, None, True)
+        node_atomic = target if target is not None and target in ATOMIC_TO_GROUP else None
         atomic = self.atomic_from_title(raw.title)
         if atomic is not None:
-            return atomic, ATOMIC_TO_GROUP[atomic], False
-        node = self.node_key(raw)
-        if node is None or node not in self._category_map:
-            return None, None, False
-        target = self._category_map[node]
+            return CategoryResolution(atomic, ATOMIC_TO_GROUP[atomic], node_atomic, False)
         if target is None:
-            return None, None, True
-        return None, target if target not in ATOMIC_TO_GROUP else ATOMIC_TO_GROUP[target], False
+            return CategoryResolution(None, None, None, False)
+        group = ATOMIC_TO_GROUP[target] if target in ATOMIC_TO_GROUP else target
+        return CategoryResolution(node_atomic, group, node_atomic, False)

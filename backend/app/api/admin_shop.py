@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Request, status
 
-from app.api.deps import ModeratorUser, SessionDep, ShopSyncEnqueueDep
+from app.api.deps import ModeratorUser, RedisDep, SessionDep, ShopSyncEnqueueDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import client_ip
@@ -81,10 +81,11 @@ async def sync_store(
     mod: ModeratorUser,
     session: SessionDep,
     enqueue: ShopSyncEnqueueDep,
+    redis: RedisDep,
     request: Request,
 ) -> AdminShopSyncOut:
     """Ручной запуск снятия фида (`shop_sync_store`). Гонку с кроном снимает Valkey-лок внутри
-    задачи; 409 — коннектор выключен окружением."""
+    задачи; 409 — коннектор выключен окружением или снятие этого фида уже идёт."""
     queued = await admin_shop_service.request_sync(
         session,
         get_settings(),
@@ -92,6 +93,7 @@ async def sync_store(
         enqueue=enqueue,
         moderator_id=mod.id,
         moderator_ip=_ip(request),
+        redis=redis,
     )
     return AdminShopSyncOut(queued=queued)
 

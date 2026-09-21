@@ -40,12 +40,13 @@ from app.core.config import Settings, get_settings
 from app.core.db import SessionFactory
 from app.core.logging_setup import _known_secrets
 from app.core.redis import redis as core_redis
+from app.models.enums import ShopNetwork, ShopPlacement
 from app.models.shop import ShopStore
 from app.services import ops_notify
 from app.services import shop_sync_service as svc
 from app.services.shop_media import DOWNLOAD_TIMEOUT_SEC, make_fetch, process_product_media
 from app.services.shop_media import url_allowed_resolved as media_url_allowed
-from app.services.shop_sync_service import SyncStats
+from app.services.shop_sync_service import SyncStats, sync_lock_key
 from app.shop.ports import ShopPackage, StoreConnector
 
 _log = logging.getLogger("swap.shop.sync")
@@ -80,8 +81,19 @@ def load_shop_package() -> ShopPackage | None:
     )
 
 
-def sync_lock_key(connector_key: str) -> str:
-    return f"shop:sync:lock:{connector_key}"
+# `sync_lock_key` живёт в `shop_sync_service` (его читает и CRM, чтобы ответить 409 на ручное
+# снятие, пока идёт текущее); имя здесь оставлено ради вызывающих, которые знали его отсюда.
+__all__ = [
+    "JOB_SHOP_MEDIA",
+    "JOB_SHOP_SYNC_STORE",
+    "MEDIA_JOB_TIMEOUT_SEC",
+    "SYNC_JOB_TIMEOUT_SEC",
+    "shop_media",
+    "shop_sync_all",
+    "shop_sync_store",
+    "sync_lock_key",
+    "sync_store",
+]
 
 
 # ── Снятие одного магазина ───────────────────────────────────────────────────────────────────
@@ -98,7 +110,8 @@ async def sync_store(
     enqueue_media: EnqueueMedia | None = None,
 ) -> SyncStats:
     """Одно снятие магазина от сети до `last_sync_stats`. Никогда не поднимает исключение
-    наружу: ошибка ложится в `last_sync_stats.error` (если строка магазина уже есть) и в лог.
+    наружу: ошибка ложится в `last_sync_stats.error` (строки магазина ещё нет — заводится
+    минимальная, чтобы причина была видна в CRM) и в лог.
 
     Порядок: выключен (env или CRM) → спрятать каталог без сети; иначе сеть ВНЕ транзакции
     (магазин, каталог, нормализация), затем одна транзакция на магазин (upsert магазина под
@@ -154,7 +167,7 @@ async def sync_store(
         stats.error = _safe_error(exc)
         stats.duration_ms = _elapsed_ms(started)
         _log.exception("shop sync %s failed: %s", key, type(exc).__name__)
-        await _record_error(sm, key, stats, now)
+        await _record_error(sm, connector, settings, stats, now)
         return stats
 
     if enqueue_media is not None:
@@ -227,15 +240,35 @@ async def _apply_disabled(
 
 
 async def _record_error(
-    sm: async_sessionmaker[AsyncSession], connector_key: str, stats: SyncStats, now: datetime
+    sm: async_sessionmaker[AsyncSession],
+    connector: StoreConnector,
+    settings: Settings,
+    stats: SyncStats,
+    now: datetime,
 ) -> None:
+    """Положить причину падения в `last_sync_stats.error`, которую показывает CRM.
+
+    Первое снятие падает ДО `upsert_store` (нет кредов, сеть, битый фид), и строки магазина ещё
+    нет — раньше ошибка оставалась только в логе, а модератор видел «никогда не снимался» без
+    причины (QA 21.09, дефект 12). Поэтому заводим минимальную строку из того, что знает сам
+    коннектор (сеть о магазине ничего не сказала): каталога у неё нет, `enabled` — по env.
+    """
+    connector_key = connector.key
     try:
         async with sm() as session, session.begin():
             store = await session.scalar(
                 select(ShopStore).where(ShopStore.connector_key == connector_key).with_for_update()
             )
             if store is None:
-                return
+                store = ShopStore(
+                    connector_key=connector_key,
+                    network=ShopNetwork(str(connector.network).upper()),
+                    external_id=str(getattr(connector, "external_id", "") or ""),
+                    name=str(getattr(connector, "display_name", "") or connector_key)[:120],
+                    placement=ShopPlacement(str(connector.placement).upper()),
+                    enabled=not svc.connector_env_disabled(settings, connector_key),
+                )
+                session.add(store)
             store.last_sync_stats = stats.as_json()
             store.last_sync_at = now
     except Exception:  # noqa: BLE001 — запись ошибки не должна прятать саму ошибку

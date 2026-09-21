@@ -97,6 +97,19 @@ async def mark_hint_seen(session: AsyncSession, *, user_id: int, hint: Hint) -> 
     )
 
 
+def visible_feed_position(user: User) -> str:
+    """Позиция ленты, как её видит клиент. Пока Shop выключен — всегда `free`.
+
+    Записать `main` можно было только при включённом флаге, но флаг на проде откатывают
+    (`SHOP_FEED_ENABLED=false`), и сохранённая позиция продолжала приходить в профиле: клиент
+    приземлялся в ленту, которой у него уже нет (QA 21.09, дефект 9). Колонку не трогаем —
+    после обратного включения человек вернётся туда, где был.
+    """
+    if user.feed_position != "free" and not get_settings().shop_feed_enabled:
+        return "free"
+    return str(user.feed_position)
+
+
 async def set_feed_position(session: AsyncSession, *, user: User, position: FeedPosition) -> None:
     """`PUT /users/me/feed-position`. Пока Shop выключен, сервер хранит только `free`: иначе после
     флипа флага человек приземлился бы в ленту, которой у его клиента ещё нет."""

@@ -7,11 +7,12 @@ from __future__ import annotations
 import contextlib
 from typing import Annotated
 
-from fastapi import APIRouter, File, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import ActiveUser, CurrentUser, RedisDep, SessionDep, SessionmakerDep, StorageDep
+from app.api.shop import require_shop_enabled
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import UserReportQuotaExceeded, enforce_user_report_quota
@@ -119,7 +120,7 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         ),
         hint_shop_switcher_seen=user.shop_switcher_hint_seen_at is not None,
         hint_free_disc_seen=user.free_disc_tip_seen_at is not None,
-        feed_position=user.feed_position,
+        feed_position=onboarding_service.visible_feed_position(user),
     )
 
 
@@ -518,13 +519,22 @@ async def daily_look_promo_seen(user: CurrentUser, session: SessionDep) -> Respo
 # ── D-0.36 / 08-ui-final §1.6: онбординг v2, подсказки, позиция ленты ───────────────────────
 
 
-@router.post("/users/me/onboarding/complete", response_model=UserRead)
+@router.post(
+    "/users/me/onboarding/complete",
+    response_model=UserRead,
+    dependencies=[Depends(require_shop_enabled)],
+)
 async def onboarding_complete(
     user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> UserRead:
     """Единый онбординг пройден (D-0.29): `onboarding_version = 2`. Идемпотентен — повтор
     ничего не пишет. Возвращает свежий профиль, чтобы клиент одним ответом увидел
-    `onboarding_required = false`."""
+    `onboarding_required = false`.
+
+    За тем же флагом, что `/shop/*` (QA 21.09, дефект 9): при выключенном Shop онбординга v2
+    никто не видит (`onboarding_required` всегда false), и ручка, которая всё равно писала
+    версию 2, сжигала единственный показ вне штатного флоу — после включения флага человек
+    новый онбординг уже не увидел бы."""
     await onboarding_service.complete(session, user=user)
     await session.commit()
     return await _user_read(session, user, storage=storage)
@@ -546,7 +556,11 @@ async def hint_seen(
 
 @router.get("/users/me/feed-position", response_model=FeedPositionRead)
 async def get_feed_position(user: CurrentUser) -> FeedPositionRead:
-    return FeedPositionRead.model_validate({"position": user.feed_position})
+    """Позиция, нормализованная по мастер-флагу: при выключенном Shop — всегда `free`
+    (см. `onboarding_service.visible_feed_position`)."""
+    return FeedPositionRead.model_validate(
+        {"position": onboarding_service.visible_feed_position(user)}
+    )
 
 
 @router.put("/users/me/feed-position", response_model=FeedPositionRead)

@@ -33,6 +33,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -147,14 +148,36 @@ def _encode_cursor(payload: dict[str, Any]) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
+def _bad_cursor() -> AppError:
+    return AppError("bad_cursor", "Курсор ленты повреждён.", 422)
+
+
+# Границы разбора курсора (security 21.09, L-1). Числа из курсора уезжают в SQL как параметры, а
+# asyncpg на значении вне int64 бросает `DataError` — это 500 и трейсбек в логе на каждый запрос
+# с подделанным курсором. Ярус — счётчик страниц каталога, id — bigint.
+_MAX_TIER = 2**31
+_MAX_ID = 2**62
+
+
 def _decode_cursor(cursor: str) -> dict[str, Any]:
     try:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
     except (ValueError, binascii.Error) as exc:
-        raise AppError("bad_cursor", "Курсор ленты повреждён.", 422) from exc
+        raise _bad_cursor() from exc
     if not isinstance(data, dict):
-        raise AppError("bad_cursor", "Курсор ленты повреждён.", 422)
+        raise _bad_cursor()
     return data
+
+
+def _cursor_id(data: dict[str, Any]) -> int:
+    """`i` курсора как положительный bigint; всё остальное — 422, а не 500 из asyncpg."""
+    try:
+        last_id = int(data["i"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _bad_cursor() from exc
+    if not 0 < last_id < _MAX_ID:
+        raise _bad_cursor()
+    return last_id
 
 
 @dataclass(frozen=True)
@@ -167,13 +190,17 @@ class _FeedCursor:
     @classmethod
     def parse(cls, cursor: str) -> _FeedCursor:
         data = _decode_cursor(cursor)
+        last_id = _cursor_id(data)
         try:
             anchor = datetime.fromisoformat(str(data["a"]))
-            tier, score, last_id = int(data["t"]), float(data["s"]), int(data["i"])
+            tier, score = int(data["t"]), float(data["s"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise AppError("bad_cursor", "Курсор ленты повреждён.", 422) from exc
+            raise _bad_cursor() from exc
         if anchor.tzinfo is None:
-            raise AppError("bad_cursor", "Курсор ленты повреждён.", 422)
+            raise _bad_cursor()
+        # L-1: `nan`/`inf` и числа вне int64 доезжали до asyncpg и давали 500.
+        if not (0 <= tier < _MAX_TIER) or not math.isfinite(score):
+            raise _bad_cursor()
         return cls(anchor=anchor, tier=tier, score=score, last_id=last_id)
 
     def encode(self, *, tier: int, score: float, last_id: int) -> str:
@@ -183,9 +210,23 @@ class _FeedCursor:
 # ── Видимость и скор ─────────────────────────────────────────────────────────────────────────
 
 
+def _store_live_where() -> list[ColumnElement[bool]]:
+    """Магазин показываем, если он включён в CRM И его коннектор не гашен окружением.
+
+    `SHOP_DISABLED_CONNECTORS` (D-0.34) — аварийный рубильник; до security-правки 21.09 (L-4) он
+    гасил каталог только ночным кроном, и магазин оставался в ленте до суток. Читаем живым
+    `get_settings()`, как и мастер-флаг: флип env доезжает перезапуском бэка, без снятия фида.
+    """
+    where: list[ColumnElement[bool]] = [ShopStore.enabled.is_(True)]
+    disabled = get_settings().shop_disabled_connector_keys
+    if disabled:
+        where.append(ShopStore.connector_key.not_in(sorted(disabled)))
+    return where
+
+
 def _visible_where(position: str) -> list[ColumnElement[bool]]:
-    """Товар виден в ленте позиции: ACTIVE, магазин включён из CRM, размещение магазина подходит
-    ленте, ветка товара (`attrs.branch`, дефолт по размещению) совпадает с лентой."""
+    """Товар виден в ленте позиции: ACTIVE, магазин живой (CRM + env), размещение магазина
+    подходит ленте, ветка товара (`attrs.branch`, дефолт по размещению) совпадает с лентой."""
     placements = _PLACEMENTS[position]
     branch_default = case(
         (ShopStore.placement == ShopPlacement.KIDS, literal("kids")), else_=literal("women")
@@ -193,10 +234,17 @@ def _visible_where(position: str) -> list[ColumnElement[bool]]:
     branch = func.coalesce(ShopProduct.attrs["branch"].astext, branch_default)
     return [
         ShopProduct.status == ShopProductStatus.ACTIVE,
-        ShopStore.enabled.is_(True),
+        *_store_live_where(),
         ShopStore.placement.in_(placements),
         branch == _BRANCH[position],
     ]
+
+
+def _store_live(store: ShopStore) -> bool:
+    """То же правило для уже загруженной строки магазина (карточка товара, экран магазина)."""
+    return bool(store.enabled) and (
+        store.connector_key.strip().lower() not in get_settings().shop_disabled_connector_keys
+    )
 
 
 def _in_stock() -> ColumnElement[bool]:
@@ -564,7 +612,7 @@ async def _load_openable(session: AsyncSession, product_id: int) -> tuple[ShopPr
     if row is None:
         raise AppError("not_found", "Товар не найден.", 404)
     product, store = row
-    if product.status not in _OPENABLE or not store.enabled:
+    if product.status not in _OPENABLE or not _store_live(store):
         raise AppError("not_found", "Товар не найден.", 404)
     return product, store
 
@@ -595,7 +643,15 @@ async def product(
             select(ShopSku).where(ShopSku.product_id == prod.id).order_by(ShopSku.id)
         )
     )
-    card = _card(storage, prod, store, skus)
+    # `ShopProductDetail(ShopProductCard)` обещает ту же форму, что карточка в ленте, и гейт
+    # «Try on» (D-44) читает `group_key` — без этого запроса экран товара отдавал null (QA 21.09,
+    # дефект 3). Один запрос к `categories` на карточку, как `_hydrate` делает для страницы.
+    group_key = (
+        await session.scalar(select(Category.group_key).where(Category.key == prod.category_key))
+        if prod.category_key
+        else None
+    )
+    card = _card(storage, prod, store, skus, group_key)
     return ShopProductDetail(
         **card.model_dump(exclude={"store"}),
         skus=[
@@ -630,17 +686,13 @@ async def store(
     """Шапка магазина + сетка ACTIVE-товаров, keyset по id (новые первыми). Курсор — id последней
     отданной карточки (непрозрачный для клиента)."""
     st = await session.get(ShopStore, store_id)
-    if st is None or not st.enabled:
+    if st is None or not _store_live(st):
         raise AppError("not_found", "Магазин не найден.", 404)
     base = [ShopProduct.store_id == st.id, ShopProduct.status == ShopProductStatus.ACTIVE]
     count = await session.scalar(select(func.count()).select_from(ShopProduct).where(*base))
     stmt = select(ShopProduct.id).where(*base)
     if cursor:
-        data = _decode_cursor(cursor)
-        try:
-            stmt = stmt.where(ShopProduct.id < int(data["i"]))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise AppError("bad_cursor", "Курсор ленты повреждён.", 422) from exc
+        stmt = stmt.where(ShopProduct.id < _cursor_id(_decode_cursor(cursor)))
     ids = [
         int(i) for i in await session.scalars(stmt.order_by(ShopProduct.id.desc()).limit(limit + 1))
     ]
@@ -846,7 +898,9 @@ async def list_saved(
                 saved_price=fav.saved_price,
                 current_price=prod.price,
                 price_drop=drop if drop > 0 else None,
-                sold_out=prod.status != ShopProductStatus.ACTIVE or not st.enabled,
+                # Магазин погашен (CRM или env, L-4) — товар в сохранённых остаётся со штампом,
+                # а не исчезает: молча испарившееся избранное читается как баг.
+                sold_out=prod.status != ShopProductStatus.ACTIVE or not _store_live(st),
                 seen=fav.seen_at is not None,
             )
         )

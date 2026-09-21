@@ -48,16 +48,28 @@ async def test_store_grid_cards_carry_group_key(
 async def test_feed_position_and_onboarding_complete_when_shop_is_off(
     api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Откат флага на проде: то, что записали при включённом Shop, читается и при выключенном.
-    Фиксируем текущее поведение (не блокер): `feed_position` = main отдаётся как есть, а
-    `complete` при выключенном флаге всё равно пишет версию 2."""
+    """Откат флага на проде: записанное при включённом Shop наружу больше не уходит (дефект 9).
+
+    `feed_position` нормализуется к `free` (клиент не должен приземляться в ленту, которой у
+    него нет), колонка при этом не трогается, а `complete` отвечает 404, как весь `/shop/*`:
+    единственный показ онбординга v2 не должен сгорать вне штатного флоу.
+    """
     uid = await _user(sm, "+79995559003")
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
     r = await api.put("/users/me/feed-position", headers=_auth(uid), json={"position": "main"})
     assert r.status_code == 200
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", False)
     me = (await api.get("/users/me", headers=_auth(uid))).json()
-    assert me["feed_position"] == "main"  # сервер не нормализует к free при выключенном Shop
+    assert me["feed_position"] == "free"
     assert me["onboarding_required"] is False
+    r = await api.get("/users/me/feed-position", headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["position"] == "free"
     r = await api.post("/users/me/onboarding/complete", headers=_auth(uid))
-    assert r.status_code == 200  # версия 2 пишется и при выключенном флаге (LOW)
+    assert r.status_code == 404 and r.json()["error"] == "not_found"
+
+    # Флаг вернули — человек оказывается там же, где был: колонку не переписывали.
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    me = (await api.get("/users/me", headers=_auth(uid))).json()
+    assert me["feed_position"] == "main"
+    r = await api.post("/users/me/onboarding/complete", headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["onboarding_required"] is False

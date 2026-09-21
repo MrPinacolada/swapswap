@@ -2,7 +2,8 @@
 
 Разбор фида — `10-feed-first-store.md`: SKU = размер (`offer id`), модель = `group_id`,
 `param` Цвет (с rgb) / Размер / Материал × N / Пол / Сезон, дерево `categories` с корнями
-Женщинам / Мужчинам. `url` уже партнёрская с `erid` в query; subid дописываем мы (`&subid=`).
+Женщинам / Мужчинам. `url` уже партнёрская с `erid` в query; subid дописывается в момент клика
+(`shop_service.build_out_url`), не здесь.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from app.shop.networks.base import (
     NetworkAdapter,
     NetworkError,
     YmlStream,
-    append_query,
     iter_yml_offers,
     offer_params,
     parse_bool,
@@ -38,7 +38,6 @@ log = logging.getLogger(__name__)
 API_BASE = "https://api.admitad.com"
 TOKEN_URL = f"{API_BASE}/token/"
 SCOPES = "public_data websites advcampaigns advcampaigns_for_website deeplink_generator"
-SUBID_PARAM = "subid"
 TOKEN_SAFETY_MARGIN_S = 60
 
 # «ООО "ФФ СТАЙЛ", ИНН: 7724660935» → (legal_name, inn). ИНН 10 (юрлицо) или 12 (ИП) цифр.
@@ -196,11 +195,6 @@ class AdmitadAdapter(NetworkAdapter):
             available=available,
             stock=stock,
         )
-
-    # ── links ────────────────────────────────────────────────────────────────────────────────
-    def out_url(self, raw_url: str, subid: str) -> str:
-        return append_query(raw_url, SUBID_PARAM, subid)
-
 
 def _ulp(url: str) -> str | None:
     """`ulp=` в партнёрской ссылке Admitad — страница товара у магазина (уже url-decoded)."""

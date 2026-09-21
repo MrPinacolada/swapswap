@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from redis.asyncio import Redis
 from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,6 +59,7 @@ from app.services.shop_sync_service import (
     SOLD_OUT_AFTER_MISSES,
     connector_env_disabled,
     hide_store_products,
+    sync_lock_key,
 )
 from app.shop.registry import CONNECTORS
 
@@ -237,6 +239,7 @@ async def patch_store(
             "сначала уберите ключ из переменной и перезапустите бэк.",
             409,
         )
+    changes: list[str] = []
     if data.cities is not None:
         unknown = [c for c in data.cities if c not in SUPPORTED_CITIES]
         if unknown:
@@ -245,9 +248,27 @@ async def patch_store(
                 "Город не из списка приложения: " + ", ".join(unknown) + ".",
                 400,
             )
+        if list(data.cities) != list(store.cities or []):
+            changes.append(f"cities={','.join(store.cities or []) or '-'}→{','.join(data.cities)}")
         store.cities = list(data.cities)
     if data.placement is not None:
+        if data.placement != store.placement:
+            changes.append(f"placement={store.placement.value}→{data.placement.value}")
         store.placement = data.placement
+    if changes:
+        # QA 21.09, дефект 7 (= security L-5): города и размещение двигают, ЧТО видно в ленте
+        # (город — таргет D-0.28, размещение переносит каталог между Shop и Kids). Отдельного
+        # действия не заводим: строка в журнале одна на «магазин правили из CRM».
+        audit_service.record(
+            session,
+            AdminAuditAction.SHOP_STORE_TOGGLED,
+            moderator_id=moderator_id,
+            moderator_ip=moderator_ip,
+            target_type="shop_store",
+            target_id=store.id,
+            reason=f"{key}: " + " ".join(changes),
+        )
+        _log.info("admin shop: store %s %s mod=%s", key, " ".join(changes), moderator_id)
 
     if data.enabled is not None and data.enabled != store.enabled:
         store.enabled = data.enabled
@@ -282,11 +303,9 @@ async def revive_store_products(session: AsyncSession, store: ShopStore) -> int:
 
     Со смапленной категорией → ACTIVE, без неё → UNMAPPED; те, кого не было в двух последних
     снятиях, → SOLD_OUT (иначе до следующего снятия в ленте висел бы распроданный товар).
-    Карточки узлов, которые модератор пометил IGNORED, остаются HIDDEN (D-0.35).
-
-    Что здесь не отличить: карточку, погашенную исключением коннектора по названию (у строки нет
-    отметки «исключена»). Такие оживут до ближайшего снятия, снятие их снова погасит. Ради этого
-    окна дублировать правила коннектора в SQL не стоит.
+    Карточки узлов, которые модератор пометил IGNORED, остаются HIDDEN (D-0.35), и карточки с
+    записанной причиной исключения (`exclusion_reason`: бельё, носки, кривая ссылка) — тоже:
+    раньше их было не отличить, и они оживали до ближайшего снятия (QA 21.09, дефект 8).
     """
     ignored = (
         select(ShopCategoryMap.external_category_id)
@@ -301,6 +320,7 @@ async def revive_store_products(session: AsyncSession, store: ShopStore) -> int:
         .where(
             ShopProduct.store_id == store.id,
             ShopProduct.status == ShopProductStatus.HIDDEN,
+            ShopProduct.exclusion_reason.is_(None),
             (ShopProduct.external_category_id.is_(None))
             | (ShopProduct.external_category_id.not_in(ignored)),
         )
@@ -329,10 +349,16 @@ async def request_sync(
     enqueue: SyncEnqueuer,
     moderator_id: int,
     moderator_ip: str | None,
+    redis: Redis | None = None,
 ) -> bool:
     """Поставить `shop_sync_store` из CRM. Строка магазина не обязательна: первое снятие её и
     создаст. Env-выключенный коннектор не ставим (409): воркер спрятал бы каталог и вышел, а
     модератор ждал бы товаров.
+
+    Снятие уже идёт (живой Valkey-лок) → тоже 409 (QA 21.09, дефект 6 = security L-3). Раньше
+    второй клик получал 202, а задача молча выходила по локу: модератор ждал результата,
+    которого не будет. Недоступный Valkey не запрещает постановку — тогда её всё равно не
+    примет arq, и ответ будет 503 с внятным кодом.
 
     Порядок: сначала очередь, потом журнал своей транзакцией. Обратный порядок дал бы запись
     «запрошено» без задачи, если arq откажет.
@@ -344,6 +370,12 @@ async def request_sync(
         raise AppError(
             "shop_store_env_disabled",
             "Магазин выключен окружением (SHOP_DISABLED_CONNECTORS): снятие фида не запустить.",
+            409,
+        )
+    if await _sync_running(redis, key):
+        raise AppError(
+            "shop_sync_running",
+            "Снятие этого фида уже идёт. Дождитесь результата — он появится в «последнем снятии».",
             409,
         )
     queued = await enqueue(key)
@@ -364,6 +396,17 @@ async def request_sync(
     await session.commit()
     _log.info("admin shop: sync requested for %s by mod=%s", key, moderator_id)
     return True
+
+
+async def _sync_running(redis: Redis | None, connector_key: str) -> bool:
+    """Держит ли кто-то лок снятия этого коннектора. Valkey недоступен → «не знаем», не мешаем."""
+    if redis is None:
+        return False
+    try:
+        return bool(await redis.exists(sync_lock_key(connector_key)))
+    except Exception:  # noqa: BLE001 — недоступный брокер не повод отказывать модератору
+        _log.warning("admin shop: sync lock check skipped for %s (Valkey)", connector_key)
+        return False
 
 
 # ── Очередь узлов ─────────────────────────────────────────────────────────────────────────────
@@ -497,8 +540,12 @@ async def decide_category_map(
 ) -> AdminShopCategoryMapDecideOut:
     """Решение по узлу: атомик → MANUAL, null → IGNORED. Применяется к карточкам узла сразу.
 
-    MANUAL: `category_key` всем карточкам узла; статус — ACTIVE, если магазин живой (CRM + env),
-    иначе HIDDEN; распроданные (SOLD_OUT или два пропуска) остаются SOLD_OUT.
+    MANUAL: `category_key` карточкам узла, У КОТОРЫХ атомик не пришёл из слова названия
+    (`category_from_title`, QA 21.09, дефект 2): у Zarina узел — подсказка группы, в одном узле
+    лежат юбки, куртки и джинсы, и решение «этот узел — юбки» не должно переклеивать куртку.
+    Статус — ACTIVE, если магазин живой (CRM + env), иначе HIDDEN; распроданные (SOLD_OUT или
+    два пропуска) остаются SOLD_OUT; карточки с `exclusion_reason` (бельё, носки — D-0.35) не
+    оживают вовсе (дефект 8).
     IGNORED: карточки узла → HIDDEN (D-0.35), `category_key` у них не трогаем — следующее
     снятие пройдёт по узлу и поступит так же.
 
@@ -539,7 +586,11 @@ async def decide_category_map(
         live = _store_is_live(settings, store)
         result = await session.execute(
             update(ShopProduct)
-            .where(*node_filter)
+            .where(
+                *node_filter,
+                ShopProduct.category_from_title.is_(False),
+                ShopProduct.exclusion_reason.is_(None),
+            )
             .values(
                 category_key=category_key,
                 status=case(

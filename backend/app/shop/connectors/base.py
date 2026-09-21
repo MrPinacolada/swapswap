@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from app.models.enums import ItemSize, SizeScale
 from app.services.category_service import (
@@ -41,6 +41,26 @@ from app.shop.dto import (
 
 _WORD_RE = re.compile(r"[a-zа-я0-9]+")
 _SPACES_RE = re.compile(r"\s+")
+
+# Потолок числа фото на карточку (security 21.09, L-2): `<picture>` пишет магазин, и каждая
+# ссылка — отдельное скачивание до 8 МБ в медиа-воркере. Галерее карточки больше и не нужно.
+MAX_PICTURES = 8
+
+
+class CategoryResolution(NamedTuple):
+    """Что коннектор знает о категории карточки.
+
+    `category_key` — атомик карточки (из узла, из слова названия или из того и другого);
+    `group_key` — группа для подсказки модератору;
+    `node_category_key` — атомик, который даёт САМ узел (None = узел даёт только группу, и
+    атомик, если он есть, пришёл из слова названия — 19-feed-mapping §3.4);
+    `ignored` — узел помечен в словаре как «не импортируем» (D-0.35).
+    """
+
+    category_key: str | None
+    group_key: str | None
+    node_category_key: str | None
+    ignored: bool
 
 
 def normalize_text(text: str) -> str:
@@ -317,18 +337,21 @@ class StoreConnector:
             return " / ".join(raw.category_path)
         return raw.category_id
 
-    def resolve_category(self, raw: RawOffer) -> tuple[str | None, str | None, bool]:
-        """→ (category_key, group_key, ignored). `ignored=True` — узел помечен `None` в словаре."""
+    def resolve_category(self, raw: RawOffer) -> CategoryResolution:
+        """Категория карточки со следом происхождения (см. `CategoryResolution`)."""
         node = self.node_key(raw)
         if node is None or node not in self._category_map:
-            return None, None, False
+            return CategoryResolution(None, None, None, False)
         target = self._category_map[node]
         if target is None:
-            return None, None, True
+            return CategoryResolution(None, None, None, True)
+        # Узел даёт атомик только когда в словаре стоит атомик, а не ключ группы.
+        node_atomic = target if target in ATOMIC_TO_GROUP else None
         atomic = self.refine_atomic(target, raw.title)
         if atomic is not None:
-            return atomic, ATOMIC_TO_GROUP[atomic], False
-        return None, target if target in CATEGORY_GROUP_KEYS else ATOMIC_TO_GROUP[target], False
+            return CategoryResolution(atomic, ATOMIC_TO_GROUP[atomic], node_atomic, False)
+        group = target if target in CATEGORY_GROUP_KEYS else ATOMIC_TO_GROUP[target]
+        return CategoryResolution(None, group, node_atomic, False)
 
     # ── 4. уточнение по названию ─────────────────────────────────────────────────────────────
     def refine_atomic(self, group_or_atomic: str, title: str) -> str | None:
@@ -387,20 +410,24 @@ class StoreConnector:
         exclusion: str | None = None
         category_key: str | None = None
         group_key: str | None = None
+        node_category_key: str | None = None
         if branch is None:
             exclusion = "branch"
         else:
             exclusion = self.is_excluded(head)
         if exclusion is None:
-            category_key, group_key, ignored = self.resolve_category(head)
-            if ignored:
+            resolved = self.resolve_category(head)
+            category_key, group_key = resolved.category_key, resolved.group_key
+            node_category_key = resolved.node_category_key
+            if resolved.ignored:
                 exclusion = f"ignored_node:{self.node_label(head)}"
 
         skus = self.build_skus(group, category_key, group_key) if self.has_sizes else []
         best = self._best_offer(group)
         price = min(s.price for s in (_available(skus) or skus)) if skus else best.price
         old_price = _old_price_for(group, price)
-        pictures = next((o.pictures for o in group if o.pictures), [])
+        # L-2: число фото у карточки ограничено — каждое это скачивание в медиа-воркере.
+        pictures = next((o.pictures for o in group if o.pictures), [])[:MAX_PICTURES]
         erid = next((o.erid for o in group if o.erid), None)
         attrs = ProductAttrs(
             branch=branch,
@@ -429,6 +456,7 @@ class StoreConnector:
             skus=skus,
             exclusion_reason=exclusion,
             content_hash="",
+            node_category_key=node_category_key,
         )
         product.content_hash = content_hash(product)
         return product
@@ -495,6 +523,7 @@ def content_hash(product: NormalizedProduct) -> str:
         "vendor": product.vendor,
         "category_key": product.category_key,
         "group_key": product.group_key,
+        "node_category_key": product.node_category_key,
         "external_category_id": product.external_category_id,
         "price": product.price,
         "old_price": product.old_price,
