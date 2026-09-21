@@ -316,7 +316,8 @@ class ShopOutClick(Base, IdCreatedMixin):
         BigInteger, ForeignKey("shop_skus.id", ondelete="SET NULL")
     )
     # Хэш сессии (sha256 hex), не идентификатор человека.
-    subid: Mapped[str] = mapped_column(String(64), nullable=False)
+    # NULL после ретенции (12 мес, security 21.09 M-4): строка остаётся для сверки, псевдоним нет.
+    subid: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         # Сверка с кабинетом сети идёт по дням.

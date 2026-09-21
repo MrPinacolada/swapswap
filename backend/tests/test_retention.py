@@ -1239,3 +1239,81 @@ async def test_live_left_increment_survives_the_archive(
     async with sm() as s, s.begin():
         await feed_worker.heal_feed_counters(s)
     assert await _counters(sm, item_id) == (3, 2, 1)
+
+
+# ── Security 21.09: H-1 (shop_favorites/shop_swipes_left ушедших) и M-4 (subid 12 мес) ────────
+async def _shop_product(sm: async_sessionmaker[AsyncSession]) -> int:
+    from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
+    from app.models.shop import ShopProduct, ShopStore
+
+    async with sm() as s, s.begin():
+        store = ShopStore(
+            connector_key="fx_store",
+            network=ShopNetwork.ADMITAD,
+            external_id="1",
+            name="Магазин",
+            placement=ShopPlacement.MAIN,
+            enabled=True,
+        )
+        s.add(store)
+        await s.flush()
+        p = ShopProduct(
+            store_id=store.id,
+            external_key="k1",
+            title="Пальто",
+            price=2490,
+            pictures=[],
+            attrs={},
+            has_sizes=False,
+            out_url="https://ad.example/g/x/",
+            available=True,
+            status=ShopProductStatus.ACTIVE,
+            content_hash="h",
+        )
+        s.add(p)
+        await s.flush()
+        return p.id
+
+
+async def test_deleted_user_shop_rows_purged(sm: async_sessionmaker[AsyncSession]) -> None:
+    from sqlalchemy import func, select
+
+    from app.models.shop import ShopFavorite, ShopSwipeLeft
+
+    gone = await _user(sm, "+79993339101")
+    alive = await _user(sm, "+79993339102")
+    pid = await _shop_product(sm)
+    async with sm() as s, s.begin():
+        for uid in (gone, alive):
+            s.add(ShopFavorite(user_id=uid, product_id=pid, saved_price=2490))
+            s.add(ShopSwipeLeft(user_id=uid, product_id=pid, until=datetime.now(UTC)))
+        u = await s.get(User, gone)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
+
+    purged = await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30)
+    assert purged >= 2
+    async with sm() as s:
+        for model in (ShopFavorite, ShopSwipeLeft):
+            assert await s.scalar(select(func.count()).where(model.user_id == gone)) == 0
+            assert await s.scalar(select(func.count()).where(model.user_id == alive)) == 1
+
+
+async def test_shop_out_click_subid_nulled_after_ttl(sm: async_sessionmaker[AsyncSession]) -> None:
+    from sqlalchemy import select
+
+    from app.models.shop import ShopOutClick
+
+    pid = await _shop_product(sm)
+    async with sm() as s, s.begin():
+        old = ShopOutClick(product_id=pid, subid="a" * 16)
+        old.created_at = datetime.now(UTC) - timedelta(days=400)
+        fresh = ShopOutClick(product_id=pid, subid="b" * 16)
+        s.add_all([old, fresh])
+        await s.flush()
+        old_id, fresh_id = old.id, fresh.id
+
+    await retention.purge_session_analytics(sm, days=365)
+    async with sm() as s:
+        rows = {c.id: c.subid for c in (await s.scalars(select(ShopOutClick))).all()}
+    assert rows[old_id] is None and rows[fresh_id] == "b" * 16

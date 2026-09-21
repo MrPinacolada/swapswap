@@ -166,6 +166,22 @@ async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int
     await enforce(redis, _swipe_signal_windows(settings, user_id))
 
 
+def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[Window]:
+    """Security 21.09 (M-3): `POST /shop/*/out|favorite|skip` пишут строку на каждый вызов
+    (`shop_out_clicks` ещё и сверяется с кабинетом сети) — тот же анти-DoS-потолок, что у
+    `/swipes/*`, не UX-лимитер: 60/мин не мешает живой сессии, останавливает скрипт."""
+    return [
+        Window(f"rl:shop:{action}:min:{user_id}", settings.shop_action_rate_per_min, 60),
+        Window(f"rl:shop:{action}:day:{user_id}", settings.shop_action_rate_per_day, 86_400),
+    ]
+
+
+async def enforce_shop_action(
+    redis: Redis, settings: Settings, *, user_id: int, action: str
+) -> None:
+    await enforce(redis, _shop_action_windows(settings, user_id, action))
+
+
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком
 # ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 

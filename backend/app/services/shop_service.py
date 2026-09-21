@@ -883,6 +883,9 @@ async def out(session: AsyncSession, *, product_id: int, sku_id: int | None, sub
             raise AppError("not_found", "Размер не найден.", 404)
         template = sku.out_url or template
     url = build_out_url(st.network, template, subid)
+    # Security 21.09 (M-2): ссылка уходит в системный openURL на телефоне; только http(s).
+    if not url.lower().startswith(("http://", "https://")):
+        raise AppError("not_found", "Ссылка магазина недоступна.", 404)
     session.add(ShopOutClick(product_id=prod.id, sku_id=sku_id, subid=subid))
     analytics.emit(
         session,

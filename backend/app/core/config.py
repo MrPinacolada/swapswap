@@ -1029,6 +1029,9 @@ class Settings(BaseSettings):
     # останавливает скрипт, накручивающий dwell/zoom чужой вещи.
     swipe_signal_rate_per_min: int = 90
     swipe_signal_rate_per_day: int = 3000
+    # Security 21.09 (M-3): анти-DoS-потолок записи в shop_* (out / favorite / skip) на юзера.
+    shop_action_rate_per_min: int = 60
+    shop_action_rate_per_day: int = 1500
     # §3.3: сырьё item_interactions живёт 90 дней — это ЖЕ окно пересчёта агрегата вкуса (§3.2):
     # одна ручка, потому что окно пересчёта > ретеншна означало бы считать по несуществующему.
     interaction_retention_days: int = Field(90, ge=1)

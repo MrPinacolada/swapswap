@@ -111,7 +111,12 @@ export function ShopProductScreen() {
       setOutBusy(true);
       haptics.commit();
       productOut(product.id, sku?.id ?? null)
-        .then(({ url }) => Linking.openURL(url))
+        .then(({ url }) => {
+          // Security 21.09 (M-2): ссылка приходит из фида магазина; в системный браузер только
+          // http(s), никаких tel:/intent:/кастомных схем.
+          if (!/^https?:\/\//i.test(url)) throw new Error('bad_scheme');
+          return Linking.openURL(url);
+        })
         .then(() => {
           if (!saved) {
             setSaved(true);

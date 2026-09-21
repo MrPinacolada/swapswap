@@ -12,12 +12,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 
-from app.api.deps import BearerToken, CurrentUser, SessionDep, StorageDep
+from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep, StorageDep
+from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.enums import ItemSize
@@ -41,11 +43,24 @@ def require_shop_enabled() -> None:
         raise AppError("not_found", "Не найдено.", 404)
 
 
+_log = logging.getLogger(__name__)
+
 router = APIRouter(
     prefix="/shop",
     tags=["shop"],
     dependencies=[Depends(require_shop_enabled)],
 )
+
+
+async def _limit(redis: RedisDep, user_id: int, action: str) -> None:
+    """Security 21.09 (M-3), best-effort как у `/swipes/*`: 429 долетает честно, упавший Valkey
+    действие не роняет (ветка Shop без брокера жить обязана, лимитер это не ядро)."""
+    try:
+        await ratelimit.enforce_shop_action(redis, get_settings(), user_id=user_id, action=action)
+    except ratelimit.RateLimited:
+        raise
+    except Exception:  # noqa: BLE001 — деградация лимитера дешевле деградации ленты
+        _log.warning("shop action rate-limit skipped: Valkey unavailable")
 
 
 def _subid(token: str | None) -> str:
@@ -108,8 +123,9 @@ async def product(
 
 @router.post("/products/{product_id}/favorite", response_model=ShopFavoriteResponse)
 async def favorite_add(
-    product_id: int, user: CurrentUser, session: SessionDep
+    product_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
 ) -> ShopFavoriteResponse:
+    await _limit(redis, user.id, "favorite")
     n = await shop_service.favorite_add(session, user_id=user.id, product_id=product_id)
     await session.commit()
     return ShopFavoriteResponse(unseen_count=n)
@@ -125,7 +141,10 @@ async def favorite_remove(
 
 
 @router.post("/products/{product_id}/skip", status_code=204, response_class=Response)
-async def skip(product_id: int, user: CurrentUser, session: SessionDep) -> Response:
+async def skip(
+    product_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+) -> Response:
+    await _limit(redis, user.id, "skip")
     await shop_service.skip(session, user_id=user.id, product_id=product_id)
     await session.commit()
     return Response(status_code=204)
@@ -136,9 +155,11 @@ async def out(
     product_id: int,
     user: CurrentUser,
     session: SessionDep,
+    redis: RedisDep,
     body: ShopOutIn | None = None,
     token: BearerToken = None,
 ) -> ShopOutResponse:
+    await _limit(redis, user.id, "out")
     url = await shop_service.out(
         session,
         product_id=product_id,

@@ -44,7 +44,7 @@ from app.models.shop import ShopStore
 from app.services import ops_notify
 from app.services import shop_sync_service as svc
 from app.services.shop_media import DOWNLOAD_TIMEOUT_SEC, make_fetch, process_product_media
-from app.services.shop_media import url_allowed as media_url_allowed
+from app.services.shop_media import url_allowed_resolved as media_url_allowed
 from app.services.shop_sync_service import SyncStats
 from app.shop.ports import ShopPackage, StoreConnector
 
@@ -331,7 +331,8 @@ async def shop_media(ctx: dict[str, Any], product_id: int) -> dict[str, int]:
 
     async def _guard(request: httpx.Request) -> None:
         # Хук срабатывает и на редиректах: CDN магазина не должен уводить нас на внутренний хост.
-        if not media_url_allowed(str(request.url)):
+        # С резолвом имени (M-1): DNS-запись на 10.x / 169.254.x отвергается до запроса.
+        if not await media_url_allowed(str(request.url)):
             raise httpx.RequestError("url rejected", request=request)
 
     async with httpx.AsyncClient(

@@ -31,7 +31,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
@@ -339,6 +339,10 @@ async def _apply_one(
 ) -> None:
     exclusion = p.exclusion_reason
     category_key: str | None = None
+    # M-2 (security 21.09): ссылка из фида уходит в системный openURL, поэтому только http(s);
+    # tel:/intent:/javascript: и прочее не импортируем (гаснет, если уже было).
+    if not exclusion and not _is_web_url(p.out_url):
+        exclusion = "bad_out_url_scheme"
     if not exclusion:
         category_key, exclusion = _resolve_category(
             p, cat_map=cat_map, known_keys=known_keys, session=session, store=store, stats=stats
@@ -407,6 +411,22 @@ async def _apply_one(
     stats.updated += 1
 
 
+def _is_web_url(url: str | None) -> bool:
+    return isinstance(url, str) and url.lower().startswith(("http://", "https://"))
+
+
+def _attrs_dict(attrs: object) -> dict[str, Any]:
+    """Реальный `dto.NormalizedProduct.attrs` это slots-dataclass `ProductAttrs` (с `as_dict()`),
+    контракт `ports.py` обещал Mapping; фейк в тестах клал словарь и прятал `TypeError` на
+    первом живом снятии (находка security 21.09). Принимаем оба."""
+    as_dict = getattr(attrs, "as_dict", None)
+    if callable(as_dict):
+        return dict(as_dict())
+    if isinstance(attrs, Mapping):
+        return dict(attrs)
+    return {}
+
+
 def _assign_fields(product: ShopProduct, p: NormalizedProduct) -> None:
     product.title = p.title[:300]
     product.vendor = _clip(p.vendor, 120)
@@ -414,7 +434,7 @@ def _assign_fields(product: ShopProduct, p: NormalizedProduct) -> None:
     product.external_category_path = _clip(p.external_category_path, 500)
     product.price = int(p.price)
     product.old_price = int(p.old_price) if p.old_price is not None else None
-    product.attrs = dict(p.attrs)
+    product.attrs = _attrs_dict(p.attrs)
     product.has_sizes = bool(p.has_sizes)
     product.out_url = p.out_url[:2000]
     product.destination_url = _clip(p.destination_url, 2000)

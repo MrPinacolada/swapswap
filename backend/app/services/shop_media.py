@@ -25,6 +25,7 @@ import hashlib
 import io
 import ipaddress
 import logging
+import socket
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -106,31 +107,72 @@ def make_band_png(preview: bytes) -> bytes:
 # ── Скачивание ───────────────────────────────────────────────────────────────────────────────
 
 
+def _ip_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
 def url_allowed(url: str) -> bool:
-    """http(s), с хостом, не loopback/приватный/link-local IP-литерал и не localhost."""
+    """Синхронная часть SSRF-гарда: http(s), хост с точкой (не «127.1», не «2130706433»,
+    не hex), не localhost, IP-литерал не внутренний. Резолв имени — в `url_allowed_resolved`."""
     try:
         parts = urlsplit(url)
     except ValueError:
         return False
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return False
-    host = parts.hostname.lower()
+    host = parts.hostname.lower().rstrip(".")
     if host == "localhost" or host.endswith(".localhost"):
         return False
     try:
-        ip = ipaddress.ip_address(host)
+        return not _ip_forbidden(ipaddress.ip_address(host))
     except ValueError:
-        return True
-    return not (
-        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
-    )
+        pass
+    # Не IP-литерал: только доменные имена с точкой; «127.1», «0x7f000001», «2130706433» и
+    # прочие сокращения, которые getaddrinfo сам развернёт в loopback (security 21.09, M-1).
+    if "." not in host or host.replace(".", "").isdigit() or host.startswith("0x"):
+        return False
+    return True
+
+
+async def url_allowed_resolved(url: str) -> bool:
+    """`url_allowed` плюс резолв: все адреса имени должны быть публичными (DNS на 10.x /
+    169.254.x / ::1 отвергается). Резолв в thread-pool через `getaddrinfo`; ошибка = запрет."""
+    if not url_allowed(url):
+        return False
+    host = urlsplit(url).hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        return True  # литерал уже проверен
+    except ValueError:
+        pass
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, OSError):
+        return False
+    addrs = {info[4][0] for info in infos}
+    if not addrs:
+        return False
+    for raw in addrs:
+        try:
+            if _ip_forbidden(ipaddress.ip_address(raw.split("%", 1)[0])):
+                return False
+        except ValueError:
+            return False
+    return True
 
 
 async def download_image(client: httpx.AsyncClient, url: str, *, max_bytes: int) -> bytes | None:
     """Байты картинки или None (не image/*, больше потолка, не 200, сетевой сбой). Причина —
     в лог без URL: ссылка CDN сама по себе не секрет, но в логах ей делать нечего."""
-    if not url_allowed(url):
-        _log.warning("shop media: url rejected (scheme/host)")
+    if not await url_allowed_resolved(url):
+        _log.warning("shop media: url rejected (scheme/host/resolve)")
         return None
     try:
         async with client.stream("GET", url) as resp:

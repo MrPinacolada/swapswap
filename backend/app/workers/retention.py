@@ -46,6 +46,7 @@ from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.pickup_request import PickupRequest
+from app.models.shop import ShopFavorite, ShopOutClick, ShopSwipeLeft
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
@@ -431,7 +432,16 @@ async def purge_session_analytics(sm: async_sessionmaker[AsyncSession], *, days:
                 AnalyticsEvent.session_id.is_not(None), AnalyticsEvent.created_at < cutoff
             )
         )
-        return cast("CursorResult[Any]", result).rowcount or 0
+        removed = cast("CursorResult[Any]", result).rowcount or 0
+        # Security 21.09 (M-4): `shop_out_clicks.subid` — тот же session-псевдоним, тот же
+        # потолок. Строка остаётся для сверки с кабинетом сети, псевдоним обнуляется.
+        clicks = await session.execute(
+            update(ShopOutClick)
+            .where(ShopOutClick.subid.is_not(None), ShopOutClick.created_at < cutoff)
+            .values(subid=None)
+        )
+        removed += cast("CursorResult[Any]", clicks).rowcount or 0
+        return removed
 
 
 async def purge_precise_geo(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
@@ -566,7 +576,9 @@ async def purge_deleted_user_signals(
     )
     total = 0
 
-    async def _drain(model: type[ItemInteraction] | type[Favorite]) -> int:
+    async def _drain(
+        model: type[ItemInteraction] | type[Favorite] | type[ShopFavorite] | type[ShopSwipeLeft],
+    ) -> int:
         """Один батч-цикл по таблице с суррогатным id и колонкой `user_id`."""
         drained = 0
         for _ in range(_MAX_BATCHES):
@@ -586,6 +598,10 @@ async def purge_deleted_user_signals(
 
     total += await _drain(ItemInteraction)
     total += await _drain(Favorite)
+    # Security 21.09 (H-1, третье повторение класса HIGH-2 2026-08-30): сохранённые и скрытые
+    # товары магазинов тоже пер-юзерные, CASCADE при мягком удалении не срабатывает.
+    total += await _drain(ShopFavorite)
+    total += await _drain(ShopSwipeLeft)
 
     # Агрегат вкуса — по-юзерно (составной PK, суррогатного id нет). Кандидаты берутся ИЗ САМОЙ
     # таблицы, а не из `users`: иначе цикл вечно упирался бы в первый батч удалённых юзеров, у

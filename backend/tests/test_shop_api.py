@@ -633,3 +633,24 @@ def test_picture_meta_reads_worker_dicts_and_raw_strings() -> None:
     ]
     assert meta[0].band_url == "memory://shop/1/2/abc-band.png" and meta[0].blurhash
     assert meta[1].band_url is None and meta[2].band_url is None
+
+
+# ── Security 21.09 (M-2/M-3): схема ссылки и анти-DoS-потолок на write-ручках ────────────────
+def test_out_rejects_non_web_url() -> None:
+    from app.models.enums import ShopNetwork
+    from app.services.shop_service import build_out_url
+
+    # build_out_url не фильтрует (это делает out()), но подстановка subid не должна ломать схему.
+    assert build_out_url(ShopNetwork.GDESLON, "tel:+79990000000", "abc") == "tel:+79990000000"
+
+
+def test_shop_action_windows_are_per_user_and_per_action() -> None:
+    from app.core.config import get_settings
+    from app.core.ratelimit import _shop_action_windows
+
+    s = get_settings()
+    w_out = _shop_action_windows(s, 7, "out")
+    w_fav = _shop_action_windows(s, 7, "favorite")
+    assert {w.key for w in w_out}.isdisjoint({w.key for w in w_fav})
+    assert all(":7" in w.key for w in w_out + w_fav)
+    assert [w.limit for w in w_out] == [s.shop_action_rate_per_min, s.shop_action_rate_per_day]

@@ -848,3 +848,80 @@ async def test_upsert_store_accepts_real_connector_literals(sm: SM) -> None:
     async with sm() as session, session.begin():
         again = await upsert_store(session, connector, info, settings=get_settings())
         assert again.id == store.id and again.network is ShopNetwork.GDESLON
+
+
+# ── Интеграция: фикстура → реальный коннектор → apply_products (закрывает слепую зону фейка) ──
+async def test_real_connector_products_apply_to_db(sm: SM) -> None:
+    """Security 21.09: `product.attrs = dict(p.attrs)` падал на `ProductAttrs` (dataclass), а
+    фейк-пакет клал словарь. Здесь весь путь без сети: фикстура Admitad через MockTransport →
+    `build_products` реального коннектора → `apply_products` → строки в базе."""
+    from app.services.shop_sync_service import apply_products, upsert_store
+    from app.shop.dto import StoreInfo as RealStoreInfo
+    from app.shop.registry import CONNECTORS
+    from app.shop.sync import build_products
+    from tests.test_shop_connectors import _admitad_adapter
+
+    await _seed_categories(sm)
+    connector = CONNECTORS["admitad_finn_flare"]
+    adapter = _admitad_adapter([])
+    try:
+        raw = [o async for o in adapter.fetch_catalog("115422")]
+    finally:
+        await adapter.aclose()
+    products, report = build_products(connector, raw)
+    assert report.offers_total > 0 and products
+    info = RealStoreInfo(
+        external_id="115422",
+        name="Магазин Ф",
+        legal_name=None,
+        inn=None,
+        site_url=None,
+        logo_url=None,
+        ad_mark_text=None,
+        erid_default=None,
+    )
+    async with sm() as session, session.begin():
+        store = await upsert_store(session, connector, info, settings=get_settings())
+        stats = await apply_products(session, store, products, _at(0))
+    assert stats.created > 0
+    rows = await _products(sm)
+    any_row = next(iter(rows.values()))
+    assert isinstance(any_row.attrs, dict) and "branch" in any_row.attrs
+    assert all(r.out_url.startswith("http") for r in rows.values())
+
+
+# ── M-1 (security 21.09): SSRF-гард отвергает сокращённые и внутренние хосты ─────────────────
+def test_url_allowed_rejects_shorthand_and_internal_hosts() -> None:
+    from app.services.shop_media import url_allowed
+
+    for bad in (
+        "http://127.1/x.jpg",
+        "http://2130706433/x.jpg",
+        "http://0x7f000001/x.jpg",
+        "http://localhost/x.jpg",
+        "http://10.0.0.5/x.jpg",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]/x.jpg",
+        "http://0.0.0.0/x.jpg",
+        "ftp://cdn.example/x.jpg",
+        "javascript:alert(1)",
+    ):
+        assert url_allowed(bad) is False, bad
+    for ok in ("https://cdn.example/x.jpg", "http://imgng.gdeslon.ru/a/b.jpg", "https://8.8.8.8/x"):
+        assert url_allowed(ok) is True, ok
+
+
+async def test_url_allowed_resolved_rejects_names_pointing_inside(monkeypatch) -> None:
+    import asyncio
+
+    from app.services import shop_media
+
+    async def fake_getaddrinfo(host, port, **kw):
+        return [(None, None, None, "", ("10.1.2.3", 0))] if host == "evil.example" else [
+            (None, None, None, "", ("93.184.216.34", 0))
+        ]
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
+    assert await shop_media.url_allowed_resolved("https://evil.example/x.jpg") is False
+    assert await shop_media.url_allowed_resolved("https://cdn.example/x.jpg") is True
