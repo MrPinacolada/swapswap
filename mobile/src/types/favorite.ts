@@ -1,4 +1,5 @@
 import type { ItemCondition, ItemSize } from './item';
+import type { ShopProductCard } from './shop';
 
 /** Mirrors backend schemas/favorite.py. `state` drives the card badge + button (D-18). */
 /** `paused` — хозяйка обновляет вещь, она вернётся. Раньше такая вещь падала в `gone`, и
@@ -62,4 +63,41 @@ export interface FavoriteItem {
    * НЕОБЯЗАТЕЛЬНОЕ по той же причине, что `size`: старый бэк поля не шлёт, `undefined` = как
    * раньше. */
   in_wardrobe?: boolean;
+}
+
+// ── D-0.36: единое избранное «вещи + товары» (08-ui-final §2.3, экран 17) ─────────────────────
+
+/**
+ * Сохранённый товар: зеркало `FavoriteProductRead` бэка (`schemas/favorite.py`). Карточка та же,
+ * что в ленте (`ShopProductCard`), плюс цена на момент сохранения.
+ *
+ * `price_drop` = `saved_price − current_price`, и только когда он положительный: чип «Дешевле на
+ * N ₽» без зачёркнутой цены (D-0.25 — зачёркнутой цене на экране взяться неоткуда). `sold_out` —
+ * товара нет в фиде два снятия подряд или магазин выключен: строка остаётся со штампом
+ * «РАСПРОДАНО», кнопка «Смотреть» гаснет, мусорка работает. `seen = false` — товар ещё входил в
+ * счётчик на сердце до `POST /favorites/seen`.
+ */
+export interface FavoriteProduct extends ShopProductCard {
+  saved_price: number;
+  current_price: number;
+  price_drop: number | null;
+  sold_out: boolean;
+  seen: boolean;
+}
+
+/**
+ * Элемент `GET /favorites/all` (`FavoriteEntryRead`): ровно одно из `item` / `product` заполнено
+ * по `kind`. Порядок — по `saved_at`, новые первыми; вещи и товары вперемешку одним списком.
+ *
+ * Конверт нужен и без Shop: при выключенном `SHOP_FEED` мобилка читает прежний `GET /favorites`
+ * и заворачивает вещи в те же строки (`lib/favoriteEntries.itemEntries`), чтобы у экрана был
+ * один тип строки, а не две ветки разметки.
+ */
+export interface FavoriteEntry {
+  kind: 'item' | 'product';
+  /** ISO-8601 от бэка. Пустая строка в офлайн-конверте старого `/favorites`: поля там нет, а
+   *  порядок уже серверный — сортировать по нему клиенту не нужно. */
+  saved_at: string;
+  item: FavoriteItem | null;
+  product: FavoriteProduct | null;
 }

@@ -6,8 +6,11 @@
  *   - `KidsLayerSheet`: без флага ровно две строки («Общая лента» / SWAP Kids), три — только
  *     под `SHOP_FEED`;
  *   - `UnseenBadge`: без флага всегда null;
- *   - `FavoritesTray` / `FavoritesScreenClassic`: товары не грузятся вовсе (нет `api/shop`,
- *     `/favorites/all`), ярлык «Shop» без флага — прежний `Text`;
+ *   - `api/favorites`: без флага `/favorites/all` не дёргается вовсе — экран получает прежний
+ *     `GET /favorites` (экран 17 построен по QA-4, и «товаров нет в коде избранного» больше не
+ *     инвариант; инвариант — «без флага нет запроса и нет товаров»);
+ *   - `FavoritesScreenClassic`: прежняя раскладка товаров не знает вообще;
+ *   - `FavoritesTray`: ярлык «Shop» без флага — прежний `Text`, вход гасит счётчик;
  *   - `FavoriteFeedCard`: без флага виньетка, тема `BAND.dark`;
  *   - `TabNavigatorFloating`: бейдж только компонентом, который сам гасится без флага.
  *
@@ -80,20 +83,37 @@ describe('п.2: без флага UI как сегодня', () => {
     }
   });
 
-  it('FavoritesTray / FavoritesScreenClassic: товаров нет, только гашение счётчика', () => {
-    for (const rel of ['screens/favorites/FavoritesTray.tsx', 'screens/favorites/FavoritesScreenClassic.tsx']) {
-      const src = read(rel);
-      expect(src).not.toMatch(/from '\.\.\/\.\.\/api\/shop'/);
-      expect(src).not.toMatch(/favorites\/all|FavoriteEntry|FavoriteProduct|kind === 'product'|ShopProduct/);
-      expect(src).toMatch(/useShop\.getState\(\)\.markSeen\(\);/);
-    }
+  // Экран 17 построен (дефект QA-4), поэтому прежний замок «в избранном нет ни слова о товарах»
+  // больше не выражает инвариант: `FavoritesTray` ОБЯЗАН читать `/favorites/all` под флагом.
+  // Инвариант сместился в один слой ниже — в `api/favorites`: без флага новая ручка не
+  // дёргается вовсе, экран получает прежний `GET /favorites` и список из одних вещей.
+  it('без флага товары не грузятся: /favorites/all за SHOP_FEED, сеть та же, что была', () => {
+    const src = stripComments(read('api/favorites.ts'));
+    expect(src).toMatch(/if \(!SHOP_FEED\) return getFavorites\(\)\.then\(itemEntries\);/);
+    expect(src).toMatch(/api<unknown>\('\/favorites\/all'\)\.then\(parseFavoriteEntries\)/);
+    // Порядок важен: ранний выход стоит ДО обращения к новой ручке.
+    expect(src.indexOf('!SHOP_FEED')).toBeLessThan(src.indexOf("'/favorites/all'"));
+    // Конверт старого ответа не выдумывает полей товара.
+    const lib = stripComments(read('lib/favoriteEntries.ts'));
+    expect(lib).toMatch(/kind: 'item' as const, saved_at: '', item, product: null/);
+  });
+
+  it('FavoritesScreenClassic: прежняя раскладка товаров не знает вовсе', () => {
+    const src = read('screens/favorites/FavoritesScreenClassic.tsx');
+    expect(src).not.toMatch(/from '\.\.\/\.\.\/api\/shop'/);
+    expect(src).not.toMatch(/favorites\/all|FavoriteEntry|FavoriteProduct|kind === 'product'|ShopProduct/);
+    expect(src).toMatch(/useShop\.getState\(\)\.markSeen\(\);/);
+  });
+
+  it('FavoritesTray: вход на вкладку гасит счётчик, ярлык слоя по флагу', () => {
     const tray = read('screens/favorites/FavoritesTray.tsx');
+    expect(tray).toMatch(/useShop\.getState\(\)\.markSeen\(\);/);
     expect(tray).toMatch(/SHOP_FEED \? \(\s*<LayerWordmark position="main" size=\{LAYER_SIZE\.section\} \/>\s*\) : \(\s*<Text style=\{styles\.layerAcc\}>Shop<\/Text>\s*\)/);
   });
 
   it('FavoriteFeedCard: без флага виньетка и BAND.dark; стекло только в ветке cardBand()', () => {
     const src = read('components/favorites/FavoriteFeedCard.tsx');
-    expect(src).toMatch(/const band = SHOP_FEED \? BAND\[glassPlan\(null, blurhash\)\.theme\] : BAND\.dark;/);
+    expect(src).toMatch(/const band = SHOP_FEED \? BAND\[glassPlan\(picture, blurhash\)\.theme\] : BAND\.dark;/);
     const at = src.indexOf("{cardBand() === 'glass' ? (");
     expect(at).toBeGreaterThan(0);
     const elseAt = src.indexOf(') : (', at);
@@ -210,8 +230,19 @@ describe('п.7: инварианты §0 в Shop', () => {
     expect(copy).toContain("noFeedTitle: 'Магазины подключаются'");
     expect(copy).toContain("deckEndTitle: 'Ты пересмотрела всё'");
     expect(copy).toContain("storeConditions: 'Продавец и условия покупки на сайте магазина'");
-    expect(copy).toMatch(/осталось в сохранённых, если передумаешь/);
+    expect(copy).toMatch(/в сохранённых, если передумаешь/);
     // «Try on» не переводим: в копии Shop нет «Примерить» как подписи бейджа.
     expect(copy).not.toMatch(/'Примерь'|'Примерить'/);
+  });
+
+  // QA-10: обязательная фраза стоит ВСЕГДА, `conditions_text` её не вытесняет, а обещания
+  // доставки за магазин на экране больше нет.
+  it('экран магазина: обязательная фраза безусловна, хардкода доставки нет', () => {
+    const screen = stripComments(read('screens/shop/ShopStoreScreen.tsx'));
+    expect(screen).toMatch(/<Text style=\{styles\.cond\}>\{SHOP_COPY\.storeConditions\}<\/Text>/);
+    expect(screen).toMatch(/conditions \? <Text style=\{styles\.cond\}>\{conditions\}<\/Text> : null/);
+    expect(screen).not.toMatch(/storeDelivery/);
+    // По КОДУ без комментариев: в шапке `SHOP_COPY` снятая строка объяснена словами.
+    expect(stripComments(read('lib/shopScreen.ts'))).not.toMatch(/storeDelivery|Доставка по России/);
   });
 });

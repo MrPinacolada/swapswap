@@ -122,11 +122,14 @@ describe('копия', () => {
 });
 
 describe('подпись главной кнопки', () => {
-  it('«Далее» везде, «Начать» на последнем без города', () => {
+  // QA-10: на последнем слайде стояло «Начать» — D-0.29 требует «Далее» на КАЖДОМ, и «Начать»
+  // на финише обещает новое действие, которого нет (кнопка та же, ведёт в ленту).
+  it('«Далее» на каждом слайде, включая последний', () => {
     const four = onboardingSlides({ existing: false, needsCity: false });
     expect(ctaLabel(four, 0)).toBe('Далее');
     expect(ctaLabel(four, 2)).toBe('Далее');
-    expect(ctaLabel(four, 3)).toBe('Начать');
+    expect(ctaLabel(four, 3)).toBe('Далее');
+    expect(onboardingCopyStrings()).not.toContain('Начать');
   });
 
   it('на слайде «Твой город» кнопки нет: завершает выбор', () => {

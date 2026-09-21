@@ -248,7 +248,8 @@ function Dot({ index, pager }: { index: number; pager: PagerRef }) {
   return <Animated.View style={[styles.dot, style]} />;
 }
 
-/** «Далее» / «Начать»: 56 pt, графит на бумаге; на сливе светлая с текстом сливой. */
+/** «Далее» (D-0.29: одна подпись на всех слайдах): 56 pt, графит на бумаге; на сливе светлая с
+ *  текстом сливой. */
 function Cta({ label, onPress, pager }: { label: string; onPress: () => void; pager: PagerRef }) {
   const fill = useAnimatedStyle(() => ({
     backgroundColor: interpolateColor(plumAt(pager), [0, 1], [color.btnBg, color.onDeep]),

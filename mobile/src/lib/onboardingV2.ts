@@ -99,7 +99,6 @@ export const ONBOARDING_COPY = {
     saveOffline: 'Не получилось сохранить город: нет связи. Попробуй ещё раз.',
   },
   next: 'Далее',
-  start: 'Начать',
 } as const;
 
 /** Все строки копии плоским списком — для проверки запрещённых слов одним прогоном. */
@@ -111,12 +110,15 @@ export function onboardingCopyStrings(node: unknown = ONBOARDING_COPY): string[]
   return [];
 }
 
-/** Подпись главной кнопки: «Далее» везде, «Начать» на последнем слайде без города (с городом
- * последний слайд завершается выбором, кнопки «Далее» на нём нет). */
+/**
+ * Подпись главной кнопки: «Далее» на КАЖДОМ слайде (D-0.29, спек §2.4). На последнем стояло
+ * «Начать» — смена слова на финише читается как новое действие, которого нет: кнопка та же и
+ * ведёт туда же, в ленту. На слайде «Твой город» кнопки нет вовсе: он завершается выбором.
+ */
 export function ctaLabel(slides: readonly OnboardingSlideKey[], page: number): string | null {
   const key = slides[page];
   if (key == null || key === 'city') return null;
-  return page === slides.length - 1 ? ONBOARDING_COPY.start : ONBOARDING_COPY.next;
+  return ONBOARDING_COPY.next;
 }
 
 // ── Гейт навигатора ──────────────────────────────────────────────────────────────────────────────
