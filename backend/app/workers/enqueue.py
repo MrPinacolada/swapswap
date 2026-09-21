@@ -50,6 +50,22 @@ async def enqueue_bg_removal(wardrobe_item_id: int, *, delay_sec: int = 0) -> No
     )
 
 
+async def enqueue_shop_sync_store(connector_key: str) -> bool:
+    """SWAP Shop: ручной запуск снятия фида из CRM (`POST /admin/shop/sync`). Без `_job_id`:
+    повтор в тот же день допустим, гонку с кроном снимает Valkey-лок внутри задачи.
+    Возвращает False, если arq задачу не принял."""
+    pool = await _get_pool()
+    job = await pool.enqueue_job("shop_sync_store", connector_key)
+    return job is not None
+
+
+async def enqueue_shop_media(product_id: int) -> None:
+    """SWAP Shop: превью + полоса (D-0.20) для карточки — в очередь медиа (D-142), как вырезка.
+    Обычно ставит сам воркер снятия после коммита; отсюда — повтор из CRM."""
+    pool = await _get_pool()
+    await pool.enqueue_job("shop_media", product_id, _queue_name=_settings.arq_media_queue)
+
+
 async def enqueue_look_tryon(
     user_id: int, look_id: int, body_key: str, plan: list[dict[str, object]], charge: str
 ) -> None:

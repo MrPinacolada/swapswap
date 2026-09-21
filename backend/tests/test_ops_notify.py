@@ -78,6 +78,10 @@ _FORBIDDEN = ("+7", "@", "ул.", "д.", "кв.")
             OpsEvent.PICKUP_REQUESTED,
             {"public_ref": "PK-2026-0001", "city": "Казань", "items_estimate": "до 5 вещей"},
         ),
+        (
+            OpsEvent.SHOP_CATALOG_DROP,
+            {"connector_key": "admitad_finn_flare", "previous_active": 1200, "active": 400},
+        ),
         (OpsEvent.TEST, {}),
     ],
 )

@@ -39,7 +39,11 @@ from app.core.config import Settings
 # опознаёт их именно по нему. Положить туда картинки инструкции значило бы, что они считаются
 # выбираемой фигурой — со всеми следствиями (удаление аккаунта их пощадит, а вот выбор человека
 # мог бы на них указать).
-_PUBLIC_PREFIXES: tuple[str, ...] = ("items/", "events/", "models/", "guide/")
+#
+# `shop/` — превью и пред-размытые полосы товаров магазинов (D-0.20, `services/shop_media.py`).
+# Товарные фото с CDN магазина — не ПД и не наш пользовательский контент, ключ опаковый
+# (`shop/{store_id}/{product_id}/{digest(src)}`), поэтому публичный бакет как у вещей.
+_PUBLIC_PREFIXES: tuple[str, ...] = ("items/", "events/", "models/", "guide/", "shop/")
 
 
 def is_public_key(key: str) -> bool:

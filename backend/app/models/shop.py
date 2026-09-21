@@ -119,11 +119,14 @@ class ShopProduct(Base, IdCreatedMixin):
     # но НА ЭКРАН не выходит (D-0.25: только финальная цена).
     price: Mapped[int] = mapped_column(Integer, nullable=False)
     old_price: Mapped[int | None] = mapped_column(Integer)
-    # Оригиналы по ссылкам CDN магазина (list[str]). Превью и пред-размытую полосу (D-0.20)
-    # делает воркер `shop_media` в наш S3 — ключ полосы в `picture_blur`.
-    pictures: Mapped[list[str]] = mapped_column(
+    # Картинки в порядке фида. Элемент — либо `str` (оригинал по ссылке CDN магазина, ещё не
+    # обработан), либо `{src, preview_key, band_key, blurhash, w, h}` после воркера `shop_media`
+    # (превью + пред-размытая полоса D-0.20 в нашем S3, ключи `shop/…`, идемпотентно по `src`).
+    # Разбор обоих видов — `shop_sync_service.picture_src`.
+    pictures: Mapped[list[Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
+    # Ключ полосы ПЕРВОЙ обработанной картинки — карточке в ленте нужна одна.
     picture_blur: Mapped[str | None] = mapped_column(String(500))
     # `color`, `color_rgb`, `materials[]`, `season`, `branch` women|kids (19-feed-mapping §4).
     attrs: Mapped[dict[str, Any]] = mapped_column(
