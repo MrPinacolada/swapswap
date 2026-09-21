@@ -1,0 +1,325 @@
+/**
+ * Логика экранов SWAP Shop без RN: тексты (спек 08-ui-final §2.5, кадры 7–16 обхода), выбор
+ * пустого состояния ленты, строка пометки рекламы (D-0.31), модель фильтров (15) и её сводки.
+ * Всё заперто тестами в `lib/__tests__/shopScreen.test.ts`.
+ *
+ * Слова, которых здесь нет и быть не может (§0): «сосед», «рядом», «в твоём районе», «матч»;
+ * длинного тире нет. «Try on» не переводится.
+ */
+import type { ShopFilters, ShopProductAttrs, ShopProductDetail } from '../types/shopApi';
+
+// ── Тексты ────────────────────────────────────────────────────────────────────────────────────
+
+export const SHOP_COPY = {
+  /** Кадр 10: пусто до первого фида. */
+  noFeedTitle: 'Магазины подключаются',
+  noFeedBody: 'Первые товары появятся через несколько дней. Пока можно посмотреть, что люди отдают даром.',
+  noFeedBodyKids:
+    'Первые детские товары появятся через несколько дней. Пока можно посмотреть, что люди отдают даром.',
+  openFree: 'Открыть SWAP Даром',
+  /** Кадр 11: конец колоды. */
+  deckEndTitle: 'Ты пересмотрела всё',
+  deckEndBody: 'Новые товары приходят каждый день. А пока посмотри, что люди отдают даром.',
+  deckEndSaved: 'Заглянуть в сохранённые',
+  /** Кадр 16: пусто по фильтру. */
+  filteredEmptyTitle: 'По этим фильтрам пусто',
+  resetFilters: 'Сбросить фильтры',
+  /** Отказ первой загрузки, как у ленты Даром. */
+  loadFailedTitle: 'Не получилось загрузить ленту',
+  loadFailedBody: 'Проверь связь и попробуй ещё раз.',
+  retry: 'Повторить',
+  /** Кадр 8: разовая указка на переключатель лент. */
+  switcherHint: 'Здесь три ленты: магазины, детское и SWAP Даром, где отдают и забирают вещи',
+  /** Тултип диска при первом входе в Даром. */
+  freeDiscHint: 'Здесь можно бесплатно отдать вещь',
+  /** Кадр 12: экран товара. */
+  sizesLabel: 'Размеры в наличии, тап откроет размер у магазина',
+  sizesOnSite: 'Размеры на сайте магазина',
+  storeSub: 'Интернет-магазин · доставка по РФ',
+  attrsLabel: 'Состав и сезон',
+  toStore: 'В магазин',
+  openFailed: 'Не получилось открыть. Попробуй ещё раз.',
+  productGone: 'Товар недоступен',
+  productGoneBody: 'Возможно, магазин снял его с продажи.',
+  /** Кадр 14: экран магазина. */
+  storeTitle: 'Магазин',
+  storeDelivery: 'Доставка по России · Оплата на сайте магазина',
+  storeConditions: 'Продавец и условия покупки на сайте магазина',
+  storeGone: 'Магазин недоступен',
+  storeGoneBody: 'Возможно, он отключён или ещё не подключён.',
+  /** Кадр 15: фильтры. */
+  filtersTitle: 'Фильтры',
+  filtersReset: 'Сбросить',
+  filtersWhat: 'Что ищем',
+  filtersAll: 'Всё',
+  filtersSize: 'Размер',
+  filtersPrice: 'Цена',
+  filtersAnyPrice: 'любая',
+  filtersStores: 'Магазины',
+  filtersOnly: 'Только',
+  filtersDiscount: 'Со скидкой',
+  filtersMySize: 'Есть мой размер',
+  eridCopied: 'erid скопирован',
+} as const;
+
+/** Кадр 9: плашка после возврата с сайта магазина. */
+export function returnBannerText(title: string): string {
+  return `${title.trim()} осталось в сохранённых, если передумаешь`;
+}
+
+// ── Деньги ────────────────────────────────────────────────────────────────────────────────────
+
+/** «2 490 ₽»: разряды и знак рубля через неразрывные пробелы, чтобы цена не рвалась по строкам.
+ * Только финальная цена (D-0.25), целые рубли. */
+export function formatRub(n: number): string {
+  const whole = Math.max(Math.round(n), 0);
+  const groups = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+  return `${groups}\u00a0₽`;
+}
+
+/** «до 2 000 ₽» / «любая». */
+export function pricePresetLabel(max: number | null): string {
+  return max == null ? SHOP_COPY.filtersAnyPrice : `до ${formatRub(max)}`;
+}
+
+/** «Показать 84 товара» — склонение по числу. */
+export function showProductsLabel(n: number | null): string {
+  if (n == null) return 'Показать товары';
+  const abs = Math.abs(n) % 100;
+  const last = abs % 10;
+  let word = 'товаров';
+  if (abs < 11 || abs > 14) {
+    if (last === 1) word = 'товар';
+    else if (last >= 2 && last <= 4) word = 'товара';
+  }
+  return `Показать ${n} ${word}`;
+}
+
+// ── Пометка рекламы (D-0.31) ──────────────────────────────────────────────────────────────────
+
+/**
+ * Одна строка под кнопкой «В магазин». Готовый текст магазина (`ad_mark_text`) главнее сборки
+ * из юрлица: он может нести форму, которую сеть попросила буквально. К нему дописывается erid,
+ * если он есть и в тексте ещё не упомянут. Без готового текста строка собирается из
+ * `legal_name` (или имени магазина) и erid. Если нет ничего, кроме имени магазина, строка всё
+ * равно есть: «Реклама · <магазин>», пометка обязана стоять.
+ */
+export function adMarkLine(
+  d: Pick<ShopProductDetail, 'ad_mark_text' | 'erid'> & {
+    store: Pick<ShopProductDetail['store'], 'name' | 'legal_name'>;
+  },
+): string {
+  const erid = d.erid?.trim() || null;
+  const ready = d.ad_mark_text?.trim() || null;
+  if (ready) {
+    return erid && !/erid/i.test(ready) ? `${ready} · erid ${erid}` : ready;
+  }
+  const who = d.store.legal_name?.trim() || d.store.name.trim() || null;
+  const parts = ['Реклама', who, erid ? `erid ${erid}` : null].filter((p): p is string => !!p);
+  return parts.join(' · ');
+}
+
+/**
+ * Порядок чипов размеров на экране товара: по нашей шкале (`APPAREL_40` < `APPAREL_42` …), чтобы
+ * ряд читался слева направо от меньшего, как на сайте магазина. Фид отдаёт SKU в своём порядке,
+ * а у Finn Flare он обратный. Если хоть у одного SKU шкалы нет, порядок фида не трогаем: метки
+ * без кода сравнивать не по чему. Сортировка стабильная.
+ */
+export function orderSkus<T extends { size: string | null }>(skus: readonly T[]): T[] {
+  if (skus.length < 2 || skus.some((s) => s.size == null)) return [...skus];
+  const rank = (code: string): number => {
+    const n = Number.parseInt(code.replace(/^.*?(\d+)$/, '$1'), 10);
+    return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+  };
+  return skus
+    .map((s, i) => ({ s, i, r: rank(s.size as string) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.s);
+}
+
+/** «Шерсть 70 %, полиэстер 30 % · осень»; `null`, когда блок не показывать. */
+export function attrsLine(attrs: ShopProductAttrs | null | undefined): string | null {
+  if (!attrs) return null;
+  const materials = attrs.materials.map((m) => m.trim()).filter(Boolean);
+  const parts = [materials.length > 0 ? materials.join(', ') : null, attrs.season?.trim() || null];
+  const line = parts.filter((p): p is string => !!p).join(' · ');
+  return line.length > 0 ? line : null;
+}
+
+// ── Пустые состояния ленты ────────────────────────────────────────────────────────────────────
+
+export type ShopFeedState =
+  | 'loading'
+  | 'failed'
+  /** Кадр 10: первая страница пуста без фильтров — магазинов ещё нет. */
+  | 'no_feed'
+  /** Кадр 16: первая страница пуста, фильтры стоят. */
+  | 'filtered_empty'
+  /** Кадр 11: карточки были и кончились. */
+  | 'deck_end'
+  | 'deck';
+
+export function pickShopFeedState(s: {
+  /** Первая страница приехала (`items != null`). */
+  loaded: boolean;
+  /** Первая загрузка упала, показывать нечего. */
+  failed: boolean;
+  /** Сколько карточек всего пришло за эту колоду. */
+  count: number;
+  filtered: boolean;
+  /** Колода долистана до конца (курсор за последней карточкой) и догружать нечего. */
+  exhausted: boolean;
+  /** Сколько товаров вообще есть в позиции по `/shop/filters` (без учёта скрытых и сохранённых
+   *  этим человеком); `null` = не знаем. Пустая первая страница при живом каталоге это не «магазины
+   *  подключаются», а «ты пересмотрела всё»: всё скрыто или сохранено. */
+  catalogCount?: number | null;
+}): ShopFeedState {
+  if (!s.loaded) return s.failed ? 'failed' : 'loading';
+  if (s.count === 0) {
+    if (s.filtered) return 'filtered_empty';
+    return s.catalogCount != null && s.catalogCount > 0 ? 'deck_end' : 'no_feed';
+  }
+  return s.exhausted ? 'deck_end' : 'deck';
+}
+
+/** Сколько товаров в позиции по каталогу фильтров; `null`, пока каталог не приехал. */
+export function catalogProductCount(catalog: ShopFilters | null): number | null {
+  if (!catalog) return null;
+  return catalog.categories.reduce((n, c) => n + c.count, 0);
+}
+
+// ── Фильтры (15) ──────────────────────────────────────────────────────────────────────────────
+
+export interface ShopFilterState {
+  categories: string[];
+  sizes: string[];
+  priceMax: number | null;
+  stores: number[];
+  discount: boolean;
+}
+
+export const SHOP_FILTERS_EMPTY: ShopFilterState = {
+  categories: [],
+  sizes: [],
+  priceMax: null,
+  stores: [],
+  discount: false,
+};
+
+export function shopFiltersActive(f: ShopFilterState): boolean {
+  return (
+    f.categories.length > 0 ||
+    f.sizes.length > 0 ||
+    f.priceMax != null ||
+    f.stores.length > 0 ||
+    f.discount
+  );
+}
+
+export function shopFiltersEqual(a: ShopFilterState, b: ShopFilterState): boolean {
+  const same = (x: readonly (string | number)[], y: readonly (string | number)[]): boolean =>
+    x.length === y.length && x.every((v, i) => v === y[i]);
+  return (
+    same(a.categories, b.categories) &&
+    same(a.sizes, b.sizes) &&
+    a.priceMax === b.priceMax &&
+    same(a.stores, b.stores) &&
+    a.discount === b.discount
+  );
+}
+
+/** Полоска активного фильтра над колодой: «Джинсы · до 5 000 ₽ · S, M · со скидкой». */
+export function shopFilterSummary(f: ShopFilterState, catalog: ShopFilters | null): string {
+  const name = (key: string): string => catalog?.categories.find((c) => c.key === key)?.name ?? key;
+  const sizeLabel = (key: string): string =>
+    catalog?.sizes.find((s) => s.key === key)?.label ?? key;
+  const storeName = (id: number): string | null =>
+    catalog?.stores.find((s) => s.id === id)?.name ?? null;
+  const parts: (string | null)[] = [
+    f.categories.length > 0
+      ? f.categories.length === 1
+        ? name(f.categories[0]!)
+        : `категории · ${f.categories.length}`
+      : null,
+    f.priceMax != null ? pricePresetLabel(f.priceMax) : null,
+    f.sizes.length > 0 ? f.sizes.map(sizeLabel).join(', ') : null,
+    f.stores.length > 0
+      ? f.stores.length === 1
+        ? (storeName(f.stores[0]!) ?? 'магазин')
+        : `магазины · ${f.stores.length}`
+      : null,
+    f.discount ? 'со скидкой' : null,
+  ];
+  return parts.filter((p): p is string => !!p).join(' · ');
+}
+
+/**
+ * Кадр 16, причина словами: «Джинсы до 2 000 ₽ в размере S сейчас нет ни в одном из 5
+ * магазинов.» Собирается из того, что реально выбрано; без категории подлежащее «Таких товаров».
+ */
+export function filteredEmptyBody(f: ShopFilterState, catalog: ShopFilters | null): string {
+  const cat =
+    f.categories.length === 1
+      ? (catalog?.categories.find((c) => c.key === f.categories[0])?.name ?? null)
+      : null;
+  const subject = cat ?? 'Таких товаров';
+  const price = f.priceMax != null ? ` до ${formatRub(f.priceMax)}` : '';
+  const sizes =
+    f.sizes.length > 0
+      ? ` в размере ${f.sizes.map((k) => catalog?.sizes.find((s) => s.key === k)?.label ?? k).join(', ')}`
+      : '';
+  const storesTotal = catalog?.stores.length ?? 0;
+  const where =
+    f.stores.length === 1
+      ? ` у ${catalog?.stores.find((s) => s.id === f.stores[0])?.name ?? 'этого магазина'}`
+      : storesTotal > 1
+        ? ` ни в одном из ${storesTotal} магазинов`
+        : ' в магазинах';
+  return `${subject}${price}${sizes} сейчас нет${where}.`;
+}
+
+/**
+ * Число под кнопкой «Показать N товаров». Ручки счёта у бэка нет; `/shop/filters` отдаёт счётчики
+ * по каждой оси отдельно, и честно сложить их можно только когда выбрана ОДНА ось (категории,
+ * размеры или магазины) без цены и скидки. Иначе `null` — кнопка без числа, а не выдуманное.
+ */
+export function estimateFilteredCount(f: ShopFilterState, catalog: ShopFilters | null): number | null {
+  if (!catalog) return null;
+  if (f.priceMax != null || f.discount) return null;
+  const axes = [f.categories.length > 0, f.sizes.length > 0, f.stores.length > 0].filter(Boolean).length;
+  if (axes > 1) return null;
+  const total = catalog.categories.reduce((n, c) => n + c.count, 0);
+  if (axes === 0) return total > 0 ? total : null;
+  if (f.categories.length > 0) {
+    return catalog.categories.filter((c) => f.categories.includes(c.key)).reduce((n, c) => n + c.count, 0);
+  }
+  if (f.stores.length > 0) {
+    return catalog.stores.filter((s) => f.stores.includes(s.id)).reduce((n, s) => n + s.count, 0);
+  }
+  // Размеры: один товар может быть в нескольких, сумма завышает — не показываем.
+  return null;
+}
+
+/** Телеметрия `client:shop_filter_applied`: числа и булевы, не тексты (allowlist бэка).
+ * `price_max: 0` = «любая» (в props `null` не ездит). */
+export function filterAppliedProps(f: ShopFilterState): {
+  categories: number;
+  sizes: number;
+  price_max: number;
+  stores: number;
+  discount: boolean;
+} {
+  return {
+    categories: f.categories.length,
+    sizes: f.sizes.length,
+    price_max: f.priceMax ?? 0,
+    stores: f.stores.length,
+    discount: f.discount,
+  };
+}
+
+/** Первая буква имени магазина для логотипа-буквы (кадр 12/14); пустое имя → «·». */
+export function storeInitial(name: string | null | undefined): string {
+  const ch = (name ?? '').trim().charAt(0);
+  return ch ? ch.toUpperCase() : '·';
+}

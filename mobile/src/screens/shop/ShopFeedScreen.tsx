@@ -1,0 +1,456 @@
+import { Ionicons } from '@expo/vector-icons';
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { ApiClientError } from '../../api/client';
+import { favoriteProduct, getShopFeed, getShopFilters, skipProduct } from '../../api/shop';
+import { EventBanner } from '../../components/events/EventBanner';
+import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
+import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
+import { LayerWordmark } from '../../components/feed/LayerWordmark';
+import { KidsBackdrop } from '../../components/kids/KidsIdentity';
+import { PushBanner } from '../../components/push/PushBanner';
+import { HintTooltip } from '../../components/shop/HintTooltip';
+import { ShopEmptyState } from '../../components/shop/ShopEmptyState';
+import { ShopFilterSheet } from '../../components/shop/ShopFilterSheet';
+import type { ShopFilterHandle } from '../../components/shop/ShopFilterSheet';
+import { ShopReturnBanner } from '../../components/shop/ShopReturnBanner';
+import { ShopSwipeDeck } from '../../components/shop/ShopSwipeDeck';
+import type { ShopSwipeDirection } from '../../components/shop/ShopSwipeDeck';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { Screen } from '../../components/ui/Screen';
+import { UpdateBanner } from '../../components/ui/UpdateBanner';
+import { useTabBarInset } from '../../navigation/FloatingTabBar';
+import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import type { FeedPosition } from '../../lib/shopFeed';
+import {
+  catalogProductCount,
+  estimateFilteredCount,
+  filterAppliedProps,
+  filteredEmptyBody,
+  pickShopFeedState,
+  SHOP_COPY,
+  SHOP_FILTERS_EMPTY,
+  shopFilterSummary,
+  shopFiltersActive,
+  shopFiltersEqual,
+} from '../../lib/shopScreen';
+import type { ShopFilterState } from '../../lib/shopScreen';
+import { track } from '../../lib/telemetry';
+import { useFeedMode } from '../../store/feedMode';
+import { useProfile } from '../../store/profile';
+import { useShop } from '../../store/shop';
+import type { ShopReturn } from '../../store/shop';
+import { useToast } from '../../store/toast';
+import { color, font, radius, space } from '../../theme';
+import type { ShopFilters, ShopPosition, ShopProductCard } from '../../types/shopApi';
+
+/** Сколько живёт разовая указка на переключатель, если её не закрыли тапом. */
+const HINT_AUTO_HIDE_MS = 8000;
+/** Высота шапки `Screen` (paddingTop 16 + строка 26 + paddingBottom 16): указка встаёт под ней. */
+const HEADER_H = 58;
+
+/**
+ * Лента SWAP Shop / SWAP Kids (спек 08-ui-final §2.3, кадры 7–11, 16). Монтируется из
+ * `FeedScreen` только под `SHOP_FEED` и только на магазинных позициях; в Даром работает прежняя
+ * лента. Колода — `GET /shop/feed?position`, свайп вправо сохраняет бесплатно и без корешка
+ * (D-0.21), влево скрывает на 7 дней, тап по карточке открывает экран товара.
+ *
+ * Гео здесь не гейт: магазины доставляют по РФ, колода строится по позиции, а не по району.
+ */
+export function ShopFeedScreen() {
+  const feedPosition = useFeedMode((s) => s.feedPosition);
+  const setFeedPosition = useFeedMode((s) => s.setFeedPosition);
+  const kids = feedPosition === 'kids';
+  const position: ShopPosition = kids ? 'kids' : 'main';
+  const tabBarInset = useTabBarInset();
+  const navigation = useNavigation<BottomTabNavigationProp<TabParamList>>();
+  const rootNav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const showToast = useToast((s) => s.show);
+  const layerRef = useRef<BottomSheetModal>(null);
+  const filterRef = useRef<ShopFilterHandle>(null);
+  const feedFocused = useIsFocused();
+  const insets = useSafeAreaInsets();
+
+  // ── Колода ───────────────────────────────────────────────────────────────────────────────────
+  const [products, setProducts] = useState<ShopProductCard[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [filters, setFilters] = useState<ShopFilterState>(SHOP_FILTERS_EMPTY);
+  const [catalog, setCatalog] = useState<ShopFilters | null>(null);
+  const cursor = useRef<string | null>(null);
+  const exhausted = useRef(false);
+  const loadingMore = useRef(false);
+  // Поколение загрузки (тот же приём, что `loadSeq` в ленте Даром): ответ старого запроса не
+  // должен ни перезаписать новую колоду, ни сдвинуть её курсор.
+  const loadSeq = useRef(0);
+  // Что уже свайпнули в этой колоде: курсор деки равен числу свайпов, и убирать из списка
+  // можно только то, что ещё впереди (см. `outSeq` ниже).
+  const swiped = useRef(new Set<number>());
+  const filtered = shopFiltersActive(filters);
+
+  const load = useCallback(() => {
+    const seq = ++loadSeq.current;
+    loadingMore.current = false;
+    exhausted.current = false;
+    cursor.current = null;
+    swiped.current = new Set();
+    getShopFeed({
+      position,
+      categories: filters.categories,
+      sizes: filters.sizes,
+      price_max: filters.priceMax,
+      stores: filters.stores,
+      discount: filters.discount,
+    })
+      .then((page) => {
+        if (seq !== loadSeq.current) return;
+        cursor.current = page.next_cursor;
+        exhausted.current = page.next_cursor == null;
+        setLoadFailed(false);
+        setProducts(page.items);
+      })
+      .catch(() => {
+        // Как в ленте Даром: отказ первой загрузки — честная ошибка с «Повторить», а не
+        // «магазины подключаются» при живом каталоге и мёртвой сети.
+        if (seq !== loadSeq.current) return;
+        setProducts((prev) => (prev == null ? (setLoadFailed(true), null) : prev));
+      });
+  }, [position, filters]);
+  useEffect(load, [load]);
+
+  const loadMore = useCallback(() => {
+    if (loadingMore.current || exhausted.current || cursor.current == null) return;
+    loadingMore.current = true;
+    const seq = loadSeq.current;
+    getShopFeed({
+      position,
+      cursor: cursor.current,
+      categories: filters.categories,
+      sizes: filters.sizes,
+      price_max: filters.priceMax,
+      stores: filters.stores,
+      discount: filters.discount,
+    })
+      .then((page) => {
+        if (seq !== loadSeq.current) return;
+        cursor.current = page.next_cursor;
+        exhausted.current = page.next_cursor == null || page.items.length === 0;
+        if (page.items.length > 0) {
+          setProducts((cur) => {
+            const seen = new Set((cur ?? []).map((p) => p.id));
+            return [...(cur ?? []), ...page.items.filter((p) => !seen.has(p.id))];
+          });
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (seq === loadSeq.current) loadingMore.current = false;
+      });
+  }, [position, filters]);
+
+  // Источники чипов фильтров — по позиции; отказ тихий (шторка покажет только цену).
+  useEffect(() => {
+    let alive = true;
+    getShopFilters(position)
+      .then((f) => alive && setCatalog(f))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [position]);
+
+  // ── Переключатель лент ───────────────────────────────────────────────────────────────────────
+  const switchPosition = useCallback(
+    (next: FeedPosition) => {
+      const prev = useFeedMode.getState();
+      if (next === prev.feedPosition) return;
+      setProducts(null); // скелетон → load() по смене deps
+      setFilters(SHOP_FILTERS_EMPTY); // смена ленты сбрасывает фильтры (спек §2.3)
+      setFeedPosition(next);
+      const kidsNext = next === 'kids';
+      if (kidsNext !== prev.kids) track('client:kids_mode_toggled', { on: kidsNext });
+    },
+    [setFeedPosition],
+  );
+
+  // `client:shop_view {position, source}`: первый показ — открытие, дальше — переключатель.
+  const viewedOnce = useRef(false);
+  useEffect(() => {
+    track('client:shop_view', { position, source: viewedOnce.current ? 'switcher' : 'open' });
+    viewedOnce.current = true;
+  }, [position]);
+
+  // ── Разовая указка на переключатель (кадр 8) ─────────────────────────────────────────────────
+  const profileLoaded = useProfile((s) => s.loaded);
+  const hintSeen = useProfile((s) => s.hintShopSwitcherSeen);
+  const markHintSeen = useProfile((s) => s.markHintSeen);
+  const [hintUp, setHintUp] = useState(false);
+  useEffect(() => {
+    if (!profileLoaded || hintSeen || products == null || !feedFocused) return;
+    // Показываем поверх живой колоды, а не скелетона; флаг гасим в момент показа.
+    const show = setTimeout(() => setHintUp(true), 600);
+    return () => clearTimeout(show);
+  }, [profileLoaded, hintSeen, products, feedFocused]);
+  useEffect(() => {
+    if (!hintUp) return;
+    markHintSeen('shop_switcher');
+    const hide = setTimeout(() => setHintUp(false), HINT_AUTO_HIDE_MS);
+    return () => clearTimeout(hide);
+  }, [hintUp, markHintSeen]);
+
+  // ── Плашка после возврата с сайта магазина (кадр 9) ──────────────────────────────────────────
+  const outSeq = useShop((s) => s.outSeq);
+  const takeReturn = useShop((s) => s.takeReturn);
+  const [banner, setBanner] = useState<ShopReturn | null>(null);
+  // Ушли к магазину: товар уезжает из колоды, если ещё впереди («лента на следующей карточке»).
+  useEffect(() => {
+    if (outSeq === 0) return;
+    const pending = useShop.getState().pendingReturn;
+    if (!pending || swiped.current.has(pending.productId)) return;
+    setProducts((cur) => (cur == null ? cur : cur.filter((p) => p.id !== pending.productId)));
+  }, [outSeq]);
+  // Вернулись на передний план (или на ленту): плашка один раз на уход; заодно свежий счётчик
+  // на сердце — сохранить могли и с другого устройства.
+  const refreshUnseen = useShop((s) => s.refreshUnseen);
+  useEffect(() => {
+    const check = (): void => {
+      const r = takeReturn();
+      if (r) setBanner(r);
+    };
+    if (feedFocused && AppState.currentState === 'active') check();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return;
+      check();
+      void refreshUnseen();
+    });
+    return () => sub.remove();
+  }, [feedFocused, takeReturn, refreshUnseen]);
+
+  // ── Свайпы и тап ─────────────────────────────────────────────────────────────────────────────
+  const dispatchUnseen = useShop((s) => s.dispatchUnseen);
+  const onSwipe = useCallback(
+    (product: ShopProductCard, dir: ShopSwipeDirection, dwellMs: number) => {
+      swiped.current.add(product.id);
+      if (dir === 'take') {
+        // Бейдж на сердце растёт сразу, сервер потом скажет точное число (D-0.21).
+        dispatchUnseen({ type: 'optimistic_add' });
+        favoriteProduct(product.id)
+          .then((count) => dispatchUnseen({ type: 'server', count }))
+          .catch((e: unknown) => {
+            showToast(
+              e instanceof ApiClientError && e.status === 429
+                ? 'Слишком быстро. Секунду и продолжай.'
+                : 'Нет связи. Попробуй ещё раз.',
+            );
+          });
+        return;
+      }
+      track('client:shop_swipe_left', { dwell_ms: dwellMs });
+      skipProduct(product.id).catch(() => undefined); // идемпотентно, вернётся через 7 дней и так
+    },
+    [dispatchUnseen, showToast],
+  );
+  const onPress = useCallback(
+    (product: ShopProductCard) => {
+      track('client:shop_card_tap', { source: 'feed' });
+      rootNav.navigate('ShopProduct', { id: product.id });
+    },
+    [rootNav],
+  );
+
+  // ── Фильтры ──────────────────────────────────────────────────────────────────────────────────
+  const [filterUp, setFilterUp] = useState(false);
+  const applyFilters = useCallback(
+    (next: ShopFilterState) => {
+      if (shopFiltersEqual(next, filters)) return;
+      track('client:shop_filter_applied', filterAppliedProps(next));
+      setProducts(null);
+      setFilters(next);
+    },
+    [filters],
+  );
+  const clearFilters = useCallback(() => {
+    setProducts(null);
+    setFilters(SHOP_FILTERS_EMPTY);
+  }, []);
+  const countFor = useCallback((draft: ShopFilterState) => estimateFilteredCount(draft, catalog), [catalog]);
+  const filterSummary = useMemo(() => shopFilterSummary(filters, catalog), [filters, catalog]);
+
+  // ── Паузы dwell-часов ────────────────────────────────────────────────────────────────────────
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => setAppActive(next === 'active'));
+    return () => sub.remove();
+  }, []);
+  const paused = !appActive || !feedFocused || filterUp;
+
+  const openFree = useCallback(() => switchPosition('free'), [switchPosition]);
+  const openSaved = useCallback(() => navigation.navigate('Favorites'), [navigation]);
+
+  const state = pickShopFeedState({
+    loaded: products != null,
+    failed: loadFailed,
+    count: products?.length ?? 0,
+    filtered,
+    exhausted: false, // конец колоды знает дека: она рисует `endOverlay`, когда карточки кончились
+    catalogCount: catalogProductCount(catalog),
+  });
+  const deckEnd = (
+    <ShopEmptyState
+      title={SHOP_COPY.deckEndTitle}
+      body={SHOP_COPY.deckEndBody}
+      cta={SHOP_COPY.openFree}
+      onCta={openFree}
+      secondary={{ label: SHOP_COPY.deckEndSaved, onPress: openSaved }}
+    />
+  );
+
+  return (
+    <Screen
+      title={undefined}
+      bottomInset={tabBarInset}
+      background={<KidsBackdrop active={kids} />}
+      titleAccessory={<LayerWordmark position={feedPosition} />}
+      onTitlePress={() => {
+        setHintUp(false);
+        track('client:tap', { target: 'kids_layer_open' });
+        layerRef.current?.present();
+      }}
+      titlePressHint="Открывает выбор ленты"
+      headerRight={
+        <Pressable
+          onPress={() => {
+            track('client:tap', { target: 'filter_open' });
+            filterRef.current?.open();
+          }}
+          hitSlop={10}
+          style={styles.trigger}
+          accessibilityRole="button"
+          accessibilityLabel="Фильтры"
+        >
+          <Ionicons name="options-outline" size={22} color={color.ink} />
+          {filtered ? <View style={styles.triggerDot} /> : null}
+        </Pressable>
+      }
+    >
+      {hintUp ? (
+        <HintTooltip
+          text={SHOP_COPY.switcherHint}
+          placement="below"
+          arrowLeft={38}
+          onDismiss={() => setHintUp(false)}
+          // Абсолют считается от края экрана, поля `Screen` не в счёт: safe-area + шапка.
+          style={[styles.hint, { top: insets.top + HEADER_H - 6 }]}
+        />
+      ) : null}
+
+      {filtered ? (
+        <Pressable style={styles.activeStrip} onPress={clearFilters} accessibilityRole="button">
+          <Text style={styles.activeText} numberOfLines={1}>
+            {filterSummary}
+          </Text>
+          <View style={styles.activeClear}>
+            <Ionicons name="close" size={14} color={color.accentDeep} />
+          </View>
+        </Pressable>
+      ) : null}
+
+      <UpdateBanner />
+      <PushBanner />
+      <EventBanner />
+
+      {banner ? (
+        <ShopReturnBanner title={banner.title} photo={banner.photo} onClose={() => setBanner(null)} />
+      ) : null}
+
+      {state === 'failed' ? (
+        <EmptyState
+          title={SHOP_COPY.loadFailedTitle}
+          body={SHOP_COPY.loadFailedBody}
+          cta={SHOP_COPY.retry}
+          onCta={() => {
+            setLoadFailed(false);
+            load();
+          }}
+        />
+      ) : state === 'loading' ? (
+        <FeedSkeleton />
+      ) : state === 'no_feed' ? (
+        <ShopEmptyState
+          ghosts
+          title={SHOP_COPY.noFeedTitle}
+          body={kids ? SHOP_COPY.noFeedBodyKids : SHOP_COPY.noFeedBody}
+          cta={SHOP_COPY.openFree}
+          onCta={openFree}
+        />
+      ) : state === 'deck_end' ? (
+        deckEnd
+      ) : state === 'filtered_empty' ? (
+        <ShopEmptyState
+          ghosts
+          title={SHOP_COPY.filteredEmptyTitle}
+          body={filteredEmptyBody(filters, catalog)}
+          cta={SHOP_COPY.resetFilters}
+          onCta={clearFilters}
+        />
+      ) : (
+        <ShopSwipeDeck
+          products={products ?? []}
+          onSwipe={onSwipe}
+          onPress={onPress}
+          onNeedMore={loadMore}
+          paused={paused}
+          endOverlay={deckEnd}
+        />
+      )}
+
+      <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
+      <ShopFilterSheet
+        ref={filterRef}
+        position={feedPosition}
+        catalog={catalog}
+        applied={filters}
+        countFor={countFor}
+        onApply={applyFilters}
+        onVisibleChange={setFilterUp}
+      />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  trigger: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  triggerDot: {
+    position: 'absolute',
+    top: 7,
+    right: 7,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: color.accent,
+    borderWidth: 1.5,
+    borderColor: color.bg,
+  },
+  // Под кластером заголовка, носиком в него (кадр 8); `top` считается на месте от safe-area.
+  hint: { left: space.gutter },
+  activeStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    marginHorizontal: space.gutter,
+    marginBottom: 8,
+    paddingVertical: 6,
+    paddingLeft: 12,
+    paddingRight: 8,
+    borderRadius: radius.pill,
+    backgroundColor: color.accentTint,
+  },
+  activeText: { fontFamily: font.semibold, fontSize: 13, color: color.accentDeep, maxWidth: 260 },
+  activeClear: { alignItems: 'center', justifyContent: 'center' },
+});

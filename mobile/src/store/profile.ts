@@ -4,7 +4,9 @@ import {
   getMe,
   markDailyLookPromoSeen as postDailyLookPromoSeen,
   markFavoriteHintSeen as postFavoriteHintSeen,
+  markHintSeen as postHintSeen,
 } from '../api/users';
+import type { UserHint } from '../types/shopApi';
 import type { User } from '../types/user';
 import { useAuth } from './auth';
 
@@ -24,6 +26,9 @@ let requestLatchUserId: number | null = null;
 // фокусе успел перечитать профиль, где сервер всё ещё говорит «положен». Защёлка привязана к
 // userId — смена аккаунта на устройстве её не наследует.
 let promoLatchUserId: number | null = null;
+// D-0.36: разовые подсказки Shop — та же защёлка на userId, что у сердечка: POST в полёте, а
+// refresh() профиля уже перечитал «не видел».
+const hintLatch: Record<UserHint, number | null> = { shop_switcher: null, free_disc: null };
 
 interface ProfileState {
   userId: number | null;
@@ -60,6 +65,14 @@ interface ProfileState {
    *  (fail-safe): пока /users/me не ответил или бэк поля не шлёт, ведём себя как раньше —
    *  спрятать рабочую ручку хуже, чем показать мёртвую. Разбор правила — в `lib/wornFilter`. */
   wornFilterSupported: boolean;
+  /** D-0.36: серверная позиция ленты как приехала (`main | kids | free`), `null` пока профиль
+   *  не отвечал или бэк поля не шлёт. В стор ленты её переносит `store/feedModeSync` — сюда
+   *  `feedMode` импортировать нельзя (тянет AsyncStorage в тесты чистых функций). */
+  serverFeedPosition: string | null;
+  /** Разовые подсказки Shop (спек §2.1). Default TRUE (fail-safe, как `favoriteHintSeen`):
+   *  пока /users/me не ответил или бэк поля не шлёт, тултип не показываем. */
+  hintShopSwitcherSeen: boolean;
+  hintFreeDiscSeen: boolean;
   loaded: boolean;
   refresh: () => Promise<void>;
   setDistrict: (district: string) => void;
@@ -72,6 +85,9 @@ interface ProfileState {
   /** D-125: анонс показан. Гасим локально (защёлка на эту сессию) и репортим на бэк
    *  fire-and-forget — экран уже на глазах, и от сети это не должно зависеть. */
   markDailyLookPromoSeen: () => void;
+  /** D-0.36: подсказка показана. Гасим локально (защёлка на сессию) и репортим на бэк
+   *  fire-and-forget в момент показа, а не закрытия: обучение не зависит от сети. */
+  markHintSeen: (hint: UserHint) => void;
   /** Apply a fresh User after /users/me, a profile edit, or an avatar upload. */
   applyUser: (me: User) => void;
 }
@@ -91,6 +107,9 @@ export const useProfile = create<ProfileState>((set, get) => ({
   requestHintSeen: true,
   dailyLookPromoDue: false,
   wornFilterSupported: true,
+  serverFeedPosition: null,
+  hintShopSwitcherSeen: true,
+  hintFreeDiscSeen: true,
   loaded: false,
   refresh: async () => {
     try {
@@ -121,6 +140,15 @@ export const useProfile = create<ProfileState>((set, get) => ({
     // снова скажет «положен» — один лишний показ дешевле, чем анонс, сгоревший в никуда.
     void postDailyLookPromoSeen().catch(() => undefined);
   },
+  markHintSeen: (hint) => {
+    const key = hint === 'shop_switcher' ? 'hintShopSwitcherSeen' : 'hintFreeDiscSeen';
+    if (get()[key]) return;
+    hintLatch[hint] = get().userId;
+    set({ [key]: true });
+    // Фейл не откатываем: в этой сессии подсказка уже показана, а на следующем старте сервер
+    // (всё ещё false) даст показать снова — редкий повтор дешевле вечного флага.
+    void postHintSeen(hint).catch(() => undefined);
+  },
   applyUser: (me) => {
     set({
       userId: me.id,
@@ -144,6 +172,13 @@ export const useProfile = create<ProfileState>((set, get) => ({
       dailyLookPromoDue: me.id !== promoLatchUserId && me.daily_look_promo_due === true,
       // Только явный false прячет тумблер; старый бэк поля не шлёт → всё как было.
       wornFilterSupported: me.feed_worn_filter_supported !== false,
+      // D-0.36: строка как есть; допустимость значения проверяет `feedMode` при переносе.
+      serverFeedPosition: typeof me.feed_position === 'string' ? me.feed_position : null,
+      // Та же формула, что у сердечка: явный false открывает показ, undefined = «видел»,
+      // защёлка сессии бьёт отставший сервер.
+      hintShopSwitcherSeen:
+        me.id === hintLatch.shop_switcher || me.hint_shop_switcher_seen !== false,
+      hintFreeDiscSeen: me.id === hintLatch.free_disc || me.hint_free_disc_seen !== false,
       loaded: true,
     });
     // B-08: /users/me is the authoritative consent-gate source on every start/reconnect, so a

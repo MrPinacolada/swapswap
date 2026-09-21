@@ -77,6 +77,12 @@ export type RootStackParamList = {
   LookComposer: { lookId?: number; prefillItemId?: number };
   // D-49: an admin-published offline-swap announcement (opened from the overlay / Feed banner).
   EventDetail: { eventId: number };
+  // D-0.36 (SWAP Shop, за `SHOP_FEED`): экран товара (кадр 12) из колоды / сетки магазина /
+  // избранного. `saved` — знает ли открывший, что товар уже в сохранённых (ручка карточки этого
+  // не отдаёт): из колоды нет, из избранного да. Имена роутов = серверный allowlist экранов.
+  ShopProduct: { id: number; saved?: boolean };
+  // D-0.36: экран магазина (кадр 14) в грамматике публичного профиля (D-0.23).
+  ShopStore: { id: number };
 };
 
 /** Segments of the «Избранное» screen. B-35: the selected segment lives in the deals store so the

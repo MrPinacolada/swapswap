@@ -41,6 +41,7 @@ import { tabLabelsVisible } from '../lib/narrowLayout';
 import { barLayout, SHOP_FEED } from '../lib/shopFeed';
 import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
+import { UnseenBadge } from '../components/shop/UnseenBadge';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
 import { FeedScreen } from '../screens/feed/FeedScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
@@ -110,6 +111,9 @@ function FavoritesTabIcon({ color: c, focused }: { color: string; focused: boole
           непрочитанным, пока человек не откроет сам чат, а не список. Геометрия — та же, что у
           pulseDot; цвет accent, чтобы отличаться от «зовущего» primaryDeep онбординг-сигнала. */}
       {hasUnread && !beating ? <View style={styles.unreadDot} /> : null}
+      {/* D-0.21 (SWAP Shop, за `SHOP_FEED`): число непросмотренных сохранённых товаров. Сам
+          компонент возвращает null без флага и при нуле. */}
+      <UnseenBadge />
     </Animated.View>
   );
 }

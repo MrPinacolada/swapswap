@@ -1,5 +1,6 @@
 import type { FeedItem } from '../types/item';
 import type { ConsentIn } from '../types/legal';
+import type { ServerFeedPosition, UserHint } from '../types/shopApi';
 import type { PublicProfile, User } from '../types/user';
 import { api, apiForm } from './client';
 
@@ -88,6 +89,25 @@ export function markFavoriteHintSeen(): Promise<void> {
  * жизнь показ сгорал бы, ни разу не показавшись. Идемпотентна (204 и на повтор). */
 export function markDailyLookPromoSeen(): Promise<void> {
   return api<void>('/users/me/daily-look-promo-seen', { method: 'POST' });
+}
+
+// ── D-0.36 / 08-ui-final §1.5–1.6: серверная позиция ленты и разовые подсказки ───────────────
+
+/** Серверная позиция ленты `main | kids | free` (D-0.3 / D-0.26). Пока Shop на бэке выключен,
+ * принимается только `free` (422 `shop_disabled`); шлём fire-and-forget из `store/feedModeSync`,
+ * локальное значение — источник правды до ответа. */
+export function putFeedPosition(position: ServerFeedPosition): Promise<void> {
+  return api<unknown>('/users/me/feed-position', {
+    method: 'PUT',
+    body: JSON.stringify({ position }),
+  }).then(() => undefined);
+}
+
+/** Разовая подсказка показана: `shop_switcher` (тултип переключателя лент при первом открытии
+ * Shop) или `free_disc` (тултип диска при первом входе в Даром). Как `markFavoriteHintSeen`: в
+ * момент показа, идемпотентно, обучение не зависит от сети. */
+export function markHintSeen(hint: UserHint): Promise<void> {
+  return api<void>(`/users/me/hints/${hint}/seen`, { method: 'POST' });
 }
 
 // ── Play-P0 (D-63): блокировка + жалоба на пользователя ─────────────────────────────────────

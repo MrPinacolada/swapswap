@@ -14,7 +14,10 @@ import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
+import { ShopProductScreen } from '../screens/shop/ShopProductScreen';
+import { ShopStoreScreen } from '../screens/shop/ShopStoreScreen';
 import { SplashScreen } from '../screens/SplashScreen';
+import { SHOP_FEED } from '../lib/shopFeed';
 import { SortSession } from '../components/wardrobe/SortSession';
 import { LookComposerScreen } from '../screens/wardrobe/LookComposerScreen';
 import { LooksScreen } from '../screens/wardrobe/LooksScreen';
@@ -94,6 +97,14 @@ export function RootNavigator() {
           <Stack.Screen name="LookComposer" component={LookComposerScreen} />
           {/* D-49: offline-swap announcement detail — pushed from the overlay / Feed banner. */}
           <Stack.Screen name="EventDetail" component={EventDetailScreen} />
+          {/* D-0.36 (SWAP Shop): товар и магазин. Роуты есть только под флагом: без него
+              `navigate('ShopProduct')` невозможен, и ни один экран Shop не монтируется. */}
+          {SHOP_FEED ? (
+            <>
+              <Stack.Screen name="ShopProduct" component={ShopProductScreen} />
+              <Stack.Screen name="ShopStore" component={ShopStoreScreen} />
+            </>
+          ) : null}
           {/* G1.2-фикс: LegalDoc обязан жить и в залогиненной ветке — ссылки с ConsentGate
               (и из профиля) иначе navigate'ят в незарегистрированный маршрут = «тапы в никуда». */}
           <Stack.Screen name="LegalDoc" component={LegalDocScreen} />
