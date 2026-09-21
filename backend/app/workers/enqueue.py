@@ -51,11 +51,19 @@ async def enqueue_bg_removal(wardrobe_item_id: int, *, delay_sec: int = 0) -> No
 
 
 async def enqueue_shop_sync_store(connector_key: str) -> bool:
-    """SWAP Shop: ручной запуск снятия фида из CRM (`POST /admin/shop/sync`). Без `_job_id`:
-    повтор в тот же день допустим, гонку с кроном снимает Valkey-лок внутри задачи.
-    Возвращает False, если arq задачу не принял."""
+    """SWAP Shop: ручной запуск снятия фида из CRM (`POST /admin/shop/stores/{key}/sync`).
+
+    `_job_id` на коннектор — arq сам отбрасывает вторую такую же задачу, пока первая в очереди
+    или в работе (QA 21.09, дефект 6 = security L-3: N кликов «Снять фид» давали N полных
+    скачиваний фида подряд). Живое снятие CRM ловит раньше — по Valkey-локу, отвечая 409;
+    сюда приходит только гонка внутри одной секунды. Результат задачи в Valkey не хранится
+    (`keep_result=0` в `WorkerSettings`), иначе тот же `_job_id` запирал бы ручное снятие на час.
+    Возвращает False, если arq задачу не принял.
+    """
     pool = await _get_pool()
-    job = await pool.enqueue_job("shop_sync_store", connector_key)
+    job = await pool.enqueue_job(
+        "shop_sync_store", connector_key, _job_id=f"shop_sync:{connector_key}"
+    )
     return job is not None
 
 

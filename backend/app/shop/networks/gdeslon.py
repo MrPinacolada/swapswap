@@ -4,6 +4,10 @@
 Файла-фида у сети нет; `param` в офферах нет (ни размеров, ни материала), одно фото.
 `url` уже партнёрская (`…/cm/<key>/?mid=&goto=<url>&erid=`), конечный адрес магазина в
 `destination-url-do-not-send-traffic`. Пометка «Реклама» готовым текстом в `tagging_ads/info`.
+
+TODO(shop): имя query-параметра SubID у сети не документировано; до ответа поддержки ссылка
+уходит как есть, без subid (18-gdeslon-zarina.md §5). Место подстановки одно —
+`shop_service.build_out_url`, там же и лежит это правило.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import httpx
 
 from app.shop.dto import NetworkKey, RawOffer, StoreInfo, StoreTariff
 from app.shop.networks.base import (
+    MAX_FEED_BYTES,
     HttpSession,
     NetworkAdapter,
     NetworkError,
@@ -124,8 +129,11 @@ class GdeSlonAdapter(NetworkAdapter):
     # ── catalog ──────────────────────────────────────────────────────────────────────────────
     async def fetch_catalog(self, store_external_id: str) -> AsyncIterator[RawOffer]:
         """Листает `search.xml` до пустой страницы или до `info/documents_number`; между
-        страницами пауза, чтобы не долбить поиск сети."""
+        страницами пауза, чтобы не долбить поиск сети. Сумма байт страниц ограничена
+        `MAX_FEED_BYTES` (L-2): сеть, отдающая бесконечный поиск, не должна держать задачу до
+        `SYNC_JOB_TIMEOUT_SEC`."""
         fetched = 0
+        read_bytes = 0
         total: int | None = None
         for page in range(1, MAX_PAGES + 1):
             if page > 1:
@@ -140,6 +148,12 @@ class GdeSlonAdapter(NetworkAdapter):
                     "_gs_at": self._token,
                 },
             )
+            read_bytes += len(resp.content)
+            if read_bytes > MAX_FEED_BYTES:
+                raise NetworkError(
+                    f"gdeslon: catalog {store_external_id} exceeds {MAX_FEED_BYTES} bytes, aborted",
+                    url=f"{self._api_base}/api/search.xml",
+                )
             stream = YmlStream()
             try:
                 offers = stream.feed(resp.content) + stream.close()
@@ -219,15 +233,6 @@ class GdeSlonAdapter(NetworkAdapter):
             available=parse_bool(elem.get("available")),
             stock=None,
         )
-
-    # ── links ────────────────────────────────────────────────────────────────────────────────
-    def out_url(self, raw_url: str, subid: str) -> str:
-        # TODO(shop): имя query-параметра SubID у GdeSlon не документировано; до ответа поддержки
-        # ссылку отдаём как есть, без subid (18-gdeslon-zarina.md §5, D-0.34). Подпись метода
-        # оставлена общей, чтобы вызывающий код не менялся, когда параметр станет известен.
-        del subid
-        return raw_url
-
 
 def parse_xml(data: bytes) -> ET.Element:
     """Разобрать небольшой XML целиком тем же pull-парсером, что и потоковый YML (без

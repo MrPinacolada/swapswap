@@ -29,6 +29,11 @@ DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 RETRIES = 3
 BACKOFF_BASE_S = 0.5
 
+# Потолок одного снятия по байтам (security 21.09, L-2). Файл Finn Flare — десятки МБ, каталог
+# Zarina постранично — единицы МБ; 256 МБ это «сеть отдаёт бесконечный поток», а не большой фид.
+# Без потолка такой ответ держал бы задачу до `SYNC_JOB_TIMEOUT_SEC` и растил дерево в памяти.
+MAX_FEED_BYTES = 256 * 1024 * 1024
+
 SleepFn = Callable[[float], Awaitable[None]]
 
 # Ключи сетей, которые живут В QUERY (GdeSlon `_gs_at` / `api_token`). httpx на INFO печатает
@@ -335,13 +340,24 @@ def _local(tag: str) -> str:
 
 
 async def iter_yml_offers(
-    chunks: AsyncIterator[bytes], stream: YmlStream, *, source: str
+    chunks: AsyncIterator[bytes],
+    stream: YmlStream,
+    *,
+    source: str,
+    max_bytes: int = MAX_FEED_BYTES,
 ) -> AsyncIterator[ET.Element]:
     """Пройти по байтам, отдавая `<offer>` по мере готовности. `stream` подаётся снаружи, чтобы
     вызывающий видел `categories`/`info` после прохода. Битый XML (HTML-заглушка сети с кодом
-    200) — `NetworkError`, `source` уже без query."""
+    200) — `NetworkError`, `source` уже без query. Поток длиннее `max_bytes` — тоже `NetworkError`
+    (L-2): снятие одного магазина не должно висеть до таймаута задачи."""
+    read = 0
     try:
         async for chunk in chunks:
+            read += len(chunk)
+            if read > max_bytes:
+                raise NetworkError(
+                    f"feed from {source} exceeds {max_bytes} bytes, aborted", url=source
+                )
             for offer in stream.feed(chunk):
                 yield offer
         for offer in stream.close():
@@ -367,8 +383,13 @@ def offer_params(elem: ET.Element) -> tuple[dict[str, list[str]], dict[str, str]
 
 
 class NetworkAdapter(ABC):
-    """Контракт сети: снять каталог магазина, снять карточку магазина, собрать ссылку с subid.
-    Секреты приходят в конструктор, в `settings` адаптер не лезет."""
+    """Контракт сети: снять каталог магазина и снять карточку магазина. Секреты приходят в
+    конструктор, в `settings` адаптер не лезет.
+
+    Подстановки subid здесь НЕТ намеренно (INFO-15 гейта 21.09): ссылка собирается в момент
+    клика, в `shop_service.build_out_url`, где есть и сеть товара, и хэш сессии. Второй такой
+    же метод на адаптере никто не звал, а правило, записанное в двух местах, разъезжается молча.
+    """
 
     key: ClassVar[NetworkKey]
 
@@ -378,11 +399,6 @@ class NetworkAdapter(ABC):
 
     @abstractmethod
     async def fetch_store(self, store_external_id: str) -> StoreInfo: ...
-
-    @abstractmethod
-    def out_url(self, raw_url: str, subid: str) -> str:
-        """Партнёрская ссылка с подставленным subid (хэш сессии, НИКОГДА не user_id и не телефон,
-        08-ui-final §0)."""
 
     async def aclose(self) -> None:
         """Закрыть свой HTTP-клиент; адаптеры с клиентом переопределяют."""

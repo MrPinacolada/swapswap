@@ -155,7 +155,11 @@ class WorkerSettings:
         # SWAP Shop (08-ui-final §1.4): снятие фида одного магазина — свой бюджет времени,
         # общий `job_timeout` считан под модерацию и файл Admitad в него не укладывается.
         # Ставится кроном `shop_sync_all` и вручную из CRM; идемпотентно (upsert + Valkey-лок).
-        func(shop_sync_store, timeout=SYNC_JOB_TIMEOUT_SEC),
+        # `keep_result=0`: постановка идёт с фиксированным `_job_id` на коннектор (дедуп кликов
+        # «Снять фид»), а arq отказывает в задаче, пока в Valkey лежит РЕЗУЛЬТАТ с тем же id —
+        # с дефолтным часом хранения ручное снятие запиралось бы на час после каждого прогона.
+        # Итог снятия и так живёт в `shop_stores.last_sync_stats`, а не в результате задачи.
+        func(shop_sync_store, timeout=SYNC_JOB_TIMEOUT_SEC, keep_result=0),
         # `shop_media` ЖИВЁТ В ОЧЕРЕДИ МЕДИА (`run.py`, D-142); здесь — ради того же переходного
         # окна, что у `remove_background`: задача, попавшая в общую очередь, не должна зависнуть.
         func(shop_media, timeout=MEDIA_JOB_TIMEOUT_SEC),

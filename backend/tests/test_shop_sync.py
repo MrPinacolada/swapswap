@@ -137,7 +137,11 @@ def _product(
     skus: Sequence[NormalizedSku] = (),
     exclusion_reason: str | None = None,
     available: bool = True,
+    from_title: bool = False,
 ) -> NormalizedProduct:
+    """`from_title=True` — атомик карточки дал не узел, а слово названия (случай Zarina): тогда
+    `node_category_key` пуст, и слой данных не заводит на узел AUTO-строку (19-feed-mapping §3.4).
+    По умолчанию карточка «узловая», как у Finn Flare: узел дал тот же атомик."""
     fingerprint = "|".join(
         [
             key,
@@ -168,6 +172,7 @@ def _product(
         skus=list(skus),
         exclusion_reason=exclusion_reason,
         content_hash=hashlib.sha256(fingerprint.encode()).hexdigest(),
+        node_category_key=None if from_title else category_key,
     )
 
 
@@ -925,3 +930,96 @@ async def test_url_allowed_resolved_rejects_names_pointing_inside(monkeypatch) -
     monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)
     assert await shop_media.url_allowed_resolved("https://evil.example/x.jpg") is False
     assert await shop_media.url_allowed_resolved("https://cdn.example/x.jpg") is True
+
+
+# ── QA 21.09, дефект 2: узел-подсказка группы не раздаёт свой атомик соседям ─────────────────
+
+
+async def test_title_only_atomic_leaves_node_pending_and_neighbours_unmapped(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Коннектор с узлом-подсказкой группы (Zarina): атомик даёт слово названия, а не узел.
+
+    Карточка со словом — ACTIVE со своим атомиком, узел при этом остаётся PENDING (очередь CRM),
+    а безымянная соседка по узлу его НЕ наследует: до правки первая карточка узла заводила
+    AUTO-строку, и «Изделие модельное» становилось юбкой по соседу.
+    """
+    await _seed_categories(sm)
+    async with sm() as s, s.begin():
+        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", base_price_points=6))
+    node = "1924"
+    connector.adapter.catalog = [
+        _product(
+            "skirt",
+            title="Юбка миди",
+            category_key="BOTTOMS_SKIRTS",
+            node=node,
+            path="Одежда",
+            from_title=True,
+        ),
+        _product(
+            "coat2", title="Пальто", category_key=CAT, node=node, path="Одежда", from_title=True
+        ),
+        _product("void", title="Изделие модельное", category_key=None, node=node, path="Одежда"),
+    ]
+    stats = await _run(sm, connector, 0)
+    products = await _products(sm)
+    assert products["skirt"].status is ShopProductStatus.ACTIVE
+    assert products["skirt"].category_key == "BOTTOMS_SKIRTS"
+    assert products["skirt"].category_from_title is True
+    assert products["void"].status is ShopProductStatus.UNMAPPED
+    assert products["void"].category_key is None and products["void"].category_from_title is False
+    assert stats.unmapped == 1 and stats.active == 2
+
+    async with sm() as s:
+        rows = (await s.execute(select(ShopCategoryMap))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status is ShopCategoryMapStatus.PENDING and rows[0].category_key is None
+    assert stats.unmapped_nodes[0]["examples"] == ["Изделие модельное"]
+
+
+async def test_manual_node_decision_spares_products_mapped_by_title(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Модератор решил «узел-подсказка = юбки»: безымянная карточка получает юбки, а «Пальто»,
+    у которого атомик из названия, остаётся пальто (иначе куртки станут юбками)."""
+    await _seed_categories(sm)
+    async with sm() as s, s.begin():
+        s.add(Category(key="BOTTOMS_SKIRTS", name="Юбки", base_price_points=6))
+    node = "1924"
+    connector.adapter.catalog = [
+        _product(
+            "coat2", title="Пальто", category_key=CAT, node=node, path="Одежда", from_title=True
+        ),
+        _product("void", title="Изделие модельное", category_key=None, node=node, path="Одежда"),
+    ]
+    await _run(sm, connector, 0)
+    async with sm() as s, s.begin():
+        row = (await s.execute(select(ShopCategoryMap))).scalar_one()
+        row.category_key = "BOTTOMS_SKIRTS"
+        row.status = ShopCategoryMapStatus.MANUAL
+
+    stats = await _run(sm, connector, 1)
+    products = await _products(sm)
+    assert products["void"].category_key == "BOTTOMS_SKIRTS"
+    assert products["void"].status is ShopProductStatus.ACTIVE
+    assert products["coat2"].category_key == CAT  # слово названия сильнее решения по узлу
+    assert stats.active == 2 and stats.unmapped == 0
+
+
+async def test_excluded_product_keeps_reason_for_crm(sm: SM, connector: FakeConnector) -> None:
+    """QA 21.09, дефект 8: причина исключения хранится у карточки — по ней CRM понимает, что
+    оживлять её нельзя; вернулась живой — причина снимается."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("socks")]
+    await _run(sm, connector, 0)
+    connector.adapter.catalog = [_product("socks", exclusion_reason="excluded_word:носки")]
+    await _run(sm, connector, 1)
+    row = (await _products(sm))["socks"]
+    assert row.status is ShopProductStatus.HIDDEN
+    assert row.exclusion_reason == "excluded_word:носки"
+
+    connector.adapter.catalog = [_product("socks")]
+    await _run(sm, connector, 2)
+    row = (await _products(sm))["socks"]
+    assert row.status is ShopProductStatus.ACTIVE and row.exclusion_reason is None

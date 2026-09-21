@@ -115,6 +115,16 @@ class ShopProduct(Base, IdCreatedMixin):
     # Узел фида, из которого пришла карточка — ключ в `shop_category_map` и след для CRM.
     external_category_id: Mapped[str | None] = mapped_column(String(60))
     external_category_path: Mapped[str | None] = mapped_column(String(500))
+    # Атомик карточки определён СЛОВОМ НАЗВАНИЯ, а не узлом фида (19-feed-mapping §3.4: у Zarina
+    # это основной способ). Решение модератора по узлу такие карточки не переклеивает — иначе
+    # куртка из узла с юбками стала бы юбкой (QA 21.09, дефект 2).
+    category_from_title: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # Почему карточка погашена (`excluded_word:носки`, `excluded_node:…`, `ignored_node`,
+    # `bad_out_url_scheme`) — пишет снятие фида. NULL у живой карточки. Нужна, чтобы CRM
+    # (включение магазина, решение по узлу) не оживляла то, что коннектор выбросил по D-0.35.
+    exclusion_reason: Mapped[str | None] = mapped_column(String(120))
     # Рубли целиком. `old_price` хранится для чипа «Дешевле на N ₽» и буста скидки в ленте,
     # но НА ЭКРАН не выходит (D-0.25: только финальная цена).
     price: Mapped[int] = mapped_column(Integer, nullable=False)

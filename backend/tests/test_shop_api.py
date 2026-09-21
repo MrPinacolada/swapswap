@@ -287,6 +287,87 @@ async def test_feed_store_quota_and_cursor(api: httpx.AsyncClient, sm: SM, shop_
     assert r.status_code == 422 and r.json()["error"] == "bad_cursor"
 
 
+async def test_forged_cursor_out_of_int64_is_422_not_500(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """Security 21.09 (L-1): подделанный курсор с `nan`/`inf` или числом вне int64 доезжал до
+    asyncpg и давал 500 с трейсбеком на каждый запрос. Теперь — тот же 422 `bad_cursor`."""
+    import base64
+    import json
+
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550014")
+
+    def _cursor(payload: dict[str, Any]) -> str:
+        raw = json.dumps(payload, separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    anchor = "2026-09-21T02:10:00+00:00"
+    bad_feed = [
+        {"a": anchor, "t": 0, "s": 1.0, "i": 2**70},
+        {"a": anchor, "t": 2**70, "s": 1.0, "i": 1},
+        {"a": anchor, "t": 0, "s": float("nan"), "i": 1},
+        {"a": anchor, "t": 0, "s": float("inf"), "i": 1},
+        {"a": anchor, "t": -1, "s": 1.0, "i": 1},
+        {"a": anchor, "t": 0, "s": 1.0, "i": 0},
+    ]
+    for payload in bad_feed:
+        r = await api.get(
+            "/shop/feed", headers=_auth(uid), params={"cursor": _cursor(payload)}
+        )
+        assert r.status_code == 422, (payload, r.status_code, r.text)
+        assert r.json()["error"] == "bad_cursor"
+
+    for payload in ({"i": 2**70}, {"i": -5}, {"i": "x"}):
+        r = await api.get(
+            f"/shop/stores/{ids['store_a']}",
+            headers=_auth(uid),
+            params={"cursor": _cursor(payload)},
+        )
+        assert r.status_code == 422 and r.json()["error"] == "bad_cursor", payload
+
+
+async def test_env_disabled_connector_disappears_from_feed_product_and_store(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 21.09 (L-4): `SHOP_DISABLED_CONNECTORS` — аварийный рубильник, и гасить каталог
+    он должен сразу, а не ночным кроном: лента, карточка и экран магазина перестают его видеть."""
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550015")
+    assert ids["a1"] in (await _feed_ids(api, uid))[0]
+
+    monkeypatch.setattr(get_settings(), "shop_disabled_connectors", " Admitad_A ,")
+    page, _cursor = await _feed_ids(api, uid)
+    assert page == [ids["b1"]]
+    r = await api.get(f"/shop/products/{ids['a1']}", headers=_auth(uid))
+    assert r.status_code == 404 and r.json()["error"] == "not_found"
+    r = await api.get(f"/shop/stores/{ids['store_a']}", headers=_auth(uid))
+    assert r.status_code == 404
+    r = await api.post(f"/shop/products/{ids['a1']}/out", headers=_auth(uid))
+    assert r.status_code == 404
+    # Магазин Б не тронут.
+    r = await api.get(f"/shop/stores/{ids['store_b']}", headers=_auth(uid))
+    assert r.status_code == 200
+
+
+async def test_feed_list_filters_have_a_ceiling(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """L-7: списки `categories`/`stores` ограничены по длине — 422, а не `IN (…)` на тысячи."""
+    await _seed_shop(sm)
+    uid = await _user(sm, "+79995550016")
+    r = await api.get(
+        "/shop/feed",
+        headers=_auth(uid),
+        params=[("categories", f"C{i}") for i in range(51)],
+    )
+    assert r.status_code == 422, r.text
+    r = await api.get(
+        "/shop/feed", headers=_auth(uid), params=[("stores", str(i)) for i in range(51)]
+    )
+    assert r.status_code == 422
+
+
 def test_spread_store_runs_pure() -> None:
     rows = [("a", 1), ("a", 2), ("a", 3), ("a", 4), ("b", 5), ("a", 6), ("b", 7)]
     out = _spread_store_runs(rows, 3, lambda r: hash(r[0]))

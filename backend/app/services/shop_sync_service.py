@@ -18,6 +18,12 @@
 коннектора, словарь сильнее AUTO-записи прошлых снятий, PENDING ничего не даёт. Решённый узел
 подхватывается следующим снятием без участия коннектора: карточки узла становятся ACTIVE.
 
+Единственное исключение из «MANUAL сильнее всех» — карточка, чей атомик пришёл из СЛОВА
+НАЗВАНИЯ, а не из узла (`node_category_key is None`, колонка `category_from_title`). У Zarina
+узел сети даёт в лучшем случае группу: в одном узле лежат и юбки, и куртки, и решение модератора
+по узлу переклеило бы куртки в юбки (QA 21.09, дефект 2). Поэтому AUTO-строка на узел заводится
+ТОЛЬКО когда атомик дал сам узел, а MANUAL применяется только к карточкам без атомика из названия.
+
 `content_hash` (считает коннектор, вместе с SKU): совпал → UPDATE полей и SKU пропускается,
 трогаются только `last_seen_at` / `missing_streak` / статус / `category_key`. Не совпал → все
 поля, SKU (upsert по `external_id`, лишние удаляются) и, при смене набора `pictures`, постановка
@@ -62,6 +68,14 @@ CATALOG_DROP_RATIO = 0.5
 IGNORED_NODE_REASON = "ignored_node"
 # Код причины для `category_key`, которого нет в `categories` (словарь коннектора обогнал сид).
 UNKNOWN_CATEGORY_REASON = "unknown_category_key"
+# Длина колонки `shop_products.exclusion_reason` (причина с подробностью: `excluded_word:…`).
+EXCLUSION_REASON_MAX = 120
+
+
+def sync_lock_key(connector_key: str) -> str:
+    """Valkey-лок одного снятия. Живёт здесь, а не в воркере: его читает и CRM, чтобы ответить
+    409 на «Снять фид сейчас», пока снятие идёт (QA 21.09, дефект 6 = security L-3)."""
+    return f"shop:sync:lock:{connector_key}"
 
 
 @dataclass(slots=True)
@@ -264,6 +278,17 @@ async def _load_existing(
     return {row.external_key: row for row in rows}
 
 
+@dataclass(slots=True)
+class _Resolution:
+    """Итог разбора категории одной карточки."""
+
+    category_key: str | None = None
+    exclusion_reason: str | None = None
+    # Атомик карточки пришёл из слова названия, а не из узла: решение модератора по узлу такую
+    # карточку не трогает (см. шапку модуля). Ложится в `shop_products.category_from_title`.
+    from_title: bool = False
+
+
 def _resolve_category(
     p: NormalizedProduct,
     *,
@@ -272,20 +297,18 @@ def _resolve_category(
     session: AsyncSession,
     store: ShopStore,
     stats: SyncStats,
-) -> tuple[str | None, str | None]:
-    """→ (category_key, exclusion_reason). Карта категорий обновляется по ходу:
+) -> _Resolution:
+    """Категория карточки + обновление карты категорий по ходу:
 
-    - MANUAL / IGNORED — решение модератора, оно сильнее словаря коннектора;
-    - словарь коннектора дал ключ → узел AUTO (создать или поднять из PENDING);
-    - ключа нет и записи нет → узел PENDING (очередь CRM).
+    - IGNORED — решение модератора «узел не импортируем», сильнее всего;
+    - MANUAL — решение модератора по узлу; не применяется к карточке с атомиком из названия;
+    - узел сам дал атомик (`node_category_key`) → узел AUTO (создать или поднять из PENDING);
+    - атомик только из названия → карточка ACTIVE, а узел остаётся в очереди CRM (PENDING):
+      соседям по узлу этот атомик не принадлежит;
+    - атомика нет → UNMAPPED, узел PENDING.
     """
     node_id = p.external_category_id
     row = cat_map.get(node_id) if node_id else None
-
-    if row is not None and row.status is ShopCategoryMapStatus.IGNORED:
-        return None, IGNORED_NODE_REASON
-    if row is not None and row.status is ShopCategoryMapStatus.MANUAL and row.category_key:
-        return row.category_key, None
 
     key = p.category_key
     if key is not None and key not in known_keys:
@@ -293,25 +316,40 @@ def _resolve_category(
         # карточка ждёт как UNMAPPED, узел уходит в очередь CRM.
         _bump(stats.excluded_by_reason, UNKNOWN_CATEGORY_REASON)
         key = None
+    node_key = getattr(p, "node_category_key", None)
+    if node_key is not None and node_key not in known_keys:
+        node_key = None
+    from_title = key is not None and node_key is None
 
-    if key is not None:
+    if row is not None and row.status is ShopCategoryMapStatus.IGNORED:
+        return _Resolution(exclusion_reason=IGNORED_NODE_REASON)
+    if row is not None and row.status is ShopCategoryMapStatus.MANUAL and row.category_key:
+        # Слово названия сильнее решения по узлу: узел у таких магазинов — только подсказка
+        # группы, и «куртка» из узла с юбками должна остаться курткой (19-feed-mapping §3.4).
+        return _Resolution(key if from_title else row.category_key, None, from_title)
+
+    if node_key is not None:
         if node_id and row is None:
             row = ShopCategoryMap(
                 store_id=store.id,
                 external_category_id=node_id,
                 external_path=_clip(p.external_category_path, 500),
-                category_key=key,
+                category_key=node_key,
                 status=ShopCategoryMapStatus.AUTO,
             )
             session.add(row)
             cat_map[node_id] = row
         elif row is not None and row.status is ShopCategoryMapStatus.PENDING:
-            row.category_key = key
+            row.category_key = node_key
             row.status = ShopCategoryMapStatus.AUTO
-        return key, None
-
-    if row is not None and row.status is ShopCategoryMapStatus.AUTO and row.category_key:
-        return row.category_key, None
+        elif (
+            row is not None
+            and row.status is ShopCategoryMapStatus.AUTO
+            and row.category_key != node_key
+        ):
+            # Словарь коннектора поменялся — AUTO-строка идёт за ним (MANUAL так не перетирается).
+            row.category_key = node_key
+        return _Resolution(key or node_key, None, False)
 
     if node_id and row is None:
         row = ShopCategoryMap(
@@ -322,7 +360,12 @@ def _resolve_category(
         )
         session.add(row)
         cat_map[node_id] = row
-    return None, None
+    if key is not None:
+        return _Resolution(key, None, True)
+
+    if row is not None and row.status is ShopCategoryMapStatus.AUTO and row.category_key:
+        return _Resolution(row.category_key, None, False)
+    return _Resolution()
 
 
 async def _apply_one(
@@ -339,21 +382,30 @@ async def _apply_one(
 ) -> None:
     exclusion = p.exclusion_reason
     category_key: str | None = None
+    from_title = False
     # M-2 (security 21.09): ссылка из фида уходит в системный openURL, поэтому только http(s);
     # tel:/intent:/javascript: и прочее не импортируем (гаснет, если уже было).
     if not exclusion and not _is_web_url(p.out_url):
         exclusion = "bad_out_url_scheme"
     if not exclusion:
-        category_key, exclusion = _resolve_category(
+        resolved = _resolve_category(
             p, cat_map=cat_map, known_keys=known_keys, session=session, store=store, stats=stats
+        )
+        category_key, exclusion, from_title = (
+            resolved.category_key,
+            resolved.exclusion_reason,
+            resolved.from_title,
         )
 
     if exclusion:
         _bump(stats.excluded_by_reason, exclusion)
         if existing is not None:
             # Уже была в каталоге, теперь исключена — гаснет, но остаётся строкой: на неё могут
-            # ссылаться сохранённые (штамп «недоступно»).
+            # ссылаться сохранённые (штамп «недоступно»). Причину храним (QA 21.09, дефект 8):
+            # без неё решение модератора по узлу и включение магазина оживляли карточку, которую
+            # коннектор выбросил по слову названия (D-0.35), до ближайшего ночного снятия.
             existing.status = ShopProductStatus.HIDDEN
+            existing.exclusion_reason = exclusion[:EXCLUSION_REASON_MAX]
             existing.last_seen_at = now
             existing.missing_streak = 0
         return
@@ -373,6 +425,7 @@ async def _apply_one(
             store_id=store.id,
             external_key=p.external_key[:120],
             category_key=category_key,
+            category_from_title=from_title,
             status=target,
             first_seen_at=now,
             last_seen_at=now,
@@ -392,6 +445,9 @@ async def _apply_one(
     existing.missing_streak = 0
     existing.status = target
     existing.category_key = category_key
+    existing.category_from_title = from_title
+    # Карточка вернулась живой — прошлая причина исключения больше не действует.
+    existing.exclusion_reason = None
     if existing.content_hash == p.content_hash:
         stats.unchanged += 1
         if any(isinstance(entry, str) for entry in existing.pictures or []):

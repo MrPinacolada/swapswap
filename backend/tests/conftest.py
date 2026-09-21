@@ -274,6 +274,9 @@ def _clear_rate_limits() -> None:
         # разъедутся молча: они останутся правдоподобными.
         "fx:*",
         "stale:fx:*",
+        # D-0.36: лок снятия фида (`shop:sync:lock:<коннектор>`) и анти-DoS-окна Shop. Ключи
+        # строятся из ключа коннектора и id юзера — и то и другое повторяется между тестами.
+        "shop:*",
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

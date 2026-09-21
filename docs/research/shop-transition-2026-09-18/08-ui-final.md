@@ -78,7 +78,7 @@ app/shop/registry.py             # CONNECTORS: dict[key, StoreConnector]; учи
 | GET | `/favorites` | **расширяется**: товары и вещи одним списком по времени сохранения, `kind: item\|product`; товар несёт `saved_price`, текущую цену, `sold_out`; отдельно `unseen_count` |
 | POST | `/favorites/seen` | гасит счётчик на сердце (вход на вкладку) |
 | GET/PUT | `/users/me/feed-position` | серверная позиция ленты `main\|kids\|free` (дефолт после переворота `main`, D-0.3) + флаги разовых показов: `shop_switcher_hint_shown`, `free_disc_tip_shown` |
-| admin | `/admin/shop/stores`, `/admin/shop/category-map`, `/admin/shop/sync` | список магазинов со статусом и городами, очередь несматченных узлов (выбор атомика или `ignored`), ручной запуск снятия |
+| admin | `/admin/shop/stores`, `/admin/shop/category-map`, `/admin/shop/stores/{key}/sync` | список магазинов со статусом и городами, очередь несматченных узлов (выбор атомика или `ignored`), ручной запуск снятия (409, если снятие этого фида уже идёт) |
 
 Пагинация: cursor. Формат ошибок стандартный. Аналитика (allowlist первым коммитом): серверные
 `shop_feed_loaded`, `shop_out`, `shop_favorite_add`, `shop_favorite_remove`; клиентские

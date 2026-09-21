@@ -78,10 +78,12 @@ async def feed(
     position: Annotated[Position, Query()] = "main",
     cursor: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
-    categories: Annotated[list[str] | None, Query()] = None,
+    # L-7 (security 21.09): потолок на длину списков — `IN (…)` на тысячи значений это лишняя
+    # работа планировщику, а шторка фильтров столько чипов не показывает физически.
+    categories: Annotated[list[str] | None, Query(max_length=50)] = None,
     sizes: Annotated[list[ItemSize] | None, Query()] = None,
     price_max: Annotated[int | None, Query(ge=0)] = None,
-    stores: Annotated[list[int] | None, Query()] = None,
+    stores: Annotated[list[int] | None, Query(max_length=50)] = None,
     discount: Annotated[bool, Query()] = False,
 ) -> ShopFeedPage:
     page = await shop_service.feed(

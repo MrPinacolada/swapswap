@@ -151,8 +151,9 @@ async def test_no_network_credentials_is_recorded_not_raised(
     sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Реальный `registry.adapter_for` без кредов бросает `NetworkNotConfigured`; `sync_store`
-    обязан поймать и положить в `stats.error`. Дополнительно фиксируем, ГДЕ эта ошибка видна:
-    при первом снятии строки магазина ещё нет, и `_record_error` записать её некуда."""
+    обязан поймать и положить в `stats.error`. Плюс дефект 12: при первом снятии строки магазина
+    ещё нет, и её заводит сам `_record_error` — иначе CRM показывает «никогда не снимался» без
+    причины, и модератору нечего чинить."""
     s = get_settings()
     for name in ("admitad_client_id", "admitad_client_secret", "gdeslon_api_token"):
         monkeypatch.setattr(s, name, "")
@@ -169,8 +170,15 @@ async def test_no_network_credentials_is_recorded_not_raised(
         assert "нет" in stats.error
         async with sm() as session:
             store = await session.scalar(select(ShopStore).where(ShopStore.connector_key == key))
-        # Первое снятие: строки нет → ошибка только в логе, CRM видит «никогда не снимался».
-        assert store is None
+        # Первое снятие: строку заводит запись ошибки, и CRM видит ПРИЧИНУ, а не пустоту.
+        assert store is not None
+        assert store.name == registry.CONNECTORS[key].display_name
+        assert store.external_id == registry.CONNECTORS[key].external_id
+        assert store.last_sync_at == T0
+        assert store.last_sync_stats is not None
+        assert store.last_sync_stats["error"] == stats.error
+        # Каталога у такой строки нет — снятие не дошло до карточек.
+        assert store.last_sync_stats["products_total"] == 0
 
 
 # ── Диагностика: что ещё ломается ПОСЛЕ attrs (обход дефекта только в тесте) ────────────────
