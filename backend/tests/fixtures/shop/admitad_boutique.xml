@@ -1,0 +1,920 @@
+<?xml version='1.0' encoding='utf-8'?>
+<yml_catalog date="20 Sep 2026 23:18:54"><shop><name>Fixture Boutique</name><company>Fixture Boutique</company><url>https://fixture-boutique.example/</url><currencies>
+			<currency id="RUR" rate="1.000" />
+		</currencies>
+		<categories>					<category id="57">НОВИНКИ</category>
+									<category id="682" parentId="57">Платья</category>
+									<category id="712" parentId="57">Блузки | Рубашки</category>
+									<category id="674" parentId="57">Трикотаж</category>
+									<category id="2492" parentId="674">Платья</category>
+									<category id="2493" parentId="674">Комплекты</category>
+									<category id="2496" parentId="674">Джемперы и свитеры</category>
+									<category id="2494" parentId="674">Брюки</category>
+									<category id="2495" parentId="674">Юбки</category>
+									<category id="676" parentId="57">Жакеты</category>
+									<category id="713" parentId="57">Брюки</category>
+									<category id="675" parentId="57">Джинсы</category>
+									<category id="1514" parentId="57">Верхняя одежда</category>
+									<category id="2280" parentId="1514">Бомберы</category>
+									<category id="679" parentId="1514">Куртки</category>
+									<category id="2466" parentId="1514">Кожа и замша</category>
+									<category id="1748" parentId="1514">Пуховики</category>
+									<category id="2264" parentId="1514">Шубы</category>
+									<category id="1325" parentId="1514">Тренчи и плащи</category>
+									<category id="678" parentId="57">Комбинезоны</category>
+									<category id="1421" parentId="57">Жилеты</category>
+									<category id="686" parentId="57">Юбки</category>
+									<category id="685" parentId="57">Шорты</category>
+									<category id="1524" parentId="57">Корсеты | Топы</category>
+									<category id="820" parentId="57">Футболки | Лонгсливы</category>
+									<category id="1529" parentId="57">Боди</category>
+									<category id="714" parentId="57">Нижнее белье | Одежда для дома</category>
+									<category id="2462" parentId="57">Аксессуары</category>
+									<category id="2195" parentId="57">Бижутерия</category>
+									<category id="710" parentId="57">Сумки</category>
+									<category id="2210" parentId="57">Обувь</category>
+									<category id="1977">LOVE DAYS -20%</category>
+									<category id="68">ОДЕЖДА</category>
+									<category id="2630" parentId="68">Образы на выпускной</category>
+									<category id="2429" parentId="68">Тренды</category>
+									<category id="2459" parentId="2429">September Mood</category>
+									<category id="2721" parentId="2429">Sport&amp;Chic</category>
+									<category id="2517" parentId="2429">Red</category>
+									<category id="2720" parentId="2429">Deep blue</category>
+									<category id="2421" parentId="2429">Olive green</category>
+									<category id="2688" parentId="2429">Grey shadows</category>
+									<category id="2474" parentId="2429">Кожа | Замша</category>
+									<category id="2703" parentId="2429">Мех</category>
+									<category id="2695" parentId="2429">Cozy autumn</category>
+									<category id="2626" parentId="2429">Ажурные элементы</category>
+									<category id="2512" parentId="2429">Бельевой стиль</category>
+									<category id="2520" parentId="2429">Mille fleur</category>
+									<category id="2277" parentId="2429">Boho Chic</category>
+									<category id="2614" parentId="2429">Нежные оттенки</category>
+									<category id="2511" parentId="2429">Акцентные рукава</category>
+									<category id="2551" parentId="2429">Принт: горошек</category>
+									<category id="2505" parentId="2429">Cozy mood</category>
+									<category id="2515" parentId="2429">Cozy winter</category>
+									<category id="2449" parentId="2429">New retro</category>
+									<category id="2414" parentId="2429">Shades of summer</category>
+									<category id="2415" parentId="2414">Baby pink</category>
+									<category id="2416" parentId="2414">Berry</category>
+									<category id="2418" parentId="2414">Butter yellow</category>
+									<category id="2419" parentId="2414">Caramel brown</category>
+									<category id="2420" parentId="2414">Choco</category>
+									<category id="2417" parentId="2414">Milky white</category>
+									<category id="2422" parentId="2414">Mustard yellow</category>
+									<category id="2513" parentId="2429">Блеск и сияние</category>
+									<category id="2689" parentId="2429">Жаккард</category>
+									<category id="2514" parentId="2429">Корсет</category>
+									<category id="2593" parentId="2429">Пижамная вечеринка</category>
+									<category id="2722" parentId="2429">Прозрачность</category>
+									<category id="2518" parentId="2429">Твид</category>
+									<category id="2457" parentId="2429">Экомех</category>
+									<category id="1504" parentId="68">Верхняя одежда</category>
+									<category id="83" parentId="1504">Пальто | плащи</category>
+									<category id="2094" parentId="1504">Бомберы</category>
+									<category id="80" parentId="1504">Куртки</category>
+									<category id="2705" parentId="1504">Полупальто</category>
+									<category id="2467" parentId="1504">Кожа | замша</category>
+									<category id="2096" parentId="1504">Демисезонные куртки</category>
+									<category id="2536" parentId="1504">Шубы и дубленки</category>
+									<category id="1294" parentId="1504">Пуховики</category>
+									<category id="2738" parentId="1504">Парки</category>
+									<category id="2350" parentId="1504">Эксклюзивно онлайн</category>
+									<category id="1326" parentId="1504">Тренчи | плащи</category>
+									<category id="1295" parentId="1504">Дубленки</category>
+									<category id="2027" parentId="1504">Косухи</category>
+									<category id="2095" parentId="1504">Пуховики с капюшоном</category>
+									<category id="2727" parentId="1504">С мехом</category>
+									<category id="1796" parentId="1504">Шубы</category>
+									<category id="2450" parentId="68">Офисная коллекция</category>
+									<category id="2456" parentId="2450">Шорты</category>
+									<category id="2451" parentId="2450">Жакеты</category>
+									<category id="2454" parentId="2450">Брюки</category>
+									<category id="2453" parentId="2450">Юбки</category>
+									<category id="2718" parentId="2450">Джинсы</category>
+									<category id="2455" parentId="2450">Блузы | Рубашки</category>
+									<category id="2715" parentId="2450">Джемперы | Кардиганы</category>
+									<category id="2710" parentId="2450">Топы | боди</category>
+									<category id="2713" parentId="2450">Платья | Комбинезоны</category>
+									<category id="2711" parentId="2450">Тренчи | Пальто</category>
+									<category id="2712" parentId="2450">Сумки | Обувь</category>
+									<category id="2714" parentId="2450">Аксессуары</category>
+									<category id="2141" parentId="68">Льняная коллекция</category>
+									<category id="2390" parentId="2141">Платья и комбинезоны</category>
+									<category id="2391" parentId="2141">Блузки и рубашки</category>
+									<category id="2393" parentId="2141">Брюки</category>
+									<category id="2394" parentId="2141">Жакеты</category>
+									<category id="2392" parentId="2141">Юбки и шорты</category>
+									<category id="2395" parentId="2141">Топы</category>
+									<category id="84" parentId="68">Платья | Комбинезоны</category>
+									<category id="1426" parentId="84">Трикотажные</category>
+									<category id="575" parentId="84">Мини</category>
+									<category id="1198" parentId="84">Миди</category>
+									<category id="574" parentId="84">Макси</category>
+									<category id="2271" parentId="84">Комбинезоны</category>
+									<category id="2006" parentId="84">Офисные</category>
+									<category id="85" parentId="84">Вечерние</category>
+									<category id="2254" parentId="84">Повседневные</category>
+									<category id="1493" parentId="84">Платье-пиджак</category>
+									<category id="2729" parentId="84">С кружевом</category>
+									<category id="2730" parentId="84">С мехом</category>
+									<category id="1781" parentId="84">Комбинация и сарафаны</category>
+									<category id="2347" parentId="84">Эксклюзивно онлайн</category>
+									<category id="2731" parentId="84">А-силуэт</category>
+									<category id="1265" parentId="84">Без рукавов</category>
+									<category id="1428" parentId="84">Джинсовые</category>
+									<category id="1267" parentId="84">Кожаные</category>
+									<category id="2556" parentId="84">Лен</category>
+									<category id="1761" parentId="84">На бретелях</category>
+									<category id="2099" parentId="84">На выпускной</category>
+									<category id="1425" parentId="84">Платье-рубашка</category>
+									<category id="2732" parentId="84">С драпировкой</category>
+									<category id="1481" parentId="84">С запахом</category>
+									<category id="578" parentId="84">С принтом</category>
+									<category id="651" parentId="84">С рукавом</category>
+									<category id="1427" parentId="84">Футляр</category>
+									<category id="1994" parentId="68">Костюмы</category>
+									<category id="2292" parentId="1994">Брючные</category>
+									<category id="2293" parentId="1994">С юбкой</category>
+									<category id="2468" parentId="1994">Трикотажные</category>
+									<category id="2296" parentId="1994">Офисные</category>
+									<category id="2297" parentId="1994">Спортивные</category>
+									<category id="2601" parentId="1994">Лен</category>
+									<category id="2295" parentId="1994">С жилетом</category>
+									<category id="2294" parentId="1994">С шортами</category>
+									<category id="75" parentId="68">Жакеты | Жилеты</category>
+									<category id="2596" parentId="75">Лен</category>
+									<category id="1383" parentId="75">Однобортные</category>
+									<category id="1381" parentId="75">Классические</category>
+									<category id="1292" parentId="75">Приталенные</category>
+									<category id="2321" parentId="75">Прямого кроя</category>
+									<category id="2212" parentId="75">Укороченные</category>
+									<category id="2111" parentId="75">Твидовые</category>
+									<category id="2211" parentId="75">Кожа&amp;замша</category>
+									<category id="1291" parentId="75">Удлиненные</category>
+									<category id="1382" parentId="75">Двубортные</category>
+									<category id="2351" parentId="75">Эксклюзивно онлайн</category>
+									<category id="69" parentId="68">Блузки | Рубашки</category>
+									<category id="2550" parentId="69">Лен и хлопок</category>
+									<category id="1972" parentId="69">Блузки</category>
+									<category id="1293" parentId="69">Рубашки</category>
+									<category id="559" parentId="69">Воланы, вышивка, кружево</category>
+									<category id="1196" parentId="69">Короткие рукава</category>
+									<category id="561" parentId="69">Длинные рукава</category>
+									<category id="560" parentId="69">С принтом</category>
+									<category id="2105" parentId="69">Атласные</category>
+									<category id="2355" parentId="69">Эксклюзивно онлайн</category>
+									<category id="2227" parentId="69">Классические</category>
+									<category id="1739" parentId="68">Трикотаж</category>
+									<category id="72" parentId="1739">Джемперы и свитеры</category>
+									<category id="1378" parentId="72">Без рукавов</category>
+									<category id="1377" parentId="72">С длинными рукавами</category>
+									<category id="1376" parentId="72">С короткими рукавами</category>
+									<category id="1380" parentId="72">С объемными рукавами</category>
+									<category id="2706" parentId="72">На молнии</category>
+									<category id="77" parentId="1739">Кардиганы</category>
+									<category id="1491" parentId="1739">Водолазки</category>
+									<category id="2279" parentId="1739">Толстовки</category>
+									<category id="2472" parentId="1739">Комплекты</category>
+									<category id="2469" parentId="1739">Платья</category>
+									<category id="2470" parentId="1739">Юбки</category>
+									<category id="2471" parentId="1739">Брюки</category>
+									<category id="2697" parentId="1739">Топы</category>
+									<category id="2233" parentId="1739">Шерсть и кашемир</category>
+									<category id="2348" parentId="1739">Эксклюзивно онлайн</category>
+									<category id="1845" parentId="1739">С принтом</category>
+									<category id="1497" parentId="1739">Свитеры</category>
+									<category id="2113" parentId="1739">Удлиненные кардиганы</category>
+									<category id="2112" parentId="1739">Укороченные джемперы</category>
+									<category id="1797" parentId="68">Шерсть и кашемир</category>
+									<category id="2246" parentId="1797">Джемперы | Свитеры</category>
+									<category id="2247" parentId="1797">Кардиганы</category>
+									<category id="2248" parentId="1797">Юбки</category>
+									<category id="2249" parentId="1797">Брюки</category>
+									<category id="2250" parentId="1797">Платья</category>
+									<category id="2719" parentId="1797">Костюмы</category>
+									<category id="2251" parentId="1797">Верхняя одежда</category>
+									<category id="2252" parentId="1797">Шапки | Шарфы | Перчатки</category>
+									<category id="2245" parentId="1797">Водолазки</category>
+									<category id="2253" parentId="1797">Жакеты</category>
+									<category id="2465" parentId="68">Базовый гардероб</category>
+									<category id="73" parentId="68">Джинсы</category>
+									<category id="2597" parentId="73">Белые</category>
+									<category id="2308" parentId="73">С высокой посадкой</category>
+									<category id="1367" parentId="73">Прямые</category>
+									<category id="2300" parentId="73">Расслабленный силуэт</category>
+									<category id="2305" parentId="73">Расклешенные</category>
+									<category id="1369" parentId="73">Широкие</category>
+									<category id="2302" parentId="73">Зауженные</category>
+									<category id="2304" parentId="73">Багги</category>
+									<category id="2534" parentId="73">Укороченные</category>
+									<category id="2602" parentId="73">Рваные</category>
+									<category id="2349" parentId="73">Эксклюзивно онлайн</category>
+									<category id="2535" parentId="73">Mom</category>
+									<category id="2306" parentId="73">Mom fit</category>
+									<category id="2307" parentId="73">Ripped</category>
+									<category id="2303" parentId="73">Straight</category>
+									<category id="2301" parentId="73">Wide leg</category>
+									<category id="2270" parentId="73">Вечерние</category>
+									<category id="1366" parentId="73">С высокой посадкой</category>
+									<category id="2104" parentId="73">Скинни</category>
+									<category id="76" parentId="68">Жилеты</category>
+									<category id="2600" parentId="76">Лен</category>
+									<category id="1584" parentId="76">Костюмные</category>
+									<category id="1583" parentId="76">Трикотажные</category>
+									<category id="2352" parentId="76">Эксклюзивно онлайн</category>
+									<category id="71" parentId="68">Брюки</category>
+									<category id="2604" parentId="71">Белые</category>
+									<category id="564" parentId="71">Классические</category>
+									<category id="565" parentId="71">Прямые</category>
+									<category id="567" parentId="71">Широкие</category>
+									<category id="1582" parentId="71">Расклешенные</category>
+									<category id="563" parentId="71">Зауженные</category>
+									<category id="566" parentId="71">Укороченные</category>
+									<category id="2106" parentId="71">Льняные</category>
+									<category id="1264" parentId="71">Кожа и замша</category>
+									<category id="1502" parentId="71">Трикотажные</category>
+									<category id="2478" parentId="71">С защипами</category>
+									<category id="2698" parentId="71">Алладины</category>
+									<category id="1579" parentId="71">Леггинсы</category>
+									<category id="1363" parentId="71">Кюлоты</category>
+									<category id="1436" parentId="71">Палаццо</category>
+									<category id="2107" parentId="71">С высокой посадкой</category>
+									<category id="2475" parentId="71">С шерстью</category>
+									<category id="2353" parentId="71">Эксклюзивно онлайн</category>
+									<category id="93" parentId="68">Юбки</category>
+									<category id="2606" parentId="93">Лен</category>
+									<category id="557" parentId="93">Мини</category>
+									<category id="568" parentId="93">Миди</category>
+									<category id="1200" parentId="93">Макси</category>
+									<category id="1750" parentId="93">Трикотажные</category>
+									<category id="1262" parentId="93">Замша | Кожа</category>
+									<category id="2599" parentId="93">С кружевом</category>
+									<category id="570" parentId="93">Юбка-карандаш</category>
+									<category id="1843" parentId="93">Юбка-шорты</category>
+									<category id="571" parentId="93">Джинсовые</category>
+									<category id="1751" parentId="93">Атласные</category>
+									<category id="1484" parentId="93">На запах</category>
+									<category id="2109" parentId="93">Прямые</category>
+									<category id="2110" parentId="93">С завышенной талией</category>
+									<category id="2108" parentId="93">Трапеции</category>
+									<category id="2354" parentId="93">Эксклюзивно онлайн</category>
+									<category id="2322" parentId="93">Юбка-баллон</category>
+									<category id="78" parentId="68">Комбинезоны</category>
+									<category id="2554" parentId="78">Лен</category>
+									<category id="1290" parentId="78">Брючные</category>
+									<category id="2337" parentId="78">С открытыми плечами</category>
+									<category id="2357" parentId="78">Эксклюзивно онлайн</category>
+									<category id="2335" parentId="78">Длинные</category>
+									<category id="2341" parentId="78">Карго</category>
+									<category id="1289" parentId="78">Кожаные</category>
+									<category id="2336" parentId="78">Короткие</category>
+									<category id="2339" parentId="78">С длинным рукавом</category>
+									<category id="2338" parentId="78">С жилетом</category>
+									<category id="2340" parentId="78">С коротким рукавом</category>
+									<category id="1371" parentId="78">Вечерние</category>
+									<category id="1288" parentId="78">Джинсовые</category>
+									<category id="1287" parentId="78">С шортами</category>
+									<category id="91" parentId="68">Шорты</category>
+									<category id="1375" parentId="91">Джинсовые</category>
+									<category id="1374" parentId="91">Классические шорты</category>
+									<category id="2269" parentId="91">Юбки-шорты</category>
+									<category id="2360" parentId="91">Эксклюзивно онлайн</category>
+									<category id="1372" parentId="91">Бермуды</category>
+									<category id="1501" parentId="91">Кожаные</category>
+									<category id="1463" parentId="91">Короткие</category>
+									<category id="1462" parentId="91">С завышенной талией</category>
+									<category id="89" parentId="68">Корсеты | Топы</category>
+									<category id="1795" parentId="89">Корсеты и бандо</category>
+									<category id="2102" parentId="89">Топы на бретелях</category>
+									<category id="2598" parentId="89">Кружевные</category>
+									<category id="2605" parentId="89">Лен</category>
+									<category id="2103" parentId="89">Кроп топы</category>
+									<category id="2553" parentId="89">Трикотажные</category>
+									<category id="2358" parentId="89">Эксклюзивно онлайн</category>
+									<category id="1528" parentId="68">Боди</category>
+									<category id="2541" parentId="1528">С длинным рукавом</category>
+									<category id="2542" parentId="1528">Без рукавов</category>
+									<category id="2540" parentId="1528">На бретелях</category>
+									<category id="2356" parentId="1528">Эксклюзивно онлайн</category>
+									<category id="1960" parentId="68">Деним</category>
+									<category id="2215" parentId="1960">Джинсы</category>
+									<category id="2313" parentId="2215">Baggy</category>
+									<category id="2314" parentId="2215">Flare</category>
+									<category id="2315" parentId="2215">Mom fit</category>
+									<category id="2309" parentId="2215">Relaxed</category>
+									<category id="2316" parentId="2215">Ripped</category>
+									<category id="2311" parentId="2215">Skinny</category>
+									<category id="2312" parentId="2215">Straight</category>
+									<category id="2310" parentId="2215">Wide leg</category>
+									<category id="2317" parentId="2215">С высокой посадкой</category>
+									<category id="2216" parentId="1960">Юбки</category>
+									<category id="2217" parentId="1960">Платья и комбинезоны</category>
+									<category id="2218" parentId="1960">Шорты</category>
+									<category id="2231" parentId="1960">Рубашки и топы</category>
+									<category id="2219" parentId="1960">Джинсовые куртки</category>
+									<category id="2342" parentId="1960">Комбинезоны</category>
+									<category id="2603" parentId="1960">Комплекты</category>
+									<category id="90" parentId="68">Футболки | Лонгсливы</category>
+									<category id="2428" parentId="90">Белые</category>
+									<category id="1386" parentId="90">Без принта</category>
+									<category id="2132" parentId="90">Лонгсливы</category>
+									<category id="2607" parentId="90">Поло</category>
+									<category id="2577" parentId="90">С декором</category>
+									<category id="2359" parentId="90">Эксклюзивно онлайн</category>
+									<category id="1385" parentId="90">С принтом</category>
+									<category id="2032" parentId="68">Нижнее белье | Одежда для дома</category>
+									<category id="2035" parentId="2032">Бюстгальтеры</category>
+									<category id="2034" parentId="2032">Трусы</category>
+									<category id="2268" parentId="2032">Домашняя одежда</category>
+									<category id="2284" parentId="2032">Боди</category>
+									<category id="2197" parentId="2032">Блузки пижамные</category>
+									<category id="2196" parentId="2032">Брюки пижамные</category>
+									<category id="1517" parentId="68">Для спорта | Фитнеса</category>
+									<category id="1578" parentId="1517">Худи и толстовки</category>
+									<category id="1577" parentId="1517">Брюки и лосины</category>
+									<category id="1762" parentId="1517">Футболки и топы</category>
+									<category id="1763" parentId="1517">Шорты и велосипедки</category>
+									<category id="2278" parentId="1517">Легинсы</category>
+									<category id="2608" parentId="1517">Комплекты</category>
+									<category id="2152" parentId="68">Купальники</category>
+									<category id="2153" parentId="2152">Купальные лифы</category>
+									<category id="2154" parentId="2152">Купальные трусы</category>
+									<category id="2155" parentId="2152">Слитные купальники</category>
+									<category id="2546" parentId="68">Весна в городе</category>
+									<category id="2143" parentId="68">premial</category>
+									<category id="2401" parentId="68">BASIC</category>
+									<category id="2366" parentId="68">Butter Yellow</category>
+									<category id="2220" parentId="68">CHOCO</category>
+									<category id="2361" parentId="68">choice</category>
+									<category id="2267" parentId="68">GIFTS</category>
+									<category id="2005" parentId="68">LINGERIE TREND</category>
+									<category id="1993" parentId="68">Millefleur</category>
+									<category id="2409" parentId="68">Sport</category>
+									<category id="2410" parentId="68">Summer in the City</category>
+									<category id="2404" parentId="68">Total Black</category>
+									<category id="2372" parentId="68">Vacation time</category>
+									<category id="1862" parentId="68">БАЗОВЫЙ ГАРДЕРОБ</category>
+									<category id="2707" parentId="68">В ритме города</category>
+									<category id="1932" parentId="68">Вечерняя коллекция</category>
+									<category id="2669" parentId="68">Выбор Александра Рогова</category>
+									<category id="1997" parentId="68">Лонгсливы</category>
+									<category id="2726" parentId="68">Меховые акценты</category>
+									<category id="1791" parentId="68">НАТУРАЛЬНАЯ И ЭКОКОЖА</category>
+									<category id="1772" parentId="68">Натуральные ткани</category>
+									<category id="1965" parentId="1772">Лен и хлопок</category>
+									<category id="2072" parentId="68">Новогодняя коллекция</category>
+									<category id="2538" parentId="68">Новый сезон весна-лето'26</category>
+									<category id="64" parentId="68">Одежда для дома</category>
+									<category id="116" parentId="64">Одежда для дома и сна</category>
+									<category id="65" parentId="64">Халаты</category>
+									<category id="2144" parentId="68">Открытые плечи</category>
+									<category id="2272" parentId="68">Платья и комбинезоны</category>
+									<category id="2171" parentId="68">Платья с открытой спиной</category>
+									<category id="1944" parentId="68">Премиальная коллекция</category>
+									<category id="2638" parentId="68">Свадебная коллекция</category>
+									<category id="2000" parentId="68">Свадебный сезон</category>
+									<category id="2716" parentId="68">Специальное предложение</category>
+									<category id="2081" parentId="68">Твидовая коллекция</category>
+									<category id="2590" parentId="68">Трендовая подборка</category>
+									<category id="2733" parentId="68">Фактуры осени</category>
+									<category id="2273" parentId="68">Черные платья</category>
+									<category id="2243" parentId="68">Шапки, перчатки, шарфы</category>
+									<category id="110" parentId="2243">Шапки</category>
+									<category id="61" parentId="2243">Перчатки</category>
+									<category id="111" parentId="2243">Шарфы и платки</category>
+									<category id="108" parentId="2243">Платки</category>
+									<category id="2463" parentId="68">топ-100</category>
+									<category id="2504" parentId="2463">проверка</category>
+									<category id="1991">ЭКСКЛЮЗИВНО ОНЛАЙН</category>
+									<category id="2611" parentId="1991">LOVE REPUBLIC X LAMODA</category>
+									<category id="2117" parentId="1991">Платья</category>
+									<category id="2368" parentId="1991">Костюмы</category>
+									<category id="2125" parentId="1991">Блузки и рубашки</category>
+									<category id="2119" parentId="1991">Трикотаж</category>
+									<category id="2124" parentId="1991">Брюки</category>
+									<category id="2118" parentId="1991">Джинсы</category>
+									<category id="2116" parentId="1991">Верхняя одежда</category>
+									<category id="2123" parentId="1991">Жакеты</category>
+									<category id="2121" parentId="1991">Топы и корсеты</category>
+									<category id="2120" parentId="1991">Боди</category>
+									<category id="2115" parentId="1991">Юбки</category>
+									<category id="2126" parentId="1991">Шорты</category>
+									<category id="2369" parentId="1991">Комбинезоны</category>
+									<category id="2122" parentId="1991">Футболки и лонгсливы</category>
+									<category id="1342">ОБУВЬ</category>
+									<category id="2261" parentId="1342">Ботильоны | Ботинки</category>
+									<category id="2260" parentId="1342">Сапоги | Ботфорты</category>
+									<category id="2543" parentId="1342">Лоферы</category>
+									<category id="2262" parentId="1342">Туфли | Балетки</category>
+									<category id="2364" parentId="1342">Босоножки | Сандалии</category>
+									<category id="2365" parentId="1342">На плоской подошве</category>
+									<category id="63">СУМКИ</category>
+									<category id="2573" parentId="63">Натуральная кожа</category>
+									<category id="2574" parentId="63">Большие</category>
+									<category id="2575" parentId="63">Средние</category>
+									<category id="2576" parentId="63">Мини</category>
+									<category id="2431">АКСЕССУАРЫ | УКРАШЕНИЯ</category>
+									<category id="2728" parentId="2431">Мех</category>
+									<category id="2441" parentId="2431">Головные уборы</category>
+									<category id="2442" parentId="2431">Платки | Шарфы</category>
+									<category id="2723" parentId="2431">Манишки | Воротники</category>
+									<category id="2464" parentId="2431">Перчатки | Варежки</category>
+									<category id="2434" parentId="2431">Серьги</category>
+									<category id="2435" parentId="2431">Шейные украшения</category>
+									<category id="2699" parentId="2431">Броши</category>
+									<category id="2438" parentId="2431">Кольца и браслеты</category>
+									<category id="2443" parentId="2431">Ремни и пояса</category>
+									<category id="2440" parentId="2431">Очки</category>
+									<category id="2436" parentId="2431">Для волос</category>
+									<category id="2444" parentId="2431">Носки и колготки</category>
+									<category id="2445" parentId="2431">Брелоки</category>
+									<category id="2432" parentId="2431">Аксессуары</category>
+									<category id="2437" parentId="2431">Браслеты</category>
+									<category id="2433" parentId="2431">Украшения</category>
+									<category id="109">УКРАШЕНИЯ</category>
+									<category id="1448" parentId="109">Браслеты</category>
+									<category id="1449" parentId="109">Броши</category>
+									<category id="1432" parentId="109">Для волос</category>
+									<category id="1722" parentId="109">Кольца</category>
+									<category id="1431" parentId="109">Ободки</category>
+									<category id="2370" parentId="109">Ракушки и жемчужины</category>
+									<category id="1429" parentId="109">Серьги</category>
+									<category id="2101" parentId="109">Чокеры</category>
+									<category id="1430" parentId="109">Шейные украшения</category>
+									<category id="59">АКСЕССУАРЫ</category>
+									<category id="137" parentId="59">Очки</category>
+									<category id="2255" parentId="59">Головные уборы</category>
+									<category id="2256" parentId="2255">Шапки</category>
+									<category id="2257" parentId="2255">Перчатки</category>
+									<category id="2258" parentId="2255">Шарфы и платки</category>
+									<category id="2259" parentId="2255">Платки</category>
+									<category id="107" parentId="59">Платки и шарфы</category>
+									<category id="62" parentId="59">Ремни</category>
+									<category id="2244" parentId="59">Носки и колготки</category>
+									<category id="2290" parentId="59">носки тест</category>
+									<category id="2396">НИЖНЕЕ БЕЛЬЕ И ДОМАШНЯЯ ОДЕЖДА</category>
+									<category id="2406" parentId="2396">Бюстгальтеры</category>
+									<category id="2405" parentId="2396">Трусы</category>
+									<category id="2499" parentId="2396">Одежда для дома</category>
+									<category id="2236">BEAUTY</category>
+									<category id="2362" parentId="2236">Тинты-бальзамы</category>
+									<category id="2631" parentId="2236">Мисты</category>
+									<category id="2363" parentId="2236">Кремы</category>
+									<category id="2242" parentId="2236">Лосьоны</category>
+									<category id="2241" parentId="2236">Парфюм</category>
+									<category id="2240" parentId="2236">Свечи</category>
+									<category id="2413" parentId="2236">Шиммеры</category>
+									<category id="2397">ЛИМИТИРОВАННЫЕ КОЛЛЕКЦИИ</category>
+									<category id="2399" parentId="2397">Коллекция Премиум</category>
+									<category id="2400" parentId="2397">Коллекция Студио</category>
+									<category id="2398" parentId="2397">Вечерняя коллекция</category>
+									<category id="2583">ЛЬНЯНАЯ КОЛЛЕКЦИЯ</category>
+									<category id="2585" parentId="2583">Блузки и рубашки</category>
+									<category id="2586" parentId="2583">Брюки</category>
+									<category id="2587" parentId="2583">Жакеты и жилеты</category>
+									<category id="2584" parentId="2583">Платья и комбинезоны</category>
+									<category id="2589" parentId="2583">Топы</category>
+									<category id="2588" parentId="2583">Юбки и шорты</category>
+									<category id="2075">ГИД ПО ПОДАРКАМ</category>
+									<category id="1979">ВЕЧЕРНЯЯ КОЛЛЕКЦИЯ</category>
+									<category id="2150">ДЕНИМ</category>
+									<category id="2159">ПЛЯЖНАЯ КОЛЛЕКЦИЯ</category>
+									<category id="58">РАСПРОДАЖА</category>
+									<category id="1725" parentId="58">Верхняя одежда</category>
+									<category id="1359" parentId="1725">Плащи</category>
+									<category id="790" parentId="1725">Куртки и пуховики</category>
+									<category id="717" parentId="1725">Пальто</category>
+									<category id="1749" parentId="1725">Пуховики</category>
+									<category id="1726" parentId="1725">Дубленки</category>
+									<category id="791" parentId="58">Платья</category>
+									<category id="2734" parentId="58">Костюмы</category>
+									<category id="787" parentId="58">Жакеты</category>
+									<category id="784" parentId="58">Блузки | рубашки</category>
+									<category id="786" parentId="58">Трикотаж</category>
+									<category id="788" parentId="58">Жилеты</category>
+									<category id="785" parentId="58">Брюки</category>
+									<category id="792" parentId="58">Юбки</category>
+									<category id="789" parentId="58">Комбинезоны</category>
+									<category id="808" parentId="58">Шорты</category>
+									<category id="807" parentId="58">Корсеты | топы</category>
+									<category id="809" parentId="58">Джинсы</category>
+									<category id="828" parentId="58">Футболки</category>
+									<category id="2274" parentId="58">Боди</category>
+									<category id="1343" parentId="58">Обувь | Сумки</category>
+									<category id="715" parentId="58">Аксессуары</category>
+									<category id="2427" parentId="58">Лен</category>
+									<category id="1987" parentId="58">BEST IN SALE</category>
+									<category id="2066" parentId="58">BLACK MONDAY</category>
+									<category id="2074" parentId="58">MAGIC WEEKEND</category>
+									<category id="2070" parentId="58">NEW YEAR OFFER</category>
+									<category id="2058" parentId="58">SHOPPING DAY</category>
+									<category id="2135">ANIMAL PRINT</category>
+									<category id="2506">BLACK FRIDAY -30%</category>
+									<category id="2537">COZY WEEKEND</category>
+									<category id="2151">DENIM LOOKS ДО -20%</category>
+									<category id="2461">DRESS TO IMPRESS -25%</category>
+									<category id="2082">DRESS UP -25%</category>
+									<category id="2479">FALL IN LOVE</category>
+									<category id="2291">GIFTS</category>
+									<category id="2161">HOT WEEKEND</category>
+									<category id="2076">MAGIC NIGHT</category>
+									<category id="2345">MILLEFLEUR</category>
+									<category id="2323">MSS UP TO -60%</category>
+									<category id="2324" parentId="2323">Платья</category>
+									<category id="2330" parentId="2323">Трикотаж</category>
+									<category id="2325" parentId="2323">Топы и корсеты</category>
+									<category id="2328" parentId="2323">Жакеты</category>
+									<category id="2334" parentId="2323">Блузки и рубашки</category>
+									<category id="2329" parentId="2323">Брюки</category>
+									<category id="2326" parentId="2323">Верхняя одежда</category>
+									<category id="2327" parentId="2323">Джинсы</category>
+									<category id="2331" parentId="2323">Футболки и лонгсливы</category>
+									<category id="2332" parentId="2323">Юбки</category>
+									<category id="2333" parentId="2323">Шорты</category>
+									<category id="2276">OFFICE CORE</category>
+									<category id="2221">OFFICE CORE CAPSULE</category>
+									<category id="1984">PARTY TIME</category>
+									<category id="2281">PERFECT MATCH</category>
+									<category id="2162">PRE-SALE</category>
+									<category id="2083">RED ENERGY</category>
+									<category id="2207">SHOES&amp;ACCESSORIES</category>
+									<category id="2371">SPRING LOOK</category>
+									<category id="2100">SPRING MOOD</category>
+									<category id="2098">SPRING OFFER -25%</category>
+									<category id="2373">SUMMER LOOK</category>
+									<category id="2091">VALENTINE'S DAY</category>
+									<category id="2086">артикулы</category>
+									<category id="2077">БИЖУТЕРИЯ</category>
+									<category id="2137">В РИТМЕ ВЕСНЫ</category>
+									<category id="2026">ВЫБОР АНАСТАСИИ ПАРФЕНОВОЙ</category>
+									<category id="2203">Низ</category>
+									<category id="2067">НОВОГОДНЯЯ КОЛЛЕКЦИЯ</category>
+									<category id="2029">КАПСУЛЬНЫЙ ГАРДЕРОБ</category>
+									<category id="2097">ПОЗДРАВЬ ЕГО КРАСИВО</category>
+									<category id="2285">Скоро в продаже</category>
+									<category id="2158">СОГРЕВАЮЩИЕ ОБРАЗЫ</category>
+									<category id="2130">сплит</category>
+									<category id="2204">Топ</category>
+									<category id="2044">MID SEASON SALE</category>
+									<category id="2046" parentId="2044">Верхняя одежда</category>
+									<category id="2045" parentId="2044">Трикотаж</category>
+									<category id="2047" parentId="2044">Платья</category>
+									<category id="2051" parentId="2044">Блузки и рубашки</category>
+									<category id="2050" parentId="2044">Джинсы</category>
+									<category id="2049" parentId="2044">Брюки</category>
+									<category id="2048" parentId="2044">Юбки</category>
+									<category id="2022">CITY LOOK</category>
+									<category id="2028">LEATHER &amp; WOOL</category>
+									<category id="2009">RED</category>
+									<category id="2008">SUMMER OFFER</category>
+									<category id="2001">ЛЕТНИЕ ПЛАТЬЯ</category>
+									<category id="2343">ДЕНИМ</category>
+									<category id="1992">ПОРА В ОТПУСК</category>
+									<category id="2004">BACK TO OFFICE</category>
+									<category id="2020" parentId="2004">Платья</category>
+									<category id="2016" parentId="2004">Жакеты</category>
+									<category id="2017" parentId="2004">Брюки</category>
+									<category id="2018" parentId="2004">Юбки</category>
+									<category id="2019" parentId="2004">Блузки</category>
+									<category id="2021" parentId="2004">Боди</category>
+									<category id="2023" parentId="2004">Трикотаж</category>
+									<category id="1962">ДЕНИМ</category>
+									<category id="2010" parentId="1962">Джинсы</category>
+									<category id="2011" parentId="1962">Джинсовые шорты</category>
+									<category id="2012" parentId="1962">Джинсовые платья и сарафаны</category>
+									<category id="2013" parentId="1962">Джинсовые юбки</category>
+									<category id="2014" parentId="1962">Джинсовые куртки</category>
+									<category id="2039">ЭКОКОЖА</category>
+									<category id="1757">NEW FEMINITY CODE</category>
+									<category id="2552">Сумки и обувь</category>
+									<category id="2490">DIGEST_AW25</category>
+						</categories><offers><offer id="308989" type="vendor.model" available="true"><categoryId>69</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Трикотаж на основе вискозы
+Рельефная вязка
+Вязаные оборки по краям
+Прилегающий укороченный крой 
+Четыре цвета: черный, молочный, голубой и светло-розовый 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Укороченный трикотажный топ</model><modified_time>1789946332</modified_time><name>Укороченный трикотажный топ</name><oldprice>3599</oldprice><picture>https://cdn.example/upload/images/61533/thumb/300_9999/6153318813_41.jpg</picture><price>1799</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fbluzy%2F308989%2F</url><vendor>FIXTURE</vendor><vendorCode>6153318813</vendorCode></offer>
+<offer id="322699" type="vendor.model" available="true"><categoryId>69</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Ткань на основе хлопка
+Прямой крой
+ Отложной воротник
+Манжеты на пуговицах
+Скрытая застежка на пуговицы 
+Два цвета: голубой и темно-розовый 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Рубашка из хлопка</model><modified_time>1789946332</modified_time><name>Рубашка из хлопка</name><oldprice>4999</oldprice><picture>https://cdn.example/upload/images/63580/thumb/300_9999/6358025337_41.jpg</picture><price>3999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fbluzy%2F322699%2F</url><vendor>FIXTURE</vendor><vendorCode>6358025337</vendorCode></offer>
+<offer id="306525" type="vendor.model" available="true"><categoryId>69</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Полупрозрачная ткань на основе тенселя
+Отделка кружевной тесьмой 
+Свободный крой
+Спущенная линия плеча
+Отложной воротник
+Накладной карман на груди
+Застежка на пуговицы 
+Цвет: розовый 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Блузка из тенселя с кружевом</model><modified_time>1789946332</modified_time><name>Блузка из тенселя с кружевом</name><oldprice>6599</oldprice><picture>https://cdn.example/upload/images/61530/thumb/300_9999/6153004306_90.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fbluzy%2F306525%2F</url><vendor>FIXTURE</vendor><vendorCode>6153004306</vendorCode></offer>
+<offer id="322922" type="vendor.model" available="true"><categoryId>1342</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Верх: 100% натуральная замша
+Внутри: 100% натуральная кожа
+Закругленный мыс
+Низкий широкий каблук 
+Высота каблука: 1.2 см 
+Цвет: коричневый
+</description><model>Плетеные лоферы из натуральной замши</model><modified_time>1789946332</modified_time><name>Плетеные лоферы из натуральной замши</name><oldprice>14999</oldprice><picture>https://cdn.example/upload/images/64447/thumb/300_9999/644470007_27_0.jpg</picture><price>7999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fshoes%2F322922%2F</url><vendor>FIXTURE</vendor><vendorCode>644470007</vendorCode></offer>
+<offer id="327292" type="vendor.model" available="true"><categoryId>1342</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>Ботильоны из 100 % натуральной замши с комбинированным подкладом из натуральной кожи и текстиля. Стелька из натуральной кожи. Комфотная модель на плоском ходу с зауженным мысом. Голенище с эластичной вставкой и застежкой на молнию. Представлены в черном цвете.</description><model>Ботильоны из натуральной замши</model><modified_time>1789504511</modified_time><name>Ботильоны из натуральной замши</name><picture>https://cdn.example/upload/images/64407/thumb/300_9999/644070036_50_0.jpg</picture><price>17999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fshoes%2F327292%2F</url><vendor>FIXTURE</vendor><vendorCode>644070036</vendorCode></offer>
+<offer id="328569" type="vendor.model" available="true"><categoryId>1342</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>Ботильоны из 100 % натуральной кожи с комбинированным подкладом из натуральной кожи и текстиля. Стелька из натуральной кожи. Комфотная модель на плоском ходу с облегающим голенищем на молнии. Представлены в черном цвете.</description><model>Ботильоны из натуральной кожи</model><modified_time>1789504511</modified_time><name>Ботильоны из натуральной кожи</name><picture>https://cdn.example/upload/images/64407/thumb/300_9999/644070039_50_2.jpg</picture><price>17999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fshoes%2F328569%2F</url><vendor>FIXTURE</vendor><vendorCode>644070039</vendorCode></offer>
+<offer id="323275" type="vendor.model" available="true"><categoryId>84</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Кружево гипюр с цветочным узором
+Подклад на основе хлопка и вискозы
+Приталенный крой
+Длина миди
+Лиф с воротником-поло
+Короткие рукава
+Пояс-лента 
+  Три цвета: кремовый, розовый и темно-коричневый
+На модели размер 44. Крой модели соответствует стандартному размеру.
+</description><model>Платье миди из кружева</model><modified_time>1789946332</modified_time><name>Платье миди из кружева</name><oldprice>8999</oldprice><picture>https://cdn.example/upload/images/62546/thumb/300_9999/6254614514_61.jpg</picture><price>4599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fplatya%2F323275%2F</url><vendor>FIXTURE</vendor><vendorCode>6254614514</vendorCode></offer>
+<offer id="314245" type="vendor.model" available="true"><categoryId>84</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Ткань с вискозой
+Подклад 
+Полуприлегающий крой
+Длина мини
+Подол с воланами
+Застежка на скрытую молнию
+ Два цвета: темно-коричневый и масло 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Платье мини с воланами</model><modified_time>1789946332</modified_time><name>Платье мини с воланами</name><oldprice>6999</oldprice><picture>https://cdn.example/upload/images/62546/thumb/300_9999/6254617517_27.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fplatya%2F314245%2F</url><vendor>FIXTURE</vendor><vendorCode>6254617517</vendorCode></offer>
+<offer id="321273" type="vendor.model" available="true"><categoryId>84</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Атласная ткань
+Отделка из кружева 
+Полуприлегающий крой
+Длина макси
+Разрез сбоку для удобного шага
+Лиф и спинка с V-вырезом
+Застежка на скрытую молнию 
+Три цвета: серо-коричневый, черный и серо-бежевый 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Атласное платье макси с кружевом</model><modified_time>1789946332</modified_time><name>Атласное платье макси с кружевом</name><oldprice>5999</oldprice><picture>https://cdn.example/upload/images/63576/thumb/300_9999/6357603503_36.jpg</picture><price>2999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fplatya%2F321273%2F</url><vendor>FIXTURE</vendor><vendorCode>6357603503</vendorCode></offer>
+<offer id="310389" type="vendor.model" available="true"><categoryId>89</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Трикотаж с вискозой 
+Облегающий крой
+Широкие бретели с контрастной каймой 
+Три цвета: черный, оливковый и белый 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Майка с вискозой</model><modified_time>1789946332</modified_time><name>Майка с вискозой</name><oldprice>2599</oldprice><picture>https://cdn.example/upload/images/62541/thumb/300_9999/6254116365_60.jpg</picture><price>1599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Ftopy%2F310389%2F</url><vendor>FIXTURE</vendor><vendorCode>6254116365</vendorCode></offer>
+<offer id="311584" type="vendor.model" available="true"><categoryId>89</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Шифоновая ткань с плиссировкой 
+Асимметричный крой
+Тонкие бретели
+Лиф с воланом и кружевом 
+Два цвета: шоколадный и сливочный 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Шифоновый топ плиссе</model><modified_time>1789946332</modified_time><name>Шифоновый топ плиссе</name><oldprice>4999</oldprice><picture>https://cdn.example/upload/images/62540/thumb/300_9999/6254024328_22.jpg</picture><price>2599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Ftopy%2F311584%2F</url><vendor>FIXTURE</vendor><vendorCode>6254024328</vendorCode></offer>
+<offer id="284185" type="vendor.model" available="true"><categoryId>89</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Плотная ткань с подкладом
+Прилегающий крой с имитацией корсета
+Лиф с квадратным вырезом
+Широкие бретели с регуляторами длины
+Застежка на скрытую молнию сбоку
+Два цвета: белый и черный
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Топ на бретелях</model><modified_time>1789946332</modified_time><name>Топ на бретелях</name><picture>https://cdn.example/upload/images/53570/thumb/300_9999/5357009399_50.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Ftopy%2F284185%2F</url><vendor>FIXTURE</vendor><vendorCode>5357009399</vendorCode></offer>
+<offer id="285522" type="vendor.model" available="true"><categoryId>75</categoryId><country_of_origin>ВЬЕТНАМ</country_of_origin><currencyId>RUR</currencyId><description>
+Костюмная ткань с подкладом
+Приталенный крой
+Отложной воротник с лацканами
+Спинка со шлицей
+Подплечники
+Манжеты с декоративными пуговицами
+Декоративные клапаны по бокам
+Застежка на пуговицу
+Цвет: черный
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Жакет приталенного кроя</model><modified_time>1789946332</modified_time><name>Жакет приталенного кроя</name><picture>https://cdn.example/upload/images/53582/thumb/300_9999/5358202611_50.jpg</picture><price>9599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fzhakety%2F285522%2F</url><vendor>FIXTURE</vendor><vendorCode>5358202611</vendorCode></offer>
+<offer id="275376" type="vendor.model" available="true"><categoryId>75</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>47</description><model>Однобортный жакет прямого кроя</model><modified_time>1789946332</modified_time><name>Однобортный жакет прямого кроя</name><picture>https://cdn.example/upload/images/51532/thumb/300_9999/5153218610_50.jpg</picture><price>6999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fzhakety%2F275376%2F</url><vendor>FIXTURE</vendor><vendorCode>5153218610</vendorCode></offer>
+<offer id="329374" type="vendor.model" available="true"><categoryId>75</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Костюмная ткань с вискозой
+Подклад из поливискозы 
+Укороченный крой
+Отложной воротник с лацканам
+Подплечники
+Декоративные пуговицы на манжетах
+Двубортная застежка на пуговицы
+Цвет: молочный 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Укороченный жакет с вискозой</model><modified_time>1789946332</modified_time><name>Укороченный жакет с вискозой</name><oldprice>13999</oldprice><picture>https://cdn.example/upload/images/63572/thumb/300_9999/6357201601_60.jpg</picture><price>6599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fzhakety%2F329374%2F</url><vendor>FIXTURE</vendor><vendorCode>6357201601</vendorCode></offer>
+<offer id="323899" type="vendor.model" available="true"><categoryId>71</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Плотная дышащая ткань из полиамида с эластаном
+Облегающий крой 
+Высокая посадка
+Моделирующие плоские швы 
+Цвет: черный
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Спортивные легинсы с высокой посадкой</model><modified_time>1789946332</modified_time><name>Спортивные легинсы с высокой посадкой</name><oldprice>3999</oldprice><picture>https://cdn.example/upload/images/62541/thumb/300_9999/6254101720_50.jpg</picture><price>2999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fbryuki%2F323899%2F</url><vendor>FIXTURE</vendor><vendorCode>6254101720</vendorCode></offer>
+<offer id="329444" type="vendor.model" available="true"><categoryId>71</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Плотная ткань из хлопка и полиэстера
+Объемный крой с защипами
+Средняя посадка
+Застежка на молнию, пуговицу и крючок 
+Цвет: черный
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Брюки из хлопка</model><modified_time>1789946332</modified_time><name>Брюки из хлопка</name><oldprice>7999</oldprice><picture>https://cdn.example/upload/images/63572/thumb/300_9999/6357209719_50.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fbryuki%2F329444%2F</url><vendor>FIXTURE</vendor><vendorCode>6357209719</vendorCode></offer>
+<offer id="329397" type="vendor.model" available="true"><categoryId>71</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Костюмная ткань
+Расклешенный крой
+Средняя посадка
+Застежка на скрытую молнию сбоку 
+Два цвета: серо-бежевый и темно-коричневый
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Расклешенные брюки</model><modified_time>1789946332</modified_time><name>Расклешенные брюки</name><oldprice>5999</oldprice><picture>https://cdn.example/upload/images/63572/thumb/300_9999/6357205715_27.jpg</picture><price>2599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fbryuki%2F329397%2F</url><vendor>FIXTURE</vendor><vendorCode>6357205715</vendorCode></offer>
+<offer id="321134" type="vendor.model" available="true"><categoryId>93</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Шифоновая ткань с подкладом 
+Прямой крой 
+Длина миди
+Средняя посадка
+Боковой разрез для удобного шага
+Застежка на скрытую молнию сбоку 
+ Два цвета: розовый и черный
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Полупрозрачная юбка миди из шифона</model><modified_time>1789946332</modified_time><name>Полупрозрачная юбка миди из шифона</name><oldprice>5999</oldprice><picture>https://cdn.example/upload/images/62552/thumb/300_9999/6255236216_50.jpg</picture><price>2399</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fyubki%2F321134%2F</url><vendor>FIXTURE</vendor><vendorCode>6255236216</vendorCode></offer>
+<offer id="321905" type="vendor.model" available="true"><categoryId>93</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Шифоновая ткань подкладом 
+Крой А-силуэта 
+Длина макси
+Средняя посадка
+Застежка на скрытую молнию сбоку 
+Цвет: кремовый
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Юбка макси из шифона</model><modified_time>1789946332</modified_time><name>Юбка макси из шифона</name><oldprice>6999</oldprice><picture>https://cdn.example/upload/images/62552/thumb/300_9999/6255235215_50.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fyubki%2F321905%2F</url><vendor>FIXTURE</vendor><vendorCode>6255235215</vendorCode></offer>
+<offer id="296173" type="vendor.model" available="true"><categoryId>93</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Экозамша
+Прямой полуприлегающий крой
+Длина мини
+Средняя посадка
+Эластичный пояс
+Цвет: коричневый
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Юбка мини из экозамши</model><modified_time>1789946332</modified_time><name>Юбка мини из экозамши</name><oldprice>4599</oldprice><picture>https://cdn.example/upload/images/54502/thumb/300_9999/5450215206_21_0.jpg</picture><price>999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fyubki%2F296173%2F</url><vendor>FIXTURE</vendor><vendorCode>5450215206</vendorCode></offer>
+<offer id="330069" type="vendor.model" available="true"><categoryId>77</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Трикотаж с шерстью 
+Фактурная вязка по краям
+Прилегающий крой
+Круглый вырез
+Разрезы по бокам
+Застежка на пуговицы 
+Четыре цвета: голубой, серый, красный и молочный 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Кардиган с шерстью</model><modified_time>1789946332</modified_time><name>Кардиган с шерстью</name><oldprice>4999</oldprice><picture>https://cdn.example/upload/images/63583/thumb/300_9999/6358308602_41.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Ftrikotazh%2Fkardigany%2F330069%2F</url><vendor>FIXTURE</vendor><vendorCode>6358308602</vendorCode></offer>
+<offer id="294105" type="vendor.model" available="true"><categoryId>77</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Трикотаж на основе вискозы
+Фактурная вязка в рубчик
+Прилегающий крой
+Лиф с V-вырезом
+Застежка на пуговицы
+Два цвета: зеленый и голубой
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Кардиган облегающего кроя в рубчик</model><modified_time>1789946332</modified_time><name>Кардиган облегающего кроя в рубчик</name><oldprice>5599</oldprice><picture>https://cdn.example/upload/images/53593/thumb/300_9999/5359384626_41.jpg</picture><price>2799</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Ftrikotazh%2Fkardigany%2F294105%2F</url><vendor>FIXTURE</vendor><vendorCode>5359384626</vendorCode></offer>
+<offer id="320934" type="vendor.model" available="true"><categoryId>77</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Трикотаж на основе вискозы и льна 
+Ажурная вязка
+Прилегающий крой
+Круглый вырез
+Оборки по краям
+Застежка на пуговицы 
+Два цвета: сиреневый и молочный 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Кардиган из вискозы со льном</model><modified_time>1789848595</modified_time><name>Кардиган из вискозы со льном</name><oldprice>4999</oldprice><picture>https://cdn.example/upload/images/63573/thumb/300_9999/6357306804_81.jpg</picture><price>2599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Ftrikotazh%2Fkardigany%2F320934%2F</url><vendor>FIXTURE</vendor><vendorCode>6357306804</vendorCode></offer>
+<offer id="330190" type="vendor.model" available="true"><categoryId>2440</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description> 
+Оправа из прочного и легкого пластика
+Линзы из триацетата
+Футляр для очков в комплекте
+Цвет: черный
+
+</description><model>Солнцезащитные очки с футляром</model><modified_time>1789946332</modified_time><name>Солнцезащитные очки с футляром</name><oldprice>2599</oldprice><picture>https://cdn.example/upload/images/64483/thumb/300_9999/644836018_50.jpg</picture><price>1799</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Facces_bijoux%2Fglasses%2F330190%2F</url><vendor>FIXTURE</vendor><vendorCode>644836018</vendorCode></offer>
+<offer id="278514" type="vendor.model" available="true"><categoryId>137</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Крупная оправа геометричной формы
+Узкие дужки
+Темные линзы
+Два цвета: коричневый и черный
+Футляр для очков в комплекте
+</description><model>Солнцезащитные очки с футляром</model><modified_time>1789946332</modified_time><name>Солнцезащитные очки с футляром</name><oldprice>2999</oldprice><picture>https://cdn.example/upload/images/54443/thumb/300_9999/544436007_99_0.jpg</picture><price>1599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Faksessuary%2Fochki%2F278514%2F</url><vendor>FIXTURE</vendor><vendorCode>544436007</vendorCode></offer>
+<offer id="255569" type="vendor.model" available="true"><categoryId>137</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Поликарбонат, акрил
+Графичная оправа
+Широкие дужки
+Темные линзы
+Цвет оправы: черный
+Футляр для очков в комплекте
+</description><model>Солнцезащитные очки с футляром</model><modified_time>1788793247</modified_time><name>Солнцезащитные очки с футляром</name><picture>https://cdn.example/upload/images/44433/thumb/300_9999/444336004_50_0.jpg</picture><price>1999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Faksessuary%2Fochki%2F255569%2F</url><vendor>FIXTURE</vendor><vendorCode>444336004</vendorCode></offer>
+<offer id="330179" type="vendor.model" available="true"><categoryId>2256</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Основа из 100% ангоры с искусственным ворсом
+Вытянутая форма
+Узкие поля
+Два цвета: молочный и темно-коричневый</description><model>Панама из 100% ангоры</model><modified_time>1789946332</modified_time><name>Панама из 100% ангоры</name><picture>https://cdn.example/upload/images/64482/thumb/300_9999/644828009_60_0.jpg</picture><price>2599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Faksessuary%2Fshapki_sharf%2Fshapki%2F330179%2F</url><vendor>FIXTURE</vendor><vendorCode>644828009</vendorCode></offer>
+<offer id="314436" type="vendor.model" available="true"><categoryId>2256</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Рафия из 100% целлюлознного волокна
+Два цвета: молочный и коричневый</description><model>Плетеная панама из рафии</model><modified_time>1788724455</modified_time><name>Плетеная панама из рафии</name><oldprice>2999</oldprice><picture>https://cdn.example/upload/images/64462/thumb/300_9999/644628001_60_0.jpg</picture><price>999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Faksessuary%2Fshapki_sharf%2Fshapki%2F314436%2F</url><vendor>FIXTURE</vendor><vendorCode>644628001</vendorCode></offer>
+<offer id="313782" type="vendor.model" available="true"><categoryId>2256</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Рафия из 100% целлюлознного волокна
+Цвет: бежевый</description><model>Плетеная панама из рафии</model><modified_time>1788620204</modified_time><name>Плетеная панама из рафии</name><oldprice>3599</oldprice><picture>https://cdn.example/upload/images/64462/thumb/300_9999/644628002_99.jpg</picture><price>1999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Faksessuary%2Fshapki_sharf%2Fshapki%2F313782%2F</url><vendor>FIXTURE</vendor><vendorCode>644628002</vendorCode></offer>
+<offer id="331911" type="vendor.model" available="true"><categoryId>1326</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Ткань на основе хлопка и лиоцелла с добавлением искусственных волокон 
+Свободный крой
+Спущенная линия плеча
+Длина миди
+Воротник с застежками на крючок и пуговицу
+Прорезые карманы по бокам
+Двубортная застежка на пуговицы
+Цвет: коричневый
+Комфортная температура для носки — не ниже 10°C
+На модели размер 44. Крой модели соответствует стандартному размеру.
+</description><model>Тренчкот из хлопка и лиоцелла</model><modified_time>1789946332</modified_time><name>Тренчкот из хлопка и лиоцелла</name><picture>https://cdn.example/upload/images/63585/thumb/300_9999/6358510110_20_0.jpg</picture><price>15999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fverhnyaya-odezhda%2Ftrenchi_plaschi%2F331911%2F</url><vendor>FIXTURE</vendor><vendorCode>6358510110</vendorCode></offer>
+<offer id="331906" type="vendor.model" available="true"><categoryId>1326</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Ткань на основе хлопка
+Подклад из поливискозы 
+Свободный крой
+Спущенная линия плеча
+Длина миди
+Пояс с пряжкой
+Отлжнной воротник слацканами 
+Прорезые карманы по бокам
+Двубортная застежка на пуговицы
+Два цвета: кремовый и темно-серый
+На модели размер 44. Крой модели соответствует стандартному размеру.
+</description><model>Двубортный тренчкот из хлопка</model><modified_time>1789848595</modified_time><name>Двубортный тренчкот из хлопка</name><picture>https://cdn.example/upload/images/63585/thumb/300_9999/6358509109_37.jpg</picture><price>16999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fverhnyaya-odezhda%2Ftrenchi_plaschi%2F331906%2F</url><vendor>FIXTURE</vendor><vendorCode>6358509109</vendorCode></offer>
+<offer id="331901" type="vendor.model" available="true"><categoryId>1326</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Ткань на основе хлопка
+Подклад из поливискозы 
+Свободный крой
+Спущенная линия плеча
+Длина миди
+Пояс с пряжкой
+Отлжнной воротник слацканами 
+Прорезые карманы по бокам
+Двубортная застежка на пуговицы
+Два цвета: кремовый и темно-серый
+На модели размер 44. Крой модели соответствует стандартному размеру.
+</description><model>Двубортный тренчкот из хлопка</model><modified_time>1789771362</modified_time><name>Двубортный тренчкот из хлопка</name><picture>https://cdn.example/upload/images/63585/thumb/300_9999/6358509109_61.jpg</picture><price>16999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fverhnyaya-odezhda%2Ftrenchi_plaschi%2F331901%2F</url><vendor>FIXTURE</vendor><vendorCode>6358509109</vendorCode></offer>
+<offer id="283624" type="vendor.model" available="true"><categoryId>73</categoryId><country_of_origin>УЗБЕКИСТАН</country_of_origin><currencyId>RUR</currencyId><description>103</description><model>Джинсы Flare со средней посадкой</model><modified_time>1789946332</modified_time><name>Джинсы Flare со средней посадкой</name><oldprice>5999</oldprice><picture>https://cdn.example/upload/images/52544/thumb/300_9999/5254414710_103_0.jpg</picture><price>3999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fdzhinsy%2F283624%2F</url><vendor>FIXTURE</vendor><vendorCode>5254414710</vendorCode></offer>
+<offer id="304612" type="vendor.model" available="true"><categoryId>73</categoryId><country_of_origin>ВЬЕТНАМ</country_of_origin><currencyId>RUR</currencyId><description>
+Деним из 100% хлопка
+Широкий крой
+Высокая посадка
+V-образная кокетка на спинке
+Шлевки для ремня
+Функциональные карманы 
+Застежка на молнию с пуговицей
+Цвет: синий 
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Джинсы Baggy fit с высокой посадкой</model><modified_time>1789946332</modified_time><name>Джинсы Baggy fit с высокой посадкой</name><oldprice>6599</oldprice><picture>https://cdn.example/upload/images/61524/thumb/300_9999/6152425715_104_0.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fdzhinsy%2F304612%2F</url><vendor>FIXTURE</vendor><vendorCode>6152425715</vendorCode></offer>
+<offer id="309048" type="vendor.model" available="true"><categoryId>73</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Деним из хлопка с добавлением поливискозы 
+Широкий крой
+Средняя посадка
+V-образная кокетка на спинке
+Шлевки для ремня
+Функциональные карманы 
+Асимметричная застежка на молнию с пуговицей
+Цвет: серый
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Широкие джинсы с асимметричной застежкой</model><modified_time>1789946332</modified_time><name>Широкие джинсы с асимметричной застежкой</name><oldprice>5999</oldprice><picture>https://cdn.example/upload/images/62544/thumb/300_9999/6254418714_108_0.jpg</picture><price>2999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fdzhinsy%2F309048%2F</url><vendor>FIXTURE</vendor><vendorCode>6254418714</vendorCode></offer>
+<offer id="332725" type="vendor.model" available="true"><categoryId>2441</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+100% шерсть
+Модель круглой формы без полей
+Цвет: серый</description><model>Шляпа-таблетка из 100% шерсти</model><modified_time>1789946332</modified_time><name>Шляпа-таблетка из 100% шерсти</name><picture>https://cdn.example/upload/images/64482/thumb/300_9999/644828006_32.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Facces_bijoux%2Fhats%2F332725%2F</url><vendor>FIXTURE</vendor><vendorCode>644828006</vendorCode></offer>
+<offer id="333267" type="vendor.model" available="true"><categoryId>2441</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>Состав: 40% полиамид, 30% мохер, 30% шерсть</description><model>Капор женский</model><modified_time>1789848595</modified_time><name>Капор женский</name><picture>https://cdn.example/upload/images/64412/thumb/300_9999/644128045_50_4.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Facces_bijoux%2Fhats%2F333267%2F</url><vendor>FIXTURE</vendor><vendorCode>644128045</vendorCode></offer>
+<offer id="332723" type="vendor.model" available="true"><categoryId>2441</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Плотная ткань с мягим ворсом
+Подклад
+Модель круглой формы без полей
+Цвет: коричневый</description><model>Шляпа-таблетка с леопардовым принтом</model><modified_time>1789771362</modified_time><name>Шляпа-таблетка с леопардовым принтом</name><picture>https://cdn.example/upload/images/64482/thumb/300_9999/644828043_99.jpg</picture><price>3599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Facces_bijoux%2Fhats%2F332723%2F</url><vendor>FIXTURE</vendor><vendorCode>644828043</vendorCode></offer>
+<offer id="335265" type="vendor.model" available="true"><categoryId>1504</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>Пальтовая ткань из шерсти с вискозой
+Подклад из поливискозы
+Свободный крой 
+Спущенная линия плеча
+Свободные рукава О-силуэта
+Воротник-стойка
+Застежка на скрытые пуговицы 
+Три цвета: коричневый, серо-бежевый и молочный
+Комфортная температура для носки — не ниже 3 °C 
+На модели размер 44. Крой модели соответствует стандартному размеру 
+ </description><model>Полупальто из шерсти</model><modified_time>1789946332</modified_time><name>Полупальто из шерсти</name><picture>https://cdn.example/upload/images/63595/thumb/300_9999/6359507107_20.jpg</picture><price>14999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fverhnyaya-odezhda%2F335265%2F</url><vendor>FIXTURE</vendor><vendorCode>6359507107</vendorCode></offer>
+<offer id="297155" type="vendor.model" available="true"><categoryId>1504</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>
+Экомех с длинным ворсом
+Подклад из поливискозы
+Прямой крой
+Отложной воротник
+Прорезные карманы по бокам
+Скрытая застежка
+Цвет: серо-бежевый
+Комфортная температура для носки — не ниже -13 °C
+На модели размер 44. Крой модели соответствует стандартному размеру
+</description><model>Шуба из экомеха</model><modified_time>1789946332</modified_time><name>Шуба из экомеха</name><oldprice>18999</oldprice><picture>https://cdn.example/upload/images/54505/thumb/300_9999/5450525125_36_0.jpg</picture><price>9599</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fverhnyaya-odezhda%2F297155%2F</url><vendor>FIXTURE</vendor><vendorCode>5450525125</vendorCode></offer>
+<offer id="339342" type="vendor.model" available="true"><categoryId>1504</categoryId><country_of_origin>КИТАЙ</country_of_origin><currencyId>RUR</currencyId><description>Двусторонняя шуба из искусственного меха с одной стороны и гладкой искусственной кожи с другой. Свободная, со спущенным плечом и шалевым воротником. Карманы по бокам. Застегивается на пуговицы. Представлена в сером цвете. Размер на модели 44. Параметры модели: рост 179, бюст 84, талия 61, бедра 90.</description><model>Двухсторонняя шуба из искусственного меха</model><modified_time>1789848595</modified_time><name>Двухсторонняя шуба из искусственного меха</name><picture>https://cdn.example/upload/images/64505/thumb/300_9999/6450505105_415.jpg</picture><price>19999</price><url>https://track.example/g/def456/?erid=MvGzQC98w3Z1gMq1kwWVVxvz&amp;f_id=14764&amp;ulp=https%3A%2F%2Ffixture-boutique.ru%2Fcatalog%2Fodezhda%2Fverhnyaya-odezhda%2F339342%2F</url><vendor>FIXTURE</vendor><vendorCode>6450505105</vendorCode></offer>
+</offers></shop></yml_catalog>
