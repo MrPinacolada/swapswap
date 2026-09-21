@@ -1,0 +1,231 @@
+/**
+ * QA sign-off ветки shop-feed, линия «Мобилка», п.4: TS-зеркало контракта Shop против Pydantic
+ * на бэке. Схемы бэка — источник правды (CLAUDE.md, «No shared package»), зеркало правится
+ * руками, и разъезд имени/регистра молча ломает разбор. Тест читает `.py` рядом в монорепо и
+ * сверяет:
+ *   - все поля Pydantic-классов Shop есть в TS-интерфейсах с тем же именем;
+ *   - значения PG-enum `ShopProductStatus` совпадают с TS-союзом (верхний регистр);
+ *   - `FeedPosition` / `Hint` литералы бэка = TS-литералы;
+ *   - новые поля `UserRead` есть в `types/user.ts`;
+ *   - `/favorites/unseen` → `{count}` и favorite → `{unseen_count}` оба читаются парсером;
+ *   - терпимый парсер держит РЕАЛЬНУЮ форму ответа бэка (полный объект по схеме).
+ *
+ * Что зеркала НЕТ (см. `it.todo` внизу): `GET /favorites/all` (`FavoriteEntryRead`,
+ * `FavoriteProductRead`: `kind`, `saved_at`, `saved_price`, `current_price`, `price_drop`,
+ * `sold_out`, `seen`) мобилка в этой ветке не читает вовсе — экран 17 спека не собран.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { parseProductCard, parseProductDetail, parseStoreRead, parseUnseenCount } from '../../lib/shopApi';
+
+const MOBILE_SRC = join(__dirname, '..', '..');
+const BACKEND = join(__dirname, '..', '..', '..', '..', 'backend', 'app');
+
+const readTs = (rel: string): string => readFileSync(join(MOBILE_SRC, rel), 'utf8');
+const readPy = (rel: string): string => readFileSync(join(BACKEND, rel), 'utf8');
+
+/** Поля Pydantic-класса: строки вида `    name: type` внутри тела класса (без методов). */
+function pyFields(src: string, cls: string): string[] {
+  const re = new RegExp(`^class ${cls}\\(([^)]*)\\):\\n([\\s\\S]*?)(?=^class |^[A-Za-z_]+ = |$(?![\\s\\S]))`, 'm');
+  const m = re.exec(src);
+  expect(m).not.toBeNull();
+  const body = m?.[2] ?? '';
+  return [...body.matchAll(/^ {4}([a-z_][a-z0-9_]*): /gm)].map((x) => x[1] as string);
+}
+
+/** Родитель Pydantic-класса (для наследуемых полей). */
+function pyParent(src: string, cls: string): string | null {
+  const m = new RegExp(`^class ${cls}\\(([A-Za-z_]+)\\):`, 'm').exec(src);
+  const p = m?.[1] ?? null;
+  return p && p !== 'BaseModel' ? p : null;
+}
+
+function pyAllFields(src: string, cls: string): string[] {
+  const parent = pyParent(src, cls);
+  return [...(parent ? pyAllFields(src, parent) : []), ...pyFields(src, cls)];
+}
+
+/** Поля TS-интерфейса (и `extends`-родителя в том же тексте): `  name?: type;`. */
+function tsFields(src: string, name: string): string[] {
+  const re = new RegExp(`export interface ${name}\\b\\s*(?:extends ([^{]+))?\\{([\\s\\S]*?)^\\}`, 'm');
+  const m = re.exec(src);
+  expect(m).not.toBeNull();
+  const own = [...(m?.[2] ?? '').matchAll(/^ {2}([a-z_][a-z0-9_]*)\??: /gm)].map((x) => x[1] as string);
+  const ext = (m?.[1] ?? '').trim();
+  // `Omit<ShopProductCard, 'store'>` → родитель ShopProductCard (поле store переопределено ниже).
+  const parent = /(?:Omit<)?([A-Z][A-Za-z]+)/.exec(ext)?.[1];
+  return parent ? [...tsFields(src, parent), ...own] : own;
+}
+
+const backendPresent = existsSync(join(BACKEND, 'schemas', 'shop.py'));
+const describeIfBackend = backendPresent ? describe : describe.skip;
+
+describeIfBackend('schemas/shop.py ↔ types/shop.ts + types/shopApi.ts', () => {
+  const PY = readPy('schemas/shop.py');
+  const TS = readTs('types/shop.ts') + '\n' + readTs('types/shopApi.ts');
+
+  it.each([
+    ['ShopStoreBrief', 'ShopStoreBrief'],
+    ['ShopPictureRead', 'ShopPicture'],
+    ['ShopProductCard', 'ShopProductCard'],
+    ['ShopSkuRead', 'ShopSku'],
+    ['ShopProductAttrs', 'ShopProductAttrs'],
+    ['ShopStoreDetailBrief', 'ShopStoreDetailBrief'],
+    ['ShopProductDetail', 'ShopProductDetail'],
+    ['ShopStoreRead', 'ShopStoreRead'],
+    ['ShopFilterCategory', 'ShopFilterCategory'],
+    ['ShopFilterSize', 'ShopFilterSize'],
+    ['ShopFilterStore', 'ShopFilterStore'],
+    ['ShopFilters', 'ShopFilters'],
+    ['ShopFeedPage', 'ShopFeedPage'],
+    ['ShopOutResponse', 'ShopOutResponse'],
+    ['ShopFavoriteResponse', 'ShopFavoriteResponse'],
+  ])('%s → %s: каждое поле бэка есть в зеркале, лишних в зеркале нет', (py, ts) => {
+    const back = pyAllFields(PY, py);
+    const front = tsFields(TS, ts);
+    expect(back.length).toBeGreaterThan(0);
+    for (const f of back) expect(front).toContain(f);
+    for (const f of front) expect(back).toContain(f);
+  });
+
+  it('ShopFilterOnly → ShopFilters.only: discount / my_size', () => {
+    expect(pyFields(PY, 'ShopFilterOnly')).toEqual(['discount', 'my_size']);
+    expect(TS).toMatch(/only: \{ discount: boolean; my_size: boolean \}/);
+  });
+
+  it('ShopProductStatus: значения PG-enum бэка = TS-союз, верхний регистр', () => {
+    const enums = readPy('models/enums.py');
+    const body = /class ShopProductStatus\(enum\.StrEnum\):([\s\S]*?)\n\n\nclass /.exec(enums)?.[1] ?? '';
+    const values = [...body.matchAll(/^ {4}([A-Z_]+) = "([A-Z_]+)"/gm)].map((m) => m[2] as string);
+    expect(values).toEqual(['ACTIVE', 'UNMAPPED', 'HIDDEN', 'SOLD_OUT']);
+    const union = /export type ShopProductStatus = ([^;]+);/.exec(readTs('types/shop.ts'))?.[1] ?? '';
+    const tsValues = [...union.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1] as string);
+    expect(tsValues).toEqual(values);
+    // Парсер принимает ровно эти значения (и на всякий случай приводит регистр).
+    for (const v of values) {
+      expect(parseProductCard({ status: v }).status).toBe(v);
+      expect(parseProductCard({ status: v.toLowerCase() }).status).toBe(v);
+    }
+  });
+
+  it('позиция ленты бэка (Literal main|kids) = ShopPosition; feed-position = ServerFeedPosition', () => {
+    const shopApi = readPy('api/shop.py');
+    expect(shopApi).toMatch(/^Position = Literal\["main", "kids"\]$/m);
+    expect(readTs('types/shopApi.ts')).toMatch(/export type ShopPosition = 'main' \| 'kids';/);
+    const user = readPy('schemas/user.py');
+    expect(user).toMatch(/^FeedPosition = Literal\["main", "kids", "free"\]$/m);
+    expect(pyFields(user, 'FeedPositionIn')).toEqual(['position']);
+    expect(readTs('types/shopApi.ts')).toMatch(/export type ServerFeedPosition = 'main' \| 'kids' \| 'free';/);
+    expect(readTs('api/users.ts')).toMatch(/body: JSON\.stringify\(\{ position \}\)/);
+  });
+
+  it('разовые подсказки: Hint бэка = UserHint', () => {
+    const svc = readPy('services/onboarding_service.py');
+    expect(svc).toMatch(/^Hint = Literal\["shop_switcher", "free_disc"\]$/m);
+    expect(readTs('types/shopApi.ts')).toMatch(/export type UserHint = 'shop_switcher' \| 'free_disc';/);
+    expect(readTs('api/users.ts')).toMatch(/`\/users\/me\/hints\/\$\{hint\}\/seen`/);
+    expect(readPy('api/users.py')).toMatch(/"\/users\/me\/hints\/\{hint\}\/seen"/);
+  });
+
+  it('query-параметры /shop/feed: мобилка шлёт только те имена, что принимает роут', () => {
+    const route = /async def feed\(([\s\S]*?)\) -> ShopFeedPage:/.exec(readPy('api/shop.py'))?.[1] ?? '';
+    const accepted = [...route.matchAll(/^\s+([a-z_]+): Annotated/gm)].map((m) => m[1]);
+    for (const p of ['position', 'cursor', 'limit', 'categories', 'sizes', 'price_max', 'stores', 'discount']) {
+      expect(accepted).toContain(p);
+    }
+    const build = readTs('lib/shopApi.ts');
+    const sent = [...build.matchAll(/p\.(?:set|append)\('([a-z_]+)'/g)].map((m) => m[1]);
+    for (const p of sent) expect(accepted).toContain(p);
+  });
+});
+
+describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
+  it('FavoritesUnseenRead.count и ShopFavoriteResponse.unseen_count — обе формы читает парсер', () => {
+    expect(pyFields(readPy('schemas/favorite.py'), 'FavoritesUnseenRead')).toEqual(['count']);
+    expect(pyFields(readPy('schemas/shop.py'), 'ShopFavoriteResponse')).toEqual(['unseen_count']);
+    expect(parseUnseenCount({ count: 3 })).toBe(3);
+    expect(parseUnseenCount({ unseen_count: 5 })).toBe(5);
+    expect(readTs('api/shop.ts')).toMatch(/api<unknown>\('\/favorites\/unseen'\)\.then\(parseUnseenCount\)/);
+    expect(readTs('api/shop.ts')).toMatch(/'\/favorites\/seen', \{ method: 'POST' \}/);
+  });
+
+  it('новые поля UserRead есть в types/user.ts', () => {
+    const back = pyFields(readPy('schemas/user.py'), 'UserRead');
+    const front = tsFields(readTs('types/user.ts'), 'User');
+    for (const f of [
+      'onboarding_required',
+      'onboarding_existing',
+      'onboarding_needs_city',
+      'onboarding_facts',
+      'hint_shop_switcher_seen',
+      'hint_free_disc_seen',
+      'feed_position',
+    ]) {
+      expect(back).toContain(f);
+      expect(front).toContain(f);
+    }
+    expect(pyFields(readPy('schemas/user.py'), 'OnboardingFacts')).toEqual(['items', 'points', 'deals']);
+    expect(tsFields(readTs('types/user.ts'), 'OnboardingFacts')).toEqual(['items', 'points', 'deals']);
+  });
+
+  it.todo(
+    'GET /favorites/all (FavoriteEntryRead: kind, saved_at, item|product; FavoriteProductRead: saved_price, current_price, price_drop, sold_out, seen) — зеркала в мобилке нет, экран «Избранное» (17) в ветке не собран',
+  );
+});
+
+describe('терпимый парсер держит полный ответ по схеме бэка', () => {
+  const card = {
+    id: 11,
+    title: 'Пальто',
+    price: 7999,
+    pictures: ['https://cdn/a.jpg', 'https://cdn/b.jpg'],
+    pictures_meta: [
+      { url: 'https://cdn/a.jpg', band_url: 'https://s3/a-band.png', blurhash: 'LEHV6nWB', w: 600, h: 800, band_h: 144 },
+      { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
+    ],
+    band_blur_url: 'https://s3/a-band.png',
+    store: { id: 3, name: 'магазин', logo_url: null },
+    has_sizes: true,
+    sizes_in_stock: ['44', '46'],
+    photo_count: 2,
+    status: 'ACTIVE',
+    group_key: 'OUTERWEAR',
+  };
+
+  it('ShopProductCard как есть', () => {
+    expect(parseProductCard(card)).toEqual(card);
+  });
+
+  it('ShopProductDetail: skus/attrs/ad_mark_text/erid/destination_host/store с юрлицом', () => {
+    const detail = {
+      ...card,
+      skus: [{ id: 1, size_label: '44', size: 'APPAREL_44', stock: 2, price: null }],
+      vendor: null,
+      attrs: { materials: ['шерсть 70 %'], season: 'осень', color: 'чёрный' },
+      ad_mark_text: 'Реклама · ООО Магазин',
+      erid: '2VtzqxABC',
+      store: { id: 3, name: 'магазин', logo_url: null, legal_name: 'ООО Магазин', inn: '7700000000', site_url: 'https://shop.example', conditions_text: null },
+      destination_host: 'shop.example',
+    };
+    expect(parseProductDetail(detail)).toEqual(detail);
+  });
+
+  it('ShopStoreRead: сетка + next_cursor', () => {
+    const store = {
+      id: 3,
+      name: 'магазин',
+      legal_name: null,
+      inn: null,
+      site_url: null,
+      logo_url: null,
+      conditions_text: null,
+      ad_mark_text: null,
+      cities: ['Казань'],
+      products_count: 1,
+      items: [card],
+      next_cursor: 'abc',
+    };
+    expect(parseStoreRead(store)).toEqual(store);
+  });
+});
