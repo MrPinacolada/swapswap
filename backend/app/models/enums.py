@@ -669,3 +669,60 @@ class ReferralStatus(enum.StrEnum):
     VOID_REFERRER_GONE = "VOID_REFERRER_GONE"
     VOID_CAP_EXCEEDED = "VOID_CAP_EXCEEDED"
     VOID_FRAUD = "VOID_FRAUD"
+
+
+# ── SWAP Shop (D-0.36, docs/research/shop-transition-2026-09-18/19-feed-mapping.md §2) ────────
+# Товары магазинов живут в своих таблицах `shop_*`, не в `items`: у них нет хозяйки, состояния,
+# баллов и сделки. Значения enum'ов — в верхнем регистре, как у всех соседей в этом файле
+# (TS-типы мобилки и админки зеркалят их руками).
+
+
+class ShopNetwork(enum.StrEnum):
+    """Партнёрская сеть, через которую подключён магазин (D-0.32). Адаптер сети —
+    `app/shop/networks/<network>.py`; авторизация и формат фида у каждой свои."""
+
+    ADMITAD = "ADMITAD"
+    GDESLON = "GDESLON"
+
+
+class ShopPlacement(enum.StrEnum):
+    """В какую магазинную ленту идут товары магазина (D-0.19, D-0.26): MAIN — «SWAP Shop»
+    (женское), KIDS — «SWAP Kids», BOTH — коннектор отдаёт обе ветки, лента выбирается по
+    `attrs.branch` товара."""
+
+    MAIN = "MAIN"
+    KIDS = "KIDS"
+    BOTH = "BOTH"
+
+
+class ShopProductStatus(enum.StrEnum):
+    """Жизненный цикл карточки товара (19-feed-mapping §5).
+
+    ACTIVE   — в ленте: узел смаплен на наш атомик, карточка была в последнем снятии.
+    UNMAPPED — узел фида без записи в словаре (`shop_category_map.status = PENDING`); в ленту не
+               идёт, ждёт решения модератора в CRM. Дефолт при первом появлении — fail-closed.
+    HIDDEN   — коннектор выключен через `SHOP_DISABLED_CONNECTORS` (D-0.34) или узел `IGNORED`
+               (D-0.35: бельё, купальники); в сохранённых гаснет как недоступный.
+    SOLD_OUT — карточки нет в фиде два снятия подряд; из ленты уходит, в сохранённых штамп
+               «РАСПРОДАНО».
+    """
+
+    ACTIVE = "ACTIVE"
+    UNMAPPED = "UNMAPPED"
+    HIDDEN = "HIDDEN"
+    SOLD_OUT = "SOLD_OUT"
+
+
+class ShopCategoryMapStatus(enum.StrEnum):
+    """Как узел фида получил (или не получил) наш атомик (19-feed-mapping §3).
+
+    AUTO    — из словаря коннектора при снятии фида.
+    MANUAL  — модератор выбрал атомик в CRM (`decided_by`/`decided_at`).
+    IGNORED — узел не импортируем (D-0.35), решение модератора или правило коннектора.
+    PENDING — в очереди CRM; товары узла стоят в `UNMAPPED`.
+    """
+
+    AUTO = "AUTO"
+    MANUAL = "MANUAL"
+    IGNORED = "IGNORED"
+    PENDING = "PENDING"

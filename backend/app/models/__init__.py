@@ -31,6 +31,10 @@ from app.models.enums import (
     PointsTxType,
     ReferralClaimStatus,
     ReferralStatus,
+    ShopCategoryMapStatus,
+    ShopNetwork,
+    ShopPlacement,
+    ShopProductStatus,
     TasteSeason,
     TelegramLinkState,
     TryonCreditType,
@@ -52,6 +56,15 @@ from app.models.payment import Payment
 from app.models.pickup_request import PickupRequest
 from app.models.points_transaction import PointsTransaction
 from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
+from app.models.shop import (
+    ShopCategoryMap,
+    ShopFavorite,
+    ShopOutClick,
+    ShopProduct,
+    ShopSku,
+    ShopStore,
+    ShopSwipeLeft,
+)
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
@@ -122,6 +135,17 @@ __all__ = [
     "ReferralLink",
     "ReferralPhoneClaim",
     "ReferralStatus",
+    "ShopCategoryMap",
+    "ShopCategoryMapStatus",
+    "ShopFavorite",
+    "ShopNetwork",
+    "ShopOutClick",
+    "ShopPlacement",
+    "ShopProduct",
+    "ShopProductStatus",
+    "ShopSku",
+    "ShopStore",
+    "ShopSwipeLeft",
     "SwipeLeft",
     "TasteSeason",
     "TelegramLink",

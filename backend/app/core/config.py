@@ -1162,6 +1162,29 @@ class Settings(BaseSettings):
     # Антифлуд на саму регистрацию токена (ротация FCM/APNs — редкое событие).
     push_register_per_hour: int = Field(30, ge=1)
 
+    # ── SWAP Shop (docs/research/shop-transition-2026-09-18/08-ui-final.md §1.1) ────────────
+    # Мастер-флаг магазинных лент. Выключен → `/shop/*` отвечает 404, крон снятия фидов спит,
+    # мобилка (свой флаг `SHOP_FEED`) экранов не показывает. Включается окружением в Coolify.
+    shop_feed_enabled: bool = False
+    # D-0.34: ключи коннекторов через запятую (`gdeslon_zarina,admitad_finn_flare`). Выключенный
+    # коннектор не снимает каталог, его товары уходят в HIDDEN и гаснут в сохранённых. Читать
+    # через `shop_disabled_connector_keys` — там trim + lower, чтобы пробел или регистр в Coolify
+    # не оставили коннектор тихо включённым.
+    shop_disabled_connectors: str = ""
+    # Час UTC ежесуточного снятия фидов (`shop_sync`, ARQ cron). 2:00 UTC = 5:00 МСК — ночь у
+    # всех трёх городов, магазинные CDN не под нагрузкой.
+    shop_sync_hour_utc: int = Field(2, ge=0, le=23)
+    # Admitad: OAuth2 client_credentials (адаптер `app/shop/networks/admitad.py`). Секрет по
+    # имени поля попадает под маскировку логов (`logging_setup._SECRET_FIELD_HINTS`), id — нет:
+    # это публичный идентификатор приложения, не ключ. Дев-значения в `.env.admitad`.
+    admitad_client_id: str = ""
+    admitad_client_secret: str = ""  # SECRET
+    # id площадки (website) в кабинете Admitad — подставляется в диплинк `/deeplink/{website_id}/…`.
+    admitad_website_id: int = 0
+    # GdeSlon: статичный токен `_gs_at` в query (`app/shop/networks/gdeslon.py`). Дев-значение —
+    # в `.env.gdeslon`.
+    gdeslon_api_token: str = ""  # SECRET
+
     # Admin CRM (frontend-admin, D-49 follow-up). A shared password mints a longer-lived access
     # token for `admin_user_id` (a seeded is_moderator user); all /admin/* stay gated by
     # is_moderator. SECRET — env only. Empty → /admin/login is disabled (401 for any attempt).
@@ -1250,6 +1273,15 @@ class Settings(BaseSettings):
         Coolify, на которой сам пэкшот отвалится в фолбэк на свою вырезку — то есть кредитов не
         потратит вовсе."""
         return _PACKSHOT_CREDITS.get(self.bg_removal_packshot_generation_mode.strip().lower(), 1)
+
+    @property
+    def shop_disabled_connector_keys(self) -> frozenset[str]:
+        """`SHOP_DISABLED_CONNECTORS` как множество ключей (D-0.34): пустые элементы выброшены,
+        пробелы срезаны, регистр приведён к нижнему — реестр коннекторов сравнивает свои ключи
+        с этим множеством, поэтому `" Gdeslon_Zarina ,"` обязан гасить `gdeslon_zarina`."""
+        return frozenset(
+            key.strip().lower() for key in self.shop_disabled_connectors.split(",") if key.strip()
+        )
 
     @property
     def neuro_is_trans_border(self) -> bool:
