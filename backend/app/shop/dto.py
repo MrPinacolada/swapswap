@@ -1,0 +1,201 @@
+"""Чистые dataclass'ы слоя Shop: сырой оффер сети, нормализованная карточка, SKU, карточка
+магазина, отчёт о снятии. Никаких ORM-типов: слой данных пишется параллельно и зеркалит эти
+поля в `shop_*`-таблицах (19-feed-mapping.md §2)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from app.models.enums import ItemSize
+
+NetworkKey = Literal["admitad", "gdeslon"]
+Placement = Literal["main", "kids", "both"]
+Branch = Literal["women", "kids"]
+
+
+@dataclass(slots=True)
+class RawOffer:
+    """Один `<offer>` сети как есть, до всякой бизнес-логики.
+
+    `group_key` — ключ модели в терминах сети (Admitad: `group_id`; GdeSlon: артикул), сам по
+    себе ещё не карточка: карточку (модель × цвет) собирает `StoreConnector.product_key`.
+    `category_path` — имена узлов от корня к листу, если сеть отдаёт дерево (Admitad); у GdeSlon
+    пусто, там только сетевой `category_id` (`gs_category_id`).
+    `params` — `<param name=…>` фида, значения списком (Материал бывает несколько раз на SKU).
+    `attrs` — прочие поля сети, нужные нормализации (rgb цвета, vendorCode, original_picture)."""
+
+    id: str
+    group_key: str | None
+    title: str
+    price: int
+    old_price: int | None
+    pictures: list[str]
+    url: str
+    destination_url: str | None
+    category_id: str | None
+    category_path: tuple[str, ...]
+    params: dict[str, list[str]] = field(default_factory=dict)
+    attrs: dict[str, str] = field(default_factory=dict)
+    vendor: str | None = None
+    erid: str | None = None
+    available: bool = True
+    stock: int | None = None
+
+    def param(self, name: str) -> str | None:
+        values = self.params.get(name)
+        return values[0] if values else None
+
+
+@dataclass(slots=True)
+class NormalizedSku:
+    """Размер внутри карточки (`shop_skus`). `size` — наш `ItemSize`, если метка магазина
+    распозналась таблицей коннектора (D-0.36); иначе None, а `size_label` показывается как есть."""
+
+    external_id: str
+    size_label: str
+    size: ItemSize | None
+    stock: int | None
+    price: int
+    out_url: str
+    available: bool = True
+
+
+@dataclass(slots=True)
+class ProductAttrs:
+    """Атрибуты карточки для ленты и фильтров (19-feed-mapping.md §4). `branch` None только у
+    карточки, отброшенной по ветке (она и не импортируется)."""
+
+    branch: Branch | None
+    color: str | None = None
+    color_rgb: str | None = None
+    materials: list[str] = field(default_factory=list)
+    season: str | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "branch": self.branch,
+            "color": self.color,
+            "color_rgb": self.color_rgb,
+            "materials": list(self.materials),
+            "season": self.season,
+        }
+
+
+@dataclass(slots=True)
+class NormalizedProduct:
+    """Карточка = модель × цвет (`shop_products`).
+
+    `category_key` — наш атомик (`categories.key`) или None, если узел фида не смаплен: такая
+    карточка идёт в очередь модератора как `unmapped`, а `group_key` (если известен) подсказывает
+    ему группу. `exclusion_reason` заполнен у карточек, которые НЕ импортируются (D-0.35 бельё,
+    носки, термобельё, купальники; узлы, помеченные в словаре коннектора как `ignored`).
+    `out_url` — партнёрская ссылка БЕЗ subid: subid (хэш сессии) подставляет сеть в момент
+    клика через `NetworkAdapter.out_url`. `content_hash` — sha256 значимых полей для идемпотентного
+    upsert'а: не изменился — строку не трогаем."""
+
+    external_key: str
+    title: str
+    vendor: str | None
+    category_key: str | None
+    group_key: str | None
+    external_category_id: str | None
+    external_category_path: str | None
+    price: int
+    old_price: int | None
+    pictures: list[str]
+    attrs: ProductAttrs
+    has_sizes: bool
+    out_url: str
+    destination_url: str | None
+    erid: str | None
+    available: bool
+    skus: list[NormalizedSku]
+    exclusion_reason: str | None
+    content_hash: str
+
+    @property
+    def is_importable(self) -> bool:
+        return self.exclusion_reason is None
+
+
+@dataclass(slots=True)
+class StoreTariff:
+    id: str
+    title: str
+    rate_type: str | None
+    rate: str
+
+
+@dataclass(slots=True)
+class StoreInfo:
+    """Карточка магазина в сети (`shop_stores`): юрлицо и ИНН для строки «юрлицо · ИНН» на экране
+    магазина и для пометки «Реклама» (D-0.31). `ad_mark_text` — готовый текст пометки, если сеть
+    его отдаёт (GdeSlon `tagging_ads`); у Admitad None, строку собирает экран из legal_name/erid."""
+
+    external_id: str
+    name: str
+    legal_name: str | None
+    inn: str | None
+    site_url: str | None
+    logo_url: str | None
+    ad_mark_text: str | None
+    erid_default: str | None
+    tariffs: list[StoreTariff] = field(default_factory=list)
+    kind: str | None = None
+
+
+@dataclass(slots=True)
+class UnmappedNode:
+    """Узел фида без записи в словаре коннектора: в очередь модератора (19-feed-mapping.md §3.5)."""
+
+    node: str
+    path: str | None
+    group_key: str | None
+    cards: int = 0
+    examples: list[str] = field(default_factory=list)
+
+    def add_example(self, title: str, limit: int = 3) -> None:
+        if title and title not in self.examples and len(self.examples) < limit:
+            self.examples.append(title)
+
+
+@dataclass(slots=True)
+class SyncReport:
+    """Статистика одного снятия каталога (`shop_stores.last_sync_stats`). Счётчики по офферам
+    (`offers_*`) и по карточкам (`cards_*`) разделены: у Admitad SKU = размер, карточек в разы
+    меньше офферов."""
+
+    connector_key: str
+    offers_total: int = 0
+    offers_duplicate: int = 0
+    offers_dropped_branch: int = 0
+    cards_total: int = 0
+    cards_mapped: int = 0
+    cards_unmapped: int = 0
+    cards_excluded: int = 0
+    excluded_reasons: dict[str, int] = field(default_factory=dict)
+    unmapped_nodes: dict[str, UnmappedNode] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "connector_key": self.connector_key,
+            "offers_total": self.offers_total,
+            "offers_duplicate": self.offers_duplicate,
+            "offers_dropped_branch": self.offers_dropped_branch,
+            "cards_total": self.cards_total,
+            "cards_mapped": self.cards_mapped,
+            "cards_unmapped": self.cards_unmapped,
+            "cards_excluded": self.cards_excluded,
+            "excluded_reasons": dict(self.excluded_reasons),
+            "unmapped_nodes": [
+                {
+                    "node": n.node,
+                    "path": n.path,
+                    "group_key": n.group_key,
+                    "cards": n.cards,
+                    "examples": list(n.examples),
+                }
+                for n in self.unmapped_nodes.values()
+            ],
+        }
