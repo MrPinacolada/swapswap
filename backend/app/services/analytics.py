@@ -204,6 +204,38 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         #                     unreadable}
         # ПД не несёт; ключи проходят денилист (`own`, `outcome`).
         "client:wardrobe_add_camera",
+        # ── D-0.36: SWAP Shop (08-ui-final §1.5) ─────────────────────────────────────────────
+        # Вписаны ПЕРВЫМ коммитом, до того как мобилка начнёт их слать (тот же урок, что у
+        # `wardrobe_add_open` и `push_banner`). Серверная половина воронки — `shop_feed_loaded`,
+        # `shop_favorite_add/remove`, `shop_out` (см. SERVER_SHOP_EVENTS ниже).
+        #   client:shop_card_tap       — открытие карточки товара из колоды/сетки; props: {source}
+        #   client:shop_swipe_left     — скрытие товара (сервер видит его только строкой
+        #                                `shop_swipes_left`, событие даёт dwell); props: {dwell_ms}
+        #   client:shop_filter_applied — применение шторки фильтров; props: {categories, sizes,
+        #                                price_max, stores, discount} — ЧИСЛА/булевы, не тексты
+        #   client:shop_view           — показ ленты Shop/Kids; props: {position, source}
+        # ПД не несут; ключи проходят денилист (`position`, `source`, `dwell_ms`, `discount`).
+        "client:shop_card_tap",
+        "client:shop_swipe_left",
+        "client:shop_filter_applied",
+        "client:shop_view",
+    }
+)
+# ── D-0.36: серверные события Shop — справочник для отчётов (`admin_analytics`) и мобилки ─────
+# Серверного allowlist'а как гейта нет (сервер эмитит только то, что сам написал); список — чтобы
+# имена были в одном месте и не разъезжались между сервисом и отчётами.
+#   shop_feed_loaded     — первая страница колоды; props {position, filtered, count}, session_id
+#   shop_favorite_add    — реальная вставка в `shop_favorites`; props {product_id, store_id}
+#   shop_favorite_remove — реальное удаление; props {product_id}
+#   shop_out             — уход к магазину; props {product_id, store_id, sku}, session_id = subid
+#   onboarding_completed — первый проход онбординга v2; props {version, existing}
+SERVER_SHOP_EVENTS = frozenset(
+    {
+        "shop_feed_loaded",
+        "shop_favorite_add",
+        "shop_favorite_remove",
+        "shop_out",
+        "onboarding_completed",
     }
 )
 # ── P3 (code-fixes.md §3.2): что принимает ПУБЛИЧНЫЙ канал ───────────────────────────────────
@@ -278,6 +310,12 @@ CLIENT_SCREENS = frozenset(
         "Splash",
         "Phone",
         "Code",
+        # D-0.36: экраны SWAP Shop (08-ui-final §2.3: товар 12, магазин 14, фильтры 15). Заведены
+        # до мобилки — иначе первые сутки после релиза дропались бы как `unknown_screen`, как уже
+        # было со «Swaps» (D-147).
+        "ShopProduct",
+        "ShopStore",
+        "ShopFilters",
     }
 )
 # CTA-таргеты, утверждённые PM-гейтом (нейтральные функциональные; никаких report/block,

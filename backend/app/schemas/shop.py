@@ -1,0 +1,169 @@
+"""SWAP Shop contract (D-0.36, 08-ui-final §1.5) — источник правды для TS-зеркала мобилки.
+
+Инварианты контракта (§0):
+- **Только финальная цена** (D-0.25): `old_price` есть в БД, но ни в одной схеме здесь его нет.
+  Скидка наружу выходит только косвенно — чипом «Дешевле на N ₽» в избранном (`price_drop`,
+  разница между ценой на момент сохранения и текущей), без зачёркнутой цены.
+- Баллов, холдов и сделок у товаров нет — в схемах нет ни `price_points`, ни `state`.
+- `user_id` наружу не уходит нигде; `ShopOutResponse.url` несёт subid = хэш сессии.
+- Деньги — целые рубли.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+from app.models.enums import ItemSize, ShopProductStatus
+
+
+class ShopStoreBrief(BaseModel):
+    """Чип магазина на карточке (D-0.20) и в списках."""
+
+    id: int
+    name: str
+    logo_url: str | None = None
+
+
+class ShopProductCard(BaseModel):
+    """Карточка для колоды ленты, сетки магазина и списка избранного (одна на все места)."""
+
+    id: int
+    title: str
+    price: int  # рубли, финальная цена (D-0.25)
+    # Фото по порядку из фида (CDN магазина или наш S3 после `shop_media`); чёрточки галереи —
+    # по `photo_count`. У Zarina одно фото → чёрточек нет (08-ui-final §2.2).
+    pictures: list[str]
+    # Пред-размытая нижняя полоса карточки (D-0.20) — ключ воркера `shop_media`, None пока не
+    # сделана (карточка рисует полосу из первого фото сама).
+    band_blur_url: str | None = None
+    store: ShopStoreBrief
+    # False у магазинов без размеров в фиде → на экране «Размеры на сайте магазина».
+    has_sizes: bool
+    # Метки размеров в наличии («44», «S», «One Size») — чип на карточке; пусто при
+    # `has_sizes = false` или если всё распродано.
+    sizes_in_stock: list[str]
+    photo_count: int
+    # ACTIVE в ленте; SOLD_OUT — штамп «РАСПРОДАНО» в сохранённых (19-feed-mapping §5 п.3).
+    status: ShopProductStatus
+
+
+class ShopSkuRead(BaseModel):
+    id: int
+    size_label: str
+    # Наша шкала (D-52); None = метка не распознана, показывается `size_label` как есть.
+    size: ItemSize | None = None
+    # Остаток по фиду; None = сеть не отдаёт (считаем «в наличии»).
+    stock: int | None = None
+    # Рубли; None = цена карточки.
+    price: int | None = None
+
+
+class ShopProductAttrs(BaseModel):
+    """«Состав и сезон» на экране товара (19-feed-mapping §4)."""
+
+    materials: list[str] = []
+    season: str | None = None
+    color: str | None = None
+
+
+class ShopStoreDetailBrief(ShopStoreBrief):
+    """Строка магазина на экране товара: имя → экран магазина, юрлицо и ИНН для пометки рекламы."""
+
+    legal_name: str | None = None
+    inn: str | None = None
+    site_url: str | None = None
+    # Строка условий текстом («Продавец и условия покупки на сайте магазина» — 08-ui-final §2.5).
+    conditions_text: str | None = None
+
+
+class ShopProductDetail(ShopProductCard):
+    """Экран товара (12): карточка + SKU + магазин + пометка рекламы (D-0.31)."""
+
+    skus: list[ShopSkuRead]
+    vendor: str | None = None
+    attrs: ShopProductAttrs
+    # Готовая строка «Реклама · <рекламодатель>» из магазина; erid — свой у товара или
+    # магазинный по умолчанию. Мобилка рисует ОДНУ строку «Реклама · … · erid …».
+    ad_mark_text: str | None = None
+    erid: str | None = None
+    store: ShopStoreDetailBrief
+    # Хост сайта магазина («finn-flare.ru») — подпись под кнопкой «В магазин», чтобы человек
+    # видел, куда уйдёт, ДО тапа. Сама партнёрская ссылка выдаётся только `POST …/out`.
+    destination_host: str | None = None
+
+
+class ShopStoreRead(BaseModel):
+    """Экран магазина (14): шапка в грамматике публичного профиля + сетка товаров."""
+
+    id: int
+    name: str
+    legal_name: str | None = None
+    inn: str | None = None
+    site_url: str | None = None
+    logo_url: str | None = None
+    conditions_text: str | None = None
+    ad_mark_text: str | None = None
+    # D-0.28: города с офлайн-магазинами сети (из CRM) — строка «Магазины в <городе>».
+    cities: list[str]
+    products_count: int  # ACTIVE
+    items: list[ShopProductCard]
+    next_cursor: str | None = None
+
+
+class ShopFilterCategory(BaseModel):
+    key: str
+    name: str
+    count: int
+
+
+class ShopFilterSize(BaseModel):
+    key: ItemSize
+    label: str
+    count: int
+
+
+class ShopFilterStore(BaseModel):
+    id: int
+    name: str
+    count: int
+
+
+class ShopFilterOnly(BaseModel):
+    """Есть ли смысл показывать тумблеры «Со скидкой» / «Есть мой размер» на этой ленте: false —
+    ни одного товара под тумблером нет, строка в шторке фильтров прячется."""
+
+    discount: bool
+    my_size: bool
+
+
+class ShopFilters(BaseModel):
+    """`GET /shop/filters?position` — источники чипов шторки фильтров (15). Считается по ACTIVE
+    товарам позиции; категории — только атомики, у которых есть товары."""
+
+    categories: list[ShopFilterCategory]
+    sizes: list[ShopFilterSize]
+    # Пресеты «до N ₽» (08-ui-final §2.3); `None` в конце = «любая».
+    price_presets: list[int]
+    stores: list[ShopFilterStore]
+    only: ShopFilterOnly
+
+
+class ShopFeedPage(BaseModel):
+    items: list[ShopProductCard]
+    # Непрозрачная строка; null = колода кончилась (→ экран «Открыть SWAP Даром», 11).
+    next_cursor: str | None = None
+
+
+class ShopOutIn(BaseModel):
+    sku_id: int | None = None
+
+
+class ShopOutResponse(BaseModel):
+    # Партнёрская ссылка с подставленным subid (хэш сессии). Открывать в системном браузере
+    # одним тапом, без шторки (D-0.22).
+    url: str
+
+
+class ShopFavoriteResponse(BaseModel):
+    # Сколько сохранённых ещё не просмотрено во вкладке — счётчик на сердце в баре (D-0.21).
+    unseen_count: int = Field(ge=0)

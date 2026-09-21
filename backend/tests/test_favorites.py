@@ -692,3 +692,120 @@ async def test_favorite_of_deleted_owner_reads_as_gone_not_available(
     states = {r["item_id"]: r["state"] for r in rows}
     assert states[gone_item] == "gone"  # строка на месте, но честная
     assert states[live_item] == "available"  # соседняя вещь живого владельца не задета
+
+
+# ── D-0.36: единое избранное «вещи + товары» (`GET /favorites/all`) ─────────────────────────
+
+
+async def test_favorites_all_mixes_items_and_products_by_time_with_price_drop(
+    api: httpx.AsyncClient, sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """08-ui-final §1.5 / экран 17: один список по времени сохранения, `kind: item|product`;
+    у товара — цена на момент сохранения, текущая, `price_drop` (только если подешевел) и
+    `sold_out`. Старый `GET /favorites` НЕ меняется: в нём по-прежнему только вещи."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
+    from app.models.shop import ShopFavorite, ShopProduct, ShopStore
+
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    giver = await _user(sm, "+792000401")
+    taker = await _user(sm, "+792000402")
+    cid = await _category(sm)
+    item_old = await _item(sm, giver, cid)
+    item_new = await _item(sm, giver, cid)
+    async with sm() as s, s.begin():
+        st = ShopStore(
+            connector_key="admitad_x",
+            network=ShopNetwork.ADMITAD,
+            external_id="9",
+            name="Магазин",
+            placement=ShopPlacement.MAIN,
+        )
+        s.add(st)
+        await s.flush()
+        cheaper = ShopProduct(
+            store_id=st.id,
+            external_key="p1",
+            title="Пальто",
+            category_key="DRESSES",
+            price=5000,
+            pictures=["https://cdn.example/p1.jpg"],
+            out_url="https://ad.example/g/p1/?subid={subid}",
+            status=ShopProductStatus.ACTIVE,
+        )
+        gone = ShopProduct(
+            store_id=st.id,
+            external_key="p2",
+            title="Юбка",
+            category_key="DRESSES",
+            price=3000,
+            pictures=[],
+            out_url="https://ad.example/g/p2/?subid={subid}",
+            status=ShopProductStatus.ACTIVE,
+        )
+        s.add_all([cheaper, gone])
+        await s.flush()
+        p_cheaper, p_gone = cheaper.id, gone.id
+
+    # Порядок сохранения: вещь → товар → вещь → товар; время подкручиваем явно, чтобы тест не
+    # зависел от разрешения часов.
+    t0 = datetime.now(UTC) - timedelta(hours=4)
+    h = _auth(taker)
+    assert (await api.post(f"/favorites/{item_old}", headers=h)).status_code == 204
+    assert (await api.post(f"/shop/products/{p_cheaper}/favorite", headers=h)).status_code == 200
+    assert (await api.post(f"/favorites/{item_new}", headers=h)).status_code == 204
+    assert (await api.post(f"/shop/products/{p_gone}/favorite", headers=h)).status_code == 200
+    async with sm() as s, s.begin():
+        await s.execute(update(Favorite).where(Favorite.item_id == item_old).values(created_at=t0))
+        await s.execute(
+            update(ShopFavorite)
+            .where(ShopFavorite.product_id == p_cheaper)
+            .values(created_at=t0 + timedelta(hours=1))
+        )
+        await s.execute(
+            update(Favorite)
+            .where(Favorite.item_id == item_new)
+            .values(created_at=t0 + timedelta(hours=2))
+        )
+        await s.execute(
+            update(ShopFavorite)
+            .where(ShopFavorite.product_id == p_gone)
+            .values(created_at=t0 + timedelta(hours=3))
+        )
+        # Снятие фида: один товар подешевел на 1 500 ₽, второй распродан. `saved_price` не трогает.
+        await s.execute(update(ShopProduct).where(ShopProduct.id == p_cheaper).values(price=3500))
+        await s.execute(
+            update(ShopProduct)
+            .where(ShopProduct.id == p_gone)
+            .values(status=ShopProductStatus.SOLD_OUT)
+        )
+
+    rows = (await api.get("/favorites/all", headers=h)).json()
+    order = [
+        (r["kind"], r["item"]["item_id"] if r["kind"] == "item" else r["product"]["id"])
+        for r in rows
+    ]
+    assert order == [
+        ("product", p_gone),
+        ("item", item_new),
+        ("product", p_cheaper),
+        ("item", item_old),
+    ]
+    assert [r["saved_at"] for r in rows] == sorted((r["saved_at"] for r in rows), reverse=True)
+    by_id = {r["product"]["id"]: r["product"] for r in rows if r["kind"] == "product"}
+    assert by_id[p_cheaper]["saved_price"] == 5000
+    assert by_id[p_cheaper]["current_price"] == 3500 and by_id[p_cheaper]["price"] == 3500
+    assert by_id[p_cheaper]["price_drop"] == 1500 and by_id[p_cheaper]["sold_out"] is False
+    assert by_id[p_gone]["price_drop"] is None and by_id[p_gone]["sold_out"] is True
+    assert by_id[p_gone]["status"] == "SOLD_OUT" and by_id[p_gone]["seen"] is False
+    assert "old_price" not in by_id[p_cheaper]  # D-0.25
+    # У вещи — та же форма, что в старом списке (одна функция сборки).
+    item_rows = {r["item"]["item_id"]: r["item"] for r in rows if r["kind"] == "item"}
+    assert item_rows[item_new]["state"] == "available" and "photos" in item_rows[item_new]
+    # Старый эндпоинт не тронут: только вещи.
+    legacy = (await api.get("/favorites", headers=h)).json()
+    assert {r["item_id"] for r in legacy} == {item_old, item_new}
+    assert all("kind" not in r for r in legacy)

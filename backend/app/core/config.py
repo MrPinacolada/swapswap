@@ -1184,6 +1184,21 @@ class Settings(BaseSettings):
     # GdeSlon: статичный токен `_gs_at` в query (`app/shop/networks/gdeslon.py`). Дев-значение —
     # в `.env.gdeslon`.
     gdeslon_api_token: str = ""  # SECRET
+    # ── Ранжирование ленты Shop (`shop_service.feed`, 19-feed-mapping §5 п.5) ──────────────
+    # Та же грамматика, что у Даром (`feed_ranking.compute_feed_score`): свежесть 2^(−age/halflife)
+    # от `first_seen_at`, вкус по `category_key` из `user_category_taste` (нормирован к [−1, 1]),
+    # буст скидки (`old_price > price`, доля скидки с потолком 50 %). Веса свои, а не feed_*:
+    # каталог обновляется раз в сутки, и 30-часовой полураспад Даром гасил бы всё за два дня.
+    shop_w_taste: float = 12.0
+    shop_w_discount: float = 20.0
+    shop_w_fresh: float = 35.0
+    shop_fresh_halflife_h: float = 72.0
+    # Квота на магазин: не больше N карточек ПОДРЯД из одного `store_id`. Ранжирование режет
+    # каталог каждого магазина на ярусы по N (лучшие N всех магазинов раньше следующих N), а
+    # страница дополнительно перемешивается, чтобы ярус не склеился на границе.
+    shop_store_run_max: int = Field(3, ge=1)
+    # D-0.9: свайп влево прячет товар на N дней; повторный свайп сдвигает срок.
+    shop_skip_days: int = Field(7, ge=1)
 
     # Admin CRM (frontend-admin, D-49 follow-up). A shared password mints a longer-lived access
     # token for `admin_user_id` (a seeded is_moderator user); all /admin/* stay gated by
