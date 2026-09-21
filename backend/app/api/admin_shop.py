@@ -1,0 +1,132 @@
+"""Раздел «Магазины» в CRM (D-0.36, 08-ui-final §1.5 строка `admin` и §3).
+
+Тонкий роутер над `services/admin_shop_service.py`. Все ручки за `ModeratorUser`. Мастер-флагом
+`SHOP_FEED_ENABLED` НЕ гейтится намеренно: города, решения по узлам и первое снятие фида
+готовятся ДО того, как ленту включают пользователям (порядок в 08-ui-final §4).
+
+Пагинация очереди — offset (`page`, `limit`), как у остальных admin-списков.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Query, Request, status
+
+from app.api.deps import ModeratorUser, SessionDep, ShopSyncEnqueueDep
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.core.ratelimit import client_ip
+from app.models.enums import ShopCategoryMapStatus
+from app.schemas.admin_shop import (
+    AdminShopCategoryMapDecideIn,
+    AdminShopCategoryMapDecideOut,
+    AdminShopCategoryMapOut,
+    AdminShopStorePatch,
+    AdminShopStoreRow,
+    AdminShopSyncOut,
+)
+from app.services import admin_shop_service
+
+router = APIRouter(prefix="/admin/shop", tags=["admin-shop"])
+
+
+def _ip(request: Request) -> str:
+    return client_ip(request, get_settings())  # QS-M1: proxy-aware behind the reverse proxy
+
+
+def _map_status(raw: str | None) -> ShopCategoryMapStatus | None:
+    """`?status=pending|auto|manual|ignored` — регистр не важен (ТЗ раздела пишет строчными)."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return ShopCategoryMapStatus(raw.strip().upper())
+    except ValueError:
+        allowed = ", ".join(s.value.lower() for s in ShopCategoryMapStatus)
+        raise AppError("invalid_status", f"Статус должен быть одним из: {allowed}.", 400) from None
+
+
+@router.get("/stores", response_model=list[AdminShopStoreRow])
+async def list_stores(_mod: ModeratorUser, session: SessionDep) -> list[AdminShopStoreRow]:
+    """Все коннекторы реестра (и ни разу не снимавшиеся тоже) со статусом, последним снятием,
+    счётчиками карточек, городами и размером очереди узлов."""
+    return await admin_shop_service.list_stores(session, get_settings())
+
+
+@router.patch("/stores/{connector_key}", response_model=AdminShopStoreRow)
+async def patch_store(
+    connector_key: str,
+    data: AdminShopStorePatch,
+    mod: ModeratorUser,
+    session: SessionDep,
+    request: Request,
+) -> AdminShopStoreRow:
+    """Флаг CRM, города присутствия (D-0.28), размещение. 409 — строки магазина ещё нет
+    (не снимался) или включение поверх env-выключателя (D-0.34)."""
+    return await admin_shop_service.patch_store(
+        session,
+        get_settings(),
+        connector_key=connector_key,
+        data=data,
+        moderator_id=mod.id,
+        moderator_ip=_ip(request),
+    )
+
+
+@router.post(
+    "/stores/{connector_key}/sync",
+    response_model=AdminShopSyncOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def sync_store(
+    connector_key: str,
+    mod: ModeratorUser,
+    session: SessionDep,
+    enqueue: ShopSyncEnqueueDep,
+    request: Request,
+) -> AdminShopSyncOut:
+    """Ручной запуск снятия фида (`shop_sync_store`). Гонку с кроном снимает Valkey-лок внутри
+    задачи; 409 — коннектор выключен окружением."""
+    queued = await admin_shop_service.request_sync(
+        session,
+        get_settings(),
+        connector_key=connector_key,
+        enqueue=enqueue,
+        moderator_id=mod.id,
+        moderator_ip=_ip(request),
+    )
+    return AdminShopSyncOut(queued=queued)
+
+
+@router.get("/category-map", response_model=AdminShopCategoryMapOut)
+async def category_map(
+    _mod: ModeratorUser,
+    session: SessionDep,
+    connector_key: str | None = None,
+    status_: str | None = Query(default=None, alias="status"),
+    page: int = 1,
+    limit: int = 20,
+) -> AdminShopCategoryMapOut:
+    """Очередь узлов `shop_category_map` (19-feed-mapping §3.5): путь, число товаров, примеры
+    названий; вместе со справочником групп и атомиков для селекта."""
+    return await admin_shop_service.list_category_map(
+        session, connector_key=connector_key, status=_map_status(status_), page=page, limit=limit
+    )
+
+
+@router.put("/category-map/{map_id}", response_model=AdminShopCategoryMapDecideOut)
+async def decide_category_map(
+    map_id: int,
+    data: AdminShopCategoryMapDecideIn,
+    mod: ModeratorUser,
+    session: SessionDep,
+    request: Request,
+) -> AdminShopCategoryMapDecideOut:
+    """Решение по узлу: атомик → MANUAL (карточки узла оживают, если магазин живой), null →
+    IGNORED (карточки узла гаснут). Дальше снятие фида применяет решение само."""
+    return await admin_shop_service.decide_category_map(
+        session,
+        get_settings(),
+        map_id=map_id,
+        category_key=data.category_key,
+        moderator_id=mod.id,
+        moderator_ip=_ip(request),
+    )

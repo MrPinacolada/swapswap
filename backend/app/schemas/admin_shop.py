@@ -1,0 +1,135 @@
+"""Контракт раздела «Магазины» в CRM (D-0.36, 08-ui-final §1.5 строка `admin` и §3).
+
+Зеркало на клиенте — `frontend-admin/src/api/shop.ts`; правится в том же коммите.
+
+Список магазинов строится по реестру коннекторов (`app/shop/registry.py::CONNECTORS`), а не по
+`shop_stores`: коннектор, который ни разу не снимался, тоже должен быть виден — иначе модератор
+не узнает, что ему есть что запускать. Поэтому у строки два «включено»: `env_disabled` (из
+`SHOP_DISABLED_CONNECTORS`, D-0.34, сильнее всего) и `enabled` (флаг CRM в `shop_stores`, null
+пока строки нет).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any
+
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
+
+from app.models.enums import ShopCategoryMapStatus, ShopNetwork, ShopPlacement
+from app.schemas.category import CategoryGroupRead, CategoryRead
+
+
+def _upper_str(value: Any) -> Any:
+    # Тело PATCH принимает `main|kids|both` (как в ТЗ раздела), в базе и ответе — `MAIN|…`.
+    return value.strip().upper() if isinstance(value, str) else value
+
+
+PlacementIn = Annotated[ShopPlacement, BeforeValidator(_upper_str)]
+
+
+class AdminShopProductCounts(BaseModel):
+    """Карточки магазина по статусам (`ShopProductStatus`). Нули у магазина без строки."""
+
+    active: int = 0
+    unmapped: int = 0
+    hidden: int = 0
+    sold_out: int = 0
+
+
+class AdminShopStoreRow(BaseModel):
+    connector_key: str
+    network: ShopNetwork
+    display_name: str
+    external_id: str
+    placement: ShopPlacement
+    # D-0.34: выключен окружением. Сильнее CRM: при true PATCH `enabled=true` отвечает 409.
+    env_disabled: bool
+    # Флаг CRM из `shop_stores.enabled`; null — магазин ещё ни разу не снимался (строки нет).
+    enabled: bool | None
+    store_id: int | None
+    # Имя магазина по данным сети (после первого снятия); до того — `display_name` коннектора.
+    name: str | None
+    last_sync_at: datetime | None
+    # `SyncStats.as_json()` как есть: счётчики, `excluded_by_reason`, `unmapped_nodes`, `error`.
+    last_sync_stats: dict[str, Any] | None
+    counts: AdminShopProductCounts
+    cities: list[str]
+    # Узлы `shop_category_map` в PENDING — размер очереди на решение по этому магазину.
+    pending_nodes: int
+
+
+class AdminShopStorePatch(BaseModel):
+    """Частичное обновление того, что правится из CRM (D-0.28: города; флаг; размещение).
+    Всё, что приходит из сети (юрлицо, ИНН, пометка), отсюда не правится."""
+
+    enabled: bool | None = None
+    cities: list[str] | None = Field(default=None, max_length=50)
+    placement: PlacementIn | None = None
+
+    @field_validator("cities")
+    @classmethod
+    def _clean_cities(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        out: list[str] = []
+        for raw in value:
+            city = raw.strip()
+            if city and city not in out:
+                out.append(city)
+        return out
+
+
+class AdminShopSyncOut(BaseModel):
+    queued: bool
+
+
+class AdminShopCategoryMapRow(BaseModel):
+    id: int
+    store_id: int
+    connector_key: str
+    display_name: str
+    external_category_id: str
+    external_path: str | None
+    category_key: str | None
+    status: ShopCategoryMapStatus
+    decided_by: int | None
+    decided_at: datetime | None
+    updated_at: datetime
+    # Сколько карточек магазина пришло из этого узла (любого статуса) и до 5 их названий —
+    # модератору, чтобы решать по товарам, а не по имени узла.
+    products_count: int
+    examples: list[str]
+
+
+class AdminShopCategoryMapOut(BaseModel):
+    """Страница очереди + справочник для селекта атомика (те же группы и атомики, что в
+    `GET /categories`, D-44; размерные шкалы CRM тут не нужны)."""
+
+    rows: list[AdminShopCategoryMapRow]
+    total: int
+    page: int
+    limit: int
+    groups: list[CategoryGroupRead]
+    categories: list[CategoryRead]
+
+
+class AdminShopCategoryMapDecideIn(BaseModel):
+    """`category_key` — наш атомик → MANUAL; null → IGNORED («не показывать»)."""
+
+    category_key: str | None = Field(default=None, max_length=40)
+
+    @field_validator("category_key")
+    @classmethod
+    def _clean_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        key = value.strip().upper()
+        return key or None
+
+
+class AdminShopCategoryMapDecideOut(BaseModel):
+    row: AdminShopCategoryMapRow
+    # Сколько карточек узла сменили статус/категорию прямо сейчас (следующее снятие всё равно
+    # пройдёт по узлу заново — это число для тоста, не для отчётности).
+    products_affected: int

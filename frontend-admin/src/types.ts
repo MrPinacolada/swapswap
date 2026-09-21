@@ -1200,3 +1200,81 @@ export interface AccountResetOut {
   account: AccountRow
   invite: InviteCreated
 }
+
+// ── SWAP Shop, раздел «Магазины» (D-0.36, 08-ui-final §3). Зеркало backend/app/schemas/admin_shop.py ──
+
+export type ShopNetwork = 'ADMITAD' | 'GDESLON'
+export type ShopPlacement = 'MAIN' | 'KIDS' | 'BOTH'
+export type ShopCategoryMapStatus = 'AUTO' | 'MANUAL' | 'IGNORED' | 'PENDING'
+
+export interface AdminShopProductCounts {
+  active: number
+  unmapped: number
+  hidden: number
+  sold_out: number
+}
+
+/** Строка списка магазинов — по реестру коннекторов, поэтому `store_id`/`enabled` могут быть
+ *  null: коннектор есть в коде, а снятия ещё не было. */
+export interface AdminShopStoreRow {
+  connector_key: string
+  network: ShopNetwork
+  display_name: string
+  external_id: string
+  placement: ShopPlacement
+  /** D-0.34: выключен окружением (SHOP_DISABLED_CONNECTORS). Сильнее флага CRM. */
+  env_disabled: boolean
+  enabled: boolean | null
+  store_id: number | null
+  name: string | null
+  last_sync_at: string | null
+  /** `SyncStats.as_json()` как есть. */
+  last_sync_stats: Record<string, unknown> | null
+  counts: AdminShopProductCounts
+  cities: string[]
+  pending_nodes: number
+}
+
+export interface AdminShopStorePatch {
+  enabled?: boolean
+  cities?: string[]
+  placement?: 'main' | 'kids' | 'both'
+}
+
+export interface AdminShopCategoryMapRow {
+  id: number
+  store_id: number
+  connector_key: string
+  display_name: string
+  external_category_id: string
+  external_path: string | null
+  category_key: string | null
+  status: ShopCategoryMapStatus
+  decided_by: number | null
+  decided_at: string | null
+  updated_at: string
+  products_count: number
+  examples: string[]
+}
+
+/** Атомик для селекта (подмножество `CategoryRead`, D-44). */
+export interface AdminShopCategoryOption {
+  id: number
+  key: string
+  name: string
+  group_key: string
+}
+
+export interface AdminShopCategoryMapOut {
+  rows: AdminShopCategoryMapRow[]
+  total: number
+  page: number
+  limit: number
+  groups: CategoryGroup[]
+  categories: AdminShopCategoryOption[]
+}
+
+export interface AdminShopCategoryMapDecideOut {
+  row: AdminShopCategoryMapRow
+  products_affected: number
+}

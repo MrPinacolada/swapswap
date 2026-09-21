@@ -603,6 +603,14 @@ class AdminAuditAction(enum.StrEnum):
     ADMIN_ACCOUNT_DISABLED = "ADMIN_ACCOUNT_DISABLED"
     ADMIN_ACCOUNT_ENABLED = "ADMIN_ACCOUNT_ENABLED"
     ADMIN_ACCOUNT_RESET = "ADMIN_ACCOUNT_RESET"
+    # SWAP Shop, раздел «Магазины» в CRM (D-0.36, 08-ui-final §3). Выключение магазина гасит
+    # его каталог у всех пользователей разом (и обратно), ручное снятие дёргает сеть партнёра и
+    # переписывает каталог, решение по узлу категорий меняет ленту и подхватывается всеми
+    # следующими снятиями — по каждому через месяц спросят «кто и когда». В `reason` — только
+    # ключ коннектора / узла и новое значение, без ПД (миграция b7d2e4f19c53).
+    SHOP_STORE_TOGGLED = "SHOP_STORE_TOGGLED"
+    SHOP_SYNC_REQUESTED = "SHOP_SYNC_REQUESTED"
+    SHOP_CATEGORY_DECIDED = "SHOP_CATEGORY_DECIDED"
 
 
 class InteractionOutcome(enum.StrEnum):

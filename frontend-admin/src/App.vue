@@ -86,6 +86,8 @@ function logout(): void {
       <RouterLink class="nav-link" to="/user-reports">Жалобы</RouterLink>
       <RouterLink class="nav-link" to="/feedback">Обратная связь</RouterLink>
       <RouterLink class="nav-link" to="/pickup-requests">Заявки на вывоз</RouterLink>
+      <!-- D-0.36: магазины-партнёры (SWAP Shop) и очередь узлов категорий. -->
+      <RouterLink class="nav-link" to="/shop/stores">Магазины</RouterLink>
       <RouterLink class="nav-link" to="/seed-accounts">Посевные аккаунты</RouterLink>
       <RouterLink class="nav-link" to="/analytics">Аналитика</RouterLink>
       <RouterLink class="nav-link" to="/notify-targets">Уведомления</RouterLink>
