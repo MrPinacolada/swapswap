@@ -18,7 +18,7 @@ export const SIZES_SEPARATOR = ' · ';
 /** Адрес кадра для показа: наше превью, а пока воркер до него не дошёл — оригинал CDN магазина
  *  (`src`). Пустой список → пустая карточка без фото, как у вещи без `photos`. */
 export function productPhotoUris(pictures: readonly ShopPicture[]): string[] {
-  return pictures.map((p) => p.preview_url ?? p.src);
+  return pictures.map((p) => p.url);
 }
 
 /** Blurhash'и по индексу кадра, для плейсхолдера и цвета стекла. */

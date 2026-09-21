@@ -197,8 +197,8 @@ describe('товар в SwipeCard', () => {
 });
 
 describe('контракт pictures[] (types/shop.ts)', () => {
-  it('поля из воркера shop_media: src, preview_url, band_url, blurhash, w, h (+ band_h)', () => {
-    for (const field of ['src: string;', 'preview_url: string | null;', 'band_url: string | null;', 'blurhash: string | null;', 'w: number | null;', 'h: number | null;', 'band_h?: number | null;']) {
+  it('поля из API pictures_meta: url, band_url, blurhash, w, h, band_h', () => {
+    for (const field of ['url: string;', 'band_url: string | null;', 'blurhash: string | null;', 'w: number | null;', 'h: number | null;', 'band_h?: number | null;']) {
       expect(TYPES).toContain(field);
     }
     for (const field of ['has_sizes: boolean;', 'sizes_in_stock: string[];', 'photo_count: number;', 'status: ShopProductStatus;', 'store: ShopStoreBrief;', 'price: number;']) {

@@ -625,10 +625,11 @@ def _jpeg(width: int, height: int, color: tuple[int, int, int] = (200, 40, 40)) 
 
 
 def test_band_geometry_matches_card_spec() -> None:
-    """При превью 1200 px по высоте: полоса 240 px (144/720), блюр 5 px (3 pt), кромка 67 px."""
+    """Опора 600 pt (высота живой карточки колоды): при превью 1200 px полоса 288 px (144/600),
+    блюр 6 px (3 pt), кромка 80 px; при превью 600 px ровно 144 / 3 / 40."""
     band_h, radius, edge = shop_media.band_geometry(1200)
-    assert band_h == 240 and radius == pytest.approx(5.0) and edge == 67
-    band_h, radius, edge = shop_media.band_geometry(720)
+    assert band_h == 288 and radius == pytest.approx(6.0) and edge == 80
+    band_h, radius, edge = shop_media.band_geometry(600)
     assert band_h == 144 and radius == pytest.approx(3.0) and edge == 40
 
 
@@ -637,12 +638,13 @@ def test_band_png_has_soft_top_edge_and_solid_bottom() -> None:
     png = shop_media.make_band_png(preview)
     with Image.open(io.BytesIO(png)) as band:
         assert band.format == "PNG" and band.mode == "RGBA"
-        assert band.size == (600, 240)
+        # 1200 px превью при опоре 600 pt: полоса 288 px (24 %), кромка 80 px.
+        assert band.size == (600, 288)
         alpha = band.getchannel("A")
         assert alpha.getpixel((0, 0)) == 0 and alpha.getpixel((599, 0)) == 0
-        assert alpha.getpixel((300, 239)) == 255 and alpha.getpixel((300, 120)) == 255
-        # Кромка монотонно растёт сверху вниз до высоты 67 px.
-        column = [alpha.getpixel((300, y)) for y in range(67)]
+        assert alpha.getpixel((300, 287)) == 255 and alpha.getpixel((300, 144)) == 255
+        # Кромка монотонно растёт сверху вниз до высоты 80 px.
+        column = [alpha.getpixel((300, y)) for y in range(80)]
         assert column == sorted(column) and column[-1] == 255
         # Скрим тёмный: полоса темнее исходного низа (10 % к rgb(39,33,40)).
         with Image.open(io.BytesIO(preview)) as src:
@@ -702,7 +704,7 @@ async def test_media_is_idempotent_by_src(sm: SM) -> None:
         assert storage.url(e["preview_key"]).startswith("memory://")
     assert p.picture_blur == entries[0]["band_key"]
     with Image.open(io.BytesIO(storage.store[entries[0]["band_key"]])) as band:
-        assert band.size == (800, 200) and band.mode == "RGBA"
+        assert band.size == (800, 240) and band.mode == "RGBA"
 
     fetched.clear()
     n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)

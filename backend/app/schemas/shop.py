@@ -33,6 +33,8 @@ class ShopPictureRead(BaseModel):
     blurhash: str | None = None
     w: int | None = None
     h: int | None = None
+    # Высота полосы в px превью (воркер `shop_media`): клиент выравнивает полосу с фото по нему.
+    band_h: int | None = None
 
 
 class ShopProductCard(BaseModel):

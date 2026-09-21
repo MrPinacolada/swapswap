@@ -23,8 +23,7 @@ const NBSP = ' ';
 const NNBSP = ' ';
 
 const picture = (n: number, over: Partial<ShopPicture> = {}): ShopPicture => ({
-  src: `https://cdn.store/p${n}.jpg`,
-  preview_url: `https://s3/shop/1/7/p${n}.jpg`,
+  url: `https://s3/shop/1/7/p${n}.jpg`,
   band_url: `https://s3/shop/1/7/p${n}-band.png`,
   blurhash: `LEHV6nWB2yk8pyo0adR*.7kCMdnj`,
   w: 1200,
@@ -64,8 +63,7 @@ describe('тип ShopProductCard зеркалит контракт спека §
     };
     expect(Object.keys(keys).sort()).toEqual(Object.keys(PRODUCT).sort());
     const pic: Record<keyof ShopPicture, true> = {
-      src: true,
-      preview_url: true,
+      url: true,
       band_url: true,
       blurhash: true,
       w: true,
@@ -81,8 +79,8 @@ describe('тип ShopProductCard зеркалит контракт спека §
 });
 
 describe('кадры товара', () => {
-  it('адрес кадра — наше превью, а пока его нет — оригинал CDN магазина', () => {
-    const pics = [picture(0), picture(1, { preview_url: null, band_url: null })];
+  it('адрес кадра — `url` как отдал бэк (превью из S3 или оригинал CDN до воркера)', () => {
+    const pics = [picture(0), picture(1, { url: 'https://cdn.store/p1.jpg', band_url: null })];
     expect(productPhotoUris(pics)).toEqual(['https://s3/shop/1/7/p0.jpg', 'https://cdn.store/p1.jpg']);
   });
 

@@ -40,8 +40,10 @@ from app.services.storage import StorageProvider
 
 _log = logging.getLogger("swap.shop.media")
 
-# Геометрия карточки (D-0.20) в pt при высоте карточки 720.
-CARD_HEIGHT_PT = 720
+# Геометрия карточки (D-0.20) в pt. Опора 600: живая карточка колоды на телефоне 390 pt ≈ 598 pt
+# (SwipeDeck: flex с paddingBottom 38), а клиент выравнивает полосу с фото, не тянет её на 144
+# (при блюре 3 pt шов двоился бы). Итого 144/600 = 24 % превью → ровно 144 pt на живой карточке.
+CARD_HEIGHT_PT = 600
 BAND_HEIGHT_PT = 144
 BAND_BLUR_PT = 3.0
 BAND_EDGE_PT = 40
@@ -208,6 +210,8 @@ async def process_one_picture(
         "blurhash": img.blurhash,
         "w": img.width,
         "h": img.height,
+        # Высота полосы в px превью: клиент выравнивает её с фото по этому числу, а не по доле.
+        "band_h": band_geometry(img.height)[0],
     }
 
 

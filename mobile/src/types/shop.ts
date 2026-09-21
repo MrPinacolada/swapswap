@@ -6,14 +6,14 @@
 
 /** Одно фото товара (`shop_products.pictures[]`, обработано воркером `shop_media`).
  *
- * `preview_url` и `band_url` — наши копии в S3 (превью и пред-размытая нижняя полоса, D-0.20);
- * пока воркер до картинки не дошёл, оба `null`, и карточка показывает `src` (CDN магазина) с
- * фолбэком полосы по blurhash'у. `w`/`h` — размеры ПРЕВЬЮ в px: по ним `GlassBand` выравнивает
- * серверную полосу с фото (`lib/glassBand.glassBandGeometry`). `band_h` — высота полосы в px
- * превью; без него клиент берёт долю `GLASS_SERVER_BAND_FRACTION` (144/720, как в `shop_media`). */
+ * `url` — что показывать: наше превью из S3 после воркера `shop_media`, до него оригинал с CDN
+ * магазина (бэк выбирает сам, `pictures_meta` в API). `band_url` — пред-размытая нижняя полоса
+ * (D-0.20), `null` пока воркер до картинки не дошёл: тогда полоса по blurhash'у. `w`/`h` — размеры
+ * ПРЕВЬЮ в px: по ним `GlassBand` выравнивает серверную полосу с фото (`glassBandGeometry`).
+ * `band_h` — высота полосы в px превью от бэка; без него доля `GLASS_SERVER_BAND_FRACTION`
+ * (144/600, как `BAND_HEIGHT_PT/CARD_HEIGHT_PT` в `shop_media`). */
 export interface ShopPicture {
-  src: string;
-  preview_url: string | null;
+  url: string;
   band_url: string | null;
   blurhash: string | null;
   w: number | null;

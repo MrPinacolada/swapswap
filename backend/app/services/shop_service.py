@@ -403,6 +403,7 @@ def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictu
                     blurhash=p.get("blurhash"),
                     w=p.get("w"),
                     h=p.get("h"),
+                    band_h=p.get("band_h"),
                 )
             )
         elif p:

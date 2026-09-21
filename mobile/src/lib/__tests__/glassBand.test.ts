@@ -5,7 +5,7 @@
  * Что здесь заперто и почему:
  *   1. ЧИСЛА ВЛАДЕЛЬЦА (144 / 40 / скрим 0,10 цвета ink) — и что их зеркала совпадают: альфа-маска
  *      `assets/glass-edge.png` (IHDR = 2×144), её генератор и серверная полоса `shop_media.py`
- *      (бэк режет полосу по тем же 144/720 и 40/720). Разъедутся — на шве появится ступенька.
+ *      (бэк режет полосу по тем же 144/600 и 40/600). Разъедутся — на шве появится ступенька.
  *   2. РЕЖИМ: `image` только при `band_url` И размерах превью; вещь Даром (без `pictures[]`)
  *      всегда `wash`.
  *   3. ВЫРАВНИВАНИЕ: серверная полоса ложится на фото тем же масштабом, что `cover`+`top`, а не
@@ -62,14 +62,14 @@ const WHITE = solid(0xffffff);
 const BLACK = solid(0x000000);
 
 describe('числа владельца (2026-09-21) и их зеркала', () => {
-  it('полоса 144, кромка 40, скрим ink на 10 %, серверная доля 144/720', () => {
+  it('полоса 144, кромка 40, скрим ink на 10 %, серверная доля 144/600', () => {
     expect(GLASS_BAND_H).toBe(144);
     expect(GLASS_EDGE_H).toBe(40);
     expect(GLASS_SCRIM_ALPHA).toBe(0.1);
     expect(GLASS_SCRIM_RGB).toEqual([39, 33, 40]);
-    expect(GLASS_SERVER_CARD_H).toBe(720);
-    expect(GLASS_SERVER_BAND_FRACTION).toBeCloseTo(0.2, 10);
-    expect(GLASS_LUMA_Y_FROM).toBeCloseTo(0.8, 10);
+    expect(GLASS_SERVER_CARD_H).toBe(600);
+    expect(GLASS_SERVER_BAND_FRACTION).toBeCloseTo(0.24, 10);
+    expect(GLASS_LUMA_Y_FROM).toBeCloseTo(0.76, 10);
     // Заливка — стекло, не плита: чуть-чуть фото сквозь неё.
     expect(GLASS_WASH_OPACITY).toBeGreaterThan(0.85);
     expect(GLASS_WASH_OPACITY).toBeLessThan(1);
