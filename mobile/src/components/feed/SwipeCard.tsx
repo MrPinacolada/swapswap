@@ -59,8 +59,8 @@ function subjectPhotos(props: CardSubjectProps): {
 } {
   if (props.kind === 'product') {
     return {
-      photos: productPhotoUris(props.product.pictures),
-      blurhashes: productBlurhashes(props.product.pictures),
+      photos: productPhotoUris(props.product),
+      blurhashes: productBlurhashes(props.product),
       id: props.product.id,
       variant: 'shop',
     };
@@ -92,6 +92,9 @@ type Props = CardSubjectProps & {
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. Ряд чипов
       плавает по высоте (дефекты/заметка сдвигают), поэтому меряем onLayout'ами, не константой. */
   onOwnerFrame?: (frame: Frame) => void;
+  /** SHOP_FEED: фрейм чипа магазина (товар) в координатах карточки — деке Shop для тап-зоны
+      «в магазин» (`ShopStore {id}`). Меряется так же, как чип владелицы. */
+  onStoreFrame?: (frame: Frame) => void;
   /** Фрейм всего инфо-блока в координатах карточки — тап по нему открывает второй экран. */
   onInfoLayout?: (frame: Frame) => void;
   /** Сигналы ленты (§4.1): состоявшийся пинч-зум фото. */
@@ -124,6 +127,7 @@ export function SwipeCard(props: Props) {
     tone = 'dark',
     pillTone,
     onOwnerFrame,
+    onStoreFrame,
     onInfoLayout,
     onZoom,
     infoOpen = false,
@@ -268,6 +272,7 @@ export function SwipeCard(props: Props) {
               pillTone={pillTone}
               handleStyle={handleStyle}
               onOwnerFrame={onOwnerFrame}
+              onStoreFrame={onStoreFrame}
               onInfoLayout={onInfoLayout}
             />
           </>

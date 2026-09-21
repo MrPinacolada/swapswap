@@ -174,11 +174,19 @@ describe('товар в SwipeCard', () => {
     expect(CARD).toMatch(/<CardChrome\s+\{\.\.\.subject\}/);
   });
 
-  it('кадры товара из pictures[] (превью → src), ключ ресайкла по товару без номера кадра', () => {
-    expect(CARD).toMatch(/photos: productPhotoUris\(props\.product\.pictures\)/);
-    expect(CARD).toMatch(/blurhashes: productBlurhashes\(props\.product\.pictures\)/);
+  it('кадры товара из pictures[] (адреса) и pictures_meta[] (blurhash), ключ ресайкла по товару без номера кадра', () => {
+    expect(CARD).toMatch(/photos: productPhotoUris\(props\.product\)/);
+    expect(CARD).toMatch(/blurhashes: productBlurhashes\(props\.product\)/);
     expect(CARD).toMatch(/variant: 'shop',/);
     expect(CARD).toMatch(/recyclingKey=\{photoRecyclingKey\(subjectId, subjectVariant\)\}/);
+  });
+
+  it('чип магазина меряется, как чип хозяйки: фрейм наружу через onStoreFrame, без Pressable', () => {
+    expect(CARD).toMatch(/onStoreFrame\?: \(frame: Frame\) => void;/);
+    expect(CARD).toMatch(/onStoreFrame=\{onStoreFrame\}/);
+    expect(CHROME).toMatch(/onStoreFrame\?: \(frame: \{ x: number; y: number; w: number; h: number \}\) => void;/);
+    expect(CHROME).toMatch(/const report = props\.kind === 'product' \? onStoreFrame : onOwnerFrame;/);
+    expect(CHROME).not.toMatch(/<Pressable|onPress=/);
   });
 
   it('второй экран только у вещи; полароид товара не знает', () => {
@@ -186,9 +194,9 @@ describe('товар в SwipeCard', () => {
     expect(CARD).toMatch(/FEED_CARD_POLAROID && item \? \(/);
   });
 
-  it('GlassBand получает кадр из пропсов, ключ — от общей формы предмета', () => {
+  it('GlassBand получает кадр из pictures_meta[idx] (та же ссылка), ключ — от общей формы предмета', () => {
     expect(CHROME).toMatch(/<GlassBand picture=\{picture\} blurhash=\{blurhash\} recyclingKey=\{subject\.recyclingKey\} \/>/);
-    expect(CHROME).toMatch(/props\.kind === 'product' \? \(props\.product\.pictures\[idx\] \?\? null\) : null/);
+    expect(CHROME).toMatch(/props\.kind === 'product' \? productPicture\(props\.product, idx\) : null/);
     // Мемо плана стекла — по кадру, а не по объекту предмета (React Compiler: неизменяемые деп-ы).
     expect(CHROME).toMatch(/const glass = useMemo\(\(\) => glassPlan\(picture, blurhash\), \[picture, blurhash\]\);/);
     expect(CHROME).toMatch(/recyclingKey: photoRecyclingKey\(product\.id, 'shop'\),/);
@@ -196,16 +204,31 @@ describe('товар в SwipeCard', () => {
   });
 });
 
-describe('контракт pictures[] (types/shop.ts)', () => {
-  it('поля из API pictures_meta: url, band_url, blurhash, w, h, band_h', () => {
+describe('контракт карточки товара (types/shop.ts = schemas/shop.py)', () => {
+  it('pictures — адреса, pictures_meta — мета: url, band_url, blurhash, w, h, band_h', () => {
+    expect(TYPES).toContain('pictures: string[];');
+    expect(TYPES).toContain('pictures_meta: ShopPicture[];');
+    expect(TYPES).toContain('band_blur_url: string | null;');
     for (const field of ['url: string;', 'band_url: string | null;', 'blurhash: string | null;', 'w: number | null;', 'h: number | null;', 'band_h?: number | null;']) {
       expect(TYPES).toContain(field);
     }
-    for (const field of ['has_sizes: boolean;', 'sizes_in_stock: string[];', 'photo_count: number;', 'status: ShopProductStatus;', 'store: ShopStoreBrief;', 'price: number;']) {
+    for (const field of ['has_sizes: boolean;', 'sizes_in_stock: string[];', 'photo_count: number;', 'status: ShopProductStatus;', 'store: ShopStoreBrief;', 'price: number;', 'group_key: string | null;']) {
       expect(TYPES).toContain(field);
     }
+    // PG-enum бэка, верхний регистр.
     expect(TYPES).toMatch(/'ACTIVE' \| 'UNMAPPED' \| 'HIDDEN' \| 'SOLD_OUT'/);
     // Поля `old_price` в типе нет (D-0.25); упоминание в комментарии — не поле.
     expect(TYPES).not.toMatch(/old_price\??:/);
+  });
+
+  it('тип один: types/shopApi.ts реэкспортирует карточку, а не объявляет свою', () => {
+    const API_TYPES = readFileSync(join(__dirname, '..', '..', '..', 'types', 'shopApi.ts'), 'utf8');
+    expect(API_TYPES).toMatch(/export type \{ ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief \} from '\.\/shop';/);
+    expect(API_TYPES).not.toMatch(/export interface ShopProductCard\b|export type ShopProductStatus\b|export interface ShopStoreBrief\b|ShopPictureMeta/);
+    // Строчных статусов в коде мобилки нет: сравнение с `'active'` молча не совпало бы никогда.
+    for (const rel of ['lib/shopApi.ts', 'lib/shopScreen.ts', 'screens/shop/ShopFeedScreen.tsx', 'screens/shop/ShopProductScreen.tsx', 'screens/shop/ShopStoreScreen.tsx']) {
+      const src = readFileSync(join(__dirname, '..', '..', '..', rel), 'utf8');
+      expect(src).not.toMatch(/'sold_out'|'unmapped'|status === 'active'|status: 'active'/);
+    }
   });
 });

@@ -25,7 +25,7 @@ import { Img } from '../../components/ui/Img';
 import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { haptics } from '../../lib/haptics';
-import { productBlurhashes, productRecyclingKey } from '../../lib/shopCardAdapter';
+import { productBlurhashes, productPhotoCount, productRecyclingKey } from '../../lib/shopCard';
 import { adMarkLine, attrsLine, formatRub, orderSkus, SHOP_COPY, storeInitial } from '../../lib/shopScreen';
 import type { RootStackParamList } from '../../navigation/types';
 import { useShop } from '../../store/shop';
@@ -162,7 +162,7 @@ export function ShopProductScreen() {
 
   const photos = product?.pictures ?? [];
   const blurhashes = product ? productBlurhashes(product) : [];
-  const photoCount = product ? Math.max(product.photo_count, photos.length) : 0;
+  const photoCount = product ? productPhotoCount(product) : 0;
   const attrs = attrsLine(product?.attrs);
   const dockH = CTA_H + 8 + 12 + insets.bottom + 12;
 

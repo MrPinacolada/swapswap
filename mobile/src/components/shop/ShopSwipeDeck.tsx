@@ -21,10 +21,10 @@ import { bandThemeFor, blurhashBandLuma } from '../../lib/bandLuma';
 import { DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap } from '../../lib/narrowLayout';
-import { productBlurhashes } from '../../lib/shopCardAdapter';
+import { productBlurhashes } from '../../lib/shopCard';
 import { formatRub } from '../../lib/shopScreen';
 import { color, font, radius, shadow } from '../../theme';
-import type { ShopProductCard } from '../../types/shopApi';
+import type { ShopProductCard } from '../../types/shop';
 import { prefetchImages } from '../ui/Img';
 import { ShopSwipeCard } from './ShopSwipeCard';
 
@@ -34,12 +34,14 @@ import { ShopSwipeCard } from './ShopSwipeCard';
  * корешка «Хочу забрать», нуджа бота, второго экрана карточки, примерки и чипа хозяйки. Правый
  * свайп = сохранить (бесплатно, без корешка, D-0.21), левый = скрыть на 7 дней (D-0.9).
  *
- * Тапы: по инфо-полосе карточки — экран товара (та же ручка «подробнее», что у вещи; фрейм
- * приходит из `SwipeCard.onInfoLayout`); по фото — листание кадров, а при одном кадре тоже
- * экран товара. Скринридер: действия «Сохранить», «Мимо», «Подробнее».
+ * Тапы: по чипу магазина — экран магазина (фрейм из `SwipeCard.onStoreFrame`, проверяется ДО
+ * инфо-полосы, как чип хозяйки в общей деке); по инфо-полосе карточки — экран товара (та же ручка
+ * «подробнее», что у вещи; фрейм приходит из `SwipeCard.onInfoLayout`); по фото — листание
+ * кадров, а при одном кадре тоже экран товара. Скринридер: действия «Сохранить», «Мимо»,
+ * «Подробнее», «Магазин».
  *
  * Отдельная дека, а не `renderCard` в общей: у общей 800 строк логики вещи, а Shop нужны только
- * жесты. Когда карточка-стекло сольётся, эта дека продолжит рендерить `ShopSwipeCard`.
+ * жесты. Карточку рисует `ShopSwipeCard` = `SwipeCard kind="product"`.
  */
 
 export type ShopSwipeDirection = 'take' | 'skip';
@@ -50,6 +52,8 @@ interface Props {
   /** `dwellMs` — время видимости верхней карточки без пауз (для `client:shop_swipe_left`). */
   onSwipe?: (product: ShopProductCard, dir: ShopSwipeDirection, dwellMs: number) => void;
   onPress?: (product: ShopProductCard) => void;
+  /** Тап по чипу магазина на карточке → экран магазина (`ShopStore {id: product.store.id}`). */
+  onStorePress?: (product: ShopProductCard) => void;
   /** Колода близка к концу — экран догружает следующую страницу. */
   onNeedMore?: () => void;
   /** Что рисовать, когда карточки кончились (кадр 11). */
@@ -64,14 +68,17 @@ const PREFETCH_AT = 5;
 const PREFETCH_CARDS = 3;
 const DECK_PAD_H = 12;
 const INFO_SLOP = 6;
+/** Слоп чипа магазина: как у чипа хозяйки в общей деке (28 pt + 2×9 ≈ 46, тап-таргет ≥ 44). */
+const STORE_SLOP_X = 6;
+const STORE_SLOP_Y = 9;
 
 interface CardHandle {
   fling: (dir: ShopSwipeDirection) => void;
 }
 
-function inFrame(f: Frame, x: number, y: number, slop: number): boolean {
+function inFrame(f: Frame, x: number, y: number, slopX: number, slopY: number = slopX): boolean {
   'worklet';
-  return f.w > 0 && x >= f.x - slop && x <= f.x + f.w + slop && y >= f.y - slop && y <= f.y + f.h + slop;
+  return f.w > 0 && x >= f.x - slopX && x <= f.x + f.w + slopX && y >= f.y - slopY && y <= f.y + f.h + slopY;
 }
 
 const Card = forwardRef<
@@ -81,9 +88,10 @@ const Card = forwardRef<
     active: boolean;
     onSwiped: (d: ShopSwipeDirection) => void;
     onPress?: (p: ShopProductCard) => void;
+    onStorePress?: (p: ShopProductCard) => void;
     dragProgress: SharedValue<number>;
   }
->(function Card({ product, active, onSwiped, onPress, dragProgress }, ref) {
+>(function Card({ product, active, onSwiped, onPress, onStorePress, dragProgress }, ref) {
   const { width } = useWindowDimensions();
   const offX = width * 1.4;
   const threshold = width * 0.25;
@@ -109,6 +117,17 @@ const Card = forwardRef<
       infoFrame.value = f;
     },
     [infoFrame],
+  );
+  // Чип магазина — первый в нижнем ряду чипов карточки; его фрейм меряет `CardChrome` и отдаёт
+  // через `SwipeCard.onStoreFrame`, тап по нему ловит жест деки (как чип хозяйки в общей деке).
+  const hasStore = !!onStorePress;
+  const openStore = useCallback(() => onStorePress?.(product), [onStorePress, product]);
+  const storeFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
+  const onStoreFrame = useCallback(
+    (f: Frame) => {
+      storeFrame.value = f;
+    },
+    [storeFrame],
   );
 
   // Тема подписи по blurhash'у текущего кадра — как в общей деке, один мемо на три тона.
@@ -179,6 +198,11 @@ const Card = forwardRef<
     .maxDuration(250)
     .onEnd((e, success) => {
       if (!success) return;
+      // Чип магазина — внутри инфо-полосы, поэтому проверяется ДО неё.
+      if (hasStore && inFrame(storeFrame.value, e.x, e.y, STORE_SLOP_X, STORE_SLOP_Y)) {
+        runOnJS(openStore)();
+        return;
+      }
       if (inFrame(infoFrame.value, e.x, e.y, INFO_SLOP) || photoCount <= 1) {
         runOnJS(open)();
         return;
@@ -229,6 +253,7 @@ const Card = forwardRef<
                 { name: 'take', label: 'Сохранить' },
                 { name: 'skip', label: 'Мимо' },
                 { name: 'open', label: 'Подробнее' },
+                ...(hasStore ? [{ name: 'store', label: `Магазин ${product.store.name}` }] : []),
               ]
             : undefined
         }
@@ -243,6 +268,9 @@ const Card = forwardRef<
             case 'open':
               open();
               return;
+            case 'store':
+              openStore();
+              return;
             default:
               return;
           }
@@ -256,6 +284,7 @@ const Card = forwardRef<
           tone={topTone}
           pillTone={pillTone}
           onInfoLayout={onInfoLayout}
+          onStoreFrame={hasStore ? onStoreFrame : undefined}
         />
         <Animated.View style={[styles.overlay, styles.overlayLeft, takeOpacity]} pointerEvents="none">
           <View style={[styles.badge, styles.take]}>
@@ -272,7 +301,15 @@ const Card = forwardRef<
   );
 });
 
-export function ShopSwipeDeck({ products, onSwipe, onPress, onNeedMore, endOverlay, paused }: Props) {
+export function ShopSwipeDeck({
+  products,
+  onSwipe,
+  onPress,
+  onStorePress,
+  onNeedMore,
+  endOverlay,
+  paused,
+}: Props) {
   const [cursor, setCursor] = useState(0);
   const dragProgress = useSharedValue(0);
   const activeRef = useRef<CardHandle>(null);
@@ -349,6 +386,7 @@ export function ShopSwipeDeck({ products, onSwipe, onPress, onNeedMore, endOverl
             active
             onSwiped={onSwiped}
             onPress={onPress}
+            onStorePress={onStorePress}
             dragProgress={dragProgress}
           />
         </View>

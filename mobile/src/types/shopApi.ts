@@ -6,46 +6,15 @@
  * - у товаров нет ни `price_points`, ни `state`: баллы и сделки их не касаются;
  * - деньги — целые рубли.
  *
- * `ShopProductCard` живёт здесь ВРЕМЕННО: параллельная линия карточки-стекла заводит его в
- * `types/shop.ts`; при слиянии оставить один и переимпортировать.
+ * Карточка товара, её фото, магазин и статус живут в `types/shop.ts` (единственное место типа
+ * `ShopProductCard`); здесь они реэкспортированы, чтобы типы API ниже наследовали от того же.
  */
 
+import type { ShopProductCard, ShopStoreBrief } from './shop';
+
+export type { ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief } from './shop';
+
 export type ShopPosition = 'main' | 'kids';
-
-/** `ShopProductStatus` бэка: в ленте только `active`; `sold_out` рисует штамп в сохранённых. */
-export type ShopProductStatus = 'active' | 'sold_out' | 'unmapped' | 'hidden';
-
-export interface ShopStoreBrief {
-  id: number;
-  name: string;
-  logo_url: string | null;
-}
-
-/** Одно фото товара: `url` показать, `band_url` под инфо-полосу, `blurhash` до загрузки. До
- * обработки воркером есть только `url`. */
-export interface ShopPictureMeta {
-  url: string;
-  band_url: string | null;
-  blurhash: string | null;
-  w: number | null;
-  h: number | null;
-}
-
-export interface ShopProductCard {
-  id: number;
-  title: string;
-  /** Рубли, финальная цена. */
-  price: number;
-  pictures: string[];
-  pictures_meta: ShopPictureMeta[];
-  band_blur_url: string | null;
-  store: ShopStoreBrief;
-  /** false у магазинов без размеров в фиде → «Размеры на сайте магазина». */
-  has_sizes: boolean;
-  sizes_in_stock: string[];
-  photo_count: number;
-  status: ShopProductStatus;
-}
 
 export interface ShopSku {
   id: number;

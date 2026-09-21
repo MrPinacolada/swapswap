@@ -21,15 +21,16 @@ const rawCard = {
   price: 2490,
   pictures: ['https://cdn/a.jpg', 'https://cdn/b.jpg'],
   pictures_meta: [
-    { url: 'https://cdn/a.jpg', band_url: 'https://s3/a-band.png', blurhash: 'LKO2', w: 800, h: 1000 },
-    { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null },
+    { url: 'https://cdn/a.jpg', band_url: 'https://s3/a-band.png', blurhash: 'LKO2', w: 800, h: 1000, band_h: 240 },
+    { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
   ],
   band_blur_url: 'https://s3/a-band.png',
   store: { id: 3, name: 'Магазин А', logo_url: null },
   has_sizes: true,
   sizes_in_stock: ['S', 'M'],
   photo_count: 2,
-  status: 'active',
+  status: 'ACTIVE',
+  group_key: 'OUTERWEAR',
 };
 
 describe('buildShopFeedQuery', () => {
@@ -72,7 +73,14 @@ describe('parseProductCard', () => {
   it('без pictures_meta — по пустому мета на кадр, индексы совпадают с pictures', () => {
     const c = parseProductCard({ ...rawCard, pictures_meta: undefined, band_blur_url: undefined });
     expect(c.pictures_meta).toHaveLength(2);
-    expect(c.pictures_meta[1]).toEqual({ url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null });
+    expect(c.pictures_meta[1]).toEqual({
+      url: 'https://cdn/b.jpg',
+      band_url: null,
+      blurhash: null,
+      w: null,
+      h: null,
+      band_h: null,
+    });
     expect(c.band_blur_url).toBeNull();
   });
 
@@ -81,10 +89,28 @@ describe('parseProductCard', () => {
     expect(c.band_blur_url).toBe('https://s3/a-band.png');
   });
 
-  it('photo_count без поля = число кадров; незнакомый статус читается как active', () => {
-    const c = parseProductCard({ ...rawCard, photo_count: undefined, status: 'WAT' });
+  it('band_h меты — высота серверной полосы в px превью, без поля null', () => {
+    expect(parseProductCard(rawCard).pictures_meta[0]?.band_h).toBe(240);
+    const c = parseProductCard({ ...rawCard, pictures_meta: [{ url: 'https://cdn/a.jpg' }, { url: 'https://cdn/b.jpg' }] });
+    expect(c.pictures_meta[0]?.band_h).toBeNull();
+  });
+
+  it('статус — PG-enum верхним регистром; строчное приводится, незнакомое читается как ACTIVE', () => {
+    expect(parseProductCard({ ...rawCard, status: 'SOLD_OUT' }).status).toBe('SOLD_OUT');
+    expect(parseProductCard({ ...rawCard, status: 'sold_out' }).status).toBe('SOLD_OUT');
+    expect(parseProductCard({ ...rawCard, status: 'WAT' }).status).toBe('ACTIVE');
+    expect(parseProductCard({ ...rawCard, status: undefined }).status).toBe('ACTIVE');
+  });
+
+  it('photo_count без поля = число кадров', () => {
+    const c = parseProductCard({ ...rawCard, photo_count: undefined });
     expect(c.photo_count).toBe(2);
-    expect(c.status).toBe('active');
+  });
+
+  it('group_key едет в карточку (гейт «Try on»), без поля null', () => {
+    expect(parseProductCard(rawCard).group_key).toBe('OUTERWEAR');
+    expect(parseProductCard({ ...rawCard, group_key: undefined }).group_key).toBeNull();
+    expect(parseProductCard({ ...rawCard, group_key: null }).group_key).toBeNull();
   });
 
   it('мусор вместо списков не роняет: пустые массивы и пустой магазин', () => {
@@ -95,6 +121,7 @@ describe('parseProductCard', () => {
     expect(c.sizes_in_stock).toEqual([]);
     expect(c.store).toEqual({ id: 0, name: '', logo_url: null });
     expect(c.has_sizes).toBe(false);
+    expect(c.group_key).toBeNull();
   });
 });
 

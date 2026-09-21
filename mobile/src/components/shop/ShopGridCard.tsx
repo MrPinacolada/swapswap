@@ -1,19 +1,20 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { haptics } from '../../lib/haptics';
-import { productBlurhashes, productRecyclingKey } from '../../lib/shopCardAdapter';
+import { productBlurhashes, productRecyclingKey } from '../../lib/shopCard';
 import { formatRub } from '../../lib/shopScreen';
 import { color, font, radius } from '../../theme';
-import type { ShopProductCard } from '../../types/shopApi';
+import type { ShopProductCard } from '../../types/shop';
 import { FEED_CARD_FACTS_LINE, FEED_CARD_PHOTO_RATIO, FEED_CARD_TITLE_LINE } from '../feed/FeedCard';
 import { Img } from '../ui/Img';
 
 /**
  * Карточка сетки магазина (кадр 14): та же форма, что `feed/FeedCard` в чужом профиле (кадр 4:5,
  * название одной строкой, строка меты одной строкой, волосяная рамка), но вместо фактов вещи
- * цена в рублях, чернилами. `FeedCard` принимает только `FeedItem` и цены не рисует вовсе,
- * поэтому своя карточка; размеры взяты из его экспортированных констант, чтобы
- * `FeedCardSkeleton` подходил и сюда.
+ * цена в рублях, чернилами. `FeedCard` принимает только `FeedItem` (союза `{kind: 'product'}` у
+ * него, в отличие от `SwipeCard`, нет) и цены не рисует вовсе, поэтому своя карточка на едином
+ * типе товара; размеры взяты из его экспортированных констант, чтобы `FeedCardSkeleton` подходил
+ * и сюда. Кадр и ключ ресайкла — из `lib/shopCard`: тот же битмап, что в колоде и на экране товара.
  */
 export function ShopGridCard({ product, onPress }: { product: ShopProductCard; onPress?: () => void }) {
   return (

@@ -53,10 +53,15 @@ describe('закрытая карточка стала тише (§1)', () => {
 });
 
 describe('ручка «Подробнее» (§2)', () => {
-  it('пилюля есть, подписана словом и названа скринридеру', () => {
+  it('пилюля есть, подписана словом и названа скринридеру: «о вещи» у вещи, «о товаре» у товара', () => {
     expect(CARD).toMatch(/Подробнее/);
     expect(CARD).toMatch(/accessibilityRole="button"/);
-    expect(CARD).toMatch(/accessibilityLabel="Подробнее о вещи"/);
+    // SHOP_FEED (D-0.20): одна карточка на вещь и товар, подпись идёт от предмета. Оба текста
+    // заперты: «о вещи» не должно пропасть, «о товаре» не должно стать «о вещи».
+    expect(CARD).toMatch(/accessibilityLabel=\{subject\.handleLabel\}/);
+    expect(CARD).toMatch(/handleLabel: 'Подробнее о вещи',/);
+    expect(CARD).toMatch(/handleLabel: 'Подробнее о товаре',/);
+    expect(CARD).not.toMatch(/accessibilityLabel="Подробнее о вещи"/);
   });
 
   it('стоит в одном ряду с названием и не ужимается', () => {

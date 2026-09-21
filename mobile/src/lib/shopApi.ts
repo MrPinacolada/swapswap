@@ -8,17 +8,14 @@
  * массивы и `null` — честные дефолты: карточка без `pictures_meta` рисует полосу сама, без
  * `photo_count` считает кадры по `pictures`.
  */
+import type { ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief } from '../types/shop';
 import type {
   ShopFeedPage,
   ShopFeedQuery,
   ShopFilters,
-  ShopPictureMeta,
   ShopProductAttrs,
-  ShopProductCard,
   ShopProductDetail,
-  ShopProductStatus,
   ShopSku,
-  ShopStoreBrief,
   ShopStoreDetailBrief,
   ShopStoreRead,
 } from '../types/shopApi';
@@ -53,10 +50,12 @@ const int = (v: unknown, fallback = 0): number => {
 const strList = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 
-const STATUSES: readonly ShopProductStatus[] = ['active', 'sold_out', 'unmapped', 'hidden'];
+/** PG-enum `ShopProductStatus` бэка, ВЕРХНИЙ регистр (`types/shop.ts`). Регистр приводим на
+ * всякий случай, незнакомое значение читаем как `ACTIVE`: колода отдаёт только активные. */
+const STATUSES: readonly ShopProductStatus[] = ['ACTIVE', 'UNMAPPED', 'HIDDEN', 'SOLD_OUT'];
 function parseStatus(v: unknown): ShopProductStatus {
-  const s = typeof v === 'string' ? v.toLowerCase() : '';
-  return (STATUSES as readonly string[]).includes(s) ? (s as ShopProductStatus) : 'active';
+  const s = typeof v === 'string' ? v.toUpperCase() : '';
+  return (STATUSES as readonly string[]).includes(s) ? (s as ShopProductStatus) : 'ACTIVE';
 }
 
 export function parseStoreBrief(raw: unknown): ShopStoreBrief {
@@ -75,7 +74,7 @@ export function parseStoreDetailBrief(raw: unknown): ShopStoreDetailBrief {
   };
 }
 
-export function parsePictureMeta(raw: unknown): ShopPictureMeta | null {
+export function parsePictureMeta(raw: unknown): ShopPicture | null {
   const r = obj(raw);
   const url = str(r.url);
   if (url == null) return null;
@@ -85,8 +84,19 @@ export function parsePictureMeta(raw: unknown): ShopPictureMeta | null {
     blurhash: str(r.blurhash),
     w: num(r.w),
     h: num(r.h),
+    band_h: num(r.band_h),
   };
 }
+
+/** Пустая мета кадра: воркер до него не дошёл (или бэк меты не прислал) — полоса по blurhash'у. */
+const emptyPicture = (url: string): ShopPicture => ({
+  url,
+  band_url: null,
+  blurhash: null,
+  w: null,
+  h: null,
+  band_h: null,
+});
 
 /** Карточка колоды / сетки / избранного. `photo_count` без поля = число кадров; `pictures_meta`
  * без поля = по одному пустому мета на кадр, чтобы индексы всегда совпадали с `pictures`. */
@@ -94,13 +104,9 @@ export function parseProductCard(raw: unknown): ShopProductCard {
   const r = obj(raw);
   const pictures = strList(r.pictures);
   const metaRaw = Array.isArray(r.pictures_meta) ? r.pictures_meta : [];
-  const meta = metaRaw.map(parsePictureMeta).filter((m): m is ShopPictureMeta => m != null);
+  const meta = metaRaw.map(parsePictureMeta).filter((m): m is ShopPicture => m != null);
   const pictures_meta =
-    meta.length === pictures.length
-      ? meta
-      : pictures.map(
-          (url, i) => meta[i] ?? { url, band_url: null, blurhash: null, w: null, h: null },
-        );
+    meta.length === pictures.length ? meta : pictures.map((url, i) => meta[i] ?? emptyPicture(url));
   return {
     id: int(r.id),
     title: str(r.title) ?? '',
@@ -113,6 +119,7 @@ export function parseProductCard(raw: unknown): ShopProductCard {
     sizes_in_stock: strList(r.sizes_in_stock),
     photo_count: Math.max(int(r.photo_count, pictures.length), 0),
     status: parseStatus(r.status),
+    group_key: str(r.group_key),
   };
 }
 

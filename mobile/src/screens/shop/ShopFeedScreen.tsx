@@ -262,6 +262,12 @@ export function ShopFeedScreen() {
     },
     [rootNav],
   );
+  // Чип магазина на карточке → экран магазина (кадр 14). Своего события в allowlist'е
+  // `analytics.py` нет; воронка магазина видна по `shop_card_tap {source: 'store'}` из сетки.
+  const onStorePress = useCallback(
+    (product: ShopProductCard) => rootNav.navigate('ShopStore', { id: product.store.id }),
+    [rootNav],
+  );
 
   // ── Фильтры ──────────────────────────────────────────────────────────────────────────────────
   const [filterUp, setFilterUp] = useState(false);
@@ -403,6 +409,7 @@ export function ShopFeedScreen() {
           products={products ?? []}
           onSwipe={onSwipe}
           onPress={onPress}
+          onStorePress={onStorePress}
           onNeedMore={loadMore}
           paused={paused}
           endOverlay={deckEnd}

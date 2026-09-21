@@ -16,6 +16,7 @@ import {
   priceLabel,
   productBlurhashes,
   productPhotoCount,
+  productPicture,
   sizesChipLabel,
   STORE_CHIP_LOGO,
   STORE_CHIP_LOGO_RADIUS,
@@ -69,6 +70,8 @@ interface ChromeSubject {
   /** Ключ ресайкла полосы: по предмету, без номера кадра (B-82). */
   recyclingKey: string;
   pill: { kind: 'points' | 'price'; label: string };
+  /** Подпись ручки «Подробнее» скринридеру: «о вещи» / «о товаре». */
+  handleLabel: string;
   /** Чип хозяйки (вещь) — нужен весь `FeedItem` ради `OwnerAvatar`. */
   owner: FeedItem | null;
   /** Чип магазина (товар). */
@@ -93,6 +96,7 @@ function itemSubject(item: FeedItem): ChromeSubject {
     title: item.title,
     recyclingKey: photoRecyclingKey(item.id),
     pill: { kind: 'points', label: pointsLabel(item.price_points) },
+    handleLabel: 'Подробнее о вещи',
     owner: item.owner_name && item.owner_id ? item : null,
     store: null,
     facts: [sizeLabel, conditionText, neighborText].filter((v): v is string => v != null),
@@ -108,6 +112,7 @@ function productSubject(product: ShopProductCard): ChromeSubject {
     recyclingKey: photoRecyclingKey(product.id, 'shop'),
     // Только финальная цена, графитом (D-0.25): зачёркнутой в контракте карточки нет.
     pill: { kind: 'price', label: priceLabel(product) },
+    handleLabel: 'Подробнее о товаре',
     owner: null,
     store: product.store,
     facts: [],
@@ -132,6 +137,10 @@ type Props = CardSubjectProps & {
   handleStyle?: AnimatedStyle<StyleProp<ViewStyle>>;
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. */
   onOwnerFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
+  /** SHOP_FEED: фрейм чипа магазина (товар) в координатах карточки — деке для тап-зоны «в
+      магазин». Тот же приём, что у чипа владелицы: `Pressable` внутри карточки дрался бы со
+      свайпом, поэтому чип только меряется, а тап ловит жест деки по фрейму. */
+  onStoreFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
   /** Фрейм всего инфо-блока в координатах карточки — тап по нему открывает второй экран. */
   onInfoLayout?: (frame: { x: number; y: number; w: number; h: number }) => void;
 };
@@ -152,7 +161,7 @@ type Props = CardSubjectProps & {
  * вместо виньетки стекло (`GlassBand`, `lib/glassBand`).
  */
 export function CardChrome(props: Props) {
-  const { photoIndex = 0, tone = 'dark', handleStyle, onOwnerFrame, onInfoLayout } = props;
+  const { photoIndex = 0, tone = 'dark', handleStyle, onOwnerFrame, onStoreFrame, onInfoLayout } = props;
   // M-04: чипы верхней полосы (баллы слева, «Примерить» справа) — ОДИН ряд, а не два независимых
   // абсолюта: раньше каждая пилюля знала только свой край и в узком окне они наезжали.
   const { width } = useWindowDimensions();
@@ -162,13 +171,14 @@ export function CardChrome(props: Props) {
   const subject = props.kind === 'product' ? productSubject(props.product) : itemSubject(props.item);
   const { facts, defects, hasTryOn } = subject;
 
-  // Кадр для стекла: серверная полоса (только у товара) и blurhash текущего кадра. Из пропсов
-  // напрямую, а не из `subject`: мемо ниже обязано зависеть от неизменяемых значений.
+  // Кадр для стекла: серверная полоса (только у товара, `pictures_meta[idx]`) и blurhash текущего
+  // кадра. Из пропсов напрямую, а не из `subject`: мемо ниже обязано зависеть от неизменяемых
+  // значений (`productPicture` отдаёт ту же ссылку при том же индексе).
   const picture: GlassPicture | null =
-    props.kind === 'product' ? (props.product.pictures[idx] ?? null) : null;
+    props.kind === 'product' ? productPicture(props.product, idx) : null;
   const blurhash =
     props.kind === 'product'
-      ? (productBlurhashes(props.product.pictures)[idx] ?? null)
+      ? (productBlurhashes(props.product)[idx] ?? null)
       : (props.item.photo_blurhashes?.[idx] ?? null);
   // Стекло (SHOP_FEED): режим полосы, цвет заливки и тема текста по blurhash'у ТЕКУЩЕГО кадра.
   // Мемо по кадру: рендер карточки идёт и от драга соседа, декод хэша на него ехать не должен.
@@ -181,20 +191,23 @@ export function CardChrome(props: Props) {
   const band = SHOP_FEED ? BAND[glass.theme] : BAND.dark;
   const pill = SHOP_FEED ? BAND[glass.pillTheme] : BAND.dark;
 
-  // Владелица-чип: складываем три onLayout'а (info → row → chip) в фрейм относительно карточки.
+  // Первый чип ряда (владелица у вещи, магазин у товара): складываем три onLayout'а
+  // (info → row → chip) в фрейм относительно карточки. Чип в ряду один из двух — общий ref, а
+  // наружу уходит по своему пропу: деке вещи нужен `onOwnerFrame`, деке Shop — `onStoreFrame`.
   const infoY = useRef(0);
   const rowXY = useRef({ x: 0, y: 0 });
   const chipFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
-  const reportOwnerFrame = useCallback(() => {
+  const reportChipFrame = useCallback(() => {
+    const report = props.kind === 'product' ? onStoreFrame : onOwnerFrame;
     const c = chipFrame.current;
-    if (!onOwnerFrame || c.w === 0) return;
-    onOwnerFrame({
+    if (!report || c.w === 0) return;
+    report({
       x: rowXY.current.x + c.x,
       y: infoY.current + rowXY.current.y + c.y,
       w: c.w,
       h: c.h,
     });
-  }, [onOwnerFrame]);
+  }, [props.kind, onOwnerFrame, onStoreFrame]);
 
   return (
     <>
@@ -231,7 +244,7 @@ export function CardChrome(props: Props) {
         onLayout={(e) => {
           const { x, y, width: w, height: h } = e.nativeEvent.layout;
           infoY.current = y;
-          reportOwnerFrame();
+          reportChipFrame();
           // info — прямой ребёнок карточки и позиционирован абсолютом внутри неё, поэтому его
           // layout уже в координатах карточки: складывать ничего не нужно.
           onInfoLayout?.({ x, y, w, h });
@@ -251,7 +264,7 @@ export function CardChrome(props: Props) {
           <Animated.View
             style={[styles.handle, pill.handle, handleStyle]}
             accessibilityRole="button"
-            accessibilityLabel="Подробнее о вещи"
+            accessibilityLabel={subject.handleLabel}
           >
             <Text style={[styles.handleText, pill.handleText]} numberOfLines={1}>
               Подробнее
@@ -263,7 +276,7 @@ export function CardChrome(props: Props) {
           style={styles.row}
           onLayout={(e) => {
             rowXY.current = { x: e.nativeEvent.layout.x, y: e.nativeEvent.layout.y };
-            reportOwnerFrame();
+            reportChipFrame();
           }}
         >
           {/* Play-P0 (UGC): владелица → её публичный профиль (жалоба/блок там). Первый чип
@@ -274,7 +287,7 @@ export function CardChrome(props: Props) {
               onLayout={(e) => {
                 const { x, y, width: w, height: h } = e.nativeEvent.layout;
                 chipFrame.current = { x, y, w, h };
-                reportOwnerFrame();
+                reportChipFrame();
               }}
             >
               <OwnerAvatar item={subject.owner} />
@@ -291,7 +304,7 @@ export function CardChrome(props: Props) {
               onLayout={(e) => {
                 const { x, y, width: w, height: h } = e.nativeEvent.layout;
                 chipFrame.current = { x, y, w, h };
-                reportOwnerFrame();
+                reportChipFrame();
               }}
             >
               <StoreLogo store={subject.store} />

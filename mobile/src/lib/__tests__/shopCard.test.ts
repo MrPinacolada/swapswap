@@ -1,16 +1,20 @@
 /**
  * Карточка товара SWAP Shop (D-0.20, `lib/shopCard`, `types/shop`): хелперы, из которых
- * `CardChrome` собирает пилюлю цены, чип магазина, чип размеров и кадры; и что TS-тип
- * `ShopProductCard` зеркалит контракт спека §1.5 (ts-jest тайпчекает этот файл: пропавшее или
+ * `CardChrome` собирает пилюлю цены, чип магазина, чип размеров и кадры (и которыми же сетка
+ * магазина и экран товара берут кадры и ключ ресайкла); и что TS-тип `ShopProductCard` зеркалит
+ * контракт `backend/app/schemas/shop.py` (ts-jest тайпчекает этот файл: пропавшее или
  * переименованное поле не скомпилируется).
  */
 
 import { rubLabel } from '../format';
+import { photoRecyclingKey } from '../photoPager';
 import {
   priceLabel,
   productBlurhashes,
   productPhotoCount,
   productPhotoUris,
+  productPicture,
+  productRecyclingKey,
   SIZES_SEPARATOR,
   sizesChipLabel,
   STORE_CHIP_LOGO,
@@ -19,6 +23,7 @@ import {
 } from '../shopCard';
 import type { ShopPicture, ShopProductCard } from '../../types/shop';
 
+/** Неразрывный и узкий неразрывный пробелы — escape-ами, чтобы редактор их не «починил». */
 const NBSP = ' ';
 const NNBSP = ' ';
 
@@ -28,15 +33,20 @@ const picture = (n: number, over: Partial<ShopPicture> = {}): ShopPicture => ({
   blurhash: `LEHV6nWB2yk8pyo0adR*.7kCMdnj`,
   w: 1200,
   h: 1600,
+  band_h: 384,
   ...over,
 });
 
-/** Товар по контракту спека §1.5 — компилируется, значит поля на месте. */
+const META = [picture(0), picture(1), picture(2)];
+
+/** Товар по контракту `ShopProductCard` бэка — компилируется, значит поля на месте. */
 const PRODUCT: ShopProductCard = {
   id: 7,
   title: 'Трикотажное платье миди из шерсти',
   price: 7999,
-  pictures: [picture(0), picture(1), picture(2)],
+  pictures: META.map((p) => p.url),
+  pictures_meta: META,
+  band_blur_url: META[0]!.band_url,
   store: { id: 1, name: 'Second Friends', logo_url: null },
   has_sizes: true,
   sizes_in_stock: ['XS', 'S', 'M', 'L'],
@@ -45,8 +55,8 @@ const PRODUCT: ShopProductCard = {
   group_key: 'DRESSES',
 };
 
-describe('тип ShopProductCard зеркалит контракт спека §1.5', () => {
-  it('поля карточки — ровно те, что в спеке (плюс group_key для Try on)', () => {
+describe('тип ShopProductCard зеркалит schemas/shop.py', () => {
+  it('поля карточки — ровно те, что у бэка', () => {
     // `Record<keyof …, true>` — компилятор упадёт, если в типе появится поле не из списка или
     // пропадёт одно из перечисленных.
     const keys: Record<keyof ShopProductCard, true> = {
@@ -54,6 +64,8 @@ describe('тип ShopProductCard зеркалит контракт спека §
       title: true,
       price: true,
       pictures: true,
+      pictures_meta: true,
+      band_blur_url: true,
       store: true,
       has_sizes: true,
       sizes_in_stock: true,
@@ -73,28 +85,51 @@ describe('тип ShopProductCard зеркалит контракт спека §
     expect(Object.keys(pic)).toContain('band_url');
   });
 
+  it('pictures — адреса, pictures_meta — мета тех же кадров по индексу', () => {
+    expect(PRODUCT.pictures).toEqual(PRODUCT.pictures_meta.map((p) => p.url));
+  });
+
   it('зачёркнутой цены в контракте карточки нет (D-0.25)', () => {
     expect('old_price' in PRODUCT).toBe(false);
+  });
+
+  it('статус — PG-enum бэка, верхним регистром', () => {
+    const statuses: ShopProductCard['status'][] = ['ACTIVE', 'UNMAPPED', 'HIDDEN', 'SOLD_OUT'];
+    expect(statuses).toHaveLength(4);
   });
 });
 
 describe('кадры товара', () => {
-  it('адрес кадра — `url` как отдал бэк (превью из S3 или оригинал CDN до воркера)', () => {
-    const pics = [picture(0), picture(1, { url: 'https://cdn.store/p1.jpg', band_url: null })];
-    expect(productPhotoUris(pics)).toEqual(['https://s3/shop/1/7/p0.jpg', 'https://cdn.store/p1.jpg']);
+  it('адреса кадров — `pictures` как отдал бэк (превью из S3 или оригинал CDN до воркера)', () => {
+    expect(productPhotoUris(PRODUCT)).toBe(PRODUCT.pictures);
+    expect(productPhotoUris({ pictures: ['https://cdn.store/p1.jpg'] })).toEqual(['https://cdn.store/p1.jpg']);
   });
 
-  it('blurhash по индексу кадра, пустой — null', () => {
-    expect(productBlurhashes([picture(0), picture(1, { blurhash: null })])).toEqual([
+  it('blurhash по индексу кадра из меты; пустой или без меты — null', () => {
+    expect(productBlurhashes({ ...PRODUCT, pictures_meta: [picture(0), picture(1, { blurhash: null })] })).toEqual([
       'LEHV6nWB2yk8pyo0adR*.7kCMdnj',
       null,
+      null,
     ]);
+    expect(productBlurhashes({ ...PRODUCT, pictures_meta: [] })).toEqual([null, null, null]);
   });
 
-  it('чёрточек столько, сколько кадров можно пролистать; один кадр — чёрточек нет', () => {
+  it('мета кадра для стекла — та же ссылка при том же индексе (мемо плана стекла), нет — null', () => {
+    expect(productPicture(PRODUCT, 1)).toBe(META[1]);
+    expect(productPicture(PRODUCT, 7)).toBeNull();
+    expect(productPicture({ ...PRODUCT, pictures_meta: [] }, 0)).toBeNull();
+  });
+
+  it('чёрточек — photo_count бэка; без него по кадрам; один кадр — чёрточек нет', () => {
     expect(productPhotoCount(PRODUCT)).toBe(3);
-    expect(productPhotoCount({ pictures: [picture(0)] })).toBe(1);
-    expect(productPhotoCount({ pictures: [] })).toBe(0);
+    expect(productPhotoCount({ pictures: PRODUCT.pictures, photo_count: 0 })).toBe(3);
+    expect(productPhotoCount({ pictures: [PRODUCT.pictures[0]!], photo_count: 1 })).toBe(1);
+    expect(productPhotoCount({ pictures: [], photo_count: 0 })).toBe(0);
+  });
+
+  it('ключ ресайкла — тот же, что у карточки, в своём пространстве имён (не пересекается с вещью)', () => {
+    expect(productRecyclingKey(42)).toBe(photoRecyclingKey(42, 'shop'));
+    expect(productRecyclingKey(42)).not.toBe(photoRecyclingKey(42));
   });
 });
 
@@ -105,7 +140,7 @@ describe('чип размеров', () => {
     expect(sizesChipLabel(PRODUCT)).not.toMatch(/—/);
   });
 
-  it('нет has_sizes (Zarina) или пустой список — чипа нет', () => {
+  it('нет has_sizes (Zarina) или пустой список (всё распродано) — чипа нет', () => {
     expect(sizesChipLabel({ has_sizes: false, sizes_in_stock: ['S'] })).toBeNull();
     expect(sizesChipLabel({ has_sizes: true, sizes_in_stock: [] })).toBeNull();
     expect(sizesChipLabel({ has_sizes: true, sizes_in_stock: ['', '  '] })).toBeNull();
