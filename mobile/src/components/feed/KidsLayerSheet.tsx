@@ -1,5 +1,6 @@
 /**
  * Выбор слоя ленты (D-83 §5.1) — две строки, открывается нажатием на заголовок ленты.
+ * С флагом `SHOP_FEED` (D-0.26) строк три: SWAP Shop · SWAP Kids · SWAP Даром, та же механика.
  *
  * ПОЧЕМУ ШИТ, А НЕ КОНТРОЛ В ШАПКЕ. D-58 дословно: «owner: сегмент в шапке слишком бросается в
  * глаза; изначальную пилюлю ux-гейт тоже завернул». Оба отказа были про ГРОМКОСТЬ постоянно
@@ -23,17 +24,26 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../../lib/haptics';
+import {
+  LAYER_CAPTION,
+  LAYER_SHEET_ORDER,
+  LAYER_SIZE,
+  layerWordmarkLabel,
+} from '../../lib/layerWordmark';
+import { SHOP_FEED } from '../../lib/shopFeed';
+import type { FeedPosition } from '../../lib/shopFeed';
 import { color, font, space } from '../../theme';
 import { KidsWordmark } from '../kids/KidsIdentity';
+import { LayerWordmark } from './LayerWordmark';
 
 interface Props {
-  /** Текущий слой. Отмечается галочкой — состояние читается до нажатия, а не после. */
-  kids: boolean;
-  onPick: (kids: boolean) => void;
+  /** Текущая позиция. Отмечается галочкой — состояние читается до нажатия, а не после. */
+  position: FeedPosition;
+  onPick: (next: FeedPosition) => void;
 }
 
 export const KidsLayerSheet = forwardRef<BottomSheetModal, Props>(function KidsLayerSheet(
-  { kids, onPick },
+  { position, onPick },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -44,7 +54,7 @@ export const KidsLayerSheet = forwardRef<BottomSheetModal, Props>(function KidsL
     [],
   );
   const pick = useCallback(
-    (next: boolean) => {
+    (next: FeedPosition) => {
       // tick, а не commit: выбор ленты — детент, а не решение со ставкой (см. грамматику в
       // lib/haptics). Щёлкает и когда слой не изменился — палец нажал, отклик обязан быть.
       haptics.tick();
@@ -63,23 +73,43 @@ export const KidsLayerSheet = forwardRef<BottomSheetModal, Props>(function KidsL
       backgroundStyle={styles.bg}
     >
       <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.md }]}>
-        <Row
-          selected={!kids}
-          caption="Вещи для себя"
-          onPress={() => pick(false)}
-          a11yLabel="Общая лента"
-        >
-          <Text style={styles.rowTitle}>Общая лента</Text>
-        </Row>
-        <View style={styles.rule} />
-        <Row
-          selected={kids}
-          caption="Детские вещи"
-          onPress={() => pick(true)}
-          a11yLabel="SWAP Kids"
-        >
-          <KidsWordmark size={19} />
-        </Row>
+        {SHOP_FEED ? (
+          // Три ленты по именам (D-0.27): строка показывает сама, куда ведёт, тем же вордмарком,
+          // что стоит в шапке.
+          LAYER_SHEET_ORDER.map((p, i) => (
+            <View key={p}>
+              {i > 0 ? <View style={styles.rule} /> : null}
+              <Row
+                selected={position === p}
+                caption={LAYER_CAPTION[p]}
+                onPress={() => pick(p)}
+                a11yLabel={layerWordmarkLabel(p)}
+              >
+                <LayerWordmark position={p} size={LAYER_SIZE.sheet} />
+              </Row>
+            </View>
+          ))
+        ) : (
+          <>
+            <Row
+              selected={position !== 'kids'}
+              caption="Вещи для себя"
+              onPress={() => pick('free')}
+              a11yLabel="Общая лента"
+            >
+              <Text style={styles.rowTitle}>Общая лента</Text>
+            </Row>
+            <View style={styles.rule} />
+            <Row
+              selected={position === 'kids'}
+              caption="Детские вещи"
+              onPress={() => pick('kids')}
+              a11yLabel="SWAP Kids"
+            >
+              <KidsWordmark size={19} />
+            </Row>
+          </>
+        )}
       </BottomSheetView>
     </BottomSheetModal>
   );

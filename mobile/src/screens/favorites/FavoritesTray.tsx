@@ -37,12 +37,15 @@ import {
 } from '../../components/favorites/ShopPreview';
 import type { ShopFixture } from '../../components/favorites/ShopPreview';
 import { SwapsTray } from '../../components/favorites/SwapsTray';
+import { LayerWordmark } from '../../components/feed/LayerWordmark';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { SHOP_PREVIEW } from '../../lib/favoritesLayout';
 import { haptics } from '../../lib/haptics';
+import { LAYER_SIZE } from '../../lib/layerWordmark';
 import { hoursLeftInWindow, MISSED_URGENT_HOURS } from '../../lib/missedWindow';
 import { askPushPrimer } from '../../lib/pushPrimer';
+import { SHOP_FEED } from '../../lib/shopFeed';
 import { traySummary } from '../../lib/swapsTray';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type { RootStackParamList } from '../../navigation/types';
@@ -723,7 +726,17 @@ export function FavoritesTray() {
       // аксессуаром заголовка (приём вордмарка Kids), а не пилюлей в шапке.
       onTitlePress={SHOP_PREVIEW ? () => layerRef.current?.present() : undefined}
       titlePressHint={SHOP_PREVIEW ? 'Открывает выбор слоя' : undefined}
-      titleAccessory={SHOP_PREVIEW && shop ? <Text style={styles.layerAcc}>Shop</Text> : null}
+      // D-0.27: с `SHOP_FEED` у Shop одно лицо на всех кеглях — ярлык `LayerWordmark` на 14
+      // вместо тихой Golos-подписи.
+      titleAccessory={
+        SHOP_PREVIEW && shop ? (
+          SHOP_FEED ? (
+            <LayerWordmark position="main" size={LAYER_SIZE.section} />
+          ) : (
+            <Text style={styles.layerAcc}>Shop</Text>
+          )
+        ) : null
+      }
     >
       {loading ? (
         <View style={styles.loading}>

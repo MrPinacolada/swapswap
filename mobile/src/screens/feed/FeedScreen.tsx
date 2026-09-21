@@ -18,6 +18,7 @@ import { FeedFilterSheet } from '../../components/feed/FeedFilterSheet';
 import type { FeedFilterHandle } from '../../components/feed/FeedFilterSheet';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
 import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
+import { LayerWordmark } from '../../components/feed/LayerWordmark';
 import { EventBanner } from '../../components/events/EventBanner';
 import { KidsBackdrop, KidsWordmark } from '../../components/kids/KidsIdentity';
 import { GeoPicker } from '../../components/feed/GeoPicker';
@@ -66,6 +67,8 @@ import {
 import { haptics } from '../../lib/haptics';
 import { conditionLabel } from '../../lib/itemText';
 import { askPushPrimer } from '../../lib/pushPrimer';
+import { feedHeader } from '../../lib/shopFeed';
+import type { FeedPosition } from '../../lib/shopFeed';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
 import { countSwipe, track } from '../../lib/telemetry';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
@@ -148,19 +151,32 @@ export function FeedScreen() {
   const tabBarInset = useTabBarInset();
   const kids = useFeedMode((s) => s.kids);
   const setKids = useFeedMode((s) => s.setKids);
-  const switchKids = useCallback(
-    (next: boolean) => {
-      if (next === useFeedMode.getState().kids) return;
+  // D-0.26: позиция ленты (`main` только с `SHOP_FEED`); `kids` — производное от неё.
+  const feedPosition = useFeedMode((s) => s.feedPosition);
+  const setFeedPosition = useFeedMode((s) => s.setFeedPosition);
+  const switchPosition = useCallback(
+    (next: FeedPosition) => {
+      const prev = useFeedMode.getState();
+      if (next === prev.feedPosition) return;
       setItems(null); // тот же reset-путь, что applyFilter: скелетон → load() по смене deps
       setFilterGroup(null); // фильтры режимов несовместимы (размеры взрослые ≠ рост) — чистый лист
       setFilterCondition(null);
       if (wornFilterSupported) setFilterIncludeWorn(false); // спрятанный тумблер не трогаем
       setFilterSizes([]);
-      setKids(next);
-      track('client:kids_mode_toggled', { on: next }); // D-58: метрика ux-гейта
+      setFeedPosition(next);
+      // D-58: метрика ux-гейта — только когда Kids реально включился или выключился.
+      const kidsNext = next === 'kids';
+      if (kidsNext !== prev.kids) track('client:kids_mode_toggled', { on: kidsNext });
     },
-    [setKids, wornFilterSupported],
+    [setFeedPosition, wornFilterSupported],
   );
+  const switchKids = useCallback(
+    (next: boolean) => switchPosition(next ? 'kids' : 'free'),
+    [switchPosition],
+  );
+  // TODO(shop-feed, спек §1.5 / §2.3): данные для `main` (колода `/shop/feed`) в этой фазе не
+  // подключены — под именем SWAP Shop пока едет та же лента, что в Даром. Флаг выключен.
+  const header = feedHeader(feedPosition);
   const groups = useMemo(() => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'), [catalog]);
   // D-52: which size scales appear in each type-group (KIDS spans height + shoe; FOOTWEAR = shoe;
   // bags/accessories = none) → the sheet reveals the right chips once a group is picked.
@@ -774,11 +790,18 @@ export function FeedScreen() {
       // В детском слое вордмарк САМ становится заголовком, а не приписывается к «Ленте»:
       // «Лента SWAP Kids» — это два названия одного места, и на узких экранах первое из них
       // всё равно уезжало в многоточие. Куда ты попала, при этом видно: таб внизу подписан
-      // «Лента», так что слово из шапки не теряется.
-      title={kids ? undefined : 'Лента'}
+      // «Лента», так что слово из шапки не теряется. С `SHOP_FEED` так у всех трёх позиций:
+      // имя ленты (`LayerWordmark`, D-0.27) и есть заголовок. Развилка в `lib/shopFeed.feedHeader`.
+      title={header.title}
       bottomInset={tabBarInset}
       background={<KidsBackdrop active={kids} />}
-      titleAccessory={kids ? <KidsWordmark /> : null}
+      titleAccessory={
+        header.accessory === 'layer' ? (
+          <LayerWordmark position={feedPosition} />
+        ) : header.accessory === 'kids' ? (
+          <KidsWordmark />
+        ) : null
+      }
       onTitlePress={() => {
         track('client:tap', { target: 'kids_layer_open' });
         layerRef.current?.present();
@@ -916,7 +939,7 @@ export function FeedScreen() {
           load(); // refresh the feed for the chosen city
         }}
       />
-      <KidsLayerSheet ref={layerRef} kids={kids} onPick={switchKids} />
+      <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
       <FeedFilterSheet
         ref={filterRef}
         kids={kids}
