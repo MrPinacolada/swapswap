@@ -206,6 +206,7 @@ export const easeOut = Easing.bezier(0.16, 1, 0.3, 1) // reanimated
 
 **Правила:**
 - h1 — Unbounded 800; h2 — Golos 700; h3 — Golos 600. Body 1.6 line-height, заголовки `text-wrap: balance`, проза `text-wrap: pretty`.
+- Заголовок слайда онбординга — h1 своего экрана: Unbounded 26/30 (мега-утверждение, одно на слайд), абзац Golos 15/21 `muted`. Так живёт и прежний онбординг, и v2 (D-0.29); это не h2 секции.
 - Длина строки ≤ 65–75ch (`lead` — 36ch, body-блоки 44–60ch).
 - Никакого ALL-CAPS в body. Uppercase — короткие лейблы, wordmark, маркиза.
 - Eyebrow (`label`, `primary`, 600) — **дозированно**, не над каждой секцией (см. Don'ts).

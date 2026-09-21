@@ -60,6 +60,26 @@ export interface User {
    *  `false` открывает показ, `undefined` (старый бэк) = «видел». */
   hint_shop_switcher_seen?: boolean;
   hint_free_disc_seen?: boolean;
+  /** Онбординг v2 (D-0.29, 08-ui-final §1.6). Считает сервер: `onboarding_version < 2` И Shop
+   *  включён на бэке. true → единый обязательный проход, по завершении
+   *  `POST /users/me/onboarding/complete`. Optional: старый бэк поля не шлёт, и `undefined` для
+   *  навигатора значит «сервер не ответил» — гейт падает на локальную страховку
+   *  (`lib/onboardingV2.shouldShowOnboarding`). */
+  onboarding_required?: boolean;
+  /** Аккаунт старше суток → первым идёт слайд-анонс «Теперь в SWAP есть магазины». */
+  onboarding_existing?: boolean;
+  /** Ни города, ни координат в базе → последним идёт слайд «Твой город» (D-0.30). */
+  onboarding_needs_city?: boolean;
+  /** Три факта слайда-анонса: вещей выложено, баланс, сделок в работе. Нули, когда онбординг
+   *  не нужен (сервер не считает лишнего). */
+  onboarding_facts?: OnboardingFacts;
+}
+
+/** Mirrors backend schemas/user.py: OnboardingFacts. */
+export interface OnboardingFacts {
+  items: number;
+  points: number;
+  deals: number;
 }
 
 /** #41: another participant's public profile (GET /users/{id}/public) — mirrors backend

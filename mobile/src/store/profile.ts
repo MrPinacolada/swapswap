@@ -7,7 +7,7 @@ import {
   markHintSeen as postHintSeen,
 } from '../api/users';
 import type { UserHint } from '../types/shopApi';
-import type { User } from '../types/user';
+import type { OnboardingFacts, User } from '../types/user';
 import { useAuth } from './auth';
 
 /** The signed-in user's profile. `district` drives the geo-fallback; `userId` tells whether the
@@ -73,6 +73,17 @@ interface ProfileState {
    *  пока /users/me не ответил или бэк поля не шлёт, тултип не показываем. */
   hintShopSwitcherSeen: boolean;
   hintFreeDiscSeen: boolean;
+  /** Онбординг v2 (D-0.29): нужен ли проход — как сказал сервер. `null` = профиль не отвечал
+   *  или бэк поля не шлёт; навигатор тогда падает на локальную страховку
+   *  (`lib/onboardingV2.shouldShowOnboarding`). НЕ fail-safe-булево, как соседи: «не показать»
+   *  здесь не дешевле, чем «показать» — существующим проход обязателен. */
+  onboardingRequired: boolean | null;
+  /** Слайд-анонс первым (аккаунт старше суток). Default false: без ответа новичковый набор. */
+  onboardingExisting: boolean;
+  /** Слайд «Твой город» последним (ни города, ни координат). Default false. */
+  onboardingNeedsCity: boolean;
+  /** Три факта слайда-анонса; `null`, пока сервер не прислал. */
+  onboardingFacts: OnboardingFacts | null;
   loaded: boolean;
   refresh: () => Promise<void>;
   setDistrict: (district: string) => void;
@@ -110,6 +121,10 @@ export const useProfile = create<ProfileState>((set, get) => ({
   serverFeedPosition: null,
   hintShopSwitcherSeen: true,
   hintFreeDiscSeen: true,
+  onboardingRequired: null,
+  onboardingExisting: false,
+  onboardingNeedsCity: false,
+  onboardingFacts: null,
   loaded: false,
   refresh: async () => {
     try {
@@ -179,6 +194,12 @@ export const useProfile = create<ProfileState>((set, get) => ({
       hintShopSwitcherSeen:
         me.id === hintLatch.shop_switcher || me.hint_shop_switcher_seen !== false,
       hintFreeDiscSeen: me.id === hintLatch.free_disc || me.hint_free_disc_seen !== false,
+      // Онбординг v2: булево берём только явное, остальное — «сервер не сказал».
+      onboardingRequired:
+        typeof me.onboarding_required === 'boolean' ? me.onboarding_required : null,
+      onboardingExisting: me.onboarding_existing === true,
+      onboardingNeedsCity: me.onboarding_needs_city === true,
+      onboardingFacts: me.onboarding_facts ?? null,
       loaded: true,
     });
     // B-08: /users/me is the authoritative consent-gate source on every start/reconnect, so a

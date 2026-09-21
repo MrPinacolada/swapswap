@@ -1,4 +1,5 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { useEffect, useState } from 'react';
 
 import { CodeScreen } from '../screens/auth/CodeScreen';
 import { PhoneScreen } from '../screens/auth/PhoneScreen';
@@ -12,17 +13,21 @@ import { MyItemsScreen } from '../screens/items/MyItemsScreen';
 import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
 import { LegalDocScreen } from '../screens/legal/LegalDocScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
+import { OnboardingV2Screen } from '../screens/onboarding/OnboardingV2Screen';
 import { BlockedUsersScreen } from '../screens/profile/BlockedUsersScreen';
 import { PublicProfileScreen } from '../screens/profile/PublicProfileScreen';
 import { ShopProductScreen } from '../screens/shop/ShopProductScreen';
 import { ShopStoreScreen } from '../screens/shop/ShopStoreScreen';
 import { SplashScreen } from '../screens/SplashScreen';
+import { ONBOARDING_PROFILE_WAIT_MS, shouldShowOnboarding } from '../lib/onboardingV2';
 import { SHOP_FEED } from '../lib/shopFeed';
 import { SortSession } from '../components/wardrobe/SortSession';
 import { LookComposerScreen } from '../screens/wardrobe/LookComposerScreen';
 import { LooksScreen } from '../screens/wardrobe/LooksScreen';
 import { useAuth } from '../store/auth';
 import { useOnboarding } from '../store/onboarding';
+import { useProfile } from '../store/profile';
+import { navigationRef } from './ref';
 import { TabNavigator } from './TabNavigator';
 import type { RootStackParamList } from './types';
 
@@ -34,12 +39,59 @@ export function RootNavigator() {
   const consentRequired = useAuth((s) => s.consentRequired);
   const onboardingSeen = useOnboarding((s) => s.seen);
   const onboardingHydrated = useOnboarding((s) => s.hydrated);
+  const v2DoneUserId = useOnboarding((s) => s.v2DoneUserId);
+  const v2Confirmed = useOnboarding((s) => s.v2Confirmed);
+  const profileLoaded = useProfile((s) => s.loaded);
+  const profileUserId = useProfile((s) => s.userId);
+  const onboardingRequired = useProfile((s) => s.onboardingRequired);
   // B-10: show onboarding only once the persisted flag is read AND it's unseen — a returning user
   // (seen persisted) goes straight to Tabs with no interstitial flash on cold start.
-  const showOnboarding = onboardingHydrated && !onboardingSeen;
+  // D-0.29 (за `SHOP_FEED`): показ решает сервер (`onboarding_required` из `/users/me`), чтобы
+  // существующие увидели единый проход после обновления; локальные отметки — страховка.
+  const showOnboarding = shouldShowOnboarding({
+    shopFeed: SHOP_FEED,
+    hydrated: onboardingHydrated,
+    seen: onboardingSeen,
+    onboardingRequired,
+    userId: profileUserId,
+    v2DoneUserId,
+  });
+
+  // D-0.29: пока `/users/me` не ответил, держим сплэш — иначе существующая увидела бы ленту, а
+  // анонс «Теперь в SWAP есть магазины» прыгнул бы поверх неё через полсекунды. Ограничено по
+  // времени: медленная сеть впускает по локальной страховке, поздний ответ поднимет онбординг
+  // сам (эффект ниже). После первого подтверждённого прохода на установке не держим вовсе:
+  // лишний круг до сервера на каждом холодном старте не нужен, а редкий случай (другой аккаунт
+  // на том же устройстве, сброс версии в базе) ловит тот же эффект — с мелькнувшей лентой.
+  const [profileWaitOver, setProfileWaitOver] = useState(false);
+  const holdForProfile =
+    SHOP_FEED &&
+    signedIn &&
+    !consentRequired &&
+    !profileLoaded &&
+    !profileWaitOver &&
+    !v2Confirmed &&
+    v2DoneUserId == null;
+  useEffect(() => {
+    if (!holdForProfile) return;
+    void useProfile.getState().refresh();
+    const t = setTimeout(() => setProfileWaitOver(true), ONBOARDING_PROFILE_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [holdForProfile]);
+
+  // D-0.29: ответ сервера пришёл, когда табы уже стоят (истёк таймер выше, или другой аккаунт
+  // вошёл на этой установке). Стек при добавлении экрана в список СВОИ маршруты не меняет
+  // (`StackRouter.getStateForRouteNamesChange`), поэтому гейт поднимаем сами.
+  useEffect(() => {
+    if (!SHOP_FEED || !showOnboarding || !navigationRef.isReady()) return;
+    if (navigationRef.getCurrentRoute()?.name !== 'Onboarding') {
+      navigationRef.resetRoot({ index: 0, routes: [{ name: 'Onboarding' }] });
+    }
+  }, [showOnboarding]);
+
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
-      {!authHydrated ? (
+      {!authHydrated || holdForProfile ? (
         // B-07: hold on the splash while the persisted refresh token revives the session, so we
         // don't flash the phone screen before a returning user is restored into the app.
         <Stack.Screen name="Splash" component={SplashScreen} />
@@ -55,9 +107,11 @@ export function RootNavigator() {
               options={{ gestureEnabled: false }}
             />
           ) : showOnboarding ? (
+            // D-0.29: под флагом единый проход v2 (магазины, примерка, даром, баллы, город);
+            // без него прежние четыре слайда. Жест назад выключен в обоих: уйти в середине нельзя.
             <Stack.Screen
               name="Onboarding"
-              component={OnboardingScreen}
+              component={SHOP_FEED ? OnboardingV2Screen : OnboardingScreen}
               options={{ gestureEnabled: false }}
             />
           ) : null}

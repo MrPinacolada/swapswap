@@ -110,6 +110,14 @@ export function markHintSeen(hint: UserHint): Promise<void> {
   return api<void>(`/users/me/hints/${hint}/seen`, { method: 'POST' });
 }
 
+/** Онбординг v2 пройден (D-0.29): сервер пишет `onboarding_version = 2` и возвращает профиль с
+ * `onboarding_required = false`. Идемпотентен (повтор ничего не меняет). Шлётся из
+ * `store/onboardingSync` — при сетевой ошибке человека НЕ запираем: локальная отметка уже
+ * стоит, запрос повторится на следующем чтении профиля. */
+export function completeOnboarding(): Promise<User> {
+  return api<User>('/users/me/onboarding/complete', { method: 'POST' });
+}
+
 // ── Play-P0 (D-63): блокировка + жалоба на пользователя ─────────────────────────────────────
 
 export interface BlockedUser {
