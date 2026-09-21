@@ -24,17 +24,30 @@ class ShopStoreBrief(BaseModel):
     logo_url: str | None = None
 
 
+class ShopPictureRead(BaseModel):
+    """Одно фото товара: `url` показать, `band_url` под инфо-полосу (PNG с альфой), `blurhash`
+    до загрузки. До обработки воркером есть только `url` (оригинал с CDN магазина)."""
+
+    url: str
+    band_url: str | None = None
+    blurhash: str | None = None
+    w: int | None = None
+    h: int | None = None
+
+
 class ShopProductCard(BaseModel):
     """Карточка для колоды ленты, сетки магазина и списка избранного (одна на все места)."""
 
     id: int
     title: str
     price: int  # рубли, финальная цена (D-0.25)
-    # Фото по порядку из фида (CDN магазина или наш S3 после `shop_media`); чёрточки галереи —
-    # по `photo_count`. У Zarina одно фото → чёрточек нет (08-ui-final §2.2).
+    # Фото по порядку из фида: до `shop_media` это оригинал с CDN магазина, после — наше превью
+    # из S3; чёрточки галереи по `photo_count`. У Zarina одно фото → чёрточек нет (§2.2).
     pictures: list[str]
-    # Пред-размытая нижняя полоса карточки (D-0.20) — ключ воркера `shop_media`, None пока не
-    # сделана (карточка рисует полосу из первого фото сама).
+    # Те же фото с полосой и blurhash (стык воркер ↔ карточка-стекло, D-0.20): `band_url` и
+    # `blurhash` None, пока воркер не обработал фото — тогда карточка рисует полосу сама.
+    pictures_meta: list[ShopPictureRead] = []
+    # Полоса ПЕРВОГО фото (обратная совместимость с ранними клиентами; = pictures_meta[0].band_url).
     band_blur_url: str | None = None
     store: ShopStoreBrief
     # False у магазинов без размеров в фиде → на экране «Размеры на сайте магазина».

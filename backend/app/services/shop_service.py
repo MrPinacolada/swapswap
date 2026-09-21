@@ -80,6 +80,7 @@ from app.schemas.shop import (
     ShopFilters,
     ShopFilterSize,
     ShopFilterStore,
+    ShopPictureRead,
     ShopProductAttrs,
     ShopProductCard,
     ShopProductDetail,
@@ -385,14 +386,35 @@ async def _hydrate(session: AsyncSession, ids: Sequence[int]) -> _Hydrated:
     return h
 
 
-def _picture_urls(storage: StorageProvider, prod: ShopProduct) -> list[str]:
-    return [storage.url(str(p)) for p in prod.pictures if p]
+def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictureRead]:
+    """`shop_products.pictures` хранит либо строку-оригинал (до `shop_media`), либо словарь
+    `{src, preview_key, band_key, blurhash, w, h}` после обработки (см. `shop_media`)."""
+    out: list[ShopPictureRead] = []
+    for p in prod.pictures or []:
+        if isinstance(p, dict):
+            preview = p.get("preview_key") or p.get("src")
+            if not preview:
+                continue
+            band = p.get("band_key")
+            out.append(
+                ShopPictureRead(
+                    url=storage.url(str(preview)),
+                    band_url=storage.url(str(band)) if band else None,
+                    blurhash=p.get("blurhash"),
+                    w=p.get("w"),
+                    h=p.get("h"),
+                )
+            )
+        elif p:
+            out.append(ShopPictureRead(url=storage.url(str(p))))
+    return out
 
 
 def _card(
     storage: StorageProvider, prod: ShopProduct, st: ShopStore, skus: Sequence[ShopSku]
 ) -> ShopProductCard:
-    pictures = _picture_urls(storage, prod)
+    meta = _picture_meta(storage, prod)
+    pictures = [m.url for m in meta]
     sizes_in_stock: list[str] = []
     if prod.has_sizes:
         seen: set[str] = set()
@@ -405,7 +427,9 @@ def _card(
         title=prod.title,
         price=prod.price,
         pictures=pictures,
-        band_blur_url=storage.url(prod.picture_blur) if prod.picture_blur else None,
+        pictures_meta=meta,
+        band_blur_url=(meta[0].band_url if meta and meta[0].band_url else None)
+        or (storage.url(prod.picture_blur) if prod.picture_blur else None),
         store=ShopStoreBrief(
             id=st.id,
             name=st.name,

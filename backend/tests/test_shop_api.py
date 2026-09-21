@@ -597,3 +597,39 @@ async def test_onboarding_facts_count_items_points_deals(
         )
     me = (await api.get("/users/me", headers=_auth(uid))).json()
     assert me["onboarding_facts"] == {"items": 2, "points": 20, "deals": 0}
+
+
+# ── Стык с воркером: `pictures` после `shop_media` это словари, до — строки ──────────────────
+def test_picture_meta_reads_worker_dicts_and_raw_strings() -> None:
+    from app.services.shop_service import _picture_meta
+    from app.services.storage import MemoryStorageProvider
+
+    storage = MemoryStorageProvider()
+    prod = type(
+        "P",
+        (),
+        {
+            "pictures": [
+                {
+                    "src": "https://cdn.example/a.jpg",
+                    "preview_key": "shop/1/2/abc.jpg",
+                    "band_key": "shop/1/2/abc-band.png",
+                    "blurhash": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+                    "w": 900,
+                    "h": 1200,
+                },
+                "https://cdn.example/b.jpg",
+                {"src": "https://cdn.example/c.jpg"},
+                "",
+            ],
+            "picture_blur": None,
+        },
+    )()
+    meta = _picture_meta(storage, prod)  # type: ignore[arg-type]
+    assert [m.url for m in meta] == [
+        "memory://shop/1/2/abc.jpg",
+        "https://cdn.example/b.jpg",
+        "https://cdn.example/c.jpg",
+    ]
+    assert meta[0].band_url == "memory://shop/1/2/abc-band.png" and meta[0].blurhash
+    assert meta[1].band_url is None and meta[2].band_url is None
