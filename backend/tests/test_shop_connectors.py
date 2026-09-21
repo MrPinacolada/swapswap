@@ -705,3 +705,39 @@ async def test_malformed_xml_becomes_network_error_without_secret() -> None:
         assert "sig=abc" not in str(exc.value)
     finally:
         await admitad.aclose()
+
+
+# ── registry.adapter_for: адаптер сети из кредов Settings (стык коннекторов и конфига) ──────────
+class _S:
+    def __init__(self, **kw: object) -> None:
+        self.__dict__.update(kw)
+
+
+def test_adapter_for_builds_admitad_from_settings() -> None:
+    from app.shop.networks.admitad import AdmitadAdapter
+    from app.shop.registry import CONNECTORS, adapter_for
+
+    a = adapter_for(
+        CONNECTORS["admitad_finn_flare"],
+        _S(admitad_client_id="id", admitad_client_secret="s", admitad_website_id=2995110),
+    )
+    assert isinstance(a, AdmitadAdapter)
+
+
+def test_adapter_for_builds_gdeslon_from_settings() -> None:
+    from app.shop.networks.gdeslon import GdeSlonAdapter
+    from app.shop.registry import CONNECTORS, adapter_for
+
+    a = adapter_for(CONNECTORS["gdeslon_zarina"], _S(gdeslon_api_token="t"))
+    assert isinstance(a, GdeSlonAdapter)
+
+
+def test_adapter_for_refuses_without_credentials() -> None:
+    import pytest
+
+    from app.shop.registry import CONNECTORS, NetworkNotConfigured, adapter_for
+
+    with pytest.raises(NetworkNotConfigured):
+        adapter_for(CONNECTORS["admitad_finn_flare"], _S(admitad_client_id="id"))
+    with pytest.raises(NetworkNotConfigured):
+        adapter_for(CONNECTORS["gdeslon_zarina"], _S())

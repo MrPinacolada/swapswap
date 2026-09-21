@@ -11,6 +11,9 @@ from __future__ import annotations
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
 from app.shop.connectors.base import StoreConnector
 from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
+from app.shop.networks.admitad import AdmitadAdapter
+from app.shop.networks.base import NetworkAdapter
+from app.shop.networks.gdeslon import GdeSlonAdapter
 
 CONNECTORS: dict[str, StoreConnector] = {
     c.key: c for c in (AdmitadFinnFlareConnector(), GdeSlonZarinaConnector())
@@ -29,3 +32,25 @@ def enabled_connectors(settings: object) -> list[StoreConnector]:
     raw = getattr(settings, "shop_disabled_connectors", "")
     disabled = parse_disabled(raw if isinstance(raw, str) else "")
     return [c for c in CONNECTORS.values() if c.key not in disabled]
+
+
+class NetworkNotConfigured(RuntimeError):
+    """У сети нет кредов в Settings: коннектор есть, а ходить в сеть нечем."""
+
+
+def adapter_for(connector: StoreConnector, settings: object) -> NetworkAdapter:
+    """Адаптер сети под коннектор из кредов `Settings` (`admitad_client_id/secret/website_id`,
+    `gdeslon_api_token`). Один адаптер на вызов: воркер сам закрывает его после снятия."""
+    if connector.network == "admitad":
+        client_id = str(getattr(settings, "admitad_client_id", "") or "")
+        secret = str(getattr(settings, "admitad_client_secret", "") or "")
+        website_id = getattr(settings, "admitad_website_id", 0) or 0
+        if not (client_id and secret and website_id):
+            raise NetworkNotConfigured("admitad: нет client_id/client_secret/website_id")
+        return AdmitadAdapter(client_id, secret, str(website_id))
+    if connector.network == "gdeslon":
+        token = str(getattr(settings, "gdeslon_api_token", "") or "")
+        if not token:
+            raise NetworkNotConfigured("gdeslon: нет api_token")
+        return GdeSlonAdapter(token)
+    raise NetworkNotConfigured(f"неизвестная сеть {connector.network!r}")
