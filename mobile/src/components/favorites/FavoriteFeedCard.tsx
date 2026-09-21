@@ -3,16 +3,21 @@ import { memo, useEffect, useRef } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { pointsLabel } from '../../lib/format';
+import { cardBand, cardPhotoPosition, glassPlan } from '../../lib/glassBand';
 import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { CARD_CHIP_MAX_FONT_SCALE } from '../../lib/narrowLayout';
+import { SHOP_FEED } from '../../lib/shopFeed';
 import { color, font, radius, shadow } from '../../theme';
 import type { FavoriteItem, FavoriteState } from '../../types/favorite';
 import { BAND, chromeStyles } from '../feed/CardChrome';
+import { GlassBand } from '../feed/GlassBand';
 import { Img } from '../ui/Img';
 
 /** Та же виньетка, что в ленте (`CardChrome`), растянутая на нижние 150 вместо 290: карточка
  *  здесь ниже (4:3 против высоты колоды), и плато 0,66 на её нижней половине накрыло бы фото
- *  почти целиком. `width: '100%'` обязателен: у Image свой размер 2 px, и Yoga берёт его. */
+ *  почти целиком. `width: '100%'` обязателен: у Image свой размер 2 px, и Yoga берёт его.
+ *  Под флагом SHOP_FEED вместо неё то же стекло, что в ленте (`GlassBand`, D-0.20): сохранённые
+ *  товары и вещи обязаны выглядеть одинаково. */
 const VIGNETTE = require('../../assets/card-vignette.png') as number;
 const VIGNETTE_H = 150;
 
@@ -65,7 +70,10 @@ function FavoriteFeedCardBase({ item, onPress, onRequest, onRemove }: Props) {
   const neighborText =
     item.distance_bucket === 'neighbor' ? distanceLabel[item.distance_bucket] : null;
   const facts = [sizeLabel, conditionText, neighborText].filter((v): v is string => v != null);
-  const band = BAND.dark;
+  // Стекло (SHOP_FEED): тема по цвету заливки первого кадра. Blurhash'а в контракте избранного
+  // пока нет (`FavoriteItem.photo_blurhashes` необязательное) — без него заливка скримом, тёмная.
+  const blurhash = item.photo_blurhashes?.[0] ?? null;
+  const band = SHOP_FEED ? BAND[glassPlan(null, blurhash).theme] : BAND.dark;
 
   return (
     <Pressable
@@ -79,6 +87,9 @@ function FavoriteFeedCardBase({ item, onPress, onRequest, onRemove }: Props) {
           uri={item.photos[0]}
           style={styles.photo}
           recyclingKey={String(item.item_id)}
+          blurhash={blurhash}
+          // D-0.20: под флагом кроп сверху, как в ленте; без флага центр, как сегодня.
+          contentPosition={cardPhotoPosition()}
         />
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />
@@ -96,7 +107,13 @@ function FavoriteFeedCardBase({ item, onPress, onRequest, onRemove }: Props) {
         </View>
       </View>
 
-      <Image source={VIGNETTE} style={styles.vignette} resizeMode="stretch" accessible={false} />
+      {cardBand() === 'glass' ? (
+        // D-0.20: та же полоса, что на карточке ленты. Серверной полосы у вещи нет → заливка
+        // цветом кадра (или скримом, пока blurhash не приезжает). Ниже скрима штампа (zIndex 4).
+        <GlassBand picture={null} blurhash={blurhash} recyclingKey={`favorite-${item.item_id}`} />
+      ) : (
+        <Image source={VIGNETTE} style={styles.vignette} resizeMode="stretch" accessible={false} />
+      )}
       {stamp != null ? (
         <View style={styles.scrim} pointerEvents="none">
           <View style={styles.stamp}>

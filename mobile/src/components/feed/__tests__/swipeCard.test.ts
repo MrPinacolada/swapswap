@@ -112,7 +112,10 @@ describe('ручка «Подробнее» (§2)', () => {
       );
     expect(title).not.toBeNull(); // мета-замок: пустой разбор прошёл бы toMatch молча
     expect(title?.[0]).toMatch(/numberOfLines=\{2\}/);
-    expect(title?.[0]).toMatch(/\{item\.title\}/);
+    // `subject.title`, не `item.title`: с D-0.20 одежда одна на вещь и товар, название берётся из
+    // общей формы предмета (`itemSubject` / `productSubject`), а у вещи это по-прежнему `item.title`.
+    expect(title?.[0]).toMatch(/\{subject\.title\}/);
+    expect(CHROME).toMatch(/title: item\.title,/);
     expect(CARD).toMatch(/titleRow: \{[^}]*alignItems: 'center'/);
   });
 
@@ -188,9 +191,11 @@ describe('тема полосы под фото (§3)', () => {
     expect(DECK).toMatch(/pillTone: bandThemeFor\(blurhashBandLuma\(hash, 0\.62, 1, 1, 0\.7\)\)/);
     expect(DECK).toMatch(/pillTone=\{pillTone\}/);
     // Под виньеткой (2026-09-15) полоса и пилюля всегда тёмные, но идут по-прежнему разными
-    // ссылками: снять виньетку значит вернуть `BAND[bandTheme]` / `BAND[pillTone ?? bandTheme]`.
-    expect(CARD).toMatch(/const band = BAND\.dark;/);
-    expect(CARD).toMatch(/const pill = BAND\.dark;/);
+    // ссылками. Под стеклом (SHOP_FEED, D-0.20) виньетки нет, и тема снова по яркости кадра —
+    // области полосы, левые 70 % для полосы и правые 30 % для пилюли (`lib/glassBand.glassPlan`).
+    // Без флага — ровно прежнее `BAND.dark` для обеих.
+    expect(CARD).toMatch(/const band = SHOP_FEED \? BAND\[glass\.theme\] : BAND\.dark;/);
+    expect(CARD).toMatch(/const pill = SHOP_FEED \? BAND\[glass\.pillTheme\] : BAND\.dark;/);
     expect(CARD).toMatch(/source=\{VIGNETTE\}/);
     expect(CARD).toMatch(/resizeMode="stretch"/);
     // Все три части пилюли идут за pill, а не за band: половинчатая пилюля — тот же баг, вид сбоку.
@@ -388,7 +393,9 @@ describe('«полароид» — копия карточки по концеп
 
   it('переключатель один, и его читают и карточка, и дека', () => {
     expect(FLAG).toMatch(/export const FEED_CARD_POLAROID = (true|false);/);
-    expect(SWIPE_CARD).toMatch(/FEED_CARD_POLAROID \? \(/);
+    // `&& item`: копия-полароид знает только вещь; товар (D-0.20, `kind="product"`) всегда идёт
+    // классической одеждой, флаг это не переключает.
+    expect(SWIPE_CARD).toMatch(/FEED_CARD_POLAROID && item \? \(/);
     expect(DECK).toMatch(/FEED_CARD_POLAROID \? null : \(/);
     expect(CHROME).not.toMatch(/FEED_CARD_POLAROID|Polaroid/);
   });
