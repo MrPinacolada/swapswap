@@ -4,9 +4,14 @@
  * владельцем 2026-09-15 («флипаем карточку и меняем навбар, текущий сохраним под флип»); выбор
  * между ним и плавающей пилюлей (`TabNavigatorFloating`) делает `lib/tabBar.ts`. Файл восстановлен
  * из истории (e35a7d3) без правок по существу: полная копия, чтобы не поломать рабочую.
+ *
+ * С флагом `SHOP_FEED` (D-0.18, вариант Б, `lib/shopFeed.ts`): на магазинных лентах Shop и Kids
+ * четыре слота без выемки и диска, при входе в Даром слот «Отдать» раскрывается, соседи
+ * разъезжаются под появляющийся диск (320 мс). Без флага бар не меняется ни на пиксель.
  */
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import type { BottomTabBarButtonProps } from '@react-navigation/bottom-tabs';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useEffect, useRef, useState } from 'react';
@@ -20,11 +25,20 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { useReducedMotion } from 'react-native-reanimated';
+import Reanimated, {
+  Easing as ReEasing,
+  ReduceMotion,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import type { SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { haptics } from '../lib/haptics';
 import { tabLabelsVisible } from '../lib/narrowLayout';
+import { barLayout, SHOP_FEED } from '../lib/shopFeed';
 import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import { FavoritesScreen } from '../screens/favorites/FavoritesScreen';
@@ -34,6 +48,7 @@ import { UploadItemScreen } from '../screens/upload/UploadItemScreen';
 import { WardrobeScreen } from '../screens/wardrobe/WardrobeScreen';
 import { useDeals } from '../store/deals';
 import { useFavoritesSignal } from '../store/favorites';
+import { useFeedMode } from '../store/feedMode';
 import { useProfile } from '../store/profile';
 import { color, dur, easeOut, font } from '../theme';
 import { useRealtime } from '../ws/useRealtime';
@@ -223,6 +238,49 @@ function GiveDisc({
   );
 }
 
+// ── Слот «Отдать» при `SHOP_FEED` (D-0.18, вариант Б) ───────────────────────────────────────────
+/**
+ * Слот под диском с флагом `SHOP_FEED`. Ширина слота едет 0 ↔ ширина одного из пяти: на
+ * магазинных лентах (Shop, Kids) он схлопнут, и четыре соседа делят строку поровну; при входе в
+ * Даром раскрывается, и соседи разъезжаются на свои пятислотные места под появляющийся диск.
+ * Ширину ведёт reanimated в UI-потоке: это layout-проп, native driver RN его не умеет, а
+ * JS-driven `Animated` дёргал бы весь бар из JS каждый кадр. Reduce-motion — мгновенно
+ * (`ReduceMotion.System`), в такт диску (`reveal` ниже).
+ *
+ * Содержимого в слоте нет (иконка и подпись у «Отдать» пустые, см. опции экрана), тап по нему
+ * по-прежнему ведёт в форму — но только пока слот раскрыт: схлопнутый слот выключен и для пальца,
+ * и для экранного диктора.
+ */
+function GiveSlotButton({
+  width,
+  open,
+  onPress,
+  onLongPress,
+  testID,
+  'aria-label': ariaLabel,
+}: BottomTabBarButtonProps & { width: SharedValue<number>; open: boolean }) {
+  const animated = useAnimatedStyle(() => ({ width: width.value }));
+  return (
+    <Reanimated.View
+      style={[styles.giveSlot, animated]}
+      pointerEvents={open ? 'auto' : 'none'}
+      accessibilityElementsHidden={!open}
+      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+    >
+      <Pressable
+        onPress={onPress}
+        onLongPress={onLongPress}
+        testID={testID}
+        style={styles.giveSlotTap}
+        accessibilityRole="button"
+        accessibilityLabel={ariaLabel}
+      />
+    </Reanimated.View>
+  );
+}
+
+const RE_EASE = ReEasing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]);
+
 /** Подпись слота. Общая для всех пяти: пятый слот сжал ширину, и подпись обязана переживать и
  *  системное укрупнение шрифта, и «Избранное» — самое длинное слово в баре. `numberOfLines` режет
  *  многоточием вместо переноса на вторую строку (она бы уехала под край бара), `maxFontSizeMultiplier`
@@ -332,6 +390,47 @@ export function TabNavigatorClassic() {
     void useProfile.getState().refresh();
   }, []);
 
+  // ── D-0.18, вариант Б (только с `SHOP_FEED`) ─────────────────────────────────────────────────
+  // Триггер — ПОЗИЦИЯ ЛЕНТЫ из стора, не фокус таба: на любой вкладке при Shop/Kids диска нет,
+  // включая второе лицо «в шкаф» на табе гардероба (владелец: диска на магазинных лентах нет
+  // вообще). D-92 «вход в отдачу в один тап с любого места» при `SHOP_FEED` снимается по D-0.2.
+  // Без флага `barLayout` всегда отдаёт пять слотов и диск, и ни одна ветка ниже бар не трогает.
+  const feedPosition = useFeedMode((s) => s.feedPosition);
+  const bar = barLayout(feedPosition);
+  // Ширина строки бара: окно минус боковые инсеты, которые `BottomTabBar` кладёт в padding.
+  const barInner = width - 2 * Math.max(insets.left, insets.right);
+  const giveSlotTarget = bar.giveSlot ? barInner / SLOT_COUNT : 0;
+  const giveSlotWidth = useSharedValue(giveSlotTarget);
+  useEffect(() => {
+    giveSlotWidth.value = withTiming(giveSlotTarget, {
+      duration: dur.d2,
+      easing: RE_EASE,
+      reduceMotion: ReduceMotion.System,
+    });
+  }, [giveSlotTarget, giveSlotWidth]);
+  // Диск и выемка: 0 = спрятаны (масштаб 0,6, прозрачно), 1 = на месте. Едут в такт слоту.
+  const [reveal] = useState(() => new Animated.Value(bar.disc ? 1 : 0));
+  useEffect(() => {
+    Animated.timing(reveal, {
+      toValue: bar.disc ? 1 : 0,
+      duration: reduceMotion ? 0 : dur.d2,
+      easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
+      useNativeDriver: true,
+    }).start();
+  }, [bar.disc, reduceMotion, reveal]);
+  const notchOpacity = tuck.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
+  const discShift = {
+    // Заплыв внутрь: вниз ровно на выступ над кромкой + 3dp воздуха, диск встаёт
+    // в свой пустой слот заподлицо с соседями.
+    translateY: tuck.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0, GIVE_OUTER / 2 + GIVE_LIFT + 3],
+    }),
+  };
+  const renderGiveSlot = (props: BottomTabBarButtonProps) => (
+    <GiveSlotButton {...props} width={giveSlotWidth} open={bar.giveSlot} />
+  );
+
   return (
     <View style={{ flex: 1 }}>
       <Tab.Navigator
@@ -417,6 +516,9 @@ export function TabNavigatorClassic() {
             // остаётся живым — тап по пустому месту под диском тоже ведёт в форму.
             tabBarIcon: () => null,
             tabBarLabel: () => null,
+            // D-0.18 (вариант Б): с флагом слот сам задаёт ширину (`GiveSlotButton`), а не делит
+            // строку как `flex: 1`, — иначе четыре соседа не смогли бы занять его место.
+            ...(SHOP_FEED ? { tabBarItemStyle: styles.giveItem, tabBarButton: renderGiveSlot } : null),
           }}
           listeners={{
             // Вход в публикацию не измерялся ниоткуда: таргет `upload_start` лежал в серверном
@@ -461,20 +563,23 @@ export function TabNavigatorClassic() {
           вместе с баром. */}
       {keyboardUp ? null : (
         <>
-          {/* Впадина гаснет, пока диск внутри бара: вырез без парящей над ним кнопки — просто дыра. */}
+          {/* Впадина гаснет, пока диск внутри бара: вырез без парящей над ним кнопки — просто дыра.
+              С `SHOP_FEED` гаснет и вместе с диском (`reveal`): на магазинных лентах выемки нет. */}
           <Animated.View
             style={[
               styles.giveDock,
               {
                 left: `${GIVE_LEFT_PCT}%`,
                 bottom: 54 + tabBottomPad - GIVE_NOTCH / 2 + GIVE_LIFT,
-                opacity: tuck.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+                opacity: SHOP_FEED ? Animated.multiply(notchOpacity, reveal) : notchOpacity,
               },
             ]}
             pointerEvents="none"
           >
             <View style={styles.giveNotch} />
           </Animated.View>
+          {/* С `SHOP_FEED` диск проявляется из точки с усадкой 0,6→1 и прозрачностью при входе в
+              Даром и так же уходит на Shop/Kids; спрятанный — выключен для пальца и диктора. */}
           <Animated.View
             style={[
               styles.giveDock,
@@ -482,19 +587,22 @@ export function TabNavigatorClassic() {
               {
                 left: `${GIVE_LEFT_PCT}%`,
                 bottom: 54 + tabBottomPad - GIVE_OUTER / 2 + GIVE_LIFT,
-                transform: [
-                  {
-                    // Заплыв внутрь: вниз ровно на выступ над кромкой + 3dp воздуха, диск встаёт
-                    // в свой пустой слот заподлицо с соседями.
-                    translateY: tuck.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0, GIVE_OUTER / 2 + GIVE_LIFT + 3],
-                    }),
-                  },
-                ],
+                transform: SHOP_FEED
+                  ? [
+                      discShift,
+                      { scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }) },
+                    ]
+                  : [discShift],
+                ...(SHOP_FEED ? { opacity: reveal } : null),
               },
             ]}
-            pointerEvents="box-none"
+            pointerEvents={SHOP_FEED && !bar.disc ? 'none' : 'box-none'}
+            {...(SHOP_FEED
+              ? {
+                  accessibilityElementsHidden: !bar.disc,
+                  importantForAccessibility: bar.disc ? 'auto' : 'no-hide-descendants',
+                }
+              : null)}
           >
             <GiveDisc
               focused={giveFocused}
@@ -516,6 +624,11 @@ export function TabNavigatorClassic() {
 const styles = StyleSheet.create({
   // Метрики подписи — бывший tabBarLabelStyle, теперь внутри TabLabel (см. его коммент).
   label: { fontFamily: font.medium, fontSize: 11, textAlign: 'center' },
+  // D-0.18: слот «Отдать» с флагом. Обёртка `BottomTabItem` перестаёт делить строку (`flex: 0`)
+  // и обнимает кнопку, ширину которой ведёт `GiveSlotButton`; `overflow` режет её на нуле.
+  giveItem: { flex: 0 },
+  giveSlot: { flex: 1, overflow: 'hidden' },
+  giveSlotTap: { flex: 1 },
   // Док: нулевой по ширине якорь в центре слота; тапы вокруг контента не ловит.
   // `elevation` тут стоит РАДИ ПОРЯДКА НАЛОЖЕНИЯ, а не ради тени — теневых свойств
   // (shadowColor/Opacity/Radius/Offset) в этих стилях нет, и на iOS диск не отбрасывает ничего.
