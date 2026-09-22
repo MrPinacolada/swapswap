@@ -13,6 +13,7 @@ import {
   parseProductDetail,
   parseStoreRead,
   parseUnseenCount,
+  parseWardrobeToggle,
 } from '../lib/shopApi';
 import type {
   ShopFeedPage,
@@ -22,6 +23,7 @@ import type {
   ShopPosition,
   ShopProductDetail,
   ShopStoreRead,
+  ShopWardrobeResponse,
 } from '../types/shopApi';
 import { api } from './client';
 
@@ -45,6 +47,24 @@ export function favoriteProduct(id: number): Promise<number> {
 export function unfavoriteProduct(id: number): Promise<number> {
   return api<unknown>(`/shop/products/${id}/favorite`, { method: 'DELETE' }).then(
     parseUnseenCount,
+  );
+}
+
+/**
+ * D-0.47 (владелец 22.09): товар магазина в гардероб ДО покупки — «смотришь, как вещь
+ * вписывается». Идемпотентно: повтор возвращает ту же вещь и ничего заново не ставит в очередь.
+ *
+ * Отказы, которые обязан различать вызывающий: 422 `sold_out` (распроданное добавлять некуда),
+ * 404 (товар снят или магазин отключён), квота суток — общим форматом ошибки с текстом от бэка.
+ */
+export function addProductToWardrobe(id: number): Promise<ShopWardrobeResponse> {
+  return api<unknown>(`/shop/products/${id}/wardrobe`, { method: 'POST' }).then(parseWardrobeToggle);
+}
+
+/** Убрать товар из гардероба. Идемпотентно: вещи нет — не ошибка, а то же состояние. */
+export function removeProductFromWardrobe(id: number): Promise<ShopWardrobeResponse> {
+  return api<unknown>(`/shop/products/${id}/wardrobe`, { method: 'DELETE' }).then(
+    parseWardrobeToggle,
   );
 }
 

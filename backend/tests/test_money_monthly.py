@@ -358,6 +358,38 @@ class TestFeaturesGrid:
         assert wardrobe.calls == [2] and feed.calls == [2]
         assert "по журналу" in wardrobe.note and "по журналу" in feed.note
 
+    async def test_пэкшоты_товаров_магазина_видны_разрезом_внутри_строки(
+        self, sm: async_sessionmaker
+    ) -> None:
+        # Владелец 22.09: каталог чужой, и «сколько мы платим за товары магазинов» — другой
+        # вопрос, чем «сколько платим за вещи людей». Разрез — ЧАСТЬ строки, а не восьмая фича:
+        # иначе один и тот же пэкшот попал бы в месячный расход дважды.
+        uid = await _user(sm, "+79990000275")
+        after = datetime(2026, 9, 10, 12, 0, tzinfo=UTC)
+        await _usage(sm, "wardrobe_add", uid, after, ref_id=1)
+        await _usage(sm, "wardrobe_add_shop", uid, after, ref_id=2)
+        await _usage(sm, "wardrobe_add_shop", uid, after, ref_id=3)
+        async with sm() as s:
+            grid = await money_monthly.features_grid(s, get_settings(), RATE, months=1, now=NOW)
+        wardrobe = _by_key(grid, "wardrobe_add")
+        assert wardrobe.calls == [3], "строка обязана считать ОБА источника вместе"
+        sub = wardrobe.subs[0]
+        assert sub.key == "wardrobe_add_shop" and sub.calls == [2]
+        assert sub.rub == [pytest.approx(2 * wardrobe.unit_rub, abs=0.01)]
+        # Разрез в тоталы не входит — иначе тот же расход лёг бы в месяц дважды.
+        assert grid.totals_calls[0] == sum(
+            f.calls[0] or 0 for f in grid.features if f.calls[0] is not None
+        )
+        # Прочерк, а не ноль, до дня, когда товары магазина вообще появились в шкафу.
+        before = money_monthly.month_key(
+            money_monthly.add_months(money_monthly.SHOP_WARDROBE_SINCE, -1)
+        )
+        async with sm() as s:
+            past = await money_monthly.features_grid(
+                s, get_settings(), RATE, months=1, end_month=before, now=NOW
+            )
+        assert _by_key(past, "wardrobe_add").subs[0].calls == [None]
+
     async def test_примерка_образа_до_границы_по_дате_прогона_а_не_создания_образа(
         self, sm: async_sessionmaker
     ) -> None:

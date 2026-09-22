@@ -24,10 +24,21 @@ describe('раскладка бара', () => {
     expect(layout.disc).toBe(false);
   });
 
-  it('при kids тоже четыре и без диска (второе лицо «в шкаф» на гардеробе не спасает)', () => {
+  it('при kids тоже четыре и без диска', () => {
     const layout = barLayout('kids', true);
     expect(barSlotCount(BASE, layout)).toBe(4);
     expect(layout.disc).toBe(false);
+  });
+
+  it('на табе гардероба диск есть при любой ленте, но слот не возвращается (владелец 22.09)', () => {
+    // Без диска вещь в шкаф добавить неоткуда: там он второе лицо, «в шкаф», а не «Отдать».
+    for (const p of FEED_POSITIONS) {
+      const layout = barLayout(p, true, { wardrobeTab: true });
+      expect(layout.disc).toBe(true);
+      // Слот «Отдать» на магазинных лентах остаётся схлопнутым: подпись врала бы, а бар прыгал
+      // бы ширинами при переключении таба.
+      expect(barSlotCount(BASE, layout)).toBe(p === 'free' ? 5 : 4);
+    }
   });
 
   it('при free пять слотов и диск', () => {
@@ -61,11 +72,14 @@ describe('навигатор применяет раскладку', () => {
     expect(FLAG).toMatch(/^const SHOP_FEED_RELEASE = false;$/m);
   });
 
-  it('триггер — позиция ленты из стора, не фокус таба', () => {
+  it('триггер — позиция ленты из стора плюс таб гардероба (владелец 22.09)', () => {
     expect(NAV).toMatch(/const feedPosition = useFeedMode\(\(s\) => s\.feedPosition\)/);
-    expect(NAV).toMatch(/const bar = barLayout\(feedPosition\)/);
-    // Ни `onFeed`, ни `onWardrobe`, ни `giveFocused` в вычислении раскладки не участвуют.
-    expect(NAV).not.toMatch(/barLayout\([^)]*(onFeed|onWardrobe|giveFocused)/);
+    // Позиция ленты решает раскладку строки; таб гардероба — ТОЛЬКО видимость диска, там он
+    // «добавить вещь в шкаф». `onFeed` и `giveFocused` в раскладке по-прежнему не участвуют.
+    expect(NAV).toMatch(
+      /const bar = barLayout\(feedPosition, SHOP_FEED, \{ wardrobeTab: onWardrobe \}\)/,
+    );
+    expect(NAV).not.toMatch(/barLayout\([^)]*(onFeed|giveFocused)/);
   });
 
   it('без флага опции «Отдать» и док диска не меняются: все новые ветки за SHOP_FEED', () => {
@@ -74,6 +88,18 @@ describe('навигатор применяет раскладку', () => {
     expect(NAV).toMatch(/transform: SHOP_FEED\s*\?\s*\[/);
     expect(NAV).toMatch(/\.\.\.\(SHOP_FEED \? \{ opacity: reveal \} : null\)/);
     expect(NAV).toMatch(/pointerEvents=\{SHOP_FEED && !bar\.disc \? 'none' : 'box-none'\}/);
+  });
+
+  it('появление диска не играет оборот лица: лицо ставится мгновенно (владелец 22.09)', () => {
+    // Иначе при входе в гардероб с магазинной ленты играли две анимации разом — проявление и
+    // оборот, — и было видно, как кнопка добавления превращается в «Отдать» и обратно.
+    expect(NAV).toMatch(/const discShownRef = useRef\(bar\.disc\);/);
+    // Уход: лицо не трогаем вовсе, диск гаснет тем, каким был (иначе виден зелёный плюс).
+    expect(NAV).toMatch(/if \(!bar\.disc\) \{[\s\S]{0,400}?discShownRef\.current = false;/);
+    // Появление: лицо и посадка ставятся молча, видимость ведёт `reveal`.
+    expect(NAV).toMatch(/if \(!discShownRef\.current\) \{[\s\S]{0,400}?flip\.setValue\(face\);\s*tuck\.setValue\(floating \? 0 : 1\);/);
+    // Хореография оборота остаётся для перехода между видимыми состояниями (Даром → Гардероб).
+    expect(NAV).toMatch(/if \(faceRef\.current !== face\) \{/);
   });
 
   it('диск проявляется с масштабом 0,6→1, выемка гаснет вместе с ним', () => {

@@ -470,8 +470,25 @@ class WardrobeFeedAddQuotaExceeded(QuotaHit):
         super().__init__(
             error="wardrobe_feed_quota_exceeded",
             message=(
-                "На сегодня хватит вещей из ленты. "
-                "Продолжишь завтра — избранное никуда не денется."
+                "На сегодня хватит вещей из ленты. Продолжишь завтра — избранное никуда не денется."
+            ),
+            status_code=429,
+            user_id=user_id,
+        )
+
+
+class WardrobeShopAddQuotaExceeded(QuotaHit):
+    # Четвёртый источник наполнения шкафа (владелец 22.09: товар магазина до покупки). Свой бакет
+    # по тому же доводу, что у импорта из ленты: цена у путей разная — за товар мы НЕ платим fashn
+    # (кадр магазина уже студийный, см. `workers/wardrobe.py`), остаётся только своя ONNX-вырезка
+    # на общем воркере. Смешав их, мы бы не увидели, какой из путей жжёт очередь.
+    feature = "wardrobe_add_shop"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
+        super().__init__(
+            error="wardrobe_shop_quota_exceeded",
+            message=(
+                "На сегодня хватит товаров в шкафу. Продолжишь завтра — товары никуда не денутся."
             ),
             status_code=429,
             user_id=user_id,
@@ -533,6 +550,11 @@ def _wardrobe_feed_quota_key(user_id: int) -> str:
     return f"wardrobe:feed:{user_id}:{day}"
 
 
+def _wardrobe_shop_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"wardrobe:shop:{user_id}:{day}"
+
+
 def _tryon_model_photo_quota_key(user_id: int) -> str:
     day = int(time.time() // 86_400)  # UTC day index
     return f"tryon:model_photo:{user_id}:{day}"
@@ -590,6 +612,19 @@ async def enforce_wardrobe_feed_quota(redis: Redis, settings: Settings, *, user_
         _wardrobe_feed_quota_key(user_id),
         settings.wardrobe_feed_adds_max_per_day,
         WardrobeFeedAddQuotaExceeded,
+        user_id=user_id,
+    )
+
+
+async def enforce_wardrobe_shop_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """Товар магазина в шкаф: ONNX-вырезка на общем воркере, ровно как у двух соседей. Платного
+    пэкшота здесь нет по построению, поэтому потолок про очередь, а не про деньги. Заряжается на
+    СОЗДАНИИ строки: повтор того же товара идемпотентен и бюджета тратить не должен."""
+    await _enforce_day_bucket(
+        redis,
+        _wardrobe_shop_quota_key(user_id),
+        settings.wardrobe_shop_adds_max_per_day,
+        WardrobeShopAddQuotaExceeded,
         user_id=user_id,
     )
 

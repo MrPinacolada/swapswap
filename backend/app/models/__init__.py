@@ -59,6 +59,7 @@ from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
 from app.models.shop import (
     ShopCategoryMap,
     ShopFavorite,
+    ShopFrameBatch,
     ShopOutClick,
     ShopProduct,
     ShopSku,
@@ -137,6 +138,7 @@ __all__ = [
     "ReferralStatus",
     "ShopCategoryMap",
     "ShopCategoryMapStatus",
+    "ShopFrameBatch",
     "ShopFavorite",
     "ShopNetwork",
     "ShopOutClick",

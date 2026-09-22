@@ -1212,6 +1212,10 @@ export interface AdminShopProductCounts {
   unmapped: number
   hidden: number
   sold_out: number
+  /** D-0.46: порядок кадров от нейронки — сколько активных карточек с ≥ 2 кадрами уже
+   *  получили его и сколько их всего. */
+  frames_analyzed: number
+  frames_eligible: number
 }
 
 /** Строка списка магазинов — по реестру коннекторов, поэтому `store_id`/`enabled` могут быть
@@ -1233,6 +1237,8 @@ export interface AdminShopStoreRow {
   counts: AdminShopProductCounts
   cities: string[]
   pending_nodes: number
+  /** D-0.45: широкий логотип из сети (шапка экрана магазина); null → в приложении буква имени. */
+  logo_wide_url: string | null
 }
 
 export interface AdminShopStorePatch {

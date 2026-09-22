@@ -17,11 +17,8 @@ import {
   productBlurhashes,
   productPhotoCount,
   productPicture,
-  sizesChipLabel,
-  STORE_CHIP_LOGO,
-  STORE_CHIP_LOGO_RADIUS,
-  storeInitial,
 } from '../../lib/shopCard';
+import { productFactChips } from '../../lib/shopWardrobe';
 import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -43,8 +40,14 @@ export const CARD_INFO_PAD = 18;
 /** Размер шеврона внутри пилюли «Подробнее» и её горизонтальный отступ. */
 export const HANDLE_CHEVRON = 12;
 export const HANDLE_PAD_X = 10;
-/** Аватар в чипе владелицы. */
-export const OWNER_CHIP_AVATAR = 20;
+/** Аватар в чипе владелицы: круг во всю высоту пилюли (28), в её левый край — пилюля начинается
+ *  с круга, а не содержит его (владелец 22.09: «чтобы круг читался как продолжение чипа, а не
+ *  как элемент внутри него»; раньше 20 с полем 4). */
+export const OWNER_CHIP_AVATAR = 28;
+/** Высота чипов ряда карточки. */
+const CHIP_H = 28;
+/** Насколько фрейм строки бренда (15 pt) раздаётся вверх и вниз под тап деки. */
+const BRAND_TAP_PAD = 8;
 /** Виньетка под инфо-полосой (owner 2026-09-15, «примерим вариант 2»): затемнение к нижнему краю
  *  кадра, PNG 2×128, растянутый на нижние VIGNETTE_H карточки. Чёрный с альфой: плато 0,66 на
  *  нижних 120 pt (там лежат название и чипы, полоса стоит на 46 над низом), выше спад к нулю по
@@ -77,11 +80,9 @@ interface ChromeSubject {
   handleLabel: string;
   /** Чип хозяйки (вещь) — нужен весь `FeedItem` ради `OwnerAvatar`. */
   owner: FeedItem | null;
-  /** Чип магазина (товар). */
+  /** Магазин (товар) — строкой бренда над названием, не чипом (D-0.45, амендмент 2). */
   store: ShopStoreBrief | null;
   facts: string[];
-  /** Размеры в наличии «S · M · L» (товар с `has_sizes`). */
-  sizes: string | null;
   defects: string[];
   hasTryOn: boolean;
 }
@@ -103,7 +104,6 @@ function itemSubject(item: FeedItem): ChromeSubject {
     owner: item.owner_name && item.owner_id ? item : null,
     store: null,
     facts: [sizeLabel, conditionText, neighborText].filter((v): v is string => v != null),
-    sizes: null,
     defects,
     hasTryOn: canTryOnGroup(item.group_key),
   };
@@ -118,9 +118,15 @@ function productSubject(product: ShopProductCard): ChromeSubject {
     handleLabel: 'Подробнее о товаре',
     owner: null,
     store: product.store,
-    facts: [],
-    sizes: sizesChipLabel(product),
-    // У товара изъянов не бывает: это не б/у.
+    // Размеров на карточке нет (владелец 22.09): у магазинов обычно вся линейка, чип «XS · S · M ·
+    // L» только занимает место — размеры смотрят на экране товара. Изъянов у товара не бывает
+    // вовсе: это не б/у.
+    //
+    // D-0.47: единственный чип товара — тихая метка «уже в гардеробе», и стоит она в ТОМ ЖЕ слоте,
+    // что размер и состояние у вещи. Отдельный бейдж в углу был бы вторым визуальным языком для
+    // тихого факта о предмете; ряд чипов рисуется только когда в нём что-то есть, так что у
+    // обычного товара карточка остаётся прежней: бренд, название, «Подробнее».
+    facts: productFactChips(product),
     defects: [],
     hasTryOn: canTryOnGroup(product.group_key),
   };
@@ -133,9 +139,9 @@ type Props = CardSubjectProps & {
   handleStyle?: AnimatedStyle<StyleProp<ViewStyle>>;
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. */
   onOwnerFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
-  /** SHOP_FEED: фрейм чипа магазина (товар) в координатах карточки — деке для тап-зоны «в
+  /** SHOP_FEED: фрейм строки бренда (товар) в координатах карточки — деке для тап-зоны «в
       магазин». Тот же приём, что у чипа владелицы: `Pressable` внутри карточки дрался бы со
-      свайпом, поэтому чип только меряется, а тап ловит жест деки по фрейму. */
+      свайпом, поэтому строка только меряется, а тап ловит жест деки по фрейму. */
   onStoreFrame?: (frame: { x: number; y: number; w: number; h: number }) => void;
   /** Фрейм всего инфо-блока в координатах карточки — тап по нему открывает второй экран. */
   onInfoLayout?: (frame: { x: number; y: number; w: number; h: number }) => void;
@@ -153,8 +159,10 @@ type Props = CardSubjectProps & {
  * `Pressable` внутри карточки дрался бы со свайпом), ни состояния.
  *
  * SHOP_FEED (D-0.20): одна карточка на три ленты. Товар от вещи отличают пилюля (цена графитом /
- * баллы розой) и чип (магазин / хозяйка); у товара ещё чип размеров в наличии. Под инфо-полосой
- * вместо виньетки стекло (`GlassBand`, `lib/glassBand`).
+ * баллы розой) и кто за вещью: у вещи чип хозяйки в ряду чипов, у товара строка бренда над
+ * названием (D-0.45, амендмент 2 — как у Lamoda, без логотипа); чипов у товара нет вовсе
+ * (размеры — на экране товара). Под инфо-полосой вместо виньетки стекло (`GlassBand`,
+ * `lib/glassBand`).
  */
 export function CardChrome(props: Props) {
   const { photoIndex = 0, handleStyle, onOwnerFrame, onStoreFrame, onInfoLayout } = props;
@@ -184,23 +192,33 @@ export function CardChrome(props: Props) {
   const band = BAND.dark;
   const pill = BAND.dark;
 
-  // Первый чип ряда (владелица у вещи, магазин у товара): складываем три onLayout'а
-  // (info → row → chip) в фрейм относительно карточки. Чип в ряду один из двух — общий ref, а
-  // наружу уходит по своему пропу: деке вещи нужен `onOwnerFrame`, деке Shop — `onStoreFrame`.
+  // Чип хозяйки (вещь): складываем три onLayout'а (info → row → chip) в фрейм относительно
+  // карточки — деке для тап-зоны. Строка бренда (товар) — прямой ребёнок info, ей хватает двух.
   const infoY = useRef(0);
   const rowXY = useRef({ x: 0, y: 0 });
   const chipFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
+  const brandFrame = useRef({ x: 0, y: 0, w: 0, h: 0 });
   const reportChipFrame = useCallback(() => {
-    const report = props.kind === 'product' ? onStoreFrame : onOwnerFrame;
     const c = chipFrame.current;
-    if (!report || c.w === 0) return;
-    report({
+    if (!onOwnerFrame || c.w === 0) return;
+    onOwnerFrame({
       x: rowXY.current.x + c.x,
       y: infoY.current + rowXY.current.y + c.y,
       w: c.w,
       h: c.h,
     });
-  }, [props.kind, onOwnerFrame, onStoreFrame]);
+  }, [onOwnerFrame]);
+  const reportBrandFrame = useCallback(() => {
+    const b = brandFrame.current;
+    if (!onStoreFrame || b.w === 0) return;
+    // Строка 15 pt: фрейм раздаётся по вертикали до тап-таргета (15 + 2×8 + слоп деки 2×9 = 49).
+    onStoreFrame({
+      x: b.x,
+      y: infoY.current + b.y - BRAND_TAP_PAD,
+      w: b.w,
+      h: b.h + 2 * BRAND_TAP_PAD,
+    });
+  }, [onStoreFrame]);
 
   return (
     <>
@@ -240,14 +258,38 @@ export function CardChrome(props: Props) {
           const { x, y, width: w, height: h } = e.nativeEvent.layout;
           infoY.current = y;
           reportChipFrame();
+          reportBrandFrame();
           // info — прямой ребёнок карточки и позиционирован абсолютом внутри неё, поэтому его
           // layout уже в координатах карточки: складывать ничего не нужно.
           onInfoLayout?.({ x, y, w, h });
         }}
       >
+        {/* Товар: бренд строкой над названием, как в каталогах одежды (Lamoda, Zara) — без
+            логотипа и без чипа (владелец 22.09: вордмарки сетей не садятся ни в чип, ни сами по
+            себе). `display_name` коннектора («O'STIN»). Тап → экран магазина: строка только
+            меряется, жест ловит дека по фрейму, раздатому до тап-таргета (`BRAND_TAP_PAD`). */}
+        {subject.store ? (
+          <View
+            style={styles.brandRow}
+            onLayout={(e) => {
+              const { x, y, width: w, height: h } = e.nativeEvent.layout;
+              brandFrame.current = { x, y, w, h };
+              reportBrandFrame();
+            }}
+          >
+            <Text
+              style={[styles.brand, band.brand]}
+              numberOfLines={1}
+              accessibilityRole="button"
+              accessibilityLabel={`Магазин ${subject.store.name}`}
+            >
+              {subject.store.name}
+            </Text>
+          </View>
+        ) : null}
         {/* Название и ручка — один ряд. Ужимается ТОЛЬКО название: обрезанная ручка перестаёт
             быть аффордансом, а обрезанное название остаётся названием. */}
-        <View style={styles.titleRow}>
+        <View style={[styles.titleRow, subject.store != null && styles.titleRowUnderBrand]}>
           {/* Две строки, а не одна (симулятор 2026-09-10): даже с компактной пилюлей название в
               18 знаков не помещалось. Полоса прибита к низу карточки абсолютом, поэтому вторая
               строка растит её ВВЕРХ — ничего под ней не двигается. */}
@@ -267,6 +309,9 @@ export function CardChrome(props: Props) {
             <Ionicons name="chevron-forward" size={HANDLE_CHEVRON} color={pill.handleFg} />
           </Animated.View>
         </View>
+        {/* Ряд чипов только когда в нём что-то есть: у товара он пустой всегда, и пустой ряд
+            оставлял бы под названием лишние 12 зазора полосы. */}
+        {subject.owner || facts.length > 0 ? (
         <View
           style={styles.row}
           onLayout={(e) => {
@@ -291,38 +336,13 @@ export function CardChrome(props: Props) {
               </Text>
             </View>
           ) : null}
-          {/* Товар: чип магазина на месте хозяйки — та же белая пилюля, квадратный логотип 20
-              (обход §7, кадр 24). Фрейм уезжает деке тем же `onOwnerFrame`: тап → экран магазина. */}
-          {subject.store ? (
-            <View
-              style={styles.ownerChip}
-              onLayout={(e) => {
-                const { x, y, width: w, height: h } = e.nativeEvent.layout;
-                chipFrame.current = { x, y, w, h };
-                reportChipFrame();
-              }}
-            >
-              <StoreLogo store={subject.store} />
-              <Text style={styles.ownerName} numberOfLines={1}>
-                {subject.store.name}
-              </Text>
-            </View>
-          ) : null}
           {facts.map((label) => (
             <View key={label} style={[styles.chip, band.chip]}>
               <Text style={[styles.chipText, band.chipText]}>{label}</Text>
             </View>
           ))}
-          {/* Размеры в наличии «S · M · L» (только `has_sizes`). Единственный чип ряда, который
-              может не влезть целиком: ужимается с многоточием, а не рвёт ряд. */}
-          {subject.sizes ? (
-            <View style={[styles.chip, styles.sizesChip, band.chip]}>
-              <Text style={[styles.chipText, styles.sizesText, band.chipText]} numberOfLines={1}>
-                {subject.sizes}
-              </Text>
-            </View>
-          ) : null}
         </View>
+        ) : null}
         {/* B-05/B-84 «изъяны до решения»: neuro-теги остаются на ЗАКРЫТОЙ карточке — это
             политика, и владелец её не отменял. Заметка хозяйки (`condition_note`) отсюда ушла на
             второй экран карточки: закрытая карточка тише. */}
@@ -362,24 +382,6 @@ export function OwnerAvatar({ item, size = OWNER_CHIP_AVATAR }: { item: FeedItem
   );
 }
 
-/** Логотип магазина в чипе товара: квадрат 20 со скруглением 6 (не круг: магазин это не человек,
- *  обход §7). Без `logo_url` — чернильный квадрат с первой буквой имени. */
-export function StoreLogo({ store, size = STORE_CHIP_LOGO }: { store: ShopStoreBrief; size?: number }) {
-  const dim = { width: size, height: size, borderRadius: STORE_CHIP_LOGO_RADIUS };
-  if (store.logo_url) {
-    return (
-      <Img uri={store.logo_url} style={[styles.storeLogo, dim]} recyclingKey={`store-${store.id}`} />
-    );
-  }
-  return (
-    <View style={[styles.storeLogo, styles.storeLogoEmpty, dim]}>
-      <Text style={[styles.storeInitial, { fontSize: Math.round(size * 0.5) }]}>
-        {storeInitial(store.name)}
-      </Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   // Ряд верхних чипов. `left`/`right` приходят из windowFit — в норме те же 14, что стояли
   // раньше у каждой пилюли по отдельности.
@@ -397,13 +399,16 @@ const styles = StyleSheet.create({
     // the medium accent was only ~3.2:1 (fails AA for this size).
     backgroundColor: color.primaryDeep,
     borderRadius: radius.pill,
-    // Поля НЕ симметричные (owner 2026-09-16, «текст не по центру чипа»): у Golos подъём строки
-    // заметно больше спуска, и строчный текст в чипе с равными полями сидит на ~1,5 pt ниже
-    // середины (замер по скриншоту: «р. 44» и «с историей»). Полтора пункта сверху переносим вниз,
-    // высота чипа та же. То же у чипов фактов и изъянов ниже; `includeFontPadding: false` на
-    // тексте, чтобы Android не добавлял к подъёму ещё и свои поля строки.
-    paddingTop: 5.5,
-    paddingBottom: 8.5,
+    // Поля НЕ симметричные (owner 2026-09-16, «текст не по центру чипа»; 22.09 «текст в чипах не
+    // в середине» — уже в другую сторону). Метрики Golos: строка 0,98 + 0,22 em, капитель 0,7,
+    // строчные 0,53 — при равных полях середина капители сидит на 0,03 em ниже середины строки,
+    // середина строчных на 0,115 em. Перенос 1,5 pt (16.09) выровнял строчные («с историей») и
+    // поднял цифры и капитель («1 499 ₽», «L · M») на 1,1 pt выше середины. Теперь перенос —
+    // середина между двумя: 1 pt у смешанного текста (13-14 px: капитель 0,6 выше, строчные 0,6
+    // ниже — обе в пределах глаза), 0,5 pt там, где текст всегда цифры/капитель (цена, размеры).
+    // Высота чипа та же; `includeFontPadding: false`, чтобы Android не добавлял свои поля строки.
+    paddingTop: 6,
+    paddingBottom: 8,
     paddingHorizontal: 14,
     // Если места всё же не хватит, ужимается ЭТА пилюля: число баллов с многоточием остаётся
     // читаемым фактом, а обрезанная иконка примерки перестаёт быть аффордансом.
@@ -417,17 +422,18 @@ const styles = StyleSheet.create({
   },
   // Цена товара: графит primary-кнопки (DESIGN.md: «чёрный/графит = действие», материал «настоящие
   // деньги», обход §7), не бренд-роза баллов. Белый текст на #232323 ≈ 16:1.
-  pricePill: { backgroundColor: color.btnBg },
-  // Владелица: первый чип в общем ряду, та же высота 28px, но НЕ тот же материал — сплошной белый
+  // Цена — всегда цифры и ₽ (капитель, без строчных): перенос 0,5, см. `pointsPill`.
+  pricePill: { backgroundColor: color.btnBg, paddingTop: 6.5, paddingBottom: 7.5 },
+  // Владелица: первый чип в общем ряду, та же высота 28, но НЕ тот же материал — сплошной белый
   // с тёмным текстом (owner-правка 2026-07-16: полупрозрачный сливался с чипами категорий).
+  // Круг аватара во всю высоту и в левый край: пилюля начинается с круга (владелец 22.09).
   ownerChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
+    height: CHIP_H,
     backgroundColor: 'rgba(255,255,255,0.94)',
     borderRadius: radius.pill,
-    paddingVertical: 4,
-    paddingLeft: 4,
     paddingRight: 12,
     maxWidth: 150,
     flexShrink: 1,
@@ -436,6 +442,7 @@ const styles = StyleSheet.create({
     width: OWNER_CHIP_AVATAR,
     height: OWNER_CHIP_AVATAR,
     borderRadius: OWNER_CHIP_AVATAR / 2,
+    // Кромка 12 % чернил: на стыке круга и белой пилюли отбивает фото аватара от плашки.
     borderWidth: 1,
     borderColor: 'rgba(39,33,40,0.12)',
   },
@@ -446,15 +453,17 @@ const styles = StyleSheet.create({
   },
   ownerInitial: { color: color.white, fontSize: 11, fontFamily: font.bold },
   ownerName: { color: color.ink, fontSize: 13, fontFamily: font.semibold, flexShrink: 1 },
-  // Логотип магазина: квадрат со скруглением 6 вместо круга аватара; буква на чернилах.
-  storeLogo: {
-    width: STORE_CHIP_LOGO,
-    height: STORE_CHIP_LOGO,
-    borderRadius: STORE_CHIP_LOGO_RADIUS,
-    backgroundColor: color.surfaceSunk,
+  // Строка бренда над названием товара: 12/600 с трекингом 0,36 (0,03 em), цвет и тень как у
+  // ручки и названия (`BAND.brand`). Ширина по тексту (`alignSelf`): фрейм тап-зоны — сама
+  // строка, а не вся ширина полосы.
+  brandRow: { alignSelf: 'flex-start', maxWidth: '70%' },
+  brand: {
+    fontSize: 12,
+    lineHeight: 15,
+    fontFamily: font.semibold,
+    letterSpacing: 0.36,
+    includeFontPadding: false,
   },
-  storeLogoEmpty: { backgroundColor: color.ink, alignItems: 'center', justifyContent: 'center' },
-  storeInitial: { color: color.white, fontSize: 10, fontFamily: font.bold, includeFontPadding: false },
   // Растянутая маска: ширина карточки, нижние VIGNETTE_H. Скругление углов даёт сама карточка.
   vignette: {
     position: 'absolute',
@@ -485,6 +494,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
+  // Под строкой бренда зазор полосы 12 велик: бренд и название — одна группа, между ними 3.
+  titleRowUnderBrand: { marginTop: -9 },
   // Тень вместо скрима: на тёмных фото не видна, на светлых не даёт заголовку раствориться.
   //
   // 20, а не 22 (симулятор 2026-09-10): в паре с ручкой на 22 обрезалось КАЖДОЕ название сида —
@@ -508,13 +519,9 @@ const styles = StyleSheet.create({
   // Текст пилюли тоже НЕ сжимается: это он резался в «Подробне ›».
   handleText: { flexShrink: 0, fontFamily: font.semibold, fontSize: 12 },
   row: { flexDirection: 'row', gap: 8 },
-  // Поля 3,5/6,5 и 3/5 вместо 5/5 и 4/4: см. комментарий у `pointsPill`, сумма прежняя.
-  chip: { borderRadius: radius.pill, paddingTop: 3.5, paddingBottom: 6.5, paddingHorizontal: 12 },
+  // Поля 4/6 и 3/5 вместо 5/5 и 4/4: см. комментарий у `pointsPill`, сумма прежняя.
+  chip: { borderRadius: radius.pill, paddingTop: 4, paddingBottom: 6, paddingHorizontal: 12 },
   chipText: { fontSize: 13, fontFamily: font.semibold, includeFontPadding: false },
-  // Размеры: чип ужимается (длинный список «XS · S · M · L · XL» на 390 не влезает целиком),
-  // трекинг 0,5 (обход: `.ch.sizes{letter-spacing:.04em}`) отделяет буквы от точек.
-  sizesChip: { flexShrink: 1, minWidth: 0 },
-  sizesText: { letterSpacing: 0.5, flexShrink: 1 },
   defectChip: { borderRadius: radius.pill, paddingTop: 3, paddingBottom: 5, paddingHorizontal: 11 },
   defectText: { fontSize: 12, fontFamily: font.medium, includeFontPadding: false },
 });
@@ -532,6 +539,18 @@ const bandStyles = StyleSheet.create({
   titleDark: {
     color: color.white,
     textShadowColor: 'rgba(0,0,0,0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
+  brandDark: {
+    color: 'rgba(255,255,255,0.82)',
+    textShadowColor: 'rgba(0,0,0,0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
+  brandLight: {
+    color: 'rgba(39,33,40,0.82)',
+    textShadowColor: 'rgba(255,255,255,0.55)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 6,
   },
@@ -567,6 +586,7 @@ const bandStyles = StyleSheet.create({
 export const BAND = {
   dark: {
     title: bandStyles.titleDark,
+    brand: bandStyles.brandDark,
     handle: bandStyles.handleDark,
     handleText: bandStyles.handleTextDark,
     handleFg: 'rgba(255,255,255,0.85)',

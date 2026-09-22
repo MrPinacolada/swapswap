@@ -105,6 +105,18 @@ describe('тексты экранов Shop (§0)', () => {
     expect(src).toMatch(/<Text style=\{styles\.ad\} numberOfLines=\{1\}>/);
   });
 
+  it('галерея товара: кадр целиком, поля — размытая копия кадра со своим ключом кэша (22.09)', () => {
+    const src = read('screens/shop/ShopProductScreen.tsx');
+    expect(src).toMatch(/const HERO_FILL_BLUR = 24;/);
+    expect(src).toMatch(/source=\{\{ uri, cacheKey: blurCacheKey\(uri, HERO_FILL_BLUR\) \}\}[\s\S]{0,200}blurRadius=\{HERO_FILL_BLUR\}/);
+    // Сам кадр — `contain` в почти квадратной галерее (0,92 ширины, как в макете): половины
+    // брюк по колено больше нет, а контейнер не растёт под кадр — тело экрана остаётся на виду.
+    expect(src).toMatch(/<Img\s+uri=\{uri\}\s+style=\{StyleSheet\.absoluteFill\}\s+contentFit="contain"/);
+    expect(src).toMatch(/const HERO_RATIO = 0\.92;/);
+    expect(src).toMatch(/Math\.round\(width \* HERO_RATIO\)/);
+    expect(src).not.toMatch(/contentPosition="top"|heroRatio\(/);
+  });
+
   it('уход к магазину — Linking.openURL, без шторки (D-0.22)', () => {
     const src = read('screens/shop/ShopProductScreen.tsx');
     expect(src).toMatch(/Linking\.openURL\(url\)/);

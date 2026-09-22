@@ -12,6 +12,7 @@ import {
   parseProductDetail,
   parseStoreRead,
   parseUnseenCount,
+  parseWardrobeToggle,
   SHOP_FEED_PAGE_SIZE,
 } from '../shopApi';
 
@@ -25,12 +26,13 @@ const rawCard = {
     { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
   ],
   band_blur_url: 'https://s3/a-band.png',
-  store: { id: 3, name: 'Магазин А', logo_url: null },
+  store: { id: 3, name: 'Магазин А' },
   has_sizes: true,
   sizes_in_stock: ['S', 'M'],
   photo_count: 2,
   status: 'ACTIVE',
   group_key: 'OUTERWEAR',
+  in_wardrobe: false,
 };
 
 describe('buildShopFeedQuery', () => {
@@ -107,6 +109,17 @@ describe('parseProductCard', () => {
     expect(c.photo_count).toBe(2);
   });
 
+  it('in_wardrobe (D-0.47): читается булевым, без поля и при мусоре — false', () => {
+    // Терпимость тут не вежливость, а направление вранья: «не в гардеробе» у добавленного товара
+    // предложит добавить второй раз (ручка идемпотентна), а обратное спрячет действие насовсем.
+    expect(parseProductCard({ ...rawCard, in_wardrobe: true }).in_wardrobe).toBe(true);
+    expect(parseProductCard({ ...rawCard, in_wardrobe: undefined }).in_wardrobe).toBe(false);
+    expect(parseProductCard({ ...rawCard, in_wardrobe: 'true' }).in_wardrobe).toBe(false);
+    expect(parseProductCard({ ...rawCard, in_wardrobe: 1 }).in_wardrobe).toBe(false);
+    // Карточка целиком без поля (бэк старее OTA) разбирается и не роняет ленту.
+    expect(parseProductCard({ id: 1 }).in_wardrobe).toBe(false);
+  });
+
   it('group_key едет в карточку (гейт «Try on»), без поля null', () => {
     expect(parseProductCard(rawCard).group_key).toBe('OUTERWEAR');
     expect(parseProductCard({ ...rawCard, group_key: undefined }).group_key).toBeNull();
@@ -119,7 +132,7 @@ describe('parseProductCard', () => {
     expect(c.title).toBe('');
     expect(c.pictures).toEqual([]);
     expect(c.sizes_in_stock).toEqual([]);
-    expect(c.store).toEqual({ id: 0, name: '', logo_url: null });
+    expect(c.store).toEqual({ id: 0, name: '' });
     expect(c.has_sizes).toBe(false);
     expect(c.group_key).toBeNull();
   });
@@ -192,5 +205,27 @@ describe('parseUnseenCount', () => {
     expect(parseUnseenCount({ count: 2 })).toBe(2);
     expect(parseUnseenCount({ count: -1 })).toBe(0);
     expect(parseUnseenCount(null)).toBe(0);
+  });
+});
+
+describe('parseWardrobeToggle (D-0.47)', () => {
+  it('переносит состояние и id вещи', () => {
+    expect(parseWardrobeToggle({ in_wardrobe: true, wardrobe_item_id: 42 })).toEqual({
+      in_wardrobe: true,
+      wardrobe_item_id: 42,
+    });
+    expect(parseWardrobeToggle({ in_wardrobe: false, wardrobe_item_id: null })).toEqual({
+      in_wardrobe: false,
+      wardrobe_item_id: null,
+    });
+  });
+
+  it('пустое тело и мусор читаются как «не в гардеробе», а не падают', () => {
+    expect(parseWardrobeToggle({})).toEqual({ in_wardrobe: false, wardrobe_item_id: null });
+    expect(parseWardrobeToggle(null)).toEqual({ in_wardrobe: false, wardrobe_item_id: null });
+    expect(parseWardrobeToggle({ in_wardrobe: 'yes', wardrobe_item_id: 'x' })).toEqual({
+      in_wardrobe: false,
+      wardrobe_item_id: null,
+    });
   });
 });

@@ -134,8 +134,18 @@ export function ShopStoreScreen() {
         </>
       ) : (
         <>
-          {store.logo_url ? (
-            <Img uri={store.logo_url} style={styles.avatar} recyclingKey={`store-${store.id}`} />
+          {/* Шапка магазина в грамматике профиля (D-0.23), но на месте аватара — бренд (D-0.45):
+              широкий логотип из сети (поля срезаны, коробка 240×80), без него буква имени
+              графитом. Знак карточки (`logo_url`) сюда не идёт: он сделан под тёмное стекло
+              полосы, на светлой шапке ему не хватит контраста. */}
+          {store.logo_wide_url ? (
+            <Img
+              uri={store.logo_wide_url}
+              style={styles.wideLogo}
+              contentFit="contain"
+              recyclingKey={`store-wide-${store.id}`}
+              accessibilityLabel={store.name}
+            />
           ) : (
             <View style={[styles.avatar, styles.avatarFallback]}>
               <Text style={styles.avatarText}>{storeInitial(store.name)}</Text>
@@ -214,6 +224,10 @@ const styles = StyleSheet.create({
   headBar: { marginTop: 12 },
   headBarSub: { marginTop: 7 },
   avatar: { width: 84, height: 84, borderRadius: 42 },
+  // Широкий логотип: коробка бэка 240×80 pt, здесь на 56 высоты — вордмарк читается, а шапка
+  // остаётся той же высоты, что с кругом 84 (запас идёт в отступ до названия).
+  wideLogo: { width: 168, height: 56, marginVertical: 14 },
+  // Знак (квадрат с полями) — скруглённый квадрат, не круг: круг срезал бы углы знака.
   // Логотип-буква графитом: материал магазина, не роза человека.
   avatarFallback: { backgroundColor: color.ink, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: font.display, fontSize: 34, color: color.white },

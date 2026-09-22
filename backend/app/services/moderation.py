@@ -299,7 +299,8 @@ _GROUP_KEYS: tuple[str, ...] = (
 _TAXONOMY = (
     "TOPS (верх: футболки, рубашки, свитеры, худи, топы), BOTTOMS (низ: джинсы, брюки, юбки, "
     "шорты, легинсы), DRESSES (платья, комбинезоны, сарафаны), OUTERWEAR (верхняя одежда: куртки, "
-    "пальто, пуховики, жилеты), FOOTWEAR (любая обувь), BAGS (сумки, рюкзаки, клатчи), "
+    "пальто, пуховики, жилеты, жакеты и пиджаки), FOOTWEAR (любая обувь), "
+    "BAGS (сумки, рюкзаки, клатчи), "
     "ACCESSORIES (аксессуары: шапки, шарфы, перчатки, ремни, очки, украшения), "
     "UNDERWEAR_HOME (бельё, пижамы, домашнее), SWIMWEAR (пляжная одежда, парео — БЕЗ купальников), "
     "KIDS (детское)"
@@ -320,15 +321,35 @@ _TAXONOMY = (
 # которой цветовая ось заводится. DENIM и METALLIC стоят в палитре не как материал, а как ответ
 # на вопрос «какого цвета вещь»: «джинсовый» и «золотое» — это то, как её называет человек.
 _COLORS: tuple[str, ...] = (
-    "BLACK", "WHITE", "GREY", "BEIGE", "BROWN", "RED", "PINK", "ORANGE",
-    "YELLOW", "GREEN", "BLUE", "LIGHT_BLUE", "PURPLE", "DENIM", "METALLIC",
+    "BLACK",
+    "WHITE",
+    "GREY",
+    "BEIGE",
+    "BROWN",
+    "RED",
+    "PINK",
+    "ORANGE",
+    "YELLOW",
+    "GREEN",
+    "BLUE",
+    "LIGHT_BLUE",
+    "PURPLE",
+    "DENIM",
+    "METALLIC",
 )
 # MULTI — только у ПЕРВИЧНОЙ оси: «три и больше цветов без главного» — это про вещь целиком,
 # у второго по заметности цвета такого значения быть не может.
 _COLORS_PRIMARY: tuple[str, ...] = (*_COLORS, "MULTI")
 # Ось 3 — рисунок ткани.
 _PRINTS: tuple[str, ...] = (
-    "SOLID", "STRIPES", "CHECK", "FLORAL", "POLKA_DOT", "ANIMAL", "GRAPHIC", "ABSTRACT",
+    "SOLID",
+    "STRIPES",
+    "CHECK",
+    "FLORAL",
+    "POLKA_DOT",
+    "ANIMAL",
+    "GRAPHIC",
+    "ABSTRACT",
 )
 # Ось 4 — посадка. Для обуви, сумок и аксессуаров посадки не существует → null.
 _FITS: tuple[str, ...] = ("SLIM", "REGULAR", "LOOSE", "OVERSIZE")
@@ -337,19 +358,39 @@ _LENGTHS: tuple[str, ...] = ("CROPPED", "SHORT", "MIDI", "LONG", "MAXI")
 # Ось 6 — силуэт низа и платьев. Категорию НЕ дублирует: «джинсы» — это категория, а скинни они
 # или палаццо — это здесь, и именно эта разница решает, понравится вещь или нет.
 _SILHOUETTES: tuple[str, ...] = (
-    "SKINNY", "STRAIGHT", "WIDE", "FLARE", "MOM", "A_LINE", "PENCIL", "PUFFY",
+    "SKINNY",
+    "STRAIGHT",
+    "WIDE",
+    "FLARE",
+    "MOM",
+    "A_LINE",
+    "PENCIL",
+    "PUFFY",
 )
 # Ось 7 — как выглядит материал. Только визуально различимое: состав по пикселям не читается,
 # и спрашивать «хлопок или вискоза» значит просить модель придумать.
 _MATERIAL_LOOKS: tuple[str, ...] = (
-    "DENIM", "KNIT", "LEATHER", "SUEDE", "FUR", "LACE", "SATIN", "QUILTED", "PLAIN",
+    "DENIM",
+    "KNIT",
+    "LEATHER",
+    "SUEDE",
+    "FUR",
+    "LACE",
+    "SATIN",
+    "QUILTED",
+    "PLAIN",
 )
 # Ось 8 — стиль-архетипы, ЗЕРКАЛО вопроса 4 анкеты трендов (docs/research/
 # trends-sources-2026-08-25.md): кэжуал / классика-офис / спорт / романтичный / минимализм /
 # смелый. Совпадение словарей не косметика — юзер и вещь обязаны быть в одной системе координат,
 # иначе «ответила ROMANTIC» и «вещь романтичная» нечем сопоставить.
 _STYLE_TAGS: tuple[str, ...] = (
-    "CASUAL", "CLASSIC", "SPORTY", "ROMANTIC", "MINIMAL", "BOLD",
+    "CASUAL",
+    "CLASSIC",
+    "SPORTY",
+    "ROMANTIC",
+    "MINIMAL",
+    "BOLD",
 )
 _MAX_STYLE_TAGS = 2  # §12.2: ≤2 — третий архетип у б/у-вещи это уже не стиль, а перечисление
 
@@ -550,8 +591,7 @@ _GEMINI_PROMPT = (
     # §12.2: атрибутный довесок стоит В КОНЦЕ, после калибровки и перед «верни JSON». Так вердиктный
     # блок промпта остаётся сплошным и нетронутым: describe-first (B-56), шаги 1–8 и калибровка
     # уверенностей не разрываются описательной вставкой, которая ни на один из них не влияет.
-    + _ATTR_PROMPT
-    + "Верни СТРОГО JSON по заданной схеме."
+     + _ATTR_PROMPT + "Верни СТРОГО JSON по заданной схеме."
 )
 
 # B-53: focused-recheck framing (Tier 2 / clarify pass). `label` is NEVER raw user text: it is

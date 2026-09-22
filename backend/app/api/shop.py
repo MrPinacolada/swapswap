@@ -14,18 +14,23 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
+from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.deps import (
+    ActiveUser,
     BearerToken,
+    BgRemovalEnqueueDep,
     CurrentUser,
+    FeedBgRemovalEnqueueDep,
     RedisDep,
     SessionDep,
     ShopPhotosEnqueueDep,
     StorageDep,
 )
+from app.api.wardrobe import require_wardrobe_enabled
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -38,8 +43,9 @@ from app.schemas.shop import (
     ShopOutResponse,
     ShopProductDetail,
     ShopStoreRead,
+    ShopWardrobeResponse,
 )
-from app.services import analytics, shop_service
+from app.services import analytics, shop_service, wardrobe_service
 from app.services.shop_service import FeedFilters
 
 Position = Literal["main", "kids"]
@@ -127,7 +133,9 @@ async def filters(
 async def product(
     product_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
 ) -> ShopProductDetail:
-    return await shop_service.product(session, product_id=product_id, storage=storage)
+    return await shop_service.product(
+        session, product_id=product_id, user_id=user.id, storage=storage
+    )
 
 
 @router.post("/products/{product_id}/favorite", response_model=ShopFavoriteResponse)
@@ -147,6 +155,70 @@ async def favorite_remove(
     n = await shop_service.favorite_remove(session, user_id=user.id, product_id=product_id)
     await session.commit()
     return ShopFavoriteResponse(unseen_count=n)
+
+
+@router.post("/products/{product_id}/wardrobe", response_model=ShopWardrobeResponse)
+async def wardrobe_add(
+    product_id: int,
+    # ActiveUser, не CurrentUser: ручка копирует кадр и ставит в очередь ONNX-вырезку на общем с
+    # модерацией воркере — тот же платный путь, что `POST /wardrobe/items` и `…/from-feed`, и
+    # закрыт он там ровно за это. Временно забаненный не должен продолжать его драйвить.
+    user: ActiveUser,
+    session: SessionDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    # Две постановки, и выбор между ними — про деньги, а не про скорость. У импорта из ленты
+    # задержка куплена тем, что тап запускал платный пэкшот fashn раньше, чем человек успевал
+    # передумать (D-142). У товара магазина платный шаг теперь тоже бывает — ровно когда кадр не
+    # пэкшотный (владелец 22.09, см. `workers/wardrobe.py`), и в этом случае действует тот же
+    # довод. Когда кадр уже пэкшотный, платить не за что и тормозить вырезку не за что.
+    enqueue_bg: BgRemovalEnqueueDep,
+    enqueue_bg_delayed: FeedBgRemovalEnqueueDep,
+) -> ShopWardrobeResponse:
+    """Товар магазина в гардероб ДО покупки (владелец 22.09: «смотришь, как вещь вписывается»).
+
+    Идемпотентно: повтор возвращает ту же вещь и НИЧЕГО не ставит в очередь — партиал-уникальный
+    `uq_wardrobe_user_shop_product` плюс advisory-лок в сервисе держат это и на дабл-тапе.
+    """
+    require_wardrobe_enabled()
+    await _limit(redis, user.id, "wardrobe")
+    product = await shop_service.load_addable(session, product_id=product_id)
+    wi, created = await wardrobe_service.add_shop_product(
+        session,
+        storage,
+        user_id=user.id,
+        product=product,
+        max_dim=get_settings().image_max_dimension,
+        max_photo_bytes=get_settings().max_photo_bytes,
+        # Квота заряжается ВНУТРИ сервиса, после всех отказов и только на создании строки — тот же
+        # порядок, что у импорта из ленты: за ретрай на таймауте бюджет не списывается.
+        charge_quota=partial(
+            ratelimit.enforce_wardrobe_shop_quota, redis, get_settings(), user_id=user.id
+        ),
+    )
+    await session.commit()
+    if created:
+        paid = wi.shop_frame_packshot is False  # кадр на модели → пэкшот fashn будет оплачен
+        await (enqueue_bg_delayed if paid else enqueue_bg)(wi.id)
+    return ShopWardrobeResponse(in_wardrobe=True, wardrobe_item_id=wi.id)
+
+
+@router.delete("/products/{product_id}/wardrobe", response_model=ShopWardrobeResponse)
+async def wardrobe_remove(
+    product_id: int, user: CurrentUser, session: SessionDep, storage: StorageDep
+) -> ShopWardrobeResponse:
+    """Убрать товар из гардероба. Идемпотентно: вещи нет — не ошибка, а то же состояние.
+
+    `CurrentUser`, а не `ActiveUser`: снятие ничего в очередь не ставит и денег не стоит, а
+    забаненному запрещать уборку в собственном шкафу не за что (тот же принцип, что у
+    `DELETE /wardrobe/items/{id}`).
+    """
+    require_wardrobe_enabled()
+    await wardrobe_service.remove_shop_product(
+        session, storage, user_id=user.id, shop_product_id=product_id
+    )
+    await session.commit()
+    return ShopWardrobeResponse(in_wardrobe=False)
 
 
 @router.post("/products/{product_id}/photos", status_code=202, response_class=Response)
@@ -194,11 +266,19 @@ async def out(
     token: BearerToken = None,
 ) -> ShopOutResponse:
     await _limit(redis, user.id, "out")
+    # Признак «товар лежал у неё в шкафу» снимается ЗДЕСЬ и уезжает в событие булевым: `out()`
+    # про человека не знает и знать не должен (§0), а путь «положила в гардероб → ушла в магазин»
+    # владелец хочет видеть числом. В шкафу вещь долго не живёт — снять состояние задним числом
+    # по `shop_out_clicks` будет уже нечем.
+    in_wardrobe = await shop_service.in_wardrobe_ids(
+        session, user_id=user.id, product_ids=[product_id]
+    )
     url = await shop_service.out(
         session,
         product_id=product_id,
         sku_id=body.sku_id if body else None,
         subid=_subid(token),
+        in_wardrobe=product_id in in_wardrobe,
     )
     await session.commit()
     return ShopOutResponse(url=url)
@@ -214,5 +294,5 @@ async def store(
     limit: Annotated[int, Query(ge=1, le=60)] = 30,
 ) -> ShopStoreRead:
     return await shop_service.store(
-        session, store_id=store_id, cursor=cursor, limit=limit, storage=storage
+        session, store_id=store_id, user_id=user.id, cursor=cursor, limit=limit, storage=storage
     )

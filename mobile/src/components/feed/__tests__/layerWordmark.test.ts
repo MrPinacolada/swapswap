@@ -82,17 +82,20 @@ describe('метрики', () => {
     expect(m16.letterSpacing).toBeCloseTo((-0.6 * 16) / 21);
   });
 
-  it('ярлык Shop: высота в капители (≈0,76 кегля), текст ≈0,62 кегля, паддинг 0 7, радиус 5', () => {
+  it('ярлык Shop: высота ≈0,88 кегля (владелец 22.09 «побольше по вертикали»), текст ≈0,62, паддинг 0 7, радиус 5', () => {
     // Числа из критики §1: ≈16 при 21, ≈12 при 16, ≈11 при 14.
-    expect(layerWordmarkMetrics(21).tag.height).toBe(16);
-    expect(layerWordmarkMetrics(16).tag.height).toBe(12);
-    expect(layerWordmarkMetrics(14).tag.height).toBe(11);
+    expect(layerWordmarkMetrics(21).tag.height).toBe(18);
+    expect(layerWordmarkMetrics(16).tag.height).toBe(14);
+    expect(layerWordmarkMetrics(14).tag.height).toBe(12);
+    expect(layerWordmarkMetrics(21).tag.paddingHorizontal).toBe(7);
+    expect(layerWordmarkMetrics(14).tag.paddingHorizontal).toBe(5);
     for (const size of Object.values(LAYER_SIZE)) {
       const { tag } = layerWordmarkMetrics(size);
-      expect(tag.height).toBe(Math.round(0.76 * size));
+      expect(tag.height).toBe(Math.round(0.88 * size));
       expect(tag.fontSize).toBe(Math.round(0.62 * size));
       expect(tag.fontSize).toBeLessThan(tag.height);
-      expect(tag.paddingHorizontal).toBe(7);
+      // Поля пропорциональны кеглю: 7 при 21 pt, 5 при 14 pt (владелец 22.09).
+      expect(tag.paddingHorizontal).toBe(Math.round(0.33 * size));
       expect(tag.borderRadius).toBe(5);
       // Ярлык поднимается к базовой линии, а не опускается под неё.
       expect(tag.translateY).toBeLessThanOrEqual(0);

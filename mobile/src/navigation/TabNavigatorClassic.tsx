@@ -345,12 +345,22 @@ export function TabNavigatorClassic() {
   // если лицо меняется, диск сначала заплывает в бар, там оборачивается, и, если на новом табе
   // ему положено парить, выплывает обратно. Без смены лица — просто заплыв или выплыв, как было.
   // Reduce-motion — те же шаги мгновенно (оборот при этом кроссфейд, см. GiveDisc).
+  // ── D-0.18, вариант Б (только с `SHOP_FEED`) ─────────────────────────────────────────────────
+  // Триггер — ПОЗИЦИЯ ЛЕНТЫ из стора, не фокус таба: на любой вкладке при Shop/Kids диска нет,
+  // включая второе лицо «в шкаф» на табе гардероба (владелец: диска на магазинных лентах нет
+  // вообще). D-92 «вход в отдачу в один тап с любого места» при `SHOP_FEED` снимается по D-0.2.
+  // Без флага `barLayout` всегда отдаёт пять слотов и диск, и ни одна ветка ниже бар не трогает.
+  const feedPosition = useFeedMode((s) => s.feedPosition);
+  // На табе гардероба диск нужен и при магазинной ленте: там он «добавить вещь в шкаф».
+  const bar = barLayout(feedPosition, SHOP_FEED, { wardrobeTab: onWardrobe });
   const floating = onFeed || onWardrobe;
   const face = onWardrobe ? 1 : 0;
   const [tuck] = useState(() => new Animated.Value(floating ? 0 : 1));
   const [flip] = useState(() => new Animated.Value(face));
   const faceRef = useRef(face);
   const runRef = useRef<Animated.CompositeAnimation | null>(null);
+  // Был ли диск на экране на прошлом рендере: появление ведёт `reveal`, а не хореография.
+  const discShownRef = useRef(bar.disc);
   useEffect(() => {
     const step = (v: Animated.Value, to: number): Animated.CompositeAnimation =>
       Animated.timing(v, {
@@ -359,6 +369,29 @@ export function TabNavigatorClassic() {
         easing: Easing.bezier(easeOut[0], easeOut[1], easeOut[2], easeOut[3]),
         useNativeDriver: true,
       });
+    // ПОЯВЛЕНИЕ И УХОД ДИСКА ЛИЦО НЕ АНИМИРУЮТ (владелец 22.09: «видно, как она меняется с
+    // добавления на отдачу», потом «успеваю увидеть плюс при переходе с гардероба в ленту»).
+    // Вход в гардероб с магазинной ленты играл разом проявление и оборот, и в кадре мелькало
+    // зелёное лицо «Отдать»; обратный путь ставил лицо мгновенно, пока диск ещё догасал, и
+    // мелькал зелёный плюс. Правило простое: пока диска нет или он только появился, его вид
+    // ставится молча, а видимость ведёт `reveal`.
+    if (!bar.disc) {
+      // Уходит: НИЧЕГО не трогаем, пусть гаснет тем лицом, каким был. Лицо поправится при
+      // следующем появлении, оно всё равно ставится мгновенно.
+      runRef.current?.stop();
+      faceRef.current = face;
+      discShownRef.current = false;
+      return;
+    }
+    if (!discShownRef.current) {
+      // Появился: сразу в нужном лице и в нужной посадке, без оборота и заплыва.
+      runRef.current?.stop();
+      flip.setValue(face);
+      tuck.setValue(floating ? 0 : 1);
+      faceRef.current = face;
+      discShownRef.current = true;
+      return;
+    }
     const steps: Animated.CompositeAnimation[] = [];
     if (faceRef.current !== face) {
       // Оборот — только внутри бара: над кромкой вращающийся диск задевал бы впадину.
@@ -374,7 +407,7 @@ export function TabNavigatorClassic() {
     const run = Animated.sequence(steps);
     runRef.current = run;
     run.start();
-  }, [floating, face, reduceMotion, tuck, flip]);
+  }, [floating, face, reduceMotion, tuck, flip, bar.disc]);
   // B-27: lift the tab bar off the physical bottom edge. Under Android edge-to-edge (B-23, hidden
   // system nav bar) `insets.bottom` is ~0, so a floor keeps the bar from gluing to the screen edge.
   // −10 от системного инсета (owner 2026-08-14: «нижний отступ слишком большой»): полный
@@ -394,13 +427,6 @@ export function TabNavigatorClassic() {
     void useProfile.getState().refresh();
   }, []);
 
-  // ── D-0.18, вариант Б (только с `SHOP_FEED`) ─────────────────────────────────────────────────
-  // Триггер — ПОЗИЦИЯ ЛЕНТЫ из стора, не фокус таба: на любой вкладке при Shop/Kids диска нет,
-  // включая второе лицо «в шкаф» на табе гардероба (владелец: диска на магазинных лентах нет
-  // вообще). D-92 «вход в отдачу в один тап с любого места» при `SHOP_FEED` снимается по D-0.2.
-  // Без флага `barLayout` всегда отдаёт пять слотов и диск, и ни одна ветка ниже бар не трогает.
-  const feedPosition = useFeedMode((s) => s.feedPosition);
-  const bar = barLayout(feedPosition);
   // Ширина строки бара: окно минус боковые инсеты, которые `BottomTabBar` кладёт в padding.
   const barInner = width - 2 * Math.max(insets.left, insets.right);
   const giveSlotTarget = bar.giveSlot ? barInner / SLOT_COUNT : 0;

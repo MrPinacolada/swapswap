@@ -35,6 +35,7 @@ import binascii
 import json
 import math
 from collections.abc import Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -90,9 +91,11 @@ from app.schemas.shop import (
     ShopStoreDetailBrief,
     ShopStoreRead,
 )
-from app.services import analytics
+from app.services import analytics, wardrobe_service
 from app.services.category_service import SIZE_SCALE_OPTIONS
+from app.services.shop_frames import ordered_pictures
 from app.services.storage import StorageProvider
+from app.shop.registry import CONNECTORS
 
 Position = Literal["main", "kids"]
 
@@ -444,9 +447,11 @@ async def _hydrate(session: AsyncSession, ids: Sequence[int]) -> _Hydrated:
 
 def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictureRead]:
     """`shop_products.pictures` хранит либо строку-оригинал (до `shop_media`), либо словарь
-    `{src, preview_key, band_key, blurhash, w, h}` после обработки (см. `shop_media`)."""
+    `{src, preview_key, band_key, blurhash, w, h}` после обработки (см. `shop_media`). Порядок
+    показа — от нейронки, если её перестановка применима (D-0.46, `shop_frames.ordered_pictures`),
+    иначе порядок магазина."""
     out: list[ShopPictureRead] = []
-    for p in prod.pictures or []:
+    for p in ordered_pictures(prod):
         if isinstance(p, dict):
             preview = p.get("preview_key") or p.get("src")
             if not preview:
@@ -467,12 +472,30 @@ def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictu
     return out
 
 
+async def in_wardrobe_ids(
+    session: AsyncSession, *, user_id: int, product_ids: Sequence[int]
+) -> set[int]:
+    """Какие из этих товаров уже лежат в шкафу человека — ОДИН запрос на страницу (22.09).
+
+    Гейт мастер-флагом здесь, а не у каждого вызова: при выключенном `WARDROBE_ENABLED` весь
+    роутер `/wardrobe` отвечает 404, кнопки «В гардероб» на клиенте нет, и ответ заведомо пуст —
+    платить за него запросом на каждой странице ленты не за что (тот же приём, что в
+    `favorite_service.list_favorites`).
+    """
+    if not get_settings().wardrobe_enabled:
+        return set()
+    return await wardrobe_service.shop_products_in_wardrobe(
+        session, user_id=user_id, product_ids=product_ids
+    )
+
+
 def _card(
     storage: StorageProvider,
     prod: ShopProduct,
     st: ShopStore,
     skus: Sequence[ShopSku],
     group_key: str | None = None,
+    in_wardrobe: bool = False,
 ) -> ShopProductCard:
     meta = _picture_meta(storage, prod)
     pictures = [m.url for m in meta]
@@ -493,18 +516,23 @@ def _card(
         or (storage.url(prod.picture_blur) if prod.picture_blur else None),
         store=ShopStoreBrief(
             id=st.id,
-            name=st.name,
-            logo_url=storage.url(st.logo_url) if st.logo_url else None,
+            name=brand_name(st.connector_key, st.name),
         ),
         has_sizes=prod.has_sizes,
         sizes_in_stock=sizes_in_stock,
         photo_count=len(pictures),
         status=prod.status,
         group_key=group_key,
+        in_wardrobe=in_wardrobe,
     )
 
 
-def cards_for(storage: StorageProvider, h: _Hydrated, ids: Sequence[int]) -> list[ShopProductCard]:
+def cards_for(
+    storage: StorageProvider,
+    h: _Hydrated,
+    ids: Sequence[int],
+    in_wardrobe: AbstractSet[int] = frozenset(),
+) -> list[ShopProductCard]:
     out: list[ShopProductCard] = []
     for pid in ids:
         product = h.products.get(pid)
@@ -517,6 +545,7 @@ def cards_for(storage: StorageProvider, h: _Hydrated, ids: Sequence[int]) -> lis
                 h.stores[product.store_id],
                 h.skus.get(pid, ()),
                 h.groups.get(product.category_key or ""),
+                pid in in_wardrobe,
             )
         )
     return out
@@ -581,8 +610,13 @@ async def feed(
         next_cursor = cur.encode(tier=int(last.tier), score=float(last.score), last_id=int(last.id))
 
     ordered = _spread_store_runs(rows, s.shop_store_run_max, lambda r: int(r.store_id))
-    h = await _hydrate(session, [int(r.id) for r in ordered])
-    items = cards_for(storage, h, [int(r.id) for r in ordered])
+    page_ids = [int(r.id) for r in ordered]
+    h = await _hydrate(session, page_ids)
+    # Курсора это не касается: запрос отдельный, по уже выбранным id, и ни `where`, ни `order_by`
+    # колоды он не трогает (иначе keyset поехал бы на первой же добавленной в шкаф карточке).
+    items = cards_for(
+        storage, h, page_ids, await in_wardrobe_ids(session, user_id=user_id, product_ids=page_ids)
+    )
 
     if cursor is None:
         analytics.emit(
@@ -630,6 +664,20 @@ def _host(url: str | None) -> str | None:
     return host.removeprefix("www.") if host else None
 
 
+def brand_name(connector_key: str, network_name: str) -> str:
+    """Имя магазина наружу — `display_name` коннектора («O'STIN»), а не имя программы в сети
+    («Ostin.com», владелец 22.09). Источник один — код коннектора; строка магазина хранит имя
+    сети для CRM и логов. Магазин без коннектора в реестре (сняли из кода) — как назван в сети."""
+    connector = CONNECTORS.get(connector_key)
+    name = str(getattr(connector, "display_name", "") or "") if connector is not None else ""
+    return name or network_name
+
+
+def store_wide_url(storage: StorageProvider, st: ShopStore) -> str | None:
+    """Широкий логотип для экрана магазина: из логотипа сети, поля срезаны, наша коробка."""
+    return storage.url(st.logo_wide_key) if st.logo_wide_key else None
+
+
 def _attrs(prod: ShopProduct) -> ShopProductAttrs:
     raw: dict[str, Any] = prod.attrs or {}
     materials = raw.get("materials")
@@ -643,7 +691,7 @@ def _attrs(prod: ShopProduct) -> ShopProductAttrs:
 
 
 async def product(
-    session: AsyncSession, *, product_id: int, storage: StorageProvider
+    session: AsyncSession, *, product_id: int, user_id: int, storage: StorageProvider
 ) -> ShopProductDetail:
     prod, store = await _load_openable(session, product_id)
     skus = list(
@@ -659,7 +707,10 @@ async def product(
         if prod.category_key
         else None
     )
-    card = _card(storage, prod, store, skus, group_key)
+    # Экран товара — то самое место, где кнопка «В гардероб» и живёт: без серверной правды она
+    # предлагала бы завести вещь, которая в шкафу уже лежит (B-80 у вещей — ровно этот случай).
+    in_wardrobe = await in_wardrobe_ids(session, user_id=user_id, product_ids=[prod.id])
+    card = _card(storage, prod, store, skus, group_key, prod.id in in_wardrobe)
     return ShopProductDetail(
         **card.model_dump(exclude={"store"}),
         skus=[
@@ -673,8 +724,7 @@ async def product(
         erid=prod.erid or store.erid_default,
         store=ShopStoreDetailBrief(
             id=store.id,
-            name=store.name,
-            logo_url=card.store.logo_url,
+            name=brand_name(store.connector_key, store.name),
             legal_name=store.legal_name,
             inn=store.inn,
             site_url=store.site_url,
@@ -688,6 +738,7 @@ async def store(
     session: AsyncSession,
     *,
     store_id: int,
+    user_id: int,
     cursor: str | None,
     limit: int,
     storage: StorageProvider,
@@ -712,16 +763,20 @@ async def store(
     h = await _hydrate(session, ids)
     return ShopStoreRead(
         id=st.id,
-        name=st.name,
+        name=brand_name(st.connector_key, st.name),
         legal_name=st.legal_name,
         inn=st.inn,
         site_url=st.site_url,
-        logo_url=storage.url(st.logo_url) if st.logo_url else None,
+        logo_wide_url=store_wide_url(storage, st),
         conditions_text=STORE_CONDITIONS_TEXT,
         ad_mark_text=st.ad_mark_text,
         cities=list(st.cities or []),
         products_count=int(count or 0),
-        items=cards_for(storage, h, ids),
+        # Карточка в сетке магазина — та же, что в колоде, значит и метка «уже в шкафу» на ней та
+        # же: без неё один и тот же товар выглядел бы по-разному на двух соседних экранах.
+        items=cards_for(
+            storage, h, ids, await in_wardrobe_ids(session, user_id=user_id, product_ids=ids)
+        ),
         next_cursor=next_cursor,
     )
 
@@ -755,12 +810,13 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
     ).all()
     store_rows = (
         await session.execute(
-            select(ShopStore.id, ShopStore.name, func.count(ShopProduct.id))
+            select(
+                ShopStore.id, ShopStore.connector_key, ShopStore.name, func.count(ShopProduct.id)
+            )
             .select_from(ShopProduct)
             .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .where(*visible)
-            .group_by(ShopStore.id, ShopStore.name)
-            .order_by(ShopStore.name)
+            .group_by(ShopStore.id, ShopStore.connector_key, ShopStore.name)
         )
     ).all()
     any_discount = await session.scalar(select(exists(base.where(_discounted()))))
@@ -781,10 +837,14 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
         ],
         sizes=sizes,
         price_presets=list(PRICE_PRESETS),
-        stores=[
-            ShopFilterStore(id=int(sid), name=str(name), count=int(n))
-            for sid, name, n in store_rows
-        ],
+        # Чипы магазинов — по имени бренда, в алфавитном порядке этих же имён.
+        stores=sorted(
+            (
+                ShopFilterStore(id=int(sid), name=brand_name(str(key), str(name)), count=int(n))
+                for sid, key, name, n in store_rows
+            ),
+            key=lambda x: x.name.casefold(),
+        ),
         only=ShopFilterOnly(discount=bool(any_discount), my_size=bool(any_sizes)),
     )
 
@@ -846,6 +906,71 @@ async def favorite_remove(session: AsyncSession, *, user_id: int, product_id: in
     return await unseen_count(session, user_id=user_id)
 
 
+# ── Товар в гардеробе (владелец 22.09) ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class WardrobeProductBrief:
+    """Что шкаф показывает про товар, из которого снят кадр: метка «хочу» и кнопка «в магазин».
+
+    Снимок ЖИВОЙ карточки, а не то, что застыло в строке шкафа: цена меняется, товар уходит из
+    каталога, магазин выключают. Название при этом берётся из шкафа (там снимок) — здесь оно
+    нужно только тем, кто смотрит на карточку магазина.
+    """
+
+    id: int
+    title: str
+    price: int
+    store_name: str
+    #: Карточку ещё можно открыть и уйти в магазин: ACTIVE + живой магазин. Распроданный товар
+    #: остаётся в шкафу (кадр-то наш), но вести человека в магазин за ним уже незачем.
+    available: bool
+
+
+async def briefs_for_wardrobe(
+    session: AsyncSession, product_ids: Sequence[int]
+) -> dict[int, WardrobeProductBrief]:
+    """Карточки товаров для ответа гардероба — ОДНИМ запросом на весь список (`id IN (…)`).
+
+    Тот же приём и по той же причине, что `wardrobe_service.publication_states_for`: шкаф
+    рисуется целиком, и пер-элементный `session.get` дал бы N обращений на самой горячей ручке.
+    Пустой вход — пустой ответ без запроса.
+    """
+    ids = {int(i) for i in product_ids}
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(ShopProduct, ShopStore)
+            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+            .where(ShopProduct.id.in_(ids))
+        )
+    ).all()
+    return {
+        prod.id: WardrobeProductBrief(
+            id=prod.id,
+            title=prod.title,
+            price=prod.price,
+            store_name=brand_name(store.connector_key, store.name),
+            available=prod.status == ShopProductStatus.ACTIVE and _store_live(store),
+        )
+        for prod, store in rows
+    }
+
+
+async def load_addable(session: AsyncSession, *, product_id: int) -> ShopProduct:
+    """Карточка, из которой МОЖНО завести вещь в шкафу. Тот же гард, что у сохранения
+    (`favorite_add`): невидимая — 404 без объяснения причины, распроданная — 422 `sold_out`.
+
+    Распроданную не пускаем сознательно: смысл фичи в примерке ПЕРЕД покупкой, а покупать уже
+    нечего. Уже заведённая вещь при этом в шкафу остаётся — гаснет только ссылка в магазин.
+    """
+    prod, _store = await _load_openable(session, product_id)
+    if prod.status != ShopProductStatus.ACTIVE:
+        raise AppError("sold_out", "Товар распродан.", 422)
+    return prod
+
+
 async def skip(session: AsyncSession, *, user_id: int, product_id: int) -> datetime:
     """Свайп влево: скрыть на `shop_skip_days` (D-0.9). Повтор сдвигает срок (upsert по uq).
     Возвращает `until`."""
@@ -890,7 +1015,9 @@ async def list_saved(
     ).all()
     if not rows:
         return []
-    h = await _hydrate(session, [int(p.id) for _f, p, _s in rows])
+    ids = [int(p.id) for _f, p, _s in rows]
+    h = await _hydrate(session, ids)
+    in_wardrobe = await in_wardrobe_ids(session, user_id=user_id, product_ids=ids)
     out: list[SavedProduct] = []
     for fav, prod, st in rows:
         drop = fav.saved_price - prod.price
@@ -902,6 +1029,7 @@ async def list_saved(
                     st,
                     h.skus.get(prod.id, ()),
                     h.groups.get(prod.category_key or ""),
+                    prod.id in in_wardrobe,
                 ),
                 saved_at=fav.created_at,
                 saved_price=fav.saved_price,
@@ -933,9 +1061,23 @@ def build_out_url(network: ShopNetwork, template: str, subid: str) -> str:
     return template
 
 
-async def out(session: AsyncSession, *, product_id: int, sku_id: int | None, subid: str) -> str:
+async def out(
+    session: AsyncSession,
+    *,
+    product_id: int,
+    sku_id: int | None,
+    subid: str,
+    in_wardrobe: bool = False,
+) -> str:
     """`POST /shop/products/{id}/out`: ссылка с subid + строка `shop_out_clicks` + событие.
-    `subid` — хэш сессии от роутера; `user_id` сюда не приходит и не пишется (§0)."""
+    `subid` — хэш сессии от роутера; `user_id` сюда не приходит и не пишется (§0).
+
+    `in_wardrobe` — БУЛЕВ признак «на момент ухода товар лежал у неё в шкафу», посчитанный
+    роутером. Именно булев и именно снаружи: путь «положила в гардероб → ушла в магазин» владелец
+    хочет видеть числом, а поток `analytics_events` обезличен (D-60), и класть сюда `user_id`
+    ради того же ответа нельзя. Флаг снимается В МОМЕНТ ухода: вещь потом уберут из шкафа, и
+    восстановить состояние задним числом будет нечем.
+    """
     prod, st = await _load_openable(session, product_id)
     template = prod.out_url
     if sku_id is not None:
@@ -954,6 +1096,11 @@ async def out(session: AsyncSession, *, product_id: int, sku_id: int | None, sub
         session,
         "shop_out",
         session_id=subid,
-        props={"product_id": prod.id, "store_id": st.id, "sku": sku_id is not None},
+        props={
+            "product_id": prod.id,
+            "store_id": st.id,
+            "sku": sku_id is not None,
+            "in_wardrobe": in_wardrobe,
+        },
     )
     return url

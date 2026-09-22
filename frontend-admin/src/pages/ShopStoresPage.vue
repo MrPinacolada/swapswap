@@ -172,6 +172,14 @@ function countsTitle(r: AdminShopStoreRow): string {
   const c = r.counts
   return `в ленте ${c.active} · без категории ${c.unmapped} · скрыто ${c.hidden} · распродано ${c.sold_out}`
 }
+
+/** D-0.46: «кадры 37 / 379» — сколько карточек с галереей уже получили порядок кадров от
+ *  нейронки. Ноль из нуля (магазин без галерей или без снятия) — строки нет. */
+function framesLine(r: AdminShopStoreRow): string | null {
+  const c = r.counts
+  if (!c.frames_eligible) return null
+  return `кадры ${c.frames_analyzed} / ${c.frames_eligible}`
+}
 </script>
 
 <template>
@@ -205,8 +213,19 @@ function countsTitle(r: AdminShopStoreRow): string {
         <tr :class="{ dim: r.env_disabled }">
           <td class="muted">{{ NETWORK[r.network] ?? r.network }}</td>
           <td>
-            <div class="name">{{ r.name ?? r.display_name }}</div>
-            <div class="muted small mono">{{ r.connector_key }} · id {{ r.external_id }}</div>
+            <div class="name-row">
+              <!-- D-0.45: широкий логотип из сети, как в шапке экрана магазина; пока его нет —
+                   буква имени, как увидит пользователь. На карточке логотипа нет: там строка
+                   бренда (`display_name`). -->
+              <span class="mark" :class="{ empty: !r.logo_wide_url }" aria-hidden="true">
+                <img v-if="r.logo_wide_url" :src="r.logo_wide_url" alt="" />
+                <template v-else>{{ r.display_name.slice(0, 1).toUpperCase() }}</template>
+              </span>
+              <div>
+                <div class="name">{{ r.display_name }}</div>
+                <div class="muted small mono">{{ r.connector_key }} · id {{ r.external_id }}</div>
+              </div>
+            </div>
           </td>
           <td>
             <select
@@ -249,6 +268,13 @@ function countsTitle(r: AdminShopStoreRow): string {
             <span class="c-active">{{ r.counts.active }}</span>
             <span class="muted"> / {{ r.counts.unmapped }} / {{ r.counts.hidden }} / {{ r.counts.sold_out }}</span>
             <div class="small muted">в ленте / без кат. / скрыто / распр.</div>
+            <div
+              v-if="framesLine(r)"
+              class="small muted"
+              title="Порядок кадров от нейронки: проанализировано / карточек с галереей"
+            >
+              {{ framesLine(r) }}
+            </div>
           </td>
           <td>
             <div class="chips">
@@ -359,6 +385,40 @@ function countsTitle(r: AdminShopStoreRow): string {
 }
 .name {
   font-weight: 600;
+}
+/* D-0.45: широкий логотип из сети на светлой плашке, как в шапке экрана магазина; без него
+   буква имени в чернильном квадрате. */
+.name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mark {
+  flex: 0 0 auto;
+  height: 32px;
+  min-width: 32px;
+  max-width: 120px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--surface-sunk, #f1eef0);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.mark img {
+  height: 20px;
+  width: auto;
+  max-width: 104px;
+  object-fit: contain;
+  display: block;
+}
+.mark.empty {
+  width: 32px;
+  padding: 0;
+  background: var(--ink, #272128);
+  color: #fff;
+  font-weight: 700;
+  font-size: 14px;
 }
 .small {
   font-size: var(--t-cap);

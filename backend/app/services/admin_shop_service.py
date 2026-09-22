@@ -61,6 +61,7 @@ from app.services.shop_sync_service import (
     hide_store_products,
     sync_lock_key,
 )
+from app.services.storage import StorageProvider
 from app.shop.registry import CONNECTORS
 
 _log = logging.getLogger("swap.shop.admin")
@@ -109,28 +110,35 @@ def _store_is_live(settings: Settings, store: ShopStore) -> bool:
 # ── Список магазинов ──────────────────────────────────────────────────────────────────────────
 
 
-async def list_stores(session: AsyncSession, settings: Settings) -> list[AdminShopStoreRow]:
+async def list_stores(
+    session: AsyncSession, settings: Settings, storage: StorageProvider | None = None
+) -> list[AdminShopStoreRow]:
     stores = {s.connector_key: s for s in (await session.scalars(select(ShopStore))).all()}
     counts = await _product_counts(session)
     pending = await _pending_nodes(session)
+    frames = await _frame_counts(session)
 
     rows: list[AdminShopStoreRow] = []
     for key, connector in CONNECTORS.items():
         store = stores.pop(key, None)
-        rows.append(_store_row(settings, connector, key, store, counts, pending))
+        rows.append(_store_row(settings, connector, key, store, counts, pending, storage, frames))
     # Магазины, у которых коннектора в коде больше нет: показываем, чтобы их можно было погасить.
     for key, store in sorted(stores.items()):
-        rows.append(_store_row(settings, None, key, store, counts, pending))
+        rows.append(_store_row(settings, None, key, store, counts, pending, storage, frames))
     return rows
 
 
 async def _row_for_store(
-    session: AsyncSession, settings: Settings, store: ShopStore
+    session: AsyncSession,
+    settings: Settings,
+    store: ShopStore,
+    storage: StorageProvider | None = None,
 ) -> AdminShopStoreRow:
     counts = await _product_counts(session, store_id=store.id)
     pending = await _pending_nodes(session, store_id=store.id)
+    frames = await _frame_counts(session, store_id=store.id)
     key = store.connector_key
-    return _store_row(settings, CONNECTORS.get(key), key, store, counts, pending)
+    return _store_row(settings, CONNECTORS.get(key), key, store, counts, pending, storage, frames)
 
 
 def _store_row(
@@ -140,8 +148,11 @@ def _store_row(
     store: ShopStore | None,
     counts: dict[int, dict[ShopProductStatus, int]],
     pending: dict[int, int],
+    storage: StorageProvider | None = None,
+    frames: dict[int, tuple[int, int]] | None = None,
 ) -> AdminShopStoreRow:
     by_status = counts.get(store.id, {}) if store is not None else {}
+    analyzed, eligible = (frames or {}).get(store.id, (0, 0)) if store is not None else (0, 0)
     if connector is not None:
         network = _network_of(connector)
         display_name = str(getattr(connector, "display_name", "") or key)
@@ -176,9 +187,17 @@ def _store_row(
             unmapped=by_status.get(ShopProductStatus.UNMAPPED, 0),
             hidden=by_status.get(ShopProductStatus.HIDDEN, 0),
             sold_out=by_status.get(ShopProductStatus.SOLD_OUT, 0),
+            frames_analyzed=analyzed,
+            frames_eligible=eligible,
         ),
         cities=list(store.cities or []) if store is not None else [],
         pending_nodes=pending.get(store.id, 0) if store is not None else 0,
+        # D-0.45: что сейчас увидит человек в шапке экрана магазина.
+        logo_wide_url=(
+            storage.url(store.logo_wide_key)
+            if storage is not None and store is not None and store.logo_wide_key
+            else None
+        ),
     )
 
 
@@ -194,6 +213,27 @@ async def _product_counts(
     for sid, status, n in (await session.execute(stmt)).all():
         out.setdefault(int(sid), {})[status] = int(n)
     return out
+
+
+async def _frame_counts(
+    session: AsyncSession, *, store_id: int | None = None
+) -> dict[int, tuple[int, int]]:
+    """D-0.46: по магазину (проанализировано, подходит) среди активных карточек с ≥ 2 кадрами.
+    «Проанализировано» — есть `order` в `frame_analysis` (без сверки набора кадров: для CRM
+    хватает приблизительно, точную применимость считает `shop_frames.analysis_order`)."""
+    eligible = func.jsonb_array_length(ShopProduct.pictures) >= 2
+    analyzed = func.count().filter(ShopProduct.frame_analysis.has_key("order"))
+    stmt = (
+        select(ShopProduct.store_id, analyzed, func.count())
+        .where(ShopProduct.status == ShopProductStatus.ACTIVE, eligible)
+        .group_by(ShopProduct.store_id)
+    )
+    if store_id is not None:
+        stmt = stmt.where(ShopProduct.store_id == store_id)
+    return {
+        int(sid): (int(done), int(total))
+        for sid, done, total in (await session.execute(stmt)).all()
+    }
 
 
 async def _pending_nodes(session: AsyncSession, *, store_id: int | None = None) -> dict[int, int]:
@@ -218,6 +258,7 @@ async def patch_store(
     data: AdminShopStorePatch,
     moderator_id: int,
     moderator_ip: str | None,
+    storage: StorageProvider | None = None,
 ) -> AdminShopStoreRow:
     key = _connector_key(connector_key)
     store = await session.scalar(
@@ -293,7 +334,7 @@ async def patch_store(
             moderator_id,
         )
     await session.flush()
-    row = await _row_for_store(session, settings, store)
+    row = await _row_for_store(session, settings, store, storage)
     await session.commit()
     return row
 
@@ -339,6 +380,22 @@ async def revive_store_products(session: AsyncSession, store: ShopStore) -> int:
 
 
 # ── Ручное снятие ─────────────────────────────────────────────────────────────────────────────
+
+
+async def _locked_store(session: AsyncSession, connector_key: str) -> tuple[str, ShopStore]:
+    key = _connector_key(connector_key)
+    store = await session.scalar(
+        select(ShopStore).where(ShopStore.connector_key == key).with_for_update()
+    )
+    if store is None:
+        if key not in CONNECTORS:
+            raise AppError("shop_store_not_found", "Такого магазина нет.", 404)
+        raise AppError(
+            "shop_store_not_synced",
+            "Магазин ещё не снимался: строки в базе нет. Сначала запустите снятие фида.",
+            409,
+        )
+    return key, store
 
 
 async def request_sync(

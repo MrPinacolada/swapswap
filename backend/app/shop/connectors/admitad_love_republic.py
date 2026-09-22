@@ -13,6 +13,10 @@
 - **Единственный каталог с настоящим описанием товара** (2 417 из 2 417): его показывает экран
   товара — состава и сезона в параметрах нет, параметров нет вообще.
 - Одно фото, нет размеров, `vendorCode` уникален: склеивать нечего, карточка = оффер.
+- **В фиде ссылка на превью 300×400** (`…/thumb/300_9999/…`), на карточке 390 pt оно мыльное.
+  У CDN по тому же пути без сегмента `thumb/<w>_<h>/` лежит оригинал 900×1200 (проверено 22.09
+  на 7 из 7 случайных карточек) — `gallery()` подставляет его. Другой размер в `thumb/…`
+  (1000, 1200) отдаёт 404, так что это единственный путь к полному кадру.
 
 Узел «Корсеты | Топы» (199 карточек) попал бы под стоп-слово D-0.35 по ИМЕНИ узла, хотя корсетов
 там 7, а топов 192. Имя узла внесено в `allowed_node_names`; сами корсеты снимает стоп-слово по
@@ -34,6 +38,8 @@ from app.shop.dto import Branch, NetworkKey, Placement, RawOffer
 
 _MENS_PREFIX = "мужск"
 _BLANK_LINES_RE = re.compile(r"\n{2,}")
+# `/thumb/300_9999/` (и любой другой размер) в пути картинки → оригинал по тому же пути.
+_THUMB_SEGMENT_RE = re.compile(r"/thumb/\d+_\d+/")
 # Описания у магазина короткие (строка на свойство), но обрезка нужна: колонка 2000, а фид чужой.
 MAX_DESCRIPTION = 1500
 
@@ -64,13 +70,14 @@ class AdmitadLoveRepublicConnector(StoreConnector):
         "Водолазки": "TOPS_SWEATERS",
         "Толстовки": "TOPS_HOODIES",
         "Трикотаж": "TOPS",  # узел-родитель: атомик только по слову названия
-        # Верхняя одежда. «Жакеты | Жилеты» — группой: жилет опознаётся словом, а жакету атомика
-        # у нас нет (D-0.17), и он честно уходит в очередь модератора.
+        # Верхняя одежда. «Жакеты | Жилеты» — частый атомик жакет (48 карточек), жилет уточняет
+        # словом названия. До 22.09 узел стоял группой `OUTERWEAR`: своего атомика у жакета не
+        # было (D-0.17), и все 48 уходили в очередь модератора.
         "Верхняя одежда": "OUTERWEAR",
         "Куртки": "OUTERWEAR_JACKETS",
         "Тренчи | плащи": "OUTERWEAR_RAINCOATS",
         "Жилеты": "OUTERWEAR_VESTS",
-        "Жакеты | Жилеты": "OUTERWEAR",
+        "Жакеты | Жилеты": "OUTERWEAR_BLAZERS",
         # Обувь и сумки — корни дерева, лист совпадает с корнем.
         "ОБУВЬ": "FOOTWEAR",  # лоферы / ботинки / кеды / босоножки — по слову названия
         "СУМКИ": "BAGS_BAGS",
@@ -100,6 +107,10 @@ class AdmitadLoveRepublicConnector(StoreConnector):
         "Ободки": None,
         "BEAUTY": None,
     }
+
+    def gallery(self, group: list[RawOffer]) -> list[str]:
+        """Кадры карточки — оригиналы вместо превью 300×400 из фида (см. шапку модуля)."""
+        return [full_size_picture(url) for url in super().gallery(group)]
 
     def branch_of(self, raw: RawOffer) -> Branch | None:
         for tok in tokens(raw.title):
@@ -135,3 +146,9 @@ def clean_description(text: str | None) -> str | None:
     if not cleaned:
         return None
     return cleaned[:MAX_DESCRIPTION].rstrip()
+
+
+def full_size_picture(url: str) -> str:
+    """`…/upload/images/64492/thumb/300_9999/644928041_50_0.jpg` →
+    `…/upload/images/64492/644928041_50_0.jpg`. Адрес без сегмента `thumb/…` не трогается."""
+    return _THUMB_SEGMENT_RE.sub("/", url, count=1)

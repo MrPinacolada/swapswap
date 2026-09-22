@@ -227,7 +227,10 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
 #   shop_feed_loaded     — первая страница колоды; props {position, filtered, count}, session_id
 #   shop_favorite_add    — реальная вставка в `shop_favorites`; props {product_id, store_id}
 #   shop_favorite_remove — реальное удаление; props {product_id}
-#   shop_out             — уход к магазину; props {product_id, store_id, sku}, session_id = subid
+#   shop_out             — уход к магазину; props {product_id, store_id, sku, in_wardrobe},
+#                          session_id = subid. `in_wardrobe` (22.09) — товар лежал в шкафу в
+#                          момент ухода: единственный способ увидеть путь «положила в гардероб →
+#                          ушла в магазин», не кладя в поток `user_id` (D-60)
 #   onboarding_completed — первый проход онбординга v2; props {version, existing}
 SERVER_SHOP_EVENTS = frozenset(
     {

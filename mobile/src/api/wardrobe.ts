@@ -73,8 +73,12 @@ function toPage(res: WardrobePage | WardrobeItem[]): WardrobePage {
   const by_group: Record<string, number> = {};
   const by_category: Record<string, number> = {};
   let own_total = 0;
+  let shop_total = 0;
   for (const it of res) {
     if (it.source_type === 'OWN') own_total += 1;
+    // D-0.47: считаем здесь же, чтобы «наполненность шкафа» разводилась с товарами одинаково на
+    // обеих формах ответа. На голом массиве это точное число: он и есть весь шкаф.
+    if (it.source_type === 'SHOP_PRODUCT') shop_total += 1;
     if (it.custom_category_id != null) {
       const k = String(it.custom_category_id);
       by_category[k] = (by_category[k] ?? 0) + 1;
@@ -89,6 +93,7 @@ function toPage(res: WardrobePage | WardrobeItem[]): WardrobePage {
     items: res,
     total: res.length,
     own_total,
+    shop_total,
     counts: { by_group, by_category },
     next_cursor: null,
   };

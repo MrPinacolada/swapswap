@@ -34,7 +34,7 @@ import { ShopSwipeCard } from './ShopSwipeCard';
  * корешка «Хочу забрать», нуджа бота, второго экрана карточки, примерки и чипа хозяйки. Правый
  * свайп = сохранить (бесплатно, без корешка, D-0.21), левый = скрыть на 7 дней (D-0.9).
  *
- * Тапы: по чипу магазина — экран магазина (фрейм из `SwipeCard.onStoreFrame`, проверяется ДО
+ * Тапы: по строке бренда — экран магазина (фрейм из `SwipeCard.onStoreFrame`, проверяется ДО
  * инфо-полосы, как чип хозяйки в общей деке); по инфо-полосе карточки — экран товара (та же ручка
  * «подробнее», что у вещи; фрейм приходит из `SwipeCard.onInfoLayout`); по фото — листание
  * кадров, а при одном кадре тоже экран товара. Скринридер: действия «Сохранить», «Мимо»,
@@ -52,7 +52,7 @@ interface Props {
   /** `dwellMs` — время видимости верхней карточки без пауз (для `client:shop_swipe_left`). */
   onSwipe?: (product: ShopProductCard, dir: ShopSwipeDirection, dwellMs: number) => void;
   onPress?: (product: ShopProductCard) => void;
-  /** Тап по чипу магазина на карточке → экран магазина (`ShopStore {id: product.store.id}`). */
+  /** Тап по строке бренда на карточке → экран магазина (`ShopStore {id: product.store.id}`). */
   onStorePress?: (product: ShopProductCard) => void;
   /** Колода близка к концу — экран догружает следующую страницу. */
   onNeedMore?: () => void;
@@ -68,7 +68,7 @@ const PREFETCH_AT = 5;
 const PREFETCH_CARDS = 3;
 const DECK_PAD_H = 12;
 const INFO_SLOP = 6;
-/** Слоп чипа магазина: как у чипа хозяйки в общей деке (28 pt + 2×9 ≈ 46, тап-таргет ≥ 44). */
+/** Слоп строки бренда: фрейм строки уже раздат в `CardChrome` до 31 (15 + 2×8), с 2×9 = 49 ≥ 44. */
 const STORE_SLOP_X = 6;
 const STORE_SLOP_Y = 9;
 
@@ -123,7 +123,7 @@ const Card = forwardRef<
     },
     [infoFrame],
   );
-  // Чип магазина — первый в нижнем ряду чипов карточки; его фрейм меряет `CardChrome` и отдаёт
+  // Строка бренда над названием (D-0.45, амендмент 2); её фрейм меряет `CardChrome` и отдаёт
   // через `SwipeCard.onStoreFrame`, тап по нему ловит жест деки (как чип хозяйки в общей деке).
   const hasStore = !!onStorePress;
   const openStore = useCallback(() => onStorePress?.(product), [onStorePress, product]);
@@ -194,7 +194,7 @@ const Card = forwardRef<
     .maxDuration(250)
     .onEnd((e, success) => {
       if (!success) return;
-      // Чип магазина — внутри инфо-полосы, поэтому проверяется ДО неё.
+      // Строка бренда — внутри инфо-полосы, поэтому проверяется ДО неё.
       if (hasStore && inFrame(storeFrame.value, e.x, e.y, STORE_SLOP_X, STORE_SLOP_Y)) {
         runOnJS(openStore)();
         return;

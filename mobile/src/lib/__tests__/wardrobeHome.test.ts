@@ -7,11 +7,17 @@ import {
   WARDROBE_SEARCH_FROM,
   filterWardrobeItems,
   hasLivePublication,
+  isFromShop,
+  originPill,
   ownCount,
+  shopCount,
   sortSummaryLines,
   tileMarker,
+  wardrobeGiveMode,
   wardrobeHomeState,
+  wardrobeOwnedTotal,
   wardrobeSizeBucket,
+  wardrobeSubtitle,
 } from '../wardrobeHome';
 import type { WardrobeItem } from '../../types/wardrobe';
 
@@ -200,5 +206,124 @@ describe('tileMarker', () => {
     // OTA доезжает раньше сервера. Прочитай мы «всё кроме известного» как недоступное — новый
     // статус завесил бы плашками половину шкафа.
     expect(tileMarker(it_({ item_status: 'SOMETHING_NEW' }))).toBeNull();
+  });
+});
+
+// ── D-0.47: товар магазина в шкафу (владелец 22.09) ────────────────────────────────────────────
+
+describe('метка происхождения на плитке', () => {
+  it('своя вещь не помечается ничем', () => {
+    expect(originPill(item({ id: 1 }))).toBeNull();
+  });
+
+  it('снимок из избранного и товар магазина получают РАЗНЫЕ слова', () => {
+    expect(originPill(item({ id: 2, source_type: 'FEED_ITEM' }))).toEqual({ label: 'Избранное' });
+    expect(originPill(item({ id: 3, source_type: 'SHOP_PRODUCT' }))).toEqual({
+      label: 'Из магазина',
+    });
+  });
+
+  it('метка называет факт, а не чувство: ни «хочу», ни «вишлиста»', () => {
+    // Вишлистом эту полку никто не объявлял, и обещать корзину словом на плитке мы не вправе.
+    const label = originPill(item({ id: 4, source_type: 'SHOP_PRODUCT' }))?.label ?? '';
+    expect(label).not.toMatch(/хочу|вишлист|корзин/i);
+  });
+});
+
+describe('вещь из магазина отдать нельзя', () => {
+  const shop = (over: Partial<WardrobeItem> = {}) =>
+    item({ id: 10, source_type: 'SHOP_PRODUCT', ...over });
+
+  it('isFromShop различает источник', () => {
+    expect(isFromShop(shop())).toBe(true);
+    expect(isFromShop(item({ id: 11 }))).toBe(false);
+    expect(isFromShop(item({ id: 12, source_type: 'FEED_ITEM' }))).toBe(false);
+  });
+
+  it('у товара магазина в шторке НИКОГДА не бывает действия «отдать»', () => {
+    // Перебор всех состояний, при которых своя вещь получила бы «Отдать даром» или «Исправить»:
+    // источник перебивает каждое. Бэк отвечает 422 `wardrobe_item_from_shop`, и звать заполнять
+    // карточку ради отказа значит потратить минуту человека на заведомо мёртвый путь.
+    const states: Partial<WardrobeItem>[] = [
+      {},
+      { item_status: null },
+      { item_status: 'ACTIVE' },
+      { item_status: 'REJECTED', published_resubmits_left: 2 },
+      { item_status: 'RESERVED' },
+      { given_away: true },
+    ];
+    for (const st of states) expect(wardrobeGiveMode(shop(st))).toBe('shop');
+  });
+
+  it('у остальных вещей ветки не поехали', () => {
+    expect(wardrobeGiveMode(item({ id: 20 }))).toBe('give');
+    expect(wardrobeGiveMode(item({ id: 21, source_type: 'FEED_ITEM' }))).toBe('foreign');
+    expect(wardrobeGiveMode(item({ id: 22, item_status: 'RESERVED' }))).toBe('unavailable');
+    expect(wardrobeGiveMode(item({ id: 23, given_away: true }))).toBe('unavailable');
+    expect(
+      wardrobeGiveMode(item({ id: 24, item_status: 'REJECTED', published_resubmits_left: 1 })),
+    ).toBe('fix');
+    expect(wardrobeGiveMode(item({ id: 25, item_status: 'ACTIVE' }))).toBe('published');
+  });
+});
+
+describe('счётчик шкафа разведён с товарами магазина', () => {
+  const rows = [
+    item({ id: 1 }),
+    item({ id: 2 }),
+    item({ id: 3, source_type: 'FEED_ITEM' }),
+    item({ id: 4, source_type: 'SHOP_PRODUCT' }),
+    item({ id: 5, source_type: 'SHOP_PRODUCT' }),
+  ];
+
+  it('shopCount считает только товары', () => {
+    expect(shopCount(rows)).toBe(2);
+    expect(shopCount([])).toBe(0);
+    expect(ownCount(rows)).toBe(2); // прежний счёт своих не поехал
+  });
+
+  it('«сколько вещей в гардеробе» — без товаров', () => {
+    expect(wardrobeOwnedTotal(5, 2)).toBe(3);
+    expect(wardrobeOwnedTotal(5, 0)).toBe(5);
+  });
+
+  it('число не уходит в минус на рассинхроне серверных агрегатов', () => {
+    // `total` приезжает страницами, `shop_total` — отдельным агрегатом; в окне оптимистичной
+    // мутации они на мгновение противоречат друг другу, и «минус одна вещь» в подписи недопустим.
+    expect(wardrobeOwnedTotal(1, 5)).toBe(0);
+    expect(wardrobeOwnedTotal(5, -3)).toBe(5);
+  });
+
+  it('телеметрия: ведро размера считается по вещам, а не по карточкам магазина', () => {
+    // Шкаф из двух своих вещей и десяти товаров — это «1-2», а не «12+»: наполняемость шкафа
+    // читается именно по этому ряду (замер первой недели).
+    expect(wardrobeSizeBucket(wardrobeOwnedTotal(12, 10))).toBe('1-2');
+    expect(wardrobeSizeBucket(10)).toBe('6-11'); // товары едут своим рядом, а не пропадают
+  });
+
+  it('состояние экрана тоже считается по вещам', () => {
+    expect(wardrobeHomeState(0, wardrobeOwnedTotal(3, 3))).toBe('empty');
+    expect(wardrobeHomeState(1, wardrobeOwnedTotal(4, 2))).toBe('seed');
+  });
+});
+
+describe('подпись в шапке гардероба', () => {
+  it('без товаров — как была, слово в слово', () => {
+    expect(wardrobeSubtitle(1, 0)).toBe('1 вещь');
+    expect(wardrobeSubtitle(3, 0)).toBe('3 вещи');
+    expect(wardrobeSubtitle(13, 0)).toBe('13 вещей');
+  });
+
+  it('пустой шкаф не подписывается', () => {
+    expect(wardrobeSubtitle(0, 0)).toBeNull();
+  });
+
+  it('с товарами — отдельная долька, и числа сходятся с плитками', () => {
+    expect(wardrobeSubtitle(13, 3)).toBe('10 вещей · 3 из магазина');
+    expect(wardrobeSubtitle(2, 1)).toBe('1 вещь · 1 из магазина');
+  });
+
+  it('шкаф из одних товаров говорит правду про обе части', () => {
+    expect(wardrobeSubtitle(4, 4)).toBe('0 вещей · 4 из магазина');
   });
 });

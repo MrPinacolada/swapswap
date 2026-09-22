@@ -138,7 +138,9 @@ describe('GlassBand: только expo-image, без blur-вью', () => {
 
 describe('грамматики товара против вещи (обход §7, кадр 24)', () => {
   it('пилюля: цена графитом на метриках пилюли баллов, баллы по-прежнему розой', () => {
-    expect(CHROME).toMatch(/pricePill: \{ backgroundColor: color\.btnBg \}/);
+    // Цена — всегда капитель (цифры и ₽), перенос полей 0,5 вместо 1 у смешанного текста
+    // (владелец 22.09: «текст в чипах не в середине» — цифры сидели на 1,1 pt выше).
+    expect(CHROME).toMatch(/pricePill: \{ backgroundColor: color\.btnBg, paddingTop: 6\.5, paddingBottom: 7\.5 \}/);
     expect(CHROME).toMatch(/style=\{\[styles\.pointsPill, subject\.pill\.kind === 'price' && styles\.pricePill\]\}/);
     expect(CHROME).toMatch(/backgroundColor: color\.primaryDeep/);
     expect(CHROME).toMatch(/pill: \{ kind: 'price', label: priceLabel\(product\) \}/);
@@ -147,25 +149,46 @@ describe('грамматики товара против вещи (обход §
     expect(CHROME).not.toMatch(/old_price|line-through|lineThrough/);
   });
 
-  it('чип магазина — та же белая пилюля, что у хозяйки, с квадратным логотипом 20', () => {
-    expect(CHROME).toMatch(/export function StoreLogo\(/);
-    expect(CHROME).toMatch(/<StoreLogo store=\{subject\.store\} \/>/);
-    expect(CHROME).toMatch(/borderRadius: STORE_CHIP_LOGO_RADIUS/);
-    expect(CHROME).toMatch(/storeLogoEmpty: \{ backgroundColor: color\.ink/);
-    // Оба чипа в одном стиле `ownerChip`: у товара нет второго материала.
-    expect(CHROME.match(/style=\{styles\.ownerChip\}/g)).toHaveLength(2);
+  it('магазин у товара — строка бренда над названием, без логотипа и без чипа (D-0.45, амендмент 2)', () => {
+    // Владелец 22.09 после прогона impeccable: как у Lamoda — бренд строкой 12/600 над
+    // названием; вордмарки сетей 6:1–9:1 не садятся ни в чип, ни сами по себе. Ни `logo_url`,
+    // ни знака, ни `StoreChip` на карточке больше нет.
+    expect(CHROME).toMatch(/\{subject\.store \? \(\s*<View\s*style=\{styles\.brandRow\}/);
+    expect(CHROME).toMatch(/style=\{\[styles\.brand, band\.brand\]\}/);
+    expect(CHROME).toMatch(/\{subject\.store\.name\}/);
+    expect(CHROME).toMatch(/brandRow: \{ alignSelf: 'flex-start', maxWidth: '70%' \}/);
+    expect(CHROME).toMatch(/brand: \{\s*fontSize: 12,\s*lineHeight: 15,\s*fontFamily: font\.semibold,\s*letterSpacing: 0\.36,/);
+    expect(CHROME).toMatch(/brandDark: \{\s*color: 'rgba\(255,255,255,0\.82\)',\s*textShadowColor: 'rgba\(0,0,0,0\.45\)'/);
+    // Бренд и название — одна группа: зазор полосы 12 ужат до 3 только под строкой бренда.
+    expect(CHROME).toMatch(/subject\.store != null && styles\.titleRowUnderBrand/);
+    expect(CHROME).toMatch(/titleRowUnderBrand: \{ marginTop: -9 \}/);
+    expect(CHROME).not.toMatch(/StoreChip|StoreLogo|storeChipStyle|storeMarkSize|logo_url|STORE_CHIP_LOGO/);
     // Хозяйки у товара нет, магазина у вещи нет.
     expect(CHROME).toMatch(/owner: null,\s*store: product\.store,/);
     expect(CHROME).toMatch(/store: null,/);
   });
 
-  it('чип размеров: только has_sizes, одна строка с многоточием', () => {
-    expect(CHROME).toMatch(/sizes: sizesChipLabel\(product\),/);
-    const chip = /\{subject\.sizes \? \([\s\S]*?\) : null\}/.exec(CHROME);
+  it('чип хозяйки: круг 28 во всю высоту пилюли, в левый край (владелец 22.09)', () => {
+    // «Чтобы круг читался как продолжение чипа, а не как элемент внутри него»: раньше 20 с
+    // полем 4 — два скругления разной кривизны рядом.
+    expect(CHROME).toMatch(/export const OWNER_CHIP_AVATAR = 28;/);
+    const chip = /ownerChip: \{[\s\S]*?\n {2}\},/.exec(CHROME);
     expect(chip).not.toBeNull();
-    expect(chip?.[0]).toMatch(/numberOfLines=\{1\}/);
-    expect(chip?.[0]).toMatch(/styles\.sizesChip/);
-    expect(CHROME).toMatch(/sizesChip: \{ flexShrink: 1, minWidth: 0 \}/);
+    expect(chip?.[0]).toMatch(/height: CHIP_H,/);
+    expect(chip?.[0]).toMatch(/paddingRight: 12,/);
+    expect(chip?.[0]).not.toMatch(/paddingLeft|paddingVertical/);
+    expect(CHROME).toMatch(/const CHIP_H = 28;/);
+  });
+
+  it('чипов у товара нет, кроме метки «уже в гардеробе» (владелец 22.09, D-0.47)', () => {
+    // Размеры смотрят на экране товара: у магазинов обычно вся линейка, чип только занимал место.
+    expect(CHROME).not.toMatch(/sizesChipLabel|subject\.sizes|sizesChip|sizes_in_stock/);
+    // Изъянов у товара не бывает вовсе; в слоте фактов — только `productFactChips`, и он пуст у
+    // товара, которого нет в шкафу (заперто в `lib/__tests__/shopWardrobe.test.ts`).
+    expect(CHROME).toMatch(
+      /store: product\.store,[\s\S]{0,700}facts: productFactChips\(product\),\s*defects: \[\],/,
+    );
+    expect(CHROME).toMatch(/\{subject\.owner \|\| facts\.length > 0 \? \(/);
   });
 
   it('чёрточки — по числу кадров товара; у вещи как раньше', () => {
@@ -194,11 +217,13 @@ describe('товар в SwipeCard', () => {
     expect(CARD).toMatch(/recyclingKey=\{photoRecyclingKey\(subjectId, subjectVariant\)\}/);
   });
 
-  it('чип магазина меряется, как чип хозяйки: фрейм наружу через onStoreFrame, без Pressable', () => {
+  it('строка бренда меряется, как чип хозяйки: фрейм наружу через onStoreFrame, без Pressable', () => {
     expect(CARD).toMatch(/onStoreFrame\?: \(frame: Frame\) => void;/);
     expect(CARD).toMatch(/onStoreFrame=\{onStoreFrame\}/);
     expect(CHROME).toMatch(/onStoreFrame\?: \(frame: \{ x: number; y: number; w: number; h: number \}\) => void;/);
-    expect(CHROME).toMatch(/const report = props\.kind === 'product' \? onStoreFrame : onOwnerFrame;/);
+    // Строка 15 pt раздаётся до тап-таргета: 15 + 2×8 + слоп деки 2×9 = 49 ≥ 44.
+    expect(CHROME).toMatch(/const BRAND_TAP_PAD = 8;/);
+    expect(CHROME).toMatch(/y: infoY\.current \+ b\.y - BRAND_TAP_PAD,\s*w: b\.w,\s*h: b\.h \+ 2 \* BRAND_TAP_PAD,/);
     expect(CHROME).not.toMatch(/<Pressable|onPress=/);
   });
 

@@ -25,7 +25,7 @@ const card = {
     { url: 'https://cdn/a.jpg', band_url: 'https://s3/a-band.png', blurhash: 'LEHV6nWB', w: 600, h: 800, band_h: 144 },
   ],
   band_blur_url: 'https://s3/a-band.png',
-  store: { id: 3, name: 'магазин', logo_url: null },
+  store: { id: 3, name: 'магазин' },
   has_sizes: true,
   sizes_in_stock: ['44', '46'],
   photo_count: 1,

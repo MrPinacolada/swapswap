@@ -15,10 +15,6 @@ import {
   productPhotoUris,
   productPicture,
   productRecyclingKey,
-  SIZES_SEPARATOR,
-  sizesChipLabel,
-  STORE_CHIP_LOGO,
-  STORE_CHIP_LOGO_RADIUS,
   storeInitial,
 } from '../shopCard';
 import type { ShopPicture, ShopProductCard } from '../../types/shop';
@@ -47,12 +43,14 @@ const PRODUCT: ShopProductCard = {
   pictures: META.map((p) => p.url),
   pictures_meta: META,
   band_blur_url: META[0]!.band_url,
-  store: { id: 1, name: 'Second Friends', logo_url: null },
+  store: { id: 1, name: 'Second Friends' },
   has_sizes: true,
   sizes_in_stock: ['XS', 'S', 'M', 'L'],
   photo_count: 3,
   status: 'ACTIVE',
   group_key: 'DRESSES',
+  // D-0.47: «уже в гардеробе». В фикстуре false — базовая карточка ленты ничем не помечена.
+  in_wardrobe: false,
 };
 
 describe('тип ShopProductCard зеркалит schemas/shop.py', () => {
@@ -72,6 +70,7 @@ describe('тип ShopProductCard зеркалит schemas/shop.py', () => {
       photo_count: true,
       status: true,
       group_key: true,
+      in_wardrobe: true,
     };
     expect(Object.keys(keys).sort()).toEqual(Object.keys(PRODUCT).sort());
     const pic: Record<keyof ShopPicture, true> = {
@@ -133,35 +132,12 @@ describe('кадры товара', () => {
   });
 });
 
-describe('чип размеров', () => {
-  it('«S · M · L» через среднюю точку, без длинного тире', () => {
-    expect(sizesChipLabel(PRODUCT)).toBe('XS · S · M · L');
-    expect(SIZES_SEPARATOR).toBe(' · ');
-    expect(sizesChipLabel(PRODUCT)).not.toMatch(/—/);
-  });
-
-  it('нет has_sizes (Zarina) или пустой список (всё распродано) — чипа нет', () => {
-    expect(sizesChipLabel({ has_sizes: false, sizes_in_stock: ['S'] })).toBeNull();
-    expect(sizesChipLabel({ has_sizes: true, sizes_in_stock: [] })).toBeNull();
-    expect(sizesChipLabel({ has_sizes: true, sizes_in_stock: ['', '  '] })).toBeNull();
-  });
-
-  it('ярлыки подрезаются, пустые выпадают', () => {
-    expect(sizesChipLabel({ has_sizes: true, sizes_in_stock: [' 44 ', '', '46'] })).toBe('44 · 46');
-  });
-});
-
-describe('чип магазина', () => {
-  it('буква на месте логотипа — первая буква имени заглавной', () => {
+describe('буква магазина (экран товара и магазина)', () => {
+  it('первая буква имени заглавной', () => {
     expect(storeInitial('Second Friends')).toBe('S');
     expect(storeInitial('зарина')).toBe('З');
     expect(storeInitial('  ')).toBe('?');
     expect(storeInitial(null)).toBe('?');
-  });
-
-  it('логотип — квадрат 20 со скруглением 6 (не круг аватара хозяйки)', () => {
-    expect(STORE_CHIP_LOGO).toBe(20);
-    expect(STORE_CHIP_LOGO_RADIUS).toBe(6);
   });
 });
 

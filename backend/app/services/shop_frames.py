@@ -1,0 +1,980 @@
+"""Порядок кадров карточки товара от нейронки (D-0.46, владелец 22.09).
+
+Зачем. Первым кадром у магазина часто идёт тот, где вещь из названия внизу фото (брюки, юбка,
+обувь), а карточка в колоде (4:5) и в избранном (4:3) кропит фото по верху — видно только торс
+модели. Кропить по данным нейронки владелец запретил («наловим багов и приколов 100 %»), поэтому
+нейронка только ПЕРЕСТАВЛЯЕТ кадры: первым идёт тот, где вещь целиком и ближе к центру видимой
+части. Заодно, в тот же вызов, каждому кадру ставится пригодность для примерки (fashn: модель в
+рост, анфас, вещь целиком) и для пэкшота гардероба (вещь без модели на ровном фоне) — на будущее.
+
+Как. Claude Haiku через Message Batches API (−50 % к цене, результат обычно в пределах часа,
+до 24 ч). Ответ заперт forced tool со строгой схемой (`FRAME_TOOL`): модель не пишет текст, а
+заполняет поля. Кадры ужимаются до `shop_frames_image_width` по ширине (≈300 токенов на кадр), и
+к каждому прикладывается «вид на карточке» — верхние `CARD_TOP_FRACTION` того же кадра (ещё ≈110
+токенов): именно столько видит человек в избранном (4:3, кроп по верху), в колоде чуть больше.
+Ранжировать модель просят ПО ВИДУ НА КАРТОЧКЕ, а не по описанию геометрии: проба 22.09 на брюках
+показала, что «верхние 60 % фото» словами модель не меряет (кадр в рост получил высший балл, хотя
+брюки в нём ниже середины), а картинку-кроп оценивает верно.
+Две джобы в медиа-очереди: `submit` собирает кандидатов и отправляет партию, `collect` опрашивает
+партии и применяет результаты.
+
+Инварианты.
+- `shop_products.pictures` ВСЕГДА в порядке магазина. Перестановка живёт в `frame_analysis.order`
+  (список `src`) и применяется при чтении (`ordered_pictures`) только пока набор `src` совпадает с
+  текущим: магазин сменил фото — перестановка гаснет до следующего прогона, порядок магазина.
+- Порог уверенности (`shop_frames_min_confidence`) проверяется при чтении: ручка без перепрогона.
+- Результат применяется, только если `srcs` позиции те же, что были при отправке (снимок в
+  `ShopFrameBatch.items`): снятие фида могло сменить набор, пока партия считалась.
+- Кривой ответ (не перестановка всех кадров) и ошибки партии пишут `attempts`; после
+  `shop_frames_max_attempts` на один набор позиция остаётся в порядке магазина и бюджет не жжёт.
+- Позиции с одним кадром не отправляются: переставлять нечего.
+- Одна партия в полёте за раз: пока предыдущая не собрана, `submit` — no-op. Проще и хватает:
+  партия на 100–2 000 позиций считается за час.
+
+Наружу уходят только название товара, ключ категории, имя магазина и кадры — ничего о
+пользователях (каталожные фото магазина, не ПД).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+from PIL import Image
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings, get_settings
+from app.core.egress import foreign_client
+from app.models.enums import ShopProductStatus
+from app.models.shop import ShopFrameBatch, ShopProduct, ShopStore
+from app.services.shop_media import FEED_PREFETCH_FRAMES, Fetch, is_processed
+from app.services.shop_sync_service import picture_src, picture_srcs
+from app.services.storage import StorageProvider
+
+_log = logging.getLogger("swap.shop.frames")
+
+ANTHROPIC_VERSION = "2023-06-01"
+ANALYSIS_VERSION = 1
+# Ответ — один вызов тула с числами и короткими enum'ами: 8 кадров укладываются в ~400 токенов.
+MAX_TOKENS = 1024
+HTTP_TIMEOUT_SEC = 60
+# Сколько кадров качаем параллельно при сборке партии.
+DOWNLOADS_PARALLEL = 6
+# Доля высоты кадра, которую видно на карточке избранного (4:3 при 2:3 кадре, кроп по верху) —
+# самая строгая из наших карточек; колода (4:5) показывает ~80 %. Это и есть «вид на карточке».
+CARD_TOP_FRACTION = 0.55
+# Оценка для лога: токенов на промпт и на ответ; цены — из настроек стоимости по модели
+# (`_batch_prices`), Batch API = половина обычных.
+_EST_PROMPT_TOKENS = 450
+_EST_OUT_TOKENS = 560
+
+EnqueueMedia = Callable[[int, int], Awaitable[None]]
+EnqueueSubmit = Callable[[str], Awaitable[None]]
+
+VIEWS = (
+    "model_front",
+    "model_back",
+    "model_side",
+    "model_partial",
+    "detail",
+    "flat_lay",
+    "packshot",
+    "label",
+    "other",
+)
+VISIBILITY = ("full", "partial", "none")
+
+FRAME_TOOL: dict[str, Any] = {
+    "name": "frame_analysis",
+    "description": (
+        "Ranking of the product photos for the app card and per-frame suitability flags. "
+        "Always call this tool exactly once with every frame covered."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "order": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 1},
+                "description": ("All frame indices (1..N), best first. Every index exactly once."),
+            },
+            "confidence": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": (
+                    "How sure you are that order[0] is a better first frame for the card "
+                    "than frame 1 (the store's current first frame). 0.5 = no better, "
+                    "1 = clearly better."
+                ),
+            },
+            "frames": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "integer", "minimum": 1},
+                        "view": {"type": "string", "enum": list(VIEWS)},
+                        "item_visible": {
+                            "type": "string",
+                            "enum": list(VISIBILITY),
+                            "description": (
+                                "Is the garment named in the title visible: fully, partly, "
+                                "not at all."
+                            ),
+                        },
+                        "item_fit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 3,
+                            "description": (
+                                "How well the named garment shows in the CARD VIEW image: "
+                                "3 = fully visible, large and centred in the card view; "
+                                "2 = fully visible but small or off-centre; 1 = partly cut off "
+                                "by the card edge; 0 = mostly hidden or absent."
+                            ),
+                        },
+                        "tryon_fit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 3,
+                            "description": (
+                                "Suitability as a virtual try-on base: 3 = full-length model, "
+                                "front view, garment fully visible, plain background; "
+                                "0 = unusable."
+                            ),
+                        },
+                        "packshot_fit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 3,
+                            "description": (
+                                "Suitability as a wardrobe packshot: 3 = the garment alone on "
+                                "a plain background or a clean flat lay, nothing else; "
+                                "0 = unusable."
+                            ),
+                        },
+                        "other_items": {
+                            "type": "boolean",
+                            "description": (
+                                "Other products or several garments are prominent in the frame."
+                            ),
+                        },
+                    },
+                    "required": [
+                        "index",
+                        "view",
+                        "item_visible",
+                        "item_fit",
+                        "tryon_fit",
+                        "packshot_fit",
+                        "other_items",
+                    ],
+                },
+            },
+        },
+        "required": ["order", "confidence", "frames"],
+    },
+}
+
+
+# ── Чтение: перестановка при показе ───────────────────────────────────────────────────────────
+
+
+def srcs_signature(srcs: list[str]) -> str:
+    """Подпись НАБОРА кадров (без порядка): перестановка от нейронки действует, пока набор тот."""
+    return hashlib.sha256("\n".join(sorted(srcs)).encode("utf-8")).hexdigest()[:16]
+
+
+def analysis_order(prod: ShopProduct, settings: Settings | None = None) -> list[str] | None:
+    """Порядок `src` от нейронки, если он ещё применим к текущему набору кадров и уверенность
+    не ниже порога; иначе None (порядок магазина)."""
+    fa = getattr(prod, "frame_analysis", None)
+    if not isinstance(fa, dict):
+        return None
+    order = fa.get("order")
+    if not isinstance(order, list) or not order:
+        return None
+    srcs = picture_srcs(prod.pictures)
+    if len(order) != len(srcs) or set(order) != set(srcs):
+        return None
+    s = settings or get_settings()
+    confidence = fa.get("confidence")
+    if not isinstance(confidence, int | float) or confidence < s.shop_frames_min_confidence:
+        return None
+    return [str(x) for x in order]
+
+
+def ordered_pictures(prod: ShopProduct, settings: Settings | None = None) -> list[Any]:
+    """`pictures` в порядке показа: по перестановке нейронки, если она применима, иначе как у
+    магазина. Элементы те же объекты — превью и полосы (`shop_media`) едут вместе с кадром."""
+    pictures = list(prod.pictures or [])
+    order = analysis_order(prod, settings)
+    if order is None:
+        return pictures
+    rank = {src: i for i, src in enumerate(order)}
+    return sorted(
+        pictures,
+        key=lambda e: rank.get(picture_src(e) or "", len(rank)),
+    )
+
+
+#: С какого балла `packshot_fit` кадр считается уже готовым пэкшотом. По шкале промпта 3 — «вещь
+#: одна на ровном фоне, больше ничего», 2 — то же, но с оговоркой (тень, чуть завален фон). Ниже
+#: начинается модель и интерьер, то есть ровно то, за что мы платим fashn на своих кадрах.
+WARDROBE_PACKSHOT_MIN = 2
+
+
+@dataclass(frozen=True)
+class WardrobeFrame:
+    """Кадр товара, который уезжает снимком в гардероб (см. `wardrobe_frame`)."""
+
+    #: Элемент `pictures` как есть: строка-оригинал либо словарь с `preview_key` нашего S3.
+    entry: Any
+    src: str
+    #: Кадр УЖЕ пэкшот (`packshot_fit ≥ WARDROBE_PACKSHOT_MIN`). Читает воркер вырезки: платить
+    #: fashn за перерисовку товарного кадра в товарный кадр не за что.
+    packshot: bool
+
+
+def _frame_flags(prod: ShopProduct) -> dict[str, Any]:
+    fa = prod.frame_analysis
+    frames = fa.get("frames") if isinstance(fa, dict) else None
+    return frames if isinstance(frames, dict) else {}
+
+
+def _fit(flags: dict[str, Any], src: str, key: str) -> int | None:
+    entry = flags.get(src)
+    return _score(entry.get(key)) if isinstance(entry, dict) else None
+
+
+def wardrobe_frame(prod: ShopProduct, settings: Settings | None = None) -> WardrobeFrame | None:
+    """Какой кадр карточки класть в гардероб (владелец 22.09: «вписывается до покупки»).
+
+    Порядок предпочтений, и он НЕ тот же, что порядок показа. Лента ранжирует по тому, как вещь
+    читается в кропе карточки (`item_fit`), а шкафу нужен кадр, из которого выйдет силуэт: вещь
+    одна, фон ровный. Поэтому сначала лучший `packshot_fit` (если дотянул до
+    `WARDROBE_PACKSHOT_MIN`), потом лучший `tryon_fit` — модель в рост анфас режется маской хуже
+    пэкшота, но всё же даёт вещь целиком, — и только потом первый кадр порядка показа.
+
+    `tryon_fit == 0` промптом объявлен «непригоден», поэтому нулём мы не пользуемся: такой выбор
+    ничем не лучше первого кадра, а выглядел бы как решение.
+
+    None — у карточки нет ни одной картинки (снятие фида такое пропускает, но каталог чужой).
+    """
+    entries = [
+        (entry, src)
+        for entry in ordered_pictures(prod, settings)
+        if (src := picture_src(entry)) is not None
+    ]
+    if not entries:
+        return None
+    flags = _frame_flags(prod)
+
+    def _best(key: str, floor: int) -> tuple[Any, str] | None:
+        # max по СТАБИЛЬНОМУ порядку показа: при равных баллах побеждает кадр, который нейронка
+        # (или магазин) поставила раньше. Без этого выбор прыгал бы между равными кадрами от
+        # запуска к запуску, и снимок в шкафу зависел бы от порядка обхода словаря.
+        best: tuple[Any, str] | None = None
+        best_fit = floor - 1
+        for entry, src in entries:
+            fit = _fit(flags, src, key)
+            if fit is not None and fit > best_fit:
+                best, best_fit = (entry, src), fit
+        return best
+
+    pack = _best("packshot_fit", WARDROBE_PACKSHOT_MIN)
+    if pack is not None:
+        return WardrobeFrame(entry=pack[0], src=pack[1], packshot=True)
+    tryon = _best("tryon_fit", 1)
+    if tryon is not None:
+        return WardrobeFrame(entry=tryon[0], src=tryon[1], packshot=False)
+    entry, src = entries[0]
+    return WardrobeFrame(entry=entry, src=src, packshot=False)
+
+
+def analysis_is_current(prod: ShopProduct, settings: Settings) -> bool:
+    """Позицию НЕ надо отправлять: есть результат для текущего набора кадров (любой уверенности)
+    или исчерпаны попытки на этот же набор."""
+    fa = prod.frame_analysis
+    if not isinstance(fa, dict):
+        return False
+    srcs = picture_srcs(prod.pictures)
+    order = fa.get("order")
+    if isinstance(order, list) and len(order) == len(srcs) and set(order) == set(srcs):
+        return True
+    failed_srcs = fa.get("srcs")
+    attempts = fa.get("attempts")
+    return (
+        isinstance(failed_srcs, list)
+        and set(failed_srcs) == set(srcs)
+        and isinstance(attempts, int)
+        and attempts >= settings.shop_frames_max_attempts
+    )
+
+
+# ── Запрос ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def build_prompt(
+    title: str,
+    category_key: str | None,
+    store_name: str,
+    n_frames: int,
+    head_frames: int | None = None,
+) -> str:
+    """Текст запроса: что за товар, как наши карточки режут фото, по каким правилам ранжировать.
+    Без ПД: название, категория, магазин. `head_frames` < N — склеенная карточка: кадры после
+    границы показывают другие цвета той же модели."""
+    pct = round(CARD_TOP_FRACTION * 100)
+    colours = ""
+    if head_frames is not None and 0 < head_frames < n_frames:
+        colours = (
+            f"Frames 1..{head_frames} show the product in its own colour; frames "
+            f"{head_frames + 1}..{n_frames} show the same model in OTHER colours. Rank the "
+            "other-colour frames after all own-colour frames, they must never be first.\n"
+        )
+    text: str = (
+        f"You rank photos of one clothing product for a fashion app.\n"
+        f"Product title (Russian): «{title}»\n"
+        f"Category key: {category_key or 'unknown'}. Store: {store_name}.\n"
+        f"There are {n_frames} photos in the store's order. For each you get two images: "
+        f"'Frame i' is the full photo, 'Card i' is the top {pct}% of the same photo, which is "
+        "all a user sees on the app card (the card is cropped from the top; the feed card shows "
+        "a little more). The app never crops or zooms otherwise, it only chooses which photo goes "
+        "first.\n\n"
+        "Task 1, order: list all frame indices, best first, judging by the CARD images. The best "
+        "frame is the one whose card image shows the garment named in the title most completely, "
+        "largest and centred. Rank by: (a) the named garment fully inside the card image and "
+        "large; (b) a front view on a model or a clean packshot over back and side views; "
+        "(c) detail close-ups, fabric shots and label/composition tags last; (d) frames that do "
+        "not show the named garment, or show a different product, last of all. A different "
+        "colour of the same garment is fine. If the store's frame 1 is already the best, keep "
+        "it first.\n"
+        + colours
+        + "IMPORTANT: judge Task 1 ONLY by the Card images. Look at each Card image alone and ask: "
+        "can a shopper see what the named garment looks like in THIS image? If the garment is "
+        "mostly cut off by the bottom edge of the card image, that frame ranks low and gets "
+        "item_fit 0 or 1, no matter how good the full photo is. A cropped shot where the garment "
+        "fills the card image beats a full-length shot where the garment is cut off.\n\n"
+        "Task 2, per-frame flags for every frame, as described in the tool schema; judge "
+        "item_fit by the card image, tryon_fit and packshot_fit by the full photo.\n\n"
+        "Answer only by calling the tool."
+    )
+    return text
+
+
+def _jpeg_b64(img: Image.Image) -> str:
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=80, optimize=True)
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
+def prepare_image(raw: bytes, width: int) -> tuple[str, str] | None:
+    """Ужать кадр до `width` по ширине → (base64 JPEG полного кадра, base64 JPEG вида на
+    карточке — верхние `CARD_TOP_FRACTION`). None — не картинка."""
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            img.load()
+            rgb = img.convert("RGB")
+    except Exception:  # noqa: BLE001 — любая битая картинка: кадр просто выпадает
+        return None
+    if rgb.width > width:
+        height = max(round(rgb.height * width / rgb.width), 1)
+        rgb = rgb.resize((width, height), Image.Resampling.LANCZOS)
+    card = rgb.crop((0, 0, rgb.width, max(round(rgb.height * CARD_TOP_FRACTION), 1)))
+    return _jpeg_b64(rgb), _jpeg_b64(card)
+
+
+def build_request(
+    *,
+    custom_id: str,
+    model: str,
+    title: str,
+    category_key: str | None,
+    store_name: str,
+    images: list[tuple[str, str]],
+    head_frames: int | None = None,
+) -> dict[str, Any]:
+    """Один элемент `requests` партии: промпт, на каждый кадр полное фото (Frame i) и вид на
+    карточке (Card i), forced tool. `images` — пары (полный кадр, вид на карточке) в base64."""
+    content: list[dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": build_prompt(title, category_key, store_name, len(images), head_frames),
+        }
+    ]
+    for i, (full, card) in enumerate(images, start=1):
+        for label, b64 in ((f"Frame {i}", full), (f"Card {i}", card)):
+            content.append({"type": "text", "text": label})
+            content.append(
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/jpeg", "data": b64},
+                }
+            )
+    return {
+        "custom_id": custom_id,
+        "params": {
+            "model": model,
+            "max_tokens": MAX_TOKENS,
+            "tools": [FRAME_TOOL],
+            "tool_choice": {"type": "tool", "name": FRAME_TOOL["name"]},
+            "messages": [{"role": "user", "content": content}],
+        },
+    }
+
+
+def custom_id_for(product_id: int) -> str:
+    return f"p{product_id}"
+
+
+def _batch_prices(settings: Settings) -> tuple[float, float]:
+    """$/MTok (вход, выход) для `shop_frames_model` через Batch API: половина обычной цены.
+    Haiku — «текстовые» ставки настроек стоимости, остальное — ставки модерации (Sonnet)."""
+    if "haiku" in settings.shop_frames_model.lower():
+        return settings.cost_neuro_text_in_usd_mtok / 2, settings.cost_neuro_text_out_usd_mtok / 2
+    return settings.cost_neuro_in_usd_mtok / 2, settings.cost_neuro_out_usd_mtok / 2
+
+
+def batch_usd(settings: Settings, tokens_in: int, tokens_out: int) -> float:
+    price_in, price_out = _batch_prices(settings)
+    return (tokens_in * price_in + tokens_out * price_out) / 1e6
+
+
+# ── Ответ ──────────────────────────────────────────────────────────────────────────────────────
+
+
+def extract_tool_input(message: dict[str, Any]) -> dict[str, Any] | None:
+    for block in message.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            payload = block.get("input")
+            if isinstance(payload, dict):
+                return payload
+    return None
+
+
+def parse_result(payload: dict[str, Any], n_frames: int) -> dict[str, Any] | None:
+    """Проверить ответ тула: `order` — перестановка 1..N, уверенность в [0, 1], флаги по кадрам.
+    None — кривой ответ (считается попыткой). Флаги терпимые: кадр без записи получает None."""
+    order = payload.get("order")
+    if not isinstance(order, list) or len(order) != n_frames:
+        return None
+    try:
+        idx = [int(x) for x in order]
+    except (TypeError, ValueError):
+        return None
+    if sorted(idx) != list(range(1, n_frames + 1)):
+        return None
+    confidence = payload.get("confidence")
+    if not isinstance(confidence, int | float) or not 0 <= confidence <= 1:
+        return None
+    frames: dict[int, dict[str, Any]] = {}
+    for raw in payload.get("frames") or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            i = int(raw.get("index") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= i <= n_frames or i in frames:
+            continue
+        frames[i] = {
+            "view": raw.get("view") if raw.get("view") in VIEWS else "other",
+            "item_visible": (
+                raw.get("item_visible") if raw.get("item_visible") in VISIBILITY else None
+            ),
+            "item_fit": _score(raw.get("item_fit")),
+            "tryon_fit": _score(raw.get("tryon_fit")),
+            "packshot_fit": _score(raw.get("packshot_fit")),
+            "other_items": bool(raw.get("other_items")),
+        }
+    return {"order": idx, "confidence": float(confidence), "frames": frames}
+
+
+def partition_by_head(order: list[int], head_frames: int | None) -> list[int]:
+    """Кадры представителя (индексы 1..head) в порядке нейронки, затем остальные в её же
+    порядке. `head_frames` None или ≥ N — всё своё, порядок как есть."""
+    if head_frames is None or head_frames <= 0:
+        return list(order)
+    own = [i for i in order if i <= head_frames]
+    others = [i for i in order if i > head_frames]
+    return own + others
+
+
+def _score(v: Any) -> int | None:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if 0 <= n <= 3 else None
+
+
+def analysis_record(
+    *,
+    srcs: list[str],
+    parsed: dict[str, Any],
+    model: str,
+    batch_id: str,
+    usage: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Что ложится в `shop_products.frame_analysis` при успехе: порядок как список `src`."""
+    order = [srcs[i - 1] for i in parsed["order"]]
+    frames = {srcs[i - 1]: flags for i, flags in parsed["frames"].items()}
+    return {
+        "v": ANALYSIS_VERSION,
+        "model": model,
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "batch_id": batch_id,
+        "sig": srcs_signature(srcs),
+        "order": order,
+        "confidence": parsed["confidence"],
+        "frames": frames,
+        "usage": {
+            "in": int((usage or {}).get("input_tokens") or 0),
+            "out": int((usage or {}).get("output_tokens") or 0),
+        },
+    }
+
+
+def failure_record(prod: ShopProduct, srcs: list[str], error: str) -> dict[str, Any]:
+    """Неудача на этот набор кадров: попытки копятся, пока набор тот же."""
+    prev = prod.frame_analysis if isinstance(prod.frame_analysis, dict) else {}
+    attempts = 0
+    if isinstance(prev.get("srcs"), list) and set(prev["srcs"]) == set(srcs):
+        attempts = int(prev.get("attempts") or 0)
+    return {
+        "v": ANALYSIS_VERSION,
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "srcs": srcs,
+        "error": error[:120],
+        "attempts": attempts + 1,
+    }
+
+
+# ── Anthropic Message Batches ──────────────────────────────────────────────────────────────────
+
+
+class BatchesClient:
+    """Тонкая обёртка над Message Batches API через `foreign_client` (KZ egress на проде).
+    `client_factory` подменяется в тестах."""
+
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        api_key: str,
+        client_factory: Callable[[], httpx.AsyncClient] | None = None,
+    ) -> None:
+        self._endpoint = endpoint.rstrip("/")
+        self._api_key = api_key
+        self._factory = client_factory or (lambda: foreign_client(HTTP_TIMEOUT_SEC))
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "x-api-key": self._api_key,
+            "anthropic-version": ANTHROPIC_VERSION,
+            "content-type": "application/json",
+        }
+
+    async def create(self, requests: list[dict[str, Any]]) -> dict[str, Any]:
+        async with self._factory() as client:
+            resp = await client.post(
+                f"{self._endpoint}/v1/messages/batches",
+                headers=self._headers(),
+                json={"requests": requests},
+            )
+            resp.raise_for_status()
+            data: dict[str, Any] = resp.json()
+            return data
+
+    async def status(self, batch_id: str) -> dict[str, Any]:
+        async with self._factory() as client:
+            resp = await client.get(
+                f"{self._endpoint}/v1/messages/batches/{batch_id}", headers=self._headers()
+            )
+            resp.raise_for_status()
+            data: dict[str, Any] = resp.json()
+            return data
+
+    async def results(self, results_url: str) -> list[dict[str, Any]]:
+        """JSONL результатов → список строк. Партии у нас до 2 000 позиций — в память влезает."""
+        async with self._factory() as client:
+            resp = await client.get(results_url, headers=self._headers())
+            resp.raise_for_status()
+            text = resp.text
+        out: list[dict[str, Any]] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                out.append(row)
+        return out
+
+
+def make_client(settings: Settings) -> BatchesClient:
+    return BatchesClient(endpoint=settings.shop_frames_endpoint, api_key=settings.neuro_api_key)
+
+
+# ── submit ─────────────────────────────────────────────────────────────────────────────────────
+
+
+async def _in_flight(session: AsyncSession) -> list[ShopFrameBatch]:
+    rows = await session.scalars(
+        select(ShopFrameBatch).where(ShopFrameBatch.status == "in_progress")
+    )
+    return list(rows)
+
+
+async def _submitted_today(session: AsyncSession) -> int:
+    start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = await session.scalars(
+        select(ShopFrameBatch.items).where(ShopFrameBatch.created_at >= start)
+    )
+    return sum(len(items or {}) for items in rows)
+
+
+async def pick_candidates(
+    session: AsyncSession, settings: Settings, limit: int
+) -> list[tuple[ShopProduct, ShopStore]]:
+    """Позиции для партии: активные, из разрешённых магазинов, с двумя и более кадрами, без
+    актуального результата и не в партии в полёте. Порядок — по id: пилот идёт по каталогу
+    ровно, а не по случайной выборке."""
+    if limit <= 0:
+        return []
+    allow = settings.shop_frames_store_keys
+    q = (
+        select(ShopProduct, ShopStore)
+        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+        .where(
+            ShopProduct.status == ShopProductStatus.ACTIVE,
+            ShopStore.enabled.is_(True),
+            func.jsonb_array_length(ShopProduct.pictures) >= 2,
+        )
+        .order_by(ShopProduct.id)
+    )
+    if allow:
+        q = q.where(ShopStore.connector_key.in_(sorted(allow)))
+    out: list[tuple[ShopProduct, ShopStore]] = []
+    # Кандидатов фильтруем в Python: применимость результата зависит от набора `src`, который
+    # в jsonb лежит в двух видах (строка / словарь) — в SQL это сравнение не выразить дёшево.
+    async for prod, store in await session.stream(q):
+        if analysis_is_current(prod, settings):
+            continue
+        out.append((prod, store))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _head_frames_of(prod: ShopProduct) -> int | None:
+    """Граница цветов из `attrs.head_frames` (пишет снятие, D-0.38). Нет — None: позиция снята
+    до этого поля, считаем всё своим (у магазинов без склейки так и есть)."""
+    attrs = prod.attrs or {}
+    n = attrs.get("head_frames")
+    return int(n) if isinstance(n, int) and n > 0 else None
+
+
+async def _frame_bytes(storage: StorageProvider, entry: Any, fetch: Fetch) -> bytes | None:
+    """Байты кадра: наше превью из S3, если воркер уже сделал его, иначе оригинал магазина."""
+    if is_processed(entry):
+        try:
+            return await storage.get(str(entry["preview_key"]))
+        except Exception as exc:  # noqa: BLE001 — превью пропало: возьмём оригинал
+            _log.info("shop frames: preview %s unreadable (%s)", entry["preview_key"], exc)
+    src = picture_src(entry)
+    return await fetch(src) if src else None
+
+
+async def submit_batch(
+    sm: async_sessionmaker[AsyncSession],
+    storage: StorageProvider,
+    settings: Settings,
+    *,
+    fetch: Fetch,
+    client: BatchesClient | None = None,
+    limit: int | None = None,
+) -> ShopFrameBatch | None:
+    """Собрать партию и отправить. None — отправлять нечего (или нельзя): выключено, нет ключа,
+    партия уже в полёте, дневной бюджет исчерпан, кандидатов нет."""
+    if not settings.shop_frames_enabled:
+        _log.info("shop frames: disabled")
+        return None
+    if not settings.neuro_api_key:
+        _log.warning("shop frames: NEURO_API_KEY is empty, nothing sent")
+        return None
+    async with sm() as session:
+        if await _in_flight(session):
+            _log.info("shop frames: a batch is still in flight, skipped")
+            return None
+        used = await _submitted_today(session)
+        budget = max(settings.shop_frames_daily_cap - used, 0)
+        cap = min(settings.shop_frames_max_per_batch, budget)
+        if limit is not None:
+            cap = min(cap, limit)
+        if cap <= 0:
+            _log.info("shop frames: daily cap reached (%s sent today)", used)
+            return None
+        picked = await pick_candidates(session, settings, cap)
+        # Всё, что нужно для запроса, снимаем здесь: сессия закрывается до сети.
+        jobs = [
+            (
+                prod.id,
+                prod.title,
+                prod.category_key,
+                store.name,
+                list(prod.pictures or [])[: settings.shop_frames_max_frames],
+                _head_frames_of(prod),
+            )
+            for prod, store in picked
+        ]
+    if not jobs:
+        _log.info("shop frames: no candidates")
+        return None
+
+    sem = asyncio.Semaphore(DOWNLOADS_PARALLEL)
+
+    async def _image(entry: Any) -> tuple[str, str] | None:
+        async with sem:
+            raw = await _frame_bytes(storage, entry, fetch)
+        if raw is None:
+            return None
+        return await asyncio.to_thread(prepare_image, raw, settings.shop_frames_image_width)
+
+    requests: list[dict[str, Any]] = []
+    items: dict[str, dict[str, Any]] = {}
+    frames_total = 0
+    for product_id, title, category_key, store_name, entries, head in jobs:
+        images = await asyncio.gather(*(_image(e) for e in entries))
+        # Кадр, который не скачался, выпадает вместе со своим `src`: перестановка всё равно
+        # обязана быть перестановкой того набора, что ушёл в запрос. Граница цветов
+        # пересчитывается по оставшимся: свои кадры первые и в галерее, и в запросе.
+        own_srcs = {picture_src(e) for e in entries[:head]} if head is not None else None
+        kept = [(picture_src(e), img) for e, img in zip(entries, images, strict=True) if img]
+        srcs = [src for src, _ in kept if src]
+        if len(srcs) < 2:
+            continue
+        head_kept = sum(1 for src in srcs if src in own_srcs) if own_srcs is not None else None
+        cid = custom_id_for(product_id)
+        requests.append(
+            build_request(
+                custom_id=cid,
+                model=settings.shop_frames_model,
+                title=title,
+                category_key=category_key,
+                store_name=store_name,
+                images=[img for src, img in kept if src],
+                head_frames=head_kept,
+            )
+        )
+        items[cid] = {"product_id": product_id, "srcs": srcs, "head": head_kept}
+        frames_total += len(srcs)
+    if not requests:
+        _log.info("shop frames: nothing downloadable among %s candidates", len(jobs))
+        return None
+
+    api = client or make_client(settings)
+    created = await api.create(requests)
+    batch_id = str(created.get("id") or "")
+    if not batch_id:
+        raise RuntimeError("batch create: no id in response")
+    row = ShopFrameBatch(
+        batch_id=batch_id,
+        model=settings.shop_frames_model,
+        status="in_progress",
+        items=items,
+    )
+    async with sm() as session, session.begin():
+        session.add(row)
+    w = settings.shop_frames_image_width
+    per_frame = w * round(w * 1.5) // 750 + w * round(w * 1.5 * CARD_TOP_FRACTION) // 750
+    est_in = frames_total * per_frame + len(requests) * _EST_PROMPT_TOKENS
+    est_usd = batch_usd(settings, est_in, len(requests) * _EST_OUT_TOKENS)
+    _log.info(
+        "shop frames: batch %s submitted: %s products, %s frames, ~%s input tokens, ~$%.3f",
+        batch_id,
+        len(requests),
+        frames_total,
+        est_in,
+        est_usd,
+    )
+    return row
+
+
+# ── collect ────────────────────────────────────────────────────────────────────────────────────
+
+
+def _top_changed(before: list[Any], after: list[Any], n: int) -> bool:
+    return [picture_src(e) for e in before[:n]] != [picture_src(e) for e in after[:n]]
+
+
+async def _apply_row(
+    session: AsyncSession,
+    settings: Settings,
+    batch: ShopFrameBatch,
+    row: dict[str, Any],
+    counts: dict[str, int],
+    usage: dict[str, int],
+    reordered: list[int],
+) -> None:
+    cid = str(row.get("custom_id") or "")
+    item = (batch.items or {}).get(cid)
+    if not item:
+        counts["unknown"] += 1
+        return
+    product_id = int(item["product_id"])
+    srcs = [str(s) for s in item["srcs"]]
+    prod = await session.get(ShopProduct, product_id, with_for_update=True)
+    if prod is None:
+        counts["discarded"] += 1
+        return
+    current = picture_srcs(prod.pictures)
+    if set(current) != set(srcs):
+        # Снятие фида сменило кадры, пока партия считалась: результат не про этот набор.
+        counts["discarded"] += 1
+        return
+    result = row.get("result") or {}
+    rtype = result.get("type")
+    if rtype != "succeeded":
+        kind = rtype if rtype in {"errored", "expired", "canceled"} else "errored"
+        counts[kind] += 1
+        prod.frame_analysis = failure_record(prod, srcs, f"batch:{kind}")
+        return
+    message = result.get("message") or {}
+    u = message.get("usage") or {}
+    usage["in"] += int(u.get("input_tokens") or 0)
+    usage["out"] += int(u.get("output_tokens") or 0)
+    if message.get("stop_reason") == "refusal":
+        counts["invalid"] += 1
+        prod.frame_analysis = failure_record(prod, srcs, "refusal")
+        return
+    payload = extract_tool_input(message)
+    parsed = parse_result(payload, len(srcs)) if payload else None
+    if parsed is None:
+        counts["invalid"] += 1
+        prod.frame_analysis = failure_record(prod, srcs, "invalid tool input")
+        return
+    head = item.get("head")
+    parsed["order"] = partition_by_head(parsed["order"], int(head) if head else None)
+    before = ordered_pictures(prod, settings)
+    prod.frame_analysis = analysis_record(
+        srcs=srcs, parsed=parsed, model=batch.model, batch_id=batch.batch_id, usage=u
+    )
+    after = ordered_pictures(prod, settings)
+    if analysis_order(prod, settings) is None:
+        counts["kept"] += 1  # результат есть, но ниже порога уверенности: порядок магазина
+    else:
+        counts["applied"] += 1
+    if _top_changed(before, after, FEED_PREFETCH_FRAMES):
+        reordered.append(product_id)
+
+
+async def collect_batches(
+    sm: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    *,
+    client: BatchesClient | None = None,
+    enqueue_media: EnqueueMedia | None = None,
+    enqueue_submit: EnqueueSubmit | None = None,
+) -> dict[str, Any]:
+    """Опросить партии в полёте; завершившиеся применить, просроченные бросить. За каждой
+    собранной партией — `enqueue_submit(batch_id)`: следующая партия без ожидания крона."""
+    api = client or make_client(settings)
+    summary: dict[str, Any] = {"checked": 0, "ended": 0, "abandoned": 0}
+    async with sm() as session:
+        pending = await _in_flight(session)
+        pending_ids = [b.id for b in pending]
+    for row_id in pending_ids:
+        summary["checked"] += 1
+        async with sm() as session:
+            batch = await session.get(ShopFrameBatch, row_id)
+            if batch is None:
+                continue
+            batch_id, created_at = batch.batch_id, batch.created_at
+        try:
+            status = await api.status(batch_id)
+        except (httpx.HTTPError, ValueError) as exc:
+            _log.warning("shop frames: status %s failed: %s", batch_id, type(exc).__name__)
+            continue
+        if status.get("processing_status") != "ended":
+            deadline = created_at + timedelta(hours=settings.shop_frames_abandon_after_h)
+            if datetime.now(UTC) > deadline:
+                async with sm() as session, session.begin():
+                    batch = await session.get(ShopFrameBatch, row_id, with_for_update=True)
+                    if batch is not None and batch.status == "in_progress":
+                        batch.status = "abandoned"
+                        batch.ended_at = datetime.now(UTC)
+                summary["abandoned"] += 1
+                _log.warning(
+                    "shop frames: batch %s abandoned after %sh",
+                    batch_id,
+                    settings.shop_frames_abandon_after_h,
+                )
+            continue
+        results_url = status.get("results_url")
+        if not results_url:
+            continue
+        try:
+            rows = await api.results(str(results_url))
+        except httpx.HTTPError as exc:
+            _log.warning("shop frames: results %s failed: %s", batch_id, type(exc).__name__)
+            continue
+        counts: dict[str, int] = {
+            k: 0
+            for k in (
+                "applied",
+                "kept",
+                "discarded",
+                "errored",
+                "expired",
+                "canceled",
+                "invalid",
+                "unknown",
+            )
+        }
+        usage = {"in": 0, "out": 0}
+        reordered: list[int] = []
+        async with sm() as session, session.begin():
+            batch = await session.get(ShopFrameBatch, row_id, with_for_update=True)
+            if batch is None or batch.status != "in_progress":
+                continue
+            for row in rows:
+                await _apply_row(session, settings, batch, row, counts, usage, reordered)
+            # Позиции, ответ по которым не пришёл вовсе (expired без строки), вернутся в пул
+            # следующим `submit` — у них нет актуального результата.
+            batch.status = "ended"
+            batch.ended_at = datetime.now(UTC)
+            batch.counts = counts
+            batch.usage = usage
+        summary["ended"] += 1
+        usd = batch_usd(settings, usage["in"], usage["out"])
+        _log.info(
+            "shop frames: batch %s ended: %s, tokens in=%s out=%s (~$%.3f), reordered top=%s",
+            batch_id,
+            counts,
+            usage["in"],
+            usage["out"],
+            usd,
+            len(reordered),
+        )
+        if enqueue_media is not None:
+            for product_id in reordered:
+                await enqueue_media(product_id, FEED_PREFETCH_FRAMES)
+        if enqueue_submit is not None:
+            await enqueue_submit(batch_id)
+    return summary

@@ -65,9 +65,15 @@ export function layerWordmarkMetrics(size: number = LAYER_WORDMARK_SIZE): LayerW
     lineHeight: Math.round(26 * scale),
     letterSpacing: -0.6 * scale,
     tag: {
-      height: Math.round(0.76 * size),
+      // Коробка выше капители SWAP (владелец 22.09: «бадж побольше, по вертикали»): 0,88 кегля
+      // вместо прежних 0,76, то есть 18 вместо 16 при 21 pt. Верхняя кромка чуть выходит за
+      // капитель, нижняя по-прежнему садится на базовую линию (`translateY` ниже).
+      height: Math.round(0.88 * size),
       fontSize: Math.round(0.62 * size),
-      paddingHorizontal: 7,
+      // Поля пропорциональны кеглю, а не константа 7 (владелец 22.09: «чип Shop в фильтрах тоже
+      // надо как у переключателя ленты»): при 21 pt это прежние 7, но при 14 pt секции константа
+      // делала ярлык вдвое шире по отношению к своей высоте, и он читался другим элементом.
+      paddingHorizontal: Math.round(0.33 * size),
       borderRadius: 5,
       // Пробел между словами того же порядка, что у литерального пробела в «SWAP Kids».
       marginLeft: Math.round(0.28 * size),

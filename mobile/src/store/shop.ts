@@ -21,6 +21,12 @@ export interface ShopReturn {
   photo: string | null;
 }
 
+/** D-0.47: последнее решение «в гардероб / из гардероба», сделанное на экране товара. */
+export interface ShopWardrobeNote {
+  productId: number;
+  inWardrobe: boolean;
+}
+
 interface ShopState {
   unseenCount: number;
   /** Товар, ради которого приложение ушло в браузер; `null` — нечего показывать. */
@@ -28,6 +34,11 @@ interface ShopState {
   /** Порядковый номер ухода: лента убирает товар из колоды и по нему отличает новый уход от
    *  старого, даже если id совпал. */
   outSeq: number;
+  /** D-0.47: последнее решение про шкаф и его порядковый номер. Пара «значение + счётчик» — тот
+   *  же приём, что у `pendingReturn`/`outSeq`: колода чинит свою карточку по счётчику и не
+   *  перечитывает ленту ради одного булева. */
+  lastWardrobe: ShopWardrobeNote | null;
+  wardrobeSeq: number;
   dispatchUnseen: (action: UnseenAction) => void;
   /** Свежий счётчик с сервера (вход в приложение / возврат из фона). */
   refreshUnseen: () => Promise<void>;
@@ -35,6 +46,8 @@ interface ShopState {
   markSeen: () => void;
   /** Экран товара: ушли к магазину. */
   noteOut: (product: { id: number; title: string; photo: string | null }) => void;
+  /** Экран товара: товар лёг в гардероб или ушёл оттуда — колоде есть что поправить у себя. */
+  noteWardrobe: (productId: number, inWardrobe: boolean) => void;
   /** Лента: забрать запись об уходе (плашка показана). */
   takeReturn: () => ShopReturn | null;
 }
@@ -43,6 +56,8 @@ export const useShop = create<ShopState>((set, get) => ({
   unseenCount: 0,
   pendingReturn: null,
   outSeq: 0,
+  lastWardrobe: null,
+  wardrobeSeq: 0,
   dispatchUnseen: (action) => set({ unseenCount: unseenReduce(get().unseenCount, action) }),
   refreshUnseen: async () => {
     if (!SHOP_FEED) return;
@@ -64,6 +79,8 @@ export const useShop = create<ShopState>((set, get) => ({
       pendingReturn: { productId: product.id, title: product.title, photo: product.photo },
       outSeq: get().outSeq + 1,
     }),
+  noteWardrobe: (productId, inWardrobe) =>
+    set({ lastWardrobe: { productId, inWardrobe }, wardrobeSeq: get().wardrobeSeq + 1 }),
   takeReturn: () => {
     const cur = get().pendingReturn;
     if (cur) set({ pendingReturn: null });

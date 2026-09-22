@@ -1,7 +1,33 @@
 /** Mirrors backend schemas/wardrobe.py (WardrobeItemRead) + models/enums.py. No shared package —
  * keep in sync when the Pydantic contract changes (CLAUDE.md §1). */
 
-export type WardrobeSourceType = 'OWN' | 'FEED_ITEM';
+/**
+ * Откуда в шкафу взялся кадр (`models/enums.WardrobeSourceType`).
+ *
+ * `SHOP_PRODUCT` (D-0.47, владелец 22.09) — товар магазина, занесённый ДО покупки: «смотришь, как
+ * вещь вписывается». От `FEED_ITEM` отличается не природой снимка (оба — копия чужого кадра), а
+ * тем, чего у человека нет: вещи на руках. Поэтому примерять и класть в образы можно, а отдать
+ * даром нельзя — бэк отвечает `wardrobe_item_from_shop`.
+ */
+export type WardrobeSourceType = 'OWN' | 'FEED_ITEM' | 'SHOP_PRODUCT';
+
+/**
+ * D-0.47: живая карточка товара, из которого снята вещь шкафа.
+ *
+ * Рядом со снимком, а не вместо него: название и фото в шкафу застыли на момент добавления, а
+ * цена и наличие обязаны быть сегодняшними — иначе ссылка в магазин вела бы за товаром по
+ * вчерашней цене. `undefined`/`null` — карточки в каталоге больше нет (снятие фида её унесло) либо
+ * ответил бэк, который про поле ещё не знает: вещь при этом живёт дальше, просто без цены.
+ */
+export interface WardrobeShopProduct {
+  id: number;
+  title: string;
+  price: number;
+  store_name: string;
+  /** Товар ещё можно купить (ACTIVE + магазин включён). `false` — метку оставляем, ссылку гасим:
+   *  вести человека за распроданным незачем. */
+  available: boolean;
+}
 export type BgStatus = 'PENDING' | 'DONE' | 'FAILED';
 export type WardrobeDisplayMode = 'AUTO' | 'ORIGINAL';
 
@@ -35,6 +61,10 @@ export interface WardrobePage {
   /** Свои вещи БЕЗ уже отданных. По НЕМУ считаются пороги экрана: отданная вещь остаётся в шкафу
    *  историей, но разбирать её больше нечего. `undefined` — старый бэк (окно выката). */
   own_live_total?: number;
+  /** D-0.47: сколько в шкафу товаров магазина. `total` складывается из трёх разных вещей — свои,
+   *  чужие из избранного, товары, — и «наполненность шкафа» по нему росла бы от карточек, которые
+   *  человек даже не купил. `undefined` — старый бэк; тогда считаем по загруженным строкам. */
+  shop_total?: number;
   counts: {
     /** Вещь на полке в группе НЕ считается (D-94) — Σ by_group + Σ by_category == total. */
     by_group: Record<string, number>;
@@ -52,6 +82,14 @@ export interface WardrobeItem {
   id: number;
   source_type: WardrobeSourceType;
   item_id: number | null; // provenance (FEED_ITEM); null for OWN
+  /** D-0.47: провенанс товара магазина (SHOP_PRODUCT). `null` у OWN/FEED_ITEM и у вещи, чей товар
+   *  уехал из каталога (FK на SET NULL) — сама вещь при этом остаётся. Необязательное в зеркале:
+   *  OTA доезжает раньше деплоя бэка. */
+  shop_product_id?: number | null;
+  /** D-0.47: сегодняшняя цена и наличие того самого товара. Заполняется на тех же ручках, что
+   *  `item_status` (список шкафа, правки вещи, разбор); в составе ОБРАЗА остаётся пустым — там
+   *  цена магазина не нужна, а лишний запрос на горячем ежедневном пути. */
+  shop_product?: WardrobeShopProduct | null;
   title: string | null;
   group_key: string | null;
   // D-94: полка ПОВЕРХ тонкой группы. Видимая категория вещи = полка ?? bucketOf(group_key);

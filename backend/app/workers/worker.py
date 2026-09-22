@@ -37,7 +37,11 @@ from app.workers.retention import run_retention
 from app.workers.shop import (
     MEDIA_JOB_TIMEOUT_SEC,
     SYNC_JOB_TIMEOUT_SEC,
+    shop_frames_collect,
+    shop_frames_submit,
+    shop_frames_tick,
     shop_media,
+    shop_store_logo,
     shop_sync_all,
     shop_sync_store,
 )
@@ -163,6 +167,12 @@ class WorkerSettings:
         # `shop_media` ЖИВЁТ В ОЧЕРЕДИ МЕДИА (`run.py`, D-142); здесь — ради того же переходного
         # окна, что у `remove_background`: задача, попавшая в общую очередь, не должна зависнуть.
         func(shop_media, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        func(shop_store_logo, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        # D-0.46: порядок кадров от нейронки. Живут в медиа-очереди (`run.py`), здесь — на то же
+        # переходное окно, что и `shop_media`; `shop_frames_tick` — крон основного воркера.
+        func(shop_frames_submit, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        func(shop_frames_collect, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        shop_frames_tick,
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
@@ -203,6 +213,9 @@ class WorkerSettings:
         # ранжирования. Сам крон только раскладывает `shop_sync_store` по коннекторам; спит,
         # пока `shop_feed_enabled` выключен.
         cron(shop_sync_all, hour=_settings.shop_sync_hour_utc, minute=10),
+        # D-0.46: каждые 10 минут `collect` партий нейронки, в начале часа ещё и `submit`; обе
+        # задачи уезжают в медиа-очередь. Без флага `SHOP_FRAMES_ENABLED` крон пустой.
+        cron(shop_frames_tick, minute=set(range(3, 60, 10))),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns

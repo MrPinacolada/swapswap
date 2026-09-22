@@ -63,7 +63,9 @@ export interface ShopStoreRead {
   legal_name: string | null;
   inn: string | null;
   site_url: string | null;
-  logo_url: string | null;
+  /** Широкий логотип из сети (240×80 pt, поля срезаны, D-0.45) для шапки экрана магазина; null,
+   *  пока не сделан → буква имени. Единственный логотип магазина в приложении. */
+  logo_wide_url: string | null;
   conditions_text: string | null;
   ad_mark_text: string | null;
   cities: string[];
@@ -113,6 +115,18 @@ export interface ShopOutResponse {
 export interface ShopFavoriteResponse {
   /** Сколько сохранённых ещё не просмотрено во вкладке — счётчик на сердце (D-0.21). */
   unseen_count: number;
+}
+
+/**
+ * D-0.47: ответ `POST`/`DELETE /shop/products/{id}/wardrobe` — СОСТОЯНИЕ, а не событие. Обе ручки
+ * идемпотентны, повтор обязан вернуть ту же картинку, что первый вызов.
+ *
+ * `wardrobe_item_id` нужен, чтобы открыть вещь в шкафу сразу; карточки вещи здесь нет намеренно —
+ * её форма живёт в контракте гардероба, и вторая копия разъехалась бы с первой.
+ */
+export interface ShopWardrobeResponse {
+  in_wardrobe: boolean;
+  wardrobe_item_id: number | null;
 }
 
 export interface FavoritesUnseen {

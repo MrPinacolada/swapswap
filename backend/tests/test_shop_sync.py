@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import logging
@@ -221,6 +222,54 @@ def connector() -> FakeConnector:
 
 
 # ── Снятие ───────────────────────────────────────────────────────────────────────────────────
+
+
+async def test_sync_enqueues_store_logo_only_when_source_changed(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """D-0.45: широкий логотип делает медиа-очередь ПОСЛЕ коммита снятия — когда сеть отдала
+    новый адрес или логотип ещё не забирали. Тот же адрес при готовом логотипе задачи не ставит."""
+    await _seed_categories(sm)
+    logo_calls: list[int] = []
+
+    async def _logo(store_id: int) -> None:
+        logo_calls.append(store_id)
+
+    async def _noop(product_id: int) -> None:
+        return None
+
+    async def _sync(day: int) -> Any:
+        return await sync_store(
+            sm,
+            _package(connector),
+            connector,
+            get_settings(),
+            now=_at(day),
+            enqueue_media=_noop,
+            enqueue_store_logo=_logo,
+        )
+
+    await _sync(1)
+    store = await _store(sm)
+    assert logo_calls == [store.id], "первое снятие: логотипа у нас ещё нет"
+
+    # Логотип сделан (ключ и адрес-источник совпадают с сетью) — второе снятие задачи не ставит.
+    async with sm() as s, s.begin():
+        st = await s.get(ShopStore, store.id)
+        assert st is not None
+        st.logo_wide_key, st.logo_wide_src = "shop/stores/1/logo-wide-abc.png", st.logo_url
+    await _sync(2)
+    assert logo_calls == [store.id]
+
+    # Сеть сменила адрес логотипа — снятие переписало `logo_url`, задача снова в очереди.
+    connector.adapter.info = dataclasses.replace(_info(), logo_url="https://cdn.example/v2.svg")
+    await _sync(3)
+    assert logo_calls == [store.id, store.id]
+    async with sm() as s:
+        st = await s.get(ShopStore, store.id)
+        assert st is not None and st.logo_url == "https://cdn.example/v2.svg"
+        # Источник широкого — ещё старый: его перепишет сама задача логотипа, не снятие.
+        assert st.logo_wide_src == "https://cdn.example/logo.png"
 
 
 async def test_first_sync_creates_store_products_skus_and_category_map(
@@ -963,9 +1012,11 @@ async def test_url_allowed_resolved_rejects_names_pointing_inside(monkeypatch) -
     from app.services import shop_media
 
     async def fake_getaddrinfo(host, port, **kw):
-        return [(None, None, None, "", ("10.1.2.3", 0))] if host == "evil.example" else [
-            (None, None, None, "", ("93.184.216.34", 0))
-        ]
+        return (
+            [(None, None, None, "", ("10.1.2.3", 0))]
+            if host == "evil.example"
+            else [(None, None, None, "", ("93.184.216.34", 0))]
+        )
 
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(loop, "getaddrinfo", fake_getaddrinfo)

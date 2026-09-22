@@ -417,10 +417,17 @@ class WardrobeSourceType(enum.StrEnum):
     OWN       — the user photographed their own garment (title = user input / auto-detect D-67).
     FEED_ITEM — added from someone's feed card; photo + title are a SNAPSHOT of the source Item
                 (never a live ref — survives the item leaving the feed / the D-15 photo purge).
+    SHOP_PRODUCT — товар магазина-партнёра, занесённый в шкаф ДО покупки (владелец 22.09: «в этом
+                и смысл, что ты смотришь, как вещь вписывается до покупки»). Снимок ровно той же
+                природы, что FEED_ITEM: кадр копируется в приватный ключ, название и категория
+                застывают, ссылка `shop_product_id` гаснет, когда товар уезжает из каталога.
+                Отличается от обеих одним: вещи у человека НЕТ физически, поэтому отдать её
+                даром нельзя (`publishable_own_item`), а примерять и класть в образы — можно.
     """
 
     OWN = "OWN"
     FEED_ITEM = "FEED_ITEM"
+    SHOP_PRODUCT = "SHOP_PRODUCT"
 
 
 class BgStatus(enum.StrEnum):

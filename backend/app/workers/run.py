@@ -35,7 +35,13 @@ from arq import func
 from arq.worker import Worker
 
 from app.core.config import get_settings
-from app.workers.shop import MEDIA_JOB_TIMEOUT_SEC, shop_media
+from app.workers.shop import (
+    MEDIA_JOB_TIMEOUT_SEC,
+    shop_frames_collect,
+    shop_frames_submit,
+    shop_media,
+    shop_store_logo,
+)
 from app.workers.wardrobe import remove_background
 from app.workers.worker import WorkerSettings
 
@@ -54,7 +60,13 @@ def _media_worker() -> Worker:
     гейт по партии. `shop_media` читает `ctx["storage"]` тем же способом.
     """
     return Worker(
-        functions=[remove_background, func(shop_media, timeout=MEDIA_JOB_TIMEOUT_SEC)],
+        functions=[
+            remove_background,
+            func(shop_media, timeout=MEDIA_JOB_TIMEOUT_SEC),
+            func(shop_store_logo, timeout=MEDIA_JOB_TIMEOUT_SEC),
+            func(shop_frames_submit, timeout=MEDIA_JOB_TIMEOUT_SEC),
+            func(shop_frames_collect, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        ],
         queue_name=_settings.arq_media_queue,
         redis_settings=WorkerSettings.redis_settings,
         job_timeout=WorkerSettings.job_timeout,

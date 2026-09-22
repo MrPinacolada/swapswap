@@ -82,6 +82,7 @@ describeIfBackend('schemas/shop.py ↔ types/shop.ts + types/shopApi.ts', () => 
     ['ShopFeedPage', 'ShopFeedPage'],
     ['ShopOutResponse', 'ShopOutResponse'],
     ['ShopFavoriteResponse', 'ShopFavoriteResponse'],
+    ['ShopWardrobeResponse', 'ShopWardrobeResponse'],
   ])('%s → %s: каждое поле бэка есть в зеркале, лишних в зеркале нет', (py, ts) => {
     const back = pyAllFields(PY, py);
     const front = tsFields(TS, ts);
@@ -212,12 +213,14 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
         { url: 'https://cdn/a.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
       ],
       band_blur_url: null,
-      store: { id: 3, name: 'магазин', logo_url: null },
+      store: { id: 3, name: 'магазин' },
       has_sizes: false,
       sizes_in_stock: [],
       photo_count: 1,
       status: 'SOLD_OUT',
       group_key: null,
+      // D-0.47: метка «уже в гардеробе» приезжает и в сохранённых — карточка там та же.
+      in_wardrobe: true,
     };
     const rows = parseFavoriteEntries([
       {
@@ -249,12 +252,13 @@ describe('терпимый парсер держит полный ответ п�
       { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
     ],
     band_blur_url: 'https://s3/a-band.png',
-    store: { id: 3, name: 'магазин', logo_url: null },
+    store: { id: 3, name: 'магазин' },
     has_sizes: true,
     sizes_in_stock: ['44', '46'],
     photo_count: 2,
     status: 'ACTIVE',
     group_key: 'OUTERWEAR',
+    in_wardrobe: true,
   };
 
   it('ShopProductCard как есть', () => {
@@ -270,7 +274,7 @@ describe('терпимый парсер держит полный ответ п�
       description: null,
       ad_mark_text: 'Реклама · ООО Магазин',
       erid: '2VtzqxABC',
-      store: { id: 3, name: 'магазин', logo_url: null, legal_name: 'ООО Магазин', inn: '7700000000', site_url: 'https://shop.example', conditions_text: null },
+      store: { id: 3, name: 'магазин', legal_name: 'ООО Магазин', inn: '7700000000', site_url: 'https://shop.example', conditions_text: null },
       destination_host: 'shop.example',
     };
     expect(parseProductDetail(detail)).toEqual(detail);
@@ -283,7 +287,7 @@ describe('терпимый парсер держит полный ответ п�
       legal_name: null,
       inn: null,
       site_url: null,
-      logo_url: null,
+      logo_wide_url: 'https://s3/shop/stores/3/logo-wide-abc.png',
       conditions_text: null,
       ad_mark_text: null,
       cities: ['Казань'],

@@ -24,6 +24,7 @@ import {
   shopFiltersEqual,
   showProductsLabel,
   storeInitial,
+  toStoreLabel,
 } from '../shopScreen';
 import type { ShopFilters } from '../../types/shopApi';
 
@@ -177,6 +178,15 @@ describe('деньги и подписи', () => {
   it('логотип-буква', () => {
     expect(storeInitial('second friends')).toBe('S');
     expect(storeInitial('')).toBe('·');
+  });
+  it('размеры — выбор, а не ссылки: подпись кнопки несёт выбранный размер (владелец 22.09)', () => {
+    expect(SHOP_COPY.sizesLabel).toBe('Размеры в наличии у магазина');
+    expect(SHOP_COPY.sizesLabel).not.toMatch(/тап|откроет/);
+    expect(toStoreLabel('S')).toBe('В магазин · S');
+    expect(toStoreLabel(' 44 ')).toBe('В магазин · 44');
+    expect(toStoreLabel(null)).toBe('В магазин');
+    expect(toStoreLabel('')).toBe('В магазин');
+    expect(toStoreLabel('S')).not.toMatch(/—/);
   });
 });
 

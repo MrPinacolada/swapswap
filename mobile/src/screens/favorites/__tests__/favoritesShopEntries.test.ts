@@ -107,10 +107,16 @@ describe('карточка: товар против вещи', () => {
     expect(code).toMatch(/subject\.pill\.kind === 'price' && chromeStyles\.pricePill/);
   });
 
-  it('чип магазина у товара вместо чипов фактов', () => {
+  it('магазин у товара — строка бренда над названием, как на карточке ленты (D-0.45)', () => {
     expect(code).toMatch(/store: product\.store,/);
-    expect(code).toMatch(/facts: \[\],/);
-    expect(code).toMatch(/<StoreLogo store=\{subject\.store\} \/>/);
+    // D-0.47: слот фактов у товара занят ровно одной тихой меткой «уже в гардеробе» — теми же
+    // словами и в том же чипе, что на карточке ленты (см. `lib/shopWardrobe`).
+    expect(code).toMatch(/facts: productFactChips\(product\),/);
+    // Тот же стиль строки, что в `CardChrome`; чипа магазина нет ни в каком виде.
+    expect(code).toMatch(/<Text style=\{\[chromeStyles\.brand, band\.brand\]\} numberOfLines=\{1\}>\s*\{subject\.store\.name\}/);
+    expect(code).toMatch(/subject\.store != null && styles\.titleRowUnderBrand/);
+    expect(code).toMatch(/titleRowUnderBrand: \{ marginTop: -6 \}/);
+    expect(code).not.toMatch(/StoreChip|storeChipStyle|logo_url/);
   });
 
   it('штамп «РАСПРОДАНО» по sold_out, ручка тогда гаснет', () => {

@@ -1,8 +1,8 @@
 /**
  * Карточка товара SWAP Shop в колоде (D-0.20, спек §2.2, обход §7 кадр 24): чистые хелперы, которые
  * превращают `ShopProductCard` в то же, что `CardChrome`/`SwipeCard` знают о вещи. Товар от вещи
- * отличают пилюля (цена графитом / баллы розой) и чип (магазин / хозяйка); у товара ещё чип размеров
- * в наличии и чёрточки галереи по числу фото.
+ * отличают пилюля (цена графитом / баллы розой) и строка бренда вместо чипа хозяйки; чипов у
+ * товара нет (размеры — на экране товара, владелец 22.09), чёрточки галереи по числу фото.
  *
  * ЕДИНСТВЕННОЕ место таких хелперов: колода, сетка магазина и экран товара берут кадры, blurhash'и
  * и ключ ресайкла отсюда, чтобы один товар был одним битмапом во всех трёх местах.
@@ -12,12 +12,6 @@ import { rubLabel } from './format';
 import { photoRecyclingKey } from './photoPager';
 import type { ShopPicture, ShopProductCard } from '../types/shop';
 
-/** Квадратный логотип магазина в чипе (радиус 6, буква имени без логотипа). */
-export const STORE_CHIP_LOGO = 20;
-export const STORE_CHIP_LOGO_RADIUS = 6;
-
-/** Разделитель размеров на чипе: «S · M · L». Средняя точка, не длинное тире (спек §0). */
-export const SIZES_SEPARATOR = ' · ';
 
 /** Сколько первых кадров карточки бэк готовит при снятии фида (зеркало
  *  `workers/shop.FEED_PREFETCH_FRAMES`, владелец 21.09). Карточке, где кадров не больше этого,
@@ -49,14 +43,6 @@ export function productBlurhashes(product: Frames): (string | null)[] {
  *  в своём пространстве имён, чтобы не пересечься с вещью того же номера. Без номера кадра (B-82). */
 export function productRecyclingKey(productId: number): string {
   return photoRecyclingKey(productId, 'shop');
-}
-
-/** Чип размеров в наличии: `has_sizes` и непустой список → «S · M · L», иначе чипа нет (у
- *  Zarina размеров в фиде нет вовсе, спек §1.3). Пустые ярлыки выпадают. */
-export function sizesChipLabel(product: Pick<ShopProductCard, 'has_sizes' | 'sizes_in_stock'>): string | null {
-  if (!product.has_sizes) return null;
-  const sizes = product.sizes_in_stock.map((s) => s.trim()).filter((s) => s.length > 0);
-  return sizes.length > 0 ? sizes.join(SIZES_SEPARATOR) : null;
 }
 
 /** Буква на месте логотипа магазина: первая буква имени заглавной; без имени «?». */

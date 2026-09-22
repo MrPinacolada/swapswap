@@ -82,6 +82,7 @@ tmp-wardrobe-a-preview/
 
 # Дампы логов прода для разбора (не в историю)
 tmp-logs-3d/
+tmp-frames-pilot/
 tmp-packshot/
 # Выгрузка сырых analytics_events с прода (не в историю)
 tmp-analytics-export/

@@ -17,11 +17,13 @@ from app.models.enums import ItemSize, ShopProductStatus
 
 
 class ShopStoreBrief(BaseModel):
-    """Чип магазина на карточке (D-0.20) и в списках."""
+    """Магазин на карточке (D-0.20) и в списках: только имя — `display_name` коннектора
+    («O'STIN»), строкой бренда над названием товара (D-0.45, амендмент 2, как у Lamoda).
+    Логотипа на карточке нет: вордмарки сетей 6:1–9:1 не садятся ни в чип, ни сами по себе;
+    широкий логотип живёт на экране магазина (`ShopStoreRead.logo_wide_url`)."""
 
     id: int
     name: str
-    logo_url: str | None = None
 
 
 class ShopPictureRead(BaseModel):
@@ -63,6 +65,16 @@ class ShopProductCard(BaseModel):
     # Тип-группа нашего атомика (D-44): карточка гейтит «Try on» по ней, как у вещи; None пока
     # узел фида не смаплен.
     group_key: str | None = None
+    # Товар УЖЕ лежит в гардеробе этого человека (22.09). Имя и смысл — зеркало `in_wardrobe` у
+    # вещи (B-80, `FavoriteItemRead`): состояние кнопки «В гардероб» приезжает с сервера, а не
+    # живёт в локальном стейте карточки и умирает вместе с ней. Данным вреда от этого не было бы
+    # (`add_shop_product` идемпотентен партиал-юником), но интерфейс предлагал бы уже сделанную
+    # работу второй раз.
+    #
+    # Считается ОДНИМ запросом на страницу (`shop_product_id IN (…)`), а не подзапросом на
+    # карточку. При выключенном `WARDROBE_ENABLED` всегда false: весь роутер `/wardrobe` в этом
+    # режиме отвечает 404, кнопки на клиенте нет, и запрос ради заведомо пустого ответа не нужен.
+    in_wardrobe: bool = False
 
 
 class ShopSkuRead(BaseModel):
@@ -123,7 +135,10 @@ class ShopStoreRead(BaseModel):
     legal_name: str | None = None
     inn: str | None = None
     site_url: str | None = None
-    logo_url: str | None = None
+    # Широкий логотип (240×80 pt, поля срезаны) — шапка экрана магазина; из логотипа сети
+    # автоматически при снятии (D-0.45). None, пока не сделан или у сети его нет → буква имени.
+    # Единственный логотип магазина в приложении.
+    logo_wide_url: str | None = None
     conditions_text: str | None = None
     ad_mark_text: str | None = None
     # D-0.28: города с офлайн-магазинами сети (из CRM) — строка «Магазины в <городе>».
@@ -190,3 +205,16 @@ class ShopOutResponse(BaseModel):
 class ShopFavoriteResponse(BaseModel):
     # Сколько сохранённых ещё не просмотрено во вкладке — счётчик на сердце в баре (D-0.21).
     unseen_count: int = Field(ge=0)
+
+
+class ShopWardrobeResponse(BaseModel):
+    """Ответ «в гардероб» / «убрать из гардероба» (владелец 22.09).
+
+    Состояние, а не событие: обе ручки идемпотентны, и повтор обязан вернуть ту же картинку, что
+    первый вызов. `wardrobe_item_id` нужен клиенту, чтобы сразу открыть вещь в шкафу; полную
+    карточку вещи сюда не кладём — её форма живёт в контракте гардероба, и вторая её копия в
+    ответах магазина разъехалась бы с первой при первой же правке.
+    """
+
+    in_wardrobe: bool
+    wardrobe_item_id: int | None = None

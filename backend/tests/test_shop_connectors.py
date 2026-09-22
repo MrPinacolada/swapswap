@@ -759,6 +759,7 @@ def test_ostin_fixture_end_to_end(ostin_offers: list[RawOffer]) -> None:
 
     by_title = {p.title: p for p in products}
     # одна и та же товарная группа даёт разные атомики в разных ветках
+    assert by_title["Жакет с бархатным напылением"].category_key == "OUTERWEAR_BLAZERS"
     assert by_title["Кружевной лонгслив для девочек"].category_key == "KIDS_TOPS"
     assert by_title["Свитшот с бахромой и стразами для девочек"].category_key == "KIDS_TOPS"
     assert by_title["Джинсовая короткая юбка для девочек"].category_key == "KIDS_DRESSES"
@@ -791,9 +792,10 @@ def test_ostin_fixture_end_to_end(ostin_offers: list[RawOffer]) -> None:
     assert connector.has_sizes is False
     assert all(p.skus == [] and p.has_sizes is False for p in products)
 
-    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (51, 38, 2)
-    # жакет ждёт решения владельца о новом атомике (D-0.17), подсказка группы у него есть
-    assert report.unmapped_nodes["ЖЕНЩИНЫ|Жакеты, пиджаки"].group_key == "TOPS"
+    # D-0.17 (22.09): у жакетов появился свой атомик, очередь модератора опустела.
+    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (51, 40, 0)
+    # Узел «Жакеты, пиджаки» был единственным немаппленным и ушёл вместе с новым атомиком.
+    assert report.unmapped_nodes == {}
 
 
 def test_ostin_merges_color_variants_by_node_price_and_title(
@@ -884,13 +886,15 @@ def test_love_republic_fixture_end_to_end(love_republic_offers: list[RawOffer]) 
     # пола в дереве нет: каталог женский целиком, карточка = оффер (склеивать нечего)
     assert report.offers_dropped_branch == 0
     assert all(p.attrs.branch == "women" for p in products)
-    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (42, 36, 3)
+    # D-0.17 (22.09): узел «Жакеты | Жилеты» получил атомик, очередь модератора опустела.
+    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (42, 39, 0)
     assert all(not p.skus and p.has_sizes is False for p in products)
     # D-0.43: очки у магазина есть, в ленте их нет
     assert report.excluded_reasons == {"excluded_category:ACC_GLASSES": 3}
 
     by_title = {p.title: p for p in products}
     # узел с вертикальной чертой: в словаре частый атомик, второй достаётся словом названия
+    assert by_title["Жакет приталенного кроя"].category_key == "OUTERWEAR_BLAZERS"
     assert by_title["Укороченный трикотажный топ"].category_key == "TOPS_TOPS"
     assert by_title["Рубашка из хлопка"].category_key == "TOPS_SHIRTS"
     assert by_title["Майка с вискозой"].category_key == "TOPS_TSHIRTS"
@@ -898,6 +902,11 @@ def test_love_republic_fixture_end_to_end(love_republic_offers: list[RawOffer]) 
     assert by_title["Плетеные лоферы из натуральной замши"].category_key == "FOOTWEAR_SHOES"
     assert by_title["Ботильоны из натуральной замши"].category_key == "FOOTWEAR_BOOTS"
     assert by_title["Шуба из экомеха"].category_key == "OUTERWEAR_COATS"
+
+    # фото — оригинал 900×1200 вместо превью 300×400 из фида: сегмент `thumb/…` снят
+    top_pictures = by_title["Укороченный трикотажный топ"].pictures
+    assert top_pictures == ["https://cdn.example/upload/images/61533/6153318813_41.jpg"]
+    assert all("/thumb/" not in url for p in products for url in p.pictures)
 
     # описание есть у всех и попадает в карточку — у магазина нет ни состава, ни сезона
     assert all(p.description for p in products)
@@ -907,6 +916,26 @@ def test_love_republic_fixture_end_to_end(love_republic_offers: list[RawOffer]) 
     assert top.description.startswith("Трикотаж на основе вискозы")
     assert "\n" in top.description, "список свойств построчно, как в фиде"
     assert not top.description.startswith("\n")
+
+
+def test_love_republic_full_size_picture_only_strips_thumb_segment() -> None:
+    from app.shop.connectors.admitad_love_republic import full_size_picture
+
+    assert (
+        full_size_picture("https://imgcdn.loverepublic.ru/upload/images/1/thumb/300_9999/a.jpg")
+        == "https://imgcdn.loverepublic.ru/upload/images/1/a.jpg"
+    )
+    assert (
+        full_size_picture("https://imgcdn.loverepublic.ru/upload/images/1/thumb/1000_9999/a.jpg")
+        == "https://imgcdn.loverepublic.ru/upload/images/1/a.jpg"
+    )
+    # Уже оригинал или чужой путь — как есть.
+    assert full_size_picture("https://imgcdn.loverepublic.ru/upload/images/1/a.jpg") == (
+        "https://imgcdn.loverepublic.ru/upload/images/1/a.jpg"
+    )
+    assert full_size_picture("https://cdn.example/thumbnails/a.jpg") == (
+        "https://cdn.example/thumbnails/a.jpg"
+    )
 
 
 def test_love_republic_corset_node_keeps_tops_but_drops_corsets() -> None:
@@ -1169,6 +1198,44 @@ def test_normalized_card_keeps_at_most_eight_pictures() -> None:
     card = connector.normalize([raw])
     assert len(card.pictures) == MAX_PICTURES == 8
     assert card.pictures[0] == "https://cdn.example/0.jpg"
+    # Без склейки все кадры — кадры представителя.
+    assert card.attrs.head_frames == 8
+
+
+def test_merged_card_records_colour_boundary_for_frame_order() -> None:
+    """D-0.46 × D-0.38: у склеенной карточки галерея = кадры представителя, затем по кадру
+    других цветов; `attrs.head_frames` — сколько первых кадров свои. Нейронка переставляет
+    только внутри них, иначе первым мог бы встать другой цвет, чем откроет «В магазин»."""
+    from app.shop.connectors.base import head_frames
+
+    def _o(oid: str, color: str, pics: list[str]) -> RawOffer:
+        return RawOffer(
+            id=oid,
+            group_key="g",
+            title="Платье",
+            price=2990,
+            old_price=None,
+            pictures=pics,
+            url=f"https://ad.example/g/{oid}/",
+            destination_url=None,
+            category_id="c1",
+            category_path=("Женщинам", "Платья"),
+            params={"Цвет": [color]},
+        )
+
+    head = _o("1", "Бежевый", ["https://cdn.example/b1.jpg", "https://cdn.example/b2.jpg"])
+    grey = _o("2", "Серый", ["https://cdn.example/g1.jpg", "https://cdn.example/g2.jpg"])
+    connector = CONNECTORS["admitad_finn_flare"]
+    pictures = connector.gallery([head, grey])
+    assert pictures == [
+        "https://cdn.example/b1.jpg",
+        "https://cdn.example/b2.jpg",
+        "https://cdn.example/g1.jpg",
+    ]
+    assert head_frames(pictures, head) == 2
+    # Совпавший кадр у другого цвета в галерею не попадает и границу не двигает.
+    same = _o("3", "Чёрный", ["https://cdn.example/b1.jpg"])
+    assert head_frames(connector.gallery([head, same]), head) == 2
 
 
 # ── QA 21.09, дефект 2: след происхождения категории ─────────────────────────────────────────

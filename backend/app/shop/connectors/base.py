@@ -535,6 +535,7 @@ class StoreConnector:
             materials=_unique(head.params.get("Материал", [])),
             season=head.param("Сезон"),
             colors=_unique([o.param("Цвет") or "" for o in group]),
+            head_frames=head_frames(pictures, head),
         )
         product = NormalizedProduct(
             external_key=self.product_key(head),
@@ -614,6 +615,18 @@ def _unique(values: Iterable[str]) -> list[str]:
         if v and v not in out:
             out.append(v)
     return out
+
+
+def head_frames(pictures: list[str], head: RawOffer) -> int:
+    """Сколько первых кадров галереи — кадры представителя. `gallery()` кладёт их первыми, так
+    что это длина ведущего отрезка из его картинок; дальше начинаются другие цвета."""
+    own = set(head.pictures)
+    n = 0
+    for url in pictures:
+        if url not in own:
+            break
+        n += 1
+    return n
 
 
 def content_hash(product: NormalizedProduct) -> str:

@@ -18,6 +18,7 @@ import type {
   ShopSku,
   ShopStoreDetailBrief,
   ShopStoreRead,
+  ShopWardrobeResponse,
 } from '../types/shopApi';
 
 /** Страница колоды по умолчанию — как у `/items/feed`. */
@@ -60,7 +61,7 @@ function parseStatus(v: unknown): ShopProductStatus {
 
 export function parseStoreBrief(raw: unknown): ShopStoreBrief {
   const r = obj(raw);
-  return { id: int(r.id), name: str(r.name) ?? '', logo_url: str(r.logo_url) };
+  return { id: int(r.id), name: str(r.name) ?? '' };
 }
 
 export function parseStoreDetailBrief(raw: unknown): ShopStoreDetailBrief {
@@ -120,6 +121,10 @@ export function parseProductCard(raw: unknown): ShopProductCard {
     photo_count: Math.max(int(r.photo_count, pictures.length), 0),
     status: parseStatus(r.status),
     group_key: str(r.group_key),
+    // D-0.47: поля может не быть (бэк старее OTA) — читаем как «не в гардеробе». Соврать в эту
+    // сторону безопасно: человеку предложат добавить то, что уже добавлено, а ручка идемпотентна.
+    // Обратное враньё спрятало бы действие насовсем (разбор из `wardrobe/wardrobeRow.ts`).
+    in_wardrobe: r.in_wardrobe === true,
   };
 }
 
@@ -178,7 +183,7 @@ export function parseStoreRead(raw: unknown): ShopStoreRead {
     legal_name: str(r.legal_name),
     inn: str(r.inn),
     site_url: str(r.site_url),
-    logo_url: str(r.logo_url),
+    logo_wide_url: str(r.logo_wide_url),
     conditions_text: str(r.conditions_text),
     ad_mark_text: str(r.ad_mark_text),
     cities: strList(r.cities),
@@ -214,6 +219,19 @@ export function parseFilters(raw: unknown): ShopFilters {
       .map((s) => ({ id: int(s.id), name: str(s.name) ?? '', count: int(s.count) })),
     only: { discount: only.discount === true, my_size: only.my_size === true },
   };
+}
+
+/**
+ * D-0.47: ответ ручек «в гардероб» / «убрать из гардероба».
+ *
+ * Разбираем терпимо по той же причине, что и карточку: OTA доезжает раньше деплоя бэка, а тут
+ * ещё и обратный перекос — сборка со старым бэком получит 404 роутера, и до разбора дело не
+ * дойдёт вовсе. Пустое тело читается как «не в гардеробе»: соврать в эту сторону безопасно
+ * (повтор идемпотентен), в обратную — значит спрятать действие.
+ */
+export function parseWardrobeToggle(raw: unknown): ShopWardrobeResponse {
+  const r = obj(raw);
+  return { in_wardrobe: r.in_wardrobe === true, wardrobe_item_id: num(r.wardrobe_item_id) };
 }
 
 export function parseUnseenCount(raw: unknown): number {

@@ -13,7 +13,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { haptics } from '../../lib/haptics';
-import { tileMarker } from '../../lib/wardrobeHome';
+import { originPill, tileMarker } from '../../lib/wardrobeHome';
 import { color, dur, easeOut, font, radius } from '../../theme';
 import type { WardrobeItem } from '../../types/wardrobe';
 import { Img } from '../ui/Img';
@@ -92,7 +92,11 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
   const showGoneBand = marker != null;
   // Приоритет прежний: состояние важнее происхождения. Иначе на 115pt оказались бы две плашки и
   // подпись — сор.
-  const showSavedPill = marker == null && item?.source_type === 'FEED_ITEM';
+  //
+  // D-0.47: пилюль происхождения теперь две («Избранное» и «Из магазина»), но слой по-прежнему
+  // ОДИН — отбор в `originPill`, здесь только отрисовка. Заводить товару свой угол и свой тон
+  // значило бы решать один вопрос («эта вещь не моя») двумя разными приёмами.
+  const origin = marker == null && item != null ? originPill(item) : null;
   // Название есть и у вещи с пилюлей — owner 2026-09-08: «нужно добавить подпись как у
   // остальных». Гасится только под диагональной плашкой, где ему физически нет места.
   const showTitle = !showGoneBand;
@@ -202,12 +206,15 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
       disabled={item == null}
       accessibilityRole="button"
       // D-142: состояние озвучивается ВМЕСТЕ с названием. Метка нарисована на снимке и для
-      // скринридера невидима, а «Забронирована» — единственное, что отличает эту вещь от соседней.
-      accessibilityLabel={
-        marker != null
-          ? `${item?.title ?? 'Вещь в гардеробе'}, ${marker.label.toLowerCase()}`
-          : (item?.title ?? 'Вещь в гардеробе')
-      }
+      // скринридера невидима, а «Забронирована» — единственное, что отличает эту вещь от другой.
+      // D-0.47: пилюля происхождения озвучивается по тому же доводу — на слух товар магазина
+      // иначе неотличим от своей вещи, а решения по сетке принимают именно по этому различию.
+      accessibilityLabel={[
+        item?.title ?? 'Вещь в гардеробе',
+        (marker ?? origin)?.label.toLowerCase(),
+      ]
+        .filter((s) => s != null && s !== '')
+        .join(', ')}
     >
       {/* Полароидный материал ОБРЕЗАЕТСЯ по карточке (photoAreaClip): без обрезки фото и чип
           выходили за рамку (owner 2026-08-14). Свободный силуэт НЕ обрезается намеренно —
@@ -272,11 +279,12 @@ export function WardrobeTile({ item, onPress, overrideUri }: Props) {
                 для образов и НЕ годится для отдачи, а по вырезанному силуэту это неотличимо.
                 39% медианного шкафа — такие снимки (D-108), то есть метка не про край.
                 Рисуется ПОСЛЕ бэнда «Отдана» и в другом углу: у отданной вещи метка тоже верна
-                (её отдавали через ленту), и две плашки не должны спорить за одно место. */}
-            {showSavedPill ? (
+                (её отдавали через ленту), и две плашки не должны спорить за одно место.
+                D-0.47: тем же слоем помечается товар магазина — его у человека нет физически. */}
+            {origin != null ? (
               <View style={styles.savedPill} pointerEvents="none">
                 <Text style={styles.savedPillText} numberOfLines={1}>
-                  Избранное
+                  {origin.label}
                 </Text>
               </View>
             ) : null}

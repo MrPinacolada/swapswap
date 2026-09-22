@@ -46,7 +46,7 @@ import { track } from '../../lib/telemetry';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
-import type { ShopReturn } from '../../store/shop';
+import type { ShopReturn, ShopWardrobeNote } from '../../store/shop';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
 import type { ShopFilters, ShopPosition, ShopProductCard } from '../../types/shopApi';
@@ -55,6 +55,20 @@ import type { ShopFilters, ShopPosition, ShopProductCard } from '../../types/sho
 const HINT_AUTO_HIDE_MS = 8000;
 /** Высота шапки `Screen` (paddingTop 16 + строка 26 + paddingBottom 16): указка встаёт под ней. */
 const HEADER_H = 58;
+
+/**
+ * D-0.47: проставить в колоде метку «уже в гардеробе» ровно у одной карточки.
+ *
+ * Возвращает ТОТ ЖЕ массив, если менять нечего: метка приезжает эхом с экрана товара, а он мог
+ * лежать и не в этой колоде (сохранённые, сетка магазина) — пересобирать список ради ничего
+ * значит перерисовать деку на пустом месте.
+ */
+function withWardrobeMark(cards: ShopProductCard[], note: ShopWardrobeNote): ShopProductCard[] {
+  if (!cards.some((p) => p.id === note.productId && p.in_wardrobe !== note.inWardrobe)) return cards;
+  return cards.map((p) =>
+    p.id === note.productId ? { ...p, in_wardrobe: note.inWardrobe } : p,
+  );
+}
 
 /**
  * Лента SWAP Shop / SWAP Kids (спек 08-ui-final §2.3, кадры 7–11, 16). Монтируется из
@@ -216,6 +230,23 @@ export function ShopFeedScreen() {
     if (!pending || swiped.current.has(pending.productId)) return;
     setProducts((cur) => (cur == null ? cur : cur.filter((p) => p.id !== pending.productId)));
   }, [outSeq]);
+  // D-0.47: на экране товара его положили в гардероб (или забрали оттуда) — чиним метку на
+  // карточке. Колода на фокус не перечитывается сознательно (человек продолжает с того же места),
+  // поэтому серверная правда доедет сюда только следующей загрузкой ленты, а метка нужна сразу.
+  //
+  // ПОДПИСКОЙ, а не эффектом по счётчику: правка прилетает извне, и правильная форма для этого —
+  // «подписаться на внешний источник и звать setState в колбэке» (react-hooks/set-state-in-effect).
+  // Побочный плюс — правка применяется РОВНО один раз на событие: производное значение на рендере
+  // переписывало бы карточку вечно и после перезагрузки ленты спорило бы с сервером.
+  useEffect(
+    () =>
+      useShop.subscribe((s, prev) => {
+        const note = s.lastWardrobe;
+        if (s.wardrobeSeq === prev.wardrobeSeq || note == null) return;
+        setProducts((cur) => (cur == null ? cur : withWardrobeMark(cur, note)));
+      }),
+    [],
+  );
   // Вернулись на передний план (или на ленту): плашка один раз на уход; заодно свежий счётчик
   // на сердце — сохранить могли и с другого устройства.
   const refreshUnseen = useShop((s) => s.refreshUnseen);

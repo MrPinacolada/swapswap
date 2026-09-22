@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Request, status
 
-from app.api.deps import ModeratorUser, RedisDep, SessionDep, ShopSyncEnqueueDep
+from app.api.deps import ModeratorUser, RedisDep, SessionDep, ShopSyncEnqueueDep, StorageDep
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import client_ip
@@ -45,10 +45,12 @@ def _map_status(raw: str | None) -> ShopCategoryMapStatus | None:
 
 
 @router.get("/stores", response_model=list[AdminShopStoreRow])
-async def list_stores(_mod: ModeratorUser, session: SessionDep) -> list[AdminShopStoreRow]:
+async def list_stores(
+    _mod: ModeratorUser, session: SessionDep, storage: StorageDep
+) -> list[AdminShopStoreRow]:
     """Все коннекторы реестра (и ни разу не снимавшиеся тоже) со статусом, последним снятием,
-    счётчиками карточек, городами и размером очереди узлов."""
-    return await admin_shop_service.list_stores(session, get_settings())
+    счётчиками карточек, городами, размером очереди узлов и логотипами (D-0.45)."""
+    return await admin_shop_service.list_stores(session, get_settings(), storage)
 
 
 @router.patch("/stores/{connector_key}", response_model=AdminShopStoreRow)
@@ -57,6 +59,7 @@ async def patch_store(
     data: AdminShopStorePatch,
     mod: ModeratorUser,
     session: SessionDep,
+    storage: StorageDep,
     request: Request,
 ) -> AdminShopStoreRow:
     """Флаг CRM, города присутствия (D-0.28), размещение. 409 — строки магазина ещё нет
@@ -68,6 +71,7 @@ async def patch_store(
         data=data,
         moderator_id=mod.id,
         moderator_ip=_ip(request),
+        storage=storage,
     )
 
 

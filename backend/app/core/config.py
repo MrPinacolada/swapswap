@@ -628,6 +628,9 @@ class Settings(BaseSettings):
     # ленты = 50 пополнений в сутки на человека.
     wardrobe_own_uploads_max_per_day: int = Field(30, ge=1)
     wardrobe_feed_adds_max_per_day: int = Field(20, ge=1)
+    # Четвёртый бакет (владелец 22.09): товар магазина в шкаф до покупки. Число как у импорта из
+    # ленты — работа та же (кадр + ONNX-вырезка), а денег за пэкшот здесь не платится вовсе.
+    wardrobe_shop_adds_max_per_day: int = Field(20, ge=1)
     tryon_model_photo_max_per_day: int = Field(10, ge=1)
     # Цепочка примерки образа — до `wardrobe_tryon_chain_max_garments` вызовов fashn (~48 ₽ при
     # капе 4) против ~12 ₽ у одиночной примерки, у которой кап (`tryon_daily_cap`) есть с самого
@@ -1187,6 +1190,41 @@ class Settings(BaseSettings):
     # GdeSlon: статичный токен `_gs_at` в query (`app/shop/networks/gdeslon.py`). Дев-значение —
     # в `.env.gdeslon`.
     gdeslon_api_token: str = ""  # SECRET
+    # ── Порядок кадров карточки товара (D-0.46, `services/shop_frames.py`) ────────────────
+    # Первым кадром у магазина часто идёт тот, где вещь внизу фото, и в карточке с кропом по
+    # верху видно только торс модели (владелец 22.09). Кропить по данным нейронки владелец
+    # запретил; нейронка только ПЕРЕСТАВЛЯЕТ кадры. Claude Haiku через Batch API (−50 %), ответ
+    # заперт forced tool со строгой схемой; тот же провайдер и ключ, что у модерации
+    # (`NEURO_API_KEY`), тот же KZ egress. Каталожные фото магазина — не ПД, D-05 не задевается.
+    shop_frames_enabled: bool = False
+    # Sonnet 5, не Haiku: пилот 22.09 на 100 позициях Finn Flare — Haiku не видит, что вещь
+    # обрезана на карточке (у джинсов, шорт, юбки, лоферов оставляет кадр в рост с оценкой «вещь
+    # целиком»), Sonnet ставит первым кадр с вещью крупно и честно даёт 0,5 там, где менять
+    # нечего. Через Batch: ≈ $0,0075 за позицию с 6–7 кадрами.
+    shop_frames_model: str = "claude-sonnet-5"
+    shop_frames_endpoint: str = "https://api.anthropic.com"
+    # Allowlist коннекторов через запятую (пилот: `admitad_finn_flare`); пусто = все магазины.
+    # Читать через `shop_frames_store_keys` (trim + lower, как у SHOP_DISABLED_CONNECTORS).
+    shop_frames_stores: str = ""
+    # Сколько позиций уходит в одну партию и сколько за UTC-сутки суммарно (бюджет). Потолок
+    # партии 400: позиция с 7 кадрами это ≈ 440 КБ base64, а партия у Anthropic — до 256 МБ.
+    # Бэклог уезжает партиями подряд: конец каждой ставит следующий submit.
+    shop_frames_max_per_batch: int = Field(100, ge=1, le=400)
+    shop_frames_daily_cap: int = Field(2_000, ge=0)
+    # Ниже этой уверенности модели порядок магазина остаётся (гейт PM 22.09: ложная
+    # перестановка хуже исходного порядка). Проверяется при ЧТЕНИИ — ручка без перепрогона.
+    shop_frames_min_confidence: float = Field(0.6, ge=0.0, le=1.0)
+    # Кривой ответ / ошибка партии: столько попыток на один набор кадров, дальше позиция
+    # остаётся в порядке магазина и бюджет не жжёт (гейт BA 22.09).
+    shop_frames_max_attempts: int = Field(3, ge=1)
+    # Кадры ужимаются до этой ширины перед отправкой: ≈ (384×576)/750 ≈ 300 токенов на кадр
+    # вместо 1 280 у оригинала 800×1200. Где брюки в кадре — видно и так.
+    shop_frames_image_width: int = Field(384, ge=128, le=1024)
+    shop_frames_max_frames: int = Field(8, ge=2, le=20)
+    # Партия, не завершившаяся за 24 ч + этот запас, считается брошенной: позиции возвращаются
+    # в пул (Anthropic такие запросы не тарифицирует).
+    shop_frames_abandon_after_h: int = Field(26, ge=1)
+
     # ── Ранжирование ленты Shop (`shop_service.feed`, 19-feed-mapping §5 п.5) ──────────────
     # Та же грамматика, что у Даром (`feed_ranking.compute_feed_score`): свежесть 2^(−age/halflife)
     # от `first_seen_at`, вкус по `category_key` из `user_category_taste` (нормирован к [−1, 1]),
@@ -1299,6 +1337,13 @@ class Settings(BaseSettings):
         с этим множеством, поэтому `" Gdeslon_Zarina ,"` обязан гасить `gdeslon_zarina`."""
         return frozenset(
             key.strip().lower() for key in self.shop_disabled_connectors.split(",") if key.strip()
+        )
+
+    @property
+    def shop_frames_store_keys(self) -> frozenset[str]:
+        """`SHOP_FRAMES_STORES` как множество ключей коннекторов (D-0.46); пусто = без фильтра."""
+        return frozenset(
+            key.strip().lower() for key in self.shop_frames_stores.split(",") if key.strip()
         )
 
     @property

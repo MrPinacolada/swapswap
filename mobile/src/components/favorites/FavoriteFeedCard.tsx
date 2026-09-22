@@ -4,28 +4,27 @@ import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'rea
 
 import { priceDropLabel, SOLD_OUT_STAMP } from '../../lib/favoriteEntries';
 import { pointsLabel } from '../../lib/format';
-import { cardBand, cardPhotoPosition } from '../../lib/glassBand';
-import type { GlassPicture } from '../../lib/glassBand';
+import { cardPhotoPosition } from '../../lib/glassBand';
 import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { CARD_CHIP_MAX_FONT_SCALE } from '../../lib/narrowLayout';
 import {
   priceLabel,
   productBlurhashes,
-  productPicture,
   productRecyclingKey,
 } from '../../lib/shopCard';
+import { productFactChips } from '../../lib/shopWardrobe';
 import { color, font, radius, shadow } from '../../theme';
 import type { FavoriteItem, FavoriteProduct, FavoriteState } from '../../types/favorite';
 import type { ShopStoreBrief } from '../../types/shop';
-import { BAND, chromeStyles, StoreLogo } from '../feed/CardChrome';
-import { GlassBand } from '../feed/GlassBand';
+import { BAND, chromeStyles } from '../feed/CardChrome';
 import { Img } from '../ui/Img';
 
-/** Та же виньетка, что в ленте (`CardChrome`), растянутая на нижние 150 вместо 290: карточка
- *  здесь ниже (4:3 против высоты колоды), и плато 0,66 на её нижней половине накрыло бы фото
- *  почти целиком. `width: '100%'` обязателен: у Image свой размер 2 px, и Yoga берёт его.
- *  Под флагом SHOP_FEED вместо неё то же стекло, что в ленте (`GlassBand`, D-0.20): сохранённые
- *  товары и вещи обязаны выглядеть одинаково. */
+/** Виньетка из ленты (`CardChrome`), растянутая на нижние 150 вместо 290: карточка здесь ниже
+ *  (4:3 против высоты колоды), и плато 0,66 на её нижней половине накрыло бы фото почти
+ *  целиком. `width: '100%'` обязателен: у Image свой размер 2 px, и Yoga берёт его.
+ *  Стекла из ленты здесь нет и под флагом SHOP_FEED (владелец 22.09: «в сохранённых
+ *  размытие снизу не надо»): серверная полоса резана под карточку колоды 4:5 и на 4:3 показывала
+ *  не тот участок кадра, а 144 из ~290 pt высоты — половина карточки серой плитой. */
 const VIGNETTE = require('../../assets/card-vignette.png') as number;
 const VIGNETTE_H = 150;
 
@@ -82,8 +81,7 @@ interface CardSubject {
   photo: string | null;
   /** Ключ ресайкла expo-image: один битмап на предмет во всех местах, где он показан. */
   recyclingKey: string;
-  /** Серверная пред-размытая полоса кадра (есть только у товара); `null` → заливка по blurhash'у. */
-  picture: GlassPicture | null;
+  /** Blurhash первого кадра — плейсхолдер фото до загрузки. */
   blurhash: string | null;
   pill: { kind: 'points' | 'price'; label: string };
   /** Штамп поперёк кадра: состояние вещи или «РАСПРОДАНО» у товара; `null` — кадр чистый. */
@@ -111,9 +109,7 @@ function itemSubject(item: FavoriteItem): CardSubject {
     title: item.title,
     photo: item.photos[0] ?? null,
     recyclingKey: String(item.item_id),
-    // Серверной полосы у вещи нет: стекло заливается цветом кадра (или скримом, пока blurhash
-    // не приезжает — `FavoriteItem.photo_blurhashes` необязательное).
-    picture: null,
+    // `FavoriteItem.photo_blurhashes` необязательное — бэк может не прислать.
     blurhash: item.photo_blurhashes?.[0] ?? null,
     pill: { kind: 'points', label: pointsLabel(item.price_points) },
     stamp: STAMP[item.state] ?? null,
@@ -131,7 +127,6 @@ function productSubject(product: FavoriteProduct): CardSubject {
     title: product.title,
     photo: product.pictures[0] ?? null,
     recyclingKey: productRecyclingKey(product.id),
-    picture: productPicture(product, 0),
     blurhash: productBlurhashes(product)[0] ?? null,
     // Только финальная цена, графитом (D-0.25): зачёркнутой в контракте карточки нет.
     pill: { kind: 'price', label: priceLabel(product) },
@@ -140,8 +135,11 @@ function productSubject(product: FavoriteProduct): CardSubject {
     // Распроданного смотреть незачем: ручка гаснет, строка и мусорка остаются (спек §2.3).
     cta: product.sold_out ? null : 'Смотреть',
     ctaHint: `Смотреть «${product.title}»`,
-    // У товара изъянов не бывает (это не б/у), а факты вещи заменяет чип магазина.
-    facts: [],
+    // У товара изъянов не бывает (это не б/у), а факты вещи заменяет строка бренда. Единственный
+    // чип — тихая метка «уже в гардеробе» (D-0.47): те же слова и тот же слот, что на карточке
+    // ленты, иначе один факт получил бы два вида в двух списках. Рядом с ним в ряду может встать
+    // «Дешевле на N ₽» — они не спорят: один про шкаф, другой про цену.
+    facts: productFactChips(product),
     defects: [],
     store: product.store,
     priceDrop: priceDropLabel(product),
@@ -157,7 +155,8 @@ function productSubject(product: FavoriteProduct): CardSubject {
  * уже на 390).
  *
  * D-0.36 (экран 17): той же карточкой рисуется сохранённый ТОВАР (`kind="product"`) — пилюля цены
- * графитом вместо баллов розой, чип магазина вместо чипов фактов, ручка «Смотреть» вместо «Хочу
+ * графитом вместо баллов розой, строка бренда над названием (D-0.45, как на карточке ленты)
+ * вместо чипов фактов, ручка «Смотреть» вместо «Хочу
  * забрать», штамп «РАСПРОДАНО» у пропавшего и чип «Дешевле на N ₽» при снижении цены. Разметка
  * одна: в спеке товар и вещь в избранном лежат вперемешку, и разные карточки читались бы как
  * разные списки.
@@ -167,7 +166,7 @@ function productSubject(product: FavoriteProduct): CardSubject {
  */
 function FavoriteFeedCardBase(props: Props) {
   const subject = props.kind === 'product' ? productSubject(props.product) : itemSubject(props.item);
-  const { picture, blurhash, stamp } = subject;
+  const { blurhash, stamp } = subject;
   // Тема подписи одна на все карточки и все ленты — тёмная (владелец 21.09, см. `CardChrome`).
   const band = BAND.dark;
   // Колбэки союза разворачиваются здесь, чтобы ниже в разметке был один вызов на действие.
@@ -212,13 +211,9 @@ function FavoriteFeedCardBase(props: Props) {
         </View>
       </View>
 
-      {cardBand() === 'glass' ? (
-        // D-0.20: та же полоса, что на карточке ленты. У вещи серверной полосы нет → заливка
-        // цветом кадра (или скримом, пока blurhash не приезжает). Ниже скрима штампа (zIndex 4).
-        <GlassBand picture={picture} blurhash={blurhash} recyclingKey={`favorite-${subject.recyclingKey}`} />
-      ) : (
-        <Image source={VIGNETTE} style={styles.vignette} resizeMode="stretch" accessible={false} />
-      )}
+      {/* Виньетка и с флагом SHOP_FEED, и без: стекла в избранном нет (см. `VIGNETTE`). Ниже
+          скрима штампа (zIndex 4). */}
+      <Image source={VIGNETTE} style={styles.vignette} resizeMode="stretch" accessible={false} />
       {stamp != null ? (
         <View style={styles.scrim} pointerEvents="none">
           <View style={styles.stamp}>
@@ -235,9 +230,16 @@ function FavoriteFeedCardBase(props: Props) {
       ) : null}
 
       <View style={styles.info}>
+        {/* Товар: бренд строкой над названием, как на карточке ленты (`CardChrome`), тапа у
+            строки здесь нет — тап по карточке открывает товар, магазин на его экране. */}
+        {subject.store != null ? (
+          <Text style={[chromeStyles.brand, band.brand]} numberOfLines={1}>
+            {subject.store.name}
+          </Text>
+        ) : null}
         {/* Название и ручка — один ряд. Ужимается ТОЛЬКО название: обрезанная кнопка перестаёт
             быть аффордансом, а обрезанное название остаётся названием. */}
-        <View style={styles.titleRow}>
+        <View style={[styles.titleRow, subject.store != null && styles.titleRowUnderBrand]}>
           <Text style={[styles.title, band.title, stamp != null && styles.titleDim]} numberOfLines={2}>
             {subject.title}
           </Text>
@@ -254,21 +256,8 @@ function FavoriteFeedCardBase(props: Props) {
             </Pressable>
           ) : null}
         </View>
-        {subject.store != null ||
-        subject.priceDrop != null ||
-        subject.facts.length > 0 ||
-        subject.defects.length > 0 ? (
+        {subject.priceDrop != null || subject.facts.length > 0 || subject.defects.length > 0 ? (
           <View style={styles.chipRow}>
-            {/* Товар: чип магазина на месте чипов фактов — та же белая пилюля и квадратный
-                логотип 20, что на карточке ленты (обход §7). */}
-            {subject.store != null ? (
-              <View style={chromeStyles.ownerChip}>
-                <StoreLogo store={subject.store} />
-                <Text style={chromeStyles.ownerName} numberOfLines={1}>
-                  {subject.store.name}
-                </Text>
-              </View>
-            ) : null}
             {subject.facts.map((label) => (
               <View key={label} style={[chromeStyles.chip, band.chip]}>
                 <Text style={[chromeStyles.chipText, band.chipText]}>{label}</Text>
@@ -432,6 +421,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
+  // Под строкой бренда зазор полосы 9 велик: бренд и название — одна группа, между ними 3.
+  titleRowUnderBrand: { marginTop: -6 },
   // 18/22, чуть меньше ленты (20/25): рядом стоит залитая кнопка шире контурной ручки, и на 390 с
   // прежним кеглем в две строки не влезало «Джинсовая куртка».
   title: { flexShrink: 1, minWidth: 0, fontFamily: font.bold, fontSize: 18, lineHeight: 22 },
@@ -481,8 +472,8 @@ const styles = StyleSheet.create({
   // в 22 % белого вместе с фактами. Метрики чипа фактов.
   dropChip: {
     borderRadius: radius.pill,
-    paddingTop: 3.5,
-    paddingBottom: 6.5,
+    paddingTop: 4,
+    paddingBottom: 6,
     paddingHorizontal: 12,
     backgroundColor: color.accentTint,
     flexShrink: 1,

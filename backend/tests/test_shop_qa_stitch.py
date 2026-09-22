@@ -143,7 +143,7 @@ async def test_real_connector_feed_and_product_api_shape(sm: SM) -> None:
         assert card.photo_count == len(card.pictures)
         assert card.status is ShopProductStatus.ACTIVE
         assert card.group_key is not None
-        detail = await shop_service.product(s, product_id=card.id, storage=storage)
+        detail = await shop_service.product(s, product_id=card.id, user_id=1, storage=storage)
         assert detail.skus, "у Finn Flare размеры из param[Размер]"
         assert all(k.size_label for k in detail.skus)
         assert detail.destination_host
@@ -217,7 +217,9 @@ async def test_love_republic_description_reaches_the_product_screen(sm: SM) -> N
             session_id=None,
         )
         assert page.items
-        detail = await shop_service.product(s, product_id=page.items[0].id, storage=storage)
+        detail = await shop_service.product(
+            s, product_id=page.items[0].id, user_id=1, storage=storage
+        )
         assert detail.description and len(detail.description) > 20
         assert detail.skus == [] and detail.has_sizes is False
         assert detail.attrs.materials == [] and detail.attrs.season is None
@@ -315,7 +317,9 @@ async def test_diag_downstream_of_attrs(sm: SM, connector_key: str, make_adapter
         for card in page.items:
             assert card.pictures and card.photo_count == len(card.pictures)
             assert card.group_key is not None, card
-        detail = await shop_service.product(s, product_id=page.items[0].id, storage=storage)
+        detail = await shop_service.product(
+            s, product_id=page.items[0].id, user_id=1, storage=storage
+        )
         assert detail.destination_host
         if connector_key == "admitad_finn_flare":
             assert detail.has_sizes and detail.skus and detail.sizes_in_stock

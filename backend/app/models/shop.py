@@ -68,6 +68,12 @@ class ShopStore(Base, IdCreatedMixin):
     # у которых своего нет.
     ad_mark_text: Mapped[str | None] = mapped_column(String(300))
     erid_default: Mapped[str | None] = mapped_column(String(60))
+    # Логотип у нас в S3 (D-0.45, `services/shop_logo.py`). `logo_url` выше — исходник из сети;
+    # наружу он не уходит. `logo_wide_key` — из него автоматически при снятии магазина (широкая
+    # коробка, только экран магазина), `logo_wide_src` — из какого адреса сделан (сеть сменила
+    # логотип → переделать). На карточке логотипа нет ни в каком виде (амендмент 2: строка бренда).
+    logo_wide_key: Mapped[str | None] = mapped_column(String(500))
+    logo_wide_src: Mapped[str | None] = mapped_column(String(500))
     # Города с офлайн-магазинами (D-0.28), правятся в CRM. Тот же канонический набор, что у
     # `User.city` / `Event.city`, иначе таргет по городу не сойдётся.
     cities: Mapped[list[str]] = mapped_column(
@@ -92,6 +98,28 @@ class ShopStore(Base, IdCreatedMixin):
     )
 
     __table_args__ = (UniqueConstraint("connector_key", name="uq_shop_stores_connector_key"),)
+
+
+class ShopFrameBatch(Base, IdCreatedMixin):
+    """Партия запросов к нейронке на порядок кадров (D-0.46): одна строка на batch Anthropic.
+    `items` — снимок того, что ушло: `{custom_id: {product_id, srcs}}`; результат применяется,
+    только если `srcs` у позиции те же, что были при отправке (снятие фида могло их сменить)."""
+
+    __tablename__ = "shop_frame_batches"
+
+    batch_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    model: Mapped[str] = mapped_column(String(80), nullable=False)
+    # in_progress → ended (результаты применены) | abandoned (не завершилась в срок).
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="in_progress")
+    items: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # Итог применения: `{applied, kept, discarded, errored, expired, invalid}` и токены.
+    counts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (UniqueConstraint("batch_id", name="uq_shop_frame_batches_batch_id"),)
 
 
 class ShopProduct(Base, IdCreatedMixin):
@@ -142,6 +170,13 @@ class ShopProduct(Base, IdCreatedMixin):
     )
     # Ключ полосы ПЕРВОЙ обработанной картинки — карточке в ленте нужна одна.
     picture_blur: Mapped[str | None] = mapped_column(String(500))
+    # Порядок кадров от нейронки (D-0.46, `services/shop_frames.py`): `{v, model, at, batch_id,
+    # order: [src…] лучший первым, confidence, frames: {src: {view, item_visible, item_fit,
+    # tryon_fit, packshot_fit, other_items}}, usage}`. `pictures` выше ВСЕГДА в порядке магазина;
+    # перестановка применяется при чтении (`shop_frames.ordered_pictures`) и только пока набор
+    # `src` совпадает с `order` — магазин сменил фото, и она гаснет сама. Неудача хранится тут же:
+    # `{v, srcs, error, attempts}` — чтобы не перепрогонять кривую позицию каждый час.
+    frame_analysis: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # `color`, `color_rgb`, `materials[]`, `season`, `branch` women|kids (19-feed-mapping §4).
     attrs: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")

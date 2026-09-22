@@ -223,7 +223,8 @@ async def test_feed_serves_only_active_of_position(
     assert "old_price" not in card
     assert card["sizes_in_stock"] == ["44", "One Size"]  # 46 — остаток 0
     assert card["has_sizes"] is True and card["photo_count"] == 1
-    assert card["store"] == {"id": ids["store_a"], "name": "Магазин А", "logo_url": None}
+    # На карточке магазин — только имя (D-0.45, амендмент 2: строка бренда, без логотипа).
+    assert card["store"] == {"id": ids["store_a"], "name": "Магазин А"}
     assert card["status"] == "ACTIVE"
 
     # Первая страница = открытие ленты: одно серверное событие, с session_id и без user_id.
@@ -314,9 +315,7 @@ async def test_forged_cursor_out_of_int64_is_422_not_500(
         {"a": anchor, "t": 0, "s": 1.0, "i": 0},
     ]
     for payload in bad_feed:
-        r = await api.get(
-            "/shop/feed", headers=_auth(uid), params={"cursor": _cursor(payload)}
-        )
+        r = await api.get("/shop/feed", headers=_auth(uid), params={"cursor": _cursor(payload)})
         assert r.status_code == 422, (payload, r.status_code, r.text)
         assert r.json()["error"] == "bad_cursor"
 

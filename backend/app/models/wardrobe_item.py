@@ -51,6 +51,14 @@ class WardrobeItem(Base, IdCreatedMixin):
     item_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("items.id", ondelete="SET NULL"), index=True
     )
+    # Provenance ref (SHOP_PRODUCT only): товар магазина-партнёра, из которого сняли кадр.
+    # SET NULL по тому же доводу, что у `item_id`, и он здесь даже сильнее: каталог чужой, карточку
+    # уносит снятие фида (или выключённый магазин через CASCADE от `shop_stores`), а вещь в шкафу
+    # человека от этого пропасть не должна. Снимок фото, названия и категории живёт независимо —
+    # гаснет только кнопка «в магазин».
+    shop_product_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL"), index=True
+    )
     # SNAPSHOT — copied into a private wardrobe/ key at add-time (NOT a live Item.photos ref).
     original_photo_key: Mapped[str] = mapped_column(String, nullable=False)
     # bg-removal result (PNG w/ alpha), NULL until the worker finishes.
@@ -68,6 +76,20 @@ class WardrobeItem(Base, IdCreatedMixin):
     # приём, что `looks.rendered_on_preset` в D-135 — писать факт в момент события, а не выводить
     # его задним числом из текущего состояния флагов.
     bg_packshot: Mapped[bool | None] = mapped_column(Boolean)
+    # 22.09: кадр товара, уехавший в шкаф, УЖЕ был пэкшотом (`shop_frames.wardrobe_frame` нашла
+    # `packshot_fit >= WARDROBE_PACKSHOT_MIN`). Читает воркер вырезки: за перерисовку товарного
+    # кадра в товарный кадр платить fashn не за что, а за кадр НА МОДЕЛИ — ровно за то же, за что
+    # и на своей вещи (вешалка, комната, вещь не выпрямлена).
+    #
+    # Поле, а не повторный вызов `wardrobe_frame` по `shop_product_id`: карточка живая, магазин
+    # меняет фото, нейронка переразмечает — и второй вызов ответил бы про ДРУГОЙ кадр, а в шкафу
+    # лежит снимок, снятый один раз. Факт пишется в момент выбора (тот же приём, что `bg_packshot`
+    # выше и `looks.rendered_on_preset` в D-135).
+    #
+    # NULL — «не знаем»: вещи не из магазина и строки до 22.09. Воркер читает NULL как «не платить»
+    # (поведение до правки): пропущенный пэкшот портит силуэт одной вещи, лишний — уходит деньгами
+    # по всему чужому ассортименту.
+    shop_frame_packshot: Mapped[bool | None] = mapped_column(Boolean)
     display_mode: Mapped[WardrobeDisplayMode] = mapped_column(
         Enum(WardrobeDisplayMode, name="wardrobe_display_mode"),
         default=WardrobeDisplayMode.AUTO,
@@ -143,6 +165,17 @@ class WardrobeItem(Base, IdCreatedMixin):
             "item_id",
             unique=True,
             postgresql_where=text("source_type = 'FEED_ITEM'"),
+        ),
+        # Тот же приём для товара магазина: повторный тап «в гардероб» по той же карточке обязан
+        # вернуть ту же строку, а не завести вторую. Партиал по `source_type` — иначе индекс ловил
+        # бы и строки с NULL-ссылкой (SET NULL после ухода товара из каталога), и второй товар
+        # того же человека, чья карточка тоже успела погаснуть, в него бы не влез.
+        Index(
+            "uq_wardrobe_user_shop_product",
+            "user_id",
+            "shop_product_id",
+            unique=True,
+            postgresql_where=text("source_type = 'SHOP_PRODUCT'"),
         ),
         # D-137 FR-3: одна публикация — одна вещь шкафа. Партиал (OWN + NOT NULL) не конфликтует с
         # юником выше: тот покрывает только FEED_ITEM, этот только OWN, и пересечься они не могут.

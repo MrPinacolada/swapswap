@@ -28,13 +28,10 @@ import {
   collapseToBucket,
   type WardrobePickerBucket,
 } from '../../lib/wardrobe';
-import {
-  hasLivePublication,
-  needsPublicationFix,
-  PUBLICATION_LABEL,
-  tileMarker,
-} from '../../lib/wardrobeHome';
+import { PUBLICATION_LABEL, wardrobeGiveMode } from '../../lib/wardrobeHome';
 import { haptics } from '../../lib/haptics';
+import { SHOP_FEED } from '../../lib/shopFeed';
+import { SHOP_WARDROBE_COPY, shopProductLine } from '../../lib/shopWardrobe';
 import { track } from '../../lib/telemetry';
 import type { RootStackParamList } from '../../navigation/types';
 import { confirmDialog } from '../../store/dialog';
@@ -203,6 +200,21 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
     nav.navigate('WardrobeGive', { wardrobeItemId: item.id, source: 'sheet' });
   }, [item, nav]);
 
+  /**
+   * D-0.47: открыть карточку товара, из которого снята вещь.
+   *
+   * Наш экран товара, а не сайт магазина: партнёрская ссылка выдаётся только `POST /shop/…/out` и
+   * обязана идти с пометкой рекламы и erid (D-0.31). Отсюда же человек увидит сегодняшние размеры
+   * и сможет уйти в магазин одним тапом.
+   */
+  const openShopProduct = useCallback(() => {
+    const productId = item?.shop_product?.id ?? item?.shop_product_id;
+    if (productId == null) return;
+    haptics.tick();
+    sheet.current?.dismiss();
+    nav.navigate('ShopProduct', { id: productId });
+  }, [item, nav]);
+
   /** D-142: увести чинить ОТКЛОНЁННУЮ публикацию. Тот же экран правки, что из «Моих вещей», —
    *  заводить для этого второй маршрут незачем. */
   const onFixPublication = useCallback(() => {
@@ -250,6 +262,27 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
 
   const showingCutout =
     item != null && item.has_cutout && item.display_mode === 'AUTO' && item.bg_status === 'DONE';
+  // Что стоит на месте моста в ленту (порядок веток — в `wardrobeGiveMode`, под тестом).
+  const giveMode = item != null ? wardrobeGiveMode(item) : 'give';
+  const shopProduct = giveMode === 'shop' ? (item?.shop_product ?? null) : null;
+  /**
+   * D-0.47: подпись под ссылкой в магазин — сегодняшние магазин и цена.
+   *
+   * Ссылки нет, когда вести некуда: карточка уехала из каталога (`shop_product` пуст), товар
+   * распродан или ленты магазинов в этой сборке нет вовсе. Последнее — не перестраховка: экраны
+   * Shop монтируются только под `SHOP_FEED` (`RootNavigator`), и `navigate('ShopProduct')` без
+   * флага уронил бы навигацию. Вещь в шкафу при этом живёт дольше флага.
+   */
+  const shopLink =
+    SHOP_FEED && shopProduct != null && shopProduct.available
+      ? shopProductLine(shopProduct)
+      : null;
+  // «Нет в продаже» говорим ТОЛЬКО про распроданное. Выключенный `SHOP_FEED` про продажу ничего не
+  // сообщает — там просто некуда вести, и врать за магазин мы не станем: остаётся одно объяснение.
+  const shopGoneLine =
+    shopProduct != null && !shopProduct.available
+      ? `${shopProduct.store_name}. ${SHOP_WARDROBE_COPY.sheetGone}`
+      : null;
   // Видимая категория вещи = кастомная полка ?? бакет группы (D-94, приоритет полки).
   const categoryName =
     item != null
@@ -318,22 +351,71 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
               <Ionicons name="chevron-forward" size={20} color={color.muted} />
             </Pressable>
 
-            {/* Мост в ленту. Три взаимоисключающие ветки, и разница между ними принципиальна:
-                своя вещь без публикации — предложение; своя с живой публикацией — СТАТУС без
-                действия (второй публикации одной вещи не бывает, FR-3, бэк отвечает 409, и звать
-                в форму значило бы потратить минуту человека на заведомый отказ); чужая — прямое
-                объяснение, почему отдать нельзя.
+            {/* Мост в ленту. Взаимоисключающие ветки, и разница между ними принципиальна: своя
+                вещь без публикации — предложение; своя с живой публикацией — СТАТУС без действия
+                (второй публикации одной вещи не бывает, FR-3, бэк отвечает 409, и звать в форму
+                значило бы потратить минуту человека на заведомый отказ); чужая и товар магазина —
+                прямое объяснение, почему отдать нельзя.
+
+                Какая ветка чья, решает `wardrobeGiveMode` (под тестом): порядок здесь — правило, а
+                не стилистика, и цепочкой тернарников в разметке его нельзя было проверить ничем,
+                кроме глаз.
 
                 Строка, а не кнопка, и это тот же разбор, что у «Собрать образ» выше: шторку
                 открывают ПОСМОТРЕТЬ вещь, и два полноширинных призыва с обоих концов формы
                 владелец уже забраковал (2026-08-19). Зелёный тут — не украшение: в приложении он
                 значит ровно «отдаю» (DESIGN.md, диск в баре, `variant="give"`), и другого цвета у
                 этого действия быть не может. */}
-            {item.source_type === 'FEED_ITEM' ? (
+            {giveMode === 'shop' ? (
+              /* D-0.47 (владелец 22.09). «Отдать даром» здесь НЕ показывается вовсе, а не
+                 показывается и отказывает: вещи у человека физически нет, бэк отвечает 422
+                 `wardrobe_item_from_shop`, и звать заполнять карточку ради отказа значит потратить
+                 минуту на заведомо мёртвый путь (тот же разбор, что у живой публикации выше).
+
+                 На месте действия — ссылка на карточку товара и объяснение. Ссылка ведёт на НАШ
+                 экран товара, а не на сайт магазина: партнёрский переход обязан идти вместе с
+                 пометкой рекламы и erid (D-0.31), а они живут там. Цена и наличие приезжают в
+                 `shop_product` живыми — снимок в шкафу застыл на дне добавления, и вести за
+                 товаром по вчерашней цене мы не вправе. */
+              <>
+                {shopLink != null ? (
+                  <Pressable
+                    onPress={openShopProduct}
+                    disabled={busy}
+                    style={({ pressed }) => [
+                      styles.buildRow,
+                      pressed ? styles.buildRowPressed : null,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${SHOP_WARDROBE_COPY.sheetLinkTitle}. ${shopLink}`}
+                  >
+                    <View style={styles.buildInfo}>
+                      <Text style={styles.buildTitle} numberOfLines={1}>
+                        {SHOP_WARDROBE_COPY.sheetLinkTitle}
+                      </Text>
+                      <Text style={styles.buildSub} numberOfLines={1}>
+                        {shopLink}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={20} color={color.muted} />
+                  </Pressable>
+                ) : shopGoneLine != null ? (
+                  /* Товар распродан или магазин выключен: ведём человека туда, где купить
+                     нечего, только зря. Факт называем, строку оставляем неподвижной. */
+                  <View style={styles.publishedRow}>
+                    <Ionicons name="lock-closed-outline" size={18} color={color.muted} />
+                    <Text style={styles.unavailableText} numberOfLines={1}>
+                      {shopGoneLine}
+                    </Text>
+                  </View>
+                ) : null}
+                <Text style={styles.foreignNote}>{SHOP_WARDROBE_COPY.sheetNote}</Text>
+              </>
+            ) : giveMode === 'foreign' ? (
               <Text style={styles.foreignNote}>
                 Эта вещь чужая, из твоего избранного. Отдавать можно только свои вещи.
               </Text>
-            ) : tileMarker(item) != null ? (
+            ) : giveMode === 'unavailable' ? (
               /* D-142 (владелец 2026-09-09): вещи фактически нет — отдана, забронирована,
                  попросили. Предлагать «Отдать даром» здесь значит звать человека заполнять
                  карточку ради отказа: сервер такую публикацию не примет, а на отданной вещи это
@@ -347,7 +429,7 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
                     : (PUBLICATION_LABEL[item.item_status ?? ''] ?? 'Сейчас недоступна')}
                 </Text>
               </View>
-            ) : needsPublicationFix(item) ? (
+            ) : giveMode === 'fix' ? (
               /* D-142: у отклонённой публикации ещё есть попытки — ведём чинить ЕЁ, а не заводить
                  вторую карточку на тот же предмет (так и предписывал FR-4). «Отдать даром» ниже
                  останется, когда попытки кончатся: тогда сервер закроет прошлую сам. */
@@ -369,7 +451,7 @@ export const WardrobeItemSheet = forwardRef<WardrobeItemHandle, Props>(function 
                 </View>
                 <Ionicons name="chevron-forward" size={20} color={color.giveDeep} />
               </Pressable>
-            ) : hasLivePublication(item) ? (
+            ) : giveMode === 'published' ? (
               <View style={styles.publishedRow}>
                 <Ionicons name="checkmark-circle-outline" size={18} color={color.giveDeep} />
                 <Text style={styles.publishedText}>

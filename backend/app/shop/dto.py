@@ -79,6 +79,11 @@ class ProductAttrs:
     # карточка несёт их списком, а `color` остаётся цветом обложки. У магазина без склейки здесь
     # один цвет или пусто.
     colors: list[str] = field(default_factory=list)
+    # Сколько ПЕРВЫХ кадров галереи принадлежат представителю (цвету обложки): у склеенной
+    # карточки (D-0.38) за ними идут по одному кадру других цветов. Нужно D-0.46: нейронка
+    # переставляет кадры только внутри своего цвета, иначе первым мог бы встать другой цвет, а
+    # «В магазин» открывает страницу представителя. У магазина без склейки = длине галереи.
+    head_frames: int | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -88,6 +93,7 @@ class ProductAttrs:
             "materials": list(self.materials),
             "season": self.season,
             "colors": list(self.colors),
+            "head_frames": self.head_frames,
         }
 
 

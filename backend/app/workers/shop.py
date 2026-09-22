@@ -42,9 +42,14 @@ from app.core.logging_setup import _known_secrets
 from app.core.redis import redis as core_redis
 from app.models.enums import ShopNetwork, ShopPlacement
 from app.models.shop import ShopStore
-from app.services import ops_notify
+from app.services import ops_notify, shop_frames, shop_logo
 from app.services import shop_sync_service as svc
-from app.services.shop_media import DOWNLOAD_TIMEOUT_SEC, make_fetch, process_product_media
+from app.services.shop_media import (
+    DOWNLOAD_TIMEOUT_SEC,
+    FEED_PREFETCH_FRAMES,
+    make_fetch,
+    process_product_media,
+)
 from app.services.shop_media import url_allowed_resolved as media_url_allowed
 from app.services.shop_sync_service import SyncStats, sync_lock_key
 from app.shop.ports import ShopPackage, StoreConnector
@@ -53,6 +58,9 @@ _log = logging.getLogger("swap.shop.sync")
 
 JOB_SHOP_SYNC_STORE = "shop_sync_store"
 JOB_SHOP_MEDIA = "shop_media"
+JOB_SHOP_STORE_LOGO = "shop_store_logo"
+JOB_SHOP_FRAMES_SUBMIT = "shop_frames_submit"
+JOB_SHOP_FRAMES_COLLECT = "shop_frames_collect"
 # Лок снятия одного магазина. TTL — страховка от упавшего держателя; нормальное снятие
 # укладывается в минуты.
 SYNC_LOCK_TTL_SEC = 3600
@@ -60,11 +68,9 @@ SYNC_LOCK_TTL_SEC = 3600
 # общего `job_timeout` воркера (тот считан под модерацию).
 SYNC_JOB_TIMEOUT_SEC = 1800
 MEDIA_JOB_TIMEOUT_SEC = 300
-# Сколько кадров карточки обрабатывает снятие фида (владелец 21.09): те, что человек видит в
-# карточке сразу. Остальные — по сигналу «тапнул за вторым фото», см. `shop_media`.
-FEED_PREFETCH_FRAMES = 3
 
 EnqueueMedia = Callable[[int], Awaitable[None]]
+EnqueueStoreLogo = Callable[[int], Awaitable[None]]
 
 
 def load_shop_package() -> ShopPackage | None:
@@ -88,11 +94,18 @@ def load_shop_package() -> ShopPackage | None:
 # снятие, пока идёт текущее); имя здесь оставлено ради вызывающих, которые знали его отсюда.
 __all__ = [
     "FEED_PREFETCH_FRAMES",
+    "JOB_SHOP_FRAMES_COLLECT",
+    "JOB_SHOP_FRAMES_SUBMIT",
     "JOB_SHOP_MEDIA",
+    "JOB_SHOP_STORE_LOGO",
     "JOB_SHOP_SYNC_STORE",
     "MEDIA_JOB_TIMEOUT_SEC",
     "SYNC_JOB_TIMEOUT_SEC",
+    "shop_frames_collect",
+    "shop_frames_submit",
+    "shop_frames_tick",
     "shop_media",
+    "shop_store_logo",
     "shop_sync_all",
     "shop_sync_store",
     "sync_lock_key",
@@ -112,6 +125,7 @@ async def sync_store(
     redis: Redis | None = None,
     now: datetime | None = None,
     enqueue_media: EnqueueMedia | None = None,
+    enqueue_store_logo: EnqueueStoreLogo | None = None,
 ) -> SyncStats:
     """Одно снятие магазина от сети до `last_sync_stats`. Никогда не поднимает исключение
     наружу: ошибка ложится в `last_sync_stats.error` (строки магазина ещё нет — заводится
@@ -148,6 +162,9 @@ async def sync_store(
             store.last_sync_stats = stats.as_json()
             store.last_sync_at = now
             store_id = store.id
+            # D-0.45: сеть отдала новый адрес логотипа (или его ещё не забирали) — широкий вид
+            # делает медиа-очередь после коммита, как и превью карточек.
+            logo_needed = shop_logo.needs_wide_refresh(store)
         if info.tariffs is not None:
             _log.info("shop sync %s: tariffs=%s", key, _short(info.tariffs))
         _log.info(
@@ -186,6 +203,12 @@ async def sync_store(
                     type(exc).__name__,
                 )
                 break
+
+    if enqueue_store_logo is not None and logo_needed:
+        try:
+            await enqueue_store_logo(store_id)
+        except Exception as exc:  # noqa: BLE001 — логотип догонит следующим снятием
+            _log.warning("shop sync %s: enqueue store logo failed (%s)", key, type(exc).__name__)
 
     dropped = svc.catalog_dropped(previous, stats)
     if dropped is not None:
@@ -317,6 +340,21 @@ def _media_enqueuer(arq_redis: Any, settings: Settings) -> EnqueueMedia:
     return _enqueue
 
 
+def _store_logo_enqueuer(arq_redis: Any, settings: Settings) -> EnqueueStoreLogo:
+    """Широкий логотип магазина (D-0.45) — в очередь медиа, как превью карточек. `_job_id` на
+    магазин: снятие и ручной запуск из CRM в одну минуту не должны качать логотип дважды."""
+
+    async def _enqueue(store_id: int) -> None:
+        await arq_redis.enqueue_job(
+            JOB_SHOP_STORE_LOGO,
+            store_id,
+            _queue_name=settings.arq_media_queue,
+            _job_id=f"shop_store_logo:{store_id}",
+        )
+
+    return _enqueue
+
+
 async def shop_sync_all(ctx: dict[str, Any]) -> dict[str, Any]:
     """Крон: по задаче `shop_sync_store` на каждый коннектор реестра. `_job_id` с датой —
     двойной запуск крона в один день (рестарт воркера) не ставит второй комплект."""
@@ -361,12 +399,52 @@ async def shop_sync_store(ctx: dict[str, Any], connector_key: str) -> dict[str, 
             settings,
             redis=core_redis,
             enqueue_media=_media_enqueuer(arq_redis, settings),
+            enqueue_store_logo=_store_logo_enqueuer(arq_redis, settings),
         )
     finally:
         await arq_redis.delete(lock)
     result = stats.as_json()
     result.pop("unmapped_nodes", None)  # в результате задачи (Valkey) — только числа
+    # D-0.46: порядок кадров новым позициям — сразу после снятия, а не на часовом тике крона.
+    # `_job_id` на магазин и день: повторный ручной запуск из CRM второй submit не ставит; сам
+    # submit no-op, если партия уже летит или отправлять нечего.
+    if settings.shop_frames_enabled:
+        await enqueue_frames_submit(
+            arq_redis, settings, job_id=f"{JOB_SHOP_FRAMES_SUBMIT}:sync:{connector_key}:{today()}"
+        )
     return result
+
+
+def today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+async def enqueue_frames_submit(arq_redis: Any, settings: Settings, *, job_id: str) -> None:
+    await arq_redis.enqueue_job(
+        JOB_SHOP_FRAMES_SUBMIT, _queue_name=settings.arq_media_queue, _job_id=job_id
+    )
+
+
+async def shop_store_logo(ctx: dict[str, Any], store_id: int) -> dict[str, bool]:
+    """Широкий логотип магазина из логотипа сети (D-0.45, `services/shop_logo.py`). Тот же
+    защищённый скачиватель, что у превью: SSRF-гард на адресе, потолок байт, только image/*."""
+
+    async def _guard(request: httpx.Request) -> None:
+        if not await media_url_allowed(str(request.url)):
+            raise httpx.RequestError("url rejected", request=request)
+
+    async with httpx.AsyncClient(
+        timeout=DOWNLOAD_TIMEOUT_SEC,
+        follow_redirects=True,
+        event_hooks={"request": [_guard]},
+    ) as client:
+        updated = await shop_logo.refresh_store_logo(
+            SessionFactory,
+            ctx["storage"],
+            store_id,
+            fetch=make_fetch(client, max_bytes=shop_logo.MAX_LOGO_BYTES),
+        )
+    return {"updated": updated}
 
 
 async def shop_media(
@@ -400,3 +478,87 @@ async def shop_media(
             limit=limit,
         )
     return {"processed": processed}
+
+
+# ── Порядок кадров от нейронки (D-0.46, `services/shop_frames.py`) ────────────────────────────
+
+
+async def shop_frames_submit(ctx: dict[str, Any], limit: int | None = None) -> dict[str, Any]:
+    """Собрать партию позиций без актуальной перестановки и отправить в Message Batches. Крон
+    основного воркера кладёт эту задачу в медиа-очередь (Pillow ужимает кадры — не место
+    основной очереди, D-142). `_job_id` — одна такая задача в очереди за раз."""
+    settings = get_settings()
+    if not settings.shop_frames_enabled:
+        return {"skipped": "disabled"}
+
+    async def _guard(request: httpx.Request) -> None:
+        if not await media_url_allowed(str(request.url)):
+            raise httpx.RequestError("url rejected", request=request)
+
+    async with httpx.AsyncClient(
+        timeout=DOWNLOAD_TIMEOUT_SEC,
+        follow_redirects=True,
+        event_hooks={"request": [_guard]},
+    ) as client:
+        batch = await shop_frames.submit_batch(
+            SessionFactory,
+            ctx["storage"],
+            settings,
+            fetch=make_fetch(client, max_bytes=settings.max_photo_bytes),
+            limit=limit,
+        )
+    if batch is None:
+        return {"submitted": 0}
+    return {"submitted": len(batch.items), "batch_id": batch.batch_id}
+
+
+async def shop_frames_collect(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Опросить партии в полёте и применить результаты; переставленным позициям дослать
+    превью первых кадров нового порядка."""
+    settings = get_settings()
+    if not settings.shop_frames_enabled:
+        return {"skipped": "disabled"}
+    arq_redis = ctx["redis"]
+
+    async def _enqueue(product_id: int, limit: int) -> None:
+        await arq_redis.enqueue_job(
+            JOB_SHOP_MEDIA, product_id, limit, _queue_name=settings.arq_media_queue
+        )
+
+    async def _next_batch(batch_id: str) -> None:
+        # Партия собрана → следующая сразу, не дожидаясь часового тика: бэклог каталога
+        # (первое включение, новый магазин) уезжает партиями по `SHOP_FRAMES_MAX_PER_BATCH`
+        # одна за другой в пределах дневного бюджета. `_job_id` по партии — без дублей.
+        await enqueue_frames_submit(
+            arq_redis, settings, job_id=f"{JOB_SHOP_FRAMES_SUBMIT}:after:{batch_id}"
+        )
+
+    return await shop_frames.collect_batches(
+        SessionFactory, settings, enqueue_media=_enqueue, enqueue_submit=_next_batch
+    )
+
+
+async def shop_frames_tick(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Крон основного воркера: раз в 10 минут кладёт `collect` в медиа-очередь, а в начале
+    каждого часа ещё и `submit` (страховка: обычно submit ставят конец снятия и конец партии).
+    Обе задачи идемпотентны: `submit` no-op при партии в полёте, `collect` без партий — пустой
+    проход."""
+    settings = get_settings()
+    if not settings.shop_frames_enabled:
+        return {"skipped": "disabled"}
+    now = datetime.now(UTC)
+    stamp = now.strftime("%Y%m%d%H%M")
+    await ctx["redis"].enqueue_job(
+        JOB_SHOP_FRAMES_COLLECT,
+        _queue_name=settings.arq_media_queue,
+        _job_id=f"{JOB_SHOP_FRAMES_COLLECT}:{stamp}",
+    )
+    submitted = False
+    if now.minute < 10:
+        await ctx["redis"].enqueue_job(
+            JOB_SHOP_FRAMES_SUBMIT,
+            _queue_name=settings.arq_media_queue,
+            _job_id=f"{JOB_SHOP_FRAMES_SUBMIT}:{now.strftime('%Y%m%d%H')}",
+        )
+        submitted = True
+    return {"collect": True, "submit": submitted}

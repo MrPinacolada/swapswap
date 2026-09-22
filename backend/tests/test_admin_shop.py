@@ -222,7 +222,14 @@ async def test_список_видит_коннекторы_без_строки_
     for key, row in rows.items():
         assert row["enabled"] is None and row["store_id"] is None
         assert row["env_disabled"] is False
-        assert row["counts"] == {"active": 0, "unmapped": 0, "hidden": 0, "sold_out": 0}
+        assert row["counts"] == {
+            "active": 0,
+            "unmapped": 0,
+            "hidden": 0,
+            "sold_out": 0,
+            "frames_analyzed": 0,
+            "frames_eligible": 0,
+        }
         assert row["cities"] == [] and row["pending_nodes"] == 0
         assert row["last_sync_at"] is None and row["last_sync_stats"] is None
         assert row["display_name"] == CONNECTORS[key].display_name
@@ -242,7 +249,14 @@ async def test_список_со_строкой_магазина_несёт_сч
     a = rows[KEY_A]
     assert a["store_id"] == store_id and a["enabled"] is True
     assert a["name"] == "Магазин А" and a["display_name"] == CONNECTORS[KEY_A].display_name
-    assert a["counts"] == {"active": 2, "unmapped": 3, "hidden": 1, "sold_out": 1}
+    assert a["counts"] == {
+        "active": 2,
+        "unmapped": 3,
+        "hidden": 1,
+        "sold_out": 1,
+        "frames_analyzed": 0,
+        "frames_eligible": 0,
+    }
     assert a["cities"] == ["Казань"] and a["pending_nodes"] == 1
     assert a["last_sync_stats"] == {"active": 2, "unmapped": 3, "error": None}
     assert a["last_sync_at"] is not None
@@ -302,7 +316,14 @@ async def test_patch_enabled_каскадом_прячет_и_оживляет_�
     r = await api.patch(f"/admin/shop/stores/{KEY_A}", headers=_auth(mod), json={"enabled": False})
     assert r.status_code == 200, r.text
     assert r.json()["enabled"] is False
-    assert r.json()["counts"] == {"active": 0, "unmapped": 0, "hidden": 7, "sold_out": 0}
+    assert r.json()["counts"] == {
+        "active": 0,
+        "unmapped": 0,
+        "hidden": 7,
+        "sold_out": 0,
+        "frames_analyzed": 0,
+        "frames_eligible": 0,
+    }
     assert all(st == "HIDDEN" for st, _ in (await _statuses(sm, store_id)).values())
 
     r = await api.patch(f"/admin/shop/stores/{KEY_A}", headers=_auth(mod), json={"enabled": True})
@@ -314,7 +335,14 @@ async def test_patch_enabled_каскадом_прячет_и_оживляет_�
     assert after["a3"] == ("SOLD_OUT", "DRESSES_DRESSES")  # два пропуска — не в ленту
     assert after["p1"][0] == after["p2"][0] == after["p3"][0] == "UNMAPPED"
     assert after["i1"][0] == "HIDDEN"  # узел IGNORED (D-0.35) не оживает
-    assert r.json()["counts"] == {"active": 2, "unmapped": 3, "hidden": 1, "sold_out": 1}
+    assert r.json()["counts"] == {
+        "active": 2,
+        "unmapped": 3,
+        "hidden": 1,
+        "sold_out": 1,
+        "frames_analyzed": 0,
+        "frames_eligible": 0,
+    }
 
     # Повтор того же значения — no-op без записи в журнал.
     r = await api.patch(f"/admin/shop/stores/{KEY_A}", headers=_auth(mod), json={"enabled": True})

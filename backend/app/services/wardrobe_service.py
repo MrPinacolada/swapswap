@@ -32,11 +32,12 @@ from app.models.enums import (
     WardrobeWarmth,
 )
 from app.models.item import Item
+from app.models.shop import ShopProduct
 from app.models.wardrobe_custom_category import WardrobeCustomCategory
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics
-from app.services.images import process_image_async
+from app.services import analytics, shop_frames, shop_media
+from app.services.images import FEED_EXTRA_FORMATS, process_image_async, process_image_full_async
 from app.services.moderation import parse_visual_attrs
 from app.services.storage import StorageProvider, storage_key
 from app.services.weather_score import default_warmth
@@ -339,6 +340,28 @@ async def feed_items_in_wardrobe(
     return {i for i in rows if i is not None}
 
 
+async def shop_products_in_wardrobe(
+    session: AsyncSession, *, user_id: int, product_ids: Sequence[int]
+) -> set[int]:
+    """Какие из этих товаров магазина УЖЕ лежат в гардеробе человека (22.09).
+
+    Зеркало `feed_items_in_wardrobe` и по тем же доводам: один запрос на страницу
+    (`shop_product_id IN (…)`) вместо EXISTS на карточку, фильтр `SHOP_PRODUCT` повторяет предикат
+    партиал-юника `uq_wardrobe_user_shop_product` (читать «уже добавлено» надо ровно по тому
+    индексу, который делает запись идемпотентной), пустой вход — пустой ответ без запроса.
+    """
+    if not product_ids:
+        return set()
+    rows = await session.scalars(
+        select(WardrobeItem.shop_product_id).where(
+            WardrobeItem.user_id == user_id,
+            WardrobeItem.shop_product_id.in_(product_ids),
+            WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
+        )
+    )
+    return {i for i in rows if i is not None}
+
+
 @dataclass(frozen=True)
 class WardrobeAggregates:
     """Счётчики по ВСЕМУ шкафу: бирки чипов, размер, число своих вещей."""
@@ -354,6 +377,11 @@ class WardrobeAggregates:
     #: Рядом с `own_total`, а не вместо него: то — метрика активации `own_bucket`, ряд по ней
     #: снят по старому определению, и менять смысл посреди ряда значит сравнить несравнимое.
     own_live_total: int
+    #: Товары магазина (22.09). Отдельным числом по тому же доводу, по которому когда-то
+    #: понадобился `own_total`: `total` теперь складывается из ТРЁХ разных вещей, и «шкаф
+    #: наполняется» по нему стало бы правдой от одних только карточек магазина, которых человек
+    #: даже не купил. Без этого числа третье слагаемое из ответа не вычитается ничем.
+    shop_total: int
 
 
 async def aggregates(session: AsyncSession, *, user_id: int) -> WardrobeAggregates:
@@ -393,10 +421,13 @@ async def aggregates(session: AsyncSession, *, user_id: int) -> WardrobeAggregat
     by_category: dict[int, int] = {}
     total = 0
     own_total = 0
+    shop_total = 0
     for custom_id, group_key, source_type, n in rows:
         total += n
         if source_type == WardrobeSourceType.OWN:
             own_total += n
+        elif source_type == WardrobeSourceType.SHOP_PRODUCT:
+            shop_total += n
         if custom_id is not None:
             by_category[custom_id] = by_category.get(custom_id, 0) + n
         else:
@@ -415,7 +446,7 @@ async def aggregates(session: AsyncSession, *, user_id: int) -> WardrobeAggregat
         )
     )
     return WardrobeAggregates(
-        by_group, by_category, total, own_total, own_total - (given or 0)
+        by_group, by_category, total, own_total, own_total - (given or 0), shop_total
     )
 
 
@@ -607,6 +638,173 @@ async def add_feed_item(
     return wi, True
 
 
+# Потолок на скачивание кадра товара с CDN магазина в ЗАПРОСЕ. Отдельный от `max_photo_bytes`
+# смысла не имеет (тот же потолок, что у снятия фида), а таймаут короче воркерного
+# (`shop_media.DOWNLOAD_TIMEOUT_SEC` = 20 с): там это фоновая работа, здесь человек ждёт ответа.
+_SHOP_FRAME_TIMEOUT_SEC = 10.0
+
+
+async def _shop_frame_bytes(
+    storage: StorageProvider, frame: shop_frames.WardrobeFrame, *, max_bytes: int
+) -> bytes | None:
+    """Байты выбранного кадра товара: из НАШЕГО превью, если оно уже готово, иначе с CDN магазина.
+
+    Превью — обычный путь: снятие фида готовит первые кадры карточки (`FEED_PREFETCH_FRAMES`), а
+    тап по фото досылает остальные. Но шкафу нужен не первый кадр, а самый «пэкшотный» (см.
+    `shop_frames.wardrobe_frame`), и он вполне может оказаться четвёртым — необработанным. Ждать
+    воркер человек не станет, поэтому такой кадр тянется напрямую, тем же SSRF-защищённым
+    качальщиком, что и снятие фида (`shop_media.download_image`: только http(s), не приватные
+    диапазоны, только `image/*`, потолок по объёму).
+    """
+    entry = frame.entry
+    if isinstance(entry, dict) and entry.get("preview_key"):
+        return await storage.get(str(entry["preview_key"]))
+    async with httpx.AsyncClient(timeout=_SHOP_FRAME_TIMEOUT_SEC, follow_redirects=True) as client:
+        return await shop_media.download_image(client, frame.src, max_bytes=max_bytes)
+
+
+async def add_shop_product(
+    session: AsyncSession,
+    storage: StorageProvider,
+    *,
+    user_id: int,
+    product: ShopProduct,
+    max_dim: int,
+    max_photo_bytes: int,
+    charge_quota: Callable[[], Awaitable[None]] | None = None,
+) -> tuple[WardrobeItem, bool]:
+    """Товар магазина-партнёра в шкаф ДО покупки (владелец 22.09). Возвращает (вещь, создана ли).
+
+    Устроено ровно как `add_feed_item`, и это не совпадение: снаружи оба — «чужая вещь, снятая
+    снимком», и расходиться им нельзя, иначе шкаф начнёт вести себя по-разному на двух соседних
+    карточках. Отсюда и лок ВЫШЕ идемпотентной проверки (двойной тап), и заряд квоты после всех
+    отказов, и снимок названия с категорией вместо живой ссылки.
+
+    Чего здесь НЕТ по сравнению с лентой: визуальных осей (§12.2 их добывает модерация, у
+    каталога магазина такого вызова не было) и vision-тепла — `warmth` берётся дефолтом по
+    атомику, как и у импорта из ленты.
+
+    `product` приходит УЖЕ проверенным (`shop_service` решает, что карточка открываема и активна):
+    видимость товара — знание магазина, а не шкафа, и второй его копией здесь мы бы завели второй
+    источник правды о том, что такое «товар доступен».
+    """
+    # Лок ВЫШЕ идемпотентной проверки — то же место и по той же причине, что в `add_feed_item`:
+    # два тапа подряд читали бы «строки нет» одновременно, и второй падал бы 500-м
+    # IntegrityError на `uq_wardrobe_user_shop_product` вместо идемпотентного ответа.
+    await session.execute(select(func.pg_advisory_xact_lock(user_id)))
+    existing = await session.scalar(
+        select(WardrobeItem).where(
+            WardrobeItem.user_id == user_id,
+            WardrobeItem.shop_product_id == product.id,
+            WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
+        )
+    )
+    if existing is not None:
+        return existing, False
+
+    frame = shop_frames.wardrobe_frame(product)
+    if frame is None:
+        raise AppError("product_not_addable", "У этого товара нет фото для гардероба.", 422)
+
+    # Бюджет тратится ЗДЕСЬ — после всех отказов и до платной работы (тот же порядок, что у
+    # импорта из ленты).
+    if charge_quota is not None:
+        await charge_quota()
+
+    try:
+        raw = await _shop_frame_bytes(storage, frame, max_bytes=max_photo_bytes)
+        if raw is None:  # качальщик вернул None на любой свой отказ, исключения не бросает
+            raise AppError("product_not_addable", "Не получилось перенести фото товара.", 422)
+        # `extra_formats` обязателен: CDN магазина отдаёт и WebP (иногда под расширением .jpg) —
+        # снятие фида принимает его ровно так же. На выходе всё равно наш JPEG/PNG.
+        img = await process_image_full_async(raw, max_dim, extra_formats=FEED_EXTRA_FORMATS)
+    except AppError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — недоступный CDN, сгинувший ключ, не-картинка
+        raise AppError("product_not_addable", "Не получилось перенести фото товара.", 422) from exc
+    key = storage_key(img.ext, "wardrobe")
+    await storage.put(key, img.data, img.content_type)
+
+    # Категория товара — наш же атомик (`shop_products.category_key` → `categories.key`), поэтому
+    # группа и тепло считаются ровно тем же способом, что у вещи из ленты. NULL у неразмеченной
+    # карточки: такая в ленту магазина не попадает, но защищаться от неё дешевле, чем доказывать.
+    group_key = (
+        await session.scalar(select(Category.group_key).where(Category.key == product.category_key))
+        if product.category_key
+        else None
+    )
+    wi = WardrobeItem(
+        user_id=user_id,
+        source_type=WardrobeSourceType.SHOP_PRODUCT,
+        shop_product_id=product.id,
+        original_photo_key=key,
+        group_key=group_key,
+        category_key=product.category_key,
+        warmth=default_warmth(product.category_key),
+        title=product.title,
+        bg_status=BgStatus.PENDING,
+        # Решение о платном пэкшоте принимается ЗДЕСЬ, а исполняется воркером, поэтому факт про
+        # выбранный кадр едет на строке, а не перевычисляется по живой карточке (см. комментарий
+        # у колонки).
+        shop_frame_packshot=frame.packshot,
+    )
+    session.add(wi)
+    await session.flush()
+    # D-115: тот же ряд, что у своих вещей и импорта из ленты, но со своим `kind` — иначе
+    # «сколько вещей реально завели» перестанет делиться по источнику ровно тогда, когда третий
+    # источник и появился. `product_id`/`store_id` — как в `shop_favorite_add`, без user_id (D-60).
+    analytics.emit(
+        session,
+        "wardrobe_item_added",
+        props={
+            "kind": "shop",
+            "group_key": group_key,
+            "product_id": product.id,
+            "store_id": product.store_id,
+            # Чем кончился выбор кадра: пэкшот магазина или кадр на модели. От этого зависит и
+            # качество силуэта, и то, платим ли мы за пэкшот fashn (см. `workers/wardrobe.py`).
+            "packshot": frame.packshot,
+            # TODO (владелец 22.09): откуда нажали — лента / избранное / экран товара. Ключ
+            # `source` в этом событии уже занят своим смыслом у своих вещей («camera» /
+            # «gallery_single» / «batch», закрытый набор `_ADD_SOURCES` в `api/wardrobe.py`), так
+            # что для товара понадобится своё имя и свой закрытый набор. Главное — значения нет:
+            # `POST /shop/products/{id}/wardrobe` приходит без тела и без параметра, мобилка
+            # экран не присылает. Выдумывать поле «на вырост» нельзя: незаполняемый ключ в потоке
+            # читается как «всегда null» и ровно так же незаметно остаётся мёртвым (прецедент —
+            # молча дропавшиеся `wardrobe_add_open` и `client:wardrobe_add_camera`).
+        },
+    )
+    return wi, True
+
+
+async def remove_shop_product(
+    session: AsyncSession,
+    storage: StorageProvider,
+    *,
+    user_id: int,
+    shop_product_id: int,
+) -> bool:
+    """Снять товар из шкафа. Идемпотентно: строки нет — не ошибка, а `False`.
+
+    Зеркало `delete_item` (там вход по id вещи шкафа, здесь по id товара — клиент магазина знает
+    только его). Ключи `wardrobe/` — приватные копии, удалять их безопасно; слоты образов
+    освобождает CASCADE на `look_items`.
+    """
+    wi = await session.scalar(
+        select(WardrobeItem)
+        .where(
+            WardrobeItem.user_id == user_id,
+            WardrobeItem.shop_product_id == shop_product_id,
+            WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
+        )
+        .with_for_update()
+    )
+    if wi is None:
+        return False
+    await _delete_row(session, storage, wi)
+    return True
+
+
 # D-95: непереставленные (sort_order NULL) первыми по новизне, затем ручной порядок.
 #
 # D-142: три выражения, ВСЕ по возрастанию — `id DESC` записан как `-id ASC` намеренно. Курсорная
@@ -645,9 +843,7 @@ async def list_items_page(
     stmt = select(WardrobeItem).where(WardrobeItem.user_id == user_id)
     if cursor is not None:
         anchor = await session.scalar(
-            select(WardrobeItem).where(
-                WardrobeItem.id == cursor, WardrobeItem.user_id == user_id
-            )
+            select(WardrobeItem).where(WardrobeItem.id == cursor, WardrobeItem.user_id == user_id)
         )
         if anchor is not None:
             stmt = stmt.where(
@@ -740,10 +936,9 @@ async def set_title(
     return wi
 
 
-async def delete_item(
-    session: AsyncSession, storage: StorageProvider, *, user_id: int, wardrobe_item_id: int
-) -> None:
-    wi = await _owned(session, user_id, wardrobe_item_id)
+async def _delete_row(session: AsyncSession, storage: StorageProvider, wi: WardrobeItem) -> None:
+    """Снести строку шкафа вместе с её приватными копиями в S3. Общий хвост двух входов: удаления
+    по id вещи (`delete_item`) и снятия товара магазина по id товара (`remove_shop_product`)."""
     # wardrobe/ objects are private copies (both the snapshot original and the cutout) → safe to
     # delete. LookItem FKs CASCADE, so slots free automatically.
     keys = {wi.original_photo_key}
@@ -752,6 +947,13 @@ async def delete_item(
     await session.delete(wi)
     for key in keys:
         await storage.delete(key)
+
+
+async def delete_item(
+    session: AsyncSession, storage: StorageProvider, *, user_id: int, wardrobe_item_id: int
+) -> None:
+    wi = await _owned(session, user_id, wardrobe_item_id)
+    await _delete_row(session, storage, wi)
 
 
 async def retry_bg_removal(
@@ -803,6 +1005,9 @@ def linked_item_id(wi: WardrobeItem) -> int | None:
 
     Одно место на оба смысла, потому что оба читателя (`given_away` и `item_status`) обязаны
     смотреть на одну и ту же вещь: разъехавшись, они дали бы плитку «Отдана» без статуса и наоборот.
+
+    У товара магазина (SHOP_PRODUCT) связанной вещи ленты нет вовсе — `item_id` у него NULL, и
+    None здесь правильный ответ: ни бэнда «Отдана», ни статуса публикации у него быть не может.
     """
     if wi.source_type == WardrobeSourceType.OWN:
         return wi.published_item_id
@@ -1075,6 +1280,16 @@ async def publishable_own_item(
     старой карточки в соседней вкладке проскакивала бы между проверкой и закрытием.
     """
     wi = await _owned(session, user_id, wardrobe_item_id)
+    if wi.source_type == WardrobeSourceType.SHOP_PRODUCT:
+        # Товар магазина живёт в шкафу ради примерки и образов — его у человека физически НЕТ, и
+        # отдать его даром нельзя. Отдельный код и отдельный текст, а не общий «вещь чужая»: у
+        # вещи из ленты владелец другой человек, у товара владельца нет вовсе, и подсказка
+        # «отдавать можно только свои» читалась бы как «сначала купи, потом отдавай».
+        raise AppError(
+            "wardrobe_item_from_shop",
+            "Это товар магазина — его нет у тебя на руках. Отдавать можно только свои вещи.",
+            422,
+        )
     if wi.source_type != WardrobeSourceType.OWN:
         raise AppError(
             "wardrobe_item_not_own",

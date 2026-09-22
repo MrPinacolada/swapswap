@@ -11,6 +11,7 @@ from app.schemas.admin_analytics import MoneyRatesOut
 from app.schemas.admin_money_report import (
     DailyLookWasteOut,
     FeatureSeriesOut,
+    FeatureSubSeriesOut,
     FeatureTotalsOut,
     MoneyFeaturesOut,
     MoneySummaryOut,
@@ -70,6 +71,17 @@ async def money_features(
                 no_data_before=f.no_data_before,
                 estimate_before=f.estimate_before,
                 note=f.note,
+                subs=[
+                    FeatureSubSeriesOut(
+                        key=sub.key,
+                        title=sub.title,
+                        calls=sub.calls,
+                        rub=money_monthly.round2(sub.rub),
+                        no_data_before=sub.no_data_before,
+                        note=sub.note,
+                    )
+                    for sub in f.subs
+                ],
             )
             for f in grid.features
         ],

@@ -58,6 +58,13 @@ DOWNLOADS_PER_PRODUCT = 3
 
 Fetch = Callable[[str], Awaitable[bytes | None]]
 
+# Сколько ПЕРВЫХ кадров карточки готовить при снятии фида (владелец 21.09): те, что человек
+# видит сразу; остальные — по сигналу из ленты (`POST /shop/products/{id}/photos`). Мобилка
+# зеркалит числом `SHOP_PREFETCH_FRAMES` в `lib/shopCard.ts`. Жило в `workers/shop.py`; переехало
+# сюда, потому что теперь нужно и `shop_frames` (какие кадры досылать после перестановки), а
+# сервисам импортировать воркер нельзя.
+FEED_PREFETCH_FRAMES = 3
+
 
 # ── Полоса ───────────────────────────────────────────────────────────────────────────────────
 
@@ -283,7 +290,12 @@ async def process_product_media(
         if product is None:
             return 0
         store_id = product.store_id
-        entries = list(product.pictures or [])
+        # В порядке ПОКАЗА (D-0.46): первые кадры — те, что человек увидит, а после перестановки
+        # нейронкой это не обязательно первые кадры магазина. Импорт здесь, а не в шапке:
+        # `shop_frames` сам импортирует этот модуль.
+        from app.services.shop_frames import ordered_pictures
+
+        entries = ordered_pictures(product)
         # Потолок считается по ПЕРВЫМ кадрам карточки, а не по первым необработанным: иначе
         # каждое ночное снятие доедало бы ещё по три кадра, и ленивая обработка растаяла бы сама.
         if limit is not None:
@@ -326,6 +338,6 @@ async def process_product_media(
             else:
                 merged.append(entry)
         product.pictures = merged
-        first = next((e for e in merged if is_processed(e)), None)
+        first = next((e for e in ordered_pictures(product) if is_processed(e)), None)
         product.picture_blur = str(first["band_key"]) if first else None
     return len(done)

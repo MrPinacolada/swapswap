@@ -35,6 +35,10 @@ class AdminShopProductCounts(BaseModel):
     unmapped: int = 0
     hidden: int = 0
     sold_out: int = 0
+    # D-0.46: сколько активных карточек с двумя и более кадрами уже получили порядок от нейронки
+    # и сколько их всего (гейт BA 22.09: счётчик в CRM, без нового экрана).
+    frames_analyzed: int = 0
+    frames_eligible: int = 0
 
 
 class AdminShopStoreRow(BaseModel):
@@ -57,6 +61,8 @@ class AdminShopStoreRow(BaseModel):
     cities: list[str]
     # Узлы `shop_category_map` в PENDING — размер очереди на решение по этому магазину.
     pending_nodes: int
+    # D-0.45: широкий логотип (из сети, автоматически) — шапка экрана магазина. Знака нет.
+    logo_wide_url: str | None = None
 
 
 class AdminShopStorePatch(BaseModel):

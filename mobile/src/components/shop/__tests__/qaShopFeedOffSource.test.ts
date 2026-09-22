@@ -113,16 +113,11 @@ describe('п.2: без флага UI как сегодня', () => {
     expect(tray).toMatch(/SHOP_FEED \? \(\s*<LayerWordmark position="main" size=\{LAYER_SIZE\.section\} \/>\s*\) : \(\s*<Text style=\{styles\.layerAcc\}>Shop<\/Text>\s*\)/);
   });
 
-  it('FavoriteFeedCard: без флага виньетка и BAND.dark; стекло только в ветке cardBand()', () => {
+  it('FavoriteFeedCard: виньетка и BAND.dark всегда; стекла в избранном нет и с флагом (22.09)', () => {
     const src = read('components/favorites/FavoriteFeedCard.tsx');
     expect(src).toMatch(/const band = BAND\.dark;/);
-    const at = src.indexOf("{cardBand() === 'glass' ? (");
-    expect(at).toBeGreaterThan(0);
-    const elseAt = src.indexOf(') : (', at);
-    const endAt = src.indexOf(')}', elseAt);
-    expect(src.slice(at, elseAt)).toMatch(/<GlassBand\b/);
-    expect(src.slice(elseAt, endAt)).toMatch(/<Image source=\{VIGNETTE\}/);
-    expect(src.slice(elseAt, endAt)).not.toMatch(/GlassBand/);
+    expect(src).toMatch(/<Image source=\{VIGNETTE\}/);
+    expect(src).not.toMatch(/GlassBand|cardBand\(/);
     expect(src).toMatch(/contentPosition=\{cardPhotoPosition\(\)\}/);
   });
 
