@@ -43,6 +43,8 @@ const stripComments = (src: string): string =>
 
 describe('флаг', () => {
   it('SHOP_FEED выключен', () => {
+    // Дев-переключатель `EXPO_PUBLIC_SHOP_FEED` в jest не поднят (файл `.env` сюда не читается),
+    // поэтому здесь видно именно релизное значение — то, что уедет по OTA.
     expect(SHOP_FEED).toBe(false);
   });
 });
@@ -113,7 +115,7 @@ describe('п.2: без флага UI как сегодня', () => {
 
   it('FavoriteFeedCard: без флага виньетка и BAND.dark; стекло только в ветке cardBand()', () => {
     const src = read('components/favorites/FavoriteFeedCard.tsx');
-    expect(src).toMatch(/const band = SHOP_FEED \? BAND\[glassPlan\(picture, blurhash\)\.theme\] : BAND\.dark;/);
+    expect(src).toMatch(/const band = BAND\.dark;/);
     const at = src.indexOf("{cardBand() === 'glass' ? (");
     expect(at).toBeGreaterThan(0);
     const elseAt = src.indexOf(') : (', at);

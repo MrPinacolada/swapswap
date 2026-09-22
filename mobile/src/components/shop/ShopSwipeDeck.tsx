@@ -3,7 +3,7 @@
    (тот же дисклеймер, что у `feed/SwipeDeck`). */
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactNode } from 'react';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -17,11 +17,11 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { bandThemeFor, blurhashBandLuma } from '../../lib/bandLuma';
+import { prepareProductPhotos } from '../../api/shop';
 import { DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap } from '../../lib/narrowLayout';
-import { productBlurhashes } from '../../lib/shopCard';
+import { SHOP_PREFETCH_FRAMES } from '../../lib/shopCard';
 import { formatRub } from '../../lib/shopScreen';
 import { color, font, radius, shadow } from '../../theme';
 import type { ShopProductCard } from '../../types/shop';
@@ -105,8 +105,13 @@ const Card = forwardRef<
   const stepPhoto = useCallback(
     (delta: number) => {
       setPhotoIndex((i) => Math.min(Math.max(i + delta, 0), Math.max(photoCount - 1, 0)));
+      // Тап вперёд по фото — сигнал бэку «готовь остальные кадры» (владелец 21.09): человек
+      // листает, значит скорее всего дойдёт до конца. Снятие фида готовит только первые
+      // `SHOP_PREFETCH_FRAMES`, а пока полосы нет, её рисует сам клиент. Повторы отсекает
+      // `prepareProductPhotos` (дедуп на сессию), поэтому здесь ни рефа, ни состояния.
+      if (delta > 0 && photoCount > SHOP_PREFETCH_FRAMES) void prepareProductPhotos(product.id);
     },
-    [photoCount],
+    [photoCount, product.id],
   );
   const open = useCallback(() => onPress?.(product), [onPress, product]);
   const detent = useCallback(() => haptics.tick(), []);
@@ -130,15 +135,6 @@ const Card = forwardRef<
     [storeFrame],
   );
 
-  // Тема подписи по blurhash'у текущего кадра — как в общей деке, один мемо на три тона.
-  const { bandTheme, topTone, pillTone } = useMemo(() => {
-    const hash = productBlurhashes(product)[photoIndex] ?? null;
-    return {
-      bandTheme: bandThemeFor(blurhashBandLuma(hash)),
-      topTone: bandThemeFor(blurhashBandLuma(hash, 0, 1, 0.16)),
-      pillTone: bandThemeFor(blurhashBandLuma(hash, 0.62, 1, 1, 0.7)),
-    };
-  }, [product, photoIndex]);
 
   const fling = useCallback(
     (dir: ShopSwipeDirection) => {
@@ -280,9 +276,6 @@ const Card = forwardRef<
           product={product}
           photoIndex={photoIndex}
           active={active}
-          bandTheme={bandTheme}
-          tone={topTone}
-          pillTone={pillTone}
           onInfoLayout={onInfoLayout}
           onStoreFrame={hasStore ? onStoreFrame : undefined}
         />

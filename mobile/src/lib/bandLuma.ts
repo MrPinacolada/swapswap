@@ -131,24 +131,10 @@ function sampleRegion(
   }
 }
 
-/** Mean relative luminance (0..1, sRGB → linear → Rec.709) of the region x ∈ [xFrom, xTo],
- *  y ∈ [yFrom, yTo] of the image described by `blurhash`. Returns null for a malformed/empty hash.
- *  Pure, allocation-light. */
-export function blurhashBandLuma(
-  blurhash: string | null | undefined,
-  yFrom = 0.62,
-  xTo = 0.7,
-  yTo = 1,
-  xFrom = 0,
-): number | null {
-  const d = decodeBlurhash(blurhash);
-  if (!d) return null;
-  let total = 0;
-  sampleRegion(d, yFrom, xTo, yTo, xFrom, (r, g, b) => {
-    total += Math.min(Math.max(0.2126 * r + 0.7152 * g + 0.0722 * b, 0), 1);
-  });
-  return total / (COLS * ROWS);
-}
+/* ЗДЕСЬ БЫЛА `blurhashBandLuma` — средняя яркость области кадра. По ней выбиралась тема подписи
+   (`bandThemeFor`), и обе сняты 21.09 по решению владельца: цвет текста и кнопок на карточке
+   больше не зависит от фотографии. Осталась только `blurhashBandColor` — цвет ЗАЛИВКИ полосы,
+   это подложка, а не тема. */
 
 /**
  * Средний цвет той же области — sRGB-байты `[r, g, b]`. Усреднение в линейном пространстве, как
@@ -174,14 +160,7 @@ export function blurhashBandColor(
   return [linearToSRGB(r / n), linearToSRGB(g / n), linearToSRGB(b / n)];
 }
 
-/** Порог светлой темы. 0.42 — см. «ПОРОГ» в шапке: измерено по кадрам сида, а не выведено из
- *  рассуждения. Спорная зона 0.42–0.55 уходит в `light`: белое по яркому проваливается сильнее. */
-export const THEME_THRESHOLD = 0.42;
-
-/** Band theme for text over the photo's bottom band. Threshold chosen so that typical flat-lays on
- *  white/light paper get the light theme with ink text; dark/colored photos keep white text. */
+/** Тема подписи над фотографией. Выбор темы СНЯТ (владелец 21.09): на карточке она всегда
+ *  тёмная (`CardChrome.FIXED_TONE`), а тип остался — им описаны пропы `PhotoDashes`/`TryOnBadge`
+ *  и палитра `BAND`, где светлый вариант по-прежнему описан целиком. */
 export type BandTheme = 'dark' | 'light';
-export function bandThemeFor(luma: number | null, threshold = THEME_THRESHOLD): BandTheme {
-  // null (хэша нет / битый) — это «не знаем», а не «светло»: белый по тёмной подложке безопаснее.
-  return luma !== null && luma >= threshold ? 'light' : 'dark';
-}

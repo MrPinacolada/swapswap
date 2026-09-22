@@ -44,12 +44,11 @@ describe('FavoriteFeedCard: та же полоса, что в ленте', () =>
     expect(FEED_CARD.indexOf('<GlassBand')).toBeLessThan(FEED_CARD.indexOf('style={styles.scrim}'));
   });
 
-  it('тема текста под стеклом — по цвету заливки; без флага прежний BAND.dark', () => {
-    expect(FEED_CARD).toMatch(/const band = SHOP_FEED \? BAND\[glassPlan\(picture, blurhash\)\.theme\] : BAND\.dark;/);
-    // У вещи серверной полосы не бывает: `glassPlan` для неё получает ровно тот же `null`, что и
-    // до союза, — заливка по blurhash'у кадра.
-    expect(FEED_CARD).toMatch(/picture: null,/);
-    expect(FEED_CARD).toMatch(/blurhash: item\.photo_blurhashes\?\.\[0\] \?\? null,/);
+  it('тема текста одна на все карточки — BAND.dark (владелец 21.09)', () => {
+    // Раньше тема избранного выбиралась по цвету заливки первого кадра, как в ленте. Снято
+    // вместе с адаптивностью в `CardChrome`: цвет подписи не меняется от карточки к карточке.
+    expect(FEED_CARD).toMatch(/const band = BAND\.dark;/);
+    expect(FEED_CARD).not.toMatch(/glassPlan|bandThemeFor|blurhashBandLuma/);
   });
 
   it('кроп фото сверху под флагом, blurhash-плейсхолдер — тем же кадром', () => {

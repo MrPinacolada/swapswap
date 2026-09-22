@@ -6,8 +6,9 @@
  *   1. ЧИСЛА ВЛАДЕЛЬЦА (144 / 40 / скрим 0,10 цвета ink) — и что их зеркала совпадают: альфа-маска
  *      `assets/glass-edge.png` (IHDR = 2×144), её генератор и серверная полоса `shop_media.py`
  *      (бэк режет полосу по тем же 144/600 и 40/600). Разъедутся — на шве появится ступенька.
- *   2. РЕЖИМ: `image` только при `band_url` И размерах превью; вещь Даром (без `pictures[]`)
- *      всегда `wash`.
+ *   2. РЕЖИМ: три ступени. `image` только при `band_url` И размерах превью; без полосы, но с
+ *      кадром — `blur` (клиент размывает сам кадр, D-0.20 фолбэк 21.09); вещь Даром (без
+ *      `pictures[]`) всегда `wash`.
  *   3. ВЫРАВНИВАНИЕ: серверная полоса ложится на фото тем же масштабом, что `cover`+`top`, а не
  *      растягивается на 144 (при 3 pt блюра любой зум двоит силуэт на шве). Фото уже карточки
  *      (низ обрезан) → null → заливка.
@@ -21,9 +22,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  blurCacheKey,
   cardBand,
   cardPhotoPosition,
   GLASS_BAND_H,
+  GLASS_BLUR_PT,
+  GLASS_BLUR_SCRIM_ALPHA_NO_HASH,
   GLASS_EDGE_H,
   GLASS_LUMA_Y_FROM,
   GLASS_SCRIM_ALPHA,
@@ -35,11 +39,10 @@ import {
   GLASS_WASH_OPACITY_NO_HASH,
   glassBandGeometry,
   glassBandMode,
-  glassPlan,
+  glassBlurScrimAlpha,
   glassWash,
   glassWashColor,
   glassWashRgb,
-  srgbLuma,
 } from '../glassBand';
 import { SHOP_FEED } from '../shopFeed';
 
@@ -133,6 +136,33 @@ describe('режим полосы', () => {
     expect(glassBandMode({ band_url: null, w: 1200, h: 1600 })).toBe('wash');
     expect(glassBandMode({ band_url: '', w: 1200, h: 1600 })).toBe('wash');
   });
+
+  it('кадр есть, серверной полосы нет — блюрим сам кадр, а не кладём тёмную плиту', () => {
+    const raw = { band_url: null, w: null, h: null, url: 'https://cdn.store/p1.jpg' };
+    expect(glassBandMode(raw)).toBe('blur');
+    // Полоса пришла, но без размеров превью: выровнять её нельзя, зато кадр под рукой.
+    expect(glassBandMode({ ...raw, band_url: 'https://s3/x-band.png' })).toBe('blur');
+    // Кадра нет вовсе (вещь Даром, старая запись избранного) — прежняя заливка.
+    expect(glassBandMode({ band_url: null, w: null, h: null, url: null })).toBe('wash');
+  });
+
+  it('ключ кэша размытой копии ОТЛИЧАЕТСЯ от ключа фото: иначе блюр подменяет само фото', () => {
+    // Регрессия симулятора 21.09: `expo-image` кэширует уже обработанный битмап по `cacheKey`,
+    // и с ключом как у `Img` (адрес без query) карточка уезжала в блюр целиком.
+    const url = 'https://cdn.store/p1.jpg?sig=abc';
+    expect(blurCacheKey(url)).not.toBe(url.split('?')[0]);
+    expect(blurCacheKey(url)).toBe(`https://cdn.store/p1.jpg#blur${GLASS_BLUR_PT}`);
+    // Радиус в ключе: правка радиуса не должна подхватывать старую размытую копию.
+    expect(blurCacheKey(url, 8)).not.toBe(blurCacheKey(url, 3));
+  });
+
+  it('скрим под клиентским блюром плотнее, когда хэша нет: белый текст должен читаться', () => {
+    expect(glassBlurScrimAlpha(WHITE)).toBe(GLASS_SCRIM_ALPHA);
+    expect(glassBlurScrimAlpha(null)).toBe(GLASS_BLUR_SCRIM_ALPHA_NO_HASH);
+    expect(GLASS_BLUR_SCRIM_ALPHA_NO_HASH).toBeGreaterThan(GLASS_SCRIM_ALPHA);
+    // Это всё ещё стекло, а не плита: плотнее заливки без хэша быть не должно.
+    expect(GLASS_BLUR_SCRIM_ALPHA_NO_HASH).toBeLessThan(GLASS_WASH_OPACITY_NO_HASH);
+  });
 });
 
 describe('выравнивание серверной полосы с фото (cover + top)', () => {
@@ -171,29 +201,30 @@ describe('выравнивание серверной полосы с фото (
   });
 });
 
-describe('цвет заливки и тема текста', () => {
-  it('белый низ под скримом 10 % — светлая заливка, чернильный текст', () => {
+describe('цвет заливки', () => {
+  it('белый низ под скримом 10 % — светлая заливка', () => {
     expect(glassWashRgb([255, 255, 255])).toEqual([233, 233, 234]);
     expect(glassWashColor(WHITE)).toBe('rgb(233,233,234)');
-    const plan = glassPlan(null, WHITE);
-    expect(plan.mode).toBe('wash');
-    expect(plan.theme).toBe('light');
-    expect(plan.pillTheme).toBe('light');
   });
 
-  it('чёрный низ — тёмная заливка, белый текст', () => {
+  it('чёрный низ — тёмная заливка', () => {
     expect(glassWashColor(BLACK)).toBe('rgb(4,3,4)');
-    const plan = glassPlan(null, BLACK);
-    expect(plan.theme).toBe('dark');
-    expect(plan.pillTheme).toBe('dark');
   });
 
-  it('без хэша (легаси, избранное) — заливка скримом и белый текст, как под виньеткой', () => {
+  it('декодер blurhash считает в ЛИНЕЙНОМ пространстве: серый даёт 0,216, а не 0,5', () => {
+    // Замок переехал из `bandLuma.test.ts` (снят вместе с функцией яркости 21.09): сам декодер
+    // жив, его считает заливка. Уберут sRGB→linear — серый уедет к середине, и заливка
+    // половины ленты поменяет тон.
+    const grey = glassWashRgb([128, 128, 128]);
+    expect(glassWashColor(solid(0x808080))).toBe(`rgb(${grey.join(',')})`);
+    expect(grey[0]).toBeGreaterThan(110);
+    expect(grey[0]).toBeLessThan(130);
+  });
+
+  it('без хэша (легаси, избранное) — заливка скримом, как под виньеткой', () => {
     expect(glassWashColor(null)).toBe(GLASS_WASH_FALLBACK);
     expect(glassWashColor('битый')).toBe(GLASS_WASH_FALLBACK);
     expect(GLASS_WASH_FALLBACK).toBe('rgb(39,33,40)');
-    expect(glassPlan(null, null).theme).toBe('dark');
-    expect(glassPlan(null, undefined).pillTheme).toBe('dark');
   });
 
   it('плотность заливки: по хэшу стекло 92 %, без хэша плато виньетки 66 %', () => {
@@ -204,17 +235,12 @@ describe('цвет заливки и тема текста', () => {
     expect(GLASS_WASH_OPACITY_NO_HASH).toBe(0.66);
   });
 
-  it('под серверной полосой тема по яркости низа фото с учётом скрима', () => {
-    const picture = { band_url: 'https://s3/x-band.png', w: 1200, h: 1600 };
-    expect(glassPlan(picture, WHITE)).toMatchObject({ mode: 'image', theme: 'light', pillTheme: 'light' });
-    expect(glassPlan(picture, BLACK)).toMatchObject({ mode: 'image', theme: 'dark', pillTheme: 'dark' });
-    // Хэша нет — «не знаем», а не «светло»: белый по тёмной подложке безопаснее.
-    expect(glassPlan(picture, null)).toMatchObject({ mode: 'image', theme: 'dark', pillTheme: 'dark' });
-  });
-
-  it('яркость sRGB считается в линейном пространстве (серый #808080 — 0,216, не 0,5)', () => {
-    expect(srgbLuma([255, 255, 255])).toBeCloseTo(1, 6);
-    expect(srgbLuma([0, 0, 0])).toBeCloseTo(0, 6);
-    expect(srgbLuma([128, 128, 128])).toBeCloseTo(0.216, 2);
+  it('темы текста в модуле больше нет: она одна на все карточки (владелец 21.09)', () => {
+    // Снято целиком: `glassPlan` выбирал тему подписи по яркости blurhash'а, и соседние
+    // карточки печатались разными цветами. Теперь тема живёт константой в `CardChrome`.
+    const src = readFileSync(join(MOBILE, 'src', 'lib', 'glassBand.ts'), 'utf8');
+    expect(src).not.toMatch(/bandThemeFor|blurhashBandLuma/);
+    expect(src).not.toMatch(/export function glassPlan|export function srgbLuma/);
+    expect(src).not.toMatch(/GLASS_TITLE_X_TO/);
   });
 });

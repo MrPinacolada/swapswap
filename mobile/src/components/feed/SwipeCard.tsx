@@ -13,7 +13,6 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { getItem } from '../../api/items';
-import type { BandTheme } from '../../lib/bandLuma';
 import { pointsLabel } from '../../lib/format';
 import { cardPhotoPosition } from '../../lib/glassBand';
 import { conditionLabel, distanceLabel, sizeChipLabel } from '../../lib/itemText';
@@ -78,17 +77,6 @@ type Props = CardSubjectProps & {
   photoIndex?: number;
   /** True for the top card — gates the one-time tap hint. */
   active?: boolean;
-  /** Тема подписи под текущий кадр (её считает дека по blurhash'у этого же idx).
-      Белый текст пропадает на светлых фото — на них полоса переключается в ink. */
-  bandTheme: BandTheme;
-  /** Тон ВЕРХА кадра (те же 16% высоты, что накрывают сегмент-бар и «Примерить»). Полоса внизу
-      и элементы наверху живут над разными кусками фотографии, и одной темы им не хватает:
-      кадр «светлая стена сверху, тёмный пол снизу» разводит их в противоположные стороны. */
-  tone?: BandTheme;
-  /** Тон ПРАВЫХ 30% полосы — под пилюлей «Подробнее». Отдельно от `bandTheme` по той же причине:
-      на кадре «светлая стена слева, чёрная рубашка справа» общая тема печатала ink-пилюлю поверх
-      чёрного. По умолчанию идёт за `bandTheme` — вызовы без раздельного замера не меняются. */
-  pillTone?: BandTheme;
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. Ряд чипов
       плавает по высоте (дефекты/заметка сдвигают), поэтому меряем onLayout'ами, не константой. */
   onOwnerFrame?: (frame: Frame) => void;
@@ -123,9 +111,6 @@ export function SwipeCard(props: Props) {
   const {
     photoIndex = 0,
     active = false,
-    bandTheme,
-    tone = 'dark',
-    pillTone,
     onOwnerFrame,
     onStoreFrame,
     onInfoLayout,
@@ -252,7 +237,6 @@ export function SwipeCard(props: Props) {
           <CardChromePolaroid
             item={item}
             photoIndex={idx}
-            tone={tone}
             handleStyle={handleStyle}
             onOwnerFrame={onOwnerFrame}
             onInfoLayout={onInfoLayout}
@@ -267,9 +251,6 @@ export function SwipeCard(props: Props) {
             <CardChrome
               {...subject}
               photoIndex={idx}
-              bandTheme={bandTheme}
-              tone={tone}
-              pillTone={pillTone}
               handleStyle={handleStyle}
               onOwnerFrame={onOwnerFrame}
               onStoreFrame={onStoreFrame}

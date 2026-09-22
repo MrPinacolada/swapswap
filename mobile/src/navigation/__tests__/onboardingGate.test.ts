@@ -20,7 +20,7 @@ const SYNC = readFileSync(join(__dirname, '..', '..', 'store', 'onboardingSync.t
 describe('флаг', () => {
   it('константа false в lib/shopFeed', () => {
     expect(SHOP_FEED).toBe(false);
-    expect(FLAG).toMatch(/^export const SHOP_FEED = false;$/m);
+    expect(FLAG).toMatch(/^const SHOP_FEED_RELEASE = false;$/m);
   });
 });
 

@@ -31,7 +31,11 @@ def build_products(
         if connector.branch_of(raw) is None:
             report.offers_dropped_branch += 1
             continue
-        groups.setdefault(connector.product_key(raw), []).append(raw)
+        groups.setdefault(connector.grouping_key(raw), []).append(raw)
+
+    # Второй проход: склейка вариантов цвета (D-0.38). Решение принимается по группе целиком,
+    # поэтому оно здесь, а не в `product_key`; дефолт ничего не меняет.
+    groups = connector.regroup(groups)
 
     products: list[NormalizedProduct] = []
     for group in groups.values():
@@ -45,7 +49,7 @@ def build_products(
         elif product.category_key is None:
             report.cards_unmapped += 1
             head = group[0]
-            node_id = head.category_id or connector.node_key(head) or "?"
+            node_id = connector.node_id(head) or connector.node_key(head) or "?"
             entry = report.unmapped_nodes.get(node_id)
             if entry is None:
                 entry = UnmappedNode(

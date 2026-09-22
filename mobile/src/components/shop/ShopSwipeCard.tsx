@@ -1,4 +1,3 @@
-import type { BandTheme } from '../../lib/bandLuma';
 import type { ShopProductCard } from '../../types/shop';
 import { SwipeCard } from '../feed/SwipeCard';
 
@@ -16,9 +15,6 @@ interface Props {
   product: ShopProductCard;
   photoIndex?: number;
   active?: boolean;
-  bandTheme: BandTheme;
-  tone?: BandTheme;
-  pillTone?: BandTheme;
   /** Фрейм инфо-полосы в координатах карточки — деке для тап-зоны «к товару». */
   onInfoLayout?: (frame: Frame) => void;
   /** Фрейм чипа магазина в координатах карточки — деке для тап-зоны «в магазин». */
@@ -30,9 +26,6 @@ export function ShopSwipeCard({
   product,
   photoIndex = 0,
   active = false,
-  bandTheme,
-  tone,
-  pillTone,
   onInfoLayout,
   onStoreFrame,
   onZoom,
@@ -43,9 +36,6 @@ export function ShopSwipeCard({
       product={product}
       photoIndex={photoIndex}
       active={active}
-      bandTheme={bandTheme}
-      tone={tone}
-      pillTone={pillTone}
       onInfoLayout={onInfoLayout}
       onStoreFrame={onStoreFrame}
       onZoom={onZoom}

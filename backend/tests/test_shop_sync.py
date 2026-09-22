@@ -732,6 +732,47 @@ async def test_media_is_idempotent_by_src(sm: SM) -> None:
         assert p.picture_blur == entries[1]["band_key"]
 
 
+async def test_media_limit_takes_first_frames_only(sm: SM) -> None:
+    """Владелец 21.09: снятие фида готовит только первые кадры карточки, остальные ждут сигнала
+    из ленты. Потолок считается по ПЕРВЫМ кадрам, а не по первым необработанным, иначе каждое
+    ночное снятие доедало бы ещё по три и ленивая обработка растаяла бы сама собой."""
+    storage = MemoryStorageProvider()
+    fetched: list[str] = []
+
+    async def _fetch(url: str) -> bytes | None:
+        fetched.append(url)
+        return _jpeg(400, 500)
+
+    srcs = [f"https://cdn.example/{i}.jpg" for i in range(6)]
+    product_id = await _seed_product_with_pictures(sm, list(srcs))
+
+    n = await shop_media.process_product_media(
+        sm, storage, product_id, fetch=_fetch, max_dim=1200, limit=3
+    )
+    assert n == 3 and fetched == srcs[:3]
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        assert [shop_media.is_processed(e) for e in p.pictures] == [True] * 3 + [False] * 3
+        # Полоса первого кадра готова сразу: именно её видно в ленте.
+        assert p.picture_blur == p.pictures[0]["band_key"]
+
+    # Повтор с тем же потолком ничего не доедает: первые три уже обработаны.
+    fetched.clear()
+    n = await shop_media.process_product_media(
+        sm, storage, product_id, fetch=_fetch, max_dim=1200, limit=3
+    )
+    assert (n, fetched) == (0, [])
+
+    # Сигнал из ленты («тапнул за вторым фото») — без потолка, доготавливаются остальные.
+    n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)
+    assert n == 3 and fetched == srcs[3:]
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        assert all(shop_media.is_processed(e) for e in p.pictures)
+
+
 async def test_media_failed_picture_stays_unprocessed(sm: SM) -> None:
     """Сбой скачивания одной картинки не роняет карточку: элемент остаётся строкой и
     подберётся следующим запуском; обработанные соседи записываются."""

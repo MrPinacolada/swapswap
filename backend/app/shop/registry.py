@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
+from app.shop.connectors.admitad_love_republic import AdmitadLoveRepublicConnector
+from app.shop.connectors.admitad_ostin import AdmitadOstinConnector
 from app.shop.connectors.base import StoreConnector
 from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
 from app.shop.networks.admitad import AdmitadAdapter
@@ -16,7 +18,13 @@ from app.shop.networks.base import NetworkAdapter
 from app.shop.networks.gdeslon import GdeSlonAdapter
 
 CONNECTORS: dict[str, StoreConnector] = {
-    c.key: c for c in (AdmitadFinnFlareConnector(), GdeSlonZarinaConnector())
+    c.key: c
+    for c in (
+        AdmitadFinnFlareConnector(),
+        AdmitadOstinConnector(),
+        AdmitadLoveRepublicConnector(),
+        GdeSlonZarinaConnector(),
+    )
 }
 
 

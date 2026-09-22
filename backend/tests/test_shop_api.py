@@ -22,8 +22,10 @@ import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.deps import get_shop_photos_enqueuer
 from app.core.config import get_settings
 from app.core.security import create_access_token
+from app.main import app
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
@@ -525,6 +527,39 @@ async def test_out_returns_url_with_session_subid_and_logs_click(
 # ── Карточка, магазин, фильтры ───────────────────────────────────────────────────────────────
 
 
+async def test_photos_signal_enqueues_rest_of_frames_once(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """Владелец 21.09: тап за вторым фото — сигнал «готовь остальные кадры». Ручка ничего не
+    отдаёт и не ждёт: 202 значит «принято», полосу до готовности рисует клиент."""
+    asked: list[int] = []
+
+    async def _enqueue(product_id: int) -> bool:
+        asked.append(product_id)
+        return True
+
+    app.dependency_overrides[get_shop_photos_enqueuer] = lambda: _enqueue
+    try:
+        ids = await _seed_shop(sm)
+        uid = await _user(sm, "+79995550014")
+        r = await api.post(f"/shop/products/{ids['a1']}/photos", headers=_auth(uid))
+        assert r.status_code == 202, r.text
+        assert r.content == b""
+        assert asked == [ids["a1"]]
+
+        # Карточка должна существовать и быть открываемой: иначе ручка — способ ставить задачи
+        # по произвольным id. UNMAPPED наружу не существует, как и на экране товара.
+        assert (
+            await api.post(f"/shop/products/{ids['b_unmapped']}/photos", headers=_auth(uid))
+        ).status_code == 404
+        assert (await api.post("/shop/products/999999/photos", headers=_auth(uid))).status_code == (
+            404
+        )
+        assert asked == [ids["a1"]], "на несуществующую карточку задача не ставится"
+    finally:
+        app.dependency_overrides.pop(get_shop_photos_enqueuer, None)
+
+
 async def test_product_detail_store_and_filters(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
@@ -547,7 +582,9 @@ async def test_product_detail_store_and_filters(
         ("46", "APPAREL_46", 0),
         ("One Size", None, None),
     ]
-    assert body["attrs"] == {"materials": [], "season": None, "color": None}
+    # `colors` пусто у магазина без склейки цветов; описание есть только у Love Republic (D-0.38)
+    assert body["attrs"] == {"materials": [], "season": None, "color": None, "colors": []}
+    assert body["description"] is None
     # Распроданный открывается (статус в ответе), UNMAPPED / несуществующий — 404.
     r = await api.get(f"/shop/products/{ids['a_sold']}", headers=_auth(uid))
     assert r.status_code == 200 and r.json()["status"] == "SOLD_OUT"

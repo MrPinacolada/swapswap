@@ -35,7 +35,7 @@ from PIL import Image, ImageFilter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.shop import ShopProduct
-from app.services.images import InvalidImage, process_image_full_async
+from app.services.images import FEED_EXTRA_FORMATS, InvalidImage, process_image_full_async
 from app.services.shop_sync_service import picture_src
 from app.services.storage import StorageProvider
 
@@ -236,7 +236,9 @@ async def process_one_picture(
     if raw is None:
         return None
     try:
-        img = await process_image_full_async(raw, max_dim)
+        # Магазинный CDN отдаёт и WebP (иногда под расширением `.jpg`) — на входе принимаем,
+        # наружу кладём свой JPEG/PNG (`FEED_EXTRA_FORMATS`).
+        img = await process_image_full_async(raw, max_dim, extra_formats=FEED_EXTRA_FORMATS)
     except InvalidImage as exc:
         _log.warning("shop media: product %s: %s", product_id, exc.message)
         return None
@@ -264,8 +266,13 @@ async def process_product_media(
     *,
     fetch: Fetch,
     max_dim: int,
+    limit: int | None = None,
 ) -> int:
     """Обработать необработанные элементы `pictures` карточки. Возвращает число обработанных.
+
+    `limit` — сколько ПЕРВЫХ необработанных кадров взять (владелец 21.09): снятие фида просит
+    только первые кадры, которые человек видит сразу, а остальные обрабатываются, когда он
+    тапнул по фото во второй раз (сигнал «этот скорее всего пролистает все»). None — все.
 
     Идемпотентно по `src`: элементы-словари с `preview_key` не трогаются. Сеть и Pillow — вне
     транзакции; запись назад — короткой транзакцией под `FOR UPDATE` со слиянием по `src`,
@@ -276,9 +283,14 @@ async def process_product_media(
         if product is None:
             return 0
         store_id = product.store_id
+        entries = list(product.pictures or [])
+        # Потолок считается по ПЕРВЫМ кадрам карточки, а не по первым необработанным: иначе
+        # каждое ночное снятие доедало бы ещё по три кадра, и ленивая обработка растаяла бы сама.
+        if limit is not None:
+            entries = entries[:limit]
         todo = [
             src
-            for entry in (product.pictures or [])
+            for entry in entries
             if not is_processed(entry) and (src := picture_src(entry)) is not None
         ]
     if not todo:

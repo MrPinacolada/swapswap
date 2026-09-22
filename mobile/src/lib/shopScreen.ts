@@ -37,6 +37,10 @@ export const SHOP_COPY = {
   sizesOnSite: 'Размеры на сайте магазина',
   storeSub: 'Интернет-магазин · доставка по РФ',
   attrsLabel: 'Состав и сезон',
+  /** Описание из фида: есть не у всех магазинов, блок условный. */
+  descriptionLabel: 'Описание',
+  /** Цвета склеенной карточки (D-0.38); один цвет строки не даёт. */
+  colorsLabel: 'Цвета',
   toStore: 'В магазин',
   openFailed: 'Не получилось открыть. Попробуй ещё раз.',
   productGone: 'Товар недоступен',
@@ -192,6 +196,19 @@ export function attrsLine(attrs: ShopProductAttrs | null | undefined): string | 
   const parts = [materials.length > 0 ? materials.join(', ') : null, attrs.season?.trim() || null];
   const line = parts.filter((p): p is string => !!p).join(' · ');
   return line.length > 0 ? line : null;
+}
+
+/** «Черный · Серый · Синий» — цвета склеенной карточки (D-0.38). Один цвет строки не даёт:
+ *  это не выбор, а свойство, и оно уже видно на фото. */
+export function colorsLine(attrs: ShopProductAttrs | null | undefined): string | null {
+  const colors = (attrs?.colors ?? []).map((c) => c.trim()).filter(Boolean);
+  return colors.length > 1 ? colors.join(' · ') : null;
+}
+
+/** Описание товара из фида: пустое и пробельное считаем отсутствующим. */
+export function descriptionText(text: string | null | undefined): string | null {
+  const trimmed = (text ?? '').trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 // ── Пустые состояния ленты ────────────────────────────────────────────────────────────────────

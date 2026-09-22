@@ -82,6 +82,9 @@ class ShopProductAttrs(BaseModel):
     materials: list[str] = []
     season: str | None = None
     color: str | None = None
+    # Все цвета склеенной карточки (D-0.38): у Ostin вариант цвета это отдельный оффер, и одна
+    # футболка в семи цветах — одна карточка. Один цвет или пусто — строки «Цвета» на экране нет.
+    colors: list[str] = []
 
 
 class ShopStoreDetailBrief(ShopStoreBrief):
@@ -100,6 +103,8 @@ class ShopProductDetail(ShopProductCard):
     skus: list[ShopSkuRead]
     vendor: str | None = None
     attrs: ShopProductAttrs
+    # Описание товара из фида; None у магазинов, которые его не отдают (тогда блока нет).
+    description: str | None = None
     # Готовая строка «Реклама · <рекламодатель>» из магазина; erid — свой у товара или
     # магазинный по умолчанию. Мобилка рисует ОДНУ строку «Реклама · … · erid …».
     ad_mark_text: str | None = None

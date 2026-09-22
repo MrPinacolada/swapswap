@@ -3,7 +3,16 @@ import { memo, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import type { GlassPicture } from '../../lib/glassBand';
-import { GLASS_BAND_H, glassBandGeometry, glassBandMode, glassWash } from '../../lib/glassBand';
+import {
+  blurCacheKey,
+  GLASS_BAND_H,
+  GLASS_BLUR_PT,
+  GLASS_BLUR_SCRIM,
+  glassBandGeometry,
+  glassBandMode,
+  glassBlurScrimAlpha,
+  glassWash,
+} from '../../lib/glassBand';
 
 /** Альфа-кромка стекла: 2×144, белый с альфой 0 → 1 на верхних 40 (`scripts/glass-edge.py`).
  *  Красится в цвет заливки через `tintColor`; растягивается на нижние `height` карточки. */
@@ -28,8 +37,12 @@ interface Props {
 
 /**
  * Нижняя полоса-стекло карточки (D-0.20, `lib/glassBand`): фото под тёмным стеклом 3 pt / 10 %,
- * 144 pt, мягкая кромка 40. Одно `expo-image` в любом режиме, без `expo-blur` и blur-вью:
+ * 144 pt, мягкая кромка 40. Три ступени, все на `expo-image`, без `expo-blur` и blur-вью:
  *
+ *   - `blur` — серверной полосы ещё нет, но есть сам кадр: рисуем его ЕЩЁ РАЗ внутри обрезанного
+ *     контейнера, сдвинув так, чтобы в полосу попал низ фото, и с `blurRadius`. Поверх — скрим
+ *     той же кромкой. Работает на обеих платформах (это фильтр картинки, а не блюр экрана) и
+ *     стоит один декод: размытый вариант кэшируется пайплайном по своему ключу.
  *   - `image` — пред-размытая полоса с бэка (`band_url`, скрим уже в ней), выровненная с фото по
  *     размерам превью и замеру карточки (`glassBandGeometry`). Пока карточка не измерена, не
  *     рисуется ничего (заливка на один кадр мигнула бы под настоящей полосой). Если после замера
@@ -54,12 +67,17 @@ export const GlassBand = memo(function GlassBand({
   const wash = useMemo(() => glassWash(blurhash), [blurhash]);
   const mode = glassBandMode(picture);
   const bandUrl = picture?.band_url ?? null;
+  const photoUrl = picture?.url ?? null;
   const geometry =
     mode === 'image' && picture && card && bandUrl !== failedUrl
       ? glassBandGeometry(card, picture)
       : null;
-  // Серверная полоса ждёт замера карточки; всё остальное — заливка сразу.
-  const pending = mode === 'image' && card === null;
+  // Серверная полоса и клиентский блюр ждут замера карточки (блюру нужен сдвиг на её высоту);
+  // заливка рисуется сразу.
+  const pending = (mode === 'image' || mode === 'blur') && card === null;
+  // Клиентская полоса: кадр не скачался — падаем на заливку, как и серверная.
+  const blurred =
+    mode === 'blur' && photoUrl && card && photoUrl !== failedUrl ? { url: photoUrl, card } : null;
 
   return (
     <View
@@ -89,6 +107,43 @@ export const GlassBand = memo(function GlassBand({
           onError={() => setFailedUrl(bandUrl)}
           accessible={false}
         />
+      ) : blurred ? (
+        <View style={[styles.clip, { height }]}>
+          {/* Тот же кадр, сдвинутый вверх на высоту карточки минус полоса: в окно попадает
+              ровно низ фото, как его показывает сама карточка (`cover` + `top`). */}
+          <Image
+            // Ключ кэша СВОЙ (не как у `Img`): expo-image кэширует уже ОБРАБОТАННЫЙ битмап по
+            // `cacheKey`, и с общим ключом размытая копия подменяла собой само фото — карточка
+            // уезжала в блюр целиком (симулятор 21.09).
+            source={{ uri: blurred.url, cacheKey: blurCacheKey(blurred.url) }}
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: -(blurred.card.height - height),
+              width: blurred.card.width,
+              height: blurred.card.height,
+            }}
+            contentFit="cover"
+            contentPosition="top"
+            blurRadius={GLASS_BLUR_PT}
+            cachePolicy="memory-disk"
+            transition={TRANSITION_MS}
+            recyclingKey={`${recyclingKey}-blur`}
+            priority={priority}
+            onError={() => setFailedUrl(blurred.url)}
+            accessible={false}
+          />
+          {/* Скрим той же кромкой, что у заливки: мягкий верх у ПОДЛОЖКИ (у блюра он резкий —
+              масок в RN нет, см. `glassBandMode`). */}
+          <Image
+            source={EDGE}
+            style={[styles.wash, { height, opacity: glassBlurScrimAlpha(blurhash) }]}
+            contentFit="fill"
+            tintColor={GLASS_BLUR_SCRIM}
+            recyclingKey={`${recyclingKey}-scrim`}
+            accessible={false}
+          />
+        </View>
       ) : pending ? null : (
         <Image
           source={EDGE}
@@ -104,6 +159,14 @@ export const GlassBand = memo(function GlassBand({
 });
 
 const styles = StyleSheet.create({
+  /** Окно клиентской полосы: всё, что выше, обрезается — внутри лежит целый кадр. */
+  clip: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    overflow: 'hidden',
+  },
   // `width: '100%'`, а не только left/right: у картинки есть свой размер (2 px), и Yoga берёт его.
   // Плотность — по кадру (`glassWash`): 92 % по цвету из хэша, 66 % скримом без него.
   wash: {

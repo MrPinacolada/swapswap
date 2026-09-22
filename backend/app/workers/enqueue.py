@@ -67,11 +67,35 @@ async def enqueue_shop_sync_store(connector_key: str) -> bool:
     return job is not None
 
 
-async def enqueue_shop_media(product_id: int) -> None:
+async def enqueue_shop_media(product_id: int, limit: int | None = None) -> None:
     """SWAP Shop: превью + полоса (D-0.20) для карточки — в очередь медиа (D-142), как вырезка.
     Обычно ставит сам воркер снятия после коммита; отсюда — повтор из CRM."""
     pool = await _get_pool()
-    await pool.enqueue_job("shop_media", product_id, _queue_name=_settings.arq_media_queue)
+    await pool.enqueue_job("shop_media", product_id, limit, _queue_name=_settings.arq_media_queue)
+
+
+async def enqueue_shop_photos(product_id: int) -> bool:
+    """SWAP Shop: доготовить ОСТАЛЬНЫЕ кадры карточки (владелец 21.09).
+
+    Сигнал приходит из ленты, когда человек тапнул за вторым фото: он скорее всего пролистает
+    все, и к этому моменту у кадров должна быть полоса. Снятие фида готовит только первые
+    (`FEED_PREFETCH_FRAMES`), остальные ждут этого сигнала — иначе мы обрабатываем сотни тысяч
+    кадров, которые никто не откроет.
+
+    `_job_id` на карточку: лента шлёт сигнал на каждый первый тап каждой сессии, и без дедупа
+    десяток людей на одной карточке дал бы десяток одинаковых задач. `keep_result` нулевой не
+    нужен: повторная готовность через час это ровно то, что надо (кадры к тому моменту готовы,
+    и задача выйдет на первом же `is_processed`).
+    """
+    pool = await _get_pool()
+    job = await pool.enqueue_job(
+        "shop_media",
+        product_id,
+        None,
+        _queue_name=_settings.arq_media_queue,
+        _job_id=f"shop_media:all:{product_id}",
+    )
+    return job is not None
 
 
 async def enqueue_look_tryon(

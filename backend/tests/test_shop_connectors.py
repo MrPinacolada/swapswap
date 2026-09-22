@@ -18,7 +18,13 @@ import pytest
 
 from app.models.enums import ItemSize
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
-from app.shop.connectors.base import StoreConnector
+from app.shop.connectors.admitad_love_republic import (
+    MAX_DESCRIPTION,
+    AdmitadLoveRepublicConnector,
+    clean_description,
+)
+from app.shop.connectors.admitad_ostin import AdmitadOstinConnector
+from app.shop.connectors.base import EXCLUDED_ATOMICS, StoreConnector
 from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
 from app.shop.dto import NormalizedProduct, RawOffer
 from app.shop.networks.admitad import AdmitadAdapter, parse_legal_info
@@ -29,6 +35,10 @@ from app.shop.sync import build_products
 
 FIXTURES = Path(__file__).parent / "fixtures" / "shop"
 ADMITAD_XML = (FIXTURES / "admitad_apparel.xml").read_bytes()
+# Те же реальные фиды с заменёнными брендами: 78693 = магазин с детским (Ostin), 14725 = магазин
+# с описаниями и без параметров (Love Republic).
+MALL_XML = (FIXTURES / "admitad_mall.xml").read_bytes()
+BOUTIQUE_XML = (FIXTURES / "admitad_boutique.xml").read_bytes()
 GDESLON_PAGE = (FIXTURES / "gdeslon_apparel_page1.xml").read_bytes()
 GDESLON_SHOPS = (FIXTURES / "gdeslon_shops.xml").read_bytes()
 
@@ -92,6 +102,46 @@ async def admitad_offers() -> list[RawOffer]:
     adapter = _admitad_adapter([])
     try:
         return [o async for o in adapter.fetch_catalog("115422")]
+    finally:
+        await adapter.aclose()
+
+
+def _feed_adapter(payload: bytes) -> AdmitadAdapter:
+    """Адаптер, у которого любая программа отдаёт один и тот же файл фида: карточка программы
+    нужна тестам коннектора только ради `products_xml_link`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/token/":
+            return httpx.Response(200, json={"access_token": "tok-abc", "expires_in": 600})
+        if request.url.path.startswith("/advcampaigns/"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": 1,
+                    "name": "Fixture",
+                    "products_xml_link": "https://export.example/feed.xml",
+                },
+            )
+        return httpx.Response(200, stream=_Chunked(payload))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return AdmitadAdapter(CLIENT_ID, CLIENT_SECRET, WEBSITE_ID, client=client)
+
+
+@pytest.fixture
+async def ostin_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(MALL_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("78693")]
+    finally:
+        await adapter.aclose()
+
+
+@pytest.fixture
+async def love_republic_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(BOUTIQUE_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("14725")]
     finally:
         await adapter.aclose()
 
@@ -657,21 +707,346 @@ def test_zarina_mens_dropped_and_unmapped_gets_group_hint() -> None:
     assert nodes[0]["examples"] == ["Комплект из двух предметов"]
 
 
+# ── Ostin (Admitad): детская ветка и склейка цветов ──────────────────────────────────────────
+
+
+def _ostin(
+    offer_id: str,
+    title: str,
+    *,
+    vendor_code: str,
+    root: str = "ЖЕНЩИНЫ",
+    path: tuple[str, ...] = ("ЖЕНЩИНЫ", "ОДЕЖДА"),
+    group: str = "Футболки",
+    color: str = "Черный",
+    price: int = 999,
+    pictures: tuple[str, ...] = (),
+) -> RawOffer:
+    return RawOffer(
+        id=offer_id,
+        group_key=None,  # `group_id` в фиде O'STIN нет вовсе — только артикул
+        title=title,
+        price=price,
+        old_price=None,
+        pictures=list(pictures) or [f"https://cdn.example/{vendor_code}_1.jpg"],
+        url=f"https://track.example/g/abc/?erid=E1&ulp=https%3A%2F%2Fs.example%2F{offer_id}",
+        destination_url=f"https://s.example/{offer_id}",
+        category_id="777",
+        category_path=(root, *path[1:]),
+        params={"Цвет": [color], "Товарная группа": [group], "Размер": ["42,44,46,48"]},
+        attrs={"vendor_code": vendor_code},
+        vendor="FIXTURE",
+        erid="E1",
+    )
+
+
+def test_ostin_fixture_end_to_end(ostin_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_ostin"]
+    assert isinstance(connector, AdmitadOstinConnector)
+    assert connector.placement == "both", "магазин отдаёт и женское, и детское (D-0.37)"
+    products, report = build_products(connector, ostin_offers)
+
+    # ветка по корню дерева: мужское отброшено, детское осталось (D-0.19 + D-0.37)
+    assert report.offers_total == 64
+    assert report.offers_dropped_branch == 7
+    assert {p.attrs.branch for p in products} == {"women", "kids"}
+    kids = [p for p in products if p.attrs.branch == "kids"]
+    assert len(kids) == 14
+    assert all(p.category_key is None or p.category_key.startswith("KIDS_") for p in kids), (
+        "детская ветка мапится только в атомики группы KIDS"
+    )
+    assert all(p.group_key in (None, "KIDS") for p in kids)
+
+    by_title = {p.title: p for p in products}
+    # одна и та же товарная группа даёт разные атомики в разных ветках
+    assert by_title["Кружевной лонгслив для девочек"].category_key == "KIDS_TOPS"
+    assert by_title["Свитшот с бахромой и стразами для девочек"].category_key == "KIDS_TOPS"
+    assert by_title["Джинсовая короткая юбка для девочек"].category_key == "KIDS_DRESSES"
+    assert by_title["Шорты для мальчиков"].category_key == "KIDS_BOTTOMS"
+    # пижамное и колготки у детей — «Детская одежда (другое)», а не ложный верх
+    assert by_title["Шорты пижамные из поплина в полоску для девочек"].category_key == (
+        "KIDS_CLOTHING"
+    )
+
+    # исключения: товарная группа целиком (бельё, купальники), узел, слово названия
+    excluded = {p.title: p.exclusion_reason for p in products if p.exclusion_reason}
+    assert excluded["Трусы-боксеры для мальчиков, 3 шт."] == "excluded_group:Белье"
+    assert excluded["Бикини на завязках c кантами"] == "excluded_group:Плавки, купальники"
+    assert excluded["Носки в рубчик с шёлком, 2 пары"] == "excluded_word:носки"
+    assert excluded["Парфюмированная вода Oud Mystique, 50 мл"] == (
+        "ignored_node:ЖЕНЩИНЫ / Косметика и парфюмерия"
+    )
+    # D-0.43: колготки, украшения и очки не наш ассортимент в магазинных лентах
+    assert excluded["Гольфы 40 ден, 2 пары"] == "excluded_category:UNDER_TIGHTS"
+    assert report.cards_excluded == 11
+
+    # узел карточки — товарная группа с веткой, а не ветка дерева: решение модератора по «Футболки»
+    # у женщин не должно переклеивать детские футболки
+    assert by_title["Базовые широкие брюки"].external_category_id == "ЖЕНЩИНЫ|Брюки"
+    assert by_title["Шорты для мальчиков"].external_category_id == "МАЛЬЧИКИ|Шорты"
+    assert by_title["Базовые широкие брюки"].external_category_path == "ЖЕНЩИНЫ / Брюки"
+
+    # размеры у магазина непригодны как SKU: строка «42,44,46,48» без остатков
+    assert any(o.param("Размер") for o in ostin_offers)
+    assert connector.has_sizes is False
+    assert all(p.skus == [] and p.has_sizes is False for p in products)
+
+    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (51, 38, 2)
+    # жакет ждёт решения владельца о новом атомике (D-0.17), подсказка группы у него есть
+    assert report.unmapped_nodes["ЖЕНЩИНЫ|Жакеты, пиджаки"].group_key == "TOPS"
+
+
+def test_ostin_merges_color_variants_by_node_price_and_title(
+    ostin_offers: list[RawOffer],
+) -> None:
+    """D-0.38: одна модель в нескольких цветах — одна карточка, но только при совпадении узла,
+    цены и названия без хвоста «, Цвет»."""
+    connector = CONNECTORS["admitad_ostin"]
+    products, _ = build_products(connector, ostin_offers)
+    jeans = sorted(_by_key(products, "OWDP01062BO02"), key=lambda p: p.external_key)
+    assert [(p.external_key, p.title, p.price, p.attrs.colors) for p in jeans] == [
+        ("OWDP01062BO02-01", "Широкие джинсы из плотного денима", 2999, ["Белый"]),
+        ("OWDP01062BO02-95", "Широкие джинсы Wide leg с высокой посадкой", 1999, ["Серый"]),
+        (
+            "OWDP01062BO02-98",
+            "Широкие джинсы из плотного денима",
+            1999,
+            ["Серый", "Синий", "Голубой"],
+        ),
+    ], "цена и название разводят карточки, повторный цвет в списке не двоится"
+    merged = next(p for p in jeans if p.external_key == "OWDP01062BO02-98")
+    assert merged.attrs.color == "Серый", "цвет обложки — у представителя карточки"
+    assert len(merged.pictures) > 1, "в галерею идут кадры всех вариантов"
+
+    # ключ карточки — артикул представителя (наименьший код цвета), не первого в фиде
+    sweater = next(p for p in products if p.title == "Джемпер с декором")
+    assert sweater.external_key == "OWNK01036AO02-14"
+    assert sweater.attrs.colors == ["Красный", "Серый"]
+
+
+def test_ostin_color_tail_and_key_survive_price_change() -> None:
+    connector = CONNECTORS["admitad_ostin"]
+    base = [
+        _ostin("o1", "Свитшот оверсайз, Бежевый", vendor_code="OW01-T0", color="Бежевый"),
+        _ostin("o2", "Свитшот оверсайз, Черный", vendor_code="OW01-99", color="Черный"),
+    ]
+    one = connector.normalize(connector.regroup({"OW01": base})["OW01-99"])
+    assert one.title == "Свитшот оверсайз", "хвост «, Цвет» снят: карточка несёт оба цвета"
+    assert one.attrs.colors == ["Черный", "Бежевый"]
+    assert one.external_key == "OW01-99"
+
+    # цена одного варианта уехала — карточки разъехались, но ключ представителя тот же:
+    # сохранённое пользователем не превращается в «РАСПРОДАНО» от каждой скидки
+    moved = [base[0], _ostin("o2", "Свитшот оверсайз, Черный", vendor_code="OW01-99", price=499)]
+    keys = sorted(connector.regroup({"OW01": moved}))
+    assert keys == ["OW01-99", "OW01-T0"]
+
+    # название без цвета в параметрах не режется по запятой наугад
+    assert connector.display_title(_ostin("o3", "Набор заколок, 2 шт.", vendor_code="OG1-S5")) == (
+        "Набор заколок, 2 шт."
+    )
+
+
+# ── Love Republic (Admitad): описание и узлы с вертикальной чертой ────────────────────────────
+
+
+def _lr(
+    offer_id: str,
+    title: str,
+    *,
+    path: tuple[str, ...] = ("ОДЕЖДА", "Корсеты | Топы"),
+    description: str | None = None,
+) -> RawOffer:
+    return RawOffer(
+        id=offer_id,
+        group_key=None,
+        title=title,
+        price=4599,
+        old_price=None,
+        pictures=[f"https://cdn.example/{offer_id}.jpg"],
+        url=f"https://track.example/g/abc/?erid=E9&ulp=https%3A%2F%2Flr.example%2F{offer_id}",
+        destination_url=f"https://lr.example/{offer_id}",
+        category_id="69",
+        category_path=path,
+        params={},
+        attrs={},
+        vendor=None,
+        erid="E9",
+        description=description,
+    )
+
+
+def test_love_republic_fixture_end_to_end(love_republic_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_love_republic"]
+    assert isinstance(connector, AdmitadLoveRepublicConnector)
+    products, report = build_products(connector, love_republic_offers)
+
+    # пола в дереве нет: каталог женский целиком, карточка = оффер (склеивать нечего)
+    assert report.offers_dropped_branch == 0
+    assert all(p.attrs.branch == "women" for p in products)
+    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (42, 36, 3)
+    assert all(not p.skus and p.has_sizes is False for p in products)
+    # D-0.43: очки у магазина есть, в ленте их нет
+    assert report.excluded_reasons == {"excluded_category:ACC_GLASSES": 3}
+
+    by_title = {p.title: p for p in products}
+    # узел с вертикальной чертой: в словаре частый атомик, второй достаётся словом названия
+    assert by_title["Укороченный трикотажный топ"].category_key == "TOPS_TOPS"
+    assert by_title["Рубашка из хлопка"].category_key == "TOPS_SHIRTS"
+    assert by_title["Майка с вискозой"].category_key == "TOPS_TSHIRTS"
+    # корневой узел «ОБУВЬ» даёт только группу, атомик — слово названия
+    assert by_title["Плетеные лоферы из натуральной замши"].category_key == "FOOTWEAR_SHOES"
+    assert by_title["Ботильоны из натуральной замши"].category_key == "FOOTWEAR_BOOTS"
+    assert by_title["Шуба из экомеха"].category_key == "OUTERWEAR_COATS"
+
+    # описание есть у всех и попадает в карточку — у магазина нет ни состава, ни сезона
+    assert all(p.description for p in products)
+    assert all(not p.attrs.materials and not p.attrs.season for p in products)
+    top = by_title["Укороченный трикотажный топ"]
+    assert top.description is not None
+    assert top.description.startswith("Трикотаж на основе вискозы")
+    assert "\n" in top.description, "список свойств построчно, как в фиде"
+    assert not top.description.startswith("\n")
+
+
+def test_love_republic_corset_node_keeps_tops_but_drops_corsets() -> None:
+    """Имя узла «Корсеты | Топы» это 192 топа и 7 корсетов: стоп-слово D-0.35 по имени узла
+    выбросило бы всё, поэтому узел в белом списке, а корсеты снимает слово названия."""
+    connector = CONNECTORS["admitad_love_republic"]
+    assert connector.is_excluded(_lr("l1", "Топ на бретелях")) is None
+    assert connector.is_excluded(_lr("l2", "Топ-корсет на бретелях")) == "excluded_word:корсет"
+    assert (
+        connector.is_excluded(_lr("l3", "Боди с длинным рукавом", path=("ОДЕЖДА", "Боди")))
+        == "excluded_node:Боди"
+    )
+    assert (
+        connector.is_excluded(
+            _lr("l4", "Пижама из хлопка", path=("ОДЕЖДА", "Нижнее белье | Одежда для дома"))
+        )
+        == "excluded_node:Нижнее белье | Одежда для дома"
+    )
+
+
+def test_love_republic_marketing_node_falls_back_to_title() -> None:
+    """Маркетинговые корни («НОВИНКИ», «Тренды») в словаре не держим: атомик берётся словом
+    названия, и решение модератора по такому узлу карточку не переклеивает."""
+    connector = CONNECTORS["admitad_love_republic"]
+    resolved = connector.resolve_category(_lr("l5", "Платье миди из шерсти", path=("НОВИНКИ",)))
+    assert (resolved.category_key, resolved.group_key) == ("DRESSES_DRESSES", "DRESSES")
+    assert resolved.node_category_key is None, "узел атомика не даёт — соседи его не наследуют"
+    unknown = connector.resolve_category(_lr("l6", "Парфюмерная вода NUDE", path=("НОВИНКИ",)))
+    assert unknown.category_key is None and unknown.ignored is False
+
+    # мужское слово в названии отбрасывает карточку, хотя пола в дереве нет вовсе
+    assert connector.branch_of(_lr("l7", "Мужская рубашка из хлопка")) is None
+    assert connector.branch_of(_lr("l8", "Рубашка из хлопка")) == "women"
+
+    assert clean_description("  \n\nАтлас\n\n\n  Длина миди  \n") == "Атлас\nДлина миди"
+    assert clean_description("   ") is None
+    assert clean_description(None) is None
+    assert len(clean_description("я" * 5000) or "") == MAX_DESCRIPTION
+
+
 # ── общее ────────────────────────────────────────────────────────────────────────────────────
 
 
+ALL_CONNECTORS = [
+    "admitad_finn_flare",
+    "admitad_ostin",
+    "admitad_love_republic",
+    "gdeslon_zarina",
+]
+
+
 def test_registry_disabled_connectors() -> None:
-    assert set(CONNECTORS) == {"admitad_finn_flare", "gdeslon_zarina"}
+    assert list(CONNECTORS) == ALL_CONNECTORS
     assert all(isinstance(c, StoreConnector) for c in CONNECTORS.values())
     assert parse_disabled(" Gdeslon_Zarina ,, ") == {"gdeslon_zarina"}
     assert parse_disabled(None) == frozenset()
-    enabled = enabled_connectors(SimpleNamespace(shop_disabled_connectors="gdeslon_zarina"))
-    assert [c.key for c in enabled] == ["admitad_finn_flare"]
-    assert [c.key for c in enabled_connectors(object())] == ["admitad_finn_flare", "gdeslon_zarina"]
-    assert [c.key for c in enabled_connectors(SimpleNamespace(shop_disabled_connectors=None))] == [
-        "admitad_finn_flare",
-        "gdeslon_zarina",
-    ]
+    enabled = enabled_connectors(SimpleNamespace(shop_disabled_connectors="gdeslon_zarina,ostin"))
+    assert [c.key for c in enabled] == [k for k in ALL_CONNECTORS if k != "gdeslon_zarina"]
+    assert [c.key for c in enabled_connectors(object())] == ALL_CONNECTORS
+    assert [
+        c.key for c in enabled_connectors(SimpleNamespace(shop_disabled_connectors=None))
+    ] == ALL_CONNECTORS
+
+
+def test_jewelry_glasses_and_tights_are_out_of_every_shop_feed() -> None:
+    """D-0.43 (владелец 21.09): магазинные ленты это одежда и её аксессуары. Проверяется по
+    ИТОГОВОМУ атомику, поэтому правило ловит и узел словаря, и слово названия, и детскую ветку,
+    где атомик переводится в KIDS_*."""
+    assert EXCLUDED_ATOMICS == {"ACC_JEWELRY", "ACC_GLASSES", "UNDER_TIGHTS"}
+
+    ostin = CONNECTORS["admitad_ostin"]
+    women = ostin.normalize(
+        [_ostin("w1", "Серьги-кольца, Золотой", vendor_code="LW1-S0", group="Украшения")]
+    )
+    assert women.exclusion_reason == "excluded_category:ACC_JEWELRY"
+    assert women.category_key is None, "категория снимается вместе с карточкой"
+    assert women.group_key is None, "иначе узел уехал бы в очередь модератора"
+
+    # детская ветка: без проверки по взрослому атомику серьги стали бы KIDS_ACCESSORIES
+    kids = ostin.normalize(
+        [
+            _ostin(
+                "k1",
+                "Серьги для девочек, 5 пар, Серебряный",
+                vendor_code="OG1-S1",
+                root="ДЕВОЧКИ",
+                path=("ДЕВОЧКИ", "АКСЕССУАРЫ"),
+                group="Украшения",
+            )
+        ]
+    )
+    assert kids.exclusion_reason == "excluded_category:ACC_JEWELRY"
+    tights = ostin.normalize(
+        [
+            _ostin(
+                "k2",
+                "Колготки для девочек, Синий",
+                vendor_code="GN1-68",
+                root="ДЕВОЧКИ",
+                path=("ДЕВОЧКИ", "АКСЕССУАРЫ"),
+                group="Носки, колготки",
+            )
+        ]
+    )
+    assert tights.exclusion_reason == "excluded_category:UNDER_TIGHTS"
+
+    # слово названия (Zarina: узел даёт в лучшем случае группу, атомик — из названия)
+    zarina = CONNECTORS["gdeslon_zarina"]
+
+    def gs(offer_id: str, title: str) -> RawOffer:
+        return RawOffer(
+            id=offer_id,
+            group_key="FX1",
+            title=title,
+            price=999,
+            old_price=None,
+            pictures=["https://cdn.example/x.jpg"],
+            url="https://af.example/cm/k/?mid=110385&goto=x&erid=E",
+            destination_url="https://fixture.example/p",
+            category_id="1924",
+            category_path=(),
+            attrs={"article": f"FX1-{offer_id}"},
+        )
+
+    assert zarina.normalize([gs("z1", "Серьги с подвесками")]).exclusion_reason == (
+        "excluded_category:ACC_JEWELRY"
+    )
+    assert zarina.normalize([gs("z2", "Солнцезащитные очки")]).exclusion_reason == (
+        "excluded_category:ACC_GLASSES"
+    )
+    # а ремни, сумки, перчатки, шапки и шарфы остаются: это аксессуары одежды
+    for title, atomic in (
+        ("Ремень из экокожи", "ACC_BELTS"),
+        ("Перчатки из шерсти", "ACC_GLOVES"),
+        ("Сумка через плечо", "BAGS_BAGS"),
+        ("Шапка бини", "ACC_HATS"),
+        ("Шарф из шерсти", "ACC_SCARVES"),
+    ):
+        keep = zarina.normalize([gs("z3", title)])
+        assert (keep.exclusion_reason, keep.category_key) == (None, atomic), title
 
 
 def test_exclusion_tokens_are_exact_not_prefix() -> None:

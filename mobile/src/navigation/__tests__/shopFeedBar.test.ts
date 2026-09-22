@@ -58,7 +58,7 @@ describe('раскладка бара', () => {
 
 describe('навигатор применяет раскладку', () => {
   it('флаг — константа false в lib/shopFeed', () => {
-    expect(FLAG).toMatch(/^export const SHOP_FEED = false;$/m);
+    expect(FLAG).toMatch(/^const SHOP_FEED_RELEASE = false;$/m);
   });
 
   it('триггер — позиция ленты из стора, не фокус таба', () => {

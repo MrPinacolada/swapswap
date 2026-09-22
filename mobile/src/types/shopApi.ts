@@ -30,6 +30,9 @@ export interface ShopProductAttrs {
   materials: string[];
   season: string | null;
   color: string | null;
+  /** Все цвета склеенной карточки (D-0.38): у Ostin вариант цвета это отдельный оффер, и одна
+   *  футболка в семи цветах — одна карточка. Один цвет или пусто — строки «Цвета» на экране нет. */
+  colors: string[];
 }
 
 export interface ShopStoreDetailBrief extends ShopStoreBrief {
@@ -43,6 +46,9 @@ export interface ShopProductDetail extends Omit<ShopProductCard, 'store'> {
   skus: ShopSku[];
   vendor: string | null;
   attrs: ShopProductAttrs;
+  /** Описание товара из фида. Есть только у магазинов, которые его отдают (Love Republic);
+   *  у остальных null, и блока на экране нет. */
+  description: string | null;
   /** Готовая строка «Реклама · <рекламодатель>» от магазина; иначе собираем сами (D-0.31). */
   ad_mark_text: string | null;
   erid: string | null;

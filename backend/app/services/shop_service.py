@@ -601,6 +601,12 @@ async def feed(
 _OPENABLE = (ShopProductStatus.ACTIVE, ShopProductStatus.SOLD_OUT)
 
 
+async def ensure_openable(session: AsyncSession, *, product_id: int) -> None:
+    """404, если карточки нет, она погашена или магазин выключен. Нужна ручкам, которые ничего
+    не отдают (`POST …/photos`): без неё они принимали бы любой id."""
+    await _load_openable(session, product_id)
+
+
 async def _load_openable(session: AsyncSession, product_id: int) -> tuple[ShopProduct, ShopStore]:
     row = (
         await session.execute(
@@ -627,10 +633,12 @@ def _host(url: str | None) -> str | None:
 def _attrs(prod: ShopProduct) -> ShopProductAttrs:
     raw: dict[str, Any] = prod.attrs or {}
     materials = raw.get("materials")
+    colors = raw.get("colors")
     return ShopProductAttrs(
         materials=[str(m) for m in materials] if isinstance(materials, list) else [],
         season=str(raw["season"]) if raw.get("season") else None,
         color=str(raw["color"]) if raw.get("color") else None,
+        colors=[str(c) for c in colors if str(c).strip()] if isinstance(colors, list) else [],
     )
 
 
@@ -660,6 +668,7 @@ async def product(
         ],
         vendor=prod.vendor,
         attrs=_attrs(prod),
+        description=prod.description,
         ad_mark_text=store.ad_mark_text,
         erid=prod.erid or store.erid_default,
         store=ShopStoreDetailBrief(

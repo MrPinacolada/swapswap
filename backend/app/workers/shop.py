@@ -60,6 +60,9 @@ SYNC_LOCK_TTL_SEC = 3600
 # общего `job_timeout` воркера (тот считан под модерацию).
 SYNC_JOB_TIMEOUT_SEC = 1800
 MEDIA_JOB_TIMEOUT_SEC = 300
+# Сколько кадров карточки обрабатывает снятие фида (владелец 21.09): те, что человек видит в
+# карточке сразу. Остальные — по сигналу «тапнул за вторым фото», см. `shop_media`.
+FEED_PREFETCH_FRAMES = 3
 
 EnqueueMedia = Callable[[int], Awaitable[None]]
 
@@ -84,6 +87,7 @@ def load_shop_package() -> ShopPackage | None:
 # `sync_lock_key` живёт в `shop_sync_service` (его читает и CRM, чтобы ответить 409 на ручное
 # снятие, пока идёт текущее); имя здесь оставлено ради вызывающих, которые знали его отсюда.
 __all__ = [
+    "FEED_PREFETCH_FRAMES",
     "JOB_SHOP_MEDIA",
     "JOB_SHOP_SYNC_STORE",
     "MEDIA_JOB_TIMEOUT_SEC",
@@ -298,9 +302,16 @@ def _short(value: Any, limit: int = 300) -> str:
 
 
 def _media_enqueuer(arq_redis: Any, settings: Settings) -> EnqueueMedia:
+    """Снятие фида просит только первые кадры карточки (`FEED_PREFETCH_FRAMES`). Остальные ждут
+    сигнала из ленты: 50 магазинов × 2 000 карточек × 4 кадра это 400 000 обработок, из которых
+    подавляющее большинство никто не откроет."""
+
     async def _enqueue(product_id: int) -> None:
         await arq_redis.enqueue_job(
-            JOB_SHOP_MEDIA, product_id, _queue_name=settings.arq_media_queue
+            JOB_SHOP_MEDIA,
+            product_id,
+            FEED_PREFETCH_FRAMES,
+            _queue_name=settings.arq_media_queue,
         )
 
     return _enqueue
@@ -358,8 +369,15 @@ async def shop_sync_store(ctx: dict[str, Any], connector_key: str) -> dict[str, 
     return result
 
 
-async def shop_media(ctx: dict[str, Any], product_id: int) -> dict[str, int]:
-    """Превью + полоса для карточки. Идемпотентно по `src` (`services/shop_media.py`)."""
+async def shop_media(
+    ctx: dict[str, Any], product_id: int, limit: int | None = None
+) -> dict[str, int]:
+    """Превью + полоса для карточки. Идемпотентно по `src` (`services/shop_media.py`).
+
+    `limit` — сколько первых кадров карточки обработать. Снятие фида ставит задачу с
+    `FEED_PREFETCH_FRAMES` (первые кадры, которые человек видит сразу), остальные едут по
+    сигналу из ленты — когда он тапнул за вторым фото (`POST /shop/products/{id}/photos`).
+    Старый вызов без аргумента (задача, поставленная прошлой версией бэка) означает «все»."""
     settings = get_settings()
 
     async def _guard(request: httpx.Request) -> None:
@@ -379,5 +397,6 @@ async def shop_media(ctx: dict[str, Any], product_id: int) -> dict[str, int]:
             product_id,
             fetch=make_fetch(client, max_bytes=settings.max_photo_bytes),
             max_dim=settings.image_max_dimension,
+            limit=limit,
         )
     return {"processed": processed}

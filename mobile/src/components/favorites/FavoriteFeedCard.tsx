@@ -4,7 +4,7 @@ import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'rea
 
 import { priceDropLabel, SOLD_OUT_STAMP } from '../../lib/favoriteEntries';
 import { pointsLabel } from '../../lib/format';
-import { cardBand, cardPhotoPosition, glassPlan } from '../../lib/glassBand';
+import { cardBand, cardPhotoPosition } from '../../lib/glassBand';
 import type { GlassPicture } from '../../lib/glassBand';
 import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { CARD_CHIP_MAX_FONT_SCALE } from '../../lib/narrowLayout';
@@ -14,7 +14,6 @@ import {
   productPicture,
   productRecyclingKey,
 } from '../../lib/shopCard';
-import { SHOP_FEED } from '../../lib/shopFeed';
 import { color, font, radius, shadow } from '../../theme';
 import type { FavoriteItem, FavoriteProduct, FavoriteState } from '../../types/favorite';
 import type { ShopStoreBrief } from '../../types/shop';
@@ -169,9 +168,8 @@ function productSubject(product: FavoriteProduct): CardSubject {
 function FavoriteFeedCardBase(props: Props) {
   const subject = props.kind === 'product' ? productSubject(props.product) : itemSubject(props.item);
   const { picture, blurhash, stamp } = subject;
-  // Стекло (SHOP_FEED): тема по цвету заливки первого кадра — серверной полосы (товар) или
-  // blurhash'а. Без полосы и без хэша заливка скримом, тёмная.
-  const band = SHOP_FEED ? BAND[glassPlan(picture, blurhash).theme] : BAND.dark;
+  // Тема подписи одна на все карточки и все ленты — тёмная (владелец 21.09, см. `CardChrome`).
+  const band = BAND.dark;
   // Колбэки союза разворачиваются здесь, чтобы ниже в разметке был один вызов на действие.
   const open = (): void =>
     props.kind === 'product' ? props.onPress(props.product) : props.onPress(props.item);

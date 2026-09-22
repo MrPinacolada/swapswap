@@ -18,7 +18,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 
-from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep, StorageDep
+from app.api.deps import (
+    BearerToken,
+    CurrentUser,
+    RedisDep,
+    SessionDep,
+    ShopPhotosEnqueueDep,
+    StorageDep,
+)
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -140,6 +147,31 @@ async def favorite_remove(
     n = await shop_service.favorite_remove(session, user_id=user.id, product_id=product_id)
     await session.commit()
     return ShopFavoriteResponse(unseen_count=n)
+
+
+@router.post("/products/{product_id}/photos", status_code=202, response_class=Response)
+async def photos(
+    product_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    redis: RedisDep,
+    enqueue_photos: ShopPhotosEnqueueDep,
+) -> Response:
+    """«Человек листает фото этой карточки — доготовь остальные кадры» (владелец 21.09).
+
+    Снятие фида готовит только первые кадры (`FEED_PREFETCH_FRAMES`): при полусотне магазинов
+    это сотни тысяч обработок, из которых подавляющее большинство никто не откроет. Тап за
+    вторым фото — сигнал, что этот человек скорее всего пролистает всю карточку.
+
+    202, а не 200: ответ означает «сигнал принят», а не «кадры готовы». Пока их нет, полосу
+    рисует сам клиент (`glassBandMode` → `blur`), поэтому ждать ему нечего.
+    """
+    await _limit(redis, user.id, "photos")
+    # Карточка должна существовать и быть открываемой — иначе ручка превращается в способ
+    # ставить задачи по произвольным id.
+    await shop_service.ensure_openable(session, product_id=product_id)
+    await enqueue_photos(product_id)
+    return Response(status_code=202)
 
 
 @router.post("/products/{product_id}/skip", status_code=204, response_class=Response)

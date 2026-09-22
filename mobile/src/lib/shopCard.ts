@@ -19,6 +19,11 @@ export const STORE_CHIP_LOGO_RADIUS = 6;
 /** Разделитель размеров на чипе: «S · M · L». Средняя точка, не длинное тире (спек §0). */
 export const SIZES_SEPARATOR = ' · ';
 
+/** Сколько первых кадров карточки бэк готовит при снятии фида (зеркало
+ *  `workers/shop.FEED_PREFETCH_FRAMES`, владелец 21.09). Карточке, где кадров не больше этого,
+ *  досылать сигнал «готовь остальные» незачем: готовить нечего. */
+export const SHOP_PREFETCH_FRAMES = 3;
+
 type Frames = Pick<ShopProductCard, 'pictures' | 'pictures_meta'>;
 
 /** Адреса кадров для показа: наше превью, а пока воркер до него не дошёл — оригинал CDN магазина

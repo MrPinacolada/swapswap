@@ -144,7 +144,12 @@ function parseSku(raw: unknown): ShopSku | null {
 
 function parseAttrs(raw: unknown): ShopProductAttrs {
   const r = obj(raw);
-  return { materials: strList(r.materials), season: str(r.season), color: str(r.color) };
+  return {
+    materials: strList(r.materials),
+    season: str(r.season),
+    color: str(r.color),
+    colors: strList(r.colors),
+  };
 }
 
 export function parseProductDetail(raw: unknown): ShopProductDetail {
@@ -156,6 +161,7 @@ export function parseProductDetail(raw: unknown): ShopProductDetail {
     skus,
     vendor: str(r.vendor),
     attrs: parseAttrs(r.attrs),
+    description: str(r.description),
     ad_mark_text: str(r.ad_mark_text),
     erid: str(r.erid),
     store: parseStoreDetailBrief(r.store),

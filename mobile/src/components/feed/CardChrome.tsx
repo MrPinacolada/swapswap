@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import { Image, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -8,7 +8,7 @@ import type { AnimatedStyle } from 'react-native-reanimated';
 import type { BandTheme } from '../../lib/bandLuma';
 import { pointsLabel } from '../../lib/format';
 import type { GlassPicture } from '../../lib/glassBand';
-import { cardBand, glassPlan } from '../../lib/glassBand';
+import { cardBand } from '../../lib/glassBand';
 import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { CARD_CHIP_MAX_FONT_SCALE, windowFit } from '../../lib/narrowLayout';
 import { photoRecyclingKey } from '../../lib/photoPager';
@@ -22,7 +22,6 @@ import {
   STORE_CHIP_LOGO_RADIUS,
   storeInitial,
 } from '../../lib/shopCard';
-import { SHOP_FEED } from '../../lib/shopFeed';
 import { canTryOnGroup } from '../../lib/tryon';
 import { color, font, radius } from '../../theme';
 import type { FeedItem } from '../../types/item';
@@ -35,6 +34,10 @@ import { TryOnBadge } from './TryOnBadge';
 /** Высота пилюли «Подробнее». Экспортируется: второй экран карточки строит свою пилюлю «‹ Фото»
  *  под ту же метрику. */
 export const HANDLE_H = 32;
+/** Единственная тема подписи на карточке (владелец 21.09): белый текст, тёмные чипы — та же, что
+ *  была под виньеткой. Раньше тема выбиралась по яркости blurhash'а кадра, и соседние карточки в
+ *  одной колоде печатались разными цветами. */
+const FIXED_TONE: BandTheme = 'dark';
 /** Горизонтальный отступ инфо-блока внутри карточки. */
 export const CARD_INFO_PAD = 18;
 /** Размер шеврона внутри пилюли «Подробнее» и её горизонтальный отступ. */
@@ -126,13 +129,6 @@ function productSubject(product: ShopProductCard): ChromeSubject {
 type Props = CardSubjectProps & {
   /** Active photo (Tinder tap-nav, driven by the deck's tap gesture). */
   photoIndex?: number;
-  /** Тема подписи по blurhash'у кадра (её считает дека). Под виньеткой полоса всегда тёмная, поэтому
-      сейчас не читается; проп оставлен: дека считает его одним мемо с тоном верха (`tone`). */
-  bandTheme: BandTheme;
-  /** Тон ВЕРХА кадра (те же 16 % высоты, что накрывают чёрточки и «Примерить»). */
-  tone?: BandTheme;
-  /** Тон правых 30 % полосы под пилюлей «Подробнее»: как `bandTheme`, под виньеткой не читается. */
-  pillTone?: BandTheme;
   /** Пульс ручки на карточке (одноразовый хинт). */
   handleStyle?: AnimatedStyle<StyleProp<ViewStyle>>;
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. */
@@ -161,7 +157,7 @@ type Props = CardSubjectProps & {
  * вместо виньетки стекло (`GlassBand`, `lib/glassBand`).
  */
 export function CardChrome(props: Props) {
-  const { photoIndex = 0, tone = 'dark', handleStyle, onOwnerFrame, onStoreFrame, onInfoLayout } = props;
+  const { photoIndex = 0, handleStyle, onOwnerFrame, onStoreFrame, onInfoLayout } = props;
   // M-04: чипы верхней полосы (баллы слева, «Примерить» справа) — ОДИН ряд, а не два независимых
   // абсолюта: раньше каждая пилюля знала только свой край и в узком окне они наезжали.
   const { width } = useWindowDimensions();
@@ -180,16 +176,13 @@ export function CardChrome(props: Props) {
     props.kind === 'product'
       ? (productBlurhashes(props.product)[idx] ?? null)
       : (props.item.photo_blurhashes?.[idx] ?? null);
-  // Стекло (SHOP_FEED): режим полосы, цвет заливки и тема текста по blurhash'у ТЕКУЩЕГО кадра.
-  // Мемо по кадру: рендер карточки идёт и от драга соседа, декод хэша на него ехать не должен.
-  const glass = useMemo(() => glassPlan(picture, blurhash), [picture, blurhash]);
-
-  // Тема полосы. Без флага — под виньеткой низ кадра всегда тёмный, поэтому тема одна, тёмная, и
-  // для полосы, и для пилюли. Под стеклом (10 % скрима) низ кадра остаётся таким, какой он есть:
-  // белое на белом пэкшоте нечитаемо, поэтому тема снова по яркости кадра — области полосы — и
-  // по-прежнему разными ссылками для полосы и пилюли (`lib/glassBand.glassPlan`).
-  const band = SHOP_FEED ? BAND[glass.theme] : BAND.dark;
-  const pill = SHOP_FEED ? BAND[glass.pillTheme] : BAND.dark;
+  // Тема подписи ОДНА на все карточки и все ленты — тёмная (белый текст), владелец 21.09:
+  // «цвет текста и кнопки не должен меняться от карточки к карточке». Раньше она считалась по
+  // яркости blurhash'а области полосы, и соседние карточки в одной колоде печатались разными
+  // цветами; со стеклом под полосой это лишнее. Светлая тема осталась в палитре `BAND`, но
+  // выбирать её теперь некому.
+  const band = BAND.dark;
+  const pill = BAND.dark;
 
   // Первый чип ряда (владелица у вещи, магазин у товара): складываем три onLayout'а
   // (info → row → chip) в фрейм относительно карточки. Чип в ряду один из двух — общий ref, а
@@ -211,7 +204,9 @@ export function CardChrome(props: Props) {
 
   return (
     <>
-      <PhotoDashes count={count} index={idx} tone={tone} />
+      {/* Чёрточки и «Try on» тоже одного тона на всех карточках (владелец 21.09): раньше он
+          считался по яркости ВЕРХА кадра, и на соседних фото элементы перекрашивались. */}
+      <PhotoDashes count={count} index={idx} tone={FIXED_TONE} />
       {/* Верхняя полоса карточки: баллы слева, «Примерить» справа. `space-between` делает
           наложение невозможным, а не просто редким; координаты те же — top 22, поля из windowFit. */}
       <View
@@ -230,7 +225,7 @@ export function CardChrome(props: Props) {
           </Text>
         </View>
         {/* D-46: try-on affordance on fit-relevant groups. Visual only — тап ловит жест деки. */}
-        {hasTryOn ? <TryOnBadge compact={fit.tryOnCompact} tone={tone} /> : null}
+        {hasTryOn ? <TryOnBadge compact={fit.tryOnCompact} tone={FIXED_TONE} /> : null}
       </View>
 
       {cardBand() === 'glass' ? (

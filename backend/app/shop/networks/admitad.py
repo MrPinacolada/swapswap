@@ -177,6 +177,7 @@ class AdmitadAdapter(NetworkAdapter):
                 attrs[key] = value
         stock = parse_int(elem.findtext("count"))
         available = parse_bool(elem.get("available")) and (stock is None or stock > 0)
+        description = (elem.findtext("description") or "").strip() or None
         return RawOffer(
             id=str(offer_id),
             group_key=(elem.get("group_id") or "").strip() or None,
@@ -194,7 +195,9 @@ class AdmitadAdapter(NetworkAdapter):
             erid=query_param(url, "erid"),
             available=available,
             stock=stock,
+            description=description,
         )
+
 
 def _ulp(url: str) -> str | None:
     """`ulp=` в партнёрской ссылке Admitad — страница товара у магазина (уже url-decoded)."""

@@ -77,6 +77,8 @@ class NormalizedProduct:
     skus: Sequence[NormalizedSku]
     exclusion_reason: str | None
     content_hash: str
+    # Описание товара для экрана товара; None у магазинов, которые его не отдают (см. `dto.py`).
+    description: str | None = None
     # Атомик, который даёт САМ узел фида (словарь коннектора). None = узел даёт только группу,
     # и атомик (если он есть в `category_key`) пришёл из слова названия — тогда AUTO-строку на
     # узел заводить нельзя, иначе соседи по узлу унаследуют чужую категорию (QA 21.09, дефект 2).

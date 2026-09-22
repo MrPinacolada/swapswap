@@ -41,6 +41,10 @@ class RawOffer:
     erid: str | None = None
     available: bool = True
     stock: int | None = None
+    # `<description>` фида. Есть не у всех: у Finn Flare и Ostin пусто, у Zarina это один
+    # рекламный текст на весь магазин, и только у Love Republic — настоящее описание товара.
+    # Поэтому решение «показывать или нет» принимает КОННЕКТОР (`description_of`), а не сеть.
+    description: str | None = None
 
     def param(self, name: str) -> str | None:
         values = self.params.get(name)
@@ -71,6 +75,10 @@ class ProductAttrs:
     color_rgb: str | None = None
     materials: list[str] = field(default_factory=list)
     season: str | None = None
+    # Все цвета карточки (D-0.38): у магазина, где вариант цвета — отдельный оффер, склеенная
+    # карточка несёт их списком, а `color` остаётся цветом обложки. У магазина без склейки здесь
+    # один цвет или пусто.
+    colors: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -79,6 +87,7 @@ class ProductAttrs:
             "color_rgb": self.color_rgb,
             "materials": list(self.materials),
             "season": self.season,
+            "colors": list(self.colors),
         }
 
 
@@ -120,6 +129,9 @@ class NormalizedProduct:
     exclusion_reason: str | None
     content_hash: str
     node_category_key: str | None = None
+    # Текст описания товара для экрана товара; None у магазинов, которые его не отдают или
+    # отдают рекламную болванку на весь каталог (см. `RawOffer.description`).
+    description: str | None = None
 
     @property
     def is_importable(self) -> bool:

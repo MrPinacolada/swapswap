@@ -29,6 +29,7 @@ from app.workers.enqueue import (
     enqueue_look_tryon,
     enqueue_moderation,
     enqueue_remoderation,
+    enqueue_shop_photos,
     enqueue_shop_sync_store,
 )
 
@@ -47,6 +48,8 @@ LookTryOnEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awai
 DailyRenderEnqueuer = Callable[[int, int, str, list[dict[str, object]], str], Awaitable[None]]
 # D-0.36: (connector_key) → ручное снятие фида магазина из CRM; False = arq задачу не принял.
 ShopSyncEnqueuer = Callable[[str], Awaitable[bool]]
+# Владелец 21.09: (product_id) → доготовить ОСТАЛЬНЫЕ кадры карточки по сигналу из ленты.
+ShopPhotosEnqueuer = Callable[[int], Awaitable[bool]]
 
 
 def admin_revoked_key(jti: str) -> str:
@@ -372,6 +375,12 @@ def get_shop_sync_enqueuer() -> ShopSyncEnqueuer:
     return enqueue_shop_sync_store
 
 
+def get_shop_photos_enqueuer() -> ShopPhotosEnqueuer:
+    """Сигнал из ленты «человек листает фото — готовь остальные кадры» (владелец 21.09).
+    Зависимостью, как и остальные постановщики: в живой ARQ из тестов ходить нельзя."""
+    return enqueue_shop_photos
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 ActiveUser = Annotated[User, Depends(get_active_user)]
 ModeratorUser = Annotated[User, Depends(get_moderator)]
@@ -388,3 +397,4 @@ FeedBgRemovalEnqueueDep = Annotated[ModerationEnqueuer, Depends(get_feed_bg_remo
 LookTryOnEnqueueDep = Annotated[LookTryOnEnqueuer, Depends(get_look_tryon_enqueuer)]
 DailyRenderEnqueueDep = Annotated[DailyRenderEnqueuer, Depends(get_daily_render_enqueuer)]
 ShopSyncEnqueueDep = Annotated[ShopSyncEnqueuer, Depends(get_shop_sync_enqueuer)]
+ShopPhotosEnqueueDep = Annotated[ShopPhotosEnqueuer, Depends(get_shop_photos_enqueuer)]

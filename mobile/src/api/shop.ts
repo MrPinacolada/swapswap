@@ -48,6 +48,27 @@ export function unfavoriteProduct(id: number): Promise<number> {
   );
 }
 
+/**
+ * «Я листаю фото этой карточки — доготовь остальные кадры» (владелец 21.09).
+ *
+ * Снятие фида обрабатывает только первые кадры; за остальными идёт этот сигнал, когда человек
+ * тапнул за вторым фото. Ответ 202 значит «принято», а не «готово: ждать клиенту нечего, пока
+ * полосы нет, он рисует её сам (`glassBandMode` → `blur`). Отказ глотаем: это подсказка
+ * серверу, а не действие пользователя.
+ */
+export function prepareProductPhotos(id: number): Promise<void> {
+  if (askedPhotos.has(id)) return Promise.resolve();
+  askedPhotos.add(id);
+  return api<unknown>(`/shop/products/${id}/photos`, { method: 'POST' })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
+/** Карточки, по которым сигнал уже ушёл. Дедуп живёт здесь, а не в деке: карточка в колоде
+ *  пересоздаётся при ресайкле, а просить дважды за запуск приложения незачем (у бэка свой дедуп
+ *  по `_job_id`, это просто вежливость). Сотня-другая чисел на сессию. */
+const askedPhotos = new Set<number>();
+
 /** Свайп влево: скрыть на 7 дней (D-0.9). 204, идемпотентно. */
 export function skipProduct(id: number): Promise<void> {
   return api<unknown>(`/shop/products/${id}/skip`, { method: 'POST' }).then(() => undefined);

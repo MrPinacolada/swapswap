@@ -119,6 +119,15 @@ EXCLUDED_TITLE_TOKENS: frozenset[str] = frozenset(
         "термобелье",  # «ё» схлопывается в normalize_text, отдельная форма не нужна
     }
 )
+# Наши атомики, которых в магазинных лентах не будет ни от какого магазина (D-0.43, владелец
+# 21.09: «мы не работаем с бижутерией и очками, только аксессуары одежды типа ремней, сумок и
+# перчаток; носки и колготки тоже минус»). Проверяется по ИТОГОВОМУ атомику карточки, а не по
+# узлу фида: у Zarina категория берётся из слова названия, и «Серьги-кольца» узлом не опознаются.
+#
+# Это правило МАГАЗИННЫХ лент, не таксономии: в Даром колготки и украшения остаются (D-56, D-71
+# трогать не надо), человек по-прежнему может отдать бабушкины серьги.
+EXCLUDED_ATOMICS: frozenset[str] = frozenset({"ACC_JEWELRY", "ACC_GLASSES", "UNDER_TIGHTS"})
+
 # Узлы дерева фида: любое имя узла на пути от корня к листу с таким токеном исключает карточку.
 # «носки» здесь НЕТ намеренно: у Finn Flare узел «Носки и колготки» общий, колготки нужны, носки
 # отсекает словарь слов по названию.
@@ -185,9 +194,28 @@ SHOP_TITLE_LEXICON: dict[str, tuple[str, ...]] = {
     ),
     "OUTERWEAR_VESTS": ("жилет", "жилетка", "жилеты"),
     "FOOTWEAR_SNEAKERS": ("кроссовки", "кеды", "сникерсы", "слипоны"),
-    "FOOTWEAR_BOOTS": ("ботинки", "сапоги", "полусапоги", "ботильоны", "челси", "угги"),
+    "FOOTWEAR_BOOTS": (
+        "ботинки",
+        "сапоги",
+        "полусапоги",
+        "ботильоны",
+        "челси",
+        "угги",
+        "ботфорты",
+    ),
     "FOOTWEAR_SHOES": ("туфли", "лоферы", "лодочки", "мокасины", "балетки", "оксфорды", "броги"),
-    "FOOTWEAR_SANDALS": ("босоножки", "сандалии", "сабо"),
+    # «шлёпанцы» и «вьетнамки» — пляжная пара, а не домашняя: тапочки и сланцы живут в
+    # FOOTWEAR_HOME лексикона модерации, и пересекаться формам нельзя (`build_token_index` упадёт).
+    "FOOTWEAR_SANDALS": (
+        "босоножки",
+        "сандалии",
+        "сабо",
+        "мюли",
+        "пантолеты",
+        "шлепанцы",
+        "вьетнамки",
+        "шлепки",
+    ),
     "BAGS_BAGS": ("сумка", "сумки", "шоппер", "шопер", "тоут"),
     "BAGS_BACKPACKS": ("рюкзак", "рюкзаки"),
     "BAGS_CLUTCHES": ("клатч", "клатчи", "кошелек", "кошельки", "картхолдер", "портмоне"),
@@ -263,6 +291,11 @@ class StoreConnector:
     # корень дерева фида → ветка; всё остальное (Мужчинам, СПОРТ, ПУТЕШЕСТВИЯ) отбрасывается
     branch_roots: ClassVar[dict[str, Branch]] = {"женщинам": "women", "детям": "kids"}
     category_map: ClassVar[dict[str, str | None]] = {}
+    # Узлы, чьи ИМЕНА не проверяются стоп-словами D-0.35 (слова названия проверяются всегда).
+    # Нужны там, где магазин сложил в один узел запрещённое и обычное: у Love Republic узел
+    # «Корсеты | Топы» это 192 топа и 7 корсетов, и вычёркивать по слову «корсеты» в имени узла
+    # значит потерять топы. Сами корсеты снимет стоп-слово в названии.
+    allowed_node_names: ClassVar[frozenset[str]] = frozenset()
     size_map: ClassVar[dict[str, ItemSize]] = {}  # одежда: XS…3XL, 40…56 → APPAREL_*
     shoe_size_map: ClassVar[dict[str, ItemSize]] = {}  # обувь: 36…46 → SHOE_*
     kids_height_map: ClassVar[dict[str, ItemSize]] = {}  # детское: рост → KIDS_H_*
@@ -292,6 +325,7 @@ class StoreConnector:
         self._excluded_node = EXCLUDED_NODE_TOKENS | {
             normalize_text(t) for t in self.extra_excluded_node_tokens
         }
+        self._allowed_nodes = {normalize_text(n) for n in self.allowed_node_names}
         self._size_tables: dict[SizeScale, dict[str, ItemSize]] = {
             SizeScale.APPAREL: {normalize_size_label(k): v for k, v in self.size_map.items()},
             SizeScale.SHOE: {normalize_size_label(k): v for k, v in self.shoe_size_map.items()},
@@ -316,6 +350,8 @@ class StoreConnector:
         """Причина исключения или None. Сначала узлы пути (`excluded_node:<узел>`), потом слова
         названия (`excluded_word:<слово>`)."""
         for node in raw.category_path:
+            if normalize_text(node) in self._allowed_nodes:
+                continue
             for tok in tokens(node):
                 if tok in self._excluded_node:
                     return f"excluded_node:{node}"
@@ -331,6 +367,13 @@ class StoreConnector:
             return normalize_text(raw.category_path[-1])
         return raw.category_id
 
+    def node_id(self, raw: RawOffer) -> str | None:
+        """Ключ узла в карте категорий CRM (`shop_category_map.external_category_id`) — по нему
+        модератор принимает решение на весь узел. Дефолт — категория фида; коннектор, который
+        считает узлом не ветку дерева, а что-то своё (Ostin — товарную группу), переопределяет,
+        иначе решение по узлу применялось бы не к тем карточкам."""
+        return raw.category_id
+
     def node_label(self, raw: RawOffer) -> str | None:
         """Человеческий путь узла для очереди модератора и `external_category_path`."""
         if raw.category_path:
@@ -342,12 +385,17 @@ class StoreConnector:
         node = self.node_key(raw)
         if node is None or node not in self._category_map:
             return CategoryResolution(None, None, None, False)
-        target = self._category_map[node]
+        return self.resolution_for(self._category_map[node], raw.title)
+
+    def resolution_for(self, target: str | None, title: str) -> CategoryResolution:
+        """Значение словаря (атомик, ключ группы или `None`) + название → итог по карточке.
+        Вынесено из `resolve_category`, потому что у коннектора может быть НЕ один словарь: у
+        Ostin женская и детская ветки мапятся в разные атомики одной и той же товарной группой."""
         if target is None:
             return CategoryResolution(None, None, None, True)
         # Узел даёт атомик только когда в словаре стоит атомик, а не ключ группы.
         node_atomic = target if target in ATOMIC_TO_GROUP else None
-        atomic = self.refine_atomic(target, raw.title)
+        atomic = self.refine_atomic(target, title)
         if atomic is not None:
             return CategoryResolution(atomic, ATOMIC_TO_GROUP[atomic], node_atomic, False)
         group = target if target in CATEGORY_GROUP_KEYS else ATOMIC_TO_GROUP[target]
@@ -398,6 +446,52 @@ class StoreConnector:
         color = raw.param("Цвет")
         return f"{base}:{normalize_text(color)}" if color else base
 
+    def grouping_key(self, raw: RawOffer) -> str:
+        """Ключ ПЕРВОГО прохода: что вообще может оказаться одной карточкой. Совпадает с ключом
+        карточки везде, кроме магазинов со склейкой цветов: там первый проход собирает все цвета
+        модели, а `regroup` решает, какие из них одна карточка, и каждой даёт свой
+        `product_key`."""
+        return self.product_key(raw)
+
+    def regroup(self, groups: dict[str, list[RawOffer]]) -> dict[str, list[RawOffer]]:
+        """Второй проход по уже собранным группам — для склейки вариантов цвета (D-0.38).
+
+        `product_key` видит один оффер и решения «эти три цвета одна футболка, а четвёртый
+        другая модель» принять не может: для этого нужно видеть группу целиком. Дефолт ничего не
+        меняет; переопределяет магазин, у которого цвет — отдельный оффер (Ostin).
+
+        Ключи словаря после этого прохода не значат ничего: `build_products` нормализует
+        `groups.values()`, а `external_key` карточки считает `product_key` по её первому офферу.
+        """
+        return groups
+
+    # ── что показываем ───────────────────────────────────────────────────────────────────────
+    def display_title(self, raw: RawOffer) -> str:
+        """Название карточки. Дефолт — как в фиде; магазин, который пишет цвет хвостом названия
+        («Джемпер с декором, Серый»), хвост снимает: цвет живёт в `attrs`, а склеенная карточка
+        с чужим цветом в заголовке врала бы."""
+        return raw.title
+
+    def description_of(self, raw: RawOffer) -> str | None:
+        """Описание для экрана товара. Дефолт — нет: `<description>` в фидах чаще пусто или
+        рекламная болванка на весь магазин. Включает его конкретный коннектор."""
+        return None
+
+    def gallery(self, group: list[RawOffer]) -> list[str]:
+        """Кадры карточки: все кадры первого оффера, затем по одному кадру с каждого следующего
+        (склеенная карточка показывает и другие цвета), без повторов и не больше `MAX_PICTURES`.
+
+        У магазина, где оффер — это размер, кадры у всех офферов одни и те же, и правило сводится
+        к «кадры первого» (повторы отсекаются)."""
+        out: list[str] = []
+        for i, offer in enumerate(group):
+            for url in offer.pictures if i == 0 or not out else offer.pictures[:1]:
+                if url not in out:
+                    out.append(url)
+                    if len(out) >= MAX_PICTURES:
+                        return out
+        return out
+
     # ── нормализация карточки ────────────────────────────────────────────────────────────────
     def normalize(self, group: list[RawOffer]) -> NormalizedProduct:
         """Группа офферов одного `product_key` → карточка. Ветка и исключения проверяются
@@ -421,13 +515,18 @@ class StoreConnector:
             node_category_key = resolved.node_category_key
             if resolved.ignored:
                 exclusion = f"ignored_node:{self.node_label(head)}"
+            elif category_key in EXCLUDED_ATOMICS:
+                # D-0.43: не наш ассортимент в магазинных лентах. Категорию снимаем вместе с
+                # карточкой — узел такой карточки не должен попасть в очередь модератора.
+                exclusion = f"excluded_category:{category_key}"
+                category_key = group_key = node_category_key = None
 
         skus = self.build_skus(group, category_key, group_key) if self.has_sizes else []
         best = self._best_offer(group)
         price = min(s.price for s in (_available(skus) or skus)) if skus else best.price
         old_price = _old_price_for(group, price)
         # L-2: число фото у карточки ограничено — каждое это скачивание в медиа-воркере.
-        pictures = next((o.pictures for o in group if o.pictures), [])[:MAX_PICTURES]
+        pictures = self.gallery(group)
         erid = next((o.erid for o in group if o.erid), None)
         attrs = ProductAttrs(
             branch=branch,
@@ -435,14 +534,15 @@ class StoreConnector:
             color_rgb=head.attrs.get("color_rgb"),
             materials=_unique(head.params.get("Материал", [])),
             season=head.param("Сезон"),
+            colors=_unique([o.param("Цвет") or "" for o in group]),
         )
         product = NormalizedProduct(
             external_key=self.product_key(head),
-            title=head.title,
+            title=self.display_title(head),
             vendor=head.vendor,
             category_key=category_key,
             group_key=group_key,
-            external_category_id=head.category_id,
+            external_category_id=self.node_id(head),
             external_category_path=self.node_label(head),
             price=price,
             old_price=old_price,
@@ -457,6 +557,7 @@ class StoreConnector:
             exclusion_reason=exclusion,
             content_hash="",
             node_category_key=node_category_key,
+            description=self.description_of(head),
         )
         product.content_hash = content_hash(product)
         return product
@@ -525,6 +626,7 @@ def content_hash(product: NormalizedProduct) -> str:
         "group_key": product.group_key,
         "node_category_key": product.node_category_key,
         "external_category_id": product.external_category_id,
+        "description": product.description,
         "price": product.price,
         "old_price": product.old_price,
         "pictures": product.pictures,

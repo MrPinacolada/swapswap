@@ -107,6 +107,10 @@ class ShopProduct(Base, IdCreatedMixin):
     external_key: Mapped[str] = mapped_column(String(120), nullable=False)
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     vendor: Mapped[str | None] = mapped_column(String(120))
+    # Описание товара с экрана товара. NULL у большинства магазинов: `<description>` в фидах либо
+    # пусто (Finn Flare, Ostin), либо одна рекламная болванка на весь каталог (Zarina) — решает
+    # коннектор (`description_of`). Настоящее описание отдаёт только Love Republic.
+    description: Mapped[str | None] = mapped_column(String(2000))
     # Наш атомик (`categories.key`, D-44). NULL, пока узел фида не смаплен (→ status UNMAPPED).
     # SET NULL, а не CASCADE: снятие категории не должно уносить каталог магазина.
     category_key: Mapped[str | None] = mapped_column(

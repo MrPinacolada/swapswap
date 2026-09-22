@@ -26,7 +26,16 @@ import { Screen } from '../../components/ui/Screen';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { haptics } from '../../lib/haptics';
 import { productBlurhashes, productPhotoCount, productRecyclingKey } from '../../lib/shopCard';
-import { adMarkLine, attrsLine, formatRub, orderSkus, SHOP_COPY, storeInitial } from '../../lib/shopScreen';
+import {
+  adMarkLine,
+  attrsLine,
+  colorsLine,
+  descriptionText,
+  formatRub,
+  orderSkus,
+  SHOP_COPY,
+  storeInitial,
+} from '../../lib/shopScreen';
 import type { RootStackParamList } from '../../navigation/types';
 import { useShop } from '../../store/shop';
 import { useToast } from '../../store/toast';
@@ -41,7 +50,8 @@ const CTA_H = 56;
 /**
  * Экран товара (кадр 12): галерея с чёрточками, «‹» и сердце поверх фото, название, цена крупно
  * (только финальная, D-0.25), размеры в наличии как ссылки на размер у магазина, строка магазина
- * (→ экран магазина), «Состав и сезон» из атрибутов, кнопка «В магазин» и под ней одна строка
+ * (→ экран магазина), «Цвета» у склеенной карточки (D-0.38), «Состав и сезон» из атрибутов и
+ * «Описание» у магазинов, которые его отдают, кнопка «В магазин» и под ней одна строка
  * пометки рекламы 8,5 pt (D-0.31). Тап по кнопке или по размеру: `POST /out` → системный
  * браузер одним тапом, без шторки (D-0.22).
  *
@@ -169,6 +179,8 @@ export function ShopProductScreen() {
   const blurhashes = product ? productBlurhashes(product) : [];
   const photoCount = product ? productPhotoCount(product) : 0;
   const attrs = attrsLine(product?.attrs);
+  const colors = colorsLine(product?.attrs);
+  const description = descriptionText(product?.description);
   const dockH = CTA_H + 8 + 12 + insets.bottom + 12;
 
   return (
@@ -304,10 +316,26 @@ export function ShopProductScreen() {
                 <Text style={styles.chev}>›</Text>
               </Pressable>
 
+              {colors ? (
+                <View style={styles.block}>
+                  <Text style={styles.label}>{SHOP_COPY.colorsLabel}</Text>
+                  <Text style={styles.attrs}>{colors}</Text>
+                </View>
+              ) : null}
+
               {attrs ? (
                 <View style={styles.block}>
                   <Text style={styles.label}>{SHOP_COPY.attrsLabel}</Text>
                   <Text style={styles.attrs}>{attrs}</Text>
+                </View>
+              ) : null}
+
+              {/* Описание есть у магазинов без параметров (Love Republic): у них это
+                  единственный текст под фото, поэтому блок стоит рядом с «Составом». */}
+              {description ? (
+                <View style={styles.block}>
+                  <Text style={styles.label}>{SHOP_COPY.descriptionLabel}</Text>
+                  <Text style={styles.attrs}>{description}</Text>
                 </View>
               ) : null}
             </>

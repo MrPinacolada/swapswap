@@ -139,14 +139,28 @@ describe('parseFeedPage / parseProductDetail / parseStoreRead / parseFilters', (
       ...rawCard,
       skus: [{ id: 1, size_label: '44', size: 'APPAREL_44', stock: 2, price: null }, { nope: true }],
       vendor: 'Vendor',
-      attrs: { materials: ['Шерсть 70 %', 'полиэстер 30 %'], season: 'осень', color: null },
+      attrs: {
+        materials: ['Шерсть 70 %', 'полиэстер 30 %'],
+        season: 'осень',
+        color: null,
+        colors: ['Черный', 'Серый'],
+      },
+      description: 'Кружево гипюр\nДлина миди',
       ad_mark_text: 'Реклама · ООО «А»',
       erid: 'ERID-1',
       store: { id: 3, name: 'Магазин А', legal_name: 'ООО «А»', inn: '7700000001' },
       destination_host: 'a-shop.ru',
     });
     expect(d.skus).toEqual([{ id: 1, size_label: '44', size: 'APPAREL_44', stock: 2, price: null }]);
-    expect(d.attrs).toEqual({ materials: ['Шерсть 70 %', 'полиэстер 30 %'], season: 'осень', color: null });
+    expect(d.attrs).toEqual({
+      materials: ['Шерсть 70 %', 'полиэстер 30 %'],
+      season: 'осень',
+      color: null,
+      colors: ['Черный', 'Серый'],
+    });
+    // Описание отдают не все магазины: нет поля — null, блока на экране нет (D-0.38).
+    expect(d.description).toBe('Кружево гипюр\nДлина миди');
+    expect(parseProductDetail({ ...rawCard, skus: [] }).description).toBeNull();
     expect(d.store.legal_name).toBe('ООО «А»');
     expect(d.store.site_url).toBeNull();
     expect(d.destination_host).toBe('a-shop.ru');

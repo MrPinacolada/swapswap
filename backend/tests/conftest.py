@@ -126,6 +126,18 @@ def _stub_neuro_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _all_shop_connectors_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Набор выключенных коннекторов тесты задают сами, а не берут из `backend/.env`.
+
+    Там с 21.09 стоит `SHOP_DISABLED_CONNECTORS=gdeslon_zarina` (D-0.44, владелец: Зарину пока
+    не интегрируем), и без этой фикстуры личная настройка разработчика роняла бы тесты реестра,
+    CRM и стыков. Тест, которому нужен выключенный коннектор, ставит своё значение сам."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "shop_disabled_connectors", "")
+
+
+@pytest.fixture(autouse=True)
 def _stub_bg_removal(monkeypatch: pytest.MonkeyPatch) -> None:
     """D-66: keep background removal on the stub in tests — the real onnx provider would load the
     U2Net model and run onnxruntime on every wardrobe add, slowing the suite. Same setattr-on-

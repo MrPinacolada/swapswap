@@ -30,7 +30,6 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { bandThemeFor, blurhashBandLuma } from '../../lib/bandLuma';
 import { DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap, tryOnHitWidth } from '../../lib/narrowLayout';
@@ -268,19 +267,6 @@ const Card = forwardRef<
   // (фото само меняется резко). Декод — тридцать строк арифметики на смену кадра, но держать его
   // в мемо всё равно правильнее: рендер карточки идёт и от драга соседа.
   //
-  // Тонов ТРИ, и это не дубль: каждый меряет свой кусок фотографии, потому что элементы лежат
-  // на разных её местах. Заголовок и чипы — левые 70% низа; пилюля «Подробнее» — правые 30% той
-  // же полосы (кадр «светлая стена слева, чёрная рубашка справа» разводит их в разные стороны,
-  // и общая тема печатала ink-пилюлю поверх чёрного); сегмент-бар и «Примерить» — верхние 16%.
-  // Все три в одном мемо: хэш декодируется один раз, лишние проходы считают только сетку сэмплов.
-  const { bandTheme, topTone, pillTone } = useMemo(() => {
-    const hash = item.photo_blurhashes?.[photoIndex];
-    return {
-      bandTheme: bandThemeFor(blurhashBandLuma(hash)),
-      topTone: bandThemeFor(blurhashBandLuma(hash, 0, 1, 0.16)),
-      pillTone: bandThemeFor(blurhashBandLuma(hash, 0.62, 1, 1, 0.7)),
-    };
-  }, [item.photo_blurhashes, photoIndex]);
 
   // Фрейм инфо-блока (в координатах карточки) — тап-зона второго экрана: вся полоса, не пилюля.
   const infoFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
@@ -515,9 +501,6 @@ const Card = forwardRef<
           item={item}
           photoIndex={photoIndex}
           active={active}
-          bandTheme={bandTheme}
-          tone={topTone}
-          pillTone={pillTone}
           onOwnerFrame={onOwnerFrame}
           onInfoLayout={onInfoLayout}
           onZoom={onZoom}

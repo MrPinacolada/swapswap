@@ -5,7 +5,9 @@
 import {
   adMarkLine,
   attrsLine,
+  colorsLine,
   deckEndBody,
+  descriptionText,
   estimateFilteredCount,
   filterAppliedProps,
   filteredEmptyBody,
@@ -141,11 +143,26 @@ describe('деньги и подписи', () => {
     expect(deckEndBody('Москва')).not.toMatch(/\d/);
   });
   it('состав и сезон одной строкой; пусто → null', () => {
-    expect(attrsLine({ materials: ['Шерсть 70 %', 'полиэстер 30 %'], season: 'осень', color: 'синий' })).toBe(
-      'Шерсть 70 %, полиэстер 30 % · осень',
-    );
-    expect(attrsLine({ materials: [], season: null, color: null })).toBeNull();
+    expect(
+      attrsLine({ materials: ['Шерсть 70 %', 'полиэстер 30 %'], season: 'осень', color: 'синий', colors: [] }),
+    ).toBe('Шерсть 70 %, полиэстер 30 % · осень');
+    expect(attrsLine({ materials: [], season: null, color: null, colors: [] })).toBeNull();
     expect(attrsLine(undefined)).toBeNull();
+  });
+
+  it('цвета склеенной карточки: строка только когда их больше одного (D-0.38)', () => {
+    const attrs = { materials: [], season: null, color: 'Черный' };
+    expect(colorsLine({ ...attrs, colors: ['Черный', 'Серый', ' Синий '] })).toBe('Черный · Серый · Синий');
+    expect(colorsLine({ ...attrs, colors: ['Черный'] })).toBeNull();
+    expect(colorsLine({ ...attrs, colors: [] })).toBeNull();
+    expect(colorsLine(undefined)).toBeNull();
+  });
+
+  it('описание: пробельное считаем отсутствующим (блока на экране нет)', () => {
+    expect(descriptionText('Кружево гипюр\nДлина миди')).toBe('Кружево гипюр\nДлина миди');
+    expect(descriptionText('   ')).toBeNull();
+    expect(descriptionText(null)).toBeNull();
+    expect(descriptionText(undefined)).toBeNull();
   });
   it('размеры по шкале от меньшего; без шкалы порядок фида', () => {
     const skus = [

@@ -43,6 +43,8 @@ app/shop/networks/admitad.py     # OAuth2 client_credentials; products_xml_link 
 app/shop/networks/gdeslon.py     # _gs_at в query; search.xml?m=&l=100&p=N по documents_number; url как есть (+subid, имя параметра уточняется у сети, до ответа не добавляем)
 app/shop/connectors/base.py      # StoreConnector: key, network, external_id, placement, branches(), is_excluded(raw), group_key(raw), category_map, size_map, normalize(raw) -> Product+Skus
 app/shop/connectors/admitad_finn_flare.py   # корень «Женщинам»; карточка = group_id × Цвет; размеры из param[Размер] с count; словарь 34 узлов (19-feed-mapping §3.3)
+app/shop/connectors/admitad_ostin.py        # ЖЕНЩИНЫ→main, ДЕВОЧКИ+МАЛЬЧИКИ→kids (D-0.37); узел = param[Товарная группа] (D-0.39); детские атомики переводом (D-0.40); склейка цветов вторым проходом regroup (D-0.38); has_sizes=false
+app/shop/connectors/admitad_love_republic.py# каталог женский целиком; атомик по листу дерева, маркетинговый корень — по слову названия; белый список узла «Корсеты | Топы» (D-0.41); описание товара (D-0.42); одно фото, размеров нет
 app/shop/connectors/gdeslon_zarina.py       # карточка = база артикула (до «-»); размеров нет (has_sizes=false); gs_category_id → группа, слово из name → атомик; исключить узлы белья и слова «бюстгальтер», «трусы», «боди», «купальник»
 app/shop/registry.py             # CONNECTORS: dict[key, StoreConnector]; учитывает shop_disabled_connectors
 ```
@@ -50,6 +52,11 @@ app/shop/registry.py             # CONNECTORS: dict[key, StoreConnector]; учи
 Правила нормализации общие (в `base.py`): ветка, исключения D-0.35, словарь узлов, уточнение
 атомика по `ATOMIC_LABEL_LEXICON` из `category_service.py`, размеры через таблицу коннектора
 на `ItemSize`, `content_hash` для идемпотентности.
+
+Два прохода группировки: `grouping_key(raw)` собирает всё, что МОЖЕТ оказаться одной карточкой
+(у Ostin — база артикула), `regroup(groups)` режет это на карточки по правилу магазина (D-0.38),
+и `product_key(head)` даёт итоговый `external_key`. У магазинов без склейки оба ключа совпадают,
+и второй проход ничего не меняет.
 
 ### 1.4 Воркер
 

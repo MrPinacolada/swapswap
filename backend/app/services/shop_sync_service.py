@@ -486,6 +486,7 @@ def _attrs_dict(attrs: object) -> dict[str, Any]:
 def _assign_fields(product: ShopProduct, p: NormalizedProduct) -> None:
     product.title = p.title[:300]
     product.vendor = _clip(p.vendor, 120)
+    product.description = _clip(getattr(p, "description", None), 2000)
     product.external_category_id = _clip(p.external_category_id, 60)
     product.external_category_path = _clip(p.external_category_path, 500)
     product.price = int(p.price)

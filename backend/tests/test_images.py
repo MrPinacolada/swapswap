@@ -10,7 +10,7 @@ import threading
 import pytest
 from PIL import Image
 
-from app.services.images import InvalidImage, process_image
+from app.services.images import FEED_EXTRA_FORMATS, InvalidImage, process_image
 
 
 def _jpeg_with_exif(w: int, h: int) -> bytes:
@@ -56,6 +56,28 @@ def test_rejects_disallowed_format() -> None:
         process_image(buf.getvalue(), 1200)
 
 
+def test_webp_only_for_shop_feeds_and_always_re_encoded() -> None:
+    """Партнёрский CDN отдаёт WebP, причём под расширением `.jpg` — без этого весь каталог
+    магазина молча оставался без превью и без полосы стекла. Фото пользователей это послабление
+    не касается, и наружу всё равно уходит наш JPEG."""
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), (10, 120, 200)).save(buf, format="WEBP")
+    webp = buf.getvalue()
+
+    with pytest.raises(InvalidImage):
+        process_image(webp, 1200)  # путь пользовательских фото не изменился
+
+    data, content_type, ext = process_image(webp, 1200, extra_formats=FEED_EXTRA_FORMATS)
+    assert (content_type, ext) == ("image/jpeg", "jpg"), "исходник наружу не уходит"
+    assert Image.open(io.BytesIO(data)).format == "JPEG"
+
+    # Прозрачный WebP кладётся на белое, а не на чёрное: товар снят на белом фоне.
+    buf = io.BytesIO()
+    Image.new("RGBA", (40, 40), (255, 0, 0, 0)).save(buf, format="WEBP")
+    clean, _, _ = process_image(buf.getvalue(), 1200, extra_formats=FEED_EXTRA_FORMATS)
+    assert Image.open(io.BytesIO(clean)).convert("RGB").getpixel((5, 5)) == (255, 255, 255)
+
+
 # --- Регрессия «CPU на event loop» (аудит прод-логов 2026-09-01) ------------------------------
 # Pillow-обработка кадра (verify → decode → LANCZOS → re-encode) вызывалась синхронно прямо из
 # async-хендлеров: на время загрузки чужой вещи (до 5 кадров по 8 МБ) event loop всего процесса
@@ -71,9 +93,11 @@ async def test_heavy_work_runs_off_the_event_loop_thread() -> None:
     ran_on: list[int] = []
     real = images.process_image
 
-    def spy(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
+    def spy(
+        raw: bytes, max_dim: int, *, extra_formats: frozenset[str] = frozenset()
+    ) -> tuple[bytes, str, str]:
         ran_on.append(threading.get_ident())
-        return real(raw, max_dim)
+        return real(raw, max_dim, extra_formats=extra_formats)
 
     images.process_image = spy  # type: ignore[assignment]
     try:

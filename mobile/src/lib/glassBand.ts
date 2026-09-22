@@ -22,14 +22,12 @@
  *     `assets/glass-edge.png` (2×144, `scripts/glass-edge.py`), покрашенная через `tintColor`:
  *     одно `expo-image`, без градиентного модуля.
  *
- * ТЕМА ТЕКСТА. В обходе на светлых пэкшотах текст чернильный (`.fc.glass` без `.dark`), белый
- * только на тёмном стекле: при скриме 10 % белое на белом пэкшоте нечитаемо (≈1.1:1). Поэтому
- * тема, как и прежде, идёт по яркости blurhash'а, но области ПОЛОСЫ (нижние 20 %), а не нижних
- * 38 % под виньетку; в `wash`-режиме — по цвету самой заливки.
+ * ТЕМА ТЕКСТА ЗДЕСЬ НЕ ЖИВЁТ (снято 21.09). Раньше она выбиралась по яркости blurhash'а области
+ * полосы — своя для заголовка и своя для пилюли; владелец снял это целиком: цвет подписи и кнопок
+ * не должен меняться от карточки к карточке. Тема одна и тёмная, `CardChrome.FIXED_TONE`.
  */
 
-import type { BandTheme } from './bandLuma';
-import { bandThemeFor, blurhashBandColor, blurhashBandLuma } from './bandLuma';
+import { blurhashBandColor } from './bandLuma';
 import { SHOP_FEED } from './shopFeed';
 
 // ── Геометрия владельца (2026-09-21), в pt карточки ────────────────────────────────────────────
@@ -38,7 +36,8 @@ import { SHOP_FEED } from './shopFeed';
 export const GLASS_BAND_H = 144;
 /** Высота мягкой кромки (альфа 0 → 1) от верха полосы. */
 export const GLASS_EDGE_H = 40;
-/** Блюр серверной полосы. Здесь только для документации: считает бэк. */
+/** Блюр полосы. Серверную считает бэк тем же числом (`shop_media.BAND_BLUR_PT`); клиентская
+ *  ступень (`blur`) передаёт его в `blurRadius` у `expo-image`. */
 export const GLASS_BLUR_PT = 3;
 /** Тёмный скрим над стеклом: цвет `ink` и плотность. Те же числа впекает `shop_media`. */
 export const GLASS_SCRIM_RGB: readonly [number, number, number] = [39, 33, 40];
@@ -59,10 +58,20 @@ export const GLASS_WASH_OPACITY = 0.92;
  *  белый, как под ней. */
 export const GLASS_WASH_OPACITY_NO_HASH = 0.66;
 
-/** Область blurhash'а, по которой считаются цвет заливки и тема текста: нижние 20 % кадра, как у
- *  серверной полосы. Заголовок и чипы лежат в левых 70 %, пилюля «Подробнее» — в правых 30 %. */
+/** Скрим НАД клиентским блюром (`blur`-режим). В серверную полосу он уже впечён, здесь его
+ *  кладёт клиент — теми же числами, второй раз поверх серверной не кладём (10 % + 10 % = 19 %). */
+export const GLASS_BLUR_SCRIM = `rgb(${GLASS_SCRIM_RGB.join(',')})`;
+/**
+ * Плотность скрима под клиентским блюром, когда blurhash'а НЕТ (у необработанного кадра его и не
+ * бывает: считает тот же воркер). Текст на карточке всегда белый (тема одна, 21.09), а белый на
+ * 10 % скрима поверх светлого пэкшота нечитаем (≈1.1:1) — поэтому подложка плотнее: фото
+ * по-прежнему видно, но текст стоит на устойчивом тоне.
+ */
+export const GLASS_BLUR_SCRIM_ALPHA_NO_HASH = 0.4;
+
+/** Область blurhash'а, по которой считается цвет заливки: нижние 20 % кадра, как у серверной
+ *  полосы. */
 export const GLASS_LUMA_Y_FROM = 1 - GLASS_SERVER_BAND_FRACTION;
-export const GLASS_TITLE_X_TO = 0.7;
 
 // ── Переключатель ──────────────────────────────────────────────────────────────────────────────
 
@@ -82,22 +91,40 @@ export function cardPhotoPosition(shopFeed: boolean = SHOP_FEED): 'top' | undefi
 
 // ── Режим полосы ───────────────────────────────────────────────────────────────────────────────
 
-export type GlassBandMode = 'image' | 'wash';
+export type GlassBandMode = 'image' | 'blur' | 'wash';
 
-/** Минимум, что нужно знать о фото для серверной полосы (подмножество `ShopPicture`). */
+/** Минимум, что нужно знать о фото для полосы (подмножество `ShopPicture`). `url` — сам кадр:
+ *  по нему рисуется клиентская полоса, пока серверной нет. */
 export interface GlassPicture {
   band_url: string | null;
   w: number | null;
   h: number | null;
   band_h?: number | null;
+  url?: string | null;
 }
 
-/** `image`, если у фото есть серверная полоса И размеры превью (без них полосу не выровнять с
- *  фото — см. шапку); иначе `wash`. Вещи Даром приходят без `pictures[]` вовсе → `wash`. */
+/**
+ * Три ступени, от лучшей к худшей (владелец 21.09):
+ *
+ *   1. `image` — серверная полоса (`band_url` + размеры превью). Самая дешёвая для телефона:
+ *      готовая картинка, блюр посчитан один раз на бэке, выровнена с фото пиксель в пиксель.
+ *   2. `blur` — полосы ещё нет (кадр не обработан или обработка ленивая), но есть сам кадр:
+ *      рисуем ЕГО ЖЕ с `blurRadius` в обрезанном контейнере. Это фильтр КАРТИНКИ в пайплайне
+ *      `expo-image`, а не блюр экрана, поэтому работает и на Android, где `expo-blur` не блюрит
+ *      вовсе («This package only supports iOS», README пакета), и считается один раз при декоде.
+ *   3. `wash` — кадра нет (вещи Даром, старые записи избранного): прежняя заливка цветом из
+ *      blurhash'а, а без него тёмный скрим. Та самая виньетка, и она остаётся последним рубежом.
+ *
+ * Цена второй ступени, честно: верхняя кромка блюра РЕЗКАЯ. Мягкая кромка требует альфа-маски на
+ * слое с фото, а масок в RN нет (ни masked-view, ни svg, ни skia в проекте нет, и новый нативный
+ * модуль убил бы линии 0.1.0/0.1.1). Смягчён только скрим — тем же `glass-edge.png`. При блюре
+ * 3 pt шов читается как смена резкости, и живёт он до первой обработки кадра.
+ */
 export function glassBandMode(picture: GlassPicture | null | undefined): GlassBandMode {
-  if (!picture?.band_url) return 'wash';
-  const { w, h } = picture;
-  return w != null && h != null && w > 0 && h > 0 ? 'image' : 'wash';
+  if (!picture) return 'wash';
+  const { band_url: band, w, h, url } = picture;
+  if (band && w != null && h != null && w > 0 && h > 0) return 'image';
+  return url ? 'blur' : 'wash';
 }
 
 export interface GlassBandGeometry {
@@ -162,49 +189,30 @@ export function glassWash(blurhash: string | null | undefined): { color: string;
   return { color: `rgb(${glassWashRgb(rgb).join(',')})`, opacity: GLASS_WASH_OPACITY };
 }
 
-/** Относительная яркость sRGB-цвета (Rec.709 в линейном пространстве), как у `blurhashBandLuma`. */
-export function srgbLuma(rgb: readonly [number, number, number]): number {
-  const lin = (byte: number, v = byte / 255): number =>
-    v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+/**
+ * Ключ кэша размытой копии кадра. ОБЯЗАН отличаться от ключа самого фото (`Img`: адрес без
+ * query): `expo-image` кэширует результат ПОСЛЕ обработки, и с общим ключом размытая полоса
+ * подменяет собой фото — карточка уезжает в блюр целиком (симулятор 21.09). Радиус в ключе,
+ * чтобы правка радиуса не подхватывала старую копию.
+ */
+export function blurCacheKey(url: string, radius: number = GLASS_BLUR_PT): string {
+  return `${url.split('?')[0]}#blur${radius}`;
 }
 
-/** Яркость области фото ПОД скримом: скрим смешивается в линейном пространстве той же долей. */
-function scrimmedLuma(luma: number): number {
-  return luma * (1 - GLASS_SCRIM_ALPHA) + srgbLuma(GLASS_SCRIM_RGB) * GLASS_SCRIM_ALPHA;
+/** Плотность скрима над клиентским блюром: авторские 10 % там, где тема текста выбрана по хэшу,
+ *  и плотнее там, где хэша нет (см. `GLASS_BLUR_SCRIM_ALPHA_NO_HASH`). */
+export function glassBlurScrimAlpha(blurhash: string | null | undefined): number {
+  return blurhashBandColor(blurhash, GLASS_LUMA_Y_FROM)
+    ? GLASS_SCRIM_ALPHA
+    : GLASS_BLUR_SCRIM_ALPHA_NO_HASH;
 }
 
-export interface GlassPlan {
-  mode: GlassBandMode;
-  /** Цвет заливки `wash`-режима (в `image` не рисуется, но считается: полоса может не
-   *  выровняться с фото после замера карточки и упасть в заливку). */
-  wash: string;
-  /** Тема заголовка и чипов (левые 70 % полосы). */
-  theme: BandTheme;
-  /** Тема пилюли «Подробнее» (правые 30 %): в `wash` совпадает с `theme`, заливка одна. */
-  pillTheme: BandTheme;
-}
-
-/** Всё, что карточке нужно знать о полосе текущего кадра, одним вызовом (мемоизировать по
- *  `picture` + `blurhash`). */
-export function glassPlan(
-  picture: GlassPicture | null | undefined,
-  blurhash: string | null | undefined,
-): GlassPlan {
-  const mode = glassBandMode(picture);
-  const wash = glassWashColor(blurhash);
-  if (mode === 'wash') {
-    const rgb = blurhashBandColor(blurhash, GLASS_LUMA_Y_FROM);
-    // Нет хэша → заливка скримом, тёмная: `bandThemeFor(null)` даёт то же самое, но явно честнее.
-    const theme = rgb ? bandThemeFor(srgbLuma(glassWashRgb(rgb))) : 'dark';
-    return { mode, wash, theme, pillTheme: theme };
-  }
-  const title = blurhashBandLuma(blurhash, GLASS_LUMA_Y_FROM, GLASS_TITLE_X_TO);
-  const pill = blurhashBandLuma(blurhash, GLASS_LUMA_Y_FROM, 1, 1, GLASS_TITLE_X_TO);
-  return {
-    mode,
-    wash,
-    theme: bandThemeFor(title === null ? null : scrimmedLuma(title)),
-    pillTheme: bandThemeFor(pill === null ? null : scrimmedLuma(pill)),
-  };
-}
+/**
+ * ЗДЕСЬ БЫЛ `glassPlan` — выбор темы подписи по яркости blurhash'а (своя для заголовка и для
+ * пилюли «Подробнее», с поправкой на скрим). Снят 21.09 по решению владельца: тема подписи
+ * теперь ОДНА на все карточки и все ленты (`CardChrome.FIXED_TONE`), потому что менявшийся от
+ * карточки к карточке цвет текста и кнопок читался как дефект, а не как адаптация.
+ *
+ * Что осталось от механизма: `glassWash*` — цвет самой заливки (это не тема текста, а подложка),
+ * и `glassBandMode` — какая из трёх ступеней полосы рисуется.
+ */

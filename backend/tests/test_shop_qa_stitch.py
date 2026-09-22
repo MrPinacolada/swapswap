@@ -14,7 +14,13 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from test_shop_connectors import _admitad_adapter, _gdeslon_adapter
+from test_shop_connectors import (
+    BOUTIQUE_XML,
+    MALL_XML,
+    _admitad_adapter,
+    _feed_adapter,
+    _gdeslon_adapter,
+)
 
 from app.core.config import get_settings
 from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
@@ -46,14 +52,16 @@ async def _seed(sm: SM) -> None:
 
 
 @pytest.mark.parametrize(
-    ("connector_key", "make_adapter", "network"),
+    ("connector_key", "make_adapter", "network", "placement"),
     [
-        ("admitad_finn_flare", lambda: _admitad_adapter([]), ShopNetwork.ADMITAD),
-        ("gdeslon_zarina", lambda: _gdeslon_adapter([]), ShopNetwork.GDESLON),
+        ("admitad_finn_flare", lambda: _admitad_adapter([]), ShopNetwork.ADMITAD, "MAIN"),
+        ("admitad_ostin", lambda: _feed_adapter(MALL_XML), ShopNetwork.ADMITAD, "BOTH"),
+        ("admitad_love_republic", lambda: _feed_adapter(BOUTIQUE_XML), ShopNetwork.ADMITAD, "MAIN"),
+        ("gdeslon_zarina", lambda: _gdeslon_adapter([]), ShopNetwork.GDESLON, "MAIN"),
     ],
 )
 async def test_real_connector_sync_writes_products(
-    sm: SM, connector_key: str, make_adapter: Any, network: ShopNetwork
+    sm: SM, connector_key: str, make_adapter: Any, network: ShopNetwork, placement: str
 ) -> None:
     """Живая цепочка: адаптер (фикстура XML) → build_products → apply_products → shop_products.
     Ожидание: без `error` в статистике, ACTIVE-карточки есть, attrs в jsonb — словарь."""
@@ -68,7 +76,8 @@ async def test_real_connector_sync_writes_products(
         store = await s.scalar(select(ShopStore).where(ShopStore.connector_key == connector_key))
         assert store is not None
         assert store.network is network
-        assert store.placement is ShopPlacement.MAIN
+        # D-0.37: магазин с детской веткой ставится в обе ленты, лента выбирается по attrs.branch
+        assert store.placement is ShopPlacement[placement]
         assert store.last_sync_stats and store.last_sync_stats.get("error") is None
         products = list(
             await s.scalars(select(ShopProduct).where(ShopProduct.store_id == store.id))
@@ -142,6 +151,76 @@ async def test_real_connector_feed_and_product_api_shape(sm: SM) -> None:
         assert "old_price" not in dumped and "user_id" not in dumped
         skus = list(await s.scalars(select(ShopSku).where(ShopSku.product_id == card.id)))
         assert len(skus) == len(detail.skus)
+
+
+async def test_ostin_kids_cards_land_in_the_kids_feed(sm: SM) -> None:
+    """D-0.37: один магазин, две ленты. Карточки «ДЕВОЧКИ»/«МАЛЬЧИКИ» видны в SWAP Kids,
+    женские — в SWAP Shop, и ни одна не попадает в обе."""
+    await _seed(sm)
+    connector = registry.CONNECTORS["admitad_ostin"]
+    stats = await sync_store(
+        sm, _real_package(_feed_adapter(MALL_XML)), connector, get_settings(), now=T0
+    )
+    assert stats.error is None
+    storage = MemoryStorageProvider()
+    async with sm() as s:
+        pages = {
+            position: await shop_service.feed(
+                s,
+                user_id=1,
+                position=position,
+                cursor=None,
+                limit=100,
+                filters=shop_service.FeedFilters(),
+                storage=storage,
+                session_id=None,
+            )
+            for position in ("main", "kids")
+        }
+        main_ids = {c.id for c in pages["main"].items}
+        kids_ids = {c.id for c in pages["kids"].items}
+        assert main_ids and kids_ids
+        assert not (main_ids & kids_ids)
+        kids_groups = {c.group_key for c in pages["kids"].items}
+        assert kids_groups == {"KIDS"}
+        assert "KIDS" not in {c.group_key for c in pages["main"].items}
+        # Склейка цветов дошла до БД: у карточки один `external_key`, а цветов несколько.
+        merged = list(
+            await s.scalars(
+                select(ShopProduct).where(ShopProduct.external_key == "OWNK01036AO02-14")
+            )
+        )
+        assert len(merged) == 1
+        assert merged[0].attrs.get("colors") == ["Красный", "Серый"]
+        assert merged[0].title == "Джемпер с декором", "хвост «, Цвет» снят"
+
+
+async def test_love_republic_description_reaches_the_product_screen(sm: SM) -> None:
+    """У магазина нет ни состава, ни сезона, ни размеров: единственный текст под фото — описание
+    из фида, и оно должно доехать до экрана товара, а не осесть в коннекторе."""
+    await _seed(sm)
+    connector = registry.CONNECTORS["admitad_love_republic"]
+    stats = await sync_store(
+        sm, _real_package(_feed_adapter(BOUTIQUE_XML)), connector, get_settings(), now=T0
+    )
+    assert stats.error is None
+    storage = MemoryStorageProvider()
+    async with sm() as s:
+        page = await shop_service.feed(
+            s,
+            user_id=1,
+            position="main",
+            cursor=None,
+            limit=10,
+            filters=shop_service.FeedFilters(),
+            storage=storage,
+            session_id=None,
+        )
+        assert page.items
+        detail = await shop_service.product(s, product_id=page.items[0].id, storage=storage)
+        assert detail.description and len(detail.description) > 20
+        assert detail.skus == [] and detail.has_sizes is False
+        assert detail.attrs.materials == [] and detail.attrs.season is None
 
 
 # ── Линия F п.13: нет кредов сети → понятная ошибка, задача не падает ─────────────────────────

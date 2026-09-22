@@ -71,18 +71,28 @@ describe('без флага карточка не меняется ни на п�
     expect(CARD).not.toMatch(/contentPosition="top"/);
   });
 
-  it('тема полосы без флага — прежний BAND.dark для полосы и пилюли', () => {
-    expect(CHROME).toMatch(/const band = SHOP_FEED \? BAND\[glass\.theme\] : BAND\.dark;/);
-    expect(CHROME).toMatch(/const pill = SHOP_FEED \? BAND\[glass\.pillTheme\] : BAND\.dark;/);
+  it('тема полосы одна и та же всегда — BAND.dark, и с флагом, и без (владелец 21.09)', () => {
+    expect(CHROME).toMatch(/const band = BAND\.dark;/);
+    expect(CHROME).toMatch(/const pill = BAND\.dark;/);
+    expect(CHROME).not.toMatch(/glassPlan|bandThemeFor/);
   });
 });
 
-describe('GlassBand: одно expo-image, без блюра и blur-вью', () => {
-  it('никакого expo-blur, BlurView, backdrop — на линиях 0.1.0/0.1.1 нативного блюра нет', () => {
-    // Импорты и разметка, не слова в комментариях (шапка `GlassBand` объясняет, почему их нет).
+describe('GlassBand: только expo-image, без blur-вью', () => {
+  it('никакого expo-blur, BlurView и backdrop: на Android они не блюрят вовсе', () => {
+    // Запрет остаётся на ЖИВОЙ блюр экрана: `expo-blur` по своему README «only supports iOS»,
+    // на Android рисует полупрозрачную плашку (то есть ту самую тёмную виньетку), а настоящий
+    // блюр там включается экспериментальным `dimezisBlurView`, который перерисовывает и
+    // размывает всё под собой КАЖДЫЙ кадр — в колоде под пальцем это худший случай.
+    // `blurRadius` у `expo-image` из запрета выведен (владелец 21.09): это фильтр картинки в
+    // пайплайне, считается один раз при декоде и кэшируется, и работает на обеих платформах.
     for (const src of [BAND, CHROME, CARD]) {
-      expect(src).not.toMatch(/from 'expo-blur'|require\('expo-blur'\)|<BlurView|nativeBlur\(|backdropFilter|blurRadius/);
+      expect(src).not.toMatch(/from 'expo-blur'|require\('expo-blur'\)|<BlurView|nativeBlur\(|backdropFilter/);
     }
+    expect(CHROME).not.toMatch(/blurRadius/);
+    expect(CARD).not.toMatch(/blurRadius/);
+    // Клиентский блюр живёт ровно в одном месте — в полосе, и ровно с авторским радиусом.
+    expect(BAND).toMatch(/blurRadius=\{GLASS_BLUR_PT\}/);
   });
 
   it('полоса — expo-image, презентационная, с ключом ресайкла', () => {
@@ -92,9 +102,12 @@ describe('GlassBand: одно expo-image, без блюра и blur-вью', () 
     expect(BAND).not.toMatch(/<Pressable|onPress=|Gesture/);
     expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-band`\}/);
     expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-wash`\}/);
-    // В одном рендере одна картинка: либо серверная полоса, либо заливка.
+    expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-blur`\}/);
+    expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-scrim`\}/);
+    // Три взаимоисключающие ветки: серверная полоса / клиентский блюр со скримом / заливка.
     expect(BAND).toMatch(/\{geometry && bandUrl \? \(/);
-    expect(BAND.match(/<Image\b/g)).toHaveLength(2);
+    expect(BAND).toMatch(/\) : blurred \? \(/);
+    expect(BAND.match(/<Image\b/g)).toHaveLength(4);
   });
 
   it('серверная полоса выровнена с фото (геометрия из lib), не растянута на 144', () => {
@@ -157,7 +170,7 @@ describe('грамматики товара против вещи (обход §
 
   it('чёрточки — по числу кадров товара; у вещи как раньше', () => {
     expect(CHROME).toMatch(/props\.kind === 'product' \? productPhotoCount\(props\.product\) : props\.item\.photos\.length/);
-    expect(CHROME).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{tone\} \/>/);
+    expect(CHROME).toMatch(/<PhotoDashes count=\{count\} index=\{idx\} tone=\{FIXED_TONE\} \/>/);
   });
 
   it('изъянов у товара нет, Try on — по группе, как у вещи', () => {
@@ -197,8 +210,6 @@ describe('товар в SwipeCard', () => {
   it('GlassBand получает кадр из pictures_meta[idx] (та же ссылка), ключ — от общей формы предмета', () => {
     expect(CHROME).toMatch(/<GlassBand picture=\{picture\} blurhash=\{blurhash\} recyclingKey=\{subject\.recyclingKey\} \/>/);
     expect(CHROME).toMatch(/props\.kind === 'product' \? productPicture\(props\.product, idx\) : null/);
-    // Мемо плана стекла — по кадру, а не по объекту предмета (React Compiler: неизменяемые деп-ы).
-    expect(CHROME).toMatch(/const glass = useMemo\(\(\) => glassPlan\(picture, blurhash\), \[picture, blurhash\]\);/);
     expect(CHROME).toMatch(/recyclingKey: photoRecyclingKey\(product\.id, 'shop'\),/);
     expect(CHROME).toMatch(/recyclingKey: photoRecyclingKey\(item\.id\),/);
   });
