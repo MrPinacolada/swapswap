@@ -41,6 +41,7 @@ from app.workers.shop import (
     shop_frames_submit,
     shop_frames_tick,
     shop_media,
+    shop_media_backfill_tick,
     shop_store_logo,
     shop_sync_all,
     shop_sync_store,
@@ -173,6 +174,7 @@ class WorkerSettings:
         func(shop_frames_submit, timeout=MEDIA_JOB_TIMEOUT_SEC),
         func(shop_frames_collect, timeout=MEDIA_JOB_TIMEOUT_SEC),
         shop_frames_tick,
+        shop_media_backfill_tick,
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
@@ -216,6 +218,9 @@ class WorkerSettings:
         # D-0.46: каждые 10 минут `collect` партий нейронки, в начале часа ещё и `submit`; обе
         # задачи уезжают в медиа-очередь. Без флага `SHOP_FRAMES_ENABLED` крон пустой.
         cron(shop_frames_tick, minute=set(range(3, 60, 10))),
+        # D-0.48: шаг прогона «обработать все фото магазина». Каждые 2 минуты — пейсинг
+        # держит не расписание, а глубина медиа-очереди; тик просто даёт ей шанс не пустовать.
+        cron(shop_media_backfill_tick, minute=set(range(0, 60, 2))),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns

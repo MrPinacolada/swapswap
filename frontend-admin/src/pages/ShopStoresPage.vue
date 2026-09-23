@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 import { ApiError } from '../api/client'
 import { getCities } from '../api/events'
-import { listShopStores, patchShopStore, syncShopStore } from '../api/shop'
+import { listShopStores, patchShopStore, shopMediaBackfill, syncShopStore } from '../api/shop'
 import { PageHeader, SubNav } from '../components/ui'
 import { shopSubnav } from '../components/ui/shopNav'
 import { fmtDate, plural } from '../lib/format'
 import { toast } from '../stores/toast'
-import type { AdminShopStorePatch, AdminShopStoreRow, ShopNetwork, ShopPlacement } from '../types'
+import type {
+  AdminShopMediaBackfill,
+  AdminShopStorePatch,
+  AdminShopStoreRow,
+  ShopNetwork,
+  ShopPlacement,
+} from '../types'
 
 /**
  * D-0.36, 08-ui-final §3: список коннекторов со статусом (включён / выключен в CRM / выключен
@@ -91,6 +97,7 @@ async function load(): Promise<void> {
     ])
     rows.value = stores
     cities.value = cityList
+    syncPolling()
   } catch (e) {
     toast.err(e)
   } finally {
@@ -102,6 +109,7 @@ onMounted(load)
 function replace(row: AdminShopStoreRow): void {
   const i = rows.value.findIndex((r) => r.connector_key === row.connector_key)
   if (i >= 0) rows.value[i] = row
+  syncPolling()
 }
 
 async function patch(r: AdminShopStoreRow, data: AdminShopStorePatch, okText: string): Promise<boolean> {
@@ -180,6 +188,87 @@ function framesLine(r: AdminShopStoreRow): string | null {
   if (!c.frames_eligible) return null
   return `кадры ${c.frames_analyzed} / ${c.frames_eligible}`
 }
+
+// ── D-0.48: выпуск магазина в ленту и прогон «обработать все фото» ───────────────────────────
+
+/** Состояние прогона; `null` — ни разу не запускали. */
+function job(r: AdminShopStoreRow): AdminShopMediaBackfill | null {
+  return r.media_backfill ?? null
+}
+function jobStatus(r: AdminShopStoreRow): 'idle' | 'running' | 'paused' | 'done' {
+  return job(r)?.status ?? 'idle'
+}
+/** Кадры: «1 041 / 7 402» с процентом. Кадров нет вовсе — строки нет (магазин без фото или без
+ *  снятия), иначе «0 / 0» читалось бы как незавершённая работа. */
+function mediaLine(r: AdminShopStoreRow): string | null {
+  const c = r.counts
+  if (!c.media_total) return null
+  const pct = Math.floor((c.media_done / c.media_total) * 100)
+  return `${c.media_done.toLocaleString('ru-RU')} / ${c.media_total.toLocaleString('ru-RU')} · ${pct}%`
+}
+function mediaPct(r: AdminShopStoreRow): number {
+  const c = r.counts
+  return c.media_total ? Math.min(100, Math.round((c.media_done / c.media_total) * 100)) : 0
+}
+/** Подпись под прогрессом: что происходит прямо сейчас. */
+function mediaHint(r: AdminShopStoreRow): string {
+  const c = r.counts
+  const st = jobStatus(r)
+  if (st === 'running') return `обрабатываем · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек`
+  if (st === 'paused') return `на паузе · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек`
+  if (c.media_pending) return `${c.media_pending.toLocaleString('ru-RU')} карточек без обработанных кадров`
+  return 'все кадры обработаны'
+}
+
+async function runBackfill(r: AdminShopStoreRow, action: 'start' | 'stop' | 'resume'): Promise<void> {
+  busy[r.connector_key] = true
+  try {
+    replace(await shopMediaBackfill(r.connector_key, action))
+    toast.ok(
+      action === 'start'
+        ? 'Обработка запущена: кадры уезжают в очередь порциями, прогресс обновляется сам'
+        : action === 'stop'
+          ? 'Обработка остановлена. Задания, которые уже в очереди, доработают'
+          : 'Обработка продолжена с того же места',
+    )
+  } catch (e) {
+    toast.err(e)
+    if (e instanceof ApiError && e.status === 409) await load()
+  } finally {
+    busy[r.connector_key] = false
+  }
+}
+
+/** D-0.48: галку снять нельзя, поэтому перед выпуском спрашиваем — и показываем, сколько
+ *  кадров ещё не обработано. Жёсткого порога нет намеренно: пара мёртвых ссылок в фиде не
+ *  должна запирать магазин навсегда. */
+async function release(r: AdminShopStoreRow): Promise<void> {
+  const left = r.counts.media_pending
+  const tail = left
+    ? `\n\nВнимание: у ${left.toLocaleString('ru-RU')} карточек кадры ещё не обработаны — они поедут в ленту с прямыми ссылками на сайт магазина.`
+    : ''
+  const ok = window.confirm(
+    `Выпустить «${r.display_name}» в ленту?\n\nСнять эту отметку потом нельзя: товары попадут людям в сохранённое и в гардероб.${tail}`,
+  )
+  if (!ok) return
+  await patch(r, { ready_for_feed: true }, 'Магазин выпущен в ленту')
+}
+
+// Поллинг прогресса: живёт, только пока хоть у одного магазина идёт прогон, и умирает вместе
+// со страницей. Без этого таймер продолжал бы дёргать бэк после ухода с раздела.
+let poll: ReturnType<typeof setInterval> | null = null
+function syncPolling(): void {
+  const active = rows.value.some((r) => jobStatus(r) === 'running')
+  if (active && poll === null) poll = setInterval(() => void load(), 10_000)
+  if (!active && poll !== null) {
+    clearInterval(poll)
+    poll = null
+  }
+}
+onUnmounted(() => {
+  if (poll !== null) clearInterval(poll)
+  poll = null
+})
 </script>
 
 <template>
@@ -204,6 +293,7 @@ function framesLine(r: AdminShopStoreRow): string | null {
         <th>Статус</th>
         <th>Последнее снятие</th>
         <th>Товары</th>
+        <th>Фото и выпуск</th>
         <th>Города присутствия</th>
         <th />
       </tr>
@@ -276,6 +366,70 @@ function framesLine(r: AdminShopStoreRow): string | null {
               {{ framesLine(r) }}
             </div>
           </td>
+          <td class="release">
+            <!-- D-0.48. Три вещи в одной ячейке, потому что это один вопрос: готов ли каталог
+                 и выпущен ли он. Прогресс — по КАДРАМ (карточка с одним готовым фото из шести
+                 не готова ни для галереи, ни для примерки). -->
+            <template v-if="r.store_id !== null">
+              <div v-if="mediaLine(r)" class="progress" :title="mediaHint(r)">
+                <div class="bar"><div class="fill" :style="{ width: mediaPct(r) + '%' }" /></div>
+                <div class="small mono">{{ mediaLine(r) }}</div>
+                <div class="small muted">{{ mediaHint(r) }}</div>
+              </div>
+              <div v-else class="small muted">кадров нет</div>
+              <div class="actions tight">
+                <button
+                  v-if="jobStatus(r) === 'running'"
+                  class="btn small ghost"
+                  type="button"
+                  :disabled="busy[r.connector_key]"
+                  @click="runBackfill(r, 'stop')"
+                >
+                  Остановить
+                </button>
+                <button
+                  v-else-if="jobStatus(r) === 'paused'"
+                  class="btn small"
+                  type="button"
+                  :disabled="busy[r.connector_key] || r.env_disabled"
+                  @click="runBackfill(r, 'resume')"
+                >
+                  Продолжить
+                </button>
+                <button
+                  v-else
+                  class="btn small"
+                  type="button"
+                  :disabled="busy[r.connector_key] || r.env_disabled || !r.counts.media_pending"
+                  :title="
+                    r.env_disabled
+                      ? 'Выключен окружением'
+                      : !r.counts.media_pending
+                        ? 'Все кадры уже обработаны'
+                        : 'Поставит все кадры магазина в очередь порциями'
+                  "
+                  @click="runBackfill(r, 'start')"
+                >
+                  Обработать все фото
+                </button>
+              </div>
+              <label class="ready" :title="r.ready_for_feed ? 'Снять эту отметку нельзя' : ''">
+                <input
+                  type="checkbox"
+                  :checked="r.ready_for_feed"
+                  :disabled="r.ready_for_feed || busy[r.connector_key]"
+                  @change="release(r)"
+                />
+                <span :class="{ 'green-text': r.ready_for_feed }">
+                  {{ r.ready_for_feed ? 'В ленте' : 'Выпустить в ленту' }}
+                </span>
+              </label>
+              <div v-if="r.ready_for_feed_at" class="small muted">
+                с {{ fmtDate(r.ready_for_feed_at) }}
+              </div>
+            </template>
+            <span v-else class="muted">—</span>
+          </td>
           <td>
             <div class="chips">
               <span v-for="c in r.cities" :key="c" class="chip">
@@ -347,7 +501,7 @@ function framesLine(r: AdminShopStoreRow): string | null {
           </td>
         </tr>
         <tr v-if="expanded[r.connector_key] && r.last_sync_stats" class="details">
-          <td colspan="8">
+          <td colspan="9">
             <div v-if="statError(r)" class="err-box">{{ statError(r) }}</div>
             <dl class="stats">
               <template v-for="f in STAT_FIELDS" :key="f.k">
@@ -437,6 +591,48 @@ function framesLine(r: AdminShopStoreRow): string | null {
   width: auto;
   min-height: 34px;
 }
+/* D-0.48: ячейка «Фото и выпуск». Полоса прогресса тонкая и без анимации: это отчёт о
+   состоянии, а не индикатор ожидания — он обновляется раз в десять секунд поллингом. */
+.release {
+  min-width: 210px;
+}
+.release .progress {
+  display: grid;
+  gap: 3px;
+}
+.release .bar {
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-sunk);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.release .fill {
+  height: 100%;
+  background: var(--give-deep);
+}
+.release .actions.tight {
+  flex-direction: row;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ready {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+/* Выпущенный магазин: галка задизейблена и читается как факт, а не как ручка. */
+.ready input:disabled {
+  cursor: default;
+}
+.green-text {
+  color: var(--give-deep);
+  font-weight: 600;
+}
+
 .counts {
   white-space: nowrap;
 }

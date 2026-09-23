@@ -214,13 +214,22 @@ class _FeedCursor:
 
 
 def _store_live_where() -> list[ColumnElement[bool]]:
-    """Магазин показываем, если он включён в CRM И его коннектор не гашен окружением.
+    """Магазин показываем, если его ВЫПУСТИЛИ в ленту, он включён в CRM И коннектор не гашен
+    окружением. Три условия отвечают на разные вопросы, и порядок между ними не «сильнее-слабее»,
+    а «И»:
 
-    `SHOP_DISABLED_CONNECTORS` (D-0.34) — аварийный рубильник; до security-правки 21.09 (L-4) он
-    гасил каталог только ночным кроном, и магазин оставался в ленте до суток. Читаем живым
-    `get_settings()`, как и мастер-флаг: флип env доезжает перезапуском бэка, без снятия фида.
+    - `ready_for_feed` (D-0.48, владелец 23.09) — магазин когда-либо разрешали показывать. Ставит
+      человек в CRM, снять нельзя: к этому моменту товар уже может лежать у людей в сохранённом.
+      Новый магазин после первого снятия НЕ виден, пока галку не поставили, — это и есть смысл.
+    - `enabled` — показывать ли прямо сейчас (обратимый рубильник CRM).
+    - `SHOP_DISABLED_CONNECTORS` (D-0.34) — аварийный рубильник окружения; до security-правки
+      21.09 (L-4) он гасил каталог только ночным кроном, и магазин оставался в ленте до суток.
+      Читаем живым `get_settings()`, как и мастер-флаг: флип env доезжает перезапуском бэка.
     """
-    where: list[ColumnElement[bool]] = [ShopStore.enabled.is_(True)]
+    where: list[ColumnElement[bool]] = [
+        ShopStore.ready_for_feed.is_(True),
+        ShopStore.enabled.is_(True),
+    ]
     disabled = get_settings().shop_disabled_connector_keys
     if disabled:
         where.append(ShopStore.connector_key.not_in(sorted(disabled)))
@@ -244,9 +253,13 @@ def _visible_where(position: str) -> list[ColumnElement[bool]]:
 
 
 def _store_live(store: ShopStore) -> bool:
-    """То же правило для уже загруженной строки магазина (карточка товара, экран магазина)."""
-    return bool(store.enabled) and (
-        store.connector_key.strip().lower() not in get_settings().shop_disabled_connector_keys
+    """То же правило для уже загруженной строки магазина (карточка товара, экран магазина).
+    Держать его в паре с `_store_live_where` обязательно: разъедутся — товар невыпущенного
+    магазина не появится в ленте, но откроется по прямой ссылке."""
+    return (
+        bool(store.ready_for_feed)
+        and bool(store.enabled)
+        and (store.connector_key.strip().lower() not in get_settings().shop_disabled_connector_keys)
     )
 
 
@@ -789,9 +802,7 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
 
     cat_rows = (
         await session.execute(
-            select(
-                Category.key, Category.name, Category.group_key, func.count(ShopProduct.id)
-            )
+            select(Category.key, Category.name, Category.group_key, func.count(ShopProduct.id))
             .select_from(ShopProduct)
             .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .join(Category, Category.key == ShopProduct.category_key)

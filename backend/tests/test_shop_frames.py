@@ -336,12 +336,14 @@ async def _seed(sm: SM) -> dict[str, int]:
         ff = ShopStore(
             connector_key="admitad_finn_flare",
             network=ShopNetwork.ADMITAD,
+            ready_for_feed=True,  # D-0.48: фикстура — выпущенный магазин
             external_id="1",
             name="Finn Flare",
         )
         os_ = ShopStore(
             connector_key="admitad_ostin",
             network=ShopNetwork.ADMITAD,
+            ready_for_feed=True,  # D-0.48: фикстура — выпущенный магазин
             external_id="2",
             name="Ostin",
         )

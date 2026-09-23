@@ -46,6 +46,7 @@ def _store(**kw: object) -> ShopStore:
         "network": ShopNetwork.ADMITAD,
         "external_id": "115422",
         "name": "Магазин А",
+        "ready_for_feed": True,
     }
     base.update(kw)
     return ShopStore(**base)

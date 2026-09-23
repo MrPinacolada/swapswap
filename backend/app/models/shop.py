@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    DDL,
     BigInteger,
     Boolean,
     DateTime,
@@ -27,6 +28,7 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    event,
     func,
     text,
 )
@@ -89,6 +91,27 @@ class ShopStore(Base, IdCreatedMixin):
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+    # D-0.48 (владелец 23.09): «магазин готов к появлению в ленте». Разрешение ОДНОРАЗОВОЕ и
+    # необратимое — снять нельзя ни из CRM, ни ручкой (409 в `patch_store`), потому что к моменту
+    # снятия товар уже может лежать у людей в сохранённом и в гардеробе, и исчезнувший магазин
+    # оставил бы их с вещью-призраком.
+    #
+    # Три ручки видимости живут рядом и отвечают на разные вопросы:
+    #   env `SHOP_DISABLED_CONNECTORS` — «этот коннектор вообще не трогать» (сильнее всех);
+    #   `enabled` — «показывать ли ПРЯМО СЕЙЧАС» (обратимо, гасит каталог одним UPDATE);
+    #   `ready_for_feed` — «можно ли показывать КОГДА-ЛИБО» (необратимо, ставит человек).
+    ready_for_feed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    ready_for_feed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Модератор, открывший магазин (CRM-аудит, как `ShopCategoryMap.decided_by`).
+    ready_for_feed_by: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # Прогон «обработать все фото» (D-0.48, `services/shop_media_backfill.py`): статус, курсор по
+    # id карточек и когда трогали. Прогресс сюда НЕ пишется — его считает SQL по самим
+    # `shop_products.pictures`, иначе счётчик и кадры разъедутся на первой же ошибке.
+    media_backfill: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Счётчики последнего снятия (08-ui-final §1.4): сколько пришло / upsert'нуто / пропало /
     # несматчено; по ним же предупреждение, если каталог упал на >50 %.
@@ -98,6 +121,37 @@ class ShopStore(Base, IdCreatedMixin):
     )
 
     __table_args__ = (UniqueConstraint("connector_key", name="uq_shop_stores_connector_key"),)
+
+
+# D-0.48: необратимость `ready_for_feed` держит БАЗА, а не только сервис — мимо `patch_store`
+# ходят psql и будущие скрипты. Триггер, а не CHECK: CHECK ограничивает значение, а запретить
+# надо ПЕРЕХОД `true → false`.
+#
+# Вешается здесь, а не только в миграции, чтобы он был и там, где схему поднимает
+# `Base.metadata.create_all` (тесты): иначе замок жил бы на проде и отсутствовал ровно там, где
+# его проверяют.
+# `DDL` в SQLAlchemy без аннотаций — отсюда ignore на обе конструкции.
+_READY_ONE_WAY_FN = DDL(  # type: ignore[no-untyped-call]
+    """
+CREATE OR REPLACE FUNCTION shop_store_ready_is_one_way() RETURNS trigger AS $$
+BEGIN
+    IF OLD.ready_for_feed AND NOT NEW.ready_for_feed THEN
+        -- Без плейсхолдеров в тексте: строка едет через SQLAlchemy DDL, и одиночный процент
+        -- она принимает за подстановку параметра.
+        RAISE EXCEPTION 'shop_stores.ready_for_feed is one-way, store cannot be unpublished'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+"""
+)
+_READY_ONE_WAY_TRIGGER = DDL(  # type: ignore[no-untyped-call]
+    "CREATE TRIGGER shop_store_ready_one_way BEFORE UPDATE ON shop_stores "
+    "FOR EACH ROW EXECUTE FUNCTION shop_store_ready_is_one_way()"
+)
+event.listen(ShopStore.__table__, "after_create", _READY_ONE_WAY_FN)
+event.listen(ShopStore.__table__, "after_create", _READY_ONE_WAY_TRIGGER)
 
 
 class ShopFrameBatch(Base, IdCreatedMixin):

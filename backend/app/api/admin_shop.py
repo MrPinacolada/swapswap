@@ -20,6 +20,7 @@ from app.schemas.admin_shop import (
     AdminShopCategoryMapDecideIn,
     AdminShopCategoryMapDecideOut,
     AdminShopCategoryMapOut,
+    AdminShopMediaBackfillIn,
     AdminShopStorePatch,
     AdminShopStoreRow,
     AdminShopSyncOut,
@@ -100,6 +101,32 @@ async def sync_store(
         redis=redis,
     )
     return AdminShopSyncOut(queued=queued)
+
+
+@router.post("/stores/{connector_key}/media-backfill", response_model=AdminShopStoreRow)
+async def media_backfill(
+    connector_key: str,
+    data: AdminShopMediaBackfillIn,
+    mod: ModeratorUser,
+    session: SessionDep,
+    storage: StorageDep,
+    request: Request,
+) -> AdminShopStoreRow:
+    """D-0.48: прогон «обработать все фото магазина» — запустить, остановить, продолжить.
+
+    Ручка только переключает состояние; кадры кладёт в очередь крон воркера, порциями по
+    глубине медиа-очереди (`services/shop_media_backfill`). 409 — магазин ещё не снимался,
+    выключен окружением, прогон уже идёт (на `start`) или не идёт (на `stop`).
+    """
+    return await admin_shop_service.request_media_backfill(
+        session,
+        get_settings(),
+        connector_key=connector_key,
+        action=data.action,
+        moderator_id=mod.id,
+        moderator_ip=_ip(request),
+        storage=storage,
+    )
 
 
 @router.get("/category-map", response_model=AdminShopCategoryMapOut)

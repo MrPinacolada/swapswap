@@ -21,6 +21,18 @@ export function patchShopStore(connectorKey: string, data: AdminShopStorePatch):
   })
 }
 
+/** D-0.48: прогон «обработать все фото магазина» — запустить, остановить, продолжить.
+ *  Ручка только переключает состояние: кадры кладёт в очередь крон воркера, порциями. */
+export function shopMediaBackfill(
+  connectorKey: string,
+  action: 'start' | 'stop' | 'resume',
+): Promise<AdminShopStoreRow> {
+  return api<AdminShopStoreRow>(
+    `/admin/shop/stores/${encodeURIComponent(connectorKey)}/media-backfill`,
+    { method: 'POST', body: JSON.stringify({ action }) },
+  )
+}
+
 /** Ручное снятие фида: 202 `{queued: true}`; 409 — коннектор выключен окружением. */
 export function syncShopStore(connectorKey: string): Promise<{ queued: boolean }> {
   return api<{ queued: boolean }>(`/admin/shop/stores/${encodeURIComponent(connectorKey)}/sync`, {

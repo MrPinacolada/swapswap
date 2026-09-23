@@ -128,7 +128,15 @@ export const GlassBand = memo(function GlassBand({
             blurRadius={GLASS_BLUR_PT}
             cachePolicy="memory-disk"
             transition={TRANSITION_MS}
-            recyclingKey={`${recyclingKey}-blur`}
+            // Ключ ресайкла — С НОМЕРОМ КАДРА, в отличие от самого фото (B-82). Блюр здесь не
+            // стиль, а ПРЕОБРАЗОВАНИЕ картинки: expo-image ставит трансформер в контекст загрузки
+            // (ios/ImageView.swift, `createTransformPipeline`). Во вьюхе, которую переиспользуют,
+            // смена только `source` оставляла прежний битмап и показывала НЕРАЗМЫТУЮ копию кадра —
+            // резкая полоса под текстом на втором и следующих кадрах карточки (владелец 23.09,
+            // Спортмастер). Смена ключа заставляет вьюху перезагрузиться с трансформером.
+            // Мигания, из-за которого ключ фото держат стабильным, тут нет: полоса декоративная,
+            // и её кросс-фейд в 180 мс не читается.
+            recyclingKey={`${recyclingKey}-blur-${blurCacheKey(blurred.url)}`}
             priority={priority}
             onError={() => setFailedUrl(blurred.url)}
             accessible={false}

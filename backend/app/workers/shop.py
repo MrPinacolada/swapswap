@@ -42,7 +42,7 @@ from app.core.logging_setup import _known_secrets
 from app.core.redis import redis as core_redis
 from app.models.enums import ShopNetwork, ShopPlacement
 from app.models.shop import ShopStore
-from app.services import ops_notify, shop_frames, shop_logo
+from app.services import ops_notify, shop_frames, shop_logo, shop_media_backfill
 from app.services import shop_sync_service as svc
 from app.services.shop_media import (
     DOWNLOAD_TIMEOUT_SEC,
@@ -105,6 +105,7 @@ __all__ = [
     "shop_frames_submit",
     "shop_frames_tick",
     "shop_media",
+    "shop_media_backfill_tick",
     "shop_store_logo",
     "shop_sync_all",
     "shop_sync_store",
@@ -562,3 +563,42 @@ async def shop_frames_tick(ctx: dict[str, Any]) -> dict[str, Any]:
         )
         submitted = True
     return {"collect": True, "submit": submitted}
+
+
+async def shop_media_backfill_tick(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Крон основного воркера (D-0.48): шаг прогона «обработать все фото» по каждому магазину,
+    где он запущен из CRM.
+
+    Пейсинг — по ГЛУБИНЕ медиа-очереди (`services/shop_media_backfill`): спрашиваем `zcard` и
+    докладываем порцию, только пока очередь короче цели. Мастер-флагом ленты НЕ гейтится
+    намеренно: каталог готовят ДО того, как ленту включают людям (тот же довод, что у раздела
+    CRM в `api/admin_shop.py`).
+    """
+    settings = get_settings()
+    # `ctx["redis"]` — это ArqRedis (клиент redis-py + `enqueue_job`), поэтому типизируем как Any,
+    # как это делают `_media_enqueuer` и соседи.
+    arq_redis: Any = ctx["redis"]
+
+    async def _depth() -> int:
+        return int(await arq_redis.zcard(f"arq:queue:{settings.arq_media_queue}") or 0)
+
+    async def _enqueue(product_id: int, limit: int | None) -> None:
+        await arq_redis.enqueue_job(
+            JOB_SHOP_MEDIA,
+            product_id,
+            limit,
+            _queue_name=settings.arq_media_queue,
+            # Свой неймспейс: ночное снятие ставит те же карточки без `_job_id`, и общий ключ
+            # дедупа съедал бы одну из двух постановок.
+            _job_id=f"shop_media_backfill:{product_id}",
+        )
+
+    return await shop_media_backfill.tick(
+        SessionFactory,
+        settings,
+        enqueue=_enqueue,
+        queue_depth=_depth,
+        store_is_live=lambda store: (
+            bool(store.enabled) and not svc.connector_env_disabled(settings, store.connector_key)
+        ),
+    )

@@ -723,6 +723,7 @@ async def test_favorites_all_mixes_items_and_products_by_time_with_price_drop(
             external_id="9",
             name="Магазин",
             placement=ShopPlacement.MAIN,
+            ready_for_feed=True,  # D-0.48: невыпущенный магазин невидим целиком
         )
         s.add(st)
         await s.flush()

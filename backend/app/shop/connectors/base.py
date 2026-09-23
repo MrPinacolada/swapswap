@@ -128,6 +128,37 @@ EXCLUDED_TITLE_TOKENS: frozenset[str] = frozenset(
 # трогать не надо), человек по-прежнему может отдать бабушкины серьги.
 EXCLUDED_ATOMICS: frozenset[str] = frozenset({"ACC_JEWELRY", "ACC_GLASSES", "UNDER_TIGHTS"})
 
+# Взрослый атомик → детский. Детских атомиков всего семь и они намеренно крупные (D-83 §2),
+# поэтому перевод идёт по ГРУППЕ взрослого атомика, а исключения — поимённо. Живёт здесь, а не в
+# коннекторе: правило общее для всех магазинов с детской веткой (первым был Ostin, вторым —
+# Спортмастер), и вторая копия таблицы разъехалась бы с первой молча.
+_KIDS_BY_GROUP: dict[str, str] = {
+    "TOPS": "KIDS_TOPS",
+    "BOTTOMS": "KIDS_BOTTOMS",
+    "DRESSES": "KIDS_DRESSES",
+    "OUTERWEAR": "KIDS_OUTERWEAR",
+    "FOOTWEAR": "KIDS_FOOTWEAR",
+    "BAGS": "KIDS_ACCESSORIES",
+    "ACCESSORIES": "KIDS_ACCESSORIES",
+    # Пижамы и колготки: «Детская одежда (другое)» — честное «остальное», а не ложный верх.
+    "UNDERWEAR_HOME": "KIDS_CLOTHING",
+    "SWIMWEAR": "KIDS_CLOTHING",  # недостижимо: купальники исключены раньше (D-0.35)
+}
+_KIDS_BY_ATOMIC: dict[str, str] = {
+    "BOTTOMS_SKIRTS": "KIDS_DRESSES",  # атомик так и называется: «Детские платья и юбки»
+}
+
+
+def kids_atomic(adult: str | None) -> str | None:
+    """Детский атомик по взрослому. None → None (нечего переводить)."""
+    if adult is None:
+        return None
+    mapped = _KIDS_BY_ATOMIC.get(adult)
+    if mapped is not None:
+        return mapped
+    return _KIDS_BY_GROUP.get(ATOMIC_TO_GROUP.get(adult, ""))
+
+
 # Узлы дерева фида: любое имя узла на пути от корня к листу с таким токеном исключает карточку.
 # «носки» здесь НЕТ намеренно: у Finn Flare узел «Носки и колготки» общий, колготки нужны, носки
 # отсекает словарь слов по названию.

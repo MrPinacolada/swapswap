@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, field_validator
 
@@ -39,6 +39,12 @@ class AdminShopProductCounts(BaseModel):
     # и сколько их всего (гейт BA 22.09: счётчик в CRM, без нового экрана).
     frames_analyzed: int = 0
     frames_eligible: int = 0
+    # D-0.48: обработка КАДРОВ (превью + полоса). Единица — кадр, а не карточка: карточка с одним
+    # готовым фото из шести не готова ни для галереи, ни для примерки. `media_pending` — сколько
+    # карточек ещё ждут обработки (подпись «осталось N карточек»).
+    media_done: int = 0
+    media_total: int = 0
+    media_pending: int = 0
 
 
 class AdminShopStoreRow(BaseModel):
@@ -63,6 +69,20 @@ class AdminShopStoreRow(BaseModel):
     pending_nodes: int
     # D-0.45: широкий логотип (из сети, автоматически) — шапка экрана магазина. Знака нет.
     logo_wide_url: str | None = None
+    # D-0.48: выпущен ли магазин в ленту (необратимо) и кто это сделал.
+    ready_for_feed: bool = False
+    ready_for_feed_at: datetime | None = None
+    # Состояние прогона «обработать все фото»: `null` — ни разу не запускали; иначе
+    # `{status: running|paused|done, cursor, queued, started_at, updated_at, ...}`.
+    media_backfill: dict[str, Any] | None = None
+
+
+class AdminShopMediaBackfillIn(BaseModel):
+    """D-0.48: что сделать с прогоном «обработать все фото». `start` — с начала каталога (и
+    заново даёт шанс кадрам, которые в прошлый раз не скачались), `stop` — пауза, `resume` —
+    с того же места."""
+
+    action: Literal["start", "stop", "resume"]
 
 
 class AdminShopStorePatch(BaseModel):
@@ -72,6 +92,10 @@ class AdminShopStorePatch(BaseModel):
     enabled: bool | None = None
     cities: list[str] | None = Field(default=None, max_length=50)
     placement: PlacementIn | None = None
+    # D-0.48: выпуск магазина в ленту. Только `true` — `false` отвечает 409 (см. `patch_store`),
+    # повторный `true` идемпотентен. Поле в том же PATCH, что остальное: отдельная ручка ради
+    # одного булева значения развела бы CRM-аудит на два разных пути.
+    ready_for_feed: bool | None = None
 
     @field_validator("cities")
     @classmethod

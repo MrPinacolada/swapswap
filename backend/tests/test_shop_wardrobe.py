@@ -104,6 +104,7 @@ async def _store(sm: SM, *, enabled: bool = True) -> int:
         st = ShopStore(
             connector_key="admitad_a",
             network=ShopNetwork.ADMITAD,
+            ready_for_feed=True,  # D-0.48: фикстура — выпущенный магазин
             external_id="1",
             name="Магазин А",
             placement=ShopPlacement.MAIN,

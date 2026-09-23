@@ -8,7 +8,6 @@ import {
   filterWardrobeItems,
   hasLivePublication,
   isFromShop,
-  originPill,
   ownCount,
   shopCount,
   sortSummaryLines,
@@ -211,24 +210,9 @@ describe('tileMarker', () => {
 
 // ── D-0.47: товар магазина в шкафу (владелец 22.09) ────────────────────────────────────────────
 
-describe('метка происхождения на плитке', () => {
-  it('своя вещь не помечается ничем', () => {
-    expect(originPill(item({ id: 1 }))).toBeNull();
-  });
-
-  it('снимок из избранного и товар магазина получают РАЗНЫЕ слова', () => {
-    expect(originPill(item({ id: 2, source_type: 'FEED_ITEM' }))).toEqual({ label: 'Избранное' });
-    expect(originPill(item({ id: 3, source_type: 'SHOP_PRODUCT' }))).toEqual({
-      label: 'Из магазина',
-    });
-  });
-
-  it('метка называет факт, а не чувство: ни «хочу», ни «вишлиста»', () => {
-    // Вишлистом эту полку никто не объявлял, и обещать корзину словом на плитке мы не вправе.
-    const label = originPill(item({ id: 4, source_type: 'SHOP_PRODUCT' }))?.label ?? '';
-    expect(label).not.toMatch(/хочу|вишлист|корзин/i);
-  });
-});
+// Метки происхождения на плитке (`originPill`) сняты 23.09 — владелец: «в карточке и так видно,
+// откуда шмотка». Замок на то, что пилюля не вернулась в разметку, живёт в
+// `components/shop/__tests__/shopWardrobeSurface.test.ts` (чтение исходника плитки).
 
 describe('вещь из магазина отдать нельзя', () => {
   const shop = (over: Partial<WardrobeItem> = {}) =>

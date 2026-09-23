@@ -24,6 +24,7 @@ from app.shop.connectors.admitad_love_republic import (
     clean_description,
 )
 from app.shop.connectors.admitad_ostin import AdmitadOstinConnector
+from app.shop.connectors.admitad_sportmaster import AdmitadSportmasterConnector
 from app.shop.connectors.base import EXCLUDED_ATOMICS, StoreConnector
 from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
 from app.shop.dto import NormalizedProduct, RawOffer
@@ -39,6 +40,9 @@ ADMITAD_XML = (FIXTURES / "admitad_apparel.xml").read_bytes()
 # с описаниями и без параметров (Love Republic).
 MALL_XML = (FIXTURES / "admitad_mall.xml").read_bytes()
 BOUTIQUE_XML = (FIXTURES / "admitad_boutique.xml").read_bytes()
+# 14647 = магазин без дерева и без одежды в большинстве узлов (Спортмастер): ветка берётся из
+# `param[Пол]`/`param[Возраст]`, незнакомый узел не импортируется.
+SPORT_XML = (FIXTURES / "admitad_sport.xml").read_bytes()
 GDESLON_PAGE = (FIXTURES / "gdeslon_apparel_page1.xml").read_bytes()
 GDESLON_SHOPS = (FIXTURES / "gdeslon_shops.xml").read_bytes()
 
@@ -133,6 +137,15 @@ async def ostin_offers() -> list[RawOffer]:
     adapter = _feed_adapter(MALL_XML)
     try:
         return [o async for o in adapter.fetch_catalog("78693")]
+    finally:
+        await adapter.aclose()
+
+
+@pytest.fixture
+async def sport_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(SPORT_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("14647")]
     finally:
         await adapter.aclose()
 
@@ -976,6 +989,134 @@ def test_love_republic_marketing_node_falls_back_to_title() -> None:
     assert len(clean_description("я" * 5000) or "") == MAX_DESCRIPTION
 
 
+# ── Спортмастер (Admitad): ветка из параметров, незнакомый узел не импортируем ────────────────
+
+
+def _sport(
+    offer_id: str,
+    title: str,
+    *,
+    node: str = "Шорты, велосипедки",
+    pol: tuple[str, ...] = ("Женщины", "женский"),
+    age: str = "Взрослые",
+    size: str = "42,44,46,48",
+) -> RawOffer:
+    return RawOffer(
+        id=offer_id,
+        group_key=None,  # `group_id` в фиде нет: карточка = оффер
+        title=title,
+        price=1999,
+        old_price=None,
+        pictures=[f"https://cdn.example/{offer_id}.jpg"],
+        url=f"https://track.example/g/abc/?erid=E1&ulp=https%3A%2F%2Fsport.example%2F{offer_id}",
+        destination_url=f"https://sport.example/{offer_id}",
+        category_id="12971270299",
+        category_path=(node,),  # дерева нет: у оффера ровно один узел
+        params={"Пол": list(pol), "Возраст": [age], "Размер": [size], "Цвет": ["Черный"]},
+        attrs={"vendor_code": f"VC{offer_id}"},
+        vendor="FIXTURE",
+        erid="E1",
+    )
+
+
+def test_sportmaster_fixture_end_to_end(sport_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_sportmaster"]
+    assert isinstance(connector, AdmitadSportmasterConnector)
+    assert connector.placement == "both", "магазин отдаёт и женское, и детское"
+    products, report = build_products(connector, sport_offers)
+
+    # Ветка берётся из параметров, а не из дерева: дерева у этого фида нет вовсе.
+    assert all(len(o.category_path) == 1 for o in sport_offers), "плоский фид — без корней"
+    assert report.offers_dropped_branch == 3, "мужское отброшено"
+    assert {p.attrs.branch for p in products} == {"women", "kids"}
+
+    by_title = {p.title: p for p in products}
+    assert by_title["Худи женское Carhartt Graphic, Зеленый"].category_key == "TOPS_HOODIES"
+    assert by_title["Кроссовки женские Brooks Hyperion Max, Розовый"].category_key == (
+        "FOOTWEAR_SNEAKERS"
+    )
+    # Узел даёт дефолт, слово названия уточняет внутри его группы: «Куртки» → пуховик и пальто.
+    assert by_title["Пуховик женский Bask Echo, Оранжевый"].category_key == "OUTERWEAR_PUFFERS"
+    assert by_title["Пальто утепленное детское Outventure, Черный"].category_key == (
+        "KIDS_OUTERWEAR"
+    )
+    # Детская ветка — перевод взрослого атомика (`kids_atomic`), словарь один на обе.
+    kids = [p for p in products if p.attrs.branch == "kids"]
+    assert all(p.category_key is None or p.category_key.startswith("KIDS_") for p in kids)
+    assert by_title["Футболка детская GSD, Белый"].category_key == "KIDS_TOPS"
+    assert by_title["Юбка для девочек Lotto Squadra, Синий"].category_key == "KIDS_DRESSES"
+    assert by_title["Кроссовки для мальчиков GSD Want 2.0, Синий"].category_key == "KIDS_FOOTWEAR"
+
+    # Незнакомый узел = снаряжение: НЕ в очередь модератора, а мимо ленты, но поимённо в отчёте.
+    excluded = {p.title: p.exclusion_reason for p in products if p.exclusion_reason}
+    assert report.cards_unmapped == 0 and report.unmapped_nodes == {}
+    assert excluded["Гантель Demix, 4 кг, Синий"] == "ignored_node:Женщинам / Гантели"
+    assert excluded["Клюшка хоккейная подростковая Bauer Nexus Sync INT, Мультицвет"] == (
+        "ignored_node:Детям / Клюшки"
+    )
+    # Знаем и не импортируем: спортивный костюм это не комбинезон и не верхняя одежда.
+    assert excluded["Спортивный костюм для девочек Champion, Черный"] == (
+        "ignored_node:Детям / Костюмы"
+    )
+    # D-0.35 узлом и словом названия, D-0.43 по итоговому атомику.
+    assert excluded["Купальник слитный женский Sergio Tacchini, Мультицвет"] == (
+        "excluded_node:Купальники, бикини"
+    )
+    assert excluded["Термобелье низ женское Craft, Черный"] == "excluded_node:Термобелье"
+    assert excluded["Носки FILA, 2 пары, Мультицвет"] == "excluded_word:носки"
+    assert excluded["Топ бра спортивный Demix ActiveMove Tech, Желтый"] == "excluded_word:бра"
+    # Владелец 23.09 вычеркнул очки вместе с сумками, головными уборами и спортивной обувью не
+    # для улицы: узел стоит в словаре как «знаем и не импортируем», поэтому причина узловая, а
+    # не D-0.43 по итоговому атомику.
+    assert excluded["Солнцезащитные очки Uvex Sportstyle 233 P, Мультицвет"] == (
+        "ignored_node:Женщинам / Солнцезащитные очки"
+    )
+
+    # Узел карточки для CRM несёт ветку: «Куртки» у женщин и у детей — разные строки карты.
+    assert by_title["Пуховик женский Bask Echo, Оранжевый"].external_category_id == "women|Куртки"
+    assert by_title["Пальто утепленное детское Outventure, Черный"].external_category_id == (
+        "kids|Куртки"
+    )
+    assert by_title["Пуховик женский Bask Echo, Оранжевый"].external_category_path == (
+        "Женщинам / Куртки"
+    )
+
+    # Размеры в фиде есть, но одной строкой на карточку и без остатков — как у Ostin.
+    assert any(o.param("Размер") for o in sport_offers)
+    assert connector.has_sizes is False
+    assert all(p.skus == [] and p.has_sizes is False for p in products)
+
+    # 23.09 владелец вычеркнул целыми пластами: обувь не для улицы, сумки, головные уборы,
+    # очки, шарфы и перчатки. Восемь карточек фикстуры уехали из «смаплено» в «не импортируем»;
+    # в ленту от Спортмастера идёт только одежда и уличная обувь.
+    assert (report.cards_total, report.cards_mapped, report.cards_excluded) == (44, 24, 20)
+
+
+def test_sportmaster_branch_reads_audience_not_cut() -> None:
+    """`param[Пол]` приходит парой «аудитория + крой». Решает аудитория: у 309 мужских карточек
+    живого фида крой стоит «унисекс», и по крою они уехали бы в женскую ленту."""
+    connector = CONNECTORS["admitad_sportmaster"]
+    assert connector.branch_of(_sport("s1", "Шорты женские", pol=("Женщины", "женский"))) == "women"
+    assert connector.branch_of(_sport("s2", "Шорты", pol=("Мужчины", "унисекс"))) is None
+    assert connector.branch_of(_sport("s3", "Шорты", pol=("Мужчины,Женщины", "унисекс"))) == "women"
+    # Унисекс без аудитории остаётся в женской ленте — то же правило, что у шапок и носков в
+    # деревьях остальных магазинов (D-0.19).
+    assert connector.branch_of(_sport("s4", "Шапка", pol=("унисекс",))) == "women"
+    # Дети: и девочки, и мальчики — детская лента по полу не делится.
+    assert connector.branch_of(_sport("s5", "Куртка", pol=("Мальчики",), age="Дети")) == "kids"
+    assert connector.branch_of(_sport("s6", "Куртка", pol=("Девочки",), age="Малыши")) == "kids"
+    # Незнакомый возраст — не наш покупатель: карточка не берётся вовсе.
+    assert connector.branch_of(_sport("s7", "Куртка", pol=("Женщины",), age="Подростки")) is None
+
+
+def test_sportmaster_swim_shorts_are_excluded_by_title(sport_offers: list[RawOffer]) -> None:
+    """D-0.35: плавательные шорты лежат в обычных «Шортах», и узловое исключение их не видит."""
+    connector = CONNECTORS["admitad_sportmaster"]
+    swim = _sport("s8", "Шорты плавательные женские Termit, Черный")
+    assert connector.is_excluded(swim) == "excluded_word:плавательные"
+    assert connector.is_excluded(_sport("s9", "Шорты женские Reebok, Оранжевый")) is None
+
+
 # ── общее ────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -983,6 +1124,7 @@ ALL_CONNECTORS = [
     "admitad_finn_flare",
     "admitad_ostin",
     "admitad_love_republic",
+    "admitad_sportmaster",
     "gdeslon_zarina",
 ]
 

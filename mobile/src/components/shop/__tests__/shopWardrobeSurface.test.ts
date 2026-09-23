@@ -70,24 +70,21 @@ describe('экран товара: «В магазин» остаётся гла
   });
 });
 
-describe('плитка шкафа: один слой происхождения', () => {
-  it('метку выбирает `originPill`, а не сравнение source_type в разметке', () => {
-    expect(TILE).toMatch(/originPill\(item\)/);
+describe('плитка шкафа: слоёв поверх кадра нет', () => {
+  it('пилюли происхождения сняты — откуда вещь, видно в её шторке (владелец 23.09)', () => {
+    expect(TILE).not.toMatch(/originPill|savedPill/);
+    expect(TILE).not.toMatch(/Из магазина|Избранное/);
+    // И не вернулись обходом — сравнением source_type прямо в разметке.
     expect(TILE).not.toMatch(/source_type === 'FEED_ITEM'|source_type === 'SHOP_PRODUCT'/);
   });
 
-  it('пилюля одна на оба происхождения: тот же угол, тот же стиль', () => {
-    expect([...TILE.matchAll(/styles\.savedPill\b/g)].length).toBeGreaterThan(0);
-    expect(TILE).toMatch(/<View style=\{styles\.savedPill\}[\s\S]{0,200}\{origin\.label\}/);
-    expect(TILE).not.toMatch(/shopPill|styles\.shopBadge/);
+  it('недоступность — гашеный кадр, а не плашка поверх него', () => {
+    expect(TILE).toMatch(/const wash = unavailable \? DIM_UNAVAILABLE : 1/);
+    expect(TILE).not.toMatch(/goneBand|goneText|rotate: '-16deg'/);
   });
 
-  it('состояние вещи по-прежнему перебивает происхождение', () => {
-    expect(TILE).toMatch(/const origin = marker == null && item != null \? originPill\(item\) : null/);
-  });
-
-  it('метка озвучивается скринридеру: на слух товар иначе неотличим от своей вещи', () => {
-    expect(TILE).toMatch(/\(marker \?\? origin\)\?\.label\.toLowerCase\(\)/);
+  it('состояние озвучивается скринридеру: затемнение на слух не читается', () => {
+    expect(TILE).toMatch(/marker\?\.label\.toLowerCase\(\)/);
   });
 });
 

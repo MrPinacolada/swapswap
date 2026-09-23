@@ -108,6 +108,9 @@ async def _seed_shop(sm: SM) -> dict[str, int]:
             ad_mark_text="Реклама · ООО «А»",
             erid_default="ERID-A",
             cities=["Казань"],
+            # D-0.48: магазин выпущен в ленту. Без этого он невидим — это и проверяет
+            # `test_store_not_released_is_invisible` ниже.
+            ready_for_feed=True,
         )
         b = ShopStore(
             connector_key="gdeslon_b",
@@ -115,6 +118,7 @@ async def _seed_shop(sm: SM) -> dict[str, int]:
             external_id="2",
             name="Магазин Б",
             placement=ShopPlacement.BOTH,
+            ready_for_feed=True,
         )
         s.add_all([a, b])
         await s.flush()
@@ -349,6 +353,50 @@ async def test_env_disabled_connector_disappears_from_feed_product_and_store(
     # Магазин Б не тронут.
     r = await api.get(f"/shop/stores/{ids['store_b']}", headers=_auth(uid))
     assert r.status_code == 200
+
+
+async def test_store_not_released_is_invisible_everywhere(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """D-0.48: пока магазин не выпущен галкой в CRM, его нет ни в ленте, ни в фильтрах, ни по
+    прямой ссылке — даже если он включён и снят.
+
+    Это главный замок фичи: без него новый магазин попадает к людям в ту же секунду, когда
+    доехал первый фид, и снять его уже нельзя (товар успевает лечь в сохранённое). Магазин
+    заводим прямо здесь: у выпущенного галку не отнять — это запрещает триггер базы.
+    """
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550031")
+    async with sm() as s, s.begin():
+        fresh = ShopStore(
+            connector_key="admitad_new",
+            network=ShopNetwork.ADMITAD,
+            external_id="42",
+            name="Новый магазин",
+            placement=ShopPlacement.MAIN,
+            # Галку ещё не ставили: магазин снят, включён — и всё равно невидим.
+            ready_for_feed=False,
+        )
+        s.add(fresh)
+        await s.flush()
+        product = _product(fresh.id, "n1")
+        s.add(product)
+        await s.flush()
+        fresh_store_id, fresh_product_id = fresh.id, product.id
+
+    page, _cursor = await _feed_ids(api, uid)
+    assert fresh_product_id not in page
+    assert ids["a1"] in page, "выпущенные магазины не тронуты"
+    r = await api.get(f"/shop/products/{fresh_product_id}", headers=_auth(uid))
+    assert r.status_code == 404
+    r = await api.get(f"/shop/stores/{fresh_store_id}", headers=_auth(uid))
+    assert r.status_code == 404
+    r = await api.post(f"/shop/products/{fresh_product_id}/out", headers=_auth(uid))
+    assert r.status_code == 404
+    # В фильтрах магазина тоже нет: фасеты читают ту же точку видимости.
+    r = await api.get("/shop/filters", headers=_auth(uid))
+    assert r.status_code == 200
+    assert fresh_store_id not in [st["id"] for st in r.json()["stores"]]
 
 
 async def test_feed_list_filters_have_a_ceiling(

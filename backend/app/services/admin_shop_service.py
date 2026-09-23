@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from sqlalchemy import case, func, literal, select, update
+from sqlalchemy import case, func, literal, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +53,7 @@ from app.schemas.admin_shop import (
 )
 from app.schemas.category import CategoryGroupRead, CategoryRead
 from app.services import audit_service
+from app.services import shop_media_backfill as backfill
 from app.services.category_service import CATEGORY_GROUPS
 from app.services.geo import SUPPORTED_CITIES
 from app.services.shop_sync_service import (
@@ -117,14 +118,17 @@ async def list_stores(
     counts = await _product_counts(session)
     pending = await _pending_nodes(session)
     frames = await _frame_counts(session)
+    media = await _media_counts(session)
 
     rows: list[AdminShopStoreRow] = []
     for key, connector in CONNECTORS.items():
         store = stores.pop(key, None)
-        rows.append(_store_row(settings, connector, key, store, counts, pending, storage, frames))
+        rows.append(
+            _store_row(settings, connector, key, store, counts, pending, storage, frames, media)
+        )
     # Магазины, у которых коннектора в коде больше нет: показываем, чтобы их можно было погасить.
     for key, store in sorted(stores.items()):
-        rows.append(_store_row(settings, None, key, store, counts, pending, storage, frames))
+        rows.append(_store_row(settings, None, key, store, counts, pending, storage, frames, media))
     return rows
 
 
@@ -137,8 +141,11 @@ async def _row_for_store(
     counts = await _product_counts(session, store_id=store.id)
     pending = await _pending_nodes(session, store_id=store.id)
     frames = await _frame_counts(session, store_id=store.id)
+    media = await _media_counts(session, store_id=store.id)
     key = store.connector_key
-    return _store_row(settings, CONNECTORS.get(key), key, store, counts, pending, storage, frames)
+    return _store_row(
+        settings, CONNECTORS.get(key), key, store, counts, pending, storage, frames, media
+    )
 
 
 def _store_row(
@@ -150,9 +157,13 @@ def _store_row(
     pending: dict[int, int],
     storage: StorageProvider | None = None,
     frames: dict[int, tuple[int, int]] | None = None,
+    media: dict[int, tuple[int, int, int]] | None = None,
 ) -> AdminShopStoreRow:
     by_status = counts.get(store.id, {}) if store is not None else {}
     analyzed, eligible = (frames or {}).get(store.id, (0, 0)) if store is not None else (0, 0)
+    media_done, media_total, media_pending = (
+        (media or {}).get(store.id, (0, 0, 0)) if store is not None else (0, 0, 0)
+    )
     if connector is not None:
         network = _network_of(connector)
         display_name = str(getattr(connector, "display_name", "") or key)
@@ -189,9 +200,15 @@ def _store_row(
             sold_out=by_status.get(ShopProductStatus.SOLD_OUT, 0),
             frames_analyzed=analyzed,
             frames_eligible=eligible,
+            media_done=media_done,
+            media_total=media_total,
+            media_pending=media_pending,
         ),
         cities=list(store.cities or []) if store is not None else [],
         pending_nodes=pending.get(store.id, 0) if store is not None else 0,
+        ready_for_feed=bool(store.ready_for_feed) if store is not None else False,
+        ready_for_feed_at=store.ready_for_feed_at if store is not None else None,
+        media_backfill=dict(store.media_backfill) if store and store.media_backfill else None,
         # D-0.45: что сейчас увидит человек в шапке экрана магазина.
         logo_wide_url=(
             storage.url(store.logo_wide_key)
@@ -233,6 +250,35 @@ async def _frame_counts(
     return {
         int(sid): (int(done), int(total))
         for sid, done, total in (await session.execute(stmt)).all()
+    }
+
+
+async def _media_counts(
+    session: AsyncSession, *, store_id: int | None = None
+) -> dict[int, tuple[int, int, int]]:
+    """D-0.48: по магазину (обработано кадров, всего кадров, карточек с необработанными кадрами).
+
+    Считается по самим `pictures`, а не по счётчику прогона: обработанный кадр — словарь с
+    `preview_key`, необработанный — голая строка (`services/shop_media.py`). Счётчик в колонке
+    разошёлся бы с реальностью на первой же ошибке скачивания, а кадры — не разойдутся.
+    """
+    # Запрос собран целиком, а не склейкой по условию: весь текст — литерал, значения приходят
+    # параметрами, и `:sid IS NULL` вместо ветки в питоне избавляет от конкатенации SQL.
+    sql = text(
+        "SELECT p.store_id,"
+        "  COALESCE(SUM((SELECT count(*) FROM jsonb_array_elements(p.pictures) e"
+        "     WHERE jsonb_typeof(e) = 'object')), 0) AS done,"
+        "  COALESCE(SUM(jsonb_array_length(p.pictures)), 0) AS total,"
+        "  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(p.pictures) e"
+        "     WHERE jsonb_typeof(e) = 'string')) AS pending"
+        " FROM shop_products p"
+        " WHERE p.status = ANY(:statuses)"
+        "   AND (CAST(:sid AS bigint) IS NULL OR p.store_id = CAST(:sid AS bigint))"
+        " GROUP BY p.store_id"
+    ).bindparams(statuses=[s.value for s in backfill.TARGET_STATUSES], sid=store_id)
+    return {
+        int(row.store_id): (int(row.done or 0), int(row.total or 0), int(row.pending or 0))
+        for row in (await session.execute(sql)).all()
     }
 
 
@@ -311,6 +357,31 @@ async def patch_store(
         )
         _log.info("admin shop: store %s %s mod=%s", key, " ".join(changes), moderator_id)
 
+    if data.ready_for_feed is False and store.ready_for_feed:
+        # D-0.48: разрешение одноразовое. Последнее слово за базой (триггер
+        # `shop_store_ready_one_way`), но отвечать модератору 500-кой от триггера нельзя —
+        # объясняем здесь.
+        raise AppError(
+            "shop_store_ready_is_one_way",
+            "Магазин уже выпущен в ленту, снять эту отметку нельзя: его товары могли попасть "
+            "людям в сохранённое и в гардероб. Чтобы убрать каталог из ленты, выключите магазин "
+            "(рубильник «Включён») — это обратимо.",
+            409,
+        )
+    if data.ready_for_feed is True and not store.ready_for_feed:
+        store.ready_for_feed = True
+        store.ready_for_feed_at = datetime.now(UTC)
+        store.ready_for_feed_by = moderator_id
+        audit_service.record(
+            session,
+            AdminAuditAction.SHOP_STORE_TOGGLED,
+            moderator_id=moderator_id,
+            moderator_ip=moderator_ip,
+            target_type="shop_store",
+            target_id=store.id,
+            reason=f"{key}: ready_for_feed=true",
+        )
+        _log.info("admin shop: store %s released to feed mod=%s", key, moderator_id)
     if data.enabled is not None and data.enabled != store.enabled:
         store.enabled = data.enabled
         if data.enabled:
@@ -396,6 +467,81 @@ async def _locked_store(session: AsyncSession, connector_key: str) -> tuple[str,
             409,
         )
     return key, store
+
+
+async def request_media_backfill(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    connector_key: str,
+    action: str,
+    moderator_id: int,
+    moderator_ip: str | None,
+    storage: StorageProvider | None = None,
+) -> AdminShopStoreRow:
+    """D-0.48: запустить / остановить / продолжить прогон «обработать все фото магазина».
+
+    Сама обработка идёт кроном (`workers/shop.shop_media_backfill_tick`), здесь только
+    переключается состояние: ручка, которая ставила бы задачи сама, положила бы в общую
+    медиа-очередь весь каталог одним запросом — ровно то, от чего пейсинг и защищает.
+    """
+    key = _connector_key(connector_key)
+    store = await session.scalar(
+        select(ShopStore).where(ShopStore.connector_key == key).with_for_update()
+    )
+    if store is None:
+        if key not in CONNECTORS:
+            raise AppError("shop_store_not_found", "Такого магазина нет.", 404)
+        raise AppError(
+            "shop_store_not_synced",
+            "Магазин ещё не снимался: обрабатывать нечего. Сначала запустите снятие фида.",
+            409,
+        )
+    if action in {"start", "resume"} and connector_env_disabled(settings, key):
+        raise AppError(
+            "shop_store_env_disabled",
+            "Магазин выключен окружением (SHOP_DISABLED_CONNECTORS): обработку не запустить.",
+            409,
+        )
+    if action == "start":
+        if backfill.is_running(store):
+            raise AppError(
+                "shop_media_backfill_running",
+                "Обработка этого магазина уже идёт. Остановите её, если нужно начать заново.",
+                409,
+            )
+        backfill.start(store, moderator_id=moderator_id)
+    elif action == "resume":
+        state = backfill.state_of(store)
+        if state.get("status") != backfill.PAUSED:
+            raise AppError(
+                "shop_media_backfill_not_paused",
+                "Продолжать нечего: обработка не на паузе.",
+                409,
+            )
+        backfill.resume(store)
+    elif action == "stop":
+        if not backfill.is_running(store):
+            raise AppError(
+                "shop_media_backfill_not_running", "Обработка этого магазина не идёт.", 409
+            )
+        backfill.stop(store, reason="moderator")
+    else:  # pragma: no cover — значение validate'ит схема
+        raise AppError("bad_action", "Неизвестное действие.", 400)
+    audit_service.record(
+        session,
+        AdminAuditAction.SHOP_STORE_TOGGLED,
+        moderator_id=moderator_id,
+        moderator_ip=moderator_ip,
+        target_type="shop_store",
+        target_id=store.id,
+        reason=f"{key}: media_backfill={action}",
+    )
+    _log.info("admin shop: store %s media_backfill=%s mod=%s", key, action, moderator_id)
+    await session.flush()
+    row = await _row_for_store(session, settings, store, storage)
+    await session.commit()
+    return row
 
 
 async def request_sync(

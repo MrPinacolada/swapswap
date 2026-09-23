@@ -1225,6 +1225,14 @@ class Settings(BaseSettings):
     # в пул (Anthropic такие запросы не тарифицирует).
     shop_frames_abandon_after_h: int = Field(26, ge=1)
 
+    # ── Прогон «обработать все фото магазина» (D-0.48, `services/shop_media_backfill.py`) ──
+    # Пейсинг идёт по ГЛУБИНЕ очереди, а не по числу заданий в минуту: `arq:queue:media` общая
+    # на вырезки гардероба, примерки и кадры магазинов, и 23.09 первый прогон Спортмастера
+    # положил в неё 6 372 задания разом — пользовательские вырезки встали бы в хвост на часы.
+    # Тик докладывает порцию, только пока очередь короче цели, и молчит, пока воркер разгребает.
+    shop_media_backfill_queue_target: int = Field(300, ge=10)
+    shop_media_backfill_batch: int = Field(100, ge=1)
+
     # ── Ранжирование ленты Shop (`shop_service.feed`, 19-feed-mapping §5 п.5) ──────────────
     # Та же грамматика, что у Даром (`feed_ranking.compute_feed_score`): свежесть 2^(−age/halflife)
     # от `first_seen_at`, вкус по `category_key` из `user_category_taste` (нормирован к [−1, 1]),

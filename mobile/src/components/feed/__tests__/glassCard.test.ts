@@ -102,7 +102,10 @@ describe('GlassBand: только expo-image, без blur-вью', () => {
     expect(BAND).not.toMatch(/<Pressable|onPress=|Gesture/);
     expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-band`\}/);
     expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-wash`\}/);
-    expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-blur`\}/);
+    // Клиентский блюр — единственный ключ С НОМЕРОМ КАДРА (владелец 23.09): блюр это
+    // преобразование картинки, и в переиспользованной вьюхе оно не применялось заново — на
+    // втором кадре карточки под текстом стояла РЕЗКАЯ копия фото.
+    expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-blur-\$\{blurCacheKey\(blurred\.url\)\}`\}/);
     expect(BAND).toMatch(/recyclingKey=\{`\$\{recyclingKey\}-scrim`\}/);
     // Три взаимоисключающие ветки: серверная полоса / клиентский блюр со скримом / заливка.
     expect(BAND).toMatch(/\{geometry && bandUrl \? \(/);

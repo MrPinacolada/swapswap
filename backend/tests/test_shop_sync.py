@@ -712,6 +712,7 @@ async def _seed_product_with_pictures(sm: SM, pictures: list[Any]) -> int:
         store = ShopStore(
             connector_key="fake_store",
             network=ShopNetwork.ADMITAD,
+            ready_for_feed=True,  # D-0.48: фикстура — выпущенный магазин
             external_id="1",
             name="Магазин А",
         )

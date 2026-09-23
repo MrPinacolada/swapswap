@@ -1216,6 +1216,11 @@ export interface AdminShopProductCounts {
    *  получили его и сколько их всего. */
   frames_analyzed: number
   frames_eligible: number
+  /** D-0.48: обработка КАДРОВ (превью + полоса) — единица прогресса кадр, а не карточка.
+   *  `media_pending` — сколько карточек ещё ждут обработки. */
+  media_done: number
+  media_total: number
+  media_pending: number
 }
 
 /** Строка списка магазинов — по реестру коннекторов, поэтому `store_id`/`enabled` могут быть
@@ -1239,12 +1244,31 @@ export interface AdminShopStoreRow {
   pending_nodes: number
   /** D-0.45: широкий логотип из сети (шапка экрана магазина); null → в приложении буква имени. */
   logo_wide_url: string | null
+  /** D-0.48: магазин выпущен в ленту. Необратимо: бэк отвечает 409 на попытку снять. */
+  ready_for_feed: boolean
+  ready_for_feed_at: string | null
+  /** Прогон «обработать все фото»: null — ни разу не запускали. */
+  media_backfill: AdminShopMediaBackfill | null
+}
+
+/** Состояние прогона обработки кадров магазина (`shop_stores.media_backfill`). */
+export interface AdminShopMediaBackfill {
+  status: 'running' | 'paused' | 'done'
+  started_at?: string
+  updated_at?: string
+  finished_at?: string
+  /** Сколько карточек уже поставили в очередь за этот прогон. */
+  queued?: number
+  cursor?: number
+  stopped_reason?: string
 }
 
 export interface AdminShopStorePatch {
   enabled?: boolean
   cities?: string[]
   placement?: 'main' | 'kids' | 'both'
+  /** D-0.48: выпуск в ленту. Только `true`: снять нельзя (409). */
+  ready_for_feed?: boolean
 }
 
 export interface AdminShopCategoryMapRow {

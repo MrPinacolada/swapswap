@@ -14,7 +14,6 @@ import { join } from 'node:path';
 
 import {
   isFromShop,
-  originPill,
   shopCount,
   wardrobeGiveMode,
   wardrobeOwnedTotal,
@@ -116,7 +115,6 @@ describe('зеркало терпимо к отсутствию новых по�
     expect(legacy.shop_product_id).toBeUndefined();
     expect(legacy.shop_product).toBeUndefined();
     expect(isFromShop(legacy)).toBe(false);
-    expect(originPill(legacy)).toBeNull();
     expect(wardrobeGiveMode(legacy)).toBe('give');
     expect(shopCount([legacy])).toBe(0);
   });
@@ -138,7 +136,6 @@ describe('зеркало терпимо к отсутствию новых по�
       shop_product: { id: 77, title: 'Пальто', price: 7999, store_name: "O'STIN", available: true },
     };
     expect(isFromShop(fromShop)).toBe(true);
-    expect(originPill(fromShop)).toEqual({ label: 'Из магазина' });
     expect(wardrobeGiveMode(fromShop)).toBe('shop');
   });
 
@@ -151,6 +148,5 @@ describe('зеркало терпимо к отсутствию новых по�
       shop_product: null,
     };
     expect(wardrobeGiveMode(orphan)).toBe('shop');
-    expect(originPill(orphan)).toEqual({ label: 'Из магазина' });
   });
 });

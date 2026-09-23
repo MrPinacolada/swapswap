@@ -10,7 +10,7 @@ Finn Flare, каждое продиктовано фидом:
 2. **Ветка берётся из корня дерева** («ЖЕНЩИНЫ» → `main`, «ДЕВОЧКИ» и «МАЛЬЧИКИ» → `kids`,
    «МУЖЧИНЫ» отбрасывается, D-0.19). Детская ветка мапится в атомики группы KIDS: одна и та же
    товарная группа «Футболки» — это `TOPS_TSHIRTS` у женщин и `KIDS_TOPS` у детей, поэтому
-   детская категория считается переводом взрослой (`_KIDS_BY_GROUP`), а не вторым словарём:
+   детская категория считается переводом взрослой (`kids_atomic` в `base`), а не вторым словарём:
    иначе словарь из 30 строк пришлось бы держать в двух экземплярах и синхронизировать руками.
 3. **Размеры непригодны как SKU**: `param[Размер]` есть у четверти каталога и лежит строкой
    «42,44,46,48» без остатков. `has_sizes = False`, на экране товара «Размеры на сайте магазина».
@@ -28,11 +28,11 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from app.services.category_service import ATOMIC_TO_GROUP
 from app.shop.connectors.base import (
     EXCLUDED_ATOMICS,
     CategoryResolution,
     StoreConnector,
+    kids_atomic,
     normalize_text,
 )
 from app.shop.dto import Branch, NetworkKey, Placement, RawOffer
@@ -43,34 +43,6 @@ GROUP_PARAM = "Товарная группа"
 # Товарные группы, которые не импортируются целиком (D-0.35). Словами названия такое ловится не
 # всегда: «Бандо с завязками» это купальник, а стоп-слова в нём нет.
 EXCLUDED_GROUPS: frozenset[str] = frozenset({"белье", "плавки, купальники"})
-
-# Взрослый атомик → детский. Детских атомиков всего семь и они намеренно крупные (D-83 §2),
-# поэтому перевод идёт по ГРУППЕ взрослого атомика, а исключения — поимённо.
-_KIDS_BY_GROUP: dict[str, str] = {
-    "TOPS": "KIDS_TOPS",
-    "BOTTOMS": "KIDS_BOTTOMS",
-    "DRESSES": "KIDS_DRESSES",
-    "OUTERWEAR": "KIDS_OUTERWEAR",
-    "FOOTWEAR": "KIDS_FOOTWEAR",
-    "BAGS": "KIDS_ACCESSORIES",
-    "ACCESSORIES": "KIDS_ACCESSORIES",
-    # Пижамы и колготки: «Детская одежда (другое)» — честное «остальное», а не ложный верх.
-    "UNDERWEAR_HOME": "KIDS_CLOTHING",
-    "SWIMWEAR": "KIDS_CLOTHING",  # недостижимо: купальники исключены раньше (D-0.35)
-}
-_KIDS_BY_ATOMIC: dict[str, str] = {
-    "BOTTOMS_SKIRTS": "KIDS_DRESSES",  # атомик так и называется: «Детские платья и юбки»
-}
-
-
-def kids_atomic(adult: str | None) -> str | None:
-    """Детский атомик по взрослому. None → None (нечего переводить)."""
-    if adult is None:
-        return None
-    mapped = _KIDS_BY_ATOMIC.get(adult)
-    if mapped is not None:
-        return mapped
-    return _KIDS_BY_GROUP.get(ATOMIC_TO_GROUP.get(adult, ""))
 
 
 class AdmitadOstinConnector(StoreConnector):

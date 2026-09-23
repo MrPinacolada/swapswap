@@ -1250,6 +1250,7 @@ async def _shop_product(sm: async_sessionmaker[AsyncSession]) -> int:
         store = ShopStore(
             connector_key="fx_store",
             network=ShopNetwork.ADMITAD,
+            ready_for_feed=True,  # D-0.48: фикстура — выпущенный магазин
             external_id="1",
             name="Магазин",
             placement=ShopPlacement.MAIN,

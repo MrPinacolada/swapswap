@@ -46,6 +46,15 @@ def _real_package(adapter: Any) -> ShopPackage:
     )
 
 
+async def _release(sm: SM, connector_key: str) -> None:
+    """D-0.48: снятие фида магазин в ленту НЕ выпускает — это делает человек галкой в CRM.
+    Сшивка проверяет путь «фид → лента», поэтому шаг модератора тут воспроизводится явно."""
+    async with sm() as s, s.begin():
+        store = await s.scalar(select(ShopStore).where(ShopStore.connector_key == connector_key))
+        assert store is not None
+        store.ready_for_feed = True
+
+
 async def _seed(sm: SM) -> None:
     async with sm() as s, s.begin():
         await seed_categories(s)
@@ -69,6 +78,7 @@ async def test_real_connector_sync_writes_products(
     connector = registry.CONNECTORS[connector_key]
     stats = await sync_store(sm, _real_package(make_adapter()), connector, get_settings(), now=T0)
     assert stats.error is None, f"первое живое снятие упало: {stats.error}"
+    await _release(sm, connector_key)
     assert stats.created > 0
     assert stats.active > 0, stats.as_json()
 
@@ -124,6 +134,7 @@ async def test_real_connector_feed_and_product_api_shape(sm: SM) -> None:
         sm, _real_package(_admitad_adapter([])), connector, get_settings(), now=T0
     )
     assert stats.error is None
+    await _release(sm, connector.key)
     storage = MemoryStorageProvider()
     async with sm() as s:
         page = await shop_service.feed(
@@ -162,6 +173,7 @@ async def test_ostin_kids_cards_land_in_the_kids_feed(sm: SM) -> None:
         sm, _real_package(_feed_adapter(MALL_XML)), connector, get_settings(), now=T0
     )
     assert stats.error is None
+    await _release(sm, connector.key)
     storage = MemoryStorageProvider()
     async with sm() as s:
         pages = {
@@ -204,6 +216,7 @@ async def test_love_republic_description_reaches_the_product_screen(sm: SM) -> N
         sm, _real_package(_feed_adapter(BOUTIQUE_XML)), connector, get_settings(), now=T0
     )
     assert stats.error is None
+    await _release(sm, connector.key)
     storage = MemoryStorageProvider()
     async with sm() as s:
         page = await shop_service.feed(
@@ -298,6 +311,7 @@ async def test_diag_downstream_of_attrs(sm: SM, connector_key: str, make_adapter
         sm, _package_with_attrs_workaround(make_adapter()), connector, get_settings(), now=T0
     )
     assert stats.error is None, stats.error
+    await _release(sm, connector_key)
     print("DIAG", connector_key, stats.as_json())
     storage = MemoryStorageProvider()
     async with sm() as s:

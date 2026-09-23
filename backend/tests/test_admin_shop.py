@@ -229,6 +229,9 @@ async def test_список_видит_коннекторы_без_строки_
             "sold_out": 0,
             "frames_analyzed": 0,
             "frames_eligible": 0,
+            "media_done": 0,
+            "media_total": 0,
+            "media_pending": 0,
         }
         assert row["cities"] == [] and row["pending_nodes"] == 0
         assert row["last_sync_at"] is None and row["last_sync_stats"] is None
@@ -256,6 +259,10 @@ async def test_список_со_строкой_магазина_несёт_сч
         "sold_out": 1,
         "frames_analyzed": 0,
         "frames_eligible": 0,
+        # D-0.48: кадров у карточек фикстуры нет вовсе, поэтому прогресс пустой.
+        "media_done": 0,
+        "media_total": 0,
+        "media_pending": 0,
     }
     assert a["cities"] == ["Казань"] and a["pending_nodes"] == 1
     assert a["last_sync_stats"] == {"active": 2, "unmapped": 3, "error": None}
@@ -323,6 +330,9 @@ async def test_patch_enabled_каскадом_прячет_и_оживляет_�
         "sold_out": 0,
         "frames_analyzed": 0,
         "frames_eligible": 0,
+        "media_done": 0,
+        "media_total": 0,
+        "media_pending": 0,
     }
     assert all(st == "HIDDEN" for st, _ in (await _statuses(sm, store_id)).values())
 
@@ -342,6 +352,9 @@ async def test_patch_enabled_каскадом_прячет_и_оживляет_�
         "sold_out": 1,
         "frames_analyzed": 0,
         "frames_eligible": 0,
+        "media_done": 0,
+        "media_total": 0,
+        "media_pending": 0,
     }
 
     # Повтор того же значения — no-op без записи в журнал.
@@ -740,3 +753,104 @@ async def test_не_модератор_получает_403_везде(
     # Без токена — 401.
     r = await api.get("/admin/shop/stores")
     assert r.status_code == 401
+
+
+# ── D-0.48: выпуск магазина в ленту и прогон «обработать все фото» ────────────────────────────
+
+
+async def test_галка_готовности_ставится_один_раз_и_не_снимается(
+    api: httpx.AsyncClient, sm: SM, sync_enqueuer: None
+) -> None:
+    """Владелец 23.09: «если галка поставлена, снять её нельзя, чтобы не было приколов, что вещь
+    из магаза уже у кого-то в избранном». Проверяем всю цепочку: дефолт, выставление, аудит,
+    идемпотентность повтора и отказ на снятие."""
+    mod = await _moderator(sm)
+    store_id = await _seed_store(sm)
+
+    r = await api.get("/admin/shop/stores", headers=_auth(mod))
+    row = next(x for x in r.json() if x["connector_key"] == KEY_A)
+    assert row["ready_for_feed"] is False, "новый магазин в ленту сам не уезжает"
+    assert row["ready_for_feed_at"] is None
+
+    r = await api.patch(
+        f"/admin/shop/stores/{KEY_A}", headers=_auth(mod), json={"ready_for_feed": True}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["ready_for_feed"] is True and r.json()["ready_for_feed_at"] is not None
+
+    # Повтор того же значения — не ошибка и не вторая строка аудита.
+    r = await api.patch(
+        f"/admin/shop/stores/{KEY_A}", headers=_auth(mod), json={"ready_for_feed": True}
+    )
+    assert r.status_code == 200, r.text
+
+    # Снять нельзя — и это 409 с внятным кодом, а не 500 от триггера базы.
+    r = await api.patch(
+        f"/admin/shop/stores/{KEY_A}", headers=_auth(mod), json={"ready_for_feed": False}
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["error"] == "shop_store_ready_is_one_way"
+
+    async with sm() as s:
+        store = await s.get(ShopStore, store_id)
+        assert store is not None and store.ready_for_feed is True
+        assert store.ready_for_feed_by == mod
+        reasons = [
+            log.reason
+            for log in (await s.scalars(select(AdminAuditLog).order_by(AdminAuditLog.id))).all()
+        ]
+    assert [x for x in reasons if "ready_for_feed" in (x or "")] == [
+        f"{KEY_A}: ready_for_feed=true"
+    ]
+
+
+async def test_база_не_даёт_снять_готовность_мимо_сервиса(sm: SM) -> None:
+    """Последнее слово за триггером: мимо CRM ходят psql и будущие скрипты."""
+    import sqlalchemy as sa
+
+    store_id = await _seed_store(sm)
+    async with sm() as s, s.begin():
+        await s.execute(
+            sa.text("UPDATE shop_stores SET ready_for_feed = true WHERE id = :i"), {"i": store_id}
+        )
+    with pytest.raises(Exception, match="one-way"):
+        async with sm() as s, s.begin():
+            await s.execute(
+                sa.text("UPDATE shop_stores SET ready_for_feed = false WHERE id = :i"),
+                {"i": store_id},
+            )
+
+
+async def test_прогон_фото_запускается_останавливается_и_продолжается(
+    api: httpx.AsyncClient, sm: SM, sync_enqueuer: None
+) -> None:
+    mod = await _moderator(sm)
+    await _seed_store(sm)
+    h = _auth(mod)
+
+    r = await api.post(
+        f"/admin/shop/stores/{KEY_A}/media-backfill", headers=h, json={"action": "start"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["media_backfill"]["status"] == "running"
+
+    # Второй «запустить» поверх идущего — 409, а не второй прогон.
+    r = await api.post(
+        f"/admin/shop/stores/{KEY_A}/media-backfill", headers=h, json={"action": "start"}
+    )
+    assert r.status_code == 409 and r.json()["error"] == "shop_media_backfill_running"
+
+    r = await api.post(
+        f"/admin/shop/stores/{KEY_A}/media-backfill", headers=h, json={"action": "stop"}
+    )
+    assert r.status_code == 200 and r.json()["media_backfill"]["status"] == "paused"
+
+    r = await api.post(
+        f"/admin/shop/stores/{KEY_A}/media-backfill", headers=h, json={"action": "stop"}
+    )
+    assert r.status_code == 409 and r.json()["error"] == "shop_media_backfill_not_running"
+
+    r = await api.post(
+        f"/admin/shop/stores/{KEY_A}/media-backfill", headers=h, json={"action": "resume"}
+    )
+    assert r.status_code == 200 and r.json()["media_backfill"]["status"] == "running"
