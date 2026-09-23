@@ -36,7 +36,6 @@ const me = (over: Partial<User> = {}): User => ({
   tryon_consent: false,
   telegram_consent: false,
   public_hidden: false,
-  shop_personalization_opt_out: false,
   ...over,
 });
 

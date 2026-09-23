@@ -88,10 +88,9 @@ def price_max_key(user_id: int) -> str:
 
 @dataclass(frozen=True)
 class ShopProfile:
-    """Что лента знает о человеке сверх вкуса по категории. Пустой профиль (`personalized=False`
-    или нечего знать) даёт пустой список слагаемых."""
+    """Что лента знает о человеке сверх вкуса по категории. Пустой профиль (нечего знать) даёт
+    пустой список слагаемых."""
 
-    personalized: bool = False
     # Шкала (`SizeScale.value`) → коды `ItemSize` этой шкалы, которые считаем «моими».
     sizes: dict[str, set[str]] = field(default_factory=dict)
     price_lo: int | None = None
@@ -117,13 +116,10 @@ async def load(
     s: Settings,
     *,
     user_id: int,
-    personalized: bool,
 ) -> ShopProfile:
-    """Профиль на запрос: выключатель → пустой без запросов; кэш Valkey → как есть; промах →
-    пять маленьких запросов и запись в кэш. Без Valkey (тесты, вызовы мимо роутера) — каждый раз
-    заново: правильность важнее экономии."""
-    if not personalized:
-        return EMPTY
+    """Профиль на запрос: кэш Valkey → как есть; промах → пять маленьких запросов и запись в кэш.
+    Без Valkey (тесты, вызовы мимо роутера) — каждый раз заново: правильность важнее экономии.
+    Выключателя «не подстраивать» нет (владелец 23.09): профиль строится всем живым."""
     cached = await _read_cache(redis, user_id)
     if cached is not None:
         return cached
@@ -165,7 +161,6 @@ async def _build(
 
     city = await session.scalar(select(User.city).where(User.id == user_id))
     return ShopProfile(
-        personalized=True,
         sizes=sizes,
         price_lo=price_lo,
         price_hi=price_hi,
@@ -328,7 +323,6 @@ def _parse(raw: str) -> ShopProfile | None:
         }
         lo, hi = data.get("lo"), data.get("hi")
         return ShopProfile(
-            personalized=True,
             sizes=sizes,
             price_lo=int(lo) if lo is not None else None,
             price_hi=int(hi) if hi is not None else None,
@@ -382,14 +376,12 @@ def _complement_plan(profile: ShopProfile) -> tuple[frozenset[str], frozenset[st
 
 def needs_category(profile: ShopProfile) -> bool:
     """Нужен ли ленте джойн `Category` (группа товара) ради слагаемых профиля."""
-    return profile.personalized and _complement_plan(profile) is not None
+    return _complement_plan(profile) is not None
 
 
 def terms(s: Settings, profile: ShopProfile) -> list[ColumnElement[Any]]:
     """Слагаемые скора по профилю — каждое в [−1, 1] × свой вес, все без подзапросов. Пустой
     профиль → пустой список. Порядок: размер, цена, цвет, комплементарность, город."""
-    if not profile.personalized:
-        return []
     out: list[ColumnElement[Any]] = []
 
     # Размер: по каждой шкале, где он известен, и ТОЛЬКО у товаров этой шкалы (у которых в

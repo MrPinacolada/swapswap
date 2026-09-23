@@ -32,9 +32,6 @@ export interface ProfilePatch {
   name?: string | null;
   bio?: string | null;
   public_hidden?: boolean;
-  /** D-0.49 (юрист §5 п.3): тот же путь, что `public_hidden`; `true` стирает накопленный
-   *  профиль на сервере в той же транзакции, поэтому ответ применяем целиком. */
-  shop_personalization_opt_out?: boolean;
 }
 export function updateProfile(patch: ProfilePatch): Promise<User> {
   return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify(patch) });

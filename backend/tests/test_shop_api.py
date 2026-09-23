@@ -52,7 +52,7 @@ from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics, shop_profile
+from app.services import analytics
 from app.services.shop_service import _spread_store_runs, build_out_url
 
 SM = async_sessionmaker[AsyncSession]
@@ -709,63 +709,6 @@ async def test_out_records_an_intent_with_category_and_store(
     assert n == 3
 
 
-async def test_opted_out_out_writes_no_intent_and_no_session_bump(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Выключатель = «перестаёт писать»: уход работает, журнал уходов (без человека) и событие
-    пишутся, а намерение — нет; сердце и скип работают, а сессионный hash не трогается."""
-    from redis.asyncio import Redis
-
-    from app.services import feed_deck
-
-    monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
-    ids = await _seed_shop(sm)
-    uid = await _user(sm, "+79995550082")
-    other = await _user(sm, "+79995550083")
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.shop_personalization_opt_out = True
-
-    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
-    try:
-        await redis.delete(feed_deck.sess_key(uid), feed_deck.sess_key(other))
-
-        r = await api.post(f"/shop/products/{ids['a1']}/out", headers=_auth(uid))
-        assert r.status_code == 200 and r.json()["url"].startswith("https://"), r.text
-        async with sm() as s:
-            assert await s.scalar(select(func.count()).select_from(ShopOutIntent)) == 0
-            assert await s.scalar(select(func.count()).select_from(ShopOutClick)) == 1
-            n_events = await s.scalar(
-                select(func.count())
-                .select_from(AnalyticsEvent)
-                .where(AnalyticsEvent.event_type == "shop_out")
-            )
-        assert n_events == 1, "журнал и событие — не про человека, они пишутся как прежде"
-
-        assert (
-            await api.post(f"/shop/products/{ids['a2']}/favorite", headers=_auth(uid))
-        ).status_code == 200
-        assert (
-            await api.post(f"/shop/products/{ids['a3']}/skip", headers=_auth(uid))
-        ).status_code == 204
-        assert await redis.exists(feed_deck.sess_key(uid)) == 0, "hash при выключателе не пишется"
-
-        # Контроль: у человека без выключателя тот же флаг hash пишет — иначе тест зелен потому,
-        # что механика просто не работает.
-        assert (
-            await api.post(f"/shop/products/{ids['a2']}/favorite", headers=_auth(other))
-        ).status_code == 200
-        assert await redis.exists(feed_deck.sess_key(other)) == 1
-        r = await api.post(f"/shop/products/{ids['a1']}/out", headers=_auth(other))
-        assert r.status_code == 200
-        async with sm() as s:
-            assert await s.scalar(select(func.count()).select_from(ShopOutIntent)) == 1
-    finally:
-        await redis.delete(feed_deck.sess_key(uid), feed_deck.sess_key(other))
-        await redis.aclose()
-
-
 # ── Карточка, магазин, фильтры ───────────────────────────────────────────────────────────────
 
 
@@ -1221,93 +1164,6 @@ async def test_session_boost_is_silent_without_the_flag(
         await redis.aclose()
 
 
-# ── Выключатель персонализации (D-0.49, юрист §5 п.3; ствол фаз B/C, 23.09) ─────────────────
-
-
-async def test_opt_out_switch_is_saved_reported_and_wipes_the_taste(
-    api: httpx.AsyncClient, sm: SM
-) -> None:
-    """`PATCH /users/me {shop_personalization_opt_out}` — тот же путь, что `public_hidden`;
-    `/users/me` отдаёт значение; ВКЛЮЧЕНИЕ стирает накопленный вкус в той же транзакции
-    («перестаёт писать и стирает», не декоративный тумблер). Снятие ничего не восстанавливает."""
-    ids = await _seed_shop(sm)
-    uid = await _user(sm, "+79995550071")
-    bystander = await _user(sm, "+79995550073")
-    await _taste(sm, uid, [("DRESSES", TasteSeason.of(datetime.now(UTC)).value, 6.0)])
-    # Фаза B: вместе с профилем вкуса стираются намерения и вкус по магазину — и только СВОИ.
-    async with sm() as s, s.begin():
-        for who in (uid, bystander):
-            s.add(
-                ShopOutIntent(
-                    user_id=who,
-                    product_id=ids["a1"],
-                    store_id=ids["store_a"],
-                    category_key="DRESSES",
-                )
-            )
-            s.add(UserStoreTaste(user_id=who, store_id=ids["store_a"], taste_score=4.0))
-
-    r = await api.get("/users/me", headers=_auth(uid))
-    assert r.status_code == 200 and r.json()["shop_personalization_opt_out"] is False
-
-    r = await api.patch(
-        "/users/me", json={"shop_personalization_opt_out": True}, headers=_auth(uid)
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["shop_personalization_opt_out"] is True
-    async with sm() as s:
-        left = (
-            await s.execute(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
-        ).all()
-        intents = (
-            await s.execute(select(ShopOutIntent.user_id).where(ShopOutIntent.user_id == uid))
-        ).all()
-        stores = (
-            await s.execute(select(UserStoreTaste.user_id).where(UserStoreTaste.user_id == uid))
-        ).all()
-        other_intents = await s.scalar(
-            select(func.count())
-            .select_from(ShopOutIntent)
-            .where(ShopOutIntent.user_id == bystander)
-        )
-        other_stores = await s.scalar(
-            select(func.count())
-            .select_from(UserStoreTaste)
-            .where(UserStoreTaste.user_id == bystander)
-        )
-    assert left == [], "включение стирает накопленный профиль вкуса"
-    assert intents == [] and stores == [], "включение стирает намерения и вкус по магазину"
-    assert (other_intents, other_stores) == (1, 1), "чужие строки не тронуты"
-
-    r = await api.patch(
-        "/users/me", json={"shop_personalization_opt_out": False}, headers=_auth(uid)
-    )
-    assert r.status_code == 200 and r.json()["shop_personalization_opt_out"] is False
-
-
-async def test_opted_out_feed_ignores_the_taste(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Пальто старые, платья на 13 дней свежее (разрыв по свежести ≈ 1.7 балла); вкус за пальто
-    (+60 → ≈ +11 после насыщения) обычно ставит их первыми. С выключателем лента читает только
-    скидку и свежесть — платья снова первые."""
-    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
-    d_ids, c_ids = await _catalogue(sm, dresses=3, coats=2, dresses_age_days=13)
-    uid = await _user(sm, "+79995550072")
-    season = TasteSeason.of(datetime.now(UTC)).value
-    await _taste(sm, uid, [("OUTERWEAR_COATS", season, 60.0), ("DRESSES", season, -60.0)])
-
-    with_taste, _ = await _feed_ids(api, uid, limit=5)
-    assert with_taste[:2] == c_ids[:2] or set(with_taste[:2]) == set(c_ids), with_taste
-
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.shop_personalization_opt_out = True  # флаг напрямую: вкус оставляем, чтобы видеть эффект
-    without, _ = await _feed_ids(api, uid, limit=5)
-    assert set(without[:3]) == set(d_ids), without
-
-
 # ── Вкус по магазину (D-0.49 фаза B, 21-feed-personalisation §3а.1, построено 23.09) ─────────
 
 
@@ -1380,15 +1236,6 @@ async def test_store_taste_lifts_the_loved_store_inside_its_tier_only(
     assert set(after[3:6]) == set(before[:3]), "нулевой ярус Б раньше первого яруса любимого А"
     longest = max(sum(1 for _ in g) for _k, g in itertools.groupby(tiers(after)))
     assert longest <= get_settings().shop_store_run_max
-
-    # Выключатель: строка вкуса по магазину остаётся в базе (ставим флаг напрямую, чтобы видеть
-    # эффект), но лента её не читает — порядок снова как у новичка.
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.shop_personalization_opt_out = True
-    without, _ = await _feed_ids(api, uid, limit=12)
-    assert without == before, without
 
 
 # ── Фаза C: профиль человека (D-0.49, 21-feed-personalisation §3а.2, построено 23.09) ────────
@@ -1604,52 +1451,6 @@ async def test_complement_lifts_the_empty_group_and_lowers_the_lopsided_one(
     await _wardrobe(sm, uid, [("BOTTOMS", None)] * 6 + [("TOPS", None), ("DRESSES", None)])
     page, _ = await _feed_ids(api, uid)
     assert page == [ids["coat"], ids["tee"], ids["jeans"]], page
-
-
-async def test_opted_out_feed_builds_no_profile_and_remembers_no_filters(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Выключатель (юрист §5 п.3): профиль не собирается (ни одного запроса к его источникам),
-    шторка не запоминается, слагаемых нет — товар не в размере стоит наравне. Сам фильтр при
-    этом работает: это явное действие, а не профиль. Снятие выключателя возвращает всё."""
-    from redis.asyncio import Redis
-
-    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
-    built: list[int] = []
-    real_build = shop_profile._build
-
-    async def _spy(*args: Any, **kwargs: Any) -> shop_profile.ShopProfile:
-        built.append(int(kwargs["user_id"]))
-        return await real_build(*args, **kwargs)
-
-    monkeypatch.setattr(shop_profile, "_build", _spy)
-    ids = await _flat_catalogue(
-        sm,
-        {"mine": {"sizes_in_stock": ["APPAREL_44"]}, "other": {"sizes_in_stock": ["APPAREL_50"]}},
-    )
-    uid = await _user(sm, "+79995550086")
-    async with sm() as s, s.begin():
-        u = await s.get(User, uid)
-        assert u is not None
-        u.shop_personalization_opt_out = True
-    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
-    try:
-        assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["mine"]]
-        page, _ = await _feed_ids(api, uid)
-        assert built == []
-        assert await redis.exists(shop_profile.sizes_key(uid), shop_profile.profile_key(uid)) == 0
-        assert page == [ids["other"], ids["mine"]], "ранг равный — новые первыми"
-
-        async with sm() as s, s.begin():
-            u = await s.get(User, uid)
-            assert u is not None
-            u.shop_personalization_opt_out = False
-        assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["mine"]]
-        page, _ = await _feed_ids(api, uid)
-        assert built == [uid], "один сбор на две страницы: вторая — из кэша"
-        assert page == [ids["mine"], ids["other"]], page
-    finally:
-        await redis.aclose()
 
 
 async def test_my_size_filter_reads_the_materialized_column(

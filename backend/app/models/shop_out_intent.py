@@ -18,8 +18,8 @@
 
 Хранение (юрист §5 п.2): 120 дней (`shop_intent_retention_days`, проход `purge_shop_out_intents`),
 при удалении аккаунта — сразу (`account_service.delete_account`; CASCADE не сработает, удаление
-мягкое), при включении выключателя `users.shop_personalization_opt_out` — сразу
-(`shop_personalization.set_opt_out`), а пока он включён — не пишется вовсе (`api/shop.py::out`).
+мягкое). Выключателя «не подстраивать магазины» нет (владелец 23.09: подбор всегда включён),
+удаление аккаунта — единственный способ прекратить запись.
 """
 
 from __future__ import annotations

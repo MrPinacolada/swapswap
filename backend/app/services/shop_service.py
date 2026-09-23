@@ -106,7 +106,6 @@ from app.schemas.shop import (
 from app.services import (
     analytics,
     feed_deck,
-    shop_personalization,
     shop_profile,
     wardrobe_service,
 )
@@ -549,16 +548,10 @@ async def session_bump_for_product(
 ) -> None:
     """Сессионное намерение по ТОВАРУ (feed-signals §12.4, тот же hash `feed:sess:{uid}`, что у
     Даром): сердце +2, скип −1. Группа берётся у категории товара; арифметика hash'а общая —
-    `feed_deck.session_bump_group`. За флагом и best-effort: сигнал не важнее действия.
-
-    Выключатель (D-0.49, юрист §5 п.3): при `shop_personalization_opt_out` hash не трогаем —
-    «перестаёт писать» относится и к сессионной памяти, не только к таблицам. Проверка после
-    флага, чтобы при выключенной механике (прод сегодня) лишнего запроса не было."""
+    `feed_deck.session_bump_group`. За флагом и best-effort: сигнал не важнее действия."""
     if not s.feed_sess_enabled:
         return
     try:
-        if await shop_personalization.is_opted_out(session, user_id=user_id):
-            return
         group = await session.scalar(
             select(Category.group_key)
             .join(ShopProduct, ShopProduct.category_key == Category.key)
@@ -803,37 +796,33 @@ async def feed(
     cur = _FeedCursor.parse(cursor) if cursor else _FeedCursor(anchor=now)
     first_page = cursor is None
 
-    # D-0.49 (юрист §5 п.3): при выключателе «не подстраивать ленту магазинов под меня» лента не
-    # читает НИЧЕГО про человека — ни вкус, ни сессию, ни (фазы B/C) магазин и профиль. Остаются
-    # скидка, свежесть и ε-подмес: он про случайность, а не про человека.
-    personalized = not await shop_personalization.is_opted_out(session, user_id=user_id)
-    taste = _taste_subquery(user_id, s, cur.anchor) if personalized else None
+    # Персонализация всегда включена (владелец 23.09, D-0.49): выключателя «не подстраивать
+    # магазины» нет, прекратить обработку можно только удалением аккаунта.
+    taste = _taste_subquery(user_id, s, cur.anchor)
     # Сессионный буст (feed-signals §12.4) — тот же hash, что читает колода Даром, за тем же
     # флагом. Словарь group → eff превращается в CASE по группе категории товара; пустой словарь
     # (флаг выключен, Valkey молчит, сессии нет) — слагаемого нет и джойна на группу тоже.
     boost = (
         await feed_deck.session_boost(redis, s, user_id=user_id)
-        if personalized and redis is not None and s.feed_sess_enabled
+        if redis is not None and s.feed_sess_enabled
         else {}
     )
     sess_term = _session_term(s, boost)
-    score = _score_expr(s, cur.anchor, taste.c.t if taste is not None else literal(0.0))
+    score = _score_expr(s, cur.anchor, taste.c.t)
     if sess_term is not None:
         score = score + sess_term
     # Фаза B (D-0.49, 21-feed-personalisation §3а.1): вкус по магазину — малым весом
     # (`shop_w_store`) и ВНУТРИ яруса: ярус ниже считается от этого же скора, а квота «не больше
     # N подряд от магазина» остаётся жёстким пределом. Outer join по `store_id` — ниже, у `base`.
-    store_taste = _store_taste_subquery(user_id, s) if personalized else None
-    if store_taste is not None:
-        score = score + s.shop_w_store * func.coalesce(store_taste.c.t, 0.0)
-    # Оба персональных блока (вкус по магазину выше, профиль ниже) входят ТОЛЬКО при
-    # `personalized` и ДО ярусов: ярус магазина считается от персонального скора (§3а).
+    store_taste = _store_taste_subquery(user_id, s)
+    score = score + s.shop_w_store * func.coalesce(store_taste.c.t, 0.0)
+    # Оба персональных блока (вкус по магазину выше, профиль ниже) входят ДО ярусов: ярус
+    # магазина считается от персонального скора (§3а).
     # Фаза C (D-0.49, `shop_profile`): шторка первой страницы запоминается ДО сборки профиля —
-    # выбранный чип должен сказаться на этом же запросе, а не через TTL кэша. При выключателе
-    # `load` отдаёт пустой профиль без запросов, `terms` — пустой список.
-    if personalized and first_page:
+    # выбранный чип должен сказаться на этом же запросе, а не через TTL кэша.
+    if first_page:
         await shop_profile.remember_filters(redis, s, user_id=user_id, filters=filters)
-    profile = await shop_profile.load(session, redis, s, user_id=user_id, personalized=personalized)
+    profile = await shop_profile.load(session, redis, s, user_id=user_id)
     for term in shop_profile.terms(s, profile):
         score = score + term
     tier = (
@@ -853,10 +842,8 @@ async def feed(
         .select_from(ShopProduct)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
     )
-    if taste is not None:
-        base = base.outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
-    if store_taste is not None:
-        base = base.outerjoin(store_taste, store_taste.c.store_id == ShopProduct.store_id)
+    base = base.outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
+    base = base.outerjoin(store_taste, store_taste.c.store_id == ShopProduct.store_id)
     if sess_term is not None or shop_profile.needs_category(profile):
         # Группа товара нужна любому групповому слагаемому: сессии и комплементарности (фаза C).
         base = base.outerjoin(Category, Category.key == ShopProduct.category_key)

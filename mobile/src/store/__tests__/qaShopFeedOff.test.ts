@@ -71,7 +71,6 @@ const oldMe = (over: Partial<User> = {}): User => ({
   tryon_consent: true,
   telegram_consent: false,
   public_hidden: false,
-  shop_personalization_opt_out: false,
   favorite_hint_seen: false,
   request_hint_seen: true,
   daily_look_promo_due: true,

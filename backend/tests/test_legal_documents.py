@@ -53,7 +53,9 @@ async def test_recsys_document_body_is_served(api: httpx.AsyncClient) -> None:
     text = body["body"]
     assert "Даром" in text and "Магазины" in text
     assert "support@swapswap.ru" in text
-    assert "Подстраивать магазины под меня" in text
+    # Выключателя нет (владелец 23.09): правила обязаны честно называть единственный выход.
+    assert "удалением учётной записи" in text
+    assert "Подстраивать магазины под меня" not in text
 
 
 @pytest.mark.parametrize("slug", sorted(legal_service.KNOWN_SLUGS))

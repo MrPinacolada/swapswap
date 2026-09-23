@@ -110,7 +110,6 @@ export function ProfileScreen() {
   const dealsDone = useProfile((s) => s.dealsDone);
   const city = useProfile((s) => s.district);
   const publicHidden = useProfile((s) => s.publicHidden);
-  const shopPersonalizationOptOut = useProfile((s) => s.shopPersonalizationOptOut);
   const refreshProfile = useProfile((s) => s.refresh);
   const applyUser = useProfile((s) => s.applyUser);
   const setDistrict = useProfile((s) => s.setDistrict);
@@ -267,18 +266,6 @@ export function ProfileScreen() {
   const onTogglePublicVisible = useCallback(
     (visible: boolean) => {
       updateProfile({ public_hidden: !visible })
-        .then(applyUser)
-        .catch(() => showToast('Не удалось сохранить. Попробуй ещё раз.'));
-    },
-    [applyUser, showToast],
-  );
-
-  // D-0.49 (юрист §5 п.3): тумблер показывает «подстраивать», а на сервере лежит opt-out, поэтому
-  // знак инвертируется, как у соседа с public_hidden. Включённый opt-out не декоративный: сервер
-  // перестаёт писать сигналы и стирает накопленный профиль, так что свежего User применяем целиком.
-  const onToggleShopPersonalization = useCallback(
-    (enabled: boolean) => {
-      updateProfile({ shop_personalization_opt_out: !enabled })
         .then(applyUser)
         .catch(() => showToast('Не удалось сохранить. Попробуй ещё раз.'));
     },
@@ -705,26 +692,6 @@ export function ProfileScreen() {
             <Switch
               value={!publicHidden}
               onValueChange={onTogglePublicVisible}
-              trackColor={{ true: color.primary, false: color.line }}
-              thumbColor={color.white}
-            />
-          </View>
-
-          {/* D-0.49 (юрист §5 п.3): выключатель персонализации ленты магазинов. Третья строка той
-              же грамматики, что «Показывать профиль»: на сервере opt-out, человеку показываем
-              «подстраивать», отсюда инверсия значения. */}
-          <View style={styles.dividerSet} />
-          <View style={styles.setRow}>
-            <View style={styles.setIcon}>
-              <Ionicons name="sparkles-outline" size={19} color={color.muted} />
-            </View>
-            <View style={styles.setToggleBody}>
-              <Text style={styles.setTitleTight}>Подстраивать магазины под меня</Text>
-              <Text style={styles.setHint}>Лента магазинов учитывает, что ты сохраняешь и смотришь</Text>
-            </View>
-            <Switch
-              value={!shopPersonalizationOptOut}
-              onValueChange={onToggleShopPersonalization}
               trackColor={{ true: color.primary, false: color.line }}
               thumbColor={color.white}
             />

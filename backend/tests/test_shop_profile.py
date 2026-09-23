@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from redis.asyncio import Redis
@@ -196,23 +196,7 @@ def _redis() -> Redis:
 
 async def _load(sm: SM, redis: Redis | None, uid: int) -> shop_profile.ShopProfile:
     async with sm() as s:
-        return await shop_profile.load(s, redis, get_settings(), user_id=uid, personalized=True)
-
-
-class _NoQueries:
-    """Сессия, которая падает на любом обращении: выключатель обязан обходиться без запросов."""
-
-    def __getattr__(self, name: str) -> Any:
-        raise AssertionError(f"профиль при выключателе не должен трогать базу ({name})")
-
-
-async def test_opted_out_profile_is_empty_and_makes_no_queries() -> None:
-    session = cast(AsyncSession, _NoQueries())
-    profile = await shop_profile.load(session, None, get_settings(), user_id=1, personalized=False)
-    assert profile is shop_profile.EMPTY
-    assert profile.personalized is False
-    assert shop_profile.terms(get_settings(), profile) == []
-    assert shop_profile.needs_category(profile) is False
+        return await shop_profile.load(s, redis, get_settings(), user_id=uid)
 
 
 async def test_profile_from_publications_saved_wardrobe_and_city(sm: SM) -> None:
@@ -247,7 +231,6 @@ async def test_profile_from_publications_saved_wardrobe_and_city(sm: SM) -> None
     )
 
     p = await _load(sm, None, uid)
-    assert p.personalized is True
     assert p.sizes == {"APPAREL": {"APPAREL_44"}, "SHOE": {"SHOE_38"}}
     assert (p.price_lo, p.price_hi) == (1500, 6000)
     assert p.colors == {"BLACK", "BEIGE"}
@@ -395,7 +378,7 @@ def test_corridor_math() -> None:
 def test_complement_plan_is_relative_to_the_groups_you_own() -> None:
     """Три верха и три низа — ровный шкаф (перекоса нет); перекос — группа, которой вдвое
     больше среднего по ТВОИМ группам."""
-    mk = lambda counts: shop_profile.ShopProfile(personalized=True, group_counts=counts)  # noqa: E731
+    mk = lambda counts: shop_profile.ShopProfile(group_counts=counts)  # noqa: E731
     assert shop_profile._complement_plan(mk({"BOTTOMS": 3, "TOPS": 2})) is None  # 5 < 6
     assert shop_profile._complement_plan(mk({"BOTTOMS": 3, "TOPS": 3})) == (
         frozenset({"BOTTOMS", "TOPS"}),
@@ -431,7 +414,6 @@ def test_terms_and_size_filter_never_subquery_shop_skus() -> None:
     assert "sizes_in_stock &&" in sql
 
     profile = shop_profile.ShopProfile(
-        personalized=True,
         sizes={"APPAREL": {"APPAREL_44"}, "SHOE": {"SHOE_38"}},
         price_lo=1500,
         price_hi=6000,
@@ -453,6 +435,6 @@ def test_terms_and_size_filter_never_subquery_shop_skus() -> None:
     assert shop_profile.needs_category(profile) is True
 
     # Без гардероба по группам — джойн категории ленте не нужен, слагаемых на одно меньше.
-    lean = shop_profile.ShopProfile(personalized=True, city="Казань", price_hi=3000)
+    lean = shop_profile.ShopProfile(city="Казань", price_hi=3000)
     assert len(shop_profile.terms(s, lean)) == 2
     assert shop_profile.needs_category(lean) is False

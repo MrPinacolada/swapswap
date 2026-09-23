@@ -214,16 +214,6 @@ class User(Base, IdCreatedMixin):
     # переустановку и второй телефон (тот же довод, что у `favorite_hint_seen_at`).
     daily_look_promo_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    # D-0.49, юрист §5 п.3 (21-feed-personalisation): «не подстраивать ленту магазинов под меня».
-    # НЕ декоративный: при true лента Shop не читает ни вкус, ни магазин, ни сессию, ни профиль
-    # (скор = скидка + свежесть), Shop не пишет намерения и не бампает сессионный hash, ночной
-    # пересчёт исключает человека из лесенок магазинов, а включение стирает накопленное
-    # (`shop_personalization.set_opt_out`). Профиль Даром живёт своим основанием (D-127) и
-    # отстраивается из своих сигналов. Default false — основание договорное, opt-in не нужен.
-    shop_personalization_opt_out: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default="false"
-    )
-
     # ── Онбординг v2 и Shop (08-ui-final §1.6, D-0.29 / D-0.30) ────────────────────────────
     # Какую версию онбординга человек ПРОШЁЛ: 0 = старый (или никакой), 2 = единый обязательный
     # проход с магазинами. `GET /users/me` считает `onboarding_required = version < 2 AND

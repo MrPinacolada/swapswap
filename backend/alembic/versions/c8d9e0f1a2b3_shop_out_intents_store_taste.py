@@ -16,7 +16,7 @@
 весом внутри яруса: квота на магазин остаётся жёстким пределом.
 
 Revision ID: c8d9e0f1a2b3
-Revises: b7c8d9e0f1a2
+Revises: d1f4a7c92b60
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "c8d9e0f1a2b3"
-down_revision = "b7c8d9e0f1a2"
+down_revision = "d1f4a7c92b60"
 branch_labels = None
 depends_on = None
 

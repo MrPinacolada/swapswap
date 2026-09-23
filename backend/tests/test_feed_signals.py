@@ -1045,49 +1045,41 @@ async def test_intent_survives_product_removal_via_its_snapshot(
     assert store_row is not None and store_row.store_id == store_id
 
 
-async def test_store_taste_sums_by_store_and_drops_opted_out_and_deleted(
+async def test_store_taste_sums_by_store_and_drops_deleted(
     sm: async_sessionmaker, signals_on: None
 ) -> None:
-    """`user_store_taste`: Σ по парам магазина (сердце +1, скип −0.5 → 0.5). Человек с
-    выключателем и удалившийся выпадают из охвата лесенок МАГАЗИНОВ: строка сносится на первом же
-    пересчёте, а из сердец и скипов профиль по категории заново не отрастает. Даром-лесенку
-    выключатель не трогает (D-127): свайп вправо по вещи по-прежнему даёт вкус."""
+    """`user_store_taste`: Σ по парам магазина (сердце +1, скип −0.5 → 0.5). Удалившийся выпадает
+    из охвата лесенок МАГАЗИНОВ: строка сносится на первом же пересчёте (выключателя «не
+    подстраивать» нет — владелец 23.09, D-0.49; удаление аккаунта — единственный выход)."""
     from app.models.shop import ShopFavorite, ShopSwipeLeft
     from app.models.user_store_taste import UserStoreTaste
-    from app.services import shop_personalization
 
     alive = await _user(sm, "+79910000305", opt_in=True)
-    opted = await _user(sm, "+79910000306", opt_in=True)
     gone = await _user(sm, "+79910000307", opt_in=True)
-    giver = await _user(sm, "+79910000308")
-    cid = await _category(sm)
+    await _category(sm)  # FK `shop_products.category_key`
     liked = await _shop_product(sm)
     skipped = await _shop_product(sm)
     store_id = await _store_of(sm, liked)
-    item_id = await _item(sm, giver, cid)
     async with sm() as s, s.begin():
-        for uid in (alive, opted, gone):
+        for uid in (alive, gone):
             s.add(ShopFavorite(user_id=uid, product_id=liked, saved_price=2990))
             s.add(
                 ShopSwipeLeft(
                     user_id=uid, product_id=skipped, until=datetime.now(UTC) + timedelta(days=7)
                 )
             )
-        s.add(Favorite(user_id=opted, item_id=item_id))  # Даром-сигнал у человека с выключателем
 
     async with sm() as s, s.begin():
         await recompute_taste(s, settings=get_settings())
     async with sm() as s:
         store_taste = (await s.scalars(select(UserStoreTaste))).all()
     rows = {(r.user_id, r.store_id): r.taste_score for r in store_taste}
-    assert set(rows) == {(alive, store_id), (opted, store_id), (gone, store_id)}
+    assert set(rows) == {(alive, store_id), (gone, store_id)}
     assert all(v == pytest.approx(0.5, abs=0.02) for v in rows.values()), rows
 
     async with sm() as s, s.begin():
-        u_opted = await s.get(User, opted)
         u_gone = await s.get(User, gone)
-        assert u_opted is not None and u_gone is not None
-        await shop_personalization.set_opt_out(s, u_opted, True)  # стирает накопленное
+        assert u_gone is not None
         u_gone.deleted_at = datetime.now(UTC)
     async with sm() as s, s.begin():
         await recompute_taste(s, settings=get_settings())
@@ -1096,9 +1088,6 @@ async def test_store_taste_sums_by_store_and_drops_opted_out_and_deleted(
         taste = {
             r.user_id: r.taste_score for r in (await s.scalars(select(UserCategoryTaste))).all()
         }
-    assert store_users == {alive}, "выключатель и удаление выводят из охвата лесенок магазинов"
+    assert store_users == {alive}, "удаление выводит из охвата лесенок магазинов"
     assert taste[alive] == pytest.approx(0.5, abs=0.02)
     assert gone not in taste
-    # У человека с выключателем профиль по категории — ТОЛЬКО из Даром: +1 за favorite, без
-    # +0.5 от сердца и скипа в магазине.
-    assert taste[opted] == pytest.approx(1.0, abs=0.02), taste
