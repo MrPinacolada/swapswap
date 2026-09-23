@@ -1095,6 +1095,19 @@ export interface FeatureMonthlyRow {
   estimate_before: string | null
   /** Точность: у нейромодерации рубли — оценка по кадрам, у остальных — по строкам. */
   note: string
+  /** Разрезы ВНУТРИ строки (D-0.47: «из них товары магазинов» у «Вещь в гардероб»): часть её
+   *  вызовов, не строка сверх — в ИТОГО не входят. Пусто у фич, которые не делятся. */
+  subs: FeatureMonthlySub[]
+}
+
+export interface FeatureMonthlySub {
+  key: string
+  title: string
+  calls: (number | null)[]
+  rub: (number | null)[]
+  /** `YYYY-MM-DD`: до этой даты разреза не существовало — прочерк, а не ноль. */
+  no_data_before: string | null
+  note: string
 }
 
 export interface FeaturesMonthlyOut {
@@ -1217,10 +1230,13 @@ export interface AdminShopProductCounts {
   frames_analyzed: number
   frames_eligible: number
   /** D-0.48: обработка КАДРОВ (превью + полоса) — единица прогресса кадр, а не карточка.
-   *  `media_pending` — сколько карточек ещё ждут обработки. */
+   *  `media_pending` — сколько карточек ещё ждут обработки; `media_dead` — кадры, которые не
+   *  скачались после `MEDIA_DEAD_AFTER` попыток (мёртвая ссылка в фиде): в «осталось» входят,
+   *  ждать их бессмысленно. */
   media_done: number
   media_total: number
   media_pending: number
+  media_dead: number
 }
 
 /** Строка списка магазинов — по реестру коннекторов, поэтому `store_id`/`enabled` могут быть

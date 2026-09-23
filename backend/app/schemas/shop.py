@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from app.models.enums import ItemSize, ShopProductStatus
@@ -211,6 +213,19 @@ class ShopOutResponse(BaseModel):
 class ShopFavoriteResponse(BaseModel):
     # Сколько сохранённых ещё не просмотрено во вкладке — счётчик на сердце в баре (D-0.21).
     unseen_count: int = Field(ge=0)
+
+
+#: Откуда открыт экран товара, на котором нажали «В гардероб» (мобилка: параметр роута `from`).
+ShopWardrobeEntry = Literal["feed", "favorites", "store", "wardrobe"]
+
+
+class ShopWardrobeIn(BaseModel):
+    """Тело «в гардероб» (хвост D-0.47, 23.09: «откуда нажали — лента / избранное / экран
+    товара»). Своё имя и свой закрытый набор, а не `source`: тот ключ у своих вещей уже значит
+    «камера / галерея / пачка» (`_ADD_SOURCES` в `api/wardrobe.py`). Тело необязательное — старый
+    клиент шлёт пустое, и тогда ключа `entry` в событии просто нет (не «всегда null»)."""
+
+    entry: ShopWardrobeEntry | None = None
 
 
 class ShopWardrobeResponse(BaseModel):

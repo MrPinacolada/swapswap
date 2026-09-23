@@ -100,6 +100,11 @@ class SyncStats:
     # Карточки, которым нужна медиа-задача (новые / со сменой `pictures`). В jsonb не пишется:
     # это план действий вызывающего, а не итог снятия.
     media_product_ids: list[int] = field(default_factory=list)
+    # Карточки на ПЕРЕПРОВЕРКУ кадров (роадмап Shop §7 п.7, 23.09): фид обновил карточку, а адреса
+    # кадров те же — кадр под тем же адресом мог быть подменён, HEAD по метке версии это узнает.
+    # Тоже план действий, не итог; ограничено обновлёнными карточками, чтобы HEAD не шёл по
+    # всему каталогу каждую ночь.
+    media_recheck_ids: list[int] = field(default_factory=list)
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -450,9 +455,11 @@ async def _apply_one(
     existing.exclusion_reason = None
     if existing.content_hash == p.content_hash:
         stats.unchanged += 1
-        if any(isinstance(entry, str) for entry in existing.pictures or []):
+        if any(media_retryable(entry) for entry in existing.pictures or []):
             # Прошлая медиа-задача не дошла (CDN лежал, картинка битая) — снятие даёт ей ещё
-            # один шанс раз в сутки; обработанные элементы воркер не трогает.
+            # один шанс раз в сутки; обработанные элементы воркер не трогает. Кадр, не
+            # скачавшийся `MEDIA_DEAD_AFTER` раз, снятие больше не гоняет: мёртвая ссылка в фиде
+            # жила бы в очереди вечно; ему остаётся ручной прогон из CRM.
             stats.media_product_ids.append(existing.id)
         return
 
@@ -462,6 +469,10 @@ async def _apply_one(
         existing.pictures = merge_pictures(existing.pictures, p.pictures)
         if p.pictures:
             stats.media_product_ids.append(existing.id)
+    elif any(_processed(entry) for entry in existing.pictures or []):
+        # Карточка изменилась, адреса кадров нет: единственный способ узнать, что сам кадр
+        # подменили, — спросить метку версии у CDN (см. `shop_media.process_product_media`).
+        stats.media_recheck_ids.append(existing.id)
     current = await session.scalars(select(ShopSku).where(ShopSku.product_id == existing.id))
     await _sync_skus(session, existing, p, existing_skus={s.external_id: s for s in current})
     stats.updated += 1
@@ -588,6 +599,38 @@ def picture_src(entry: Any) -> str | None:
         src = entry.get("src")
         return src if isinstance(src, str) else None
     return None
+
+
+def _processed(entry: Any) -> bool:
+    """Обработанный элемент `pictures` — словарь с `preview_key` (то же правило, что
+    `shop_media.is_processed`; продублировано здесь, чтобы сервис снятия не тянул медиа-модуль
+    с Pillow ради одной проверки)."""
+    return isinstance(entry, dict) and bool(entry.get("preview_key")) and bool(entry.get("src"))
+
+
+#: Сколько раз кадр может не скачаться, прежде чем снятие перестанет ставить его в очередь
+#: (хвост D-0.48, 23.09). Счётчик живёт в самой записи `pictures`: `{"src", "fails", "failed_at"}`
+#: без `preview_key` — это по-прежнему НЕобработанный кадр, только с историей. В CRM такие кадры
+#: видны отдельным числом («не скачались после 3 попыток»); прогон «Обработать все фото» из CRM
+#: берёт их снова — это и есть ручное «попробуй ещё раз».
+MEDIA_DEAD_AFTER = 3
+
+
+def media_fails(entry: Any) -> int:
+    """Сколько раз кадр не скачался: 0 у строки и у обработанной записи."""
+    if not isinstance(entry, dict) or _processed(entry):
+        return 0
+    fails = entry.get("fails")
+    return fails if isinstance(fails, int) and fails > 0 else 0
+
+
+def is_media_dead(entry: Any) -> bool:
+    return media_fails(entry) >= MEDIA_DEAD_AFTER
+
+
+def media_retryable(entry: Any) -> bool:
+    """Необработанный кадр, за которым снятие ещё ходит: не обработан и не мёртв."""
+    return picture_src(entry) is not None and not _processed(entry) and not is_media_dead(entry)
 
 
 def picture_srcs(pictures: Any) -> list[str]:

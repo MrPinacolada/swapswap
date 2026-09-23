@@ -27,6 +27,7 @@ import ipaddress
 import logging
 import socket
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -36,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.shop import ShopProduct
 from app.services.images import FEED_EXTRA_FORMATS, InvalidImage, process_image_full_async
-from app.services.shop_sync_service import picture_src
+from app.services.shop_sync_service import media_fails, picture_src
 from app.services.storage import StorageProvider
 
 _log = logging.getLogger("swap.shop.media")
@@ -57,6 +58,11 @@ DOWNLOAD_TIMEOUT_SEC = 20.0
 DOWNLOADS_PER_PRODUCT = 3
 
 Fetch = Callable[[str], Awaitable[bytes | None]]
+#: Загрузка с меткой версии: (байты, ETag или Last-Modified) — чтобы позже понять, сменился ли
+#: кадр под тем же адресом (роадмап Shop §7 п.7 «ETag-проверка», построено 23.09).
+FetchMeta = Callable[[str], Awaitable[tuple[bytes, str | None] | None]]
+#: HEAD-запрос: текущая метка версии кадра по адресу, None — не узнать (сеть, нет заголовка).
+Head = Callable[[str], Awaitable[str | None]]
 
 # Сколько ПЕРВЫХ кадров карточки готовить при снятии фида (владелец 21.09): те, что человек
 # видит сразу; остальные — по сигналу из ленты (`POST /shop/products/{id}/photos`). Мобилка
@@ -175,9 +181,22 @@ async def url_allowed_resolved(url: str) -> bool:
     return True
 
 
-async def download_image(client: httpx.AsyncClient, url: str, *, max_bytes: int) -> bytes | None:
-    """Байты картинки или None (не image/*, больше потолка, не 200, сетевой сбой). Причина —
-    в лог без URL: ссылка CDN сама по себе не секрет, но в логах ей делать нечего."""
+def version_tag(headers: Any) -> str | None:
+    """Метка версии кадра из заголовков: ETag, иначе Last-Modified, иначе None. Слабый ETag
+    (`W/"…"`) годится — нам нужна не байтовая идентичность, а «поменялось ли»."""
+    etag = headers.get("etag") if headers is not None else None
+    if etag:
+        return str(etag).strip()
+    lm = headers.get("last-modified") if headers is not None else None
+    return str(lm).strip() if lm else None
+
+
+async def download_image_meta(
+    client: httpx.AsyncClient, url: str, *, max_bytes: int
+) -> tuple[bytes, str | None] | None:
+    """Байты картинки и метка версии, или None (не image/*, больше потолка, не 200, сетевой
+    сбой). Причина — в лог без URL: ссылка CDN сама по себе не секрет, но в логах ей делать
+    нечего."""
     if not await url_allowed_resolved(url):
         _log.warning("shop media: url rejected (scheme/host/resolve)")
         return None
@@ -200,10 +219,32 @@ async def download_image(client: httpx.AsyncClient, url: str, *, max_bytes: int)
                 if len(buf) > max_bytes:
                     _log.warning("shop media: body over cap")
                     return None
-            return bytes(buf)
+            return bytes(buf), version_tag(resp.headers)
     except httpx.HTTPError as exc:
         _log.warning("shop media: download failed (%s)", type(exc).__name__)
         return None
+
+
+async def download_image(client: httpx.AsyncClient, url: str, *, max_bytes: int) -> bytes | None:
+    """Прежний контракт — только байты. Тонкая обёртка над `download_image_meta`."""
+    got = await download_image_meta(client, url, max_bytes=max_bytes)
+    return got[0] if got is not None else None
+
+
+async def head_version(client: httpx.AsyncClient, url: str) -> str | None:
+    """HEAD за меткой версии. Ничего не качает; None — не узнать (CDN без ETag/Last-Modified,
+    не 200, сеть). «Не узнать» трактуется как «не менялось»: перекачивать весь каталог из-за
+    молчаливого CDN нельзя."""
+    if not await url_allowed_resolved(url):
+        return None
+    try:
+        resp = await client.head(url)
+    except httpx.HTTPError as exc:
+        _log.warning("shop media: head failed (%s)", type(exc).__name__)
+        return None
+    if resp.status_code != 200:
+        return None
+    return version_tag(resp.headers)
 
 
 def make_fetch(client: httpx.AsyncClient, *, max_bytes: int) -> Fetch:
@@ -211,6 +252,20 @@ def make_fetch(client: httpx.AsyncClient, *, max_bytes: int) -> Fetch:
         return await download_image(client, url, max_bytes=max_bytes)
 
     return _fetch
+
+
+def make_fetch_meta(client: httpx.AsyncClient, *, max_bytes: int) -> FetchMeta:
+    async def _fetch(url: str) -> tuple[bytes, str | None] | None:
+        return await download_image_meta(client, url, max_bytes=max_bytes)
+
+    return _fetch
+
+
+def make_head(client: httpx.AsyncClient) -> Head:
+    async def _head(url: str) -> str | None:
+        return await head_version(client, url)
+
+    return _head
 
 
 # ── Обработка карточки ───────────────────────────────────────────────────────────────────────
@@ -230,6 +285,15 @@ def is_processed(entry: Any) -> bool:
     return isinstance(entry, dict) and bool(entry.get("preview_key")) and bool(entry.get("src"))
 
 
+def failed_entry(entry: Any, src: str) -> dict[str, Any]:
+    """Необработанный кадр после неудачной попытки: тот же `src`, счётчик на единицу больше."""
+    return {
+        "src": src,
+        "fails": media_fails(entry) + 1,
+        "failed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
 async def process_one_picture(
     src: str,
     *,
@@ -238,8 +302,15 @@ async def process_one_picture(
     fetch: Fetch,
     storage: StorageProvider,
     max_dim: int,
+    fetch_meta: FetchMeta | None = None,
 ) -> dict[str, Any] | None:
-    raw = await fetch(src)
+    etag: str | None = None
+    if fetch_meta is not None:
+        got = await fetch_meta(src)
+        raw = got[0] if got is not None else None
+        etag = got[1] if got is not None else None
+    else:
+        raw = await fetch(src)
     if raw is None:
         return None
     try:
@@ -263,6 +334,9 @@ async def process_one_picture(
         "h": img.height,
         # Высота полосы в px превью: клиент выравнивает её с фото по этому числу, а не по доле.
         "band_h": band_geometry(img.height)[0],
+        # Метка версии исходника (ETag / Last-Modified): по ней перепроверка узнаёт, что кадр
+        # под тем же адресом подменили. None — CDN метки не даёт, перепроверять нечем.
+        "etag": etag,
     }
 
 
@@ -274,8 +348,17 @@ async def process_product_media(
     fetch: Fetch,
     max_dim: int,
     limit: int | None = None,
+    recheck: bool = False,
+    head: Head | None = None,
+    fetch_meta: FetchMeta | None = None,
 ) -> int:
     """Обработать необработанные элементы `pictures` карточки. Возвращает число обработанных.
+
+    `recheck` (роадмап Shop §7 п.7, 23.09): магазин обновил карточку в фиде, а адреса кадров те
+    же — кадр под тем же адресом мог быть подменён. Тогда у КАЖДОЙ обработанной записи с меткой
+    версии спрашиваем HEAD, и если метка сменилась, запись считается необработанной и
+    перекачивается; старые объекты в бакете уберёт ночная уборка сирот. Запись без метки (CDN
+    её не даёт) не перепроверяется: перекачивать каталог из-за молчаливого CDN нельзя.
 
     `limit` — сколько ПЕРВЫХ необработанных кадров взять (владелец 21.09): снятие фида просит
     только первые кадры, которые человек видит сразу, а остальные обрабатываются, когда он
@@ -305,6 +388,22 @@ async def process_product_media(
             for entry in entries
             if not is_processed(entry) and (src := picture_src(entry)) is not None
         ]
+        stale_candidates = (
+            [
+                (src, str(entry["etag"]))
+                for entry in entries
+                if is_processed(entry)
+                and entry.get("etag")
+                and (src := picture_src(entry)) is not None
+            ]
+            if recheck and head is not None
+            else []
+        )
+    if head is not None:
+        for src, known in stale_candidates:
+            current = await head(src)
+            if current is not None and current != known:
+                todo.append(src)
     if not todo:
         return 0
 
@@ -319,11 +418,13 @@ async def process_product_media(
                 fetch=fetch,
                 storage=storage,
                 max_dim=max_dim,
+                fetch_meta=fetch_meta,
             )
 
     results = dict(await asyncio.gather(*(_one(src) for src in todo)))
     done = {src: entry for src, entry in results.items() if entry is not None}
-    if not done:
+    failed = {src for src, entry in results.items() if entry is None}
+    if not done and not failed:
         return 0
 
     async with sm() as session, session.begin():
@@ -333,8 +434,16 @@ async def process_product_media(
         merged: list[Any] = []
         for entry in product.pictures or []:
             src = picture_src(entry)
-            if src is not None and not is_processed(entry) and src in done:
+            # Перепроверка заменяет и УЖЕ обработанную запись: раз она попала в `done`, метка
+            # версии у неё сменилась, и старое превью — от другого кадра.
+            if src is not None and src in done and (recheck or not is_processed(entry)):
                 merged.append(done[src])
+            elif src is not None and src in failed and not is_processed(entry):
+                # Не скачался: запись остаётся необработанной, но со счётчиком попыток — после
+                # `MEDIA_DEAD_AFTER` снятие перестаёт её гонять, а CRM показывает числом (хвост
+                # D-0.48). Обработанную запись, которую перепроверка не смогла перекачать, не
+                # трогаем: старое превью лучше пустого.
+                merged.append(failed_entry(entry, src))
             else:
                 merged.append(entry)
         product.pictures = merged

@@ -214,9 +214,15 @@ function mediaPct(r: AdminShopStoreRow): number {
 function mediaHint(r: AdminShopStoreRow): string {
   const c = r.counts
   const st = jobStatus(r)
-  if (st === 'running') return `обрабатываем · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек`
-  if (st === 'paused') return `на паузе · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек`
-  if (c.media_pending) return `${c.media_pending.toLocaleString('ru-RU')} карточек без обработанных кадров`
+  // Кадры, которые не скачались после трёх попыток (`shop_sync_service.MEDIA_DEAD_AFTER`): в
+  // «осталось» они входят, но 100 % без них не будет — мёртвая ссылка в фиде магазина. Снятие
+  // их больше не гоняет; повторный «Обработать все фото» даёт им ещё одну попытку.
+  const dead = c.media_dead
+    ? ` · ${c.media_dead.toLocaleString('ru-RU')} кадров не скачались после 3 попыток`
+    : ''
+  if (st === 'running') return `обрабатываем · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек${dead}`
+  if (st === 'paused') return `на паузе · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек${dead}`
+  if (c.media_pending) return `${c.media_pending.toLocaleString('ru-RU')} карточек без обработанных кадров${dead}`
   return 'все кадры обработаны'
 }
 

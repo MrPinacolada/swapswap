@@ -861,3 +861,45 @@ async def test_out_event_remembers_the_item_was_in_the_wardrobe(
         )
     assert [(e.props or {}).get("in_wardrobe") for e in events] == [True, False]
     assert all("user_id" not in (e.props or {}) for e in events)
+
+
+async def test_add_records_where_the_product_screen_was_opened_from(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    bg_enqueued: list[int],
+    shop_on: None,
+    wardrobe_on: None,
+) -> None:
+    """Хвост D-0.47 (владелец 22.09: «откуда нажали»): клиент шлёт `entry` телом, событие несёт
+    его тем же ключом. Старый клиент тела не шлёт — тогда ключа в событии НЕТ (не «всегда null»:
+    мёртвое поле в потоке читалось бы как заполняемое). Набор закрытый: чужое значение — 422."""
+    uid = await _user(sm, "+79995559061")
+    await _category(sm)
+    store_id = await _store(sm)
+    from_store = await _product(sm, mem_storage, store_id, key="p-store")
+    legacy = await _product(sm, mem_storage, store_id, key="p-legacy")
+
+    r = await api.post(
+        f"/shop/products/{from_store}/wardrobe", headers=_auth(uid), json={"entry": "store"}
+    )
+    assert r.status_code == 200, r.text
+    r = await api.post(f"/shop/products/{legacy}/wardrobe", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    r = await api.post(
+        f"/shop/products/{legacy}/wardrobe", headers=_auth(uid), json={"entry": "telegram"}
+    )
+    assert r.status_code == 422, "набор входов закрытый, чужое слово в поток не попадает"
+
+    async with sm() as s:
+        events = list(
+            await s.scalars(
+                select(AnalyticsEvent)
+                .where(AnalyticsEvent.event_type == "wardrobe_item_added")
+                .order_by(AnalyticsEvent.id)
+            )
+        )
+    assert [(e.props or {}).get("kind") for e in events] == ["shop", "shop"]
+    assert (events[0].props or {})["entry"] == "store"
+    assert "entry" not in (events[1].props or {}), "без тела — без ключа"
+    assert all("user_id" not in (e.props or {}) for e in events)

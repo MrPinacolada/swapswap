@@ -849,3 +849,105 @@ def test_alembic_single_head() -> None:
     cfg = Config("alembic.ini")
     heads = ScriptDirectory.from_config(cfg).get_heads()
     assert len(heads) == 1, f"ожидалась одна голова alembic, найдено: {heads}"
+
+
+# ── Лесенка ленты магазинов (21-feed-personalisation §4, построена 23.09) ─────────────────────
+
+
+async def _shop_product(sm: async_sessionmaker, category_key: str = "DRESSES_DRESSES") -> int:
+    """Магазин с одним товаром нужной категории."""
+    from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
+    from app.models.shop import ShopProduct, ShopStore
+
+    async with sm() as s, s.begin():
+        store = await s.scalar(select(ShopStore).limit(1))
+        if store is None:
+            store = ShopStore(
+                connector_key="admitad_finn_flare",
+                network=ShopNetwork.ADMITAD,
+                external_id="115422",
+                name="Магазин",
+                placement=ShopPlacement.MAIN,
+                ready_for_feed=True,
+            )
+            s.add(store)
+            await s.flush()
+        p = ShopProduct(
+            store_id=store.id,
+            external_key=f"p{datetime.now(UTC).timestamp()}",
+            title="Платье",
+            category_key=category_key,
+            price=2990,
+            pictures=[],
+            out_url="https://ad.example/g/x/?subid={subid}",
+            status=ShopProductStatus.ACTIVE,
+        )
+        s.add(p)
+        await s.flush()
+        return p.id
+
+
+async def test_shop_signals_feed_the_same_taste_profile_with_smaller_weights(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """Владелец 22.09: «вкус ОДИН общий на обе ленты, действия в магазинах с меньшим весом».
+
+    До 23.09 лента магазинов вкус только ЧИТАЛА: сердце и скип по товарам никуда не попадали, и
+    профиль рос исключительно от действий в Даром. Теперь сигналы магазинов попадают в тот же
+    `taste_score` — сердце +1, скип −0.5, гардероб +2 — но не трогают счётчики лесенки Даром
+    (`ladder_*` называют стадии сделки, которых у товара не бывает) и доли решений.
+    """
+    from app.models.shop import ShopFavorite, ShopSwipeLeft
+
+    uid = await _user(sm, "+79910000301", opt_in=True)
+    await _category(sm)
+    liked = await _shop_product(sm)
+    skipped = await _shop_product(sm)
+    async with sm() as s, s.begin():
+        s.add(ShopFavorite(user_id=uid, product_id=liked, saved_price=2990))
+        s.add(
+            ShopSwipeLeft(
+                user_id=uid, product_id=skipped, until=datetime.now(UTC) + timedelta(days=7)
+            )
+        )
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        rows = (
+            await s.scalars(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
+        ).all()
+    assert len(rows) == 1
+    row = rows[0]
+    # +1 за сердце, −0.5 за скип, затухание за сегодняшний день ≈ 1.
+    assert row.taste_score == pytest.approx(0.5, abs=0.02)
+    assert row.category_key == "DRESSES_DRESSES" and row.group_key == "DRESSES"
+    # Счётчики Даром не тронуты: у товара нет ни заявки, ни сделки.
+    assert (row.ladder_favorited, row.ladder_requested, row.ladder_completed) == (0, 0, 0)
+    assert row.sample_count == 0, "доли решений считаются только по сырью Даром"
+
+
+async def test_shop_wardrobe_beats_heart_and_skip(sm: async_sessionmaker, signals_on: None) -> None:
+    """Товар в гардеробе — самая глубокая стадия из доступных ленте магазинов (сделки там нет):
+    +2 вместо +1 за сердце, и один товар считается один раз, а не дважды."""
+    from app.models.enums import WardrobeSourceType
+    from app.models.shop import ShopFavorite
+
+    uid = await _user(sm, "+79910000302", opt_in=True)
+    await _category(sm)
+    pid = await _shop_product(sm)
+    async with sm() as s, s.begin():
+        s.add(ShopFavorite(user_id=uid, product_id=pid, saved_price=2990))
+        s.add(
+            WardrobeItem(
+                user_id=uid,
+                source_type=WardrobeSourceType.SHOP_PRODUCT,
+                shop_product_id=pid,
+                original_photo_key="wardrobe/x.jpg",
+            )
+        )
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        row = await s.scalar(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
+    assert row is not None
+    assert row.taste_score == pytest.approx(2.0, abs=0.02), "гардероб, а не гардероб + сердце"

@@ -824,8 +824,9 @@ async def test_media_limit_takes_first_frames_only(sm: SM) -> None:
 
 
 async def test_media_failed_picture_stays_unprocessed(sm: SM) -> None:
-    """Сбой скачивания одной картинки не роняет карточку: элемент остаётся строкой и
-    подберётся следующим запуском; обработанные соседи записываются."""
+    """Сбой скачивания одной картинки не роняет карточку: элемент остаётся необработанным (с
+    23.09 — словарь со счётчиком неудач, а не голая строка) и подберётся следующим запуском;
+    обработанные соседи записываются, полоса берётся с первого ОБРАБОТАННОГО кадра."""
     storage = MemoryStorageProvider()
 
     async def _fetch(url: str) -> bytes | None:
@@ -838,8 +839,10 @@ async def test_media_failed_picture_stays_unprocessed(sm: SM) -> None:
     async with sm() as s:
         p = await s.get(ShopProduct, product_id)
         assert p is not None
-        assert p.pictures[0] == bad and p.pictures[1]["src"] == ok
-        assert p.picture_blur == p.pictures[1]["band_key"]
+        first, second = p.pictures
+        assert not shop_media.is_processed(first) and first["src"] == bad and first["fails"] == 1
+        assert second["src"] == ok
+        assert p.picture_blur == second["band_key"]
 
 
 @pytest.mark.parametrize(
@@ -1116,3 +1119,223 @@ async def test_excluded_product_keeps_reason_for_crm(sm: SM, connector: FakeConn
     await _run(sm, connector, 2)
     row = (await _products(sm))["socks"]
     assert row.status is ShopProductStatus.ACTIVE and row.exclusion_reason is None
+
+
+# ── ETag-перепроверка кадров (роадмап Shop §7 п.7, построено 23.09) ──────────────────────────
+
+
+async def test_recheck_redownloads_only_frames_whose_version_tag_changed(sm: SM) -> None:
+    """Магазин обновил карточку в фиде, адреса кадров те же. Обычная задача обработанные записи
+    не трогает — и подменённый под тем же адресом кадр жил бы у нас вечно. Перепроверка
+    спрашивает HEAD у КАЖДОЙ обработанной записи с меткой версии и перекачивает только те, у
+    кого метка сменилась; запись без метки (CDN её не даёт) не перепроверяется."""
+    storage = MemoryStorageProvider()
+    a, b, c = "https://cdn.example/a.jpg", "https://cdn.example/b.jpg", "https://cdn.example/c.jpg"
+    product_id = await _seed_product_with_pictures(sm, [a, b, c])
+
+    tags = {a: "v1", b: "v1", c: None}
+
+    async def _fetch_meta(url: str) -> tuple[bytes, str | None] | None:
+        return _jpeg(800, 1000), tags[url]
+
+    async def _fetch(url: str) -> bytes | None:
+        return _jpeg(800, 1000)
+
+    n = await shop_media.process_product_media(
+        sm, storage, product_id, fetch=_fetch, max_dim=1200, fetch_meta=_fetch_meta
+    )
+    assert n == 3
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        first = list(p.pictures)
+    assert [e["etag"] for e in first] == ["v1", "v1", None]
+
+    # CDN подменил кадр `a` (новая метка), `b` прежний, `c` метки не давал и не даёт.
+    tags[a] = "v2"
+    headed: list[str] = []
+
+    async def _head(url: str) -> str | None:
+        headed.append(url)
+        return tags[url]
+
+    fetched: list[str] = []
+
+    async def _fetch_meta2(url: str) -> tuple[bytes, str | None] | None:
+        fetched.append(url)
+        return _jpeg(640, 800), tags[url]
+
+    n = await shop_media.process_product_media(
+        sm,
+        storage,
+        product_id,
+        fetch=_fetch,
+        max_dim=1200,
+        recheck=True,
+        head=_head,
+        fetch_meta=_fetch_meta2,
+    )
+    assert n == 1
+    assert sorted(headed) == [a, b], "HEAD — только по записям с меткой; `c` без метки не трогаем"
+    assert fetched == [a], "перекачан ровно подменённый кадр"
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        after = list(p.pictures)
+    assert after[0]["etag"] == "v2" and after[0]["preview_key"] == first[0]["preview_key"]
+    assert after[0]["w"] == 640, "запись заменена новой обработкой"
+    assert after[1] == first[1] and after[2] == first[2]
+
+    # Без `recheck` та же ситуация проходит мимо: обработанное не трогаем, HEAD не идёт.
+    headed.clear()
+    fetched.clear()
+    tags[b] = "v3"
+    n = await shop_media.process_product_media(
+        sm, storage, product_id, fetch=_fetch, max_dim=1200, head=_head, fetch_meta=_fetch_meta2
+    )
+    assert n == 0 and headed == [] and fetched == []
+
+
+async def test_sync_marks_recheck_when_hash_changed_but_frame_urls_did_not(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Смена хэша при тех же адресах кадров — единственный сигнал, что кадр под тем же адресом
+    могли подменить. Карточка идёт в `media_recheck_ids` (и в `enqueue_recheck`), а не в обычную
+    медиа-очередь; если обработанных записей нет, перепроверять нечего — идёт обычная очередь."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("g1:синий", skus=_skus())]
+    await _run(sm, connector, 0)
+    pid = (await _products(sm))["g1:синий"].id
+
+    # Кадр ещё не обработан (строка) → смена цены даёт обычную медиа-задачу, не перепроверку.
+    connector.adapter.catalog = [_product("g1:синий", price=9990, skus=_skus())]
+    media: list[int] = []
+    stats = await _run(sm, connector, 1, media=media)
+    assert stats.updated == 1 and stats.media_recheck_ids == []
+    assert media == [], "адреса те же — обычной задачи тоже нет, кадр доедет со следующим снятием"
+
+    processed = {
+        "src": "https://cdn.example/1.jpg",
+        "preview_key": "shop/1/1/abc.jpg",
+        "band_key": "shop/1/1/abc-band.png",
+        "blurhash": "LKO2",
+        "w": 800,
+        "h": 1000,
+        "etag": '"v1"',
+    }
+    async with sm() as s, s.begin():
+        row = await s.get(ShopProduct, pid)
+        assert row is not None
+        row.pictures = [processed]
+
+    rechecks: list[int] = []
+
+    async def _recheck(product_id: int) -> None:
+        rechecks.append(product_id)
+
+    async def _noop(product_id: int) -> None:
+        return None
+
+    # Хэш сменился ещё раз (цена), адреса кадров те же, запись обработана → перепроверка.
+    connector.adapter.catalog = [_product("g1:синий", price=8990, skus=_skus())]
+    stats = await sync_store(
+        sm,
+        _package(connector),
+        connector,
+        get_settings(),
+        now=_at(2),
+        enqueue_media=_noop,
+        enqueue_recheck=_recheck,
+    )
+    assert stats.updated == 1 and stats.media_recheck_ids == [pid] and rechecks == [pid]
+
+    # Без изменений → ни перепроверки, ни задачи.
+    stats = await sync_store(
+        sm,
+        _package(connector),
+        connector,
+        get_settings(),
+        now=_at(3),
+        enqueue_media=_noop,
+        enqueue_recheck=_recheck,
+    )
+    assert stats.unchanged == 1 and stats.media_recheck_ids == [] and rechecks == [pid]
+
+
+# ── Кадры, которые не скачались (хвост D-0.48, построено 23.09) ─────────────────────────────
+
+
+async def test_failed_download_counts_attempts_and_keeps_the_frame_unprocessed(sm: SM) -> None:
+    """Неудача не пропадает: запись остаётся необработанной (без `preview_key`), но копит
+    `fails`; удачный кадр в той же карточке обрабатывается как обычно. Три неудачи — «мёртвый»
+    кадр: снятие его больше не гоняет, а CRM показывает отдельным числом."""
+    from app.services.shop_sync_service import (
+        MEDIA_DEAD_AFTER,
+        is_media_dead,
+        media_fails,
+        media_retryable,
+    )
+
+    storage = MemoryStorageProvider()
+    dead, alive = "https://cdn.example/dead.jpg", "https://cdn.example/alive.jpg"
+    product_id = await _seed_product_with_pictures(sm, [dead, alive])
+
+    async def _fetch(url: str) -> bytes | None:
+        return None if url == dead else _jpeg(800, 1000)
+
+    n = await shop_media.process_product_media(sm, storage, product_id, fetch=_fetch, max_dim=1200)
+    assert n == 1
+    async with sm() as s:
+        p = await s.get(ShopProduct, product_id)
+        assert p is not None
+        first, second = p.pictures
+    assert shop_media.is_processed(second)
+    assert not shop_media.is_processed(first) and first["src"] == dead
+    assert media_fails(first) == 1 and first["failed_at"]
+    assert media_retryable(first), "одна неудача — ещё не приговор"
+
+    for expected in (2, MEDIA_DEAD_AFTER):
+        n = await shop_media.process_product_media(
+            sm, storage, product_id, fetch=_fetch, max_dim=1200
+        )
+        assert n == 0, "живой кадр уже обработан и не перекачивается"
+        async with sm() as s:
+            p = await s.get(ShopProduct, product_id)
+            assert p is not None
+            first = p.pictures[0]
+        assert media_fails(first) == expected
+    assert is_media_dead(first) and not media_retryable(first)
+
+    # Строка и обработанная запись неудач не имеют — счётчик только у необработанных словарей.
+    assert media_fails(dead) == 0 and media_fails(second) == 0
+
+
+async def test_sync_stops_requeueing_a_dead_frame_but_not_a_live_one(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """Снятие без изменений даёт необработанному кадру ещё шанс раз в сутки — пока он не
+    мёртв. Мёртвая ссылка в фиде иначе жила бы в очереди вечно."""
+    from app.services.shop_sync_service import MEDIA_DEAD_AFTER
+
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("g1:синий", skus=_skus())]
+    await _run(sm, connector, 0)
+    pid = (await _products(sm))["g1:синий"].id
+
+    async def _set_fails(n: int) -> None:
+        async with sm() as s, s.begin():
+            row = await s.get(ShopProduct, pid)
+            assert row is not None
+            row.pictures = [
+                {"src": "https://cdn.example/1.jpg", "fails": n, "failed_at": "2026-09-23T00:00:00"}
+            ]
+
+    await _set_fails(MEDIA_DEAD_AFTER - 1)
+    media: list[int] = []
+    stats = await _run(sm, connector, 1, media=media)
+    assert stats.unchanged == 1 and media == [pid], "две неудачи — снятие ещё пробует"
+
+    await _set_fails(MEDIA_DEAD_AFTER)
+    media.clear()
+    stats = await _run(sm, connector, 2, media=media)
+    assert stats.unchanged == 1 and media == [], "три — мёртвый, снятие больше не гоняет"

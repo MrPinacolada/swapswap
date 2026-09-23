@@ -109,12 +109,19 @@ def resume(store: ShopStore) -> dict[str, Any]:
     return state
 
 
+#: SQL-правило «кадр обработан» = `shop_media.is_processed`: словарь с непустым `preview_key`.
+#: Всё остальное — голая строка или запись со счётчиком неудач (`shop_sync_service.media_fails`) —
+#: необработанное.
+PROCESSED_SQL = "(jsonb_typeof(e) = 'object' AND COALESCE(e->>'preview_key', '') <> '')"
+
+
 def _raw_frames_exists() -> Any:
-    """У карточки есть НЕобработанный кадр: элемент `pictures` — голая строка, а не словарь с
-    `preview_key` (`services/shop_media.py`)."""
+    """У карточки есть НЕобработанный кадр. Мёртвые кадры (не скачались `MEDIA_DEAD_AFTER` раз)
+    сюда ВХОДЯТ намеренно: снятие фида их уже не гоняет, и запуск прогона из CRM — единственное
+    «попробуй ещё раз» для них."""
     return text(
-        "EXISTS (SELECT 1 FROM jsonb_array_elements(shop_products.pictures) e"
-        " WHERE jsonb_typeof(e) = 'string')"
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(shop_products.pictures) e"  # noqa: S608 — предикат из константы модуля, не из данных
+        f" WHERE NOT {PROCESSED_SQL})"
     )
 
 
@@ -138,8 +145,8 @@ async def progress(session: AsyncSession, store_id: int) -> tuple[int, int]:
     row = (
         await session.execute(
             text(
-                "SELECT COALESCE(SUM((SELECT count(*) FROM jsonb_array_elements(p.pictures) e"
-                "   WHERE jsonb_typeof(e) = 'object')), 0) AS done,"
+                "SELECT COALESCE(SUM((SELECT count(*) FROM jsonb_array_elements(p.pictures) e"  # noqa: S608 — предикат из константы модуля
+                f"   WHERE {PROCESSED_SQL})), 0) AS done,"
                 "  COALESCE(SUM(jsonb_array_length(p.pictures)), 0) AS total"
                 " FROM shop_products p"
                 " WHERE p.store_id = :sid AND p.status = ANY(:statuses)"

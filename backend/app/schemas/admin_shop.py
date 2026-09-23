@@ -41,10 +41,13 @@ class AdminShopProductCounts(BaseModel):
     frames_eligible: int = 0
     # D-0.48: обработка КАДРОВ (превью + полоса). Единица — кадр, а не карточка: карточка с одним
     # готовым фото из шести не готова ни для галереи, ни для примерки. `media_pending` — сколько
-    # карточек ещё ждут обработки (подпись «осталось N карточек»).
+    # карточек ещё ждут обработки (подпись «осталось N карточек»). `media_dead` — кадры, которые
+    # не скачались `shop_sync_service.MEDIA_DEAD_AFTER` раз (мёртвая ссылка в фиде): входят в
+    # «всего» и в «осталось», прогресс без них до 100 % не дойдёт, и это число объясняет почему.
     media_done: int = 0
     media_total: int = 0
     media_pending: int = 0
+    media_dead: int = 0
 
 
 class AdminShopStoreRow(BaseModel):

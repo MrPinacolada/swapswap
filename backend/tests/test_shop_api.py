@@ -28,7 +28,7 @@ from app.core.security import create_access_token
 from app.main import app
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
-from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
+from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus, TasteSeason
 from app.models.shop import (
     ShopFavorite,
     ShopOutClick,
@@ -38,6 +38,7 @@ from app.models.shop import (
     ShopSwipeLeft,
 )
 from app.models.user import User
+from app.models.user_category_taste import UserCategoryTaste
 from app.services import analytics
 from app.services.shop_service import _spread_store_runs, build_out_url
 
@@ -353,6 +354,90 @@ async def test_env_disabled_connector_disappears_from_feed_product_and_store(
     # Магазин Б не тронут.
     r = await api.get(f"/shop/stores/{ids['store_b']}", headers=_auth(uid))
     assert r.status_code == 200
+
+
+# ── Вкус в ранжировании (21-feed-personalisation §2, дефекты починены 23.09) ─────────────────
+
+
+async def _taste(sm: SM, uid: int, rows: list[tuple[str, str, float]]) -> None:
+    """Срезы вкуса: (атомик, сезон, score). Остальные колонки агрегата лента не читает."""
+    async with sm() as s, s.begin():
+        for key, season, score in rows:
+            s.add(
+                UserCategoryTaste(
+                    user_id=uid,
+                    category_key=key,
+                    season=TasteSeason[season],
+                    group_key=key.split("_")[0],
+                    favorite_rate=0.0,
+                    skip_rate=0.0,
+                    zoom_rate=0.0,
+                    taste_score=score,
+                )
+            )
+
+
+async def test_taste_reads_the_current_season_not_the_sum(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """§2.1: срезы по сезону заводились против того, чтобы зимний вкус двигал летнюю выдачу.
+    До правки лента складывала ВСЕ сезоны, и «люблю пальто зимой» поднимало пальто в июле.
+
+    Числа: один и тот же профиль (+6 к платьям, ровно одна завершённая сделка по лесенке) даёт
+    0.5 в своём сезоне и 0.23 в чужом — вес прошлых сезонов `shop_taste_offseason_w` = 0.3.
+    Ноль там не стоит намеренно: человек, начавший новый сезон вчера, не должен терять профиль.
+    """
+    from app.services import shop_service
+
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550041")
+    now = datetime.now(UTC)
+    current = TasteSeason.of(now)
+    other = TasteSeason.WINTER if current is not TasteSeason.WINTER else TasteSeason.SUMMER
+
+    await _taste(sm, uid, [("DRESSES", other.value, 6.0)])
+    async with sm() as s:
+        q = shop_service._taste_subquery(uid, get_settings(), now)
+        off = {k: float(t) for k, t in (await s.execute(select(q))).all()}
+    assert off["DRESSES"] == pytest.approx(0.23, abs=0.01), off
+
+    await _taste(sm, uid, [("DRESSES", current.value, 6.0)])
+    async with sm() as s:
+        q = shop_service._taste_subquery(uid, get_settings(), now)
+        both = {k: float(t) for k, t in (await s.execute(select(q))).all()}
+    # Свой сезон + хвост прошлого: 6 + 0.3×6 = 7.8 → 7.8/13.8.
+    assert both["DRESSES"] == pytest.approx(0.57, abs=0.01), both
+    assert both["DRESSES"] > off["DRESSES"] * 2
+
+    # Лента при этом жива и отдаёт карточки: скор не сломан.
+    page, _cursor = await _feed_ids(api, uid)
+    assert ids["a1"] in page
+
+
+async def test_one_disliked_category_no_longer_flattens_the_rest(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """§2.2: нормировка делением на максимум модуля делала знаменателем самую НЕлюбимую
+    категорию — и вся остальная карта вкуса сжималась к нулю. Мягкое насыщение этим не страдает.
+
+    Числа: при старой нормировке `DRESSES` (+6) против `OUTERWEAR_COATS` (−60) получало 0.1;
+    теперь 0.5 — своё значение, не зависящее от чужого выброса.
+    """
+    await _seed_shop(sm)
+    uid = await _user(sm, "+79995550042")
+    now = datetime.now(UTC)
+    season = TasteSeason.of(now).value
+    await _taste(sm, uid, [("DRESSES", season, 6.0), ("OUTERWEAR_COATS", season, -60.0)])
+
+    async with sm() as s:
+        from app.services import shop_service
+
+        taste = shop_service._taste_subquery(uid, get_settings(), now)
+        rows = {k: float(t) for k, t in (await s.execute(select(taste))).all()}
+    assert rows["DRESSES"] == pytest.approx(0.5, abs=0.01), rows
+    assert rows["OUTERWEAR_COATS"] < -0.9, "сильная нелюбовь остаётся сильной"
+    # И то и другое строго внутри (−1, 1): насыщение, а не обрезка.
+    assert all(-1 < v < 1 for v in rows.values())
 
 
 async def test_store_not_released_is_invisible_everywhere(
@@ -832,3 +917,195 @@ def test_shop_action_windows_are_per_user_and_per_action() -> None:
     assert {w.key for w in w_out}.isdisjoint({w.key for w in w_fav})
     assert all(":7" in w.key for w in w_out + w_fav)
     assert [w.limit for w in w_out] == [s.shop_action_rate_per_min, s.shop_action_rate_per_day]
+
+
+# ── Исследование, монитор пузыря, сессия (21-feed-personalisation §2 п.4/6, построено 23.09) ──
+
+
+async def _catalogue(
+    sm: SM, *, dresses: int, coats: int, dresses_age_days: int | None = None
+) -> tuple[list[int], list[int]]:
+    """Свой магазин: `dresses` свежих платьев (ранг высокий) и `coats` старых пальто (ранг
+    низкий — свежесть от `first_seen_at` за две недели ушла в ноль). Без подмеса первая
+    страница на десять карточек — одни платья."""
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"),
+                Category(
+                    key="OUTERWEAR_COATS",
+                    name="Пальто",
+                    base_price_points=12,
+                    group_key="OUTERWEAR",
+                ),
+            ]
+        )
+        store = ShopStore(
+            connector_key="admitad_x",
+            network=ShopNetwork.ADMITAD,
+            external_id="9",
+            name="Магазин",
+            placement=ShopPlacement.MAIN,
+            ready_for_feed=True,
+        )
+        s.add(store)
+        await s.flush()
+        d_ids: list[int] = []
+        c_ids: list[int] = []
+        for i in range(dresses):
+            p = _product(store.id, f"d{i}")
+            if dresses_age_days is not None:
+                p.first_seen_at = datetime.now(UTC) - timedelta(days=dresses_age_days)
+            s.add(p)
+            await s.flush()
+            d_ids.append(p.id)
+        for i in range(coats):
+            p = _product(store.id, f"c{i}", category_key="OUTERWEAR_COATS")
+            p.first_seen_at = datetime.now(UTC) - timedelta(days=14)
+            s.add(p)
+            await s.flush()
+            c_ids.append(p.id)
+    return d_ids, c_ids
+
+
+async def test_first_page_explores_a_category_the_rank_would_never_show(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """§2 п.4: положительный отбор вымывает сам себя — чем точнее лента попадает, тем уже
+    становится. ε-слот на первой странице показывает категорию, которой в ранжированной
+    странице нет; размер страницы при этом не меняется, а подмешанное не повторяется на второй."""
+    d_ids, c_ids = await _catalogue(sm, dresses=25, coats=5)
+    uid = await _user(sm, "+79995550051")
+
+    page, cursor = await _feed_ids(api, uid, limit=10)
+    assert len(page) == 10, "ε-слот вытесняет хвост ранга, а не растягивает страницу"
+    explored = [i for i in page if i in c_ids]
+    assert len(explored) == 1, page
+    assert page.count(explored[0]) == 1
+
+    assert cursor is not None
+    page2, _ = await _feed_ids(api, uid, limit=10, cursor=cursor)
+    assert set(page) & set(page2) == set(), "подмешанное на первой странице не повторяется"
+    # Пальто в ранге стоят последними; на второй странице их ещё нет — она тоже из платьев.
+    assert all(i in d_ids for i in page2)
+
+
+async def test_explore_off_gives_pure_rank(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    d_ids, _c_ids = await _catalogue(sm, dresses=25, coats=5)
+    uid = await _user(sm, "+79995550052")
+    page, _ = await _feed_ids(api, uid, limit=10)
+    assert len(page) == 10 and all(i in d_ids for i in page)
+
+
+async def test_forged_explore_list_in_cursor_is_422(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """L-1 в новой одежде: список исключений приходит из курсора, то есть от клиента. Не
+    список, слишком длинный, не числа, числа вне bigint — всё 422, ничего не доезжает до SQL."""
+    import base64
+    import json as _json
+
+    await _seed_shop(sm)
+    uid = await _user(sm, "+79995550053")
+
+    def _cur(x: object) -> str:
+        raw = _json.dumps(
+            {"a": datetime.now(UTC).isoformat(), "t": 0, "s": 1.0, "i": 1, "x": x},
+            separators=(",", ":"),
+        ).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    for bad in ("nope", list(range(21)), ["a"], [2**63], [0], [-1]):
+        r = await api.get("/shop/feed", headers=_auth(uid), params={"cursor": _cur(bad)})
+        assert r.status_code == 422, (bad, r.text)
+        assert r.json()["error"] == "bad_cursor"
+    # А честный пустой список и короткий список — норма.
+    r = await api.get("/shop/feed", headers=_auth(uid), params={"cursor": _cur([])})
+    assert r.status_code == 200
+
+
+async def test_first_page_logs_bubble_metrics(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Монитор пузыря: строка метрик пишется на КАЖДОЙ первой странице (владелец сравнивает
+    грепом), warning — только при настоящем топ-20."""
+    import logging as _logging
+
+    await _seed_shop(sm)
+    uid = await _user(sm, "+79995550054")
+    with caplog.at_level(_logging.INFO, logger="swap.shop.feed"):
+        await _feed_ids(api, uid)
+    lines = [r.getMessage() for r in caplog.records if r.name == "swap.shop.feed"]
+    assert any(m.startswith("shop-feed build:") and "herfindahl20=" in m for m in lines), lines
+    # Пять карточек — не топ-20: на такой странице H = 1.0 по арифметике, и кричать не о чем.
+    assert not any("пузырь" in m for m in lines)
+
+
+async def test_session_boost_lifts_the_group_you_just_hearted(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """feed-signals §12.4 в ленте магазинов: за тем же флагом и через тот же hash, что у Даром.
+    Сердце на пальто → группа OUTERWEAR получает +2 → на следующей странице пальто выше платьев,
+    хотя по свежести оно проигрывает всем."""
+    from redis.asyncio import Redis
+
+    from app.services import feed_deck
+
+    monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    # Буст сессии — слагаемое ВНУТРИ яруса свежести, а не поверх него: свежая поставка всё равно
+    # идёт первой (это про новинки, и так задумано). Поэтому платья здесь на день свежее пальто —
+    # разрыв по свежести ≈ 0.4 балла, и одного сердца (+2) хватает, чтобы его перекрыть.
+    d_ids, c_ids = await _catalogue(sm, dresses=6, coats=2, dresses_age_days=13)
+    uid = await _user(sm, "+79995550055")
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await redis.delete(feed_deck.sess_key(uid))
+        before, _ = await _feed_ids(api, uid, limit=8)
+        assert all(i in d_ids for i in before[:6]), before
+
+        # Сердце на первом пальто. Сохранённое из ленты уходит — а второе пальто должно всплыть.
+        r = await api.post(f"/shop/products/{c_ids[0]}/favorite", headers=_auth(uid))
+        assert r.status_code == 200, r.text
+        stored = await redis.hgetall(feed_deck.sess_key(uid))
+        assert set(stored) == {"OUTERWEAR"}, stored
+        assert float(stored["OUTERWEAR"].split("|")[0]) == pytest.approx(
+            feed_deck.SESS_FAVORITE_DELTA
+        )
+
+        after, _ = await _feed_ids(api, uid, limit=8)
+        assert after[0] == c_ids[1], after
+
+        # Скип второго пальто — −1 к той же группе (без dwell любой скип считается быстрым).
+        r = await api.post(f"/shop/products/{c_ids[1]}/skip", headers=_auth(uid))
+        assert r.status_code == 204
+        stored = await redis.hgetall(feed_deck.sess_key(uid))
+        assert float(stored["OUTERWEAR"].split("|")[0]) == pytest.approx(
+            feed_deck.SESS_FAVORITE_DELTA + feed_deck.SESS_FAST_LEFT_DELTA, abs=0.01
+        )
+    finally:
+        await redis.delete(feed_deck.sess_key(uid))
+        await redis.aclose()
+
+
+async def test_session_boost_is_silent_without_the_flag(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """Флаг выключен (прод сегодня): сердце ничего не пишет в hash, лента не меняется."""
+    from redis.asyncio import Redis
+
+    from app.services import feed_deck
+
+    _d_ids, c_ids = await _catalogue(sm, dresses=3, coats=1)
+    uid = await _user(sm, "+79995550056")
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await redis.delete(feed_deck.sess_key(uid))
+        r = await api.post(f"/shop/products/{c_ids[0]}/favorite", headers=_auth(uid))
+        assert r.status_code == 200
+        assert await redis.exists(feed_deck.sess_key(uid)) == 0
+    finally:
+        await redis.aclose()

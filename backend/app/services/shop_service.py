@@ -33,14 +33,16 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from redis.asyncio import Redis
 from sqlalchemy import (
     DateTime,
     Float,
@@ -65,7 +67,13 @@ from sqlalchemy.sql.selectable import Subquery
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.models.category import Category
-from app.models.enums import ItemSize, ShopNetwork, ShopPlacement, ShopProductStatus
+from app.models.enums import (
+    ItemSize,
+    ShopNetwork,
+    ShopPlacement,
+    ShopProductStatus,
+    TasteSeason,
+)
 from app.models.shop import (
     ShopFavorite,
     ShopOutClick,
@@ -91,13 +99,15 @@ from app.schemas.shop import (
     ShopStoreDetailBrief,
     ShopStoreRead,
 )
-from app.services import analytics, wardrobe_service
+from app.services import analytics, feed_deck, wardrobe_service
 from app.services.category_service import SIZE_SCALE_OPTIONS
 from app.services.shop_frames import ordered_pictures
 from app.services.storage import StorageProvider
 from app.shop.registry import CONNECTORS
 
 Position = Literal["main", "kids"]
+
+_log = logging.getLogger("swap.shop.feed")
 
 # Пресеты цены шторки фильтров («до 2 000 / 5 000 / 10 000 / любая», 08-ui-final §2.3).
 PRICE_PRESETS: tuple[int, ...] = (2_000, 5_000, 10_000)
@@ -183,12 +193,22 @@ def _cursor_id(data: dict[str, Any]) -> int:
     return last_id
 
 
+# Потолок числа подмешанных id в курсоре: ε-слотов на первой странице единицы, а курсор с тысячей
+# чисел — либо подделка, либо ошибка, и в SQL `NOT IN (…)` он не поедет.
+_MAX_EXPLORE_IN_CURSOR = 20
+
+
 @dataclass(frozen=True)
 class _FeedCursor:
     anchor: datetime
     tier: int | None = None
     score: float | None = None
     last_id: int | None = None
+    # ε-подмес (21-feed-personalisation §2 п.4): id, показанные на первой странице ВНЕ ранга.
+    # Едут в курсоре, а не в Valkey: следующие страницы их исключают, и дублей нет по построению,
+    # а состояния на сервере — тоже нет (перезапуск, второе устройство, потерянный ключ — ничего
+    # не ломают). Старый курсор без поля читается как «исключать нечего».
+    exclude: tuple[int, ...] = ()
 
     @classmethod
     def parse(cls, cursor: str) -> _FeedCursor:
@@ -197,6 +217,10 @@ class _FeedCursor:
         try:
             anchor = datetime.fromisoformat(str(data["a"]))
             tier, score = int(data["t"]), float(data["s"])
+            raw_x = data.get("x", [])
+            if not isinstance(raw_x, list) or len(raw_x) > _MAX_EXPLORE_IN_CURSOR:
+                raise ValueError("bad explore list")
+            exclude = tuple(int(v) for v in raw_x)
         except (KeyError, TypeError, ValueError) as exc:
             raise _bad_cursor() from exc
         if anchor.tzinfo is None:
@@ -204,10 +228,21 @@ class _FeedCursor:
         # L-1: `nan`/`inf` и числа вне int64 доезжали до asyncpg и давали 500.
         if not (0 <= tier < _MAX_TIER) or not math.isfinite(score):
             raise _bad_cursor()
-        return cls(anchor=anchor, tier=tier, score=score, last_id=last_id)
+        if any(not (0 < v < _MAX_ID) for v in exclude):
+            raise _bad_cursor()
+        return cls(anchor=anchor, tier=tier, score=score, last_id=last_id, exclude=exclude)
 
-    def encode(self, *, tier: int, score: float, last_id: int) -> str:
-        return _encode_cursor({"a": self.anchor.isoformat(), "t": tier, "s": score, "i": last_id})
+    def encode(self, *, tier: int, score: float, last_id: int, exclude: Sequence[int] = ()) -> str:
+        payload: dict[str, Any] = {
+            "a": self.anchor.isoformat(),
+            "t": tier,
+            "s": score,
+            "i": last_id,
+        }
+        merged = tuple(dict.fromkeys((*self.exclude, *exclude)))[:_MAX_EXPLORE_IN_CURSOR]
+        if merged:
+            payload["x"] = list(merged)
+        return _encode_cursor(payload)
 
 
 # ── Видимость и скор ─────────────────────────────────────────────────────────────────────────
@@ -313,20 +348,34 @@ def _user_exclusions(user_id: int, now: datetime) -> list[ColumnElement[bool]]:
     ]
 
 
-def _taste_subquery(user_id: int) -> Subquery:
-    """Вкус по атомику: Σ `taste_score` по сезонам, нормированная к [−1, 1] (делим на максимум
-    модуля — самая любимая или самая нелюбимая категория = ±1). Пусто у новичка → 0."""
+def _taste_subquery(user_id: int, s: Settings, now: datetime) -> Subquery:
+    """Вкус по атомику, нормированный к (−1, 1). Пусто у новичка → 0.
+
+    Два отличия от первой редакции (21-feed-personalisation §2, дефекты найдены инвентаризацией
+    22.09 и починены 23.09):
+
+    1. **Сезон больше не схлопывается.** Было `Σ taste_score ПО ВСЕМ сезонам` — и зимний вкус
+       двигал летнюю выдачу, хотя срезы по сезону заводились ровно против этого. Текущий сезон
+       идёт с весом 1, прошлые — с `shop_taste_offseason_w`: профиль не обнуляется на границе
+       сезона, но и не правит бал.
+    2. **Нормировка мягкая, а не от максимума модуля.** Было `raw / max(|raw|)`: одна сильно
+       НЕлюбимая категория становилась знаменателем и сжимала всю карту вкуса к нулю (а у
+       человека с одним-единственным действием любая категория сразу получала ±1). Теперь
+       `raw / (|raw| + k)` — насыщение, числа сравнимы между людьми и не зависят от выбросов.
+    """
+    season = TasteSeason.of(now)
+    weight = case((UserCategoryTaste.season == season, 1.0), else_=s.shop_taste_offseason_w)
     raw = (
         select(
             UserCategoryTaste.category_key.label("category_key"),
-            func.sum(UserCategoryTaste.taste_score).label("raw"),
+            func.sum(UserCategoryTaste.taste_score * weight).label("raw"),
         )
         .where(UserCategoryTaste.user_id == user_id)
         .group_by(UserCategoryTaste.category_key)
         .subquery("taste_raw")
     )
-    peak = func.nullif(func.max(func.abs(raw.c.raw)).over(), 0.0)
-    return select(raw.c.category_key, (raw.c.raw / peak).label("t")).subquery("taste")
+    soft = raw.c.raw / (func.abs(raw.c.raw) + literal(s.shop_taste_soft_k))
+    return select(raw.c.category_key, soft.label("t")).subquery("taste")
 
 
 def _score_expr(s: Settings, anchor: datetime, taste_t: ColumnElement[Any]) -> ColumnElement[Any]:
@@ -354,6 +403,147 @@ def _score_expr(s: Settings, anchor: datetime, taste_t: ColumnElement[Any]) -> C
         + s.shop_w_discount * discount
         + s.shop_w_fresh * fresh
     )
+
+
+# ── Исследование и сессия (21-feed-personalisation §2 п.4/п.6, построено 23.09) ─────────────
+
+
+def _explore_positions(s: Settings, limit: int) -> list[int]:
+    """ε-слоты первой страницы: позиции 5, 12, 19… (шаг ⌈1/ε⌉, старт step−2) — та же
+    арифметика, что `feed_deck.explore_pin_positions`, но глубина — одна страница: дальше
+    подмес не идёт, потому что его id едут в курсоре, а курсор должен оставаться коротким."""
+    if s.shop_explore_epsilon <= 0 or limit < 2:
+        return []
+    step = max(math.ceil(1.0 / s.shop_explore_epsilon), 2)
+    return [p for p in range(max(step - 2, 0), limit, step) if p < limit]
+
+
+async def _explore_rows(
+    session: AsyncSession,
+    *,
+    scope: Sequence[ColumnElement[bool]],
+    taken_ids: Sequence[int],
+    taken_categories: AbstractSet[str],
+    n: int,
+) -> list[Any]:
+    """ε-кандидаты: случайные видимые товары из категорий, которых в ранжированной странице НЕТ
+    (это и есть исследование — показать то, чего вкус сам бы не вытянул). Если таких нет
+    (узкий фильтр, маленький каталог) — любые случайные вне страницы; и то и другое дешёвыми
+    запросами по тому же скоупу, что у ленты, без скора и без ярусов."""
+    if n <= 0:
+        return []
+    base = (
+        select(
+            ShopProduct.id.label("id"),
+            ShopProduct.store_id.label("store_id"),
+            ShopProduct.category_key.label("category_key"),
+        )
+        .select_from(ShopProduct)
+        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+        .where(*scope, ShopProduct.id.not_in(list(taken_ids)))
+    )
+    novel = base
+    if taken_categories:
+        novel = novel.where(
+            or_(
+                ShopProduct.category_key.is_(None),
+                ShopProduct.category_key.not_in(sorted(taken_categories)),
+            )
+        )
+    rows = list((await session.execute(novel.order_by(func.random()).limit(n))).all())
+    if len(rows) < n:
+        seen = {int(r.id) for r in rows} | set(taken_ids)
+        more = (
+            await session.execute(
+                base.where(ShopProduct.id.not_in(sorted(seen)))
+                .order_by(func.random())
+                .limit(n - len(rows))
+            )
+        ).all()
+        rows.extend(more)
+    return rows
+
+
+def _insert_at[T](rows: Sequence[T], pins: Sequence[T], positions: Sequence[int]) -> list[T]:
+    """Вставка по возрастающим абсолютным позициям — как в `feed_deck.build_deck`: индексы
+    5, 12, 19… получаются в итоге ровно такими."""
+    out = list(rows)
+    for pos, row in zip(positions, pins, strict=False):
+        out.insert(min(pos, len(out)), row)
+    return out
+
+
+def _session_term(s: Settings, boost: Mapping[str, float]) -> ColumnElement[Any] | None:
+    """Слагаемое сессии: `w_sess · clamp(eff/6, −0.5, 1)` по группе категории товара — та же
+    формула, что у колоды Даром (feed-signals §12.4), вес свой. None — слагаемого нет."""
+    if not boost:
+        return None
+    whens = [
+        (Category.group_key == group, min(max(eff / 6.0, -0.5), 1.0) * s.shop_w_sess)
+        for group, eff in boost.items()
+    ]
+    return case(*whens, else_=0.0)
+
+
+def _log_bubble(
+    s: Settings, *, user_id: int, position: str, rows: Sequence[Any], explore: Sequence[int]
+) -> None:
+    """Монитор пузыря первой страницы: Herfindahl@20 по атомику и по магазину. Строка метрик
+    пишется всегда (владелец сравнивает грепом, как у `feed-deck build:`), warning — только
+    когда топ-20 действительно есть: на странице из трёх карточек H = 1.0 по арифметике.
+
+    Namespace как у колоды: `shop-feed <слово>:` — метрики, `shop-feed:` — аварии."""
+    top = list(rows)[:20]
+    if not top:
+        return
+
+    def _h(key: Callable[[Any], str]) -> float:
+        counts: dict[str, int] = {}
+        for r in top:
+            k = key(r)
+            counts[k] = counts.get(k, 0) + 1
+        return sum((n / len(top)) ** 2 for n in counts.values())
+
+    h_cat = _h(lambda r: str(r.category_key or ""))
+    h_store = _h(lambda r: str(r.store_id))
+    _log.info(
+        "shop-feed build: user=%s position=%s herfindahl20=%.3f store20=%.3f explore=%d page=%d",
+        user_id,
+        position,
+        h_cat,
+        h_store,
+        len(explore),
+        len(rows),
+    )
+    if h_cat > s.shop_bubble_alert and len(top) >= 20:
+        _log.warning(
+            "shop-feed: herfindahl20=%.3f > %.2f (user %s, position %s) — пузырь топ-20",
+            h_cat,
+            s.shop_bubble_alert,
+            user_id,
+            position,
+        )
+
+
+async def session_bump_for_product(
+    session: AsyncSession, redis: Redis, s: Settings, *, user_id: int, product_id: int, delta: float
+) -> None:
+    """Сессионное намерение по ТОВАРУ (feed-signals §12.4, тот же hash `feed:sess:{uid}`, что у
+    Даром): сердце +2, скип −1. Группа берётся у категории товара; арифметика hash'а общая —
+    `feed_deck.session_bump_group`. За флагом и best-effort: сигнал не важнее действия."""
+    if not s.feed_sess_enabled:
+        return
+    try:
+        group = await session.scalar(
+            select(Category.group_key)
+            .join(ShopProduct, ShopProduct.category_key == Category.key)
+            .where(ShopProduct.id == product_id)
+        )
+        if not group:
+            return
+        await feed_deck.session_bump_group(redis, s, user_id=user_id, group=group, delta=delta)
+    except Exception:  # noqa: BLE001 — сигнал не важнее сердца/скипа
+        _log.warning("shop-feed: session bump failed (user %s)", user_id)
 
 
 def _spread_store_runs[T](rows: Sequence[T], run_max: int, store_of: Callable[[T], int]) -> list[T]:
@@ -577,6 +767,8 @@ async def feed(
     filters: FeedFilters,
     storage: StorageProvider,
     session_id: str | None,
+    # Valkey нужен только сессионному бусту; None (тесты, вызовы без роутера) — буста нет.
+    redis: Redis | None = None,
 ) -> ShopFeedPage:
     """Колода Shop: keyset по `(ярус, скор, id)` с якорем времени в курсоре, квота на магазин,
     минус скрытые и сохранённые. На первой странице пишет `shop_feed_loaded` (в транзакцию
@@ -584,46 +776,96 @@ async def feed(
     s = get_settings()
     now = datetime.now(UTC)
     cur = _FeedCursor.parse(cursor) if cursor else _FeedCursor(anchor=now)
+    first_page = cursor is None
 
-    taste = _taste_subquery(user_id)
+    taste = _taste_subquery(user_id, s, cur.anchor)
+    # Сессионный буст (feed-signals §12.4) — тот же hash, что читает колода Даром, за тем же
+    # флагом. Словарь group → eff превращается в CASE по группе категории товара; пустой словарь
+    # (флаг выключен, Valkey молчит, сессии нет) — слагаемого нет и джойна на группу тоже.
+    boost = (
+        await feed_deck.session_boost(redis, s, user_id=user_id)
+        if redis is not None and s.feed_sess_enabled
+        else {}
+    )
+    sess_term = _session_term(s, boost)
     score = _score_expr(s, cur.anchor, taste.c.t)
+    if sess_term is not None:
+        score = score + sess_term
     tier = (
         func.row_number().over(
             partition_by=ShopProduct.store_id, order_by=(score.desc(), ShopProduct.id.desc())
         )
         - 1
     ) // s.shop_store_run_max
-    cand = (
+    base = (
         select(
             ShopProduct.id.label("id"),
             ShopProduct.store_id.label("store_id"),
+            ShopProduct.category_key.label("category_key"),
             score.label("score"),
             tier.label("tier"),
         )
         .select_from(ShopProduct)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
         .outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
-        .where(*_visible_where(position), *_user_exclusions(user_id, now), *_filter_where(filters))
-        .cte("shop_cand")
     )
-    stmt = select(cand.c.id, cand.c.store_id, cand.c.score, cand.c.tier)
+    if sess_term is not None:
+        base = base.outerjoin(Category, Category.key == ShopProduct.category_key)
+    scope = [*_visible_where(position), *_user_exclusions(user_id, now), *_filter_where(filters)]
+    if cur.exclude:
+        # Подмешанное на первой странице второй раз не показываем (см. `_FeedCursor.exclude`).
+        scope.append(ShopProduct.id.not_in(cur.exclude))
+    cand = base.where(*scope).cte("shop_cand")
+
+    # ε-слоты есть только на первой странице; они ВЫТЕСНЯЮТ хвост ранга, а не растягивают
+    # страницу: размер страницы — контракт клиента.
+    pins = _explore_positions(s, limit) if first_page else []
+    ranked_limit = limit - len(pins)
+
+    stmt = select(cand.c.id, cand.c.store_id, cand.c.category_key, cand.c.score, cand.c.tier)
     if cur.tier is not None and cur.score is not None and cur.last_id is not None:
         # Все три члена по возрастанию (`-score`, `-id`): Postgres сравнивает ROW одним оператором.
         stmt = stmt.where(
             tuple_(cand.c.tier, -cand.c.score, -cand.c.id)
             > tuple_(literal(cur.tier), literal(-cur.score), literal(-cur.last_id))
         )
-    stmt = stmt.order_by(cand.c.tier, cand.c.score.desc(), cand.c.id.desc()).limit(limit + 1)
+    stmt = stmt.order_by(cand.c.tier, cand.c.score.desc(), cand.c.id.desc()).limit(ranked_limit + 1)
     rows = list((await session.execute(stmt)).all())
 
-    next_cursor: str | None = None
-    if len(rows) > limit:
-        rows = rows[:limit]
-        last = rows[-1]  # ранжированно-последняя карточка префикса — до перестановки
-        next_cursor = cur.encode(tier=int(last.tier), score=float(last.score), last_id=int(last.id))
+    has_more = len(rows) > ranked_limit
+    rows = rows[:ranked_limit]
+    explore_rows: list[Any] = []
+    if pins and rows:
+        explore_rows = await _explore_rows(
+            session,
+            scope=scope,
+            taken_ids=[int(r.id) for r in rows],
+            taken_categories={str(r.category_key) for r in rows if r.category_key},
+            n=len(pins),
+        )
+    explore_ids = [int(r.id) for r in explore_rows]
 
-    ordered = _spread_store_runs(rows, s.shop_store_run_max, lambda r: int(r.store_id))
+    next_cursor: str | None = None
+    if has_more and rows:
+        last = rows[-1]  # ранжированно-последняя карточка префикса — до перестановки
+        next_cursor = cur.encode(
+            tier=int(last.tier), score=float(last.score), last_id=int(last.id), exclude=explore_ids
+        )
+
+    # Сначала подмес, потом разводка по магазинам: квота «не больше N подряд от магазина» —
+    # инвариант ленты (19-feed-mapping §5 п.5), а ε-слот — только гарантия присутствия на
+    # первой странице. Вставка ПОСЛЕ разводки ломала квоту (тест `store_quota_and_cursor`): чужая
+    # карточка того же магазина вставала в готовую серию четвёртой. Позиции 5/12/19 поэтому
+    # приблизительные — разводка сдвигает подмешанное ровно настолько, насколько того требует
+    # квота, и ни на шаг больше.
+    ordered = _spread_store_runs(
+        _insert_at(rows, explore_rows, pins) if explore_rows else rows,
+        s.shop_store_run_max,
+        lambda r: int(r.store_id),
+    )
     page_ids = [int(r.id) for r in ordered]
+    if first_page:
+        _log_bubble(s, user_id=user_id, position=position, rows=ordered, explore=explore_ids)
     h = await _hydrate(session, page_ids)
     # Курсора это не касается: запрос отдельный, по уже выбранным id, и ни `where`, ни `order_by`
     # колоды он не трогает (иначе keyset поехал бы на первой же добавленной в шкаф карточке).

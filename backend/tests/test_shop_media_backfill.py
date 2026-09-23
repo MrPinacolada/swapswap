@@ -209,3 +209,53 @@ async def test_курсор_не_возвращается_к_несмогшим_
     sink3: list[int] = []
     await _tick(sm, store_id, depth=0, sink=sink3)
     assert sink3 == ids
+
+
+# ── Мёртвые кадры (хвост D-0.48, 23.09) ─────────────────────────────────────────────────────
+
+
+def _dead(n: int) -> dict[str, Any]:
+    from app.services.shop_sync_service import MEDIA_DEAD_AFTER
+
+    return {
+        "src": f"https://cdn.example/dead-{n}.jpg",
+        "fails": MEDIA_DEAD_AFTER,
+        "failed_at": "2026-09-23T00:00:00",
+    }
+
+
+async def test_прогон_берёт_мёртвые_кадры_снова_это_ручное_попробуй_ещё_раз(sm: SM) -> None:
+    """Снятие фида мёртвый кадр не гоняет (`test_shop_sync`), а запуск прогона из CRM — гоняет:
+    это единственный способ дать ему ещё попытку после того, как магазин починил CDN."""
+    store_id, ids = await _seed(sm, products=[[True], [True, False]])
+    async with sm() as s, s.begin():
+        first = await s.get(ShopProduct, ids[0])
+        assert first is not None
+        first.pictures = [_picture(True, 0), _dead(1)]
+        store = await s.get(ShopStore, store_id)
+        assert store is not None
+        backfill.start(store, moderator_id=1)
+
+    sink: list[int] = []
+    result = await _tick(sm, store_id, depth=0, sink=sink)
+    assert result["queued"] == 2 and sink == ids, "и мёртвый, и просто необработанный"
+
+
+async def test_счётчики_CRM_считают_мёртвые_кадры_отдельно(sm: SM) -> None:
+    """`_media_counts`: обработано / всего / карточек с необработанными / мёртвых. Мёртвый кадр
+    входит и во «всего», и в «карточек с необработанными» — прогресс честно не доходит до 100 %,
+    а отдельное число объясняет, почему. Запись со счётчиком — НЕ обработанная: в «обработано»
+    её нет, хотя это словарь."""
+    from app.services.admin_shop_service import _media_counts
+
+    store_id, ids = await _seed(sm, products=[[True, False], [False]])
+    async with sm() as s, s.begin():
+        second = await s.get(ShopProduct, ids[1])
+        assert second is not None
+        # Две неудачи — ещё не мёртвый: считается просто необработанным.
+        second.pictures = [_dead(1), {**_dead(2), "fails": 2}]
+    async with sm() as s:
+        counts = await _media_counts(s, store_id=store_id)
+        done, total = await backfill.progress(s, store_id)
+    assert counts[store_id] == (1, 4, 2, 1)
+    assert (done, total) == (1, 4), "прогресс тем же правилом: словарь без preview_key не готов"

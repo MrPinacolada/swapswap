@@ -23,6 +23,7 @@ import type {
   ShopPosition,
   ShopProductDetail,
   ShopStoreRead,
+  ShopWardrobeEntry,
   ShopWardrobeResponse,
 } from '../types/shopApi';
 import { api } from './client';
@@ -56,9 +57,19 @@ export function unfavoriteProduct(id: number): Promise<number> {
  *
  * Отказы, которые обязан различать вызывающий: 422 `sold_out` (распроданное добавлять некуда),
  * 404 (товар снят или магазин отключён), квота суток — общим форматом ошибки с текстом от бэка.
+ *
+ * `entry` — откуда открыт экран товара (`ShopWardrobeEntry`); без него тело не шлём вовсе, как
+ * слал старый клиент: бэк принимает и пустое тело, а «всегда null» в потоке событий хуже, чем
+ * честное отсутствие ключа.
  */
-export function addProductToWardrobe(id: number): Promise<ShopWardrobeResponse> {
-  return api<unknown>(`/shop/products/${id}/wardrobe`, { method: 'POST' }).then(parseWardrobeToggle);
+export function addProductToWardrobe(
+  id: number,
+  entry?: ShopWardrobeEntry,
+): Promise<ShopWardrobeResponse> {
+  return api<unknown>(`/shop/products/${id}/wardrobe`, {
+    method: 'POST',
+    ...(entry ? { body: JSON.stringify({ entry }) } : {}),
+  }).then(parseWardrobeToggle);
 }
 
 /** Убрать товар из гардероба. Идемпотентно: вещи нет — не ошибка, а то же состояние. */

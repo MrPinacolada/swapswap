@@ -308,7 +308,7 @@ export function ShopFeedScreen() {
   const onPress = useCallback(
     (product: ShopProductCard) => {
       track('client:shop_card_tap', { source: 'feed' });
-      rootNav.navigate('ShopProduct', { id: product.id });
+      rootNav.navigate('ShopProduct', { id: product.id, from: 'feed' });
     },
     [rootNav],
   );

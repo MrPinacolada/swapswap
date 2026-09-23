@@ -57,6 +57,7 @@ from app.services import shop_media_backfill as backfill
 from app.services.category_service import CATEGORY_GROUPS
 from app.services.geo import SUPPORTED_CITIES
 from app.services.shop_sync_service import (
+    MEDIA_DEAD_AFTER,
     SOLD_OUT_AFTER_MISSES,
     connector_env_disabled,
     hide_store_products,
@@ -157,12 +158,12 @@ def _store_row(
     pending: dict[int, int],
     storage: StorageProvider | None = None,
     frames: dict[int, tuple[int, int]] | None = None,
-    media: dict[int, tuple[int, int, int]] | None = None,
+    media: dict[int, tuple[int, int, int, int]] | None = None,
 ) -> AdminShopStoreRow:
     by_status = counts.get(store.id, {}) if store is not None else {}
     analyzed, eligible = (frames or {}).get(store.id, (0, 0)) if store is not None else (0, 0)
-    media_done, media_total, media_pending = (
-        (media or {}).get(store.id, (0, 0, 0)) if store is not None else (0, 0, 0)
+    media_done, media_total, media_pending, media_dead = (
+        (media or {}).get(store.id, (0, 0, 0, 0)) if store is not None else (0, 0, 0, 0)
     )
     if connector is not None:
         network = _network_of(connector)
@@ -203,6 +204,7 @@ def _store_row(
             media_done=media_done,
             media_total=media_total,
             media_pending=media_pending,
+            media_dead=media_dead,
         ),
         cities=list(store.cities or []) if store is not None else [],
         pending_nodes=pending.get(store.id, 0) if store is not None else 0,
@@ -255,29 +257,46 @@ async def _frame_counts(
 
 async def _media_counts(
     session: AsyncSession, *, store_id: int | None = None
-) -> dict[int, tuple[int, int, int]]:
-    """D-0.48: по магазину (обработано кадров, всего кадров, карточек с необработанными кадрами).
+) -> dict[int, tuple[int, int, int, int]]:
+    """D-0.48: по магазину (обработано кадров, всего кадров, карточек с необработанными кадрами,
+    кадров, которые не скачались `MEDIA_DEAD_AFTER` раз).
 
     Считается по самим `pictures`, а не по счётчику прогона: обработанный кадр — словарь с
-    `preview_key`, необработанный — голая строка (`services/shop_media.py`). Счётчик в колонке
-    разошёлся бы с реальностью на первой же ошибке скачивания, а кадры — не разойдутся.
+    `preview_key`, необработанный — голая строка или запись со счётчиком неудач
+    (`services/shop_media.py`, `shop_sync_service.media_fails`). Счётчик в колонке разошёлся бы с
+    реальностью на первой же ошибке скачивания, а кадры — не разойдутся. Мёртвые кадры входят и
+    в «всего», и в «карточек с необработанными»: прогресс честно не доходит до 100 %, а отдельное
+    число объясняет, почему.
     """
     # Запрос собран целиком, а не склейкой по условию: весь текст — литерал, значения приходят
     # параметрами, и `:sid IS NULL` вместо ветки в питоне избавляет от конкатенации SQL.
+    processed = backfill.PROCESSED_SQL
     sql = text(
-        "SELECT p.store_id,"
+        "SELECT p.store_id,"  # noqa: S608 — предикат из константы модуля, не из данных
         "  COALESCE(SUM((SELECT count(*) FROM jsonb_array_elements(p.pictures) e"
-        "     WHERE jsonb_typeof(e) = 'object')), 0) AS done,"
+        f"     WHERE {processed})), 0) AS done,"
         "  COALESCE(SUM(jsonb_array_length(p.pictures)), 0) AS total,"
         "  count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(p.pictures) e"
-        "     WHERE jsonb_typeof(e) = 'string')) AS pending"
+        f"     WHERE NOT {processed})) AS pending,"
+        "  COALESCE(SUM((SELECT count(*) FROM jsonb_array_elements(p.pictures) e"
+        f"     WHERE NOT {processed} AND jsonb_typeof(e) = 'object'"
+        "       AND COALESCE((e->>'fails')::int, 0) >= :dead_after)), 0) AS dead"
         " FROM shop_products p"
         " WHERE p.status = ANY(:statuses)"
         "   AND (CAST(:sid AS bigint) IS NULL OR p.store_id = CAST(:sid AS bigint))"
         " GROUP BY p.store_id"
-    ).bindparams(statuses=[s.value for s in backfill.TARGET_STATUSES], sid=store_id)
+    ).bindparams(
+        statuses=[s.value for s in backfill.TARGET_STATUSES],
+        sid=store_id,
+        dead_after=MEDIA_DEAD_AFTER,
+    )
     return {
-        int(row.store_id): (int(row.done or 0), int(row.total or 0), int(row.pending or 0))
+        int(row.store_id): (
+            int(row.done or 0),
+            int(row.total or 0),
+            int(row.pending or 0),
+            int(row.dead or 0),
+        )
         for row in (await session.execute(sql)).all()
     }
 

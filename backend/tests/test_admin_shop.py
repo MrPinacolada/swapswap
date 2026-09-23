@@ -232,6 +232,7 @@ async def test_список_видит_коннекторы_без_строки_
             "media_done": 0,
             "media_total": 0,
             "media_pending": 0,
+            "media_dead": 0,
         }
         assert row["cities"] == [] and row["pending_nodes"] == 0
         assert row["last_sync_at"] is None and row["last_sync_stats"] is None
@@ -263,6 +264,7 @@ async def test_список_со_строкой_магазина_несёт_сч
         "media_done": 0,
         "media_total": 0,
         "media_pending": 0,
+        "media_dead": 0,
     }
     assert a["cities"] == ["Казань"] and a["pending_nodes"] == 1
     assert a["last_sync_stats"] == {"active": 2, "unmapped": 3, "error": None}
@@ -333,6 +335,7 @@ async def test_patch_enabled_каскадом_прячет_и_оживляет_�
         "media_done": 0,
         "media_total": 0,
         "media_pending": 0,
+        "media_dead": 0,
     }
     assert all(st == "HIDDEN" for st, _ in (await _statuses(sm, store_id)).values())
 
@@ -355,6 +358,7 @@ async def test_patch_enabled_каскадом_прячет_и_оживляет_�
         "media_done": 0,
         "media_total": 0,
         "media_pending": 0,
+        "media_dead": 0,
     }
 
     # Повтор того же значения — no-op без записи в журнал.

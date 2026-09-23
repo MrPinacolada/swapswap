@@ -87,7 +87,7 @@ export function ShopStoreScreen() {
   const openProduct = useCallback(
     (product: ShopProductCard) => {
       track('client:shop_card_tap', { source: 'store' });
-      nav.navigate('ShopProduct', { id: product.id });
+      nav.navigate('ShopProduct', { id: product.id, from: 'store' });
     },
     [nav],
   );

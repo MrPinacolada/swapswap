@@ -79,7 +79,11 @@ const CTA_H = 56;
  */
 export function ShopProductScreen() {
   const nav = useNavigation<Nav>();
-  const { id, saved: savedParam } = useRoute<RouteProp<RootStackParamList, 'ShopProduct'>>().params;
+  const {
+    id,
+    saved: savedParam,
+    from: entry,
+  } = useRoute<RouteProp<RootStackParamList, 'ShopProduct'>>().params;
   const showToast = useToast((s) => s.show);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -164,7 +168,7 @@ export function ShopProductScreen() {
     setWardrobeBusy(true);
     setInWardrobe(next);
     const productId = product.id;
-    (next ? addProductToWardrobe(productId) : removeProductFromWardrobe(productId))
+    (next ? addProductToWardrobe(productId, entry) : removeProductFromWardrobe(productId))
       .then((res) => {
         setInWardrobe(res.in_wardrobe);
         // Колода ленты живёт своим состоянием и на фокус не перечитывается: без этого эха человек
@@ -177,7 +181,7 @@ export function ShopProductScreen() {
         showToast(next ? shopWardrobeAddError(err) : shopWardrobeRemoveError(err));
       })
       .finally(() => setWardrobeBusy(false));
-  }, [product, wardrobeBusy, inWardrobe, noteWardrobe, showToast]);
+  }, [product, wardrobeBusy, inWardrobe, entry, noteWardrobe, showToast]);
 
   /** Уход к магазину: ссылка с subid → внешний браузер. Товар остаётся в сохранённых (кадр 9). */
   const goOut = useCallback(

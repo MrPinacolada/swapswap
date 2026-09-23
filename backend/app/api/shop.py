@@ -43,9 +43,10 @@ from app.schemas.shop import (
     ShopOutResponse,
     ShopProductDetail,
     ShopStoreRead,
+    ShopWardrobeIn,
     ShopWardrobeResponse,
 )
-from app.services import analytics, shop_service, wardrobe_service
+from app.services import analytics, feed_deck, shop_service, wardrobe_service
 from app.services.shop_service import FeedFilters
 
 Position = Literal["main", "kids"]
@@ -87,6 +88,7 @@ async def feed(
     user: CurrentUser,
     session: SessionDep,
     storage: StorageDep,
+    redis: RedisDep,
     token: BearerToken = None,
     position: Annotated[Position, Query()] = "main",
     cursor: Annotated[str | None, Query()] = None,
@@ -114,6 +116,7 @@ async def feed(
         ),
         storage=storage,
         session_id=analytics.session_hash(token),
+        redis=redis,
     )
     if cursor is None:
         await session.commit()  # `shop_feed_loaded` — первая страница = открытие ленты
@@ -145,6 +148,16 @@ async def favorite_add(
     await _limit(redis, user.id, "favorite")
     n = await shop_service.favorite_add(session, user_id=user.id, product_id=product_id)
     await session.commit()
+    # feed-signals §12.4 (за флагом `feed_sess_enabled`, дефолт OFF): сердце на товаре +2 → тот
+    # же эфемерный буст группы, что у Даром. После коммита и best-effort внутри.
+    await shop_service.session_bump_for_product(
+        session,
+        redis,
+        get_settings(),
+        user_id=user.id,
+        product_id=product_id,
+        delta=feed_deck.SESS_FAVORITE_DELTA,
+    )
     return ShopFavoriteResponse(unseen_count=n)
 
 
@@ -174,6 +187,7 @@ async def wardrobe_add(
     # довод. Когда кадр уже пэкшотный, платить не за что и тормозить вырезку не за что.
     enqueue_bg: BgRemovalEnqueueDep,
     enqueue_bg_delayed: FeedBgRemovalEnqueueDep,
+    body: ShopWardrobeIn | None = None,
 ) -> ShopWardrobeResponse:
     """Товар магазина в гардероб ДО покупки (владелец 22.09: «смотришь, как вещь вписывается»).
 
@@ -190,6 +204,7 @@ async def wardrobe_add(
         product=product,
         max_dim=get_settings().image_max_dimension,
         max_photo_bytes=get_settings().max_photo_bytes,
+        entry=body.entry if body is not None else None,
         # Квота заряжается ВНУТРИ сервиса, после всех отказов и только на создании строки — тот же
         # порядок, что у импорта из ленты: за ретрай на таймауте бюджет не списывается.
         charge_quota=partial(
@@ -253,6 +268,17 @@ async def skip(
     await _limit(redis, user.id, "skip")
     await shop_service.skip(session, user_id=user.id, product_id=product_id)
     await session.commit()
+    # §12.4: скип −1. У колоды Даром «быстрый left» классифицируется по dwell; у скипа товара
+    # dwell не приходит, поэтому любой скип считается за него — слабее сердца вдвое, как и в
+    # ночной лесенке (шоп-скип чаще про цену, чем про категорию).
+    await shop_service.session_bump_for_product(
+        session,
+        redis,
+        get_settings(),
+        user_id=user.id,
+        product_id=product_id,
+        delta=feed_deck.SESS_FAST_LEFT_DELTA,
+    )
     return Response(status_code=204)
 
 

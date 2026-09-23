@@ -42,16 +42,19 @@ from app.core.logging_setup import _known_secrets
 from app.core.redis import redis as core_redis
 from app.models.enums import ShopNetwork, ShopPlacement
 from app.models.shop import ShopStore
-from app.services import ops_notify, shop_frames, shop_logo, shop_media_backfill
+from app.services import ops_notify, shop_frames, shop_logo, shop_media_backfill, shop_media_orphans
 from app.services import shop_sync_service as svc
 from app.services.shop_media import (
     DOWNLOAD_TIMEOUT_SEC,
     FEED_PREFETCH_FRAMES,
     make_fetch,
+    make_fetch_meta,
+    make_head,
     process_product_media,
 )
 from app.services.shop_media import url_allowed_resolved as media_url_allowed
 from app.services.shop_sync_service import SyncStats, sync_lock_key
+from app.services.storage import make_storage
 from app.shop.ports import ShopPackage, StoreConnector
 
 _log = logging.getLogger("swap.shop.sync")
@@ -106,6 +109,7 @@ __all__ = [
     "shop_frames_tick",
     "shop_media",
     "shop_media_backfill_tick",
+    "shop_media_orphans_sweep",
     "shop_store_logo",
     "shop_sync_all",
     "shop_sync_store",
@@ -127,6 +131,7 @@ async def sync_store(
     now: datetime | None = None,
     enqueue_media: EnqueueMedia | None = None,
     enqueue_store_logo: EnqueueStoreLogo | None = None,
+    enqueue_recheck: EnqueueMedia | None = None,
 ) -> SyncStats:
     """Одно снятие магазина от сети до `last_sync_stats`. Никогда не поднимает исключение
     наружу: ошибка ложится в `last_sync_stats.error` (строки магазина ещё нет — заводится
@@ -192,6 +197,18 @@ async def sync_store(
         await _record_error(sm, connector, settings, stats, now)
         return stats
 
+    if enqueue_recheck is not None:
+        # Перепроверка кадров (§7 п.7): только карточки, которые фид обновил без смены адресов.
+        for product_id in stats.media_recheck_ids:
+            try:
+                await enqueue_recheck(product_id)
+            except Exception as exc:  # noqa: BLE001 — перепроверка догонит следующим снятием
+                _log.warning(
+                    "shop sync %s: enqueue recheck for product %s failed (%s)",
+                    key,
+                    product_id,
+                    type(exc).__name__,
+                )
     if enqueue_media is not None:
         for product_id in stats.media_product_ids:
             try:
@@ -341,6 +358,24 @@ def _media_enqueuer(arq_redis: Any, settings: Settings) -> EnqueueMedia:
     return _enqueue
 
 
+def _recheck_enqueuer(arq_redis: Any, settings: Settings) -> EnqueueMedia:
+    """Перепроверка кадров карточки, которую фид обновил без смены адресов (§7 п.7): та же
+    медиа-задача с `recheck=True`, все кадры. `_job_id` на карточку и день: два снятия в сутки
+    (крон + ручное из CRM) не должны спрашивать CDN дважды."""
+
+    async def _enqueue(product_id: int) -> None:
+        await arq_redis.enqueue_job(
+            JOB_SHOP_MEDIA,
+            product_id,
+            None,
+            True,
+            _queue_name=settings.arq_media_queue,
+            _job_id=f"shop_media:recheck:{product_id}:{datetime.now(UTC):%Y%m%d}",
+        )
+
+    return _enqueue
+
+
 def _store_logo_enqueuer(arq_redis: Any, settings: Settings) -> EnqueueStoreLogo:
     """Широкий логотип магазина (D-0.45) — в очередь медиа, как превью карточек. `_job_id` на
     магазин: снятие и ручной запуск из CRM в одну минуту не должны качать логотип дважды."""
@@ -400,6 +435,7 @@ async def shop_sync_store(ctx: dict[str, Any], connector_key: str) -> dict[str, 
             settings,
             redis=core_redis,
             enqueue_media=_media_enqueuer(arq_redis, settings),
+            enqueue_recheck=_recheck_enqueuer(arq_redis, settings),
             enqueue_store_logo=_store_logo_enqueuer(arq_redis, settings),
         )
     finally:
@@ -449,7 +485,7 @@ async def shop_store_logo(ctx: dict[str, Any], store_id: int) -> dict[str, bool]
 
 
 async def shop_media(
-    ctx: dict[str, Any], product_id: int, limit: int | None = None
+    ctx: dict[str, Any], product_id: int, limit: int | None = None, recheck: bool = False
 ) -> dict[str, int]:
     """Превью + полоса для карточки. Идемпотентно по `src` (`services/shop_media.py`).
 
@@ -477,6 +513,9 @@ async def shop_media(
             fetch=make_fetch(client, max_bytes=settings.max_photo_bytes),
             max_dim=settings.image_max_dimension,
             limit=limit,
+            recheck=recheck,
+            head=make_head(client),
+            fetch_meta=make_fetch_meta(client, max_bytes=settings.max_photo_bytes),
         )
     return {"processed": processed}
 
@@ -602,3 +641,12 @@ async def shop_media_backfill_tick(ctx: dict[str, Any]) -> dict[str, Any]:
             bool(store.enabled) and not svc.connector_env_disabled(settings, store.connector_key)
         ),
     )
+
+
+async def shop_media_orphans_sweep(ctx: dict[str, Any]) -> dict[str, int]:
+    """Крон основного воркера (роадмап Shop §7 п.7): уборка осиротевших кадров магазинов в S3.
+    Раз в сутки после ночного снятия и ретеншна; сухой прогон, пока владелец не включил
+    `SHOP_MEDIA_ORPHAN_DELETE` (см. `services/shop_media_orphans`)."""
+    settings = get_settings()
+    storage = ctx.get("storage") or make_storage(settings)
+    return await shop_media_orphans.sweep(SessionFactory, storage, settings)

@@ -98,7 +98,7 @@ describe('шторка вещи: у товара магазина нет «От�
   });
 
   it('ссылка ведёт на НАШ экран товара: пометка рекламы и erid живут там', () => {
-    expect(SHEET).toMatch(/nav\.navigate\('ShopProduct', \{ id: productId \}\)/);
+    expect(SHEET).toMatch(/nav\.navigate\('ShopProduct', \{ id: productId, from: 'wardrobe' \}\)/);
     // Партнёрскую ссылку выдаёт только `POST /shop/…/out`, и открывать браузер отсюда нельзя.
     expect(SHEET).not.toMatch(/Linking\.openURL|productOut/);
   });
@@ -111,5 +111,37 @@ describe('шторка вещи: у товара магазина нет «От�
   it('цена в строке — СЕГОДНЯШНЯЯ, из живой карточки товара', () => {
     expect(SHEET).toMatch(/shopProductLine\(shopProduct\)/);
     expect(SHEET).not.toMatch(/item\.price|saved_price/);
+  });
+});
+
+const GRID = stripComments(read('components/shop/ShopGridCard.tsx'));
+const FEED = stripComments(read('screens/shop/ShopFeedScreen.tsx'));
+const STORE = stripComments(read('screens/shop/ShopStoreScreen.tsx'));
+const TRAY = stripComments(read('screens/favorites/FavoritesTray.tsx'));
+
+describe('сетка магазина: метка «уже в шкафу» та же, что в колоде (хвост D-0.47, 23.09)', () => {
+  it('источник метки один — productFactChips, а не своё сравнение in_wardrobe', () => {
+    expect(GRID).toMatch(/productFactChips\(product\)/);
+    expect(GRID).not.toMatch(/product\.in_wardrobe/);
+  });
+
+  it('метка живёт в строке цены: мета двухстрочная, как у FeedCard, и без слоя поверх кадра', () => {
+    expect([...GRID.matchAll(/numberOfLines=\{1\}/g)]).toHaveLength(2);
+    expect(GRID).not.toMatch(/position: 'absolute'/);
+    // Скринридеру метка читается вместе с названием и ценой, а не теряется в вложенном Text.
+    expect(GRID).toMatch(/accessibilityLabel=\{\[product\.title, formatRub\(product\.price\), \.\.\.facts\]/);
+  });
+});
+
+describe('«В гардероб» знает, откуда открыт экран товара (`entry`)', () => {
+  it('каждый вход на экран товара подписывает себя параметром `from`', () => {
+    expect(FEED).toMatch(/navigate\('ShopProduct', \{ id: product\.id, from: 'feed' \}\)/);
+    expect(STORE).toMatch(/navigate\('ShopProduct', \{ id: product\.id, from: 'store' \}\)/);
+    expect(TRAY).toMatch(/navigate\('ShopProduct', \{ id: product\.id, saved: true, from: 'favorites' \}\)/);
+  });
+
+  it('экран передаёт `entry` в ручку добавления и только в неё', () => {
+    expect(PRODUCT).toMatch(/addProductToWardrobe\(productId, entry\)/);
+    expect(PRODUCT).toMatch(/removeProductFromWardrobe\(productId\)/);
   });
 });

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+from datetime import datetime
 
 
 class PointsTxType(enum.StrEnum):
@@ -643,6 +644,20 @@ class TasteSeason(enum.StrEnum):
     SPRING = "SPRING"
     SUMMER = "SUMMER"
     AUTUMN = "AUTUMN"
+
+    @classmethod
+    def of(cls, ts: datetime) -> TasteSeason:
+        """Календарь северного полушария (гео MVP — РФ). Живёт на enum'е, потому что сезон
+        считают двое: ночной пересчёт вкуса (срез строки) и лента Shop (какой срез читать).
+        Разъехаться этим двоим нельзя — вкус писался бы в один сезон, а читался из другого."""
+        m = ts.month
+        if m in (12, 1, 2):
+            return cls.WINTER
+        if m in (3, 4, 5):
+            return cls.SPRING
+        if m in (6, 7, 8):
+            return cls.SUMMER
+        return cls.AUTUMN
 
 
 class ReferralClaimStatus(enum.StrEnum):

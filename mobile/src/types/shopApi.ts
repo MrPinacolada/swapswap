@@ -133,6 +133,14 @@ export interface ShopWardrobeResponse {
   wardrobe_item_id: number | null;
 }
 
+/**
+ * Откуда человек пришёл на экран товара, когда нажал «В гардероб» (владелец 22.09: «откуда
+ * нажали — лента / избранное / экран товара»). Едет телом `POST /shop/products/{id}/wardrobe`
+ * (`ShopWardrobeIn.entry` на бэке, закрытый набор) и дальше в событие `wardrobe_item_added`.
+ * Само добавление живёт только на экране товара, поэтому «откуда нажали» = откуда экран открыт.
+ */
+export type ShopWardrobeEntry = 'feed' | 'favorites' | 'store' | 'wardrobe';
+
 export interface FavoritesUnseen {
   count: number;
 }
