@@ -188,14 +188,28 @@ describe('parseFeedPage / parseProductDetail / parseStoreRead / parseFilters', (
 
   it('фильтры: пресеты цены по умолчанию, когда сервер их не прислал', () => {
     const f = parseFilters({
-      categories: [{ key: 'DRESSES', name: 'Платья', count: 12 }, { name: 'без ключа' }],
+      categories: [
+        { key: 'DRESSES', name: 'Платья', count: 12, group_key: 'DRESSES' },
+        { name: 'без ключа' },
+      ],
       sizes: [{ key: 'APPAREL_44', label: '44', count: 3 }],
       stores: [{ id: 3, name: 'Магазин А', count: 15 }],
       only: { discount: true },
     });
-    expect(f.categories).toEqual([{ key: 'DRESSES', name: 'Платья', count: 12 }]);
+    expect(f.categories).toEqual([
+      { key: 'DRESSES', name: 'Платья', count: 12, group_key: 'DRESSES' },
+    ]);
     expect(f.price_presets).toEqual([...DEFAULT_PRICE_PRESETS]);
     expect(f.only).toEqual({ discount: true, my_size: false });
+  });
+
+  it('фильтры: ответ бэка без `group_key` читается как «группы нет», а не падает', () => {
+    // OTA доезжает раньше деплоя бэка — тогда строки групп просто не соберутся, и блок
+    // «Что ищем» выродится в плоский список атомиков. Терять категории при этом нельзя.
+    const f = parseFilters({ categories: [{ key: 'DRESSES', name: 'Платья', count: 12 }] });
+    expect(f.categories).toEqual([
+      { key: 'DRESSES', name: 'Платья', count: 12, group_key: null },
+    ]);
   });
 });
 

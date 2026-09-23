@@ -192,8 +192,8 @@ describe('деньги и подписи', () => {
 
 const catalog: ShopFilters = {
   categories: [
-    { key: 'JEANS', name: 'Джинсы', count: 10 },
-    { key: 'DRESSES', name: 'Платья', count: 30 },
+    { key: 'JEANS', name: 'Джинсы', count: 10, group_key: 'BOTTOMS' },
+    { key: 'DRESSES', name: 'Платья', count: 30, group_key: 'DRESSES' },
   ],
   sizes: [{ key: 'APPAREL_S', label: 'S', count: 4 }],
   price_presets: [2000, 5000, 10000],

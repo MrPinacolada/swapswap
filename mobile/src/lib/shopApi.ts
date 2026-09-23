@@ -207,7 +207,14 @@ export function parseFilters(raw: unknown): ShopFilters {
     categories: (Array.isArray(r.categories) ? r.categories : [])
       .map((c) => obj(c))
       .filter((c) => typeof c.key === 'string')
-      .map((c) => ({ key: c.key as string, name: str(c.name) ?? (c.key as string), count: int(c.count) })),
+      .map((c) => ({
+        key: c.key as string,
+        name: str(c.name) ?? (c.key as string),
+        count: int(c.count),
+        // Бэк без этого поля (OTA доезжает раньше деплоя) — null: шторка покажет атомики
+        // плоским списком строк вместо групп, и фильтровать всё равно можно.
+        group_key: str(c.group_key),
+      })),
     sizes: (Array.isArray(r.sizes) ? r.sizes : [])
       .map((s) => obj(s))
       .filter((s) => typeof s.key === 'string')

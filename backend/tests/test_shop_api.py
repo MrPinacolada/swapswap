@@ -613,12 +613,25 @@ async def test_product_detail_store_and_filters(
     assert r.status_code == 200, r.text
     f = r.json()
     assert {c["key"]: c["count"] for c in f["categories"]} == {"DRESSES": 4, "OUTERWEAR_COATS": 1}
+    # Тип-группа атомика: по ней шторка складывает строки групп («Низ», «Обувь»), русское имя
+    # берёт из `GET /categories`. Без неё мобилка сгруппировать список не может.
+    assert {c["key"]: c["group_key"] for c in f["categories"]} == {
+        "DRESSES": "DRESSES",
+        "OUTERWEAR_COATS": "OUTERWEAR",
+    }
     assert f["sizes"] == [{"key": "APPAREL_44", "label": "44 / S", "count": 1}]
     assert {s_["name"]: s_["count"] for s_ in f["stores"]} == {"Магазин А": 4, "Магазин Б": 1}
     assert f["price_presets"] == [2000, 5000, 10000]
     assert f["only"] == {"discount": True, "my_size": True}
     r = await api.get("/shop/filters", headers=_auth(uid), params={"position": "kids"})
     assert r.json()["only"] == {"discount": False, "my_size": False}
+
+    # Легаси-строка каталога с пустым `group_key` (server_default "") отдаётся как None: шторка
+    # положит её отдельной строкой без группы, а не заведёт безымянную группу.
+    async with sm() as s, s.begin():
+        await s.execute(update(Category).where(Category.key == "DRESSES").values(group_key=""))
+    r = await api.get("/shop/filters", headers=_auth(uid), params={"position": "main"})
+    assert {c["key"]: c["group_key"] for c in r.json()["categories"]}["DRESSES"] is None
 
 
 # ── Онбординг v2, подсказки, позиция ленты ───────────────────────────────────────────────────

@@ -789,12 +789,14 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
 
     cat_rows = (
         await session.execute(
-            select(Category.key, Category.name, func.count(ShopProduct.id))
+            select(
+                Category.key, Category.name, Category.group_key, func.count(ShopProduct.id)
+            )
             .select_from(ShopProduct)
             .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .join(Category, Category.key == ShopProduct.category_key)
             .where(*visible)
-            .group_by(Category.key, Category.name, Category.sort_order)
+            .group_by(Category.key, Category.name, Category.group_key, Category.sort_order)
             .order_by(Category.sort_order, Category.key)
         )
     ).all()
@@ -832,8 +834,12 @@ async def filters(session: AsyncSession, *, position: Position) -> ShopFilters:
     )
     return ShopFilters(
         categories=[
-            ShopFilterCategory(key=str(key), name=str(name), count=int(n))
-            for key, name, n in cat_rows
+            # Пустой `group_key` (server_default "" у легаси-строк) отдаём как None: «группы нет»
+            # честнее, чем группа с пустым ключом, под которую мобилка завела бы безымянную строку.
+            ShopFilterCategory(
+                key=str(key), name=str(name), group_key=str(group or "") or None, count=int(n)
+            )
+            for key, name, group, n in cat_rows
         ],
         sizes=sizes,
         price_presets=list(PRICE_PRESETS),

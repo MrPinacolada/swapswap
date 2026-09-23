@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { favoriteProduct, getShopFeed, getShopFilters, skipProduct } from '../../api/shop';
 import { EventBanner } from '../../components/events/EventBanner';
@@ -49,6 +50,7 @@ import { useShop } from '../../store/shop';
 import type { ShopReturn, ShopWardrobeNote } from '../../store/shop';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
+import type { CategoryGroup } from '../../types/category';
 import type { ShopFilters, ShopPosition, ShopProductCard } from '../../types/shopApi';
 
 /** Сколько живёт разовая указка на переключатель, если её не закрыли тапом. */
@@ -178,6 +180,22 @@ export function ShopFeedScreen() {
       alive = false;
     };
   }, [position]);
+
+  // Русские имена тип-групп для строк шторки фильтров. Источник тот же, что у пикера загрузки
+  // (`GET /categories`, D-44): `/shop/filters` отдаёт только `group_key`, и заводить вторую
+  // копию словаря имён на клиенте нельзя — она разъедется с каталогом молча. Запрос один на
+  // монтирование (каталог от позиции не зависит), отказ тихий: без имён блок покажет атомики
+  // плоским списком. Стартуем вместе с колодой, чтобы к тапу по «Фильтрам» имена уже были.
+  const [groups, setGroups] = useState<CategoryGroup[]>([]);
+  useEffect(() => {
+    let alive = true;
+    getCategories()
+      .then((c) => alive && setGroups(c.groups))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // ── Переключатель лент ───────────────────────────────────────────────────────────────────────
   const switchPosition = useCallback(
@@ -457,6 +475,7 @@ export function ShopFeedScreen() {
         ref={filterRef}
         position={feedPosition}
         catalog={catalog}
+        groups={groups}
         applied={filters}
         countFor={countFor}
         onApply={applyFilters}

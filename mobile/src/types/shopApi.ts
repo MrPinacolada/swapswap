@@ -78,6 +78,10 @@ export interface ShopFilterCategory {
   key: string;
   name: string;
   count: number;
+  /** D-44: тип-группа атомика (BOTTOMS, FOOTWEAR…) — по ней шторка складывает строки групп.
+   *  Русское имя группы берётся из `GET /categories`, второй копии словаря тут нет.
+   *  null = группы нет (легаси-строка каталога) или отвечает бэк до этой правки. */
+  group_key: string | null;
 }
 
 export interface ShopFilterSize {

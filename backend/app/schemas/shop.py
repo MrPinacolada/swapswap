@@ -152,6 +152,12 @@ class ShopFilterCategory(BaseModel):
     key: str
     name: str
     count: int
+    # D-44: тип-группа атомика (BOTTOMS, FOOTWEAR…). По ней мобилка складывает строки шторки в
+    # десяток раскрывающихся групп вместо облака из тридцати чипов. РУССКОЕ имя группы сюда НЕ
+    # едет: оно уже отдаётся в `GET /categories`, и вторая копия словаря разъехалась бы с первой
+    # молча. None — у легаси-категории с пустым `group_key` (server_default ""): такая строка
+    # ляжет в список без группы, а не пропадёт.
+    group_key: str | None = None
 
 
 class ShopFilterSize(BaseModel):
