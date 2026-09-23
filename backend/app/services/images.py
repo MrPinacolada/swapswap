@@ -80,13 +80,38 @@ def probe_size(clean: bytes) -> tuple[int, int]:
         return img.size
 
 
+#: Кроп в долях повёрнутого кадра: (left, top, right, bottom), 0..1.
+CropFraction = tuple[float, float, float, float]
+#: Уже, чем столько пикселей по любой стороне, не режем: такой кроп — ошибка рамки, не вещь.
+_CROP_MIN_PX = 16
+
+
+def _crop_rect(size: tuple[int, int], crop: CropFraction) -> tuple[int, int, int, int] | None:
+    width, height = size
+    left = max(0, min(width, round(crop[0] * width)))
+    top = max(0, min(height, round(crop[1] * height)))
+    right = max(0, min(width, round(crop[2] * width)))
+    bottom = max(0, min(height, round(crop[3] * height)))
+    if right - left < _CROP_MIN_PX or bottom - top < _CROP_MIN_PX:
+        return None
+    if (left, top, right, bottom) == (0, 0, width, height):
+        return None
+    return left, top, right, bottom
+
+
 def process_image(
-    raw: bytes, max_dim: int, *, extra_formats: frozenset[str] = frozenset()
+    raw: bytes,
+    max_dim: int,
+    *,
+    extra_formats: frozenset[str] = frozenset(),
+    crop: CropFraction | None = None,
 ) -> tuple[bytes, str, str]:
     """Returns (clean_bytes, content_type, ext). Raises InvalidImage on anything off.
 
     `extra_formats` — форматы, принимаемые НА ВХОДЕ сверх JPEG/PNG (см. `FEED_EXTRA_FORMATS`).
-    На выходе всё равно наш энкод: PNG остаётся PNG, всё остальное становится JPEG."""
+    На выходе всё равно наш энкод: PNG остаётся PNG, всё остальное становится JPEG.
+    `crop` — доли ПОВЁРНУТОГО кадра (после EXIF-ориентации), режется до ресайза: один декод и
+    один энкод. Вырожденный кроп (уже `_CROP_MIN_PX` или весь кадр) молча не применяется."""
     try:
         with Image.open(io.BytesIO(raw)) as probe:
             probe.verify()  # catches truncated / corrupt files
@@ -104,6 +129,12 @@ def process_image(
 
     img = ImageOps.exif_transpose(img) or img  # bake orientation, then drop the tag
     img.info.pop("exif", None)
+
+    if crop is not None:
+        rect = _crop_rect(img.size, crop)
+        if rect is not None:
+            img = img.crop(rect)
+    width, height = img.size  # после поворота и кропа — по ним и ресайз
 
     if max(width, height) > max_dim:
         scale = max_dim / max(width, height)
@@ -153,7 +184,11 @@ async def process_image_async(raw: bytes, max_dim: int) -> tuple[bytes, str, str
 
 
 async def process_image_full_async(
-    raw: bytes, max_dim: int, *, extra_formats: frozenset[str] = frozenset()
+    raw: bytes,
+    max_dim: int,
+    *,
+    extra_formats: frozenset[str] = frozenset(),
+    crop: CropFraction | None = None,
 ) -> ProcessedImage:
     """То же + размеры и blurhash, ОДНИМ прыжком в поток.
 
@@ -162,7 +197,9 @@ async def process_image_full_async(
     глотает ошибки), `probe_size` читает заголовок уже НАШЕГО энкода — упасть там нечему."""
 
     def _run() -> ProcessedImage:
-        data, content_type, ext = process_image(raw, max_dim, extra_formats=extra_formats)
+        data, content_type, ext = process_image(
+            raw, max_dim, extra_formats=extra_formats, crop=crop
+        )
         width, height = probe_size(data)
         return ProcessedImage(data, content_type, ext, width, height, blurhash_for(data))
 

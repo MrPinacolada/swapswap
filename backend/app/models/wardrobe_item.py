@@ -90,6 +90,13 @@ class WardrobeItem(Base, IdCreatedMixin):
     # (поведение до правки): пропущенный пэкшот портит силуэт одной вещи, лишний — уходит деньгами
     # по всему чужому ассортименту.
     shop_frame_packshot: Mapped[bool | None] = mapped_column(Boolean)
+    # 23.09: снимок кадра товара СРЕЗАН до рамки вещи от нейронки (D-0.46, `frame.box`) перед
+    # тем, как лечь в `original_photo_key`. Пэкшот и примерка видят вещь, а не весь образ на
+    # модели. Тот же довод, что у `shop_frame_packshot`: факт пишется в момент выбора, живая
+    # карточка потом меняется. Читает аналитика вырезки (доля провалов и откатов у срезанных
+    # кадров против целых — по ней и судим, помогают ли рамки). NULL — не из магазина или
+    # строка до 23.09; False — из магазина, рамки не было или она накрывала весь кадр.
+    shop_frame_cropped: Mapped[bool | None] = mapped_column(Boolean)
     display_mode: Mapped[WardrobeDisplayMode] = mapped_column(
         Enum(WardrobeDisplayMode, name="wardrobe_display_mode"),
         default=WardrobeDisplayMode.AUTO,

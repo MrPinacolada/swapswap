@@ -45,6 +45,7 @@ from app.models.feature_usage import FeatureUsage
 from app.models.shop import ShopProduct, ShopStore
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
+from app.services.packshot import GarmentHint
 from app.services.storage import MemoryStorageProvider
 from app.workers import wardrobe as wardrobe_worker
 
@@ -587,7 +588,7 @@ class _RecordingCutout:
 
 
 class _OkPackshot:
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+    async def run(self, *, image: bytes, mime: str = "image/jpeg", garment: object = None) -> bytes:
         return b"packshot-png"
 
 
@@ -599,6 +600,8 @@ async def _pending_shop_row(
     *,
     frame_packshot: bool | None,
     key: str = "wardrobe/shop-original.jpg",
+    title: str | None = None,
+    category_key: str | None = None,
 ) -> int:
     await mem_storage.put(key, b"jpeg-bytes", "image/jpeg")
     async with sm() as s, s.begin():
@@ -609,6 +612,8 @@ async def _pending_shop_row(
             original_photo_key=key,
             bg_status=BgStatus.PENDING,
             shop_frame_packshot=frame_packshot,
+            title=title,
+            category_key=category_key,
         )
         s.add(wi)
         await s.flush()
@@ -903,3 +908,116 @@ async def test_add_records_where_the_product_screen_was_opened_from(
     assert (events[0].props or {})["entry"] == "store"
     assert "entry" not in (events[1].props or {}), "без тела — без ключа"
     assert all("user_id" not in (e.props or {}) for e in events)
+
+
+# ── Рамка вещи и подсказка пэкшоту (владелец 23.09) ──────────────────────────────────────────
+
+
+async def test_add_crops_the_snapshot_by_the_garment_box(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """На кадре магазина модель в полном образе, и пэкшот не знал, какую вещь вытаскивать.
+    Нейронка отдаёт рамку вещи (D-0.46, `box`), импорт режет кадр по ней с отступом — в шкаф,
+    пэкшот и примерку едет вещь, а не образ. Лента кропа не видит: `pictures` карточки не
+    трогаются. Без рамки — кадр целиком, как раньше."""
+    monkeypatch.setattr(get_settings(), "shop_frames_crop_pad", 0.08)
+    uid = await _user(sm, "+79995559071")
+    await _category(sm)
+    store_id = await _store(sm)
+    boxed = await _picture(mem_storage, store_id, "p-box", 0, (90, 30, 30))  # 240×180
+    pid_boxed = await _product(
+        sm,
+        mem_storage,
+        store_id,
+        key="p-box",
+        pictures=[boxed],
+        frame_analysis={
+            "v": 2,
+            "order": [boxed["src"]],
+            "confidence": 0.9,
+            "frames": {boxed["src"]: {"packshot_fit": 0, "tryon_fit": 3, "box": [25, 10, 75, 90]}},
+        },
+    )
+    plain = await _picture(mem_storage, store_id, "p-plain", 0, (30, 90, 30))
+    pid_plain = await _product(sm, mem_storage, store_id, key="p-plain", pictures=[plain])
+
+    for pid in (pid_boxed, pid_plain):
+        r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
+        assert r.status_code == 200, r.text
+    by_pid = {wi.shop_product_id: wi for wi in await _rows(sm, uid)}
+
+    # Рамка [25, 10, 75, 90] % и отступ 8 % от её размера: по x 21..79 %, по y 3.6..96.4 % →
+    # из 240×180 выходит 140×168.
+    with Image.open(io.BytesIO(await mem_storage.get(by_pid[pid_boxed].original_photo_key))) as im:
+        assert im.size == (140, 168)
+    assert by_pid[pid_boxed].shop_frame_cropped is True
+    with Image.open(io.BytesIO(await mem_storage.get(by_pid[pid_plain].original_photo_key))) as im:
+        assert im.size == (240, 180)
+    assert by_pid[pid_plain].shop_frame_cropped is False
+
+    async with sm() as s:
+        prod = await s.get(ShopProduct, pid_boxed)
+    assert prod is not None and prod.pictures == [boxed], "карточка магазина не тронута"
+    async with sm() as s:
+        events = list(
+            await s.scalars(
+                select(AnalyticsEvent)
+                .where(AnalyticsEvent.event_type == "wardrobe_item_added")
+                .order_by(AnalyticsEvent.id)
+            )
+        )
+    assert [(e.props or {}).get("cropped") for e in events] == [True, False]
+
+
+class _RecordingPackshot:
+    def __init__(self) -> None:
+        self.garments: list[object] = []
+
+    async def run(self, *, image: bytes, mime: str = "image/jpeg", garment: object = None) -> bytes:
+        self.garments.append(garment)
+        return b"packshot-png"
+
+
+async def test_worker_tells_the_packshot_which_garment_to_extract(
+    sm: SM, mem_storage: MemoryStorageProvider
+) -> None:
+    """У пэкшота одна ручка — промпт, и без имени вещи из образа на модели он вытаскивает то, что
+    крупнее. Воркер отдаёт провайдеру название и категорию, застывшие на строке шкафа; о человеке
+    в подсказке ничего. Срезанный кадр помечен в аналитике вырезки — по нему и судить, помогают
+    ли рамки."""
+    uid = await _user(sm, "+79995559072")
+    await _category(sm)
+    store_id = await _store(sm)
+    pid = await _product(sm, mem_storage, store_id)
+    wid = await _pending_shop_row(
+        sm,
+        mem_storage,
+        uid,
+        pid,
+        frame_packshot=False,
+        title="Платье в цветочек",
+        category_key="DRESSES_DRESSES",
+    )
+    async with sm() as s, s.begin():
+        row = await s.get(WardrobeItem, wid)
+        assert row is not None
+        row.shop_frame_cropped = True
+    shot = _RecordingPackshot()
+
+    await wardrobe_worker.process_bg_removal(
+        sm, _RecordingCutout(), mem_storage, wid, packshot=shot
+    )
+
+    assert shot.garments == [GarmentHint(title="Платье в цветочек", category_key="DRESSES_DRESSES")]
+    async with sm() as s:
+        events = list(
+            await s.scalars(
+                select(AnalyticsEvent).where(AnalyticsEvent.event_type == "wardrobe_bg_packshot")
+            )
+        )
+    assert [(e.props or {}).get("cropped") for e in events] == [True]

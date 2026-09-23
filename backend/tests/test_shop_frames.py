@@ -238,6 +238,7 @@ def test_parse_result_keeps_flags_and_tolerates_junk() -> None:
         "tryon_fit": 3,
         "packshot_fit": None,
         "other_items": False,
+        "box": None,
     }
     assert 5 not in parsed["frames"]
 
@@ -753,3 +754,104 @@ async def test_budget_zero_stops_and_a_set_budget_overrides_the_env_flag(
     await _budget(sm, None)
     async with sm() as s:
         assert await shop_frames.is_active(s, get_settings()) is False, "не задан → env-флаг"
+
+
+# ── 4. Рамка вещи (владелец 23.09) ────────────────────────────────────────────────────────────
+
+
+def test_tool_asks_for_a_garment_box_and_the_prompt_says_what_it_is_for() -> None:
+    """Пэкшот и примерка получают кадр, срезанный до вещи, поэтому модель просят дать рамку
+    ИМЕННО названной вещи: без головы, ног и второй вещи, но с рукавами и подолом."""
+    frame = FRAME_TOOL["input_schema"]["properties"]["frames"]["items"]
+    assert "box" in frame["required"]
+    box = frame["properties"]["box"]
+    assert box["type"] == ["array", "null"] and box["minItems"] == box["maxItems"] == 4
+    assert box["items"] == {"type": "integer", "minimum": 0, "maximum": 100}
+    text = shop_frames.build_prompt("Джемпер оверсайз", "TOPS_SWEATERS", "SELA", 2, None)
+    assert "Task 3, box" in text and "[left, top, right, bottom]" in text
+    assert "no head, no bare legs, no shoes, no other garments" in text
+    assert "null when the named garment is not visible" in text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ([10, 20, 60, 90], (10, 20, 60, 90)),
+        (["10", "20", "60", "90"], (10, 20, 60, 90)),  # числа строками — терпимо
+        ((0, 0, 100, 100), (0, 0, 100, 100)),
+        (None, None),
+        ([60, 20, 10, 90], None),  # left > right
+        ([10, 20, 12, 90], None),  # уже BOX_MIN_SIDE — шум, не вещь
+        ([10, 20, 60], None),
+        ([10, 20, 60, 101], None),
+        ([-1, 20, 60, 90], None),
+        ("10,20,60,90", None),
+        ([10, "x", 60, 90], None),
+    ],
+)
+def test_parse_box_keeps_only_sane_boxes(raw: Any, expected: Any) -> None:
+    assert shop_frames.parse_box(raw) == expected
+
+
+def test_parse_result_carries_the_box_per_frame_into_the_record() -> None:
+    parsed = parse_result(
+        {
+            "order": [1, 2],
+            "confidence": 0.8,
+            "frames": [
+                {"index": 1, "box": [25, 10, 75, 90]},
+                {"index": 2, "box": None},
+            ],
+        },
+        2,
+    )
+    assert parsed is not None
+    assert parsed["frames"][1]["box"] == (25, 10, 75, 90)
+    assert parsed["frames"][2]["box"] is None
+    rec = shop_frames.analysis_record(
+        srcs=[A, B], parsed=parsed, model="m", batch_id="b", usage=None
+    )
+    assert rec["v"] == 2 and rec["frames"][A]["box"] == (25, 10, 75, 90)
+
+
+def test_crop_fraction_pads_by_box_size_clamps_to_the_frame_and_skips_full_frames() -> None:
+    # Отступ 8 % от РАЗМЕРА рамки: 50 % ширины → 4 %, 80 % высоты → 6.4 %.
+    assert shop_frames.crop_fraction((25, 10, 75, 90), pad=0.08) == pytest.approx(
+        (0.21, 0.036, 0.79, 0.964)
+    )
+    assert shop_frames.crop_fraction((0, 40, 100, 60), pad=0.0) == pytest.approx(
+        (0.0, 0.4, 1.0, 0.6)
+    )
+    # Рамка у самого края: отступ не выводит за кадр.
+    assert shop_frames.crop_fraction((2, 3, 60, 97), pad=0.08) == pytest.approx(
+        (0.0, 0.0, 0.6464, 1.0)
+    )
+    # Рамка накрыла весь кадр (сама или отступом) — кропить нечего.
+    assert shop_frames.crop_fraction((0, 0, 100, 100), pad=0.08) is None
+    assert shop_frames.crop_fraction((2, 3, 98, 97), pad=0.08) is None
+
+
+def test_wardrobe_frame_carries_the_box_of_the_frame_it_picked() -> None:
+    prod = _product([A, B])
+    prod.frame_analysis = {
+        "v": 2,
+        "order": [A, B],
+        "confidence": 0.9,
+        "frames": {
+            A: {"packshot_fit": 0, "tryon_fit": 3, "box": [20, 5, 80, 95]},
+            B: {"packshot_fit": 3, "tryon_fit": 0, "box": None},
+        },
+    }
+    frame = shop_frames.wardrobe_frame(prod)
+    assert frame is not None
+    assert (frame.src, frame.packshot, frame.box) == (B, True, None)
+    prod.frame_analysis["frames"][B]["packshot_fit"] = 1  # пэкшота нет — кадр на модели с рамкой
+    frame = shop_frames.wardrobe_frame(prod)
+    assert frame is not None
+    assert (frame.src, frame.packshot, frame.box) == (A, False, (20, 5, 80, 95))
+    prod.frame_analysis["frames"][A]["box"] = [80, 5, 20, 95]  # кривая рамка в базе — как её нет
+    frame = shop_frames.wardrobe_frame(prod)
+    assert frame is not None and frame.box is None
+    prod.frame_analysis = None  # разметки нет — кадр целиком
+    frame = shop_frames.wardrobe_frame(prod)
+    assert frame is not None and frame.box is None

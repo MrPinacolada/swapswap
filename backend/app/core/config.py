@@ -763,6 +763,15 @@ class Settings(BaseSettings):
     # Промпт — единственная ручка модели (ни фона, ни категории у неё нет). Env-переопределяемый,
     # чтобы крутить формулировку без выката. Белый фон, а не прозрачный: прозрачности модель не
     # отдаёт, альфу режет следующий шаг — наша маска, которой на белом работать проще всего.
+    # 23.09 (владелец): пэкшоту говорят, КАКУЮ вещь вытаскивать — на кадре магазина модель часто
+    # в полном образе, и «this garment only» без имени вещи модель трактует как ей удобно.
+    # `{product}` — «категория «название»» из `packshot.describe_garment`; пустая подсказка (ни
+    # названия, ни категории) — промпт без этой фразы. Шаблон в настройках по той же причине,
+    # что и промпт ниже: формулировку крутят без выката.
+    bg_removal_packshot_hint: str = (
+        "The product is {product}. Extract ONLY this garment; ignore any other clothing, the "
+        "person wearing it and any props. "
+    )
     bg_removal_packshot_prompt: str = (
         "Clean product packshot of this garment only. Remove the hanger and the entire background; "
         "place the garment on a plain pure white studio background, centred, front view, whole "
@@ -1237,6 +1246,10 @@ class Settings(BaseSettings):
     # вместо 1 280 у оригинала 800×1200. Где брюки в кадре — видно и так.
     shop_frames_image_width: int = Field(384, ge=128, le=1024)
     shop_frames_max_frames: int = Field(8, ge=2, le=20)
+    # Отступ от рамки вещи (`box`, D-0.46, 23.09) при кропе кадра для шкафа — доля РАЗМЕРА РАМКИ
+    # с каждой стороны. Рамки vision-модели приблизительные: 0.08 бережёт рукав и подол, но
+    # оставляет за бортом голову и вторую вещь. 0 — кроп строго по рамке.
+    shop_frames_crop_pad: float = Field(0.08, ge=0.0, le=0.5)
     # Партия, не завершившаяся за 24 ч + этот запас, считается брошенной: позиции возвращаются
     # в пул (Anthropic такие запросы не тарифицирует).
     shop_frames_abandon_after_h: int = Field(26, ge=1)

@@ -94,10 +94,14 @@ async def test_heavy_work_runs_off_the_event_loop_thread() -> None:
     real = images.process_image
 
     def spy(
-        raw: bytes, max_dim: int, *, extra_formats: frozenset[str] = frozenset()
+        raw: bytes,
+        max_dim: int,
+        *,
+        extra_formats: frozenset[str] = frozenset(),
+        crop: images.CropFraction | None = None,
     ) -> tuple[bytes, str, str]:
         ran_on.append(threading.get_ident())
-        return real(raw, max_dim, extra_formats=extra_formats)
+        return real(raw, max_dim, extra_formats=extra_formats, crop=crop)
 
     images.process_image = spy  # type: ignore[assignment]
     try:
@@ -148,3 +152,32 @@ def test_no_async_caller_bypasses_the_thread_wrapper() -> None:
     assert not offenders, "CPU-обработка фото вызвана из async-кода напрямую: " + ", ".join(
         offenders
     )
+
+
+def test_process_image_crops_by_fractions_before_resizing() -> None:
+    """Кроп до рамки вещи (D-0.46, 23.09): доли ПОВЁРНУТОГО кадра, режется ДО ресайза — один
+    декод, один энкод; вырожденный кроп и «весь кадр» молча не применяются."""
+    import io
+
+    from PIL import Image
+
+    from app.services.images import process_image
+
+    def _jpeg(size: tuple[int, int]) -> bytes:
+        out = io.BytesIO()
+        Image.new("RGB", size, (10, 200, 10)).save(out, format="JPEG", quality=85)
+        return out.getvalue()
+
+    def _size(data: bytes) -> tuple[int, int]:
+        with Image.open(io.BytesIO(data)) as im:
+            return im.size
+
+    raw = _jpeg((200, 100))
+    data, _, _ = process_image(raw, 1200, crop=(0.25, 0.1, 0.75, 0.9))
+    assert _size(data) == (100, 80)
+    for crop in ((0.4, 0.4, 0.42, 0.42), (0.0, 0.0, 1.0, 1.0)):
+        data, _, _ = process_image(raw, 1200, crop=crop)
+        assert _size(data) == (200, 100), crop
+    # Сначала кроп, потом ресайз: 400×200 → половина по ширине 200×200 → max_dim 100 → 100×100.
+    data, _, _ = process_image(_jpeg((400, 200)), 100, crop=(0.25, 0.0, 0.75, 1.0))
+    assert _size(data) == (100, 100)

@@ -50,7 +50,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
-from PIL import Image
+from PIL import Image, ImageOps
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -66,9 +66,12 @@ from app.services.storage import StorageProvider
 _log = logging.getLogger("swap.shop.frames")
 
 ANTHROPIC_VERSION = "2023-06-01"
-ANALYSIS_VERSION = 1
-# Ответ — один вызов тула с числами и короткими enum'ами: 8 кадров укладываются в ~400 токенов.
-MAX_TOKENS = 1024
+# 2 (23.09): к флагам кадра добавилась рамка вещи (`box`); записи v1 её не имеют — читатели
+# рамки (`wardrobe_frame`) считают это «рамки нет», перепрогон из-за версии не делается.
+ANALYSIS_VERSION = 2
+# Ответ — один вызов тула с числами и короткими enum'ами: 8 кадров с рамками укладываются в
+# ~550 токенов; запас на 20 кадров (`shop_frames_max_frames` ≤ 20).
+MAX_TOKENS = 1536
 HTTP_TIMEOUT_SEC = 60
 # Сколько кадров качаем параллельно при сборке партии.
 DOWNLOADS_PARALLEL = 6
@@ -78,7 +81,7 @@ CARD_TOP_FRACTION = 0.55
 # Оценка для лога: токенов на промпт и на ответ; цены — из настроек стоимости по модели
 # (`_batch_prices`), Batch API = половина обычных.
 _EST_PROMPT_TOKENS = 450
-_EST_OUT_TOKENS = 560
+_EST_OUT_TOKENS = 700  # с рамками (23.09): +≈15 токенов на кадр к прежним 560
 # «Сутки» бюджета — московские (как календарный месяц в разделе «Деньги»): владелец ставит
 # «10 долларов в сутки» по своим часам, а не по UTC.
 MSK = ZoneInfo("Europe/Moscow")
@@ -175,6 +178,21 @@ FRAME_TOOL: dict[str, Any] = {
                                 "Other products or several garments are prominent in the frame."
                             ),
                         },
+                        "box": {
+                            "type": ["array", "null"],
+                            "items": {"type": "integer", "minimum": 0, "maximum": 100},
+                            "minItems": 4,
+                            "maxItems": 4,
+                            "description": (
+                                "Bounding box of the named garment in the FULL photo (Frame i) "
+                                "as integer percentages of the photo width and height: "
+                                "[left, top, right, bottom], 0..100. Tight around that garment "
+                                "only: leave out the model's head, bare legs, shoes and other "
+                                "garments as far as possible, but keep every part of the named "
+                                "garment (sleeves, hem, straps) even where a hand or a bag "
+                                "overlaps it. null when the garment is not visible."
+                            ),
+                        },
                     },
                     "required": [
                         "index",
@@ -184,6 +202,7 @@ FRAME_TOOL: dict[str, Any] = {
                         "tryon_fit",
                         "packshot_fit",
                         "other_items",
+                        "box",
                     ],
                 },
             },
@@ -250,6 +269,9 @@ class WardrobeFrame:
     #: Кадр УЖЕ пэкшот (`packshot_fit ≥ WARDROBE_PACKSHOT_MIN`). Читает воркер вырезки: платить
     #: fashn за перерисовку товарного кадра в товарный кадр не за что.
     packshot: bool
+    #: Рамка вещи на этом кадре от нейронки (23.09), если разбор её дал; по ней импорт в шкаф
+    #: кропит кадр до вещи, чтобы пэкшот и примерка видели ЕЁ, а не весь образ на модели.
+    box: Box | None = None
 
 
 def _frame_flags(prod: ShopProduct) -> dict[str, Any]:
@@ -298,14 +320,18 @@ def wardrobe_frame(prod: ShopProduct, settings: Settings | None = None) -> Wardr
                 best, best_fit = (entry, src), fit
         return best
 
+    def _box(src: str) -> Box | None:
+        entry = flags.get(src)
+        return parse_box(entry.get("box")) if isinstance(entry, dict) else None
+
     pack = _best("packshot_fit", WARDROBE_PACKSHOT_MIN)
     if pack is not None:
-        return WardrobeFrame(entry=pack[0], src=pack[1], packshot=True)
+        return WardrobeFrame(entry=pack[0], src=pack[1], packshot=True, box=_box(pack[1]))
     tryon = _best("tryon_fit", 1)
     if tryon is not None:
-        return WardrobeFrame(entry=tryon[0], src=tryon[1], packshot=False)
+        return WardrobeFrame(entry=tryon[0], src=tryon[1], packshot=False, box=_box(tryon[1]))
     entry, src = entries[0]
-    return WardrobeFrame(entry=entry, src=src, packshot=False)
+    return WardrobeFrame(entry=entry, src=src, packshot=False, box=_box(src))
 
 
 def analysis_is_current(prod: ShopProduct, settings: Settings) -> bool:
@@ -374,6 +400,14 @@ def build_prompt(
         "fills the card image beats a full-length shot where the garment is cut off.\n\n"
         "Task 2, per-frame flags for every frame, as described in the tool schema; judge "
         "item_fit by the card image, tryon_fit and packshot_fit by the full photo.\n\n"
+        "Task 3, box for every frame: the bounding box of the named garment in the FULL photo "
+        "(Frame i), as integer percentages of its width and height [left, top, right, bottom]. "
+        "The box is used to cut the garment out of the photo for the wardrobe and for virtual "
+        "try-on, so it must be tight around the named garment and nothing else: no head, no "
+        "bare legs, no shoes, no other garments, as far as the garment's own outline allows. "
+        "Never cut the garment itself: sleeves, hem and straps stay inside the box even if a "
+        "hand, hair or a bag overlaps them. When in doubt, make the box a little larger, not "
+        "smaller. null when the named garment is not visible in that frame.\n\n"
         "Answer only by calling the tool."
     )
     return text
@@ -391,7 +425,9 @@ def prepare_image(raw: bytes, width: int) -> tuple[str, str] | None:
     try:
         with Image.open(io.BytesIO(raw)) as img:
             img.load()
-            rgb = img.convert("RGB")
+            # Тот же поворот, что у `images.process_image`: рамка (`box`) считается по кадру,
+            # который видит модель, и применяется к кадру после того же поворота.
+            rgb = (ImageOps.exif_transpose(img) or img).convert("RGB")
     except Exception:  # noqa: BLE001 — любая битая картинка: кадр просто выпадает
         return None
     if rgb.width > width:
@@ -503,6 +539,7 @@ def parse_result(payload: dict[str, Any], n_frames: int) -> dict[str, Any] | Non
             "tryon_fit": _score(raw.get("tryon_fit")),
             "packshot_fit": _score(raw.get("packshot_fit")),
             "other_items": bool(raw.get("other_items")),
+            "box": parse_box(raw.get("box")),
         }
     return {"order": idx, "confidence": float(confidence), "frames": frames}
 
@@ -523,6 +560,48 @@ def _score(v: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return n if 0 <= n <= 3 else None
+
+
+#: Рамка вещи на кадре: [left, top, right, bottom] в процентах ширины и высоты ПОЛНОГО кадра
+#: (после EXIF-поворота — `prepare_image` и `images.process_image` поворачивают одинаково).
+Box = tuple[int, int, int, int]
+#: Меньше этого (в процентах стороны) рамка — шум модели, не вещь: не храним и не кропим.
+BOX_MIN_SIDE = 3
+
+
+def parse_box(v: Any) -> Box | None:
+    """`box` из ответа тула: четыре целых 0..100, left < right, top < bottom, стороны не уже
+    `BOX_MIN_SIDE`. Всё остальное (null, мусор, вырожденная рамка) — «рамки нет»: без неё кадр
+    идёт в шкаф целиком, как до 23.09, а неверная рамка стоила бы отрезанного рукава."""
+    if not isinstance(v, list | tuple) or len(v) != 4:
+        return None
+    try:
+        left, top, right, bottom = (int(x) for x in v)
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= left < right <= 100 and 0 <= top < bottom <= 100):
+        return None
+    if right - left < BOX_MIN_SIDE or bottom - top < BOX_MIN_SIDE:
+        return None
+    return (left, top, right, bottom)
+
+
+def crop_fraction(box: Box, *, pad: float) -> tuple[float, float, float, float] | None:
+    """Рамка → доли кадра для `images.process_image(crop=…)`: отступ `pad` от размера рамки с
+    каждой стороны (рамки vision-модели приблизительные, отступ бережёт рукав и подол), край
+    кадра не пересекаем. None, когда после отступа рамка накрыла весь кадр: кропить нечего."""
+    left, top, right, bottom = box
+    dx = (right - left) * pad
+    dy = (bottom - top) * pad
+    frac = (
+        max(0.0, (left - dx) / 100),
+        max(0.0, (top - dy) / 100),
+        min(1.0, (right + dx) / 100),
+        min(1.0, (bottom + dy) / 100),
+    )
+    if frac == (0.0, 0.0, 1.0, 1.0):
+        return None
+    return frac
 
 
 def analysis_record(

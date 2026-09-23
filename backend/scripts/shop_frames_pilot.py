@@ -10,7 +10,10 @@
 не трогает), отправляет одну партию через Message Batches, ждёт её завершения (опрос каждые
 30 с, потолок `--wait-min`), применяет результаты штатным `collect_batches` и пишет HTML-лист
 «было / стало» по каждой позиции партии: первый кадр магазина рядом с первым кадром нейронки,
-уверенность, флаги примерки и пэкшота по кадрам. Лист — для владельца, смотреть глазами.
+уверенность, флаги примерки и пэкшота по кадрам, а с 23.09 — кадр, который уехал бы в шкаф, с
+нарисованной рамкой вещи и сам кроп по этой рамке (с отступом `SHOP_FRAMES_CROP_PAD`). Лист —
+для владельца, смотреть глазами: рамки vision-модели надо увидеть до того, как по ним начнут
+резать кадры для пэкшота и примерки.
 
 Ничего не публикует и ничего не включает на постоянно: крон в воркере остаётся выключенным,
 пока `SHOP_FRAMES_ENABLED` не выставлен в окружении.
@@ -30,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from PIL import Image
+from PIL import Image, ImageDraw, ImageOps
 from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -48,9 +51,29 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s
 _log = logging.getLogger("pilot")
 
 
-def _thumb(raw: bytes, height: int = 240) -> str:
+def _thumb(
+    raw: bytes,
+    height: int = 240,
+    *,
+    box: tuple[int, int, int, int] | None = None,
+    crop: tuple[float, float, float, float] | None = None,
+) -> str:
+    """Миниатюра; `box` — нарисовать рамку вещи (проценты), `crop` — вырезать по долям кадра
+    (то, что реально уедет в шкаф). Поворот EXIF тот же, что у разбора и импорта."""
     with Image.open(io.BytesIO(raw)) as img:
-        rgb = img.convert("RGB")
+        rgb = (ImageOps.exif_transpose(img) or img).convert("RGB")
+        if crop is not None:
+            fw, fh = rgb.size
+            rgb = rgb.crop(
+                (round(crop[0] * fw), round(crop[1] * fh), round(crop[2] * fw), round(crop[3] * fh))
+            )
+        elif box is not None:
+            fw, fh = rgb.size
+            ImageDraw.Draw(rgb).rectangle(
+                (box[0] * fw / 100, box[1] * fh / 100, box[2] * fw / 100, box[3] * fh / 100),
+                outline=(214, 40, 90),
+                width=max(2, fw // 150),
+            )
         w = max(round(rgb.width * height / rgb.height), 1)
         rgb = rgb.resize((w, height), Image.Resampling.LANCZOS)
         out = io.BytesIO()
@@ -72,6 +95,7 @@ async def _report(batch: ShopFrameBatch, path: Path, fetch: Any, storage: Any) -
         ).all()
     cards: list[str] = []
     changed = 0
+    boxed_n = 0
     for prod, store in rows:
         fa = prod.frame_analysis or {}
         store_first = list(prod.pictures or [])[:1]
@@ -86,6 +110,16 @@ async def _report(batch: ShopFrameBatch, path: Path, fetch: Any, storage: Any) -
 
         before = await _img(store_first[0]) if store_first else ""
         after = await _img(new_first[0]) if new_first else ""
+        # Кадр для шкафа с рамкой вещи и кроп по ней (23.09): именно это увидят пэкшот и примерка.
+        wardrobe_box = wardrobe_crop = ""
+        wf = shop_frames.wardrobe_frame(prod, settings)
+        if wf is not None and wf.box is not None:
+            raw = await shop_frames._frame_bytes(storage, wf.entry, fetch)  # noqa: SLF001
+            if raw:
+                boxed_n += 1
+                wardrobe_box = _thumb(raw, box=wf.box)
+                frac = shop_frames.crop_fraction(wf.box, pad=settings.shop_frames_crop_pad)
+                wardrobe_crop = _thumb(raw, crop=frac) if frac else wardrobe_box
         frames = fa.get("frames") or {}
         flags = []
         for i, entry in enumerate(prod.pictures or [], start=1):
@@ -94,7 +128,8 @@ async def _report(batch: ShopFrameBatch, path: Path, fetch: Any, storage: Any) -
                 continue
             flags.append(
                 f"{i}: {f.get('view')} · вещь {f.get('item_visible')} · fit {f.get('item_fit')} "
-                f"· try-on {f.get('tryon_fit')} · packshot {f.get('packshot_fit')}"
+                f"· try-on {f.get('tryon_fit')} · packshot {f.get('packshot_fit')} "
+                f"· box {f.get('box') or '—'}"
             )
         status = (
             f"уверенность {fa.get('confidence'):.2f}"
@@ -109,6 +144,7 @@ async def _report(batch: ShopFrameBatch, path: Path, fetch: Any, storage: Any) -
   <div class="pair">
     <figure><img src="{before}" alt=""><figcaption>магазин</figcaption></figure>
     <figure><img src="{after}" alt=""><figcaption>{"нейронка" if moved else "то же"}</figcaption></figure>
+    {f'<figure><img src="{wardrobe_box}" alt=""><figcaption>кадр в шкаф, рамка</figcaption></figure><figure><img src="{wardrobe_crop}" alt=""><figcaption>кроп для пэкшота</figcaption></figure>' if wardrobe_box else ""}
   </div>
   <h3>{html.escape(prod.title)}</h3>
   <p class="meta">{html.escape(store.name)} · id {prod.id} · {status} · порядок {order_idx or "—"}</p>
@@ -120,7 +156,7 @@ async def _report(batch: ShopFrameBatch, path: Path, fetch: Any, storage: Any) -
     usd = shop_frames.batch_usd(settings, usage.get("in", 0), usage.get("out", 0))
     head = (
         f"<p class='sum'>Партия {html.escape(batch.batch_id)} · позиций {len(rows)} · "
-        f"первый кадр сменился у <b>{changed}</b> · применено {counts.get('applied', 0)}, "
+        f"первый кадр сменился у <b>{changed}</b> · рамка вещи на кадре для шкафа у <b>{boxed_n}</b> · применено {counts.get('applied', 0)}, "
         f"ниже порога {counts.get('kept', 0)}, отброшено {counts.get('discarded', 0)}, "
         f"кривых {counts.get('invalid', 0)}, ошибок {counts.get('errored', 0) + counts.get('expired', 0)} · "
         f"токены {usage.get('in', 0)} / {usage.get('out', 0)} ≈ ${usd:.3f}</p>"
@@ -130,7 +166,7 @@ async def _report(batch: ShopFrameBatch, path: Path, fetch: Any, storage: Any) -
 <style>
 body{{font:14px/1.45 -apple-system,system-ui,sans-serif;margin:24px;background:#f4ebef;color:#272128}}
 h1{{font-size:22px;margin:0 0 6px}} .sum{{color:#6b5f66;margin:0 0 18px}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:14px}}
 article{{background:#fff;border-radius:14px;padding:12px;border:1px solid #e6d9df}}
 article.moved{{border-color:#a84563}}
 .pair{{display:flex;gap:8px}} figure{{margin:0;flex:1}} figure img{{width:100%;height:240px;object-fit:contain;background:#ece0e5;border-radius:8px;display:block}}

@@ -35,7 +35,7 @@ from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
 from app.services.bg_removal import BgRemovalProvider
-from app.services.packshot import PackshotProvider
+from app.services.packshot import GarmentHint, PackshotProvider
 from app.services.storage import StorageProvider, storage_key
 
 _log = logging.getLogger("swap.bg_removal")
@@ -105,6 +105,12 @@ async def process_bg_removal(
         # задним числом нельзя: `wardrobe_items` удаляются человеком и ретеншном, а журнал —
         # append-only, и `ref_id` после удаления вещи ни на что не указывает.
         usage_feature = "wardrobe_add_shop" if from_shop else "wardrobe_add"
+        # 23.09 (владелец): пэкшоту говорят, какую вещь вытаскивать — на кадре магазина модель
+        # в полном образе. Название и категория товара, ничего о человеке.
+        garment = GarmentHint(title=item.title, category_key=item.category_key)
+        # Срезан ли кадр до рамки вещи (D-0.46) — в аналитику вырезки: по доле откатов и
+        # провалов у срезанных против целых видно, помогают ли рамки. NULL — не из магазина.
+        cropped = item.shop_frame_cropped
 
     original = await storage.get(original_key)
 
@@ -133,7 +139,7 @@ async def process_bg_removal(
     if packshot is not None and allow_foreign and paid_attempts_left:
         try:
             async with asyncio.timeout(packshot_timeout_sec or 60):
-                shot = await packshot.run(image=original, mime=mime)
+                shot = await packshot.run(image=original, mime=mime, garment=garment)
             packshot_paid = shot is not None
         except Exception as exc:  # noqa: BLE001 — любой отказ пэкшота = режем оригинал
             _log.warning(
@@ -224,6 +230,9 @@ async def process_bg_removal(
             analytics.emit(
                 session,
                 "wardrobe_bg_packshot" if shot is not None else "wardrobe_bg_packshot_fallback",
+                # Ключ только когда факт известен: «всегда null» в потоке читался бы как мёртвое
+                # поле (см. `entry` у `wardrobe_item_added`).
+                props={"cropped": cropped} if cropped is not None else None,
             )
 
 
@@ -239,7 +248,12 @@ async def _mark_failed(sm: async_sessionmaker[AsyncSession], wardrobe_item_id: i
             # но линия по дням отвечает на главный вопрос: подскочила ли доля провалов после
             # выката камеры. Домашний кадр на ковре режется хуже галерейного, и если это станет
             # массовым, увидим здесь, а не по жалобам.
-            analytics.emit(session, "wardrobe_bg_failed")
+            cropped = item.shop_frame_cropped
+            analytics.emit(
+                session,
+                "wardrobe_bg_failed",
+                props={"cropped": cropped} if cropped is not None else None,
+            )
 
 
 async def remove_background(ctx: dict[str, Any], wardrobe_item_id: int) -> None:

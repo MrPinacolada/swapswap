@@ -18,6 +18,7 @@ import httpx
 from sqlalchemy import func, literal, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.models.category import Category
 from app.models.deal import Deal
@@ -715,13 +716,24 @@ async def add_shop_product(
     if charge_quota is not None:
         await charge_quota()
 
+    # 23.09 (владелец): кадр режется до рамки вещи от нейронки (D-0.46, `frame.box`), чтобы
+    # пэкшот и примерка видели ЕЁ, а не весь образ на модели с прочими вещами. Рамка есть
+    # только у позиций, прошедших разбор кадров; без неё — кадр целиком, как раньше. Лента
+    # этого кропа не видит: `pictures` карточки не трогаются, режется только снимок для шкафа.
+    crop = (
+        shop_frames.crop_fraction(frame.box, pad=get_settings().shop_frames_crop_pad)
+        if frame.box is not None
+        else None
+    )
     try:
         raw = await _shop_frame_bytes(storage, frame, max_bytes=max_photo_bytes)
         if raw is None:  # качальщик вернул None на любой свой отказ, исключения не бросает
             raise AppError("product_not_addable", "Не получилось перенести фото товара.", 422)
         # `extra_formats` обязателен: CDN магазина отдаёт и WebP (иногда под расширением .jpg) —
         # снятие фида принимает его ровно так же. На выходе всё равно наш JPEG/PNG.
-        img = await process_image_full_async(raw, max_dim, extra_formats=FEED_EXTRA_FORMATS)
+        img = await process_image_full_async(
+            raw, max_dim, extra_formats=FEED_EXTRA_FORMATS, crop=crop
+        )
     except AppError:
         raise
     except Exception as exc:  # noqa: BLE001 — недоступный CDN, сгинувший ключ, не-картинка
@@ -751,6 +763,7 @@ async def add_shop_product(
         # выбранный кадр едет на строке, а не перевычисляется по живой карточке (см. комментарий
         # у колонки).
         shop_frame_packshot=frame.packshot,
+        shop_frame_cropped=crop is not None,
     )
     session.add(wi)
     await session.flush()
@@ -768,6 +781,9 @@ async def add_shop_product(
             # Чем кончился выбор кадра: пэкшот магазина или кадр на модели. От этого зависит и
             # качество силуэта, и то, платим ли мы за пэкшот fashn (см. `workers/wardrobe.py`).
             "packshot": frame.packshot,
+            # Срезан ли кадр до рамки вещи (23.09): вместе с `wardrobe_bg_failed` /
+            # `wardrobe_bg_packshot_fallback` по этому флагу видно, помогают ли рамки.
+            "cropped": crop is not None,
             # Откуда нажали (владелец 22.09, построено 23.09): лента / избранное / сетка магазина
             # / шторка шкафа. Своё имя, а не `source`: тот ключ у своих вещей значит «камера /
             # галерея / пачка» (`_ADD_SOURCES` в `api/wardrobe.py`). Ключ кладётся только когда
