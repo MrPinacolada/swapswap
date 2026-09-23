@@ -163,7 +163,8 @@ def test_prepare_image_downscales_to_width_and_cuts_card_view() -> None:
 
     out = prepare_image(_jpeg(800, 1200), 384)
     assert out is not None
-    full, card = out
+    full, card, size = out
+    assert size == (384, 576), "размер кадра, как он ушёл модели: по нему рамка из пикселей"
     with Image.open(io.BytesIO(base64.b64decode(full))) as img:
         assert img.size == (384, 576)
     # Вид на карточке — верхние 55 % того же кадра: столько видно в избранном.
@@ -172,6 +173,7 @@ def test_prepare_image_downscales_to_width_and_cuts_card_view() -> None:
     # Меньше ширины — не растягиваем.
     out = prepare_image(_jpeg(200, 300), 384)
     assert out is not None
+    assert out[2] == (200, 300)
     with Image.open(io.BytesIO(base64.b64decode(out[0]))) as img:
         assert img.size == (200, 300)
     assert prepare_image(b"not an image", 384) is None
@@ -238,7 +240,6 @@ def test_parse_result_keeps_flags_and_tolerates_junk() -> None:
         "tryon_fit": 3,
         "packshot_fit": None,
         "other_items": False,
-        "box": None,
     }
     assert 5 not in parsed["frames"]
 
@@ -392,13 +393,20 @@ async def test_submit_picks_allowlisted_multiframe_products_once(
 
     batch = await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client())
     assert batch is not None and batch.batch_id == "msgbatch_1"
-    # Finn Flare с ≥ 2 кадрами: ff1, ff2. Ostin вне allowlist, ff3 с одним кадром — нет.
-    assert {v["product_id"] for v in batch.items.values()} == {ids["ff1"], ids["ff2"]}
+    # Перестановка: Finn Flare с ≥ 2 кадрами — ff1, ff2. Ostin вне allowlist. ff3 с одним кадром
+    # в перестановку не идёт, но получает рамочный запрос (кадр для шкафа — он и есть).
+    ranking = {v["product_id"] for v in batch.items.values() if v.get("kind") != "box"}
+    boxes = {v["product_id"] for v in batch.items.values() if v.get("kind") == "box"}
+    assert ranking == {ids["ff1"], ids["ff2"]} and boxes == {ids["ff3"]}
     assert batch.items[f"p{ids['ff1']}"]["srcs"] == [A, B, C]
     assert batch.items[f"p{ids['ff1']}"]["head"] == 2
     assert batch.items[f"p{ids['ff2']}"]["head"] is None
     sent = fake.created[0]
-    assert {r["custom_id"] for r in sent} == {f"p{ids['ff1']}", f"p{ids['ff2']}"}
+    assert {r["custom_id"] for r in sent} == {
+        f"p{ids['ff1']}",
+        f"p{ids['ff2']}",
+        f"b{ids['ff3']}",
+    }
     req = next(r for r in sent if r["custom_id"] == f"p{ids['ff1']}")
     # На кадр два изображения: полное и вид на карточке.
     assert sum(1 for c in req["params"]["messages"][0]["content"] if c["type"] == "image") == 6
@@ -406,6 +414,36 @@ async def test_submit_picks_allowlisted_multiframe_products_once(
     # Партия в полёте — второй submit no-op, ничего не отправлено.
     assert await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client()) is None
     assert len(fake.created) == 1
+
+
+async def test_submit_with_explicit_ids_ignores_allowlist_and_reruns_analysed(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Явный список (пилот на выборке, повтор из CRM): allowlist не действует, уже размеченная
+    позиция идёт заново, но одиночный кадр и чужие id по-прежнему отсеиваются."""
+    _settings(monkeypatch)
+    ids = await _seed(sm)
+    async with sm() as s, s.begin():
+        prod = await s.get(ShopProduct, ids["ff2"])
+        assert prod is not None
+        prod.frame_analysis = _analysis([B, A], 0.9)  # уже размечена — обычный отбор пропустил бы
+    fake = FakeBatches()
+    settings = get_settings()
+
+    batch = await submit_batch(
+        sm,
+        MemoryStorageProvider(),
+        settings,
+        fetch=_fetch,
+        client=fake.client(),
+        product_ids=[ids["ff2"], ids["os1"], ids["ff3"], 10_000_001],
+    )
+    assert batch is not None
+    ranking = {v["product_id"] for v in batch.items.values() if v.get("kind") != "box"}
+    boxes = {v["product_id"] for v in batch.items.values() if v.get("kind") == "box"}
+    assert ranking == {ids["ff2"], ids["os1"]}
+    # Рамки — тем, у кого кадр для шкафа уже известен: ff2 (перестановка есть) и ff3 (один кадр).
+    assert boxes == {ids["ff2"], ids["ff3"]}
 
 
 async def test_submit_respects_daily_cap_and_batch_size(
@@ -418,7 +456,9 @@ async def test_submit_respects_daily_cap_and_batch_size(
     batch = await submit_batch(
         sm, MemoryStorageProvider(), settings, fetch=_fetch, client=fake.client()
     )
-    assert batch is not None and list(v["product_id"] for v in batch.items.values()) == [ids["ff1"]]
+    assert batch is not None
+    ranking = [v["product_id"] for v in batch.items.values() if v.get("kind") != "box"]
+    assert ranking == [ids["ff1"]]
     # Партия завершена, но дневной бюджет исчерпан → no-op.
     async with sm() as s, s.begin():
         row = await s.scalar(select(ShopFrameBatch))
@@ -529,7 +569,14 @@ async def test_collect_applies_discards_and_counts_attempts(
     fake.status_payload = {"processing_status": "in_progress"}
     batch2 = await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client())
     assert batch2 is not None
-    assert {v["product_id"] for v in batch2.items.values()} == {ids["ff2"]}
+    assert {v["product_id"] for v in batch2.items.values() if v.get("kind") != "box"} == {
+        ids["ff2"]
+    }
+    # Рамки: ff1 (перестановка применена) и ff3 (один кадр) — кадр для шкафа известен.
+    assert {v["product_id"] for v in batch2.items.values() if v.get("kind") == "box"} == {
+        ids["ff1"],
+        ids["ff3"],
+    }
 
     # Кривой ответ и expired → попытки; после потолка позиция выпадает из кандидатов.
     fake.status_payload = {
@@ -697,13 +744,16 @@ async def test_submit_caps_the_batch_by_the_daily_budget_and_counts_spend(
     storage = MemoryStorageProvider()
 
     batch = await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client())
-    assert batch is not None and len(batch.items) == 1
+    assert batch is not None
+    # Одна перестановка по бюджету; рамка одиночного кадра (ff3) влезает в остаток — она дешёвая.
+    assert [v["product_id"] for v in batch.items.values() if v.get("kind") != "box"] == [ids["ff1"]]
+    assert len(batch.items) == 2
     est = float((batch.usage or {})["est_usd"])
     assert 0 < est <= per
     async with sm() as s:
         status = await shop_frames.frames_status(s, settings)
     assert status.active is True and status.budget_usd == pytest.approx(per * 1.5, abs=0.011)
-    assert status.in_flight_positions == 1
+    assert status.in_flight_positions == 2
     assert status.spent_today_usd == pytest.approx(est, abs=1e-6), "в полёте — по оценке"
 
     # Партия завершилась дороже оценки (реальные токены) → бюджет суток съеден, второй submit
@@ -723,7 +773,10 @@ async def test_submit_caps_the_batch_by_the_daily_budget_and_counts_spend(
     await _budget(sm, 100_000)
     batch2 = await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client())
     assert batch2 is not None
-    assert {v["product_id"] for v in batch2.items.values()} == {ids["ff1"], ids["ff2"]}
+    assert {v["product_id"] for v in batch2.items.values() if v.get("kind") != "box"} == {
+        ids["ff1"],
+        ids["ff2"],
+    }
 
 
 async def test_budget_zero_stops_and_a_set_budget_overrides_the_env_flag(
@@ -756,27 +809,58 @@ async def test_budget_zero_stops_and_a_set_budget_overrides_the_env_flag(
         assert await shop_frames.is_active(s, get_settings()) is False, "не задан → env-флаг"
 
 
-# ── 4. Рамка вещи (владелец 23.09) ────────────────────────────────────────────────────────────
+# ── 4. Рамка вещи (владелец 23.09): отдельный запрос по кадру для шкафа ──────────────────────
 
 
-def test_tool_asks_for_a_garment_box_and_the_prompt_says_what_it_is_for() -> None:
-    """Пэкшот и примерка получают кадр, срезанный до вещи, поэтому модель просят дать рамку
-    ИМЕННО названной вещи: без головы, ног и второй вещи, но с рукавами и подолом."""
+def test_ranking_tool_has_no_box_and_the_box_request_is_one_image_in_pixels() -> None:
+    """В общем разборе с восемью кадрами рамка плыла (низ обрезался у границы вида на карточке),
+    на одном кадре та же модель отдаёт её точно — поэтому рамка живёт в своём запросе: один кадр,
+    координаты в пикселях этого кадра (размер назван в промпте), без потолка 100 в схеме."""
     frame = FRAME_TOOL["input_schema"]["properties"]["frames"]["items"]
-    assert "box" in frame["required"]
-    box = frame["properties"]["box"]
+    assert "box" not in frame["properties"] and "box" not in frame["required"]
+    assert "Task 3" not in shop_frames.build_prompt("Джемпер", "TOPS_SWEATERS", "SELA", 2, None)
+    box = shop_frames.BOX_TOOL["input_schema"]["properties"]["box"]
     assert box["type"] == ["array", "null"] and box["minItems"] == box["maxItems"] == 4
-    assert box["items"] == {"type": "integer", "minimum": 0, "maximum": 100}
-    text = shop_frames.build_prompt("Джемпер оверсайз", "TOPS_SWEATERS", "SELA", 2, None)
-    assert "Task 3, box" in text and "[left, top, right, bottom]" in text
-    assert "no head, no bare legs, no shoes, no other garments" in text
-    assert "null when the named garment is not visible" in text
+    assert box["items"] == {"type": "integer", "minimum": 0}
+    req = shop_frames.build_box_request(
+        custom_id="b7",
+        model="m",
+        title="Джемпер оверсайз",
+        category_key="TOPS_SWEATERS",
+        image_b64="AAAA",
+        size=(512, 768),
+    )
+    assert req["custom_id"] == "b7"
+    params = req["params"]
+    assert params["tool_choice"] == {"type": "tool", "name": "garment_box"}
+    content = params["messages"][0]["content"]
+    text = content[0]["text"]
+    assert "512 pixels wide and 768 pixels high" in text and "pixel coordinates" in text
+    assert "«Джемпер оверсайз»" in text and "TOPS_SWEATERS" in text
+    assert "exclude the model's head, bare legs, shoes" in text
+    assert [c["source"]["data"] for c in content if c["type"] == "image"] == ["AAAA"]
+    assert "user_id" not in json.dumps(req) and "phone" not in json.dumps(req)
+
+
+def test_parse_box_result_normalises_pixels_and_clamps_to_the_frame() -> None:
+    # 128/512 = 25 %, 77/768 = 10.0 %, 384/512 = 75 %, 769 > 768 → прижато к краю = 100 %.
+    assert shop_frames.parse_box_result({"box": [128, 77, 384, 769]}, (512, 768)) == (
+        25.0,
+        10.0,
+        75.0,
+        100.0,
+    )
+    assert shop_frames.parse_box_result({"box": None}, (512, 768)) is None
+    assert shop_frames.parse_box_result({"box": [300, 10, 100, 500]}, (512, 768)) is None
+    assert shop_frames.parse_box_result({"box": [1, 2, 3]}, (512, 768)) is None
+    assert shop_frames.parse_box_result({"box": [1, 2, 300, 400]}, (0, 0)) is None
 
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ([10, 20, 60, 90], (10, 20, 60, 90)),
+        ([10.5, 20.2, 60.9, 90.0], (10.5, 20.2, 60.9, 90.0)),  # проценты с десятыми
         (["10", "20", "60", "90"], (10, 20, 60, 90)),  # числа строками — терпимо
         ((0, 0, 100, 100), (0, 0, 100, 100)),
         (None, None),
@@ -791,27 +875,6 @@ def test_tool_asks_for_a_garment_box_and_the_prompt_says_what_it_is_for() -> Non
 )
 def test_parse_box_keeps_only_sane_boxes(raw: Any, expected: Any) -> None:
     assert shop_frames.parse_box(raw) == expected
-
-
-def test_parse_result_carries_the_box_per_frame_into_the_record() -> None:
-    parsed = parse_result(
-        {
-            "order": [1, 2],
-            "confidence": 0.8,
-            "frames": [
-                {"index": 1, "box": [25, 10, 75, 90]},
-                {"index": 2, "box": None},
-            ],
-        },
-        2,
-    )
-    assert parsed is not None
-    assert parsed["frames"][1]["box"] == (25, 10, 75, 90)
-    assert parsed["frames"][2]["box"] is None
-    rec = shop_frames.analysis_record(
-        srcs=[A, B], parsed=parsed, model="m", batch_id="b", usage=None
-    )
-    assert rec["v"] == 2 and rec["frames"][A]["box"] == (25, 10, 75, 90)
 
 
 def test_crop_fraction_pads_by_box_size_clamps_to_the_frame_and_skips_full_frames() -> None:
@@ -831,27 +894,119 @@ def test_crop_fraction_pads_by_box_size_clamps_to_the_frame_and_skips_full_frame
     assert shop_frames.crop_fraction((2, 3, 98, 97), pad=0.08) is None
 
 
-def test_wardrobe_frame_carries_the_box_of_the_frame_it_picked() -> None:
+def test_wardrobe_frame_carries_the_box_only_when_it_belongs_to_the_picked_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = get_settings()
+    monkeypatch.setattr(s, "shop_frames_max_attempts", 3)
     prod = _product([A, B])
     prod.frame_analysis = {
         "v": 2,
         "order": [A, B],
         "confidence": 0.9,
         "frames": {
-            A: {"packshot_fit": 0, "tryon_fit": 3, "box": [20, 5, 80, 95]},
-            B: {"packshot_fit": 3, "tryon_fit": 0, "box": None},
+            A: {"packshot_fit": 0, "tryon_fit": 3},
+            B: {"packshot_fit": 3, "tryon_fit": 0},
+        },
+        "box": {"src": B, "box": [20.5, 5, 80, 95]},
+    }
+    frame = shop_frames.wardrobe_frame(prod, s)
+    assert frame is not None
+    assert (frame.src, frame.packshot, frame.box) == (B, True, (20.5, 5, 80, 95))
+    assert shop_frames.box_is_current(prod, s) is True
+    # Кадр для шкафа сменился (пэкшота больше нет) — рамка чужая: её как бы нет, просим новую.
+    prod.frame_analysis["frames"][B]["packshot_fit"] = 1
+    frame = shop_frames.wardrobe_frame(prod, s)
+    assert frame is not None and frame.src == A and frame.box is None
+    assert shop_frames.box_is_current(prod, s) is False
+    # Исчерпанные попытки на этом же кадре — тоже «актуально»: бюджет не жжём.
+    prod.frame_analysis["box"] = {"src": A, "error": "no box", "attempts": 3}
+    assert shop_frames.box_is_current(prod, s) is True
+    prod.frame_analysis["box"] = {"src": A, "error": "no box", "attempts": 2}
+    assert shop_frames.box_is_current(prod, s) is False
+    prod.frame_analysis = None
+    frame = shop_frames.wardrobe_frame(prod, s)
+    assert frame is not None and frame.box is None
+
+
+def _box_succeeded(custom_id: str, box_px: list[int] | None) -> dict[str, Any]:
+    return {
+        "custom_id": custom_id,
+        "result": {
+            "type": "succeeded",
+            "message": {
+                "stop_reason": "tool_use",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "garment_box",
+                        "input": {"box": box_px, "note": "the garment"},
+                    }
+                ],
+                "usage": {"input_tokens": 600, "output_tokens": 40},
+            },
         },
     }
-    frame = shop_frames.wardrobe_frame(prod)
-    assert frame is not None
-    assert (frame.src, frame.packshot, frame.box) == (B, True, None)
-    prod.frame_analysis["frames"][B]["packshot_fit"] = 1  # пэкшота нет — кадр на модели с рамкой
-    frame = shop_frames.wardrobe_frame(prod)
-    assert frame is not None
-    assert (frame.src, frame.packshot, frame.box) == (A, False, (20, 5, 80, 95))
-    prod.frame_analysis["frames"][A]["box"] = [80, 5, 20, 95]  # кривая рамка в базе — как её нет
-    frame = shop_frames.wardrobe_frame(prod)
-    assert frame is not None and frame.box is None
-    prod.frame_analysis = None  # разметки нет — кадр целиком
-    frame = shop_frames.wardrobe_frame(prod)
-    assert frame is not None and frame.box is None
+
+
+async def test_collect_applies_a_box_row_to_the_wardrobe_frame(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Одиночный кадр (ff3) в перестановку не идёт, но рамку получает в той же партии; ответ
+    в пикселях кадра (384×576) ложится процентами на верхний уровень `frame_analysis.box`, и
+    второй раз позицию не просят."""
+    _settings(monkeypatch)
+    ids = await _seed(sm)
+    fake = FakeBatches()
+    settings = get_settings()
+    batch = await submit_batch(
+        sm, MemoryStorageProvider(), settings, fetch=_fetch, client=fake.client()
+    )
+    assert batch is not None
+    assert batch.items[f"b{ids['ff3']}"] == {
+        "kind": "box",
+        "product_id": ids["ff3"],
+        "src": A,
+        "size": [384, 576],
+    }
+    sent = next(r for r in fake.created[0] if r["custom_id"] == f"b{ids['ff3']}")
+    assert sent["params"]["tools"] == [shop_frames.BOX_TOOL]
+
+    fake.status_payload = {
+        "processing_status": "ended",
+        "results_url": "https://api.example/results",
+    }
+    fake.result_rows = [_box_succeeded(f"b{ids['ff3']}", [96, 58, 288, 600])]
+    summary = await collect_batches(sm, settings, client=fake.client())
+    assert summary["ended"] == 1
+    async with sm() as s:
+        p3 = await s.get(ShopProduct, ids["ff3"])
+        row = await s.get(ShopFrameBatch, batch.id)
+    assert p3 is not None and row is not None
+    state = shop_frames.box_state(p3)
+    assert state is not None
+    assert state["src"] == A and state["box"] == [25.0, 10.1, 75.0, 100.0]
+    assert state["usage"] == {"in": 600, "out": 40}
+    frame = shop_frames.wardrobe_frame(p3, settings)
+    assert frame is not None and frame.box == (25.0, 10.1, 75.0, 100.0)
+    assert (row.counts or {})["applied"] == 1
+    async with sm() as s:
+        again = await shop_frames.pick_box_candidates(s, settings, 10)
+    assert again == [], "рамка есть — второй раз не просим"
+
+    # Модель вещи не увидела (null) — попытка, не рамка; после потолка попыток позицию оставляют.
+    async with sm() as s, s.begin():
+        p3 = await s.get(ShopProduct, ids["ff3"])
+        assert p3 is not None
+        p3.frame_analysis = None
+    batch = await submit_batch(
+        sm, MemoryStorageProvider(), settings, fetch=_fetch, client=fake.client()
+    )
+    assert batch is not None and f"b{ids['ff3']}" in batch.items
+    fake.result_rows = [_box_succeeded(f"b{ids['ff3']}", None)]
+    await collect_batches(sm, settings, client=fake.client())
+    async with sm() as s:
+        p3 = await s.get(ShopProduct, ids["ff3"])
+    assert p3 is not None
+    state = shop_frames.box_state(p3)
+    assert state is not None and state["error"] == "no box" and state["attempts"] == 1

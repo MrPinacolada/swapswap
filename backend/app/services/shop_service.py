@@ -106,6 +106,7 @@ from app.schemas.shop import (
 from app.services import (
     analytics,
     feed_deck,
+    shop_frames,
     shop_profile,
     wardrobe_service,
 )
@@ -672,6 +673,26 @@ def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictu
     показа — от нейронки, если её перестановка применима (D-0.46, `shop_frames.ordered_pictures`),
     иначе порядок магазина."""
     out: list[ShopPictureRead] = []
+    # 23.09: кроп по рамке вещи и отметка кадра для шкафа — из того же разбора (D-0.46). Без
+    # разбора обе функции отвечают «ничего» за словарный lookup, лента их цены не замечает.
+    wardrobe = shop_frames.wardrobe_frame(prod)
+    pad = get_settings().shop_frames_crop_pad
+
+    def _extras(src: str | None) -> dict[str, Any]:
+        # Кроп один на товар (владелец 23.09): только на кадре, который уедет в шкаф, — он же
+        # идёт в пэкшот и в примерку. Рамки остальных кадров лежат в `frame_analysis`, наружу
+        # не отдаются.
+        is_wardrobe = wardrobe is not None and src == wardrobe.src
+        crop = (
+            shop_frames.crop_fraction(wardrobe.box, pad=pad)
+            if is_wardrobe and wardrobe is not None and wardrobe.box is not None
+            else None
+        )
+        return {
+            "crop": [round(x, 4) for x in crop] if crop is not None else None,
+            "wardrobe": is_wardrobe,
+        }
+
     for p in ordered_pictures(prod):
         if isinstance(p, dict):
             preview = p.get("preview_key") or p.get("src")
@@ -686,10 +707,11 @@ def _picture_meta(storage: StorageProvider, prod: ShopProduct) -> list[ShopPictu
                     w=p.get("w"),
                     h=p.get("h"),
                     band_h=p.get("band_h"),
+                    **_extras(p.get("src")),
                 )
             )
         elif p:
-            out.append(ShopPictureRead(url=storage.url(str(p))))
+            out.append(ShopPictureRead(url=storage.url(str(p)), **_extras(str(p))))
     return out
 
 

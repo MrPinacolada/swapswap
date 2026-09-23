@@ -128,8 +128,13 @@ async def _report(batch: ShopFrameBatch, path: Path, fetch: Any, storage: Any) -
                 continue
             flags.append(
                 f"{i}: {f.get('view')} · вещь {f.get('item_visible')} · fit {f.get('item_fit')} "
-                f"· try-on {f.get('tryon_fit')} · packshot {f.get('packshot_fit')} "
-                f"· box {f.get('box') or '—'}"
+                f"· try-on {f.get('tryon_fit')} · packshot {f.get('packshot_fit')}"
+            )
+        box_st = shop_frames.box_state(prod) or {}
+        if box_st:
+            flags.append(
+                f"рамка: {box_st.get('box') or box_st.get('error')} (кадр для шкафа: "
+                f"{'этот' if wf is not None and box_st.get('src') == wf.src else 'другой'})"
             )
         status = (
             f"уверенность {fa.get('confidence'):.2f}"
@@ -181,7 +186,18 @@ ul{{font-size:11px;color:#6b5f66;padding-left:16px;margin:0}}
 
 async def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--store", default="admitad_finn_flare")
+    ap.add_argument("--store", default="admitad_finn_flare", help="ключ коннектора или all")
+    ap.add_argument(
+        "--ids",
+        default="",
+        help="явный список id позиций через запятую (allowlist и «уже размечено» не действуют)",
+    )
+    ap.add_argument(
+        "--random",
+        type=int,
+        default=0,
+        help="случайная выборка N активных позиций с ≥ 2 кадрами из --store (all = все магазины)",
+    )
     ap.add_argument("--limit", type=int, default=100)
     ap.add_argument("--wait-min", type=int, default=90)
     ap.add_argument("--report", type=Path, required=True)
@@ -196,8 +212,30 @@ async def main() -> int:
 
     settings = get_settings()
     settings.shop_frames_enabled = True
-    settings.shop_frames_stores = args.store
-    settings.shop_frames_max_per_batch = args.limit
+    settings.shop_frames_stores = "" if args.store == "all" else args.store
+    settings.shop_frames_max_per_batch = max(args.limit, args.random)
+    product_ids: list[int] | None = None
+    if args.ids:
+        product_ids = [int(x) for x in args.ids.split(",") if x.strip()]
+    elif args.random:
+        from sqlalchemy import func as sa_func
+
+        async with SessionFactory() as s:
+            q = (
+                select(ShopProduct.id)
+                .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+                .where(
+                    ShopProduct.status == "ACTIVE",
+                    ShopStore.enabled.is_(True),
+                    sa_func.jsonb_array_length(ShopProduct.pictures) >= 2,
+                )
+                .order_by(sa_func.random())
+                .limit(args.random)
+            )
+            if args.store != "all":
+                q = q.where(ShopStore.connector_key == args.store)
+            product_ids = list(await s.scalars(q))
+        _log.info("random: %s позиций: %s", len(product_ids), product_ids)
     if args.model:
         settings.shop_frames_model = args.model
     if args.reset:
@@ -226,7 +264,12 @@ async def main() -> int:
         fetch = make_fetch(client, max_bytes=settings.max_photo_bytes)
         if not args.collect_only:
             batch = await shop_frames.submit_batch(
-                SessionFactory, storage, settings, fetch=fetch, limit=args.limit
+                SessionFactory,
+                storage,
+                settings,
+                fetch=fetch,
+                limit=len(product_ids) if product_ids else args.limit,
+                product_ids=product_ids,
             )
             if batch is None:
                 _log.error("партия не отправлена (см. лог выше)")
@@ -234,6 +277,10 @@ async def main() -> int:
             _log.info("отправлено: %s позиций, batch %s", len(batch.items), batch.batch_id)
 
         deadline = time.monotonic() + args.wait_min * 60
+        # Две волны: сначала перестановка, за ней — рамки по кадрам для шкафа (они выбираются
+        # только после перестановки). Крон на проде делает то же цепочкой submit → collect →
+        # submit; здесь вторая отправка руками, когда первая партия собрана.
+        boxes_sent = args.collect_only
         while True:
             summary = await shop_frames.collect_batches(SessionFactory, settings)
             _log.info("collect: %s", summary)
@@ -243,6 +290,22 @@ async def main() -> int:
                         select(ShopFrameBatch).where(ShopFrameBatch.status == "in_progress")
                     )
                 ).all()
+            if not pending and not boxes_sent:
+                boxes_sent = True
+                box_batch = await shop_frames.submit_batch(
+                    SessionFactory,
+                    storage,
+                    settings,
+                    fetch=fetch,
+                    limit=len(product_ids) if product_ids else args.limit,
+                    product_ids=product_ids,
+                )
+                if box_batch is not None:
+                    _log.info(
+                        "рамки: %s запросов, batch %s", len(box_batch.items), box_batch.batch_id
+                    )
+                    await asyncio.sleep(30)
+                    continue
             if not pending:
                 break
             if time.monotonic() > deadline:

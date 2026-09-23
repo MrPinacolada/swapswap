@@ -21,6 +21,12 @@ export interface ShopPicture {
   w: number | null;
   h: number | null;
   band_h?: number | null;
+  /** 23.09: кроп до вещи по рамке нейронки (D-0.46) — доли кадра [left, top, right, bottom],
+   *  0..1; только у кадра с `wardrobe`, у остальных `null`. То, что бэк отрежет при импорте в
+   *  шкаф. Лента по нему НЕ кропит (владелец: лента без кропа). */
+  crop?: [number, number, number, number] | null;
+  /** Этот кадр уедет в шкаф (лучший пэкшот, иначе лучший для примерки, иначе первый). */
+  wardrobe?: boolean;
 }
 
 /** Магазин на карточке: только имя (`display_name` коннектора, «O'STIN»), строкой над названием

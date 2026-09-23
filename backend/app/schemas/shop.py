@@ -39,6 +39,14 @@ class ShopPictureRead(BaseModel):
     h: int | None = None
     # Высота полосы в px превью (воркер `shop_media`): клиент выравнивает полосу с фото по нему.
     band_h: int | None = None
+    # 23.09: кроп до вещи по рамке нейронки (D-0.46 `box` + отступ `SHOP_FRAMES_CROP_PAD`) — доли
+    # кадра [left, top, right, bottom], 0..1. Один на товар: только у кадра с `wardrobe=True`
+    # (он идёт и в пэкшот, и в примерку), у остальных None. Это то, что реально отрежется при
+    # импорте в шкаф; лента сама по нему НЕ кропит (владелец: лента без кропа).
+    crop: list[float] | None = None
+    # Этот кадр уедет в шкаф (`shop_frames.wardrobe_frame`): лучший пэкшот, иначе лучший для
+    # примерки, иначе первый кадр порядка показа.
+    wardrobe: bool = False
 
 
 class ShopProductCard(BaseModel):

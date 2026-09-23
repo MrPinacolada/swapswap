@@ -43,7 +43,7 @@ import hashlib
 import io
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -178,21 +178,6 @@ FRAME_TOOL: dict[str, Any] = {
                                 "Other products or several garments are prominent in the frame."
                             ),
                         },
-                        "box": {
-                            "type": ["array", "null"],
-                            "items": {"type": "integer", "minimum": 0, "maximum": 100},
-                            "minItems": 4,
-                            "maxItems": 4,
-                            "description": (
-                                "Bounding box of the named garment in the FULL photo (Frame i) "
-                                "as integer percentages of the photo width and height: "
-                                "[left, top, right, bottom], 0..100. Tight around that garment "
-                                "only: leave out the model's head, bare legs, shoes and other "
-                                "garments as far as possible, but keep every part of the named "
-                                "garment (sleeves, hem, straps) even where a hand or a bag "
-                                "overlaps it. null when the garment is not visible."
-                            ),
-                        },
                     },
                     "required": [
                         "index",
@@ -202,7 +187,6 @@ FRAME_TOOL: dict[str, Any] = {
                         "tryon_fit",
                         "packshot_fit",
                         "other_items",
-                        "box",
                     ],
                 },
             },
@@ -274,8 +258,9 @@ class WardrobeFrame:
     box: Box | None = None
 
 
-def _frame_flags(prod: ShopProduct) -> dict[str, Any]:
-    fa = prod.frame_analysis
+def frame_flags(prod: ShopProduct) -> dict[str, Any]:
+    """Флаги по кадрам из `frame_analysis` по `src`; пусто, если разбора не было."""
+    fa = getattr(prod, "frame_analysis", None)
     frames = fa.get("frames") if isinstance(fa, dict) else None
     return frames if isinstance(frames, dict) else {}
 
@@ -306,7 +291,7 @@ def wardrobe_frame(prod: ShopProduct, settings: Settings | None = None) -> Wardr
     ]
     if not entries:
         return None
-    flags = _frame_flags(prod)
+    flags = frame_flags(prod)
 
     def _best(key: str, floor: int) -> tuple[Any, str] | None:
         # max по СТАБИЛЬНОМУ порядку показа: при равных баллах побеждает кадр, который нейронка
@@ -321,8 +306,13 @@ def wardrobe_frame(prod: ShopProduct, settings: Settings | None = None) -> Wardr
         return best
 
     def _box(src: str) -> Box | None:
-        entry = flags.get(src)
-        return parse_box(entry.get("box")) if isinstance(entry, dict) else None
+        # Рамка живёт на верхнем уровне `frame_analysis.box` и относится к одному кадру (`src`):
+        # сменился кадр для шкафа — рамка чужая, её как бы нет (и `pick_box_candidates` попросит
+        # новую).
+        state = box_state(prod)
+        if state is None or state.get("src") != src:
+            return None
+        return parse_box(state.get("box"))
 
     pack = _best("packshot_fit", WARDROBE_PACKSHOT_MIN)
     if pack is not None:
@@ -357,7 +347,7 @@ def analysis_is_current(prod: ShopProduct, settings: Settings) -> bool:
 # ── Запрос ─────────────────────────────────────────────────────────────────────────────────────
 
 
-def build_prompt(
+def build_prompt(  # noqa: PLR0913 — параметры запроса, не состояние
     title: str,
     category_key: str | None,
     store_name: str,
@@ -400,14 +390,6 @@ def build_prompt(
         "fills the card image beats a full-length shot where the garment is cut off.\n\n"
         "Task 2, per-frame flags for every frame, as described in the tool schema; judge "
         "item_fit by the card image, tryon_fit and packshot_fit by the full photo.\n\n"
-        "Task 3, box for every frame: the bounding box of the named garment in the FULL photo "
-        "(Frame i), as integer percentages of its width and height [left, top, right, bottom]. "
-        "The box is used to cut the garment out of the photo for the wardrobe and for virtual "
-        "try-on, so it must be tight around the named garment and nothing else: no head, no "
-        "bare legs, no shoes, no other garments, as far as the garment's own outline allows. "
-        "Never cut the garment itself: sleeves, hem and straps stay inside the box even if a "
-        "hand, hair or a bag overlaps them. When in doubt, make the box a little larger, not "
-        "smaller. null when the named garment is not visible in that frame.\n\n"
         "Answer only by calling the tool."
     )
     return text
@@ -419,9 +401,10 @@ def _jpeg_b64(img: Image.Image) -> str:
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
-def prepare_image(raw: bytes, width: int) -> tuple[str, str] | None:
+def prepare_image(raw: bytes, width: int) -> tuple[str, str, tuple[int, int]] | None:
     """Ужать кадр до `width` по ширине → (base64 JPEG полного кадра, base64 JPEG вида на
-    карточке — верхние `CARD_TOP_FRACTION`). None — не картинка."""
+    карточке — верхние `CARD_TOP_FRACTION`, размер полного кадра в px как он ушёл модели).
+    Размер нужен рамке: модель отдаёт её в пикселях ЭТОГО кадра (23.09). None — не картинка."""
     try:
         with Image.open(io.BytesIO(raw)) as img:
             img.load()
@@ -434,7 +417,7 @@ def prepare_image(raw: bytes, width: int) -> tuple[str, str] | None:
         height = max(round(rgb.height * width / rgb.width), 1)
         rgb = rgb.resize((width, height), Image.Resampling.LANCZOS)
     card = rgb.crop((0, 0, rgb.width, max(round(rgb.height * CARD_TOP_FRACTION), 1)))
-    return _jpeg_b64(rgb), _jpeg_b64(card)
+    return _jpeg_b64(rgb), _jpeg_b64(card), (rgb.width, rgb.height)
 
 
 def build_request(
@@ -478,6 +461,234 @@ def build_request(
 
 def custom_id_for(product_id: int) -> str:
     return f"p{product_id}"
+
+
+# ── Рамка вещи: отдельный одиночный запрос по кадру для шкафа (владелец 23.09) ───────────────
+#
+# Почему не в общем разборе: с восемью кадрами и «видами на карточке» в одном запросе рамка
+# плывёт — у 5 из 30 позиций низ обрезался около границы вида на карточке (55 %), и усиление
+# инструкции не помогло. На ОДНОМ кадре без второй картинки та же модель отдаёт рамку точно
+# (проверено на пяти кадрах 23.09). Отсюда второй вид запроса в той же партии: по одной позиции
+# один кадр — тот, что уедет в шкаф (`wardrobe_frame`), — и одна рамка. Кроп один на товар: он же
+# идёт в пэкшот и в примерку. Позиции с одним кадром в перестановку не идут (нечего
+# переставлять), а рамку получают: у The Cultt весь каталог по одному кадру.
+#
+# Координаты просим В ПИКСЕЛЯХ кадра, как он ушёл (размер — в промпте): проценты модель считает
+# плохо (первый прогон 23.09: рамки на треть кадра мимо), пиксели своего изображения — точно.
+# В базу ложатся проценты (`_px_to_pct`): они не зависят от размера кадра в запросе и превью.
+
+BOX_TOOL: dict[str, Any] = {
+    "name": "garment_box",
+    "description": "Tight bounding box of the named garment in the photo. Call exactly once.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "box": {
+                "type": ["array", "null"],
+                "items": {"type": "integer", "minimum": 0},
+                "minItems": 4,
+                "maxItems": 4,
+                "description": (
+                    "[left, top, right, bottom] in PIXELS of the image as given, origin at the "
+                    "top-left corner. null when the named garment is not visible."
+                ),
+            },
+            "note": {
+                "type": "string",
+                "description": "One short sentence: what is inside the box.",
+            },
+        },
+        "required": ["box", "note"],
+    },
+}
+#: Оценка токенов одного рамочного запроса без картинки (промпт + ответ).
+_EST_BOX_PROMPT_TOKENS = 220
+_EST_BOX_OUT_TOKENS = 60
+
+
+def custom_id_for_box(product_id: int) -> str:
+    return f"b{product_id}"
+
+
+def build_box_prompt(title: str, category_key: str | None, size: tuple[int, int]) -> str:
+    return (
+        f"Photo of one clothing product. Product title (Russian): «{title}». "
+        f"Category key: {category_key or 'unknown'}.\n"
+        f"The image is {size[0]} pixels wide and {size[1]} pixels high. "
+        "Give the tight bounding box of the NAMED garment only, in pixel coordinates of this "
+        "image: [left, top, right, bottom], origin at the top-left corner. The box is used to cut "
+        "the garment out of the photo for a wardrobe packshot and for virtual try-on, so it must "
+        "hold the garment and nothing else: exclude the model's head, bare legs, shoes and any "
+        "other garment as far as the garment's own outline allows, but keep every part of the "
+        "named garment inside (sleeves, hem, straps), even where a hand or a bag overlaps it. "
+        "Think about where the garment's topmost and bottommost points are before answering. "
+        "When in doubt, make the box a little larger, not smaller. null if the named garment is "
+        "not visible. Answer only by calling the tool."
+    )
+
+
+def build_box_request(
+    *,
+    custom_id: str,
+    model: str,
+    title: str,
+    category_key: str | None,
+    image_b64: str,
+    size: tuple[int, int],
+) -> dict[str, Any]:
+    """Один рамочный элемент `requests`: промпт с размером кадра, один кадр, forced tool."""
+    return {
+        "custom_id": custom_id,
+        "params": {
+            "model": model,
+            "max_tokens": 200,
+            "tools": [BOX_TOOL],
+            "tool_choice": {"type": "tool", "name": BOX_TOOL["name"]},
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": build_box_prompt(title, category_key, size)},
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/jpeg",
+                                "data": image_b64,
+                            },
+                        },
+                    ],
+                }
+            ],
+        },
+    }
+
+
+def parse_box_result(payload: dict[str, Any], size: tuple[int, int]) -> Box | None:
+    """Ответ рамочного тула → рамка в процентах кадра; None — вещи не видно или мусор."""
+    return parse_box(_px_to_pct(payload.get("box"), size))
+
+
+def box_state(prod: ShopProduct) -> dict[str, Any] | None:
+    """Рамка позиции (верхний уровень `frame_analysis.box`): {src, box | error, attempts, …}."""
+    fa = getattr(prod, "frame_analysis", None)
+    state = fa.get("box") if isinstance(fa, dict) else None
+    return state if isinstance(state, dict) else None
+
+
+def box_is_current(prod: ShopProduct, settings: Settings) -> bool:
+    """Рамку НЕ надо запрашивать: она есть для кадра, который сейчас уедет в шкаф, либо на этом
+    кадре исчерпаны попытки. Сменился кадр для шкафа (перестановка, новые фото) — рамка стала
+    чужой, запрашиваем заново."""
+    state = box_state(prod)
+    if state is None:
+        return False
+    frame = wardrobe_frame(prod, settings)
+    if frame is None or state.get("src") != frame.src:
+        return False
+    if parse_box(state.get("box")) is not None:
+        return True
+    attempts = state.get("attempts")
+    return isinstance(attempts, int) and attempts >= settings.shop_frames_max_attempts
+
+
+def box_record(
+    prod: ShopProduct,
+    *,
+    src: str,
+    box: Box,
+    model: str,
+    batch_id: str,
+    usage: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """`frame_analysis` с новой рамкой; перестановка и флаги остаются как были."""
+    fa = dict(prod.frame_analysis) if isinstance(prod.frame_analysis, dict) else {}
+    fa.setdefault("v", ANALYSIS_VERSION)
+    fa["box"] = {
+        "src": src,
+        "box": [round(float(x), 1) for x in box],
+        "model": model,
+        "batch_id": batch_id,
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "usage": {
+            "in": int((usage or {}).get("input_tokens") or 0),
+            "out": int((usage or {}).get("output_tokens") or 0),
+        },
+    }
+    return fa
+
+
+def box_failure_record(prod: ShopProduct, *, src: str, error: str) -> dict[str, Any]:
+    """Неудача рамки на этом кадре: попытки копятся, пока кадр для шкафа тот же."""
+    fa = dict(prod.frame_analysis) if isinstance(prod.frame_analysis, dict) else {}
+    fa.setdefault("v", ANALYSIS_VERSION)
+    prev = box_state(prod) or {}
+    attempts = int(prev.get("attempts") or 0) if prev.get("src") == src else 0
+    fa["box"] = {
+        "src": src,
+        "error": error[:120],
+        "attempts": attempts + 1,
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    return fa
+
+
+async def pick_box_candidates(
+    session: AsyncSession,
+    settings: Settings,
+    limit: int,
+    *,
+    product_ids: Sequence[int] | None = None,
+) -> list[tuple[ShopProduct, ShopStore]]:
+    """Позиции, которым нужна рамка: активные, из разрешённых магазинов, кадр для шкафа известен
+    (один кадр — он и есть; несколько — есть актуальная перестановка, иначе выбор кадра ещё
+    сменится), и рамки для этого кадра нет. `product_ids` — явный список (пилот, повтор):
+    allowlist не действует, «рамка уже есть» тоже (повтор и есть намерение)."""
+    if limit <= 0:
+        return []
+    allow = settings.shop_frames_store_keys
+    q = (
+        select(ShopProduct, ShopStore)
+        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+        .where(
+            ShopProduct.status == ShopProductStatus.ACTIVE,
+            ShopStore.enabled.is_(True),
+            func.jsonb_array_length(ShopProduct.pictures) >= 1,
+        )
+        .order_by(ShopProduct.id)
+    )
+    if product_ids is not None:
+        q = q.where(ShopProduct.id.in_(list(product_ids)))
+    elif allow:
+        q = q.where(ShopStore.connector_key.in_(sorted(allow)))
+    out: list[tuple[ShopProduct, ShopStore]] = []
+    async for prod, store in await session.stream(q):
+        srcs = picture_srcs(prod.pictures)
+        if not srcs:
+            continue
+        ranked = analysis_order(prod, settings) is not None or analysis_is_current(prod, settings)
+        if len(srcs) > 1 and not ranked:
+            continue  # кадр для шкафа выберется после перестановки — рамку потом
+        if product_ids is None and box_is_current(prod, settings):
+            continue
+        out.append((prod, store))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def estimate_box_position_usd(settings: Settings) -> float:
+    return estimate_box_batch_usd(settings, positions=1)
+
+
+def estimate_box_batch_usd(settings: Settings, *, positions: int) -> float:
+    w = settings.shop_frames_image_width
+    per_image = w * round(w * 1.5) // 750
+    return batch_usd(
+        settings,
+        positions * (per_image + _EST_BOX_PROMPT_TOKENS),
+        positions * _EST_BOX_OUT_TOKENS,
+    )
 
 
 def _batch_prices(settings: Settings) -> tuple[float, float]:
@@ -539,9 +750,33 @@ def parse_result(payload: dict[str, Any], n_frames: int) -> dict[str, Any] | Non
             "tryon_fit": _score(raw.get("tryon_fit")),
             "packshot_fit": _score(raw.get("packshot_fit")),
             "other_items": bool(raw.get("other_items")),
-            "box": parse_box(raw.get("box")),
         }
     return {"order": idx, "confidence": float(confidence), "frames": frames}
+
+
+def _px_to_pct(v: Any, size: tuple[int, int]) -> list[float] | None:
+    """Пиксели кадра `size` → проценты (одна десятая); мусор пропускаем дальше в `parse_box`,
+    он же и отвергнет. Пиксель за краем кадра прижимается к краю: модель иногда отдаёт
+    `right = width + 1`, и терять из-за этого рамку целиком не стоит."""
+    if not isinstance(v, list | tuple) or len(v) != 4:
+        return None
+    w, h = size
+    if w <= 0 or h <= 0:
+        return None
+    try:
+        left, top, right, bottom = (float(x) for x in v)
+    except (TypeError, ValueError):
+        return None
+    return [
+        round(100 * _clamp(left, w) / w, 1),
+        round(100 * _clamp(top, h) / h, 1),
+        round(100 * _clamp(right, w) / w, 1),
+        round(100 * _clamp(bottom, h) / h, 1),
+    ]
+
+
+def _clamp(x: float, upper: int) -> float:
+    return min(max(x, 0.0), float(upper))
 
 
 def partition_by_head(order: list[int], head_frames: int | None) -> list[int]:
@@ -564,19 +799,21 @@ def _score(v: Any) -> int | None:
 
 #: Рамка вещи на кадре: [left, top, right, bottom] в процентах ширины и высоты ПОЛНОГО кадра
 #: (после EXIF-поворота — `prepare_image` и `images.process_image` поворачивают одинаково).
-Box = tuple[int, int, int, int]
+#: Хранится в процентах (с десятыми), хотя модель отдаёт пиксели своего кадра: проценты не
+#: зависят от того, какой размер кадра ушёл в запрос и какой лежит в превью.
+Box = tuple[float, float, float, float]
 #: Меньше этого (в процентах стороны) рамка — шум модели, не вещь: не храним и не кропим.
 BOX_MIN_SIDE = 3
 
 
 def parse_box(v: Any) -> Box | None:
-    """`box` из ответа тула: четыре целых 0..100, left < right, top < bottom, стороны не уже
+    """`box` в процентах: четыре числа 0..100, left < right, top < bottom, стороны не уже
     `BOX_MIN_SIDE`. Всё остальное (null, мусор, вырожденная рамка) — «рамки нет»: без неё кадр
     идёт в шкаф целиком, как до 23.09, а неверная рамка стоила бы отрезанного рукава."""
     if not isinstance(v, list | tuple) or len(v) != 4:
         return None
     try:
-        left, top, right, bottom = (int(x) for x in v)
+        left, top, right, bottom = (float(x) for x in v)
     except (TypeError, ValueError):
         return None
     if not (0 <= left < right <= 100 and 0 <= top < bottom <= 100):
@@ -822,11 +1059,19 @@ async def _submitted_today(session: AsyncSession) -> int:
 
 
 async def pick_candidates(
-    session: AsyncSession, settings: Settings, limit: int
+    session: AsyncSession,
+    settings: Settings,
+    limit: int,
+    *,
+    product_ids: Sequence[int] | None = None,
 ) -> list[tuple[ShopProduct, ShopStore]]:
     """Позиции для партии: активные, из разрешённых магазинов, с двумя и более кадрами, без
     актуального результата и не в партии в полёте. Порядок — по id: пилот идёт по каталогу
-    ровно, а не по случайной выборке."""
+    ровно, а не по случайной выборке.
+
+    `product_ids` — явный список (пилот на выборке, повтор из CRM): те же фильтры по статусу и
+    магазину, но allowlist и «результат уже есть» не применяются — явный список и есть намерение
+    прогнать именно их, в том числе заново."""
     if limit <= 0:
         return []
     allow = settings.shop_frames_store_keys
@@ -840,13 +1085,15 @@ async def pick_candidates(
         )
         .order_by(ShopProduct.id)
     )
-    if allow:
+    if product_ids is not None:
+        q = q.where(ShopProduct.id.in_(list(product_ids)))
+    elif allow:
         q = q.where(ShopStore.connector_key.in_(sorted(allow)))
     out: list[tuple[ShopProduct, ShopStore]] = []
     # Кандидатов фильтруем в Python: применимость результата зависит от набора `src`, который
     # в jsonb лежит в двух видах (строка / словарь) — в SQL это сравнение не выразить дёшево.
     async for prod, store in await session.stream(q):
-        if analysis_is_current(prod, settings):
+        if product_ids is None and analysis_is_current(prod, settings):
             continue
         out.append((prod, store))
         if len(out) >= limit:
@@ -881,9 +1128,11 @@ async def submit_batch(
     fetch: Fetch,
     client: BatchesClient | None = None,
     limit: int | None = None,
+    product_ids: Sequence[int] | None = None,
 ) -> ShopFrameBatch | None:
     """Собрать партию и отправить. None — отправлять нечего (или нельзя): выключено, нет ключа,
-    партия уже в полёте, дневной бюджет исчерпан, кандидатов нет.
+    партия уже в полёте, дневной бюджет исчерпан, кандидатов нет. `product_ids` — явная
+    выборка (см. `pick_candidates`), бюджет и потолки действуют как обычно.
 
     Бюджет (владелец 23.09): если в CRM задан бюджет в долларах на сутки, размер партии режется
     под остаток `бюджет − потрачено сегодня` по ВЕРХНЕЙ оценке позиции (максимум кадров), так
@@ -901,6 +1150,7 @@ async def submit_batch(
             _log.info("shop frames: a batch is still in flight, skipped")
             return None
         budget_usd = await daily_budget_usd(session)
+        remaining: float | None = None
         if budget_usd is not None:
             spent = await spent_today_usd(session, settings)
             remaining = budget_usd - spent
@@ -921,7 +1171,24 @@ async def submit_batch(
                 return None
         if limit is not None:
             cap = min(cap, limit)
-        picked = await pick_candidates(session, settings, cap)
+        picked = await pick_candidates(session, settings, cap, product_ids=product_ids)
+        # Рамки — вторым видом запроса в той же партии, по позициям, у которых кадр для шкафа
+        # уже известен (одиночный кадр или перестановка применена). Дёшево: один кадр на позицию.
+        # В бюджетном режиме — на то, что останется после перестановок (по верхней оценке).
+        box_cap = cap
+        if remaining is not None:
+            left = remaining - len(picked) * estimate_position_usd(settings)
+            box_cap = min(cap, int(left // estimate_box_position_usd(settings)))
+        box_picked = (
+            await pick_box_candidates(session, settings, box_cap, product_ids=product_ids)
+            if box_cap > 0
+            else []
+        )
+        box_jobs: list[tuple[int, str, str | None, Any, str]] = []
+        for prod, _store in box_picked:
+            frame = wardrobe_frame(prod, settings)
+            if frame is not None:
+                box_jobs.append((prod.id, prod.title, prod.category_key, frame.entry, frame.src))
         # Всё, что нужно для запроса, снимаем здесь: сессия закрывается до сети.
         jobs = [
             (
@@ -934,13 +1201,13 @@ async def submit_batch(
             )
             for prod, store in picked
         ]
-    if not jobs:
+    if not jobs and not box_jobs:
         _log.info("shop frames: no candidates")
         return None
 
     sem = asyncio.Semaphore(DOWNLOADS_PARALLEL)
 
-    async def _image(entry: Any) -> tuple[str, str] | None:
+    async def _image(entry: Any) -> tuple[str, str, tuple[int, int]] | None:
         async with sem:
             raw = await _frame_bytes(storage, entry, fetch)
         if raw is None:
@@ -969,12 +1236,32 @@ async def submit_batch(
                 title=title,
                 category_key=category_key,
                 store_name=store_name,
-                images=[img for src, img in kept if src],
+                images=[(img[0], img[1]) for src, img in kept if src],
                 head_frames=head_kept,
             )
         )
         items[cid] = {"product_id": product_id, "srcs": srcs, "head": head_kept}
         frames_total += len(srcs)
+    box_requests = 0
+    for product_id, title, category_key, entry, src in box_jobs:
+        img = await _image(entry)
+        if img is None:
+            continue
+        cid = custom_id_for_box(product_id)
+        requests.append(
+            build_box_request(
+                custom_id=cid,
+                model=settings.shop_frames_model,
+                title=title,
+                category_key=category_key,
+                image_b64=img[0],
+                size=img[2],
+            )
+        )
+        # `size` — размер кадра, ушедшего модели: `collect` переводит по нему рамку из пикселей
+        # в проценты.
+        items[cid] = {"kind": "box", "product_id": product_id, "src": src, "size": list(img[2])}
+        box_requests += 1
     if not requests:
         _log.info("shop frames: nothing downloadable among %s candidates", len(jobs))
         return None
@@ -984,8 +1271,11 @@ async def submit_batch(
     batch_id = str(created.get("id") or "")
     if not batch_id:
         raise RuntimeError("batch create: no id in response")
-    est_in = frames_total * _per_frame_tokens(settings) + len(requests) * _EST_PROMPT_TOKENS
-    est_usd = estimate_batch_usd(settings, positions=len(requests), frames=frames_total)
+    rank_requests = len(requests) - box_requests
+    est_in = frames_total * _per_frame_tokens(settings) + rank_requests * _EST_PROMPT_TOKENS
+    est_usd = estimate_batch_usd(
+        settings, positions=rank_requests, frames=frames_total
+    ) + estimate_box_batch_usd(settings, positions=box_requests)
     row = ShopFrameBatch(
         batch_id=batch_id,
         model=settings.shop_frames_model,
@@ -998,10 +1288,12 @@ async def submit_batch(
     async with sm() as session, session.begin():
         session.add(row)
     _log.info(
-        "shop frames: batch %s submitted: %s products, %s frames, ~%s input tokens, ~$%.3f",
+        "shop frames: batch %s submitted: %s products, %s frames, %s boxes, ~%s input tokens, "
+        "~$%.3f",
         batch_id,
-        len(requests),
+        rank_requests,
         frames_total,
+        box_requests,
         est_in,
         est_usd,
     )
@@ -1028,6 +1320,9 @@ async def _apply_row(
     item = (batch.items or {}).get(cid)
     if not item:
         counts["unknown"] += 1
+        return
+    if item.get("kind") == "box":
+        await _apply_box_row(session, settings, batch, row, item, counts, usage)
         return
     product_id = int(item["product_id"])
     srcs = [str(s) for s in item["srcs"]]
@@ -1074,6 +1369,48 @@ async def _apply_row(
         counts["applied"] += 1
     if _top_changed(before, after, FEED_PREFETCH_FRAMES):
         reordered.append(product_id)
+
+
+async def _apply_box_row(
+    session: AsyncSession,
+    settings: Settings,
+    batch: ShopFrameBatch,
+    row: dict[str, Any],
+    item: dict[str, Any],
+    counts: dict[str, int],
+    usage: dict[str, int],
+) -> None:
+    """Рамочный ответ: рамка кладётся на верхний уровень `frame_analysis.box` вместе с `src`
+    кадра. Кадр, ушедший из карточки, — результат не про неё (discarded)."""
+    product_id = int(item["product_id"])
+    src = str(item.get("src") or "")
+    raw_size = item.get("size") or [0, 0]
+    size = (int(raw_size[0]), int(raw_size[1]))
+    prod = await session.get(ShopProduct, product_id, with_for_update=True)
+    if prod is None or src not in picture_srcs(prod.pictures):
+        counts["discarded"] += 1
+        return
+    result = row.get("result") or {}
+    rtype = result.get("type")
+    if rtype != "succeeded":
+        kind = rtype if rtype in {"errored", "expired", "canceled"} else "errored"
+        counts[kind] += 1
+        prod.frame_analysis = box_failure_record(prod, src=src, error=f"batch:{kind}")
+        return
+    message = result.get("message") or {}
+    u = message.get("usage") or {}
+    usage["in"] += int(u.get("input_tokens") or 0)
+    usage["out"] += int(u.get("output_tokens") or 0)
+    payload = extract_tool_input(message)
+    box = parse_box_result(payload, size) if payload else None
+    if box is None:
+        counts["invalid"] += 1
+        prod.frame_analysis = box_failure_record(prod, src=src, error="no box")
+        return
+    prod.frame_analysis = box_record(
+        prod, src=src, box=box, model=batch.model, batch_id=batch.batch_id, usage=u
+    )
+    counts["applied"] += 1
 
 
 async def collect_batches(

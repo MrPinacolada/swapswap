@@ -22,8 +22,17 @@ const rawCard = {
   price: 2490,
   pictures: ['https://cdn/a.jpg', 'https://cdn/b.jpg'],
   pictures_meta: [
-    { url: 'https://cdn/a.jpg', band_url: 'https://s3/a-band.png', blurhash: 'LKO2', w: 800, h: 1000, band_h: 240 },
-    { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
+    {
+      url: 'https://cdn/a.jpg',
+      band_url: 'https://s3/a-band.png',
+      blurhash: 'LKO2',
+      w: 800,
+      h: 1000,
+      band_h: 240,
+      crop: [0.21, 0.036, 0.79, 0.964],
+      wardrobe: true,
+    },
+    { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null, crop: null, wardrobe: false },
   ],
   band_blur_url: 'https://s3/a-band.png',
   store: { id: 3, name: 'Магазин А' },
@@ -82,6 +91,8 @@ describe('parseProductCard', () => {
       w: null,
       h: null,
       band_h: null,
+      crop: null,
+      wardrobe: false,
     });
     expect(c.band_blur_url).toBeNull();
   });

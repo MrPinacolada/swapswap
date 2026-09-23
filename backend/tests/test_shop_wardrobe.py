@@ -940,7 +940,9 @@ async def test_add_crops_the_snapshot_by_the_garment_box(
             "v": 2,
             "order": [boxed["src"]],
             "confidence": 0.9,
-            "frames": {boxed["src"]: {"packshot_fit": 0, "tryon_fit": 3, "box": [25, 10, 75, 90]}},
+            "frames": {boxed["src"]: {"packshot_fit": 0, "tryon_fit": 3}},
+            # Рамка — отдельным запросом по кадру для шкафа, на верхнем уровне вместе с `src`.
+            "box": {"src": boxed["src"], "box": [25, 10, 75, 90]},
         },
     )
     plain = await _picture(mem_storage, store_id, "p-plain", 0, (30, 90, 30))
@@ -972,6 +974,18 @@ async def test_add_crops_the_snapshot_by_the_garment_box(
             )
         )
     assert [(e.props or {}).get("cropped") for e in events] == [True, False]
+
+    # Контракт карточки несёт тот же кроп и отметку кадра для шкафа (дев-обводка на клиенте):
+    # доли кадра с отступом, у кадра без рамки — null и wardrobe по правилу выбора кадра.
+    r = await api.get(f"/shop/products/{pid_boxed}", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    meta = r.json()["pictures_meta"]
+    assert len(meta) == 1 and meta[0]["wardrobe"] is True
+    assert meta[0]["crop"] == pytest.approx([0.21, 0.036, 0.79, 0.964], abs=1e-4)
+    r = await api.get(f"/shop/products/{pid_plain}", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    meta = r.json()["pictures_meta"]
+    assert meta[0]["crop"] is None and meta[0]["wardrobe"] is True
 
 
 class _RecordingPackshot:

@@ -75,6 +75,17 @@ export function parseStoreDetailBrief(raw: unknown): ShopStoreDetailBrief {
   };
 }
 
+/** Кроп до вещи (23.09): ровно четыре числа в 0..1, левый край левее правого, верх выше низа;
+ *  всё остальное — «рамки нет». Бэк уже отфильтровал, но контракт зеркалим руками. */
+function parseCrop(v: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(v) || v.length !== 4) return null;
+  const [a, b, c, d] = v.map((x) => (typeof x === 'number' && Number.isFinite(x) ? x : NaN));
+  if (a === undefined || b === undefined || c === undefined || d === undefined) return null;
+  if ([a, b, c, d].some((x) => Number.isNaN(x) || x < 0 || x > 1)) return null;
+  if (!(a < c && b < d)) return null;
+  return [a, b, c, d];
+}
+
 export function parsePictureMeta(raw: unknown): ShopPicture | null {
   const r = obj(raw);
   const url = str(r.url);
@@ -86,6 +97,8 @@ export function parsePictureMeta(raw: unknown): ShopPicture | null {
     w: num(r.w),
     h: num(r.h),
     band_h: num(r.band_h),
+    crop: parseCrop(r.crop),
+    wardrobe: r.wardrobe === true,
   };
 }
 
@@ -97,6 +110,8 @@ const emptyPicture = (url: string): ShopPicture => ({
   w: null,
   h: null,
   band_h: null,
+  crop: null,
+  wardrobe: false,
 });
 
 /** Карточка колоды / сетки / избранного. `photo_count` без поля = число кадров; `pictures_meta`
