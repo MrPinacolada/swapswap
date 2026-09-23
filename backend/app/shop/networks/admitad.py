@@ -169,8 +169,16 @@ class AdmitadAdapter(NetworkAdapter):
             return None
         params, extra = offer_params(elem)
         category_id = (elem.findtext("categoryId") or "").strip() or None
-        title = (elem.findtext("model") or elem.findtext("name") or "").strip()
+        model = (elem.findtext("model") or "").strip()
+        name = (elem.findtext("name") or "").strip()
+        title = model or name
         attrs = dict(extra)
+        # `<name>` рядом с `<model>`: у большинства магазинов это одно и то же (или `name` пусто),
+        # но у SELA `<model>` — артикул («SL6806011536»), а человеческое название лежит в
+        # `<name>`. Заголовок остаётся прежним (`model or name`), чтобы не менять карточки
+        # остальных магазинов; коннектор, которому нужен `<name>`, берёт его из `attrs`.
+        if name and name != title:
+            attrs["name"] = name
         for tag, key in (("vendorCode", "vendor_code"), ("market_category", "market_category")):
             value = (elem.findtext(tag) or "").strip()
             if value:

@@ -25,12 +25,20 @@ from app.shop.connectors.admitad_love_republic import (
     clean_description,
 )
 from app.shop.connectors.admitad_ostin import AdmitadOstinConnector
+from app.shop.connectors.admitad_sela import AdmitadSelaConnector, strip_footnote
 from app.shop.connectors.admitad_sportmaster import AdmitadSportmasterConnector
+from app.shop.connectors.admitad_thecultt import AdmitadTheCulttConnector, size_label
 from app.shop.connectors.base import EXCLUDED_ATOMICS, StoreConnector
 from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
 from app.shop.dto import NormalizedProduct, RawOffer
 from app.shop.networks.admitad import AdmitadAdapter, parse_legal_info
-from app.shop.networks.base import HttpSession, NetworkError, append_query, redact_url
+from app.shop.networks.base import (
+    HttpSession,
+    NetworkError,
+    YmlStream,
+    append_query,
+    redact_url,
+)
 from app.shop.networks.gdeslon import GdeSlonAdapter, parse_advertiser, parse_erid
 from app.shop.registry import CONNECTORS, enabled_connectors, parse_disabled
 from app.shop.sync import build_products
@@ -44,6 +52,12 @@ BOUTIQUE_XML = (FIXTURES / "admitad_boutique.xml").read_bytes()
 # 14647 = магазин без дерева и без одежды в большинстве узлов (Спортмастер): ветка берётся из
 # `param[Пол]`/`param[Возраст]`, незнакомый узел не импортируется.
 SPORT_XML = (FIXTURES / "admitad_sport.xml").read_bytes()
+# 144624 = ресейл люкса (The Cultt): плоское дерево из шести корней, английские названия «Бренд
+# Модель», карточка = оффер, размер только у обуви («38,5» и «38.5» вперемешку).
+CULTT_XML = (FIXTURES / "admitad_thecultt.xml").read_bytes()
+# 6476 = магазин без единого `param` (SELA): заголовок из `<name>`, узел — подпуть без корня и
+# пола с разрешением по префиксам, детская ветка переводом.
+SELA_XML = (FIXTURES / "admitad_sela.xml").read_bytes()
 GDESLON_PAGE = (FIXTURES / "gdeslon_apparel_page1.xml").read_bytes()
 GDESLON_SHOPS = (FIXTURES / "gdeslon_shops.xml").read_bytes()
 
@@ -152,12 +166,52 @@ async def sport_offers() -> list[RawOffer]:
 
 
 @pytest.fixture
+async def thecultt_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(CULTT_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("144624")]
+    finally:
+        await adapter.aclose()
+
+
+@pytest.fixture
 async def love_republic_offers() -> list[RawOffer]:
     adapter = _feed_adapter(BOUTIQUE_XML)
     try:
         return [o async for o in adapter.fetch_catalog("14725")]
     finally:
         await adapter.aclose()
+
+
+@pytest.fixture
+async def sela_offers() -> list[RawOffer]:
+    adapter = _feed_adapter(SELA_XML)
+    try:
+        return [o async for o in adapter.fetch_catalog("6476")]
+    finally:
+        await adapter.aclose()
+
+
+def test_admitad_parse_offer_keeps_name_beside_model() -> None:
+    """`<model>` остаётся заголовком (как у всех магазинов до SELA), а `<name>`, если он есть и
+    отличается, попадает в `attrs["name"]` — у SELA `<model>` это артикул."""
+    stream = YmlStream()
+
+    def offer(inner: str) -> RawOffer:
+        xml = f'<offer id="1">{inner}<price>10</price><url>https://t.example/</url></offer>'
+        raw = AdmitadAdapter.parse_offer(ET.fromstring(xml), stream)  # noqa: S314 — литерал теста
+        assert raw is not None
+        return raw
+
+    both = offer("<model>SL6806011536</model><name>Широкие джинсовые шорты</name>")
+    assert both.title == "SL6806011536"
+    assert both.attrs["name"] == "Широкие джинсовые шорты"
+    same = offer("<model>Худи оверсайз</model><name>Худи оверсайз</name>")
+    assert same.title == "Худи оверсайз" and "name" not in same.attrs
+    only_name = offer("<name>Худи оверсайз</name>")
+    assert only_name.title == "Худи оверсайз" and "name" not in only_name.attrs
+    only_model = offer("<model>Худи оверсайз</model>")
+    assert only_model.title == "Худи оверсайз" and "name" not in only_model.attrs
 
 
 async def test_admitad_oauth_and_streamed_feed() -> None:
@@ -1123,6 +1177,508 @@ def test_sportmaster_swim_shorts_are_excluded_by_title(sport_offers: list[RawOff
     assert connector.is_excluded(_sport("s9", "Шорты женские Reebok, Оранжевый")) is None
 
 
+# ── The Cultt (Admitad): ресейл люкса, плоское дерево, английские названия ────────────────────
+
+_CULTT_ROOT_IDS = {
+    "Обувь": "1",
+    "Аксессуары": "2",
+    "Сумки": "3",
+    "Украшения": "4",
+    "Ювелирные изделия": "5",
+    "Часы": "6",
+}
+
+
+def _cultt(
+    offer_id: str,
+    title: str,
+    *,
+    root: str = "Сумки",
+    pol: str | None = "женский",
+    size: str | None = None,
+    color: str = "черный",
+    price: int = 90_000,
+    old_price: int | None = None,
+) -> RawOffer:
+    params: dict[str, list[str]] = {"Цвет": [color]}
+    if pol is not None:
+        params["Пол"] = [pol]
+    if size is not None:
+        params["Размер"] = [size]
+    return RawOffer(
+        id=offer_id,
+        group_key=None,  # ресейл: `group_id` нет, каждый оффер — единственный экземпляр
+        title=title,
+        price=price,
+        old_price=old_price,
+        pictures=[f"https://cdn.example/goods/{offer_id}/1.jpg"],
+        url=f"https://track.example/g/abc/?erid=E1&ulp=https%3A%2F%2Fcultt.example%2FP{offer_id}",
+        destination_url=f"https://cultt.example/P{offer_id}",
+        category_id=_CULTT_ROOT_IDS[root],
+        category_path=(root,),  # дерево плоское: у оффера ровно один узел, он же корень
+        params=params,
+        attrs={},
+        vendor=title.split()[0],
+        erid="E1",
+    )
+
+
+def test_thecultt_fixture_end_to_end(thecultt_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_thecultt"]
+    assert isinstance(connector, AdmitadTheCulttConnector)
+    assert connector.placement == "main", "детской ветки у магазина нет"
+    products, report = build_products(connector, thecultt_offers)
+
+    # Плоское дерево, карточка = оффер, одно фото, остаток неизвестен (`count` в фиде нет).
+    assert all(len(o.category_path) == 1 and o.group_key is None for o in thecultt_offers)
+    assert all(len(o.pictures) == 1 and o.stock is None and o.available for o in thecultt_offers)
+    assert report.offers_total == 49
+    # Ветка по `param[Пол]`, корней по полу нет: мужские сумка, ремень и обувь 42,5 отброшены.
+    assert report.offers_dropped_branch == 3
+    assert report.cards_total == 46
+    assert all(p.attrs.branch == "women" for p in products)
+    # Ключ карточки — `offer id`, а не `id:цвет`: цвет у единственного экземпляра ничего не делит.
+    assert {p.external_key for p in products} == {
+        o.id for o in thecultt_offers if o.param("Пол") == "женский"
+    }
+    by_id = {p.external_key: p for p in products}
+
+    # Владелец 23.09: от The Cultt идут только сумки и обувь. Аксессуары (ремни, шарфы, кепки,
+    # кошельки, очки — всё вместе с корнем), украшения, часы и ювелирные изделия — узел знаем и
+    # не импортируем; в очередь модератора ничего не уходит.
+    assert report.excluded_reasons == {
+        "ignored_node:Аксессуары": 18,
+        "ignored_node:Украшения": 3,
+        "ignored_node:Часы": 2,
+        "ignored_node:Ювелирные изделия": 1,
+    }
+    assert report.cards_excluded == 24 and report.cards_unmapped == 0
+    assert by_id["106362"].exclusion_reason == "ignored_node:Аксессуары"  # Sunglasses
+    assert by_id["109508"].exclusion_reason == "ignored_node:Аксессуары"  # Belt
+    assert by_id["99914"].exclusion_reason == "ignored_node:Аксессуары"  # Wallet
+    assert by_id["109571"].exclusion_reason == "ignored_node:Украшения"
+    assert by_id["109571"].category_key is None and by_id["109571"].group_key is None
+    assert by_id["109390"].exclusion_reason == "ignored_node:Часы"
+    assert by_id["108240"].exclusion_reason == "ignored_node:Ювелирные изделия"
+
+    # Сумки: без слова — дефолт корня, слово уточняет; «Belt» в «Сумках» — модель сумки.
+    assert by_id["95904"].category_key == "BAGS_BAGS"  # «Carre», model-only
+    assert by_id["106142"].category_key == "BAGS_BAGS"  # «Ligne», model-only
+    assert by_id["106843"].category_key == "BAGS_BAGS"  # Shoulder Bag
+    assert by_id["108685"].category_key == "BAGS_BAGS"  # Tote
+    assert by_id["95037"].category_key == "BAGS_BAGS"  # «Belt» в корне «Сумки»
+    assert by_id["109086"].category_key == "BAGS_BACKPACKS"
+    assert by_id["109340"].category_key == "BAGS_CLUTCHES"  # Pouch
+    assert by_id["104297"].category_key == "BAGS_CLUTCHES"  # Clutch
+    assert by_id["95904"].node_category_key == "BAGS_BAGS", "узел даёт атомик: узел AUTO в CRM"
+    assert by_id["95904"].external_category_id == "3"
+    assert by_id["95904"].external_category_path == "Сумки"
+
+    # Обувь: дефолт туфли, слово уточняет; «Ballet Runner» — кроссовки (ballet не в лексиконе).
+    assert by_id["109605"].category_key == "FOOTWEAR_SHOES"  # Shoes
+    assert by_id["87356"].category_key == "FOOTWEAR_SHOES"  # «Rond», model-only
+    assert by_id["79593"].category_key == "FOOTWEAR_SHOES"  # Fur Mules
+    assert by_id["109517"].category_key == "FOOTWEAR_SHOES"  # Derby
+    assert by_id["82278"].category_key == "FOOTWEAR_SHOES"  # Strass Ballet Flats
+    assert by_id["107555"].category_key == "FOOTWEAR_SNEAKERS"  # Sneakers
+    assert by_id["109493"].category_key == "FOOTWEAR_SNEAKERS"  # Trainer
+    assert by_id["87734"].category_key == "FOOTWEAR_SNEAKERS"  # Flow Runner
+    assert by_id["109471"].category_key == "FOOTWEAR_SNEAKERS"  # Ballet Runner
+
+    # Размеры: один оффер = один SKU, «38,5» и «38.5» — одна метка «38.5» и SHOE_38.
+    def sku(key: str) -> list[tuple[str, str, ItemSize | None, int | None]]:
+        return [(k.external_id, k.size_label, k.size, k.stock) for k in by_id[key].skus]
+
+    assert sku("109605") == [("109605", "39", ItemSize.SHOE_39, None)]
+    assert sku("109403") == [("109403", "38.5", ItemSize.SHOE_38, None)]  # в фиде «38,5»
+    assert sku("95498") == [("95498", "38.5", ItemSize.SHOE_38, None)]  # в фиде «38.5»
+    assert sku("87734") == [("87734", "35", ItemSize.SHOE_35, None)]  # край расширенной шкалы
+    assert sku("90616") == [("90616", "45", ItemSize.SHOE_45, None)]
+    assert sku("100274") == [("100274", "34.5", None, None)]  # ниже шкалы: метка без size
+    assert all(by_id[k].has_sizes for k in ("109605", "109403", "100274"))
+    # Сумки и аксессуары без SKU, в том числе с `param[Размер] = None` («Petite»).
+    assert by_id["100942"].skus == [] and by_id["100942"].has_sizes is False
+    no_axis = [p for p in products if p.group_key in ("BAGS", "ACCESSORIES")]
+    assert no_axis and all(not p.skus and not p.has_sizes for p in no_axis)
+    assert by_id["109605"].price == by_id["109605"].skus[0].price
+    assert by_id["109605"].out_url == by_id["109605"].skus[0].out_url
+
+    # Карточка: бренд из `vendor`, название как в фиде, цвет строчными, описание не берём.
+    carre = by_id["95904"]
+    assert carre.vendor == "Fixture Maison"
+    assert carre.title == "Fixture Maison Carre"
+    assert carre.attrs.color == "черный"
+    assert carre.description is None, "<description> — дубль названия"
+    assert (carre.price, carre.old_price) == (165_000, 198_000)
+    assert carre.pictures == ["https://cdn.example/goods/95904/1.jpg"]
+    assert carre.erid == "E1"
+    assert carre.destination_url == "https://fixture-cultt.example/product/P95904"
+    assert carre.available is True
+
+    assert (report.cards_mapped, report.cards_unmapped, report.cards_excluded) == (22, 0, 24)
+    products2, _ = build_products(connector, thecultt_offers)
+    assert [p.content_hash for p in products] == [p.content_hash for p in products2]
+
+
+def test_thecultt_sizes_one_offer_one_sku() -> None:
+    """Размер только у обуви и одно значение на оффер; запятая и точка равноправны, половинка
+    — нижний целый (как у Спортмастера), «None» и пусто — размера нет; таблица обуви — вся
+    шкала SHOE (35…46), у сумок и аксессуаров оси размера нет (D-52)."""
+    connector = CONNECTORS["admitad_thecultt"]
+    assert size_label("38,5") == "38.5"
+    assert size_label("38.5") == "38.5"
+    assert size_label(" 40,5 ") == "40.5"
+    assert size_label("39") == "39"
+    assert size_label("None") is None
+    assert size_label("") is None
+    assert size_label(None) is None
+
+    shoe = ("FOOTWEAR_SHOES", "FOOTWEAR")
+    assert connector.map_size("38.5", *shoe) is ItemSize.SHOE_38
+    assert connector.map_size("38,5", *shoe) is ItemSize.SHOE_38
+    assert connector.map_size("39", *shoe) is ItemSize.SHOE_39
+    assert connector.map_size("35", *shoe) is ItemSize.SHOE_35
+    assert connector.map_size("46", *shoe) is ItemSize.SHOE_46
+    assert connector.map_size("34.5", *shoe) is None
+    assert connector.map_size("47", *shoe) is None
+    assert connector.map_size("38", "BAGS_BAGS", "BAGS") is None
+    assert connector.map_size("57/16/140", None, "ACCESSORIES") is None  # «размер очков»
+    # unmapped-обувь (атомика нет, группа есть) — по группе, как у Finn Flare
+    assert connector.map_size("38,5", None, "FOOTWEAR") is ItemSize.SHOE_38
+
+    products, _ = build_products(
+        connector, [_cultt("s1", "Fixture Maison Shoes", root="Обувь", size="42,5")]
+    )
+    assert [(k.external_id, k.size_label, k.size, k.stock) for k in products[0].skus] == [
+        ("s1", "42.5", ItemSize.SHOE_42, None)
+    ]
+    assert products[0].has_sizes is True
+    products, _ = build_products(connector, [_cultt("b1", "Fixture Maison Carre", size="None")])
+    assert products[0].skus == [] and products[0].has_sizes is False
+    products, _ = build_products(connector, [_cultt("b2", "Fixture Maison Carre")])
+    assert products[0].skus == [] and products[0].has_sizes is False
+
+
+def test_thecultt_lexicon_refines_only_inside_bags_and_shoes() -> None:
+    """Английский лексикон уточняет дефолт корня только внутри его группы («Belt» в «Сумках» —
+    модель сумки). Корень «Аксессуары» с 23.09 не импортируется целиком (владелец): ни слово,
+    ни очередь модератора его не спасают."""
+    connector = CONNECTORS["admitad_thecultt"]
+
+    def atomic(title: str, root: str = "Сумки") -> str | None:
+        return connector.normalize([_cultt("x", title, root=root)]).category_key
+
+    assert atomic("Fixture Atelier Belt") == "BAGS_BAGS"
+    assert atomic("Fixture Maison Wallet") == "BAGS_CLUTCHES"
+    assert atomic("Fixture Maison Backpack") == "BAGS_BACKPACKS"
+    for title in ("Fixture Atelier Belt", "Fixture Maison Wallet", "Fixture Maison Sunglasses"):
+        p = connector.normalize([_cultt("a", title, root="Аксессуары")])
+        assert (p.category_key, p.exclusion_reason) == (None, "ignored_node:Аксессуары")
+
+    # Обувь: дефолт туфли; «ballet» намеренно не в лексиконе, «Ballet Runner» — кроссовки.
+    assert atomic("Fixture Maison Rond", "Обувь") == "FOOTWEAR_SHOES"
+    assert atomic("Fixture Maison Ballet Runner", "Обувь") == "FOOTWEAR_SNEAKERS"
+    assert atomic("Fixture Maison Strass Ballet Flats", "Обувь") == "FOOTWEAR_SHOES"
+    assert atomic("Fixture Maison Trainer", "Обувь") == "FOOTWEAR_SNEAKERS"
+    assert atomic("Fixture Maison Ankle Boots", "Обувь") == "FOOTWEAR_BOOTS"
+    assert atomic("Fixture Maison Slides", "Обувь") == "FOOTWEAR_SANDALS"
+    assert atomic("Fixture Maison Loafer", "Обувь") == "FOOTWEAR_SHOES"
+
+    # Ветка по `param[Пол]`: только женское; без параметра не берём.
+    assert connector.branch_of(_cultt("1", "X", pol="женский")) == "women"
+    assert connector.branch_of(_cultt("2", "X", pol="Женский")) == "women"
+    assert connector.branch_of(_cultt("3", "X", pol="мужской")) is None
+    assert connector.branch_of(_cultt("4", "X", pol=None)) is None
+    # Ключ карточки — `offer id`.
+    assert connector.product_key(_cultt("5", "X")) == "5"
+    # Часы и ювелирные изделия — узел знаем и не импортируем.
+    watch = connector.normalize([_cultt("t", "Fixture Maison Watch", root="Часы")])
+    assert watch.exclusion_reason == "ignored_node:Часы"
+
+
+# ── SELA (Admitad): заголовок из <name>, узел = подпуть без корня и пола, префиксы ───────────
+
+
+def _sela(
+    offer_id: str,
+    name: str,
+    path: tuple[str, ...],
+    *,
+    description: str | None = None,
+    with_name: bool = True,
+) -> RawOffer:
+    return RawOffer(
+        id=offer_id,
+        group_key=None,  # `group_id` в фиде нет: карточка = оффер
+        title=f"SL{offer_id}",  # `<model>` — артикул, слова живут в `attrs["name"]`
+        price=1999,
+        old_price=None,
+        pictures=[f"https://cdn.example/sela/{offer_id}/1.jpg"],
+        url=f"https://track.example/g/abc/?erid=E1&ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F{offer_id}%2F",
+        destination_url=f"https://fixture-sela.example/p/{offer_id}/",
+        category_id="1",
+        category_path=path,
+        params={},  # ни пола, ни размера, ни цвета
+        attrs={"name": name} if with_name else {},
+        vendor=None,
+        erid="E1",
+        description=description,
+    )
+
+
+def test_sela_fixture_end_to_end(sela_offers: list[RawOffer]) -> None:
+    connector = CONNECTORS["admitad_sela"]
+    assert isinstance(connector, AdmitadSelaConnector)
+    assert connector.placement == "both", "магазин отдаёт и женское, и детское"
+    products, report = build_products(connector, sela_offers)
+
+    # Ветка по корню дерева (D-0.19): «Мужчины» и «Дом» отброшены до маппинга, «Девушки»
+    # (линейка SELA Young) — женская лента, «Дети / *» — детская (D-0.37).
+    assert report.offers_total == 57
+    assert report.offers_dropped_branch == 4
+    titles = {p.title for p in products}
+    assert "Джинсы прямого кроя со средней посадкой" not in titles
+    assert "Детская кружка из майолики с крышкой" not in titles
+    assert {p.attrs.branch for p in products} == {"women", "kids"}
+    by_title = {p.title: p for p in products}
+    assert by_title["Топ-халтер из линейки SELA Young"].attrs.branch == "women"
+    assert by_title["Трикотажные брюки клеш из линейки SELA Young"].category_key == "BOTTOMS_PANTS"
+
+    # Заголовок из `<name>`, не из `<model>`-артикула; карточка = оффер, цвета и размеров нет.
+    # `<model>` — артикул («SL6806011536», у части каталога только цифры), не название.
+    assert all(re.fullmatch(r"[A-Z0-9]+", o.title) for o in sela_offers)
+    assert not any(re.fullmatch(r"[A-Z0-9]+", t) for t in titles)
+    shorts = by_title["Широкие джинсовые шорты с тонким ремешком"]
+    assert shorts.external_key == "212475"
+    assert shorts.attrs.color is None and shorts.attrs.colors == []
+    assert all(not p.skus and p.has_sizes is False for p in products)
+    assert (shorts.price, shorts.old_price) == (1999, 2999)
+    assert shorts.erid == "E1" and shorts.out_url.startswith("https://track.example/")
+
+    # Коллизия листьев: «Джинсовые» под разными родителями — разные атомики.
+    assert shorts.category_key == "BOTTOMS_SHORTS"
+    assert shorts.node_category_key == "BOTTOMS_SHORTS"
+    assert by_title["Джинсовая рубашка оверсайз"].category_key == "TOPS_SHIRTS"
+    assert by_title["Джинсовые шорты с аппликацией для девочек"].category_key == "KIDS_BOTTOMS"
+    assert by_title["Джинсовая мини юбка в складку для девочек"].category_key == "KIDS_DRESSES"
+    # Узел для CRM — сетевой `categoryId`: у женских и детских «Шорты / Джинсовые» он разный.
+    assert shorts.external_category_id == "432"
+    assert by_title["Джинсовые шорты с аппликацией для девочек"].external_category_id == "281"
+    assert shorts.external_category_path == "Женщины / Шорты / Джинсовые"
+
+    # Префиксное наследование: модификатор («Широкие», «Наборы», «На молнии», «Багги») берёт
+    # атомик родителя, и это атомик УЗЛА (соседи по узлу его наследуют).
+    wide = by_title["Широкие джинсы с высокой посадкой"]
+    assert (wide.category_key, wide.node_category_key) == ("BOTTOMS_JEANS", "BOTTOMS_JEANS")
+    assert by_title["Набор из 2 лонгсливов для девочек"].category_key == "KIDS_TOPS"
+    assert by_title["Флисовая толстовка для мальчиков"].category_key == "KIDS_TOPS"
+    assert by_title["Джинсы багги для мальчиков из коллекции SELA × КХЛ"].category_key == (
+        "KIDS_BOTTOMS"
+    )
+
+    # Слово названия уточняет внутри группы узла — по `<name>`, а не по артикулу.
+    parka = by_title["Утепленная парка на кулиске"]
+    assert (parka.category_key, parka.node_category_key) == (
+        "OUTERWEAR_PUFFERS",
+        "OUTERWEAR_JACKETS",
+    )
+    assert by_title["Вязаное поло из смесового лиоцелла с содержанием шелка"].category_key == (
+        "TOPS_TSHIRTS"
+    )
+    skort = by_title["Мини юбка-шорты с завязками"]
+    assert (skort.category_key, skort.node_category_key) == ("BOTTOMS_SKIRTS", "BOTTOMS_SHORTS")
+    boots = by_title["Полусапоги из натуральной замши"]  # голый узел «Обувь» даёт только группу
+    assert (boots.category_key, boots.node_category_key) == ("FOOTWEAR_BOOTS", None)
+    assert by_title["Полуботинки из натуральной замши со шнуровкой"].category_key == (
+        "FOOTWEAR_BOOTS"
+    )
+    # Владелец 23.09: спорт, ремни, сумки, очки и украшения от SELA не берём (явный None в
+    # словаре); модификаторы под ними наследуют None по тому же правилу префиксов.
+    for title, node in (
+        ("Спортивные велосипедки в рубчик", "Женщины / Спорт / Леггинсы и велосипедки"),
+        ("Очки без диоптрий", "Женщины / Аксессуары / Солнцезащитные очки"),
+        ("Мини сумка-хобо с мехом из линейки SELA Young", "Девушки / Аксессуары / Сумки и брелоки"),
+        ("Кольцо с декором для девочек", "Дети / Девочки / Аксессуары / Украшения / Кольца"),
+    ):
+        assert by_title[title].exclusion_reason == f"ignored_node:{node}", title
+
+    # Детская ветка — перевод взрослого атомика (D-0.40), словарь один на обе.
+    kids = [p for p in products if p.attrs.branch == "kids"]
+    assert all(p.category_key is None or p.category_key.startswith("KIDS_") for p in kids)
+    assert by_title["Зимний растущий комбинезон seladrytex® для девочек"].category_key == (
+        "KIDS_OUTERWEAR"
+    )
+    # Голый «Верхняя одежда» у малышей — атомик, а не группа: «комбинезон» не слово OUTERWEAR.
+    assert by_title["Демисезонный комбинезон seladrytex® для малышей"].category_key == (
+        "KIDS_OUTERWEAR"
+    )
+    assert by_title["Школьный сарафан из твида для девочек"].category_key == "KIDS_DRESSES"
+    assert by_title["Пижама в рубчик для малышей"].category_key == "KIDS_CLOTHING"
+    assert by_title["Школьный приталенный пиджак для мальчиков"].category_key == "KIDS_OUTERWEAR"
+    assert by_title["Комбинированные кроссовки для девочек"].category_key == "KIDS_FOOTWEAR"
+    # Открытые вопросы владельцу (см. 22-feed-sela.md): зафиксировано текущее поведение.
+    assert by_title["Утепленные комбинезон из мембраны seladrytex® для малышей"].category_key == (
+        "KIDS_DRESSES"
+    )
+    ski_pants = "Горнолыжные брюки из технологичной мембранной ткани seladrytex® для девочек"
+    assert by_title[ski_pants].category_key == "KIDS_BOTTOMS"
+
+    # Исключения: узлами D-0.35 (бельё, боди, носки токеном узла — у SELA они в своих узлах),
+    # знаем-и-не-импортируем (мерч, для волос, домашняя одежда без пижам, комплекты), D-0.43
+    # по итоговому атомику (очки, кольцо у девочек — по взрослому атомику до перевода).
+    assert report.excluded_reasons == {
+        "excluded_node:Боди": 1,
+        "excluded_node:Нижнее белье": 2,
+        "excluded_node:Носки": 1,
+        "excluded_node:Носки и колготки": 2,
+        "ignored_node:Девушки / Аксессуары / Сумки и брелоки": 1,
+        "ignored_node:Дети / Девочки / Аксессуары / Термонаклейки и стикеры": 1,
+        "ignored_node:Дети / Девочки / Аксессуары / Украшения / Кольца": 1,
+        "ignored_node:Дети / Малыши / Комплекты": 1,
+        "ignored_node:Дети / Мальчики / Аксессуары / Вселенная Вигге": 1,
+        "ignored_node:Женщины / Аксессуары / Для волос / Заколки": 1,
+        "ignored_node:Женщины / Аксессуары / Солнцезащитные очки": 1,
+        "ignored_node:Женщины / Домашняя одежда / Рубашки": 1,
+        "ignored_node:Женщины / Комплекты / Трикотажные": 1,
+        "ignored_node:Женщины / Спорт / Леггинсы и велосипедки": 1,
+    }
+    excluded = {p.title: p.exclusion_reason for p in products if p.exclusion_reason}
+    assert excluded["Набор из 3 пар носков с принтом из коллекции SELA × КХЛ."] == (
+        "excluded_node:Носки и колготки"
+    )
+    assert excluded["Набор из 3 пар базовых детских носков"] == "excluded_node:Носки"
+    assert by_title["Пижама из рубашки и брюк SELA × Маленький принц"].category_key == (
+        "UNDER_SLEEPWEAR"
+    )
+    # Оффер прямо в корне «Дети / Мальчики» (наклейки) — в очередь модератора по `categoryId`.
+    assert list(report.unmapped_nodes) == ["41"]
+    assert report.unmapped_nodes["41"].path == "Дети / Мальчики"
+    counts = (report.cards_total, report.cards_mapped, report.cards_unmapped, report.cards_excluded)
+    assert counts == (53, 36, 1, 16)
+
+    # Описание настоящее и без сноски про температурный режим (D-0.42, §6 шапки модуля).
+    assert all(p.description for p in products if p.category_key)
+    puffer = by_title["Зимний стеганый пуховик для мальчиков"]
+    assert puffer.description is not None
+    assert puffer.description.endswith("На ребенке представлен размер 140.")
+    assert "*" not in puffer.description
+    assert "температурный режим до -30 градусов" in puffer.description
+
+
+def test_sela_node_key_is_subpath_without_root_and_gender() -> None:
+    """Ключ узла — подпуть после корня и (у детей) после пола: одни «Шорты / Джинсовые» у женщин
+    и у девочек. Оффер прямо в корне ключа не имеет."""
+    connector = CONNECTORS["admitad_sela"]
+    assert isinstance(connector, AdmitadSelaConnector)
+    women = _sela("1", "Шорты", ("Женщины", "Шорты", "Джинсовые"))
+    girls = _sela("2", "Шорты", ("Дети", "Девочки", "Шорты", "Джинсовые"))
+    assert connector.node_key(women) == "шорты / джинсовые"
+    assert connector.node_key(girls) == "шорты / джинсовые"
+    assert connector.node_key(_sela("3", "Брюки", ("Дети", "Малыши", "Брюки"))) == "брюки"
+    assert connector.node_key(_sela("4", "Брюки", ("Девушки", "Брюки"))) == "брюки"
+    assert connector.node_key(_sela("5", "Наклейки", ("Дети", "Мальчики"))) is None
+    assert connector.node_key(_sela("6", "Наклейки", ("Женщины",))) is None
+    # ветка: по корню, «Девушки» — женская, «Мужчины» и «Дом» — мимо
+    assert connector.branch_of(women) == "women"
+    assert connector.branch_of(girls) == "kids"
+    assert connector.branch_of(_sela("7", "Брюки", ("Девушки", "Брюки"))) == "women"
+    assert connector.branch_of(_sela("8", "Джинсы", ("Мужчины", "Джинсы"))) is None
+    assert connector.branch_of(_sela("9", "Кружка", ("Дом", "Посуда"))) is None
+
+
+def test_sela_resolves_unknown_subpath_by_longest_known_prefix() -> None:
+    """Модификатор наследует родителя; `None` родителя тоже наследуется; узел без единого
+    известного префикса — `unmapped`."""
+    connector = CONNECTORS["admitad_sela"]
+    assert isinstance(connector, AdmitadSelaConnector)
+    assert connector.lookup("шорты / джинсовые / наборы") == ("шорты", "BOTTOMS_SHORTS")
+    assert connector.lookup("домашняя одежда / рубашки") == ("домашняя одежда", None)
+    assert connector.lookup("домашняя одежда / пижамы") == (
+        "домашняя одежда / пижамы",
+        "UNDER_SLEEPWEAR",
+    )
+    assert connector.lookup("спорт") is None
+    assert connector.lookup("спорт / футболки") is None
+
+    big = connector.resolve_category(
+        _sela("1", "Широкие джинсы с высокой посадкой", ("Женщины", "Джинсы", "Большие размеры"))
+    )
+    assert (big.category_key, big.node_category_key, big.ignored) == (
+        "BOTTOMS_JEANS",
+        "BOTTOMS_JEANS",
+        False,
+    )
+    home = connector.resolve_category(
+        _sela("2", "Домашние шорты", ("Женщины", "Домашняя одежда", "Брюки и шорты"))
+    )
+    assert home.ignored is True
+    unknown = connector.resolve_category(_sela("3", "Футболка", ("Женщины", "Спорт", "Футболки")))
+    assert unknown == (None, None, None, False)
+    # Тот же лист под разными родителями — разные атомики (коллизия «Джинсовые»).
+    for path, atomic in (
+        (("Женщины", "Шорты", "Джинсовые"), "BOTTOMS_SHORTS"),
+        (("Женщины", "Юбки", "Джинсовые"), "BOTTOMS_SKIRTS"),
+        (("Женщины", "Рубашки и блузки", "Джинсовые"), "TOPS_SHIRTS"),
+        (("Женщины", "Верхняя одежда", "Джинсовые куртки"), "OUTERWEAR_JACKETS"),
+    ):
+        assert connector.resolve_category(_sela("4", "Вещь", path)).category_key == atomic
+    # Детская ветка — перевод того же значения.
+    assert (
+        connector.resolve_category(
+            _sela("5", "Вещь", ("Дети", "Мальчики", "Шорты", "Джинсовые"))
+        ).category_key
+        == "KIDS_BOTTOMS"
+    )
+
+
+def test_sela_matches_words_in_name_not_in_article() -> None:
+    """Стоп-слова D-0.35 и уточнение атомика работают по `<name>`; заголовок карточки — тоже
+    `<name>`, без него остаётся артикул."""
+    connector = CONNECTORS["admitad_sela"]
+    assert isinstance(connector, AdmitadSelaConnector)
+    top = _sela("1", "Топ-халтер из линейки SELA Young", ("Девушки", "Топы и боди"))
+    body = _sela("2", "Боди с длинным рукавом", ("Девушки", "Топы и боди"))
+    assert connector.is_excluded(top) is None, "узел «Топы и боди» в белом списке (D-0.41)"
+    assert connector.is_excluded(body) == "excluded_word:боди"
+    socks = _sela("3", "Набор из 3 пар носков", ("Дети", "Мальчики", "Носки"))
+    assert connector.is_excluded(socks) == "excluded_node:Носки", "у SELA носки — свой узел"
+    assert connector.display_title(top) == "Топ-халтер из линейки SELA Young"
+    assert connector.display_title(_sela("4", "x", ("Женщины", "Топы"), with_name=False)) == "SL4"
+    assert connector.resolve_category(top).category_key == "TOPS_TOPS"
+
+
+def test_sela_description_strips_temperature_footnote() -> None:
+    """Сноска «* Рекомендованный температурный режим приведен без учета…» снимается вместе со
+    звёздочкой-маркером; звёздочка-умножение в размерах остаётся."""
+    footnote = (
+        "Утеплитель из синтепона весом 150 гр. Рекомендованный температурный режим*: "
+        "+15/+10 градусов. На ребенке представлен размер 140.  \n"
+        "* Рекомендованный температурный режим приведен без учета ветра, влажности, соблюдения "
+        "принципов многослойности в одежде и температурных особенностей организма."
+    )
+    assert strip_footnote(footnote) == (
+        "Утеплитель из синтепона весом 150 гр. Рекомендованный температурный режим: "
+        "+15/+10 градусов. На ребенке представлен размер 140."
+    )
+    assert (
+        strip_footnote(
+            "Рекомендованный температурный режим* — до –20 градусов.\n"
+            "* Температурный режим приведен без учета ветра и влажности."
+        )
+        == "Рекомендованный температурный режим — до –20 градусов."
+    )
+    assert strip_footnote("Шарф с содержанием шерсти. Размер: 200*50 см.") == (
+        "Шарф с содержанием шерсти. Размер: 200*50 см."
+    )
+    assert strip_footnote(None) is None
+    connector = CONNECTORS["admitad_sela"]
+    assert connector.description_of(_sela("1", "Куртка", ("Женщины",), description=footnote)) == (
+        "Утеплитель из синтепона весом 150 гр. Рекомендованный температурный режим: "
+        "+15/+10 градусов. На ребенке представлен размер 140."
+    )
+    assert connector.description_of(_sela("2", "Куртка", ("Женщины",), description="  ")) is None
+
+
 # ── общее ────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -1131,6 +1687,8 @@ ALL_CONNECTORS = [
     "admitad_ostin",
     "admitad_love_republic",
     "admitad_sportmaster",
+    "admitad_thecultt",
+    "admitad_sela",
     "gdeslon_zarina",
 ]
 

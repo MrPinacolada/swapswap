@@ -159,6 +159,24 @@ def kids_atomic(adult: str | None) -> str | None:
     return _KIDS_BY_GROUP.get(ATOMIC_TO_GROUP.get(adult, ""))
 
 
+def kids_resolution(adult: CategoryResolution) -> CategoryResolution:
+    """Итог по детской ветке из взрослого разрешения того же словаря (D-0.40): атомик и атомик
+    узла переводятся `kids_atomic`, группа-подсказка для очереди модератора всегда одна — KIDS.
+
+    `ignored` проходит как есть. D-0.43 проверяется по ВЗРОСЛОМУ атомику и тоже проходит как
+    есть: детские серьги, очки и колготки после перевода стали бы `KIDS_ACCESSORIES` /
+    `KIDS_CLOTHING` и проскочили бы правило; карточка всё равно не импортируется, переводить её
+    незачем. Третий магазин с детской веткой (SELA после Ostin и Спортмастера) — правило общее,
+    третья копия разъехалась бы с первыми двумя молча.
+    """
+    if adult.ignored or adult.category_key in EXCLUDED_ATOMICS:
+        return adult
+    atomic = kids_atomic(adult.category_key)
+    node_atomic = kids_atomic(adult.node_category_key)
+    group = "KIDS" if (atomic or node_atomic or adult.group_key) else None
+    return CategoryResolution(atomic, group, node_atomic, False)
+
+
 # Узлы дерева фида: любое имя узла на пути от корня к листу с таким токеном исключает карточку.
 # «носки» здесь НЕТ намеренно: у Finn Flare узел «Носки и колготки» общий, колготки нужны, носки
 # отсекает словарь слов по названию.
@@ -377,6 +395,13 @@ class StoreConnector:
         return self.branch_roots.get(normalize_text(raw.category_path[0]))
 
     # ── 2. исключения D-0.35 ─────────────────────────────────────────────────────────────────
+    def match_title(self, raw: RawOffer) -> str:
+        """Название, по которому работают стоп-слова D-0.35 и уточнение атомика словом. По
+        умолчанию заголовок фида; SELA переопределяет: у неё `title` — артикул («SL6806011536»),
+        а слова живут в `<name>` (`attrs["name"]`). Отдельно от `display_title`, потому что это
+        разные оси: Ostin показывает название без хвоста «, Цвет», а матчит полное."""
+        return raw.title
+
     def is_excluded(self, raw: RawOffer) -> str | None:
         """Причина исключения или None. Сначала узлы пути (`excluded_node:<узел>`), потом слова
         названия (`excluded_word:<слово>`)."""
@@ -386,7 +411,7 @@ class StoreConnector:
             for tok in tokens(node):
                 if tok in self._excluded_node:
                     return f"excluded_node:{node}"
-        for tok in tokens(raw.title):
+        for tok in tokens(self.match_title(raw)):
             if tok in self._excluded_title:
                 return f"excluded_word:{tok}"
         return None
@@ -416,7 +441,7 @@ class StoreConnector:
         node = self.node_key(raw)
         if node is None or node not in self._category_map:
             return CategoryResolution(None, None, None, False)
-        return self.resolution_for(self._category_map[node], raw.title)
+        return self.resolution_for(self._category_map[node], self.match_title(raw))
 
     def resolution_for(self, target: str | None, title: str) -> CategoryResolution:
         """Значение словаря (атомик, ключ группы или `None`) + название → итог по карточке.

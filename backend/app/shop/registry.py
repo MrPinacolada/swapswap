@@ -11,7 +11,9 @@ from __future__ import annotations
 from app.shop.connectors.admitad_finn_flare import AdmitadFinnFlareConnector
 from app.shop.connectors.admitad_love_republic import AdmitadLoveRepublicConnector
 from app.shop.connectors.admitad_ostin import AdmitadOstinConnector
+from app.shop.connectors.admitad_sela import AdmitadSelaConnector
 from app.shop.connectors.admitad_sportmaster import AdmitadSportmasterConnector
+from app.shop.connectors.admitad_thecultt import AdmitadTheCulttConnector
 from app.shop.connectors.base import StoreConnector
 from app.shop.connectors.gdeslon_zarina import GdeSlonZarinaConnector
 from app.shop.networks.admitad import AdmitadAdapter
@@ -25,6 +27,8 @@ CONNECTORS: dict[str, StoreConnector] = {
         AdmitadOstinConnector(),
         AdmitadLoveRepublicConnector(),
         AdmitadSportmasterConnector(),
+        AdmitadTheCulttConnector(),
+        AdmitadSelaConnector(),
         GdeSlonZarinaConnector(),
     )
 }

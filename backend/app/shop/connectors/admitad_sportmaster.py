@@ -49,10 +49,9 @@ from typing import ClassVar
 
 from app.models.enums import SIZE_SCALE_MEMBERS, ItemSize, SizeScale
 from app.shop.connectors.base import (
-    EXCLUDED_ATOMICS,
     CategoryResolution,
     StoreConnector,
-    kids_atomic,
+    kids_resolution,
     normalize_size_label,
     normalize_text,
 )
@@ -344,13 +343,5 @@ class AdmitadSportmasterConnector(StoreConnector):
             # он виден поимённо как `ignored_node:<имя>` — новая одежда там найдётся.
             return CategoryResolution(None, None, None, True)
         adult = self.resolution_for(self._category_map[node], raw.title)
-        if self.branch_of(raw) != "kids" or adult.ignored:
-            return adult
-        if adult.category_key in EXCLUDED_ATOMICS:
-            # D-0.43 проверяется по ВЗРОСЛОМУ атомику: переведённая детская карточка (очки →
-            # KIDS_ACCESSORIES) проскочила бы правило.
-            return adult
-        atomic = kids_atomic(adult.category_key)
-        node_atomic = kids_atomic(adult.node_category_key)
-        group = "KIDS" if (atomic or node_atomic or adult.group_key) else None
-        return CategoryResolution(atomic, group, node_atomic, False)
+        # Детская ветка — перевод взрослого разрешения (D-0.40, `kids_resolution` в base).
+        return kids_resolution(adult) if self.branch_of(raw) == "kids" else adult

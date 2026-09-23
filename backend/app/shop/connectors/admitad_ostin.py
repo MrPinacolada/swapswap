@@ -29,10 +29,9 @@ from __future__ import annotations
 from typing import ClassVar
 
 from app.shop.connectors.base import (
-    EXCLUDED_ATOMICS,
     CategoryResolution,
     StoreConnector,
-    kids_atomic,
+    kids_resolution,
     normalize_text,
 )
 from app.shop.dto import Branch, NetworkKey, Placement, RawOffer
@@ -144,18 +143,8 @@ class AdmitadOstinConnector(StoreConnector):
         if node is None or node not in self._category_map:
             return CategoryResolution(None, None, None, False)
         adult = self.resolution_for(self._category_map[node], raw.title)
-        if self.branch_of(raw) != "kids" or adult.ignored:
-            return adult
-        if adult.category_key in EXCLUDED_ATOMICS:
-            # D-0.43 проверяется по ВЗРОСЛОМУ атомику: детские серьги и колготки после перевода
-            # стали бы `KIDS_ACCESSORIES` и `KIDS_CLOTHING` и проскочили бы правило. Карточка
-            # всё равно не импортируется, переводить её незачем.
-            return adult
-        atomic = kids_atomic(adult.category_key)
-        node_atomic = kids_atomic(adult.node_category_key)
-        # Группа-подсказка для очереди модератора у детской ветки всегда одна: KIDS.
-        group = "KIDS" if (atomic or node_atomic or adult.group_key) else None
-        return CategoryResolution(atomic, group, node_atomic, False)
+        # Детская ветка — перевод взрослого разрешения (D-0.40, `kids_resolution` в base).
+        return kids_resolution(adult) if self.branch_of(raw) == "kids" else adult
 
     # ── исключения ───────────────────────────────────────────────────────────────────────────
     def is_excluded(self, raw: RawOffer) -> str | None:
