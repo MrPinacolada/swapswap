@@ -951,3 +951,154 @@ async def test_shop_wardrobe_beats_heart_and_skip(sm: async_sessionmaker, signal
         row = await s.scalar(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
     assert row is not None
     assert row.taste_score == pytest.approx(2.0, abs=0.02), "гардероб, а не гардероб + сердце"
+
+
+# ── Фаза B (D-0.49, 21-feed-personalisation §3а.1, построена 23.09): уход +4 и вкус по магазину ──
+
+
+async def _store_of(sm: async_sessionmaker, product_id: int) -> int:
+    from app.models.shop import ShopProduct
+
+    async with sm() as s:
+        store_id = await s.scalar(select(ShopProduct.store_id).where(ShopProduct.id == product_id))
+    assert store_id is not None
+    return int(store_id)
+
+
+async def test_shop_out_intent_is_the_deepest_shop_stage(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """Уход в магазин +4 перебивает гардероб (+2), сердце (+1) и скип (−0.5): одна пара — один
+    вес, повторный уход к тому же товару пару не удваивает. Категория — снимок с намерения.
+    Та же пара суммой по магазину даёт `user_store_taste` = 4."""
+    from app.models.enums import WardrobeSourceType
+    from app.models.shop import ShopFavorite, ShopSwipeLeft
+    from app.models.shop_out_intent import ShopOutIntent
+    from app.models.user_store_taste import UserStoreTaste
+
+    uid = await _user(sm, "+79910000303", opt_in=True)
+    await _category(sm)
+    pid = await _shop_product(sm)
+    store_id = await _store_of(sm, pid)
+    async with sm() as s, s.begin():
+        s.add(ShopFavorite(user_id=uid, product_id=pid, saved_price=2990))
+        s.add(
+            ShopSwipeLeft(user_id=uid, product_id=pid, until=datetime.now(UTC) + timedelta(days=7))
+        )
+        s.add(
+            WardrobeItem(
+                user_id=uid,
+                source_type=WardrobeSourceType.SHOP_PRODUCT,
+                shop_product_id=pid,
+                original_photo_key="wardrobe/x.jpg",
+            )
+        )
+        for _ in range(2):
+            s.add(
+                ShopOutIntent(
+                    user_id=uid, product_id=pid, store_id=store_id, category_key="DRESSES_DRESSES"
+                )
+            )
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        row = await s.scalar(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
+        store_rows = (await s.scalars(select(UserStoreTaste))).all()
+    assert row is not None
+    assert row.taste_score == pytest.approx(4.0, abs=0.02), "уход, а не сумма стадий"
+    assert row.category_key == "DRESSES_DRESSES"
+    assert [(r.user_id, r.store_id) for r in store_rows] == [(uid, store_id)]
+    assert store_rows[0].taste_score == pytest.approx(4.0, abs=0.02)
+
+
+async def test_intent_survives_product_removal_via_its_snapshot(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """Карточку сняли (`product_id` → NULL по SET NULL), а намерение своей категории и магазина
+    не теряет — снимок на то и снимок. Без него чистка каталога стирала бы самый сильный сигнал."""
+    from app.models.shop import ShopProduct
+    from app.models.shop_out_intent import ShopOutIntent
+    from app.models.user_store_taste import UserStoreTaste
+
+    uid = await _user(sm, "+79910000304", opt_in=True)
+    await _category(sm)
+    pid = await _shop_product(sm)
+    store_id = await _store_of(sm, pid)
+    async with sm() as s, s.begin():
+        s.add(
+            ShopOutIntent(
+                user_id=uid, product_id=pid, store_id=store_id, category_key="DRESSES_DRESSES"
+            )
+        )
+    async with sm() as s, s.begin():
+        await s.execute(ShopProduct.__table__.delete().where(ShopProduct.id == pid))
+    async with sm() as s:
+        intent = await s.scalar(select(ShopOutIntent).where(ShopOutIntent.user_id == uid))
+    assert intent is not None and intent.product_id is None and intent.store_id == store_id
+
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        row = await s.scalar(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
+        store_row = await s.scalar(select(UserStoreTaste).where(UserStoreTaste.user_id == uid))
+    assert row is not None and row.taste_score == pytest.approx(4.0, abs=0.02)
+    assert store_row is not None and store_row.store_id == store_id
+
+
+async def test_store_taste_sums_by_store_and_drops_opted_out_and_deleted(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """`user_store_taste`: Σ по парам магазина (сердце +1, скип −0.5 → 0.5). Человек с
+    выключателем и удалившийся выпадают из охвата лесенок МАГАЗИНОВ: строка сносится на первом же
+    пересчёте, а из сердец и скипов профиль по категории заново не отрастает. Даром-лесенку
+    выключатель не трогает (D-127): свайп вправо по вещи по-прежнему даёт вкус."""
+    from app.models.shop import ShopFavorite, ShopSwipeLeft
+    from app.models.user_store_taste import UserStoreTaste
+    from app.services import shop_personalization
+
+    alive = await _user(sm, "+79910000305", opt_in=True)
+    opted = await _user(sm, "+79910000306", opt_in=True)
+    gone = await _user(sm, "+79910000307", opt_in=True)
+    giver = await _user(sm, "+79910000308")
+    cid = await _category(sm)
+    liked = await _shop_product(sm)
+    skipped = await _shop_product(sm)
+    store_id = await _store_of(sm, liked)
+    item_id = await _item(sm, giver, cid)
+    async with sm() as s, s.begin():
+        for uid in (alive, opted, gone):
+            s.add(ShopFavorite(user_id=uid, product_id=liked, saved_price=2990))
+            s.add(
+                ShopSwipeLeft(
+                    user_id=uid, product_id=skipped, until=datetime.now(UTC) + timedelta(days=7)
+                )
+            )
+        s.add(Favorite(user_id=opted, item_id=item_id))  # Даром-сигнал у человека с выключателем
+
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        store_taste = (await s.scalars(select(UserStoreTaste))).all()
+    rows = {(r.user_id, r.store_id): r.taste_score for r in store_taste}
+    assert set(rows) == {(alive, store_id), (opted, store_id), (gone, store_id)}
+    assert all(v == pytest.approx(0.5, abs=0.02) for v in rows.values()), rows
+
+    async with sm() as s, s.begin():
+        u_opted = await s.get(User, opted)
+        u_gone = await s.get(User, gone)
+        assert u_opted is not None and u_gone is not None
+        await shop_personalization.set_opt_out(s, u_opted, True)  # стирает накопленное
+        u_gone.deleted_at = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        store_users = {r.user_id for r in (await s.scalars(select(UserStoreTaste))).all()}
+        taste = {
+            r.user_id: r.taste_score for r in (await s.scalars(select(UserCategoryTaste))).all()
+        }
+    assert store_users == {alive}, "выключатель и удаление выводят из охвата лесенок магазинов"
+    assert taste[alive] == pytest.approx(0.5, abs=0.02)
+    assert gone not in taste
+    # У человека с выключателем профиль по категории — ТОЛЬКО из Даром: +1 за favorite, без
+    # +0.5 от сердца и скипа в магазине.
+    assert taste[opted] == pytest.approx(1.0, abs=0.02), taste

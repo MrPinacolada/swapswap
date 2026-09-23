@@ -66,6 +66,7 @@ from app.models.shop import (
     ShopStore,
     ShopSwipeLeft,
 )
+from app.models.shop_out_intent import ShopOutIntent
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
@@ -75,6 +76,7 @@ from app.models.user_block import UserBlock
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
 from app.models.user_report import UserReport
+from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_custom_category import WardrobeCustomCategory  # noqa: F401 — metadata
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref  # noqa: F401 — metadata
 from app.models.wardrobe_item import WardrobeItem
@@ -142,6 +144,7 @@ __all__ = [
     "ShopFavorite",
     "ShopNetwork",
     "ShopOutClick",
+    "ShopOutIntent",
     "ShopPlacement",
     "ShopProduct",
     "ShopProductStatus",
@@ -163,6 +166,7 @@ __all__ = [
     "UserReport",
     "UserReportReason",
     "UserReportResolution",
+    "UserStoreTaste",
     "WardrobeDisplayMode",
     "WardrobeItem",
     "WardrobeSourceType",

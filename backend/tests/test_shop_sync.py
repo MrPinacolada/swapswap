@@ -1339,3 +1339,36 @@ async def test_sync_stops_requeueing_a_dead_frame_but_not_a_live_one(
     media.clear()
     stats = await _run(sm, connector, 2, media=media)
     assert stats.unchanged == 1 and media == [], "три — мёртвый, снятие больше не гоняет"
+
+
+# ── Материализованные размеры (D-0.49, фаза C) ─────────────────────────────────────────────
+
+
+async def test_sizes_in_stock_follows_the_skus_on_every_sync(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """`shop_products.sizes_in_stock` — снимок SKU в наличии, пересчитывается снятием: размер
+    появился → в массиве, кончился (`stock = 0`) → выпал, остаток неизвестен → в наличии,
+    нераспознанная метка не считается, размеров нет → NULL (как у бэкфилла миграции)."""
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("g1:синий", skus=_skus())]  # 44×3, 46×0
+    await _run(sm, connector, 0)
+    assert (await _products(sm))["g1:синий"].sizes_in_stock == ["APPAREL_44"]
+
+    connector.adapter.catalog = [
+        _product(
+            "g1:синий",
+            skus=[
+                NormalizedSku("sku-44", "44", ItemSize.APPAREL_44, stock=0),
+                NormalizedSku("sku-46", "46", ItemSize.APPAREL_46, stock=2),
+                NormalizedSku("sku-48", "48", ItemSize.APPAREL_48, stock=None),
+                NormalizedSku("sku-os", "One Size", None, stock=7),
+            ],
+        )
+    ]
+    await _run(sm, connector, 1)
+    assert (await _products(sm))["g1:синий"].sizes_in_stock == ["APPAREL_46", "APPAREL_48"]
+
+    connector.adapter.catalog = [_product("g1:синий", skus=[])]
+    await _run(sm, connector, 2)
+    assert (await _products(sm))["g1:синий"].sizes_in_stock is None

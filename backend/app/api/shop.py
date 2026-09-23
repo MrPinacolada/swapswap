@@ -46,7 +46,13 @@ from app.schemas.shop import (
     ShopWardrobeIn,
     ShopWardrobeResponse,
 )
-from app.services import analytics, feed_deck, shop_service, wardrobe_service
+from app.services import (
+    analytics,
+    feed_deck,
+    shop_personalization,
+    shop_service,
+    wardrobe_service,
+)
 from app.services.shop_service import FeedFilters
 
 Position = Literal["main", "kids"]
@@ -306,6 +312,14 @@ async def out(
         subid=_subid(token),
         in_wardrobe=product_id in in_wardrobe,
     )
+    # D-0.49 фаза B: намерение «ушла в магазин» пишется ЗДЕСЬ, где `user.id` и так есть, и
+    # ОТДЕЛЬНОЙ функцией — `out()` про человека не знает и знать не должен (§0, D-60: `subid` и
+    # `user_id` не встречаются в одной строке). Та же транзакция, тот же коммит: уход без
+    # намерения или намерение без ухода — оба состояния врут. Выключатель (юрист §5 п.3): при
+    # opt-out намерение не пишется вовсе, сам уход при этом работает как прежде.
+    if not await shop_personalization.is_opted_out(session, user_id=user.id):
+        product = await shop_service.load_openable(session, product_id=product_id)
+        await shop_service.record_out_intent(session, user_id=user.id, product=product)
     await session.commit()
     return ShopOutResponse(url=url)
 

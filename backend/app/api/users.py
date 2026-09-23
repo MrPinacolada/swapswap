@@ -46,6 +46,7 @@ from app.services import (
     legal_service,
     onboarding_service,
     rating_service,
+    shop_personalization,
     tg_bot_service,
     user_block_service,
     wardrobe_service,
@@ -97,6 +98,7 @@ async def _user_read(session: AsyncSession, user: User, *, storage: StorageProvi
         # но отдаём в нём трансграничный флаг, а не мёртвую колонку `push_transborder_consent`.
         push_transborder_consent=user.trans_border_consent,
         public_hidden=user.public_hidden,
+        shop_personalization_opt_out=user.shop_personalization_opt_out,
         favorite_hint_seen=user.favorite_hint_seen_at is not None,
         request_hint_seen=user.request_hint_seen_at is not None,
         daily_look_promo_due=await daily_look_service.promo_due(session, user),
@@ -436,6 +438,11 @@ async def update_me(
         user.bio = cleaned_bio or None
     if "public_hidden" in fields:
         user.public_hidden = bool(body.public_hidden)  # #41 opt-out toggle
+    if "shop_personalization_opt_out" in fields:
+        # D-0.49: включение стирает накопленное в той же транзакции (юрист §5 п.3).
+        await shop_personalization.set_opt_out(
+            session, user, bool(body.shop_personalization_opt_out)
+        )
 
     await session.commit()  # `user` shares the request session (FastAPI dependency cache)
     return await _user_read(session, user, storage=storage)
@@ -540,9 +547,7 @@ async def onboarding_complete(
     return await _user_read(session, user, storage=storage)
 
 
-@router.post(
-    "/users/me/hints/{hint}/seen", status_code=204, response_class=Response
-)
+@router.post("/users/me/hints/{hint}/seen", status_code=204, response_class=Response)
 async def hint_seen(
     hint: onboarding_service.Hint, user: CurrentUser, session: SessionDep
 ) -> Response:

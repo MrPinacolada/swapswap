@@ -26,11 +26,15 @@ export function getPublicProfileItems(userId: number, page = 1): Promise<FeedIte
 }
 
 /** B-04: partial profile update. Only the keys sent change server-side (model_fields_set); an
- * empty string clears the field. Used for «о себе» (bio), name, and the #41 profile opt-out. */
+ * empty string clears the field. Used for «о себе» (bio), name, the #41 profile opt-out and the
+ * D-0.49 shop-personalisation opt-out. */
 export interface ProfilePatch {
   name?: string | null;
   bio?: string | null;
   public_hidden?: boolean;
+  /** D-0.49 (юрист §5 п.3): тот же путь, что `public_hidden`; `true` стирает накопленный
+   *  профиль на сервере в той же транзакции, поэтому ответ применяем целиком. */
+  shop_personalization_opt_out?: boolean;
 }
 export function updateProfile(patch: ProfilePatch): Promise<User> {
   return api<User>('/users/me', { method: 'PATCH', body: JSON.stringify(patch) });

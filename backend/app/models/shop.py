@@ -239,6 +239,14 @@ class ShopProduct(Base, IdCreatedMixin):
     has_sizes: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # D-0.49 (фаза C, 21-feed-personalisation §3а.2): коды `ItemSize` тех SKU, что в наличии
+    # (`stock > 0` или остаток неизвестен). Материализовано из `shop_skus`, пересчитывается в
+    # `_sync_skus` при каждом снятии карточки. NULL — ни одного распознанного размера в наличии
+    # (магазин без размеров, всё распродано, метки не распознаны). Ради этой колонки фильтр «Мой
+    # размер» и слагаемое размера в скоре читают ОДИН массив через `&&` вместо коррелированного
+    # `EXISTS (SELECT … FROM shop_skus)` на каждую строку каталога — ровно то, что уводило ленту в
+    # seq scan по 10⁵ карточек (там и решалось: снапшот колоды или колонки — выбраны колонки).
+    sizes_in_stock: Mapped[list[str] | None] = mapped_column(ARRAY(String(24)))
     # Партнёрская ссылка с плейсхолдером subid; подстановка — в `POST /shop/products/{id}/out`.
     out_url: Mapped[str] = mapped_column(String(2000), nullable=False)
     # Прямой URL страницы товара на сайте магазина (без партнёрской обёртки), для сверки.
@@ -281,6 +289,9 @@ class ShopProduct(Base, IdCreatedMixin):
         Index("ix_shop_products_category_key", "category_key"),
         # Снятие фида: «кого не было в последнем снятии» и переход в SOLD_OUT.
         Index("ix_shop_products_last_seen_at", "last_seen_at"),
+        # Фильтр «Мой размер»: `sizes_in_stock && ARRAY[…]` (D-0.49). GIN — единственный тип
+        # индекса, который отвечает на пересечение массивов; B-tree по массиву тут бесполезен.
+        Index("ix_shop_products_sizes_in_stock", "sizes_in_stock", postgresql_using="gin"),
     )
 
 

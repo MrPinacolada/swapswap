@@ -51,6 +51,9 @@ class UserRead(BaseModel):
     push_transborder_consent: bool
     # #41: the user's own opt-out state for the public profile (so the settings toggle reflects it).
     public_hidden: bool
+    # D-0.49 (юрист §5 п.3): «не подстраивать ленту магазинов под меня». Тумблер в профиле
+    # показывает обратное значение («подстраивать»); включённый opt-out стирает накопленное.
+    shop_personalization_opt_out: bool
     # Баннер «сердечко ≠ заявка» (gates 2026-08-12): false → мобилка показывает обучающий баннер
     # после первого успешного свайпа вправо и репортит POST /users/me/favorite-hint-seen.
     favorite_hint_seen: bool
@@ -151,6 +154,8 @@ class UserUpdate(BaseModel):
     bio: str | None = Field(default=None, max_length=120)
     # #41: opt out of / back into the public profile (the privacy safeguard toggle).
     public_hidden: bool | None = None
+    # D-0.49: выключатель персонализации ленты магазинов (см. `User.shop_personalization_opt_out`).
+    shop_personalization_opt_out: bool | None = None
 
 
 class BlockedUserRead(BaseModel):

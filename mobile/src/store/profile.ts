@@ -53,6 +53,11 @@ interface ProfileState {
   // теперь смотрят только на разрешение ОС, а сервер гейтит доставку `trans_border_consent`.
   /** #41: opted out of the public profile → the settings toggle reflects it. */
   publicHidden: boolean;
+  /** D-0.49 (юрист §5 п.3): «не подстраивать ленту магазинов под меня». Тумблер в профиле
+   *  показывает обратное («Подстраивать магазины под меня»). Default FALSE, и только явный `true`
+   *  с сервера включает opt-out: старый бэк поля не шлёт, а серверный default тоже false, так
+   *  что `undefined` = «подстраивать», как и было до эпика. */
+  shopPersonalizationOptOut: boolean;
   /** Баннер «сердечко ≠ заявка» (gates 2026-08-12). Default TRUE (fail-safe): пока /users/me
    * не ответил или бэк поля не шлёт, баннер не показываем — «не показать» дешевле, чем
    * показывать на каждом свайпе при рассинхроне. Сервер — единственный источник false. */
@@ -119,6 +124,7 @@ export const useProfile = create<ProfileState>((set, get) => ({
   tryonConsent: false,
   telegramConsent: false,
   publicHidden: false,
+  shopPersonalizationOptOut: false,
   favoriteHintSeen: true,
   requestHintSeen: true,
   dailyLookPromoDue: false,
@@ -182,6 +188,9 @@ export const useProfile = create<ProfileState>((set, get) => ({
       tryonConsent: me.tryon_consent,
       telegramConsent: me.telegram_consent,
       publicHidden: me.public_hidden,
+      // D-0.49: только явный true включает opt-out; undefined (старый бэк) = серверный default
+      // false, то есть «подстраивать».
+      shopPersonalizationOptOut: me.shop_personalization_opt_out === true,
       // Только явный false открывает показ; undefined (старый бэк) = «видел» (fail-safe);
       // локальная защёлка этой сессии бьёт отставший сервер.
       favoriteHintSeen: me.id === hintLatchUserId || me.favorite_hint_seen !== false,

@@ -28,7 +28,17 @@ from app.core.security import create_access_token
 from app.main import app
 from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
-from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus, TasteSeason
+from app.models.enums import (
+    BgStatus,
+    ItemSize,
+    ItemStatus,
+    ShopNetwork,
+    ShopPlacement,
+    ShopProductStatus,
+    TasteSeason,
+    WardrobeSourceType,
+)
+from app.models.item import Item
 from app.models.shop import (
     ShopFavorite,
     ShopOutClick,
@@ -37,9 +47,12 @@ from app.models.shop import (
     ShopStore,
     ShopSwipeLeft,
 )
+from app.models.shop_out_intent import ShopOutIntent
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
-from app.services import analytics
+from app.models.user_store_taste import UserStoreTaste
+from app.models.wardrobe_item import WardrobeItem
+from app.services import analytics, shop_profile
 from app.services.shop_service import _spread_store_runs, build_out_url
 
 SM = async_sessionmaker[AsyncSession]
@@ -124,7 +137,9 @@ async def _seed_shop(sm: SM) -> dict[str, int]:
         s.add_all([a, b])
         await s.flush()
         products = {
-            "a1": _product(a.id, "a1", has_sizes=True),
+            # D-0.49: фильтр «Мой размер» читает материализованную колонку, а SKU ниже — экран
+            # товара и чипы шторки; снятие фида держит их в согласии (`_sync_skus`).
+            "a1": _product(a.id, "a1", has_sizes=True, sizes_in_stock=["APPAREL_44"]),
             "a2": _product(a.id, "a2", category_key="OUTERWEAR_COATS", price=12990),
             "a3": _product(a.id, "a3"),
             "a4": _product(a.id, "a4", price=1990, old_price=3990, erid="ERID-A4"),
@@ -656,6 +671,101 @@ async def test_out_returns_url_with_session_subid_and_logs_click(
     assert all("user_id" not in (e.props or {}) for e in events)
 
 
+async def test_out_records_an_intent_with_category_and_store(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """D-0.49 фаза B: уход пишет намерение — с `user_id`, снимком категории и магазина, тем же
+    коммитом, что клик и событие. Без `subid` (D-60). Невидимая карточка → 404 и ни строки."""
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550081")
+    r = await api.post(f"/shop/products/{ids['a2']}/out", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+
+    async with sm() as s:
+        intents = list(await s.scalars(select(ShopOutIntent).order_by(ShopOutIntent.id)))
+    assert len(intents) == 1
+    intent = intents[0]
+    assert (intent.user_id, intent.product_id, intent.store_id, intent.category_key) == (
+        uid,
+        ids["a2"],
+        ids["store_a"],
+        "OUTERWEAR_COATS",
+    )
+    assert not hasattr(intent, "subid")
+
+    # Повторный уход — второе намерение: сырьё честное, в одну пару их схлопнет ночная лесенка.
+    # Распроданный открывается (из сохранённых) и тоже оставляет намерение; UNMAPPED — 404 и ноль.
+    assert (await api.post(f"/shop/products/{ids['a2']}/out", headers=_auth(uid))).status_code == (
+        200
+    )
+    assert (
+        await api.post(f"/shop/products/{ids['a_sold']}/out", headers=_auth(uid))
+    ).status_code == 200
+    assert (
+        await api.post(f"/shop/products/{ids['b_unmapped']}/out", headers=_auth(uid))
+    ).status_code == 404
+    async with sm() as s:
+        n = await s.scalar(select(func.count()).select_from(ShopOutIntent))
+    assert n == 3
+
+
+async def test_opted_out_out_writes_no_intent_and_no_session_bump(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Выключатель = «перестаёт писать»: уход работает, журнал уходов (без человека) и событие
+    пишутся, а намерение — нет; сердце и скип работают, а сессионный hash не трогается."""
+    from redis.asyncio import Redis
+
+    from app.services import feed_deck
+
+    monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550082")
+    other = await _user(sm, "+79995550083")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.shop_personalization_opt_out = True
+
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await redis.delete(feed_deck.sess_key(uid), feed_deck.sess_key(other))
+
+        r = await api.post(f"/shop/products/{ids['a1']}/out", headers=_auth(uid))
+        assert r.status_code == 200 and r.json()["url"].startswith("https://"), r.text
+        async with sm() as s:
+            assert await s.scalar(select(func.count()).select_from(ShopOutIntent)) == 0
+            assert await s.scalar(select(func.count()).select_from(ShopOutClick)) == 1
+            n_events = await s.scalar(
+                select(func.count())
+                .select_from(AnalyticsEvent)
+                .where(AnalyticsEvent.event_type == "shop_out")
+            )
+        assert n_events == 1, "журнал и событие — не про человека, они пишутся как прежде"
+
+        assert (
+            await api.post(f"/shop/products/{ids['a2']}/favorite", headers=_auth(uid))
+        ).status_code == 200
+        assert (
+            await api.post(f"/shop/products/{ids['a3']}/skip", headers=_auth(uid))
+        ).status_code == 204
+        assert await redis.exists(feed_deck.sess_key(uid)) == 0, "hash при выключателе не пишется"
+
+        # Контроль: у человека без выключателя тот же флаг hash пишет — иначе тест зелен потому,
+        # что механика просто не работает.
+        assert (
+            await api.post(f"/shop/products/{ids['a2']}/favorite", headers=_auth(other))
+        ).status_code == 200
+        assert await redis.exists(feed_deck.sess_key(other)) == 1
+        r = await api.post(f"/shop/products/{ids['a1']}/out", headers=_auth(other))
+        assert r.status_code == 200
+        async with sm() as s:
+            assert await s.scalar(select(func.count()).select_from(ShopOutIntent)) == 1
+    finally:
+        await redis.delete(feed_deck.sess_key(uid), feed_deck.sess_key(other))
+        await redis.aclose()
+
+
 # ── Карточка, магазин, фильтры ───────────────────────────────────────────────────────────────
 
 
@@ -1109,3 +1219,458 @@ async def test_session_boost_is_silent_without_the_flag(
         assert await redis.exists(feed_deck.sess_key(uid)) == 0
     finally:
         await redis.aclose()
+
+
+# ── Выключатель персонализации (D-0.49, юрист §5 п.3; ствол фаз B/C, 23.09) ─────────────────
+
+
+async def test_opt_out_switch_is_saved_reported_and_wipes_the_taste(
+    api: httpx.AsyncClient, sm: SM
+) -> None:
+    """`PATCH /users/me {shop_personalization_opt_out}` — тот же путь, что `public_hidden`;
+    `/users/me` отдаёт значение; ВКЛЮЧЕНИЕ стирает накопленный вкус в той же транзакции
+    («перестаёт писать и стирает», не декоративный тумблер). Снятие ничего не восстанавливает."""
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995550071")
+    bystander = await _user(sm, "+79995550073")
+    await _taste(sm, uid, [("DRESSES", TasteSeason.of(datetime.now(UTC)).value, 6.0)])
+    # Фаза B: вместе с профилем вкуса стираются намерения и вкус по магазину — и только СВОИ.
+    async with sm() as s, s.begin():
+        for who in (uid, bystander):
+            s.add(
+                ShopOutIntent(
+                    user_id=who,
+                    product_id=ids["a1"],
+                    store_id=ids["store_a"],
+                    category_key="DRESSES",
+                )
+            )
+            s.add(UserStoreTaste(user_id=who, store_id=ids["store_a"], taste_score=4.0))
+
+    r = await api.get("/users/me", headers=_auth(uid))
+    assert r.status_code == 200 and r.json()["shop_personalization_opt_out"] is False
+
+    r = await api.patch(
+        "/users/me", json={"shop_personalization_opt_out": True}, headers=_auth(uid)
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["shop_personalization_opt_out"] is True
+    async with sm() as s:
+        left = (
+            await s.execute(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
+        ).all()
+        intents = (
+            await s.execute(select(ShopOutIntent.user_id).where(ShopOutIntent.user_id == uid))
+        ).all()
+        stores = (
+            await s.execute(select(UserStoreTaste.user_id).where(UserStoreTaste.user_id == uid))
+        ).all()
+        other_intents = await s.scalar(
+            select(func.count())
+            .select_from(ShopOutIntent)
+            .where(ShopOutIntent.user_id == bystander)
+        )
+        other_stores = await s.scalar(
+            select(func.count())
+            .select_from(UserStoreTaste)
+            .where(UserStoreTaste.user_id == bystander)
+        )
+    assert left == [], "включение стирает накопленный профиль вкуса"
+    assert intents == [] and stores == [], "включение стирает намерения и вкус по магазину"
+    assert (other_intents, other_stores) == (1, 1), "чужие строки не тронуты"
+
+    r = await api.patch(
+        "/users/me", json={"shop_personalization_opt_out": False}, headers=_auth(uid)
+    )
+    assert r.status_code == 200 and r.json()["shop_personalization_opt_out"] is False
+
+
+async def test_opted_out_feed_ignores_the_taste(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Пальто старые, платья на 13 дней свежее (разрыв по свежести ≈ 1.7 балла); вкус за пальто
+    (+60 → ≈ +11 после насыщения) обычно ставит их первыми. С выключателем лента читает только
+    скидку и свежесть — платья снова первые."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    d_ids, c_ids = await _catalogue(sm, dresses=3, coats=2, dresses_age_days=13)
+    uid = await _user(sm, "+79995550072")
+    season = TasteSeason.of(datetime.now(UTC)).value
+    await _taste(sm, uid, [("OUTERWEAR_COATS", season, 60.0), ("DRESSES", season, -60.0)])
+
+    with_taste, _ = await _feed_ids(api, uid, limit=5)
+    assert with_taste[:2] == c_ids[:2] or set(with_taste[:2]) == set(c_ids), with_taste
+
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.shop_personalization_opt_out = True  # флаг напрямую: вкус оставляем, чтобы видеть эффект
+    without, _ = await _feed_ids(api, uid, limit=5)
+    assert set(without[:3]) == set(d_ids), without
+
+
+# ── Вкус по магазину (D-0.49 фаза B, 21-feed-personalisation §3а.1, построено 23.09) ─────────
+
+
+async def _two_stores(sm: SM, *, a: int, b: int) -> tuple[int, int, list[int], list[int]]:
+    """Два магазина одной категории и одной свежести: без вкуса их ярусы неразличимы по скору, и
+    порядок решает id — магазин Б создан позже, его товары идут первыми. Возвращает
+    (store_a, store_b, товары А, товары Б)."""
+    seen = datetime.now(UTC) - timedelta(days=1)
+    async with sm() as s, s.begin():
+        s.add(Category(key="DRESSES", name="Платья", base_price_points=9, group_key="DRESSES"))
+        st_a = ShopStore(
+            connector_key="admitad_sa",
+            network=ShopNetwork.ADMITAD,
+            external_id="11",
+            name="Магазин А",
+            placement=ShopPlacement.MAIN,
+            ready_for_feed=True,
+        )
+        st_b = ShopStore(
+            connector_key="admitad_sb",
+            network=ShopNetwork.ADMITAD,
+            external_id="12",
+            name="Магазин Б",
+            placement=ShopPlacement.MAIN,
+            ready_for_feed=True,
+        )
+        s.add_all([st_a, st_b])
+        await s.flush()
+        a_ids: list[int] = []
+        b_ids: list[int] = []
+        for store, n, out in ((st_a, a, a_ids), (st_b, b, b_ids)):
+            for i in range(n):
+                p = _product(store.id, f"{store.connector_key}-{i}")
+                p.first_seen_at = seen
+                s.add(p)
+                await s.flush()
+                out.append(p.id)
+        return st_a.id, st_b.id, a_ids, b_ids
+
+
+async def test_store_taste_lifts_the_loved_store_inside_its_tier_only(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§3а.1: вкус по магазину — малым весом и ВНУТРИ яруса. У магазинов А и Б по шесть товаров
+    одной свежести; любимый А поднимается над Б в нулевом ярусе, но его ВТОРОЙ ярус идёт после
+    нулевого яруса Б: страница A A A B B B A A A B B B, а не A A A A A A. Квота «не больше 3
+    подряд от магазина» остаётся жёстким пределом, а вкус к магазину — порядком внутри него.
+
+    Числа: один уход (+4 в `user_store_taste`) → 4/(4+4) = 0.5 → +2 к скору при равной свежести
+    и без скидок — этого хватает, чтобы перевесить порядок по id, и ни на что больше. Магазины
+    равного размера намеренно: при 6 против 3 разводка `_spread_store_runs` сама переставляет
+    страницу ради квоты, и эффект вкуса на ней не прочитать.
+    """
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    store_a, _store_b, a_ids, b_ids = await _two_stores(sm, a=6, b=6)
+    uid = await _user(sm, "+79995550091")
+
+    def tiers(page: list[int]) -> list[str]:
+        return ["A" if p in a_ids else "B" for p in page]
+
+    before, _ = await _feed_ids(api, uid, limit=12)
+    # Без вкуса первыми идут товары Б (созданы позже, id больше), ярусами по три.
+    assert tiers(before) == ["B"] * 3 + ["A"] * 3 + ["B"] * 3 + ["A"] * 3, before
+
+    async with sm() as s, s.begin():
+        s.add(UserStoreTaste(user_id=uid, store_id=store_a, taste_score=4.0))
+    after, _ = await _feed_ids(api, uid, limit=12)
+    assert tiers(after) == ["A"] * 3 + ["B"] * 3 + ["A"] * 3 + ["B"] * 3, after
+    assert set(after[:3]) == set(before[3:6]), "нулевой ярус А — те же три лучшие карточки"
+    assert set(after[3:6]) == set(before[:3]), "нулевой ярус Б раньше первого яруса любимого А"
+    longest = max(sum(1 for _ in g) for _k, g in itertools.groupby(tiers(after)))
+    assert longest <= get_settings().shop_store_run_max
+
+    # Выключатель: строка вкуса по магазину остаётся в базе (ставим флаг напрямую, чтобы видеть
+    # эффект), но лента её не читает — порядок снова как у новичка.
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.shop_personalization_opt_out = True
+    without, _ = await _feed_ids(api, uid, limit=12)
+    assert without == before, without
+
+
+# ── Фаза C: профиль человека (D-0.49, 21-feed-personalisation §3а.2, построено 23.09) ────────
+
+_FLAT_CATEGORIES = (
+    ("DRESSES", "Платья", "DRESSES"),
+    ("OUTERWEAR_COATS", "Пальто", "OUTERWEAR"),
+    ("TOPS_TSHIRTS", "Футболки", "TOPS"),
+    ("BOTTOMS_JEANS", "Джинсы", "BOTTOMS"),
+)
+
+
+async def _flat_catalogue(
+    sm: SM,
+    products: dict[str, dict[str, Any]],
+    *,
+    stores: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, int]:
+    """Каталог ОДИНАКОВОЙ свежести: один `first_seen_at` у всех карточек, скидок нет, вкуса нет —
+    базовый скор равный, и порядок страницы читается прямо из слагаемого под тестом (при равном
+    скоре — новые первыми, то есть по id вниз). `products`: ключ → поля карточки (+ `store` —
+    ключ магазина, по умолчанию «x»); `stores`: ключ → поля магазина (`cities` и т.п.)."""
+    seen = datetime.now(UTC) - timedelta(days=1)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                Category(key=k, name=n, base_price_points=9, group_key=g)
+                for k, n, g in _FLAT_CATEGORIES
+            ]
+        )
+        store_rows: dict[str, ShopStore] = {}
+        for i, (key, fields) in enumerate((stores or {"x": {}}).items()):
+            st = ShopStore(
+                connector_key=f"admitad_{key}",
+                network=ShopNetwork.ADMITAD,
+                external_id=str(100 + i),
+                name=f"Магазин {key}",
+                placement=ShopPlacement.MAIN,
+                ready_for_feed=True,
+                **fields,
+            )
+            s.add(st)
+            store_rows[key] = st
+        await s.flush()
+        ids: dict[str, int] = {}
+        for key, fields in products.items():
+            kw = dict(fields)
+            store_key = str(kw.pop("store", "x"))
+            p = _product(store_rows[store_key].id, key, **kw)
+            p.first_seen_at = seen
+            s.add(p)
+            await s.flush()
+            ids[key] = p.id
+        return ids
+
+
+async def _wardrobe(sm: SM, uid: int, rows: list[tuple[str | None, str | None]]) -> None:
+    """Вещи гардероба: (group_key, color_primary) на строку."""
+    async with sm() as s, s.begin():
+        for i, (group, color) in enumerate(rows):
+            s.add(
+                WardrobeItem(
+                    user_id=uid,
+                    source_type=WardrobeSourceType.OWN,
+                    original_photo_key=f"wardrobe/{uid}/{i}.jpg",
+                    bg_status=BgStatus.DONE,
+                    group_key=group,
+                    visual_attrs={"color_primary": color} if color else None,
+                )
+            )
+
+
+async def test_size_lifts_and_lowers_only_inside_its_scale(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Размер одежды известен (44 — из шторки первой страницы, память 30 дней): товар с 44 в
+    наличии выше, товар той же шкалы без 44 ниже, обувь и товар без размеров — как были. И все
+    четыре на странице: ранжируем, а не прячем (§3а.2 против §3)."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    ids = await _flat_catalogue(
+        sm,
+        {
+            "mine": {"sizes_in_stock": ["APPAREL_42", "APPAREL_44"]},
+            "other": {"sizes_in_stock": ["APPAREL_50"]},
+            "shoe": {"sizes_in_stock": ["SHOE_38"]},
+            "none": {},
+        },
+    )
+    uid = await _user(sm, "+79995550081")
+    assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["mine"]]
+    page, _ = await _feed_ids(api, uid)
+    assert len(page) == 4, page
+    assert page[0] == ids["mine"] and page[-1] == ids["other"], page
+    assert set(page[1:3]) == {ids["shoe"], ids["none"]}
+
+
+async def test_size_comes_from_own_publications_too(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Без шторки размер выводится из публикаций: модальный по шкале среди вещей любого статуса."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    ids = await _flat_catalogue(
+        sm,
+        {"s46": {"sizes_in_stock": ["APPAREL_46"]}, "s44": {"sizes_in_stock": ["APPAREL_44"]}},
+    )
+    uid = await _user(sm, "+79995550087")
+    async with sm() as s, s.begin():
+        cat_id = await s.scalar(select(Category.id).where(Category.key == "DRESSES"))
+        assert cat_id is not None
+        for size, status in (
+            (ItemSize.APPAREL_46, ItemStatus.WITHDRAWN),
+            (ItemSize.APPAREL_46, ItemStatus.ACTIVE),
+            (ItemSize.APPAREL_44, ItemStatus.ACTIVE),
+        ):
+            s.add(
+                Item(
+                    owner_id=uid,
+                    category_id=cat_id,
+                    photos=["items/x.jpg"],
+                    title="Платье",
+                    status=status,
+                    size=size,
+                )
+            )
+    page, _ = await _feed_ids(api, uid)
+    assert page == [ids["s46"], ids["s44"]], page
+
+
+async def test_price_corridor_from_saved_products(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Три сохранения по 2 000 / 3 000 / 4 000 → медиана 3 000, коридор [1 500, 6 000]: внутри
+    +1, дешевле пола 0 (дёшево — не повод прятать), дороже потолка — штраф, растущий с
+    перебором до −1."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    ids = await _flat_catalogue(
+        sm,
+        {
+            "s1": {"price": 2000},
+            "s2": {"price": 3000},
+            "s3": {"price": 4000},
+            "far": {"price": 20000},
+            "above": {"price": 7500},
+            "below": {"price": 500},
+            "inside": {"price": 3000},
+        },
+    )
+    uid = await _user(sm, "+79995550082")
+    for key in ("s1", "s2", "s3"):
+        r = await api.post(f"/shop/products/{ids[key]}/favorite", headers=_auth(uid))
+        assert r.status_code == 200, r.text
+    page, _ = await _feed_ids(api, uid)
+    assert page == [ids["inside"], ids["below"], ids["above"], ids["far"]], page
+
+
+async def test_city_lowers_stores_without_offline_in_your_city(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-0.28 в скоре: у сети города заданы, и моего среди них нет → ниже; сеть без данных по
+    городам не штрафуется."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    ids = await _flat_catalogue(
+        sm,
+        {"far": {"store": "msk"}, "home": {"store": "kzn"}, "nodata": {"store": "any"}},
+        stores={
+            "msk": {"cities": ["Москва"]},
+            "kzn": {"cities": ["Казань", "Москва"]},
+            "any": {"cities": []},
+        },
+    )
+    uid = await _user(sm, "+79995550083", city="Казань")
+    page, _ = await _feed_ids(api, uid)
+    assert page[-1] == ids["far"] and set(page[:2]) == {ids["home"], ids["nodata"]}, page
+
+
+async def test_color_families_come_from_the_wardrobe(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Пять вещей с цветом, чёрных больше всех → семья BLACK: товары со словом чёрного (русское
+    слово и вендорный код через словарь) выше белого и товара без цвета."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    ids = await _flat_catalogue(
+        sm,
+        {
+            "ru": {"attrs": {"color": "Черный"}},
+            "code": {"attrs": {"color": "200 black"}},
+            "white": {"attrs": {"color": "Белый"}},
+            "none": {},
+        },
+    )
+    uid = await _user(sm, "+79995550085")
+    await _wardrobe(sm, uid, [("BOTTOMS", "BLACK")] * 3 + [("TOPS", "BEIGE"), ("TOPS", "RED")])
+    page, _ = await _feed_ids(api, uid)
+    assert set(page[:2]) == {ids["ru"], ids["code"]}, page
+    assert set(page[2:]) == {ids["white"], ids["none"]}
+
+
+async def test_complement_lifts_the_empty_group_and_lowers_the_lopsided_one(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """«Есть шесть низов, нет верхней одежды»: пальто (группа с нулём) выше, джинсы (группа,
+    которой вдвое больше среднего по моим группам) ниже, футболка (есть, но без перекоса) между."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    ids = await _flat_catalogue(
+        sm,
+        {
+            "jeans": {"category_key": "BOTTOMS_JEANS"},
+            "tee": {"category_key": "TOPS_TSHIRTS"},
+            "coat": {"category_key": "OUTERWEAR_COATS"},
+        },
+    )
+    uid = await _user(sm, "+79995550088")
+    await _wardrobe(sm, uid, [("BOTTOMS", None)] * 6 + [("TOPS", None), ("DRESSES", None)])
+    page, _ = await _feed_ids(api, uid)
+    assert page == [ids["coat"], ids["tee"], ids["jeans"]], page
+
+
+async def test_opted_out_feed_builds_no_profile_and_remembers_no_filters(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Выключатель (юрист §5 п.3): профиль не собирается (ни одного запроса к его источникам),
+    шторка не запоминается, слагаемых нет — товар не в размере стоит наравне. Сам фильтр при
+    этом работает: это явное действие, а не профиль. Снятие выключателя возвращает всё."""
+    from redis.asyncio import Redis
+
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    built: list[int] = []
+    real_build = shop_profile._build
+
+    async def _spy(*args: Any, **kwargs: Any) -> shop_profile.ShopProfile:
+        built.append(int(kwargs["user_id"]))
+        return await real_build(*args, **kwargs)
+
+    monkeypatch.setattr(shop_profile, "_build", _spy)
+    ids = await _flat_catalogue(
+        sm,
+        {"mine": {"sizes_in_stock": ["APPAREL_44"]}, "other": {"sizes_in_stock": ["APPAREL_50"]}},
+    )
+    uid = await _user(sm, "+79995550086")
+    async with sm() as s, s.begin():
+        u = await s.get(User, uid)
+        assert u is not None
+        u.shop_personalization_opt_out = True
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["mine"]]
+        page, _ = await _feed_ids(api, uid)
+        assert built == []
+        assert await redis.exists(shop_profile.sizes_key(uid), shop_profile.profile_key(uid)) == 0
+        assert page == [ids["other"], ids["mine"]], "ранг равный — новые первыми"
+
+        async with sm() as s, s.begin():
+            u = await s.get(User, uid)
+            assert u is not None
+            u.shop_personalization_opt_out = False
+        assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["mine"]]
+        page, _ = await _feed_ids(api, uid)
+        assert built == [uid], "один сбор на две страницы: вторая — из кэша"
+        assert page == [ids["mine"], ids["other"]], page
+    finally:
+        await redis.aclose()
+
+
+async def test_my_size_filter_reads_the_materialized_column(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """Фильтр «Мой размер» — по `sizes_in_stock`, а не по строкам `shop_skus`: карточка с колонкой
+    и без SKU находится, карточка с SKU и пустой колонкой — нет (снятие такого не производит, это
+    нарочно рассогласованная строка, чтобы увидеть, кто источник)."""
+    ids = await _flat_catalogue(
+        sm, {"col": {"sizes_in_stock": ["APPAREL_44"]}, "sku_only": {"has_sizes": True}}
+    )
+    async with sm() as s, s.begin():
+        s.add(
+            ShopSku(
+                product_id=ids["sku_only"],
+                external_id="x-44",
+                size_label="44",
+                size="APPAREL_44",
+                stock=5,
+            )
+        )
+    uid = await _user(sm, "+79995550089")
+    assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["col"]]
+    assert (await _feed_ids(api, uid, sizes="APPAREL_50"))[0] == []

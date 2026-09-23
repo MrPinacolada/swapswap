@@ -18,8 +18,10 @@
   перемешивается (`_spread_store_runs`), чтобы ярусы не склеивались на границе (A A A | A A A).
   Перемешивается ТОЛЬКО префикс выдачи, поэтому курсор — ранжированно-последняя карточка
   страницы — остаётся верным keyset'ом.
-- **Город (D-0.28) пока не участвует.** TODO: сети без магазинов в городе — ниже в ленте; для
-  этого нужен `ShopStore.cities` × `User.city` слагаемым скора. Данных по городам в CRM ещё нет.
+- **Профиль человека (фаза C, D-0.49) — в `shop_profile`.** Размер по шкалам, ценовой коридор,
+  семьи цвета из гардероба, комплементарность по группам и город (`ShopStore.cities` ×
+  `User.city`, D-0.28) — пять слагаемых, все ДО ярусов и все ранжируют, а не прячут. Считаются
+  по материализованным колонкам (`sizes_in_stock`), без коррелированных подзапросов.
 - **`user_id` наружу не уходит.** `subid` в партнёрской ссылке и в `shop_out_clicks` — хэш сессии
   (`analytics.session_hash`), который приносит роутер.
 
@@ -82,7 +84,9 @@ from app.models.shop import (
     ShopStore,
     ShopSwipeLeft,
 )
+from app.models.shop_out_intent import ShopOutIntent
 from app.models.user_category_taste import UserCategoryTaste
+from app.models.user_store_taste import UserStoreTaste
 from app.schemas.shop import (
     ShopFeedPage,
     ShopFilterCategory,
@@ -99,7 +103,13 @@ from app.schemas.shop import (
     ShopStoreDetailBrief,
     ShopStoreRead,
 )
-from app.services import analytics, feed_deck, wardrobe_service
+from app.services import (
+    analytics,
+    feed_deck,
+    shop_personalization,
+    shop_profile,
+    wardrobe_service,
+)
 from app.services.category_service import SIZE_SCALE_OPTIONS
 from app.services.shop_frames import ordered_pictures
 from app.services.storage import StorageProvider
@@ -313,15 +323,9 @@ def _filter_where(filters: FeedFilters) -> list[ColumnElement[bool]]:
     if filters.discount:
         where.append(_discounted())
     if filters.sizes:
-        where.append(
-            exists(
-                select(ShopSku.id).where(
-                    ShopSku.product_id == ShopProduct.id,
-                    ShopSku.size.in_(filters.sizes),
-                    _in_stock(),
-                )
-            )
-        )
+        # D-0.49: по материализованной `sizes_in_stock` (GIN, `&&`), а не коррелированным
+        # `EXISTS (… FROM shop_skus)` на каждую строку каталога — тот уводил ленту в seq scan.
+        where.append(ShopProduct.sizes_in_stock.overlap([z.value for z in filters.sizes]))
     return where
 
 
@@ -376,6 +380,21 @@ def _taste_subquery(user_id: int, s: Settings, now: datetime) -> Subquery:
     )
     soft = raw.c.raw / (func.abs(raw.c.raw) + literal(s.shop_taste_soft_k))
     return select(raw.c.category_key, soft.label("t")).subquery("taste")
+
+
+def _store_taste_subquery(user_id: int, s: Settings) -> Subquery:
+    """Вкус по магазину (D-0.49 фаза B, `user_store_taste`), нормированный к (−1, 1) тем же
+    насыщением `raw / (|raw| + k)`, что и вкус по атомику, — только k свой (`shop_store_soft_k`):
+    единицы лесенки магазинов мельче (сердце 1, гардероб 2, уход 4), и k = 4 значит «один уход —
+    половина насыщения». Сезона нет: любовь к магазину не сезонна. Пусто у новичка → строки нет,
+    `coalesce` у вызывающего даёт 0."""
+    raw = UserStoreTaste.taste_score
+    soft = raw / (func.abs(raw) + literal(s.shop_store_soft_k))
+    return (
+        select(UserStoreTaste.store_id.label("store_id"), soft.label("t"))
+        .where(UserStoreTaste.user_id == user_id)
+        .subquery("store_taste")
+    )
 
 
 def _score_expr(s: Settings, anchor: datetime, taste_t: ColumnElement[Any]) -> ColumnElement[Any]:
@@ -530,10 +549,16 @@ async def session_bump_for_product(
 ) -> None:
     """Сессионное намерение по ТОВАРУ (feed-signals §12.4, тот же hash `feed:sess:{uid}`, что у
     Даром): сердце +2, скип −1. Группа берётся у категории товара; арифметика hash'а общая —
-    `feed_deck.session_bump_group`. За флагом и best-effort: сигнал не важнее действия."""
+    `feed_deck.session_bump_group`. За флагом и best-effort: сигнал не важнее действия.
+
+    Выключатель (D-0.49, юрист §5 п.3): при `shop_personalization_opt_out` hash не трогаем —
+    «перестаёт писать» относится и к сессионной памяти, не только к таблицам. Проверка после
+    флага, чтобы при выключенной механике (прод сегодня) лишнего запроса не было."""
     if not s.feed_sess_enabled:
         return
     try:
+        if await shop_personalization.is_opted_out(session, user_id=user_id):
+            return
         group = await session.scalar(
             select(Category.group_key)
             .join(ShopProduct, ShopProduct.category_key == Category.key)
@@ -778,19 +803,39 @@ async def feed(
     cur = _FeedCursor.parse(cursor) if cursor else _FeedCursor(anchor=now)
     first_page = cursor is None
 
-    taste = _taste_subquery(user_id, s, cur.anchor)
+    # D-0.49 (юрист §5 п.3): при выключателе «не подстраивать ленту магазинов под меня» лента не
+    # читает НИЧЕГО про человека — ни вкус, ни сессию, ни (фазы B/C) магазин и профиль. Остаются
+    # скидка, свежесть и ε-подмес: он про случайность, а не про человека.
+    personalized = not await shop_personalization.is_opted_out(session, user_id=user_id)
+    taste = _taste_subquery(user_id, s, cur.anchor) if personalized else None
     # Сессионный буст (feed-signals §12.4) — тот же hash, что читает колода Даром, за тем же
     # флагом. Словарь group → eff превращается в CASE по группе категории товара; пустой словарь
     # (флаг выключен, Valkey молчит, сессии нет) — слагаемого нет и джойна на группу тоже.
     boost = (
         await feed_deck.session_boost(redis, s, user_id=user_id)
-        if redis is not None and s.feed_sess_enabled
+        if personalized and redis is not None and s.feed_sess_enabled
         else {}
     )
     sess_term = _session_term(s, boost)
-    score = _score_expr(s, cur.anchor, taste.c.t)
+    score = _score_expr(s, cur.anchor, taste.c.t if taste is not None else literal(0.0))
     if sess_term is not None:
         score = score + sess_term
+    # Фаза B (D-0.49, 21-feed-personalisation §3а.1): вкус по магазину — малым весом
+    # (`shop_w_store`) и ВНУТРИ яруса: ярус ниже считается от этого же скора, а квота «не больше
+    # N подряд от магазина» остаётся жёстким пределом. Outer join по `store_id` — ниже, у `base`.
+    store_taste = _store_taste_subquery(user_id, s) if personalized else None
+    if store_taste is not None:
+        score = score + s.shop_w_store * func.coalesce(store_taste.c.t, 0.0)
+    # Оба персональных блока (вкус по магазину выше, профиль ниже) входят ТОЛЬКО при
+    # `personalized` и ДО ярусов: ярус магазина считается от персонального скора (§3а).
+    # Фаза C (D-0.49, `shop_profile`): шторка первой страницы запоминается ДО сборки профиля —
+    # выбранный чип должен сказаться на этом же запросе, а не через TTL кэша. При выключателе
+    # `load` отдаёт пустой профиль без запросов, `terms` — пустой список.
+    if personalized and first_page:
+        await shop_profile.remember_filters(redis, s, user_id=user_id, filters=filters)
+    profile = await shop_profile.load(session, redis, s, user_id=user_id, personalized=personalized)
+    for term in shop_profile.terms(s, profile):
+        score = score + term
     tier = (
         func.row_number().over(
             partition_by=ShopProduct.store_id, order_by=(score.desc(), ShopProduct.id.desc())
@@ -807,9 +852,13 @@ async def feed(
         )
         .select_from(ShopProduct)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
-        .outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
     )
-    if sess_term is not None:
+    if taste is not None:
+        base = base.outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
+    if store_taste is not None:
+        base = base.outerjoin(store_taste, store_taste.c.store_id == ShopProduct.store_id)
+    if sess_term is not None or shop_profile.needs_category(profile):
+        # Группа товара нужна любому групповому слагаемому: сессии и комплементарности (фаза C).
         base = base.outerjoin(Category, Category.key == ShopProduct.category_key)
     scope = [*_visible_where(position), *_user_exclusions(user_id, now), *_filter_where(filters)]
     if cur.exclude:
@@ -1363,3 +1412,34 @@ async def out(
         },
     )
     return url
+
+
+async def load_openable(session: AsyncSession, *, product_id: int) -> ShopProduct:
+    """Открываемая карточка с объектом на руках (те же 404, что у `ensure_openable`). Нужна
+    роутеру ухода ПОСЛЕ `out()`: намерение (`record_out_intent`) пишется с товара, а `out()`
+    объект не отдаёт и отдавать не будет — менять его контракт ради этого дороже, чем второй
+    SELECT по первичному ключу на редкой ручке."""
+    prod, _store = await _load_openable(session, product_id)
+    return prod
+
+
+async def record_out_intent(session: AsyncSession, *, user_id: int, product: ShopProduct) -> None:
+    """Намерение «ушла в магазин» (D-0.49 фаза B, 21-feed-personalisation §3а.1) — самый сильный
+    сигнал вкуса в ленте магазинов (+4 в ночной лесенке, `feed_signals`).
+
+    ОТДЕЛЬНАЯ функция, а не аргумент `out()`: у `out()` нет `user_id` и не будет — D-60 запрещает
+    держать `user_id` рядом с `subid` в одной строке или одном логе, а `out()` живёт с `subid`.
+    Здесь наоборот: `user_id` есть, `subid` нет (замок — `tests/test_shop_intents_d60.py`).
+
+    Категория и магазин — СНИМОК с товара, а не ссылка: карточку могут снять или перемапить, а
+    вкус должен пережить чистку каталога. Выключатель проверяет роутер (при opt-out намерение
+    не пишется вовсе); строка едет в транзакцию вызывающего, коммит — за роутером, как у `out()`.
+    """
+    session.add(
+        ShopOutIntent(
+            user_id=user_id,
+            product_id=product.id,
+            store_id=product.store_id,
+            category_key=product.category_key,
+        )
+    )

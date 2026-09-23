@@ -9,8 +9,10 @@ are stamped by the lifecycle listener / account-deletion, so the clocks are prec
 - purge_chats: delete ChatMessage 90d after the deal reached COMPLETED/CANCELLED.
 - purge_orphan_chat_photos: свип `chat/` — объект лёг в S3, строка не появилась.
 - purge_orphan_tryon_composites: свип `tryon/` — кадр примерки без единой ссылки на него.
-- purge_deleted_user_signals: сырьё вкуса, агрегат вкуса и закладки удалённых аккаунтов —
-  soft-delete не даёт сработать CASCADE, подобрать их больше некому.
+- purge_deleted_user_signals: сырьё вкуса, оба агрегата вкуса (по категории и по магазину),
+  закладки и намерения «ушла в магазин» удалённых аккаунтов — soft-delete не даёт сработать
+  CASCADE, подобрать их больше некому.
+- purge_shop_out_intents: D-0.49 фаза B (юрист §5 п.2) — сырые намерения живут 120 дней.
 - pseudonymize_phones: 30d after account deletion → HMAC the phone + null profile fields;
   12mo later → purge the hash. Also drops device tokens for deleted accounts.
 - purge_referral_claims: D-132 — заявки приглашений, у которых вышло 30-дневное окно на
@@ -47,10 +49,12 @@ from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.pickup_request import PickupRequest
 from app.models.shop import ShopFavorite, ShopOutClick, ShopSwipeLeft
+from app.models.shop_out_intent import ShopOutIntent
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_report import UserReport
+from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
 from app.services import acquisition_service, referral_service
 from app.services.storage import StorageProvider, make_storage
@@ -421,6 +425,23 @@ async def cleanup_swipe_lefts(sm: async_sessionmaker[AsyncSession], *, days: int
     return int(row.rows_deleted)
 
 
+async def purge_shop_out_intents(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
+    """D-0.49 фаза B (юрист §5 п.2): сырые намерения «ушла в магазин» живут
+    `shop_intent_retention_days` (120 = окно пересчёта 90 + буфер), дальше — хранение без цели.
+
+    Одиночный DELETE по образцу `cleanup_swipe_lefts`, без батчей: строка узкая, объём — число
+    уходов в магазин, а это на порядки меньше свайпов. В аккумулятор ничего не сворачивается —
+    в отличие от «мимо», у ухода нет неперсонального счётчика, который надо беречь: метрика
+    уходов живёт в `shop_out_clicks` своей жизнью и своим сроком.
+    """
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with sm() as session, session.begin():
+        result = await session.execute(
+            delete(ShopOutIntent).where(ShopOutIntent.created_at < cutoff)
+        )
+        return cast("CursorResult[Any]", result).rowcount or 0
+
+
 async def purge_session_analytics(sm: async_sessionmaker[AsyncSession], *, days: int) -> int:
     """D-60 (legal-gate, ст.5 ч.1 п.7): строки analytics_events С session-псевдонимом — это
     поведенческая телеметрия, ей положен потолок хранения (12 мес). Чисто агрегатные записи
@@ -550,14 +571,18 @@ async def purge_deleted_user_wardrobes(
 async def purge_deleted_user_signals(
     sm: async_sessionmaker[AsyncSession], *, batch: int, grace_days: int
 ) -> int:
-    """Сырьё вкуса, агрегат вкуса и закладки удалённых аккаунтов (гейт-прогон 2026-08-30, HIGH).
+    """Сырьё вкуса, агрегаты вкуса, закладки и намерения удалённых аккаунтов (гейт-прогон
+    2026-08-30, HIGH; фаза B D-0.49 добавила `shop_out_intents` и `user_store_taste`).
 
     Ровно та же дыра, что уже ловили с гардеробом, и по той же причине: слов `item_interactions`,
     `user_category_taste` и `favorites` в этом файле не было ВОВСЕ, а «подберёт база» тут не
     работает — удаление аккаунта МЯГКОЕ (`account_service` ставит `deleted_at`, строка `users`
-    остаётся), поэтому `ondelete="CASCADE"` на всех трёх FK не срабатывает никогда. Итог до
+    остаётся), поэтому `ondelete="CASCADE"` на всех этих FK не срабатывает никогда. Итог до
     правки: пер-юзерный лог решений деки, инферированный профиль вкуса и список сохранённых вещей
     ушедшего человека жили бессрочно, а ночной крон профиль ещё и обновлял каждую ночь.
+
+    Намерения и оба агрегата `account_service.delete_account` теперь сносит СРАЗУ (юрист §5 п.2),
+    поэтому здесь они — бэклог удалившихся до правки и страховка, как у гардероба.
 
     `grace_days` — то же окно, что у псевдонимизации телефона и у гардероба (30 дней): пока
     `/auth/reactivate` способен вернуть аккаунт, его лента и закладки неприкосновенны.
@@ -565,8 +590,9 @@ async def purge_deleted_user_signals(
     Батчами В ЦИКЛЕ — а не одним DELETE, как большинство проходов в этом файле, и не одним
     батчом за прогон, как `purge_chats`. Причина в объёме: `item_interactions` — будущая
     крупнейшая таблица проекта, и §12.1 feed-signals.md прямо предупреждает, что
-    `cleanup_swipe_lefts` для неё образцом не годится. `user_category_taste` идёт по-юзерно:
-    составной PK, суррогатного id нет, а строк на человека максимум «атомики × сезоны».
+    `cleanup_swipe_lefts` для неё образцом не годится. Агрегаты вкуса идут по-юзерно:
+    составной PK, суррогатного id нет, а строк на человека максимум «атомики × сезоны» (и
+    «магазины» у вкуса по магазину).
     """
     cutoff = datetime.now(UTC) - timedelta(days=grace_days)
     gone = (
@@ -577,7 +603,11 @@ async def purge_deleted_user_signals(
     total = 0
 
     async def _drain(
-        model: type[ItemInteraction] | type[Favorite] | type[ShopFavorite] | type[ShopSwipeLeft],
+        model: type[ItemInteraction]
+        | type[Favorite]
+        | type[ShopFavorite]
+        | type[ShopSwipeLeft]
+        | type[ShopOutIntent],
     ) -> int:
         """Один батч-цикл по таблице с суррогатным id и колонкой `user_id`."""
         drained = 0
@@ -596,33 +626,35 @@ async def purge_deleted_user_signals(
         _log.warning("retention: deleted-user pass hit the batch cap on %s", model.__tablename__)
         return drained
 
+    async def _drain_by_user(model: type[UserCategoryTaste] | type[UserStoreTaste]) -> int:
+        """Агрегат с составным PK (суррогатного id нет) — по-юзерно. Кандидаты берутся ИЗ САМОЙ
+        таблицы, а не из `users`: иначе цикл вечно упирался бы в первый батч удалённых юзеров,
+        у которых вкуса уже нет, и хвост за пределами батча не разгребался бы никогда."""
+        drained = 0
+        for _ in range(_MAX_BATCHES):
+            async with sm() as session, session.begin():
+                uids = (
+                    await session.scalars(
+                        select(model.user_id).where(model.user_id.in_(gone)).distinct().limit(batch)
+                    )
+                ).all()
+                if not uids:
+                    return drained
+                result = await session.execute(delete(model).where(model.user_id.in_(uids)))
+                drained += cast("CursorResult[Any]", result).rowcount or 0
+        _log.warning("retention: deleted-user pass hit the batch cap on %s", model.__tablename__)
+        return drained
+
     total += await _drain(ItemInteraction)
     total += await _drain(Favorite)
     # Security 21.09 (H-1, третье повторение класса HIGH-2 2026-08-30): сохранённые и скрытые
     # товары магазинов тоже пер-юзерные, CASCADE при мягком удалении не срабатывает.
     total += await _drain(ShopFavorite)
     total += await _drain(ShopSwipeLeft)
-
-    # Агрегат вкуса — по-юзерно (составной PK, суррогатного id нет). Кандидаты берутся ИЗ САМОЙ
-    # таблицы, а не из `users`: иначе цикл вечно упирался бы в первый батч удалённых юзеров, у
-    # которых вкуса уже нет, и хвост за пределами батча не разгребался бы никогда.
-    for _ in range(_MAX_BATCHES):
-        async with sm() as session, session.begin():
-            uids = (
-                await session.scalars(
-                    select(UserCategoryTaste.user_id)
-                    .where(UserCategoryTaste.user_id.in_(gone))
-                    .distinct()
-                    .limit(batch)
-                )
-            ).all()
-            if not uids:
-                return total
-            result = await session.execute(
-                delete(UserCategoryTaste).where(UserCategoryTaste.user_id.in_(uids))
-            )
-            total += cast("CursorResult[Any]", result).rowcount or 0
-    _log.warning("retention: deleted-user taste pass hit the batch cap, tail left for tomorrow")
+    # D-0.49 фаза B: намерения «ушла в магазин» — тот же класс строк, тот же несработавший CASCADE.
+    total += await _drain(ShopOutIntent)
+    total += await _drain_by_user(UserCategoryTaste)
+    total += await _drain_by_user(UserStoreTaste)
     return total
 
 
@@ -878,6 +910,13 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "swipe_lefts",
         cleanup_swipe_lefts(SessionFactory, days=settings.swipe_left_retention_days),
     )
+    # D-0.49 фаза B (юрист §5 п.2): сырые намерения «ушла в магазин» — 120 дней, окно пересчёта
+    # плюс буфер. Порядковых обязательств нет: ночной пересчёт (03:20) читает только окно в 90
+    # дней, то есть строки, которых этот проход (03:00) заведомо не касается.
+    intents = await _pass(
+        "shop_out_intents",
+        purge_shop_out_intents(SessionFactory, days=settings.shop_intent_retention_days),
+    )
     # P5.1: агрегат «кампания × день» СТРОГО ДО чистки — иначе он окажется пустым ровно за те
     # дни, ради которых заведён. Отдельным джобом делать не стал: порядок «сложить, потом
     # удалить» — единственное, что защищает агрегат от дыр, а два независимых расписания эту
@@ -989,6 +1028,7 @@ async def run_retention(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any) -> dic
         "chats": chats,
         "phones": phones,
         "swipe_lefts": swipes,
+        "shop_out_intents": intents,
         "analytics": analytics_rows,
         "tryon_src_orphans": tryon_src,
         "tryon_model_orphans": tryon_models,

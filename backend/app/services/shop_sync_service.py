@@ -48,7 +48,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.models.category import Category
-from app.models.enums import ShopCategoryMapStatus, ShopNetwork, ShopPlacement, ShopProductStatus
+from app.models.enums import (
+    ItemSize,
+    ShopCategoryMapStatus,
+    ShopNetwork,
+    ShopPlacement,
+    ShopProductStatus,
+)
 from app.models.shop import ShopCategoryMap, ShopProduct, ShopSku, ShopStore
 from app.shop.ports import NormalizedProduct, StoreConnector, StoreInfo
 
@@ -519,8 +525,11 @@ async def _sync_skus(
     existing_skus: dict[str, ShopSku],
 ) -> None:
     """SKU upsert по `external_id`; отсутствующие в снятии удаляются (размер кончился — его нет
-    и на сайте магазина, хранить нечего)."""
+    и на сайте магазина, хранить нечего). Тут же пересчитывается `sizes_in_stock` карточки
+    (D-0.49): единственный писатель SKU обязан быть и единственным писателем её снимка, иначе
+    фильтр «Мой размер» и слагаемое размера разъедутся с реальными остатками."""
     keep: set[str] = set()
+    kept: list[ShopSku] = []
     for sku in p.skus:
         ext = sku.external_id[:120]
         if ext in keep:
@@ -535,9 +544,24 @@ async def _sync_skus(
         row.stock = sku.stock
         row.price = int(sku.price) if sku.price is not None else None
         row.out_url = _clip(sku.out_url, 2000)
+        kept.append(row)
     for ext, row in existing_skus.items():
         if ext not in keep:
             await session.delete(row)
+    product.sizes_in_stock = sizes_in_stock(kept)
+
+
+def sizes_in_stock(skus: Iterable[ShopSku]) -> list[str] | None:
+    """Коды `ItemSize` размеров в наличии (`stock > 0` или остаток неизвестен), отсортированные
+    по значению; `None`, если таких нет — тот же смысл, что даёт бэкфилл миграции
+    `d9e0f1a2b3c4` (карточка без строки в `array_agg` остаётся NULL). Нераспознанные метки
+    (`size IS NULL`) не считаются: по ним нельзя ни фильтровать, ни сравнивать с человеком."""
+    codes = {
+        ItemSize(k.size).value
+        for k in skus
+        if k.size is not None and (k.stock is None or k.stock > 0)
+    }
+    return sorted(codes) or None
 
 
 async def _mark_missing(session: AsyncSession, store: ShopStore, now: datetime) -> int:
