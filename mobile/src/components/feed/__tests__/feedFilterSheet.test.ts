@@ -79,7 +79,7 @@ describe('шторка фильтров', () => {
   });
 
   it('применение фильтров отдаёт значение как есть — спрятанный тумблер ничего не обнуляет', () => {
-    expect(SHEET).toContain('onApply(kidsDraft, kidsDraft ? null : group, cond, worn, kidsSizes)');
+    expect(SHEET).toContain('onApply(kidsDraft, kidsDraft ? [] : cats, cond, worn, kidsSizes)');
   });
 });
 
@@ -89,11 +89,18 @@ describe('лента', () => {
     expect(SCREEN).toContain('wornFilterSupported={wornFilterSupported}');
   });
 
-  it('точка на кнопке, полоска и пустое состояние считают тот же active', () => {
-    expect(SCREEN).toContain('filterCondition != null || wornFilter.active || filterSizes.length');
-    expect(SCREEN).toContain("wornFilter.active ? 'с историей' : null");
-    // `filtered` — общий источник для триггер-точки, полоски и пустого состояния «с фильтрами».
+  it('точка на кнопке и пустое состояние считают тот же active', () => {
+    expect(SCREEN).toMatch(
+      /filterCategories\.length > 0 \|\|\s+filterCondition != null \|\|\s+wornFilter\.active \|\|\s+filterSizes\.length > 0/,
+    );
+    // `filtered` — общий источник для триггер-точки и пустого состояния «с фильтрами».
     expect(SCREEN).toContain('{filtered ? <View style={styles.triggerDot} /> : null}');
+  });
+
+  it('полосы активных фильтров над колодой нет (владелец 22.09)', () => {
+    // Что фильтр включён, говорит точка на иконке; снимается он в самой шторке.
+    expect(SCREEN).not.toContain('activeStrip');
+    expect(SCREEN).not.toContain('filterSummary');
   });
 
   it('сброс фильтров и смена режима не трогают спрятанное значение', () => {

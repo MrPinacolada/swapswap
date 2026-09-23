@@ -3,8 +3,8 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getCategories } from '../../api/categories';
@@ -38,7 +38,6 @@ import {
   pickShopFeedState,
   SHOP_COPY,
   SHOP_FILTERS_EMPTY,
-  shopFilterSummary,
   shopFiltersActive,
   shopFiltersEqual,
 } from '../../lib/shopScreen';
@@ -49,7 +48,7 @@ import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
 import type { ShopReturn, ShopWardrobeNote } from '../../store/shop';
 import { useToast } from '../../store/toast';
-import { color, font, radius, space } from '../../theme';
+import { color, space } from '../../theme';
 import type { CategoryGroup } from '../../types/category';
 import type { ShopFilters, ShopPosition, ShopProductCard } from '../../types/shopApi';
 
@@ -336,7 +335,6 @@ export function ShopFeedScreen() {
     setFilters(SHOP_FILTERS_EMPTY);
   }, []);
   const countFor = useCallback((draft: ShopFilterState) => estimateFilteredCount(draft, catalog), [catalog]);
-  const filterSummary = useMemo(() => shopFilterSummary(filters, catalog), [filters, catalog]);
 
   // ── Паузы dwell-часов ────────────────────────────────────────────────────────────────────────
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
@@ -407,17 +405,6 @@ export function ShopFeedScreen() {
           // Абсолют считается от края экрана, поля `Screen` не в счёт: safe-area + шапка.
           style={[styles.hint, { top: insets.top + HEADER_H - 6 }]}
         />
-      ) : null}
-
-      {filtered ? (
-        <Pressable style={styles.activeStrip} onPress={clearFilters} accessibilityRole="button">
-          <Text style={styles.activeText} numberOfLines={1}>
-            {filterSummary}
-          </Text>
-          <View style={styles.activeClear}>
-            <Ionicons name="close" size={14} color={color.accentDeep} />
-          </View>
-        </Pressable>
       ) : null}
 
       <UpdateBanner />
@@ -500,19 +487,7 @@ const styles = StyleSheet.create({
   },
   // Под кластером заголовка, носиком в него (кадр 8); `top` считается на месте от safe-area.
   hint: { left: space.gutter },
-  activeStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    alignSelf: 'flex-start',
-    marginHorizontal: space.gutter,
-    marginBottom: 8,
-    paddingVertical: 6,
-    paddingLeft: 12,
-    paddingRight: 8,
-    borderRadius: radius.pill,
-    backgroundColor: color.accentTint,
-  },
-  activeText: { fontFamily: font.semibold, fontSize: 13, color: color.accentDeep, maxWidth: 260 },
-  activeClear: { alignItems: 'center', justifyContent: 'center' },
+  // Полосы активных фильтров тут больше нет (владелец 22.09): что фильтр включён, говорит точка
+  // на иконке в шапке, а снимается он в самой шторке. Полоса дублировала индикатор и съедала
+  // ряд над колодой, то есть платила высотой карточки за то, что и так было видно.
 });

@@ -5,7 +5,7 @@ import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
 import { requestItem, withdrawDeal } from '../../api/deals';
@@ -66,7 +66,6 @@ import {
   SESSION_SEQ_MAX,
 } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
-import { conditionLabel } from '../../lib/itemText';
 import { askPushPrimer } from '../../lib/pushPrimer';
 import { feedHeader, SHOP_FEED } from '../../lib/shopFeed';
 import type { FeedPosition } from '../../lib/shopFeed';
@@ -90,7 +89,7 @@ import { usePoints } from '../../store/points';
 import { useSignatureMoment } from '../../store/signatureMoment';
 import { useTelegram } from '../../store/telegram';
 import { useToast } from '../../store/toast';
-import { color, font, radius, space } from '../../theme';
+import { color } from '../../theme';
 import type { CategoryCatalog } from '../../types/category';
 import type { FeedItem, ItemCondition } from '../../types/item';
 
@@ -150,7 +149,10 @@ function FreeFeedScreen() {
   // D-42 feed filters (single-select). A filter change reloads via `load` (which resets the
   // cursor) — reusing the exact reset path district-change uses (BA FR-2, mandatory).
   const [catalog, setCatalog] = useState<CategoryCatalog | null>(null);
-  const [filterGroup, setFilterGroup] = useState<string | null>(null);
+  // Вариант H (владелец 22.09): фильтр по КАТЕГОРИЯМ, а не по тип-группе. Группа в шторке
+  // выбирается целиком и разворачивается в id своих атомиков — бэк складывает `groups` и
+  // `category_ids` через И, поэтому механизм обязан быть один (см. `lib/feedCategoryRows`).
+  const [filterCategories, setFilterCategories] = useState<number[]>([]);
   const [filterCondition, setFilterCondition] = useState<ItemCondition | null>(null);
   const [filterIncludeWorn, setFilterIncludeWorn] = useState(false); // §4: «вещи с историей»
   const [filterSizes, setFilterSizes] = useState<string[]>([]); // D-52: multi-select size filter
@@ -164,7 +166,10 @@ function FreeFeedScreen() {
     supported: wornFilterSupported,
   });
   const filtered =
-    filterGroup != null || filterCondition != null || wornFilter.active || filterSizes.length > 0;
+    filterCategories.length > 0 ||
+    filterCondition != null ||
+    wornFilter.active ||
+    filterSizes.length > 0;
   // SWAP Kids (ux-gate): РЕЖИМ ленты, не фильтр. В Kids вся лента детская; в общем режиме
   // группа «Детское» уходит из фильтра (вместо неё — мост в режим внутри шторки).
   // Таб-бар лежит поверх экрана; на ленте карточка обязана кончаться над ним.
@@ -179,7 +184,7 @@ function FreeFeedScreen() {
       const prev = useFeedMode.getState();
       if (next === prev.feedPosition) return;
       setItems(null); // тот же reset-путь, что applyFilter: скелетон → load() по смене deps
-      setFilterGroup(null); // фильтры режимов несовместимы (размеры взрослые ≠ рост) — чистый лист
+      setFilterCategories([]); // фильтры режимов несовместимы (размеры взрослые ≠ рост) — чистый лист
       setFilterCondition(null);
       if (wornFilterSupported) setFilterIncludeWorn(false); // спрятанный тумблер не трогаем
       setFilterSizes([]);
@@ -198,6 +203,12 @@ function FreeFeedScreen() {
   // подключены — под именем SWAP Shop пока едет та же лента, что в Даром. Флаг выключен.
   const header = feedHeader(feedPosition);
   const groups = useMemo(() => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'), [catalog]);
+  // D-58: детское в общей ленте не показывается, поэтому и в фильтре его категорий нет — в Kids
+  // у шторки свои ручки (рост и обувь слайдерами), а блока «Что ищешь?» там нет вовсе.
+  const feedCategories = useMemo(
+    () => (catalog?.categories ?? []).filter((c) => c.group_key !== 'KIDS'),
+    [catalog],
+  );
   // D-52: which size scales appear in each type-group (KIDS spans height + shoe; FOOTWEAR = shoe;
   // bags/accessories = none) → the sheet reveals the right chips once a group is picked.
   const groupScales = useMemo<Record<string, string[]>>(() => {
@@ -231,7 +242,8 @@ function FreeFeedScreen() {
     exhausted.current = false;
     cursor.current = undefined;
     getFeed({
-      group: kids ? 'KIDS' : filterGroup, // Kids-режим = вся лента детская
+      group: kids ? 'KIDS' : null, // Kids-режим = вся лента детская; в общем режиме групп нет
+      categoryIds: filterCategories,
       condition: filterCondition,
       includeWorn: filterIncludeWorn,
       sizes: filterSizes,
@@ -254,7 +266,7 @@ function FreeFeedScreen() {
         if (seq !== loadSeq.current) return;
         setItems((prev) => (prev == null ? (setLoadFailed(true), null) : prev));
       });
-  }, [kids, filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
+  }, [kids, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
   useEffect(load, [load]); // re-runs on filter/mode change → cursor reset + refetch
   // Bug #4: внешние мутации ленты (reclaim пропущенного из Избранного) шлют bump-сигнал —
   // полный reset-путь как в applyFilter: скелетон → SwipeDeck ремоунт (его внутренний cursor
@@ -380,7 +392,7 @@ function FreeFeedScreen() {
   const applyFilter = useCallback(
     (
       kidsNext: boolean,
-      g: string | null,
+      catIds: number[],
       cond: ItemCondition | null,
       worn: boolean,
       sizes: string[],
@@ -390,7 +402,7 @@ function FreeFeedScreen() {
         track('client:kids_mode_toggled', { on: kidsNext }); // D-58 — только реальная смена режима
       }
       setKids(kidsNext); // режим приходит из шторки вместе с фильтрами (owner)
-      setFilterGroup(g);
+      setFilterCategories(catIds);
       setFilterCondition(cond);
       setFilterIncludeWorn(worn);
       setFilterSizes(sizes); // `load` re-runs via its deps → cursor reset inside
@@ -399,44 +411,13 @@ function FreeFeedScreen() {
   );
   const clearFilter = useCallback(() => {
     setItems(null);
-    setFilterGroup(null);
+    setFilterCategories([]);
     setFilterCondition(null);
     // Пока тумблер спрятан, «Сбросить фильтры» его не гасит: человек его не видит и снять не
     // просил, а откат серверного флага обязан вернуть ему прежний выбор, а не пустоту.
     if (wornFilterSupported) setFilterIncludeWorn(false);
     setFilterSizes([]);
   }, [wornFilterSupported]);
-  // Kids: слайдерные диапазоны показываем по-человечески («рост 80–116 см · обувь 22–27»),
-  // а не сырым счётчиком кодов («размер · 15» — owner-баг: два фильтра выглядели одним).
-  const kidsSizeSummary = useMemo(() => {
-    if (!kids || filterSizes.length === 0 || catalog == null) return null;
-    const parts: string[] = [];
-    for (const [scale, title] of [
-      ['KIDS_HEIGHT', 'рост'],
-      ['KIDS_SHOE', 'обувь'],
-    ] as const) {
-      const opts = catalog.size_scales[scale] ?? [];
-      const idxs = opts
-        .map((o, i) => (filterSizes.includes(o.code) ? i : -1))
-        .filter((i) => i >= 0);
-      if (idxs.length === 0) continue;
-      const strip = (l: string): string => l.replace(' см', '');
-      const lo = strip(opts[Math.min(...idxs)]!.label);
-      const hi = strip(opts[Math.max(...idxs)]!.label);
-      const range = lo === hi ? lo : `${lo}–${hi}`;
-      parts.push(`${title} ${range}${scale === 'KIDS_HEIGHT' ? ' см' : ''}`);
-    }
-    return parts.length > 0 ? parts.join(' · ') : null;
-  }, [kids, filterSizes, catalog]);
-  const filterSummary = [
-    filterGroup != null ? groups.find((g) => g.key === filterGroup)?.name : null,
-    filterCondition != null ? conditionLabel[filterCondition] : null,
-    wornFilter.active ? 'с историей' : null,
-    filterSizes.length > 0 ? (kidsSizeSummary ?? `размер · ${filterSizes.length}`) : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
   // First Feed entry, no district yet → soft-ask the geo rationale once, before any OS dialog.
   // `present()` is an imperative sheet method (not React state) so it's safe in an effect body.
   useEffect(() => {
@@ -481,7 +462,8 @@ function FreeFeedScreen() {
     const seq = loadSeq.current; // QS-M16: pin the generation; a filter change/reload invalidates it
     getFeed({
       cursor: cursor.current,
-      group: kids ? 'KIDS' : filterGroup,
+      group: kids ? 'KIDS' : null,
+      categoryIds: filterCategories,
       condition: filterCondition,
       includeWorn: filterIncludeWorn,
       sizes: filterSizes,
@@ -499,7 +481,7 @@ function FreeFeedScreen() {
       .finally(() => {
         if (seq === loadSeq.current) loadingMore.current = false;
       });
-  }, [kids, filterGroup, filterCondition, filterIncludeWorn, filterSizes]);
+  }, [kids, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
 
   // ── Корешок «Хочу забрать» (спека: docs/architecture/claim-prompt-spec.md, логика: lib/claimStub) ──
   // Владелец стейта — здесь: ack свайпа, requestItem/withdrawDeal/повторный swipeRight, тосты и
@@ -861,18 +843,6 @@ function FreeFeedScreen() {
         </Pressable>
       }
     >
-      {/* Active-filter strip — only when filtered. Tap ✕ (whole strip) resets to the full feed. */}
-      {filtered ? (
-        <Pressable style={styles.activeStrip} onPress={clearFilter} accessibilityRole="button">
-          <Text style={styles.activeText} numberOfLines={1}>
-            {filterSummary}
-          </Text>
-          <View style={styles.activeClear}>
-            <Ionicons name="close" size={14} color={color.accentDeep} />
-          </View>
-        </Pressable>
-      ) : null}
-
       {/* Магазина нет → о новой НАТИВНОЙ сборке сказать некому: OTA до неё не долетает.
           Плашка сама молчит на iOS и когда обновляться незачем. */}
       <UpdateBanner />
@@ -992,7 +962,8 @@ function FreeFeedScreen() {
         ref={filterRef}
         kids={kids}
         groups={groups}
-        groupKey={filterGroup}
+        categories={feedCategories}
+        categoryIds={filterCategories}
         condition={filterCondition}
         includeWorn={filterIncludeWorn}
         wornFilterSupported={wornFilterSupported}
@@ -1020,21 +991,8 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: color.bg,
   },
-  activeStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    alignSelf: 'flex-start',
-    marginHorizontal: space.gutter,
-    marginBottom: 8,
-    paddingVertical: 6,
-    paddingLeft: 12,
-    paddingRight: 8,
-    borderRadius: radius.pill,
-    backgroundColor: color.accentTint,
-  },
-  activeText: { fontFamily: font.semibold, fontSize: 13, color: color.accentDeep, maxWidth: 260 },
-  activeClear: { alignItems: 'center', justifyContent: 'center' },
+  // Полоса активных фильтров снята (владелец 22.09), как и в ленте магазинов: о включённом
+  // фильтре говорит точка на иконке в шапке, снимается он в шторке.
   // Над диском «Отдать»: диск торчит из бара на ~24 pt, плашка встаёт чуть выше его макушки.
   discHint: { left: 0, right: 0, bottom: 34, alignItems: 'center' },
 });

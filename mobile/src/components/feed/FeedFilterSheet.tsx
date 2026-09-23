@@ -1,18 +1,30 @@
+import { Ionicons } from '@expo/vector-icons';
 import {
   BottomSheetBackdrop,
   BottomSheetModal,
   BottomSheetScrollView,
+  BottomSheetTextInput,
 } from '@gorhom/bottom-sheet';
 import type { BottomSheetBackdropProps } from '@gorhom/bottom-sheet';
-import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { searchEmptyHint, searchPlaceholder } from '../../lib/categorySearch';
+import {
+  feedCategoryRows,
+  groupsWithSelection,
+  pruneSizes,
+  scalesForCategories,
+  toggleCategory,
+  toggleExpandedGroup,
+} from '../../lib/feedCategoryRows';
+import type { FeedCategoryRow } from '../../lib/feedCategoryRows';
 import { conditionOptions } from '../../lib/itemText';
 import { windowFit } from '../../lib/narrowLayout';
 import { wornFilterState } from '../../lib/wornFilter';
 import { color, font, radius, space } from '../../theme';
-import type { CategoryGroup, SizeOption } from '../../types/category';
+import type { Category, CategoryGroup, SizeOption } from '../../types/category';
 import type { ItemCondition } from '../../types/item';
 import { Button } from '../ui/Button';
 import { RangeSlider } from '../ui/RangeSlider';
@@ -29,7 +41,10 @@ interface Props {
    * размеры — детские шкалы. Применяется вместе с фильтрами по «Показать вещи». */
   kids: boolean;
   groups: CategoryGroup[];
-  groupKey: string | null;
+  /** Атомики каталога (`GET /categories`) без детских: они живут в режиме SWAP Kids. */
+  categories: Category[];
+  /** Выбранные id атомиков — то, что уезжает в `category_ids` ленты. */
+  categoryIds: number[];
   condition: ItemCondition | null;
   includeWorn: boolean;
   /** `UserRead.feed_worn_filter_supported`: сервер слушает `include_worn`. false (колода) →
@@ -41,7 +56,7 @@ interface Props {
   groupScales: Record<string, string[]>; // group_key → the size scales present in it
   onApply: (
     kids: boolean,
-    groupKey: string | null,
+    categoryIds: number[],
     condition: ItemCondition | null,
     includeWorn: boolean,
     sizes: string[],
@@ -50,14 +65,30 @@ interface Props {
   onVisibleChange?: (visible: boolean) => void;
 }
 
-/** Feed filter sheet (D-42). Single-select «Что ищешь?» (type) + «Состояние» — the endpoint takes
- * lists, we send one value. Presented imperatively from the header trigger (B-18: present() must
- * run in the gesture frame). «Показать вещи» applies + closes; «Сбросить» clears the draft. */
+/**
+ * Feed filter sheet (D-42). «Состояние» — single-select, endpoint принимает списки. Presented
+ * imperatively from the header trigger (B-18: present() must run in the gesture frame).
+ * «Показать вещи» applies + closes; «Сбросить» clears the draft.
+ *
+ * «Что ищешь?» — СТРОКИ, не чипы (вариант H, владелец 22.09: «H вариант фильтров применим ко всем
+ * лентам»). Десять чипов тип-групп читались двумя рядами без иерархии и без поиска, а под ними
+ * лежали сорок шесть атомиков каталога, до которых фильтр не доставал вовсе (с D-44 лента
+ * фильтровалась только по группе). Строки дают оба уровня разом: строка группы раскрывает свои
+ * атомики на месте, поиск по каталогу находит нужное по слову. Остальные
+ * секции остаются на чипах — там короткие метки (S, M, «Новое»), и ряд читается быстрее столбца.
+ * Грамматика строк ровно та же, что в Shop (владелец 23.09: «вид фильтров отличается… сделай как
+ * в shop»): строка группы только раскрывается, выбор живёт на атомиках.
+ *
+ * Выбор уезжает в `category_ids` (ЧИСЛА), а не в `groups`: бэк складывает эти параметры через И,
+ * и две ручки разом давали бы пустую ленту при «группа + атомик из другой». Подробнее —
+ * `lib/feedCategoryRows`. Параметр `groups` остался за режимом SWAP Kids: это лента, не фильтр.
+ */
 export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function FeedFilterSheet(
   {
     kids,
     groups,
-    groupKey,
+    categories,
+    categoryIds,
     condition,
     includeWorn,
     wornFilterSupported,
@@ -73,10 +104,13 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
   const fit = windowFit(useWindowDimensions().width); // M-04: узкое окно
   const sheet = useRef<BottomSheetModal>(null);
   const [kidsDraft, setKidsDraft] = useState<boolean>(kids);
-  const [group, setGroup] = useState<string | null>(groupKey);
+  const [cats, setCats] = useState<number[]>(categoryIds);
   const [cond, setCond] = useState<ItemCondition | null>(condition);
   const [worn, setWorn] = useState<boolean>(includeWorn);
   const [sizeSel, setSizeSel] = useState<string[]>(sizes);
+  // Поиск и раскрытые группы — состояние ПРОСМОТРА, не фильтра: «Сбросить» их не трогает.
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState<string[]>([]);
   // Видимость строки и её вклад в «есть что сбрасывать» — из одного правила, чтобы «Сбросить»
   // не появлялось ради фильтра, которого на экране нет.
   const wornRule = wornFilterState({ includeWorn: worn, supported: wornFilterSupported });
@@ -89,10 +123,14 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
       open: () => {
         // Seed the draft from the currently applied filter each time it opens.
         setKidsDraft(kids);
-        setGroup(groupKey);
+        setCats(categoryIds);
         setCond(condition);
         setWorn(includeWorn);
         setSizeSel(sizes);
+        setQuery('');
+        // Группы с уже выбранными категориями открыты сразу: счётчик на свёрнутой строке говорит,
+        // что выбор есть, но менять его, начиная с поиска этого выбора, незачем.
+        setExpanded(groupsWithSelection(categories, categoryIds));
         // Восстанавливаем диапазоны слайдеров из применённых size-кодов.
         const ranges: Record<string, [number, number]> = {};
         for (const [scale, opts] of Object.entries(sizeScales)) {
@@ -106,24 +144,26 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
         sheet.current?.present();
       },
     }),
-    [kids, groupKey, condition, includeWorn, sizes, sizeScales, onVisibleChange],
+    [kids, categoryIds, categories, condition, includeWorn, sizes, sizeScales, onVisibleChange],
   );
 
   const pickKids = (next: boolean): void => {
     if (next === kidsDraft) return;
     setKidsDraft(next);
-    setGroup(null); // группы/размеры режимов несовместимы (взрослые ↔ рост) — чистим драфт
+    setCats([]); // категории/размеры режимов несовместимы (взрослые ↔ рост) — чистим драфт
     setSizeSel([]);
     setKidsRanges({});
+    setQuery('');
+    setExpanded([]);
   };
 
-  // D-52: the size chips available for the drafted group (KIDS spans height+shoe; one-size groups →
-  // none). Section reveals only when a group is picked and it has a size axis (ux gate).
+  // D-52: чипы размеров для ВЫБРАННЫХ атомиков (обувь → обувная шкала, верх+низ → одёжная,
+  // сумки → никакой). Раньше шкалы брались у выбранной тип-группы; выбор стал атомарным, и
+  // спрашивать их у самих категорий честнее. Секции нет, пока ничего не выбрано (ux gate).
   // SWAP Kids: группа фиксирована (KIDS) → детские шкалы (рост + детская обувь) видны сразу.
-  const sizeOptions: SizeOption[] =
-    group != null && !kidsDraft
-      ? (groupScales[group] ?? []).flatMap((s) => sizeScales[s] ?? [])
-      : [];
+  const sizeOptions: SizeOption[] = kidsDraft
+    ? []
+    : scalesForCategories(categories, cats).flatMap((s) => sizeScales[s] ?? []);
   // Kids (owner, 2026-07-15): рост и обувь — два RANGE-СЛАЙДЕРА (не стена чипов). Диапазон
   // мапится в тот же multi-select sizes[]-контракт (все коды внутри «от–до»); полный диапазон
   // = фильтра нет.
@@ -145,12 +185,23 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
     const found = kidsRanges[scale];
     return found ?? [0, Math.max(opts.length - 1, 0)];
   };
-  const pickGroup = (next: string | null): void => {
-    setGroup(next);
-    setSizeSel([]); // sizes are scale-specific → clearing on a group change avoids stale picks
+  /** Общий хвост любого изменения категорий: размеры чужой шкалы уходят вместе с ней (иначе
+   *  остаётся невидимый фильтр — лента пуста, а снять нечем). */
+  const applyCats = (next: number[]): void => {
+    setCats(next);
+    const allowed = scalesForCategories(categories, next).flatMap(
+      (s) => (sizeScales[s] ?? []).map((o) => o.code),
+    );
+    setSizeSel((cur) => pruneSizes(cur, allowed));
   };
   const toggleSize = (code: string): void =>
     setSizeSel((cur) => (cur.includes(code) ? cur.filter((c) => c !== code) : [...cur, code]));
+
+  const categoryRows = useMemo(
+    () => feedCategoryRows({ categories, groups, selected: cats, expanded, query }),
+    [categories, groups, cats, expanded, query],
+  );
+  const searching = query.trim().length > 0;
 
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
@@ -168,7 +219,7 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
           return options.slice(lo, hi + 1).map((o) => o.code);
         })
       : sizeSel;
-    onApply(kidsDraft, kidsDraft ? null : group, cond, worn, kidsSizes);
+    onApply(kidsDraft, kidsDraft ? [] : cats, cond, worn, kidsSizes);
     sheet.current?.dismiss();
   };
 
@@ -177,6 +228,11 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
       ref={sheet}
       snapPoints={SNAP_POINTS}
       enablePanDownToClose
+      // Поле поиска внутри шторки: `interactive` поднимает её над клавиатурой, `restore`
+      // возвращает на место, когда фокус ушёл. Без этого клавиатура накрывает нижние строки
+      // списка, а закрыть её нечем — шторка занимает экран целиком.
+      keyboardBehavior="interactive"
+      keyboardBlurBehavior="restore"
       onDismiss={() => onVisibleChange?.(false)}
       backdropComponent={renderBackdrop}
       handleIndicatorStyle={styles.indicator}
@@ -188,6 +244,9 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
           { paddingBottom: insets.bottom + space.lg, paddingHorizontal: fit.gutter },
         ]}
         showsVerticalScrollIndicator={false}
+        // С открытой клавиатурой первый тап по строке обязан выбрать категорию, а не просто
+        // спрятать клавиатуру: иначе каждый выбор после поиска стоит двух тапов.
+        keyboardShouldPersistTaps="handled"
       >
         <View style={styles.head}>
           {/* M-04: в узком окне «Фильтры» в Unbounded 24 вместе со «Сбросить» не помещались в
@@ -198,10 +257,10 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
           >
             Фильтры
           </Text>
-          {group != null || cond != null || wornRule.active || sizeSel.length > 0 ? (
+          {cats.length > 0 || cond != null || wornRule.active || sizeSel.length > 0 ? (
             <Pressable
               onPress={() => {
-                pickGroup(null);
+                applyCats([]);
                 setCond(null);
                 // Спрятанный тумблер «Сбросить» не гасит: человек его не видит и снять не
                 // просил, а откат серверного флага обязан вернуть ему прежний выбор.
@@ -225,22 +284,64 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
         {kidsDraft ? null : (
           <>
             <Text style={styles.section}>Что ищешь?</Text>
-            <View style={styles.chips}>
-              <FilterChip label="Всё" active={group == null} onPress={() => pickGroup(null)} />
-              {groups.map((g) => (
-                <FilterChip
-                  key={g.key}
-                  label={g.name}
-                  active={group === g.key}
-                  onPress={() => pickGroup(group === g.key ? null : g.key)}
-                />
-              ))}
+            <View style={styles.searchWrap}>
+              <Ionicons name="search" size={18} color={color.muted} />
+              {/* `BottomSheetTextInput`, а не обычный: только он отдаёт фокус шторке, иначе gorhom
+                  не узнаёт про клавиатуру и не поднимает содержимое, а скролл списка ниже
+                  перехватывает жест у поля. */}
+              <BottomSheetTextInput
+                style={styles.search}
+                value={query}
+                onChangeText={setQuery}
+                // Блок живёт только в общем режиме — детские слова-подсказки сюда не попадают.
+                placeholder={searchPlaceholder(false)}
+                placeholderTextColor={color.muted}
+                autoCorrect={false}
+                returnKeyType="search"
+                accessibilityLabel="Поиск категории"
+              />
+              {searching ? (
+                <Pressable
+                  onPress={() => setQuery('')}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Очистить поиск"
+                >
+                  <Ionicons name="close-circle" size={18} color={color.muted} />
+                </Pressable>
+              ) : null}
             </View>
+            {searching && categoryRows.length === 0 ? (
+              <View style={styles.searchEmpty}>
+                <Text style={styles.searchEmptyTitle}>Ничего не нашли</Text>
+                <Text style={styles.searchEmptyBody}>{searchEmptyHint(false)}</Text>
+              </View>
+            ) : (
+              <View style={styles.rows}>
+                {categoryRows.map((row) =>
+                  row.kind === 'group' ? (
+                    <GroupRow
+                      key={`g:${row.key}`}
+                      row={row}
+                      onPress={() => setExpanded((cur) => toggleExpandedGroup(cur, row.key))}
+                    />
+                  ) : row.kind === 'all' ? (
+                    <AllRow key={row.key} row={row} onPress={() => applyCats([])} />
+                  ) : (
+                    <CategoryRow
+                      key={`c:${row.key}`}
+                      row={row}
+                      onPress={() => applyCats(toggleCategory(cats, row.id))}
+                    />
+                  ),
+                )}
+              </View>
+            )}
           </>
         )}
 
-        {/* D-52: «Мой размер» — reveals only after a group with a size axis is picked (chips match
-            that group's scale). Multi-select (women span adjacent sizes — ux gate). Item-centric. */}
+        {/* D-52: «Мой размер» — reveals once categories with a size axis are picked (chips match
+            their scale). Multi-select (women span adjacent sizes — ux gate). Item-centric. */}
         {sizeOptions.length > 0 ? (
           <>
             <Text style={styles.section}>Мой размер</Text>
@@ -328,6 +429,103 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
   );
 });
 
+/**
+ * Строка сброса. «Все категории» здесь не ещё одна категория, а ОТСУТСТВИЕ выбора, поэтому слева не
+ * чекбокс (квадрат обещал бы, что галку можно снять — снимается она выбором другой строки), а
+ * галочка, и роль у строки радио-кнопочная.
+ */
+function AllRow({
+  row,
+  onPress,
+}: {
+  row: Extract<FeedCategoryRow, { kind: 'all' }>;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
+      accessibilityRole="radio"
+      accessibilityState={{ selected: row.selected }}
+      accessibilityLabel="Все категории"
+    >
+      <View style={styles.rowMark}>
+        {row.selected ? <Ionicons name="checkmark" size={18} color={color.ink} /> : null}
+      </View>
+      <Text style={[styles.rowText, row.selected ? styles.rowTextOn : null]} numberOfLines={1}>
+        Все категории
+      </Text>
+    </Pressable>
+  );
+}
+
+/** Строка тип-группы: раскрывает свои атомики НА МЕСТЕ, как в Shop (владелец 23.09: «не понял
+ *  зачем в даром ленте чекбоксы, сделай как в shop»). Счётчик выбранного — чтобы свёрнутая
+ *  группа не молчала про спрятанный внутри выбор. */
+function GroupRow({
+  row,
+  onPress,
+}: {
+  row: Extract<FeedCategoryRow, { kind: 'group' }>;
+  onPress: () => void;
+}) {
+  const picked = row.selectedCount > 0;
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: row.expanded }}
+      accessibilityLabel={picked ? `${row.name}, выбрано: ${row.selectedCount}` : row.name}
+      accessibilityHint={row.expanded ? 'Свернёт список' : 'Покажет категории группы'}
+    >
+      <Text style={[styles.rowText, styles.groupText]} numberOfLines={1}>
+        {row.name}
+      </Text>
+      {picked ? (
+        <View style={styles.pickedBadge}>
+          <Text style={styles.pickedBadgeText}>{row.selectedCount}</Text>
+        </View>
+      ) : null}
+      <Ionicons name={row.expanded ? 'chevron-up' : 'chevron-down'} size={18} color={color.muted} />
+    </Pressable>
+  );
+}
+
+/** Строка атомика: чекбокс слева, мультивыбор. В поиске под названием стоит имя своей группы —
+ *  там строки плоские, и «Платья» из двух разных групп иначе не различить. */
+function CategoryRow({
+  row,
+  onPress,
+}: {
+  row: Extract<FeedCategoryRow, { kind: 'category' }>;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.row,
+        row.nested ? styles.rowNested : null,
+        pressed ? styles.rowPressed : null,
+      ]}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: row.selected }}
+      accessibilityLabel={row.groupName ? `${row.name}, ${row.groupName}` : row.name}
+    >
+      <View style={[styles.box, row.selected ? styles.boxOn : null]}>
+        {row.selected ? <Ionicons name="checkmark" size={14} color={color.onAccent} /> : null}
+      </View>
+      <View style={styles.rowTextWrap}>
+        <Text style={[styles.rowText, row.selected ? styles.rowTextOn : null]} numberOfLines={1}>
+          {row.name}
+        </Text>
+        {row.groupName ? <Text style={styles.rowSub}>{row.groupName}</Text> : null}
+      </View>
+    </Pressable>
+  );
+}
+
 function FilterChip({
   label,
   active,
@@ -365,6 +563,65 @@ const styles = StyleSheet.create({
   },
   kidsScaleValue: { fontFamily: font.semibold, fontSize: 14, color: color.accentDeep },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  // ── «Что ищешь?»: поиск + строки (вариант H) ────────────────────────────────────────────────
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    height: 46,
+    borderRadius: radius.md,
+    backgroundColor: color.surface,
+    borderWidth: 1,
+    borderColor: color.line,
+  },
+  search: { flex: 1, fontFamily: font.regular, fontSize: 16, color: color.ink, padding: 0 },
+  searchEmpty: { paddingVertical: space.lg, gap: 6 },
+  searchEmptyTitle: { fontFamily: font.semibold, fontSize: 16, color: color.ink },
+  searchEmptyBody: { fontFamily: font.regular, fontSize: 14, lineHeight: 20, color: color.muted },
+  // Минус четыре гасит часть `gap` шторки: список это продолжение поля поиска, а не отдельный
+  // блок. Внутри списка воздуха нет вовсе — строки разделяет волосяная линия.
+  rows: { marginTop: -4 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 48, // тач-таргет: строка целиком, а не только чекбокс
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: color.line,
+  },
+  // Атомик под раскрытой группой: сдвиг вправо говорит о вложенности без рамок и фонов.
+  rowNested: { paddingLeft: 8 },
+  rowPressed: { opacity: 0.55 },
+  // Слот под галочкой «Все категории» шириной с чекбокс — названия строк стоят в одной колонке.
+  rowMark: { width: 22, alignItems: 'center' },
+  rowTextWrap: { flex: 1 },
+  rowText: { flex: 1, fontFamily: font.medium, fontSize: 16, color: color.ink },
+  rowTextOn: { fontFamily: font.semibold },
+  rowSub: { fontFamily: font.regular, fontSize: 12, color: color.muted, marginTop: 1 },
+  groupText: { fontFamily: font.semibold },
+  box: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: color.line,
+    backgroundColor: color.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // Роза «беру» — цвет решения в Даром (в Shop то же место носит графит: там материал деньги).
+  boxOn: { backgroundColor: color.primaryDeep, borderColor: color.primaryDeep },
+  pickedBadge: {
+    minWidth: 20,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: color.primaryDeep,
+    alignItems: 'center',
+  },
+  pickedBadgeText: { fontFamily: font.semibold, fontSize: 12, color: color.onAccent },
   chip: {
     borderRadius: radius.pill,
     paddingVertical: 9,
