@@ -1324,3 +1324,16 @@ export interface AdminShopCategoryMapDecideOut {
   row: AdminShopCategoryMapRow
   products_affected: number
 }
+
+/** D-0.46, владелец 23.09: бюджет на порядок кадров от нейронки, $ на московские сутки.
+ *  `budget_usd`: null — не задан (работает env-флаг и потолок позиций), 0 — остановлено. */
+export interface AdminShopFramesOut {
+  budget_usd: number | null
+  spent_today_usd: number
+  in_flight_positions: number
+  pending_positions: number
+  active: boolean
+  env_enabled: boolean
+  position_usd: number
+  model: string
+}

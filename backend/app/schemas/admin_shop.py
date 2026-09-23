@@ -166,3 +166,27 @@ class AdminShopCategoryMapDecideOut(BaseModel):
     # Сколько карточек узла сменили статус/категорию прямо сейчас (следующее снятие всё равно
     # пройдёт по узлу заново — это число для тоста, не для отчётности).
     products_affected: int
+
+
+class AdminShopFramesOut(BaseModel):
+    """Порядок кадров от нейронки (D-0.46): бюджет из CRM и расход за московские сутки
+    (владелец 23.09: «сколько в сутки готов тратить»). Деньги в долларах — так считает и
+    Anthropic, и владелец («10 баксов в сутки»)."""
+
+    budget_usd: float | None
+    spent_today_usd: float
+    in_flight_positions: int
+    # Сколько активных карточек с галереей ещё без порядка кадров (по всем магазинам).
+    pending_positions: int
+    # Гонять ли: бюджет > 0, либо бюджет не задан и включён env-флаг.
+    active: bool
+    env_enabled: bool
+    # Верхняя оценка одной позиции — для подсказки «≈ N позиций в сутки при этом бюджете».
+    position_usd: float
+    model: str
+
+
+class AdminShopFramesIn(BaseModel):
+    # null — не задан (env-флаг и потолок позиций, как раньше); 0 — остановить; потолок 1 000 $
+    # в сутки — защита от опечатки, а не от намерения (весь каталог стоит около 74 $).
+    budget_usd: float | None = Field(default=None, ge=0, le=1_000)

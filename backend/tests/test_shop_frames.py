@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.models.enums import ShopNetwork, ShopProductStatus
 from app.models.shop import ShopFrameBatch, ShopProduct, ShopStore
-from app.services import shop_frames
+from app.services import money_tables, shop_frames
 from app.services.shop_frames import (
     FRAME_TOOL,
     BatchesClient,
@@ -515,7 +515,12 @@ async def test_collect_applies_discards_and_counts_attempts(
         assert row.status == "ended"
         assert row.counts is not None and row.counts["applied"] == 1
         assert row.counts["discarded"] == 1
-        assert row.usage == {"in": 1500, "out": 200}
+        # Реальные токены — рядом с оценкой при отправке (`est_usd` нужна дневному бюджету).
+        assert row.usage is not None and {k: row.usage[k] for k in ("in", "out")} == {
+            "in": 1500,
+            "out": 200,
+        }
+        assert row.usage["est_usd"] > 0
     # Первые кадры нового порядка ушли на превью; ff2 — нет.
     assert enqueued == [(ids["ff1"], 3)]
 
@@ -657,3 +662,94 @@ async def test_media_prefetch_follows_display_order(
         assert [shop_frames.picture_src(e) for e in p1.pictures] == [A, B, C]
         assert isinstance(p1.pictures[2], dict) and p1.pictures[2]["src"] == C
         assert p1.picture_blur == p1.pictures[2]["band_key"]
+
+
+# ── Дневной бюджет из CRM (владелец 23.09: «сколько в сутки готов тратить») ──────────────────
+
+
+async def _budget(sm: SM, cents: int | None) -> None:
+    async with sm() as s:
+        await money_tables.set_frames_budget_cents(s, cents)
+
+
+async def test_submit_caps_the_batch_by_the_daily_budget_and_counts_spend(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """«Поставлю 10 баксов в сутки — максимум в сутки прогонится кадров на 10 баксов». Партия
+    режется по ВЕРХНЕЙ оценке позиции (максимум кадров); отправленная партия «стоит» по
+    оценке, завершённая — по реальным токенам; остаток исчерпан → no-op до следующих суток."""
+    # Цена позиции поднята в 10 раз (ставки токенов), иначе центовая гранулярность бюджета не
+    # даёт выразить «ровно одну позицию»: по замеру пилота позиция стоит около цента.
+    _settings(
+        monkeypatch,
+        shop_frames_max_per_batch=100,
+        shop_frames_daily_cap=2000,
+        cost_neuro_in_usd_mtok=30.0,
+        cost_neuro_out_usd_mtok=150.0,
+    )
+    ids = await _seed(sm)
+    settings = get_settings()
+    per = shop_frames.estimate_position_usd(settings)
+    assert 0.05 < per < 0.5, per
+    await _budget(sm, int(per * 1.5 * 100) + 1)  # хватает ровно на одну позицию
+    fake = FakeBatches()
+    storage = MemoryStorageProvider()
+
+    batch = await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client())
+    assert batch is not None and len(batch.items) == 1
+    est = float((batch.usage or {})["est_usd"])
+    assert 0 < est <= per
+    async with sm() as s:
+        status = await shop_frames.frames_status(s, settings)
+    assert status.active is True and status.budget_usd == pytest.approx(per * 1.5, abs=0.011)
+    assert status.in_flight_positions == 1
+    assert status.spent_today_usd == pytest.approx(est, abs=1e-6), "в полёте — по оценке"
+
+    # Партия завершилась дороже оценки (реальные токены) → бюджет суток съеден, второй submit
+    # не отправляет ничего.
+    async with sm() as s, s.begin():
+        row = await s.scalar(select(ShopFrameBatch))
+        assert row is not None
+        row.status = "ended"
+        row.usage = {**(row.usage or {}), "in": 1_000_000, "out": 100_000}
+    async with sm() as s:
+        spent = await shop_frames.spent_today_usd(s, settings)
+    assert spent == pytest.approx(shop_frames.batch_usd(settings, 1_000_000, 100_000))
+    assert await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client()) is None
+    assert len(fake.created) == 1
+
+    # Бюджет подняли → остаток появился, обе позиции без актуального порядка уезжают.
+    await _budget(sm, 100_000)
+    batch2 = await submit_batch(sm, storage, settings, fetch=_fetch, client=fake.client())
+    assert batch2 is not None
+    assert {v["product_id"] for v in batch2.items.values()} == {ids["ff1"], ids["ff2"]}
+
+
+async def test_budget_zero_stops_and_a_set_budget_overrides_the_env_flag(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Бюджет из CRM главнее env-флага: 0 — стоп даже при включённом флаге; задан > 0 — идёт
+    даже при выключенном; не задан — как раньше, по флагу."""
+    await _seed(sm)
+    fake = FakeBatches()
+    storage = MemoryStorageProvider()
+
+    _settings(monkeypatch)  # env включён
+    await _budget(sm, 0)
+    async with sm() as s:
+        assert await shop_frames.is_active(s, get_settings()) is False
+    assert (
+        await submit_batch(sm, storage, get_settings(), fetch=_fetch, client=fake.client()) is None
+    )
+    assert fake.created == []
+
+    _settings(monkeypatch, shop_frames_enabled=False)
+    await _budget(sm, 500)  # $5
+    async with sm() as s:
+        assert await shop_frames.is_active(s, get_settings()) is True
+    batch = await submit_batch(sm, storage, get_settings(), fetch=_fetch, client=fake.client())
+    assert batch is not None and len(fake.created) == 1
+
+    await _budget(sm, None)
+    async with sm() as s:
+        assert await shop_frames.is_active(s, get_settings()) is False, "не задан → env-флаг"

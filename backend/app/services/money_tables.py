@@ -451,6 +451,32 @@ async def set_capital_rub(session: AsyncSession, value: int | None) -> int | Non
     return value
 
 
+# Дневной бюджет на порядок кадров от нейронки (D-0.46, владелец 23.09: «в админке поставлю
+# 10 баксов в сутки — и максимум в сутки прогонится кадров на 10 баксов, и так каждый день, пока
+# есть что прогонять»). В ЦЕНТАХ, потому что колонка целая; семантику читает
+# `shop_frames.is_active` / `submit_batch`: None — не задан (работает env-флаг и потолок позиций),
+# 0 — остановлено, > 0 — бюджет в долларах на московские сутки.
+FRAMES_BUDGET_KEY = "frames_budget_cents"
+
+
+async def get_frames_budget_cents(session: AsyncSession) -> int | None:
+    row = await session.get(MoneySetting, FRAMES_BUDGET_KEY)
+    return None if row is None or row.value_int is None else int(row.value_int)
+
+
+async def set_frames_budget_cents(session: AsyncSession, value: int | None) -> int | None:
+    """Ставит бюджет и КОММИТИТ (как `set_capital_rub`): роутер тонкий, транзакцией владеет
+    сервис."""
+    row = await session.get(MoneySetting, FRAMES_BUDGET_KEY)
+    if row is None:
+        row = MoneySetting(key=FRAMES_BUDGET_KEY, value_int=value)
+        session.add(row)
+    else:
+        row.value_int = value
+    await session.commit()
+    return value
+
+
 # ── CSV ──────────────────────────────────────────────────────────────────────────────────────
 
 

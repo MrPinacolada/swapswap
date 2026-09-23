@@ -3,6 +3,7 @@
 
 import { api } from './client'
 import type {
+  AdminShopFramesOut,
   AdminShopCategoryMapDecideOut,
   AdminShopCategoryMapOut,
   AdminShopStorePatch,
@@ -67,3 +68,16 @@ export function decideShopCategoryMap(
     body: JSON.stringify({ category_key: categoryKey }),
   })
 }
+
+/** D-0.46: бюджет на порядок кадров, $/сутки (московские). */
+export function getShopFrames(): Promise<AdminShopFramesOut> {
+  return api<AdminShopFramesOut>('/admin/shop/frames')
+}
+
+export function putShopFramesBudget(budgetUsd: number | null): Promise<AdminShopFramesOut> {
+  return api<AdminShopFramesOut>('/admin/shop/frames', {
+    method: 'PUT',
+    body: JSON.stringify({ budget_usd: budgetUsd }),
+  })
+}
+

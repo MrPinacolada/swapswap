@@ -20,6 +20,8 @@ from app.schemas.admin_shop import (
     AdminShopCategoryMapDecideIn,
     AdminShopCategoryMapDecideOut,
     AdminShopCategoryMapOut,
+    AdminShopFramesIn,
+    AdminShopFramesOut,
     AdminShopMediaBackfillIn,
     AdminShopStorePatch,
     AdminShopStoreRow,
@@ -163,3 +165,21 @@ async def decide_category_map(
         moderator_id=mod.id,
         moderator_ip=_ip(request),
     )
+
+
+# ── порядок кадров от нейронки: бюджет в сутки (D-0.46, владелец 23.09) ─────────────────────
+
+
+@router.get("/frames", response_model=AdminShopFramesOut)
+async def frames(_mod: ModeratorUser, session: SessionDep) -> AdminShopFramesOut:
+    return await admin_shop_service.frames_status(session, get_settings())
+
+
+@router.put("/frames", response_model=AdminShopFramesOut)
+async def put_frames(
+    _mod: ModeratorUser, session: SessionDep, data: AdminShopFramesIn
+) -> AdminShopFramesOut:
+    """Бюджет в долларах на московские сутки. Ставит и коммитит сервис; `null` снимает бюджет
+    (прогон возвращается под env-флаг и потолок позиций), `0` останавливает."""
+    await admin_shop_service.set_frames_budget(session, budget_usd=data.budget_usd)
+    return await admin_shop_service.frames_status(session, get_settings())

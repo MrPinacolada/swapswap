@@ -47,12 +47,13 @@ from app.schemas.admin_shop import (
     AdminShopCategoryMapDecideOut,
     AdminShopCategoryMapOut,
     AdminShopCategoryMapRow,
+    AdminShopFramesOut,
     AdminShopProductCounts,
     AdminShopStorePatch,
     AdminShopStoreRow,
 )
 from app.schemas.category import CategoryGroupRead, CategoryRead
-from app.services import audit_service
+from app.services import audit_service, money_tables, shop_frames
 from app.services import shop_media_backfill as backfill
 from app.services.category_service import CATEGORY_GROUPS
 from app.services.geo import SUPPORTED_CITIES
@@ -863,3 +864,31 @@ async def decide_category_map(
         moderator_id,
     )
     return out
+
+
+# ── порядок кадров: бюджет в сутки (D-0.46, владелец 23.09) ─────────────────────────────────
+
+
+async def frames_status(session: AsyncSession, settings: Settings) -> AdminShopFramesOut:
+    st = await shop_frames.frames_status(session, settings)
+    counts = await _frame_counts(session)
+    pending = sum(max(eligible - analyzed, 0) for analyzed, eligible in counts.values())
+    return AdminShopFramesOut(
+        budget_usd=st.budget_usd,
+        spent_today_usd=round(st.spent_today_usd, 4),
+        in_flight_positions=st.in_flight_positions,
+        pending_positions=pending,
+        active=st.active,
+        env_enabled=st.env_enabled,
+        position_usd=round(st.position_usd, 5),
+        model=st.model,
+    )
+
+
+async def set_frames_budget(session: AsyncSession, *, budget_usd: float | None) -> None:
+    """Доллары → центы (целая колонка `money_settings`). Коммитит `money_tables`."""
+    cents = None if budget_usd is None else int(round(budget_usd * 100))
+    await money_tables.set_frames_budget_cents(session, cents)
+    _log.info(
+        "shop frames: daily budget set to %s", "unset" if cents is None else f"${cents / 100:.2f}"
+    )

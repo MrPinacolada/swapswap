@@ -858,3 +858,32 @@ async def test_прогон_фото_запускается_останавлив
         f"/admin/shop/stores/{KEY_A}/media-backfill", headers=h, json={"action": "resume"}
     )
     assert r.status_code == 200 and r.json()["media_backfill"]["status"] == "running"
+
+
+async def test_frames_budget_roundtrip(api: httpx.AsyncClient, sm: SM) -> None:
+    """D-0.46, владелец 23.09: бюджет на порядок кадров ставится из CRM в долларах на сутки.
+    null — не задан (env-флаг), 0 — стоп, > 0 — работает даже при выключенном флаге; потолок
+    1 000 $ и отрицательное — 422."""
+    mod = await _moderator(sm)
+    r = await api.get("/admin/shop/frames", headers=_auth(mod))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["budget_usd"] is None and body["spent_today_usd"] == 0
+    assert body["position_usd"] > 0 and body["pending_positions"] == 0
+    assert body["active"] is get_settings().shop_frames_enabled
+
+    r = await api.put("/admin/shop/frames", headers=_auth(mod), json={"budget_usd": 10})
+    assert r.status_code == 200, r.text
+    assert r.json()["budget_usd"] == 10 and r.json()["active"] is True
+    r = await api.put("/admin/shop/frames", headers=_auth(mod), json={"budget_usd": 0})
+    assert r.json()["budget_usd"] == 0 and r.json()["active"] is False
+    r = await api.put("/admin/shop/frames", headers=_auth(mod), json={"budget_usd": None})
+    assert r.json()["budget_usd"] is None
+    assert (
+        await api.put("/admin/shop/frames", headers=_auth(mod), json={"budget_usd": -1})
+    ).status_code == 422
+    assert (
+        await api.put("/admin/shop/frames", headers=_auth(mod), json={"budget_usd": 5000})
+    ).status_code == 422
+    # Без модератора — как остальные ручки раздела.
+    assert (await api.get("/admin/shop/frames")).status_code in (401, 403)

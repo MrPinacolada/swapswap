@@ -47,6 +47,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from PIL import Image
@@ -57,6 +58,7 @@ from app.core.config import Settings, get_settings
 from app.core.egress import foreign_client
 from app.models.enums import ShopProductStatus
 from app.models.shop import ShopFrameBatch, ShopProduct, ShopStore
+from app.services import money_tables
 from app.services.shop_media import FEED_PREFETCH_FRAMES, Fetch, is_processed
 from app.services.shop_sync_service import picture_src, picture_srcs
 from app.services.storage import StorageProvider
@@ -77,6 +79,9 @@ CARD_TOP_FRACTION = 0.55
 # (`_batch_prices`), Batch API = половина обычных.
 _EST_PROMPT_TOKENS = 450
 _EST_OUT_TOKENS = 560
+# «Сутки» бюджета — московские (как календарный месяц в разделе «Деньги»): владелец ставит
+# «10 долларов в сутки» по своим часам, а не по UTC.
+MSK = ZoneInfo("Europe/Moscow")
 
 EnqueueMedia = Callable[[int, int], Awaitable[None]]
 EnqueueSubmit = Callable[[str], Awaitable[None]]
@@ -631,6 +636,95 @@ def make_client(settings: Settings) -> BatchesClient:
     return BatchesClient(endpoint=settings.shop_frames_endpoint, api_key=settings.neuro_api_key)
 
 
+# ── бюджет (владелец 23.09: «сколько в сутки готов тратить») ──────────────────────────────────
+
+
+def _per_frame_tokens(settings: Settings) -> int:
+    """Входные токены на кадр: полное изображение и «вид на карточке» (верхние 55 %), обе
+    картинки шириной `shop_frames_image_width` — оценка Anthropic (w·h/750)."""
+    w = settings.shop_frames_image_width
+    return w * round(w * 1.5) // 750 + w * round(w * 1.5 * CARD_TOP_FRACTION) // 750
+
+
+def estimate_batch_usd(settings: Settings, *, positions: int, frames: int) -> float:
+    return batch_usd(
+        settings,
+        frames * _per_frame_tokens(settings) + positions * _EST_PROMPT_TOKENS,
+        positions * _EST_OUT_TOKENS,
+    )
+
+
+def estimate_position_usd(settings: Settings) -> float:
+    """Верхняя оценка одной позиции — с максимумом кадров (`shop_frames_max_frames`): по ней
+    режется размер партии под остаток бюджета, поэтому фактическая партия всегда дешевле."""
+    return estimate_batch_usd(settings, positions=1, frames=settings.shop_frames_max_frames)
+
+
+def _day_start() -> datetime:
+    """Начало московских суток — в UTC, для сравнения с `created_at`."""
+    now_msk = datetime.now(MSK)
+    return now_msk.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+
+
+async def spent_today_usd(session: AsyncSession, settings: Settings) -> float:
+    """Сколько уже стоили партии, отправленные с начала московских суток: завершённые — по
+    реальным токенам, в полёте — по оценке при отправке (`usage.est_usd`). Партия считается по
+    дню ОТПРАВКИ: платим за неё именно тогда, когда отправили."""
+    rows = await session.scalars(
+        select(ShopFrameBatch).where(ShopFrameBatch.created_at >= _day_start())
+    )
+    total = 0.0
+    for b in rows:
+        usage = b.usage or {}
+        if b.status == "ended" and ("in" in usage or "out" in usage):
+            total += batch_usd(settings, int(usage.get("in") or 0), int(usage.get("out") or 0))
+        else:
+            total += float(usage.get("est_usd") or 0.0)
+    return total
+
+
+async def daily_budget_usd(session: AsyncSession) -> float | None:
+    """Бюджет из CRM в долларах; None — не задан."""
+    cents = await money_tables.get_frames_budget_cents(session)
+    return None if cents is None else cents / 100
+
+
+async def is_active(session: AsyncSession, settings: Settings) -> bool:
+    """Гонять ли прогон кадров вообще. Бюджет из CRM главнее env-флага: задан и больше нуля —
+    работаем даже при выключенном `SHOP_FRAMES_ENABLED` (владелец включает из админки, не
+    деплоем); ровно ноль — остановлено; не задан — как раньше, по env-флагу и потолку позиций."""
+    budget = await daily_budget_usd(session)
+    if budget is None:
+        return settings.shop_frames_enabled
+    return budget > 0
+
+
+@dataclass(frozen=True)
+class FramesStatus:
+    """Срез для CRM: бюджет, расход за московские сутки, что в полёте."""
+
+    budget_usd: float | None
+    spent_today_usd: float
+    in_flight_positions: int
+    active: bool
+    env_enabled: bool
+    position_usd: float
+    model: str
+
+
+async def frames_status(session: AsyncSession, settings: Settings) -> FramesStatus:
+    in_flight = await _in_flight(session)
+    return FramesStatus(
+        budget_usd=await daily_budget_usd(session),
+        spent_today_usd=await spent_today_usd(session, settings),
+        in_flight_positions=sum(len(b.items or {}) for b in in_flight),
+        active=await is_active(session, settings),
+        env_enabled=settings.shop_frames_enabled,
+        position_usd=estimate_position_usd(settings),
+        model=settings.shop_frames_model,
+    )
+
+
 # ── submit ─────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -642,9 +736,8 @@ async def _in_flight(session: AsyncSession) -> list[ShopFrameBatch]:
 
 
 async def _submitted_today(session: AsyncSession) -> int:
-    start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     rows = await session.scalars(
-        select(ShopFrameBatch.items).where(ShopFrameBatch.created_at >= start)
+        select(ShopFrameBatch.items).where(ShopFrameBatch.created_at >= _day_start())
     )
     return sum(len(items or {}) for items in rows)
 
@@ -711,25 +804,44 @@ async def submit_batch(
     limit: int | None = None,
 ) -> ShopFrameBatch | None:
     """Собрать партию и отправить. None — отправлять нечего (или нельзя): выключено, нет ключа,
-    партия уже в полёте, дневной бюджет исчерпан, кандидатов нет."""
-    if not settings.shop_frames_enabled:
-        _log.info("shop frames: disabled")
-        return None
+    партия уже в полёте, дневной бюджет исчерпан, кандидатов нет.
+
+    Бюджет (владелец 23.09): если в CRM задан бюджет в долларах на сутки, размер партии режется
+    под остаток `бюджет − потрачено сегодня` по ВЕРХНЕЙ оценке позиции (максимум кадров), так
+    что реальная партия всегда укладывается; бюджет 0 — не отправляем. Не задан — прежний
+    потолок позиций `shop_frames_daily_cap` под env-флагом.
+    """
     if not settings.neuro_api_key:
         _log.warning("shop frames: NEURO_API_KEY is empty, nothing sent")
         return None
     async with sm() as session:
+        if not await is_active(session, settings):
+            _log.info("shop frames: inactive (budget 0 or disabled)")
+            return None
         if await _in_flight(session):
             _log.info("shop frames: a batch is still in flight, skipped")
             return None
-        used = await _submitted_today(session)
-        budget = max(settings.shop_frames_daily_cap - used, 0)
-        cap = min(settings.shop_frames_max_per_batch, budget)
+        budget_usd = await daily_budget_usd(session)
+        if budget_usd is not None:
+            spent = await spent_today_usd(session, settings)
+            remaining = budget_usd - spent
+            cap = min(
+                settings.shop_frames_max_per_batch,
+                int(remaining // estimate_position_usd(settings)),
+            )
+            if cap <= 0:
+                _log.info("shop frames: daily budget reached ($%.2f of $%.2f)", spent, budget_usd)
+                return None
+        else:
+            used = await _submitted_today(session)
+            cap = min(
+                settings.shop_frames_max_per_batch, max(settings.shop_frames_daily_cap - used, 0)
+            )
+            if cap <= 0:
+                _log.info("shop frames: daily cap reached (%s sent today)", used)
+                return None
         if limit is not None:
             cap = min(cap, limit)
-        if cap <= 0:
-            _log.info("shop frames: daily cap reached (%s sent today)", used)
-            return None
         picked = await pick_candidates(session, settings, cap)
         # Всё, что нужно для запроса, снимаем здесь: сессия закрывается до сети.
         jobs = [
@@ -793,18 +905,19 @@ async def submit_batch(
     batch_id = str(created.get("id") or "")
     if not batch_id:
         raise RuntimeError("batch create: no id in response")
+    est_in = frames_total * _per_frame_tokens(settings) + len(requests) * _EST_PROMPT_TOKENS
+    est_usd = estimate_batch_usd(settings, positions=len(requests), frames=frames_total)
     row = ShopFrameBatch(
         batch_id=batch_id,
         model=settings.shop_frames_model,
         status="in_progress",
         items=items,
+        # Оценка при отправке — то, что партия в полёте «стоит» для дневного бюджета, пока не
+        # пришли реальные токены (`spent_today_usd`).
+        usage={"est_usd": round(est_usd, 4)},
     )
     async with sm() as session, session.begin():
         session.add(row)
-    w = settings.shop_frames_image_width
-    per_frame = w * round(w * 1.5) // 750 + w * round(w * 1.5 * CARD_TOP_FRACTION) // 750
-    est_in = frames_total * per_frame + len(requests) * _EST_PROMPT_TOKENS
-    est_usd = batch_usd(settings, est_in, len(requests) * _EST_OUT_TOKENS)
     _log.info(
         "shop frames: batch %s submitted: %s products, %s frames, ~%s input tokens, ~$%.3f",
         batch_id,
@@ -960,7 +1073,7 @@ async def collect_batches(
             batch.status = "ended"
             batch.ended_at = datetime.now(UTC)
             batch.counts = counts
-            batch.usage = usage
+            batch.usage = {**(batch.usage or {}), **usage}  # `est_usd` остаётся рядом с фактом
         summary["ended"] += 1
         usd = batch_usd(settings, usage["in"], usage["out"])
         _log.info(

@@ -3,12 +3,20 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 import { ApiError } from '../api/client'
 import { getCities } from '../api/events'
-import { listShopStores, patchShopStore, shopMediaBackfill, syncShopStore } from '../api/shop'
+import {
+  getShopFrames,
+  listShopStores,
+  patchShopStore,
+  putShopFramesBudget,
+  shopMediaBackfill,
+  syncShopStore,
+} from '../api/shop'
 import { PageHeader, SubNav } from '../components/ui'
 import { shopSubnav } from '../components/ui/shopNav'
 import { fmtDate, plural } from '../lib/format'
 import { toast } from '../stores/toast'
 import type {
+  AdminShopFramesOut,
   AdminShopMediaBackfill,
   AdminShopStorePatch,
   AdminShopStoreRow,
@@ -25,6 +33,72 @@ import type {
  * тоже виден — с подсказкой, что править его пока нечего (бэк ответит 409), только снять.
  */
 const rows = ref<AdminShopStoreRow[]>([])
+
+/** D-0.46, владелец 23.09: «в админке поставлю 10 баксов в сутки — и максимум в сутки
+ *  прогонится кадров на 10 баксов, и так каждый день, пока есть что прогонять». Бюджет живёт в
+ *  базе (`money_settings`), а не в env: цифра принадлежит владельцу и не должна требовать
+ *  деплоя. Пустое поле = не задан (прогон под env-флагом и потолком позиций), 0 = остановить. */
+const frames = ref<AdminShopFramesOut | null>(null)
+const framesDraft = ref('')
+const framesSaving = ref(false)
+function framesValue(): number | null {
+  const raw = framesDraft.value.replace(/\s/g, '').replace(',', '.')
+  if (raw === '') return null
+  const v = Number(raw)
+  return Number.isFinite(v) && v >= 0 ? v : Number.NaN
+}
+const framesDirty = computed(() => {
+  const cur = frames.value?.budget_usd
+  return (cur == null ? '' : String(cur)) !== framesDraft.value.replace(/\s/g, '').replace(',', '.')
+})
+const framesHint = computed(() => {
+  const f = frames.value
+  if (!f) return ''
+  const usd = (v: number) => `$${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+  const parts: string[] = []
+  if (f.budget_usd == null) {
+    parts.push(f.env_enabled ? 'бюджет не задан: работает потолок позиций из env' : 'выключено: бюджет не задан')
+  } else if (f.budget_usd === 0) {
+    parts.push('остановлено: бюджет 0')
+  } else {
+    parts.push(`сегодня потрачено ${usd(f.spent_today_usd)} из ${usd(f.budget_usd)}`)
+    parts.push(`≈ ${Math.floor(f.budget_usd / f.position_usd).toLocaleString('ru-RU')} позиций в сутки`)
+  }
+  if (f.in_flight_positions) parts.push(`в полёте ${f.in_flight_positions.toLocaleString('ru-RU')}`)
+  parts.push(`без порядка ${f.pending_positions.toLocaleString('ru-RU')} позиций`)
+  return parts.join(' · ')
+})
+async function loadFrames(): Promise<void> {
+  try {
+    frames.value = await getShopFrames()
+    framesDraft.value = frames.value.budget_usd == null ? '' : String(frames.value.budget_usd)
+  } catch (e) {
+    toast.err(e)
+  }
+}
+async function saveFramesBudget(): Promise<void> {
+  const v = framesValue()
+  if (Number.isNaN(v)) {
+    toast.err(new Error('Бюджет: число долларов в сутки, 0 чтобы остановить, пусто чтобы снять'))
+    return
+  }
+  framesSaving.value = true
+  try {
+    frames.value = await putShopFramesBudget(v)
+    framesDraft.value = frames.value.budget_usd == null ? '' : String(frames.value.budget_usd)
+    toast.ok(
+      v == null
+        ? 'Бюджет снят: прогон кадров живёт по env-флагу'
+        : v === 0
+          ? 'Прогон кадров остановлен'
+          : `Бюджет ${v} $ в сутки сохранён: прогон идёт каждый день, пока есть что прогонять`,
+    )
+  } catch (e) {
+    toast.err(e)
+  } finally {
+    framesSaving.value = false
+  }
+}
 const cities = ref<string[]>([])
 const loading = ref(true)
 const busy = reactive<Record<string, boolean>>({})
@@ -104,7 +178,10 @@ async function load(): Promise<void> {
     loading.value = false
   }
 }
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadFrames()
+})
 
 function replace(row: AdminShopStoreRow): void {
   const i = rows.value.findIndex((r) => r.connector_key === row.connector_key)
@@ -287,6 +364,25 @@ onUnmounted(() => {
     </template>
   </PageHeader>
   <SubNav :items="subnav" aria-label="Разделы магазинов" />
+
+  <!-- D-0.46, владелец 23.09: бюджет на порядок кадров от нейронки, $ на московские сутки.
+       Один блок на все магазины (партия собирается по всему каталогу), поэтому он над таблицей,
+       а не в строке магазина. Сумма тратится на Anthropic, а не на нас — отсюда доллары. -->
+  <section v-if="frames" class="frames" aria-label="Порядок кадров от нейронки">
+    <div class="frames-text">
+      <strong>Порядок кадров от нейронки</strong>
+      <span class="small muted">{{ framesHint }}</span>
+    </div>
+    <form class="frames-form" @submit.prevent="saveFramesBudget">
+      <label class="fld">
+        $ в сутки
+        <input v-model="framesDraft" type="text" inputmode="decimal" placeholder="10" autocomplete="off" />
+      </label>
+      <button class="btn small" type="submit" :disabled="framesSaving || !framesDirty">
+        {{ framesSaving ? 'Сохраняем…' : 'Сохранить' }}
+      </button>
+    </form>
+  </section>
 
   <div v-if="loading" class="row"><div class="spinner" /></div>
   <div v-else-if="!rows.length" class="empty">Коннекторов в реестре нет.</div>
@@ -537,6 +633,29 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.frames {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--s-4);
+}
+.frames-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+}
+.frames-form {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-3);
+}
+.frames-form input {
+  width: 120px;
+}
+
 .stores td {
   vertical-align: top;
 }

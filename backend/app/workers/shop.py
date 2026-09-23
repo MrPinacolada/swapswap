@@ -526,10 +526,12 @@ async def shop_media(
 async def shop_frames_submit(ctx: dict[str, Any], limit: int | None = None) -> dict[str, Any]:
     """Собрать партию позиций без актуальной перестановки и отправить в Message Batches. Крон
     основного воркера кладёт эту задачу в медиа-очередь (Pillow ужимает кадры — не место
-    основной очереди, D-142). `_job_id` — одна такая задача в очереди за раз."""
+    основной очереди, D-142). `_job_id` — одна такая задача в очереди за раз. Гейт — бюджет из
+    CRM поверх env-флага (`shop_frames.is_active`, владелец 23.09)."""
     settings = get_settings()
-    if not settings.shop_frames_enabled:
-        return {"skipped": "disabled"}
+    async with SessionFactory() as session:
+        if not await shop_frames.is_active(session, settings):
+            return {"skipped": "inactive"}
 
     async def _guard(request: httpx.Request) -> None:
         if not await media_url_allowed(str(request.url)):
@@ -554,10 +556,9 @@ async def shop_frames_submit(ctx: dict[str, Any], limit: int | None = None) -> d
 
 async def shop_frames_collect(ctx: dict[str, Any]) -> dict[str, Any]:
     """Опросить партии в полёте и применить результаты; переставленным позициям дослать
-    превью первых кадров нового порядка."""
+    превью первых кадров нового порядка. Гейта по бюджету/флагу НЕТ намеренно: партия в полёте
+    уже оплачена, и остановка бюджета из CRM не должна её потерять — без партий проход пустой."""
     settings = get_settings()
-    if not settings.shop_frames_enabled:
-        return {"skipped": "disabled"}
     arq_redis = ctx["redis"]
 
     async def _enqueue(product_id: int, limit: int) -> None:
@@ -582,10 +583,11 @@ async def shop_frames_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Крон основного воркера: раз в 10 минут кладёт `collect` в медиа-очередь, а в начале
     каждого часа ещё и `submit` (страховка: обычно submit ставят конец снятия и конец партии).
     Обе задачи идемпотентны: `submit` no-op при партии в полёте, `collect` без партий — пустой
-    проход."""
+    проход. Гейт — `shop_frames.is_active` (бюджет CRM поверх env-флага)."""
     settings = get_settings()
-    if not settings.shop_frames_enabled:
-        return {"skipped": "disabled"}
+    async with SessionFactory() as session:
+        if not await shop_frames.is_active(session, settings):
+            return {"skipped": "inactive"}
     now = datetime.now(UTC)
     stamp = now.strftime("%Y%m%d%H%M")
     await ctx["redis"].enqueue_job(
