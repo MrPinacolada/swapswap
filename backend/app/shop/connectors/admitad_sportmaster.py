@@ -18,13 +18,24 @@
    пропадают молча — каждый виден в отчёте снятия как `ignored_node:<имя>` со своим числом, и
    новая одежда в этом списке находится глазами (см. `resolve_category`).
 
-3. **Размеры непригодны как SKU** — как у Ostin. `param[Размер]` приходит одной строкой на
-   карточку («42,44,46,48,50», «146-152,158-164», «Без размера») и без остатков по размерам:
-   разложить её в SKU можно, но каждый такой SKU обещал бы наличие, которого фид не подтверждает.
-   `has_sizes = False`, на экране товара — «Размеры на сайте магазина». Решение обратимо:
-   размеры в фиде есть у 75 % карточек (у Ostin было 25 %), и если владелец захочет фильтр по
-   размеру, договариваться придётся о том, что делать с диапазонами («46-48») и половинами
-   («37.5»), а не о самом разборе.
+3. **Размеры приходят одной строкой на карточку и без остатков** («42,44,46,48,50»,
+   «44-46,48-50», «39,40,42.5», «146-152,158-164», «46/R», «Без размера»). Владелец 23.09:
+   «надо распарсивать их размеры и показывать по нормальному» — строка раскладывается в SKU
+   (`build_skus`), по одному на размер НАШЕЙ шкалы, а не на токен фида:
+   - диапазон «44-46» / «146-152» → все члены шкалы карточки внутри границ («44», «46»);
+     границы вне шкалы отпадают («56-58» → только «56»), диапазон целиком вне шкалы остаётся
+     меткой без `size` («60-62» видно, но не фильтруется);
+   - половинка обуви «42.5» → метка «42.5», `size = SHOE_42` (человек с 42.5 ищет 42 или 43,
+     и половинка честно показана как есть);
+   - «46/R», «54/32» (размер + длина брюк) → метка как в фиде, `size` по числу до косой;
+   - буквы S…XL → та же сетка, что у Finn Flare;
+   - «Без размера» / «Б/р» → SKU не заводится, карточка идёт как без размеров;
+   - детская обувь в сантиметрах стельки («15.2,16.5,17.8,19») — вся строка метками без
+     `size`: числа те же, что у размеров 16…25, и «19» здесь не размер 19.
+   Остатков по размерам фид не даёт, поэтому `stock = None` у всех SKU: «наличие неизвестно»
+   читается лентой и фильтром как «есть» (`_in_stock`), а не как «нет» — иначе фильтр «Мой
+   размер» вычеркнул бы весь Спортмастер. Это и есть принятая цена: наличие конкретного размера
+   фид не подтверждает, страница магазина — подтверждает.
 
 Карточка = один оффер: `group_id` в фиде нет, `vendorCode` уникален у всех 21 797 офферов, цвет
 уже сидит в названии («Куртка женская Demix, Черный»). Склейки цветов (D-0.38) здесь поэтому нет.
@@ -32,16 +43,57 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from typing import ClassVar
 
+from app.models.enums import SIZE_SCALE_MEMBERS, ItemSize, SizeScale
 from app.shop.connectors.base import (
     EXCLUDED_ATOMICS,
     CategoryResolution,
     StoreConnector,
     kids_atomic,
+    normalize_size_label,
     normalize_text,
 )
-from app.shop.dto import Branch, NetworkKey, Placement, RawOffer
+from app.shop.dto import Branch, NetworkKey, NormalizedSku, Placement, RawOffer
+
+# ── размеры ──────────────────────────────────────────────────────────────────────────────────
+
+
+def _scale_numbers(scale: SizeScale) -> list[tuple[int, ItemSize]]:
+    """Члены шкалы как числа: `APPAREL_44` → 44, `KIDS_H_146` → 146 — по ним раскладываются
+    диапазоны фида. Порядок — как в enum (по возрастанию)."""
+    return [(int(m.value.rsplit("_", 1)[1]), m) for m in SIZE_SCALE_MEMBERS[scale]]
+
+
+def _numeric_table(scale: SizeScale) -> dict[str, ItemSize]:
+    return {str(n): m for n, m in _scale_numbers(scale)}
+
+
+# Буквенная сетка магазина → наша числовая: та же таблица, что у Finn Flare (D-0.36).
+_APPAREL_LETTERS: dict[str, ItemSize] = {
+    "XS": ItemSize.APPAREL_42,
+    "S": ItemSize.APPAREL_44,
+    "M": ItemSize.APPAREL_46,
+    "L": ItemSize.APPAREL_48,
+    "XL": ItemSize.APPAREL_50,
+    "2XL": ItemSize.APPAREL_52,
+    "XXL": ItemSize.APPAREL_52,
+    "3XL": ItemSize.APPAREL_54,
+    "XXXL": ItemSize.APPAREL_54,
+    "4XL": ItemSize.APPAREL_56,
+}
+# «Без размера» и его сокращения: SKU не заводим, карточка идёт как без размеров.
+_NO_SIZE: frozenset[str] = frozenset({"БЕЗ РАЗМЕРА", "Б/Р", "ONE SIZE", "ONESIZE", "UNI"})
+_NUM = r"\d+(?:[.,]\d+)?"
+_RANGE_RE = re.compile(rf"^({_NUM})-({_NUM})$")
+_HALF_RE = re.compile(r"^(\d+)[.,]5$")
+_SLASH_RE = re.compile(r"^(\d+)/\S+$")  # «46/R», «54/32» — размер и длина брюк
+# Детская обувь у Спортмастера часто в сантиметрах стельки («15.2,16.5,17.8,19,20.3»): числа
+# лежат в том же диапазоне, что размеры 16…25, и «19» здесь — 19 см, а не размер 19. Признак
+# сантиметров — хоть одна дробь не «.5»; тогда вся строка остаётся метками без `size`.
+_CM_RE = re.compile(r"^\d+[.,](?!5$)\d+$")
 
 # `param[Пол]` приходит двумя значениями: аудитория («Женщины», «Мальчики,Девочки») и крой
 # («женский», «унисекс»). Решает АУДИТОРИЯ: у 309 мужских карточек крой стоит «унисекс», и по
@@ -70,7 +122,15 @@ class AdmitadSportmasterConnector(StoreConnector):
     display_name: ClassVar[str] = "Спортмастер"
     # Обе ленты: ветка каждой карточки — в `attrs.branch`, лента выбирается по ней.
     placement: ClassVar[Placement] = "both"
-    has_sizes: ClassVar[bool] = False
+    has_sizes: ClassVar[bool] = True
+
+    size_map: ClassVar[dict[str, ItemSize]] = {
+        **_APPAREL_LETTERS,
+        **_numeric_table(SizeScale.APPAREL),
+    }
+    shoe_size_map: ClassVar[dict[str, ItemSize]] = _numeric_table(SizeScale.SHOE)
+    kids_height_map: ClassVar[dict[str, ItemSize]] = _numeric_table(SizeScale.KIDS_HEIGHT)
+    kids_shoe_map: ClassVar[dict[str, ItemSize]] = _numeric_table(SizeScale.KIDS_SHOE)
 
     # Ключ — имя единственного узла фида; значение — ВЗРОСЛЫЙ атомик (уточняется словом названия
     # внутри его группы) или ключ ГРУППЫ, или None = узел знаем и не импортируем. Детская ветка
@@ -194,6 +254,70 @@ class AdmitadSportmasterConnector(StoreConnector):
         if not aud:
             return "women"  # унисекс без указания аудитории
         return "women" if aud & _WOMEN else None
+
+    # ── размеры (владелец 23.09) ─────────────────────────────────────────────────────────────
+    def build_skus(
+        self, group: Iterable[RawOffer], category_key: str | None, group_key: str | None
+    ) -> list[NormalizedSku]:
+        """Строка `param[Размер]` одного оффера → SKU по размерам нашей шкалы (см. §3 шапки).
+        Карточка = оффер, поэтому в группе он один; `stock = None` у всех — фид остатков по
+        размерам не даёт. `external_id` = id оффера + метка: уникальность на карточку держит
+        `uq_shop_sku_product_external`, и повторное снятие переписывает SKU по этим ключам."""
+        offers = list(group)
+        if not offers:
+            return []
+        head = offers[0]
+        raw = (head.param("Размер") or "").strip()
+        if not raw:
+            return []
+        scale = self.size_scale_for(category_key, group_key)
+        tokens = [t.strip() for t in raw.split(",") if t.strip()]
+        if any(_CM_RE.match(t) for t in tokens):
+            scale = None  # сантиметры стельки: метки как есть, без размера (см. `_CM_RE`)
+        skus: list[NormalizedSku] = []
+        seen: set[str] = set()
+        for token in tokens:
+            if normalize_size_label(token) in _NO_SIZE:
+                continue
+            for label, code in self.expand_size(token, scale):
+                if label in seen:
+                    continue
+                seen.add(label)
+                skus.append(
+                    NormalizedSku(
+                        external_id=f"{head.id}:{label}",
+                        size_label=label,
+                        size=code,
+                        stock=None,
+                        price=head.price,
+                        out_url=head.url,
+                    )
+                )
+        return skus
+
+    def expand_size(self, token: str, scale: SizeScale | None) -> list[tuple[str, ItemSize | None]]:
+        """Один токен фида → (метка, размер шкалы) по одному на размер; нераспознанное — одна
+        пара с меткой как есть и `None` (видно на экране, не фильтруется)."""
+        as_is: list[tuple[str, ItemSize | None]] = [(token, None)]
+        if scale is None:
+            return as_is
+        table = self._size_tables[scale]
+        direct = table.get(normalize_size_label(token))
+        if direct is not None:
+            return [(token, direct)]
+        if (m := _HALF_RE.match(token)) and scale is not SizeScale.KIDS_SHOE:
+            # Половинки есть у взрослой обуви; в детской «16.5» — сантиметры, не размер.
+            return [(token, table.get(m.group(1)))]
+        if m := _SLASH_RE.match(token):
+            return [(token, table.get(m.group(1)))]
+        if m := _RANGE_RE.match(token):
+            lo = float(m.group(1).replace(",", "."))
+            hi = float(m.group(2).replace(",", "."))
+            inside: list[tuple[str, ItemSize | None]] = [
+                (str(n), code) for n, code in _scale_numbers(scale) if lo <= n <= hi
+            ]
+            return inside or as_is
+        return as_is
 
     # ── категория ────────────────────────────────────────────────────────────────────────────
     def node_id(self, raw: RawOffer) -> str | None:

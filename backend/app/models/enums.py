@@ -264,6 +264,8 @@ class ItemSize(enum.StrEnum):
     APPAREL_54 = "APPAREL_54"
     APPAREL_56 = "APPAREL_56"
     # SHOE — RU adult 36..46
+    # 35 — край взрослой шкалы (владелец 23.09: женская обувь Спортмастера начинается с 35).
+    SHOE_35 = "SHOE_35"
     SHOE_36 = "SHOE_36"
     SHOE_37 = "SHOE_37"
     SHOE_38 = "SHOE_38"
@@ -294,6 +296,10 @@ class ItemSize(enum.StrEnum):
     KIDS_H_146 = "KIDS_H_146"
     KIDS_H_152 = "KIDS_H_152"
     KIDS_H_158 = "KIDS_H_158"
+    # 164…176 — подростковый рост (владелец 23.09: у Спортмастера «164-170», «170-176»).
+    KIDS_H_164 = "KIDS_H_164"
+    KIDS_H_170 = "KIDS_H_170"
+    KIDS_H_176 = "KIDS_H_176"
     # KIDS_SHOE — RU kids 16..35
     KIDS_S_16 = "KIDS_S_16"
     KIDS_S_17 = "KIDS_S_17"
@@ -315,6 +321,12 @@ class ItemSize(enum.StrEnum):
     KIDS_S_33 = "KIDS_S_33"
     KIDS_S_34 = "KIDS_S_34"
     KIDS_S_35 = "KIDS_S_35"
+    # 36…40 — подростковая обувь (владелец 23.09: у Спортмастера детская обувь до 40).
+    KIDS_S_36 = "KIDS_S_36"
+    KIDS_S_37 = "KIDS_S_37"
+    KIDS_S_38 = "KIDS_S_38"
+    KIDS_S_39 = "KIDS_S_39"
+    KIDS_S_40 = "KIDS_S_40"
 
 
 # D-52: which ItemSize members belong to each scale (derived from the name prefix — the single

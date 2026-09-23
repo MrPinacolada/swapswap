@@ -456,17 +456,23 @@ class StoreConnector:
         return None
 
     # ── размеры (D-0.36) ─────────────────────────────────────────────────────────────────────
+    def size_scale_for(self, category_key: str | None, group_key: str | None) -> SizeScale | None:
+        """Шкала размера карточки — из `size_scale` атомика (D-52); у атомика без оси размера
+        (шапки, сумки, колготки) шкалы нет и метка остаётся текстом. Атомика нет — по группе,
+        иначе одежда. Отдельно от `map_size`, потому что коннектор с диапазонами в фиде
+        (Спортмастер: «44-46») раскладывает метку по членам шкалы сам."""
+        if category_key is not None:
+            return ATOMIC_SIZE_SCALE.get(category_key)
+        return _GROUP_FALLBACK_SCALE.get(group_key or "", SizeScale.APPAREL)
+
     def map_size(
         self, label: str, category_key: str | None, group_key: str | None
     ) -> ItemSize | None:
-        """Шкала — из `size_scale` атомика (D-52); у атомика без оси размера (шапки, сумки,
-        колготки) метка остаётся текстом. Атомика нет — по группе, иначе одежда."""
-        if category_key is not None:
-            scale = ATOMIC_SIZE_SCALE.get(category_key)
-            if scale is None:
-                return None
-        else:
-            scale = _GROUP_FALLBACK_SCALE.get(group_key or "", SizeScale.APPAREL)
+        """Метка фида → `ItemSize` по таблице коннектора для шкалы карточки (`size_scale_for`);
+        нераспознанная метка — None, на экране она остаётся текстом."""
+        scale = self.size_scale_for(category_key, group_key)
+        if scale is None:
+            return None
         return self._size_tables[scale].get(normalize_size_label(label))
 
     # ── ключ карточки ────────────────────────────────────────────────────────────────────────

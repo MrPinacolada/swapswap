@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -1081,10 +1082,15 @@ def test_sportmaster_fixture_end_to_end(sport_offers: list[RawOffer]) -> None:
         "Женщинам / Куртки"
     )
 
-    # Размеры в фиде есть, но одной строкой на карточку и без остатков — как у Ostin.
+    # Размеры в фиде одной строкой на карточку и без остатков; с 23.09 (владелец: «надо
+    # распарсивать их размеры и показывать по нормальному») строка раскладывается в SKU по
+    # размерам НАШЕЙ шкалы, остаток у всех неизвестен (см. `test_sportmaster_sizes_*`).
     assert any(o.param("Размер") for o in sport_offers)
-    assert connector.has_sizes is False
-    assert all(p.skus == [] and p.has_sizes is False for p in products)
+    assert connector.has_sizes is True
+    sized = [p for p in products if p.has_sizes]
+    assert sized, "у карточек с размерами в строке должны появиться SKU"
+    assert all(k.stock is None for p in sized for k in p.skus), "остатков фид не даёт"
+    assert any(not p.has_sizes for p in products), "«Без размера» / «Б/р» — карточка без SKU"
 
     # 23.09 владелец вычеркнул целыми пластами: обувь не для улицы, сумки, головные уборы,
     # очки, шарфы и перчатки. Восемь карточек фикстуры уехали из «смаплено» в «не импортируем»;
@@ -1396,3 +1402,93 @@ def test_node_category_key_marks_where_the_atomic_came_from(
     by_title = {p.title: p for p in zar if p.category_key}
     jeans = by_title["Джинсы широкие с высокой посадкой"]
     assert jeans.category_key == "BOTTOMS_JEANS" and jeans.node_category_key is None
+
+
+def _sport_skus(
+    size: str, *, node: str = "Шорты, велосипедки", **kw: Any
+) -> list[tuple[str, str | None]]:
+    """(метка, код) SKU одной карточки Спортмастера со строкой размеров `size`."""
+    connector = CONNECTORS["admitad_sportmaster"]
+    products, _report = build_products(
+        connector, [_sport("s1", "Шорты женские", node=node, size=size, **kw)]
+    )
+    assert len(products) == 1
+    return [(k.size_label, k.size.value if k.size else None) for k in products[0].skus]
+
+
+def test_sportmaster_sizes_are_parsed_into_our_scale() -> None:
+    """Владелец 23.09: «надо распарсивать их размеры и показывать по нормальному». Диапазон
+    раскладывается по членам шкалы, граница вне шкалы отпадает, диапазон целиком вне шкалы и
+    незнакомый токен остаются меткой без `size` (видно, не фильтруется); «Без размера» — без SKU."""
+    assert _sport_skus("42,44,46,48") == [
+        ("42", "APPAREL_42"),
+        ("44", "APPAREL_44"),
+        ("46", "APPAREL_46"),
+        ("48", "APPAREL_48"),
+    ]
+    assert _sport_skus("44-46,48-50,56-58") == [
+        ("44", "APPAREL_44"),
+        ("46", "APPAREL_46"),
+        ("48", "APPAREL_48"),
+        ("50", "APPAREL_50"),
+        ("56", "APPAREL_56"),
+    ]
+    assert _sport_skus("S,M,L") == [("S", "APPAREL_44"), ("M", "APPAREL_46"), ("L", "APPAREL_48")]
+    assert _sport_skus("46/R,48/R,54/32") == [
+        ("46/R", "APPAREL_46"),
+        ("48/R", "APPAREL_48"),
+        ("54/32", "APPAREL_54"),
+    ]
+    assert _sport_skus("58,60-62,GXL") == [("58", None), ("60-62", None), ("GXL", None)]
+    # Повтор размера из двух токенов («40-42,42-44») — один SKU на размер.
+    assert _sport_skus("40-42,42-44") == [
+        ("40", "APPAREL_40"),
+        ("42", "APPAREL_42"),
+        ("44", "APPAREL_44"),
+    ]
+    connector = CONNECTORS["admitad_sportmaster"]
+    products, _ = build_products(connector, [_sport("s2", "Шорты женские", size="Без размера")])
+    assert products[0].skus == [] and products[0].has_sizes is False
+    products, _ = build_products(connector, [_sport("s3", "Шорты женские", size="Б/р")])
+    assert products[0].skus == [] and products[0].has_sizes is False
+    # Ключ SKU — оффер + метка: уникален на карточку, стабилен между снятиями.
+    products, _ = build_products(connector, [_sport("s4", "Шорты женские", size="44,46")])
+    assert [k.external_id for k in products[0].skus] == ["s4:44", "s4:46"]
+    assert all(k.stock is None and k.out_url for k in products[0].skus)
+
+
+def test_sportmaster_shoe_halves_and_kids_ranges() -> None:
+    """Обувь: половинка остаётся меткой «42.5», `size` — нижний целый (SHOE_42). Детская
+    ветка: рост-диапазон «146-152» раскладывается по шкале роста; «158-164» после расширения
+    шкалы (владелец 23.09) даёт и 158, и 164, а «176-182» — только 176."""
+    assert _sport_skus("39,40,42.5,43.5", node="Кроссовки") == [
+        ("39", "SHOE_39"),
+        ("40", "SHOE_40"),
+        ("42.5", "SHOE_42"),
+        ("43.5", "SHOE_43"),
+    ]
+    kids = _sport_skus(
+        "98-104,146-152,158-164,176-182",
+        node="Куртки",
+        pol=("Девочки", "женский"),
+        age="Дети",
+    )
+    assert kids == [
+        ("98", "KIDS_H_98"),
+        ("104", "KIDS_H_104"),
+        ("146", "KIDS_H_146"),
+        ("152", "KIDS_H_152"),
+        ("158", "KIDS_H_158"),
+        ("164", "KIDS_H_164"),
+        ("176", "KIDS_H_176"),
+    ]
+    # Детская обувь в сантиметрах стельки: одна дробь не «.5» — и вся строка остаётся метками
+    # без размера, включая целые: «19» там 19 см, а не размер 19 (в цифрах не отличить).
+    assert _sport_skus(
+        "15.2,16.5,19,20.3", node="Кроссовки", pol=("Мальчики", "унисекс"), age="Дети"
+    ) == [("15.2", None), ("16.5", None), ("19", None), ("20.3", None)]
+    # Целые детские размеры без сантиметров — по шкале детской обуви.
+    assert _sport_skus("28,29", node="Кроссовки", pol=("Мальчики", "унисекс"), age="Дети") == [
+        ("28", "KIDS_S_28"),
+        ("29", "KIDS_S_29"),
+    ]
