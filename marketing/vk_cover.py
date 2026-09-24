@@ -49,7 +49,7 @@ from PIL import Image, ImageDraw
 
 from brand import (
     ACCENT_DEEP,
-    BG,
+    BG,  # noqa: F401 — оставлен в импорте: телефонная тень/элементы могут ссылаться
     GOLOS_BOLD,
     GOLOS_MED,
     INK,
@@ -73,8 +73,13 @@ SUB = "Бесплатное приложение · Android и iPhone"
 SAFE_RATIO = 1196 / 1590
 
 
+COVER_BG = (0xF8, 0xE0, 0xDE)  # owner 2026-09-23
+
+
 def render(w: int, h: int, name: str) -> None:
-    img = Image.new("RGB", (w, h), BG).convert("RGBA")
+    # Фон обложки — НЕ токен BG: owner 2026-09-23 попросил #F8E0DE (чуть теплее и розовее
+    # бумаги #f4ebef, под витрину сообщества). Остальные креативы остаются на BG.
+    img = Image.new("RGB", (w, h), COVER_BG).convert("RGBA")
 
     safe_w = int(w * SAFE_RATIO)
     safe_x0 = (w - safe_w) // 2

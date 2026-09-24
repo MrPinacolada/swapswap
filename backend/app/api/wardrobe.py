@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -91,6 +92,7 @@ from app.schemas.wardrobe import (
     WardrobeItemRead,
     WardrobeItemsPage,
     WardrobeLimits,
+    WardrobeShopProductRead,
     WeatherBadgeRead,
 )
 from app.services import (
@@ -103,6 +105,7 @@ from app.services import (
     model_presets,
     outfit_service,
     quota_hits,
+    shop_service,
     tg_bot_service,
     tryon_model,
     wardrobe_service,
@@ -162,16 +165,36 @@ def _to_read(
     given_ids: frozenset[int] = frozenset(),
     publication_states: dict[int, wardrobe_service.PublicationState] | None = None,
     now: datetime | None = None,
+    shop_products: dict[int, shop_service.WardrobeProductBrief] | None = None,
 ) -> WardrobeItemRead:
     # D-137: связанная вещь ленты — у OWN это её ПУБЛИКАЦИЯ, у FEED_ITEM вещь-ИСТОЧНИК. Оба флага
     # ниже (`given_away`, `item_status`) обязаны смотреть на одну и ту же строку, поэтому она
     # считается один раз и общим хелпером.
     linked = wardrobe_service.linked_item_id(wi)
     st = publication_states.get(linked) if (publication_states and linked is not None) else None
+    # Товар магазина: цена и наличие — ЖИВЫЕ, из каталога, а не из снимка. Карточки может уже не
+    # быть (снятие фида унесло, FK погас) — тогда остаётся сам факт источника, без ссылки.
+    brief = (
+        shop_products.get(wi.shop_product_id)
+        if (shop_products and wi.shop_product_id is not None)
+        else None
+    )
     return WardrobeItemRead(
         id=wi.id,
         source_type=wi.source_type,
         item_id=wi.item_id,
+        shop_product_id=wi.shop_product_id,
+        shop_product=(
+            WardrobeShopProductRead(
+                id=brief.id,
+                title=brief.title,
+                price=brief.price,
+                store_name=brief.store_name,
+                available=brief.available,
+            )
+            if brief is not None
+            else None
+        ),
         title=wi.title,
         group_key=wi.group_key,
         custom_category_id=wi.custom_category_id,
@@ -214,6 +237,18 @@ def _to_read(
     )
 
 
+async def _shop_briefs(
+    session: AsyncSession, rows: Sequence[WardrobeItem]
+) -> dict[int, shop_service.WardrobeProductBrief]:
+    """Живые карточки товаров для списка вещей — одним запросом и только когда они там есть.
+
+    Пустой набор id отсекается ДО вызова: у подавляющего большинства шкафов товаров магазина нет
+    вовсе, и платить лишним обращением за каждый список гардероба из-за новой фичи нечем.
+    """
+    ids = [wi.shop_product_id for wi in rows if wi.shop_product_id is not None]
+    return await shop_service.briefs_for_wardrobe(session, ids) if ids else {}
+
+
 async def _read_item(
     session: AsyncSession, storage: StorageProvider, wi: WardrobeItem
 ) -> WardrobeItemRead:
@@ -224,7 +259,8 @@ async def _read_item(
     """
     given_ids = frozenset(await wardrobe_service.given_away_item_ids(session, user_id=wi.user_id))
     statuses = await wardrobe_service.publication_states_for(session, [wi])
-    return _to_read(wi, storage, given_ids, statuses)
+    briefs = await _shop_briefs(session, [wi])
+    return _to_read(wi, storage, given_ids, statuses, shop_products=briefs)
 
 
 def _look_to_read(
@@ -430,8 +466,9 @@ async def list_items(
     # D-137: статусы связанных вещей — ОДНИМ запросом на весь шкаф, и одно «сейчас» на весь ответ
     # (иначе вещь на границе срока разбора попадала бы в колоду через строку).
     statuses = await wardrobe_service.publication_states_for(session, items)
+    briefs = await _shop_briefs(session, items)
     now = datetime.now(UTC)
-    rows = [_to_read(wi, storage, given_ids, statuses, now) for wi in items]
+    rows = [_to_read(wi, storage, given_ids, statuses, now, briefs) for wi in items]
     # Разбор нарочно мягкий: всё непонятное — «не просили». Объявленный `bool` отвечал 422 на
     # `?envelope=` и `?envelope` без значения, то есть ремень безопасности сам ронял экран на
     # пустом флаге (ревью 2026-08-19). Ручка обязана деградировать в старую форму, а не падать.
@@ -445,6 +482,7 @@ async def list_items(
         total=agg.total,
         own_total=agg.own_total,
         own_live_total=agg.own_live_total,
+        shop_total=agg.shop_total,
         counts=WardrobeCounts(by_group=agg.by_group, by_category=agg.by_category),
         limits=WardrobeLimits(
             max_custom_categories=_settings.wardrobe_max_custom_categories,
@@ -481,7 +519,10 @@ async def review_deck(
     # Одно «сейчас» на весь ответ — тот же довод, что в списке: иначе вещь на границе срока
     # попадала бы в колоду через строку.
     now = datetime.now(UTC)
-    return [_to_read(wi, storage, given_ids, statuses, now) for wi in items]
+    # Товаров магазина в колоде разбора не бывает по построению (`review_deck` берёт только OWN) —
+    # запрос честно вернёт пусто и обойдётся без обращения к базе (см. `_shop_briefs`).
+    briefs = await _shop_briefs(session, items)
+    return [_to_read(wi, storage, given_ids, statuses, now, briefs) for wi in items]
 
 
 @router.get("/items/{wardrobe_item_id}", response_model=WardrobeItemRead)

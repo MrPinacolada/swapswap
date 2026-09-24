@@ -7,6 +7,7 @@ user's own live Deal — never stored.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -62,6 +63,9 @@ class FavoriteItemView:
     # B-80: вещь уже снята в гардероб (D-66). Правда о состоянии кнопки «В гардероб» приезжает с
     # сервера — до этого она жила локальным стейтом шторки и умирала с её закрытием.
     in_wardrobe: bool
+    # D-0.36: когда сохранили — ключ склейки с товарами в `GET /favorites/all` (один список по
+    # времени сохранения, 08-ui-final §2.3 экран 17).
+    saved_at: datetime
 
 
 @dataclass(frozen=True)
@@ -178,6 +182,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 User.public_hidden,
                 User.is_seed,
                 User.deleted_at,
+                Favorite.created_at,
             )
             .join(Favorite, Favorite.item_id == Item.id)
             .join(Category, Category.id == Item.category_id)
@@ -255,6 +260,7 @@ async def list_favorites(session: AsyncSession, *, user_id: int) -> list[Favorit
                 owner_public_hidden=owner_hidden,
                 owner_is_seed=owner_seed,
                 in_wardrobe=item.id in in_wardrobe,
+                saved_at=row[8],
             )
         )
     return views

@@ -5,7 +5,9 @@
    умеет. Шаг СЕТЕВОЙ и идёт ВНЕ семафора CPU: ждать чужой сервер под замком значило бы выстроить
    партию из пяти вещей в очередь по двадцать секунд на каждую. Любой отказ или таймаут → шаг
    молча пропускается, дальше идёт оригинал. Это фолбэк, а не ошибка: модель недокументирована и
-   может исчезнуть в любой день (`services/packshot.py`).
+   может исчезнуть в любой день (`services/packshot.py`). Товар магазина (SHOP_PRODUCT, 22.09)
+   платит за этот шаг ровно тогда, когда его кадр НЕ пэкшотный, — то есть вещь на модели, с
+   лицом и интерьером (подробности — у `shop_frame_packshot` в коде).
 2. **Вырезка** (локальный ONNX U2Net, CPU): альфа-маска по тому, что дал шаг 1. На белом пэкшоте
    маска режет заметно чище, чем по вещи на тёмной двери. Под семафором (RAM) и под таймаутом.
 
@@ -27,13 +29,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory
-from app.models.enums import BgStatus
+from app.models.enums import BgStatus, WardrobeSourceType
 from app.models.feature_usage import FeatureUsage
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import analytics
 from app.services.bg_removal import BgRemovalProvider
-from app.services.packshot import PackshotProvider
+from app.services.packshot import GarmentHint, PackshotProvider
 from app.services.storage import StorageProvider, storage_key
 
 _log = logging.getLogger("swap.bg_removal")
@@ -79,6 +81,36 @@ async def process_bg_removal(
         allow_foreign = bool(
             await session.scalar(select(User.trans_border_consent).where(User.id == item.user_id))
         )
+        # Товар магазина (22.09, владелец: «пэкшот должен быть в том числе и на магазинные
+        # товары»). Платим ли за него — решает не источник, а КАДР.
+        #
+        # Пэкшот в этой линии оплачивается за одно: убрать вешалку и комнату, выпрямить вещь. Если
+        # `shop_frames.wardrobe_frame` нашла у карточки готовый пэкшот (`packshot_fit ≥ 2` — вещь
+        # одна на ровном фоне), платить ~6 ₽ за перерисовку товарного кадра в товарный кадр не за
+        # что. Но пэкшота у карточки может не быть вовсе, и тогда в шкаф уехал кадр НА МОДЕЛИ —
+        # ровно та работа, за которую мы платим на своих вещах, и силуэт без неё выходит с
+        # руками и куском студии.
+        #
+        # NULL = «не знаем» (строки до 22.09) → не платим: это поведение до правки, и ошибка в
+        # эту сторону стоит одного кривого силуэта, а в обратную — денег по всему чужому
+        # ассортименту в десятки тысяч позиций.
+        #
+        # Согласия это не касается: трансграничный гейт выше защищает КВАРТИРУ в кадре, а
+        # каталожное фото ПД не несёт — но галочка одна на всю линию, и второго смысла ей здесь
+        # не заводим (нет согласия → внешних вызовов нет, точка).
+        from_shop = item.source_type == WardrobeSourceType.SHOP_PRODUCT
+        skip_paid_packshot = from_shop and item.shop_frame_packshot is not False
+        # D-138: расход на чужой ассортимент виден в «Деньгах» ОТДЕЛЬНОЙ строкой (владелец должен
+        # понимать, сколько платит за товары магазинов, а не за вещи людей). Различать источники
+        # задним числом нельзя: `wardrobe_items` удаляются человеком и ретеншном, а журнал —
+        # append-only, и `ref_id` после удаления вещи ни на что не указывает.
+        usage_feature = "wardrobe_add_shop" if from_shop else "wardrobe_add"
+        # 23.09 (владелец): пэкшоту говорят, какую вещь вытаскивать — на кадре магазина модель
+        # в полном образе. Название и категория товара, ничего о человеке.
+        garment = GarmentHint(title=item.title, category_key=item.category_key)
+        # Срезан ли кадр до рамки вещи (D-0.46) — в аналитику вырезки: по доле откатов и
+        # провалов у срезанных против целых видно, помогают ли рамки. NULL — не из магазина.
+        cropped = item.shop_frame_cropped
 
     original = await storage.get(original_key)
 
@@ -101,11 +133,13 @@ async def process_bg_removal(
     # на fashn занижался бы ровно на те случаи, где мы заплатили и ничего не получили.
     packshot_paid = False
     mime = "image/png" if original_key.lower().endswith(".png") else "image/jpeg"
-    paid_attempts_left = retries_done < PACKSHOT_PAID_ATTEMPTS
+    # Одно выражение на оба места ниже (попытка и запись итога): разъехавшись, они дали бы вещь с
+    # `bg_packshot = False` там, где пэкшот и не начинался.
+    paid_attempts_left = retries_done < PACKSHOT_PAID_ATTEMPTS and not skip_paid_packshot
     if packshot is not None and allow_foreign and paid_attempts_left:
         try:
             async with asyncio.timeout(packshot_timeout_sec or 60):
-                shot = await packshot.run(image=original, mime=mime)
+                shot = await packshot.run(image=original, mime=mime, garment=garment)
             packshot_paid = shot is not None
         except Exception as exc:  # noqa: BLE001 — любой отказ пэкшота = режем оригинал
             _log.warning(
@@ -185,7 +219,7 @@ async def process_bg_removal(
                 # (ревью 14 W-4). Сетка «Фичи» после `USAGE_SINCE` читает эту строку.
                 session.add(
                     FeatureUsage(
-                        feature="wardrobe_add", user_id=item.user_id, calls=1, ref_id=item.id
+                        feature=usage_feature, user_id=item.user_id, calls=1, ref_id=item.id
                     )
                 )
             # Две линии в аналитике — «доля вырезов через пэкшот» и «доля откатов». Вторая и есть
@@ -196,6 +230,9 @@ async def process_bg_removal(
             analytics.emit(
                 session,
                 "wardrobe_bg_packshot" if shot is not None else "wardrobe_bg_packshot_fallback",
+                # Ключ только когда факт известен: «всегда null» в потоке читался бы как мёртвое
+                # поле (см. `entry` у `wardrobe_item_added`).
+                props={"cropped": cropped} if cropped is not None else None,
             )
 
 
@@ -211,7 +248,12 @@ async def _mark_failed(sm: async_sessionmaker[AsyncSession], wardrobe_item_id: i
             # но линия по дням отвечает на главный вопрос: подскочила ли доля провалов после
             # выката камеры. Домашний кадр на ковре режется хуже галерейного, и если это станет
             # массовым, увидим здесь, а не по жалобам.
-            analytics.emit(session, "wardrobe_bg_failed")
+            cropped = item.shop_frame_cropped
+            analytics.emit(
+                session,
+                "wardrobe_bg_failed",
+                props={"cropped": cropped} if cropped is not None else None,
+            )
 
 
 async def remove_background(ctx: dict[str, Any], wardrobe_item_id: int) -> None:

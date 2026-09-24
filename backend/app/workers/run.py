@@ -31,9 +31,17 @@ from __future__ import annotations
 import asyncio
 from typing import Any, cast
 
+from arq import func
 from arq.worker import Worker
 
 from app.core.config import get_settings
+from app.workers.shop import (
+    MEDIA_JOB_TIMEOUT_SEC,
+    shop_frames_collect,
+    shop_frames_submit,
+    shop_media,
+    shop_store_logo,
+)
 from app.workers.wardrobe import remove_background
 from app.workers.worker import WorkerSettings
 
@@ -41,17 +49,24 @@ _settings = get_settings()
 
 
 def _media_worker() -> Worker:
-    """Воркер медиа-очереди: только вырезка фона, без кронов и без модерации.
+    """Воркер медиа-очереди: вырезка фона и медиа товаров SWAP Shop (превью + полоса D-0.20),
+    без кронов и без модерации.
 
     ⚠️ `on_startup` ОБЯЗАТЕЛЕН и не является копипастой. `remove_background` читает провайдера
     вырезки и хранилище из `ctx` ПО КЛЮЧУ (`ctx["bg_removal_provider"]`, `ctx["storage"]`), а
     кладёт их туда только этот хук. Без него каждая задача очереди падает на KeyError, вещь
     остаётся в вечном PENDING, через полчаса свип переводит её в FAILED — и так КАЖДАЯ вещь
     гардероба, потому что вся вырезка теперь уезжает именно в эту очередь. Ровно это и поймал
-    гейт по партии.
+    гейт по партии. `shop_media` читает `ctx["storage"]` тем же способом.
     """
     return Worker(
-        functions=[remove_background],
+        functions=[
+            remove_background,
+            func(shop_media, timeout=MEDIA_JOB_TIMEOUT_SEC),
+            func(shop_store_logo, timeout=MEDIA_JOB_TIMEOUT_SEC),
+            func(shop_frames_submit, timeout=MEDIA_JOB_TIMEOUT_SEC),
+            func(shop_frames_collect, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        ],
         queue_name=_settings.arq_media_queue,
         redis_settings=WorkerSettings.redis_settings,
         job_timeout=WorkerSettings.job_timeout,

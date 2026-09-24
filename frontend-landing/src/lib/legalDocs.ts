@@ -1,7 +1,13 @@
 // Single registry of the backend-served legal documents (D-14). The footer links,
 // the /legal/:slug pages, and the in-flow consent modal all agree on this list.
 // Slugs mirror backend/app/services/legal_service.py — backend is the contract.
-export type LegalSlug = 'privacy' | 'tos' | 'community-rules' | 'pd-consent' | 'oferta'
+export type LegalSlug =
+  | 'privacy'
+  | 'tos'
+  | 'community-rules'
+  | 'pd-consent'
+  | 'oferta'
+  | 'recsys'
 
 export const LEGAL_DOC_LIST: ReadonlyArray<{
   slug: LegalSlug
@@ -14,6 +20,9 @@ export const LEGAL_DOC_LIST: ReadonlyArray<{
   { slug: 'tos', label: 'Пользовательское соглашение', inFooter: true },
   { slug: 'community-rules', label: 'Правила сообщества', inFooter: true },
   { slug: 'pd-consent', label: 'Согласие на обработку персональных данных', inFooter: true },
+  // D-0.49 (юрист §5 п.5 в 21-feed-personalisation): ст. 10.2-2 149-ФЗ требует публично
+  // доступных правил применения рекомендательных технологий — ссылка стоит рядом с политикой.
+  { slug: 'recsys', label: 'Правила рекомендаций', inFooter: true },
   // D-55: публичная оферта платной услуги — ссылки на неё стоят в кассе, не в футере.
   { slug: 'oferta', label: 'Оферта «Виртуальная примерка»', inFooter: false },
 ]

@@ -57,7 +57,12 @@ watch(d, (data) => {
 
 const noDataBefore = computed<Record<string, string>>(() => {
   const out: Record<string, string> = {}
-  for (const f of d.value?.features ?? []) if (f.no_data_before) out[f.key] = f.no_data_before
+  for (const f of d.value?.features ?? []) {
+    if (f.no_data_before) out[f.key] = f.no_data_before
+    // У разреза своя дата (полная, `YYYY-MM-DD`): «из них товары магазинов» появились 22.09, а
+    // строка «Вещь в гардероб» ведётся с лета — иначе сентябрь у разреза читался бы нулём.
+    for (const sub of f.subs ?? []) if (sub.no_data_before) out[sub.key] = sub.no_data_before
+  }
   return out
 })
 /** До этой даты числа фичи — оценка по косвенным строкам (детект — по добавленным вещам): в
@@ -69,12 +74,30 @@ const estimateBefore = computed<Record<string, string>>(() => {
 })
 
 function rowsOf(field: 'calls' | 'rub' | 'per_active_rub' | 'share_pct' | 'quota_hits_users'): MonthGridRow[] {
-  return (d.value?.features ?? []).map((f) => ({
-    key: f.key,
-    title: f.title,
-    sub: field === 'quota_hits_users' ? undefined : `${rub(f.unit_rub)} ${f.unit_label}`,
-    values: f[field],
-  }))
+  const out: MonthGridRow[] = []
+  for (const f of d.value?.features ?? []) {
+    out.push({
+      key: f.key,
+      title: f.title,
+      sub: field === 'quota_hits_users' ? undefined : `${rub(f.unit_rub)} ${f.unit_label}`,
+      values: f[field],
+    })
+    // Разрез ВНУТРИ строки (D-0.47: «из них товары магазинов» у «Вещь в гардероб») — ЧАСТЬ
+    // вызовов строки выше, в ИТОГО не входит. Есть только у рублей и вызовов: «на активного» и
+    // долю бэк для разреза не считает намеренно, второй набор тех же процентов читался бы как
+    // ещё одна фича. Тот же плоский приём, что у ряда «событий, не людей» ниже.
+    if (field === 'rub' || field === 'calls') {
+      for (const sub of f.subs ?? []) {
+        out.push({
+          key: sub.key,
+          title: `${f.title} — ${sub.title}`,
+          sub: 'часть строки выше, в ИТОГО не входит',
+          values: sub[field],
+        })
+      }
+    }
+  }
+  return out
 }
 const rubRows = computed(() => rowsOf('rub'))
 const callRows = computed(() => rowsOf('calls'))
@@ -100,7 +123,12 @@ const quotaRows = computed<MonthGridRow[]>(() => {
 })
 
 /** Подписи к точности (у нейромодерации рубли — оценка по кадрам) — под сеткой «Расход». */
-const notes = computed(() => (d.value?.features ?? []).filter((f) => f.note).map((f) => `${f.title}: ${f.note}`))
+const notes = computed(() =>
+  (d.value?.features ?? []).flatMap((f) => [
+    ...(f.note ? [`${f.title}: ${f.note}`] : []),
+    ...(f.subs ?? []).filter((s) => s.note).map((s) => `${f.title} — ${s.title}: ${s.note}`),
+  ]),
+)
 
 const rubTotals = computed<MonthGridTotals | undefined>(() =>
   d.value ? { title: 'ИТОГО', values: d.value.totals.rub } : undefined,

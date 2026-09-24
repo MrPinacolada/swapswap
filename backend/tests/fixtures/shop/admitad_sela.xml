@@ -1,0 +1,1114 @@
+<?xml version='1.0' encoding='utf-8'?>
+<yml_catalog date="23 Sep 2026 11:34:31">
+ <shop>
+  <name>Fixture Sela</name>
+  <company>Fixture Sela</company>
+  <url>https://fixture-sela.example/</url>
+  <currencies>
+   <currency id="RUB" rate="1" />
+  </currencies>
+  <categories>
+   <category id="1">Женщины</category>
+   <category id="7" parentId="1">Верхняя одежда</category>
+   <category id="159" parentId="7">Куртки и пуховики</category>
+   <category id="347" parentId="7">Пальто и полупальто</category>
+   <category id="8" parentId="1">Джемперы и кардиганы</category>
+   <category id="518" parentId="8">Поло</category>
+   <category id="21" parentId="1">Футболки и лонгсливы</category>
+   <category id="19" parentId="1">Топы</category>
+   <category id="4" parentId="1">Рубашки и блузки</category>
+   <category id="449" parentId="4">Джинсовые</category>
+   <category id="9" parentId="1">Джинсы</category>
+   <category id="212" parentId="9">Широкие</category>
+   <category id="16" parentId="1">Платья</category>
+   <category id="22" parentId="1">Шорты</category>
+   <category id="432" parentId="22">Джинсовые</category>
+   <category id="1532" parentId="22">Юбки-шорты</category>
+   <category id="453" parentId="1">Комплекты</category>
+   <category id="699" parentId="453">Трикотажные</category>
+   <category id="10" parentId="1">Домашняя одежда</category>
+   <category id="654" parentId="10">Пижамы</category>
+   <category id="1112" parentId="10">Рубашки</category>
+   <category id="340" parentId="1">Спорт</category>
+   <category id="586" parentId="340">Леггинсы и велосипедки</category>
+   <category id="13" parentId="1">Нижнее белье</category>
+   <category id="161" parentId="13">Бюстгальтеры</category>
+   <category id="14" parentId="1">Носки и колготки</category>
+   <category id="1155" parentId="14">Носки</category>
+   <category id="1245" parentId="1">Обувь</category>
+   <category id="1246" parentId="1245">Ботинки</category>
+   <category id="86" parentId="1">Аксессуары</category>
+   <category id="741" parentId="86">Головные уборы</category>
+   <category id="1257" parentId="741">Шапки и капоры</category>
+   <category id="1026" parentId="86">Солнцезащитные очки</category>
+   <category id="139" parentId="86">Для волос</category>
+   <category id="1254" parentId="139">Заколки</category>
+   <category id="1374">Девушки</category>
+   <category id="1383" parentId="1374">Брюки</category>
+   <category id="1381" parentId="1374">Платья и комбинезоны</category>
+   <category id="1387" parentId="1374">Топы и боди</category>
+   <category id="1377" parentId="1374">Аксессуары</category>
+   <category id="1405" parentId="1377">Сумки и брелоки</category>
+   <category id="862">Мужчины</category>
+   <category id="864" parentId="862">Футболки и лонгсливы</category>
+   <category id="868" parentId="862">Джинсы</category>
+   <category id="947" parentId="868">Прямые</category>
+   <category id="3">Дети</category>
+   <category id="40" parentId="3">Девочки</category>
+   <category id="45" parentId="40">Верхняя одежда</category>
+   <category id="702" parentId="45">Комбинезоны</category>
+   <category id="594" parentId="45">Утепленные брюки</category>
+   <category id="46" parentId="40">Джемперы и кардиганы</category>
+   <category id="459" parentId="46">Жилеты</category>
+   <category id="57" parentId="40">Футболки и лонгсливы</category>
+   <category id="777" parentId="57">Наборы</category>
+   <category id="59" parentId="40">Юбки</category>
+   <category id="248" parentId="59">Джинсовые</category>
+   <category id="54" parentId="40">Платья</category>
+   <category id="58" parentId="40">Шорты</category>
+   <category id="281" parentId="58">Джинсовые</category>
+   <category id="1172" parentId="40">Нижнее белье</category>
+   <category id="268" parentId="1172">Трусы</category>
+   <category id="52" parentId="40">Носки и колготки</category>
+   <category id="270" parentId="52">Колготки</category>
+   <category id="1079" parentId="40">Обувь</category>
+   <category id="1145" parentId="1079">Кеды и кроссовки</category>
+   <category id="88" parentId="40">Аксессуары</category>
+   <category id="680" parentId="88">Украшения</category>
+   <category id="1269" parentId="680">Кольца</category>
+   <category id="580" parentId="88">Термонаклейки и стикеры</category>
+   <category id="41" parentId="3">Мальчики</category>
+   <category id="62" parentId="41">Верхняя одежда</category>
+   <category id="1285" parentId="62">Пальто</category>
+   <category id="71" parentId="41">Рубашки</category>
+   <category id="758" parentId="41">Пиджаки и жилеты</category>
+   <category id="64" parentId="41">Джинсы</category>
+   <category id="925" parentId="64">Багги</category>
+   <category id="73" parentId="41">Худи и свитшоты</category>
+   <category id="299" parentId="73">На молнии</category>
+   <category id="331" parentId="41">Носки</category>
+   <category id="89" parentId="41">Аксессуары</category>
+   <category id="757" parentId="89">Вселенная Вигге</category>
+   <category id="660" parentId="3">Малыши</category>
+   <category id="854" parentId="660">Верхняя одежда</category>
+   <category id="794" parentId="660">Боди</category>
+   <category id="800" parentId="660">Комбинезоны</category>
+   <category id="798" parentId="660">Комплекты</category>
+   <category id="852" parentId="660">Пижамы</category>
+   <category id="1308">Дом</category>
+   <category id="1309" parentId="1308">Текстиль</category>
+   <category id="1358" parentId="1309">Постельное белье</category>
+   <category id="1310" parentId="1308">Посуда</category>
+   <category id="1349" parentId="1310">Кружки и чайные пары</category>
+  </categories>
+  <offers>
+   <offer id="212475" available="true">
+    <categoryId>432</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6806011536</model>
+    <name>Широкие джинсовые шорты с тонким ремешком</name>
+    <description>Джинсовые Wide leg шорты из мягкого денима со средней посадкой. Длина чуть выше колена, с легким клешем к низу. Тонкий ремешок в поясе. Классическая застежка на пуговицу и молнию, шлевки для ремня, пять карманов.</description>
+    <oldprice>2999</oldprice>
+    <picture>https://cdn.example/sela/212475/1.jpg</picture>
+    <picture>https://cdn.example/sela/212475/2.jpg</picture>
+    <picture>https://cdn.example/sela/212475/3.jpg</picture>
+    <picture>https://cdn.example/sela/212475/4.jpg</picture>
+    <picture>https://cdn.example/sela/212475/5.jpg</picture>
+    <picture>https://cdn.example/sela/212475/6.jpg</picture>
+    <picture>https://cdn.example/sela/212475/7.jpg</picture>
+    <picture>https://cdn.example/sela/212475/8.jpg</picture>
+    <price>1999.00</price>
+    <shop-sku>4610517874504</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F212475%2F</url>
+   </offer>
+   <offer id="211633" available="true">
+    <categoryId>432</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6805011511</model>
+    <name>Базовые джинсовые шорты с необработанным краем</name>
+    <description>Базовые джинсовые шорты средней длины с необработанным по низу краем. Свободный крой со средней посадкой. Застежка на пуговицы и молнию, шлевки для ремня, пять карманов. Представлены в расширенной размерной линейки от XXS до 2XL.</description>
+    <oldprice>2599</oldprice>
+    <picture>https://cdn.example/sela/211633/1.jpg</picture>
+    <picture>https://cdn.example/sela/211633/2.jpg</picture>
+    <picture>https://cdn.example/sela/211633/3.jpg</picture>
+    <picture>https://cdn.example/sela/211633/4.jpg</picture>
+    <picture>https://cdn.example/sela/211633/5.jpg</picture>
+    <picture>https://cdn.example/sela/211633/6.jpg</picture>
+    <picture>https://cdn.example/sela/211633/7.jpg</picture>
+    <picture>https://cdn.example/sela/211633/8.jpg</picture>
+    <picture>https://cdn.example/sela/211633/9.jpg</picture>
+    <picture>https://cdn.example/sela/211633/10.jpg</picture>
+    <price>1799.00</price>
+    <shop-sku>4610517695277</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F211633%2F</url>
+   </offer>
+   <offer id="214857" available="true">
+    <categoryId>449</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6807010503</model>
+    <name>Джинсовая рубашка оверсайз</name>
+    <description>Джинсовая рубашка оверсайз из 100% хлопка. Расслабленный свободный крой со спущенным плечом. Отложной воротник, длинный рукав. Фронтальная застежка на пуговицы.</description>
+    <picture>https://cdn.example/sela/214857/1.jpg</picture>
+    <picture>https://cdn.example/sela/214857/2.jpg</picture>
+    <picture>https://cdn.example/sela/214857/3.jpg</picture>
+    <picture>https://cdn.example/sela/214857/4.jpg</picture>
+    <picture>https://cdn.example/sela/214857/5.jpg</picture>
+    <picture>https://cdn.example/sela/214857/6.jpg</picture>
+    <price>3999.00</price>
+    <shop-sku>4640611259693</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F214857%2F</url>
+   </offer>
+   <offer id="219854" available="true">
+    <categoryId>212</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809011406</model>
+    <name>Широкие джинсы с высокой посадкой</name>
+    <description>Джинсы широкие из мягкого хлопкового денима. Расслабленный крой с комфортной средней посадкой, чуть расклешенными к низу. Выполнены из 100% хлопкового денима. Кокетка на спинке. Классическая застежка на молнию и пуговицу, шлевки для ремня, пять карманов. Полная длина.</description>
+    <picture>https://cdn.example/sela/219854/1.jpg</picture>
+    <picture>https://cdn.example/sela/219854/2.jpg</picture>
+    <picture>https://cdn.example/sela/219854/3.jpg</picture>
+    <picture>https://cdn.example/sela/219854/4.jpg</picture>
+    <picture>https://cdn.example/sela/219854/5.jpg</picture>
+    <picture>https://cdn.example/sela/219854/6.jpg</picture>
+    <price>4299.00</price>
+    <shop-sku>4640611603496</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219854%2F</url>
+   </offer>
+   <offer id="218023" available="true">
+    <categoryId>518</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808010229</model>
+    <name>Вязаное поло из смесового лиоцелла с содержанием шелка</name>
+    <description>Вязаный джемпер из коллекции SELA PREMIUM. Выполнен из смесового лиоцелла с содержанием шелка. Приталенный крой, отложной воротник-поло и короткий цельновязаный рукав. Застежка на скрытые петли и пуговицы. По низу изделия широкий рубчик.</description>
+    <picture>https://cdn.example/sela/218023/1.jpg</picture>
+    <picture>https://cdn.example/sela/218023/2.jpg</picture>
+    <picture>https://cdn.example/sela/218023/3.jpg</picture>
+    <picture>https://cdn.example/sela/218023/4.jpg</picture>
+    <picture>https://cdn.example/sela/218023/5.jpg</picture>
+    <price>5599.00</price>
+    <shop-sku>4640611454104</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218023%2F</url>
+   </offer>
+   <offer id="219456" available="true">
+    <categoryId>8</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809010630</model>
+    <name>Вязаный джемпер с высоким воротником</name>
+    <description>Вязаный джемпер из смесовой вискозы. Прямой силуэт со спущенной линией плеча. Вортник-стойка и длинный рукав. Горловина, манжеты и подол в рубчик.</description>
+    <picture>https://cdn.example/sela/219456/1.jpg</picture>
+    <picture>https://cdn.example/sela/219456/2.jpg</picture>
+    <picture>https://cdn.example/sela/219456/3.jpg</picture>
+    <picture>https://cdn.example/sela/219456/4.jpg</picture>
+    <picture>https://cdn.example/sela/219456/5.jpg</picture>
+    <price>2299.00</price>
+    <shop-sku>4640611479213</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219456%2F</url>
+   </offer>
+   <offer id="220527" available="true">
+    <categoryId>159</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810011102</model>
+    <name>Дутая куртка с натуральным утеплителем пуха и пера</name>
+    <description>Стеганая пуховая куртка. Выполнена из слегка блестящей нейлоновой ткани с водоотталкивающей пропиткой. Свободный крой с объемными длинными рукавами-реглан с эластичными манжетами. Фронтальная застежка на молнию. Несъемный капюшон с воротником-стойкой, прорезные карманы на кнопки. Эластичный шнур и стоппер на подоле. Натуральный утеплитель из пуха и пера, который хорошо сохраняет тепло и очень легкий по весу. Рекомендованный температурный режим: от -5 до -15°С.</description>
+    <picture>https://cdn.example/sela/220527/1.jpg</picture>
+    <picture>https://cdn.example/sela/220527/2.jpg</picture>
+    <picture>https://cdn.example/sela/220527/3.jpg</picture>
+    <picture>https://cdn.example/sela/220527/4.jpg</picture>
+    <picture>https://cdn.example/sela/220527/5.jpg</picture>
+    <picture>https://cdn.example/sela/220527/6.jpg</picture>
+    <price>9999.00</price>
+    <shop-sku>4640611863784</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F220527%2F</url>
+   </offer>
+   <offer id="219667" available="true">
+    <categoryId>159</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809011113</model>
+    <name>Утепленная парка на кулиске</name>
+    <description>Утепленная парка на кулиске. Съемный капюшон, воротник стойка, накладные карманы с клапанами и потайной кнопкой. Застежка на металлическую молнию и ветрозащитную планку с потайными кнопками. Очень мягкий и легкий в уходе переработанный утеплитель Sofeelate, который хорошо сохраняет тепло и имеет небольшой вес. Рекомендованный температурный режим: от +5 до +10°С.</description>
+    <picture>https://cdn.example/sela/219667/1.jpg</picture>
+    <picture>https://cdn.example/sela/219667/2.jpg</picture>
+    <picture>https://cdn.example/sela/219667/3.jpg</picture>
+    <picture>https://cdn.example/sela/219667/4.jpg</picture>
+    <picture>https://cdn.example/sela/219667/5.jpg</picture>
+    <price>7999.00</price>
+    <shop-sku>4640611802837</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219667%2F</url>
+   </offer>
+   <offer id="219325" available="true">
+    <categoryId>347</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809011201</model>
+    <name>Базовое пальто из смесовой шерсти</name>
+    <description>Однобортное базовое пальто из смесовой шерсти. Свободный крой со слегка спущенным плечом. Английский воротник с лацканами, длинный рукав, прорезные карманы. Застежка на роговые пуговицы в тон. Шлица на спинке. Рекомендуемый температурный режим от +10 до +15 градусов. Представлены в расширенной размерной линейке от XS до 3XL.</description>
+    <picture>https://cdn.example/sela/219325/1.jpg</picture>
+    <picture>https://cdn.example/sela/219325/2.jpg</picture>
+    <picture>https://cdn.example/sela/219325/3.jpg</picture>
+    <price>8999.00</price>
+    <shop-sku>4640611654832</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219325%2F</url>
+   </offer>
+   <offer id="214930" available="true">
+    <categoryId>19</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6807010220</model>
+    <name>Базовый топ в рубчик</name>
+    <description>Базовый однотонный топ в рубчик из смесового хлопка. Мягкий эластичный трикотаж. Прилегающий крой, круглый вырез горловины в рубчик. Широкие окантовки по проймам в рубчик.</description>
+    <picture>https://cdn.example/sela/214930/1.jpg</picture>
+    <picture>https://cdn.example/sela/214930/2.jpg</picture>
+    <picture>https://cdn.example/sela/214930/3.jpg</picture>
+    <picture>https://cdn.example/sela/214930/4.jpg</picture>
+    <picture>https://cdn.example/sela/214930/5.jpg</picture>
+    <picture>https://cdn.example/sela/214930/6.jpg</picture>
+    <picture>https://cdn.example/sela/214930/7.jpg</picture>
+    <price>999.00</price>
+    <shop-sku>4640611337797</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F214930%2F</url>
+   </offer>
+   <offer id="221248" available="true">
+    <categoryId>1245</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809205401</model>
+    <name>Полусапоги из натуральной замши</name>
+    <description>Полусапоги из натуральной замши расслабленного силуэта. Комфортное обувание за счет широкого голенища. Сквадраченная носочная часть. Подкладка и стелька из натуральной кожи. Гибкая резиновая подошва, широкий устойчивый каблук.</description>
+    <picture>https://cdn.example/sela/221248/1.jpg</picture>
+    <picture>https://cdn.example/sela/221248/2.jpg</picture>
+    <picture>https://cdn.example/sela/221248/3.jpg</picture>
+    <picture>https://cdn.example/sela/221248/4.jpg</picture>
+    <picture>https://cdn.example/sela/221248/5.jpg</picture>
+    <picture>https://cdn.example/sela/221248/6.jpg</picture>
+    <picture>https://cdn.example/sela/221248/7.jpg</picture>
+    <price>9999.00</price>
+    <shop-sku>4640611826390</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221248%2F</url>
+   </offer>
+   <offer id="219982" available="true">
+    <categoryId>1246</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809204801</model>
+    <name>Полуботинки из натуральной замши со шнуровкой</name>
+    <description>Полуботинки из натуральной замши со шнуровкой на матовых металлических петлях. Округлая носочная часть. Подкладка и стелька из натуральной кожи. Гибкая формованная подошва с протектором.</description>
+    <picture>https://cdn.example/sela/219982/1.jpg</picture>
+    <picture>https://cdn.example/sela/219982/2.jpg</picture>
+    <picture>https://cdn.example/sela/219982/3.jpg</picture>
+    <picture>https://cdn.example/sela/219982/4.jpg</picture>
+    <picture>https://cdn.example/sela/219982/5.jpg</picture>
+    <picture>https://cdn.example/sela/219982/6.jpg</picture>
+    <picture>https://cdn.example/sela/219982/7.jpg</picture>
+    <price>7999.00</price>
+    <shop-sku>4640611782863</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219982%2F</url>
+   </offer>
+   <offer id="221155" available="true">
+    <categoryId>1257</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810163328</model>
+    <name>Вязаная шапка с содержанием шерсти из коллекции SELA × КХЛ.</name>
+    <description>Вязаная шапка с помпоном из коллекции SELA × КХЛ. Мягкая пряжа из смесовой шерсти. Дизайн с яркими полосками и лицензионной вышивкой. Обхват головы 57 см.</description>
+    <picture>https://cdn.example/sela/221155/1.jpg</picture>
+    <picture>https://cdn.example/sela/221155/2.jpg</picture>
+    <picture>https://cdn.example/sela/221155/3.jpg</picture>
+    <picture>https://cdn.example/sela/221155/4.jpg</picture>
+    <picture>https://cdn.example/sela/221155/5.jpg</picture>
+    <picture>https://cdn.example/sela/221155/6.jpg</picture>
+    <picture>https://cdn.example/sela/221155/7.jpg</picture>
+    <price>1999.00</price>
+    <shop-sku>4620544080311</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221155%2F</url>
+   </offer>
+   <offer id="218022" available="true">
+    <categoryId>1254</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808162807</model>
+    <name>Набор заколок-крабиков для волос 2 шт.</name>
+    <description>Набор из двух маленьких заколок-крабиков для волос из пластика, молочного и коричневого цвета.</description>
+    <picture>https://cdn.example/sela/218022/1.jpg</picture>
+    <picture>https://cdn.example/sela/218022/2.jpg</picture>
+    <price>499.00</price>
+    <shop-sku>4640611487034</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218022%2F</url>
+   </offer>
+   <offer id="220184" available="true">
+    <categoryId>1026</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808162704</model>
+    <name>Очки без диоптрий</name>
+    <description>Очки без коррекции зрения в металлической оправе. Тонкие заушники, прозрачные линзы.</description>
+    <picture>https://cdn.example/sela/220184/1.jpg</picture>
+    <picture>https://cdn.example/sela/220184/2.jpg</picture>
+    <picture>https://cdn.example/sela/220184/3.jpg</picture>
+    <picture>https://cdn.example/sela/220184/4.jpg</picture>
+    <price>1999.00</price>
+    <shop-sku>4640611804800</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F220184%2F</url>
+   </offer>
+   <offer id="218533" available="true">
+    <categoryId>161</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808142103</model>
+    <name>Бюстгальтер без косточек из модала с кружевом</name>
+    <description>Мягкий бюстгальтер без косточек из модала. Съемные чашки вкладыши, декоративная сборка на резинке посередине. Боковые каркасы обеспечивают лучшую посадку. Регулируемые бретели, застежка на крючки сзади. Задняя часть пояса и верх чашек декорированы кружевом. Комфорт и умеренная поддержка груди. В коллекции представлены трусы в комплект арт. SL6808142003.</description>
+    <picture>https://cdn.example/sela/218533/1.jpg</picture>
+    <picture>https://cdn.example/sela/218533/2.jpg</picture>
+    <picture>https://cdn.example/sela/218533/3.jpg</picture>
+    <picture>https://cdn.example/sela/218533/4.jpg</picture>
+    <picture>https://cdn.example/sela/218533/5.jpg</picture>
+    <picture>https://cdn.example/sela/218533/6.jpg</picture>
+    <price>1799.00</price>
+    <shop-sku>4640611578428</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218533%2F</url>
+   </offer>
+   <offer id="221004" available="true">
+    <categoryId>1155</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810162420</model>
+    <name>Набор из 3 пар носков с принтом из коллекции SELA × КХЛ.</name>
+    <description>Набор из 3 пар носков с принтом из коллекции SELA × КХЛ. Мягкий трикотаж на основе хлопка. Комфортные эластичные манжеты в рубчик.</description>
+    <picture>https://cdn.example/sela/221004/1.jpg</picture>
+    <picture>https://cdn.example/sela/221004/2.jpg</picture>
+    <price>1599.00</price>
+    <shop-sku>4620544103393</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221004%2F</url>
+   </offer>
+   <offer id="219868" available="true">
+    <categoryId>654</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809140302</model>
+    <name>Пижама из рубашки и брюк SELA × Маленький принц</name>
+    <description>Пижама из рубашки с длинным рукавом и брюк из коллекции SELA × Маленький принц. Выполнена из 100% вискозы. Декорирована кантами. Брюки на завязках полной длины с мягкой резинкой в поясе. Рубашка с английским воротником и застежкой на пуговицы. Изделие декорировано тематическим лицензионным принтом.</description>
+    <picture>https://cdn.example/sela/219868/1.jpg</picture>
+    <picture>https://cdn.example/sela/219868/2.jpg</picture>
+    <picture>https://cdn.example/sela/219868/3.jpg</picture>
+    <picture>https://cdn.example/sela/219868/4.jpg</picture>
+    <picture>https://cdn.example/sela/219868/5.jpg</picture>
+    <picture>https://cdn.example/sela/219868/6.jpg</picture>
+    <picture>https://cdn.example/sela/219868/7.jpg</picture>
+    <picture>https://cdn.example/sela/219868/8.jpg</picture>
+    <picture>https://cdn.example/sela/219868/9.jpg</picture>
+    <picture>https://cdn.example/sela/219868/10.jpg</picture>
+    <price>4999.00</price>
+    <shop-sku>4640611767587</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219868%2F</url>
+   </offer>
+   <offer id="218112" available="true">
+    <categoryId>1112</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808140306</model>
+    <name>Домашняя рубашка оверсайз с принтом</name>
+    <description>Рубашка для дома с длинным рукавом из тонкого хлопка с принтом. Отложной воротник, длинные рукава с манжетами, застёжка на пуговицы спереди. Накладной нагрудный карман. Асимметричный низ, крой оверсайз.</description>
+    <picture>https://cdn.example/sela/218112/1.jpg</picture>
+    <picture>https://cdn.example/sela/218112/2.jpg</picture>
+    <picture>https://cdn.example/sela/218112/3.jpg</picture>
+    <picture>https://cdn.example/sela/218112/4.jpg</picture>
+    <picture>https://cdn.example/sela/218112/5.jpg</picture>
+    <picture>https://cdn.example/sela/218112/6.jpg</picture>
+    <price>2799.00</price>
+    <shop-sku>4640611254216</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218112%2F</url>
+   </offer>
+   <offer id="214793" available="true">
+    <categoryId>699</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6807010607</model>
+    <name>Вязаный джемпер с поясом премиум качества</name>
+    <description>Джемпер с декоративным поясом-завязкой из основной ткани из коллекции SELA PREMIUM. Выполнен из смесового хлопка и вискозы. Длинный цельнокроенный рукав, горловина-лодочка. Прямой силуэт. Горловина, низ изделия и манжеты в рубчик.</description>
+    <picture>https://cdn.example/sela/214793/1.jpg</picture>
+    <picture>https://cdn.example/sela/214793/2.jpg</picture>
+    <picture>https://cdn.example/sela/214793/3.jpg</picture>
+    <picture>https://cdn.example/sela/214793/4.jpg</picture>
+    <picture>https://cdn.example/sela/214793/5.jpg</picture>
+    <picture>https://cdn.example/sela/214793/6.jpg</picture>
+    <picture>https://cdn.example/sela/214793/7.jpg</picture>
+    <price>4999.00</price>
+    <shop-sku>4640611345976</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F214793%2F</url>
+   </offer>
+   <offer id="214789" available="true">
+    <categoryId>586</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6807141501</model>
+    <name>Спортивные велосипедки в рубчик</name>
+    <description>Велосипедки вязаные спортивные из эластичного плотного трикотажа в крупный рубчик. Высокая посадка, широкий пояс с лёгким корректирующим эффектом. Удлинённая модель</description>
+    <picture>https://cdn.example/sela/214789/1.jpg</picture>
+    <picture>https://cdn.example/sela/214789/2.jpg</picture>
+    <picture>https://cdn.example/sela/214789/3.jpg</picture>
+    <picture>https://cdn.example/sela/214789/4.jpg</picture>
+    <picture>https://cdn.example/sela/214789/5.jpg</picture>
+    <price>1399.00</price>
+    <shop-sku>4640611234935</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F214789%2F</url>
+   </offer>
+   <offer id="194425" available="true">
+    <categoryId>16</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL5806010727</model>
+    <name>Платье мини из вискозы</name>
+    <description>Платье до колен из вискозы с набивным принтом. Приталенный силуэт с широкой юбкой на сборке от талии. Фигурный вырез декольте с декоративной сборкой на резинку по центру с завязкой по переду. Короткие объемные рукава-фонарики, которые можно приспустить с плеч. Эластичная жилка на спинке для комфортной посадки на талии и удобного надевания. На модели размер S. Параметры модели: 75/59/89, рост 178.</description>
+    <oldprice>3599</oldprice>
+    <picture>https://cdn.example/sela/194425/1.jpg</picture>
+    <picture>https://cdn.example/sela/194425/2.jpg</picture>
+    <picture>https://cdn.example/sela/194425/3.jpg</picture>
+    <picture>https://cdn.example/sela/194425/4.jpg</picture>
+    <picture>https://cdn.example/sela/194425/5.jpg</picture>
+    <price>1499.00</price>
+    <shop-sku>4680798061429</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F194425%2F</url>
+   </offer>
+   <offer id="214631" available="true">
+    <categoryId>1532</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6806011526</model>
+    <name>Мини юбка-шорты с завязками</name>
+    <description>Короткая юбка-шорты женская с декоративными завязками по бокам. Выполнена из 100% хлопка. Трапецевидный крой с комфортной средней посадкой. Эластичный пояс на резинке со сборкой. Боковые карманы в швах.</description>
+    <oldprice>2999</oldprice>
+    <picture>https://cdn.example/sela/214631/1.jpg</picture>
+    <picture>https://cdn.example/sela/214631/2.jpg</picture>
+    <picture>https://cdn.example/sela/214631/3.jpg</picture>
+    <picture>https://cdn.example/sela/214631/4.jpg</picture>
+    <picture>https://cdn.example/sela/214631/5.jpg</picture>
+    <picture>https://cdn.example/sela/214631/6.jpg</picture>
+    <picture>https://cdn.example/sela/214631/7.jpg</picture>
+    <picture>https://cdn.example/sela/214631/8.jpg</picture>
+    <picture>https://cdn.example/sela/214631/9.jpg</picture>
+    <price>1799.00</price>
+    <shop-sku>4640611060879</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F214631%2F</url>
+   </offer>
+   <offer id="212017" available="true">
+    <categoryId>21</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6804010243</model>
+    <name>Поло приталенное в полоску</name>
+    <description>Поло с коротким рукавом в ярн-дай полоску. Выполнен из трикотажа на основе хлопка в рубчик. Приталенный силуэт. Отложной воротник с контрастными полосками и планкой на пуговицах.</description>
+    <oldprice>2299</oldprice>
+    <picture>https://cdn.example/sela/212017/1.jpg</picture>
+    <picture>https://cdn.example/sela/212017/2.jpg</picture>
+    <picture>https://cdn.example/sela/212017/3.jpg</picture>
+    <picture>https://cdn.example/sela/212017/4.jpg</picture>
+    <picture>https://cdn.example/sela/212017/5.jpg</picture>
+    <picture>https://cdn.example/sela/212017/6.jpg</picture>
+    <price>1599.00</price>
+    <shop-sku>4610517820792</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F212017%2F</url>
+   </offer>
+   <offer id="214714" available="true">
+    <categoryId>1387</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6806210207</model>
+    <name>Топ-халтер из линейки SELA Young</name>
+    <description>Топ приталенного силуэта из линейки SELA Young. Мягкий трикотаж из смесовой вискозы. V-образный вырез горловины-халтер, открытая спина. По спинке две завязки на бант.</description>
+    <oldprice>1999</oldprice>
+    <picture>https://cdn.example/sela/214714/1.jpg</picture>
+    <picture>https://cdn.example/sela/214714/2.jpg</picture>
+    <picture>https://cdn.example/sela/214714/3.jpg</picture>
+    <picture>https://cdn.example/sela/214714/4.jpg</picture>
+    <picture>https://cdn.example/sela/214714/5.jpg</picture>
+    <price>1299.00</price>
+    <shop-sku>4640611119997</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F214714%2F</url>
+   </offer>
+   <offer id="221237" available="true">
+    <categoryId>1383</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810211507</model>
+    <name>Трикотажные брюки клеш из линейки SELA Young</name>
+    <description>Брюки клеш с декоративной отстрочкой в виде стрелок из линейки SELA Young. Выполнены из трикотажа на основе хлопка. Полуприлегающий силуэт с расклешением от колена. Низкая посадка. Эластичный пояс на резинке. Полная длина.</description>
+    <picture>https://cdn.example/sela/221237/1.jpg</picture>
+    <picture>https://cdn.example/sela/221237/2.jpg</picture>
+    <picture>https://cdn.example/sela/221237/3.jpg</picture>
+    <picture>https://cdn.example/sela/221237/4.jpg</picture>
+    <picture>https://cdn.example/sela/221237/5.jpg</picture>
+    <picture>https://cdn.example/sela/221237/6.jpg</picture>
+    <price>2999.00</price>
+    <shop-sku>4640611915285</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221237%2F</url>
+   </offer>
+   <offer id="221144" available="true">
+    <categoryId>1381</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810210701</model>
+    <name>Мини-платье из линейки SELA Young</name>
+    <description>Платье приталенного силуэта на широких бретелях из линейки SELA Young. Выполнен из ткани на основе вискозы. Вырез горловины формы мягкий квадрат. Юбка с отрезными боковыми деталями на сборке. Застежка на потайную молнию в среднем шве спинки. Длина мини.</description>
+    <picture>https://cdn.example/sela/221144/1.jpg</picture>
+    <picture>https://cdn.example/sela/221144/2.jpg</picture>
+    <picture>https://cdn.example/sela/221144/3.jpg</picture>
+    <picture>https://cdn.example/sela/221144/4.jpg</picture>
+    <picture>https://cdn.example/sela/221144/5.jpg</picture>
+    <price>2999.00</price>
+    <shop-sku>4640611837150</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221144%2F</url>
+   </offer>
+   <offer id="221304" available="true">
+    <categoryId>1405</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810213202</model>
+    <name>Мини сумка-хобо с мехом из линейки SELA Young</name>
+    <description>Мини сумка-хобо замшевой фактуры с меховой отделкой из линейки SELA Young. Застежка на молнию. В комплекте ремешок. Размер: 25см х 7см х 28см.</description>
+    <picture>https://cdn.example/sela/221304/1.jpg</picture>
+    <picture>https://cdn.example/sela/221304/2.jpg</picture>
+    <picture>https://cdn.example/sela/221304/3.jpg</picture>
+    <picture>https://cdn.example/sela/221304/4.jpg</picture>
+    <picture>https://cdn.example/sela/221304/5.jpg</picture>
+    <picture>https://cdn.example/sela/221304/6.jpg</picture>
+    <picture>https://cdn.example/sela/221304/7.jpg</picture>
+    <picture>https://cdn.example/sela/221304/8.jpg</picture>
+    <price>2799.00</price>
+    <shop-sku>4640611907662</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221304%2F</url>
+   </offer>
+   <offer id="212957" available="true">
+    <categoryId>281</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6805051415</model>
+    <name>Джинсовые шорты с аппликацией для девочек</name>
+    <description>Короткие джинсовые шорты с аппликацией из заклепок спереди. Мягкий хлопковый деним в винтажном голубом оттенке. Прямой крой с комфортной средней посадкой. Пояс со шлевками для ремня и внутренней регулируемой резинкой. Застежка на молнию и пуговицу. Пять карманов. Декоративные дыры и необработанный край с бахромой по низу изделия.</description>
+    <oldprice>2499</oldprice>
+    <picture>https://cdn.example/sela/212957/1.jpg</picture>
+    <picture>https://cdn.example/sela/212957/2.jpg</picture>
+    <picture>https://cdn.example/sela/212957/3.jpg</picture>
+    <picture>https://cdn.example/sela/212957/4.jpg</picture>
+    <picture>https://cdn.example/sela/212957/5.jpg</picture>
+    <picture>https://cdn.example/sela/212957/6.jpg</picture>
+    <picture>https://cdn.example/sela/212957/7.jpg</picture>
+    <picture>https://cdn.example/sela/212957/8.jpg</picture>
+    <price>1799.00</price>
+    <shop-sku>4610517897398</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F212957%2F</url>
+   </offer>
+   <offer id="216978" available="true">
+    <categoryId>248</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808051912</model>
+    <name>Джинсовая мини юбка в складку для девочек</name>
+    <description>Короткая джинсовая юбка в складку с ремнем на талии. Трапециевидный крой с комфортной средней посадкой и внутренней регулируемой резинкой. Потайная застежка-молния в боковом шве. Необработанный край с бахромой снизу. Школьная коллекция. На ребенке представлен размер 140.</description>
+    <picture>https://cdn.example/sela/216978/1.jpg</picture>
+    <picture>https://cdn.example/sela/216978/2.jpg</picture>
+    <picture>https://cdn.example/sela/216978/3.jpg</picture>
+    <picture>https://cdn.example/sela/216978/4.jpg</picture>
+    <picture>https://cdn.example/sela/216978/5.jpg</picture>
+    <picture>https://cdn.example/sela/216978/6.jpg</picture>
+    <price>1999.00</price>
+    <shop-sku>4640611139292</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F216978%2F</url>
+   </offer>
+   <offer id="218870" available="true">
+    <categoryId>777</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>6809040204</model>
+    <name>Набор из 2 лонгсливов для девочек</name>
+    <description>Набор из двух лонгсливов с принтами. Мягкий хлопковый трикотаж. Свободный прямой крой со спущенной линией плеча. Круглый вырез и длинный рукав. Универсальная модель, подходящая как для детского сада, так и для повседневных образов.</description>
+    <picture>https://cdn.example/sela/218870/1.jpg</picture>
+    <picture>https://cdn.example/sela/218870/2.jpg</picture>
+    <picture>https://cdn.example/sela/218870/3.jpg</picture>
+    <picture>https://cdn.example/sela/218870/4.jpg</picture>
+    <picture>https://cdn.example/sela/218870/5.jpg</picture>
+    <picture>https://cdn.example/sela/218870/6.jpg</picture>
+    <picture>https://cdn.example/sela/218870/7.jpg</picture>
+    <picture>https://cdn.example/sela/218870/8.jpg</picture>
+    <picture>https://cdn.example/sela/218870/9.jpg</picture>
+    <price>1599.00</price>
+    <shop-sku>4640611495480</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218870%2F</url>
+   </offer>
+   <offer id="221691" available="true">
+    <categoryId>702</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810041702</model>
+    <name>Зимний растущий комбинезон seladrytex® для девочек</name>
+    <description>Зимний растущий комбинезон выполнен из технологичной мембранной ткани seladrytex® — разработки команды SELA. Рекомендованный температурный режим* — до –20 градусов.
+ Технологии и материалы
+• Плотная ткань таслан с водоотталкивающей и грязеотталкивающей пропиткой.
+• Водонепроницаемость — 10 000 мм водяного столба.
+• Паропроницаемость — не менее 5 000 г/м² за 24 часа.
+• Износостойкость — более 40 000 циклов по тесту Мартиндейла.
+• Легкий утеплитель Sofeelate с теплоаккумулирующими свойствами — 220 г/м².
+• Мягкий флис в местах соприкосновения с кожей.
+• Износостойкая усиленная ткань в местах повышенного трения.
+• Проклеенные внутренние швы.
+ Детали конструкции
+• Отстегивающийся капюшон с эластичными вставками и ветрозащитным клапаном на липучке.
+• Длинные рукава с эластичными манжетами.
+• Застежка-молния с защитой от защемления.
+• Прорезные карманы на молнии.
+• Внутренние регулируемые лямки для удобства ношения в помещении.
+• Специальные швы, позволяющие увеличивать размер по мере роста ребенка.
+• Эластичные манжеты по низу со съемными регулируемыми штрипками.
+• Вшитый ярлык для имени ребенка.
+• Термометр для измерения температуры между телом и комбинезоном.
+• Светоотражающие детали.
+* Рекомендованный температурный режим указан без учета ветра и влажности, с учетом соблюдения принципов многослойности в одежде и без учета индивидуальных особенностей теплообмена организма.</description>
+    <picture>https://cdn.example/sela/221691/1.jpg</picture>
+    <picture>https://cdn.example/sela/221691/2.jpg</picture>
+    <picture>https://cdn.example/sela/221691/3.jpg</picture>
+    <picture>https://cdn.example/sela/221691/4.jpg</picture>
+    <picture>https://cdn.example/sela/221691/5.jpg</picture>
+    <picture>https://cdn.example/sela/221691/6.jpg</picture>
+    <picture>https://cdn.example/sela/221691/7.jpg</picture>
+    <picture>https://cdn.example/sela/221691/8.jpg</picture>
+    <picture>https://cdn.example/sela/221691/9.jpg</picture>
+    <picture>https://cdn.example/sela/221691/10.jpg</picture>
+    <price>7499.00</price>
+    <shop-sku>4640611597467</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221691%2F</url>
+   </offer>
+   <offer id="221760" available="true">
+    <categoryId>594</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810051603</model>
+    <name>Горнолыжные брюки из технологичной мембранной ткани seladrytex® для девочек</name>
+    <description>Горнолыжные зимние брюки выполнены из технологичной мембранной ткани seladrytex® — разработки команды SELA. Рекомендованный температурный режим* — до –20 градусов.
+ Технологии и материалы
+• Плотная ткань с водоотталкивающей пропиткой.
+• Водонепроницаемость — 10 000 мм водяного столба.
+• Паропроницаемость — не менее 5 000 г/м² за 24 часа.
+• Износостойкость — более 40 000 циклов по тесту Мартиндейла.
+• Легкий утеплитель Sofeelate с теплоаккумулирующими свойствами — 100 г/м².
+• Подкладка из мягкого флиса в местах, наиболее чувствительных к холоду.
+• Износостойкая усиленная ткань в местах повышенного трения.
+• Проклеенные швы.
+ Детали конструкции
+• Эластичный пояс с утяжкой, дополненной пластиковой пряжкой.
+• Застежка на кнопку и молнию.
+• Вентиляция на внутреннем шве.
+• Декоративная драпировка на коленях.
+• Функциональные карманы со отрезным бочком спереди.
+• Карманы карго с клапанами на бедрах.
+• Прорезные карманы с клапанами сзади.
+• Разрезы на молнии по низу брючин.
+• Внутренние снегозащитные манжеты с регулировкой ширины на кнопке.
+• Светоотражающие детали.
+* Рекомендованный температурный режим указан без учета ветра и влажности, с учетом соблюдения принципов многослойности в одежде и без учета индивидуальных особенностей теплообмена организма.</description>
+    <picture>https://cdn.example/sela/221760/1.jpg</picture>
+    <picture>https://cdn.example/sela/221760/2.jpg</picture>
+    <picture>https://cdn.example/sela/221760/3.jpg</picture>
+    <picture>https://cdn.example/sela/221760/4.jpg</picture>
+    <picture>https://cdn.example/sela/221760/5.jpg</picture>
+    <picture>https://cdn.example/sela/221760/6.jpg</picture>
+    <picture>https://cdn.example/sela/221760/7.jpg</picture>
+    <picture>https://cdn.example/sela/221760/8.jpg</picture>
+    <picture>https://cdn.example/sela/221760/9.jpg</picture>
+    <picture>https://cdn.example/sela/221760/10.jpg</picture>
+    <price>5999.00</price>
+    <shop-sku>4640611433925</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221760%2F</url>
+   </offer>
+   <offer id="218547" available="true">
+    <categoryId>580</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808263512</model>
+    <name>Набор наклеек детский SELA х Чебурашка</name>
+    <description>Набор наклеек-стикеров из коллекции SELA х Чебурашка.</description>
+    <picture>https://cdn.example/sela/218547/1.jpg</picture>
+    <picture>https://cdn.example/sela/218547/2.jpg</picture>
+    <picture>https://cdn.example/sela/218547/3.jpg</picture>
+    <price>399.00</price>
+    <shop-sku>4640611539542</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218547%2F</url>
+   </offer>
+   <offer id="218637" available="true">
+    <categoryId>1269</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808262828</model>
+    <name>Кольцо с декором для девочек</name>
+    <description>Безразмерное кольцо с декором в виде мишки из флока и кристалла.</description>
+    <picture>https://cdn.example/sela/218637/1.jpg</picture>
+    <picture>https://cdn.example/sela/218637/2.jpg</picture>
+    <picture>https://cdn.example/sela/218637/3.jpg</picture>
+    <price>299.00</price>
+    <shop-sku>4640611434557</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218637%2F</url>
+   </offer>
+   <offer id="218332" available="true">
+    <categoryId>270</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>6808172302</model>
+    <name>Набор из 2 пар колготок в рубчик для девочек</name>
+    <description>Набор из 2 пар плотных матовых колготок в рубчик для школы. Эластичный пояс. Плоские швы. Плотность 60 ден. Школьная коллекция.</description>
+    <picture>https://cdn.example/sela/218332/1.jpg</picture>
+    <picture>https://cdn.example/sela/218332/2.jpg</picture>
+    <picture>https://cdn.example/sela/218332/3.jpg</picture>
+    <picture>https://cdn.example/sela/218332/4.jpg</picture>
+    <price>899.00</price>
+    <shop-sku>4640611223182</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218332%2F</url>
+   </offer>
+   <offer id="220376" available="true">
+    <categoryId>268</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810232004</model>
+    <name>Набор из 3 трусов-слипов для девочек</name>
+    <description>Набор из трех трусов-слипов. Мягкий эластичный трикотаж на основе хлопка. Классически модель со средней посадкой. Эластичый пояс с декоративной розочкой. Ластовица из хлопка.</description>
+    <picture>https://cdn.example/sela/220376/1.jpg</picture>
+    <picture>https://cdn.example/sela/220376/2.jpg</picture>
+    <picture>https://cdn.example/sela/220376/3.jpg</picture>
+    <picture>https://cdn.example/sela/220376/4.jpg</picture>
+    <picture>https://cdn.example/sela/220376/5.jpg</picture>
+    <picture>https://cdn.example/sela/220376/6.jpg</picture>
+    <picture>https://cdn.example/sela/220376/7.jpg</picture>
+    <price>999.00</price>
+    <shop-sku>4640611957070</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F220376%2F</url>
+   </offer>
+   <offer id="217054" available="true">
+    <categoryId>54</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808050711</model>
+    <name>Школьный сарафан из твида для девочек</name>
+    <description>Школьный твидовый сарафан с имитацией карманов с клапанами спереди. Трапециевидный крой, круглый вырез, потайная застежка-молния сзади. Подкладка из поливискозы. Школьная коллекция. На ребенке представлен размер 140.</description>
+    <picture>https://cdn.example/sela/217054/1.jpg</picture>
+    <picture>https://cdn.example/sela/217054/2.jpg</picture>
+    <picture>https://cdn.example/sela/217054/3.jpg</picture>
+    <picture>https://cdn.example/sela/217054/4.jpg</picture>
+    <picture>https://cdn.example/sela/217054/5.jpg</picture>
+    <picture>https://cdn.example/sela/217054/6.jpg</picture>
+    <picture>https://cdn.example/sela/217054/7.jpg</picture>
+    <price>2599.00</price>
+    <shop-sku>4610517980052</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F217054%2F</url>
+   </offer>
+   <offer id="216787" available="true">
+    <categoryId>459</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808050902</model>
+    <name>Вязаный жилет с карманами для девочек</name>
+    <description>Вязаный жилет с акцентными пуговицами. Мягкая пряжа их смесового хлопка фактурной вязки. Прямой крой, круглый вырез, накладные карманы. Школьная коллекция. На ребенке представлен размер 140.</description>
+    <picture>https://cdn.example/sela/216787/1.jpg</picture>
+    <picture>https://cdn.example/sela/216787/2.jpg</picture>
+    <picture>https://cdn.example/sela/216787/3.jpg</picture>
+    <picture>https://cdn.example/sela/216787/4.jpg</picture>
+    <picture>https://cdn.example/sela/216787/5.jpg</picture>
+    <picture>https://cdn.example/sela/216787/6.jpg</picture>
+    <price>1999.00</price>
+    <shop-sku>4640611176143</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F216787%2F</url>
+   </offer>
+   <offer id="217182" available="true">
+    <categoryId>1145</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808194821</model>
+    <name>Комбинированные кроссовки для девочек</name>
+    <description>Объемные кроссовки на шнуровке с фиксатором. Выполнены из искусственной кожи и сетки. Эластичные шнурки. Облегченная гибкая подошва. Мягкая вкладная стелька из пены. Средняя полнота.</description>
+    <picture>https://cdn.example/sela/217182/1.jpg</picture>
+    <picture>https://cdn.example/sela/217182/2.jpg</picture>
+    <picture>https://cdn.example/sela/217182/3.jpg</picture>
+    <picture>https://cdn.example/sela/217182/4.jpg</picture>
+    <picture>https://cdn.example/sela/217182/5.jpg</picture>
+    <price>4299.00</price>
+    <shop-sku>4640611565749</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F217182%2F</url>
+   </offer>
+   <offer id="221167" available="true">
+    <categoryId>925</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810071402</model>
+    <name>Джинсы багги для мальчиков из коллекции SELA × КХЛ</name>
+    <description>Джинсы багги из коллекции SELA × КХЛ. Плотный хлопковый деним. Свободный крой со слегка зауженными к низу брючинами. Комфортная средняя посадка и пояс с внутренней регулируемой резинкой. Застежка на молнию и пуговицу, шлевки для ремня, пять карманов, полная длина. Небольшая вышивка спереди и тематический патч сзади.</description>
+    <picture>https://cdn.example/sela/221167/1.jpg</picture>
+    <picture>https://cdn.example/sela/221167/2.jpg</picture>
+    <picture>https://cdn.example/sela/221167/3.jpg</picture>
+    <picture>https://cdn.example/sela/221167/4.jpg</picture>
+    <picture>https://cdn.example/sela/221167/5.jpg</picture>
+    <picture>https://cdn.example/sela/221167/6.jpg</picture>
+    <picture>https://cdn.example/sela/221167/7.jpg</picture>
+    <picture>https://cdn.example/sela/221167/8.jpg</picture>
+    <picture>https://cdn.example/sela/221167/9.jpg</picture>
+    <picture>https://cdn.example/sela/221167/10.jpg</picture>
+    <price>2999.00</price>
+    <shop-sku>4640611778804</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221167%2F</url>
+   </offer>
+   <offer id="221819" available="true">
+    <categoryId>1285</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810071102</model>
+    <name>Зимний стеганый пуховик для мальчиков</name>
+    <description>Зимний стеганый пуховик с капюшоном. Плотная ткань таслан с водоотталкивающей пропиткой. Прямой крой, вшитый капюшон, воротник-стойка и длинный рукав. Ветрозащитная планка на кнопках, застежка-молния и прорезные карманы. Внутренние трикотажные манжеты для лучшего прилегания и предотвращения поддувания. Вшивной ярлык для имени ребенка внутри, светоотражающие детали. Натуральный мягкий наполнитель из пуха и пера весом 400 гр. Рекомендованный температурный режим* до -30 градусов. На ребенке представлен размер 140.
+* Рекомендованный температурный режим приведен без учета ветра, влажности, соблюдения принципов многослойности в одежде и температурных особенностей организма.</description>
+    <picture>https://cdn.example/sela/221819/1.jpg</picture>
+    <picture>https://cdn.example/sela/221819/2.jpg</picture>
+    <picture>https://cdn.example/sela/221819/3.jpg</picture>
+    <picture>https://cdn.example/sela/221819/4.jpg</picture>
+    <picture>https://cdn.example/sela/221819/5.jpg</picture>
+    <picture>https://cdn.example/sela/221819/6.jpg</picture>
+    <picture>https://cdn.example/sela/221819/7.jpg</picture>
+    <picture>https://cdn.example/sela/221819/8.jpg</picture>
+    <picture>https://cdn.example/sela/221819/9.jpg</picture>
+    <picture>https://cdn.example/sela/221819/10.jpg</picture>
+    <price>6999.00</price>
+    <shop-sku>4640611519933</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221819%2F</url>
+   </offer>
+   <offer id="216798" available="true">
+    <categoryId>71</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808070523</model>
+    <name>Трикотажная рубашка из мерсеризованного хлопка для мальчиков</name>
+    <description>Трикотажная рубашка из мерсеризованного хлопка. Полуприлегающий крой, отложной воротник, длинный рукав, закругленный подол. Фронтальная застежка на кнопки, имитирующие пуговицы. Школьная коллекция.</description>
+    <picture>https://cdn.example/sela/216798/1.jpg</picture>
+    <picture>https://cdn.example/sela/216798/2.jpg</picture>
+    <picture>https://cdn.example/sela/216798/3.jpg</picture>
+    <picture>https://cdn.example/sela/216798/4.jpg</picture>
+    <picture>https://cdn.example/sela/216798/5.jpg</picture>
+    <picture>https://cdn.example/sela/216798/6.jpg</picture>
+    <picture>https://cdn.example/sela/216798/7.jpg</picture>
+    <price>1999.00</price>
+    <shop-sku>4640611189860</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F216798%2F</url>
+   </offer>
+   <offer id="221813" available="true">
+    <categoryId>299</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810071109</model>
+    <name>Флисовая толстовка для мальчиков</name>
+    <description>Флисовая толстовка с яркими деталями. Прямой крой, воротник-стойка и длинный рукав. Фронтальная застежка на молнию. Один нагрудный карман из текстиля на молнии и с декоративным силиконовым патчем. Узкая эластичная резинка на манжетах и подоле. На ребенке представлен размер 140.</description>
+    <picture>https://cdn.example/sela/221813/1.jpg</picture>
+    <picture>https://cdn.example/sela/221813/2.jpg</picture>
+    <picture>https://cdn.example/sela/221813/3.jpg</picture>
+    <price>2799.00</price>
+    <shop-sku>4640611596965</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221813%2F</url>
+   </offer>
+   <offer id="218689" available="true">
+    <categoryId>331</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808262414</model>
+    <name>Набор из 3 пар базовых детских носков</name>
+    <description>Набор из 3 пар длинных базовых носков. Мягкий трикотаж на основе хлопка. Эластичные манжеты.</description>
+    <picture>https://cdn.example/sela/218689/1.jpg</picture>
+    <picture>https://cdn.example/sela/218689/2.jpg</picture>
+    <price>499.00</price>
+    <shop-sku>4640611631857</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218689%2F</url>
+   </offer>
+   <offer id="216786" available="true">
+    <categoryId>758</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6808070804</model>
+    <name>Школьный приталенный пиджак для мальчиков</name>
+    <description>Классический приталенный пиджак из костюмной ткани. Полуприлегающий крой, треугольный вырез, отложной воротник с лацканами. Длинные рукава с декоративными пуговицами на манжетах. Застежка на две пуговицы. Функциональные прорезные карманы с клапанами спереди, ложный карман на груди и дополнительный карман внутри. Шлица сзади. Гладкая приятная к телу сатиновая подкладка. Школьная коллекция. На ребенке представлен размер 140.</description>
+    <picture>https://cdn.example/sela/216786/1.jpg</picture>
+    <picture>https://cdn.example/sela/216786/2.jpg</picture>
+    <picture>https://cdn.example/sela/216786/3.jpg</picture>
+    <picture>https://cdn.example/sela/216786/4.jpg</picture>
+    <picture>https://cdn.example/sela/216786/5.jpg</picture>
+    <picture>https://cdn.example/sela/216786/6.jpg</picture>
+    <picture>https://cdn.example/sela/216786/7.jpg</picture>
+    <price>4599.00</price>
+    <shop-sku>4610517762597</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F216786%2F</url>
+   </offer>
+   <offer id="221567" available="true">
+    <categoryId>757</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810184301</model>
+    <name>Меховой блокнот «Вигге» для детей</name>
+    <description>Леопардовый блокнот из мягкого искусственного меха с тематической вышивкой. Внутри 80 листов в линейку и текстильная закладка. Размер: 21х14.5 см.</description>
+    <picture>https://cdn.example/sela/221567/1.jpg</picture>
+    <picture>https://cdn.example/sela/221567/2.jpg</picture>
+    <picture>https://cdn.example/sela/221567/3.jpg</picture>
+    <picture>https://cdn.example/sela/221567/4.jpg</picture>
+    <picture>https://cdn.example/sela/221567/5.jpg</picture>
+    <price>1199.00</price>
+    <shop-sku>4640611949792</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221567%2F</url>
+   </offer>
+   <offer id="201537" available="true">
+    <categoryId>41</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>5809173502</model>
+    <name>3D наклейки на телефон из коллекции SELA х VASILINCIAGA</name>
+    <description>Яркие 3D наклейки на телефон из коллекции SELA х VASILINCIAGA.
+Совместная коллекция с одной из самых узнаваемых семей рунета: Денисом, Леной, Ваней и бесподобной Василисой Кукояками.</description>
+    <oldprice>399</oldprice>
+    <picture>https://cdn.example/sela/201537/1.jpg</picture>
+    <picture>https://cdn.example/sela/201537/2.jpg</picture>
+    <price>99.00</price>
+    <shop-sku>4680798509280</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F201537%2F</url>
+   </offer>
+   <offer id="218856" available="true">
+    <categoryId>794</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>6809000209</model>
+    <name>Набор из 2 трикотажных боди с длинным рукавом для малышей</name>
+    <description>Набор из двух трикотажных боди с длинным рукавом. Прямой крой, круглый вырез горловины, сборки под подгузник. Застежка на кнопки у ворота. Двойной ряд кнопок между ножек для регулирования размера. Декоративная оборка у горловины и фигурная окантовка по низу рукавов.</description>
+    <picture>https://cdn.example/sela/218856/1.jpg</picture>
+    <picture>https://cdn.example/sela/218856/2.jpg</picture>
+    <picture>https://cdn.example/sela/218856/3.jpg</picture>
+    <picture>https://cdn.example/sela/218856/4.jpg</picture>
+    <picture>https://cdn.example/sela/218856/5.jpg</picture>
+    <picture>https://cdn.example/sela/218856/6.jpg</picture>
+    <picture>https://cdn.example/sela/218856/7.jpg</picture>
+    <price>1399.00</price>
+    <shop-sku>4640611297916</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218856%2F</url>
+   </offer>
+   <offer id="219109" available="true">
+    <categoryId>854</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809001706</model>
+    <name>Демисезонный комбинезон seladrytex® для малышей</name>
+    <description>Демисезонный комбинезон выполнен из технологичной мембранной ткани seladrytex® — разработки команды SELA. Рекомендованный температурный режим* — от –10 до 0 градусов.
+ Технологии и материалы
+• Плотная ткань таслан с водоотталкивающей и грязеотталкивающей пропиткой.
+• Водонепроницаемость — 10 000 мм водяного столба.
+• Паропроницаемость — не менее 5 000 г/м² за 24 часа.
+• Износостойкость — более 40 000 циклов по тесту Мартиндейла.
+• Теплоаккумулирующий утеплитель — 160 г/м².
+• Мягкая флисовая подкладка.
+• Усиленная износостойкая ткань в местах повышенного трения.
+• Проклеенные внутренние швы.
+ Детали конструкции
+• Прямой крой, резинка на талии сзади.
+• Отстегивающийся капюшон с эластичными вставками и регулировкой объема.
+• Длинные рукава реглан с эластичными манжетами и кольцом для крепления перчаток.
+• Ветрозащитная планка на липучках.
+• Застежка-молния с защитой от защемления.
+• Один прорезной карман на молнии.
+• Эластичные манжеты по низу брючин со съемными силиконовыми штрипками для фиксации на обуви.
+• Светоотражающие детали.
+• Вшивной ярлык для имени ребенка.
+• Декоративная светоотражающая подвеска в комплекте.
+* Рекомендованный температурный режим указан без учета ветра и влажности, с учетом соблюдения принципов многослойности в одежде и без учета индивидуальных особенностей теплообмена организма.</description>
+    <picture>https://cdn.example/sela/219109/1.jpg</picture>
+    <picture>https://cdn.example/sela/219109/2.jpg</picture>
+    <picture>https://cdn.example/sela/219109/3.jpg</picture>
+    <picture>https://cdn.example/sela/219109/4.jpg</picture>
+    <picture>https://cdn.example/sela/219109/5.jpg</picture>
+    <picture>https://cdn.example/sela/219109/6.jpg</picture>
+    <picture>https://cdn.example/sela/219109/7.jpg</picture>
+    <picture>https://cdn.example/sela/219109/8.jpg</picture>
+    <picture>https://cdn.example/sela/219109/9.jpg</picture>
+    <picture>https://cdn.example/sela/219109/10.jpg</picture>
+    <price>5999.00</price>
+    <shop-sku>4640611193928</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219109%2F</url>
+   </offer>
+   <offer id="219101" available="true">
+    <categoryId>800</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6809001601</model>
+    <name>Утепленные комбинезон из мембраны seladrytex® для малышей</name>
+    <description>Утепленный комбинезон выполнен из технологичной мембранной ткани seladrytex® — разработки команды SELA. Рекомендованный температурный режим* — от 0 до –10 градусов. 
+Технологии и материалы 
+• Плотная ткань таслан с водоотталкивающей и грязеотталкивающей пропиткой. 
+• Водонепроницаемость — 10 000 мм водяного столба. 
+• Паропроницаемость — не менее 5 000 г/м² за 24 часа. 
+• Износостойкость — более 40 000 циклов по тесту Мартиндейла. 
+• Теплоаккумулирующий утеплитель — 160 г/м².
+• Мягкая приятная к телу трикотажная подкладка. 
+• Износостойкая усиленная ткань в местах повышенного трения. 
+• Проклеенные швы. 
+Детали конструкции 
+• Свободный прямой крой. 
+• Застежка на молнию. 
+• Регулируемые лямки на липучках. 
+• Эластичные манжеты со съемными штрипками. 
+• Светоотражающие детали. 
+* Рекомендованный температурный режим указан без учета ветра и влажности, с учетом соблюдения принципов многослойности в одежде и без учета индивидуальных особенностей теплообмена организма.</description>
+    <picture>https://cdn.example/sela/219101/1.jpg</picture>
+    <picture>https://cdn.example/sela/219101/2.jpg</picture>
+    <picture>https://cdn.example/sela/219101/3.jpg</picture>
+    <picture>https://cdn.example/sela/219101/4.jpg</picture>
+    <picture>https://cdn.example/sela/219101/5.jpg</picture>
+    <picture>https://cdn.example/sela/219101/6.jpg</picture>
+    <picture>https://cdn.example/sela/219101/7.jpg</picture>
+    <picture>https://cdn.example/sela/219101/8.jpg</picture>
+    <picture>https://cdn.example/sela/219101/9.jpg</picture>
+    <picture>https://cdn.example/sela/219101/10.jpg</picture>
+    <price>2999.00</price>
+    <shop-sku>4640611187002</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F219101%2F</url>
+   </offer>
+   <offer id="218906" available="true">
+    <categoryId>798</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>6809004108</model>
+    <name>Комплект из лонгслива и брюк для малышей</name>
+    <description>Трикотажный комплект из лонгслива и брюк. Мягкий трикотаж из смесового хлопка. Лонгслив прямого кроя с кружевной оборкой на горловине и по низу изделия. Застежка на кнопки у ворота. Прилегающие брюки на эластичном поясе с кулиской и кружевной оборкой.</description>
+    <picture>https://cdn.example/sela/218906/1.jpg</picture>
+    <picture>https://cdn.example/sela/218906/2.jpg</picture>
+    <picture>https://cdn.example/sela/218906/3.jpg</picture>
+    <picture>https://cdn.example/sela/218906/4.jpg</picture>
+    <picture>https://cdn.example/sela/218906/5.jpg</picture>
+    <price>1999.00</price>
+    <shop-sku>4640611326029</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F218906%2F</url>
+   </offer>
+   <offer id="216460" available="true">
+    <categoryId>852</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>6808000303</model>
+    <name>Пижама в рубчик для малышей</name>
+    <description>Трикотажная пижама из лонгслива и брюк в рубчик. Лонгслив прилегающего силуэта с круглым вырезом, длинными рукавами и застежкой на кнопки у ворота. Брюки со средней посадкой и эластичным поясом. Пижама декорирована кружевом на горловине, атласным бантиком на поясе и фигурной окантовкой на манжетах, подоле и по низу брюк.</description>
+    <picture>https://cdn.example/sela/216460/1.jpg</picture>
+    <picture>https://cdn.example/sela/216460/2.jpg</picture>
+    <picture>https://cdn.example/sela/216460/3.jpg</picture>
+    <picture>https://cdn.example/sela/216460/4.jpg</picture>
+    <price>1399.00</price>
+    <shop-sku>4640611239466</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F216460%2F</url>
+   </offer>
+   <offer id="220276" available="true">
+    <categoryId>947</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810111410</model>
+    <name>Джинсы прямого кроя со средней посадкой</name>
+    <description>Базовые джинсы прямого кроя из плотного хлопкового денима со средней посадкой. Шлевки для ремня. Пять карманов. Застежка на молнию и металлическую пуговицу. На модели размер L.</description>
+    <picture>https://cdn.example/sela/220276/1.jpg</picture>
+    <picture>https://cdn.example/sela/220276/2.jpg</picture>
+    <picture>https://cdn.example/sela/220276/3.jpg</picture>
+    <picture>https://cdn.example/sela/220276/4.jpg</picture>
+    <picture>https://cdn.example/sela/220276/5.jpg</picture>
+    <picture>https://cdn.example/sela/220276/6.jpg</picture>
+    <price>4599.00</price>
+    <shop-sku>4640611867348</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F220276%2F</url>
+   </offer>
+   <offer id="221855" available="true">
+    <categoryId>864</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6810110220</model>
+    <name>Футболка с принтом SELA × Мосфильм</name>
+    <description>Мужская футболка оверсайз из коллекции SELA × Мосфильм. Мягкий трикотаж из 100% хлопка. Свободный крой со спущенной линией плеча. Круглый вырез горловины и короткий рукав. Изделие декорировано тематическим принтом по мотивам культового фильма "12 стульев" . На модели представлен размер L.</description>
+    <picture>https://cdn.example/sela/221855/1.jpg</picture>
+    <picture>https://cdn.example/sela/221855/2.jpg</picture>
+    <picture>https://cdn.example/sela/221855/3.jpg</picture>
+    <picture>https://cdn.example/sela/221855/4.jpg</picture>
+    <picture>https://cdn.example/sela/221855/5.jpg</picture>
+    <price>2999.00</price>
+    <shop-sku>4640611776237</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F221855%2F</url>
+   </offer>
+   <offer id="209072" available="true">
+    <categoryId>1349</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6801227175</model>
+    <name>Детская кружка из майолики с крышкой</name>
+    <oldprice>1699</oldprice>
+    <picture>https://cdn.example/sela/209072/1.jpg</picture>
+    <picture>https://cdn.example/sela/209072/2.jpg</picture>
+    <picture>https://cdn.example/sela/209072/3.jpg</picture>
+    <picture>https://cdn.example/sela/209072/4.jpg</picture>
+    <price>299.00</price>
+    <shop-sku>4610517629661</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F209072%2F</url>
+   </offer>
+   <offer id="208755" available="true">
+    <categoryId>1358</categoryId>
+    <currencyId>RUB</currencyId>
+    <model>SL6801226211</model>
+    <name>Комплект постельного белья без простыни 2-х спальный 200х220 см</name>
+    <description>Постельное белье из хлопка плотностью 200 нитей в клетку. Комплект состоит из пододеяльника на кнопках и 2 наволочек, оснащенных клапаном.</description>
+    <oldprice>6999</oldprice>
+    <picture>https://cdn.example/sela/208755/1.jpg</picture>
+    <picture>https://cdn.example/sela/208755/2.jpg</picture>
+    <picture>https://cdn.example/sela/208755/3.jpg</picture>
+    <picture>https://cdn.example/sela/208755/4.jpg</picture>
+    <price>3999.00</price>
+    <shop-sku>4610517508232</shop-sku>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=1&amp;ulp=https%3A%2F%2Ffixture-sela.example%2Fp%2F208755%2F</url>
+   </offer>
+  </offers>
+ </shop>
+</yml_catalog>

@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import Select, delete, or_, select, update
+from sqlalchemy import Select, delete, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -40,8 +40,11 @@ from app.models.enums import DealStatus, InteractionOutcome, TasteSeason, Wardro
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
+from app.models.shop import ShopFavorite, ShopProduct, ShopSwipeLeft
+from app.models.shop_out_intent import ShopOutIntent, product_token
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
+from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
 from app.services import feed_signal_service
 
@@ -68,19 +71,32 @@ _W_COMPLETED = 6.0
 _W_WARDROBE = 8.0  # надбавка мала намеренно: редкому сигналу большой вес дал бы rich-get-richer
 _W_CANCELLED = -2.0  # ТОЛЬКО cancelled_by = receiver — отмена дарителем вкус не характеризует
 _W_DISPUTED = -1.0  # спор — про экземпляр/дарителя, не про категорию: она платье ХОТЕЛА
+
+# Лесенка ЛЕНТЫ МАГАЗИНОВ (21-feed-personalisation §4, владелец 22.09: «вкус ОДИН общий на обе
+# ленты, действия в магазинах с меньшим весом»). Вкус тут один и тот же профиль
+# `user_category_taste` — разные только веса, и они намеренно ниже, чем у Даром:
+# - сердце на товаре +1, как и favorite в Даром: это тот же жест с той же ценой (бесплатная
+#   закладка), и занижать его нечестно;
+# - скип −0.5 против −2 у отмены в Даром: в магазине отказ чаще про ЦЕНУ, а не про категорию;
+# - товар в гардеробе +2 (D-0.47): примерка «как впишется» — сильный интерес, но вещи у человека
+#   нет, и ставить её вровень с завершённой сделкой (+6) значило бы врать про поведение;
+# - уход в магазин +4 (фаза B, D-0.49, построена 23.09): самая глубокая стадия из доступных
+#   ленте магазинов — шаг к покупке, но не покупка (подтверждения от партнёра нет), поэтому ниже
+#   завершённой сделки Даром. Читается из `shop_out_intents` (там `user_id`), а НЕ из
+#   `shop_out_clicks`: в журнале уходов только хэш сессии (D-60), и связывать его с человеком
+#   нельзя — до фазы B именно поэтому уход и не учитывался.
+# Те же четыре веса, суммой по `store_id`, дают вкус по магазину (`user_store_taste`).
+_W_SHOP_FAVORITE = 1.0
+_W_SHOP_SKIP = -0.5
+_W_SHOP_WARDROBE = 2.0
+_W_SHOP_OUT = 4.0
 _DECAY_HALFLIFE_DAYS = 30.0  # затухание 2^(−age_days/30); сырьё 90д ⇒ хвост весит 0.125·w
 
 
 def _season_of(ts: datetime) -> TasteSeason:
-    """Календарь северного полушария (гео MVP — РФ): сезон среза — от времени события (§3.2)."""
-    m = ts.month
-    if m in (12, 1, 2):
-        return TasteSeason.WINTER
-    if m in (3, 4, 5):
-        return TasteSeason.SPRING
-    if m in (6, 7, 8):
-        return TasteSeason.SUMMER
-    return TasteSeason.AUTUMN
+    """Сезон среза — от времени события (§3.2). Само правило на `TasteSeason.of`: его читает и
+    лента Shop, когда выбирает, какой срез вкуса брать."""
+    return TasteSeason.of(ts)
 
 
 def _decay(now: datetime, ts: datetime) -> float:
@@ -142,9 +158,7 @@ async def flush_signals(session: AsyncSession, r: Redis) -> dict[str, int]:
         )
     for item_id, v in zoom.items():
         await session.execute(
-            update(Item)
-            .where(Item.id == item_id)
-            .values(zoom_count=Item.zoom_count + _half_up(v))
+            update(Item).where(Item.id == item_id).values(zoom_count=Item.zoom_count + _half_up(v))
         )
     return {"dwell_flushed": len(dwell), "zoom_flushed": len(zoom)}
 
@@ -179,6 +193,50 @@ def _opted_users_subq() -> Select[tuple[int]]:
     закладки подбирает `retention.purge_deleted_user_signals` (grace как у псевдонимизации).
     """
     return select(User.id).where(User.deleted_at.is_(None))
+
+
+def _shop_scope_subq() -> Select[tuple[int]]:
+    """Охват лесенок МАГАЗИНОВ. Сегодня совпадает с `_opted_users_subq` (живые аккаунты):
+    выключатель «не подстраивать магазины» владелец снял 23.09 («всегда включено», D-0.49), и
+    единственный способ выпасть из охвата — удалить аккаунт. Отдельное имя оставлено: охват
+    магазинных лесенок — своя точка, и если он снова разойдётся с Даром (D-127), менять его
+    надо здесь, а не в четырёх запросах."""
+    return _opted_users_subq()
+
+
+async def _rebuild_store_taste(
+    session: AsyncSession, shop_pairs: dict[tuple[int, int | str], dict[str, Any]], at: datetime
+) -> int:
+    """Вкус по магазину (`user_store_taste`, фаза B): те же пары лесенки магазинов, Σ weight ×
+    затухание по `(user, store)`. Возвращает число записанных строк.
+
+    Таблица перестраивается ЦЕЛИКОМ (DELETE всех строк + INSERT), а не «снос вне охвата +
+    upsert», как у `user_category_taste`. Разница по существу: у категорий срезы по сезону ВНЕ
+    окна должны пережить пересчёт (сезонная память, §3.2), поэтому там upsert. Здесь сезона нет,
+    и таблица — чистая функция сырья за окно: строка, чьё сырьё вышло из окна, чей человек
+    удалился или включил выключатель, обязана исчезнуть, а не замереть (§6 п.4: выпадение из
+    охвата — удаление, не заморозка). Полная перестройка делает это по построению; частичная
+    оставляла бы «вчерашние» строки у тех, кому сегодня нечего насчитать. Объём — юзеры ×
+    магазины, магазинов десятки, одна транзакция с пересчётом категорий.
+    """
+    await session.execute(delete(UserStoreTaste))
+    scores: dict[tuple[int, int], float] = {}
+    for (uid, _pid), pair in shop_pairs.items():
+        if pair["store"] is None:
+            continue  # магазин снесён вместе с намерением-снимком — считать нечего
+        key = (uid, int(pair["store"]))
+        scores[key] = scores.get(key, 0.0) + pair["weight"] * _decay(at, pair["ts"])
+    if not scores:
+        return 0
+    await session.execute(
+        insert(UserStoreTaste).values(
+            [
+                {"user_id": uid, "store_id": store_id, "taste_score": score}
+                for (uid, store_id), score in scores.items()
+            ]
+        )
+    )
+    return len(scores)
 
 
 async def recompute_taste(
@@ -348,10 +406,162 @@ async def recompute_taste(
         if pair is not None and pair["stage"] == "completed":
             pair["stage"], pair["weight"], pair["ts"] = "wardrobe", _W_WARDROBE, _utc(w.created_at)
 
+    # 2б) Лесенка ленты магазинов (§4). Отдельный словарь пар: id товара и id вещи живут в
+    # РАЗНЫХ таблицах, и общий ключ `(user, id)` склеил бы чужие сущности по совпадению чисел.
+    # Категория берётся у товара, группа — из справочника по её ключу (у товара группы нет).
+    # Охват — `_shop_scope_subq` (сегодня = живые аккаунты, см. докстринг).
+    # `store` в паре — для вкуса по магазину (`_rebuild_store_taste`, фаза B).
+    shop_pairs: dict[tuple[int, int | str], dict[str, Any]] = {}
+    shop_scope = _shop_scope_subq()
+
+    shop_fav_rows = (
+        await session.execute(
+            select(
+                ShopFavorite.user_id,
+                ShopFavorite.product_id,
+                ShopFavorite.created_at,
+                ShopProduct.store_id,
+                Category.key,
+                Category.group_key,
+            )
+            .join(ShopProduct, ShopProduct.id == ShopFavorite.product_id)
+            .join(Category, Category.key == ShopProduct.category_key)
+            .where(ShopFavorite.created_at >= cutoff, ShopFavorite.user_id.in_(shop_scope))
+        )
+    ).all()
+    for sf in shop_fav_rows:
+        shop_pairs[(sf.user_id, sf.product_id)] = {
+            "weight": _W_SHOP_FAVORITE,
+            "ts": _utc(sf.created_at),
+            "cat": sf.key,
+            "group": sf.group_key,
+            "store": sf.store_id,
+        }
+
+    shop_skip_rows = (
+        await session.execute(
+            select(
+                ShopSwipeLeft.user_id,
+                ShopSwipeLeft.product_id,
+                ShopSwipeLeft.created_at,
+                ShopProduct.store_id,
+                Category.key,
+                Category.group_key,
+            )
+            .join(ShopProduct, ShopProduct.id == ShopSwipeLeft.product_id)
+            .join(Category, Category.key == ShopProduct.category_key)
+            .where(ShopSwipeLeft.created_at >= cutoff, ShopSwipeLeft.user_id.in_(shop_scope))
+        )
+    ).all()
+    for sk in shop_skip_rows:
+        # Скип не перебивает сердце: сохранённый и потом скрытый товар — это «нравится, но не
+        # сейчас», а не отказ от категории.
+        shop_pairs.setdefault(
+            (sk.user_id, sk.product_id),
+            {
+                "weight": _W_SHOP_SKIP,
+                "ts": _utc(sk.created_at),
+                "cat": sk.key,
+                "group": sk.group_key,
+                "store": sk.store_id,
+            },
+        )
+
+    shop_wardrobe_rows = (
+        await session.execute(
+            select(
+                WardrobeItem.user_id,
+                WardrobeItem.shop_product_id,
+                WardrobeItem.created_at,
+                ShopProduct.store_id,
+                Category.key,
+                Category.group_key,
+            )
+            .join(ShopProduct, ShopProduct.id == WardrobeItem.shop_product_id)
+            .join(Category, Category.key == ShopProduct.category_key)
+            .where(
+                WardrobeItem.source_type == WardrobeSourceType.SHOP_PRODUCT,
+                WardrobeItem.shop_product_id.is_not(None),
+                WardrobeItem.created_at >= cutoff,
+                WardrobeItem.user_id.in_(shop_scope),
+            )
+        )
+    ).all()
+    for sw in shop_wardrobe_rows:
+        # Гардероб перебивает и сердце, и скип; выше него — только уход в магазин (ниже).
+        shop_pairs[(sw.user_id, sw.shop_product_id)] = {
+            "weight": _W_SHOP_WARDROBE,
+            "ts": _utc(sw.created_at),
+            "cat": sw.key,
+            "group": sw.group_key,
+            "store": sw.store_id,
+        }
+
+    # Уход в магазин (фаза B, D-0.49): самая глубокая стадия лесенки магазинов — перебивает и
+    # гардероб, и сердце, и скип. Категория и магазин — СНИМОК с намерения, а не джойн на живой
+    # товар: карточку могли снять, а намерение своей категории не теряет.
+    # Товара у намерения нет — только `product_token`, HMAC пары (человек, товар) (security
+    # 24.09, M-1, `models/shop_out_intent.py`). Склейка с сердцем/скипом/гардеробом того же
+    # товара — через тот же токен, посчитанный от их пар; не нашёлся — ключом служит сам токен
+    # (строка с int-id товаров не пересечётся), и повторные уходы к одному товару всё равно одна
+    # пара (лесенка, не сумма). Строки до миграции без токена — отрицательным id намерения.
+    # Порядок по created_at (сутки) оставляет самый свежий день, он же тяжелее после затухания.
+    # Джойн на категорию — LEFT: намерение без снимка категории всё ещё говорит про магазин.
+    intent_rows = (
+        await session.execute(
+            select(
+                ShopOutIntent.id,
+                ShopOutIntent.user_id,
+                ShopOutIntent.product_token,
+                ShopOutIntent.store_id,
+                ShopOutIntent.created_at,
+                Category.key,
+                Category.group_key,
+            )
+            .outerjoin(Category, Category.key == ShopOutIntent.category_key)
+            .where(ShopOutIntent.created_at >= cutoff, ShopOutIntent.user_id.in_(shop_scope))
+            .order_by(ShopOutIntent.created_at)
+        )
+    ).all()
+    intent_users = {oi.user_id for oi in intent_rows}
+    token_to_pair: dict[str, tuple[int, int | str]] = {
+        product_token(settings.jwt_secret, user_id=uid, product_id=pid): (uid, pid)
+        for (uid, pid) in shop_pairs
+        if uid in intent_users and isinstance(pid, int)
+    }
+    for oi in intent_rows:
+        pair_key: tuple[int, int | str] = (
+            (oi.user_id, -oi.id)
+            if oi.product_token is None
+            else token_to_pair.get(oi.product_token, (oi.user_id, oi.product_token))
+        )
+        shop_pairs[pair_key] = {
+            "weight": _W_SHOP_OUT,
+            "ts": _utc(oi.created_at),
+            "cat": oi.key,
+            "group": oi.group_key,
+            "store": oi.store_id,
+        }
+
     for (uid, _iid), pair in pairs.items():
         s = _slice(uid, pair["cat"], _season_of(pair["ts"]), pair["group"])
         s["ladder"][pair["stage"]] += 1
         s["taste_score"] += pair["weight"] * _decay(at, pair["ts"])
+
+    # Счётчики лесенки (`ladder_*`) — про Даром, и сигналы магазинов в них НЕ пишутся: колонки
+    # называют стадии сделки, которых у товара не бывает. В общий профиль уходит только
+    # `taste_score` — ровно то, что читает ранжирование обеих лент.
+    for (uid, _pid), pair in shop_pairs.items():
+        if pair["cat"] is None:
+            continue  # намерение без снимка категории — только во вкус по магазину
+        s = _slice(uid, pair["cat"], _season_of(pair["ts"]), pair["group"])
+        s["taste_score"] += pair["weight"] * _decay(at, pair["ts"])
+
+    # 2в) Вкус по магазину (фаза B) — из тех же пар, ДО раннего выхода ниже: у человека может не
+    # быть ни одного среза по категории, а строки `user_store_taste` вне охвата снести всё равно
+    # надо. Число строк — в лог (контракт возврата этой функции — счётчик категорий).
+    store_rows = await _rebuild_store_taste(session, shop_pairs, at)
+    _log.info("feed-signals: store taste rebuilt, rows=%d", store_rows)
 
     if not slices:
         return 0

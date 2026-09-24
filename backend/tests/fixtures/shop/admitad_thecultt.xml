@@ -1,0 +1,974 @@
+<?xml version="1.0" encoding="utf-8"?>
+<yml_catalog date="23 Sep 2026 04:24:41">
+ <shop>
+  <name>Fixture Cultt</name>
+  <company>Fixture Cultt</company>
+  <url>https://fixture-cultt.example/</url>
+  <currencies>
+   <currency id="RUR" rate="1"/>
+  </currencies>
+  <categories>
+   <category id="1">Обувь</category>
+   <category id="2">Аксессуары</category>
+   <category id="3">Сумки</category>
+   <category id="4">Украшения</category>
+   <category id="5">Ювелирные изделия</category>
+   <category id="6">Часы</category>
+  </categories>
+  <offers>
+   <offer id="95904" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Carre</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Carre</name>
+    <oldprice>198000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">кожа</param>
+    <param name="Комплектация">пыльник, плечевой ремень</param>
+    <param name="Год выпуска">2024</param>
+    <picture>https://cdn.example/goods/95904/1.jpg</picture>
+    <price>165000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP95904</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="106142" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Ligne</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Ligne</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">лакированная кожа</param>
+    <param name="Материал подкладки">текстиль</param>
+    <param name="Год выпуска">2018</param>
+    <picture>https://cdn.example/goods/106142/1.jpg</picture>
+    <price>210000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP106142</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="106843" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Shoulder Bag</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Shoulder Bag</name>
+    <oldprice>60000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">нейлон</param>
+    <param name="Материал подкладки">текстиль</param>
+    <picture>https://cdn.example/goods/106843/1.jpg</picture>
+    <price>55000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP106843</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="109086" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Backpack</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Backpack</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">текстиль</param>
+    <param name="Комплектация">пыльник</param>
+    <picture>https://cdn.example/goods/109086/1.jpg</picture>
+    <price>95000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109086</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="109340" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Pouch</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Pouch</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">замша</param>
+    <param name="Комплектация">пакет, коробка, пыльник</param>
+    <picture>https://cdn.example/goods/109340/1.jpg</picture>
+    <price>115000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109340</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="104297" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Clutch</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Clutch</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">золотой</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">текстиль</param>
+    <param name="Комплектация">пыльник</param>
+    <picture>https://cdn.example/goods/104297/1.jpg</picture>
+    <price>96000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP104297</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="108685" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Tote</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Tote</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">синий</param>
+    <param name="Материал верха">текстиль</param>
+    <param name="Материал подкладки">текстиль</param>
+    <param name="Год выпуска">2022</param>
+    <picture>https://cdn.example/goods/108685/1.jpg</picture>
+    <price>160000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP108685</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="95037" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Belt</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Belt</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">серый</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">кожа</param>
+    <param name="Год выпуска">2018</param>
+    <param name="Размер очков">Micro</param>
+    <picture>https://cdn.example/goods/95037/1.jpg</picture>
+    <price>135000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP95037</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="104244" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Briefcase</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Briefcase</name>
+    <param name="Пол">мужской</param>
+    <param name="Цвет">серый</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">текстиль</param>
+    <picture>https://cdn.example/goods/104244/1.jpg</picture>
+    <price>88000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP104244</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="100942" available="true">
+    <categoryId>3</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Petite</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Petite</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">замша</param>
+    <param name="Комплектация">пыльник</param>
+    <param name="Размер">None</param>
+    <picture>https://cdn.example/goods/100942/1.jpg</picture>
+    <price>40000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP100942</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="101481" available="true">
+    <categoryId>6</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Grande</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Grande</name>
+    <oldprice>40800</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">золотой</param>
+    <param name="Номер модели часов">YA1264118</param>
+    <param name="Материал корпуса часов">сталь</param>
+    <param name="Материал браслета часов">кожа</param>
+    <param name="Цвет циферблата">розовый</param>
+    <param name="Тип механизма часов">кварцевый</param>
+    <picture>https://cdn.example/goods/101481/1.jpg</picture>
+    <price>60000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP101481</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="99914" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Wallet</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Wallet</name>
+    <oldprice>85000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">бежевый</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">пыльник</param>
+    <param name="Год выпуска">2019</param>
+    <picture>https://cdn.example/goods/99914/1.jpg</picture>
+    <price>60000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP99914</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="103177" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Cardholder</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Cardholder</name>
+    <oldprice>50000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Год выпуска">2025</param>
+    <picture>https://cdn.example/goods/103177/1.jpg</picture>
+    <price>40000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP103177</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="103871" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Card Holder</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Card Holder</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">бордовый</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">коробка</param>
+    <picture>https://cdn.example/goods/103871/1.jpg</picture>
+    <price>27000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP103871</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="106362" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Sunglasses</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Sunglasses</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">серебряный</param>
+    <param name="Комплектация">чехол, салфетка</param>
+    <param name="Размер очков">50/19/145</param>
+    <picture>https://cdn.example/goods/106362/1.jpg</picture>
+    <price>47000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP106362</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="106814" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Glasses</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Glasses</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">зеленый</param>
+    <param name="Комплектация">коробка, чехол, салфетка</param>
+    <param name="Тип линз">тональные</param>
+    <param name="Тип оправы">ацетатная</param>
+    <param name="Размер очков">54/16/140</param>
+    <param name="Размер оправы">кошачий глаз</param>
+    <picture>https://cdn.example/goods/106814/1.jpg</picture>
+    <price>35000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP106814</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="109621" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Modele 02</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Modele 02</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">золотой</param>
+    <param name="Комплектация">чехол</param>
+    <param name="Тип линз">тональные</param>
+    <param name="Тип оправы">металлическая</param>
+    <param name="Размер очков">54/16/135</param>
+    <param name="Размер оправы">овальные</param>
+    <picture>https://cdn.example/goods/109621/1.jpg</picture>
+    <price>40000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109621</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="109508" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Belt</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Belt</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">пыльник</param>
+    <picture>https://cdn.example/goods/109508/1.jpg</picture>
+    <price>30000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109508</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="103447" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Silk Scarf</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Silk Scarf</name>
+    <oldprice>85000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">желтый</param>
+    <param name="Комплектация">брендовый пакет, коробка</param>
+    <param name="Состав шарфа">100% шёлк</param>
+    <picture>https://cdn.example/goods/103447/1.jpg</picture>
+    <price>68000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP103447</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="105161" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Twilly</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Twilly</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">оранжевый</param>
+    <param name="Состав шарфа">100% шёлк</param>
+    <picture>https://cdn.example/goods/105161/1.jpg</picture>
+    <price>26000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP105161</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="106989" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Cap</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Cap</name>
+    <oldprice>30000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Состав шарфа">100% нейлон</param>
+    <param name="Размер кольца">M</param>
+    <picture>https://cdn.example/goods/106989/1.jpg</picture>
+    <price>26000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP106989</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="99598" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Hat</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Hat</name>
+    <oldprice>38000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">красный</param>
+    <param name="Комплектация">коробка</param>
+    <param name="Состав шарфа">100% кроличий фетр</param>
+    <param name="Размер кольца">57</param>
+    <picture>https://cdn.example/goods/99598/1.jpg</picture>
+    <price>27000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP99598</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="98422" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Gloves</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Gloves</name>
+    <oldprice>75000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">синий</param>
+    <param name="Комплектация">коробка</param>
+    <param name="Год выпуска">2013</param>
+    <param name="Состав шарфа">100% кашемир</param>
+    <picture>https://cdn.example/goods/98422/1.jpg</picture>
+    <price>60000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP98422</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="98567" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Keychain</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Keychain</name>
+    <oldprice>28000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">мульти</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <picture>https://cdn.example/goods/98567/1.jpg</picture>
+    <price>20000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP98567</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="109669" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Case</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Case</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">кожа</param>
+    <param name="Комплектация">коробка</param>
+    <picture>https://cdn.example/goods/109669/1.jpg</picture>
+    <price>45000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109669</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="109559" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Headband</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Headband</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">пластик</param>
+    <param name="Комплектация">пыльник</param>
+    <picture>https://cdn.example/goods/109559/1.jpg</picture>
+    <price>35000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109559</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="109354" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Cover for documents</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Cover for documents</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">оранжевый</param>
+    <param name="Материал верха">канва</param>
+    <param name="Комплектация">коробка, пыльник, бредовый пакет</param>
+    <picture>https://cdn.example/goods/109354/1.jpg</picture>
+    <price>95000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109354</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="109433" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Tri-Pouch</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Tri-Pouch</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">мульти</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">кожа</param>
+    <param name="Комплектация">пыльник</param>
+    <param name="Год выпуска">2022</param>
+    <picture>https://cdn.example/goods/109433/1.jpg</picture>
+    <price>55000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109433</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="93338" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Belt</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Belt</name>
+    <param name="Пол">мужской</param>
+    <param name="Цвет">коричневый</param>
+    <param name="Материал верха">кожа</param>
+    <picture>https://cdn.example/goods/93338/1.jpg</picture>
+    <price>46000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP93338</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="98429" available="true">
+    <categoryId>2</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Hairpin</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Hairpin</name>
+    <oldprice>75000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">серебряный</param>
+    <param name="Комплектация">пыльник</param>
+    <param name="Год выпуска">2021</param>
+    <param name="Материал украшения">металл</param>
+    <picture>https://cdn.example/goods/98429/1.jpg</picture>
+    <price>65000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP98429</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="109605" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Shoes</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Shoes</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">бежевый</param>
+    <param name="Материал верха">текстиль</param>
+    <param name="Размер">39</param>
+    <picture>https://cdn.example/goods/109605/1.jpg</picture>
+    <price>47000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109605</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="109403" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Shoes</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Shoes</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">пыльники</param>
+    <param name="Размер">38,5</param>
+    <picture>https://cdn.example/goods/109403/1.jpg</picture>
+    <price>101000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109403</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="95498" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Shoes</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Shoes</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">пыльник</param>
+    <param name="Размер">38.5</param>
+    <picture>https://cdn.example/goods/95498/1.jpg</picture>
+    <price>45000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP95498</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="107555" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Sneakers</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Sneakers</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">текстиль</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Размер">39</param>
+    <picture>https://cdn.example/goods/107555/1.jpg</picture>
+    <price>101000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP107555</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="109493" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Trainer</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Trainer</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">белый</param>
+    <param name="Материал верха">канва</param>
+    <param name="Комплектация">коробка, пыльник, дополнительные шнурки</param>
+    <param name="Размер">37</param>
+    <picture>https://cdn.example/goods/109493/1.jpg</picture>
+    <price>55000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109493</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="87734" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Flow Runner</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Flow Runner</name>
+    <oldprice>81000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">бежевый</param>
+    <param name="Материал верха">нейлон</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Размер">35</param>
+    <picture>https://cdn.example/goods/87734/1.jpg</picture>
+    <price>65000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP87734</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="79593" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Fur Mules</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Fur Mules</name>
+    <oldprice>128000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Материал подкладки">мех</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Размер">37</param>
+    <picture>https://cdn.example/goods/79593/1.jpg</picture>
+    <price>88000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP79593</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="109517" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Derby</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Derby</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">коричневый</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">пыльник</param>
+    <param name="Размер">39</param>
+    <picture>https://cdn.example/goods/109517/1.jpg</picture>
+    <price>70000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109517</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="82278" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Strass Ballet Flats</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Strass Ballet Flats</name>
+    <oldprice>132000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">замша</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Размер">38</param>
+    <picture>https://cdn.example/goods/82278/1.jpg</picture>
+    <price>90000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP82278</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="87356" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Rond</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Rond</name>
+    <oldprice>47000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">черный</param>
+    <param name="Материал верха">текстиль</param>
+    <param name="Комплектация">коробка, пыльник, набойки</param>
+    <param name="Размер">37</param>
+    <picture>https://cdn.example/goods/87356/1.jpg</picture>
+    <price>38000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP87356</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="103451" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Shoes</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Shoes</name>
+    <oldprice>95000</oldprice>
+    <param name="Пол">мужской</param>
+    <param name="Цвет">белый</param>
+    <param name="Материал верха">кожа</param>
+    <param name="Комплектация">пыльник</param>
+    <param name="Размер">42,5</param>
+    <picture>https://cdn.example/goods/103451/1.jpg</picture>
+    <price>76000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP103451</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="100274" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Shoes</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Shoes</name>
+    <oldprice>90000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">синий</param>
+    <param name="Материал верха">текстиль</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Размер">34.5</param>
+    <picture>https://cdn.example/goods/100274/1.jpg</picture>
+    <price>72000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP100274</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="90616" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Shoes</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Shoes</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">коричневый</param>
+    <param name="Материал верха">текстиль</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Размер">45</param>
+    <picture>https://cdn.example/goods/90616/1.jpg</picture>
+    <price>50000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP90616</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="109471" available="true">
+    <categoryId>1</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Ballet Runner</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Ballet Runner</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">бордовый</param>
+    <param name="Материал верха">замша</param>
+    <param name="Комплектация">коробка, дополнительные шнурки</param>
+    <param name="Размер">38</param>
+    <picture>https://cdn.example/goods/109471/1.jpg</picture>
+    <price>75000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109471</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+   <offer id="105837" available="true">
+    <categoryId>4</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture Maison Earrings</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture Maison Earrings</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">золотой</param>
+    <param name="Комплектация">брендовый пакет, коробка, чехол</param>
+    <param name="Год выпуска">2026</param>
+    <param name="Материал украшения">металл</param>
+    <picture>https://cdn.example/goods/105837/1.jpg</picture>
+    <price>155000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP105837</url>
+    <vendor>Fixture Maison</vendor>
+   </offer>
+   <offer id="99631" available="true">
+    <categoryId>4</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Atelier Fixture Bracelet</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Atelier Fixture Bracelet</name>
+    <oldprice>65000</oldprice>
+    <param name="Пол">женский</param>
+    <param name="Цвет">золотой</param>
+    <param name="Комплектация">брендовый пакет, коробка, пыльник</param>
+    <param name="Материал украшения">металл</param>
+    <picture>https://cdn.example/goods/99631/1.jpg</picture>
+    <price>46000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP99631</url>
+    <vendor>Atelier Fixture</vendor>
+   </offer>
+   <offer id="109571" available="true">
+    <categoryId>4</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Studio Fixture Ovale</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Studio Fixture Ovale</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">коричневый</param>
+    <param name="Комплектация">коробка, пыльник</param>
+    <param name="Материал украшения">металл</param>
+    <param name="Размер кольца">M</param>
+    <picture>https://cdn.example/goods/109571/1.jpg</picture>
+    <price>80000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109571</url>
+    <vendor>Studio Fixture</vendor>
+   </offer>
+   <offer id="109390" available="true">
+    <categoryId>6</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Maison Fixture Watch</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Maison Fixture Watch</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">золотой</param>
+    <param name="Год выпуска">1992-1995</param>
+    <param name="Номер модели часов">6300L</param>
+    <param name="Материал корпуса часов">сталь</param>
+    <param name="Материал браслета часов">кожа</param>
+    <param name="Цвет циферблата">черный</param>
+    <param name="Тип механизма часов">кварцевый</param>
+    <picture>https://cdn.example/goods/109390/1.jpg</picture>
+    <price>70000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP109390</url>
+    <vendor>Maison Fixture</vendor>
+   </offer>
+   <offer id="108240" available="true">
+    <categoryId>5</categoryId>
+    <currencyId>RUR</currencyId>
+    <delivery>true</delivery>
+    <description>Fixture House Amour</description>
+    <isAvailable>true</isAvailable>
+    <modified_time>1790137477</modified_time>
+    <name>Fixture House Amour</name>
+    <param name="Пол">женский</param>
+    <param name="Цвет">золотой</param>
+    <param name="Комплектация">коробка, документы</param>
+    <param name="Год выпуска">2022</param>
+    <param name="Размер бренда">59</param>
+    <param name="Размер кольца">18</param>
+    <param name="Вес украшения">6,54</param>
+    <param name="Металл украшения">золото</param>
+    <param name="Цвет металла украшения">розовый</param>
+    <param name="Проба металла украшения">750</param>
+    <param name="Описание украшения">Classic model</param>
+    <picture>https://cdn.example/goods/108240/1.jpg</picture>
+    <price>165000</price>
+    <stock>1</stock>
+    <url>https://track.example/g/abc/?erid=E1&amp;f_id=26469&amp;ulp=https%3A%2F%2Ffixture-cultt.example%2Fproduct%2FP108240</url>
+    <vendor>Fixture House</vendor>
+   </offer>
+  </offers>
+ </shop>
+</yml_catalog>

@@ -1,0 +1,962 @@
+<?xml version='1.0' encoding='utf-8'?>
+<yml_catalog date="23 Sep 2026 07:00:00">
+ <shop>
+  <name>Fixture Sport</name>
+  <company>Fixture Sport</company>
+  <url>https://fixture-sport.example/</url>
+  <currencies>
+   <currency id="RUB" rate="1" />
+  </currencies>
+  <categories>
+   <category id="12971390299">Толстовки, худи, свитшоты</category>
+   <category id="14013400299">Головные уборы</category>
+   <category id="12971300299">Куртки</category>
+   <category id="12971270299">Брюки</category>
+   <category id="23381320299">Трансмиссия</category>
+   <category id="12972900299">Солнцезащитные очки</category>
+   <category id="12971740299">Куртки</category>
+   <category id="12971380299">Шорты, велосипедки</category>
+   <category id="12973120299">Топы бра спортивные</category>
+   <category id="12972830299">Носки</category>
+   <category id="12972150299">Купальники, бикини</category>
+   <category id="12971500299">Футболки</category>
+   <category id="12971890299">Кроссовки</category>
+   <category id="12971420299">Брюки</category>
+   <category id="12971970299">Кеды</category>
+   <category id="12972010299">Шлепанцы</category>
+   <category id="12971990299">Ботинки</category>
+   <category id="12971940299">Кроссовки</category>
+   <category id="18232390299">Гантели</category>
+   <category id="12972780299">Сумки</category>
+   <category id="12972750299">Шапки</category>
+   <category id="12971690299">Брюки</category>
+   <category id="12971370299">Футболки, поло</category>
+   <category id="12980680299">Рюкзаки</category>
+   <category id="12972140299">Термобелье</category>
+   <category id="12972910299">Перчатки, варежки</category>
+   <category id="12974200299">Легинсы</category>
+   <category id="13499690299">Кроссовки</category>
+   <category id="12971540299">Юбки</category>
+   <category id="12971340299">Рубашки</category>
+   <category id="12971830299">Плавки</category>
+   <category id="12971320299">Платья, туники</category>
+   <category id="12972060299">Сандалии</category>
+   <category id="12971960299">Сандалии</category>
+   <category id="12971480299">Костюмы</category>
+   <category id="12971460299">Платья</category>
+   <category id="12971400299">Юбки</category>
+   <category id="20534650299">Палатки и тенты</category>
+   <category id="12971290299">Жилеты</category>
+   <category id="12975540299">Клюшки</category>
+  </categories>
+  <offers>
+   <offer id="30461660299" available="true">
+    <categoryId>12971390299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Худи женское Carhartt Graphic, Зеленый</name>
+    <vendor>Carhartt</vendor>
+    <vendorCode>102791C2H-B68</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/c99/121867150299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/e4a/121867080299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/7e4/121867090299.jpg</picture>
+    <price>4649</price>
+    <oldprice>15499</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30461660299</url>
+    <param name="Цвет">Зеленый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">40,42</param>
+    <param name="Сезон">Всесезонный</param>
+    <param name="Вид спорта">Скейтбординг,Спортивный стиль</param>
+   </offer>
+   <offer id="26504510299" available="true">
+    <categoryId>14013400299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Шапка детская Demix, Белый</name>
+    <vendor>Demix</vendor>
+    <vendorCode>115874DMX-00</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/1af/69518410299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/e62/69913090299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/991/69913100299.jpg</picture>
+    <price>299</price>
+    <oldprice>599</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F26504510299</url>
+    <param name="Цвет">Белый</param>
+    <param name="Пол">Девочки</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">54</param>
+    <param name="Сезон">Зима</param>
+    <param name="Вид спорта">Фитнес и тренинг</param>
+   </offer>
+   <offer id="29685770299" available="true">
+    <categoryId>12971300299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Пуховик женский Bask Echo, Оранжевый</name>
+    <vendor>Bask</vendor>
+    <vendorCode>20216BSK-9B05.9009</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/a91/132263320299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/d8e/104067750299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/182/104067760299.jpg</picture>
+    <price>43699</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F29685770299</url>
+    <param name="Цвет">Оранжевый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">46,48,50</param>
+    <param name="Сезон">Зима,Демисезон</param>
+    <param name="Вид спорта">Походы</param>
+   </offer>
+   <offer id="30690340299" available="true">
+    <categoryId>12971300299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Пуховик женский Mountain Hardwear Ghost, Голубой</name>
+    <vendor>Mountain Hardwear</vendor>
+    <vendorCode>2104741MHW-314</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/c7e/204090810299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/976/204091030299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/26b/123052400299.jpg</picture>
+    <price>38999</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30690340299</url>
+    <param name="Цвет">Голубой</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">44,46,48,50</param>
+    <param name="Сезон">Демисезон,Зима</param>
+    <param name="Вид спорта">Треккинг,Походы</param>
+   </offer>
+   <offer id="30461740299" available="true">
+    <categoryId>12971270299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Брюки женские Carhartt Force Lightweight Utility, Коричневый</name>
+    <vendor>Carhartt</vendor>
+    <vendorCode>103609C2H-217</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/1de/121867240299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/f77/121867250299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a04/121867290299.jpg</picture>
+    <price>4799</price>
+    <oldprice>15999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30461740299</url>
+    <param name="Цвет">Коричневый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">40,42,44-46,48-50</param>
+    <param name="Сезон">Лето</param>
+    <param name="Вид спорта">Скейтбординг,Спортивный стиль</param>
+   </offer>
+   <offer id="27734580299" available="true">
+    <categoryId>23381320299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Цепь велосипедная Stern KMC Z9 1/2"x11/128", 9 скоростей, 114L, Серебряный</name>
+    <vendor>Stern</vendor>
+    <vendorCode>2WVCHNFRC2STN-MX</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/275/113212090299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/bdb/112689170299.jpg</picture>
+    <price>1449</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F27734580299</url>
+    <param name="Цвет">Серебряный</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">None</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">Б/р</param>
+    <param name="Вид спорта">Велоспорт</param>
+   </offer>
+   <offer id="26346080299" available="true">
+    <categoryId>12972900299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Солнцезащитные очки Uvex Sportstyle 233 P, Мультицвет</name>
+    <vendor>Uvex</vendor>
+    <vendorCode>2097.5540UVX-.</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/03f/144775350299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/8c3/141538340299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/6e1/141538350299.jpg</picture>
+    <price>3999</price>
+    <oldprice>4999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F26346080299</url>
+    <param name="Цвет">Мультицвет</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Вид спорта">Спортивный стиль</param>
+   </offer>
+   <offer id="26703710299" available="true">
+    <categoryId>12971740299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Пальто утепленное детское Outventure, Черный</name>
+    <vendor>Outventure</vendor>
+    <vendorCode>117686OUT-99</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/17e/187355060299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/605/175388260299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/197/175652090299.jpg</picture>
+    <price>7999</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F26703710299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Мальчики,Девочки</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">140-146,146-152,152-158,158-164,164-170</param>
+    <param name="Сезон">Зима</param>
+    <param name="Вид спорта">Путешествия</param>
+   </offer>
+   <offer id="32285150299" available="true">
+    <categoryId>12971380299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Шорты женские Reebok, Оранжевый</name>
+    <vendor>Reebok</vendor>
+    <vendorCode>100215976R00-.</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/fea/151003260299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/162/151003290299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/1fd/151003270299.jpg</picture>
+    <price>1999</price>
+    <oldprice>3999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32285150299</url>
+    <param name="Цвет">Оранжевый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">52,54</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Фитнес и тренинг</param>
+   </offer>
+   <offer id="31893700299" available="true">
+    <categoryId>12973120299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Топ бра спортивный Demix ActiveMove Tech, Желтый</name>
+    <vendor>Demix</vendor>
+    <vendorCode>129749DMX-OM</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/848/147002880299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/d4d/146841220299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/851/146841230299.jpg</picture>
+    <price>899</price>
+    <oldprice>2999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F31893700299</url>
+    <param name="Цвет">Желтый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">42,46,48</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Бег</param>
+   </offer>
+   <offer id="27953510299" available="true">
+    <categoryId>12972830299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Носки FILA, 2 пары, Мультицвет</name>
+    <vendor>FILA</vendor>
+    <vendorCode>119593FLA-WM</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/0d3/74427490299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/951/73984440299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a83/73984450299.jpg</picture>
+    <price>599</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F27953510299</url>
+    <param name="Цвет">Мультицвет</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">35-38,39-42,43-46</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Фитнес и тренинг</param>
+   </offer>
+   <offer id="32378410299" available="true">
+    <categoryId>12972150299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Купальник слитный женский Sergio Tacchini, Мультицвет</name>
+    <vendor>Sergio Tacchini</vendor>
+    <vendorCode>STA251F003ST1-Z2</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/847/146227400299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/dab/145265140299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a0b/144971100299.jpg</picture>
+    <price>899</price>
+    <oldprice>2999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32378410299</url>
+    <param name="Цвет">Мультицвет</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">40-42,44,46,48-50,52</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Пляж</param>
+   </offer>
+   <offer id="20277580299" available="true">
+    <categoryId>12972830299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Носки для девочек Columbia Brushed Wool Fleece Crew, 1 пара, Розовый</name>
+    <vendor>Columbia</vendor>
+    <vendorCode>RCS248WWCLB-PK1</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/5f4/78086220299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a18/50488840299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/7f0/50488850299.jpg</picture>
+    <price>599</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F20277580299</url>
+    <param name="Цвет">Розовый</param>
+    <param name="Пол">Девочки</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">27-30,31-34,35-38</param>
+    <param name="Сезон">Демисезон</param>
+    <param name="Вид спорта">Путешествия</param>
+   </offer>
+   <offer id="24045900299" available="true">
+    <categoryId>12971500299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Футболка детская GSD, Белый</name>
+    <vendor>GSD</vendor>
+    <vendorCode>105765G17-00</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/a24/184410820299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/4e2/78098030299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/0e0/49643080299.jpg</picture>
+    <price>299</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F24045900299</url>
+    <param name="Цвет">Белый</param>
+    <param name="Пол">Мальчики,Девочки</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">98-104,110-116,122-128,134-140,146-152,158-164</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Спортивный стиль,Физкультура</param>
+   </offer>
+   <offer id="32774530299" available="true">
+    <categoryId>12971890299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Кроссовки мужские Athlex Navi, Белый</name>
+    <vendor>Athlex</vendor>
+    <vendorCode>132946A31-WB</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/1e9/142764140299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/951/142764150299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/863/142764120299.jpg</picture>
+    <price>4499</price>
+    <oldprice>8999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32774530299</url>
+    <param name="Цвет">Белый</param>
+    <param name="Пол">Мужчины</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">41,42,44,45</param>
+    <param name="Сезон">Лето</param>
+    <param name="Вид спорта">Бег</param>
+   </offer>
+   <offer id="25487850299" available="true">
+    <categoryId>12971420299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Легинсы для девочек Demix, Черный</name>
+    <vendor>Demix</vendor>
+    <vendorCode>110980DMX-99</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/953/77959250299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/3a9/72269240299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a37/72269250299.jpg</picture>
+    <price>699</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F25487850299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Девочки</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">122-128,134-140,146-152,158-164</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Фитнес и тренинг</param>
+   </offer>
+   <offer id="25990110299" available="true">
+    <categoryId>12971970299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Кеды женские Nike Court Legacy Next Nature, Белый</name>
+    <vendor>Nike</vendor>
+    <vendorCode>DH3161N06-101</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/0f3/77252820299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/2b7/61754140299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/feb/61754150299.jpg</picture>
+    <price>11689</price>
+    <oldprice>16699</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F25990110299</url>
+    <param name="Цвет">Белый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">35.5,36.5,37,37.5,38,39,39.5,40,41</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Спортивный стиль</param>
+   </offer>
+   <offer id="32450400299" available="true">
+    <categoryId>12972010299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Шлепанцы женские Kappa Olimpia, Розовый</name>
+    <vendor>Kappa</vendor>
+    <vendorCode>138658KAP-80</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/3dc/144835840299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/e08/144754130299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/7b5/144754160299.jpg</picture>
+    <price>1999</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32450400299</url>
+    <param name="Цвет">Розовый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">36,37,38,39,40,41</param>
+    <param name="Сезон">Всесезонный,Лето</param>
+    <param name="Вид спорта">Пляж</param>
+   </offer>
+   <offer id="31781740299" available="true">
+    <categoryId>12971990299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Ботинки женские Salomon Quest Rove GTX, Серый</name>
+    <vendor>Salomon</vendor>
+    <vendorCode>L47181600S03-.</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/574/142614810299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/8b8/142614780299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/01f/142614830299.jpg</picture>
+    <price>24999</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F31781740299</url>
+    <param name="Цвет">Серый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">36,37,38,40,40.5</param>
+    <param name="Сезон">Демисезон,Лето</param>
+    <param name="Вид спорта">Походы</param>
+   </offer>
+   <offer id="30093190299" available="true">
+    <categoryId>12971940299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Кроссовки женские Craft Endurance Trail, Коричневый</name>
+    <vendor>Craft</vendor>
+    <vendorCode>1913375C1K-250725</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/fcc/140528870299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/62d/122199130299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/603/122199140299.jpg</picture>
+    <price>13899</price>
+    <oldprice>27799</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30093190299</url>
+    <param name="Цвет">Коричневый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">35.5,36.5,37,37.5,38,40</param>
+    <param name="Сезон">Лето</param>
+    <param name="Вид спорта">Бег,Трейлраннинг</param>
+   </offer>
+   <offer id="30784490299" available="true">
+    <categoryId>12971940299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Кроссовки женские Brooks Hyperion Max, Розовый</name>
+    <vendor>Brooks</vendor>
+    <vendorCode>120377B0F-661</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/75e/140526720299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/468/113901400299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/d5c/113901370299.jpg</picture>
+    <price>19499</price>
+    <oldprice>38999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30784490299</url>
+    <param name="Цвет">Розовый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">35.5,36.5,37,37.5</param>
+    <param name="Сезон">Лето</param>
+    <param name="Вид спорта">Бег</param>
+   </offer>
+   <offer id="27976710299" available="true">
+    <categoryId>18232390299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Гантель Demix, 4 кг, Синий</name>
+    <vendor>Demix</vendor>
+    <vendorCode>118854DMX-3M</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/d7f/58007330299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/0aa/58007340299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/151/205301330299.jpg</picture>
+    <price>1599</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F27976710299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Вид спорта">Силовые тренировки,Фитнес и тренинг</param>
+   </offer>
+   <offer id="33561640299" available="true">
+    <categoryId>12971270299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Бриджи женские Demix, Plus Size, Черный</name>
+    <vendor>Demix</vendor>
+    <vendorCode>136621DMX-99</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/37e/162762780299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/ea3/162526700299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/e3d/162526710299.jpg</picture>
+    <price>1399</price>
+    <oldprice>1999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F33561640299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">56-58,58-60,60-62,62-64</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Фитнес и тренинг</param>
+   </offer>
+   <offer id="29748280299" available="true">
+    <categoryId>12972780299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Сумка Athlex, Черный</name>
+    <vendor>Athlex</vendor>
+    <vendorCode>125515A31-99</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/2b3/185660250299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/c51/185217920299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/e31/185217930299.jpg</picture>
+    <price>4999</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F29748280299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">Б/р</param>
+    <param name="Вид спорта">Фитнес и тренинг</param>
+   </offer>
+   <offer id="31670800299" available="true">
+    <categoryId>12972750299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Шапка Bask, Серый</name>
+    <vendor>Bask</vendor>
+    <vendorCode>19H53BSK-9605</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/561/141421010299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/49d/141421050299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/f7a/141421030299.jpg</picture>
+    <price>4899</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F31670800299</url>
+    <param name="Цвет">Серый</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">56,58</param>
+    <param name="Сезон">Зима,Демисезон</param>
+    <param name="Вид спорта">Путешествия</param>
+   </offer>
+   <offer id="31519940299" available="true">
+    <categoryId>12971690299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Брюки утепленные мужские Outventure, Черный</name>
+    <vendor>Outventure</vendor>
+    <vendorCode>129984OUT-99</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/a90/130037850299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/6a6/130037860299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/b89/130037800299.jpg</picture>
+    <price>4999</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F31519940299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Мужчины</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">46,48,50,52,54,56,58</param>
+    <param name="Сезон">Зима</param>
+    <param name="Вид спорта">Походы</param>
+   </offer>
+   <offer id="30369060299" available="true">
+    <categoryId>12971370299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Футболка женская Nike, Черный</name>
+    <vendor>Nike</vendor>
+    <vendorCode>FB4696N06-010</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/9d9/106731940299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a73/106731950299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/346/106731930299.jpg</picture>
+    <price>4249</price>
+    <oldprice>8499</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30369060299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">42-44,46-48,48-50</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Бег</param>
+   </offer>
+   <offer id="32466150299" available="true">
+    <categoryId>12971370299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Гидромайка женская Protest Happy, Синий</name>
+    <vendor>Protest</vendor>
+    <vendorCode>73651002PR0-341</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/e69/149932270299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/0dc/149932250299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/4bc/149932220299.jpg</picture>
+    <price>1199</price>
+    <oldprice>3999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32466150299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">44,46,48</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Серфинг,Отдых на воде,Пляж</param>
+   </offer>
+   <offer id="24045410299" available="true">
+    <categoryId>12971500299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Футболка детская GSD, Синий</name>
+    <vendor>GSD</vendor>
+    <vendorCode>105766G17-Z4</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/356/184539530299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/189/184410890299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/adb/184410900299.jpg</picture>
+    <price>299</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F24045410299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Мальчики,Девочки</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">98-104,110-116,122-128,134-140,146-152,158-164</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Спортивный стиль,Физкультура</param>
+   </offer>
+   <offer id="30076470299" available="true">
+    <categoryId>12980680299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Рюкзак велосипедный Cyclotech 15 л, Синий</name>
+    <vendor>Cyclotech</vendor>
+    <vendorCode>131322CYCT-BM</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/bb8/114122220299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/175/122088980299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/ac2/114122240299.jpg</picture>
+    <price>2449</price>
+    <oldprice>3499</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30076470299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Вид спорта">Велоспорт</param>
+   </offer>
+   <offer id="25639180299" available="true">
+    <categoryId>12972140299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Термобелье низ женское Craft, Черный</name>
+    <vendor>Craft</vendor>
+    <vendorCode>1911150C1K-999914</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/a42/63117950299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/945/63118150299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a20/63118160299.jpg</picture>
+    <price>4999</price>
+    <oldprice>9999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F25639180299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">40-42,42-44</param>
+    <param name="Сезон">Демисезон,Зима</param>
+    <param name="Вид спорта">Фитнес и тренинг,Путешествия,Походы</param>
+   </offer>
+   <offer id="22930630299" available="true">
+    <categoryId>12972910299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Перчатки Ziener, Черный</name>
+    <vendor>Ziener</vendor>
+    <vendorCode>190021ZNR-12</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/e46/77933560299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/ecb/50344840299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/f54/50344850299.jpg</picture>
+    <price>2499</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F22930630299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">15.2,16.5,17.8,19,20.3,21.6,22.8,24.1</param>
+    <param name="Сезон">Зима</param>
+    <param name="Вид спорта">Беговые лыжи</param>
+   </offer>
+   <offer id="28009980299" available="true">
+    <categoryId>12971690299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Брюки мужские Bask Nord, Черный</name>
+    <vendor>Bask</vendor>
+    <vendorCode>19213BSK-9009</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/9ef/166545990299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/1be/81696450299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/701/81696460299.jpg</picture>
+    <price>13499</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F28009980299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Мужчины</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">48,52,54,56</param>
+    <param name="Сезон">Зима</param>
+    <param name="Вид спорта">Походы</param>
+   </offer>
+   <offer id="25832040299" available="true">
+    <categoryId>12974200299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Легинсы женские Nike Pro 365, Черный</name>
+    <vendor>Nike</vendor>
+    <vendorCode>DA0483N06-013</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/26e/87635750299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a46/83993290299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/607/83993300299.jpg</picture>
+    <price>6499</price>
+    <oldprice>12999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F25832040299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">40-42,48-50,50-52</param>
+    <param name="Сезон">Демисезон</param>
+    <param name="Вид спорта">Фитнес и тренинг</param>
+   </offer>
+   <offer id="33486080299" available="true">
+    <categoryId>13499690299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Кроссовки для мальчиков GSD Want 2.0, Синий</name>
+    <vendor>GSD</vendor>
+    <vendorCode>142876G17-Z2</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/051/153933600299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/5e8/151494540299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/35b/151494600299.jpg</picture>
+    <price>999</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F33486080299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Мальчики</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">31,32,33,34,36,37,38</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Спортивный стиль</param>
+   </offer>
+   <offer id="32377660299" available="true">
+    <categoryId>12971540299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Юбка для девочек Lotto Squadra, Синий</name>
+    <vendor>Lotto</vendor>
+    <vendorCode>218891L0W-9XX</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/c75/162460060299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/162/162460070299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/0ce/162460110299.jpg</picture>
+    <price>1749</price>
+    <oldprice>3499</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32377660299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Девочки</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">130,140,154,164</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Теннис</param>
+   </offer>
+   <offer id="30254020299" available="true">
+    <categoryId>12971340299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Рубашка женская Bask Lynx, Синий</name>
+    <vendor>Bask</vendor>
+    <vendorCode>19108BSK-R515.736W</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/802/113291970299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/f4f/111461690299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/c1f/111461700299.jpg</picture>
+    <price>11499</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30254020299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">46,48,50</param>
+    <param name="Сезон">Лето,Демисезон</param>
+    <param name="Вид спорта">Путешествия</param>
+   </offer>
+   <offer id="32485250299" available="true">
+    <categoryId>12971830299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Плавки-шорты для мальчиков PUMA Swim, Красный</name>
+    <vendor>Puma</vendor>
+    <vendorCode>938139P0P-03</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/329/157418400299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a18/157418420299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/615/157418440299.jpg</picture>
+    <price>1749</price>
+    <oldprice>2499</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32485250299</url>
+    <param name="Цвет">Красный</param>
+    <param name="Пол">Мальчики</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">152,164</param>
+    <param name="Сезон">Всесезонный,Лето</param>
+    <param name="Вид спорта">Плавание</param>
+   </offer>
+   <offer id="30188910299" available="true">
+    <categoryId>12971320299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Платье женское Lotto Tech, Синий</name>
+    <vendor>Lotto</vendor>
+    <vendorCode>220442L0W-7FC</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/d80/122123590299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/484/122123600299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/7ba/122123620299.jpg</picture>
+    <price>2549</price>
+    <oldprice>8499</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30188910299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">40-42,44,46,48-50</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Теннис,Падел-теннис</param>
+   </offer>
+   <offer id="33294700299" available="true">
+    <categoryId>12972060299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Сандалии детские Crocs Crocband Cruiser, Синий</name>
+    <vendor>Crocs</vendor>
+    <vendorCode>209423C1G-4OT</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/01b/146790130299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/bf6/146432880299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/a33/146432900299.jpg</picture>
+    <price>2819</price>
+    <oldprice>4699</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F33294700299</url>
+    <param name="Цвет">Синий</param>
+    <param name="Пол">Мальчики,Девочки</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">28,29,30,31-32,33-34,34-35,36-37</param>
+    <param name="Сезон">Лето</param>
+    <param name="Вид спорта">Пляж</param>
+   </offer>
+   <offer id="30737210299" available="true">
+    <categoryId>12971960299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Шлепанцы женские Birkenstock Gizeh, Зеленый</name>
+    <vendor>Birkenstock</vendor>
+    <vendorCode>1026525B3L-.</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/849/140646980299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/cf5/140646940299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/5df/150480960299.jpg</picture>
+    <price>9999</price>
+    <oldprice>19999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30737210299</url>
+    <param name="Цвет">Зеленый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">37,38,39,40</param>
+    <param name="Сезон">Лето</param>
+    <param name="Вид спорта">Путешествия</param>
+   </offer>
+   <offer id="32096000299" available="true">
+    <categoryId>12971480299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Спортивный костюм для девочек Champion, Черный</name>
+    <vendor>Champion</vendor>
+    <vendorCode>405145C0K-KK001</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/ae7/148383710299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/508/148383740299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/280/148383760299.jpg</picture>
+    <price>2749</price>
+    <oldprice>5499</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F32096000299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Девочки</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">126-131,150-155,162-167</param>
+    <param name="Сезон">Демисезон,Лето</param>
+    <param name="Вид спорта">Спортивный стиль</param>
+   </offer>
+   <offer id="30978460299" available="true">
+    <categoryId>12971460299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Платье для девочек FILA, Черный</name>
+    <vendor>FILA</vendor>
+    <vendorCode>116766FLA-BW</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/b61/121206170299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/eef/121160810299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/46a/121160850299.jpg</picture>
+    <price>1959</price>
+    <oldprice>2799</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F30978460299</url>
+    <param name="Цвет">Черный</param>
+    <param name="Пол">Девочки</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Дети</param>
+    <param name="Размер">122-128,146-152,158-164,164-170</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Теннис</param>
+   </offer>
+   <offer id="31887060299" available="true">
+    <categoryId>12971400299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Юбка-шорты женская FILA, Белый</name>
+    <vendor>FILA</vendor>
+    <vendorCode>134093FLA-00</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/031/140669070299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/b1a/140669080299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/1db/140669090299.jpg</picture>
+    <price>2499</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F31887060299</url>
+    <param name="Цвет">Белый</param>
+    <param name="Пол">Женщины</param>
+    <param name="Пол">женский</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">46,48,50</param>
+    <param name="Сезон">Лето,Всесезонный</param>
+    <param name="Вид спорта">Теннис,Падел-теннис</param>
+   </offer>
+   <offer id="22821020299" available="true">
+    <categoryId>20534650299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Палатка 2-местная VauDe Campo Compact XT 2P, Зеленый</name>
+    <vendor>VauDe</vendor>
+    <vendorCode>14221.459V02-.</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/e9d/64097360299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/904/188246160299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/09b/121742910299.jpg</picture>
+    <price>22499</price>
+    <oldprice>44999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F22821020299</url>
+    <param name="Цвет">Зеленый</param>
+    <param name="Пол">Мужчины,Женщины</param>
+    <param name="Пол">унисекс</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">Без размера</param>
+    <param name="Сезон">Трехсезонный</param>
+    <param name="Вид спорта">Походы,Треккинг</param>
+   </offer>
+   <offer id="34151060299" available="true">
+    <categoryId>12971290299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Жилет утепленный оверсайз Demix x AYTΛO, Красный</name>
+    <vendor>Demix</vendor>
+    <vendorCode>139097DMX-R2</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/d63/167233380299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/01e/167233280299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/d8b/165351790299.jpg</picture>
+    <price>6499</price>
+    <oldprice>12999</oldprice>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F34151060299</url>
+    <param name="Цвет">Красный</param>
+    <param name="Пол">Женщины,Мужчины</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Взрослые</param>
+    <param name="Размер">44-46,48-50,52-54,56-58</param>
+    <param name="Сезон">Зима</param>
+    <param name="Вид спорта">Спортивный стиль</param>
+   </offer>
+   <offer id="28270610299" available="true">
+    <categoryId>12975540299</categoryId>
+    <currencyId>RUB</currencyId>
+    <name>Клюшка хоккейная подростковая Bauer Nexus Sync INT, Мультицвет</name>
+    <vendor>Bauer</vendor>
+    <vendorCode>1059834B04-P92</vendorCode>
+    <picture>https://cdn.example/upload/mdm/media_content/b6d/81159950299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/7ab/72235600299.jpg</picture>
+    <picture>https://cdn.example/upload/mdm/media_content/912/72235610299.jpg</picture>
+    <price>27799</price>
+    <url>https://track.example/g/abc/?erid=E1&amp;ulp=https%3A%2F%2Fsport.example%2F28270610299</url>
+    <param name="Цвет">Мультицвет</param>
+    <param name="Пол">Мальчики</param>
+    <param name="Пол">мужской</param>
+    <param name="Возраст">Дети</param>
+    <param name="Вид спорта">Хоккей</param>
+   </offer>
+  </offers>
+ </shop>
+</yml_catalog>

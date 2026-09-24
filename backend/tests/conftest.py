@@ -126,6 +126,18 @@ def _stub_neuro_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _all_shop_connectors_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Набор выключенных коннекторов тесты задают сами, а не берут из `backend/.env`.
+
+    Там с 21.09 стоит `SHOP_DISABLED_CONNECTORS=gdeslon_zarina` (D-0.44, владелец: Зарину пока
+    не интегрируем), и без этой фикстуры личная настройка разработчика роняла бы тесты реестра,
+    CRM и стыков. Тест, которому нужен выключенный коннектор, ставит своё значение сам."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "shop_disabled_connectors", "")
+
+
+@pytest.fixture(autouse=True)
 def _stub_bg_removal(monkeypatch: pytest.MonkeyPatch) -> None:
     """D-66: keep background removal on the stub in tests — the real onnx provider would load the
     U2Net model and run onnxruntime on every wardrobe add, slowing the suite. Same setattr-on-
@@ -268,12 +280,19 @@ def _clear_rate_limits() -> None:
         # ложной причине. Оба ключа: `weather:` (живой) и `stale:weather:` (подстилка).
         "weather:*",
         "stale:weather:*",
+        # D-0.49 (фаза C ленты магазинов): кэш профиля `shop:profile:{uid}` и память шторки
+        # `shop:sizes:{uid}` / `shop:price_max:{uid}`. Ключи по id пользователя, а id стартуют
+        # заново в каждом тесте — без уборки тест получал бы профиль ЧУЖОГО человека из кэша.
+        "shop:*",
         # D-136: кэш курса доллара для отчёта о себестоимости. Сейчас тесты его не пишут (сеть
         # заглушена, `_fetch` возвращает None), но ключ переживает тест по построению — и первый
         # же тест, который застабит источник, начнёт кормить своим курсом соседей. Рублёвые суммы
         # разъедутся молча: они останутся правдоподобными.
         "fx:*",
         "stale:fx:*",
+        # D-0.36: лок снятия фида (`shop:sync:lock:<коннектор>`) и анти-DoS-окна Shop. Ключи
+        # строятся из ключа коннектора и id юзера — и то и другое повторяется между тестами.
+        "shop:*",
     ):
         for key in client.scan_iter(match=pattern):
             client.delete(key)

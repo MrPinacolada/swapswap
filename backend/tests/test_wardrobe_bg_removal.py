@@ -192,17 +192,23 @@ class _RecordingCutout:
 
 
 class _OkPackshot:
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+    async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: object = None
+    ) -> bytes:
         return b"packshot-png"
 
 
 class _BoomPackshot:
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+    async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: object = None
+    ) -> bytes:
         raise RuntimeError("model renamed / credits over / proxy down")
 
 
 class _HangingPackshot:
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+    async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: object = None
+    ) -> bytes:
         await asyncio.sleep(30)
         return b"never"
 
@@ -386,7 +392,9 @@ async def test_packshot_needs_trans_border_consent(
     cut = _RecordingCutout()
 
     class _MustNotRun:
-        async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+        async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: object = None
+    ) -> bytes:
             raise AssertionError("пэкшот вызван без трансграничного согласия")
 
     await wardrobe.process_bg_removal(sm, cut, mem_storage, wid, packshot=_MustNotRun())
@@ -413,7 +421,9 @@ class _PickyCutout:
 
 
 class _GarbagePackshot:
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+    async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: object = None
+    ) -> bytes:
         return b"garbage-from-provider"
 
 
@@ -444,7 +454,9 @@ class _MimeRecordingPackshot:
     def __init__(self) -> None:
         self.mimes: list[str] = []
 
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+    async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: object = None
+    ) -> bytes:
         self.mimes.append(mime)
         return b"packshot-png"
 

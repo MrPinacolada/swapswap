@@ -10,7 +10,7 @@ import threading
 import pytest
 from PIL import Image
 
-from app.services.images import InvalidImage, process_image
+from app.services.images import FEED_EXTRA_FORMATS, InvalidImage, process_image
 
 
 def _jpeg_with_exif(w: int, h: int) -> bytes:
@@ -56,6 +56,28 @@ def test_rejects_disallowed_format() -> None:
         process_image(buf.getvalue(), 1200)
 
 
+def test_webp_only_for_shop_feeds_and_always_re_encoded() -> None:
+    """Партнёрский CDN отдаёт WebP, причём под расширением `.jpg` — без этого весь каталог
+    магазина молча оставался без превью и без полосы стекла. Фото пользователей это послабление
+    не касается, и наружу всё равно уходит наш JPEG."""
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), (10, 120, 200)).save(buf, format="WEBP")
+    webp = buf.getvalue()
+
+    with pytest.raises(InvalidImage):
+        process_image(webp, 1200)  # путь пользовательских фото не изменился
+
+    data, content_type, ext = process_image(webp, 1200, extra_formats=FEED_EXTRA_FORMATS)
+    assert (content_type, ext) == ("image/jpeg", "jpg"), "исходник наружу не уходит"
+    assert Image.open(io.BytesIO(data)).format == "JPEG"
+
+    # Прозрачный WebP кладётся на белое, а не на чёрное: товар снят на белом фоне.
+    buf = io.BytesIO()
+    Image.new("RGBA", (40, 40), (255, 0, 0, 0)).save(buf, format="WEBP")
+    clean, _, _ = process_image(buf.getvalue(), 1200, extra_formats=FEED_EXTRA_FORMATS)
+    assert Image.open(io.BytesIO(clean)).convert("RGB").getpixel((5, 5)) == (255, 255, 255)
+
+
 # --- Регрессия «CPU на event loop» (аудит прод-логов 2026-09-01) ------------------------------
 # Pillow-обработка кадра (verify → decode → LANCZOS → re-encode) вызывалась синхронно прямо из
 # async-хендлеров: на время загрузки чужой вещи (до 5 кадров по 8 МБ) event loop всего процесса
@@ -71,9 +93,15 @@ async def test_heavy_work_runs_off_the_event_loop_thread() -> None:
     ran_on: list[int] = []
     real = images.process_image
 
-    def spy(raw: bytes, max_dim: int) -> tuple[bytes, str, str]:
+    def spy(
+        raw: bytes,
+        max_dim: int,
+        *,
+        extra_formats: frozenset[str] = frozenset(),
+        crop: images.CropFraction | None = None,
+    ) -> tuple[bytes, str, str]:
         ran_on.append(threading.get_ident())
-        return real(raw, max_dim)
+        return real(raw, max_dim, extra_formats=extra_formats, crop=crop)
 
     images.process_image = spy  # type: ignore[assignment]
     try:
@@ -124,3 +152,32 @@ def test_no_async_caller_bypasses_the_thread_wrapper() -> None:
     assert not offenders, "CPU-обработка фото вызвана из async-кода напрямую: " + ", ".join(
         offenders
     )
+
+
+def test_process_image_crops_by_fractions_before_resizing() -> None:
+    """Кроп до рамки вещи (D-0.46, 23.09): доли ПОВЁРНУТОГО кадра, режется ДО ресайза — один
+    декод, один энкод; вырожденный кроп и «весь кадр» молча не применяются."""
+    import io
+
+    from PIL import Image
+
+    from app.services.images import process_image
+
+    def _jpeg(size: tuple[int, int]) -> bytes:
+        out = io.BytesIO()
+        Image.new("RGB", size, (10, 200, 10)).save(out, format="JPEG", quality=85)
+        return out.getvalue()
+
+    def _size(data: bytes) -> tuple[int, int]:
+        with Image.open(io.BytesIO(data)) as im:
+            return im.size
+
+    raw = _jpeg((200, 100))
+    data, _, _ = process_image(raw, 1200, crop=(0.25, 0.1, 0.75, 0.9))
+    assert _size(data) == (100, 80)
+    for crop in ((0.4, 0.4, 0.42, 0.42), (0.0, 0.0, 1.0, 1.0)):
+        data, _, _ = process_image(raw, 1200, crop=crop)
+        assert _size(data) == (200, 100), crop
+    # Сначала кроп, потом ресайз: 400×200 → половина по ширине 200×200 → max_dim 100 → 100×100.
+    data, _, _ = process_image(_jpeg((400, 200)), 100, crop=(0.25, 0.0, 0.75, 1.0))
+    assert _size(data) == (100, 100)

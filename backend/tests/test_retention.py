@@ -824,6 +824,7 @@ async def test_run_retention_actually_invokes_every_pass(
         "purge_admin_audit": "admin_audit",
         "purge_deleted_user_wardrobes": "wardrobes",
         "purge_deleted_user_signals": "deleted_user_signals",
+        "purge_shop_out_intents": "shop_out_intents",
     }
     for attr, label in passes.items():
         monkeypatch.setattr(retention, attr, _spy(label))
@@ -1008,9 +1009,7 @@ async def _signal_rows(sm: async_sessionmaker[AsyncSession], uid: int) -> tuple[
     async with sm() as s:
         counts = []
         for model in (ItemInteraction, UserCategoryTaste, Favorite):
-            n = await s.scalar(
-                select(func.count()).select_from(model).where(model.user_id == uid)
-            )
+            n = await s.scalar(select(func.count()).select_from(model).where(model.user_id == uid))
             counts.append(n or 0)
     return counts[0], counts[1], counts[2]
 
@@ -1239,3 +1238,215 @@ async def test_live_left_increment_survives_the_archive(
     async with sm() as s, s.begin():
         await feed_worker.heal_feed_counters(s)
     assert await _counters(sm, item_id) == (3, 2, 1)
+
+
+# ── Security 21.09: H-1 (shop_favorites/shop_swipes_left ушедших) и M-4 (subid 12 мес) ────────
+async def _shop_product(sm: async_sessionmaker[AsyncSession]) -> int:
+    from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
+    from app.models.shop import ShopProduct, ShopStore
+
+    async with sm() as s, s.begin():
+        store = ShopStore(
+            connector_key="fx_store",
+            network=ShopNetwork.ADMITAD,
+            ready_for_feed=True,  # D-0.48: фикстура — выпущенный магазин
+            external_id="1",
+            name="Магазин",
+            placement=ShopPlacement.MAIN,
+            enabled=True,
+        )
+        s.add(store)
+        await s.flush()
+        p = ShopProduct(
+            store_id=store.id,
+            external_key="k1",
+            title="Пальто",
+            price=2490,
+            pictures=[],
+            attrs={},
+            has_sizes=False,
+            out_url="https://ad.example/g/x/",
+            available=True,
+            status=ShopProductStatus.ACTIVE,
+            content_hash="h",
+        )
+        s.add(p)
+        await s.flush()
+        return p.id
+
+
+async def test_deleted_user_shop_rows_purged(sm: async_sessionmaker[AsyncSession]) -> None:
+    from sqlalchemy import func, select
+
+    from app.models.shop import ShopFavorite, ShopSwipeLeft
+
+    gone = await _user(sm, "+79993339101")
+    alive = await _user(sm, "+79993339102")
+    pid = await _shop_product(sm)
+    async with sm() as s, s.begin():
+        for uid in (gone, alive):
+            s.add(ShopFavorite(user_id=uid, product_id=pid, saved_price=2490))
+            s.add(ShopSwipeLeft(user_id=uid, product_id=pid, until=datetime.now(UTC)))
+        u = await s.get(User, gone)
+        assert u is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
+
+    purged = await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30)
+    assert purged >= 2
+    async with sm() as s:
+        for model in (ShopFavorite, ShopSwipeLeft):
+            assert await s.scalar(select(func.count()).where(model.user_id == gone)) == 0
+            assert await s.scalar(select(func.count()).where(model.user_id == alive)) == 1
+
+
+async def test_shop_out_click_subid_nulled_after_ttl(sm: async_sessionmaker[AsyncSession]) -> None:
+    from sqlalchemy import select
+
+    from app.models.shop import ShopOutClick
+
+    pid = await _shop_product(sm)
+    async with sm() as s, s.begin():
+        old = ShopOutClick(product_id=pid, subid="a" * 16)
+        old.created_at = datetime.now(UTC) - timedelta(days=400)
+        fresh = ShopOutClick(product_id=pid, subid="b" * 16)
+        s.add_all([old, fresh])
+        await s.flush()
+        old_id, fresh_id = old.id, fresh.id
+
+    await retention.purge_session_analytics(sm, days=365)
+    async with sm() as s:
+        rows = {c.id: c.subid for c in (await s.scalars(select(ShopOutClick))).all()}
+    assert rows[old_id] is None and rows[fresh_id] == "b" * 16
+
+
+# ── D-0.49 фаза B (юрист §5 п.2): намерения 120 дней, чистка ушедших, удаление аккаунта ───────
+
+
+async def _store_of(sm: async_sessionmaker[AsyncSession], product_id: int) -> int:
+    from app.models.shop import ShopProduct
+
+    async with sm() as s:
+        store_id = await s.scalar(select(ShopProduct.store_id).where(ShopProduct.id == product_id))
+    assert store_id is not None
+    return int(store_id)
+
+
+async def _seed_phase_b(
+    sm: async_sessionmaker[AsyncSession], uid: int, pid: int, store_id: int
+) -> None:
+    """Намерение + оба агрегата вкуса одного человека."""
+    from app.models.shop_out_intent import ShopOutIntent
+    from app.models.user_store_taste import UserStoreTaste
+
+    async with sm() as s, s.begin():
+        s.add(
+            ShopOutIntent(
+                user_id=uid, product_token=f"t{pid}", store_id=store_id, category_key="DRESSES"
+            )
+        )
+        s.add(
+            UserCategoryTaste(
+                user_id=uid,
+                category_key="DRESSES",
+                season=TasteSeason.WINTER,
+                group_key="DRESSES",
+                favorite_rate=0.7,
+                skip_rate=0.3,
+                sample_count=1,
+                zoom_rate=0.0,
+            )
+        )
+        s.add(UserStoreTaste(user_id=uid, store_id=store_id, taste_score=4.0))
+
+
+async def _phase_b_rows(sm: async_sessionmaker[AsyncSession], uid: int) -> tuple[int, int, int]:
+    """(shop_out_intents, user_category_taste, user_store_taste) этого юзера."""
+    from app.models.shop_out_intent import ShopOutIntent
+    from app.models.user_store_taste import UserStoreTaste
+
+    async with sm() as s:
+        counts = []
+        for model in (ShopOutIntent, UserCategoryTaste, UserStoreTaste):
+            n = await s.scalar(select(func.count()).select_from(model).where(model.user_id == uid))
+            counts.append(n or 0)
+    return counts[0], counts[1], counts[2]
+
+
+async def test_shop_out_intents_purged_after_120_days(sm: async_sessionmaker[AsyncSession]) -> None:
+    """Сырые намерения живут `shop_intent_retention_days` = 120 (окно пересчёта 90 + буфер);
+    старше — хранение без цели. Граница строгая: 119 дней остаётся, 121 уходит. Идемпотентно."""
+    from app.models.shop_out_intent import ShopOutIntent
+
+    assert get_settings().shop_intent_retention_days == 120
+    uid = await _user(sm, "+79993339201")
+    pid = await _shop_product(sm)
+    store_id = await _store_of(sm, pid)
+
+    def _intent() -> ShopOutIntent:
+        return ShopOutIntent(
+            user_id=uid, product_token=f"t{pid}", store_id=store_id, category_key="DRESSES"
+        )
+
+    async with sm() as s, s.begin():
+        stale, edge, fresh = _intent(), _intent(), _intent()
+        stale.created_at = datetime.now(UTC) - timedelta(days=121)
+        edge.created_at = datetime.now(UTC) - timedelta(days=119)
+        s.add_all([stale, edge, fresh])
+        await s.flush()
+        edge_id, fresh_id = edge.id, fresh.id
+
+    days = get_settings().shop_intent_retention_days
+    assert await retention.purge_shop_out_intents(sm, days=days) == 1
+    async with sm() as s:
+        left = set((await s.scalars(select(ShopOutIntent.id))).all())
+    assert left == {edge_id, fresh_id}
+    assert await retention.purge_shop_out_intents(sm, days=days) == 0
+
+
+async def test_deleted_user_intents_and_store_taste_purged(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """`purge_deleted_user_signals` подбирает и намерения, и вкус по магазину ушедших (бэклог и
+    страховка к немедленной чистке в `delete_account`); живой не задет; grace уважается."""
+    gone = await _user(sm, "+79993339211")
+    alive = await _user(sm, "+79993339212")
+    fresh = await _user(sm, "+79993339213")
+    pid = await _shop_product(sm)
+    store_id = await _store_of(sm, pid)
+    for uid in (gone, alive, fresh):
+        await _seed_phase_b(sm, uid, pid, store_id)
+    async with sm() as s, s.begin():
+        u = await s.get(User, gone)
+        f = await s.get(User, fresh)
+        assert u is not None and f is not None
+        u.deleted_at = datetime.now(UTC) - timedelta(days=31)
+        f.deleted_at = datetime.now(UTC) - timedelta(days=5)  # внутри grace
+
+    purged = await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30)
+    assert purged == 3  # намерение + срез вкуса + вкус по магазину
+    assert await _phase_b_rows(sm, gone) == (0, 0, 0)
+    assert await _phase_b_rows(sm, alive) == (1, 1, 1)
+    assert await _phase_b_rows(sm, fresh) == (1, 1, 1)
+    assert await retention.purge_deleted_user_signals(sm, batch=100, grace_days=30) == 0
+
+
+async def test_delete_account_wipes_intents_and_both_taste_tables_immediately(
+    sm: async_sessionmaker[AsyncSession], mem_storage: MemoryStorageProvider
+) -> None:
+    """Юрист §5 п.2: при удалении аккаунта намерения и профиль вкуса чистятся СРАЗУ, в той же
+    транзакции, а не на 30-й день — CASCADE при мягком удалении не сработает. Чужие строки целы."""
+    uid = await _user(sm, "+79993339221")
+    other = await _user(sm, "+79993339222")
+    pid = await _shop_product(sm)
+    store_id = await _store_of(sm, pid)
+    for who in (uid, other):
+        await _seed_phase_b(sm, who, pid, store_id)
+    assert await _phase_b_rows(sm, uid) == (1, 1, 1)
+
+    await account_service.delete_account(sm, user_id=uid, storage=mem_storage)
+
+    assert await _phase_b_rows(sm, uid) == (0, 0, 0)
+    assert await _phase_b_rows(sm, other) == (1, 1, 1)
+    async with sm() as s:
+        u = await s.get(User, uid)
+    assert u is not None and u.deleted_at is not None

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from arq import cron
+from arq import cron, func
 from arq.connections import RedisSettings
 
 from app.core.config import get_settings
@@ -34,6 +34,19 @@ from app.workers.look_tryon import run_daily_look_render, run_look_tryon
 from app.workers.metrika_conversions import run_pickup_conversion_upload
 from app.workers.moderation import moderate_item, remoderate_item, sweep_stuck_pending
 from app.workers.retention import run_retention
+from app.workers.shop import (
+    MEDIA_JOB_TIMEOUT_SEC,
+    SYNC_JOB_TIMEOUT_SEC,
+    shop_frames_collect,
+    shop_frames_submit,
+    shop_frames_tick,
+    shop_media,
+    shop_media_backfill_tick,
+    shop_media_orphans_sweep,
+    shop_store_logo,
+    shop_sync_all,
+    shop_sync_store,
+)
 from app.workers.wardrobe import remove_background
 from app.ws.manager import manager
 
@@ -145,6 +158,25 @@ class WorkerSettings:
         remove_background,
         run_look_tryon,
         run_daily_look_render,
+        # SWAP Shop (08-ui-final §1.4): снятие фида одного магазина — свой бюджет времени,
+        # общий `job_timeout` считан под модерацию и файл Admitad в него не укладывается.
+        # Ставится кроном `shop_sync_all` и вручную из CRM; идемпотентно (upsert + Valkey-лок).
+        # `keep_result=0`: постановка идёт с фиксированным `_job_id` на коннектор (дедуп кликов
+        # «Снять фид»), а arq отказывает в задаче, пока в Valkey лежит РЕЗУЛЬТАТ с тем же id —
+        # с дефолтным часом хранения ручное снятие запиралось бы на час после каждого прогона.
+        # Итог снятия и так живёт в `shop_stores.last_sync_stats`, а не в результате задачи.
+        func(shop_sync_store, timeout=SYNC_JOB_TIMEOUT_SEC, keep_result=0),
+        # `shop_media` ЖИВЁТ В ОЧЕРЕДИ МЕДИА (`run.py`, D-142); здесь — ради того же переходного
+        # окна, что у `remove_background`: задача, попавшая в общую очередь, не должна зависнуть.
+        func(shop_media, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        func(shop_store_logo, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        # D-0.46: порядок кадров от нейронки. Живут в медиа-очереди (`run.py`), здесь — на то же
+        # переходное окно, что и `shop_media`; `shop_frames_tick` — крон основного воркера.
+        func(shop_frames_submit, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        func(shop_frames_collect, timeout=MEDIA_JOB_TIMEOUT_SEC),
+        shop_frames_tick,
+        shop_media_backfill_tick,
+        shop_media_orphans_sweep,
     ]
     cron_jobs = [
         # Пульс воркера для /health/deep — каждую минуту и безусловно (инцидент 09.08: воркер
@@ -180,6 +212,20 @@ class WorkerSettings:
         # оплате за конверсии нужен свежий сигнал, иначе он перестаёт откручивать; при этом
         # чаще незачем, заявок единицы. Выключено флагом, пока не проверен приём в Директе.
         cron(run_pickup_conversion_upload, minute=set(range(7, 60, 10))),
+        # SWAP Shop (08-ui-final §1.4): ежесуточное снятие фидов в `shop_sync_hour_utc` (2:00 UTC =
+        # 5:00 МСК, ночь у всех трёх городов). Минута 10 — мимо слотов :00/:15/:20 ретеншна и
+        # ранжирования. Сам крон только раскладывает `shop_sync_store` по коннекторам; спит,
+        # пока `shop_feed_enabled` выключен.
+        cron(shop_sync_all, hour=_settings.shop_sync_hour_utc, minute=10),
+        # D-0.46: каждые 10 минут `collect` партий нейронки, в начале часа ещё и `submit`; обе
+        # задачи уезжают в медиа-очередь. Без флага `SHOP_FRAMES_ENABLED` крон пустой.
+        cron(shop_frames_tick, minute=set(range(3, 60, 10))),
+        # D-0.48: шаг прогона «обработать все фото магазина». Каждые 2 минуты — пейсинг
+        # держит не расписание, а глубина медиа-очереди; тик просто даёт ей шанс не пустовать.
+        cron(shop_media_backfill_tick, minute=set(range(0, 60, 2))),
+        # Сироты медиа магазинов: 04:30 UTC — после снятия (02:10) и ретеншна (03:xx), чтобы
+        # свежие кадры ночного пересъёма успели закоммититься и не попали под уборку.
+        cron(shop_media_orphans_sweep, hour=4, minute=30),
     ]
     # B-53: explicit budgets — the arq DEFAULTS (job_timeout=300s, max_tries=5) would kill a
     # worst-case ladder pass mid-flight and then replay the WHOLE ladder up to 5×. The ladder owns

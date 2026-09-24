@@ -21,6 +21,7 @@ from app.api import admin_accounts as admin_accounts_api
 from app.api import admin_analytics as admin_analytics_api
 from app.api import admin_money as admin_money_api
 from app.api import admin_money_report as admin_money_report_api
+from app.api import admin_shop as admin_shop_api
 from app.api import analytics as analytics_api
 from app.api import app_version as app_version_api
 from app.api import auth as auth_api
@@ -39,6 +40,7 @@ from app.api import pickup as pickup_api
 from app.api import points as points_api
 from app.api import push as push_api
 from app.api import referrals as referrals_api
+from app.api import shop as shop_api
 from app.api import swipes as swipes_api
 from app.api import tg as tg_api
 from app.api import tryon as tryon_api
@@ -255,6 +257,7 @@ app.include_router(feedback_api.router)  # D-72: «Написать нам» (al
 app.include_router(pickup_api.router)  # D-78: публичная форма заявки на вывоз (без auth)
 app.include_router(referrals_api.router)  # D-132: приглашения (две ручки публичные, без auth)
 app.include_router(wardrobe_api.router)  # D-66: personal wardrobe (behind WARDROBE_ENABLED)
+app.include_router(shop_api.router)  # D-0.36: SWAP Shop — товары магазинов (за SHOP_FEED_ENABLED)
 app.include_router(vision_api.router)  # D-67: stateless photo auto-detect (feed + wardrobe)
 app.include_router(tryon_api.router)
 app.include_router(billing_api.router)  # D-55: пакеты примерок (ЮKassa)
@@ -266,6 +269,7 @@ app.include_router(admin_analytics_api.router)  # D-60: раздел «Анал�
 app.include_router(admin_money_api.router)  # D-138 (draft): «Деньги» — таблицы ввода + CSV
 app.include_router(admin_money_report_api.router)  # D-138 (draft): «Деньги» — сводка и «Фичи»
 app.include_router(admin_accounts_api.router)  # D-139 (draft): инвайты + именные учётки CRM
+app.include_router(admin_shop_api.router)  # D-0.36: раздел «Магазины» в CRM (08-ui-final §3)
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)
 app.include_router(legal_api.router)
