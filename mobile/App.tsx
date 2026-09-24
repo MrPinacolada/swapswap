@@ -30,6 +30,8 @@ import { ErrorBoundary } from './src/components/ui/ErrorBoundary';
 import { installGlobalErrorReporter } from './src/lib/clientLog';
 import { installPushTokenSync } from './src/lib/pushTokenSync';
 import { installPushRuntime } from './src/lib/pushRuntime';
+import { installFeedPositionSync } from './src/store/feedModeSync';
+import { installOnboardingSync } from './src/store/onboardingSync';
 import { installTelemetry, trackAppOpen, trackScreen } from './src/lib/telemetry';
 import {
   AutumnLeavesOverlay,
@@ -83,6 +85,12 @@ installPushRuntime();
 // 31.08) на нём держатся ещё модерация фото и примерка, и молчаливый отзыв отнял бы у человека
 // публикацию вещей за выключенный тумблер уведомлений.
 installPushTokenSync();
+// D-0.36 (SWAP Shop): серверная позиция ленты ⇄ стор `feedMode`. Под флагом `SHOP_FEED`; без
+// него функция выходит сразу и стор живёт диском, как раньше.
+installFeedPositionSync();
+// D-0.29 (онбординг v2): `POST /users/me/onboarding/complete` и его повтор после сетевой ошибки.
+// Под флагом `SHOP_FEED`; без него порт не ставится, завершение живёт на диске, как раньше.
+installOnboardingSync();
 
 // D-60: screen_view по фактической смене роута (дедуп подряд идущих одинаковых имён — onStateChange
 // стреляет и на параметры). Имена — из RootNavigator/TabNavigator, зеркалятся серверным enum'ом.

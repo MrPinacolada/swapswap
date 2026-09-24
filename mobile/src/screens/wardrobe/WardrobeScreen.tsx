@@ -86,8 +86,11 @@ import {
   WARDROBE_CHIPS_FROM,
   WARDROBE_SEARCH_FROM,
   filterWardrobeItems,
+  shopCount,
   wardrobeHomeState,
+  wardrobeOwnedTotal,
   wardrobeSizeBucket,
+  wardrobeSubtitle,
   type WardrobeFilter,
 } from '../../lib/wardrobeHome';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
@@ -118,14 +121,6 @@ function WardrobeStubTile() {
       <Skeleton height={10} rounded={5} width="62%" style={styles.stubTitleLine} />
     </View>
   );
-}
-
-function pluralThings(n: number): string {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return 'вещь';
-  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return 'вещи';
-  return 'вещей';
 }
 
 /**
@@ -569,8 +564,16 @@ export function WardrobeScreen() {
     () => ready.filter((i) => i.source_type === 'FEED_ITEM').length,
     [ready],
   );
+  const shopLocal = useMemo(() => shopCount(ready), [ready]);
   const ownReady = agg?.own_live_total ?? agg?.own_total ?? ownLocal;
-  const feedCount = agg != null ? agg.total - agg.own_total : feedLocal;
+  // D-0.47: товары магазина в шкафу. Серверный агрегат, локальный счёт — фолбэк старого бэка
+  // (там таких вещей не бывает вовсе, так что ноль — правильный ответ).
+  const shopTotal = agg?.shop_total ?? shopLocal;
+  // Бирка «Избранное» считает СНИМКИ ИЗ ЛЕНТЫ, а не «всё чужое». До D-0.47 «не своё» и «из
+  // избранного» совпадали, и разность двух агрегатов была верна; с товарами в шкафу она стала
+  // считать и их — чип показывал бы число больше, чем плиток под ним.
+  const feedCount =
+    agg != null ? Math.max(agg.total - agg.own_total - shopTotal, 0) : feedLocal;
   // Всего вещей: заглушки партии считаются с момента тапа «Добавить все» — счётчик обязан
   // ответить на действие сразу и дальше не прыгать на стыке стадий (owner 2026-08-15).
   // D-142: агрегат приходит с сервера и устаревает в момент оптимистичной мутации — вещь уже
@@ -578,7 +581,13 @@ export function WardrobeScreen() {
   // страницах, и тем, что реально лежит на экране: она равна ровно локальным добавлениям минус
   // удаления, и обнуляется на следующем ответе.
   const localDelta = agg == null ? 0 : ready.length - serverRows;
+  // `total` — это ВСЁ, что лежит в сетке: по нему считаются пороги бирок и поиска (они про то,
+  // сколько плиток человек листает) и им же подписан чип «Все», иначе чип врал бы про свой фильтр.
   const total = (agg?.total ?? ready.length) + localDelta + stubCount;
+  // D-0.47: «сколько вещей в гардеробе» — без товаров магазина (разбор в `wardrobeOwnedTotal`).
+  // По нему идут подпись в шапке и телеметрия: десяток примеренных товаров не должен изображать
+  // полный шкаф ни человеку, ни нам.
+  const ownedTotal = wardrobeOwnedTotal(total, shopTotal);
 
   const { counts: localCounts, customCounts: localCustomCounts } = useMemo(() => {
     const c = Object.fromEntries(WARDROBE_BUCKETS.map((b) => [b, 0])) as Record<
@@ -789,12 +798,19 @@ export function WardrobeScreen() {
     if (items == null || homeSent.current) return;
     homeSent.current = true;
     track('client:wardrobe_home', {
-      state: wardrobeHomeState(ownReady, total),
-      items_bucket: wardrobeSizeBucket(total),
+      // D-0.47: оба размерных ряда считаются БЕЗ товаров магазина. По `items_bucket` читается
+      // наполняемость шкафа (замер первой недели: медиана 2 вещи), и карточки, которые человек
+      // даже не купил, двигали бы её вверх, пока сам шкаф стоит пустой. `state` считается по тому
+      // же числу — иначе «шкаф заводится» и размер ряда отвечали бы на разные вопросы.
+      state: wardrobeHomeState(ownReady, ownedTotal),
+      items_bucket: wardrobeSizeBucket(ownedTotal),
       own_bucket: wardrobeSizeBucket(ownReady),
+      // Товары отдельным рядом, а не выкинуты: шкаф из одних товаров это осмысленное состояние
+      // («примеряю, пока не купила»), и в данных оно обязано быть отличимо от пустого.
+      shop_bucket: wardrobeSizeBucket(shopTotal),
       variant: 'a',
     });
-  }, [focused, items, ownReady, total]);
+  }, [focused, items, ownReady, ownedTotal, shopTotal]);
 
   // Android back: сначала снимаем то, что человек сам включил на экране (поиск, бирку), и только
   // потом отдаём жест системе. Иначе back из отфильтрованного вида выкидывал бы из таба, хотя
@@ -923,7 +939,9 @@ export function WardrobeScreen() {
   // Только вещи. Число образов и вход в лукбук живут в полосе «Твои образы» («Все образы · N»),
   // и дублировать их подписью и ссылкой в шапке значило бы поставить два одинаковых входа в
   // сантиметре друг от друга (owner 2026-09-08: «как будто дублирование хедеров»).
-  const subtitle = total === 0 ? null : `${total} ${pluralThings(total)}`;
+  //
+  // D-0.47: товары магазина идут отдельной долькой (разбор — в `wardrobeSubtitle`, под тестом).
+  const subtitle = wardrobeSubtitle(total, shopTotal);
 
   return (
     <Screen

@@ -13,11 +13,12 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { getItem } from '../../api/items';
-import type { BandTheme } from '../../lib/bandLuma';
 import { pointsLabel } from '../../lib/format';
+import { cardPhotoPosition } from '../../lib/glassBand';
 import { conditionLabel, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { MAPS_ENABLED } from '../../lib/maps';
 import { photoRecyclingKey } from '../../lib/photoPager';
+import { productBlurhashes, productPhotoUris } from '../../lib/shopCard';
 import { PinchZoom } from '../ui/PinchZoom';
 import { color, dur, easeOut, font, radius, shadow } from '../../theme';
 import type { FeedItem, Item } from '../../types/item';
@@ -25,6 +26,7 @@ import { ItemDefects } from '../items/ItemDefects';
 import { Img } from '../ui/Img';
 import { Skeleton } from '../ui/Skeleton';
 import { FEED_CARD_POLAROID } from '../../lib/feedCard';
+import type { CardSubjectProps } from './CardChrome';
 import { CardChrome, chromeStyles, HANDLE_CHEVRON, HANDLE_H, OwnerAvatar } from './CardChrome';
 import { CardChromePolaroid } from './CardChromePolaroid';
 
@@ -45,26 +47,42 @@ const INFO_PAD = 18;
 
 type Frame = { x: number; y: number; w: number; h: number };
 
-interface Props {
-  item: FeedItem;
+/** Кадры карточки в одной форме для вещи и товара: адреса, blurhash'и и предмет для ключа
+ *  ресайкла (`photoRecyclingKey(id, variant)`: товар — вариант `shop`, чтобы не делить ключ с
+ *  вещью того же номера). */
+function subjectPhotos(props: CardSubjectProps): {
+  photos: string[];
+  blurhashes: (string | null)[] | null | undefined;
+  id: number;
+  variant: string | null;
+} {
+  if (props.kind === 'product') {
+    return {
+      photos: productPhotoUris(props.product),
+      blurhashes: productBlurhashes(props.product),
+      id: props.product.id,
+      variant: 'shop',
+    };
+  }
+  return {
+    photos: props.item.photos,
+    blurhashes: props.item.photo_blurhashes,
+    id: props.item.id,
+    variant: null,
+  };
+}
+
+type Props = CardSubjectProps & {
   /** Active photo (Tinder tap-nav, driven by the deck's tap gesture). Defaults to the first. */
   photoIndex?: number;
   /** True for the top card — gates the one-time tap hint. */
   active?: boolean;
-  /** Тема подписи под текущий кадр (её считает дека по blurhash'у этого же idx).
-      Белый текст пропадает на светлых фото — на них полоса переключается в ink. */
-  bandTheme: BandTheme;
-  /** Тон ВЕРХА кадра (те же 16% высоты, что накрывают сегмент-бар и «Примерить»). Полоса внизу
-      и элементы наверху живут над разными кусками фотографии, и одной темы им не хватает:
-      кадр «светлая стена сверху, тёмный пол снизу» разводит их в противоположные стороны. */
-  tone?: BandTheme;
-  /** Тон ПРАВЫХ 30% полосы — под пилюлей «Подробнее». Отдельно от `bandTheme` по той же причине:
-      на кадре «светлая стена слева, чёрная рубашка справа» общая тема печатала ink-пилюлю поверх
-      чёрного. По умолчанию идёт за `bandTheme` — вызовы без раздельного замера не меняются. */
-  pillTone?: BandTheme;
   /** Play-P0: фрейм чипа владелицы в координатах карточки — деке для тап-зоны. Ряд чипов
       плавает по высоте (дефекты/заметка сдвигают), поэтому меряем onLayout'ами, не константой. */
   onOwnerFrame?: (frame: Frame) => void;
+  /** SHOP_FEED: фрейм чипа магазина (товар) в координатах карточки — деке Shop для тап-зоны
+      «в магазин» (`ShopStore {id}`). Меряется так же, как чип владелицы. */
+  onStoreFrame?: (frame: Frame) => void;
   /** Фрейм всего инфо-блока в координатах карточки — тап по нему открывает второй экран. */
   onInfoLayout?: (frame: Frame) => void;
   /** Сигналы ленты (§4.1): состоявшийся пинч-зум фото. */
@@ -78,32 +96,38 @@ interface Props {
   infoOpen?: boolean;
   onBackPillFrame?: (frame: Frame) => void;
   onOwnerRowFrame?: (frame: Frame) => void;
-}
+};
 
 /** Big photo-dominant card for the swipe deck. Info sits on a dark bar at the bottom.
  *
  *  Вся «одежда» поверх фотографии (полоска кадров, баллы, примерка, инфо-полоса) живёт в
  *  `./CardChrome`. Здесь — сама фотография с пинч-зумом, одноразовые подсказки, плечи для жестов
- *  деки и второй экран карточки (`CardInfoPage`). */
-export function SwipeCard({
-  item,
-  photoIndex = 0,
-  active = false,
-  bandTheme,
-  tone = 'dark',
-  pillTone,
-  onOwnerFrame,
-  onInfoLayout,
-  onZoom,
-  infoOpen = false,
-  onBackPillFrame,
-  onOwnerRowFrame,
-}: Props) {
+ *  деки и второй экран карточки (`CardInfoPage`).
+ *
+ *  SHOP_FEED (D-0.20): та же карточка рисует и товар магазина (`kind="product"`): кадры из
+ *  `pictures[]`, одежда различает пилюлю и чип сама. Второго экрана у товара нет: его информация
+ *  живёт на экране товара (спек §2.3, п. 12), туда ведёт следующая линия. */
+export function SwipeCard(props: Props) {
+  const {
+    photoIndex = 0,
+    active = false,
+    onOwnerFrame,
+    onStoreFrame,
+    onInfoLayout,
+    onZoom,
+    infoOpen = false,
+    onBackPillFrame,
+    onOwnerRowFrame,
+  } = props;
+  const item = props.kind === 'product' ? null : props.item;
+  const subject: CardSubjectProps =
+    props.kind === 'product' ? { kind: 'product', product: props.product } : { item: props.item };
   const { width } = useWindowDimensions();
   void width; // ширина нужна только `CardChrome` — он читает её сам
-  const count = item.photos.length;
+  const { photos, blurhashes, id: subjectId, variant: subjectVariant } = subjectPhotos(subject);
+  const count = photos.length;
   const idx = Math.min(Math.max(photoIndex, 0), Math.max(count - 1, 0));
-  const photo = item.photos[idx];
+  const photo = photos[idx];
 
   // First-session hint: fade two chevrons in the tap zones, then out (R-7). No persistence.
   const hint = useSharedValue(0);
@@ -174,13 +198,16 @@ export function SwipeCard({
       <Img
         uri={photo}
         style={StyleSheet.absoluteFill}
-        // B-82: ключ вещи, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
+        // B-82: ключ вещи/товара, БЕЗ номера кадра. С номером expo-image на каждом тапе стирал
         // вьюху (ios/ImageView.swift:66, android/…Wrapper.kt:149) — кадр гас в фон карточки,
         // и оттуда новый проявлялся за transition 180 мс. Это и было моргание. Подробности
         // и почему TryOnSheet поступает наоборот — в lib/photoPager.
-        recyclingKey={photoRecyclingKey(item.id)}
-        blurhash={item.photo_blurhashes?.[idx] ?? null}
+        recyclingKey={photoRecyclingKey(subjectId, subjectVariant)}
+        blurhash={blurhashes?.[idx] ?? null}
         priority={active ? 'high' : 'normal'}
+        // D-0.20: под флагом кроп сверху (`top`): студийные пэкшоты держат голову у верхнего
+        // края, для вещей Даром это тоже безопасно. Без флага `undefined` — центр, как сегодня.
+        contentPosition={cardPhotoPosition()}
       />
     </PinchZoom>
   ) : (
@@ -203,13 +230,13 @@ export function SwipeCard({
       }}
     >
       <Animated.View style={[StyleSheet.absoluteFill, photoPageStyle]}>
-        {FEED_CARD_POLAROID ? (
+        {FEED_CARD_POLAROID && item ? (
           // «Полароид» (lib/feedCard.ts): фото внутри рамки, под ним белая полоса. Сама
-          // фотография и подсказки — те же узлы, что и в прежней раскладке, ниже.
+          // фотография и подсказки — те же узлы, что и в прежней раскладке, ниже. Копия
+          // знает только вещь: товар всегда идёт классической одеждой.
           <CardChromePolaroid
             item={item}
             photoIndex={idx}
-            tone={tone}
             handleStyle={handleStyle}
             onOwnerFrame={onOwnerFrame}
             onInfoLayout={onInfoLayout}
@@ -222,26 +249,26 @@ export function SwipeCard({
             {photoNode}
             {hintNode}
             <CardChrome
-              item={item}
+              {...subject}
               photoIndex={idx}
-              bandTheme={bandTheme}
-              tone={tone}
-              pillTone={pillTone}
               handleStyle={handleStyle}
               onOwnerFrame={onOwnerFrame}
+              onStoreFrame={onStoreFrame}
               onInfoLayout={onInfoLayout}
             />
           </>
         )}
       </Animated.View>
-      <Animated.View style={[StyleSheet.absoluteFill, infoPageStyle]}>
-        <CardInfoPage
-          item={item}
-          visible={infoOpen}
-          onBackPillFrame={onBackPillFrame}
-          onOwnerRowFrame={onOwnerRowFrame}
-        />
-      </Animated.View>
+      {item ? (
+        <Animated.View style={[StyleSheet.absoluteFill, infoPageStyle]}>
+          <CardInfoPage
+            item={item}
+            visible={infoOpen}
+            onBackPillFrame={onBackPillFrame}
+            onOwnerRowFrame={onOwnerRowFrame}
+          />
+        </Animated.View>
+      ) : null}
     </View>
   );
 }

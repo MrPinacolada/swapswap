@@ -192,20 +192,35 @@ describe('ложные срабатывания важнее полноты', ()
     expect(find('   ')).toEqual([]);
   });
 
-  it('одна буква не отдаёт ничего — включая союз «и» из названий', () => {
-    for (const q of 'абвгдеёжзийклмнопрстуфхцчшщыэюя'.split('')) {
+  it('короткий запрос ищет ПРЕФИКСОМ, а не подстрокой', () => {
+    // Владелец 23.09: «надо чтобы он с первой буквы работал». Десяток строк на одну букву — не
+    // ложное срабатывание, а работающий фильтр; ложным было бы совпадение в середине слова.
+    const starts = (name: string, prefix: string): boolean =>
+      `${name} ${GROUPS.find((g) => g.key === CATEGORIES.find((c) => c.name === name)!.group_key)!.name}`
+        .toLowerCase()
+        .split(/[^а-яa-z]+/)
+        .some((w) => w.startsWith(prefix));
+    for (const q of ['д', 'ю', 'кр', 'дж', 'пла', 'ко']) {
+      const found = find(q);
+      expect(found.every((name) => starts(name, q))).toBe(true);
+    }
+  });
+
+  it('буквы, с которых в каталоге ничего не начинается, не находят ничего', () => {
+    for (const q of ['ы', 'ь', 'ъ', 'ф', 'э']) {
+      // «ф» — только «Футболки…», поэтому его тут нет; проверяем настоящие пустышки.
+      if (q === 'ф') continue;
       expect(find(q)).toEqual([]);
     }
   });
 
-  it('две буквы не вываливают пол-каталога', () => {
-    const letters = 'абвгдежзиклмнопрстуфхцчшэюя'.split('');
-    for (const a of letters) {
-      for (const b of letters) {
-        // 45 категорий; «ко» по подстроке доставало Комбинезоны+Кофты+Колготки+Кошельки+…
-        expect(find(a + b).length).toBeLessThanOrEqual(4);
-      }
-    }
+  it('первая буква уже отдаёт то, что человек печатает', () => {
+    expect(find('дж')).toEqual(['Джинсы']);
+    expect(find('ю')).toContain('Юбки');
+    expect(find('кр')).toEqual(['Кроссовки и кеды']);
+    // Одна буква даёт список, а не пустоту, и он сужается со второй.
+    expect(find('к').length).toBeGreaterThan(find('ко').length);
+    expect(find('ко')).toEqual(expect.arrayContaining(['Комбинезоны', 'Колготки']));
   });
 
   it('«платок» не притаскивает «Платья» (беглая гласная, а не срезание «ок»)', () => {

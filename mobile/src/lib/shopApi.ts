@@ -1,0 +1,264 @@
+/**
+ * Чистые помощники API SWAP Shop: сборка query-строки колоды и терпимый разбор ответов. Без RN
+ * и без сети, чтобы запереть тестом (`lib/__tests__/shopApi.test.ts`). Сами вызовы — в
+ * `api/shop.ts`.
+ *
+ * Зачем разбор, если у нас типы: мобилка ездит по OTA независимо от бэка, и поле, которого
+ * сервер ещё (или уже) не шлёт, не должно ронять ленту `undefined is not an object`. Пустые
+ * массивы и `null` — честные дефолты: карточка без `pictures_meta` рисует полосу сама, без
+ * `photo_count` считает кадры по `pictures`.
+ */
+import type { ShopPicture, ShopProductCard, ShopProductStatus, ShopStoreBrief } from '../types/shop';
+import type {
+  ShopFeedPage,
+  ShopFeedQuery,
+  ShopFilters,
+  ShopProductAttrs,
+  ShopProductDetail,
+  ShopSku,
+  ShopStoreDetailBrief,
+  ShopStoreRead,
+  ShopWardrobeResponse,
+} from '../types/shopApi';
+
+/** Страница колоды по умолчанию — как у `/items/feed`. */
+export const SHOP_FEED_PAGE_SIZE = 20;
+
+/** `GET /shop/feed?…`: повторяемые параметры списками (`categories=A&categories=B`), пустое не
+ * шлём вовсе — сервер трактует отсутствие как «без фильтра», и строка остаётся короткой. */
+export function buildShopFeedQuery(q: ShopFeedQuery): string {
+  const p = new URLSearchParams();
+  p.set('position', q.position);
+  p.set('limit', String(q.limit ?? SHOP_FEED_PAGE_SIZE));
+  if (q.cursor != null && q.cursor !== '') p.set('cursor', q.cursor);
+  for (const c of q.categories ?? []) p.append('categories', c);
+  for (const s of q.sizes ?? []) p.append('sizes', s);
+  if (q.price_max != null) p.set('price_max', String(q.price_max));
+  for (const id of q.stores ?? []) p.append('stores', String(id));
+  if (q.discount) p.set('discount', 'true');
+  return p.toString();
+}
+
+type Raw = Record<string, unknown>;
+
+const obj = (v: unknown): Raw => (v != null && typeof v === 'object' ? (v as Raw) : {});
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const int = (v: unknown, fallback = 0): number => {
+  const n = num(v);
+  return n == null ? fallback : Math.round(n);
+};
+const strList = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+
+/** PG-enum `ShopProductStatus` бэка, ВЕРХНИЙ регистр (`types/shop.ts`). Регистр приводим на
+ * всякий случай, незнакомое значение читаем как `ACTIVE`: колода отдаёт только активные. */
+const STATUSES: readonly ShopProductStatus[] = ['ACTIVE', 'UNMAPPED', 'HIDDEN', 'SOLD_OUT'];
+function parseStatus(v: unknown): ShopProductStatus {
+  const s = typeof v === 'string' ? v.toUpperCase() : '';
+  return (STATUSES as readonly string[]).includes(s) ? (s as ShopProductStatus) : 'ACTIVE';
+}
+
+export function parseStoreBrief(raw: unknown): ShopStoreBrief {
+  const r = obj(raw);
+  return { id: int(r.id), name: str(r.name) ?? '' };
+}
+
+export function parseStoreDetailBrief(raw: unknown): ShopStoreDetailBrief {
+  const r = obj(raw);
+  return {
+    ...parseStoreBrief(r),
+    legal_name: str(r.legal_name),
+    inn: str(r.inn),
+    site_url: str(r.site_url),
+    conditions_text: str(r.conditions_text),
+  };
+}
+
+/** Кроп до вещи (23.09): ровно четыре числа в 0..1, левый край левее правого, верх выше низа;
+ *  всё остальное — «рамки нет». Бэк уже отфильтровал, но контракт зеркалим руками. */
+function parseCrop(v: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(v) || v.length !== 4) return null;
+  const [a, b, c, d] = v.map((x) => (typeof x === 'number' && Number.isFinite(x) ? x : NaN));
+  if (a === undefined || b === undefined || c === undefined || d === undefined) return null;
+  if ([a, b, c, d].some((x) => Number.isNaN(x) || x < 0 || x > 1)) return null;
+  if (!(a < c && b < d)) return null;
+  return [a, b, c, d];
+}
+
+export function parsePictureMeta(raw: unknown): ShopPicture | null {
+  const r = obj(raw);
+  const url = str(r.url);
+  if (url == null) return null;
+  return {
+    url,
+    band_url: str(r.band_url),
+    blurhash: str(r.blurhash),
+    w: num(r.w),
+    h: num(r.h),
+    band_h: num(r.band_h),
+    crop: parseCrop(r.crop),
+    wardrobe: r.wardrobe === true,
+  };
+}
+
+/** Пустая мета кадра: воркер до него не дошёл (или бэк меты не прислал) — полоса по blurhash'у. */
+const emptyPicture = (url: string): ShopPicture => ({
+  url,
+  band_url: null,
+  blurhash: null,
+  w: null,
+  h: null,
+  band_h: null,
+  crop: null,
+  wardrobe: false,
+});
+
+/** Карточка колоды / сетки / избранного. `photo_count` без поля = число кадров; `pictures_meta`
+ * без поля = по одному пустому мета на кадр, чтобы индексы всегда совпадали с `pictures`. */
+export function parseProductCard(raw: unknown): ShopProductCard {
+  const r = obj(raw);
+  const pictures = strList(r.pictures);
+  const metaRaw = Array.isArray(r.pictures_meta) ? r.pictures_meta : [];
+  const meta = metaRaw.map(parsePictureMeta).filter((m): m is ShopPicture => m != null);
+  const pictures_meta =
+    meta.length === pictures.length ? meta : pictures.map((url, i) => meta[i] ?? emptyPicture(url));
+  return {
+    id: int(r.id),
+    title: str(r.title) ?? '',
+    price: int(r.price),
+    pictures,
+    pictures_meta,
+    band_blur_url: str(r.band_blur_url) ?? pictures_meta[0]?.band_url ?? null,
+    store: parseStoreBrief(r.store),
+    has_sizes: r.has_sizes === true,
+    sizes_in_stock: strList(r.sizes_in_stock),
+    photo_count: Math.max(int(r.photo_count, pictures.length), 0),
+    status: parseStatus(r.status),
+    group_key: str(r.group_key),
+    // D-0.47: поля может не быть (бэк старее OTA) — читаем как «не в гардеробе». Соврать в эту
+    // сторону безопасно: человеку предложат добавить то, что уже добавлено, а ручка идемпотентна.
+    // Обратное враньё спрятало бы действие насовсем (разбор из `wardrobe/wardrobeRow.ts`).
+    in_wardrobe: r.in_wardrobe === true,
+  };
+}
+
+export function parseFeedPage(raw: unknown): ShopFeedPage {
+  const r = obj(raw);
+  const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];
+  return { items, next_cursor: str(r.next_cursor) };
+}
+
+function parseSku(raw: unknown): ShopSku | null {
+  const r = obj(raw);
+  const id = num(r.id);
+  if (id == null) return null;
+  return {
+    id: Math.round(id),
+    size_label: str(r.size_label) ?? '',
+    size: str(r.size),
+    stock: num(r.stock),
+    price: num(r.price),
+  };
+}
+
+function parseAttrs(raw: unknown): ShopProductAttrs {
+  const r = obj(raw);
+  return {
+    materials: strList(r.materials),
+    season: str(r.season),
+    color: str(r.color),
+    colors: strList(r.colors),
+  };
+}
+
+export function parseProductDetail(raw: unknown): ShopProductDetail {
+  const r = obj(raw);
+  const card = parseProductCard(r);
+  const skus = Array.isArray(r.skus) ? r.skus.map(parseSku).filter((s): s is ShopSku => s != null) : [];
+  return {
+    ...card,
+    skus,
+    vendor: str(r.vendor),
+    attrs: parseAttrs(r.attrs),
+    description: str(r.description),
+    ad_mark_text: str(r.ad_mark_text),
+    erid: str(r.erid),
+    store: parseStoreDetailBrief(r.store),
+    destination_host: str(r.destination_host),
+  };
+}
+
+export function parseStoreRead(raw: unknown): ShopStoreRead {
+  const r = obj(raw);
+  const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];
+  return {
+    id: int(r.id),
+    name: str(r.name) ?? '',
+    legal_name: str(r.legal_name),
+    inn: str(r.inn),
+    site_url: str(r.site_url),
+    logo_wide_url: str(r.logo_wide_url),
+    conditions_text: str(r.conditions_text),
+    ad_mark_text: str(r.ad_mark_text),
+    cities: strList(r.cities),
+    products_count: Math.max(int(r.products_count, items.length), 0),
+    items,
+    next_cursor: str(r.next_cursor),
+  };
+}
+
+/** Пресеты цены по умолчанию (спек §2.3): сервер их тоже шлёт, но старый ответ без поля не должен
+ * оставить секцию «Цена» пустой. */
+export const DEFAULT_PRICE_PRESETS: readonly number[] = [2000, 5000, 10000];
+
+export function parseFilters(raw: unknown): ShopFilters {
+  const r = obj(raw);
+  const only = obj(r.only);
+  const presets = Array.isArray(r.price_presets)
+    ? r.price_presets.map((v) => num(v)).filter((v): v is number => v != null && v > 0)
+    : [];
+  return {
+    categories: (Array.isArray(r.categories) ? r.categories : [])
+      .map((c) => obj(c))
+      .filter((c) => typeof c.key === 'string')
+      .map((c) => ({
+        key: c.key as string,
+        name: str(c.name) ?? (c.key as string),
+        count: int(c.count),
+        // Бэк без этого поля (OTA доезжает раньше деплоя) — null: шторка покажет атомики
+        // плоским списком строк вместо групп, и фильтровать всё равно можно.
+        group_key: str(c.group_key),
+      })),
+    sizes: (Array.isArray(r.sizes) ? r.sizes : [])
+      .map((s) => obj(s))
+      .filter((s) => typeof s.key === 'string')
+      .map((s) => ({ key: s.key as string, label: str(s.label) ?? (s.key as string), count: int(s.count) })),
+    price_presets: presets.length > 0 ? presets : [...DEFAULT_PRICE_PRESETS],
+    stores: (Array.isArray(r.stores) ? r.stores : [])
+      .map((s) => obj(s))
+      .filter((s) => num(s.id) != null)
+      .map((s) => ({ id: int(s.id), name: str(s.name) ?? '', count: int(s.count) })),
+    only: { discount: only.discount === true, my_size: only.my_size === true },
+  };
+}
+
+/**
+ * D-0.47: ответ ручек «в гардероб» / «убрать из гардероба».
+ *
+ * Разбираем терпимо по той же причине, что и карточку: OTA доезжает раньше деплоя бэка, а тут
+ * ещё и обратный перекос — сборка со старым бэком получит 404 роутера, и до разбора дело не
+ * дойдёт вовсе. Пустое тело читается как «не в гардеробе»: соврать в эту сторону безопасно
+ * (повтор идемпотентен), в обратную — значит спрятать действие.
+ */
+export function parseWardrobeToggle(raw: unknown): ShopWardrobeResponse {
+  const r = obj(raw);
+  return { in_wardrobe: r.in_wardrobe === true, wardrobe_item_id: num(r.wardrobe_item_id) };
+}
+
+export function parseUnseenCount(raw: unknown): number {
+  const r = obj(raw);
+  // Ручки избранного отвечают `{count}`, ручки товара — `{unseen_count}`; читаем обе формы.
+  const n = num(r.unseen_count) ?? num(r.count) ?? 0;
+  return Math.max(Math.round(n), 0);
+}

@@ -2,17 +2,29 @@ import { Ionicons } from '@expo/vector-icons';
 import { memo, useEffect, useRef } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { priceDropLabel, SOLD_OUT_STAMP } from '../../lib/favoriteEntries';
 import { pointsLabel } from '../../lib/format';
+import { cardPhotoPosition } from '../../lib/glassBand';
 import { conditionLabel, defectChips, distanceLabel, sizeChipLabel } from '../../lib/itemText';
 import { CARD_CHIP_MAX_FONT_SCALE } from '../../lib/narrowLayout';
+import {
+  priceLabel,
+  productBlurhashes,
+  productRecyclingKey,
+} from '../../lib/shopCard';
+import { productFactChips } from '../../lib/shopWardrobe';
 import { color, font, radius, shadow } from '../../theme';
-import type { FavoriteItem, FavoriteState } from '../../types/favorite';
+import type { FavoriteItem, FavoriteProduct, FavoriteState } from '../../types/favorite';
+import type { ShopStoreBrief } from '../../types/shop';
 import { BAND, chromeStyles } from '../feed/CardChrome';
 import { Img } from '../ui/Img';
 
-/** Та же виньетка, что в ленте (`CardChrome`), растянутая на нижние 150 вместо 290: карточка
- *  здесь ниже (4:3 против высоты колоды), и плато 0,66 на её нижней половине накрыло бы фото
- *  почти целиком. `width: '100%'` обязателен: у Image свой размер 2 px, и Yoga берёт его. */
+/** Виньетка из ленты (`CardChrome`), растянутая на нижние 150 вместо 290: карточка здесь ниже
+ *  (4:3 против высоты колоды), и плато 0,66 на её нижней половине накрыло бы фото почти
+ *  целиком. `width: '100%'` обязателен: у Image свой размер 2 px, и Yoga берёт его.
+ *  Стекла из ленты здесь нет и под флагом SHOP_FEED (владелец 22.09: «в сохранённых
+ *  размытие снизу не надо»): серверная полоса резана под карточку колоды 4:5 и на 4:3 показывала
+ *  не тот участок кадра, а 144 из ~290 pt высоты — половина карточки серой плитой. */
 const VIGNETTE = require('../../assets/card-vignette.png') as number;
 const VIGNETTE_H = 150;
 
@@ -30,17 +42,108 @@ const STAMP: Partial<Record<FavoriteState, string>> = {
   mine: 'ТЫ ПРОСИШЬ',
 };
 
-interface Props {
-  item: FavoriteItem;
-  /** Тап по карточке (фото, полоса) → шторка вещи с картой и профилем, как раньше. */
-  onPress: (item: FavoriteItem) => void;
-  /** «Хочу забрать» из полосы, минуя шторку (favorites-2026-09-15 §5 п. 2, прецедент: корешок в
-   *  ленте D-133). Только для `state === 'available'`. */
-  onRequest: (item: FavoriteItem) => void;
-  /** Мусорка в правом верхнем углу каждой карточки (owner 2026-09-16): убрать из сохранённых
-   *  одним тапом, без похода в шторку. Без подтверждения, как «Убрать» в шторке: возврат это
-   *  свайп вправо в ленте. */
-  onRemove: (item: FavoriteItem) => void;
+/**
+ * Что на карточке (D-0.36, экран 17: вещи и товары одним списком). Вещь можно не помечать —
+ * все прежние вызовы `item={item}` остаются как есть; товар обязан прийти с `kind="product"`.
+ * Союз пропсов по образцу `CardChrome` / `SwipeCard`, потому что карточка одна: в спеке §2.3
+ * сохранённый товар и сохранённая вещь отличаются пилюлей, чипом и ручкой, а не разметкой.
+ */
+type Props =
+  | {
+      kind?: 'item';
+      item: FavoriteItem;
+      product?: undefined;
+      /** Тап по карточке (фото, полоса) → шторка вещи с картой и профилем, как раньше. */
+      onPress: (item: FavoriteItem) => void;
+      /** «Хочу забрать» из полосы, минуя шторку (favorites-2026-09-15 §5 п. 2, прецедент:
+       *  корешок в ленте D-133). Только для `state === 'available'`. */
+      onRequest: (item: FavoriteItem) => void;
+      /** Мусорка в правом верхнем углу каждой карточки (owner 2026-09-16): убрать из
+       *  сохранённых одним тапом, без похода в шторку. Без подтверждения, как «Убрать» в шторке:
+       *  возврат это свайп вправо в ленте. */
+      onRemove: (item: FavoriteItem) => void;
+    }
+  | {
+      kind: 'product';
+      product: FavoriteProduct;
+      item?: undefined;
+      /** Тап по карточке и ручка «Смотреть» ведут в одно место — экран товара (12) с
+       *  `saved: true`. Заявок, баллов и шторок у товара нет (§0). */
+      onPress: (product: FavoriteProduct) => void;
+      onRequest?: undefined;
+      onRemove: (product: FavoriteProduct) => void;
+    };
+
+/** Всё, что карточка знает о своём предмете, в одной форме для вещи и товара (приём
+ *  `CardChrome.ChromeSubject`). */
+interface CardSubject {
+  title: string;
+  photo: string | null;
+  /** Ключ ресайкла expo-image: один битмап на предмет во всех местах, где он показан. */
+  recyclingKey: string;
+  /** Blurhash первого кадра — плейсхолдер фото до загрузки. */
+  blurhash: string | null;
+  pill: { kind: 'points' | 'price'; label: string };
+  /** Штамп поперёк кадра: состояние вещи или «РАСПРОДАНО» у товара; `null` — кадр чистый. */
+  stamp: string | null;
+  /** Подпись ручки в полосе; `null` — ручки нет (вещь занята, товар распродан). */
+  cta: string | null;
+  ctaHint: string;
+  facts: string[];
+  defects: string[];
+  /** Чип магазина на месте чипа фактов (товар). */
+  store: ShopStoreBrief | null;
+  /** «Дешевле на 500 ₽» (D-0.25, без зачёркнутой цены). */
+  priceDrop: string | null;
+}
+
+function itemSubject(item: FavoriteItem): CardSubject {
+  const defects = defectChips(item.defect_flags ?? []);
+  // B-80: решение «показывать ли размер» живёт в lib/itemText — им же пользуется карточка ленты.
+  const sizeLabel = sizeChipLabel(item.size);
+  const conditionText = item.condition ? conditionLabel[item.condition] : null;
+  // B-45: distance only for a neighbouring area — «твой город» (own) is redundant.
+  const neighborText =
+    item.distance_bucket === 'neighbor' ? distanceLabel[item.distance_bucket] : null;
+  return {
+    title: item.title,
+    photo: item.photos[0] ?? null,
+    recyclingKey: String(item.item_id),
+    // `FavoriteItem.photo_blurhashes` необязательное — бэк может не прислать.
+    blurhash: item.photo_blurhashes?.[0] ?? null,
+    pill: { kind: 'points', label: pointsLabel(item.price_points) },
+    stamp: STAMP[item.state] ?? null,
+    cta: item.state === 'available' ? 'Хочу забрать' : null,
+    ctaHint: `Хочу забрать «${item.title}»`,
+    facts: [sizeLabel, conditionText, neighborText].filter((v): v is string => v != null),
+    defects,
+    store: null,
+    priceDrop: null,
+  };
+}
+
+function productSubject(product: FavoriteProduct): CardSubject {
+  return {
+    title: product.title,
+    photo: product.pictures[0] ?? null,
+    recyclingKey: productRecyclingKey(product.id),
+    blurhash: productBlurhashes(product)[0] ?? null,
+    // Только финальная цена, графитом (D-0.25): зачёркнутой в контракте карточки нет.
+    pill: { kind: 'price', label: priceLabel(product) },
+    // Пропавший товар: штамп той же грамматики, что «ЗАНЯТО» у вещи (D-147).
+    stamp: product.sold_out ? SOLD_OUT_STAMP : null,
+    // Распроданного смотреть незачем: ручка гаснет, строка и мусорка остаются (спек §2.3).
+    cta: product.sold_out ? null : 'Смотреть',
+    ctaHint: `Смотреть «${product.title}»`,
+    // У товара изъянов не бывает (это не б/у), а факты вещи заменяет строка бренда. Единственный
+    // чип — тихая метка «уже в гардеробе» (D-0.47): те же слова и тот же слот, что на карточке
+    // ленты, иначе один факт получил бы два вида в двух списках. Рядом с ним в ряду может встать
+    // «Дешевле на N ₽» — они не спорят: один про шкаф, другой про цену.
+    facts: productFactChips(product),
+    defects: [],
+    store: product.store,
+    priceDrop: priceDropLabel(product),
+  };
 }
 
 /**
@@ -51,51 +154,65 @@ interface Props {
  * занимает баллы, а не открывает. Имя владелицы из полосы ушло в шторку (гейт impeccable: режется
  * уже на 390).
  *
+ * D-0.36 (экран 17): той же карточкой рисуется сохранённый ТОВАР (`kind="product"`) — пилюля цены
+ * графитом вместо баллов розой, строка бренда над названием (D-0.45, как на карточке ленты)
+ * вместо чипов фактов, ручка «Смотреть» вместо «Хочу
+ * забрать», штамп «РАСПРОДАНО» у пропавшего и чип «Дешевле на N ₽» при снижении цены. Разметка
+ * одна: в спеке товар и вещь в избранном лежат вперемешку, и разные карточки читались бы как
+ * разные списки.
+ *
  * Кнопка — Pressable внутри Pressable-карточки: ответчик касания достаётся внутреннему, тап по ней
  * шторку не открывает.
  */
-function FavoriteFeedCardBase({ item, onPress, onRequest, onRemove }: Props) {
-  const available = item.state === 'available';
-  const stamp = STAMP[item.state];
-  const defects = defectChips(item.defect_flags ?? []);
-  // B-80: решение «показывать ли размер» живёт в lib/itemText — им же пользуется карточка ленты.
-  const sizeLabel = sizeChipLabel(item.size);
-  const conditionText = item.condition ? conditionLabel[item.condition] : null;
-  // B-45: distance only for a neighbouring area — «твой город» (own) is redundant.
-  const neighborText =
-    item.distance_bucket === 'neighbor' ? distanceLabel[item.distance_bucket] : null;
-  const facts = [sizeLabel, conditionText, neighborText].filter((v): v is string => v != null);
+function FavoriteFeedCardBase(props: Props) {
+  const subject = props.kind === 'product' ? productSubject(props.product) : itemSubject(props.item);
+  const { blurhash, stamp } = subject;
+  // Тема подписи одна на все карточки и все ленты — тёмная (владелец 21.09, см. `CardChrome`).
   const band = BAND.dark;
+  // Колбэки союза разворачиваются здесь, чтобы ниже в разметке был один вызов на действие.
+  const open = (): void =>
+    props.kind === 'product' ? props.onPress(props.product) : props.onPress(props.item);
+  const act = (): void =>
+    props.kind === 'product' ? props.onPress(props.product) : props.onRequest(props.item);
+  const remove = (): void =>
+    props.kind === 'product' ? props.onRemove(props.product) : props.onRemove(props.item);
 
   return (
     <Pressable
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-      onPress={() => onPress(item)}
+      onPress={open}
       accessibilityRole="button"
-      accessibilityLabel={`Открыть «${item.title}»`}
+      accessibilityLabel={`Открыть «${subject.title}»`}
     >
-      {item.photos[0] ? (
+      {subject.photo ? (
         <Img
-          uri={item.photos[0]}
+          uri={subject.photo}
           style={styles.photo}
-          recyclingKey={String(item.item_id)}
+          recyclingKey={subject.recyclingKey}
+          blurhash={blurhash}
+          // D-0.20: под флагом кроп сверху, как в ленте; без флага центр, как сегодня.
+          contentPosition={cardPhotoPosition()}
         />
       ) : (
         <View style={[styles.photo, styles.photoEmpty]} />
       )}
 
       <View style={styles.pointsWrap} pointerEvents="none">
-        <View style={chromeStyles.pointsPill}>
+        {/* Пилюля: баллы розой у вещи, цена графитом у товара (материал «настоящие деньги»,
+            обход §7) — те же метрики, что на карточке ленты. */}
+        <View style={[chromeStyles.pointsPill, subject.pill.kind === 'price' && chromeStyles.pricePill]}>
           <Text
             style={chromeStyles.pointsText}
             numberOfLines={1}
             maxFontSizeMultiplier={CARD_CHIP_MAX_FONT_SCALE}
           >
-            {pointsLabel(item.price_points)}
+            {subject.pill.label}
           </Text>
         </View>
       </View>
 
+      {/* Виньетка и с флагом SHOP_FEED, и без: стекла в избранном нет (см. `VIGNETTE`). Ниже
+          скрима штампа (zIndex 4). */}
       <Image source={VIGNETTE} style={styles.vignette} resizeMode="stretch" accessible={false} />
       {stamp != null ? (
         <View style={styles.scrim} pointerEvents="none">
@@ -113,35 +230,51 @@ function FavoriteFeedCardBase({ item, onPress, onRequest, onRemove }: Props) {
       ) : null}
 
       <View style={styles.info}>
+        {/* Товар: бренд строкой над названием, как на карточке ленты (`CardChrome`), тапа у
+            строки здесь нет — тап по карточке открывает товар, магазин на его экране. */}
+        {subject.store != null ? (
+          <Text style={[chromeStyles.brand, band.brand]} numberOfLines={1}>
+            {subject.store.name}
+          </Text>
+        ) : null}
         {/* Название и ручка — один ряд. Ужимается ТОЛЬКО название: обрезанная кнопка перестаёт
             быть аффордансом, а обрезанное название остаётся названием. */}
-        <View style={styles.titleRow}>
+        <View style={[styles.titleRow, subject.store != null && styles.titleRowUnderBrand]}>
           <Text style={[styles.title, band.title, stamp != null && styles.titleDim]} numberOfLines={2}>
-            {item.title}
+            {subject.title}
           </Text>
-          {available ? (
+          {subject.cta != null ? (
             <Pressable
-              onPress={() => onRequest(item)}
+              onPress={act}
               accessibilityRole="button"
-              accessibilityLabel={`Хочу забрать «${item.title}»`}
+              accessibilityLabel={subject.ctaHint}
               style={({ pressed }) => [styles.handle, styles.cta, pressed && styles.ctaPressed]}
             >
               <Text style={styles.ctaText} numberOfLines={1}>
-                Хочу забрать
+                {subject.cta}
               </Text>
             </Pressable>
           ) : null}
         </View>
-        {facts.length > 0 || defects.length > 0 ? (
+        {subject.priceDrop != null || subject.facts.length > 0 || subject.defects.length > 0 ? (
           <View style={styles.chipRow}>
-            {facts.map((label) => (
+            {subject.facts.map((label) => (
               <View key={label} style={[chromeStyles.chip, band.chip]}>
                 <Text style={[chromeStyles.chipText, band.chipText]}>{label}</Text>
               </View>
             ))}
+            {/* D-0.25: цена упала с момента сохранения. Чип розой на светлом, без зачёркнутой
+                цены: старой цены на экране быть не должно. */}
+            {subject.priceDrop != null ? (
+              <View style={styles.dropChip}>
+                <Text style={styles.dropText} numberOfLines={1}>
+                  {subject.priceDrop}
+                </Text>
+              </View>
+            ) : null}
             {/* B-84 «изъяны до решения»: «Хочу забрать» нажимают отсюда, значит изъяны обязаны
                 стоять здесь же, а не только в шторке. */}
-            {defects.map((label) => (
+            {subject.defects.map((label) => (
               <View key={label} style={[chromeStyles.defectChip, band.defectChip]}>
                 <Text style={[chromeStyles.defectText, band.defectText]}>{label}</Text>
               </View>
@@ -151,12 +284,13 @@ function FavoriteFeedCardBase({ item, onPress, onRequest, onRemove }: Props) {
       </View>
       {/* Мусорка на КАЖДОЙ карточке, в правом верхнем углу (owner 2026-09-16: «иначе из
           избранного никак нельзя что-то удалить»). Материал чипа изъянов: 32 % чёрного читается и
-          на светлом кадре, где 22 % белого пропадает; над скримом штампа (zIndex 6). */}
+          на светлом кадре, где 22 % белого пропадает; над скримом штампа (zIndex 6). У
+          распроданного товара она единственное действие — поэтому от штампа не гаснет. */}
       <Pressable
-        onPress={() => onRemove(item)}
+        onPress={remove}
         hitSlop={8}
         accessibilityRole="button"
-        accessibilityLabel={`Убрать «${item.title}» из сохранённых`}
+        accessibilityLabel={`Убрать «${subject.title}» из сохранённых`}
         style={({ pressed }) => [styles.trash, pressed && styles.trashPressed]}
       >
         <Ionicons name="trash-outline" size={16} color={color.white} />
@@ -287,6 +421,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
+  // Под строкой бренда зазор полосы 9 велик: бренд и название — одна группа, между ними 3.
+  titleRowUnderBrand: { marginTop: -6 },
   // 18/22, чуть меньше ленты (20/25): рядом стоит залитая кнопка шире контурной ручки, и на 390 с
   // прежним кеглем в две строки не влезало «Джинсовая куртка».
   title: { flexShrink: 1, minWidth: 0, fontFamily: font.bold, fontSize: 18, lineHeight: 22 },
@@ -330,7 +466,25 @@ const styles = StyleSheet.create({
   cta: { backgroundColor: color.primaryDeep },
   ctaPressed: { opacity: 0.85 },
   ctaText: { color: color.onAccent, fontFamily: font.semibold, fontSize: 13 },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
+  // «Дешевле на N ₽» (D-0.25): светлая роза с глубокой розой в тексте — единственное «хорошее
+  // событие» на карточке товара, и оно обязано читаться в обеих темах полосы, а не растворяться
+  // в 22 % белого вместе с фактами. Метрики чипа фактов.
+  dropChip: {
+    borderRadius: radius.pill,
+    paddingTop: 4,
+    paddingBottom: 6,
+    paddingHorizontal: 12,
+    backgroundColor: color.accentTint,
+    flexShrink: 1,
+  },
+  dropText: {
+    fontSize: 13,
+    fontFamily: font.semibold,
+    color: color.accentDeep,
+    includeFontPadding: false,
+    flexShrink: 1,
+  },
   // Маленькая круглая мусорка в правом верхнем углу, на одной линии с пилюлей баллов (top 14);
   // цель касания 32 + hitSlop 8 = 48.
   trash: {

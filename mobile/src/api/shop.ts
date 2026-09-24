@@ -1,0 +1,138 @@
+/**
+ * SWAP Shop (D-0.36, спек 08-ui-final §1.5): лента товаров магазинов-партнёров, карточка,
+ * магазин, фильтры, сохранить/скрыть, уход к магазину, счётчик непросмотренного.
+ *
+ * Все ручки за `SHOP_FEED_ENABLED` на бэке (выключен → 404) и за `SHOP_FEED` в мобилке: пока
+ * флаг выключен, этот модуль никто не вызывает (`lib/shopFeed.ts`). Ответы проходят через
+ * терпимый разбор `lib/shopApi` — OTA и деплой бэка едут независимо.
+ */
+import {
+  buildShopFeedQuery,
+  parseFeedPage,
+  parseFilters,
+  parseProductDetail,
+  parseStoreRead,
+  parseUnseenCount,
+  parseWardrobeToggle,
+} from '../lib/shopApi';
+import type {
+  ShopFeedPage,
+  ShopFeedQuery,
+  ShopFilters,
+  ShopOutResponse,
+  ShopPosition,
+  ShopProductDetail,
+  ShopStoreRead,
+  ShopWardrobeEntry,
+  ShopWardrobeResponse,
+} from '../types/shopApi';
+import { api } from './client';
+
+/** Колода `GET /shop/feed`: только `active` товары ветки по позиции, без скрытых и сохранённых,
+ * cursor-пагинация (`next_cursor: null` = колода кончилась). */
+export function getShopFeed(q: ShopFeedQuery): Promise<ShopFeedPage> {
+  return api<unknown>(`/shop/feed?${buildShopFeedQuery(q)}`).then(parseFeedPage);
+}
+
+/** Экран товара (12): карточка + SKU + магазин + пометка рекламы (D-0.31). */
+export function getShopProduct(id: number): Promise<ShopProductDetail> {
+  return api<unknown>(`/shop/products/${id}`).then(parseProductDetail);
+}
+
+/** Свайп вправо / сердце на экране товара: бесплатно и без корешка (D-0.21), идемпотентно.
+ * Возвращает счётчик непросмотренного для сердца в баре. */
+export function favoriteProduct(id: number): Promise<number> {
+  return api<unknown>(`/shop/products/${id}/favorite`, { method: 'POST' }).then(parseUnseenCount);
+}
+
+export function unfavoriteProduct(id: number): Promise<number> {
+  return api<unknown>(`/shop/products/${id}/favorite`, { method: 'DELETE' }).then(
+    parseUnseenCount,
+  );
+}
+
+/**
+ * D-0.47 (владелец 22.09): товар магазина в гардероб ДО покупки — «смотришь, как вещь
+ * вписывается». Идемпотентно: повтор возвращает ту же вещь и ничего заново не ставит в очередь.
+ *
+ * Отказы, которые обязан различать вызывающий: 422 `sold_out` (распроданное добавлять некуда),
+ * 404 (товар снят или магазин отключён), квота суток — общим форматом ошибки с текстом от бэка.
+ *
+ * `entry` — откуда открыт экран товара (`ShopWardrobeEntry`); без него тело не шлём вовсе, как
+ * слал старый клиент: бэк принимает и пустое тело, а «всегда null» в потоке событий хуже, чем
+ * честное отсутствие ключа.
+ */
+export function addProductToWardrobe(
+  id: number,
+  entry?: ShopWardrobeEntry,
+): Promise<ShopWardrobeResponse> {
+  return api<unknown>(`/shop/products/${id}/wardrobe`, {
+    method: 'POST',
+    ...(entry ? { body: JSON.stringify({ entry }) } : {}),
+  }).then(parseWardrobeToggle);
+}
+
+/** Убрать товар из гардероба. Идемпотентно: вещи нет — не ошибка, а то же состояние. */
+export function removeProductFromWardrobe(id: number): Promise<ShopWardrobeResponse> {
+  return api<unknown>(`/shop/products/${id}/wardrobe`, { method: 'DELETE' }).then(
+    parseWardrobeToggle,
+  );
+}
+
+/**
+ * «Я листаю фото этой карточки — доготовь остальные кадры» (владелец 21.09).
+ *
+ * Снятие фида обрабатывает только первые кадры; за остальными идёт этот сигнал, когда человек
+ * тапнул за вторым фото. Ответ 202 значит «принято», а не «готово: ждать клиенту нечего, пока
+ * полосы нет, он рисует её сам (`glassBandMode` → `blur`). Отказ глотаем: это подсказка
+ * серверу, а не действие пользователя.
+ */
+export function prepareProductPhotos(id: number): Promise<void> {
+  if (askedPhotos.has(id)) return Promise.resolve();
+  askedPhotos.add(id);
+  return api<unknown>(`/shop/products/${id}/photos`, { method: 'POST' })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
+/** Карточки, по которым сигнал уже ушёл. Дедуп живёт здесь, а не в деке: карточка в колоде
+ *  пересоздаётся при ресайкле, а просить дважды за запуск приложения незачем (у бэка свой дедуп
+ *  по `_job_id`, это просто вежливость). Сотня-другая чисел на сессию. */
+const askedPhotos = new Set<number>();
+
+/** Свайп влево: скрыть на 7 дней (D-0.9). 204, идемпотентно. */
+export function skipProduct(id: number): Promise<void> {
+  return api<unknown>(`/shop/products/${id}/skip`, { method: 'POST' }).then(() => undefined);
+}
+
+/** Уход к магазину: партнёрская ссылка с подставленным subid (хэш сессии, не `user_id`).
+ * Открывать во внешнем браузере одним тапом, без шторки (D-0.22). `skuId` — тап по размеру. */
+export function productOut(id: number, skuId?: number | null): Promise<ShopOutResponse> {
+  return api<ShopOutResponse>(`/shop/products/${id}/out`, {
+    method: 'POST',
+    body: JSON.stringify({ sku_id: skuId ?? null }),
+  });
+}
+
+/** Экран магазина (14): шапка в грамматике публичного профиля + сетка товаров по курсору. */
+export function getShopStore(id: number, cursor?: string | null): Promise<ShopStoreRead> {
+  const p = new URLSearchParams();
+  if (cursor != null && cursor !== '') p.set('cursor', cursor);
+  const qs = p.toString();
+  return api<unknown>(`/shop/stores/${id}${qs ? `?${qs}` : ''}`).then(parseStoreRead);
+}
+
+/** Источники чипов шторки фильтров (15) по позиции ленты. */
+export function getShopFilters(position: ShopPosition): Promise<ShopFilters> {
+  return api<unknown>(`/shop/filters?position=${position}`).then(parseFilters);
+}
+
+/** Счётчик на сердце в баре (D-0.21): сохранённые товары, не просмотренные во вкладке. */
+export function getFavoritesUnseen(): Promise<number> {
+  return api<unknown>('/favorites/unseen').then(parseUnseenCount);
+}
+
+/** Вход на вкладку «Избранное» гасит счётчик (D-0.21). 204, идемпотентно. */
+export function markFavoritesSeen(): Promise<void> {
+  return api<unknown>('/favorites/seen', { method: 'POST' }).then(() => undefined);
+}
