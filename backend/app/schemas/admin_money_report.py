@@ -13,6 +13,19 @@ from app.schemas.admin_analytics import MoneyRatesOut
 from app.schemas.admin_money import ChannelTotals, HoursMonthRow
 
 
+class FeatureSubSeriesOut(BaseModel):
+    """Разрез внутри строки фичи — ЧАСТЬ её вызовов, не строка сверх. Рисуется подстрокой под
+    своей фичей и в `totals` не входит: иначе один и тот же расход лёг бы в месяц дважды."""
+
+    key: str
+    title: str
+    calls: list[int | None]
+    rub: list[float | None]
+    #: `YYYY-MM-DD`: до этой даты разреза не существовало — прочерк, а не ноль.
+    no_data_before: str | None
+    note: str
+
+
 class FeatureSeriesOut(BaseModel):
     key: str
     #: Заголовок как в `money.features()` (он же в Excel «Фичи»!A8:A14).
@@ -39,6 +52,9 @@ class FeatureSeriesOut(BaseModel):
     estimate_before: str | None = None
     #: Подпись к точности: у нейромодерации рубли — оценка по кадрам, у остальных — по строкам.
     note: str
+    #: Разрезы строки (у «Вещь в гардероб» — «из них товары магазинов», 22.09). Пусто у фич,
+    #: которые не делятся; старый фронт поле просто не читает.
+    subs: list[FeatureSubSeriesOut] = []
 
 
 class FeatureTotalsOut(BaseModel):

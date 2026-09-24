@@ -25,8 +25,11 @@ from app.models.enums import (
 )
 from app.models.item import Item
 from app.models.look import Look
+from app.models.shop_out_intent import ShopOutIntent
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
+from app.models.user_category_taste import UserCategoryTaste
+from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
 from app.services import model_presets
 from app.services.storage import StorageProvider
@@ -157,6 +160,16 @@ async def delete_account(
         await session.execute(retire_items_stmt(Item.owner_id == user_id))
         await session.execute(unpin_geo_stmt(Item.owner_id == user_id))
         await session.execute(delete(DeviceToken).where(DeviceToken.user_id == user_id))
+        # D-0.49 фаза B (юрист §5 п.2): намерения «ушла в магазин» и оба агрегата вкуса (по
+        # категории, по магазину) — СРАЗУ, в этой же транзакции, не дожидаясь grace ретеншна.
+        # CASCADE на их `user_id` не сработает: удаление мягкое, строка `users` остаётся — та же
+        # дыра, что ловили с гардеробом ниже. Политика обещает «удаляется вместе с учётной
+        # записью», и это про момент удаления, а не про 30-й день. Реактивация в окне grace
+        # ничего не теряет по существу: агрегат по категории отстроится ночью из сырья Даром,
+        # которое ретеншн держит до конца grace.
+        await session.execute(delete(ShopOutIntent).where(ShopOutIntent.user_id == user_id))
+        await session.execute(delete(UserCategoryTaste).where(UserCategoryTaste.user_id == user_id))
+        await session.execute(delete(UserStoreTaste).where(UserStoreTaste.user_id == user_id))
         # Примерочные композиты образов (§4.1) — ЛИЦО/ТЕЛО юзера на кадре: чистим сразу, как
         # аватар (security-review MEDIUM 2026-07-24). Ключи собираем в транзакции, файлы — после.
         tryon_keys = [

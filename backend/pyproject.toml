@@ -23,6 +23,11 @@ dependencies = [
     # Python, ~0.3 МБ (лицензионный гейт §3; aioapns отвергнут — не умеет CONNECT-прокси).
     "httpx[http2]>=0.28",
     "pillow>=11.0",
+    # Логотипы магазинов из партнёрских сетей приходят и SVG (два из трёх подключённых), а Pillow
+    # SVG не растрирует. `resvg-py` — обёртка над resvg (Rust), готовые колёса под macOS arm64 и
+    # manylinux x86_64, системных библиотек не тянет (в отличие от cairosvg → libcairo).
+    # Лицензии: resvg-py MIT, resvg Apache-2.0 (лицензионный гейт §2, D-0.45).
+    "resvg-py>=0.5",
     "boto3>=1.35",
     "pytrovich>=0.2.0",
     "blurhash>=1.1.5",

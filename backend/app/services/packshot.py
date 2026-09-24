@@ -19,6 +19,13 @@
 могут переименовать или убрать без объявления. Поэтому провайдер обязан быть НЕОБЯЗАТЕЛЬНЫМ:
 любая ошибка здесь — не ошибка вещи, а сигнал воркеру резать оригинал по-старому.
 
+КАКУЮ вещь вытаскивать (владелец 23.09). Раз `prompt` — единственная ручка, в него и кладём
+имя вещи: на кадре магазина модель обычно в полном образе, и «this garment only» без имени
+модель трактует как ей удобно (вытаскивает то, что крупнее). Перед общим промптом идёт фраза
+из `bg_removal_packshot_hint` с `{product}` = «категория «название»» (`describe_garment`):
+категория английскими словами из нашего ключа (`TOPS_SWEATERS` → «sweaters (top)»), название
+как в карточке. Ничего о человеке: это описание товара, не пользователя.
+
 Цена — замером баланса (иначе узнать неоткуда): 1 кредит на fast/1k, ≈ 6 ₽, ~17 с. Замер 2026-09-04
 на живом кадре (рубашка на вешалке): 179 → 178 кредитов.
 
@@ -37,6 +44,7 @@ import asyncio
 import base64
 import logging
 import time
+from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -91,8 +99,79 @@ def _verify_image(data: bytes) -> None:
         im.verify()
 
 
+@dataclass(frozen=True)
+class GarmentHint:
+    """Что за вещь на кадре — для промпта пэкшота. Оба поля необязательны: у своей вещи
+    названия может не быть, у неразмеченной — категории."""
+
+    title: str | None = None
+    category_key: str | None = None
+
+
+#: Группа ключа категории → английское слово для промпта. Ключ атомика после префикса и так
+#: английский (`SWEATERS`, `JEANS`), а вот префикс — сокращение (`ACC`, `UNDER`), его надо
+#: развернуть; для группы, которую не знаем, обходимся словами атомика.
+_GROUP_WORDS = {
+    "TOPS": "top",
+    "BOTTOMS": "bottoms",
+    "DRESSES": "dress",
+    "OUTERWEAR": "outerwear",
+    "FOOTWEAR": "footwear",
+    "BAGS": "bag",
+    "ACC": "accessory",
+    "UNDER": "underwear or homewear",
+    "SWIM": "swimwear",
+    "KIDS": "kids' item",
+}
+
+
+def category_words(category_key: str | None) -> str | None:
+    """`TOPS_SWEATERS` → «sweaters (top)», `KIDS_TOYS_SETS` → «toys sets (kids' item)»,
+    `DRESSES_DRESSES` → «dresses (dress)»; пустой ключ — None."""
+    key = (category_key or "").strip().upper()
+    if not key:
+        return None
+    head, _, tail = key.partition("_")
+    group = _GROUP_WORDS.get(head)
+    words = tail.lower().replace("_", " ").strip()
+    if not words:
+        return group or head.lower()
+    return f"{words} ({group})" if group else words
+
+
+def describe_garment(garment: GarmentHint | None) -> str | None:
+    """«sweaters (top) «Джемпер оверсайз»», «sweaters (top)» или ««Джемпер»» — что есть;
+    None, если нет ни названия, ни категории. Название — одной строкой, без переводов
+    строки и лишних пробелов (в промпт уходит как текст)."""
+    if garment is None:
+        return None
+    title = " ".join((garment.title or "").split())[:160]
+    words = category_words(garment.category_key)
+    if title and words:
+        return f"{words} «{title}»"
+    if title:
+        return f"«{title}»"
+    return words
+
+
+def packshot_prompt(base: str, hint_template: str, garment: GarmentHint | None) -> str:
+    """Промпт на вызов: подсказка «что за вещь» перед общим текстом. Шаблон подсказки живёт в
+    настройках; сломанный плейсхолдер в нём — не повод ронять пэкшот: тогда без подсказки."""
+    product = describe_garment(garment)
+    if not product:
+        return base
+    try:
+        hint = hint_template.format(product=product)
+    except (KeyError, IndexError, ValueError):
+        _log.warning("packshot: bg_removal_packshot_hint has a bad placeholder → no hint")
+        return base
+    return f"{hint.rstrip()} {base}"
+
+
 class PackshotProvider(Protocol):
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes: ...
+    async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: GarmentHint | None = None
+    ) -> bytes: ...
 
 
 class FashnPackshotProvider:
@@ -107,10 +186,12 @@ class FashnPackshotProvider:
         timeout_sec: int,
         poll_interval_sec: float,
         no_train: bool,
+        hint_template: str = "",
     ) -> None:
         self._api_key = api_key
         self._endpoint = endpoint.rstrip("/")
         self._prompt = prompt
+        self._hint_template = hint_template
         self._generation_mode = generation_mode
         self._resolution = resolution
         self._timeout = timeout_sec
@@ -123,12 +204,14 @@ class FashnPackshotProvider:
             headers["X-Fashn-No-Train"] = "true"  # best-effort, как у примерки (R-08)
         return headers
 
-    def _body(self, image: bytes, mime: str) -> dict[str, object]:
+    def _body(
+        self, image: bytes, mime: str, garment: GarmentHint | None = None
+    ) -> dict[str, object]:
         return {
             "model_name": "packshot",
             "inputs": {
                 "product_image": f"data:{mime};base64,{base64.b64encode(image).decode()}",
-                "prompt": self._prompt,
+                "prompt": packshot_prompt(self._prompt, self._hint_template, garment),
                 "generation_mode": self._generation_mode,
                 "resolution": self._resolution,
                 # PNG: следующий шаг — наша маска, и ей лучше без JPEG-артефактов у края.
@@ -137,14 +220,16 @@ class FashnPackshotProvider:
             },
         }
 
-    async def run(self, *, image: bytes, mime: str = "image/jpeg") -> bytes:
+    async def run(
+        self, *, image: bytes, mime: str = "image/jpeg", garment: GarmentHint | None = None
+    ) -> bytes:
         # follow_redirects=False: SSRF-гард на output_url нельзя обойти через 3xx (QS-M6).
         async with foreign_client(self._timeout, follow_redirects=False) as client:
             try:
                 resp = await client.post(
                     f"{self._endpoint}/v1/run",
                     headers=self._headers(),
-                    json=self._body(image, mime),
+                    json=self._body(image, mime, garment),
                 )
                 resp.raise_for_status()
                 job_id = resp.json().get("id")
@@ -240,6 +325,7 @@ def make_packshot_provider(settings: Settings) -> PackshotProvider | None:
         api_key=settings.tryon_api_key,
         endpoint=settings.tryon_endpoint,
         prompt=settings.bg_removal_packshot_prompt,
+        hint_template=settings.bg_removal_packshot_hint,
         generation_mode=settings.bg_removal_packshot_generation_mode,
         resolution=settings.bg_removal_packshot_resolution,
         timeout_sec=inner_budget,

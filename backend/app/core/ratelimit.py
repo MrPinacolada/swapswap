@@ -166,6 +166,30 @@ async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int
     await enforce(redis, _swipe_signal_windows(settings, user_id))
 
 
+def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[Window]:
+    """Security 21.09 (M-3): `POST /shop/*/out|favorite|skip` пишут строку на каждый вызов
+    (`shop_out_clicks` ещё и сверяется с кабинетом сети) — тот же анти-DoS-потолок, что у
+    `/swipes/*`, не UX-лимитер: 60/мин не мешает живой сессии, останавливает скрипт.
+
+    Security 24.09 (M-3): `feed` — чтение ленты, и у него свой, более щедрый потолок
+    (`shop_feed_rate_*`): страница ленты дешевле записи для человека, но дорога для базы (оконная
+    функция по всему каталогу на каждой странице), а листание делает больше вызовов, чем тапы."""
+    if action == "feed":
+        per_min, per_day = settings.shop_feed_rate_per_min, settings.shop_feed_rate_per_day
+    else:
+        per_min, per_day = settings.shop_action_rate_per_min, settings.shop_action_rate_per_day
+    return [
+        Window(f"rl:shop:{action}:min:{user_id}", per_min, 60),
+        Window(f"rl:shop:{action}:day:{user_id}", per_day, 86_400),
+    ]
+
+
+async def enforce_shop_action(
+    redis: Redis, settings: Settings, *, user_id: int, action: str
+) -> None:
+    await enforce(redis, _shop_action_windows(settings, user_id, action))
+
+
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком
 # ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 
@@ -454,8 +478,25 @@ class WardrobeFeedAddQuotaExceeded(QuotaHit):
         super().__init__(
             error="wardrobe_feed_quota_exceeded",
             message=(
-                "На сегодня хватит вещей из ленты. "
-                "Продолжишь завтра — избранное никуда не денется."
+                "На сегодня хватит вещей из ленты. Продолжишь завтра — избранное никуда не денется."
+            ),
+            status_code=429,
+            user_id=user_id,
+        )
+
+
+class WardrobeShopAddQuotaExceeded(QuotaHit):
+    # Четвёртый источник наполнения шкафа (владелец 22.09: товар магазина до покупки). Свой код и
+    # своя строка в «Фичах»: смешав с лентой, мы бы не увидели, какой из путей жжёт бюджет.
+    # Бакетов под ним два (security 24.09, M-2): бесплатный товар (кадр уже пэкшот) считает свой
+    # `wardrobe:shop:*`, платный (кадр на модели → fashn) — общий с импортом из ленты.
+    feature = "wardrobe_add_shop"
+
+    def __init__(self, *, user_id: int | None = None) -> None:
+        super().__init__(
+            error="wardrobe_shop_quota_exceeded",
+            message=(
+                "На сегодня хватит товаров в шкафу. Продолжишь завтра — товары никуда не денутся."
             ),
             status_code=429,
             user_id=user_id,
@@ -517,6 +558,11 @@ def _wardrobe_feed_quota_key(user_id: int) -> str:
     return f"wardrobe:feed:{user_id}:{day}"
 
 
+def _wardrobe_shop_quota_key(user_id: int) -> str:
+    day = int(time.time() // 86_400)  # UTC day index
+    return f"wardrobe:shop:{user_id}:{day}"
+
+
 def _tryon_model_photo_quota_key(user_id: int) -> str:
     day = int(time.time() // 86_400)  # UTC day index
     return f"tryon:model_photo:{user_id}:{day}"
@@ -574,6 +620,31 @@ async def enforce_wardrobe_feed_quota(redis: Redis, settings: Settings, *, user_
         _wardrobe_feed_quota_key(user_id),
         settings.wardrobe_feed_adds_max_per_day,
         WardrobeFeedAddQuotaExceeded,
+        user_id=user_id,
+    )
+
+
+async def enforce_wardrobe_shop_quota(
+    redis: Redis, settings: Settings, *, user_id: int, paid: bool
+) -> None:
+    """Товар магазина в шкаф. Заряжается на СОЗДАНИИ строки: повтор того же товара идемпотентен
+    и бюджета тратить не должен. Считаются ДОБАВЛЕНИЯ, а не вещи в шкафу: цикл «добавил → убрал
+    → добавил» каждый раз создаёт новую строку и каждый раз списывает квоту.
+
+    `paid` — выбранный кадр НЕ пэкшот (`shop_frame_packshot is False`), и воркер заплатит fashn
+    (с 22.09). Security 24.09 (M-2): такой импорт стоит ровно как импорт из ленты и списывает
+    ОБЩИЙ с ним бакет (`wardrobe:feed:*`, `wardrobe_feed_adds_max_per_day`) — иначе отдельный
+    бакет товаров добавлял к согласованному владельцем конверту «30 своих + 20 из ленты = 50
+    платных пополнений в сутки» ещё 20 платных. Свой бакет (`wardrobe:shop:*`) остаётся только
+    бесплатному пути: там в очередь уходит одна ONNX-вырезка, и потолок про очередь, не про
+    деньги. Код отказа в обоих случаях товарный — человеку незачем знать, какой бакет кончился."""
+    await _enforce_day_bucket(
+        redis,
+        _wardrobe_feed_quota_key(user_id) if paid else _wardrobe_shop_quota_key(user_id),
+        settings.wardrobe_feed_adds_max_per_day
+        if paid
+        else settings.wardrobe_shop_adds_max_per_day,
+        WardrobeShopAddQuotaExceeded,
         user_id=user_id,
     )
 

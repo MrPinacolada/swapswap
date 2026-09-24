@@ -1,9 +1,9 @@
 """Legal documents — single source of truth (D-14/D-28).
 
-The 4 mandatory RU documents live as Markdown (frontmatter: slug/title/version) under
-`app/legal/`. The backend serves them (mobile + landing display the SAME text → no drift)
-and hashes the body so a consent record pins exactly which text the subject accepted
-(ст.9 152-ФЗ audit). Versioning is owned by `Settings.consent_version`.
+The RU documents live as Markdown (frontmatter: slug/title/version) under `app/legal/`.
+The backend serves them (mobile + landing display the SAME text → no drift) and hashes the
+body so a consent record pins exactly which text the subject accepted (ст.9 152-ФЗ audit).
+Versioning is owned by `Settings.consent_version`.
 """
 
 from __future__ import annotations
@@ -16,6 +16,19 @@ from pathlib import Path
 from app.core.config import get_settings
 
 _LEGAL_DIR = Path(__file__).resolve().parent.parent / "legal"
+
+# Слаги, которые обязаны отдаваться `GET /legal/documents`. Сам загрузчик берёт всё из папки
+# по frontmatter, поэтому список нужен не ему, а тесту: он ловит и опечатку в шапке файла, и
+# документ, который положили в папку, но не зарегистрировали в клиентах (`LegalSlug` на мобилке
+# и лендинге зеркалят этот набор руками — контракт у бэка).
+#   - четыре обязательных документа согласия (D-14/D-28);
+#   - `oferta` — публичная оферта платной услуги (D-55);
+#   - `recsys` — правила применения рекомендательных технологий, ст. 10.2-2 149-ФЗ
+#     (D-0.49, юрист §5 п.5 в 21-feed-personalisation): без публичной страницы лента
+#     персонализироваться не имеет права, а Даром персонализируется уже сейчас.
+KNOWN_SLUGS: frozenset[str] = frozenset(
+    {"privacy", "tos", "community-rules", "pd-consent", "oferta", "recsys"}
+)
 
 
 @dataclass(frozen=True)

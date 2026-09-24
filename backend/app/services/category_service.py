@@ -61,9 +61,15 @@ _ATOMICS: dict[str, list[tuple[str, str, int, SizeScale | None]]] = {
     ],
     "OUTERWEAR": [
         ("OUTERWEAR_JACKETS", "Куртки", 12, _A),
+        # D-0.17 (владелец 22.09): свой атомик жакетам и пиджакам. До него магазинные узлы
+        # «Жакеты, пиджаки» (Ostin) и «Жакеты | Жилеты» (Love Republic) маппились группой, и
+        # 115 карточек висели в очереди модератора. Цена 9, как у жилета: надевается поверх, но
+        # это не куртка и не пальто за 12. Группа OUTERWEAR, а не TOPS: вещь носится поверх
+        # другой, и нейромодератор (он классифицирует в ГРУППУ) видит на фото верхний слой.
         ("OUTERWEAR_COATS", "Пальто", 12, _A),
         ("OUTERWEAR_PUFFERS", "Пуховики и парки", 12, _A),
         ("OUTERWEAR_RAINCOATS", "Плащи и ветровки", 12, _A),
+        ("OUTERWEAR_BLAZERS", "Жакеты и пиджаки", 9, _A),
         ("OUTERWEAR_VESTS", "Жилеты", 9, _A),
     ],
     "FOOTWEAR": [
@@ -134,6 +140,7 @@ ATOMIC_LABEL_LEXICON: dict[str, tuple[str, ...]] = {
     "BOTTOMS_JEANS": ("джинсы",),
     "FOOTWEAR_HOME": ("тапочки", "тапки", "сланцы"),
     "OUTERWEAR_VESTS": ("жилет", "жилетка"),
+    "OUTERWEAR_BLAZERS": ("жакет", "пиджак", "блейзер"),
     "BAGS_CLUTCHES": ("клатч", "кошелек", "кошелёк"),
     # D-83 §2.4: игрушки и книги стоят 3, а соседи по группе KIDS — 6, поэтому дешёвая сторона
     # ОБЯЗАНА быть опознаваема лексиконом, иначе «отдаю конструктор» под видом книги проходит
@@ -169,6 +176,10 @@ DISTINCT_ATOMIC_PAIRS: frozenset[frozenset[str]] = frozenset(
         frozenset({"OUTERWEAR_VESTS", "OUTERWEAR_COATS"}),
         frozenset({"OUTERWEAR_VESTS", "OUTERWEAR_PUFFERS"}),
         frozenset({"OUTERWEAR_VESTS", "OUTERWEAR_RAINCOATS"}),
+        frozenset({"OUTERWEAR_BLAZERS", "OUTERWEAR_JACKETS"}),  # 9 vs 12
+        frozenset({"OUTERWEAR_BLAZERS", "OUTERWEAR_COATS"}),
+        frozenset({"OUTERWEAR_BLAZERS", "OUTERWEAR_PUFFERS"}),
+        frozenset({"OUTERWEAR_BLAZERS", "OUTERWEAR_RAINCOATS"}),
         frozenset({"BAGS_CLUTCHES", "BAGS_BAGS"}),  # 6 vs 9
         frozenset({"BAGS_CLUTCHES", "BAGS_BACKPACKS"}),
     }

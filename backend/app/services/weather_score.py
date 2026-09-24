@@ -407,9 +407,7 @@ _EXPOSURE_DAMP: dict[WardrobeWarmth, float] = {
 }
 
 
-def _exposure_delta(
-    category_key: str | None, warmth: WardrobeWarmth | None, t_eff: float
-) -> float:
+def _exposure_delta(category_key: str | None, warmth: WardrobeWarmth | None, t_eff: float) -> float:
     if category_key not in _EXPOSED_ATOMICS:
         return 0.0
     damp = _EXPOSURE_DAMP.get(warmth, 1.0) if warmth is not None else 1.0
@@ -456,6 +454,9 @@ _DEFAULT_WARMTH: dict[str, WardrobeWarmth | None] = {
     "OUTERWEAR_COATS": WardrobeWarmth.WARM,
     "OUTERWEAR_PUFFERS": WardrobeWarmth.WARM,
     "OUTERWEAR_RAINCOATS": WardrobeWarmth.LIGHT,
+    # Жакет и пиджак (D-0.17, 22.09) — LIGHT: верхний слой, но не утеплённый; в мороз его
+    # надевают ПОД пальто, а не вместо.
+    "OUTERWEAR_BLAZERS": WardrobeWarmth.LIGHT,
     "OUTERWEAR_VESTS": WardrobeWarmth.MID,
     "FOOTWEAR_SNEAKERS": WardrobeWarmth.MID,
     "FOOTWEAR_BOOTS": WardrobeWarmth.WARM,
