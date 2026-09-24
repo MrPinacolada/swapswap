@@ -9,7 +9,7 @@ from datetime import datetime
 class PointsTxType(enum.StrEnum):
     """Append-only ledger entry types. Sign convention (D-07):
 
-    SIGNUP_BONUS / RELEASE / CREDIT  > 0
+    SIGNUP_BONUS / RELEASE / CREDIT / REFERRAL_REWARD / PROMO  > 0
     HOLD                             < 0
     DEBIT  — reserved for admin/penalty, NOT in the MVP success-path.
     """
@@ -25,6 +25,9 @@ class PointsTxType(enum.StrEnum):
     # D-132: разворот подтверждённого фрода админом (< 0). ЗАРЕЗЕРВИРОВАН и НЕ в success-path —
     # зеркало того, как зарезервирован DEBIT (D-07). Success-path его не пишет никогда.
     REFERRAL_CLAWBACK = "REFERRAL_CLAWBACK"
+    # D-151: погашение одноразового промокода (> 0). Ровно одна строка на код, ключ
+    # идемпотентности `promo:{promo_code_id}`. Пишет только `promo_service.redeem`.
+    PROMO = "PROMO"
 
 
 class TryonCreditType(enum.StrEnum):
@@ -635,6 +638,11 @@ class AdminAuditAction(enum.StrEnum):
     # ДЕНЬГИ (до $1000/сутки на Anthropic). В `reason` — старое и новое значение, в `amount` —
     # новое в центах (NULL = бюджет снят). Security 24.09 (M-4), миграция a5df84339801.
     SHOP_FRAMES_BUDGET = "SHOP_FRAMES_BUDGET"
+    # D-151: промокоды на баллы. Выпуск кода — эмиссия баллов (деньги пользователей), отзыв —
+    # решение «этот код больше не действует». В `amount` — номинал, в `reason` — только `last4`
+    # (полного кода в журнале нет и быть не должно).
+    PROMO_CODE_CREATED = "PROMO_CODE_CREATED"
+    PROMO_CODE_REVOKED = "PROMO_CODE_REVOKED"
 
 
 class InteractionOutcome(enum.StrEnum):

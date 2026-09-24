@@ -300,7 +300,12 @@ function mediaHint(r: AdminShopStoreRow): string {
     : ''
   if (st === 'running') return `обрабатываем · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек${dead}`
   if (st === 'paused') return `на паузе · осталось ${c.media_pending.toLocaleString('ru-RU')} карточек${dead}`
-  if (c.media_pending) return `${c.media_pending.toLocaleString('ru-RU')} карточек без обработанных кадров${dead}`
+  // Снятие фида готовит только первые кадры карточки (`FEED_PREFETCH_FRAMES` = 3, их видно в
+  // ленте), остальные — только прогоном. Прежняя подпись «N карточек без обработанных кадров»
+  // читалась как «у N карточек нет ни одного кадра», и прогресс ~50 % после снятия выглядел
+  // зависшим (owner 2026-09-24, Finn Flare на 48 %).
+  if (c.media_pending)
+    return `снятие фида готовит первые 3 кадра карточки · у ${c.media_pending.toLocaleString('ru-RU')} карточек остальные ждут «Обработать все фото»${dead}`
   return 'все кадры обработаны'
 }
 

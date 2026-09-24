@@ -900,3 +900,73 @@ async def enforce_pickup_repeat_quota(redis: Redis, settings: Settings, *, ip: s
     и живёт законный повторный тап, ради которого D-78 и переставлял порядок.
     """
     await enforce(redis, [Window(f"rl:pickup:ip:day:{ip}", settings.pickup_ip_per_day, 86_400)])
+
+
+# --- Промокоды на баллы (D-151) ---------------------------------------------------------------
+# Три слоя: окна попыток (человек час/сутки + подсеть час), счётчик НЕУДАЧ за сутки и блок
+# погашения после порога. Окна считают ВСЕ попытки, включая успешные: это тормоз перебора, а у
+# честного человека попыток единицы. Неудача — любой содержательный отказ (единый 400): считать
+# «только неверные коды» значило бы отдать оракул «этот код существует, но уже погашен».
+# Все ключи под `rl:promo:*` — тестовая уборка `rl:*` их покрывает, а сам код в ключи не попадает.
+
+
+class PromoAttemptsExceeded(RateLimited):
+    def __init__(self, retry_after: int):
+        super().__init__(retry_after)
+        self.message = "Слишком много попыток. Попробуй позже."
+
+
+def _promo_fail_key(user_id: int) -> str:
+    return f"rl:promo:fail:{user_id}"
+
+
+def _promo_block_key(user_id: int) -> str:
+    return f"rl:promo:block:{user_id}"
+
+
+async def enforce_promo_attempt(redis: Redis, settings: Settings, *, user_id: int, ip: str) -> None:
+    """Блок после серии неудач → окна попыток.
+
+    Security 24.09 (M-1): общий `enforce` сначала считает, потом записывает, и параллельная пачка
+    запросов проходила вся (50 из 50 при лимите 5). Здесь окна — фиксированные счётчики, и
+    увеличение со сроком жизни идёт ОДНОЙ транзакцией Valkey (MULTI): решение принимается по уже
+    увеличенному значению, поэтому пачка из N запросов пропускает ровно `limit`. Отклонённая
+    попытка бюджет тратит — для промокода это осознанно: перебирающему не положено «бесплатных»
+    попыток.
+    """
+    ttl = await redis.ttl(_promo_block_key(user_id))
+    if ttl and ttl > 0:
+        raise PromoAttemptsExceeded(int(ttl))
+    windows = [
+        (f"rl:promo:user:h:{user_id}", settings.promo_attempts_user_per_hour, 3600),
+        (f"rl:promo:user:d:{user_id}", settings.promo_attempts_user_per_day, 86_400),
+        (f"rl:promo:net:h:{ip_bucket(ip)}", settings.promo_attempts_subnet_per_hour, 3600),
+    ]
+    pipe = redis.pipeline(transaction=True)
+    for key, _limit, window in windows:
+        pipe.incr(key)
+        pipe.expire(key, window, nx=True)
+        pipe.ttl(key)
+    res = await pipe.execute()
+    retry_after = 0
+    for i, (_key, limit, window) in enumerate(windows):
+        count, _, key_ttl = res[3 * i], res[3 * i + 1], res[3 * i + 2]
+        if int(count) > limit:
+            retry_after = max(retry_after, int(key_ttl) if key_ttl and key_ttl > 0 else window)
+    if retry_after:
+        raise PromoAttemptsExceeded(retry_after)
+
+
+async def record_promo_failure(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    """+1 к суточному счётчику неудач; на пороге — блок погашения на `promo_fail_block_hours`.
+
+    Окно счётчика — сутки от ПЕРВОЙ неудачи (TTL ставится только при создании ключа), а не
+    скользящее: для порога «10 за сутки» этого достаточно и не требует Lua.
+    """
+    key = _promo_fail_key(user_id)
+    pipe = redis.pipeline(transaction=True)
+    pipe.incr(key)
+    pipe.expire(key, 86_400, nx=True)
+    count, _ = await pipe.execute()
+    if int(count) >= settings.promo_fail_block_threshold:
+        await redis.set(_promo_block_key(user_id), "1", ex=settings.promo_fail_block_hours * 3600)

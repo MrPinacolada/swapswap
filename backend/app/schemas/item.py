@@ -21,6 +21,9 @@ class ItemRead(BaseModel):
     category_id: int
     condition: ItemCondition | None  # B-05: effective (priced) condition
     price_points: int | None
+    # D-150: цена по шкале D-02 — потолок, выше которого отдающий цену не поднимет. Итоговая
+    # (с учётом снижения) — `price_points`. None, пока вещь на модерации.
+    system_price_points: int | None = None
     photos: list[str]  # presigned URLs in API responses (keys in the DB)
     # D-64 perf: blurhash-плейсхолдеры, выровнены по индексу с photos (None-элементы допустимы).
     photo_blurhashes: list[str | None] | None = None
@@ -292,3 +295,10 @@ class TakedownResultOut(BaseModel):
     rejected_reason: str | None
     cancelled_deals: int
     released_points: int
+
+
+class ItemPriceIn(BaseModel):
+    """D-150: новая цена своей вещи в баллах. Границы (1 … системная цена) проверяет ручка —
+    потолок зависит от вещи, в схеме его не выразить."""
+
+    price_points: int = Field(ge=1, le=100_000)

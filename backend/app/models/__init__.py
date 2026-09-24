@@ -55,6 +55,7 @@ from app.models.ops_notify_target import OpsNotifyTarget
 from app.models.payment import Payment
 from app.models.pickup_request import PickupRequest
 from app.models.points_transaction import PointsTransaction
+from app.models.promo_code import PromoCode
 from app.models.referral import Referral, ReferralLink, ReferralPhoneClaim
 from app.models.shop import (
     ShopCategoryMap,
@@ -133,6 +134,7 @@ __all__ = [
     "PickupRequestStatus",
     "PointsTransaction",
     "PointsTxType",
+    "PromoCode",
     "Referral",
     "ReferralClaimStatus",
     "ReferralLink",

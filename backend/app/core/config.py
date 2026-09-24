@@ -292,6 +292,32 @@ class Settings(BaseSettings):
     # ограниченным объём хэшей, который можно накопить по одной ссылке (минимизация).
     referral_token_phones_global_per_day: int = 100
 
+    # D-151: одноразовые промокоды на баллы (владелец 2026-09-24). Код выпускает супер-админ в CRM,
+    # погашает пользователь в профиле. ВЫКЛЮЧЕНО по умолчанию: включать флипом переменной.
+    promo_enabled: bool = False
+    # ⚠️ SECRET — только env (Coolify). В БД лежит HMAC кода под этим ключом, не сам код: дамп БД
+    # без ключа офлайн-перебора не даёт. НЕ jwt-секрет — ротация JWT не должна гасить выпущенные
+    # коды, а утечка одного ключа не должна тянуть за собой другой. Имя кончается на `_key` →
+    # значение маскируется в логах (`logging_setup._SECRET_FIELD_HINTS`). При `promo_enabled` в
+    # проде пустое значение — ошибка конфига (`_forbid_insecure_prod`).
+    promo_code_hmac_key: str = ""
+    promo_code_max_points: int = Field(20, ge=1)  # номинал одного кода (CRM не даст больше)
+    promo_code_ttl_days: int = Field(30, ge=1)  # срок жизни кода с момента выпуска
+    # Анти-фарм: только что заведённый аккаунт гасить не может (свежие номера под раздачу).
+    promo_min_account_age_hours: int = Field(1, ge=0)
+    # Сколько баллов человек может получить промокодами ЗА ВСЮ ЖИЗНЬ (Σ PROMO в журнале).
+    promo_user_lifetime_max_points: int = Field(100, ge=0)
+    # Потолок эмиссии: Σ по ВСЕМ погашениям за московские сутки. Проверяется под глобальным
+    # advisory-локом промо — две параллельные транзакции не проскочат его вместе.
+    promo_daily_emission_max_points: int = Field(100, ge=0)
+    # Попытки погашения (ключи `rl:promo:*`). Успешные попытки тоже тратят окно — это тормоз
+    # перебора, а не счётчик ошибок; счётчик ошибок — отдельный и с блоком.
+    promo_attempts_user_per_hour: int = Field(5, ge=1)
+    promo_attempts_user_per_day: int = Field(20, ge=1)
+    promo_attempts_subnet_per_hour: int = Field(20, ge=1)  # /24 или /64, ratelimit.ip_bucket
+    promo_fail_block_threshold: int = Field(10, ge=1)  # неудач за сутки → блок погашения
+    promo_fail_block_hours: int = Field(24, ge=1)
+
     # D-84: серверная выгрузка конверсий в Яндекс.Метрику по ClientID.
     # Мотив: клиентская цель не уходит у людей с блокировщиками, а Директ на оплате за конверсии
     # откручивает ровно пока их видит — то есть чужой блокировщик душит нашу кампанию.
@@ -1760,6 +1786,16 @@ class Settings(BaseSettings):
                     )
             if self.push_copy_mode not in ("data", "alert"):
                 raise ValueError('PUSH_COPY_MODE must be "data" or "alert".')
+            # D-151: без ключа коды хешировать нечем. Фатально ТОЛЬКО при включённом флаге:
+            # выключенные промокоды не должны ронять контейнер (прецедент крэш-лупа биллинга).
+            # Security 24.09 (L-6): короткий ключ ловим так же, как пустой. Смена ключа гасит ВСЕ
+            # ещё не погашенные коды (их хэши больше не совпадут) — ключ ставится один раз.
+            if self.promo_enabled and len(self.promo_code_hmac_key) < 32:
+                raise ValueError(
+                    "PROMO_CODE_HMAC_KEY must be at least 32 chars in production when "
+                    "PROMO_ENABLED=true (D-151, openssl rand -hex 32). Changing it voids all "
+                    "unredeemed codes."
+                )
             # Phone-pseudonymization needs a real HMAC salt (D-32) — without it the retention
             # worker can't honor the published Privacy Policy. Refuse to boot.
             if not self.phone_hash_salt:

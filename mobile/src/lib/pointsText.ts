@@ -12,6 +12,9 @@ export const pointsTxLabel: Record<PointsTxType, string> = {
   RELEASE: 'Вернулись',
   CREDIT: 'Начислено за вещь',
   DEBIT: 'Списано', // reserved (admin/penalty), not in the success path (D-07)
+  REFERRAL_REWARD: 'За приглашённую подругу', // D-132
+  REFERRAL_CLAWBACK: 'Отмена награды за приглашение', // D-132
+  PROMO: 'По промокоду', // D-151
 };
 
 /** Mandatory legal framing shown on any points / balance surface (ст. 572 ГК / ToS). */

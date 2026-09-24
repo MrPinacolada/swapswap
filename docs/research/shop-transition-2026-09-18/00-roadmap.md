@@ -812,6 +812,24 @@
 
 ## 7. Что осталось (срез 23.09, вечер)
 
+> **Статус выката 24.09.** Бэк (ветка `shop-feed-backend`: бэк, CRM, лендинг, доки) влит в `main`
+> merge-коммитом `5ca6202`; владелец гонит `./scripts/preflight.sh --backend` и идёт раскатывать.
+> Гейты пройдены: tester + security A/B, все MEDIUM закрыты (отчёты `docs/qa-review-2026-09-24-shop-feed.md`,
+> `docs/security-review-2026-09-24-shop-feed-{A,B}.md`). **Не забыть:**
+> 1. **Env в Coolify — в ОБА ресурса, backend и worker** (конфиги у них раздельные):
+>    `ADMITAD_CLIENT_ID`, `ADMITAD_CLIENT_SECRET`, `ADMITAD_WEBSITE_ID` (значения — `backend/.env.admitad`;
+>    `ADMITAD_BASE_64_HEADER` код не читает); `GDESLON_API_TOKEN` — только если включать Zarina;
+>    `SHOP_DISABLED_CONNECTORS` — по решению. Остальные 40+ новых переменных с дефолтами в коде.
+> 2. **Порядок выката:** API раньше воркера (миграции `… → eb73818ce9b9 → a5df84339801` гоняет
+>    только API-контейнер); перед выкатом на проде `alembic_version` должна быть `b3c8d1e57a24`.
+> 3. **`SHOP_FEED_ENABLED` не включать до мобилки** — старый клиент упрётся в новый онбординг.
+> 4. **Понедельник: слить `shop-feed-mobile` в `main`** (только `mobile/`, ответвлена от `98ed8a2`;
+>    конфликты возможны лишь с мобильными правками, которые уйдут в main до понедельника),
+>    `./scripts/preflight.sh --ota`, читать `docs/operations/releasing.md`, OTA, затем включить
+>    `SHOP_FEED_ENABLED` в обоих ресурсах.
+> 5. `tmp-frames-pilot/*.html` закоммичены в `main` коммитом `4e0da27` (≈ 3,5 МБ фото магазинов) —
+>    убрать `git rm -r --cached tmp-frames-pilot`, папка уже в `.gitignore`.
+
 Порядок выката, который выбрал владелец 23.09: **бэк → обработка фото в CRM → выпуск магазина
 галкой → OTA**. Аудит совместимости (23.09) подтвердил, что бэк можно деплоить ДО OTA: контракт
 только расширен, zod в мобилке нет вовсе, ни одно поле не исчезло. Условие одно —

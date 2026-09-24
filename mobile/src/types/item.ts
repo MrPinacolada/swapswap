@@ -22,6 +22,9 @@ export interface Item {
   condition: ItemCondition | null; // B-05: effective (priced) condition
   category_id: number;
   price_points: number | null;
+  /** D-150: цена по шкале D-02 — потолок, выше которого отдающий цену не поднимет. Итоговая
+   *  (с учётом снижения) — `price_points`. Старый бэк поле не шлёт. */
+  system_price_points?: number | null;
   photos: string[];
   title: string;
   description: string | null;

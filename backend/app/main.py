@@ -21,6 +21,7 @@ from app.api import admin_accounts as admin_accounts_api
 from app.api import admin_analytics as admin_analytics_api
 from app.api import admin_money as admin_money_api
 from app.api import admin_money_report as admin_money_report_api
+from app.api import admin_promo as admin_promo_api
 from app.api import admin_shop as admin_shop_api
 from app.api import analytics as analytics_api
 from app.api import app_version as app_version_api
@@ -38,6 +39,7 @@ from app.api import legal as legal_api
 from app.api import ops as ops_api
 from app.api import pickup as pickup_api
 from app.api import points as points_api
+from app.api import promo as promo_api
 from app.api import push as push_api
 from app.api import referrals as referrals_api
 from app.api import shop as shop_api
@@ -248,6 +250,7 @@ async def health() -> dict[str, str]:
 
 app.include_router(auth_api.router)
 app.include_router(points_api.router)
+app.include_router(promo_api.router)  # D-151: погашение промокода (за PROMO_ENABLED)
 app.include_router(users_api.router)
 app.include_router(categories_api.router)
 app.include_router(items_api.router)
@@ -270,6 +273,7 @@ app.include_router(admin_money_api.router)  # D-138 (draft): «Деньги» �
 app.include_router(admin_money_report_api.router)  # D-138 (draft): «Деньги» — сводка и «Фичи»
 app.include_router(admin_accounts_api.router)  # D-139 (draft): инвайты + именные учётки CRM
 app.include_router(admin_shop_api.router)  # D-0.36: раздел «Магазины» в CRM (08-ui-final §3)
+app.include_router(admin_promo_api.router)  # D-151: промокоды на баллы (только супер-админ)
 app.include_router(analytics_api.router)  # D-60: клиентский канал событий (мобилка)
 app.include_router(geo_api.router)
 app.include_router(legal_api.router)

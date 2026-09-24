@@ -55,6 +55,14 @@ class Item(Base, IdCreatedMixin):
     # B-05: neuro-detected defect tags (stains/pilling/...), a descriptive axis (NOT a price input).
     defect_flags: Mapped[list[str] | None] = mapped_column(ARRAY(String))
     price_points: Mapped[int | None] = mapped_column(Integer)
+    # D-150 (владелец 2026-09-24): отдающий может СНИЗИТЬ цену своей вещи. `price_points` — итоговая
+    # цена, её и только её читают сделки, лента и баллы (HOLD/CREDIT). Рядом:
+    # `system_price_points` — цена по D-02 (категория × состояние), снимок модерации, в аналитике
+    # остаётся «сколько вещь стоит по шкале»; `owner_price_points` — число, которое ввёл отдающий
+    # (NULL — не снижал). Итог = min(system, owner) — `pricing.apply_prices`. Модерация
+    # пересчитывает system и сохраняет выбор отдающего, если он всё ещё не выше новой шкалы.
+    system_price_points: Mapped[int | None] = mapped_column(Integer)
+    owner_price_points: Mapped[int | None] = mapped_column(Integer)
     # D-52: user-declared size (scale-namespaced, e.g. APPAREL_44), NULL for one-size categories or
     # when skipped. Purely descriptive/filterable — never neuro-inferred, does NOT touch price.
     size: Mapped[ItemSize | None] = mapped_column(Enum(ItemSize, name="item_size"))

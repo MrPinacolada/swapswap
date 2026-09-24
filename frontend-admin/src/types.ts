@@ -1337,3 +1337,38 @@ export interface AdminShopFramesOut {
   position_usd: number
   model: string
 }
+
+/** D-151, владелец 24.09: промокоды на баллы. Контракт — backend admin promo-codes.
+ *  Полный `code` приходит ТОЛЬКО в ответе создания; в списке — лишь `last4`. */
+export type PromoCodeStatus = 'active' | 'redeemed' | 'revoked' | 'expired'
+
+export interface AdminPromoCodeCreated {
+  id: number
+  code: string
+  last4: string
+  points: number
+  expires_at: string | null
+  created_at: string
+}
+
+export interface AdminPromoCodeRow {
+  id: number
+  last4: string
+  points: number
+  status: PromoCodeStatus
+  created_at: string
+  created_by_name: string | null
+  expires_at: string | null
+  redeemed_at: string | null
+  redeemed_by_id: number | null
+  redeemed_by_name: string | null
+  revoked_at: string | null
+}
+
+export interface AdminPromoCodeListOut {
+  items: AdminPromoCodeRow[]
+  total: number
+  today_emitted: number
+  daily_cap: number
+  enabled: boolean
+}

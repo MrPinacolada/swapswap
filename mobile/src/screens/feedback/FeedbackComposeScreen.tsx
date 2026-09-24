@@ -1,6 +1,6 @@
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ApiClientError } from '../../api/client';
@@ -9,6 +9,7 @@ import type { FeedbackKind } from '../../api/feedback';
 import { Button } from '../../components/ui/Button';
 import { Screen } from '../../components/ui/Screen';
 import { readAppVersion } from '../../lib/clientLog';
+import { useAndroidKeyboardHeight } from '../../lib/useAndroidKeyboardHeight';
 import type { RootStackParamList } from '../../navigation/types';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -43,6 +44,8 @@ export function FeedbackComposeScreen() {
   const [kind, setKind] = useState<FeedbackKind | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
+  const kbHeight = useAndroidKeyboardHeight();
 
   const ready = kind != null && text.trim().length > 0 && !busy;
 
@@ -68,7 +71,10 @@ export function FeedbackComposeScreen() {
   return (
     <Screen title="Написать нам" onBack={() => nav.goBack()}>
       <ScrollView
-        contentContainerStyle={styles.body}
+        ref={scrollRef}
+        // Android: поднимаем содержимое на высоту клавиатуры (edge-to-edge, см. хук), иначе она
+        // закрывала поле и человек не видел, что печатает (owner 2026-09-24). iOS — штатно.
+        contentContainerStyle={[styles.body, kbHeight > 0 ? { paddingBottom: kbHeight + 24 } : null]}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
@@ -105,6 +111,10 @@ export function FeedbackComposeScreen() {
           multiline
           maxLength={MAX}
           textAlignVertical="top"
+          onFocus={() => {
+            // Клавиатура встаёт не мгновенно: докручиваем, когда высота уже учтена.
+            setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 250);
+          }}
         />
         <Text style={styles.counter}>
           {text.length}/{MAX}

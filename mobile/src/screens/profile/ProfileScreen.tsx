@@ -13,6 +13,7 @@ import { deleteAccount, removeAvatar, updateProfile, uploadAvatar } from '../../
 import { getTryOnModel, setTryOnModelPreset } from '../../api/wardrobe';
 import { GeoPicker } from '../../components/feed/GeoPicker';
 import { AnimatedNumber } from '../../components/points/AnimatedNumber';
+import { PromoCodeSheet } from '../../components/points/PromoCodeSheet';
 import { AvatarCropper } from '../../components/profile/AvatarCropper';
 import { AvatarPickerSheet } from '../../components/profile/AvatarPickerSheet';
 import { EditFieldSheet } from '../../components/profile/EditFieldSheet';
@@ -31,6 +32,7 @@ import { ModelPhotoSheet } from '../../components/wardrobe/ModelPhotoSheet';
 import type { ModelPickerHandle } from '../../components/wardrobe/ModelPickerScreen';
 import { ModelPickerScreen } from '../../components/wardrobe/ModelPickerScreen';
 import { pointsLabel } from '../../lib/format';
+import { haptics } from '../../lib/haptics';
 import { POINTS_NOT_MONEY } from '../../lib/pointsText';
 import { unregisterForPush } from '../../lib/registerForPush';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
@@ -117,6 +119,17 @@ export function ProfileScreen() {
   const geoRef = useRef<BottomSheetModal>(null);
   const deleteRef = useRef<BottomSheetModal>(null);
   const avatarRef = useRef<BottomSheetModal>(null);
+  const promoRef = useRef<BottomSheetModal>(null);
+  // D-151: баланс перечитываем из журнала, а не прибавляем `points` локально.
+  const onPromoRedeemed = useCallback(
+    (points: number) => {
+      promoRef.current?.dismiss();
+      void refresh();
+      haptics.commit();
+      showToast(`+${pointsLabel(points)} по промокоду`);
+    },
+    [refresh, showToast],
+  );
   const editRef = useRef<EditFieldHandle>(null);
   const [deleting, setDeleting] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -522,6 +535,16 @@ export function ProfileScreen() {
           <Text style={styles.balanceHelp}>Растут, когда твои вещи кто-то забирает.</Text>
           {/* D-14: mandatory non-monetary framing (ст. 572 ГК / ToS). Never кошелёк/счёт/деньги. */}
           <Text style={styles.balanceLegal}>{POINTS_NOT_MONEY}</Text>
+          {/* D-151: тихий вход в промокоды. Не кнопка: для большинства это не действие дня. */}
+          <Pressable
+            style={styles.promoLink}
+            onPress={() => promoRef.current?.present()}
+            hitSlop={{ top: 13, bottom: 13, left: 12, right: 12 }}
+            accessibilityRole="button"
+            accessibilityLabel="Есть промокод?"
+          >
+            <Text style={styles.promoText}>Есть промокод?</Text>
+          </Pressable>
           {/* #16: the reserve read as a second, quieter number with a lock — «холд вернётся».
               D-97: под ним — «занято заявками» (holds ещё нет, но request-гард эти баллы уже
               резервирует; без цифры отказ «в других заявках» противоречил бы профилю). */}
@@ -857,6 +880,7 @@ export function ProfileScreen() {
         </>
       ) : null}
       <TgConnectSheet ref={tgSheetRef} onConnect={onTgSheetConnect} />
+      <PromoCodeSheet ref={promoRef} onRedeemed={onPromoRedeemed} />
       <ConfirmSheet
         ref={deleteRef}
         title="Удалить аккаунт?"
@@ -963,6 +987,8 @@ const styles = StyleSheet.create({
   },
   heldNum: { color: 'rgba(255,255,255,0.72)', fontFamily: font.semibold, fontSize: 14 },
   balanceHelp: { color: 'rgba(255,255,255,0.7)', fontFamily: font.regular, fontSize: 14, lineHeight: 20, marginTop: 4 },
+  promoLink: { alignSelf: 'flex-start', marginTop: 10 },
+  promoText: { color: 'rgba(255,255,255,0.7)', fontFamily: font.medium, fontSize: 14, lineHeight: 20 },
   balanceLegal: {
     color: 'rgba(255,255,255,0.78)',
     fontFamily: font.medium,

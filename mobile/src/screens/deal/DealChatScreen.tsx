@@ -68,6 +68,7 @@ import { useChatBridge } from '../../store/chat';
 import { useDeals } from '../../store/deals';
 import { holdReload } from '../../store/fullScreen';
 import { usePoints } from '../../store/points';
+import { useAndroidKeyboardHeight } from '../../lib/useAndroidKeyboardHeight';
 import { useProfile } from '../../store/profile';
 import { useToast } from '../../store/toast';
 import { color, font, radius, space } from '../../theme';
@@ -115,27 +116,8 @@ export function DealChatScreen() {
   const { deal: initialDeal } = useRoute<RouteProp<RootStackParamList, 'DealChat'>>().params;
   const insets = useSafeAreaInsets();
 
-  // Высота клавиатуры на Android. Разбираем сами, потому что штатные пути тут не работают:
-  // с Expo SDK 54 на Android принудительно включён edge-to-edge, при нём окно под клавиатуру
-  // больше НЕ ужимается (`adjustResize` игнорируется), а KeyboardAvoidingView на Android идёт
-  // без `behavior` и потому пустышка. Итог был такой: клавиатура вылезала поверх поля ввода, и
-  // человек не видел, что печатает (owner 2026-08-01).
-  //
-  // Не через reanimated: `useAnimatedKeyboard` там объявлен deprecated и отправляет на
-  // react-native-keyboard-controller — новую НАТИВНУЮ зависимость, а она требует и лицензионного
-  // гейта, и новой сборки (по OTA нативка не уезжает). Ради одного экрана дорого.
-  const [kbHeight, setKbHeight] = useState(0);
-  useEffect(() => {
-    if (Platform.OS !== 'android') return; // на iOS всё делает KeyboardAvoidingView
-    const show = Keyboard.addListener('keyboardDidShow', (e) =>
-      setKbHeight(e.endCoordinates.height),
-    );
-    const hide = Keyboard.addListener('keyboardDidHide', () => setKbHeight(0));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
+  // Высота клавиатуры на Android (edge-to-edge: окно не ужимается, KAV там пустышка) — см. хук.
+  const kbHeight = useAndroidKeyboardHeight();
   const userId = useProfile((s) => s.userId);
   const showToast = useToast((s) => s.show);
   const refreshPoints = usePoints((s) => s.refresh);
