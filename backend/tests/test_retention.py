@@ -1339,7 +1339,11 @@ async def _seed_phase_b(
     from app.models.user_store_taste import UserStoreTaste
 
     async with sm() as s, s.begin():
-        s.add(ShopOutIntent(user_id=uid, product_id=pid, store_id=store_id, category_key="DRESSES"))
+        s.add(
+            ShopOutIntent(
+                user_id=uid, product_token=f"t{pid}", store_id=store_id, category_key="DRESSES"
+            )
+        )
         s.add(
             UserCategoryTaste(
                 user_id=uid,
@@ -1379,7 +1383,9 @@ async def test_shop_out_intents_purged_after_120_days(sm: async_sessionmaker[Asy
     store_id = await _store_of(sm, pid)
 
     def _intent() -> ShopOutIntent:
-        return ShopOutIntent(user_id=uid, product_id=pid, store_id=store_id, category_key="DRESSES")
+        return ShopOutIntent(
+            user_id=uid, product_token=f"t{pid}", store_id=store_id, category_key="DRESSES"
+        )
 
     async with sm() as s, s.begin():
         stale, edge, fresh = _intent(), _intent(), _intent()

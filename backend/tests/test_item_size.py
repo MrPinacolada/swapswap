@@ -167,7 +167,7 @@ async def test_categories_exposes_size_scales(
     body = r.json()
     scales = body["size_scales"]
     assert "APPAREL" in scales and {"code": "APPAREL_44", "label": "44 / S"} in scales["APPAREL"]
-    assert scales["SHOE"][0]["label"] == "36"  # plain number for shoes
+    assert scales["SHOE"][0]["label"] == "35"  # plain number for shoes; шкала с 35 (23.09)
     by_key = {c["key"]: c for c in body["categories"]}
     assert by_key["TOPS_TSHIRTS"]["size_scale"] == "APPAREL"
     assert by_key["BAGS_BAGS"]["size_scale"] is None  # one-size category

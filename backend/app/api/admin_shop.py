@@ -1,6 +1,7 @@
 """Раздел «Магазины» в CRM (D-0.36, 08-ui-final §1.5 строка `admin` и §3).
 
-Тонкий роутер над `services/admin_shop_service.py`. Все ручки за `ModeratorUser`. Мастер-флагом
+Тонкий роутер над `services/admin_shop_service.py`. Все ручки за `ModeratorUser`, кроме
+изменения бюджета кадров (`PUT /frames`, только владелец — security 24.09, M-4). Мастер-флагом
 `SHOP_FEED_ENABLED` НЕ гейтится намеренно: города, решения по узлам и первое снятие фида
 готовятся ДО того, как ленту включают пользователям (порядок в 08-ui-final §4).
 
@@ -11,7 +12,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Request, status
 
-from app.api.deps import ModeratorUser, RedisDep, SessionDep, ShopSyncEnqueueDep, StorageDep
+from app.api.deps import (
+    ModeratorUser,
+    RedisDep,
+    SessionDep,
+    ShopSyncEnqueueDep,
+    StorageDep,
+    SuperAdminUser,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import client_ip
@@ -177,9 +185,16 @@ async def frames(_mod: ModeratorUser, session: SessionDep) -> AdminShopFramesOut
 
 @router.put("/frames", response_model=AdminShopFramesOut)
 async def put_frames(
-    _mod: ModeratorUser, session: SessionDep, data: AdminShopFramesIn
+    mod: SuperAdminUser, session: SessionDep, data: AdminShopFramesIn, request: Request
 ) -> AdminShopFramesOut:
     """Бюджет в долларах на московские сутки. Ставит и коммитит сервис; `null` снимает бюджет
-    (прогон возвращается под env-флаг и потолок позиций), `0` останавливает."""
-    await admin_shop_service.set_frames_budget(session, budget_usd=data.budget_usd)
+    (прогон возвращается под env-флаг и потолок позиций), `0` останавливает.
+
+    Security 24.09 (M-4): только владелец (`SuperAdminUser`, как ручная коррекция баланса) —
+    это единственная ручка раздела, которая двигает реальный расход, а не каталог; приглашённый
+    модератор (D-139) получает 403. Чтение (`GET /frames`) остаётся модераторам. Каждое
+    изменение пишется в журнал аудита со старым и новым значением."""
+    await admin_shop_service.set_frames_budget(
+        session, budget_usd=data.budget_usd, moderator_id=mod.id, moderator_ip=_ip(request)
+    )
     return await admin_shop_service.frames_status(session, get_settings())

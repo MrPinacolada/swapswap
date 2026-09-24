@@ -885,10 +885,37 @@ async def frames_status(session: AsyncSession, settings: Settings) -> AdminShopF
     )
 
 
-async def set_frames_budget(session: AsyncSession, *, budget_usd: float | None) -> None:
-    """Доллары → центы (целая колонка `money_settings`). Коммитит `money_tables`."""
+def _usd(cents: int | None) -> str:
+    return "unset" if cents is None else f"${cents / 100:.2f}"
+
+
+async def set_frames_budget(
+    session: AsyncSession,
+    *,
+    budget_usd: float | None,
+    moderator_id: int,
+    moderator_ip: str | None,
+) -> None:
+    """Доллары → центы (целая колонка `money_settings`). Коммитит `money_tables`.
+
+    Security 24.09 (M-4): ручка двигает реальный расход (до $1000 в сутки на Anthropic), поэтому
+    журнал обязателен, как у снятия фида и решения по узлу: кто, откуда, старое → новое значение.
+    Строка аудита добавляется ДО `set_frames_budget_cents` — его коммит уносит её в той же
+    транзакции, что и само значение (D-113: действие без записи или запись без действия врут).
+    Пишем и «без изменений»: попытка поднять бюджет тем же числом — тоже вопрос «кто и когда»."""
     cents = None if budget_usd is None else int(round(budget_usd * 100))
+    old = await money_tables.get_frames_budget_cents(session)
+    audit_service.record(
+        session,
+        AdminAuditAction.SHOP_FRAMES_BUDGET,
+        moderator_id=moderator_id,
+        moderator_ip=moderator_ip,
+        target_type="money_setting",
+        target_id=None,
+        reason=f"{money_tables.FRAMES_BUDGET_KEY}: {_usd(old)} -> {_usd(cents)}",
+        amount=cents,
+    )
     await money_tables.set_frames_budget_cents(session, cents)
     _log.info(
-        "shop frames: daily budget set to %s", "unset" if cents is None else f"${cents / 100:.2f}"
+        "shop frames: daily budget %s -> %s by moderator %s", _usd(old), _usd(cents), moderator_id
     )

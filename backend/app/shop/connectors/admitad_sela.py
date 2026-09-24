@@ -74,7 +74,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar
 
-from app.shop.connectors.admitad_love_republic import clean_description
+from app.shop.connectors.admitad_love_republic import MAX_DESCRIPTION, clean_description
 from app.shop.connectors.base import (
     CategoryResolution,
     StoreConnector,
@@ -92,7 +92,13 @@ SUBPATH_SEP = " / "
 # приведен без учета ветра, влажности, …» / «* Температурный режим приведен…» (три редакции).
 # Снимается вместе со звёздочкой-маркером в тексте («режим* — от –10 до 0» → «режим — от –10
 # до 0»); звёздочка как знак умножения в размерах («Размер: 200*50 см») остаётся.
-_FOOTNOTE_RE = re.compile(r"\s*\*\s*(?:Рекомендованный\s+)?[Тт]емпературный режим[^\n]*")
+# Шаблон начинается с литеральной звёздочки, а не с `\s*` (security 24.09, M-2): ведущий `\s*`
+# в `re.sub` пробовался с каждой позиции длинной пробельной полосы и давал квадратичное время
+# (40k пробелов ≈ 5 с на основном воркере). Пробелы перед сноской снимает `strip_footnote`.
+_FOOTNOTE_RE = re.compile(r"\*\s*(?:Рекомендованный\s+)?[Тт]емпературный режим[^\n]*")
+# Сколько описания вообще смотреть: `clean_description` всё равно режет до `MAX_DESCRIPTION`,
+# запас на пустые строки и пробелы, которые он схлопнет.
+_DESCRIPTION_SCAN_LIMIT = MAX_DESCRIPTION * 4
 _STAR_MARK_RE = re.compile(r"(?<=режим)\*")
 
 
@@ -282,4 +288,11 @@ def strip_footnote(text: str | None) -> str | None:
     не трогается, «Размер: 200*50 см» остаётся как есть."""
     if not text:
         return None
-    return _STAR_MARK_RE.sub("", _FOOTNOTE_RE.sub("", text))
+    text = text[:_DESCRIPTION_SCAN_LIMIT]
+    parts: list[str] = []
+    pos = 0
+    for m in _FOOTNOTE_RE.finditer(text):
+        parts.append(text[pos : m.start()].rstrip())  # пробелы перед сноской — вместе с ней
+        pos = m.end()
+    parts.append(text[pos:])
+    return _STAR_MARK_RE.sub("", "".join(parts))

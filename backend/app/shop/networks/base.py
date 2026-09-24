@@ -99,17 +99,30 @@ def append_query(url: str, name: str, value: str) -> str:
     return f"{url}{sep}{name}={quote(value, safe='')}"
 
 
+# Формат цены ДО перевода в число (security 24.09, M-2): до миллиарда рублей, дробная часть до
+# шести знаков. Экспонента («1e1000000» — минуты CPU на `to_integral_value`, а снятие идёт на
+# основном воркере синхронно), «Infinity»/«NaN» (`OverflowError`/`ValueError` на `int`) и знак
+# сюда не проходят вообще. Длина входа тоже ограничена: регэкспу не за что зацепиться квадратично.
+_MONEY_RE = re.compile(r"\d{1,9}(?:\.\d{1,6})?")
+_MONEY_MAX_LEN = 64
+
+
 def parse_money(text: str | None) -> int | None:
-    """Цена фида → целые рубли (в проекте все цены целые). «1499», «1499.00», «1 499» → 1499."""
-    if text is None:
+    """Цена фида → целые рубли (в проекте все цены целые). «1499», «1499.00», «1 499» → 1499.
+
+    Кривая цена — None, то есть кривой оффер (адаптер его пропускает), а не упавшее снятие всего
+    магазина. Ноль и отрицательные — тоже кривые: бесплатный товар в партнёрском фиде это ошибка
+    выгрузки, а не акция."""
+    if text is None or len(text) > _MONEY_MAX_LEN:
         return None
     cleaned = text.replace("\xa0", "").replace(" ", "").replace(",", ".").strip()
-    if not cleaned:
+    if not _MONEY_RE.fullmatch(cleaned):
         return None
     try:
-        return int(Decimal(cleaned).to_integral_value())
-    except (InvalidOperation, ValueError):
+        value = int(Decimal(cleaned).to_integral_value())
+    except (InvalidOperation, ValueError, OverflowError):
         return None
+    return value if value > 0 else None
 
 
 def parse_int(text: str | None) -> int | None:

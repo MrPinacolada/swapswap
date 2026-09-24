@@ -860,11 +860,14 @@ async def test_прогон_фото_запускается_останавлив
     assert r.status_code == 200 and r.json()["media_backfill"]["status"] == "running"
 
 
-async def test_frames_budget_roundtrip(api: httpx.AsyncClient, sm: SM) -> None:
+async def test_frames_budget_roundtrip(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """D-0.46, владелец 23.09: бюджет на порядок кадров ставится из CRM в долларах на сутки.
     null — не задан (env-флаг), 0 — стоп, > 0 — работает даже при выключенном флаге; потолок
-    1 000 $ и отрицательное — 422."""
+    1 000 $ и отрицательное — 422. Ставит владелец (M-4 24.09)."""
     mod = await _moderator(sm)
+    monkeypatch.setattr(get_settings(), "admin_user_id", mod)
     r = await api.get("/admin/shop/frames", headers=_auth(mod))
     assert r.status_code == 200, r.text
     body = r.json()
@@ -887,3 +890,33 @@ async def test_frames_budget_roundtrip(api: httpx.AsyncClient, sm: SM) -> None:
     ).status_code == 422
     # Без модератора — как остальные ручки раздела.
     assert (await api.get("/admin/shop/frames")).status_code in (401, 403)
+
+
+async def test_frames_budget_is_owner_only_and_audited(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security 24.09 (M-4): бюджет двигает реальный расход (до $1000/сутки на Anthropic).
+    Приглашённый модератор (D-139) его видит, но менять не может — 403, и значение не
+    трогается; каждое изменение владельцем — строка аудита «старое → новое» с IP."""
+    owner = await _moderator(sm, "+79990000201")
+    invited = await _moderator(sm, "+79990000202")
+    monkeypatch.setattr(get_settings(), "admin_user_id", owner)
+
+    assert (await api.get("/admin/shop/frames", headers=_auth(invited))).status_code == 200
+    r = await api.put("/admin/shop/frames", headers=_auth(invited), json={"budget_usd": 1000})
+    assert r.status_code == 403, r.text
+    assert r.json()["error"] == "forbidden"
+    assert (await api.get("/admin/shop/frames", headers=_auth(owner))).json()["budget_usd"] is None
+    assert await _audit(sm, AdminAuditAction.SHOP_FRAMES_BUDGET) == []
+
+    for value in (10, 2.5, None):
+        r = await api.put("/admin/shop/frames", headers=_auth(owner), json={"budget_usd": value})
+        assert r.status_code == 200, r.text
+
+    log = await _audit(sm, AdminAuditAction.SHOP_FRAMES_BUDGET)
+    assert [(e.moderator_id, e.target_type, e.reason, e.amount) for e in log] == [
+        (owner, "money_setting", "frames_budget_cents: unset -> $10.00", 1000),
+        (owner, "money_setting", "frames_budget_cents: $10.00 -> $2.50", 250),
+        (owner, "money_setting", "frames_budget_cents: $2.50 -> unset", None),
+    ]
+    assert all(e.moderator_ip for e in log)

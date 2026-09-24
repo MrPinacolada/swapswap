@@ -73,7 +73,7 @@ describe('строка товара', () => {
 
   it('«Смотреть» и тап по карточке ведут на экран товара с saved: true', () => {
     const code = stripComments(TRAY);
-    expect(code).toMatch(/nav\.navigate\('ShopProduct', \{ id: product\.id, saved: true \}\)/);
+    expect(code).toMatch(/nav\.navigate\('ShopProduct', \{ id: product\.id, saved: true, from: 'favorites' \}\)/);
     // Ручка товара = тот же onPress: заявок, баллов и шторок у товара нет (§0).
     expect(stripComments(CARD)).toMatch(
       /const act = \(\): void =>\s*props\.kind === 'product' \? props\.onPress\(props\.product\) : props\.onRequest\(props\.item\);/,

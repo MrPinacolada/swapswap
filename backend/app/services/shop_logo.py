@@ -22,7 +22,9 @@ import asyncio
 import hashlib
 import io
 import logging
+import math
 import re
+import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageChops, UnidentifiedImageError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -45,6 +47,29 @@ SVG_RASTER_WIDTH = 1600
 _WHITE_BG_THRESHOLD = 245
 _SVG_RE = re.compile(rb"<svg[\s>]", re.IGNORECASE)
 
+# Гард SVG до resvg (security 24.09, M-3). resvg сам ходит за `<image href="/abs/path.png">` на
+# диск контейнера, а итоговый растр публичный (`shop/stores/…`), поэтому внешние ссылки режем
+# все, кроме `data:` у картинки и `#id` (градиенты, `<use>` внутри файла). `<foreignObject>` и
+# сущности DOCTYPE логотипу не нужны. Размер растра считаем сами: высота идёт от пропорции
+# viewBox, и «0 0 1 60» при ширине 1600 давал 1600×96000 (≈ 614 МБ RGBA) до гарда Pillow.
+SVG_MAX_ASPECT = 20.0
+SVG_MAX_PIXELS = SVG_RASTER_WIDTH * SVG_RASTER_WIDTH
+_SVG_FORBIDDEN_TAGS = frozenset({"foreignobject", "script"})
+_SVG_ENTITY_RE = re.compile(rb"<!ENTITY", re.IGNORECASE)
+# `url(...)` в атрибутах и `<style>`: разрешена только ссылка на свой элемент (`url(#grad)`).
+_SVG_EXTERNAL_URL_RE = re.compile(r"url\(\s*['\"]?\s*(?!#)", re.IGNORECASE)
+_SVG_IMPORT_RE = re.compile(r"@import", re.IGNORECASE)
+_SVG_LENGTH_RE = re.compile(r"\s*(\d*\.?\d+(?:[eE][-+]?\d+)?)\s*(px|pt|pc|mm|cm|in)?\s*")
+_SVG_UNIT_PX: dict[str, float] = {
+    "": 1.0,
+    "px": 1.0,
+    "pt": 4 / 3,
+    "pc": 16.0,
+    "mm": 96 / 25.4,
+    "cm": 96 / 2.54,
+    "in": 96.0,
+}
+
 
 class InvalidLogo(AppError):
     def __init__(self, message: str = "Нужен PNG, JPEG, WebP или SVG.") -> None:
@@ -65,9 +90,19 @@ def rasterize(raw: bytes) -> Image.Image:
         import resvg_py
 
         try:
+            text = raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise InvalidLogo("Не получилось прочитать SVG.") from exc
+        width = svg_raster_width(raw, text)  # гард M-3: ссылки и размер растра ДО resvg
+        try:
             png = resvg_py.svg_to_bytes(
-                svg_string=raw.decode("utf-8", errors="strict"),
-                width=SVG_RASTER_WIDTH,
+                svg_string=text,
+                width=width,
+                # Рамка и по высоте (security 24.09, перепроверка M-3): гард понимает только
+                # абсолютные единицы, а на `width="1em" height="8000"` resvg меряет по атрибутам
+                # и рисовал 3 ГБ. С обеими сторонами resvg вписывает картинку в квадрат
+                # SVG_RASTER_WIDTH × SVG_RASTER_WIDTH с сохранением пропорций.
+                height=SVG_RASTER_WIDTH,
                 # Шрифты системы не грузим: SVG логотипа с `<text>` отрисуется без них, зато
                 # растеризация не зависит от того, что стоит в контейнере.
                 skip_system_fonts=True,
@@ -84,6 +119,79 @@ def rasterize(raw: bytes) -> Image.Image:
     if (img.format or "").upper() not in {"PNG", "JPEG", "WEBP"}:
         raise InvalidLogo()
     return img.convert("RGBA")
+
+
+def _local(name: str) -> str:
+    return name.rsplit("}", 1)[-1].lower()
+
+
+def _svg_length(value: str | None) -> float | None:
+    """Абсолютная длина атрибута `width`/`height` в px; None — нет, проценты или мусор."""
+    if not value:
+        return None
+    m = _SVG_LENGTH_RE.fullmatch(value)
+    if m is None:
+        return None
+    length = float(m.group(1)) * _SVG_UNIT_PX[(m.group(2) or "").lower()]
+    return length if math.isfinite(length) and length > 0 else None
+
+
+def _svg_aspect(root: ET.Element) -> float:
+    """Ширина/высота так, как их увидит resvg: `width`+`height`, иначе viewBox, иначе 1:1 (его
+    умолчание 100×100). Нулевой или отрицательный viewBox — битый логотип."""
+    w, h = _svg_length(root.get("width")), _svg_length(root.get("height"))
+    if w is not None and h is not None:
+        return w / h
+    view_box = root.get("viewBox")
+    if view_box:
+        try:
+            parts = [float(v) for v in view_box.replace(",", " ").split()]
+        except ValueError as exc:
+            raise InvalidLogo("Не получилось прочитать SVG.") from exc
+        if len(parts) != 4 or not all(math.isfinite(v) for v in parts):
+            raise InvalidLogo("Не получилось прочитать SVG.")
+        if parts[2] <= 0 or parts[3] <= 0:
+            raise InvalidLogo("Не получилось прочитать SVG.")
+        return parts[2] / parts[3]
+    return 1.0
+
+
+def svg_raster_width(raw: bytes, text: str) -> int:
+    """Проверить SVG до resvg и вернуть ширину растра в px (`InvalidLogo` на отказ).
+
+    Отказ: сущности DOCTYPE, `<foreignObject>`/`<script>`, любая внешняя ссылка (`href` не на
+    `#id` и не `data:` у `<image>`, `url(...)` не на `#id`, `@import`), пропорция сильнее
+    `SVG_MAX_ASPECT` в любую сторону. Ширина — `SVG_RASTER_WIDTH`, но так, чтобы площадь растра
+    не превысила `SVG_MAX_PIXELS` (у высокого логотипа ширина меньше)."""
+    if _SVG_ENTITY_RE.search(raw):
+        raise InvalidLogo("SVG с сущностями DOCTYPE не принимаем.")
+    try:
+        root = ET.fromstring(text)  # noqa: S314 — сущности отсечены выше, внешние expat не грузит
+    except ET.ParseError as exc:
+        raise InvalidLogo("Не получилось прочитать SVG.") from exc
+    if _local(root.tag) != "svg":
+        raise InvalidLogo("Не получилось прочитать SVG.")
+    external = InvalidLogo("SVG со ссылкой на внешний ресурс не принимаем.")
+    for el in root.iter():
+        tag = _local(el.tag) if isinstance(el.tag, str) else ""
+        if tag in _SVG_FORBIDDEN_TAGS:
+            raise InvalidLogo("SVG со встроенным HTML или скриптом не принимаем.")
+        for attr, value in el.attrib.items():
+            if _local(attr) == "href":
+                ref = value.strip()
+                if ref.startswith("#") or (tag == "image" and ref.lower().startswith("data:")):
+                    continue
+                raise external
+            if _SVG_EXTERNAL_URL_RE.search(value):
+                raise external
+        if tag == "style" and el.text:
+            if _SVG_EXTERNAL_URL_RE.search(el.text) or _SVG_IMPORT_RE.search(el.text):
+                raise external
+    aspect = _svg_aspect(root)
+    if not (1 / SVG_MAX_ASPECT <= aspect <= SVG_MAX_ASPECT):
+        raise InvalidLogo("Логотип слишком вытянутый.")
+    # Площадь при ширине W: W × W / aspect ≤ SVG_MAX_PIXELS.
+    return max(1, min(SVG_RASTER_WIDTH, math.floor(math.sqrt(SVG_MAX_PIXELS * aspect))))
 
 
 def trim(img: Image.Image) -> Image.Image:

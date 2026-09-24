@@ -12,9 +12,32 @@
 логе (юрист §5 п.4) — иначе партнёрская цепочка становится обратимой до человека. Здесь наоборот:
 есть `user_id` и НЕТ `subid`, и это запирается тестом (`test_shop_intents_d60.py`).
 
-`category_key` — снимок атомика на момент ухода, а не FK: карточку могут перемапить или снять
-(`product_id` уходит в NULL), а вкус по категории должен пережить чистку каталога. `store_id`
-тоже остаётся при снятии карточки (SET NULL только на товар) — из него считается вкус по магазину.
+Разных колонок мало: джойн по ОБЩИМ ЗНАЧЕНИЯМ тоже ключ (security 24.09, M-1). В первой редакции
+клик и намерение писались одной транзакцией с одинаковым `product_id` и одинаковым `now()`, и
+`JOIN … ON product_id AND created_at` восстанавливал пару subid → человек до микросекунды. Поэтому:
+
+- товара здесь НЕТ, есть `product_token` = HMAC(секрет сервера, user_id:product_id)
+  (`product_token()` ниже). Ранжированию точный товар нужен только как КЛЮЧ ПАРЫ — склеить
+  повторные уходы к одному товару в одну стадию и дать уходу перебить сердце/скип/гардероб того
+  же товара (`feed_signals`); ключ, который совпадает у одной и той же пары (человек, товар) и не
+  раскрывается без секрета, делает ровно это. У читателя одной базы (сотрудник, утёкший бэкап)
+  секрета нет, и сопоставить токен с `shop_out_clicks.product_id` ему нечем;
+- `created_at` огрублён до суток (UTC), а `id` случайный, не из последовательности: ни время, ни
+  `ORDER BY id` не выстраивают намерения против кликов;
+- пишется ОТДЕЛЬНОЙ транзакцией после коммита клика (`api/shop.py`), без общего `now()`.
+
+Что остаётся у читателя одной базы: магазин + категория + сутки. Это множество «все уходы в эту
+категорию этого магазина за день», а не одна строка; при единственном таком уходе за сутки связка
+всё ещё вероятна — это предел, который снимается только ростом трафика или отказом от сигнала.
+Остаточный канал — ПОРЯДОК вставки вне колонок: системная `xmin` (номер транзакции намерения
+рядом с номером транзакции клика) и физический порядок строк в куче, который сохраняет и дамп.
+Внутри одной «магазин + категория + сутки» он позволяет сопоставить k-й уход k-му намерению. Это
+требует целенаправленного разбора, а не одного джойна; снимает его полностью только пакетная
+запись намерений (отложенный буфер с `user_id` вне базы) — отдельное решение, не эта правка.
+
+`category_key` — снимок атомика на момент ухода, а не FK: карточку могут перемапить или снять, а
+вкус по категории должен пережить чистку каталога. `store_id` остаётся при снятии магазина
+(SET NULL) — из него считается вкус по магазину.
 
 Хранение (юрист §5 п.2): 120 дней (`shop_intent_retention_days`, проход `purge_shop_out_intents`),
 при удалении аккаунта — сразу (`account_service.delete_account`; CASCADE не сработает, удаление
@@ -24,10 +47,41 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import secrets
+from datetime import UTC, datetime
+
 from sqlalchemy import BigInteger, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
+
+# Доменное разделение: ключ токена выводится из секрета сервера, но не равен ему — иначе токен
+# был бы подписью под тем же ключом, что и JWT. `v1` — чтобы смена схемы не совпала со старой.
+_TOKEN_DOMAIN = b"swap/shop-out-intent/product-token/v1"
+
+
+def product_token(secret: str, *, user_id: int, product_id: int) -> str:
+    """Ключ пары (человек, товар) без товара в открытом виде (security 24.09, M-1).
+
+    Секрет — `jwt_secret` (в проде обязателен и проверяется на старте). Его ротация разрывает
+    склейку старых намерений с новыми: в окне 90 дней повторный уход к тому же товару посчитается
+    второй парой — шум ранжирования, не утечка."""
+    key = hmac.new(secret.encode(), _TOKEN_DOMAIN, hashlib.sha256).digest()
+    msg = f"{user_id}:{product_id}".encode()
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()[:32]
+
+
+def coarse_day(at: datetime | None = None) -> datetime:
+    """Начало суток UTC — точность `created_at` намерения (см. докстринг модуля)."""
+    now = at or datetime.now(UTC)
+    return now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def random_id() -> int:
+    """Положительный 63-битный id вместо последовательности: порядок вставки не выдаёт пару."""
+    return secrets.randbits(63) or 1
 
 
 class ShopOutIntent(Base, IdCreatedMixin):
@@ -36,11 +90,9 @@ class ShopOutIntent(Base, IdCreatedMixin):
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    # SET NULL, а не CASCADE: намерение переживает снятие карточки — категория и магазин у него
-    # свои. Индекс нужен самой базе: без него SET NULL при удалении товара сканирует таблицу.
-    product_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("shop_products.id", ondelete="SET NULL"), index=True
-    )
+    # HMAC пары (человек, товар), см. `product_token`. NULL у строк до миграции a5df84339801:
+    # у них товар не восстановить, и каждая считается своей парой.
+    product_token: Mapped[str | None] = mapped_column(String(32))
     store_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("shop_stores.id", ondelete="SET NULL")
     )

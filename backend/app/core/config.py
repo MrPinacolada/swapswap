@@ -628,8 +628,9 @@ class Settings(BaseSettings):
     # ленты = 50 пополнений в сутки на человека.
     wardrobe_own_uploads_max_per_day: int = Field(30, ge=1)
     wardrobe_feed_adds_max_per_day: int = Field(20, ge=1)
-    # Четвёртый бакет (владелец 22.09): товар магазина в шкаф до покупки. Число как у импорта из
-    # ленты — работа та же (кадр + ONNX-вырезка), а денег за пэкшот здесь не платится вовсе.
+    # Четвёртый бакет (владелец 22.09): товар магазина в шкаф до покупки, ТОЛЬКО бесплатный путь
+    # (кадр уже пэкшот → одна ONNX-вырезка). Товар на кадре с моделью платит fashn и списывает
+    # бакет импорта из ленты выше (security 24.09, M-2) — конверт «50 платных в сутки» не растёт.
     wardrobe_shop_adds_max_per_day: int = Field(20, ge=1)
     tryon_model_photo_max_per_day: int = Field(10, ge=1)
     # Цепочка примерки образа — до `wardrobe_tryon_chain_max_garments` вызовов fashn (~48 ₽ при
@@ -1044,6 +1045,12 @@ class Settings(BaseSettings):
     # Security 21.09 (M-3): анти-DoS-потолок записи в shop_* (out / favorite / skip) на юзера.
     shop_action_rate_per_min: int = 60
     shop_action_rate_per_day: int = 1500
+    # Security 24.09 (M-3): тот же потолок на ЧТЕНИЕ ленты `GET /shop/feed` (действие `feed`).
+    # Щедрее записи: листание делает больше вызовов, чем тапы (страница 20 карточек → 120/мин это
+    # 2 400 карточек в минуту, человеку не долистать), а каждая страница считает оконную функцию
+    # по всему каталогу — десяток параллельных скриптов без потолка занимал ядро Postgres.
+    shop_feed_rate_per_min: int = Field(120, ge=1)
+    shop_feed_rate_per_day: int = Field(5000, ge=1)
     # §3.3: сырьё item_interactions живёт 90 дней — это ЖЕ окно пересчёта агрегата вкуса (§3.2):
     # одна ручка, потому что окно пересчёта > ретеншна означало бы считать по несуществующему.
     interaction_retention_days: int = Field(90, ge=1)

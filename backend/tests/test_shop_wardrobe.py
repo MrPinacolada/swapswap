@@ -288,6 +288,91 @@ async def test_sold_out_and_unknown_product(
     assert await _rows(sm, uid) == []
 
 
+def _cdn_transport(monkeypatch: pytest.MonkeyPatch, *, redirect_inside: bool) -> list[str]:
+    """Настоящий `shop_media.guarded_client` (с гардом), но поверх MockTransport, без сети.
+    Резолв имени подменён синхронной частью гарда: `cdn.example` в тестовой среде не резолвится,
+    а 127.0.0.1 как литерал гард режет и без DNS. Возвращает список хостов, до которых дошли."""
+    from app.services import shop_media
+
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(request.url.host)
+        if request.url.host == "cdn.example":
+            if redirect_inside:
+                return httpx.Response(
+                    302, headers={"location": "http://127.0.0.1:18777/internal-secret.png"}
+                )
+            return httpx.Response(
+                200, content=_jpeg((20, 180, 60)), headers={"content-type": "image/jpeg"}
+            )
+        return httpx.Response(
+            200, content=_jpeg((255, 0, 0)), headers={"content-type": "image/jpeg"}
+        )
+
+    real = shop_media.guarded_client
+
+    def _client(timeout: float, **_: Any) -> httpx.AsyncClient:
+        return real(timeout, transport=httpx.MockTransport(handler))
+
+    async def _resolved(url: str) -> bool:
+        return shop_media.url_allowed(url)
+
+    monkeypatch.setattr(shop_media, "guarded_client", _client)
+    monkeypatch.setattr(shop_media, "url_allowed_resolved", _resolved)
+    return hits
+
+
+async def test_unprocessed_frame_redirect_to_internal_host_is_refused(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Security 24.09, M-1: кадр без превью качается прямо в запросе. 302 с CDN магазина на
+    внутренний адрес гард режет на переходе — внутренний хост не запрошен, вещь не заведена."""
+    hits = _cdn_transport(monkeypatch, redirect_inside=True)
+    uid = await _user(sm, "+79995559031")
+    await _category(sm)
+    store_id = await _store(sm)
+    pid = await _product(
+        sm, mem_storage, store_id, key="p-ssrf", pictures=[{"src": "https://cdn.example/a.jpg"}]
+    )
+
+    r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
+    assert r.status_code == 422 and r.json()["error"] == "product_not_addable", r.text
+    assert hits == ["cdn.example"]
+    assert await _rows(sm, uid) == []
+
+
+async def test_unprocessed_frame_is_fetched_from_the_cdn(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    bg_enqueued: list[int],
+    shop_on: None,
+    wardrobe_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Контроль к тесту выше: тот же клиент без редиректа кадр честно приносит."""
+    hits = _cdn_transport(monkeypatch, redirect_inside=False)
+    uid = await _user(sm, "+79995559032")
+    await _category(sm)
+    store_id = await _store(sm)
+    pid = await _product(
+        sm, mem_storage, store_id, key="p-cdn", pictures=[{"src": "https://cdn.example/a.jpg"}]
+    )
+
+    r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    assert hits == ["cdn.example"]
+    rows = await _rows(sm, uid)
+    assert len(rows) == 1
+    assert _close(_mean_rgb(await mem_storage.get(rows[0].original_photo_key)), (20, 180, 60))
+
+
 async def test_routes_follow_both_feature_gates(
     api: httpx.AsyncClient,
     sm: SM,
@@ -866,6 +951,11 @@ async def test_out_event_remembers_the_item_was_in_the_wardrobe(
         )
     assert [(e.props or {}).get("in_wardrobe") for e in events] == [True, False]
     assert all("user_id" not in (e.props or {}) for e in events)
+    # D-60 (security 24.09): товар из шкафа не попадает в событие — иначе джойн с
+    # `wardrobe_items` по товару вёл бы к одному человеку и его сессии. Без шкафа товар есть.
+    assert "product_id" not in (events[0].props or {})
+    assert (events[1].props or {}).get("product_id") == plain
+    assert (events[0].props or {}).get("store_id") == store_id
 
 
 async def test_add_records_where_the_product_screen_was_opened_from(
@@ -1035,3 +1125,116 @@ async def test_worker_tells_the_packshot_which_garment_to_extract(
             )
         )
     assert [(e.props or {}).get("cropped") for e in events] == [True]
+
+
+# ── Квота: платный кадр списывает бакет ленты (security 24.09, M-2) ─────────────────────────
+
+
+def _packshot_analysis(pic: dict[str, Any], *, packshot: bool) -> dict[str, Any]:
+    fit = {"packshot_fit": 3, "tryon_fit": 0} if packshot else {"packshot_fit": 0, "tryon_fit": 3}
+    return {"order": [pic["src"]], "confidence": 0.9, "frames": {pic["src"]: fit}}
+
+
+async def _analysed_product(
+    sm: SM, storage: MemoryStorageProvider, store_id: int, key: str, *, packshot: bool
+) -> int:
+    pic = await _picture(storage, store_id, key, 0, (90, 90, 90))
+    return await _product(
+        sm,
+        storage,
+        store_id,
+        key=key,
+        pictures=[pic],
+        frame_analysis=_packshot_analysis(pic, packshot=packshot),
+    )
+
+
+async def test_paid_shop_frame_spends_the_feed_bucket_not_its_own(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Кадр на модели → воркер заплатит fashn → импорт списывает ОБЩИЙ с лентой бакет, и
+    конверт «30 своих + 20 из ленты» не растёт ещё на 20 платных. Готовый пэкшот магазина не
+    платный и живёт в своём бакете — лимит ленты его не останавливает."""
+    monkeypatch.setattr(get_settings(), "wardrobe_feed_adds_max_per_day", 1)
+    monkeypatch.setattr(get_settings(), "wardrobe_shop_adds_max_per_day", 20)
+    uid = await _user(sm, "+79995559101")
+    await _category(sm)
+    store_id = await _store(sm)
+    paid_a = await _analysed_product(sm, mem_storage, store_id, "paid-a", packshot=False)
+    paid_b = await _analysed_product(sm, mem_storage, store_id, "paid-b", packshot=False)
+    free = await _analysed_product(sm, mem_storage, store_id, "free", packshot=True)
+
+    r1 = await api.post(f"/shop/products/{paid_a}/wardrobe", headers=_auth(uid))
+    assert r1.status_code == 200, r1.text
+    r2 = await api.post(f"/shop/products/{paid_b}/wardrobe", headers=_auth(uid))
+    assert r2.status_code == 429, r2.text
+    assert r2.json()["error"] == "wardrobe_shop_quota_exceeded"
+    assert set(r2.json()) >= {"error", "message", "status_code"}
+    r3 = await api.post(f"/shop/products/{free}/wardrobe", headers=_auth(uid))
+    assert r3.status_code == 200, r3.text
+    assert len(await _rows(sm, uid)) == 2
+
+
+async def test_paid_shop_add_and_feed_import_share_one_counter(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+) -> None:
+    """Один и тот же счётчик, а не два с одинаковым числом: платный товар виден импорту из
+    ленты как уже потраченное пополнение (и наоборот)."""
+    from redis.asyncio import Redis
+
+    from app.core.ratelimit import _wardrobe_feed_quota_key, _wardrobe_shop_quota_key
+
+    uid = await _user(sm, "+79995559102")
+    await _category(sm)
+    store_id = await _store(sm)
+    paid = await _analysed_product(sm, mem_storage, store_id, "paid", packshot=False)
+    free = await _analysed_product(sm, mem_storage, store_id, "free", packshot=True)
+
+    for pid in (paid, free):
+        r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
+        assert r.status_code == 200, r.text
+
+    client = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        assert await client.get(_wardrobe_feed_quota_key(uid)) == "1"
+        assert await client.get(_wardrobe_shop_quota_key(uid)) == "1"
+    finally:
+        await client.aclose()
+
+
+async def test_add_remove_add_cycle_is_counted_every_time(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Квота считает ДОБАВЛЕНИЯ, а не вещи в шкафу: «добавил → убрал → добавил» на платном кадре
+    каждый раз создаёт новую строку и каждый раз оплачивает пэкшот — бесплатных повторов нет."""
+    monkeypatch.setattr(get_settings(), "wardrobe_feed_adds_max_per_day", 2)
+    uid = await _user(sm, "+79995559103")
+    await _category(sm)
+    store_id = await _store(sm)
+    pid = await _analysed_product(sm, mem_storage, store_id, "cycle", packshot=False)
+    url = f"/shop/products/{pid}/wardrobe"
+
+    assert (await api.post(url, headers=_auth(uid))).status_code == 200
+    # Идемпотентный повтор не списывает — иначе ретрай на таймауте съедал бы бюджет.
+    assert (await api.post(url, headers=_auth(uid))).status_code == 200
+    assert (await api.delete(url, headers=_auth(uid))).status_code == 200
+    assert (await api.post(url, headers=_auth(uid))).status_code == 200
+    assert (await api.delete(url, headers=_auth(uid))).status_code == 200
+    third = await api.post(url, headers=_auth(uid))
+    assert third.status_code == 429, third.text
+    assert third.json()["error"] == "wardrobe_shop_quota_exceeded"
+    assert await _rows(sm, uid) == []

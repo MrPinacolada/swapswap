@@ -181,6 +181,28 @@ async def url_allowed_resolved(url: str) -> bool:
     return True
 
 
+async def guard_request(request: httpx.Request) -> None:
+    """Event hook httpx на КАЖДЫЙ запрос, включая переходы по редиректу: CDN магазина (или
+    открытый редирект на нём) не должен уводить нас на внутренний хост (security 24.09, M-1).
+    `download_image*` проверяет только первый адрес, остальное — этот хук."""
+    if not await url_allowed_resolved(str(request.url)):
+        raise httpx.RequestError("url rejected", request=request)
+
+
+def guarded_client(
+    timeout: float, *, transport: httpx.AsyncBaseTransport | None = None
+) -> httpx.AsyncClient:
+    """Клиент для скачивания медиа магазина: редиректы разрешены, но каждый переход проходит
+    SSRF-гард (`guard_request`). Единственный способ качать по ссылке из фида — и в воркерах,
+    и в API. `transport` — только для тестов (MockTransport)."""
+    return httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        event_hooks={"request": [guard_request]},
+        transport=transport,
+    )
+
+
 def version_tag(headers: Any) -> str | None:
     """Метка версии кадра из заголовков: ETag, иначе Last-Modified, иначе None. Слабый ETag
     (`W/"…"`) годится — нам нужна не байтовая идентичность, а «поменялось ли»."""

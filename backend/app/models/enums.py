@@ -631,6 +631,10 @@ class AdminAuditAction(enum.StrEnum):
     SHOP_STORE_TOGGLED = "SHOP_STORE_TOGGLED"
     SHOP_SYNC_REQUESTED = "SHOP_SYNC_REQUESTED"
     SHOP_CATEGORY_DECIDED = "SHOP_CATEGORY_DECIDED"
+    # Бюджет разбора кадров нейронкой (D-0.46): единственная ручка раздела, которая двигает
+    # ДЕНЬГИ (до $1000/сутки на Anthropic). В `reason` — старое и новое значение, в `amount` —
+    # новое в центах (NULL = бюджет снят). Security 24.09 (M-4), миграция a5df84339801.
+    SHOP_FRAMES_BUDGET = "SHOP_FRAMES_BUDGET"
 
 
 class InteractionOutcome(enum.StrEnum):

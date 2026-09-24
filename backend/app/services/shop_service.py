@@ -84,7 +84,8 @@ from app.models.shop import (
     ShopStore,
     ShopSwipeLeft,
 )
-from app.models.shop_out_intent import ShopOutIntent
+from app.models.shop_out_intent import ShopOutIntent, coarse_day, product_token
+from app.models.shop_out_intent import random_id as intent_random_id
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.schemas.shop import (
@@ -1409,17 +1410,19 @@ async def out(
     if not url.lower().startswith(("http://", "https://")):
         raise AppError("not_found", "Ссылка магазина недоступна.", 404)
     session.add(ShopOutClick(product_id=prod.id, sku_id=sku_id, subid=subid))
-    analytics.emit(
-        session,
-        "shop_out",
-        session_id=subid,
-        props={
-            "product_id": prod.id,
-            "store_id": st.id,
-            "sku": sku_id is not None,
-            "in_wardrobe": in_wardrobe,
-        },
-    )
+    # D-60 (security 24.09, перепроверка): при `in_wardrobe = true` товар в событие НЕ кладём.
+    # Иначе джойн `analytics_events(product_id, in_wardrobe)` ↔ `wardrobe_items(user_id,
+    # shop_product_id)` почти всегда давал ровно одного человека — и вместе с ним всю его
+    # аналитическую сессию по `session_id`. Магазин и сам признак остаются: путь «гардероб →
+    # магазин» владелец смотрит числом, а не по товарам.
+    props: dict[str, Any] = {
+        "store_id": st.id,
+        "sku": sku_id is not None,
+        "in_wardrobe": in_wardrobe,
+    }
+    if not in_wardrobe:
+        props["product_id"] = prod.id
+    analytics.emit(session, "shop_out", session_id=subid, props=props)
     return url
 
 
@@ -1441,13 +1444,20 @@ async def record_out_intent(session: AsyncSession, *, user_id: int, product: Sho
     Здесь наоборот: `user_id` есть, `subid` нет (замок — `tests/test_shop_intents_d60.py`).
 
     Категория и магазин — СНИМОК с товара, а не ссылка: карточку могут снять или перемапить, а
-    вкус должен пережить чистку каталога. Выключатель проверяет роутер (при opt-out намерение
-    не пишется вовсе); строка едет в транзакцию вызывающего, коммит — за роутером, как у `out()`.
+    вкус должен пережить чистку каталога. Коммит — за роутером, и ОТДЕЛЬНЫЙ от коммита клика.
+
+    Security 24.09 (M-1): ни одного значения, по которому строку можно однозначно сджойнить с
+    `shop_out_clicks`. Товар — только HMAC-токеном пары (человек, товар), время — сутками, id —
+    случайный (разбор и остаточный канал — в докстринге `models/shop_out_intent.py`).
     """
     session.add(
         ShopOutIntent(
+            id=intent_random_id(),
+            created_at=coarse_day(),
             user_id=user_id,
-            product_id=product.id,
+            product_token=product_token(
+                get_settings().jwt_secret, user_id=user_id, product_id=product.id
+            ),
             store_id=product.store_id,
             category_key=product.category_key,
         )

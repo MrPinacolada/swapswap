@@ -31,7 +31,6 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -47,12 +46,12 @@ from app.services import shop_sync_service as svc
 from app.services.shop_media import (
     DOWNLOAD_TIMEOUT_SEC,
     FEED_PREFETCH_FRAMES,
+    guarded_client,
     make_fetch,
     make_fetch_meta,
     make_head,
     process_product_media,
 )
-from app.services.shop_media import url_allowed_resolved as media_url_allowed
 from app.services.shop_sync_service import SyncStats, sync_lock_key
 from app.services.storage import make_storage
 from app.shop.ports import ShopPackage, StoreConnector
@@ -465,16 +464,8 @@ async def enqueue_frames_submit(arq_redis: Any, settings: Settings, *, job_id: s
 async def shop_store_logo(ctx: dict[str, Any], store_id: int) -> dict[str, bool]:
     """Широкий логотип магазина из логотипа сети (D-0.45, `services/shop_logo.py`). Тот же
     защищённый скачиватель, что у превью: SSRF-гард на адресе, потолок байт, только image/*."""
-
-    async def _guard(request: httpx.Request) -> None:
-        if not await media_url_allowed(str(request.url)):
-            raise httpx.RequestError("url rejected", request=request)
-
-    async with httpx.AsyncClient(
-        timeout=DOWNLOAD_TIMEOUT_SEC,
-        follow_redirects=True,
-        event_hooks={"request": [_guard]},
-    ) as client:
+    # SSRF-гард на каждом переходе редиректа — `shop_media.guard_request`.
+    async with guarded_client(DOWNLOAD_TIMEOUT_SEC) as client:
         updated = await shop_logo.refresh_store_logo(
             SessionFactory,
             ctx["storage"],
@@ -495,17 +486,8 @@ async def shop_media(
     Старый вызов без аргумента (задача, поставленная прошлой версией бэка) означает «все»."""
     settings = get_settings()
 
-    async def _guard(request: httpx.Request) -> None:
-        # Хук срабатывает и на редиректах: CDN магазина не должен уводить нас на внутренний хост.
-        # С резолвом имени (M-1): DNS-запись на 10.x / 169.254.x отвергается до запроса.
-        if not await media_url_allowed(str(request.url)):
-            raise httpx.RequestError("url rejected", request=request)
-
-    async with httpx.AsyncClient(
-        timeout=DOWNLOAD_TIMEOUT_SEC,
-        follow_redirects=True,
-        event_hooks={"request": [_guard]},
-    ) as client:
+    # SSRF-гард на каждом переходе редиректа — `shop_media.guard_request`.
+    async with guarded_client(DOWNLOAD_TIMEOUT_SEC) as client:
         processed = await process_product_media(
             SessionFactory,
             ctx["storage"],
@@ -533,15 +515,8 @@ async def shop_frames_submit(ctx: dict[str, Any], limit: int | None = None) -> d
         if not await shop_frames.is_active(session, settings):
             return {"skipped": "inactive"}
 
-    async def _guard(request: httpx.Request) -> None:
-        if not await media_url_allowed(str(request.url)):
-            raise httpx.RequestError("url rejected", request=request)
-
-    async with httpx.AsyncClient(
-        timeout=DOWNLOAD_TIMEOUT_SEC,
-        follow_redirects=True,
-        event_hooks={"request": [_guard]},
-    ) as client:
+    # SSRF-гард на каждом переходе редиректа — `shop_media.guard_request`.
+    async with guarded_client(DOWNLOAD_TIMEOUT_SEC) as client:
         batch = await shop_frames.submit_batch(
             SessionFactory,
             ctx["storage"],

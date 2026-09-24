@@ -210,7 +210,7 @@ describeIfBackend('schemas/favorite.py и schemas/user.py', () => {
       price: 7999,
       pictures: ['https://cdn/a.jpg'],
       pictures_meta: [
-        { url: 'https://cdn/a.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
+        { url: 'https://cdn/a.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null, crop: null, wardrobe: false },
       ],
       band_blur_url: null,
       store: { id: 3, name: 'магазин' },
@@ -248,8 +248,8 @@ describe('терпимый парсер держит полный ответ п�
     price: 7999,
     pictures: ['https://cdn/a.jpg', 'https://cdn/b.jpg'],
     pictures_meta: [
-      { url: 'https://cdn/a.jpg', band_url: 'https://s3/a-band.png', blurhash: 'LEHV6nWB', w: 600, h: 800, band_h: 144 },
-      { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null },
+      { url: 'https://cdn/a.jpg', band_url: 'https://s3/a-band.png', blurhash: 'LEHV6nWB', w: 600, h: 800, band_h: 144, crop: null, wardrobe: false },
+      { url: 'https://cdn/b.jpg', band_url: null, blurhash: null, w: null, h: null, band_h: null, crop: null, wardrobe: false },
     ],
     band_blur_url: 'https://s3/a-band.png',
     store: { id: 3, name: 'магазин' },

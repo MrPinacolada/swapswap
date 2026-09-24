@@ -80,6 +80,8 @@ describe('тип ShopProductCard зеркалит schemas/shop.py', () => {
       w: true,
       h: true,
       band_h: true,
+      crop: true,
+      wardrobe: true,
     };
     expect(Object.keys(pic)).toContain('band_url');
   });

@@ -10,7 +10,10 @@
 2. событие `shop_out` не несёт `user_id` ни в props, ни в `session_id`;
 3. сигнатура `shop_service.out()` не принимает пользователя (и `record_out_intent` — subid);
 4. ни один вызов логгера в `shop_service.py` и `api/shop.py` не форматирует `user` рядом с
-   `subid` — проверяется по AST исходника, как source-read тесты в мобилке.
+   `subid` — проверяется по AST исходника, как source-read тесты в мобилке;
+5. (security 24.09, M-1) строки нельзя сджойнить и по ОБЩИМ ЗНАЧЕНИЯМ: первые четыре замка
+   смотрели только на колонки, а клик и намерение совпадали по `product_id` и `now()` одной
+   транзакции — `JOIN … ON product_id AND created_at` возвращал пару subid → человек.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from types import ModuleType
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import shop as shop_api
@@ -31,7 +34,7 @@ from app.models.analytics_event import AnalyticsEvent
 from app.models.category import Category
 from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus
 from app.models.shop import ShopOutClick, ShopProduct, ShopStore
-from app.models.shop_out_intent import ShopOutIntent
+from app.models.shop_out_intent import ShopOutIntent, product_token
 from app.models.user import User
 from app.services import analytics, shop_service
 
@@ -172,3 +175,75 @@ async def test_shop_out_event_and_click_carry_the_session_hash_not_the_user(
     # Намерение и клик нельзя склеить по общему ключу: у намерения нет subid, у клика — user_id.
     assert {"subid", "user_id"} & set(ShopOutIntent.__table__.columns.keys()) == {"user_id"}
     assert {"subid", "user_id"} & set(ShopOutClick.__table__.columns.keys()) == {"subid"}
+
+
+# ── 5. Корреляция по значениям (security 24.09, M-1) ─────────────────────────────────────────
+
+
+def test_intent_keeps_no_product_id() -> None:
+    """Товар в открытом виде — половина джойна с журналом уходов; у намерения его нет."""
+    cols = set(ShopOutIntent.__table__.columns.keys())
+    assert "product_id" not in cols
+    assert "product_token" in cols
+    assert all(
+        fk.column.table.name != "shop_products" for fk in ShopOutIntent.__table__.foreign_keys
+    )
+
+
+def test_product_token_is_keyed_per_person_and_hides_the_product() -> None:
+    """Токен стабилен для пары (человек, товар) — на этом держится склейка лесенки, — но у двух
+    людей на одном товаре разный, и без секрета из id товара его не получить."""
+    secret = get_settings().jwt_secret
+    a1 = product_token(secret, user_id=1, product_id=42)
+    assert a1 == product_token(secret, user_id=1, product_id=42)
+    assert a1 != product_token(secret, user_id=2, product_id=42)
+    assert a1 != product_token(secret, user_id=1, product_id=43)
+    assert a1 != product_token(secret + "x", user_id=1, product_id=42)
+    assert "42" not in a1 and len(a1) == 32
+
+
+async def test_click_and_intent_do_not_join_on_time_or_product(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Реальный уход через API. Ровно тот джойн, которым ревью восстановило пару, обязан вернуть
+    пусто; время намерения — сутки, а не момент клика; транзакции у строк разные (иначе общий
+    `now()` и общий `xmin` снова стали бы ключом)."""
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    uid, pid = await _seed(sm)
+    r = await api.post(
+        f"/shop/products/{pid}/out", headers={"Authorization": f"Bearer {create_access_token(uid)}"}
+    )
+    assert r.status_code == 200, r.text
+
+    async with sm() as s:
+        click = (await s.scalars(select(ShopOutClick))).one()
+        intent = (await s.scalars(select(ShopOutIntent))).one()
+        # Джойн из отчёта ревью, переписанный на то, что осталось: у намерения нет товара, и
+        # по времени строки тоже не совпадают.
+        pairs = (
+            await s.execute(
+                text(
+                    "SELECT c.subid, i.user_id FROM shop_out_clicks c "
+                    "JOIN shop_out_intents i ON i.created_at = c.created_at"
+                )
+            )
+        ).all()
+        xmins = (
+            await s.execute(
+                text(
+                    "SELECT (SELECT xmin::text FROM shop_out_clicks), "
+                    "(SELECT xmin::text FROM shop_out_intents)"
+                )
+            )
+        ).one()
+
+    assert pairs == []
+    assert intent.created_at != click.created_at
+    ts = intent.created_at
+    assert (ts.hour, ts.minute, ts.second, ts.microsecond) == (0, 0, 0, 0), ts
+    assert ts.date() == click.created_at.astimezone(ts.tzinfo).date()
+    assert intent.product_token == product_token(
+        get_settings().jwt_secret, user_id=uid, product_id=pid
+    )
+    assert intent.product_token != str(pid)
+    assert xmins[0] != xmins[1], "клик и намерение записаны одной транзакцией"

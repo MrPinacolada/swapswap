@@ -14,6 +14,7 @@ import {
 import { PageHeader, SubNav } from '../components/ui'
 import { shopSubnav } from '../components/ui/shopNav'
 import { fmtDate, plural } from '../lib/format'
+import { auth } from '../stores/auth'
 import { toast } from '../stores/toast'
 import type {
   AdminShopFramesOut,
@@ -373,7 +374,13 @@ onUnmounted(() => {
       <strong>Порядок кадров от нейронки</strong>
       <span class="small muted">{{ framesHint }}</span>
     </div>
-    <form class="frames-form" @submit.prevent="saveFramesBudget">
+    <!-- Security 24.09 (M-4): бюджет двигает реальный расход, менять его может только владелец
+         (бэк отвечает 403 остальным). Приглашённым оставляем чтение цифры, форму не рисуем. -->
+    <span v-if="!auth.isSuperadmin" class="small muted">
+      {{ frames.budget_usd == null ? 'Бюджет не задан' : `Бюджет ${frames.budget_usd} $ в сутки` }} · менять может
+      только владелец
+    </span>
+    <form v-else class="frames-form" @submit.prevent="saveFramesBudget">
       <label class="fld">
         $ в сутки
         <input v-model="framesDraft" type="text" inputmode="decimal" placeholder="10" autocomplete="off" />

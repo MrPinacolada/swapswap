@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 from sqlalchemy import func, literal, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -596,10 +595,15 @@ async def add_feed_item(
     src = item.photos[0]
     try:
         if src.startswith(("http://", "https://")):
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-                resp = await client.get(src)
-                resp.raise_for_status()
-                raw = resp.content
+            # Тот же SSRF-гард на каждом редиректе и тот же потолок объёма, что у кадров
+            # магазина (security 24.09): «до прода не доходит» — не довод держать дыру открытой.
+            async with shop_media.guarded_client(10.0) as client:
+                fetched = await shop_media.download_image(
+                    client, src, max_bytes=get_settings().max_photo_bytes
+                )
+            if fetched is None:
+                raise ValueError("source photo is not downloadable")
+            raw = fetched
         else:
             raw = await storage.get(src)
         data, content_type, ext = await process_image_async(raw, max_dim)
@@ -655,12 +659,14 @@ async def _shop_frame_bytes(
     `shop_frames.wardrobe_frame`), и он вполне может оказаться четвёртым — необработанным. Ждать
     воркер человек не станет, поэтому такой кадр тянется напрямую, тем же SSRF-защищённым
     качальщиком, что и снятие фида (`shop_media.download_image`: только http(s), не приватные
-    диапазоны, только `image/*`, потолок по объёму).
+    диапазоны на каждом переходе редиректа, только `image/*`, потолок по объёму).
     """
     entry = frame.entry
     if isinstance(entry, dict) and entry.get("preview_key"):
         return await storage.get(str(entry["preview_key"]))
-    async with httpx.AsyncClient(timeout=_SHOP_FRAME_TIMEOUT_SEC, follow_redirects=True) as client:
+    # Гард на КАЖДОМ переходе редиректа (security 24.09, M-1): `download_image` проверяет только
+    # первый адрес, а 302 с CDN магазина иначе увёл бы API во внутреннюю сеть.
+    async with shop_media.guarded_client(_SHOP_FRAME_TIMEOUT_SEC) as client:
         return await shop_media.download_image(client, frame.src, max_bytes=max_bytes)
 
 
@@ -672,7 +678,7 @@ async def add_shop_product(
     product: ShopProduct,
     max_dim: int,
     max_photo_bytes: int,
-    charge_quota: Callable[[], Awaitable[None]] | None = None,
+    charge_quota: Callable[[bool], Awaitable[None]] | None = None,
     entry: str | None = None,
 ) -> tuple[WardrobeItem, bool]:
     """Товар магазина-партнёра в шкаф ДО покупки (владелец 22.09). Возвращает (вещь, создана ли).
@@ -712,9 +718,11 @@ async def add_shop_product(
         raise AppError("product_not_addable", "У этого товара нет фото для гардероба.", 422)
 
     # Бюджет тратится ЗДЕСЬ — после всех отказов и до платной работы (тот же порядок, что у
-    # импорта из ленты).
+    # импорта из ленты). Аргумент — «воркер заплатит fashn»: кадр выбран и не пэкшот (тот же
+    # признак, что ляжет в `shop_frame_packshot` и прочтёт воркер). Платный путь списывает общий с
+    # лентой бакет (security 24.09, M-2, `ratelimit.enforce_wardrobe_shop_quota`).
     if charge_quota is not None:
-        await charge_quota()
+        await charge_quota(not frame.packshot)
 
     # 23.09 (владелец): кадр режется до рамки вещи от нейронки (D-0.46, `frame.box`), чтобы
     # пэкшот и примерка видели ЕЁ, а не весь образ на модели с прочими вещами. Рамка есть

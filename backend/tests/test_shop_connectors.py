@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -37,6 +38,7 @@ from app.shop.networks.base import (
     NetworkError,
     YmlStream,
     append_query,
+    parse_money,
     redact_url,
 )
 from app.shop.networks.gdeslon import GdeSlonAdapter, parse_advertiser, parse_erid
@@ -212,6 +214,82 @@ def test_admitad_parse_offer_keeps_name_beside_model() -> None:
     assert only_name.title == "Худи оверсайз" and "name" not in only_name.attrs
     only_model = offer("<model>Худи оверсайз</model>")
     assert only_model.title == "Худи оверсайз" and "name" not in only_model.attrs
+
+
+def _fast(fn: Any, *args: Any, budget_s: float = 0.5) -> Any:
+    started = time.perf_counter()
+    result = fn(*args)
+    elapsed = time.perf_counter() - started
+    assert elapsed < budget_s, f"{fn.__name__} took {elapsed:.2f}s"
+    return result
+
+
+def test_parse_money_keeps_normal_prices() -> None:
+    for text, expected in (
+        ("1499", 1499),
+        ("1499.00", 1499),
+        ("1 499", 1499),
+        ("1\xa0499,50", 1500),
+        (" 2990 ", 2990),
+        ("999999999", 999999999),
+    ):
+        assert parse_money(text) == expected, text
+    assert parse_money(None) is None
+
+
+def test_parse_money_rejects_hostile_and_nonsense_prices_fast() -> None:
+    """Security 24.09, M-2: экспонента держала основной воркер минутами, «Infinity» роняла снятие
+    магазина целиком `OverflowError`, отрицательная цена принималась. Всё это — кривой оффер."""
+    for text in (
+        "1e1000000",
+        "1E9999999",
+        "Infinity",
+        "-Infinity",
+        "NaN",
+        "sNaN",
+        "-5",
+        "+5",
+        "0",
+        "0.00",
+        "0.4",
+        "",
+        "   ",
+        "1.2.3",
+        "12abc",
+        "1" * 10,
+        "9" * 100_000,
+        " " * 40_000 + "1",
+    ):
+        assert _fast(parse_money, text) is None, text[:40]
+
+
+def test_admitad_offer_with_hostile_price_is_skipped_not_fatal() -> None:
+    stream = YmlStream()
+    for price in ("Infinity", "1e1000000", "-100", "0"):
+        xml = f'<offer id="1"><price>{price}</price><url>https://t.example/</url></offer>'
+        elem = ET.fromstring(xml)  # noqa: S314 — литерал теста
+        assert _fast(AdmitadAdapter.parse_offer, elem, stream) is None, price
+    # Кривая старая цена гасит только себя, оффер жив.
+    xml = (
+        '<offer id="1"><price>10</price><oldprice>Infinity</oldprice>'
+        "<url>https://t.example/</url></offer>"
+    )
+    raw = AdmitadAdapter.parse_offer(ET.fromstring(xml), stream)  # noqa: S314 — литерал теста
+    assert raw is not None and raw.price == 10 and raw.old_price is None
+
+
+def test_sela_footnote_strip_is_linear_on_long_whitespace() -> None:
+    """Security 24.09, M-2: ведущий `\\s*` шаблона сноски давал квадратичное время на длинной
+    пробельной полосе (40k пробелов ≈ 5 с). Результат при этом не меняется."""
+    assert _fast(strip_footnote, " " * 40_000).strip() == ""
+    assert _fast(strip_footnote, "a" + " " * 40_000 + "b").startswith("a")
+    assert _fast(strip_footnote, "*" + " " * 40_000 + "x") is not None
+    assert _fast(strip_footnote, "* " * 20_000) is not None
+    # Сноска на хвосте длинной полосы по-прежнему снимается вместе с пробелами перед ней.
+    assert (
+        _fast(strip_footnote, "Текст." + " " * 5_000 + "* Температурный режим приведен.")
+        == "Текст."
+    )
 
 
 async def test_admitad_oauth_and_streamed_feed() -> None:

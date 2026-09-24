@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
+import base64
 import io
+from typing import Any
 
 import httpx
 import pytest
@@ -110,6 +112,118 @@ def test_garbage_is_rejected_with_422(raw: bytes) -> None:
 def test_oversized_logo_is_rejected_before_decoding() -> None:
     with pytest.raises(InvalidLogo):
         normalize_wide(b"\x89PNG" + b"\x00" * (shop_logo.MAX_LOGO_BYTES + 1))
+
+
+# ── Гард SVG до resvg (security 24.09, M-3) ──────────────────────────────────────────────────
+
+_NS = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
+
+
+def _svg(body: str, attrs: str = 'width="210" height="80" viewBox="0 0 210 80"') -> bytes:
+    return f"<svg {_NS} {attrs}>{body}</svg>".encode()
+
+
+@pytest.fixture
+def resvg_calls(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Ширины, с которыми дошли до resvg; сам рендер настоящий."""
+    import resvg_py
+
+    calls: list[int] = []
+    real = resvg_py.svg_to_bytes
+
+    def spy(**kwargs: Any) -> Any:
+        calls.append(int(kwargs["width"]))
+        return real(**kwargs)
+
+    monkeypatch.setattr(resvg_py, "svg_to_bytes", spy)
+    return calls
+
+
+def _red_png(path: str) -> None:
+    Image.new("RGBA", (40, 40), (255, 0, 0, 255)).save(path, format="PNG")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<image href="{png}" width="210" height="80"/>',
+        '<image xlink:href="{png}" width="210" height="80"/>',
+        '<image href="file://{png}" width="210" height="80"/>',
+        '<image href="http://127.0.0.1:8000/x.png" width="210" height="80"/>',
+        '<use href="other.svg#logo"/>',
+        '<filter id="f"><feImage href="{png}"/></filter>'
+        '<rect filter="url(#f)" width="9" height="9"/>',
+        '<foreignObject width="210" height="80"><div xmlns="http://www.w3.org/1999/xhtml">x</div>'
+        "</foreignObject>",
+        '<rect width="9" height="9" style="fill: url({png})"/>',
+        "<style>@import url(evil.css);</style>",
+        "<style>rect {{ fill: url('{png}') }}</style>",
+    ],
+)
+def test_svg_with_external_or_file_reference_is_refused_before_resvg(
+    body: str, tmp_path: object, resvg_calls: list[int]
+) -> None:
+    png = f"{tmp_path}/secret.png"
+    _red_png(png)
+    with pytest.raises(InvalidLogo) as exc:
+        normalize_wide(_svg(body.format(png=png)))
+    assert exc.value.status_code == 422
+    assert resvg_calls == [], "до resvg не дошли"
+
+
+def test_svg_with_doctype_entities_is_refused(resvg_calls: list[int]) -> None:
+    raw = b'<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa">]>' + _svg(
+        '<text x="0" y="40">&a;</text>'
+    )
+    with pytest.raises(InvalidLogo):
+        normalize_wide(raw)
+    assert resvg_calls == []
+
+
+def test_svg_with_inline_image_and_internal_refs_still_renders(resvg_calls: list[int]) -> None:
+    """`data:` у `<image>` и ссылки на свой `#id` — обычный экспорт из редакторов, их не режем."""
+    buf = io.BytesIO()
+    Image.new("RGBA", (4, 4), (0, 0, 0, 255)).save(buf, format="PNG")
+    data = base64.b64encode(buf.getvalue()).decode()
+    body = (
+        '<defs><linearGradient id="g"><stop offset="0" stop-color="#000"/></linearGradient>'
+        '<rect id="r" x="40" y="30" width="130" height="20"/></defs>'
+        '<use href="#r" fill="url(#g)"/>'
+        f'<image xlink:href="data:image/png;base64,{data}" x="0" y="0" width="10" height="10"/>'
+    )
+    wide = normalize_wide(_svg(body))
+    with Image.open(io.BytesIO(wide)) as img:
+        assert img.size == WIDE_BOX
+    assert resvg_calls == [shop_logo.SVG_RASTER_WIDTH]
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        'viewBox="0 0 1 60"',  # воспроизведение из отчёта: 1600×96000 до гарда
+        'viewBox="0 0 60 1"',
+        'width="1600" height="10"',
+        'width="1" height="100" viewBox="0 0 1 1"',
+        'viewBox="0 0 0 10"',
+        'viewBox="0 0 -5 10"',
+    ],
+)
+def test_svg_with_extreme_proportions_is_refused_before_resvg(
+    attrs: str, resvg_calls: list[int]
+) -> None:
+    with pytest.raises(InvalidLogo):
+        normalize_wide(_svg('<rect width="1" height="1"/>', attrs))
+    assert resvg_calls == []
+
+
+def test_tall_svg_raster_area_is_capped(resvg_calls: list[int]) -> None:
+    """Высокий логотип в пределах пропорции рисуется уже, чтобы площадь не превысила потолок."""
+    wide = normalize_wide(_svg('<rect width="1" height="15"/>', 'viewBox="0 0 1 15"'))
+    with Image.open(io.BytesIO(wide)) as img:
+        assert img.size == WIDE_BOX
+    (width,) = resvg_calls
+    assert width < shop_logo.SVG_RASTER_WIDTH
+    assert width * width * 15 <= shop_logo.SVG_MAX_PIXELS
 
 
 async def _store(sm: SM, logo_url: str | None, key: str = "admitad_a") -> int:

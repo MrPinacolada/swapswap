@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -106,6 +105,9 @@ async def feed(
     stores: Annotated[list[int] | None, Query(max_length=50)] = None,
     discount: Annotated[bool, Query()] = False,
 ) -> ShopFeedPage:
+    # Security 24.09 (M-3): каждая страница считает оконную функцию по всему каталогу — чтение
+    # под тем же лимитером, что запись, своим действием и своим (щедрее) потолком.
+    await _limit(redis, user.id, "feed")
     page = await shop_service.feed(
         session,
         user_id=user.id,
@@ -211,9 +213,10 @@ async def wardrobe_add(
         max_photo_bytes=get_settings().max_photo_bytes,
         entry=body.entry if body is not None else None,
         # Квота заряжается ВНУТРИ сервиса, после всех отказов и только на создании строки — тот же
-        # порядок, что у импорта из ленты: за ретрай на таймауте бюджет не списывается.
-        charge_quota=partial(
-            ratelimit.enforce_wardrobe_shop_quota, redis, get_settings(), user_id=user.id
+        # порядок, что у импорта из ленты: за ретрай на таймауте бюджет не списывается. Сервис
+        # передаёт `paid` (кадр не пэкшот): платный импорт списывает бакет ленты (M-2 24.09).
+        charge_quota=lambda paid: ratelimit.enforce_wardrobe_shop_quota(
+            redis, get_settings(), user_id=user.id, paid=paid
         ),
     )
     await session.commit()
@@ -311,11 +314,16 @@ async def out(
         subid=_subid(token),
         in_wardrobe=product_id in in_wardrobe,
     )
+    await session.commit()
     # D-0.49 фаза B: намерение «ушла в магазин» пишется ЗДЕСЬ, где `user.id` и так есть, и
     # ОТДЕЛЬНОЙ функцией — `out()` про человека не знает и знать не должен (§0, D-60: `subid` и
-    # `user_id` не встречаются в одной строке). Та же транзакция, тот же коммит: уход без
-    # намерения или намерение без ухода — оба состояния врут. Выключателя нет (владелец 23.09:
-    # подбор всегда включён); прекратить запись можно только удалением аккаунта.
+    # `user_id` не встречаются в одной строке). Выключателя нет (владелец 23.09: подбор всегда
+    # включён); прекратить запись можно только удалением аккаунта.
+    #
+    # ОТДЕЛЬНОЙ транзакцией после коммита клика (security 24.09, M-1): в общей у клика и намерения
+    # совпадал `now()` до микросекунды, и пара subid → человек восстанавливалась одним джойном.
+    # Цена — редкий уход без намерения, если второй коммит упадёт: это минус один сигнал вкуса,
+    # а не ложь в сверке с сетью (журнал уходов уже записан и от намерения не зависит).
     product = await shop_service.load_openable(session, product_id=product_id)
     await shop_service.record_out_intent(session, user_id=user.id, product=product)
     await session.commit()

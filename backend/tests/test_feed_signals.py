@@ -973,7 +973,7 @@ async def test_shop_out_intent_is_the_deepest_shop_stage(
     Та же пара суммой по магазину даёт `user_store_taste` = 4."""
     from app.models.enums import WardrobeSourceType
     from app.models.shop import ShopFavorite, ShopSwipeLeft
-    from app.models.shop_out_intent import ShopOutIntent
+    from app.models.shop_out_intent import ShopOutIntent, product_token
     from app.models.user_store_taste import UserStoreTaste
 
     uid = await _user(sm, "+79910000303", opt_in=True)
@@ -993,10 +993,16 @@ async def test_shop_out_intent_is_the_deepest_shop_stage(
                 original_photo_key="wardrobe/x.jpg",
             )
         )
+        # M-1 (24.09): у намерения нет товара, только HMAC-токен пары — склейка с сердцем, скипом
+        # и гардеробом того же товара обязана пройти через него.
+        token = product_token(get_settings().jwt_secret, user_id=uid, product_id=pid)
         for _ in range(2):
             s.add(
                 ShopOutIntent(
-                    user_id=uid, product_id=pid, store_id=store_id, category_key="DRESSES_DRESSES"
+                    user_id=uid,
+                    product_token=token,
+                    store_id=store_id,
+                    category_key="DRESSES_DRESSES",
                 )
             )
     async with sm() as s, s.begin():
@@ -1014,27 +1020,28 @@ async def test_shop_out_intent_is_the_deepest_shop_stage(
 async def test_intent_survives_product_removal_via_its_snapshot(
     sm: async_sessionmaker, signals_on: None
 ) -> None:
-    """Карточку сняли (`product_id` → NULL по SET NULL), а намерение своей категории и магазина
-    не теряет — снимок на то и снимок. Без него чистка каталога стирала бы самый сильный сигнал."""
+    """Карточку сняли, а намерение своей категории и магазина (и токена пары) не теряет —
+    снимок на то и снимок. Без него чистка каталога стирала бы самый сильный сигнал."""
     from app.models.shop import ShopProduct
-    from app.models.shop_out_intent import ShopOutIntent
+    from app.models.shop_out_intent import ShopOutIntent, product_token
     from app.models.user_store_taste import UserStoreTaste
 
     uid = await _user(sm, "+79910000304", opt_in=True)
     await _category(sm)
     pid = await _shop_product(sm)
     store_id = await _store_of(sm, pid)
+    token = product_token(get_settings().jwt_secret, user_id=uid, product_id=pid)
     async with sm() as s, s.begin():
         s.add(
             ShopOutIntent(
-                user_id=uid, product_id=pid, store_id=store_id, category_key="DRESSES_DRESSES"
+                user_id=uid, product_token=token, store_id=store_id, category_key="DRESSES_DRESSES"
             )
         )
     async with sm() as s, s.begin():
         await s.execute(ShopProduct.__table__.delete().where(ShopProduct.id == pid))
     async with sm() as s:
         intent = await s.scalar(select(ShopOutIntent).where(ShopOutIntent.user_id == uid))
-    assert intent is not None and intent.product_id is None and intent.store_id == store_id
+    assert intent is not None and intent.product_token == token and intent.store_id == store_id
 
     async with sm() as s, s.begin():
         await recompute_taste(s, settings=get_settings())

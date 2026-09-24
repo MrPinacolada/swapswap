@@ -169,10 +169,18 @@ async def enforce_swipe_signal(redis: Redis, settings: Settings, *, user_id: int
 def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[Window]:
     """Security 21.09 (M-3): `POST /shop/*/out|favorite|skip` пишут строку на каждый вызов
     (`shop_out_clicks` ещё и сверяется с кабинетом сети) — тот же анти-DoS-потолок, что у
-    `/swipes/*`, не UX-лимитер: 60/мин не мешает живой сессии, останавливает скрипт."""
+    `/swipes/*`, не UX-лимитер: 60/мин не мешает живой сессии, останавливает скрипт.
+
+    Security 24.09 (M-3): `feed` — чтение ленты, и у него свой, более щедрый потолок
+    (`shop_feed_rate_*`): страница ленты дешевле записи для человека, но дорога для базы (оконная
+    функция по всему каталогу на каждой странице), а листание делает больше вызовов, чем тапы."""
+    if action == "feed":
+        per_min, per_day = settings.shop_feed_rate_per_min, settings.shop_feed_rate_per_day
+    else:
+        per_min, per_day = settings.shop_action_rate_per_min, settings.shop_action_rate_per_day
     return [
-        Window(f"rl:shop:{action}:min:{user_id}", settings.shop_action_rate_per_min, 60),
-        Window(f"rl:shop:{action}:day:{user_id}", settings.shop_action_rate_per_day, 86_400),
+        Window(f"rl:shop:{action}:min:{user_id}", per_min, 60),
+        Window(f"rl:shop:{action}:day:{user_id}", per_day, 86_400),
     ]
 
 
@@ -478,10 +486,10 @@ class WardrobeFeedAddQuotaExceeded(QuotaHit):
 
 
 class WardrobeShopAddQuotaExceeded(QuotaHit):
-    # Четвёртый источник наполнения шкафа (владелец 22.09: товар магазина до покупки). Свой бакет
-    # по тому же доводу, что у импорта из ленты: цена у путей разная — за товар мы НЕ платим fashn
-    # (кадр магазина уже студийный, см. `workers/wardrobe.py`), остаётся только своя ONNX-вырезка
-    # на общем воркере. Смешав их, мы бы не увидели, какой из путей жжёт очередь.
+    # Четвёртый источник наполнения шкафа (владелец 22.09: товар магазина до покупки). Свой код и
+    # своя строка в «Фичах»: смешав с лентой, мы бы не увидели, какой из путей жжёт бюджет.
+    # Бакетов под ним два (security 24.09, M-2): бесплатный товар (кадр уже пэкшот) считает свой
+    # `wardrobe:shop:*`, платный (кадр на модели → fashn) — общий с импортом из ленты.
     feature = "wardrobe_add_shop"
 
     def __init__(self, *, user_id: int | None = None) -> None:
@@ -616,14 +624,26 @@ async def enforce_wardrobe_feed_quota(redis: Redis, settings: Settings, *, user_
     )
 
 
-async def enforce_wardrobe_shop_quota(redis: Redis, settings: Settings, *, user_id: int) -> None:
-    """Товар магазина в шкаф: ONNX-вырезка на общем воркере, ровно как у двух соседей. Платного
-    пэкшота здесь нет по построению, поэтому потолок про очередь, а не про деньги. Заряжается на
-    СОЗДАНИИ строки: повтор того же товара идемпотентен и бюджета тратить не должен."""
+async def enforce_wardrobe_shop_quota(
+    redis: Redis, settings: Settings, *, user_id: int, paid: bool
+) -> None:
+    """Товар магазина в шкаф. Заряжается на СОЗДАНИИ строки: повтор того же товара идемпотентен
+    и бюджета тратить не должен. Считаются ДОБАВЛЕНИЯ, а не вещи в шкафу: цикл «добавил → убрал
+    → добавил» каждый раз создаёт новую строку и каждый раз списывает квоту.
+
+    `paid` — выбранный кадр НЕ пэкшот (`shop_frame_packshot is False`), и воркер заплатит fashn
+    (с 22.09). Security 24.09 (M-2): такой импорт стоит ровно как импорт из ленты и списывает
+    ОБЩИЙ с ним бакет (`wardrobe:feed:*`, `wardrobe_feed_adds_max_per_day`) — иначе отдельный
+    бакет товаров добавлял к согласованному владельцем конверту «30 своих + 20 из ленты = 50
+    платных пополнений в сутки» ещё 20 платных. Свой бакет (`wardrobe:shop:*`) остаётся только
+    бесплатному пути: там в очередь уходит одна ONNX-вырезка, и потолок про очередь, не про
+    деньги. Код отказа в обоих случаях товарный — человеку незачем знать, какой бакет кончился."""
     await _enforce_day_bucket(
         redis,
-        _wardrobe_shop_quota_key(user_id),
-        settings.wardrobe_shop_adds_max_per_day,
+        _wardrobe_feed_quota_key(user_id) if paid else _wardrobe_shop_quota_key(user_id),
+        settings.wardrobe_feed_adds_max_per_day
+        if paid
+        else settings.wardrobe_shop_adds_max_per_day,
         WardrobeShopAddQuotaExceeded,
         user_id=user_id,
     )

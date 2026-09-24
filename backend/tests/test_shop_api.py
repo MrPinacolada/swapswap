@@ -47,7 +47,7 @@ from app.models.shop import (
     ShopStore,
     ShopSwipeLeft,
 )
-from app.models.shop_out_intent import ShopOutIntent
+from app.models.shop_out_intent import ShopOutIntent, product_token
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
@@ -674,8 +674,9 @@ async def test_out_returns_url_with_session_subid_and_logs_click(
 async def test_out_records_an_intent_with_category_and_store(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
-    """D-0.49 фаза B: уход пишет намерение — с `user_id`, снимком категории и магазина, тем же
-    коммитом, что клик и событие. Без `subid` (D-60). Невидимая карточка → 404 и ни строки."""
+    """D-0.49 фаза B: уход пишет намерение — с `user_id`, снимком категории и магазина и токеном
+    пары вместо товара, ОТДЕЛЬНЫМ коммитом после клика (security 24.09, M-1). Без `subid`
+    (D-60). Невидимая карточка → 404 и ни строки."""
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995550081")
     r = await api.post(f"/shop/products/{ids['a2']}/out", headers=_auth(uid))
@@ -685,9 +686,9 @@ async def test_out_records_an_intent_with_category_and_store(
         intents = list(await s.scalars(select(ShopOutIntent).order_by(ShopOutIntent.id)))
     assert len(intents) == 1
     intent = intents[0]
-    assert (intent.user_id, intent.product_id, intent.store_id, intent.category_key) == (
+    assert (intent.user_id, intent.product_token, intent.store_id, intent.category_key) == (
         uid,
-        ids["a2"],
+        product_token(get_settings().jwt_secret, user_id=uid, product_id=ids["a2"]),
         ids["store_a"],
         "OUTERWEAR_COATS",
     )
@@ -958,6 +959,43 @@ def test_out_rejects_non_web_url() -> None:
 
     # build_out_url не фильтрует (это делает out()), но подстановка subid не должна ломать схему.
     assert build_out_url(ShopNetwork.GDESLON, "tel:+79990000000", "abc") == "tel:+79990000000"
+
+
+def test_feed_read_has_its_own_more_generous_window() -> None:
+    """M-3 (24.09): лента под тем же лимитером своим действием и своими числами из настроек."""
+    from app.core.ratelimit import _shop_action_windows
+
+    s = get_settings()
+    w_feed = _shop_action_windows(s, 7, "feed")
+    assert [w.limit for w in w_feed] == [s.shop_feed_rate_per_min, s.shop_feed_rate_per_day]
+    assert s.shop_feed_rate_per_min >= s.shop_action_rate_per_min
+    assert {w.key for w in w_feed}.isdisjoint({w.key for w in _shop_action_windows(s, 7, "out")})
+
+
+async def test_feed_is_rate_limited_with_the_unified_error(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M-3 (24.09): `GET /shop/feed` без потолка — десяток параллельных скриптов занимал ядро
+    Postgres оконной функцией по всему каталогу. Лимит считает и первую, и следующие страницы;
+    ответ 429 в едином формате ошибок; у другого человека счётчик свой."""
+    monkeypatch.setattr(get_settings(), "shop_feed_rate_per_min", 2)
+    await _seed_shop(sm)
+    uid = await _user(sm, "+79995550181")
+    other = await _user(sm, "+79995550182")
+
+    first = await api.get("/shop/feed", headers=_auth(uid), params={"limit": 2})
+    assert first.status_code == 200, first.text
+    cursor = first.json().get("next_cursor")
+    params: dict[str, Any] = {"limit": 2}
+    if cursor:
+        params["cursor"] = cursor
+    assert (await api.get("/shop/feed", headers=_auth(uid), params=params)).status_code == 200
+    third = await api.get("/shop/feed", headers=_auth(uid))
+    assert third.status_code == 429, third.text
+    body = third.json()
+    assert body["error"] == "rate_limit_exceeded" and body["status_code"] == 429
+    assert body["message"]
+    assert (await api.get("/shop/feed", headers=_auth(other))).status_code == 200
 
 
 def test_shop_action_windows_are_per_user_and_per_action() -> None:

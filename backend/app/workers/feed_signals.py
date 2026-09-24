@@ -41,7 +41,7 @@ from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.shop import ShopFavorite, ShopProduct, ShopSwipeLeft
-from app.models.shop_out_intent import ShopOutIntent
+from app.models.shop_out_intent import ShopOutIntent, product_token
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
@@ -205,7 +205,7 @@ def _shop_scope_subq() -> Select[tuple[int]]:
 
 
 async def _rebuild_store_taste(
-    session: AsyncSession, shop_pairs: dict[tuple[int, int], dict[str, Any]], at: datetime
+    session: AsyncSession, shop_pairs: dict[tuple[int, int | str], dict[str, Any]], at: datetime
 ) -> int:
     """Вкус по магазину (`user_store_taste`, фаза B): те же пары лесенки магазинов, Σ weight ×
     затухание по `(user, store)`. Возвращает число записанных строк.
@@ -411,7 +411,7 @@ async def recompute_taste(
     # Категория берётся у товара, группа — из справочника по её ключу (у товара группы нет).
     # Охват — `_shop_scope_subq` (сегодня = живые аккаунты, см. докстринг).
     # `store` в паре — для вкуса по магазину (`_rebuild_store_taste`, фаза B).
-    shop_pairs: dict[tuple[int, int], dict[str, Any]] = {}
+    shop_pairs: dict[tuple[int, int | str], dict[str, Any]] = {}
     shop_scope = _shop_scope_subq()
 
     shop_fav_rows = (
@@ -499,18 +499,20 @@ async def recompute_taste(
 
     # Уход в магазин (фаза B, D-0.49): самая глубокая стадия лесенки магазинов — перебивает и
     # гардероб, и сердце, и скип. Категория и магазин — СНИМОК с намерения, а не джойн на живой
-    # товар: карточку могли снять (`product_id` → NULL), а намерение своей категории не теряет.
-    # Пара без товара ключуется отрицательным id намерения: с id товаров не пересечётся (они
-    # положительны), а склеиваться такому намерению уже не с чем — сердце и скип по снятому
-    # товару унёс CASCADE. Повторные уходы к одному товару — одна пара (лесенка, не сумма);
-    # порядок по created_at оставляет самый свежий, он же самый тяжёлый после затухания.
+    # товар: карточку могли снять, а намерение своей категории не теряет.
+    # Товара у намерения нет — только `product_token`, HMAC пары (человек, товар) (security
+    # 24.09, M-1, `models/shop_out_intent.py`). Склейка с сердцем/скипом/гардеробом того же
+    # товара — через тот же токен, посчитанный от их пар; не нашёлся — ключом служит сам токен
+    # (строка с int-id товаров не пересечётся), и повторные уходы к одному товару всё равно одна
+    # пара (лесенка, не сумма). Строки до миграции без токена — отрицательным id намерения.
+    # Порядок по created_at (сутки) оставляет самый свежий день, он же тяжелее после затухания.
     # Джойн на категорию — LEFT: намерение без снимка категории всё ещё говорит про магазин.
     intent_rows = (
         await session.execute(
             select(
                 ShopOutIntent.id,
                 ShopOutIntent.user_id,
-                ShopOutIntent.product_id,
+                ShopOutIntent.product_token,
                 ShopOutIntent.store_id,
                 ShopOutIntent.created_at,
                 Category.key,
@@ -521,9 +523,19 @@ async def recompute_taste(
             .order_by(ShopOutIntent.created_at)
         )
     ).all()
+    intent_users = {oi.user_id for oi in intent_rows}
+    token_to_pair: dict[str, tuple[int, int | str]] = {
+        product_token(settings.jwt_secret, user_id=uid, product_id=pid): (uid, pid)
+        for (uid, pid) in shop_pairs
+        if uid in intent_users and isinstance(pid, int)
+    }
     for oi in intent_rows:
-        key = (oi.user_id, oi.product_id if oi.product_id is not None else -oi.id)
-        shop_pairs[key] = {
+        pair_key: tuple[int, int | str] = (
+            (oi.user_id, -oi.id)
+            if oi.product_token is None
+            else token_to_pair.get(oi.product_token, (oi.user_id, oi.product_token))
+        )
+        shop_pairs[pair_key] = {
             "weight": _W_SHOP_OUT,
             "ts": _utc(oi.created_at),
             "cat": oi.key,
