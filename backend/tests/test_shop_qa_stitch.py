@@ -311,7 +311,11 @@ def _package_with_attrs_workaround(adapter: Any) -> ShopPackage:
         ("gdeslon_zarina", lambda: _gdeslon_adapter([])),
     ],
 )
-async def test_diag_downstream_of_attrs(sm: SM, connector_key: str, make_adapter: Any) -> None:
+async def test_diag_downstream_of_attrs(
+    sm: SM, connector_key: str, make_adapter: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Весь каталог одной страницей (limit=50): резка страницы до 10 здесь ни при чём.
+    monkeypatch.setattr(get_settings(), "shop_live_page_size", 0)
     await _seed(sm)
     connector = registry.CONNECTORS[connector_key]
     stats = await sync_store(
