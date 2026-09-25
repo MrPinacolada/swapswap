@@ -410,3 +410,119 @@ async def test_live_card_is_never_adopted_by_another_key(sm: SM) -> None:
     stats = await _sync(sm, store_id, [_product("K-1"), _product("K~new", legacy=("K-1",))], 1)
     rows = await _rows(sm)
     assert stats.rekeyed == 0 and set(rows) == {"K-1", "K~new"}
+
+
+# ── Ревью пакета: сетка магазина, пути CRM, лечение снимка, слитые строки ─────────────────────
+
+
+async def test_store_grid_hides_sold_out_and_missing_like_the_feed(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """«Распроданного в выдаче 0» касается и сетки магазина: иначе карточка, убранная из колоды,
+    всплывала бы на соседнем экране (и та, что пропала из фида, и распроданная, ожившая в CRM)."""
+    store_id = await _seed(sm)
+    uid = await _user(sm, "+79990000108")
+    fine, gone, missing = _product("fine"), _product("gone", available=False), _product("miss")
+    await _sync(sm, store_id, [fine, gone, missing], 0)
+    await _sync(sm, store_id, [fine, gone], 1)
+    rows = await _rows(sm)
+    async with sm() as s, s.begin():
+        row = await s.get(ShopProduct, rows["gone"].id)
+        assert row is not None
+        row.status = ShopProductStatus.ACTIVE  # как после старого пути CRM
+
+    r = await api.get(f"/shop/stores/{store_id}", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    assert [it["id"] for it in r.json()["items"]] == [rows["fine"].id]
+    assert r.json()["products_count"] == 1
+
+
+async def test_crm_paths_do_not_revive_a_card_sold_out_by_feed(sm: SM) -> None:
+    """Включение магазина и решение по узлу ставят распроданной по фиду SOLD_OUT, а не ACTIVE:
+    статус читают сохранённые («РАСПРОДАНО»), «В гардероб» и сердце, не только лента."""
+    from dataclasses import replace
+
+    from app.models.enums import ShopCategoryMapStatus
+    from app.models.shop import ShopCategoryMap
+    from app.services import admin_shop_service
+
+    store_id = await _seed(sm)
+    unmapped = replace(
+        _product("node", available=False),
+        category_key=None,
+        node_category_key=None,
+        external_category_id="n2",
+    )
+    await _sync(sm, store_id, [_product("gone", available=False), _product("fine"), unmapped], 0)
+    rows = await _rows(sm)
+    assert rows["node"].status is ShopProductStatus.UNMAPPED and not rows["node"].available
+
+    async with sm() as s, s.begin():
+        store = await s.get(ShopStore, store_id)
+        assert store is not None
+        for p in (await s.scalars(select(ShopProduct))).all():
+            p.status = ShopProductStatus.HIDDEN
+        await s.flush()
+        await admin_shop_service.revive_store_products(s, store)
+    rows = await _rows(sm)
+    assert rows["gone"].status is ShopProductStatus.SOLD_OUT
+    assert rows["fine"].status is ShopProductStatus.ACTIVE
+    assert rows["node"].status is ShopProductStatus.UNMAPPED
+
+    async with sm() as s, s.begin():
+        node = (
+            await s.scalars(
+                select(ShopCategoryMap).where(
+                    ShopCategoryMap.store_id == store_id,
+                    ShopCategoryMap.external_category_id == "n2",
+                )
+            )
+        ).one()
+        assert node.status is ShopCategoryMapStatus.PENDING
+        await admin_shop_service.decide_category_map(
+            s,
+            get_settings(),
+            map_id=node.id,
+            category_key=CAT,
+            moderator_id=await _moderator(s),
+            moderator_ip=None,
+        )
+    assert (await _rows(sm))["node"].status is ShopProductStatus.SOLD_OUT
+
+
+async def _moderator(s: AsyncSession) -> int:
+    u = User(phone="+79990000199", name="Модератор")
+    s.add(u)
+    await s.flush()
+    return u.id
+
+
+async def test_pre_sz_null_snapshot_heals_to_empty_list_without_content_change(sm: SM) -> None:
+    """Размеры есть, в наличии ни одного (остаток 0, фид их не снимал): до SZ-NULL снимок лежал
+    NULL. Хэш с тех пор тот же, и снятие всё равно пишет `[]` — «всё распродано», не «не знаем»."""
+    store_id = await _seed(sm)
+    p = _product("zero", skus=[_sku("z44", ItemSize.APPAREL_44, stock=0)])
+    await _sync(sm, store_id, [p], 0)
+    async with sm() as s, s.begin():
+        row = (await s.scalars(select(ShopProduct))).one()
+        row.sizes_in_stock = None
+    stats = await _sync(sm, store_id, [p], 1)
+    assert stats.unchanged == 1
+    assert (await _rows(sm))["zero"].sizes_in_stock == []
+
+
+async def test_merged_row_is_never_adopted_again(sm: SM) -> None:
+    """Слитая строка отдала сердца выжившей; если модель потом переименуют (новый ключ), под
+    новым ключом оживает выжившая по своим прежним артикулам, а не пустой двойник."""
+    store_id = await _seed(sm)
+    await _sync(sm, store_id, [_product("OW03-01"), _product("OW03-98")], 0)
+    first = (await _rows(sm))["OW03-01"]
+    await _sync(sm, store_id, [_product("OW03~a", legacy=("OW03-01", "OW03-98"))], 1)
+    # Переименованная модель: строки по новому ключу нет, прежние артикулы те же. Живой строки
+    # с таким артикулом больше нет (выжившая уже под ключом OW03~a) — заводится новая карточка,
+    # слитая OW03-98 остаётся погашенной.
+    stats = await _sync(sm, store_id, [_product("OW03~b", legacy=("OW03-01", "OW03-98"))], 2)
+    rows = await _rows(sm)
+    assert stats.rekeyed == 0 and stats.created == 1
+    assert rows["OW03-98"].status is ShopProductStatus.HIDDEN
+    assert rows["OW03~a"].id == first.id

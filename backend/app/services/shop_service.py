@@ -297,11 +297,19 @@ def _visible_where(position: str) -> list[ColumnElement[bool]]:
     branch = func.coalesce(ShopProduct.attrs["branch"].astext, branch_default)
     return [
         ShopProduct.status == ShopProductStatus.ACTIVE,
-        ShopProduct.available.is_(True),
-        ShopProduct.missing_streak < get_settings().shop_feed_hide_after_misses,
+        *_on_sale_where(),
         *_store_live_where(),
         ShopStore.placement.in_(placements),
         branch == _BRANCH[position],
+    ]
+
+
+def _on_sale_where() -> list[ColumnElement[bool]]:
+    """В продаже по фиду (M10) и не пропала из последнего снятия (SZ-NULL). Общее у ленты и сетки
+    магазина: разъедутся — распроданное, убранное из колоды, всплывёт на экране магазина."""
+    return [
+        ShopProduct.available.is_(True),
+        ShopProduct.missing_streak < get_settings().shop_feed_hide_after_misses,
     ]
 
 
@@ -1071,7 +1079,11 @@ async def store(
     st = await session.get(ShopStore, store_id)
     if st is None or not _store_live(st):
         raise AppError("not_found", "Магазин не найден.", 404)
-    base = [ShopProduct.store_id == st.id, ShopProduct.status == ShopProductStatus.ACTIVE]
+    base = [
+        ShopProduct.store_id == st.id,
+        ShopProduct.status == ShopProductStatus.ACTIVE,
+        *_on_sale_where(),
+    ]
     count = await session.scalar(select(func.count()).select_from(ShopProduct).where(*base))
     stmt = select(ShopProduct.id).where(*base)
     if cursor:

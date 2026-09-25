@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -347,6 +347,9 @@ async def _has_live(session: AsyncSession, store: ShopStore) -> bool:
 
 # ── Смена ключа карточки (M11) ────────────────────────────────────────────────────────────────
 
+#: Причина исключения строки, слитой в другую при смене ключа (`merged_into:<id выжившей>`).
+MERGED_INTO_PREFIX = "merged_into:"
+
 
 async def _adopt_legacy(
     session: AsyncSession,
@@ -378,7 +381,16 @@ async def _adopt_legacy(
         return
     rows = await session.scalars(
         select(ShopProduct)
-        .where(ShopProduct.store_id == store.id, ShopProduct.external_key.in_(list(wanted)))
+        .where(
+            ShopProduct.store_id == store.id,
+            ShopProduct.external_key.in_(list(wanted)),
+            # Слитая строка (`_merge_into`) отдала сердца выжившей — оживлять её под новым
+            # ключом значило бы завести карточку-двойник без единой связи.
+            or_(
+                ShopProduct.exclusion_reason.is_(None),
+                ~ShopProduct.exclusion_reason.startswith(MERGED_INTO_PREFIX),
+            ),
+        )
         .order_by(ShopProduct.id)
     )
     by_new: dict[str, list[ShopProduct]] = {}
@@ -463,7 +475,7 @@ async def _merge_into(session: AsyncSession, loser: ShopProduct, survivor: ShopP
     if survivor.frame_analysis is None and loser.frame_analysis is not None:
         survivor.frame_analysis = loser.frame_analysis
     loser.status = ShopProductStatus.HIDDEN
-    loser.exclusion_reason = f"merged_into:{survivor.id}"[:EXCLUSION_REASON_MAX]
+    loser.exclusion_reason = f"{MERGED_INTO_PREFIX}{survivor.id}"[:EXCLUSION_REASON_MAX]
 
 
 @dataclass(slots=True)
@@ -644,10 +656,14 @@ async def _apply_one(
     existing.exclusion_reason = None
     if existing.content_hash == p.content_hash:
         stats.unchanged += 1
-        if any(not sku_in_stock(s) for s in p.skus):
-            # Хэш тот же, а SKU могли быть записаны до M10 с `stock = NULL` при
-            # `available="false"`: переписываем только их (строки SKU и `sizes_in_stock`), один
-            # SELECT на карточку с недоступным размером — не на весь каталог.
+        expected = _sizes_from((s.size, _effective_stock(s)) for s in p.skus)
+        if existing.sizes_in_stock != expected or any(
+            not getattr(s, "available", True) for s in p.skus
+        ):
+            # Хэш тот же, а строки записаны до M10/SZ-NULL: снятый фидом SKU лежит с
+            # `stock = NULL`, распроданная по размерам карточка — с NULL вместо `[]`. Переписываем
+            # SKU и снимок только таким карточкам (снимок сверяется в памяти, SELECT — лишь при
+            # расхождении или снятом фидом размере), а не всему каталогу.
             current = await session.scalars(
                 select(ShopSku).where(ShopSku.product_id == existing.id)
             )
@@ -751,8 +767,7 @@ async def _sync_skus(
             session.add(row)
         row.size_label = sku.size_label[:40]
         row.size = sku.size
-        # M10: колонки `available` у SKU нет — снятый фидом размер пишется нулевым остатком.
-        row.stock = sku.stock if getattr(sku, "available", True) else 0
+        row.stock = _effective_stock(sku)
         row.price = int(sku.price) if sku.price is not None else None
         row.out_url = _clip(sku.out_url, 2000)
         kept.append(row)
@@ -770,10 +785,20 @@ def sizes_in_stock(skus: Iterable[ShopSku]) -> list[str] | None:
     SZ-NULL: два пустых ответа — разные. `None` — «про размеры данных нет» (магазин без размеров,
     метки не распознаны); `[]` — «размеры есть, в наличии ни одного». До 25.09 оба давали NULL, и
     по колонке нельзя было отличить «не знаем» от «всё распродано»."""
-    sized = [(k.size, k.stock) for k in skus if k.size is not None]
+    return _sizes_from((k.size, k.stock) for k in skus)
+
+
+def _sizes_from(pairs: Iterable[tuple[Any, int | None]]) -> list[str] | None:
+    sized = [(size, stock) for size, stock in pairs if size is not None]
     if not sized:
         return None
     return sorted({ItemSize(size).value for size, stock in sized if stock is None or stock > 0})
+
+
+def _effective_stock(sku: Any) -> int | None:
+    """Остаток, который ложится в `shop_skus.stock`: колонки `available` у SKU нет, поэтому
+    снятый фидом размер пишется нулевым остатком (M10)."""
+    return sku.stock if getattr(sku, "available", True) else 0
 
 
 async def _mark_missing(session: AsyncSession, store: ShopStore, now: datetime) -> int:
