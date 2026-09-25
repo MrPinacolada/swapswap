@@ -8,6 +8,7 @@
  */
 import {
   buildShopFeedQuery,
+  parseFeedExplore,
   parseFeedPage,
   parseFilters,
   parseProductDetail,
@@ -27,11 +28,36 @@ import type {
   ShopWardrobeResponse,
 } from '../types/shopApi';
 import { api } from './client';
+import type { SwipeSignals } from './swipes';
+
+/**
+ * S-LOG (план ленты 25.09): довесок к решению по карточке Shop — сердце, снятие сердца, скип,
+ * «в гардероб». Имена и границы — ровно как у свайпа Даром (`SwipeSignals`, серверная
+ * `SwipeSignalIn`), плюс `explore`: карточка была ε-пином. Всё необязательное: старый бэк тело
+ * этих ручек не читает, новый пишет строку журнала только при включённом сборе сигналов.
+ * Ухода к магазину здесь нет и не будет (M-1/D-60): уход живёт в `shop_out_intents`.
+ */
+export interface ShopDecisionSignals extends SwipeSignals {
+  explore?: boolean | null;
+}
+
+/** Тело POST/DELETE решения: без сигналов тела нет вовсе, как у прежнего клиента. */
+function decisionBody(signals?: ShopDecisionSignals): { body?: string } {
+  return signals ? { body: JSON.stringify(signals) } : {};
+}
+
+/** Страница колоды плюс служебные пометки выдачи (S-LOG: ε-пины), которых нет в карточке. */
+export interface ShopFeedPageRead extends ShopFeedPage {
+  explore: ReadonlyMap<number, boolean>;
+}
 
 /** Колода `GET /shop/feed`: только `active` товары ветки по позиции, без скрытых и сохранённых,
  * cursor-пагинация (`next_cursor: null` = колода кончилась). */
-export function getShopFeed(q: ShopFeedQuery): Promise<ShopFeedPage> {
-  return api<unknown>(`/shop/feed?${buildShopFeedQuery(q)}`).then(parseFeedPage);
+export function getShopFeed(q: ShopFeedQuery): Promise<ShopFeedPageRead> {
+  return api<unknown>(`/shop/feed?${buildShopFeedQuery(q)}`).then((raw) => ({
+    ...parseFeedPage(raw),
+    explore: parseFeedExplore(raw),
+  }));
 }
 
 /** Экран товара (12): карточка + SKU + магазин + пометка рекламы (D-0.31). */
@@ -41,14 +67,18 @@ export function getShopProduct(id: number): Promise<ShopProductDetail> {
 
 /** Свайп вправо / сердце на экране товара: бесплатно и без корешка (D-0.21), идемпотентно.
  * Возвращает счётчик непросмотренного для сердца в баре. */
-export function favoriteProduct(id: number): Promise<number> {
-  return api<unknown>(`/shop/products/${id}/favorite`, { method: 'POST' }).then(parseUnseenCount);
+export function favoriteProduct(id: number, signals?: ShopDecisionSignals): Promise<number> {
+  return api<unknown>(`/shop/products/${id}/favorite`, {
+    method: 'POST',
+    ...decisionBody(signals),
+  }).then(parseUnseenCount);
 }
 
-export function unfavoriteProduct(id: number): Promise<number> {
-  return api<unknown>(`/shop/products/${id}/favorite`, { method: 'DELETE' }).then(
-    parseUnseenCount,
-  );
+export function unfavoriteProduct(id: number, signals?: ShopDecisionSignals): Promise<number> {
+  return api<unknown>(`/shop/products/${id}/favorite`, {
+    method: 'DELETE',
+    ...decisionBody(signals),
+  }).then(parseUnseenCount);
 }
 
 /**
@@ -65,10 +95,12 @@ export function unfavoriteProduct(id: number): Promise<number> {
 export function addProductToWardrobe(
   id: number,
   entry?: ShopWardrobeEntry,
+  signals?: ShopDecisionSignals,
 ): Promise<ShopWardrobeResponse> {
+  const body = { ...(entry ? { entry } : {}), ...signals };
   return api<unknown>(`/shop/products/${id}/wardrobe`, {
     method: 'POST',
-    ...(entry ? { body: JSON.stringify({ entry }) } : {}),
+    ...(Object.keys(body).length > 0 ? { body: JSON.stringify(body) } : {}),
   }).then(parseWardrobeToggle);
 }
 
@@ -101,8 +133,11 @@ export function prepareProductPhotos(id: number): Promise<void> {
 const askedPhotos = new Set<number>();
 
 /** Свайп влево: скрыть на 7 дней (D-0.9). 204, идемпотентно. */
-export function skipProduct(id: number): Promise<void> {
-  return api<unknown>(`/shop/products/${id}/skip`, { method: 'POST' }).then(() => undefined);
+export function skipProduct(id: number, signals?: ShopDecisionSignals): Promise<void> {
+  return api<unknown>(`/shop/products/${id}/skip`, {
+    method: 'POST',
+    ...decisionBody(signals),
+  }).then(() => undefined);
 }
 
 /** Уход к магазину: партнёрская ссылка с подставленным subid (хэш сессии, не `user_id`).

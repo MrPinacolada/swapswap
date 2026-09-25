@@ -50,6 +50,19 @@ const SHOP_FEED_DEV =
 
 export const SHOP_FEED = SHOP_FEED_RELEASE || SHOP_FEED_DEV;
 
+/**
+ * REL (план ленты 25.09): ответ ручки Shop «ленты нет» — бэк с выключенным `SHOP_FEED_ENABLED`
+ * отвечает на весь `/shop/*` 404 `not_found` (`api/shop.require_shop_enabled`). Клиент с
+ * поднятым `SHOP_FEED_RELEASE` на таком бэке обязан жить как приложение без Shop, а не показывать
+ * «Не получилось загрузить» с «Повторить», которое никогда не сработает. Транспорт (status 0),
+ * 5xx и прочее сюда НЕ относятся: это сбой, а не выключенная лента.
+ */
+export function isShopFeedOffError(e: unknown): boolean {
+  if (e == null || typeof e !== 'object') return false;
+  const { status, code } = e as { status?: unknown; code?: unknown };
+  return status === 404 && (code === undefined || code === 'not_found');
+}
+
 /** Позиция ленты (D-0.26): `main` = SWAP Shop, `kids` = SWAP Kids, `free` = SWAP Даром. Порядок
  * в шторке и в этом списке один: Shop, Kids, Даром. */
 export type FeedPosition = 'main' | 'kids' | 'free';

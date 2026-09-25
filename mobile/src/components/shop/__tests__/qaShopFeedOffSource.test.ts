@@ -52,7 +52,9 @@ describe('флаг', () => {
 describe('п.2: без флага UI как сегодня', () => {
   it('KidsLayerSheet: две строки в ветке без флага, три — только под SHOP_FEED', () => {
     const src = read('components/feed/KidsLayerSheet.tsx');
-    const at = src.indexOf('{SHOP_FEED ? (');
+    // Ветку выбирает проп `shopFeed` (REL: живой Shop), по умолчанию — сам флаг.
+    expect(src).toMatch(/\{ position, onPick, shopFeed = SHOP_FEED \}/);
+    const at = src.indexOf('{shopFeed ? (');
     expect(at).toBeGreaterThan(0);
     const elseAt = src.indexOf(') : (', at);
     expect(elseAt).toBeGreaterThan(at);
@@ -170,8 +172,10 @@ describe('п.7: инварианты §0 в Shop', () => {
     const feed = stripComments(read('screens/shop/ShopFeedScreen.tsx'));
     const onSwipe = /const onSwipe = useCallback\(([\s\S]*?)\n  \);/.exec(feed)?.[1] ?? '';
     expect(onSwipe.length).toBeGreaterThan(0);
-    expect(onSwipe).toMatch(/if \(dir === 'take'\) \{[\s\S]*?favoriteProduct\(product\.id\)/);
-    expect(onSwipe).toMatch(/skipProduct\(product\.id\)/);
+    // S-LOG: оба решения несут довесок сигналов (позиция, dwell, ε) и едут через очередь ретраев.
+    expect(onSwipe).toMatch(/if \(dir === 'take'\) \{[\s\S]*?favoriteProduct\(product\.id, signals\)/);
+    expect(onSwipe).toMatch(/skipProduct\(product\.id, signals\)/);
+    expect(onSwipe).toMatch(/swipeQueue[\s\S]*?\.run\(`shop:\$\{product\.id\}`/);
     expect(onSwipe).not.toMatch(/present\(|open\(|navigate\(/);
   });
 

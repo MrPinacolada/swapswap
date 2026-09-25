@@ -143,7 +143,8 @@ describe('шапка ленты (FeedScreen)', () => {
   it('без флага заголовок тот же, что сегодня: развилка через feedHeader', () => {
     // Сама развилка заперта в store/__tests__/feedPosition.test.ts (`feedHeader`): без флага
     // `{ title: 'Лента', accessory: 'none' }` и `{ title: undefined, accessory: 'kids' }`.
-    expect(FEED).toMatch(/const header = feedHeader\(feedPosition\)/);
+    // REL: второй аргумент — живой Shop; при выключенном клиентском флаге он false, как раньше.
+    expect(FEED).toMatch(/const header = feedHeader\(feedPosition, shopLive\)/);
     expect(FEED).toMatch(/title=\{header\.title\}/);
     expect(FEED).toMatch(/header\.accessory === 'layer' \? \(\s*<LayerWordmark position=\{feedPosition\} \/>/);
     expect(FEED).toMatch(/header\.accessory === 'kids' \? \(\s*<KidsWordmark \/>/);
@@ -152,13 +153,16 @@ describe('шапка ленты (FeedScreen)', () => {
   });
 
   it('шторка получает позицию, а не булево', () => {
-    expect(FEED).toMatch(/<KidsLayerSheet ref=\{layerRef\} position=\{feedPosition\} onPick=\{switchPosition\} \/>/);
+    expect(FEED).toMatch(
+      /<KidsLayerSheet\s+ref=\{layerRef\}\s+position=\{feedPosition\}\s+onPick=\{switchPosition\}\s+shopFeed=\{shopLive\}\s+\/>/,
+    );
   });
 });
 
 describe('шторка выбора ленты (KidsLayerSheet)', () => {
   it('с флагом три строки по LAYER_SHEET_ORDER с LayerWordmark 19 и подписями', () => {
-    expect(SHEET).toMatch(/SHOP_FEED \? \(/);
+    expect(SHEET).toMatch(/shopFeed = SHOP_FEED/);
+    expect(SHEET).toMatch(/\{shopFeed \? \(/);
     expect(SHEET).toMatch(/LAYER_SHEET_ORDER\.map\(/);
     expect(SHEET).toMatch(/<LayerWordmark position=\{p\} size=\{LAYER_SIZE\.sheet\} \/>/);
     expect(SHEET).toMatch(/caption=\{LAYER_CAPTION\[p\]\}/);

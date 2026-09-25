@@ -30,7 +30,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { DwellClock } from '../../lib/feedSignals';
+import { deckDwellPaused, DwellClock } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap, tryOnHitWidth } from '../../lib/narrowLayout';
 import { leafGestureMove } from '../delight/AutumnLeaves';
@@ -82,9 +82,6 @@ interface Props {
    * карточки (как TgNudgeCard) и над endOverlay, когда колода кончилась. Стейт — у FeedScreen;
    * элемент передаётся всегда (внутри он сам решает, рисовать ли), чтобы уход доиграл. */
   claimStub?: ReactNode;
-  /** Корешок на экране → dwell-часы верхней карточки на паузе: он закрывает её инфо-блок и
-   * нижние ~40% фото, как и tg-нудж. */
-  claimStubUp?: boolean;
   /** Нудж бота лёг поверх колоды / ушёл — FeedScreen не показывает корешок, пока нудж наверху. */
   onTgNudgeChange?: (up: boolean) => void;
 }
@@ -540,7 +537,6 @@ export function SwipeDeck({
   onTgConnect,
   signalsPaused,
   claimStub,
-  claimStubUp,
   onTgNudgeChange,
 }: Props) {
   const [cursor, setCursor] = useState(0);
@@ -567,10 +563,9 @@ export function SwipeDeck({
     photoViews: number;
     zoomed: boolean;
   } | null>(null);
-  // Корешок «Хочу забрать» — та же пауза, что у tg-нуджа: он лежит на инфо-блоке следующей
-  // карточки, и без паузы dwell завышался бы у каждой второй карточки сессии, коррелированно
-  // с правым свайпом.
-  const dwellPaused = (signalsPaused ?? false) || tgNudgeUp || (claimStubUp ?? false);
+  // Корешок «Хочу забрать» часы НЕ останавливает (I1): фото следующей карточки под ним видно, и
+  // решение по ней человек принимает, глядя на него. Почему — в `deckDwellPaused`.
+  const dwellPaused = deckDwellPaused({ external: signalsPaused ?? false, tgNudge: tgNudgeUp });
   useEffect(() => onTgNudgeChange?.(tgNudgeUp), [tgNudgeUp, onTgNudgeChange]);
   const currentId = current?.id;
   useEffect(() => {

@@ -143,6 +143,24 @@ export function parseProductCard(raw: unknown): ShopProductCard {
   };
 }
 
+/**
+ * S-LOG: флаг ε-пина по карточкам страницы (`explore` у товара в ответе колоды). Клиент его не
+ * показывает, только возвращает серверу вместе с решением. Живёт отдельно от `ShopProductCard`:
+ * карточка — зеркало серверной схемы (`qaShopContract.test`), а флаг — служебная пометка
+ * выдачи. В карту попадает только настоящий булев; бэк без поля даёт пустую карту, и решение
+ * уходит без ключа `explore`.
+ */
+export function parseFeedExplore(raw: unknown): Map<number, boolean> {
+  const r = obj(raw);
+  const out = new Map<number, boolean>();
+  for (const it of Array.isArray(r.items) ? r.items : []) {
+    const c = obj(it);
+    const id = num(c.id);
+    if (id != null && typeof c.explore === 'boolean') out.set(Math.round(id), c.explore);
+  }
+  return out;
+}
+
 export function parseFeedPage(raw: unknown): ShopFeedPage {
   const r = obj(raw);
   const items = Array.isArray(r.items) ? r.items.map(parseProductCard) : [];

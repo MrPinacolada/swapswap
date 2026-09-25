@@ -15,10 +15,18 @@ const store = new Map<string, string>();
 let token: string | null = null;
 const authed: { path: string; body: Record<string, unknown> }[] = [];
 const published: { path: string; body: Record<string, unknown> }[] = [];
+/** Обработчики AppState, повешенные модулем: тест дёргает их сам (I2). */
+const appStateHandlers: ((s: string) => void)[] = [];
+const resetSeq = jest.fn();
 
 jest.mock('react-native', () => ({
   __esModule: true,
-  AppState: { addEventListener: () => ({ remove: () => undefined }) },
+  AppState: {
+    addEventListener: (_: string, h: (s: string) => void) => {
+      appStateHandlers.push(h);
+      return { remove: () => undefined };
+    },
+  },
   Platform: { OS: 'android' },
 }));
 
@@ -61,7 +69,7 @@ jest.mock('../../store/feedMode', () => ({
 
 jest.mock('../feedSignals', () => ({
   __esModule: true,
-  resetFeedSessionSeq: () => undefined,
+  resetFeedSessionSeq: () => resetSeq(),
 }));
 
 jest.mock('../mediaErrors', () => ({
@@ -94,6 +102,8 @@ beforeEach(() => {
   token = null;
   authed.length = 0;
   published.length = 0;
+  appStateHandlers.length = 0;
+  resetSeq.mockClear();
   jest.useFakeTimers();
 });
 
@@ -207,5 +217,46 @@ describe('досылка client:session_end', () => {
     const b = batch(authed[0]!.body);
     expect(b.events[0]!.type).toBe('client:session_end');
     expect(b.launch_id).toEqual(expect.any(String)); // настоящий восстановить нечем
+  });
+});
+
+describe('I2: граница эпизода на iOS', () => {
+  const fire = (state: string): void => appStateHandlers.forEach((h) => h(state));
+
+  it('inactive → active (шторка iOS) не сбрасывает session_seq и не шлёт итог эпизода', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    authed.length = 0;
+    t.countSwipe('take');
+    fire('inactive');
+    fire('active');
+    await jest.runAllTimersAsync();
+    expect(resetSeq).not.toHaveBeenCalled();
+    expect(authed.flatMap((c) => batch(c.body).events.map((e) => e.type))).not.toContain(
+      'client:session_end',
+    );
+  });
+
+  it('настоящий фон — итог эпизода со свайпами, возврат — новый session_seq', async () => {
+    token = 'jwt';
+    const t = await load();
+    t.installTelemetry();
+    await jest.runAllTimersAsync();
+    authed.length = 0;
+    t.countSwipe('take');
+    fire('inactive'); // до фона свайпы эпизода не обнулились
+    fire('active');
+    t.countSwipe('skip');
+    fire('inactive');
+    fire('background');
+    await jest.runAllTimersAsync();
+    const end = authed
+      .flatMap((c) => batch(c.body).events)
+      .find((e) => e.type === 'client:session_end');
+    expect(end?.props).toMatchObject({ swipes_take: 1, swipes_skip: 1 });
+    fire('active');
+    expect(resetSeq).toHaveBeenCalledTimes(1);
   });
 });

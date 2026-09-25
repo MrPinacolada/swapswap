@@ -76,8 +76,11 @@ describe('навигатор применяет раскладку', () => {
     expect(NAV).toMatch(/const feedPosition = useFeedMode\(\(s\) => s\.feedPosition\)/);
     // Позиция ленты решает раскладку строки; таб гардероба — ТОЛЬКО видимость диска, там он
     // «добавить вещь в шкаф». `onFeed` и `giveFocused` в раскладке по-прежнему не участвуют.
+    // REL: раскладку решает ЖИВОЙ Shop (клиентский флаг и сервер), а не голая константа: при
+    // выключенном на сервере Shop диск «Отдать» обязан остаться на месте.
+    expect(NAV).toMatch(/const shopLive = useShopLive\(\)/);
     expect(NAV).toMatch(
-      /const bar = barLayout\(feedPosition, SHOP_FEED, \{ wardrobeTab: onWardrobe \}\)/,
+      /const bar = barLayout\(feedPosition, shopLive, \{ wardrobeTab: onWardrobe \}\)/,
     );
     expect(NAV).not.toMatch(/barLayout\([^)]*(onFeed|giveFocused)/);
   });

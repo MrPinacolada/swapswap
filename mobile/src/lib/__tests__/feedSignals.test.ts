@@ -2,6 +2,7 @@
  * Чистый TS (jest проекта не рендерит RN) — часы получают инжектированное `now`. */
 import {
   clampSignal,
+  deckDwellPaused,
   DWELL_MS_MAX,
   DwellClock,
   newInteractionId,
@@ -139,5 +140,35 @@ describe('interaction_id', () => {
     expect(a.length).toBeGreaterThanOrEqual(8);
     expect(a.length).toBeLessThanOrEqual(64);
     expect(a).not.toBe(b);
+  });
+});
+
+describe('I1: корешок «Хочу забрать» не останавливает часы следующей карточки', () => {
+  it('в паузы деки входят только внешние паузы и tg-нудж', () => {
+    expect(deckDwellPaused({ external: false, tgNudge: false })).toBe(false);
+    expect(deckDwellPaused({ external: true, tgNudge: false })).toBe(true);
+    expect(deckDwellPaused({ external: false, tgNudge: true })).toBe(true);
+  });
+
+  it('правый свайп → корешок висит → скип следующей через 1,5 с даёт 1,5 с, а не ноль', () => {
+    // Сценарий деки: после правого свайпа наверх выходит карточка B, её часы рождаются в том
+    // состоянии паузы, которое считает `deckDwellPaused`. Корешок в этот момент на экране,
+    // но фото B человек видит и смахивает её влево через 1,5 с.
+    const clock = fakeNow();
+    const paused = deckDwellPaused({ external: false, tgNudge: false }); // корешок не аргумент
+    const cardB = new DwellClock(paused, clock.now);
+    clock.advance(1_500);
+    expect(cardB.elapsedMs()).toBe(1_500);
+  });
+
+  it('tg-нудж по-прежнему останавливает: карточку под ним не видно', () => {
+    const clock = fakeNow();
+    const dwell = new DwellClock(false, clock.now);
+    clock.advance(800);
+    dwell.setPaused(deckDwellPaused({ external: false, tgNudge: true }));
+    clock.advance(30_000);
+    dwell.setPaused(deckDwellPaused({ external: false, tgNudge: false }));
+    clock.advance(200);
+    expect(dwell.elapsedMs()).toBe(1_000);
   });
 });

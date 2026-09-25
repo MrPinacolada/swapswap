@@ -10,6 +10,7 @@ jest.mock('react-native', () => ({
 
 // eslint-disable-next-line import/first
 import {
+  addProductToWardrobe,
   favoriteProduct,
   getFavoritesUnseen,
   getShopFeed,
@@ -93,6 +94,48 @@ describe('сохранить / скрыть / уйти', () => {
     mockFetch(204);
     await expect(skipProduct(7)).resolves.toBeUndefined();
     expect(`${calls[0]!.init.method} ${path(calls[0]!)}`).toBe('POST /shop/products/7/skip');
+  });
+
+  it('S-LOG: сердце, снятие сердца и скип несут довесок сигналов в теле; без него тела нет', async () => {
+    const signals = {
+      interaction_id: 'abcdefgh-1',
+      dwell_ms: 1800,
+      photo_views: 2,
+      zoomed: false,
+      position: 4,
+      session_seq: 9,
+      explore: true,
+    };
+    mockFetch(200, { unseen_count: 1 });
+    await favoriteProduct(7, signals);
+    await unfavoriteProduct(7, signals);
+    mockFetch(204);
+    await skipProduct(7, signals);
+    for (const c of calls) expect(JSON.parse(String(c.init.body))).toEqual(signals);
+
+    calls.length = 0;
+    await skipProduct(7);
+    expect(calls[0]!.init.body).toBeUndefined(); // старый клиент и старый бэк — как было
+  });
+
+  it('S-LOG: «в гардероб» складывает entry и сигналы в одно тело', async () => {
+    mockFetch(200, { in_wardrobe: true, wardrobe_item_id: 5 });
+    await addProductToWardrobe(7, 'feed', { interaction_id: 'abcdefgh-2', position: 1 });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      entry: 'feed',
+      interaction_id: 'abcdefgh-2',
+      position: 1,
+    });
+    calls.length = 0;
+    await addProductToWardrobe(7);
+    expect(calls[0]!.init.body).toBeUndefined();
+  });
+
+  it('колода отдаёт пометки ε-пинов отдельно от карточки', async () => {
+    mockFetch(200, { items: [{ id: 1, explore: true, pictures: [], store: { id: 1, name: 'А' } }] });
+    const page = await getShopFeed({ position: 'main' });
+    expect(page.explore.get(1)).toBe(true);
+    expect('explore' in page.items[0]!).toBe(false); // зеркало схемы карточки не тронуто
   });
 
   it('out: POST с sku_id (или null) → партнёрская ссылка', async () => {

@@ -45,12 +45,24 @@ import { ShopSwipeCard } from './ShopSwipeCard';
  */
 
 export type ShopSwipeDirection = 'take' | 'skip';
+
+/** S-LOG: что дека собрала по верхней карточке к моменту решения (та же тройка, что у деки
+ * Даром, `feed/SwipeDeck.CardSignals`). Позицию, сессию и `explore` добирает экран. */
+export interface ShopCardSignals {
+  dwellMs: number;
+  photoViews: number;
+  zoomed: boolean;
+}
 type Frame = { x: number; y: number; w: number; h: number };
 
 interface Props {
   products: ShopProductCard[];
-  /** `dwellMs` — время видимости верхней карточки без пауз (для `client:shop_swipe_left`). */
-  onSwipe?: (product: ShopProductCard, dir: ShopSwipeDirection, dwellMs: number) => void;
+  /** Сигналы верхней карточки: время видимости без пауз, пролистанные кадры, зум (S-LOG). */
+  onSwipe?: (
+    product: ShopProductCard,
+    dir: ShopSwipeDirection,
+    signals: ShopCardSignals | null,
+  ) => void;
   onPress?: (product: ShopProductCard) => void;
   /** Тап по строке бренда на карточке → экран магазина (`ShopStore {id: product.store.id}`). */
   onStorePress?: (product: ShopProductCard) => void;
@@ -64,7 +76,10 @@ interface Props {
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
-const PREFETCH_AT = 5;
+// План ленты (Ф0a, H7 + клиент ветки): догрузка при трёх оставшихся, а не при пяти. Сервер,
+// пересобирающий страницу по свежим решениям, видит больше из них: решение сказывается через
+// 3–12 карточек вместо 5–14. Страница 20, так что пустой колоды на живой сети это не даёт.
+const PREFETCH_AT = 3;
 const PREFETCH_CARDS = 3;
 const DECK_PAD_H = 12;
 const INFO_SLOP = 6;
@@ -90,8 +105,10 @@ const Card = forwardRef<
     onPress?: (p: ShopProductCard) => void;
     onStorePress?: (p: ShopProductCard) => void;
     dragProgress: SharedValue<number>;
+    /** S-LOG: сменился кадр / был пинч-зум — сигналы верхней карточки. */
+    onSignal?: (kind: 'photo' | 'zoom') => void;
   }
->(function Card({ product, active, onSwiped, onPress, onStorePress, dragProgress }, ref) {
+>(function Card({ product, active, onSwiped, onPress, onStorePress, dragProgress, onSignal }, ref) {
   const { width } = useWindowDimensions();
   const offX = width * 1.4;
   const threshold = width * 0.25;
@@ -113,6 +130,15 @@ const Card = forwardRef<
     },
     [photoCount, product.id],
   );
+  // Сигнал photo_views: реальные смены кадра, а не тапы (упор в край индекс не меняет). Эффектом,
+  // как в деке Даром: колбэк из апдейтера setState был бы побочным эффектом в чистой функции.
+  const prevPhotoIndex = useRef(0);
+  useEffect(() => {
+    if (photoIndex === prevPhotoIndex.current) return;
+    prevPhotoIndex.current = photoIndex;
+    onSignal?.('photo');
+  }, [photoIndex, onSignal]);
+  const onZoom = useCallback(() => onSignal?.('zoom'), [onSignal]);
   const open = useCallback(() => onPress?.(product), [onPress, product]);
   const detent = useCallback(() => haptics.tick(), []);
 
@@ -278,6 +304,7 @@ const Card = forwardRef<
           active={active}
           onInfoLayout={onInfoLayout}
           onStoreFrame={hasStore ? onStoreFrame : undefined}
+          onZoom={onZoom}
         />
         <Animated.View style={[styles.overlay, styles.overlayLeft, takeOpacity]} pointerEvents="none">
           <View style={[styles.badge, styles.take]}>
@@ -312,16 +339,25 @@ export function ShopSwipeDeck({
   const controlsGap = deckControlsGap(winW);
 
   // Dwell верхней карточки с паузами: фон приложения / лента не в фокусе / шторка поверх.
-  const clock = useRef<{ id: number; clock: DwellClock } | null>(null);
+  // Рядом счётчик кадров и факт зума (S-LOG): запись сверяется по id, как в деке Даром.
+  const clock = useRef<{ id: number; clock: DwellClock; photoViews: number; zoomed: boolean } | null>(
+    null,
+  );
   const currentId = current?.id;
   const dwellPaused = paused ?? false;
   useEffect(() => {
     if (currentId != null && clock.current?.id !== currentId) {
-      clock.current = { id: currentId, clock: new DwellClock(dwellPaused) };
+      clock.current = { id: currentId, clock: new DwellClock(dwellPaused), photoViews: 0, zoomed: false };
     } else {
       clock.current?.clock.setPaused(dwellPaused);
     }
   }, [currentId, dwellPaused]);
+  const onCardSignal = useCallback((kind: 'photo' | 'zoom') => {
+    const rec = clock.current;
+    if (!rec) return;
+    if (kind === 'photo') rec.photoViews += 1;
+    else rec.zoomed = true;
+  }, []);
 
   useEffect(() => {
     if (onNeedMore && products.length - cursor <= PREFETCH_AT) onNeedMore();
@@ -346,8 +382,12 @@ export function ShopSwipeDeck({
         if (dir === 'take') haptics.commit();
         else haptics.tick();
         const rec = clock.current;
-        const dwellMs = rec && rec.id === product.id ? rec.clock.elapsedMs() : 0;
-        onSwipe?.(product, dir, dwellMs);
+        // Промах записи (гонка ремоунта) — честное «не знаем», а не правдоподобный ноль.
+        const signals =
+          rec != null && rec.id === product.id
+            ? { dwellMs: rec.clock.elapsedMs(), photoViews: rec.photoViews, zoomed: rec.zoomed }
+            : null;
+        onSwipe?.(product, dir, signals);
       }
       dragProgress.value = 0;
       setCursor((c) => c + 1);
@@ -381,6 +421,7 @@ export function ShopSwipeDeck({
             onPress={onPress}
             onStorePress={onStorePress}
             dragProgress={dragProgress}
+            onSignal={onCardSignal}
           />
         </View>
       </View>

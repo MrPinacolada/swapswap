@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getCategories } from '../../api/categories';
 import { ApiClientError } from '../../api/client';
 import { favoriteProduct, getShopFeed, getShopFilters, skipProduct } from '../../api/shop';
+import { LOAD_MORE_SWIPE_WAIT_MS, swipeQueue } from '../../api/swipeQueue';
 import { EventBanner } from '../../components/events/EventBanner';
 import { FeedSkeleton } from '../../components/feed/FeedSkeleton';
 import { KidsLayerSheet } from '../../components/feed/KidsLayerSheet';
@@ -22,13 +23,16 @@ import { ShopFilterSheet } from '../../components/shop/ShopFilterSheet';
 import type { ShopFilterHandle } from '../../components/shop/ShopFilterSheet';
 import { ShopReturnBanner } from '../../components/shop/ShopReturnBanner';
 import { ShopSwipeDeck } from '../../components/shop/ShopSwipeDeck';
-import type { ShopSwipeDirection } from '../../components/shop/ShopSwipeDeck';
+import type { ShopCardSignals, ShopSwipeDirection } from '../../components/shop/ShopSwipeDeck';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Screen } from '../../components/ui/Screen';
 import { UpdateBanner } from '../../components/ui/UpdateBanner';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import { newInteractionId, nextFeedSessionSeq, recordPagePositions } from '../../lib/feedSignals';
+import { retryKindOf } from '../../lib/retryQueue';
 import type { FeedPosition } from '../../lib/shopFeed';
+import { shopDecisionSignals } from '../../lib/shopSignals';
 import {
   catalogProductCount,
   deckEndBody,
@@ -46,11 +50,17 @@ import { track } from '../../lib/telemetry';
 import { useFeedMode } from '../../store/feedMode';
 import { useProfile } from '../../store/profile';
 import { useShop } from '../../store/shop';
+import { installShopProbe, reportShopResponse } from '../../store/shopAvailability';
 import type { ShopReturn, ShopWardrobeNote } from '../../store/shop';
 import { useToast } from '../../store/toast';
 import { color, space } from '../../theme';
 import type { CategoryGroup } from '../../types/category';
 import type { ShopFilters, ShopPosition, ShopProductCard } from '../../types/shopApi';
+
+// REL: пробник «Shop на сервере снова жив?» — дешёвая ручка источников фильтров, без показов и
+// журнала. Ставится при загрузке модуля: он грузится только под `SHOP_FEED` (ленивый require в
+// `FeedScreen`), так что стор доступности сам `api/shop` не тянет.
+installShopProbe(() => getShopFilters('main'));
 
 /** Сколько живёт разовая указка на переключатель, если её не закрыли тапом. */
 const HINT_AUTO_HIDE_MS = 8000;
@@ -107,6 +117,10 @@ export function ShopFeedScreen() {
   // Что уже свайпнули в этой колоде: курсор деки равен числу свайпов, и убирать из списка
   // можно только то, что ещё впереди (см. `outSeq` ниже).
   const swiped = useRef(new Set<number>());
+  // S-LOG, §12.1: позиция карточки = индекс внутри своей страницы в момент фетча (как в Даром).
+  const positions = useRef(new Map<number, number>());
+  // S-LOG: какие карточки пришли ε-пином (пометка выдачи, в карточке её нет).
+  const exploreFlags = useRef(new Map<number, boolean>());
   const filtered = shopFiltersActive(filters);
 
   const load = useCallback(() => {
@@ -125,12 +139,20 @@ export function ShopFeedScreen() {
     })
       .then((page) => {
         if (seq !== loadSeq.current) return;
+        reportShopResponse(null);
         cursor.current = page.next_cursor;
         exhausted.current = page.next_cursor == null;
+        positions.current = new Map();
+        recordPagePositions(positions.current, page.items);
+        exploreFlags.current = new Map(page.explore);
         setLoadFailed(false);
         setProducts(page.items);
       })
-      .catch(() => {
+      .catch((e: unknown) => {
+        // REL: 404 `not_found` = Shop выключен на сервере. Стор доступности переводит приложение
+        // на ленту Даром (развилка в `FeedScreen`), этот экран размонтируется — экрана ошибки с
+        // вечным «Повторить» у человека не будет.
+        reportShopResponse(e);
         // Как в ленте Даром: отказ первой загрузки — честная ошибка с «Повторить», а не
         // «магазины подключаются» при живом каталоге и мёртвой сети.
         if (seq !== loadSeq.current) return;
@@ -143,19 +165,28 @@ export function ShopFeedScreen() {
     if (loadingMore.current || exhausted.current || cursor.current == null) return;
     loadingMore.current = true;
     const seq = loadSeq.current;
-    getShopFeed({
-      position,
-      cursor: cursor.current,
-      categories: filters.categories,
-      sizes: filters.sizes,
-      price_max: filters.priceMax,
-      stores: filters.stores,
-      discount: filters.discount,
-    })
+    const pageCursor = cursor.current;
+    // Свайпы, которые уже летят, доезжают до догрузки (не дольше 400 мс): страница, собранная на
+    // сервере после них, их учитывает.
+    swipeQueue
+      .whenIdle(LOAD_MORE_SWIPE_WAIT_MS)
+      .then(() =>
+        getShopFeed({
+          position,
+          cursor: pageCursor,
+          categories: filters.categories,
+          sizes: filters.sizes,
+          price_max: filters.priceMax,
+          stores: filters.stores,
+          discount: filters.discount,
+        }),
+      )
       .then((page) => {
         if (seq !== loadSeq.current) return;
         cursor.current = page.next_cursor;
         exhausted.current = page.next_cursor == null || page.items.length === 0;
+        recordPagePositions(positions.current, page.items);
+        for (const [id, flag] of page.explore) exploreFlags.current.set(id, flag);
         if (page.items.length > 0) {
           setProducts((cur) => {
             const seen = new Set((cur ?? []).map((p) => p.id));
@@ -283,27 +314,52 @@ export function ShopFeedScreen() {
 
   // ── Свайпы и тап ─────────────────────────────────────────────────────────────────────────────
   const dispatchUnseen = useShop((s) => s.dispatchUnseen);
+  // L9 + S-LOG: отказ решения. 429 — честно «слишком быстро» (раньше на скипе глотался молча),
+  // сеть — «отправим позже». Решение в обоих случаях уже в очереди ретраев и уйдёт само.
+  const onDecisionError = useCallback(
+    (e: unknown) => {
+      if (e instanceof ApiClientError && e.status === 429) {
+        showToast('Слишком быстро. Секунду и продолжай.');
+      } else if (retryKindOf(e) === 'retry') {
+        showToast('Нет связи. Отправим, как только она появится.');
+      }
+    },
+    [showToast],
+  );
   const onSwipe = useCallback(
-    (product: ShopProductCard, dir: ShopSwipeDirection, dwellMs: number) => {
+    (product: ShopProductCard, dir: ShopSwipeDirection, collected: ShopCardSignals | null) => {
       swiped.current.add(product.id);
+      // S-LOG: довесок решения. interaction_id один на решение — повтор из очереди сервер дедупит.
+      const signals = shopDecisionSignals({
+        interactionId: newInteractionId(),
+        collected,
+        position: positions.current.get(product.id),
+        sessionSeq: nextFeedSessionSeq(),
+        explore: exploreFlags.current.get(product.id),
+      });
       if (dir === 'take') {
         // Бейдж на сердце растёт сразу, сервер потом скажет точное число (D-0.21).
         dispatchUnseen({ type: 'optimistic_add' });
-        favoriteProduct(product.id)
-          .then((count) => dispatchUnseen({ type: 'server', count }))
-          .catch((e: unknown) => {
-            showToast(
-              e instanceof ApiClientError && e.status === 429
-                ? 'Слишком быстро. Секунду и продолжай.'
-                : 'Нет связи. Попробуй ещё раз.',
-            );
-          });
+        let count: number | null = null;
+        swipeQueue
+          .run(`shop:${product.id}`, () =>
+            favoriteProduct(product.id, signals).then((n) => {
+              count = n;
+            }),
+          )
+          .then(() => {
+            if (count != null) dispatchUnseen({ type: 'server', count });
+          })
+          .catch(onDecisionError);
         return;
       }
-      track('client:shop_swipe_left', { dwell_ms: dwellMs });
-      skipProduct(product.id).catch(() => undefined); // идемпотентно, вернётся через 7 дней и так
+      track('client:shop_swipe_left', { dwell_ms: collected?.dwellMs ?? 0 });
+      // Идемпотентно; вернётся через 7 дней и так, но решение должно доехать до журнала (S-LOG).
+      swipeQueue
+        .run(`shop:${product.id}`, () => skipProduct(product.id, signals))
+        .catch(onDecisionError);
     },
-    [dispatchUnseen, showToast],
+    [dispatchUnseen, onDecisionError],
   );
   const onPress = useCallback(
     (product: ShopProductCard) => {

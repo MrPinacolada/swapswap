@@ -84,7 +84,9 @@ describe('строка товара', () => {
     const code = stripComments(TRAY);
     expect(code).toMatch(/unfavoriteProduct\(product\.id\)/);
     expect(code).toMatch(/dispatchUnseen\(\{ type: 'server', count \}\)/);
-    expect(read('../api/shop.ts')).toMatch(/`\/shop\/products\/\$\{id\}\/favorite`, \{ method: 'DELETE' \}/);
+    expect(read('../api/shop.ts')).toMatch(
+      /`\/shop\/products\/\$\{id\}\/favorite`, \{\s*method: 'DELETE',/,
+    );
   });
 
   it('заявок и баллов у товара нет: строка товара не знает про request/points', () => {

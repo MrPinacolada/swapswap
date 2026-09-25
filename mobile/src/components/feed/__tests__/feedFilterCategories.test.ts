@@ -244,8 +244,10 @@ describe('на бэк уезжают category_ids, а не группа', () => 
   });
 
   it('в общем режиме groups не шлётся вовсе — иначе бэк сложит две ручки через И', () => {
-    const calls = [...SCREEN.matchAll(/group: kids \? 'KIDS' : null/g)];
+    // `kidsFeed` = детский режим без Shop или чип «Детское» в Даром с Shop (H7).
+    const calls = [...SCREEN.matchAll(/group: kidsFeed \? 'KIDS' : null/g)];
     expect(calls).toHaveLength(2); // load + loadMore
+    expect(SCREEN).toMatch(/const kidsFeed = shopLive \? kidsChip : kids;/);
     expect([...SCREEN.matchAll(/categoryIds: filterCategories/g)]).toHaveLength(2);
     expect(SCREEN).not.toMatch(/filterGroup/);
   });

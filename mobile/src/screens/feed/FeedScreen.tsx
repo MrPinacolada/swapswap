@@ -11,6 +11,7 @@ import { getCategories } from '../../api/categories';
 import { requestItem, withdrawDeal } from '../../api/deals';
 import { getFeed } from '../../api/items';
 import { swipeLeft, swipeRight } from '../../api/swipes';
+import { LOAD_MORE_SWIPE_WAIT_MS, swipeQueue } from '../../api/swipeQueue';
 import type { SwipeSignals } from '../../api/swipes';
 import { updateLocation } from '../../api/users';
 import { ClaimStub } from '../../components/feed/ClaimStub';
@@ -65,12 +66,14 @@ import {
   recordPagePositions,
   SESSION_SEQ_MAX,
 } from '../../lib/feedSignals';
+import { deckStaleAfterPause, EXHAUSTED_REPOLL_MS, MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
 import { haptics } from '../../lib/haptics';
 import { askPushPrimer } from '../../lib/pushPrimer';
 import { feedHeader, SHOP_FEED } from '../../lib/shopFeed';
 import type { FeedPosition } from '../../lib/shopFeed';
 import { SHOP_COPY } from '../../lib/shopScreen';
 import { connectTelegram, enableTelegramNotifications } from '../../lib/telegram';
+import { retryKindOf } from '../../lib/retryQueue';
 import { countSwipe, track } from '../../lib/telemetry';
 import { WARDROBE_ENABLED } from '../../lib/wardrobe';
 import { wornFilterState } from '../../lib/wornFilter';
@@ -78,6 +81,8 @@ import type { RootStackParamList, TabParamList } from '../../navigation/types';
 import { useFavoritesSignal } from '../../store/favorites';
 import { useFeedSignal } from '../../store/feed';
 import { useFeedMode } from '../../store/feedMode';
+import { useKidsSizes } from '../../store/kidsSizes';
+import { useShopLive } from '../../store/shopAvailability';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import { useProfile } from '../../store/profile';
 import { useCredits } from '../../store/credits';
@@ -108,10 +113,15 @@ const ShopFeedScreen: typeof import('../shop/ShopFeedScreen').ShopFeedScreen | n
   : null;
 
 /** Развилка лент по позиции (D-0.26): магазинные позиции (`main`, `kids`) под флагом уезжают в
- * `ShopFeedScreen`, Даром — прежняя лента ниже. Один хук до развилки, порядок хуков постоянен. */
+ * `ShopFeedScreen`, Даром — прежняя лента ниже. Хуки до развилки, порядок хуков постоянен.
+ *
+ * REL: если сервер ответил, что Shop выключен (`store/shopAvailability`), магазинные позиции
+ * живут прежней лентой Даром: `kids` — детский режим Даром, `main` — вся лента. Позиция при этом
+ * не меняется, включат флаг на сервере — человек окажется там, где был. */
 export function FeedScreen() {
   const feedPosition = useFeedMode((s) => s.feedPosition);
-  if (ShopFeedScreen != null && feedPosition !== 'free') return <ShopFeedScreen />;
+  const shopLive = useShopLive();
+  if (ShopFeedScreen != null && shopLive && feedPosition !== 'free') return <ShopFeedScreen />;
   return <FreeFeedScreen />;
 }
 
@@ -155,7 +165,11 @@ function FreeFeedScreen() {
   const [filterCategories, setFilterCategories] = useState<number[]>([]);
   const [filterCondition, setFilterCondition] = useState<ItemCondition | null>(null);
   const [filterIncludeWorn, setFilterIncludeWorn] = useState(false); // §4: «вещи с историей»
-  const [filterSizes, setFilterSizes] = useState<string[]>([]); // D-52: multi-select size filter
+  // D-52: multi-select size filter. M7: детская лента на холодном старте встаёт с тем ростом, что
+  // выбирали в прошлый раз (`store/kidsSizes`); взрослая — без размеров, как раньше.
+  const [filterSizes, setFilterSizes] = useState<string[]>(() =>
+    useFeedMode.getState().kids ? useKidsSizes.getState().sizes : [],
+  );
   // «Вещи с историей» — фильтр только пока сервер его слушает: в колоде (feed-deck-spec §4)
   // `include_worn` игнорируется, тумблера в шторке нет, и числиться активным ему тоже нельзя —
   // иначе получится призрак: точка на кнопке и полоска «с историей», которую нечем снять.
@@ -165,7 +179,7 @@ function FreeFeedScreen() {
     includeWorn: filterIncludeWorn,
     supported: wornFilterSupported,
   });
-  const filtered =
+  const otherFiltered =
     filterCategories.length > 0 ||
     filterCondition != null ||
     wornFilter.active ||
@@ -176,6 +190,27 @@ function FreeFeedScreen() {
   const tabBarInset = useTabBarInset();
   const kids = useFeedMode((s) => s.kids);
   const setKids = useFeedMode((s) => s.setKids);
+  // H7 (D-0.11, план ленты 25.09): с живым Shop позиция `kids` ведёт в магазинную SWAP Kids, и
+  // бесплатное детское от людей пропадало из свайп-ленты совсем. Теперь оно в Даром фильтром:
+  // чип «Детское» в шторке (пара «Лента»), `groups=KIDS`, позиция ленты не трогается. Без Shop
+  // (флаг выключен или сервер его выключил, REL) детское остаётся режимом, как до эпика.
+  const shopLive = useShopLive();
+  const [kidsChip, setKidsChip] = useState(false);
+  const kidsSizesMemory = useKidsSizes((s) => s.sizes);
+  // M7: диск с ростом ответил позже, чем смонтировалась детская лента (холодный старт) —
+  // подставляем прошлый рост, если человек ничего не выбрал за эти миллисекунды.
+  useEffect(
+    () =>
+      useKidsSizes.subscribe((st, prev) => {
+        if (prev.hydrated || !st.hydrated || !useFeedMode.getState().kids) return;
+        setFilterSizes((cur) => (cur.length > 0 ? cur : st.sizes));
+      }),
+    [],
+  );
+  const kidsFeed = shopLive ? kidsChip : kids;
+  // Чип — такой же фильтр, как остальные: о нём говорит точка на иконке шторки (полос над
+  // колодой нет, владелец 22.09).
+  const filtered = otherFiltered || (shopLive && kidsChip);
   // D-0.26: позиция ленты (`main` только с `SHOP_FEED`); `kids` — производное от неё.
   const feedPosition = useFeedMode((s) => s.feedPosition);
   const setFeedPosition = useFeedMode((s) => s.setFeedPosition);
@@ -187,7 +222,9 @@ function FreeFeedScreen() {
       setFilterCategories([]); // фильтры режимов несовместимы (размеры взрослые ≠ рост) — чистый лист
       setFilterCondition(null);
       if (wornFilterSupported) setFilterIncludeWorn(false); // спрятанный тумблер не трогаем
-      setFilterSizes([]);
+      // M7: вход в детскую ленту — с прошлым ростом, выход — без размеров.
+      setFilterSizes(next === 'kids' ? useKidsSizes.getState().sizes : []);
+      setKidsChip(false);
       setFeedPosition(next);
       // D-58: метрика ux-гейта — только когда Kids реально включился или выключился.
       const kidsNext = next === 'kids';
@@ -201,7 +238,7 @@ function FreeFeedScreen() {
   );
   // TODO(shop-feed, спек §1.5 / §2.3): данные для `main` (колода `/shop/feed`) в этой фазе не
   // подключены — под именем SWAP Shop пока едет та же лента, что в Даром. Флаг выключен.
-  const header = feedHeader(feedPosition);
+  const header = feedHeader(feedPosition, shopLive);
   const groups = useMemo(() => (catalog?.groups ?? []).filter((g) => g.key !== 'KIDS'), [catalog]);
   // D-58: детское в общей ленте не показывается, поэтому и в фильтре его категорий нет — в Kids
   // у шторки свои ручки (рост и обувь слайдерами), а блока «Что ищешь?» там нет вовсе.
@@ -225,6 +262,12 @@ function FreeFeedScreen() {
   const cursor = useRef<number | undefined>(undefined);
   const loadingMore = useRef(false);
   const exhausted = useRef(false);
+  // H6: id уже склеенных в колоду вещей — зеркало `items` для дедупа догрузки (в апдейтере
+  // setItems считать «сколько новых» нельзя, а решение «спросить ещё» нужно здесь же).
+  const shownIds = useRef(new Set<number>());
+  // H6: сколько раз подряд страница пришла целиком из уже показанного. Такой ответ не двигает
+  // деку, и её prefetch-эффект сам больше не выстрелит — просим следующую сами, но не бесконечно.
+  const duplicateHops = useRef(0);
   // QS-M16 (B-65): a generation counter so a stale in-flight fetch (e.g. a loadMore from the previous
   // filter, or a racing reload) can't append/overwrite the cursor after a newer load started. Every
   // load() bumps it; each fetch captures the value at kick-off and discards its result if it changed.
@@ -241,8 +284,10 @@ function FreeFeedScreen() {
     loadingMore.current = false;
     exhausted.current = false;
     cursor.current = undefined;
+    duplicateHops.current = 0;
     getFeed({
-      group: kids ? 'KIDS' : null, // Kids-режим = вся лента детская; в общем режиме групп нет
+      // Kids-режим или чип «Детское» = вся лента детская; в общем режиме групп нет
+      group: kidsFeed ? 'KIDS' : null,
       categoryIds: filterCategories,
       condition: filterCondition,
       includeWorn: filterIncludeWorn,
@@ -254,6 +299,7 @@ function FreeFeedScreen() {
         cursor.current = first.at(-1)?.id;
         positions.current = new Map();
         recordPagePositions(positions.current, first);
+        shownIds.current = new Set(first.map((it) => it.id));
         setLoadFailed(false);
         setItems(first);
       })
@@ -266,7 +312,7 @@ function FreeFeedScreen() {
         if (seq !== loadSeq.current) return;
         setItems((prev) => (prev == null ? (setLoadFailed(true), null) : prev));
       });
-  }, [kids, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
+  }, [kidsFeed, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
   useEffect(load, [load]); // re-runs on filter/mode change → cursor reset + refetch
   // Bug #4: внешние мутации ленты (reclaim пропущенного из Избранного) шлют bump-сигнал —
   // полный reset-путь как в applyFilter: скелетон → SwipeDeck ремоунт (его внутренний cursor
@@ -378,10 +424,10 @@ function FreeFeedScreen() {
   const markHintSeen = useProfile((s) => s.markHintSeen);
   const [discHintUp, setDiscHintUp] = useState(false);
   useEffect(() => {
-    if (!SHOP_FEED || !profileLoaded || hintFreeDiscSeen || items == null || !feedFocused) return;
+    if (!shopLive || !profileLoaded || hintFreeDiscSeen || items == null || !feedFocused) return;
     const show = setTimeout(() => setDiscHintUp(true), 600);
     return () => clearTimeout(show);
-  }, [profileLoaded, hintFreeDiscSeen, items, feedFocused]);
+  }, [shopLive, profileLoaded, hintFreeDiscSeen, items, feedFocused]);
   useEffect(() => {
     if (!discHintUp) return;
     markHintSeen('free_disc');
@@ -398,19 +444,23 @@ function FreeFeedScreen() {
       sizes: string[],
     ) => {
       setItems(null); // skeleton while the refiltered page loads (event handler → not an effect)
-      if (kidsNext !== useFeedMode.getState().kids) {
+      if (kidsNext !== kidsFeed) {
         track('client:kids_mode_toggled', { on: kidsNext }); // D-58 — только реальная смена режима
       }
-      setKids(kidsNext); // режим приходит из шторки вместе с фильтрами (owner)
+      // H7: с живым Shop «Детское» — чип Даром, позиция ленты остаётся `free`. Без Shop — режим.
+      if (shopLive) setKidsChip(kidsNext);
+      else setKids(kidsNext); // режим приходит из шторки вместе с фильтрами (owner)
+      if (kidsNext) useKidsSizes.getState().remember(sizes); // M7, «любой» — тоже выбор
       setFilterCategories(catIds);
       setFilterCondition(cond);
       setFilterIncludeWorn(worn);
       setFilterSizes(sizes); // `load` re-runs via its deps → cursor reset inside
     },
-    [setKids],
+    [setKids, shopLive, kidsFeed],
   );
   const clearFilter = useCallback(() => {
     setItems(null);
+    setKidsChip(false);
     setFilterCategories([]);
     setFilterCondition(null);
     // Пока тумблер спрятан, «Сбросить фильтры» его не гасит: человек его не видит и снять не
@@ -456,36 +506,91 @@ function FreeFeedScreen() {
     geoRef.current?.present();
   }, []);
 
+  // Ссылка на свежий loadMore — для повтора изнутри его же ответа (дубли, H6).
+  const loadMoreRef = useRef<(() => void) | null>(null);
   const loadMore = useCallback(() => {
     if (loadingMore.current || exhausted.current) return;
     loadingMore.current = true;
     const seq = loadSeq.current; // QS-M16: pin the generation; a filter change/reload invalidates it
-    getFeed({
-      cursor: cursor.current,
-      group: kids ? 'KIDS' : null,
-      categoryIds: filterCategories,
-      condition: filterCondition,
-      includeWorn: filterIncludeWorn,
-      sizes: filterSizes,
-    })
+    let hop = false;
+    // План ленты (Ф2): свайпы, которые уже летят, сначала доезжают (не дольше 400 мс) — сервер,
+    // пересобирающий страницу по живому профилю, должен увидеть решение, принятое только что.
+    swipeQueue
+      .whenIdle(LOAD_MORE_SWIPE_WAIT_MS)
+      .then(() =>
+        getFeed({
+          cursor: cursor.current,
+          group: kidsFeed ? 'KIDS' : null,
+          categoryIds: filterCategories,
+          condition: filterCondition,
+          includeWorn: filterIncludeWorn,
+          sizes: filterSizes,
+        }),
+      )
       .then((more) => {
         if (seq !== loadSeq.current) return; // a newer load ran → this page belongs to a stale filter
         exhausted.current = more.length === 0;
-        if (more.length > 0) {
-          cursor.current = more.at(-1)?.id;
-          recordPagePositions(positions.current, more); // §12.1: индексы НОВОЙ страницы, с нуля
-          setItems((cur) => [...(cur ?? []), ...more]);
+        if (more.length === 0) return;
+        cursor.current = more.at(-1)?.id;
+        recordPagePositions(positions.current, more); // §12.1: индексы НОВОЙ страницы, с нуля
+        // H6: дубли по id отбрасываем — сервер после протухшей колоды мог отдать уже показанное.
+        const fresh = more.filter((it) => !shownIds.current.has(it.id));
+        if (fresh.length > 0) {
+          duplicateHops.current = 0;
+          for (const it of fresh) shownIds.current.add(it.id);
+          setItems((cur) => [...(cur ?? []), ...fresh]);
+        } else if (duplicateHops.current < MAX_DUPLICATE_HOPS) {
+          // Страница целиком из показанного: дека не сдвинется и сама больше не попросит.
+          duplicateHops.current += 1;
+          hop = true;
+        } else {
+          // Повторы кончились — считаем колоду досмотренной: дальше её переспросит L26-таймер.
+          exhausted.current = true;
         }
       })
       .catch(() => undefined)
       .finally(() => {
-        if (seq === loadSeq.current) loadingMore.current = false;
+        if (seq !== loadSeq.current) return;
+        loadingMore.current = false;
+        if (hop) loadMoreRef.current?.();
       });
-  }, [kids, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
+  }, [kidsFeed, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
+  useEffect(() => {
+    loadMoreRef.current = loadMore;
+  }, [loadMore]);
+
+  // H6: вернулась после паузы дольше жизни серверной колоды (30 мин) — лента перечитывается с
+  // начала. Иначе следующая страница шла бы по курсору в пересобранной колоде: свежий верх
+  // пропущен, возможны повторы. `inactive` (шторка iOS) паузой не считается — только фон.
+  const backgroundAt = useRef<number | null>(null);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'background') {
+        backgroundAt.current = Date.now();
+        return;
+      }
+      if (next !== 'active') return;
+      const since = backgroundAt.current;
+      backgroundAt.current = null;
+      if (!deckStaleAfterPause(since, Date.now())) return;
+      setItems(null); // тот же reset-путь, что у фильтра: скелетон → новая колода
+      load();
+    });
+    return () => sub.remove();
+  }, [load]);
+
+  // L26: «Ты пересмотрела всё» — не навсегда. Пока лента на экране, раз в полторы минуты и при
+  // возвращении на неё переспрашиваем тот же курсор: сервер вливает в колоду новые вещи и
+  // вернувшиеся в ACTIVE, и они должны появиться без перезапуска приложения.
+  const repollExhausted = useCallback(() => {
+    if (!exhausted.current || loadingMore.current) return;
+    exhausted.current = false;
+    loadMore();
+  }, [loadMore]);
 
   // ── Корешок «Хочу забрать» (спека: docs/architecture/claim-prompt-spec.md, логика: lib/claimStub) ──
   // Владелец стейта — здесь: ack свайпа, requestItem/withdrawDeal/повторный swipeRight, тосты и
-  // телеметрия. Дека только рендерит элемент в cardArea и ставит dwell на паузу.
+  // телеметрия. Дека только рендерит элемент в cardArea; dwell корешок не останавливает (I1).
   //
   // Баннера «сердечко ≠ заявка» (gates 2026-08-12) больше нет (BA FR-6): корешок в состоянии
   // «первая заявка» объясняет тот же момент, а два объяснения разом хуже одного. Серверный флаг
@@ -736,6 +841,15 @@ function FreeFeedScreen() {
     filterUp ||
     geoUp;
 
+  // L26: переопрос конца колоды — таймером, пока лента на экране и приложение активно, и сразу
+  // при возвращении на неё (фокус таба, выход из фона).
+  useEffect(() => {
+    if (!appActive || !feedFocused) return;
+    repollExhausted();
+    const timer = setInterval(repollExhausted, EXHAUSTED_REPOLL_MS);
+    return () => clearInterval(timer);
+  }, [appActive, feedFocused, repollExhausted]);
+
   const onSwipe = useCallback(
     (item: FeedItem, dir: 'take' | 'skip', collected: CardSignals | null) => {
       // take = «в избранное» (favorite); skip = «мимо». Both are fire-and-forget + idempotent.
@@ -760,7 +874,12 @@ function FreeFeedScreen() {
         claimShowTimer.current = null;
       }
       if (dir === 'skip') closeClaim('swipe');
-      const call = dir === 'take' ? swipeRight(item.id, signals) : swipeLeft(item.id, signals);
+      // L9: решение едет через очередь ретраев — не доехало (нет сети, 429, 5xx) — повторится само
+      // с тем же interaction_id, сервер дубль не запишет. Второе решение по той же вещи заменяет
+      // первое в очереди.
+      const call = swipeQueue.run(`free:${item.id}`, () =>
+        dir === 'take' ? swipeRight(item.id, signals) : swipeLeft(item.id, signals),
+      );
       call
         .then(() => {
           if (dir !== 'take') return;
@@ -788,12 +907,14 @@ function FreeFeedScreen() {
           }, delay);
         })
         .catch((e: unknown) => {
-          // §4.4: 429 — анти-DoS-потолок свайпов, не «нет связи»; врать про сеть нельзя.
+          // §4.4: 429 — анти-DoS-потолок свайпов, не «нет связи»; врать про сеть нельзя. Решение
+          // при этом не потеряно: оно в очереди и уйдёт, когда лимит отпустит (L9).
           if (e instanceof ApiClientError && e.status === 429) {
-            showToast('Слишком быстро. Секунду — и продолжай.');
-          } else {
-            showToast('Нет связи. Попробуй ещё раз.');
+            showToast('Слишком быстро. Секунду и продолжай.');
+          } else if (retryKindOf(e) === 'retry') {
+            showToast('Нет связи. Отправим, как только она появится.');
           }
+          // Честный отказ (вещи уже нет в ленте и т.п.) повторять незачем, и сказать о нём нечего.
         });
     },
     [showToast, closeClaim, offerClaim],
@@ -814,7 +935,9 @@ function FreeFeedScreen() {
       // имя ленты (`LayerWordmark`, D-0.27) и есть заголовок. Развилка в `lib/shopFeed.feedHeader`.
       title={header.title}
       bottomInset={tabBarInset}
-      background={<KidsBackdrop active={kids} />}
+      // Идентичность Kids (фон, вордмарк) с живым Shop переехала на магазинную SWAP Kids (D-0.11):
+      // у чипа «Детское» в Даром фона нет.
+      background={<KidsBackdrop active={kids && !shopLive} />}
       titleAccessory={
         header.accessory === 'layer' ? (
           <LayerWordmark position={feedPosition} />
@@ -880,12 +1003,20 @@ function FreeFeedScreen() {
           onCta={() => geoRef.current?.present()}
         />
       ) : items.length === 0 ? (
-        filtered ? (
+        otherFiltered ? (
           <EmptyState
             title="Пока пусто с такими фильтрами"
             body="В твоём районе сейчас нет подходящих вещей. Сбрось фильтры или загляни позже — вещи добавляются каждый день."
             cta="Сбросить фильтры"
             onCta={clearFilter}
+          />
+        ) : shopLive && kidsChip ? (
+          // H7: чип «Детское» без вещей — выход прямо отсюда, а не через шторку.
+          <EmptyState
+            title="Детских вещей пока нет"
+            body="Новые появляются каждый день. Загляни позже или вернись ко всей ленте."
+            cta="Показать всю ленту"
+            onCta={() => applyFilter(false, [], filterCondition, filterIncludeWorn, [])}
           />
         ) : kids ? (
           // ux-gate: mode-aware пустое состояние с ЯВНЫМ выходом из режима
@@ -926,7 +1057,6 @@ function FreeFeedScreen() {
               onHidden={onClaimHidden}
             />
           }
-          claimStubUp={claim.phase !== 'idle'}
           onTgNudgeChange={setTgNudgeUp}
           onTryOn={(item) => tryOnRef.current?.open(item)}
           onOwnerPress={(item) => {
@@ -957,10 +1087,17 @@ function FreeFeedScreen() {
           load(); // refresh the feed for the chosen city
         }}
       />
-      <KidsLayerSheet ref={layerRef} position={feedPosition} onPick={switchPosition} />
+      <KidsLayerSheet
+        ref={layerRef}
+        position={feedPosition}
+        onPick={switchPosition}
+        shopFeed={shopLive}
+      />
       <FeedFilterSheet
         ref={filterRef}
-        kids={kids}
+        kids={kidsFeed}
+        kidsChip={shopLive}
+        kidsSizesMemory={kidsSizesMemory}
         groups={groups}
         categories={feedCategories}
         categoryIds={filterCategories}

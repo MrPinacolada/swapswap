@@ -19,6 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform } from 'react-native';
 
 import { api, postNoAuth } from '../api/client';
+import { EpisodeBoundary } from './appEpisode';
 import { resetFeedSessionSeq } from './feedSignals';
 import { mediaCounters, resetMediaCounters } from './mediaErrors';
 import { useAuth } from '../store/auth';
@@ -226,10 +227,13 @@ async function retryPending(): Promise<void> {
 /** Один раз из App.tsx (рядом с installGlobalErrorReporter). Вешает AppState-границу эпизода. */
 export function installTelemetry(): void {
   void retryPending();
+  // I2: граница — только настоящий фон; `inactive` → `active` на iOS эпизод не рвёт.
+  const boundary = new EpisodeBoundary();
   AppState.addEventListener('change', (state) => {
-    if (state === 'background') {
+    const edge = boundary.onChange(state);
+    if (edge === 'end') {
       void sendSessionEnd();
-    } else if (state === 'active') {
+    } else if (edge === 'start') {
       // Новый эпизод: счётчики per-foreground (owner: «сколько свайпнул до закрытия»).
       episodeStartedAt = Date.now();
       swipesTake = 0;

@@ -21,6 +21,7 @@ import {
 } from '../../lib/feedCategoryRows';
 import type { FeedCategoryRow } from '../../lib/feedCategoryRows';
 import { conditionOptions } from '../../lib/itemText';
+import { rangesFromSizes } from '../../lib/kidsSizes';
 import { windowFit } from '../../lib/narrowLayout';
 import { wornFilterState } from '../../lib/wornFilter';
 import { color, font, radius, space } from '../../theme';
@@ -40,6 +41,13 @@ interface Props {
    * «слишком бросается в глаза»). В Kids-драфте секции «Что ищешь?» нет (всё детское),
    * размеры — детские шкалы. Применяется вместе с фильтрами по «Показать вещи». */
   kids: boolean;
+  /** H7 (D-0.11): с живым Shop детское от людей в Даром — не режим, а фильтр ленты. Та же пара
+   * чипов «Лента» подписана «Вся лента» / «Детское», а применение не трогает позицию ленты
+   * (решает экран, см. `FeedScreen.applyFilter`). Без Shop — прежний «SWAP Kids · детское». */
+  kidsChip?: boolean;
+  /** M7: последний выбор роста и обуви (`store/kidsSizes`). Им засеваются слайдеры, когда в
+   * шторке включают детское, чтобы человек не двигал рост заново. */
+  kidsSizesMemory?: readonly string[];
   groups: CategoryGroup[];
   /** Атомики каталога (`GET /categories`) без детских: они живут в режиме SWAP Kids. */
   categories: Category[];
@@ -86,6 +94,8 @@ interface Props {
 export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function FeedFilterSheet(
   {
     kids,
+    kidsChip = false,
+    kidsSizesMemory,
     groups,
     categories,
     categoryIds,
@@ -132,14 +142,7 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
         // что выбор есть, но менять его, начиная с поиска этого выбора, незачем.
         setExpanded(groupsWithSelection(categories, categoryIds));
         // Восстанавливаем диапазоны слайдеров из применённых size-кодов.
-        const ranges: Record<string, [number, number]> = {};
-        for (const [scale, opts] of Object.entries(sizeScales)) {
-          const idxs = opts
-            .map((o, i) => (sizes.includes(o.code) ? i : -1))
-            .filter((i) => i >= 0);
-          if (idxs.length > 0) ranges[scale] = [Math.min(...idxs), Math.max(...idxs)];
-        }
-        setKidsRanges(ranges);
+        setKidsRanges(rangesFromSizes(sizeScales, sizes));
         onVisibleChange?.(true);
         sheet.current?.present();
       },
@@ -152,7 +155,8 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
     setKidsDraft(next);
     setCats([]); // категории/размеры режимов несовместимы (взрослые ↔ рост) — чистим драфт
     setSizeSel([]);
-    setKidsRanges({});
+    // M7: в детское — с тем ростом, что выбирали в прошлый раз; во взрослое — чистый лист.
+    setKidsRanges(next ? rangesFromSizes(sizeScales, kidsSizesMemory ?? []) : {});
     setQuery('');
     setExpanded([]);
   };
@@ -278,7 +282,11 @@ export const FeedFilterSheet = forwardRef<FeedFilterHandle, Props>(function Feed
         <Text style={styles.section}>Лента</Text>
         <View style={styles.chips}>
           <FilterChip label="Вся лента" active={!kidsDraft} onPress={() => pickKids(false)} />
-          <FilterChip label="SWAP Kids · детское" active={kidsDraft} onPress={() => pickKids(true)} />
+          <FilterChip
+            label={kidsChip ? 'Детское' : 'SWAP Kids · детское'}
+            active={kidsDraft}
+            onPress={() => pickKids(true)}
+          />
         </View>
 
         {kidsDraft ? null : (

@@ -41,13 +41,17 @@ describe('FeedScreen', () => {
     expect(FEED).toMatch(/:\s*null;/);
   });
 
-  it('развилка стоит до прежней ленты и рендерит Shop только вне Даром', () => {
-    expect(FEED).toMatch(/if \(ShopFeedScreen != null && feedPosition !== 'free'\) return <ShopFeedScreen \/>;/);
+  it('развилка стоит до прежней ленты и рендерит Shop только вне Даром и только при живом сервере', () => {
+    // REL: сервер выключил Shop (404) — магазинные позиции живут прежней лентой Даром.
+    expect(FEED).toMatch(/const shopLive = useShopLive\(\);/);
+    expect(FEED).toMatch(
+      /if \(ShopFeedScreen != null && shopLive && feedPosition !== 'free'\) return <ShopFeedScreen \/>;/,
+    );
     expect(FEED).toMatch(/return <FreeFeedScreen \/>;/);
   });
 
   it('тултип диска стоит под флагом и серверным флагом hint_free_disc', () => {
-    expect(FEED).toMatch(/if \(!SHOP_FEED \|\| !profileLoaded \|\| hintFreeDiscSeen/);
+    expect(FEED).toMatch(/if \(!shopLive \|\| !profileLoaded \|\| hintFreeDiscSeen/);
     expect(FEED).toMatch(/markHintSeen\('free_disc'\)/);
   });
 });

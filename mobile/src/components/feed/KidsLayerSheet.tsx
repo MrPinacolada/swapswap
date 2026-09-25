@@ -40,10 +40,13 @@ interface Props {
   /** Текущая позиция. Отмечается галочкой — состояние читается до нажатия, а не после. */
   position: FeedPosition;
   onPick: (next: FeedPosition) => void;
+  /** Лента Shop жива (REL: клиентский флаг И сервер). По умолчанию — клиентский флаг; экран
+   * передаёт `useShopLive()`, чтобы при выключенном на сервере Shop шторка была прежней. */
+  shopFeed?: boolean;
 }
 
 export const KidsLayerSheet = forwardRef<BottomSheetModal, Props>(function KidsLayerSheet(
-  { position, onPick },
+  { position, onPick, shopFeed = SHOP_FEED },
   ref,
 ) {
   const insets = useSafeAreaInsets();
@@ -73,7 +76,7 @@ export const KidsLayerSheet = forwardRef<BottomSheetModal, Props>(function KidsL
       backgroundStyle={styles.bg}
     >
       <BottomSheetView style={[styles.content, { paddingBottom: insets.bottom + space.md }]}>
-        {SHOP_FEED ? (
+        {shopFeed ? (
           // Три ленты по именам (D-0.27): строка показывает сама, куда ведёт, тем же вордмарком,
           // что стоит в шапке.
           LAYER_SHEET_ORDER.map((p, i) => (

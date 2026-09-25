@@ -39,6 +39,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptics } from '../lib/haptics';
 import { tabLabelsVisible } from '../lib/narrowLayout';
 import { barLayout, SHOP_FEED } from '../lib/shopFeed';
+import { useShopLive } from '../store/shopAvailability';
 import { track } from '../lib/telemetry';
 import { WARDROBE_ENABLED } from '../lib/wardrobe';
 import { UnseenBadge } from '../components/shop/UnseenBadge';
@@ -352,7 +353,9 @@ export function TabNavigatorClassic() {
   // Без флага `barLayout` всегда отдаёт пять слотов и диск, и ни одна ветка ниже бар не трогает.
   const feedPosition = useFeedMode((s) => s.feedPosition);
   // На табе гардероба диск нужен и при магазинной ленте: там он «добавить вещь в шкаф».
-  const bar = barLayout(feedPosition, SHOP_FEED, { wardrobeTab: onWardrobe });
+  // REL: Shop выключен на сервере — лента живёт как Даром, и диск «Отдать» обязан быть на месте.
+  const shopLive = useShopLive();
+  const bar = barLayout(feedPosition, shopLive, { wardrobeTab: onWardrobe });
   const floating = onFeed || onWardrobe;
   const face = onWardrobe ? 1 : 0;
   const [tuck] = useState(() => new Animated.Value(floating ? 0 : 1));
