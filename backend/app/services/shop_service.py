@@ -844,8 +844,10 @@ async def feed(
     # Фаза C (D-0.49, `shop_profile`): шторка первой страницы запоминается ДО сборки профиля —
     # выбранный чип должен сказаться на этом же запросе, а не через TTL кэша.
     if first_page:
-        await shop_profile.remember_filters(redis, s, user_id=user_id, filters=filters)
-    profile = await shop_profile.load(session, redis, s, user_id=user_id)
+        await shop_profile.remember_filters(
+            redis, s, user_id=user_id, position=position, filters=filters
+        )
+    profile = await shop_profile.load(session, redis, s, user_id=user_id, position=position)
     for term in shop_profile.terms(s, profile):
         score = score + term
     tier = (
