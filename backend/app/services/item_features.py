@@ -17,22 +17,37 @@
 - `low_confidence` = есть блок И его уверенность не указана или < 0,5 (§12.2: такие признаки
   хранятся, но в ранжирование не идут);
 - `color_confidence` — своя оценка цвета, если модель её дала, иначе оценка блока; без цвета NULL;
+- `kids_gender` — только у вещи, чья ТЕКУЩАЯ категория — детская одежда или обувь
+  (`moderation._KIDS_GENDER_ATOMICS`). Ключ в мете переживает проходы (мета мёржится), и без этой
+  проверки пол, спрошенный у детского платья, остался бы на вещи, перенесённой правкой во
+  взрослые «Платья» (D-107), — и утёк бы во взрослую линию;
 - строки нет, если у вещи нет ни осей, ни пола, ни размера (прежняя строка удаляется).
 """
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.category import Category
 from app.models.enums import ItemSize
 from app.models.item import Item
 from app.models.item_features import ItemFeatures
-from app.services.moderation import _ATTR_ENUMS, _MAX_STYLE_TAGS, _STYLE_TAGS, KIDS_GENDERS
+from app.services.moderation import (
+    _ATTR_ENUMS,
+    _KIDS_GENDER_ATOMICS,
+    _MAX_STYLE_TAGS,
+    _STYLE_TAGS,
+    KIDS_GENDERS,
+)
+
+_log = logging.getLogger(__name__)
 
 # Версия словаря осей. Поднимается при смене enum'ов `_ATTR_FIELDS` / `KIDS_GENDERS`, чтобы
 # читатели могли отличить разметку старым словарём.
@@ -78,8 +93,11 @@ def _confidence(raw: Any) -> float | None:
     return max(0.0, min(value, 1.0))
 
 
-def features_from(meta: dict[str, Any] | None, size: str | None) -> dict[str, Any] | None:
-    """Чистое отображение «мета + размер → значения колонок». None — писать нечего."""
+def features_from(
+    meta: dict[str, Any] | None, size: str | None, atomic: str | None = None
+) -> dict[str, Any] | None:
+    """Чистое отображение «мета + размер + текущий атомик → значения колонок». None — писать
+    нечего. `atomic` нужен только оси `kids_gender`: без него (или у не-детской одежды) она NULL."""
     meta = meta if isinstance(meta, dict) else {}
     raw = meta.get("visual_attrs")
     block: dict[str, Any] = raw if isinstance(raw, dict) else {}
@@ -99,7 +117,11 @@ def features_from(meta: dict[str, Any] | None, size: str | None) -> dict[str, An
     has_block = bool(tags) or any(axes.values())
 
     raw_kg = meta.get("kids_gender")
-    kids_gender = raw_kg if isinstance(raw_kg, str) and raw_kg in KIDS_GENDERS else None
+    kids_gender = (
+        raw_kg
+        if isinstance(raw_kg, str) and raw_kg in KIDS_GENDERS and atomic in _KIDS_GENDER_ATOMICS
+        else None
+    )
     size_code = size if isinstance(size, str) and size in _SIZE_CODES else None
 
     if not has_block and kids_gender is None and size_code is None:
@@ -133,19 +155,33 @@ async def write_item_features(
 ) -> dict[str, Any] | None:
     """Единственный писатель `item_features`: пересчитать строку вещи из её текущей меты и
     размера и записать (upsert) или удалить, если писать нечего. Вызывается внутри транзакции
-    вызывающего — отдельного коммита нет, признаки едут вместе с метой."""
+    вызывающего — отдельного коммита нет, признаки едут вместе с метой.
+
+    Запись идёт в SAVEPOINT и переживает ровно одну ошибку — «таблицы нет» (42P01). Миграции
+    катит только API (docker/start-api.sh), воркер — нет: если образ воркера с этим кодом
+    поднимется раньше, чем API накатит `76484a1dc387`, без savepoint'а падала бы вся транзакция
+    вердикта — уже оплаченный вызов модели, повтор ARQ и вещь, висящая в PENDING. Пропущенные
+    строки потом добирает бесплатная фаза 5 `backfill_neuro`. Любая другая ошибка летит дальше."""
     size = item.size.value if item.size is not None else None
-    values = features_from(item.moderation_meta, size)
-    if values is None:
-        await session.execute(delete(ItemFeatures).where(ItemFeatures.item_id == item.id))
+    atomic = await session.scalar(select(Category.key).where(Category.id == item.category_id))
+    values = features_from(item.moderation_meta, size, atomic)
+    try:
+        async with session.begin_nested():
+            if values is None:
+                await session.execute(delete(ItemFeatures).where(ItemFeatures.item_id == item.id))
+                return None
+            row = {**values, "source": source, "version": ITEM_FEATURES_VERSION}
+            stmt = pg_insert(ItemFeatures).values(item_id=item.id, **row)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[ItemFeatures.item_id],
+                set_={**{k: stmt.excluded[k] for k in row}, "updated_at": func.now()},
+            )
+            await session.execute(stmt)
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "42P01":
+            raise
+        _log.warning("item_features: таблицы ещё нет (миграция не накатана), item %s", item.id)
         return None
-    row = {**values, "source": source, "version": ITEM_FEATURES_VERSION}
-    stmt = pg_insert(ItemFeatures).values(item_id=item.id, **row)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=[ItemFeatures.item_id],
-        set_={**{k: stmt.excluded[k] for k in row}, "updated_at": func.now()},
-    )
-    await session.execute(stmt)
     return values
 
 

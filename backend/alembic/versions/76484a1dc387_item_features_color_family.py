@@ -1,7 +1,8 @@
 """item_features (+ бэкфилл из moderation_meta) и item_interactions.color_family (план ленты, Ф3).
 
 Три шага в одной миграции, как требует план:
-1. колонки — новая таблица `item_features` и nullable `item_interactions.color_family`;
+1. колонки — новая таблица `item_features` и nullable `item_interactions.color_family` (её ALTER
+   стоит последним в upgrade, чтобы не держать лок таблицы свайпов на время бэкфилла);
 2. бэкфилл — признаки из `items.moderation_meta->'visual_attrs'` (+ `kids_gender`) и
    `items.size`, с защитой от мусора: значение вне словаря → NULL по своей оси, нечисловая
    уверенность → NULL, блок без единой валидной оси → «атрибутов нет». Правило то же, что у
@@ -13,8 +14,11 @@
    в лог миграции, не падение: это сигнал запустить `backfill_neuro`, а не ошибка схемы).
 
 Миграция аддитивная (новая таблица + nullable-колонка): старый код её не замечает, поэтому
-синхронный выкат backend+worker НЕ нужен. Словари ниже — замороженная копия
-`moderation._ATTR_FIELDS` / `KIDS_GENDERS` на 25.09 (миграция не импортирует код приложения;
+синхронный выкат backend+worker НЕ нужен. Обратное направление (новый воркер раньше, чем API
+накатил миграцию) закрыто в писателе: запись признаков идёт в savepoint и переживает «таблицы
+нет», пропуски добирает фаза 5 `backfill_neuro`. Словари ниже — замороженная копия
+`moderation._ATTR_FIELDS` / `KIDS_GENDERS` / `_KIDS_GENDER_ATOMICS` на 25.09 (миграция не
+импортирует код приложения;
 тест `test_migration_vocab_frozen_matches_code` ловит расхождение).
 
 Revision ID: 76484a1dc387
@@ -54,6 +58,11 @@ VOCAB: dict[str, tuple[str, ...]] = {
 }  # fmt: skip
 STYLE_TAGS: tuple[str, ...] = ("CASUAL", "CLASSIC", "SPORTY", "ROMANTIC", "MINIMAL", "BOLD")
 KIDS_GENDERS: tuple[str, ...] = ("GIRL", "BOY", "UNISEX", "UNCLEAR")
+# Пол вещи держим только у детской одежды и обуви по ТЕКУЩЕЙ категории (как писатель).
+KIDS_GENDER_ATOMICS: tuple[str, ...] = (
+    "KIDS_TOPS", "KIDS_BOTTOMS", "KIDS_DRESSES", "KIDS_OUTERWEAR", "KIDS_FOOTWEAR",
+    "KIDS_CLOTHING",
+)  # fmt: skip
 MAX_STYLE_TAGS = 2
 MIN_CONFIDENCE = 0.5
 FEATURES_VERSION = 1
@@ -93,9 +102,11 @@ WITH src AS (
                 THEN i.moderation_meta -> 'visual_attrs' ELSE '{}'::jsonb END AS va,
            CASE WHEN jsonb_typeof(i.moderation_meta -> 'kids_gender') = 'string'
                  AND i.moderation_meta ->> 'kids_gender' = ANY(__KIDS__)
+                 AND c.key = ANY(__KIDS_ATOMICS__)
                 THEN i.moderation_meta ->> 'kids_gender' END AS kids_gender,
            i.size::text AS size_code
     FROM items i
+    LEFT JOIN categories c ON c.id = i.category_id
 ),
 axes AS (
     SELECT item_id, kids_gender, size_code,
@@ -135,6 +146,7 @@ SELECT item_id, color_primary, color_secondary, print, silhouette, fit, length, 
 FROM final
 WHERE has_block OR kids_gender IS NOT NULL OR size_code IS NOT NULL
 """.replace("__KIDS__", _arr(KIDS_GENDERS))
+    .replace("__KIDS_ATOMICS__", _arr(KIDS_GENDER_ATOMICS))
     .replace("__AXES__", ",\n           ".join(_axis(a) for a in _AXES))
     .replace("__STYLES__", _arr(STYLE_TAGS))
     .replace("__MAX_TAGS__", str(MAX_STYLE_TAGS))
@@ -230,11 +242,12 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
-    op.add_column("item_interactions", sa.Column("color_family", sa.String(20), nullable=True))
-
     conn = op.get_bind()
     conn.execute(sa.text(BACKFILL_SQL))
     check_backfill(conn)
+    # ALTER горячей таблицы свайпов — ПОСЛЕДНИМ шагом: ACCESS EXCLUSIVE держится до коммита
+    # миграции, и стоя первым он блокировал бы запись свайпов на всё время бэкфилла.
+    op.add_column("item_interactions", sa.Column("color_family", sa.String(20), nullable=True))
 
 
 def downgrade() -> None:

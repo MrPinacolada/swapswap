@@ -230,6 +230,14 @@ _SYNTHETIC: list[tuple[Any, ItemSize | None]] = [
     ({"kids_gender": None}, None),
     ({"kids_gender": 1, "visual_attrs": {"print": "FLORAL"}}, ItemSize.APPAREL_48),
 ]
+# Те же правила под ДЕТСКОЙ категорией: пол вещи здесь сохраняется (у взрослой футболки выше —
+# `{"kids_gender": "GIRL"}` — он гаснет).
+_SYNTHETIC_KIDS: list[tuple[Any, ItemSize | None]] = [
+    ({"kids_gender": "GIRL"}, None),
+    ({"kids_gender": "BOY", "visual_attrs": {"color_primary": "BLUE", "attrs_confidence": 0.9}},
+     ItemSize.KIDS_H_74),
+    ({"kids_gender": "boy"}, ItemSize.KIDS_H_62),
+]  # fmt: skip
 _ROW_FIELDS = (
     "color_primary",
     "color_secondary",
@@ -261,11 +269,15 @@ async def _owner_and_category(
 async def _seed_synthetic(sm: async_sessionmaker[AsyncSession]) -> list[int]:
     async with sm() as s, s.begin():
         owner, cid = await _owner_and_category(s)
+        _kid_owner, kid_cid = await _owner_and_category(s, key="KIDS_DRESSES", group="KIDS")
         ids: list[int] = []
-        for meta, size in _SYNTHETIC:
+        seed = [(m, sz, cid) for m, sz in _SYNTHETIC] + [
+            (m, sz, kid_cid) for m, sz in _SYNTHETIC_KIDS
+        ]
+        for meta, size, category_id in seed:
             item = Item(
                 owner_id=owner,
-                category_id=cid,
+                category_id=category_id,
                 photos=["items/x.jpg"],
                 title="Вещь",
                 status=ItemStatus.ACTIVE,
@@ -305,11 +317,16 @@ async def test_migration_backfill_matches_writer(sm: async_sessionmaker[AsyncSes
     async with sm() as s:
         items = {i.id: i for i in (await s.scalars(select(Item).where(Item.id.in_(ids)))).all()}
         rows = {r.item_id: r for r in (await s.scalars(select(ItemFeatures))).all()}
+        keys = dict((await s.execute(select(Category.id, Category.key))).tuples().all())
 
     written = 0
     for item_id in ids:
         item = items[item_id]
-        expected = features_from(item.moderation_meta, item.size.value if item.size else None)
+        expected = features_from(
+            item.moderation_meta,
+            item.size.value if item.size else None,
+            keys[item.category_id],
+        )
         row = rows.get(item_id)
         if expected is None:
             assert row is None, f"item {item_id}: писать было нечего, а строка есть"
@@ -324,10 +341,12 @@ async def test_migration_backfill_matches_writer(sm: async_sessionmaker[AsyncSes
             else:
                 assert got == want, (item_id, name, got, want)
     assert written == len(rows)
+    # Пол вещи дошёл только у детской категории: у взрослой футболки с тем же «GIRL» — NULL.
+    assert sorted(r.kids_gender for r in rows.values() if r.kids_gender) == ["BOY", "GIRL"]
     # Покрытие на синтетике: цвет с уверенностью ≥ 0,5 у полного блока, у 7 (зажато в 1), у
     # «1e400», у зелёного с уверенностью цвета 0,95 и у зелёного с мусорной уверенностью цвета
     # (наследует 0,8 блока). Синий на 0,3 / true / −1 / null и «red» не считаются.
-    assert total == len(ids)
+    assert total == len(_SYNTHETIC) + 1  # детские в знаменатель взрослой одежды не идут
     assert with_color == 5
 
 
@@ -350,6 +369,7 @@ def test_migration_vocab_frozen_matches_code() -> None:
     assert dict(MIGRATION.VOCAB) == {k: tuple(v) for k, v in mod._ATTR_ENUMS.items()}
     assert tuple(MIGRATION.STYLE_TAGS) == tuple(mod._STYLE_TAGS)
     assert tuple(MIGRATION.KIDS_GENDERS) == tuple(mod.KIDS_GENDERS)
+    assert frozenset(MIGRATION.KIDS_GENDER_ATOMICS) == mod._KIDS_GENDER_ATOMICS
     assert MIGRATION.MAX_STYLE_TAGS == mod._MAX_STYLE_TAGS
     assert MIGRATION.MIN_CONFIDENCE == MIN_CONFIDENCE
     from app.services.item_features import ADULT_APPAREL_GROUPS, ITEM_FEATURES_VERSION
@@ -466,6 +486,68 @@ async def test_low_confidence_verdict_is_stored_but_flagged(
     row = await _features(sm, item_id)
     assert row is not None and row.color_primary == "RED"  # хранится — чтобы мерить модель
     assert row.low_confidence is True and row.color_confidence == pytest.approx(0.3)
+
+
+def test_writer_kids_gender_only_for_kids_apparel_category() -> None:
+    meta = {"kids_gender": "GIRL"}
+    f = features_from(meta, None, "KIDS_DRESSES")
+    assert f is not None and f["kids_gender"] == "GIRL"
+    # Взрослая категория, детские игрушки и неизвестный атомик — пол вещи не пишется.
+    for atomic in ("DRESSES_DRESSES", "KIDS_TOYS", None):
+        assert features_from(meta, None, atomic) is None
+
+
+async def test_recategorized_to_adult_drops_kids_gender(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Ключ `kids_gender` в мете переживает проходы (мета мёржится). Детское платье, перенесённое
+    правкой во взрослые «Платья» (D-107), после ремодерации без оси теряет пол в признаках —
+    иначе он утёк бы во взрослую линию."""
+    item_id = await _pending(sm, key="KIDS_DRESSES", group="KIDS")
+    kids = _approved(visual_attrs=dict(_FULL_BLOCK), meta={"kids_gender": "GIRL"})
+    await process_item_moderation(sm, item_id, _FixedProvider(kids), threshold=0.8)
+    row = await _features(sm, item_id)
+    assert row is not None and row.kids_gender == "GIRL"
+
+    async with sm() as s, s.begin():
+        adult = Category(
+            key="DRESSES_DRESSES", name="Платья", base_price_points=6, group_key="DRESSES"
+        )
+        s.add(adult)
+        await s.flush()
+        await s.execute(
+            update(Item)
+            .where(Item.id == item_id)
+            .values(status=ItemStatus.PENDING, category_id=adult.id)
+        )
+    await process_item_moderation(sm, item_id, _FixedProvider(_approved()), threshold=0.8)
+    async with sm() as s:
+        item = await s.get(Item, item_id)
+        assert item is not None and item.moderation_meta["kids_gender"] == "GIRL"  # мета помнит
+    row = await _features(sm, item_id)
+    assert row is not None and row.kids_gender is None and row.color_primary == "RED"
+
+
+async def test_verdict_survives_missing_features_table(
+    sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Воркер на новом коде раньше миграции (её катит только API): вердикт обязан записаться,
+    признаки — пропуститься. Любая другая ошибка писателя по-прежнему роняет транзакцию."""
+    item_id = await _pending(sm)
+    async with sm() as s, s.begin():
+        await s.execute(text("ALTER TABLE item_features RENAME TO item_features_gone"))
+    try:
+        await process_item_moderation(
+            sm, item_id, _FixedProvider(_approved(visual_attrs=dict(_FULL_BLOCK))), threshold=0.8
+        )
+        async with sm() as s:
+            item = await s.get(Item, item_id)
+            assert item is not None and item.status == ItemStatus.ACTIVE
+            assert item.moderation_meta["visual_attrs"]["color_primary"] == "RED"
+    finally:
+        async with sm() as s, s.begin():
+            await s.execute(text("ALTER TABLE item_features_gone RENAME TO item_features"))
+    assert await _features(sm, item_id) is None
 
 
 # ── снимок семьи цвета в журнал решений ─────────────────────────────────────────────────────
@@ -757,3 +839,32 @@ async def test_backfill_phase1_writes_features_and_sync_fills_gaps(
     assert fresh_row.source == "backfill"
     assert orphan_row is not None and orphan_row.color_primary == "RED"
     assert summary.coverage_total == 2 and summary.coverage_with_color == 2
+
+
+async def test_backfill_features_sync_runs_in_batches(
+    sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Фаза 5 пачками под локом строк: все вещи без строки признаков дописаны, лишних нет."""
+    from app.scripts import backfill_neuro
+
+    monkeypatch.setattr(backfill_neuro, "_FEATURES_BATCH", 2)
+    async with sm() as s, s.begin():
+        owner, cid = await _owner_and_category(s)
+        items = [
+            Item(
+                owner_id=owner, category_id=cid, photos=["items/a.jpg"], title="Вещь",
+                status=ItemStatus.ACTIVE,
+                moderation_meta={"visual_attrs": {**_FULL_BLOCK, "color_primary": color}},
+            )
+            for color in ("RED", "BLUE", "GREEN", "PINK", "BLACK")
+        ]  # fmt: skip
+        s.add_all(items)
+        await s.flush()
+        ids = [i.id for i in items]
+    summary = backfill_neuro.BackfillSummary()
+    await backfill_neuro._features_sync_pass(sm, summary, resync=False)
+    assert summary.features_written == 5
+    async with sm() as s:
+        rows = (await s.scalars(select(ItemFeatures).order_by(ItemFeatures.item_id))).all()
+    assert [r.item_id for r in rows] == ids
+    assert [r.color_primary for r in rows] == ["RED", "BLUE", "GREEN", "PINK", "BLACK"]

@@ -422,7 +422,10 @@ async def _items_pass(
             continue
 
         async with sm() as session, session.begin():
-            item = await session.get(Item, item_id)
+            # FOR UPDATE: ремодерация пишет мету под тем же локом строки (`_apply_verdict`), и
+            # без него вердикт, закоммиченный между чтением и записью здесь, затирался бы
+            # старой метой, а признаки — вместе с ней.
+            item = await session.get(Item, item_id, with_for_update=True)
             if item is None:
                 continue
             live_meta = item.moderation_meta or {}
@@ -624,6 +627,8 @@ async def _warmth_defaults_pass(
 
 # ── фаза 5: синхронизация item_features ──────────────────────────────────────────────────────
 
+_FEATURES_BATCH = 500
+
 
 def _features_missing_filter() -> tuple[ColumnElement[bool], ...]:
     """Вещи, у которых есть что записать (непустой блок атрибутов, пол детской вещи или размер),
@@ -646,13 +651,29 @@ async def _features_sync_pass(
     sm: async_sessionmaker[AsyncSession], summary: BackfillSummary, *, resync: bool
 ) -> None:
     """Бесплатная фаза: признаки из уже лежащей меты тем же писателем, что у модерации.
-    `resync=True` пересчитывает ВСЕ вещи (после смены словаря осей или порога уверенности)."""
+    `resync=True` пересчитывает ВСЕ вещи (после смены словаря осей или порога уверенности).
+
+    Пачками по `_FEATURES_BATCH` с `FOR UPDATE SKIP LOCKED`, каждая пачка своей транзакцией:
+    вердикт модерации пишет мету и признаки под локом строки, и без лока здесь строка,
+    прочитанная до вердикта, перезаписала бы свежие признаки старыми. Вещь под локом прямо
+    сейчас модерируется — её признаки запишет сам вердикт, пропуск честный."""
     where = () if resync else _features_missing_filter()
-    async with sm() as session, session.begin():
-        items = (await session.scalars(select(Item).where(*where).order_by(Item.id))).all()
-        for item in items:
-            if await write_item_features(session, item, source=SOURCE_BACKFILL) is not None:
-                summary.features_written += 1
+    async with sm() as session:
+        ids = list((await session.scalars(select(Item.id).where(*where).order_by(Item.id))).all())
+    for start in range(0, len(ids), _FEATURES_BATCH):
+        batch = ids[start : start + _FEATURES_BATCH]
+        async with sm() as session, session.begin():
+            items = (
+                await session.scalars(
+                    select(Item)
+                    .where(Item.id.in_(batch))
+                    .order_by(Item.id)
+                    .with_for_update(skip_locked=True)
+                )
+            ).all()
+            for item in items:
+                if await write_item_features(session, item, source=SOURCE_BACKFILL) is not None:
+                    summary.features_written += 1
 
 
 async def _coverage(session: AsyncSession) -> tuple[int, int]:
