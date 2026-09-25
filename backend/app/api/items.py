@@ -68,6 +68,8 @@ _log = logging.getLogger("swap.items")
 
 # QS-L10 (B-65): hard ceiling on repeated feed-filter query values (category_ids/groups/…).
 _MAX_FILTER_VALUES = 50
+# Курсор решения (волна E): клиент оставляет на экране две карточки; запас — на гонку свайпа.
+_MAX_KEEP = 4
 
 
 # QS-H2 (B-65): per-user set of page-1 explore ids already served this session. Хелпер живёт в
@@ -586,6 +588,7 @@ async def feed(
     session: SessionDep,
     storage: StorageDep,
     redis: RedisDep,
+    response: Response,
     token: BearerToken = None,
     cursor: int | None = None,
     limit: int = 20,
@@ -594,6 +597,9 @@ async def feed(
     conditions: Annotated[list[ItemCondition] | None, Query()] = None,
     sizes: Annotated[list[ItemSize] | None, Query()] = None,  # D-52: multi-select size filter (OR)
     include_worn: bool = False,  # §4: «Показывать и вещи с историей» toggle → include FAIR
+    # Курсор решения (волна E): карточки, которые клиент оставляет на экране; страница тогда —
+    # замена его буфера за ними (X-Feed-Replace). Без FEED_DECISION_CURSOR игнорируется.
+    keep: Annotated[list[int] | None, Query()] = None,
 ) -> list[FeedItemRead]:
     """Swipe feed (D-03). Optional filters (D-42): `category_ids` / `conditions` (repeated query
     params, e.g. ?category_ids=3&conditions=NEW). Both are ADDITIVE AND-clauses on top of the
@@ -621,6 +627,7 @@ async def feed(
     groups = (groups or [])[:_MAX_FILTER_VALUES] or None
     conditions = (conditions or [])[:_MAX_FILTER_VALUES] or None
     sizes = (sizes or [])[:_MAX_FILTER_VALUES] or None
+    keep = (keep or [])[:_MAX_KEEP] or None
     districts = feed_districts(user.district)
     if not districts:
         return []
@@ -701,6 +708,7 @@ async def feed(
         # QS-H2: exclude already-shown page-1 explore ids (see above; только legacy-ветки).
         base_where.append(Item.id.notin_(shown_explore_ids))
     rows: list[Any] | None = None
+    impression_ids: list[int] | None = None  # None — показ каждой строки страницы
     if deck_mode:
         # Серверный лог выдачи (Ф1) и политика колоды (Ф2, волна C): плечо холдаута решает, по
         # какой формуле собирается и пересортировывается колода — v1 (`deck_score_v1`, холдаут и
@@ -720,7 +728,7 @@ async def feed(
         )
         # Deck-ветка (deck-spec §6): флаг выбирает read-path так же, как feed_ranking_enabled —
         # свой. None = Valkey недоступен → лесенка §6 п.5: честный фолбэк на legacy ниже.
-        rows = await feed_deck.serve_page(
+        page = await feed_deck.serve_page(
             session,
             redis,
             _settings,
@@ -732,7 +740,16 @@ async def feed(
             lane=deck_lane,
             log=log_ctx,
             policy=policy,
+            keep=keep if cursor is not None else None,
         )
+        if page is not None:
+            rows = page.rows
+            impression_ids = page.impression_ids
+            # Волна E: можно ли слать `keep` (клиент включает курсор решения по этому заголовку)
+            # и заменила ли страница буфер. Старые клиенты заголовки не читают.
+            response.headers["X-Feed-Decision"] = "1" if page.decision else "0"
+            if page.replaced:
+                response.headers["X-Feed-Replace"] = "1"
     deck_served = rows is not None
     if rows is None:
         # §4 FAIR gate: exclude worn items unless the viewer opts in / explicitly filters for
@@ -856,7 +873,10 @@ async def feed(
             # `feed-deck <слово>:` с пробелом, чтобы `grep 'feed-deck '` давал только метрики.
             _log.warning("feed-deck: shadow build failed (user %s)", user.id, exc_info=True)
     if (_settings.feed_ranking_enabled or deck_served) and rows:
-        await _buffer_impressions(redis, [item.id for item, _n, _g in rows])
+        await _buffer_impressions(
+            redis,
+            impression_ids if impression_ids is not None else [item.id for item, _n, _g in rows],
+        )
     if cursor is None:
         # D-60: знаменатель конверсии «лента→свайп» (D-34 №2) — раньше не эмитился вовсе. Только
         # первая страница (= «открытие ленты», не пагинация). session_id — закрытие carry-over S9+.

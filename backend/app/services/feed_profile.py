@@ -1140,6 +1140,11 @@ class LiveProfile:
     # Время строк журнала Даром этой линии из загруженных событий — для лога пересортировки
     # («сколько решений с прошлого ранжирования»), без отдельного COUNT в базу.
     darom_ts: tuple[datetime, ...] = ()
+    # Волна E. Вещи Даром этой линии, по которым человек уже решил (свайп в любую сторону,
+    # заявка), — курсор решения отделяет ими просмотренное от буфера. И положительные решения
+    # (лайк, заявка) со временем — якоря «Похожих».
+    darom_decided: frozenset[int] = frozenset()
+    darom_likes: tuple[tuple[datetime, int], ...] = ()
     m: float = 5.0
     cap: float = 40.0
     thompson_cap: float = 0.25
@@ -1354,6 +1359,13 @@ async def live_profile(
     )
     events = await attach_attrs(session, events, s)
     prof.darom_ts = tuple(e.ts for e in events if e.src == SRC_DAROM and e.kind in _JOURNAL_KINDS)
+    darom_evs = [e for e in events if e.src == SRC_DAROM and e.pair > 0]
+    prof.darom_decided = frozenset(
+        e.pair for e in darom_evs if e.kind in _JOURNAL_KINDS or e.kind == "REQ"
+    )
+    prof.darom_likes = tuple(
+        sorted((e.ts, e.pair) for e in darom_evs if e.kind in ("FAVORITE", "REQ"))
+    )
     pairs = list(group_pairs(events).values())
     if as_of is None:
         # Подложки ещё нет (первый день после выката, новичок): личная норма dwell — по всей
@@ -1728,6 +1740,12 @@ async def _darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, A
     return out
 
 
+async def darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
+    """Атрибуты вещей Даром для кандидатов колоды (волна E) — тот же кэш процесса, что у
+    событий: страница колоды читает их у всего хвоста, база спрашивается только о новых id."""
+    return await _darom_attrs(session, ids)
+
+
 async def _shop_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
     """Атрибуты товаров Shop по ответу Sonnet (`shop_product_features`, source=sonnet). Цвет из
     слова фида сюда не идёт: он живёт в снимке строки журнала и в `score_color` кандидата."""
@@ -1994,6 +2012,7 @@ __all__ = [
     "build_baseline",
     "category_groups",
     "cold_start_label",
+    "darom_attrs",
     "darom_features",
     "decay",
     "dwell_ref",

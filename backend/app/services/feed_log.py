@@ -176,6 +176,8 @@ async def record_page(
     explore_propensity: float | None = None,
     cold_start_variant: str | None = None,
     explore_propensity_by_id: Mapping[int, float] | None = None,
+    policy_by_id: Mapping[int, str] | None = None,
+    position_start: int | None = None,
 ) -> int | None:
     """Записать мету отданной страницы. Возвращает её `page_seq` (None — Valkey недоступен).
 
@@ -184,7 +186,10 @@ async def record_page(
     свайп по ε-набору колоды), тогда поле ε пустое. `explore_propensity` = None на продолжении —
     берётся сохранённое при сборке (`_prop`). `explore_propensity_by_id` — своя пропенсити у
     подмешанной карточки (Shop выбирает ε равномерно по магазинам, и у товаров разных магазинов она
-    разная); остальным — `explore_propensity`. Best-effort целиком."""
+    разная); остальным — `explore_propensity`. `policy_by_id` — своя метка формулы у карточки
+    («Похожие» Даром: `…+sim`). `position_start` — позиция первой карточки, когда страница не
+    продолжает отданное, а заменяет буфер клиента (курсор решения, волна E): счёт позиций
+    переставляется на неё, иначе выброшенный буфер раздувал бы позиции. Best-effort целиком."""
     if redis is None or not s.feed_signals_enabled:
         return None
     key = meta_key(user_id, stream)
@@ -193,13 +198,17 @@ async def record_page(
         if reset:
             pipe.delete(key)
         pipe.hincrby(key, _SEQ, 1)
-        pipe.hincrby(key, _N, len(ids))
+        if position_start is None:
+            pipe.hincrby(key, _N, len(ids))
+        else:
+            pipe.hset(key, _N, str(position_start + len(ids)))
         # NX: срок — от первой страницы сессии, продления нет (см. шапку). В той же транзакции,
         # что создание ключа: сбой второй пачки не оставит хэш без срока.
         pipe.expire(key, s.feed_log_meta_ttl_sec, nx=True)
         pipe.hget(key, _PROP)
         res = await pipe.execute()
-        page_seq, served_n, stored_prop = int(res[-4]), int(res[-3]), res[-1]
+        page_seq, stored_prop = int(res[-4]), res[-1]
+        served_n = int(res[-3]) if position_start is None else position_start + len(ids)
         prop = explore_propensity
         if prop is None and stored_prop:
             try:
@@ -215,7 +224,7 @@ async def record_page(
                 None if explore_ids is None else iid in explore_ids,
                 (explore_propensity_by_id or {}).get(iid, prop),
                 variant,
-                policy,
+                (policy_by_id or {}).get(iid, policy),
                 cold_start_variant,
             )
             for idx, iid in enumerate(ids)

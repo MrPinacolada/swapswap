@@ -21,8 +21,8 @@ const stripComments = (src: string): string =>
     .replace(/\s\/\/[^\n]*$/gm, '');
 
 describe('чип «Детское» в Даром', () => {
-  it('детская лента Даром = groups=KIDS в загрузке и догрузке', () => {
-    expect([...FEED.matchAll(/group: kidsFeed \? 'KIDS' : null/g)]).toHaveLength(2);
+  it('детская лента Даром = groups=KIDS в загрузке, догрузке и замене по курсору решения', () => {
+    expect([...FEED.matchAll(/group: kidsFeed \? 'KIDS' : null/g)]).toHaveLength(3);
     expect(FEED).toMatch(/const kidsFeed = shopLive \? kidsChip : kids;/);
   });
 

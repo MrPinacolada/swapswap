@@ -111,9 +111,9 @@ describe('лента', () => {
   });
 
   it('на бэк include_worn продолжает уезжать — сервер сам решает, слушать ли его', () => {
-    // Оба запроса ленты (load + loadMore) шлют значение как есть; в колоде бэк его
-    // игнорирует, и ломать тут нечего.
+    // Все три запроса ленты (load, loadMore и замена по курсору решения) шлют значение как
+    // есть; в колоде бэк его игнорирует, и ломать тут нечего.
     const sent = SCREEN.match(/includeWorn: filterIncludeWorn,\n\s+sizes: filterSizes,/g);
-    expect(sent?.length).toBe(2);
+    expect(sent?.length).toBe(3);
   });
 });

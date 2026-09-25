@@ -7,10 +7,16 @@ import { join } from 'node:path';
 
 import { appendUniquePage } from '../paging';
 import {
+  applyReplace,
+  DECISION_EVERY,
+  DECISION_KEEP,
+  DECISION_PAGE,
+  deckIndexOf,
   DECK_TTL_MS,
   deckStaleAfterPause,
   EXHAUSTED_REPOLL_MS,
   MAX_DUPLICATE_HOPS,
+  shouldReplace,
 } from '../feedPaging';
 
 const FEED = readFileSync(join(__dirname, '..', '..', 'screens', 'feed', 'FeedScreen.tsx'), 'utf8');
@@ -69,5 +75,58 @@ describe('L26: конец колоды переспрашивается', () => 
     const body = FEED.slice(FEED.indexOf('const loadMore = useCallback('));
     const onError = body.slice(body.indexOf('.catch(() => {'), body.indexOf('.finally('));
     expect(onError).toMatch(/if \(quiet\) exhausted\.current = true;/);
+  });
+});
+
+describe('Курсор решения (волна E)', () => {
+  const list = (ids: number[]) => ids.map((id) => ({ id }));
+  const ids = (xs: { id: number }[]) => xs.map((x) => x.id);
+
+  it('константы плана: замена каждые два решения, две карточки на экране, шесть в замене', () => {
+    expect([DECISION_EVERY, DECISION_KEEP, DECISION_PAGE]).toEqual([2, 2, 6]);
+  });
+
+  it('индекс деки — за последней решённой карточкой, без решений — 0', () => {
+    expect(deckIndexOf(list([1, 2, 3, 4]), new Set([1, 2]))).toBe(2);
+    expect(deckIndexOf(list([1, 2, 3, 4]), new Set())).toBe(0);
+    expect(deckIndexOf(list([1, 2, 3]), new Set([9]))).toBe(0); // решения из прошлой ленты
+  });
+
+  it('замена: остаётся всё до keep, хвост — страница сервера без того, что уже в списке', () => {
+    const cur = list([1, 2, 3, 4, 5, 6, 7]);
+    const out = applyReplace(cur, 2, [3, 4], list([9, 4, 10, 6]));
+    expect(ids(out)).toEqual([1, 2, 3, 4, 9, 10, 6]);
+  });
+
+  it('гонка: пока летела замена, просвайпнула дальше keep — карточки на экране не трогаем', () => {
+    const cur = list([1, 2, 3, 4, 5, 6, 7]);
+    // keep был [3, 4], а сейчас наверху 6 (просвайпаны 3, 4, 5): 6 и 7 остаются на месте.
+    const out = applyReplace(cur, 5, [3, 4], list([7, 11, 12]));
+    expect(ids(out)).toEqual([1, 2, 3, 4, 5, 6, 7, 11, 12]);
+  });
+
+  it('пустая замена оставляет только то, что на экране', () => {
+    expect(ids(applyReplace(list([1, 2, 3, 4, 5]), 1, [2, 3], []))).toEqual([1, 2, 3]);
+  });
+
+  it('shouldReplace: только с разрешения сервера, от двух решений, и если есть что менять', () => {
+    expect(shouldReplace(true, 2, 3)).toBe(true);
+    expect(shouldReplace(false, 2, 3)).toBe(false);
+    expect(shouldReplace(true, 1, 3)).toBe(false);
+    expect(shouldReplace(true, 2, 2)).toBe(false);
+  });
+
+  it('проводка: заголовок сервера включает, замена — после постановки свайпа в очередь', () => {
+    expect(FEED).toMatch(/decisionOn\.current = page\.decision;/);
+    const onSwipe = FEED.slice(FEED.indexOf('const onSwipe = useCallback('));
+    const queued = onSwipe.indexOf('swipeQueue.run(');
+    const trigger = onSwipe.indexOf('if (shouldReplace(decisionOn.current');
+    expect(queued).toBeGreaterThan(0);
+    expect(trigger).toBeGreaterThan(queued);
+    // Замена ждёт очередь свайпов и делит замок с догрузкой: два запроса ленты разом не летят.
+    const body = FEED.slice(FEED.indexOf('const replaceTail = useCallback('));
+    expect(body).toMatch(/if \(!cur \|\| loadingMore\.current \|\| exhausted\.current\) return;/);
+    expect(body).toMatch(/\.whenIdle\(LOAD_MORE_SWIPE_WAIT_MS\)/);
+    expect(body).toMatch(/keep,\s*limit: DECISION_PAGE,/);
   });
 });

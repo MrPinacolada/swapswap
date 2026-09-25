@@ -1,5 +1,5 @@
 import type { FeedItem, Item, ItemCondition } from '../types/item';
-import { api, apiForm } from './client';
+import { api, apiForm, apiWithHeaders } from './client';
 
 export interface PhotoFile {
   uri: string;
@@ -9,7 +9,7 @@ export interface PhotoFile {
 
 /** D-42 feed filters. The UI is single-select, but the endpoint takes repeated params
  * (category_ids / conditions) — we send a one-element list, keeping the multi-select contract. */
-export function getFeed(opts?: {
+export interface FeedQuery {
   cursor?: number;
   limit?: number;
   group?: string | null; // D-44: тип-группа; с вариантом H осталась только за режимом Kids
@@ -23,7 +23,12 @@ export function getFeed(opts?: {
   // deck-режиме сервер параметр игнорирует и сообщает об этом через
   // `UserRead.feed_worn_filter_supported` (тогда тумблера в шторке просто нет).
   includeWorn?: boolean;
-}): Promise<FeedItem[]> {
+  /** Курсор решения (волна E): карточки, которые остаются на экране. Сервер тогда отдаёт замену
+   *  буфера за ними (`replaced`), если может; иначе — обычную страницу по курсору. */
+  keep?: number[];
+}
+
+function feedPath(opts?: FeedQuery): string {
   const p = new URLSearchParams();
   p.set('limit', String(opts?.limit ?? 20));
   if (opts?.cursor != null) p.set('cursor', String(opts.cursor));
@@ -32,7 +37,30 @@ export function getFeed(opts?: {
   if (opts?.condition != null) p.append('conditions', opts.condition);
   for (const s of opts?.sizes ?? []) p.append('sizes', s);
   if (opts?.includeWorn) p.set('include_worn', 'true');
-  return api<FeedItem[]>(`/items/feed?${p.toString()}`);
+  for (const id of opts?.keep ?? []) p.append('keep', String(id));
+  return `/items/feed?${p.toString()}`;
+}
+
+export function getFeed(opts?: FeedQuery): Promise<FeedItem[]> {
+  return api<FeedItem[]>(feedPath(opts));
+}
+
+/** Страница ленты Даром с тем, что сервер сказал сверх неё (волна E):
+ *  - `decision` — можно ли слать `keep` (заголовок X-Feed-Decision; нет заголовка — нельзя);
+ *  - `replaced` — страница заменяет буфер за `keep`, а не продолжает его (X-Feed-Replace). */
+export interface FeedPage {
+  items: FeedItem[];
+  decision: boolean;
+  replaced: boolean;
+}
+
+export async function getFeedPage(opts?: FeedQuery): Promise<FeedPage> {
+  const { data, headers } = await apiWithHeaders<FeedItem[]>(feedPath(opts));
+  return {
+    items: data,
+    decision: headers?.get('x-feed-decision') === '1',
+    replaced: headers?.get('x-feed-replace') === '1',
+  };
 }
 
 export function getMyItems(): Promise<Item[]> {

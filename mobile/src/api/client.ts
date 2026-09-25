@@ -221,6 +221,27 @@ export async function api<T>(
   // касса, привязка Telegram). Всем остальным дефолта достаточно.
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
+  return (await request<T>(path, init, retried, timeoutMs)).data;
+}
+
+/**
+ * То же, что `api()`, плюс заголовки ответа — для ручек, которые сообщают что-то сверх тела
+ * (лента Даром, волна E: X-Feed-Decision / X-Feed-Replace). Ответ без заголовков (моки тестов,
+ * старый сервер) — `headers: null`, вызывающий обязан это пережить.
+ */
+export function apiWithHeaders<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<{ data: T; headers: Headers | null }> {
+  return request<T>(path, init, false, DEFAULT_TIMEOUT_MS);
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit,
+  retried: boolean,
+  timeoutMs: number,
+): Promise<{ data: T; headers: Headers | null }> {
   // B-79: не отправляем запрос с заведомо протухшим токеном. `null` = делать нечего, и тогда
   // путь до `fetch` остаётся синхронным, как был.
   const ahead = refreshAheadIfExpired();
@@ -268,7 +289,7 @@ export async function api<T>(
     // именно этот второй рефреш (через 300–600 мс после первого, в трёх открытиях из двадцати)
     // и подставлял сессию под детектор кражи. Убрано по построению, а не по таймауту.
     if (res.status === 401 && !retried && accessToken && tokenGeneration !== sentGeneration) {
-      return api<T>(path, init, true, timeoutMs);
+      return request<T>(path, init, true, timeoutMs);
     }
     // B-07: an expired access token → refresh once (single-flight) and replay before giving up.
     // Без требования accessToken: после холодного старта офлайн access пуст, а живой refresh в
@@ -285,7 +306,7 @@ export async function api<T>(
       } catch {
         transient = true; // сеть/5xx на /auth/refresh — сессия НЕ мертва, не разлогиниваем
       }
-      if (fresh) return api<T>(path, init, true, timeoutMs);
+      if (fresh) return request<T>(path, init, true, timeoutMs);
       if (!transient) {
         refreshRefused = true; // дефинитивный отказ рефреша → сессия мертва
         onAuthExpired?.();
@@ -295,7 +316,7 @@ export async function api<T>(
     }
     handleResponseError(data, res.status, res.statusText);
   }
-  return data as T;
+  return { data: data as T, headers: (res.headers as Headers | undefined) ?? null };
 }
 
 function rejectWithError(

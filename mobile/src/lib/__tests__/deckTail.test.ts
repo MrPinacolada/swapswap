@@ -192,7 +192,7 @@ describe('проводка экранов (исходник)', () => {
   const read = (...p: string[]) => readFileSync(join(__dirname, '..', '..', ...p), 'utf8');
 
   it.each([
-    ['screens/feed/FeedScreen.tsx', 'getFeed'],
+    ['screens/feed/FeedScreen.tsx', 'getFeedPage'],
     ['screens/shop/ShopFeedScreen.tsx', 'getShopFeed'],
   ])('%s: догрузка ждёт отправленные свайпы (до 400 мс) и только потом просит страницу', (file, fetcher) => {
     const src = read(...file.split('/'));

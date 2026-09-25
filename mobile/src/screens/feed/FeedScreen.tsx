@@ -9,7 +9,7 @@ import { AppState, Pressable, StyleSheet, View } from 'react-native';
 
 import { getCategories } from '../../api/categories';
 import { requestItem, withdrawDeal } from '../../api/deals';
-import { getFeed } from '../../api/items';
+import { getFeedPage } from '../../api/items';
 import { swipeLeft, swipeRight } from '../../api/swipes';
 import { LOAD_MORE_SWIPE_WAIT_MS, swipeQueue } from '../../api/swipeQueue';
 import type { SwipeSignals } from '../../api/swipes';
@@ -62,8 +62,17 @@ import {
   nextFeedSessionSeq,
   recordPagePositions,
 } from '../../lib/feedSignals';
-import { deckTailReduce } from '../../lib/deckTail';
-import { deckStaleAfterPause, EXHAUSTED_REPOLL_MS, MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
+import { deckNeedsMore, deckTailReduce } from '../../lib/deckTail';
+import {
+  applyReplace,
+  deckIndexOf,
+  deckStaleAfterPause,
+  DECISION_KEEP,
+  DECISION_PAGE,
+  EXHAUSTED_REPOLL_MS,
+  MAX_DUPLICATE_HOPS,
+  shouldReplace,
+} from '../../lib/feedPaging';
 import { haptics } from '../../lib/haptics';
 import { askPushPrimer } from '../../lib/pushPrimer';
 import { feedHeader, SHOP_FEED } from '../../lib/shopFeed';
@@ -280,6 +289,16 @@ function FreeFeedScreen() {
   // H6: сколько раз подряд страница пришла целиком из уже показанного. Такой ответ не двигает
   // деку, и её prefetch-эффект сам больше не выстрелит — просим следующую сами, но не бесконечно.
   const duplicateHops = useRef(0);
+  // Курсор решения (волна E, `lib/feedPaging`): сервер разрешил (заголовок страницы), какие
+  // карточки уже решены (граница деки), сколько решений с последней пересортировки, и зеркало
+  // списка — замена считается от того, что на экране прямо сейчас.
+  const decisionOn = useRef(false);
+  const decided = useRef(new Set<number>());
+  const decisionsSince = useRef(0);
+  const itemsRef = useRef<FeedItem[] | null>(null);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
   // QS-M16 (B-65): a generation counter so a stale in-flight fetch (e.g. a loadMore from the previous
   // filter, or a racing reload) can't append/overwrite the cursor after a newer load started. Every
   // load() bumps it; each fetch captures the value at kick-off and discards its result if it changed.
@@ -300,7 +319,9 @@ function FreeFeedScreen() {
     exhausted.current = false;
     cursor.current = undefined;
     duplicateHops.current = 0;
-    getFeed({
+    decided.current = new Set();
+    decisionsSince.current = 0;
+    getFeedPage({
       // Kids-режим или чип «Детское» = вся лента детская; в общем режиме групп нет
       group: kidsFeed ? 'KIDS' : null,
       categoryIds: filterCategories,
@@ -308,8 +329,10 @@ function FreeFeedScreen() {
       includeWorn: filterIncludeWorn,
       sizes: filterSizes,
     })
-      .then((first) => {
+      .then((page) => {
         if (seq !== loadSeq.current) return; // a newer load superseded this one
+        decisionOn.current = page.decision;
+        const first = page.items;
         exhausted.current = first.length === 0;
         dispatchTail(
           first.length === 0 ? { type: 'page', fresh: 0, exhausted: true } : { type: 'reset' },
@@ -538,18 +561,22 @@ function FreeFeedScreen() {
     // пересобирающий страницу по живому профилю, должен увидеть решение, принятое только что.
     swipeQueue
       .whenIdle(LOAD_MORE_SWIPE_WAIT_MS)
-      .then(() =>
-        getFeed({
+      .then(() => {
+        // Страница по курсору тоже пересортирована по всем решениям — счёт до замены с нуля.
+        decisionsSince.current = 0;
+        return getFeedPage({
           cursor: cursor.current,
           group: kidsFeed ? 'KIDS' : null,
           categoryIds: filterCategories,
           condition: filterCondition,
           includeWorn: filterIncludeWorn,
           sizes: filterSizes,
-        }),
-      )
-      .then((more) => {
+        });
+      })
+      .then((page) => {
         if (seq !== loadSeq.current) return; // a newer load ran → this page belongs to a stale filter
+        decisionOn.current = page.decision;
+        const more = page.items;
         exhausted.current = more.length === 0;
         if (more.length === 0) {
           dispatchTail({ type: 'page', fresh: 0, exhausted: true });
@@ -592,6 +619,63 @@ function FreeFeedScreen() {
   useEffect(() => {
     loadMoreRef.current = loadMore;
   }, [loadMore]);
+
+  // Курсор решения (волна E): каждые два решения — замена всего, что за двумя карточками на
+  // экране, свежей пересортировкой сервера. Делит замок с догрузкой (`loadingMore`): два запроса
+  // ленты разом не летают. Сбой — тишина: буфер на экране остаётся валидным.
+  const replaceTail = useCallback(() => {
+    const cur = itemsRef.current;
+    if (!cur || loadingMore.current || exhausted.current) return;
+    const at = deckIndexOf(cur, decided.current);
+    const keep = cur.slice(at, at + DECISION_KEEP).map((it) => it.id);
+    if (keep.length === 0) return;
+    loadingMore.current = true;
+    decisionsSince.current = 0;
+    const seq = loadSeq.current;
+    swipeQueue
+      .whenIdle(LOAD_MORE_SWIPE_WAIT_MS)
+      .then(() =>
+        getFeedPage({
+          cursor: cursor.current,
+          keep,
+          limit: DECISION_PAGE,
+          group: kidsFeed ? 'KIDS' : null,
+          categoryIds: filterCategories,
+          condition: filterCondition,
+          includeWorn: filterIncludeWorn,
+          sizes: filterSizes,
+        }),
+      )
+      .then((page) => {
+        if (seq !== loadSeq.current) return;
+        decisionOn.current = page.decision;
+        const now = itemsRef.current ?? [];
+        // Сервер не смог заменить (колода пересобрана, лок занят) — это обычная страница по
+        // курсору: склеиваем как догрузку.
+        const next = page.replaced
+          ? applyReplace(now, deckIndexOf(now, decided.current), keep, page.items)
+          : [...now, ...page.items.filter((it) => !shownIds.current.has(it.id))];
+        recordPagePositions(positions.current, page.items); // §12.1: индексы новой страницы
+        shownIds.current = new Set(next.map((it) => it.id));
+        cursor.current = next.at(-1)?.id;
+        itemsRef.current = next;
+        setItems(next);
+        // Пусто за оставленными карточками — дальше конец ленты (его переспросит L26-таймер).
+        exhausted.current = page.items.length === 0;
+        dispatchTail({ type: 'page', fresh: page.items.length, exhausted: exhausted.current });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (seq !== loadSeq.current) return;
+        loadingMore.current = false;
+        // Пока замена летела, дека могла дойти до края: её просьба о догрузке упёрлась в замок и
+        // сама не повторится, если список не поменялся (замена упала) — повторяем за неё.
+        const list = itemsRef.current ?? [];
+        if (deckNeedsMore(list.length, deckIndexOf(list, decided.current))) {
+          loadMoreRef.current?.();
+        }
+      });
+  }, [kidsFeed, filterCategories, filterCondition, filterIncludeWorn, filterSizes]);
 
   // H6: вернулась после паузы дольше жизни серверной колоды (30 мин) — лента перечитывается с
   // начала. Иначе следующая страница шла бы по курсору в пересобранной колоде: свежий верх
@@ -952,8 +1036,15 @@ function FreeFeedScreen() {
           }
           // Честный отказ (вещи уже нет в ленте и т.п.) повторять незачем, и сказать о нём нечего.
         });
+      // Курсор решения (волна E): после свайпа, уже стоящего в очереди, — замена хвоста, чтобы
+      // сервер пересортировал его и с этим решением тоже (`replaceTail` ждёт очередь).
+      decided.current.add(item.id);
+      decisionsSince.current += 1;
+      const list = itemsRef.current ?? [];
+      const unswiped = list.length - deckIndexOf(list, decided.current);
+      if (shouldReplace(decisionOn.current, decisionsSince.current, unswiped)) replaceTail();
     },
-    [showToast, closeClaim, offerClaim],
+    [showToast, closeClaim, offerClaim, replaceTail],
   );
 
   // Undo-кнопка деки убрана (owner 2026-08-14): центр под карточкой занял диск «Отдать» из бара.
