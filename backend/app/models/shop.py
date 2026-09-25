@@ -112,6 +112,12 @@ class ShopStore(Base, IdCreatedMixin):
     # id карточек и когда трогали. Прогресс сюда НЕ пишется — его считает SQL по самим
     # `shop_products.pictures`, иначе счётчик и кадры разъедутся на первой же ошибке.
     media_backfill: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Снос производных данных нейронки по магазину (license 25.09 п. 4, `shop_features.
+    # purge_store_derived`): порядок кадров, рамки и атрибуты этого магазина больше не
+    # запрашиваются, пока флаг не снимут руками. Ставится по претензии сети или магазина.
+    ai_processing_disabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Счётчики последнего снятия (08-ui-final §1.4): сколько пришло / upsert'нуто / пропало /
     # несматчено; по ним же предупреждение, если каталог упал на >50 %.

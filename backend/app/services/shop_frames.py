@@ -43,7 +43,8 @@ import hashlib
 import io
 import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+import re
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -51,14 +52,22 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from PIL import Image, ImageOps
-from sqlalchemy import func, select
+from sqlalchemy import BigInteger, BindParameter, String, bindparam, func, select, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.egress import foreign_client
 from app.models.enums import ShopProductStatus
 from app.models.shop import ShopFrameBatch, ShopProduct, ShopStore
-from app.services import money_tables
+from app.services import money_tables, shop_features
+from app.services.moderation import (
+    _ATTR_PROMPT,
+    _as_float,
+    _clamp01,
+    attr_props_anthropic,
+    parse_visual_attrs,
+)
 from app.services.shop_media import FEED_PREFETCH_FRAMES, Fetch, is_processed
 from app.services.shop_sync_service import picture_src, picture_srcs
 from app.services.storage import StorageProvider
@@ -633,6 +642,15 @@ def box_failure_record(prod: ShopProduct, *, src: str, error: str) -> dict[str, 
     return fa
 
 
+def _without_disabled(q: Any, settings: Settings) -> Any:
+    """Отсечь коннекторы, выключенные окружением (license 25.09 п. 3): у такого магазина строка
+    может остаться `enabled`, если снятия после выключения ещё не было."""
+    skip = excluded_store_keys(settings)
+    if skip:
+        q = q.where(func.lower(ShopStore.connector_key).not_in(skip))
+    return q
+
+
 async def pick_box_candidates(
     session: AsyncSession,
     settings: Settings,
@@ -653,10 +671,12 @@ async def pick_box_candidates(
         .where(
             ShopProduct.status == ShopProductStatus.ACTIVE,
             ShopStore.enabled.is_(True),
+            ShopStore.ai_processing_disabled.is_(False),
             func.jsonb_array_length(ShopProduct.pictures) >= 1,
         )
         .order_by(ShopProduct.id)
     )
+    q = _without_disabled(q, settings)
     if product_ids is not None:
         q = q.where(ShopProduct.id.in_(list(product_ids)))
     elif allow:
@@ -675,6 +695,279 @@ async def pick_box_candidates(
         if len(out) >= limit:
             break
     return out
+
+
+# ── Атрибуты товара: третий вид запроса a{pid} (план ленты 25.09, Ф3) ────────────────────────
+#
+# Цвет, принт, силуэт, стиль, тепло и пол детской вещи — те же оси, что у нейромодерации Даром
+# (`moderation.attr_props_anthropic`, один словарь на три ленты), плюс отдельная уверенность в
+# цвете. Один кадр своего цвета (`attr_frame`), название и ключ категории: на модельном кадре
+# (свитер + джинсы) без названия непонятно, какая вещь главная. Название — данные партнёра, не
+# пользователя, поэтому изоляция B-53 (фото без текста) здесь не нужна.
+#
+# Почему не в рамочном туле: рамка плывёт от лишнего контекста (см. шапку рамки выше), а она
+# режет кадр для шкафа, пэкшота и примерки. BOX_TOOL и его запрос не меняются.
+#
+# Состав запроса заперт (license 25.09 п. 1): название, ключ категории, один кадр в base64
+# нашего JPEG (Pillow, без EXIF). Ни ссылок (ни кадра, ни партнёрской), ни магазина, ни
+# чего-либо о пользователях; единственный идентификатор — `custom_id`. Схема тула — только
+# enum'ы и числа, свободного текста нет, полей о человеке на фото нет (п. 2).
+#
+# Статичная часть (инструкция + тул) — в system/tools с `cache_control`: префикс общий у всех
+# запросов партии, и кэш промпта (best-effort в Batch) снимает часть входа.
+
+#: Версия запроса атрибутов. Отдельно от `ANALYSIS_VERSION`: перестановка и атрибуты живут
+#: разной жизнью, и новая версия одних не должна перепрогонять другие. Поднять — позиции со
+#: старой версией станут кандидатами заново (кэш старой версии тоже не читается).
+ATTRS_VERSION = 1
+WARMTHS: tuple[str, ...] = ("LIGHT", "MID", "WARM")
+KIDS_GENDERS: tuple[str, ...] = shop_features.KIDS_GENDERS
+_ATTR_MAX_TOKENS = 400
+#: Оценка токенов одного атрибутного запроса без картинки (system + тул + название) и ответа;
+#: уточняется по usage пилота (`scripts/shop_frames_pilot.py --attrs`).
+_EST_ATTR_PROMPT_TOKENS = 1_300
+_EST_ATTR_OUT_TOKENS = 170
+_URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
+
+
+def _attr_tool() -> dict[str, Any]:
+    props: dict[str, Any] = {}
+    for name, spec in attr_props_anthropic().items():
+        props[name] = spec
+        if name == "color_secondary":
+            props["color_confidence"] = {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Confidence in color_primary alone, 0..1.",
+            }
+    props["warmth"] = {"type": ["string", "null"], "enum": [*WARMTHS, None]}
+    props["kids_gender"] = {
+        "type": ["string", "null"],
+        "enum": [*KIDS_GENDERS, None],
+        "description": (
+            "Only for children's products (category key starts with KIDS): who the ITEM itself "
+            "is made for, judged by its cut, colour and title. UNCLEAR when only the child "
+            "model in the photo suggests a gender. null for adult products."
+        ),
+    }
+    return {
+        "name": "report_product_attributes",
+        "description": "Visual attributes of the named product only. Call exactly once.",
+        "input_schema": {"type": "object", "properties": props, "required": list(props)},
+    }
+
+
+ATTR_TOOL: dict[str, Any] = _attr_tool()
+
+_ATTR_SYSTEM = (
+    "Ты размечаешь карточки товаров магазинов одежды для ленты рекомендаций. На фото — товар "
+    "магазина, часто на модели вместе с другими вещами образа. В сообщении — название товара "
+    "и ключ категории: ГЛАВНАЯ ВЕЩЬ — та, что названа, и описываешь только её. Другие вещи на "
+    "модели, фон и саму модель не описывай. Внешность человека на фото (возраст, телосложение, "
+    "лицо, волосы, кожа) не оценивай ни в одном поле.\n"
+    + _ATTR_PROMPT
+    + "color_confidence (0..1) — уверенность именно в color_primary: ниже, если свет искажает "
+    "цвет, названная вещь мелкая на кадре или видна частично.\n"
+    "warmth — в какую погоду носят названную вещь: LIGHT — для тёплой погоды (майка, шорты, "
+    "сарафан, босоножки, ветровка), MID — межсезонье и помещение (рубашка, джинсы, платье миди, "
+    "кроссовки, тренч), WARM — холод (свитер, пуховик, пальто, сапоги, шапка). Не разместить — "
+    "null.\n"
+    "kids_gender — только у детских товаров (ключ категории начинается с KIDS): на кого "
+    "рассчитана САМА ВЕЩЬ по крою, цвету и названию. GIRL — девичья, BOY — мальчиковая, "
+    "UNISEX — подходит обоим, UNCLEAR — если на пол указывает только ребёнок-модель на фото или "
+    "понять нельзя. У взрослых товаров — null.\n"
+    "Отвечай только через инструмент."
+)
+
+
+def custom_id_for_attrs(product_id: int) -> str:
+    return f"a{product_id}"
+
+
+def attr_user_text(title: str, category_key: str | None) -> str:
+    """Переменная часть запроса. Ссылки из названия вырезаются: партнёрский текст, и ничего,
+    похожего на адрес, наружу не уходит (license 25.09 п. 1)."""
+    clean = _URL_RE.sub("", title).strip()[:300]
+    return f"Товар: «{clean}». Ключ категории: {category_key or 'unknown'}."
+
+
+def build_attr_request(
+    *,
+    custom_id: str,
+    model: str,
+    title: str,
+    category_key: str | None,
+    image_b64: str,
+) -> dict[str, Any]:
+    """Один атрибутный элемент `requests`: статичный system с кэшем, кадр, название с
+    категорией, forced tool."""
+    return {
+        "custom_id": custom_id,
+        "params": {
+            "model": model,
+            "max_tokens": _ATTR_MAX_TOKENS,
+            "system": [
+                {
+                    "type": "text",
+                    "text": _ATTR_SYSTEM,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "tools": [ATTR_TOOL],
+            "tool_choice": {"type": "tool", "name": ATTR_TOOL["name"]},
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/jpeg",
+                                "data": image_b64,
+                            },
+                        },
+                        {"type": "text", "text": attr_user_text(title, category_key)},
+                    ],
+                }
+            ],
+        },
+    }
+
+
+def parse_attr_result(payload: dict[str, Any], category_key: str | None) -> dict[str, Any] | None:
+    """Ответ тула → провалидированный словарь (все оси, None по непрочитанной). Оси независимы,
+    как у модерации (`parse_visual_attrs`). None — пустой ответ (ни одной оси): считается
+    попыткой, позиция остаётся на фиде. Пол вещи у не-детской категории выбрасывается."""
+    visual = parse_visual_attrs(payload)
+    warmth = payload.get("warmth")
+    warmth = warmth if isinstance(warmth, str) and warmth in WARMTHS else None
+    gender = payload.get("kids_gender")
+    is_kids = bool(category_key) and str(category_key).startswith("KIDS_")
+    gender = gender if is_kids and isinstance(gender, str) and gender in KIDS_GENDERS else None
+    if not visual and warmth is None and gender is None:
+        return None
+    out: dict[str, Any] = {name: visual.get(name) for name in shop_features.SONNET_SCALARS}
+    out["style_tags"] = list(visual.get("style_tags") or [])
+    out["attrs_confidence"] = visual.get("attrs_confidence")
+    color_conf = _clamp01(_as_float(payload.get("color_confidence")))
+    out["color_confidence"] = color_conf if out["color_primary"] else None
+    out["warmth"] = warmth
+    out["kids_gender"] = gender
+    return out
+
+
+def attr_cache_key(raw: bytes, category_key: str | None) -> str:
+    """Ключ кэша: хэш байтов кадра + категория (одно фото образа бывает у свитера и у джинсов)."""
+    return f"{hashlib.sha256(raw).hexdigest()[:40]}:{category_key or '-'}"
+
+
+def attr_frame(prod: ShopProduct, settings: Settings | None = None) -> Any | None:
+    """Кадр для атрибутов: первый в порядке показа кадр СВОЕГО цвета (у склеек Ostin за ним идут
+    другие цвета модели, `attrs.head_frames`), иначе обложка. Порядок показа — от перестановки,
+    если она есть: первым стоит кадр, где названная вещь видна лучше всего."""
+    shown = ordered_pictures(prod, settings)
+    head = _head_frames_of(prod)
+    own = {picture_src(e) for e in list(prod.pictures or [])[:head]} if head else None
+    for entry in shown:
+        src = picture_src(entry)
+        if src is not None and (own is None or src in own):
+            return entry
+    return shown[0] if shown else None
+
+
+def estimate_attr_usd(settings: Settings, *, positions: int = 1) -> float:
+    w = settings.shop_frames_image_width
+    per_image = w * round(w * 1.5) // 750
+    return batch_usd(
+        settings,
+        positions * (per_image + _EST_ATTR_PROMPT_TOKENS),
+        positions * _EST_ATTR_OUT_TOKENS,
+    )
+
+
+#: Подпись набора кадров в SQL — та же, что `srcs_signature` (sha256 отсортированных `src`
+#: через перевод строки, первые 16 hex). COLLATE "C" = порядок кодовых точек, как `sorted` в
+#: Python; элемент `pictures` бывает строкой и словарём — `src` из обоих.
+_SIG_SQL = """(
+    SELECT substr(encode(sha256(convert_to(
+               string_agg(x.src, E'\\n' ORDER BY x.src COLLATE "C"), 'UTF8')), 'hex'), 1, 16)
+      FROM (SELECT CASE WHEN jsonb_typeof(e.value) = 'string' THEN e.value #>> '{}'
+                        ELSE e.value ->> 'src' END AS src
+              FROM jsonb_array_elements(p.pictures) AS e(value)) x
+)"""
+
+
+def excluded_store_keys(settings: Settings) -> list[str]:
+    """Коннекторы, чьи фото нейронке не отправляются: выключенные окружением (D-0.34) — строка
+    магазина может остаться `enabled`, если после выключения не было снятия (license 25.09 п. 3)."""
+    return sorted(settings.shop_disabled_connector_keys)
+
+
+async def pick_attr_candidates(
+    session: AsyncSession,
+    settings: Settings,
+    limit: int,
+    *,
+    product_ids: Sequence[int] | None = None,
+) -> list[ShopProduct]:
+    """Позиции, которым нужны атрибуты: активные, магазин включён, не выключен окружением, не
+    снесён (`ai_processing_disabled`), атрибуты у магазина не выключены, и нет актуального ответа
+    Sonnet (строки нет, она на фиде, версия ниже `ATTRS_VERSION` или набор кадров другой), и не
+    исчерпаны попытки на этот набор. Без allowlist перестановки и без ожидания перестановки.
+    Порядок: `SHOP_ATTRS_STORE_PRIORITY`, внутри — свежие первыми (новинки под буст свежести).
+    Отбор целиком в SQL, включая подпись набора кадров.
+
+    `product_ids` — явный список (пилот, повтор): «ответ уже есть» и попытки не действуют."""
+    if limit <= 0:
+        return []
+    skip = sorted(set(excluded_store_keys(settings)) | settings.shop_attrs_disabled_store_keys)
+    explicit = product_ids is not None
+    # В строку подставляются только константы модуля; значения — связанными параметрами.
+    sql = f"""
+        SELECT c.id FROM (
+            SELECT p.id, p.first_seen_at, lower(s.connector_key) AS store_key,
+                   f.source, f.version, f.sig AS fsig, f.attempts, f.attempt_sig,
+                   {_SIG_SQL} AS sig
+              FROM shop_products p
+              JOIN shop_stores s ON s.id = p.store_id
+              LEFT JOIN shop_product_features f ON f.product_id = p.id
+             WHERE p.status = 'ACTIVE'
+               AND s.enabled
+               AND NOT s.ai_processing_disabled
+               AND jsonb_array_length(p.pictures) >= 1
+               AND NOT (lower(s.connector_key) = ANY(:skip))
+               AND (NOT :explicit OR p.id = ANY(:ids))
+        ) c
+        WHERE c.sig IS NOT NULL
+          AND (:explicit OR NOT coalesce(c.source = 'sonnet' AND c.version >= :version
+                                          AND c.fsig = c.sig, false))
+          AND (:explicit OR NOT coalesce(c.attempt_sig = c.sig
+                                          AND c.attempts >= :max_attempts, false))
+        ORDER BY array_position(:prio, c.store_key) NULLS LAST, c.first_seen_at DESC, c.id
+        LIMIT :limit
+    """  # noqa: S608
+    params: dict[str, Any] = {
+        "skip": skip,
+        "explicit": explicit,
+        "version": ATTRS_VERSION,
+        "max_attempts": settings.shop_frames_max_attempts,
+        "prio": list(settings.shop_attrs_store_order),
+        "limit": limit,
+    }
+    params["ids"] = [int(x) for x in product_ids or []]
+    binds: list[BindParameter[Any]] = [
+        bindparam("skip", type_=ARRAY(String)),
+        bindparam("prio", type_=ARRAY(String)),
+        bindparam("ids", type_=ARRAY(BigInteger)),
+    ]
+    ids = list((await session.execute(text(sql).bindparams(*binds), params)).scalars())
+    if not ids:
+        return []
+    rows = await session.scalars(select(ShopProduct).where(ShopProduct.id.in_(ids)))
+    by_id = {p.id: p for p in rows}
+    return [by_id[i] for i in ids if i in by_id]
 
 
 def estimate_box_position_usd(settings: Settings) -> float:
@@ -928,6 +1221,15 @@ class BatchesClient:
             data: dict[str, Any] = resp.json()
             return data
 
+    async def delete(self, batch_id: str) -> None:
+        """Удалить собранную партию у Anthropic (license 25.09 п. 5): иначе входы и результаты
+        хранятся там до 29 дней."""
+        async with self._factory() as client:
+            resp = await client.delete(
+                f"{self._endpoint}/v1/messages/batches/{batch_id}", headers=self._headers()
+            )
+            resp.raise_for_status()
+
     async def results(self, results_url: str) -> list[dict[str, Any]]:
         """JSONL результатов → список строк. Партии у нас до 2 000 позиций — в память влезает."""
         async with self._factory() as client:
@@ -1081,10 +1383,12 @@ async def pick_candidates(
         .where(
             ShopProduct.status == ShopProductStatus.ACTIVE,
             ShopStore.enabled.is_(True),
+            ShopStore.ai_processing_disabled.is_(False),
             func.jsonb_array_length(ShopProduct.pictures) >= 2,
         )
         .order_by(ShopProduct.id)
     )
+    q = _without_disabled(q, settings)
     if product_ids is not None:
         q = q.where(ShopProduct.id.in_(list(product_ids)))
     elif allow:
@@ -1120,7 +1424,24 @@ async def _frame_bytes(storage: StorageProvider, entry: Any, fetch: Fetch) -> by
     return await fetch(src) if src else None
 
 
-async def submit_batch(
+#: Виды запросов партии: атрибуты (a), перестановка (p), рамка (b).
+KIND_ATTR = "attr"
+KIND_RANK = "rank"
+KIND_BOX = "box"
+ALL_KINDS: frozenset[str] = frozenset({KIND_ATTR, KIND_RANK, KIND_BOX})
+
+
+@dataclass(frozen=True)
+class _AttrJob:
+    product_id: int
+    store_id: int
+    title: str
+    category_key: str | None
+    entry: Any
+    sig: str
+
+
+async def submit_batch(  # noqa: PLR0912, PLR0915 — три вида запросов в одной партии
     sm: async_sessionmaker[AsyncSession],
     storage: StorageProvider,
     settings: Settings,
@@ -1129,15 +1450,23 @@ async def submit_batch(
     client: BatchesClient | None = None,
     limit: int | None = None,
     product_ids: Sequence[int] | None = None,
+    kinds: Collection[str] = ALL_KINDS,
 ) -> ShopFrameBatch | None:
     """Собрать партию и отправить. None — отправлять нечего (или нельзя): выключено, нет ключа,
     партия уже в полёте, дневной бюджет исчерпан, кандидатов нет. `product_ids` — явная
-    выборка (см. `pick_candidates`), бюджет и потолки действуют как обычно.
+    выборка (см. `pick_candidates`), бюджет и потолки действуют как обычно. `kinds` — какие виды
+    запросов собирать (пилот гоняет только атрибуты).
 
     Бюджет (владелец 23.09): если в CRM задан бюджет в долларах на сутки, размер партии режется
     под остаток `бюджет − потрачено сегодня` по ВЕРХНЕЙ оценке позиции (максимум кадров), так
     что реальная партия всегда укладывается; бюджет 0 — не отправляем. Не задан — прежний
     потолок позиций `shop_frames_daily_cap` под env-флагом.
+
+    Атрибуты (план ленты 25.09, Ф3) идут ПЕРВЫМИ в бюджете (дешевле всех и сразу работают на
+    ранжирование) со своим потолком `SHOP_ATTRS_MAX_PER_BATCH`, и только когда бюджет задан и
+    больше нуля: в env-режиме без бюджета Sonnet на атрибуты не запускается. Кадр, уже
+    размеченный под этой категорией (кэш по хэшу картинки), платного запроса не даёт — ответ
+    берётся из кэша сразу.
     """
     if not settings.neuro_api_key:
         _log.warning("shop frames: NEURO_API_KEY is empty, nothing sent")
@@ -1151,34 +1480,49 @@ async def submit_batch(
             return None
         budget_usd = await daily_budget_usd(session)
         remaining: float | None = None
+        attr_picked: list[ShopProduct] = []
         if budget_usd is not None:
             spent = await spent_today_usd(session, settings)
             remaining = budget_usd - spent
-            cap = min(
+            if KIND_ATTR in kinds and settings.shop_attrs_enabled and budget_usd > 0:
+                attr_cap = min(
+                    settings.shop_attrs_max_per_batch,
+                    max(int(remaining // estimate_attr_usd(settings)), 0),
+                )
+                if limit is not None:
+                    attr_cap = min(attr_cap, limit)
+                attr_picked = await pick_attr_candidates(
+                    session, settings, attr_cap, product_ids=product_ids
+                )
+            remaining -= len(attr_picked) * estimate_attr_usd(settings)
+            pos_cap = min(
                 settings.shop_frames_max_per_batch,
                 int(remaining // estimate_position_usd(settings)),
             )
-            if cap <= 0:
+            if pos_cap <= 0 and not attr_picked:
                 _log.info("shop frames: daily budget reached ($%.2f of $%.2f)", spent, budget_usd)
                 return None
         else:
             used = await _submitted_today(session)
-            cap = min(
+            pos_cap = min(
                 settings.shop_frames_max_per_batch, max(settings.shop_frames_daily_cap - used, 0)
             )
-            if cap <= 0:
+            if pos_cap <= 0:
                 _log.info("shop frames: daily cap reached (%s sent today)", used)
                 return None
+        cap = max(pos_cap, 0) if KIND_RANK in kinds else 0
         if limit is not None:
             cap = min(cap, limit)
         picked = await pick_candidates(session, settings, cap, product_ids=product_ids)
         # Рамки — вторым видом запроса в той же партии, по позициям, у которых кадр для шкафа
         # уже известен (одиночный кадр или перестановка применена). Дёшево: один кадр на позицию.
-        # В бюджетном режиме — на то, что останется после перестановок (по верхней оценке).
-        box_cap = cap
-        if remaining is not None:
+        # В бюджетном режиме — на то, что останется после атрибутов и перестановок.
+        box_cap = max(pos_cap, 0) if KIND_BOX in kinds else 0
+        if limit is not None:
+            box_cap = min(box_cap, limit)
+        if remaining is not None and box_cap > 0:
             left = remaining - len(picked) * estimate_position_usd(settings)
-            box_cap = min(cap, int(left // estimate_box_position_usd(settings)))
+            box_cap = min(box_cap, int(left // estimate_box_position_usd(settings)))
         box_picked = (
             await pick_box_candidates(session, settings, box_cap, product_ids=product_ids)
             if box_cap > 0
@@ -1189,6 +1533,20 @@ async def submit_batch(
             frame = wardrobe_frame(prod, settings)
             if frame is not None:
                 box_jobs.append((prod.id, prod.title, prod.category_key, frame.entry, frame.src))
+        attr_jobs: list[_AttrJob] = []
+        for prod in attr_picked:
+            entry = attr_frame(prod, settings)
+            if entry is not None:
+                attr_jobs.append(
+                    _AttrJob(
+                        product_id=prod.id,
+                        store_id=prod.store_id,
+                        title=prod.title,
+                        category_key=prod.category_key,
+                        entry=entry,
+                        sig=srcs_signature(picture_srcs(prod.pictures)),
+                    )
+                )
         # Всё, что нужно для запроса, снимаем здесь: сессия закрывается до сети.
         jobs = [
             (
@@ -1201,22 +1559,66 @@ async def submit_batch(
             )
             for prod, store in picked
         ]
-    if not jobs and not box_jobs:
+    if not jobs and not box_jobs and not attr_jobs:
         _log.info("shop frames: no candidates")
         return None
 
     sem = asyncio.Semaphore(DOWNLOADS_PARALLEL)
 
-    async def _image(entry: Any) -> tuple[str, str, tuple[int, int]] | None:
+    async def _raw(entry: Any) -> bytes | None:
         async with sem:
-            raw = await _frame_bytes(storage, entry, fetch)
+            return await _frame_bytes(storage, entry, fetch)
+
+    async def _image(entry: Any) -> tuple[str, str, tuple[int, int]] | None:
+        raw = await _raw(entry)
         if raw is None:
             return None
         return await asyncio.to_thread(prepare_image, raw, settings.shop_frames_image_width)
 
     requests: list[dict[str, Any]] = []
     items: dict[str, dict[str, Any]] = {}
+
+    # Атрибуты: кадры качаются разом, кэш по картинке отвечает сразу, остальное — в партию.
+    attr_requests = 0
+    cache_hits = 0
+    if attr_jobs:
+        raws = await asyncio.gather(*(_raw(job.entry) for job in attr_jobs))
+        misses: list[tuple[_AttrJob, bytes, str]] = []
+        async with sm() as session, session.begin():
+            for job, raw in zip(attr_jobs, raws, strict=True):
+                if raw is None:
+                    continue
+                key = attr_cache_key(raw, job.category_key)
+                cached = await shop_features.cache_get(session, key, ATTRS_VERSION)
+                if cached is None:
+                    misses.append((job, raw, key))
+                elif await _apply_cached_attrs(session, job, key, cached):
+                    cache_hits += 1
+        for job, raw, key in misses:
+            img = await asyncio.to_thread(prepare_image, raw, settings.shop_frames_image_width)
+            if img is None:
+                continue
+            cid = custom_id_for_attrs(job.product_id)
+            requests.append(
+                build_attr_request(
+                    custom_id=cid,
+                    model=settings.shop_frames_model,
+                    title=job.title,
+                    category_key=job.category_key,
+                    image_b64=img[0],
+                )
+            )
+            items[cid] = {
+                "kind": KIND_ATTR,
+                "product_id": job.product_id,
+                "sig": job.sig,
+                "key": key,
+                "category_key": job.category_key,
+            }
+            attr_requests += 1
+
     frames_total = 0
+    rank_requests = 0
     for product_id, title, category_key, store_name, entries, head in jobs:
         images = await asyncio.gather(*(_image(e) for e in entries))
         # Кадр, который не скачался, выпадает вместе со своим `src`: перестановка всё равно
@@ -1242,6 +1644,7 @@ async def submit_batch(
         )
         items[cid] = {"product_id": product_id, "srcs": srcs, "head": head_kept}
         frames_total += len(srcs)
+        rank_requests += 1
     box_requests = 0
     for product_id, title, category_key, entry, src in box_jobs:
         img = await _image(entry)
@@ -1263,7 +1666,11 @@ async def submit_batch(
         items[cid] = {"kind": "box", "product_id": product_id, "src": src, "size": list(img[2])}
         box_requests += 1
     if not requests:
-        _log.info("shop frames: nothing downloadable among %s candidates", len(jobs))
+        _log.info(
+            "shop frames: nothing to send among %s candidates (%s attrs from cache)",
+            len(jobs) + len(box_jobs) + len(attr_jobs),
+            cache_hits,
+        )
         return None
 
     api = client or make_client(settings)
@@ -1271,11 +1678,12 @@ async def submit_batch(
     batch_id = str(created.get("id") or "")
     if not batch_id:
         raise RuntimeError("batch create: no id in response")
-    rank_requests = len(requests) - box_requests
     est_in = frames_total * _per_frame_tokens(settings) + rank_requests * _EST_PROMPT_TOKENS
-    est_usd = estimate_batch_usd(
-        settings, positions=rank_requests, frames=frames_total
-    ) + estimate_box_batch_usd(settings, positions=box_requests)
+    est_usd = (
+        estimate_batch_usd(settings, positions=rank_requests, frames=frames_total)
+        + estimate_box_batch_usd(settings, positions=box_requests)
+        + (estimate_attr_usd(settings, positions=attr_requests) if attr_requests else 0.0)
+    )
     row = ShopFrameBatch(
         batch_id=batch_id,
         model=settings.shop_frames_model,
@@ -1288,16 +1696,40 @@ async def submit_batch(
     async with sm() as session, session.begin():
         session.add(row)
     _log.info(
-        "shop frames: batch %s submitted: %s products, %s frames, %s boxes, ~%s input tokens, "
-        "~$%.3f",
+        "shop frames: batch %s submitted: %s products, %s frames, %s boxes, %s attrs "
+        "(+%s from cache), ~%s input tokens, ~$%.3f",
         batch_id,
         rank_requests,
         frames_total,
         box_requests,
+        attr_requests,
+        cache_hits,
         est_in,
         est_usd,
     )
     return row
+
+
+async def _apply_cached_attrs(
+    session: AsyncSession, job: _AttrJob, key: str, cached: dict[str, Any]
+) -> bool:
+    """Попадание в кэш по картинке: ответ ложится сразу, без запроса. False — набор кадров
+    успел смениться (снятие), тогда позиция просто подождёт следующего прохода."""
+    prod = await session.get(ShopProduct, job.product_id, with_for_update=True)
+    if prod is None or srcs_signature(picture_srcs(prod.pictures)) != job.sig:
+        return False
+    row = await shop_features.ensure_row(session, prod)
+    shop_features.apply_sonnet(
+        row,
+        cached,
+        sig=job.sig,
+        cache_key=key,
+        model=None,
+        batch_id=None,
+        version=ATTRS_VERSION,
+    )
+    await shop_features.cache_touch(session, key, prod.store_id)
+    return True
 
 
 # ── collect ────────────────────────────────────────────────────────────────────────────────────
@@ -1323,6 +1755,9 @@ async def _apply_row(
         return
     if item.get("kind") == "box":
         await _apply_box_row(session, settings, batch, row, item, counts, usage)
+        return
+    if item.get("kind") == KIND_ATTR:
+        await _apply_attr_row(session, batch, row, item, counts, usage)
         return
     product_id = int(item["product_id"])
     srcs = [str(s) for s in item["srcs"]]
@@ -1413,6 +1848,71 @@ async def _apply_box_row(
     counts["applied"] += 1
 
 
+async def _apply_attr_row(  # noqa: PLR0913
+    session: AsyncSession,
+    batch: ShopFrameBatch,
+    row: dict[str, Any],
+    item: dict[str, Any],
+    counts: dict[str, int],
+    usage: dict[str, int],
+) -> None:
+    """Атрибутный ответ → строка признаков (`source = sonnet`) и кэш по картинке. Набор кадров
+    сменился, пока партия считалась, — результат не про эту карточку (discarded). Кривой ответ и
+    ошибки партии — попытки на этот набор кадров."""
+    product_id = int(item["product_id"])
+    sig = str(item.get("sig") or "")
+    prod = await session.get(ShopProduct, product_id, with_for_update=True)
+    if prod is None or srcs_signature(picture_srcs(prod.pictures)) != sig:
+        counts["discarded"] += 1
+        return
+    feats = await shop_features.ensure_row(session, prod)
+    result = row.get("result") or {}
+    rtype = result.get("type")
+    if rtype != "succeeded":
+        kind = rtype if rtype in {"errored", "expired", "canceled"} else "errored"
+        counts[kind] += 1
+        shop_features.record_failure(feats, sig=sig, error=f"batch:{kind}")
+        return
+    message = result.get("message") or {}
+    u = message.get("usage") or {}
+    usage["in"] += int(u.get("input_tokens") or 0)
+    usage["out"] += int(u.get("output_tokens") or 0)
+    # Кэш промпта (best-effort в Batch): сколько входа прочитано из кэша — для замера экономии.
+    usage["cache_read"] = usage.get("cache_read", 0) + int(u.get("cache_read_input_tokens") or 0)
+    if message.get("stop_reason") == "refusal":
+        counts["invalid"] += 1
+        shop_features.record_failure(feats, sig=sig, error="refusal")
+        return
+    payload = extract_tool_input(message)
+    category_key = item.get("category_key")
+    parsed = parse_attr_result(payload, category_key) if payload else None
+    if parsed is None:
+        counts["invalid"] += 1
+        shop_features.record_failure(feats, sig=sig, error="invalid tool input")
+        return
+    key = str(item.get("key") or "") or None
+    shop_features.apply_sonnet(
+        feats,
+        parsed,
+        sig=sig,
+        cache_key=key,
+        model=batch.model,
+        batch_id=batch.batch_id,
+        version=ATTRS_VERSION,
+    )
+    if key is not None:
+        await shop_features.cache_put(
+            session,
+            key,
+            attrs=parsed,
+            version=ATTRS_VERSION,
+            store_id=prod.store_id,
+            model=batch.model,
+        )
+    counts["applied"] += 1
+    counts["attrs"] += 1
+
+
 async def collect_batches(
     sm: async_sessionmaker[AsyncSession],
     settings: Settings,
@@ -1474,6 +1974,7 @@ async def collect_batches(
                 "canceled",
                 "invalid",
                 "unknown",
+                "attrs",
             )
         }
         usage = {"in": 0, "out": 0}
@@ -1501,6 +2002,13 @@ async def collect_batches(
             usd,
             len(reordered),
         )
+        # Партия применена — у Anthropic она больше не нужна (license 25.09 п. 5: входы и
+        # результаты иначе лежат там до 29 дней). Неудача удаления — только предупреждение:
+        # результаты уже у нас, повтор сбора не нужен.
+        try:
+            await api.delete(batch_id)
+        except (httpx.HTTPError, ValueError) as exc:
+            _log.warning("shop frames: delete %s failed: %s", batch_id, type(exc).__name__)
         if enqueue_media is not None:
             for product_id in reordered:
                 await enqueue_media(product_id, FEED_PREFETCH_FRAMES)

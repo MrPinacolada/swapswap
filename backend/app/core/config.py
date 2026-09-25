@@ -1346,6 +1346,34 @@ class Settings(BaseSettings):
     # в пул (Anthropic такие запросы не тарифицирует).
     shop_frames_abandon_after_h: int = Field(26, ge=1)
 
+    # ── Атрибуты товара от Sonnet (план ленты 25.09, Ф3; `shop_frames` запрос a{pid}) ──────
+    # Третий вид запроса в той же партии: цвет, принт, силуэт, стиль, тепло и пол детской вещи по
+    # одному кадру своего цвета. Идут ПЕРВЫМИ в дневном бюджете из CRM и только при бюджете > 0:
+    # без бюджета (env-режим `SHOP_FRAMES_ENABLED` + потолок позиций) атрибуты не отправляются
+    # вовсе — Sonnet на них запускает только владелец. Включено по умолчанию: Shop на проде
+    # выключен `SHOP_FEED_ENABLED`, а бюджет 0 останавливает все три вида запросов.
+    shop_attrs_enabled: bool = True
+    # Ключи коннекторов через запятую, у которых атрибуты НЕ запрашиваются (выключатель «по
+    # магазинам», license 25.09 п. 3). Читать через `shop_attrs_disabled_store_keys`.
+    shop_attrs_disabled_stores: str = ""
+    # Потолок атрибутных запросов в одной партии (≈ 25 МБ base64 при лимите партии 256 МБ).
+    shop_attrs_max_per_batch: int = Field(400, ge=1, le=400)
+    # Очередь атрибутов по магазинам: сначала те, у кого в фиде нет цвета (SELA, Love Republic),
+    # потом склейки Ostin, потом остальные по свежести. Zarina (GdeSlon) в первую волну не входит,
+    # пока действует D-0.44 (license 25.09 п. 3).
+    shop_attrs_store_priority: str = "admitad_sela,admitad_love_republic,admitad_ostin"
+    # Запасной путь цвета (Ф3): семья из слова фида (`shop_color_map.color_family`), пока Sonnet
+    # не разметил товар. Доверие и множитель веса ниже, чем у Sonnet; ответ Sonnet всегда
+    # вытесняет фид. Выключатель читается при ЧТЕНИИ — строки признаков не переписываются.
+    # Остаётся включённым и после покрытия Sonnet > 90 % (license 25.09 п. 6: Shop не должен
+    # зависеть от внешнего провайдера).
+    shop_color_feed_fallback: bool = True
+    shop_color_feed_confidence: float = Field(0.55, ge=0.0, le=1.0)
+    shop_color_feed_weight: float = Field(0.6, ge=0.0, le=1.0)
+    # Кэш атрибутов по хэшу картинки: запись, на которую столько дней не ссылается ни одна
+    # активная или распроданная позиция, удаляется вместе с уборкой сирот S3 (license 25.09 п. 4).
+    shop_attr_cache_ttl_days: int = Field(30, ge=1)
+
     # ── Прогон «обработать все фото магазина» (D-0.48, `services/shop_media_backfill.py`) ──
     # Пейсинг идёт по ГЛУБИНЕ очереди, а не по числу заданий в минуту: `arq:queue:media` общая
     # на вырезки гардероба, примерки и кадры магазинов, и 23.09 первый прогон Спортмастера
@@ -1536,6 +1564,23 @@ class Settings(BaseSettings):
         return frozenset(
             key.strip().lower() for key in self.shop_frames_stores.split(",") if key.strip()
         )
+
+    @property
+    def shop_attrs_disabled_store_keys(self) -> frozenset[str]:
+        """`SHOP_ATTRS_DISABLED_STORES` как множество ключей коннекторов (trim + lower)."""
+        return frozenset(
+            key.strip().lower() for key in self.shop_attrs_disabled_stores.split(",") if key.strip()
+        )
+
+    @property
+    def shop_attrs_store_order(self) -> tuple[str, ...]:
+        """`SHOP_ATTRS_STORE_PRIORITY` списком в заданном порядке (trim + lower, без повторов)."""
+        out: list[str] = []
+        for key in self.shop_attrs_store_priority.split(","):
+            k = key.strip().lower()
+            if k and k not in out:
+                out.append(k)
+        return tuple(out)
 
     @property
     def neuro_is_trans_border(self) -> bool:

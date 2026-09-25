@@ -38,12 +38,13 @@ import hashlib
 from typing import ClassVar
 
 from app.shop.connectors.base import (
+    SEGMENT_AUDIENCE,
     CategoryResolution,
     StoreConnector,
     kids_resolution,
     normalize_text,
 )
-from app.shop.dto import Branch, NetworkKey, Placement, RawOffer
+from app.shop.dto import Audience, Branch, NetworkKey, Placement, RawOffer
 
 # Параметр фида, который у этого магазина играет роль узла.
 GROUP_PARAM = "Товарная группа"
@@ -145,6 +146,12 @@ class AdmitadOstinConnector(StoreConnector):
         if not group:
             return super().node_label(raw)
         return f"{root} / {group}" if root else group
+
+    def audience_of(self, raw: RawOffer) -> Audience | None:
+        """Корень детской ветки и есть пол: «Девочки» / «Мальчики» (план ленты 25.09, Ф3)."""
+        if not raw.category_path:
+            return None
+        return SEGMENT_AUDIENCE.get(normalize_text(raw.category_path[0]))
 
     # ── категория ────────────────────────────────────────────────────────────────────────────
     def resolve_category(self, raw: RawOffer) -> CategoryResolution:

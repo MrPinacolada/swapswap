@@ -29,8 +29,9 @@ from app.models.category import Category
 from app.models.enums import ShopInteractionOutcome, ShopPlacement
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_interaction import LANE_ADULT, LANE_KIDS_SHOP, ShopInteraction
+from app.models.shop_product_features import ShopProductFeatures
 from app.schemas.shop import ShopDecisionIn
-from app.services import shop_color_map
+from app.services import shop_features
 
 _log = logging.getLogger(__name__)
 
@@ -63,25 +64,29 @@ def lane_of(product: ShopProduct, store: ShopStore) -> str:
     return LANE_KIDS_SHOP if branch == "kids" else LANE_ADULT
 
 
-def _color_family(product: ShopProduct) -> str | None:
-    raw = (product.attrs or {}).get("color")
-    return shop_color_map.color_family(raw) if isinstance(raw, str) else None
+def _color_family(product: ShopProduct, feats: ShopProductFeatures | None) -> str | None:
+    """Снимок семьи цвета на момент решения (план ленты 25.09, Ф3): то же правило источников,
+    что у ленты и шкафа (`shop_features.effective_color` — Sonnet, иначе слово фида при
+    включённом запасном пути)."""
+    got = shop_features.effective_color(feats, product)
+    return got.family if got is not None else None
 
 
 async def _load(
     session: AsyncSession, product_id: int
-) -> tuple[ShopProduct, ShopStore, str | None] | None:
+) -> tuple[ShopProduct, ShopStore, str | None, ShopProductFeatures | None] | None:
     row = (
         await session.execute(
-            select(ShopProduct, ShopStore, Category.group_key)
+            select(ShopProduct, ShopStore, Category.group_key, ShopProductFeatures)
             .join(ShopStore, ShopStore.id == ShopProduct.store_id)
             .outerjoin(Category, Category.key == ShopProduct.category_key)
+            .outerjoin(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
             .where(ShopProduct.id == product_id)
         )
     ).first()
     if row is None:
         return None
-    return row[0], row[1], row[2]
+    return row[0], row[1], row[2], row[3]
 
 
 async def record_decision(
@@ -102,7 +107,7 @@ async def record_decision(
     loaded = await _load(session, product_id)
     if loaded is None:
         return  # карточку уже сняли из каталога — снимать нечего
-    product, store, group_key = loaded
+    product, store, group_key, feats = loaded
     photo_views = signals.photo_views
     if photo_views is not None:
         # §4.5 Даром: число пролистанных кадров не больше, чем их есть у карточки.
@@ -116,7 +121,7 @@ async def record_decision(
             lane=lane_of(product, store),
             category_key=product.category_key,
             group_key=group_key,
-            color_family=_color_family(product),
+            color_family=_color_family(product, feats),
             dwell_ms=signals.dwell_ms,
             photo_views=photo_views,
             zoomed=signals.zoomed,
@@ -142,13 +147,13 @@ async def bump_out(session: AsyncSession, redis: Redis, *, user_id: int, product
         loaded = await _load(session, product_id)
         if loaded is None:
             return
-        product, store, _group = loaded
+        product, store, _group, feats = loaded
         field = "|".join(
             (
                 lane_of(product, store),
                 product.category_key or "",
                 str(product.store_id),
-                _color_family(product) or "",
+                _color_family(product, feats) or "",
             )
         )
         key = out_counter_key(user_id)

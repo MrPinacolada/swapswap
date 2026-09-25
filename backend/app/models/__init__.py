@@ -71,6 +71,7 @@ from app.models.shop import (
 )
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
+from app.models.shop_product_features import ShopAttrCache, ShopProductFeatures
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
@@ -148,12 +149,14 @@ __all__ = [
     "ShopFrameBatch",
     "ShopFavorite",
     "ShopNetwork",
+    "ShopAttrCache",
     "ShopInteraction",
     "ShopInteractionOutcome",
     "ShopOutClick",
     "ShopOutIntent",
     "ShopPlacement",
     "ShopProduct",
+    "ShopProductFeatures",
     "ShopProductStatus",
     "ShopSku",
     "ShopStore",
