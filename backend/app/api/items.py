@@ -899,7 +899,7 @@ async def report_item(
     # M2 (security gate): a report can fan into a paid vision re-check — cap per-user daily volume
     # (counted only for a valid target, so a 404-enumeration can't be used to probe the cap).
     await enforce_report_quota(redis, _settings, user_id=user.id)
-    reporters_key = f"report:reporters:{item_id}"
+    reporters_key = feed_ranking.report_reporters_key(item_id)
     await redis.sadd(reporters_key, str(user.id))  # type: ignore[misc]  # SADD dedups repeats
     await redis.expire(reporters_key, _settings.report_dedup_ttl_sec)
     distinct: int = await redis.scard(reporters_key)  # type: ignore[misc]

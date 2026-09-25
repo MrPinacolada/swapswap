@@ -249,7 +249,11 @@ def build_deck(
     last = len(ordered) - 1
     placed: list[tuple[int, DeckCandidate]] = []
     used: set[int] = set()
-    for pos in positions:
+    # Слоты заполняются С САМОГО ГЛУБОКОГО (ревью L10): кандидат, годный в глубокий слот, годен
+    # и во все мельче, наоборот — нет. При обходе сверху мелкий слот съедал редкую «глубокую»
+    # вещь, и хвост колоды оставался без разведки — ровно то, что чинит L10. Слоты за концом
+    # короткой колоды (клэмп в её конец) — в последнюю очередь, настоящих они не обкрадывают.
+    for pos in sorted(positions, key=lambda p: (p > last, -p)):
         # Порядок `explore` — порядок случайной выборки БД. L10: пин только ПОДНИМАЕТ вещь —
         # кандидат, чья естественная позиция выше слота, в него не ставится (иначе ε утаскивал
         # хорошую вещь вглубь, до позиции 54 на проде). Слот без подходящего кандидата пуст.
@@ -259,6 +263,7 @@ def build_deck(
             continue
         used.add(pick.id)
         placed.append((pos, pick))
+    placed.sort(key=lambda pc: pc[0])
     pinned = [c for _pos, c in placed]
     if placed:
         rest = [c for c in ordered if c.id not in used]

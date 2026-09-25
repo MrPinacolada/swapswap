@@ -347,6 +347,21 @@ def test_l10_explore_present_at_depth_100() -> None:
             assert iid >= i  # естественная позиция (= id) не выше итоговой: пин только поднимает
 
 
+def test_l10_deep_slot_not_starved_by_shallow_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """L10 (ревью): редкий «глубокий» ε-кандидат достаётся глубокому слоту. При обходе слотов
+    сверху слот 5 забирал первую годную вещь (natural 149), и слот 145 оставался пустым — хвост
+    длинной сессии опять без разведки. Кандидат natural 10 годится только в слот 5."""
+    s = get_settings()
+    monkeypatch.setattr(s, "feed_explore_epsilon", 1 / 140)  # шаг → страница: слоты 18, 38, …
+    cands = [DeckCandidate(id=i, feed_score=1000.0 - i, group_key="TOPS") for i in range(150)]
+    positions = feed_deck.explore_pin_positions(s, deck_len=150)
+    assert positions == [18, 38, 58, 78, 98, 118, 138]
+    deep, shallow = cands[149], cands[20]
+    deck = feed_deck.build_deck(s, cands, affinity={}, explore=[deep, shallow])
+    assert deck.explore_ids == {deep.id, shallow.id}  # оба встали, ни один слот не украден
+    assert deck.ids.index(deep.id) == 138 and deck.ids.index(shallow.id) == 18
+
+
 async def test_l10_half_explore_from_full_pool(
     sm: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:

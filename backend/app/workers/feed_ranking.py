@@ -10,6 +10,7 @@ crash mid-flush at worst loses a few minutes of impressions (a non-financial sig
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -74,11 +75,17 @@ def _pool_baseline(s: Any, seen_left: list[tuple[int, int]]) -> float:
     )
 
 
-async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
+async def rescore(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+    decisions: Mapping[int, int] | None = None,
+) -> int:
     """Recompute feed_score for every ACTIVE item. Returns the count scored. Caller commits.
 
     M6 (аудит ленты 2026-09-25): спрос и отказы — на решениях, а не на отданных страницах;
-    `Item.impressions` (отдано) остаётся только потолком ε-разведки."""
+    `Item.impressions` (отдано) остаётся только потолком ε-разведки. `decisions` — уже снятый
+    в этом тике `_decisions_by_item` (крон делит один запрос с автоскрытием)."""
     settings = get_settings()
     at = now or datetime.now(UTC)
     rows = (
@@ -103,7 +110,8 @@ async def rescore(session: AsyncSession, *, now: datetime | None = None) -> int:
     ).all()
     if not rows:
         return 0
-    decisions = await _decisions_by_item(session)
+    if decisions is None:
+        decisions = await _decisions_by_item(session)
     seen = {
         row.id: feed_ranking.seen_denominator(
             decisions.get(row.id, 0), row.favorite_count, row.left_count
@@ -159,13 +167,17 @@ async def _report_count(r: Redis | None, item_id: int) -> int:
     if r is None:
         return 0
     try:
-        return int(await r.scard(f"report:reporters:{item_id}"))  # type: ignore[misc]
+        return int(await r.scard(feed_ranking.report_reporters_key(item_id)))  # type: ignore[misc]
     except Exception:  # noqa: BLE001
         return 0
 
 
 async def autohide_rejected(
-    session: AsyncSession, *, settings: Any = None, r: Redis | None = None
+    session: AsyncSession,
+    *,
+    settings: Any = None,
+    r: Redis | None = None,
+    decisions: Mapping[int, int] | None = None,
 ) -> int:
     """§5: the crowd self-moderates junk. Flip ACTIVE items with a high, statistically-sure
     left-rate → NEEDS_REVIEW (out of the deck, into the moderator queue). Returns the count
@@ -197,7 +209,8 @@ async def autohide_rejected(
     ).all()
     if not rows:
         return 0
-    decisions = await _decisions_by_item(session)
+    if decisions is None:
+        decisions = await _decisions_by_item(session)
     seen = {
         row.id: feed_ranking.seen_denominator(
             decisions.get(row.id, 0), row.favorite_count, row.left_count
@@ -332,6 +345,9 @@ async def recompute_feed_scores(ctx: dict[Any, Any], *_args: Any, **_kwargs: Any
     _ = ctx
     async with SessionFactory() as session, session.begin():
         flushed = await flush_impressions(session, redis)
-        hidden = await autohide_rejected(session, r=redis)
-        scored = await rescore(session)
+        # M6: решения по вещам — один запрос на тик; скрытые автоскрытием выпадут из rescore
+        # сами (он берёт только ACTIVE), лишние ключи словаря ему не мешают.
+        decisions = await _decisions_by_item(session)
+        hidden = await autohide_rejected(session, r=redis, decisions=decisions)
+        scored = await rescore(session, decisions=decisions)
     return {"impressions_flushed": flushed, "auto_hidden": hidden, "scored": scored}

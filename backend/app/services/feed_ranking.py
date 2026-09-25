@@ -13,9 +13,13 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from app.core.config import Settings
 from app.models.enums import ItemCondition
+
+if TYPE_CHECKING:  # models/lifecycle импортирует этот модуль — рантайм-импорт модели зациклил бы
+    from app.models.item import Item
 
 _Z = 1.96  # 95% Wilson lower bound
 
@@ -133,6 +137,24 @@ def rejection_excess(wlb: float, baseline: float) -> float:
     if baseline >= 1.0:
         return 0.0
     return max(wlb - baseline, 0.0) / (1.0 - baseline)
+
+
+def report_reporters_key(item_id: int) -> str:
+    """Valkey-сет разных жалобщиков на вещь (`POST /items/{id}/report`, окно
+    report_dedup_ttl_sec). Читает его и автоскрытие M5: без жалобы или дефекта вещь не скрыть."""
+    return f"report:reporters:{item_id}"
+
+
+def reset_crowd(item: Item, now: datetime) -> None:
+    """M5 (аудит ленты 2026-09-25): человек посмотрел вещь и вернул её в ленту (ручное одобрение
+    из очереди, восстановление после снятия) — толпа считается заново. Без сброса автоскрытие
+    срабатывало через 5 минут на тех же «мимо». Показы (отдано) тоже с нуля: вещь снова получает
+    ε-разведку. Спрос (лайки, заявки) настоящий и не трогается. `feed_reset_at` держит ночной
+    пересчёт, ретеншн и знаменатель решений. Жалобы в Valkey сбрасывает вызывающий роутер."""
+    item.left_count = 0
+    item.left_count_archived = 0
+    item.impressions = 0
+    item.feed_reset_at = now
 
 
 def _photo_term(s: Settings, presentation_quality: float | None) -> float:

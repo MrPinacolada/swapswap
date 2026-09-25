@@ -521,6 +521,74 @@ async def test_manual_approve_resets_crowd_and_is_not_rehidden(
         assert it is not None and it.status == ItemStatus.ACTIVE and it.left_count == 0
 
 
+async def _moderator(sm: async_sessionmaker[AsyncSession], phone: str) -> int:
+    async with sm() as s, s.begin():
+        u = User(phone=phone, is_moderator=True)
+        s.add(u)
+        await s.flush()
+        return u.id
+
+
+async def test_approve_via_crm_forgets_reports_so_new_crowd_alone_cannot_rehide(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], redis_client: Redis
+) -> None:
+    """M5 (ревью): одобрение из CRM сбрасывает и жалобы. Иначе жалоба, которую модератор уже
+    рассмотрел, держала бы гейт «дефект или жалоба» открытым, и следующая толпа «мимо»
+    снимала бы одобренную вещь без единой новой жалобы."""
+    mod = await _moderator(sm, "+79995000240")
+    owner = await _user(sm, "+79995000241")
+    cid = await _category(sm)
+    await _normal_pool(sm, owner=owner, cid=cid)
+    item = await _active_item(sm, owner=owner, cid=cid)
+    await _set_signals(sm, item, left_count=80)
+    await redis_client.sadd(feed_ranking.report_reporters_key(item), "777")  # type: ignore[misc]
+    async with sm() as s, s.begin():
+        assert await feed_worker.autohide_rejected(s, r=redis_client) == 1
+
+    resp = await api.post(
+        f"/admin/moderation/items/{item}/approve",
+        json={"condition": "GOOD", "category_id": cid},
+        headers=_auth(mod),
+    )
+    assert resp.status_code == 200, resp.text
+    assert not await redis_client.exists(feed_ranking.report_reporters_key(item))
+    # Новая толпа после одобрения — такая же огромная, но жалоб нет: вещь остаётся в ленте.
+    async with sm() as s, s.begin():
+        it = await s.get(Item, item)
+        assert it is not None and it.feed_reset_at is not None
+        it.left_count = 80
+    async with sm() as s, s.begin():
+        assert await feed_worker.autohide_rejected(s, r=redis_client) == 0
+    async with sm() as s:
+        assert (await s.get(Item, item)).status == ItemStatus.ACTIVE
+
+
+async def test_restore_after_takedown_resets_crowd(
+    api: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], redis_client: Redis
+) -> None:
+    """M5 (ревью): второй путь, которым человек возвращает вещь в ленту, — восстановление после
+    снятия (D-103). Он обязан обнулять толпу так же, как одобрение из очереди."""
+    mod = await _moderator(sm, "+79995000250")
+    owner = await _user(sm, "+79995000251")
+    cid = await _category(sm)
+    item = await _active_item(sm, owner=owner, cid=cid)
+    await _set_signals(sm, item, left_count=80, impressions=300, defects=["stains"])
+    await redis_client.sadd(feed_ranking.report_reporters_key(item), "777")  # type: ignore[misc]
+    takedown = {"reason": "prohibited_item", "reason_text": "Проверка ленты после снятия."}
+    resp = await api.post(
+        f"/admin/moderation/items/{item}/takedown", json=takedown, headers=_auth(mod)
+    )
+    assert resp.status_code == 200, resp.text
+    resp = await api.post(f"/admin/moderation/items/{item}/restore", headers=_auth(mod))
+    assert resp.status_code == 200, resp.text
+    async with sm() as s:
+        it = await s.get(Item, item)
+        assert it is not None and it.status == ItemStatus.ACTIVE
+        assert (it.left_count, it.left_count_archived, it.impressions) == (0, 0, 0)
+        assert it.feed_reset_at is not None
+    assert not await redis_client.exists(feed_ranking.report_reporters_key(item))
+
+
 def test_rejection_relative_to_pool_keeps_sign_of_normal_items() -> None:
     """M6 (приёмка): на синтетике feed_score не меняет знак у нормальных вещей. Обычная карточка
     свайп-колоды — 24 «мимо» из 30 решений; при прежней абсолютной шкале на знаменателе решений
