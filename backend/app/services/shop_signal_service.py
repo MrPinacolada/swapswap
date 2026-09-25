@@ -34,12 +34,13 @@ _log = logging.getLogger(__name__)
 
 # Идемпотентность ретраев HTTP-вызова — как у Даром (SET NX EX 48h), но своё пространство ключей:
 # `interaction_id` клиенты генерируют независимо в двух лентах, и совпадение не должно гасить
-# решение соседней ленты.
+# решение соседней ленты. Исход в ключе (ревью S-LOG): клиент может выдать один id на показ
+# карточки, и тогда «сердце → снять сердце» на той же карточке — два решения, а не ретрай.
 _DEDUP_TTL_SEC = 48 * 3600
 
 
-def _dedup_key(user_id: int, interaction_id: str) -> str:
-    return f"feed:shop:sig:dedup:{user_id}:{interaction_id}"
+def _dedup_key(user_id: int, outcome: ShopInteractionOutcome, interaction_id: str) -> str:
+    return f"feed:shop:sig:dedup:{user_id}:{outcome.value}:{interaction_id}"
 
 
 def out_counter_key(user_id: int) -> str:
@@ -96,7 +97,10 @@ async def record_decision(
     if signals.interaction_id is not None:
         try:
             fresh = await redis.set(
-                _dedup_key(user_id, signals.interaction_id), "1", ex=_DEDUP_TTL_SEC, nx=True
+                _dedup_key(user_id, outcome, signals.interaction_id),
+                "1",
+                ex=_DEDUP_TTL_SEC,
+                nx=True,
             )
             if not fresh:
                 return  # ретрай уже записанного вызова

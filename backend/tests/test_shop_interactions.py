@@ -393,3 +393,48 @@ async def test_account_deletion_drops_the_journal_at_once(
     await account_service.delete_account(sm, user_id=gone, storage=mem_storage)
     assert await _rows(sm, gone) == []
     assert len(await _rows(sm, alive)) == 1
+
+
+# ── Ревью S-LOG ──────────────────────────────────────────────────────────────────────────────
+
+
+async def test_same_interaction_id_on_heart_then_unheart_is_two_decisions(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None
+) -> None:
+    """Клиент может выдать один `interaction_id` на показ карточки: «сердце → снять сердце» на ней
+    же — два решения, а не ретрай. Дедуп гасит только повтор ТОГО ЖЕ исхода."""
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995557015")
+    h = _auth(uid)
+    body = {"interaction_id": "card-view-0001", "position": 2}
+    assert (
+        await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
+    ).status_code == 200
+    r = await api.request("DELETE", f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
+    assert r.status_code == 200
+    assert [r.outcome for r in await _rows(sm, uid)] == [
+        ShopInteractionOutcome.HEART,
+        ShopInteractionOutcome.UNHEART,
+    ]
+
+
+async def test_concurrent_double_skip_is_one_fresh_decision(sm: SM) -> None:
+    """Два параллельных скипа одной карточки (дабл-тап с разными `interaction_id`): второй ждёт
+    первый на уникальном индексе и НЕ считается новым решением. Раньше оба читали «строки нет»
+    до вставки и журнал получал две строки SKIP."""
+    import asyncio
+
+    from app.services import shop_service
+
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995557016")
+    async with sm() as first, sm() as second:
+        _u1, fresh1 = await shop_service.skip(first, user_id=uid, product_id=ids["a1"])
+        # Вторая транзакция стартует, пока первая не закоммичена: её вставка упрётся в индекс.
+        pending = asyncio.create_task(shop_service.skip(second, user_id=uid, product_id=ids["a1"]))
+        await asyncio.sleep(0.2)
+        assert not pending.done()
+        await first.commit()
+        _u2, fresh2 = await pending
+        await second.commit()
+    assert (fresh1, fresh2) == (True, False)

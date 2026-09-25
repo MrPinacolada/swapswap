@@ -56,6 +56,7 @@ from sqlalchemy import (
     extract,
     func,
     literal,
+    literal_column,
     or_,
     select,
     tuple_,
@@ -1300,19 +1301,24 @@ async def skip(session: AsyncSession, *, user_id: int, product_id: int) -> tuple
     if await session.scalar(select(ShopProduct.id).where(ShopProduct.id == product_id)) is None:
         raise AppError("not_found", "Товар не найден.", 404)
     now = datetime.now(UTC)
+    # Ревью S-LOG: старый срок читается ПОД ЛОКОМ строки, а «вставлено ли» берётся из самого
+    # upsert (`xmax = 0`) — иначе два параллельных скипа (дабл-тап с разными `interaction_id`)
+    # оба видели «строки нет» и писали в журнал два решения вместо одного.
     hidden_until = await session.scalar(
-        select(ShopSwipeLeft.until).where(
-            ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.product_id == product_id
-        )
+        select(ShopSwipeLeft.until)
+        .where(ShopSwipeLeft.user_id == user_id, ShopSwipeLeft.product_id == product_id)
+        .with_for_update()
     )
-    fresh = hidden_until is None or hidden_until <= now
     until = now + timedelta(days=get_settings().shop_skip_days)
     stmt = pg_insert(ShopSwipeLeft).values(user_id=user_id, product_id=product_id, until=until)
-    await session.execute(
-        stmt.on_conflict_do_update(
-            constraint="uq_shop_swipe_left_user_product", set_={"until": stmt.excluded.until}
+    inserted: bool = (
+        await session.execute(
+            stmt.on_conflict_do_update(
+                constraint="uq_shop_swipe_left_user_product", set_={"until": stmt.excluded.until}
+            ).returning(literal_column("xmax = 0"))
         )
-    )
+    ).scalar_one()
+    fresh = inserted if hidden_until is None else hidden_until <= now
     return until, fresh
 
 
