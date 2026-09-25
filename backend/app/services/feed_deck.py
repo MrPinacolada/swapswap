@@ -112,6 +112,14 @@ def deck_born_key(user_id: int, lane: str = LANE_DAROM) -> str:
     return f"feed:deck:born:{user_id}:{lane}"
 
 
+def deck_shown_key(user_id: int, lane: str = LANE_DAROM) -> str:
+    """SET id, уже посчитанных показом в этой сессии колоды (волна E): с курсором решения одну и
+    ту же карточку отдают несколько раз (выброшенный буфер возвращается в пул), а показ в
+    intrinsic должен считаться один раз. Сбрасывается полной перезагрузкой ленты; TTL как у
+    колоды. Размер — не больше колоды."""
+    return f"feed:deck:shown:{user_id}:{lane}"
+
+
 def deck_scope_sig_key(user_id: int, lane: str = LANE_DAROM) -> str:
     """Подпись скоупа, под который собрана колода (ревью 2026-08-28, последняя находка):
     снапшот ОДИН на юзера, а фильтры — per-запросные. Второе устройство с другими фильтрами
@@ -1663,6 +1671,31 @@ async def _drop_from_deck(redis: Redis, user_id: int, lane: str, ids: set[int]) 
         _log.warning("feed-deck: served drop failed (user %s)", user_id)
 
 
+async def _new_impressions(
+    redis: Redis, s: Settings, *, user_id: int, lane: str, ids: Sequence[int], reset: bool
+) -> list[int]:
+    """Какие карточки страницы впервые отданы в этой сессии колоды (`deck_shown_key`), и отметить
+    их. `reset` — полная перезагрузка: счёт заново. Одна транзакция: SMISMEMBER видит состояние
+    до SADD. Valkey недоступен — вся страница (как до волны E)."""
+    key = deck_shown_key(user_id, lane)
+    try:
+        pipe = redis.pipeline(transaction=True)
+        if reset:
+            pipe.delete(key)
+        if ids:
+            members = [str(i) for i in ids]
+            pipe.smismember(key, members)
+            pipe.sadd(key, *members)
+            pipe.expire(key, s.feed_deck_ttl_sec)
+        res = await pipe.execute()
+    except Exception:  # noqa: BLE001 — счёт показов не важнее страницы
+        return list(ids)
+    if not ids:
+        return []
+    seen = res[1 if reset else 0]
+    return [i for i, was in zip(ids, seen, strict=True) if not was]
+
+
 async def _remember_served(
     redis: Redis, s: Settings, *, user_id: int, lane: str, ids: Sequence[int], reset: bool
 ) -> None:
@@ -1693,8 +1726,9 @@ class ServedPage:
     - `decision` — курсор решения доступен этому запросу (флаг + живой профиль с
       пересортировкой): клиент узнаёт это из заголовка X-Feed-Decision каждой страницы;
     - `replaced` — страница заменяет буфер клиента за его `keep` (X-Feed-Replace);
-    - `impression_ids` — что считать показом в intrinsic: на замене буфера карточки, отданные
-      раньше, второй раз не считаются (иначе частые замены занижали бы CTR вещей)."""
+    - `impression_ids` — что считать показом в intrinsic (None — всю страницу): при курсоре
+      решения карточка, уже отданная в этой сессии колоды, второй раз не считается, как бы её ни
+      возвращали замены (иначе частые замены занижали бы CTR опущенных вещей)."""
 
     rows: list[FeedRow]
     decision: bool = False
@@ -1774,7 +1808,7 @@ async def serve_page(
     fresh_ids: list[int] | None = None  # ids только что собранной колоды (вливание не нужно)
     built_prop: float | None = None  # пропенсити ε свежей сборки (лог выдачи)
     swap: TailRefresh | None = None  # замена буфера по курсору решения
-    served_before: set[int] = set()  # отданное до замены: годный keep и показы без повтора
+    served_before: set[int] = set()  # отданное до замены: годный keep (буфер клиента)
     lock_busy = False  # замене лок не достался — обычная страница без второго ожидания
     if cursor is None:
         # Ступень 1: полный reload → свежая колода (RENAME-swap поверх старой). Троттлинг
@@ -1790,7 +1824,17 @@ async def serve_page(
                 )
             except Exception:  # noqa: BLE001
                 return None
-        if not throttled:
+        if throttled:
+            # Колода та же, но буфер клиента новый: всё, что в ней решено до этой минуты, скоуп
+            # и так не отдаст, а вернувшееся из «Мимо» должно снова считаться нерешённым (гейт
+            # tester E). Best-effort: без метки курсор решения просто не включится.
+            try:
+                await redis.set(
+                    deck_born_key(user_id, lane), f"{time.time():.3f}", ex=s.feed_deck_ttl_sec
+                )
+            except Exception:  # noqa: BLE001, S110
+                pass
+        else:
             built = await build_snapshot(
                 session,
                 redis,
@@ -1933,9 +1977,13 @@ async def serve_page(
     rows = await _hydrate(session, scope, tail, limit)
     page_ids = [item.id for item, _n, _g in rows]
     impression_ids: list[int] | None = None
+    if decision:
+        # С курсором решения одну карточку отдают не раз: показ — один на сессию колоды (гейт
+        # tester E, MEDIUM). Без него повторов нет, и лишний запрос в Valkey ни к чему.
+        impression_ids = await _new_impressions(
+            redis, s, user_id=user_id, lane=lane, ids=page_ids, reset=cursor is None
+        )
     if swap is not None:
-        # Отданное раньше (буфер, который клиент выбросил) уже посчитано показом один раз.
-        impression_ids = [i for i in page_ids if i not in served_before]
         # Отданное после замены — ровно буфер клиента: оставленное на экране и эта страница.
         # Выброшенные карточки он не видел, и ступени 3–4 не должны их прятать (гейт tester E,
         # LOW-5). Дедуп дублей у клиентов с курсором решения свой, а старые keep не шлют.
@@ -2018,6 +2066,7 @@ async def forget(redis: Redis, user_id: int) -> None:
             deck_explore_key(user_id, lane),
             deck_built_at_key(user_id, lane),
             deck_born_key(user_id, lane),
+            deck_shown_key(user_id, lane),
             deck_scope_sig_key(user_id, lane),
             served_key(user_id, lane),
         ]
@@ -2042,6 +2091,7 @@ __all__ = [  # noqa: RUF022 — сгруппировано по слоям, не
     "deck_explore_key",
     "deck_built_at_key",
     "deck_born_key",
+    "deck_shown_key",
     "deck_scope_sig_key",
     "deck_merge_lock_key",
     "sess_key",

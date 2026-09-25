@@ -544,6 +544,68 @@ async def test_decision_cursor_session_no_dupes_no_loss(
     assert set(shown) == set(ids), set(ids) - set(shown)
 
 
+async def test_session_counts_each_impression_once(
+    api: httpx.AsyncClient,
+    sm: SM,
+    r: Redis,
+    decision_on: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Гейт tester E, MEDIUM: карточку, выброшенную заменой и отданную снова через несколько замен,
+    показ считает один раз за сессию колоды. Сценарий, где это случается: сильное предпочтение
+    красного опускает белые глубоко, и они возвращаются в выдачу не сразу. Иначе опущенные вещи
+    копили бы лишние показы и теряли CTR у всех."""
+    monkeypatch.setattr(decision_on, "feed_attr_features", True)
+    await r.delete(feed_ranking.IMPRESSIONS_PENDING)
+    ids = await _catalog(sm, _red_white(80))
+    red = set(ids[::2])
+    uid = await _viewer(sm, "+79990007015")
+    rng = random.Random(3)
+    cl = _Client(items=_ids(await _get(api, uid)))
+    since = 0
+    for _ in range(40):
+        if cl.idx >= len(cl.items):
+            cl.append(_ids(await _get(api, uid, f"&cursor={cl.items[-1]}")))
+        iid = cl.items[cl.idx]
+        await _swipe(api, uid, iid, like=(iid in red) == (rng.random() < 0.8))
+        cl.shown.append(iid)
+        cl.idx += 1
+        since += 1
+        if since >= 2 and len(cl.items) - cl.idx > 2:
+            since = 0
+            keep = cl.items[cl.idx : cl.idx + 2]
+            resp = await _get(api, uid, _keep_qs(cl.items[-1], keep))
+            if resp.headers.get("x-feed-replace") == "1":
+                cl.apply_replace(keep, _ids(resp))
+            else:
+                cl.append(_ids(resp))
+    raw = await r.hgetall(feed_ranking.IMPRESSIONS_PENDING)  # type: ignore[misc]
+    pending = {int(k): int(v) for k, v in raw.items()}
+    assert len(cl.shown) == len(set(cl.shown))
+    assert pending and max(pending.values()) == 1, {k: v for k, v in pending.items() if v > 1}
+
+
+async def test_throttled_reload_moves_born_mark(
+    api: httpx.AsyncClient,
+    sm: SM,
+    r: Redis,
+    decision_on: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Перезагрузка без пересборки (FEED_DECK_MIN_REBUILD_SEC) — буфер клиента новый: метка сборки
+    для курсора решения сдвигается, колода та же (гейт tester E)."""
+    monkeypatch.setattr(decision_on, "feed_deck_min_rebuild_sec", 600)
+    await _catalog(sm, _red_white(30))
+    uid = await _viewer(sm, "+79990007016")
+    await _get(api, uid)
+    deck = await _deck(r, uid)
+    born = float(await r.get(feed_deck.deck_born_key(uid, "darom")))
+    await asyncio.sleep(0.01)
+    await _get(api, uid)
+    assert await _deck(r, uid) == deck
+    assert float(await r.get(feed_deck.deck_born_key(uid, "darom"))) > born
+
+
 @pytest.mark.parametrize("how", ["reclaim", "unfavorite"])
 async def test_returned_item_is_served_again(
     api: httpx.AsyncClient, sm: SM, r: Redis, decision_on: Settings, how: str
