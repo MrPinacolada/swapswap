@@ -467,3 +467,41 @@ evict+count+add или MULTI на ZSET. Приоритет — до роста �
 Контракт для клиента: тело `ShopDecisionIn` шлётся и на `DELETE …/favorite` (RN fetch и OkHttp тело
 у DELETE передают); `interaction_id` для Shop принимается ради общего с Даром контракта, но
 дедупа по нему нет и не нужно: «сердце → снять» на той же карточке даёт две строки при любом id.
+
+## T-env-1 · Калибровка лент Shop и Даром живёт в env, а должна в коде (владелец 25.09)
+
+Эпик Shop и план ленты (волны A–E) добавили в `core/config.py` около 150 полей `shop_*`,
+`feed_*`, `profile_*`, `taste_*`, `attention_*`. Каждое поле `Settings` автоматически становится
+env, хотя окружение одно (прод) и большинство из них никто не будет крутить в Coolify.
+
+**Правило.** В env остаётся только то, что переключают на проде без релиза:
+- рубильники выката: `FEED_PROFILE_V2`, `FEED_ATTENTION`, `FEED_ATTR_FEATURES`,
+  `FEED_DECISION_CURSOR`, `FEED_SIMILAR`, `FEED_HOLDOUT_PCT`, `SHOP_FEED_ENABLED`,
+  `SHOP_PROFILE_V2`, `SHOP_OUT_COUNTER_ENABLED`, `MODERATION_KIDS_GENDER`;
+- деньги и внешние сервисы: `SHOP_ATTRS_ENABLED`, `SHOP_ATTRS_DISABLED_STORES`,
+  `SHOP_FRAMES_ENABLED`, `SHOP_FRAMES_STORES`, `SHOP_FRAMES_DAILY_CAP`, `SHOP_FRAMES_MODEL`,
+  `SHOP_FRAMES_ENDPOINT`, `SHOP_DISABLED_CONNECTORS`, `SHOP_MEDIA_ORPHAN_DELETE`;
+- аварийные лимиты: `FEED_READ_RATE_*`, `SHOP_FEED_RATE_*`, `SHOP_ACTION_RATE_*`.
+
+Всё остальное — веса, пороги, окна, сроки, размеры страниц и партий (меняются только по
+аналитике) — переезжает константами в один модуль (`core/feed_tuning.py`), значения те же.
+Заодно: `FEED_RERANK_ON_PAGE` сливается с `FEED_PROFILE_V2` (их всегда включают вместе);
+`FEED_KIDS_PROFILE`, `SHOP_ATTENTION`, `SHOP_ATTR_FEATURES`, `SHOP_SOFT_QUOTA`,
+`SHOP_COLOR_FEED_FALLBACK` становятся постоянно включёнными (их выключает `SHOP_PROFILE_V2`).
+Старые поля `config.py` вне Shop и плана ленты не трогать.
+
+**Объём.** ~120 полей, ~360 мест чтения в 25 файлах `app/` и ~140 в 23 файлах тестов (тесты
+подменяют настройки через `monkeypatch.setattr(settings, …)` → станут подменять константы
+модуля; читать их только как `feed_tuning.X`, не `from … import X`, иначе подмена не сработает).
+Поведение не меняется, производительность тоже (чтение поля синглтона и константы модуля — одно
+и то же по цене).
+
+**Почему не только чистота — и чем закрыто до правки:**
+- значение, заданное в Coolify, молча перебивает дефолт из кода. Два дефолта уже менялись:
+  `SHOP_W_TASTE` 12 → 28, `FEED_DECK_EXPLORE_DEPTH` 60 → 0. Перед деплоем проверить, что они (и
+  вообще калибровочные имена) в Coolify не заданы;
+- backend и worker могут разъехаться: флаги профиля (`FEED_ATTR_FEATURES`, `SHOP_ATTR_FEATURES`,
+  `FEED_KIDS_PROFILE`, `PROFILE_*`) должны совпадать у обоих ресурсов — правило записано в
+  `docs/operations/feed-v2-rollout.md`;
+- два поля с валидатором не дадут бэку стартовать при неверном значении:
+  `FEED_LOG_META_TTL_SEC` > 7200 и `SHOP_FEED_HIDE_AFTER_MISSES` > 2.
