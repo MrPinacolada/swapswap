@@ -35,6 +35,7 @@ import logging
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from redis.asyncio import Redis
@@ -128,24 +129,47 @@ async def load(
     return profile
 
 
-async def _build(
-    session: AsyncSession, redis: Redis | None, s: Settings, *, user_id: int
+async def load_frozen(
+    session: AsyncSession,
+    s: Settings,
+    *,
+    user_id: int,
+    as_of: datetime,
 ) -> ShopProfile:
-    sizes = await _sizes_from_items(session, user_id)
+    """Профиль «на момент якоря» для keyset-фолбэка ленты (H1): мимо кэша, и из базы берётся
+    только то, что было создано до `as_of` — публикации, сохранённое, гардероб. Сердце посреди
+    сессии двигало бы медиану коридора цены, скор плыл бы между страницами, и keyset терял бы
+    карточки; с отсечкой по времени профиль одной сессии один и тот же на каждой странице.
+    Удалённое за сессию (снятое сердце, вещь из шкафа) так не вернуть — это редкость, а цена
+    промаха — одна-две карточки в режиме, который и так аварийный.
+
+    Память шторки (размеры, «не дороже N») живёт в Valkey без истории, поэтому здесь её нет
+    вовсе (ревью H1): фолбэк начинается как раз без Valkey, а ожившее посреди сессии хранилище с
+    чужой за это время шторкой сдвинуло бы коридор цены и увело границу keyset."""
+    return await _build(session, None, s, user_id=user_id, as_of=as_of)
+
+
+async def _build(
+    session: AsyncSession,
+    redis: Redis | None,
+    s: Settings,
+    *,
+    user_id: int,
+    as_of: datetime | None = None,
+) -> ShopProfile:
+    sizes = await _sizes_from_items(session, user_id, as_of)
     for code in await _remembered_sizes(redis, user_id):
         scale = _SCALE_OF.get(code)
         if scale is not None:
             sizes.setdefault(scale, set()).add(code)
 
-    prices = [
-        int(p)
-        for p in await session.scalars(
-            select(ShopFavorite.saved_price).where(ShopFavorite.user_id == user_id)
-        )
-    ]
+    saved = select(ShopFavorite.saved_price).where(ShopFavorite.user_id == user_id)
+    if as_of is not None:
+        saved = saved.where(ShopFavorite.created_at <= as_of)
+    prices = [int(p) for p in await session.scalars(saved)]
     price_lo, price_hi = _corridor(prices, await _remembered_price_max(redis, user_id))
 
-    colors, group_counts = await _wardrobe(session, user_id)
+    colors, group_counts = await _wardrobe(session, user_id, as_of)
     color_words: tuple[str, ...] = ()
     if colors:
         vocabulary = [
@@ -171,16 +195,17 @@ async def _build(
     )
 
 
-async def _sizes_from_items(session: AsyncSession, user_id: int) -> dict[str, set[str]]:
+async def _sizes_from_items(
+    session: AsyncSession, user_id: int, as_of: datetime | None = None
+) -> dict[str, set[str]]:
     """Модальный размер по каждой шкале среди собственных публикаций любого статуса. Ничья —
     меньший размер шкалы (детерминированно; какой именно — не важно, важно не прыгать между
     запросами)."""
+    where = [Item.owner_id == user_id, Item.size.isnot(None)]
+    if as_of is not None:
+        where.append(Item.created_at <= as_of)
     rows = (
-        await session.execute(
-            select(Item.size, func.count())
-            .where(Item.owner_id == user_id, Item.size.isnot(None))
-            .group_by(Item.size)
-        )
+        await session.execute(select(Item.size, func.count()).where(*where).group_by(Item.size))
     ).all()
     counts = {str(size.value): int(n) for size, n in rows if size is not None}
     out: dict[str, set[str]] = {}
@@ -212,14 +237,19 @@ def _corridor(prices: Sequence[int], price_max: int | None) -> tuple[int | None,
     return lo, hi
 
 
-async def _wardrobe(session: AsyncSession, user_id: int) -> tuple[set[str], dict[str, int]]:
+async def _wardrobe(
+    session: AsyncSession, user_id: int, as_of: datetime | None = None
+) -> tuple[set[str], dict[str, int]]:
     """Один запрос на оба источника из гардероба: (группа, семья цвета, сколько). Семьи — только
     известные нейроразметке (`shop_color_map.FAMILIES`), чужое слово в JSON не считается."""
     color = WardrobeItem.visual_attrs["color_primary"].astext
+    where = [WardrobeItem.user_id == user_id]
+    if as_of is not None:
+        where.append(WardrobeItem.created_at <= as_of)
     rows = (
         await session.execute(
             select(WardrobeItem.group_key, color, func.count())
-            .where(WardrobeItem.user_id == user_id)
+            .where(*where)
             .group_by(WardrobeItem.group_key, color)
         )
     ).all()

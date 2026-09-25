@@ -126,7 +126,7 @@ async def feed(
         session_id=analytics.session_hash(token),
         redis=redis,
     )
-    if cursor is None:
+    if not cursor:
         await session.commit()  # `shop_feed_loaded` — первая страница = открытие ленты
     return page
 

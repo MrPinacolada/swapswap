@@ -1214,21 +1214,21 @@ async def test_first_page_logs_bubble_metrics(
     assert not any("пузырь" in m for m in lines)
 
 
-async def test_session_boost_lifts_the_group_you_just_hearted(
+async def test_session_hash_is_written_but_the_shop_feed_ignores_it(
     api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """feed-signals §12.4 в ленте магазинов: за тем же флагом и через тот же hash, что у Даром.
-    Сердце на пальто → группа OUTERWEAR получает +2 → на следующей странице пальто выше платьев,
-    хотя по свежести оно проигрывает всем."""
+    """feed-signals §12.4: сердце и скип в Shop по-прежнему пишут общий hash `feed:sess:{uid}`
+    (его читает колода Даром), но лента магазинов слагаемое больше НЕ читает (H1, план 25.09):
+    живой профиль придёт в Ф2b, а плывущий между страницами скор ломал бы keyset-фолбэк.
+    Сердце на пальто не поднимает второе пальто над платьями."""
     from redis.asyncio import Redis
 
     from app.services import feed_deck
 
     monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
     monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
-    # Буст сессии — слагаемое ВНУТРИ яруса свежести, а не поверх него: свежая поставка всё равно
-    # идёт первой (это про новинки, и так задумано). Поэтому платья здесь на день свежее пальто —
-    # разрыв по свежести ≈ 0.4 балла, и одного сердца (+2) хватает, чтобы его перекрыть.
+    # Платья на день свежее пальто — разрыв по свежести ≈ 0.4 балла; до H1 одного сердца (+2)
+    # хватало, чтобы пальто встало первым.
     d_ids, c_ids = await _catalogue(sm, dresses=6, coats=2, dresses_age_days=13)
     uid = await _user(sm, "+79995550055")
     redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
@@ -1237,7 +1237,6 @@ async def test_session_boost_lifts_the_group_you_just_hearted(
         before, _ = await _feed_ids(api, uid, limit=8)
         assert all(i in d_ids for i in before[:6]), before
 
-        # Сердце на первом пальто. Сохранённое из ленты уходит — а второе пальто должно всплыть.
         r = await api.post(f"/shop/products/{c_ids[0]}/favorite", headers=_auth(uid))
         assert r.status_code == 200, r.text
         stored = await redis.hgetall(feed_deck.sess_key(uid))
@@ -1247,9 +1246,8 @@ async def test_session_boost_lifts_the_group_you_just_hearted(
         )
 
         after, _ = await _feed_ids(api, uid, limit=8)
-        assert after[0] == c_ids[1], after
+        assert after == [i for i in before if i != c_ids[0]], (before, after)
 
-        # Скип второго пальто — −1 к той же группе (без dwell любой скип считается быстрым).
         r = await api.post(f"/shop/products/{c_ids[1]}/skip", headers=_auth(uid))
         assert r.status_code == 204
         stored = await redis.hgetall(feed_deck.sess_key(uid))

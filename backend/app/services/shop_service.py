@@ -8,16 +8,28 @@
 - **Ранжирование в SQL, без снапшота колоды.** У Даром колода собирается в Valkey, потому что
   intrinsic-скор пересчитывает воркер и участвуют ε-пины. У товаров скор — три слагаемых, все
   считаются на месте: вкус по `category_key` из `user_category_taste` (тот же сигнал, что у
-  Даром), скидка (`old_price > price`) и свежесть от `first_seen_at`. Курсор стабилен: он несёт
-  «якорь» времени первой страницы, от которого считается свежесть на всех следующих, и позицию
-  `(ярус, скор, id)` — чистый keyset без потерь и дублей.
+  Даром), скидка (`old_price > price`) и свежесть от `first_seen_at`. Курсор несёт «якорь»
+  времени первой страницы, от которого считается свежесть на всех следующих.
+- **Пагинация по множеству отданного (H1, аудит 25.09).** Keyset по `(ярус, скор, id)` терял
+  треть лучших карточек: ярус считался после исключения сохранённого и скрытого, человек за
+  страницу свайпал 15 карточек, ранги магазина сдвигались, и граница курсора отсекала 4–6-е
+  места каждого магазина. Теперь id каждой отданной страницы ложатся в Valkey ZSET на (uid,
+  лента, сессия) с номером страницы, и страница N+1 — та же SQL-сборка с ярусами по скоупу
+  МИНУС отданное на страницах 0…N: границы нет, значит нечего терять, и профиль может меняться
+  между страницами. Номер страницы едет в курсоре, поэтому повтор того же курсора (ответ
+  потерялся по таймауту) собирает ту же страницу, а не следующую; опоздавшая попытка старой
+  страницы в множество уже не пишет (`_served_write`). Valkey лёг,
+  множество протухло или переросло потолок — keyset-фолбэк: ярус по скоупу БЕЗ исключений
+  человека (их сдвиг и был причиной потерь; исключения — снаружи окна), профиль заморожен на
+  якорь (`shop_profile.load_frozen`, без памяти шторки из Valkey). Режим сессии едет в курсоре
+  и назад не переключается: после фолбэка отданное в множестве неполное.
 - **Квота на магазин** (19-feed-mapping §5 п.5): не больше `shop_store_run_max` карточек подряд из
   одного магазина. Два механизма. В SQL каталог каждого магазина режется на ярусы по N
   (`row_number` внутри магазина): лучшие N всех магазинов идут раньше следующих N — так один
   магазин с сотней товаров не занимает первые пять страниц. Внутри страницы порядок дополнительно
   перемешивается (`_spread_store_runs`), чтобы ярусы не склеивались на границе (A A A | A A A).
-  Перемешивается ТОЛЬКО префикс выдачи, поэтому курсор — ранжированно-последняя карточка
-  страницы — остаётся верным keyset'ом.
+  Перемешивается ТОЛЬКО выданная страница, поэтому граница keyset-фолбэка — ранжированно-
+  последняя карточка страницы — остаётся верной.
 - **Профиль человека (фаза C, D-0.49) — в `shop_profile`.** Размер по шкалам, ценовой коридор,
   семьи цвета из гардероба, комплементарность по группам и город (`ShopStore.cities` ×
   `User.city`, D-0.28) — пять слагаемых, все ДО ярусов и все ранжируют, а не прячут. Считаются
@@ -25,9 +37,11 @@
 - **`user_id` наружу не уходит.** `subid` в партнёрской ссылке и в `shop_out_clicks` — хэш сессии
   (`analytics.session_hash`), который приносит роутер.
 
-Известное упрощение: между страницами множество кандидатов может сдвинуться (сохранила товар на
-первой странице → ярусы магазина пересчитались) — карточка может выпасть или встать раньше.
-Для витрины магазинов это приемлемо; снапшот, как у Даром, — если замер покажет, что мешает.
+Известное упрощение: переход из режима множества в фолбэк ПОСРЕДИ сессии (Valkey упал между
+страницами, человек вернулся через полчаса) продолжает keyset от границы, посчитанной в другой
+нумерации ярусов, — там возможны потери. Сессия, начавшаяся без Valkey, идёт в фолбэке с первой
+страницы и не теряет ничего. Ночной пересчёт вкуса и снятие фида посреди сессии тоже сдвигают
+скор — это раз в сутки.
 """
 
 from __future__ import annotations
@@ -37,7 +51,9 @@ import binascii
 import json
 import logging
 import math
-from collections.abc import Callable, Mapping, Sequence
+import re
+import secrets
+from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -46,8 +62,10 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from redis.asyncio import Redis
 from sqlalchemy import (
+    BigInteger,
     DateTime,
     Float,
+    all_,
     and_,
     case,
     cast,
@@ -61,6 +79,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -211,6 +230,14 @@ def _cursor_id(data: dict[str, Any]) -> int:
 _MAX_EXPLORE_IN_CURSOR = 20
 
 
+# Ид сессии листания в курсоре (H1): случайный hex, ключ множества отданного в Valkey. Строгий
+# формат — потому что он уходит в имя ключа, а приходит от клиента.
+_SESSION_RE = re.compile(r"[0-9a-f]{8,32}")
+# Номер страницы в сессии (H1): 50 карточек × 10 000 страниц — больше потолка множества, так что
+# честный клиент в него не упрётся, а число из курсора не уедет в Valkey-скор мусором.
+_MAX_PAGE = 10_000
+
+
 @dataclass(frozen=True)
 class _FeedCursor:
     anchor: datetime
@@ -218,10 +245,17 @@ class _FeedCursor:
     score: float | None = None
     last_id: int | None = None
     # ε-подмес (21-feed-personalisation §2 п.4): id, показанные на первой странице ВНЕ ранга.
-    # Едут в курсоре, а не в Valkey: следующие страницы их исключают, и дублей нет по построению,
-    # а состояния на сервере — тоже нет (перезапуск, второе устройство, потерянный ключ — ничего
-    # не ломают). Старый курсор без поля читается как «исключать нечего».
+    # Нужны keyset-фолбэку: в режиме множества они и так лежат в отданном. Старый курсор без
+    # поля читается как «исключать нечего».
     exclude: tuple[int, ...] = ()
+    # H1: сессия листания — ключ множества отданного. Нет (курсор старого бэка) — keyset.
+    session: str | None = None
+    # H1: номер страницы, которую этот курсор запрашивает (первая — 0). Отданное лежит в Valkey с
+    # номером страницы, и страница p исключает только страницы < p: повтор того же курсора
+    # (таймаут мобилки 15 с, ответ потерялся) собирает ту же страницу, а не следующую.
+    page: int = 0
+    # H1: сессия ушла в keyset-фолбэк и назад не возвращается (в множестве не всё отданное).
+    keyset: bool = False
 
     @classmethod
     def parse(cls, cursor: str) -> _FeedCursor:
@@ -234,6 +268,17 @@ class _FeedCursor:
             if not isinstance(raw_x, list) or len(raw_x) > _MAX_EXPLORE_IN_CURSOR:
                 raise ValueError("bad explore list")
             exclude = tuple(int(v) for v in raw_x)
+            raw_n = data.get("n")
+            if raw_n is not None and not (isinstance(raw_n, str) and _SESSION_RE.fullmatch(raw_n)):
+                raise ValueError("bad session")
+            raw_m = data.get("m")
+            if raw_m not in (None, "k"):
+                raise ValueError("bad mode")
+            raw_p = data.get("p")
+            if raw_p is not None and (
+                isinstance(raw_p, bool) or not isinstance(raw_p, int) or not 0 < raw_p <= _MAX_PAGE
+            ):
+                raise ValueError("bad page")
         except (KeyError, TypeError, ValueError) as exc:
             raise _bad_cursor() from exc
         if anchor.tzinfo is None:
@@ -243,9 +288,27 @@ class _FeedCursor:
             raise _bad_cursor()
         if any(not (0 < v < _MAX_ID) for v in exclude):
             raise _bad_cursor()
-        return cls(anchor=anchor, tier=tier, score=score, last_id=last_id, exclude=exclude)
+        return cls(
+            anchor=anchor,
+            tier=tier,
+            score=score,
+            last_id=last_id,
+            exclude=exclude,
+            session=raw_n,
+            page=raw_p or 0,
+            # Режим множества — только с сессией И номером страницы; без любого из них — keyset.
+            keyset=raw_m == "k" or raw_n is None or raw_p is None,
+        )
 
-    def encode(self, *, tier: int, score: float, last_id: int, exclude: Sequence[int] = ()) -> str:
+    def encode(
+        self,
+        *,
+        tier: int,
+        score: float,
+        last_id: int,
+        exclude: Sequence[int] = (),
+        keyset: bool,
+    ) -> str:
         payload: dict[str, Any] = {
             "a": self.anchor.isoformat(),
             "t": tier,
@@ -255,7 +318,100 @@ class _FeedCursor:
         merged = tuple(dict.fromkeys((*self.exclude, *exclude)))[:_MAX_EXPLORE_IN_CURSOR]
         if merged:
             payload["x"] = list(merged)
+        if self.session is not None:
+            payload["n"] = self.session
+        if keyset:
+            payload["m"] = "k"
+        elif self.session is not None:
+            payload["p"] = self.page + 1
         return _encode_cursor(payload)
+
+
+def _served_key(user_id: int, position: str, session: str) -> str:
+    """H1: отданные id одной сессии листания — ZSET «id → номер страницы». Префикс `shop:` —
+    тот же, что у профиля и лимитера Shop."""
+    return f"shop:feed:served:{user_id}:{position}:{session}"
+
+
+async def _served_read(
+    redis: Redis | None, s: Settings, key: str, *, before_page: int
+) -> set[int] | None:
+    """Отданное на страницах сессии раньше `before_page` или None — «множеству верить нельзя,
+    уходим в фолбэк»: Valkey молчит, ключ протух (у живой сессии страница 0 в нём есть всегда:
+    первая страница без карточек курсора не даёт) или перерос потолок `shop_feed_served_max`.
+    Страницы ≥ `before_page` не читаются: это прошлая попытка этой же страницы, ответ которой до
+    клиента не доехал."""
+    if redis is None:
+        return None
+    try:
+        raw = await redis.zrangebyscore(key, 0, before_page - 1)
+    except Exception:  # noqa: BLE001 — лента без Valkey жить обязана
+        _log.warning("shop-feed: served set read failed, keyset fallback")
+        return None
+    if not raw or len(raw) >= s.shop_feed_served_max:
+        return None
+    try:
+        return {int(v) for v in raw}
+    except (TypeError, ValueError):
+        return None
+
+
+# KEYS[1] — множество отданного; ARGV[1] — номер страницы, ARGV[2] — TTL, дальше id. Скрипт, а
+# не MULTI: решение «писать или нет» зависит от того, что уже лежит в ключе.
+_SERVED_WRITE_LUA = """
+if redis.call('ZCOUNT', KEYS[1], '(' .. ARGV[1], '+inf') > 0 then
+  return 0
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], ARGV[1], ARGV[1])
+for i = 3, #ARGV do
+  redis.call('ZADD', KEYS[1], ARGV[1], ARGV[i])
+end
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+
+
+async def _served_write(
+    redis: Redis | None, s: Settings, key: str, *, page: int, ids: Sequence[int]
+) -> bool:
+    """Записать страницу `page` в отданное и продлить TTL — одним скриптом, атомарно.
+
+    - Прошлая попытка той же страницы (ответ потерялся, мобилка повторила курсор) стирается:
+      иначе карточки недоставленного ответа числились бы отданными и больше не появились.
+    - Если в множестве уже есть страницы ПОЗЖЕ `page`, запись не делается вовсе (ревью H1): это
+      опоздавшая попытка, чей ответ никто не прочтёт, — клиент получил повтор и ушёл дальше.
+      Стерев «всё от `page`», она выбросила бы следующую страницу из отданного, и та пришла бы
+      второй раз.
+
+    False — Valkey не ответил, и сессия дальше идёт keyset'ом: иначе следующая страница
+    повторила бы эту."""
+    if redis is None or not ids:
+        return False
+    try:
+        await redis.eval(  # type: ignore[misc]
+            _SERVED_WRITE_LUA,
+            1,
+            key,
+            str(page),
+            str(s.shop_feed_served_ttl_sec),
+            *(str(i) for i in ids),
+        )
+    except Exception:  # noqa: BLE001
+        _log.warning("shop-feed: served set write failed, keyset fallback")
+        return False
+    return True
+
+
+async def _valkey_alive(redis: Redis | None) -> bool:
+    """Первая страница: режим выбирается ДО сборки. Без Valkey сессия с первой же страницы
+    считается в нумерации фолбэка — тогда она и дальше не теряет ни карточки."""
+    if redis is None:
+        return False
+    try:
+        return bool(await redis.ping())
+    except Exception:  # noqa: BLE001
+        _log.warning("shop-feed: Valkey unavailable, keyset fallback from page 1")
+        return False
 
 
 # ── Видимость и скор ─────────────────────────────────────────────────────────────────────────
@@ -336,20 +492,24 @@ def _discounted() -> ColumnElement[bool]:
     return and_(ShopProduct.old_price.isnot(None), ShopProduct.old_price > ShopProduct.price)
 
 
-def _user_exclusions(user_id: int, now: datetime) -> list[ColumnElement[bool]]:
+def _user_exclusions(
+    user_id: int, now: datetime, product_id: ColumnElement[Any] | None = None
+) -> list[ColumnElement[bool]]:
     """Минус скрытые на срок (D-0.9) и уже сохранённые (сохранённое живёт во вкладке, в ленте ему
-    делать нечего)."""
+    делать нечего). `product_id` — колонка id снаружи окна (keyset-фолбэк, H1); по умолчанию
+    `ShopProduct.id`."""
+    pid = product_id if product_id is not None else ShopProduct.id
     return [
         ~exists(
             select(ShopSwipeLeft.id).where(
                 ShopSwipeLeft.user_id == user_id,
-                ShopSwipeLeft.product_id == ShopProduct.id,
+                ShopSwipeLeft.product_id == pid,
                 ShopSwipeLeft.until > now,
             )
         ),
         ~exists(
             select(ShopFavorite.id).where(
-                ShopFavorite.user_id == user_id, ShopFavorite.product_id == ShopProduct.id
+                ShopFavorite.user_id == user_id, ShopFavorite.product_id == pid
             )
         ),
     ]
@@ -525,18 +685,6 @@ def _insert_at[T](rows: Sequence[T], pins: Sequence[T], positions: Sequence[int]
     for pos, row in zip(positions, pins, strict=False):
         out.insert(min(pos, len(out)), row)
     return out
-
-
-def _session_term(s: Settings, boost: Mapping[str, float]) -> ColumnElement[Any] | None:
-    """Слагаемое сессии: `w_sess · clamp(eff/6, −0.5, 1)` по группе категории товара — та же
-    формула, что у колоды Даром (feed-signals §12.4), вес свой. None — слагаемого нет."""
-    if not boost:
-        return None
-    whens = [
-        (Category.group_key == group, min(max(eff / 6.0, -0.5), 1.0) * s.shop_w_sess)
-        for group, eff in boost.items()
-    ]
-    return case(*whens, else_=0.0)
 
 
 def _log_bubble(
@@ -842,32 +990,38 @@ async def feed(
     filters: FeedFilters,
     storage: StorageProvider,
     session_id: str | None,
-    # Valkey нужен только сессионному бусту; None (тесты, вызовы без роутера) — буста нет.
+    # Valkey: множество отданного (H1), кэш профиля, память шторки. None (тесты, вызовы без
+    # роутера) — keyset-фолбэк с первой страницы.
     redis: Redis | None = None,
 ) -> ShopFeedPage:
-    """Колода Shop: keyset по `(ярус, скор, id)` с якорем времени в курсоре, квота на магазин,
-    минус скрытые и сохранённые. На первой странице пишет `shop_feed_loaded` (в транзакцию
-    вызывающего; коммит — за роутером)."""
+    """Колода Shop: лучшие по `(ярус, скор, id)` минус отданное в этой сессии (H1), квота на
+    магазин, минус скрытые и сохранённые; без Valkey — keyset с якорем времени в курсоре. На
+    первой странице пишет `shop_feed_loaded` (в транзакцию вызывающего; коммит — за роутером)."""
     s = get_settings()
     now = datetime.now(UTC)
-    cur = _FeedCursor.parse(cursor) if cursor else _FeedCursor(anchor=now)
-    first_page = cursor is None
+    # Пустая строка — тоже первая страница: httpx и часть клиентов шлют `cursor=` вместо пропуска.
+    first_page = not cursor
+    if not cursor:
+        cur = _FeedCursor(anchor=now, session=secrets.token_hex(8))
+        keyset = not await _valkey_alive(redis)
+    else:
+        cur = _FeedCursor.parse(cursor)
+        keyset = cur.keyset
+    served_key = _served_key(user_id, position, cur.session) if cur.session else None
+    served: set[int] = set()
+    if not first_page and not keyset and served_key is not None:
+        got = await _served_read(redis, s, served_key, before_page=cur.page)
+        if got is None:
+            keyset = True
+        else:
+            served = got
 
     # Персонализация всегда включена (владелец 23.09, D-0.49): выключателя «не подстраивать
     # магазины» нет, прекратить обработку можно только удалением аккаунта.
     taste = _taste_subquery(user_id, s, cur.anchor, lane=TasteLane.for_position(position))
-    # Сессионный буст (feed-signals §12.4) — тот же hash, что читает колода Даром, за тем же
-    # флагом. Словарь group → eff превращается в CASE по группе категории товара; пустой словарь
-    # (флаг выключен, Valkey молчит, сессии нет) — слагаемого нет и джойна на группу тоже.
-    boost = (
-        await feed_deck.session_boost(redis, s, user_id=user_id)
-        if redis is not None and s.feed_sess_enabled
-        else {}
-    )
-    sess_term = _session_term(s, boost)
+    # Сессионного слагаемого (feed-signals §12.4) в ленте Shop больше нет (H1): живой профиль
+    # придёт в Ф2b, а плывущий между страницами скор ломал бы keyset-фолбэк.
     score = _score_expr(s, cur.anchor, taste.c.t)
-    if sess_term is not None:
-        score = score + sess_term
     # Фаза B (D-0.49, 21-feed-personalisation §3а.1): вкус по магазину — малым весом
     # (`shop_w_store`) и ВНУТРИ яруса: ярус ниже считается от этого же скора, а квота «не больше
     # N подряд от магазина» остаётся жёстким пределом. Outer join по `store_id` — ниже, у `base`.
@@ -879,7 +1033,13 @@ async def feed(
     # выбранный чип должен сказаться на этом же запросе, а не через TTL кэша.
     if first_page:
         await shop_profile.remember_filters(redis, s, user_id=user_id, filters=filters)
-    profile = await shop_profile.load(session, redis, s, user_id=user_id)
+    # Режим множества читает живой профиль: границы keyset нет, и профилю можно меняться между
+    # страницами. Фолбэку нужен один и тот же скор на всех страницах — профиль на момент якоря.
+    profile = (
+        await shop_profile.load_frozen(session, s, user_id=user_id, as_of=cur.anchor)
+        if keyset
+        else await shop_profile.load(session, redis, s, user_id=user_id)
+    )
     for term in shop_profile.terms(s, profile):
         score = score + term
     tier = (
@@ -901,22 +1061,38 @@ async def feed(
     )
     base = base.outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
     base = base.outerjoin(store_taste, store_taste.c.store_id == ShopProduct.store_id)
-    if sess_term is not None or shop_profile.needs_category(profile):
-        # Группа товара нужна любому групповому слагаемому: сессии и комплементарности (фаза C).
+    if shop_profile.needs_category(profile):
+        # Группа товара нужна комплементарности (фаза C).
         base = base.outerjoin(Category, Category.key == ShopProduct.category_key)
-    scope = [*_visible_where(position), *_user_exclusions(user_id, now), *_filter_where(filters)]
-    if cur.exclude:
-        # Подмешанное на первой странице второй раз не показываем (см. `_FeedCursor.exclude`).
-        scope.append(ShopProduct.id.not_in(cur.exclude))
-    cand = base.where(*scope).cte("shop_cand")
+    catalog = [*_visible_where(position), *_filter_where(filters)]
+    # Что человек видеть не должен: ε-подмесу нужен тот же отбор, что ленте.
+    visible = [*catalog, *_user_exclusions(user_id, now)]
+    outer: list[ColumnElement[bool]] = []
+    if keyset:
+        # Фолбэк (H1): ярус по каталогу БЕЗ исключений человека — свайп между страницами ярусы не
+        # сдвигает, граница курсора остаётся верной. Скрытое, сохранённое и подмешанное на первой
+        # странице отсекаются снаружи окна.
+        cand = base.where(*catalog).cte("shop_cand")
+        outer.extend(_user_exclusions(user_id, now, cand.c.id))
+        if cur.exclude:
+            outer.append(cand.c.id.not_in(cur.exclude))
+    else:
+        # Множество (H1): та же сборка с ярусами, по скоупу минус отданное. `<> ALL(массив)` —
+        # один параметр на любое число id (потолок — `shop_feed_served_max`).
+        scope = list(visible)
+        if served:
+            scope.append(ShopProduct.id != all_(literal(sorted(served), ARRAY(BigInteger))))
+        cand = base.where(*scope).cte("shop_cand")
 
     # ε-слоты есть только на первой странице; они ВЫТЕСНЯЮТ хвост ранга, а не растягивают
     # страницу: размер страницы — контракт клиента.
     pins = _explore_positions(s, limit) if first_page else []
     ranked_limit = limit - len(pins)
 
-    stmt = select(cand.c.id, cand.c.store_id, cand.c.category_key, cand.c.score, cand.c.tier)
-    if cur.tier is not None and cur.score is not None and cur.last_id is not None:
+    stmt = select(cand.c.id, cand.c.store_id, cand.c.category_key, cand.c.score, cand.c.tier).where(
+        *outer
+    )
+    if keyset and cur.tier is not None and cur.score is not None and cur.last_id is not None:
         # Все три члена по возрастанию (`-score`, `-id`): Postgres сравнивает ROW одним оператором.
         stmt = stmt.where(
             tuple_(cand.c.tier, -cand.c.score, -cand.c.id)
@@ -931,19 +1107,12 @@ async def feed(
     if pins and rows:
         explore_rows = await _explore_rows(
             session,
-            scope=scope,
+            scope=visible,
             taken_ids=[int(r.id) for r in rows],
             taken_categories={str(r.category_key) for r in rows if r.category_key},
             n=len(pins),
         )
     explore_ids = [int(r.id) for r in explore_rows]
-
-    next_cursor: str | None = None
-    if has_more and rows:
-        last = rows[-1]  # ранжированно-последняя карточка префикса — до перестановки
-        next_cursor = cur.encode(
-            tier=int(last.tier), score=float(last.score), last_id=int(last.id), exclude=explore_ids
-        )
 
     # Сначала подмес, потом разводка по магазинам: квота «не больше N подряд от магазина» —
     # инвариант ленты (19-feed-mapping §5 п.5), а ε-слот — только гарантия присутствия на
@@ -957,16 +1126,31 @@ async def feed(
         lambda r: int(r.store_id),
     )
     page_ids = [int(r.id) for r in ordered]
+
+    next_cursor: str | None = None
+    if has_more and rows:
+        if not keyset and served_key is not None:
+            # Не записали отданное — следующая страница повторила бы эту: дальше keyset.
+            keyset = not await _served_write(redis, s, served_key, page=cur.page, ids=page_ids)
+        last = rows[-1]  # ранжированно-последняя карточка — до перестановки; граница фолбэка
+        next_cursor = cur.encode(
+            tier=int(last.tier),
+            score=float(last.score),
+            last_id=int(last.id),
+            exclude=explore_ids,
+            keyset=keyset,
+        )
+
     if first_page:
         _log_bubble(s, user_id=user_id, position=position, rows=ordered, explore=explore_ids)
     h = await _hydrate(session, page_ids)
     # Курсора это не касается: запрос отдельный, по уже выбранным id, и ни `where`, ни `order_by`
-    # колоды он не трогает (иначе keyset поехал бы на первой же добавленной в шкаф карточке).
+    # колоды он не трогает.
     items = cards_for(
         storage, h, page_ids, await in_wardrobe_ids(session, user_id=user_id, product_ids=page_ids)
     )
 
-    if cursor is None:
+    if first_page:
         analytics.emit(
             session,
             "shop_feed_loaded",
