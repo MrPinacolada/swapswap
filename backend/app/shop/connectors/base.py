@@ -591,7 +591,7 @@ class StoreConnector:
         skus = self.build_skus(group, category_key, group_key) if self.has_sizes else []
         best = self._best_offer(group)
         price = min(s.price for s in (_available(skus) or skus)) if skus else best.price
-        old_price = _old_price_for(group, price)
+        old_price = _old_price_for(group, price, best)
         # L-2: число фото у карточки ограничено — каждое это скачивание в медиа-воркере.
         pictures = self.gallery(group)
         erid = next((o.erid for o in group if o.erid), None)
@@ -665,10 +665,16 @@ def _available(skus: list[NormalizedSku]) -> list[NormalizedSku]:
     return [s for s in skus if s.available]
 
 
-def _old_price_for(group: list[RawOffer], price: int) -> int | None:
-    """`oldprice` того оффера, что дал минимальную цену; равный или меньший цены — не скидка
-    (у Zarina `oldprice` стоит у всех, реальная скидка у части), в данных остаётся None."""
-    for offer in sorted(group, key=lambda o: o.price):
+def _old_price_for(group: list[RawOffer], price: int, best: RawOffer | None = None) -> int | None:
+    """`oldprice` того оффера, что дал цену карточки; равный или меньший цены — не скидка
+    (у Zarina `oldprice` стоит у всех, реальная скидка у части), в данных остаётся None.
+
+    Представитель (`best`) проверяется первым: у склеенной карточки Ostin (M11) цвета одной цены
+    могут нести разные `oldprice`, и перечёркнутая цена чужого цвета была бы враньём о скидке."""
+    ranked = sorted(group, key=lambda o: o.price)
+    if best is not None:
+        ranked.insert(0, best)
+    for offer in ranked:
         if offer.price == price:
             if offer.old_price is not None and offer.old_price > price:
                 return offer.old_price

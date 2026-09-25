@@ -2164,3 +2164,22 @@ def test_sportmaster_shoe_halves_and_kids_ranges() -> None:
         ("28", "KIDS_S_28"),
         ("29", "KIDS_S_29"),
     ]
+
+
+def test_ostin_old_price_is_the_representatives() -> None:
+    """M11: цвета склеенной карточки одной цены могут нести разные `oldprice`. Перечёркнутая
+    цена — того цвета, чьи цена и ссылка на карточке (представитель в продаже), а не соседнего:
+    младший цвет распродан, его скидка к карточке отношения уже не имеет."""
+    from dataclasses import replace
+
+    connector = CONNECTORS["admitad_ostin"]
+    gone = replace(
+        _ostin("o1", "Свитшот, Бежевый", vendor_code="OW09-01", color="Бежевый", price=1999),
+        old_price=2999,
+        available=False,
+    )
+    live = _ostin("o2", "Свитшот, Черный", vendor_code="OW09-99", color="Черный", price=1999)
+    (group,) = connector.regroup({"OW09": [live, gone]}).values()
+    card = connector.normalize(group)
+    assert card.price == 1999 and card.out_url == live.url
+    assert card.old_price is None, "скидка распроданного цвета не рисуется на живом"

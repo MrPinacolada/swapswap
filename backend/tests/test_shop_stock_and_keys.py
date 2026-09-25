@@ -526,3 +526,93 @@ async def test_merged_row_is_never_adopted_again(sm: SM) -> None:
     assert stats.rekeyed == 0 and stats.created == 1
     assert rows["OW03-98"].status is ShopProductStatus.HIDDEN
     assert rows["OW03~a"].id == first.id
+
+
+# ── Ревью пакета, второй проход: распроданное по пропускам, SKU без SELECT, слияние скипов ──────
+
+
+async def test_sold_out_by_misses_shows_no_sizes(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """Ушедшая из фида карточка (SOLD_OUT по двум пропускам, `available` у неё прежний) в
+    сохранённых не показывает размеры «в наличии»: купить их уже нельзя."""
+    store_id = await _seed(sm)
+    uid = await _user(sm, "+79990000110")
+    p = _product("gone", skus=[_sku("g44", ItemSize.APPAREL_44, stock=2)])
+    await _sync(sm, store_id, [p], 0)
+    pid = (await _rows(sm))["gone"].id
+    r = await api.get(f"/shop/products/{pid}", headers=_auth(uid))
+    assert r.json()["sizes_in_stock"] == ["g44"]
+
+    await _sync(sm, store_id, [], 1)  # пустое снятие при живом каталоге не считается пропуском
+    await _sync(sm, store_id, [_product("other")], 1)
+    await _sync(sm, store_id, [_product("other")], 2)
+    row = (await _rows(sm))["gone"]
+    assert row.status is ShopProductStatus.SOLD_OUT and row.available
+    r = await api.get(f"/shop/products/{pid}", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "SOLD_OUT" and r.json()["sizes_in_stock"] == []
+
+
+async def test_unrecognized_sold_size_is_zeroed_without_a_per_card_select(sm: SM) -> None:
+    """Снятый фидом SKU с нераспознанной меткой снимок `sizes_in_stock` не двигает. До M10 он
+    лежал с `stock = NULL` и показывался на карточке «в наличии»: снятие обнуляет его пакетным
+    UPDATE, и в установившемся режиме SELECT по SKU на каждую карточку не делает."""
+    from sqlalchemy import event
+
+    store_id = await _seed(sm)
+    products = [
+        _product(
+            f"c{i}",
+            skus=[_sku(f"c{i}-44", ItemSize.APPAREL_44), _sku(f"c{i}-os", None, ok=False)],
+        )
+        for i in range(3)
+    ]
+    await _sync(sm, store_id, products, 0)
+    async with sm() as s, s.begin():
+        for sku in (await s.scalars(select(ShopSku))).all():
+            sku.stock = None  # как писалось до M10
+
+    statements: list[str] = []
+
+    def _log(_conn: Any, _cursor: Any, sql: str, *_a: Any) -> None:
+        statements.append(sql)
+
+    engine = sm.kw["bind"].sync_engine
+    event.listen(engine, "before_cursor_execute", _log)
+    try:
+        stats = await _sync(sm, store_id, products, 1)
+    finally:
+        event.remove(engine, "before_cursor_execute", _log)
+    assert stats.unchanged == 3
+    async with sm() as s:
+        stock = dict((await s.execute(select(ShopSku.external_id, ShopSku.stock))).tuples().all())
+    assert all(stock[f"c{i}-os"] == 0 for i in range(3)), stock
+    assert all(stock[f"c{i}-44"] is None for i in range(3)), stock
+    sku_selects = [
+        q for q in statements if q.lstrip().upper().startswith("SELECT") and "shop_skus" in q
+    ]
+    assert sku_selects == [], "обнуление без SELECT на карточку"
+    sku_updates = [
+        q for q in statements if q.lstrip().upper().startswith("UPDATE shop_skus".upper())
+    ]
+    assert len(sku_updates) == 1, "один UPDATE на батч"
+
+
+async def test_merge_keeps_the_later_skip_of_the_two(sm: SM) -> None:
+    """Человек скрыл обе ценовые подгруппы на разные сроки: после слияния скрытие не короче."""
+    store_id = await _seed(sm)
+    uid = await _user(sm, "+79990000111")
+    await _sync(sm, store_id, [_product("OW04-01"), _product("OW04-98")], 0)
+    rows = await _rows(sm)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                ShopSwipeLeft(user_id=uid, product_id=rows["OW04-01"].id, until=_at(3)),
+                ShopSwipeLeft(user_id=uid, product_id=rows["OW04-98"].id, until=_at(9)),
+            ]
+        )
+    await _sync(sm, store_id, [_product("OW04~a", legacy=("OW04-01", "OW04-98"))], 1)
+    async with sm() as s:
+        lefts = (await s.execute(select(ShopSwipeLeft.product_id, ShopSwipeLeft.until))).all()
+    assert [(pid, until) for pid, until in lefts] == [(rows["OW04-01"].id, _at(9))]

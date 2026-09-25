@@ -760,8 +760,9 @@ def _card(
     pictures = [m.url for m in meta]
     sizes_in_stock: list[str] = []
     # M10: снятый фидом размер лежит с `stock = 0` (колонки `available` у SKU нет), а у
-    # распроданной по фиду карточки (`available = false`) в наличии нет ни одного размера.
-    if prod.has_sizes and prod.available:
+    # распроданной карточки в наличии нет ни одного размера: ни у снятой фидом
+    # (`available = false`), ни у ушедшей из фида (SOLD_OUT по пропускам, `available` там прежний).
+    if prod.has_sizes and prod.available and prod.status != ShopProductStatus.SOLD_OUT:
         seen: set[str] = set()
         for sku in skus:
             if (sku.stock is None or sku.stock > 0) and sku.size_label not in seen:

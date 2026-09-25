@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -82,6 +82,8 @@ from app.shop.ports import NormalizedProduct, StoreConnector, StoreInfo
 _log = logging.getLogger("swap.shop.sync")
 
 BATCH_SIZE = 500
+# Пар (карточка, SKU) в одном UPDATE обнуления остатка (`_zero_unavailable_skus`).
+_ZERO_SKUS_CHUNK = 2000
 # Два пропуска подряд → SOLD_OUT (19-feed-mapping §5 п.3).
 SOLD_OUT_AFTER_MISSES = 2
 # Сколько несматченных узлов кладём в `last_sync_stats` (остальные — в карте категорий).
@@ -273,6 +275,7 @@ async def apply_products(
             adopted=adopted,
             stats=stats,
         )
+        zero_skus: list[tuple[int, str]] = []
         for p in batch:
             await _apply_one(
                 session,
@@ -284,8 +287,10 @@ async def apply_products(
                 cat_map=cat_map,
                 unmapped_nodes=unmapped_nodes,
                 stats=stats,
+                zero_skus=zero_skus,
             )
         await session.flush()
+        await _zero_unavailable_skus(session, zero_skus)
 
     if deduped or not await _has_live(session, store):
         stats.missing = await _mark_missing(session, store, now)
@@ -427,9 +432,14 @@ async def _merge_into(session: AsyncSession, loser: ShopProduct, survivor: ShopP
         .values(product_id=survivor.id)
         .execution_options(synchronize_session=False)
     )
+    # Удаляются только дубли (сердце уже есть на выжившей), а не «всё, что осталось»: сердце,
+    # поставленное старой строке параллельно со снятием, иначе пропало бы молча.
     await session.execute(
         delete(ShopFavorite)
-        .where(ShopFavorite.product_id == loser.id)
+        .where(
+            ShopFavorite.product_id == loser.id,
+            exists().where(fav.user_id == ShopFavorite.user_id, fav.product_id == survivor.id),
+        )
         .execution_options(synchronize_session=False)
     )
     left = aliased(ShopSwipeLeft)
@@ -442,9 +452,24 @@ async def _merge_into(session: AsyncSession, loser: ShopProduct, survivor: ShopP
         .values(product_id=survivor.id)
         .execution_options(synchronize_session=False)
     )
+    # Скип на обеих строках: действует более поздний срок (D-0.9), иначе слияние укоротило бы
+    # скрытие той подгруппы, что человек скрыл дольше.
+    await session.execute(
+        update(ShopSwipeLeft)
+        .where(
+            ShopSwipeLeft.product_id == survivor.id,
+            left.product_id == loser.id,
+            left.user_id == ShopSwipeLeft.user_id,
+        )
+        .values(until=func.greatest(ShopSwipeLeft.until, left.until))
+        .execution_options(synchronize_session=False)
+    )
     await session.execute(
         delete(ShopSwipeLeft)
-        .where(ShopSwipeLeft.product_id == loser.id)
+        .where(
+            ShopSwipeLeft.product_id == loser.id,
+            exists().where(left.user_id == ShopSwipeLeft.user_id, left.product_id == survivor.id),
+        )
         .execution_options(synchronize_session=False)
     )
     ward = aliased(WardrobeItem)
@@ -579,6 +604,7 @@ async def _apply_one(
     cat_map: dict[str, ShopCategoryMap],
     unmapped_nodes: dict[str, _NodeAcc],
     stats: SyncStats,
+    zero_skus: list[tuple[int, str]],
 ) -> None:
     exclusion = p.exclusion_reason
     category_key: str | None = None
@@ -656,19 +682,25 @@ async def _apply_one(
     existing.exclusion_reason = None
     if existing.content_hash == p.content_hash:
         stats.unchanged += 1
-        expected = _sizes_from((s.size, _effective_stock(s)) for s in p.skus)
-        if existing.sizes_in_stock != expected or any(
-            not getattr(s, "available", True) for s in p.skus
-        ):
-            # Хэш тот же, а строки записаны до M10/SZ-NULL: снятый фидом SKU лежит с
-            # `stock = NULL`, распроданная по размерам карточка — с NULL вместо `[]`. Переписываем
-            # SKU и снимок только таким карточкам (снимок сверяется в памяти, SELECT — лишь при
-            # расхождении или снятом фидом размере), а не всему каталогу.
+        skus = _unique_skus(p.skus)
+        if existing.sizes_in_stock != _sizes_from((s.size, _effective_stock(s)) for s in skus):
+            # Хэш тот же, а снимок записан до M10/SZ-NULL: снятый фидом размер в нём «в наличии»,
+            # распроданная по размерам карточка лежит с NULL вместо `[]`. Снимок сверяется в
+            # памяти; SELECT и полная перезапись SKU — только при расхождении.
             current = await session.scalars(
                 select(ShopSku).where(ShopSku.product_id == existing.id)
             )
             await _sync_skus(
                 session, existing, p, existing_skus={s.external_id: s for s in current}
+            )
+        else:
+            # Снятый фидом SKU, который снимок не двигает (метка не распознана, тот же размер
+            # есть в наличии другим SKU), до M10 мог остаться с `stock = NULL`: его остаток
+            # правит один UPDATE на батч (`_zero_unavailable_skus`), без SELECT на карточку.
+            zero_skus.extend(
+                (existing.id, s.external_id[:120])
+                for s in skus
+                if not getattr(s, "available", True)
             )
         if any(media_retryable(entry) for entry in existing.pictures or []):
             # Прошлая медиа-задача не дошла (CDN лежал, картинка битая) — снятие даёт ей ещё
@@ -756,10 +788,8 @@ async def _sync_skus(
     фильтр «Мой размер» и слагаемое размера разъедутся с реальными остатками."""
     keep: set[str] = set()
     kept: list[ShopSku] = []
-    for sku in p.skus:
+    for sku in _unique_skus(p.skus):
         ext = sku.external_id[:120]
-        if ext in keep:
-            continue
         keep.add(ext)
         row = existing_skus.get(ext)
         if row is None:
@@ -775,6 +805,37 @@ async def _sync_skus(
         if ext not in keep:
             await session.delete(row)
     product.sizes_in_stock = sizes_in_stock(kept)
+
+
+def _unique_skus(skus: Iterable[Any]) -> list[Any]:
+    """SKU снятия без повторов `external_id` (первый выигрывает) — так их пишет `_sync_skus`, и
+    так же обязана считать сверка снимка, иначе повтор давал бы вечное расхождение."""
+    seen: set[str] = set()
+    out: list[Any] = []
+    for sku in skus:
+        ext = sku.external_id[:120]
+        if ext not in seen:
+            seen.add(ext)
+            out.append(sku)
+    return out
+
+
+async def _zero_unavailable_skus(session: AsyncSession, pairs: Sequence[tuple[int, str]]) -> None:
+    """M10 для карточек с тем же хэшем: снятым фидом SKU — нулевой остаток, одним UPDATE на батч.
+    В установившемся режиме он не находит ни одной строки (`IS DISTINCT FROM 0`). Пары идут
+    кусками: две bind-переменные на пару, а у asyncpg потолок 32 767 на запрос."""
+    for start in range(0, len(pairs), _ZERO_SKUS_CHUNK):
+        await session.execute(
+            update(ShopSku)
+            .where(
+                tuple_(ShopSku.product_id, ShopSku.external_id).in_(
+                    list(pairs[start : start + _ZERO_SKUS_CHUNK])
+                ),
+                ShopSku.stock.is_distinct_from(0),
+            )
+            .values(stock=0)
+            .execution_options(synchronize_session=False)
+        )
 
 
 def sizes_in_stock(skus: Iterable[ShopSku]) -> list[str] | None:
