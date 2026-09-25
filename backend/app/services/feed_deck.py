@@ -1672,16 +1672,27 @@ async def _drop_from_deck(redis: Redis, user_id: int, lane: str, ids: set[int]) 
 
 
 async def _new_impressions(
-    redis: Redis, s: Settings, *, user_id: int, lane: str, ids: Sequence[int], reset: bool
+    redis: Redis,
+    s: Settings,
+    *,
+    user_id: int,
+    lane: str,
+    ids: Sequence[int],
+    reset: bool,
+    counted: AbstractSet[int] = frozenset(),
 ) -> list[int]:
     """Какие карточки страницы впервые отданы в этой сессии колоды (`deck_shown_key`), и отметить
-    их. `reset` — полная перезагрузка: счёт заново. Одна транзакция: SMISMEMBER видит состояние
-    до SADD. Valkey недоступен — вся страница (как до волны E)."""
+    их. `reset` — полная перезагрузка: счёт заново. `counted` — уже посчитанное показом раньше
+    (буфер клиента на замене): флаг курсора включили посреди сессии — множество ещё пустое, а
+    эти карточки уже посчитаны (гейт tester E, LOW). Одна транзакция: SMISMEMBER видит состояние
+    до SADD страницы. Valkey недоступен — вся страница (как до волны E)."""
     key = deck_shown_key(user_id, lane)
     try:
         pipe = redis.pipeline(transaction=True)
         if reset:
             pipe.delete(key)
+        if counted:
+            pipe.sadd(key, *[str(i) for i in counted])
         if ids:
             members = [str(i) for i in ids]
             pipe.smismember(key, members)
@@ -1692,7 +1703,7 @@ async def _new_impressions(
         return list(ids)
     if not ids:
         return []
-    seen = res[1 if reset else 0]
+    seen = res[int(reset) + int(bool(counted))]
     return [i for i, was in zip(ids, seen, strict=True) if not was]
 
 
@@ -1981,7 +1992,13 @@ async def serve_page(
         # С курсором решения одну карточку отдают не раз: показ — один на сессию колоды (гейт
         # tester E, MEDIUM). Без него повторов нет, и лишний запрос в Valkey ни к чему.
         impression_ids = await _new_impressions(
-            redis, s, user_id=user_id, lane=lane, ids=page_ids, reset=cursor is None
+            redis,
+            s,
+            user_id=user_id,
+            lane=lane,
+            ids=page_ids,
+            reset=cursor is None,
+            counted=served_before,
         )
     if swap is not None:
         # Отданное после замены — ровно буфер клиента: оставленное на экране и эта страница.

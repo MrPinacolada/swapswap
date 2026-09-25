@@ -142,6 +142,55 @@ async def test_record_page_position_start_and_policy_by_id(r: Redis, engine_on: 
     assert m6 is not None and m6.deck_position == 4  # продолжение считает от границы замены
 
 
+def test_score_many_equals_sum_of_feature_parts() -> None:
+    """Быстрый цикл `score_many` (волна E, задержка) даёт то же, что сумма `_feature_parts`
+    (explain): случайные профили, признаки с атрибутами, несколькими размерами детской вещи и
+    множителем веса атрибутов."""
+    import math as _math
+
+    from app.models.enums import TasteLane
+    from app.services import feed_profile as fp
+
+    rng = random.Random(11)
+    feats = [
+        "group",
+        "atom",
+        "store",
+        "price_band",
+        *fp.ATTR_FEATURES,
+        fp.F_KID_GENDER,
+        fp.F_KID_SIZE,
+    ]
+    for _ in range(200):
+        vals = {f: [f"{f}{k}" for k in range(3)] for f in feats}
+        prof = fp.LiveProfile(
+            user_id=1,
+            lane=TasteLane.KIDS_DAROM,
+            enabled=True,
+            weights={f: rng.choice([0.0, rng.uniform(1, 20)]) for f in feats},
+            trust=rng.random(),
+            terms={(f, v): rng.uniform(-2, 2) for f in feats for v in vals[f]},
+        )
+        cands = []
+        for i in range(30):
+            attrs = tuple((f, rng.choice(vals[f])) for f in fp.ATTR_FEATURES if rng.random() < 0.6)
+            attrs += tuple((fp.F_KID_SIZE, v) for v in vals[fp.F_KID_SIZE] if rng.random() < 0.5)
+            cands.append(
+                CandidateFeatures(
+                    id=i,
+                    group=rng.choice(vals["group"]),
+                    atom=rng.choice(vals["atom"]),
+                    store=rng.choice([None, 1]),
+                    attrs=attrs,
+                    attr_weight=rng.choice([1.0, 0.6]),
+                )
+            )
+        got = fp.score_many(prof, cands, seed=None).scores
+        for c in cands:
+            x = prof.trust * sum(fp._feature_parts(prof, c).values())
+            assert got[c.id] == pytest.approx(prof.cap * _math.tanh(x / prof.cap), abs=1e-9)
+
+
 # ── API: помощники ───────────────────────────────────────────────────────────────────────────
 
 
@@ -585,7 +634,31 @@ async def test_session_counts_each_impression_once(
     assert pending and max(pending.values()) == 1, {k: v for k, v in pending.items() if v > 1}
 
 
-async def test_throttled_reload_moves_born_mark(
+async def test_decision_flag_on_mid_session_counts_once(
+    api: httpx.AsyncClient,
+    sm: SM,
+    r: Redis,
+    deck_v2: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Флаг курсора включили посреди сессии: карточки, отданные до включения и возвращённые первой
+    заменой, второй раз показом не считаются (гейт tester E, LOW)."""
+    await r.delete(feed_ranking.IMPRESSIONS_PENDING)
+    await _catalog(sm, _red_white(30))
+    uid = await _viewer(sm, "+79990007017")
+    page1 = _ids(await _get(api, uid))
+    monkeypatch.setattr(deck_v2, "feed_decision_cursor", True)
+    await _swipe(api, uid, page1[0], like=True)
+    await _swipe(api, uid, page1[1], like=False)
+    resp = await _get(api, uid, _keep_qs(page1[-1], page1[2:4], limit=10))
+    assert resp.headers["x-feed-replace"] == "1"
+    page = _ids(resp)
+    assert set(page) & set(page1)
+    raw = await r.hgetall(feed_ranking.IMPRESSIONS_PENDING)  # type: ignore[misc]
+    assert all(int(v) == 1 for v in raw.values()), raw
+
+
+async def test_throttled_page_one_moves_born_mark(
     api: httpx.AsyncClient,
     sm: SM,
     r: Redis,

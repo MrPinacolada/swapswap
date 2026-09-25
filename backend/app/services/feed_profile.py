@@ -1963,13 +1963,32 @@ def score_many(
                 rng = random.Random(f"{seed}:{prof.user_id}:{prof.lane.value}:{c.atom}")  # noqa: S311 — разведка, не крипто
                 thompson[c.atom] = _thompson(prof, c.atom, rng)
     scores: dict[int, float] = {}
+    weights, terms = prof.weights, prof.terms
     for c in cands:
-        x = sum(_feature_parts(prof, c).values())
+        # То же, что сумма `_feature_parts`, без словаря на кандидата: страница колоды Даром
+        # скорит весь хвост (~300) на каждой замене буфера (волна E, задержка).
+        x = 0.0
+        size: float | None = None
+        for key in c.feats():
+            f = key[0]
+            w = weights.get(f)
+            if not w:
+                continue
+            v = w * (c.attr_weight if f in _ATTR_SET else 1.0) * terms.get(key, 0.0)
+            if f == F_KID_SIZE:
+                size = v if size is None else max(size, v)
+            else:
+                x += v
+        if size is not None:
+            x += size
         x *= prof.trust
         if c.atom:
             x += thompson.get(c.atom, 0.0)
         scores[c.id] = prof.cap * math.tanh(x / prof.cap)
     return ScoreResult(scores=scores, thompson=thompson, seed=seed)
+
+
+_ATTR_SET: Final = frozenset(ATTR_FEATURES)
 
 
 def _feature_parts(prof: LiveProfile, cand: CandidateFeatures) -> dict[str, float]:
