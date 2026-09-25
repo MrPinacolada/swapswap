@@ -25,7 +25,9 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import (
+    RateLimited,
     client_ip,
+    enforce_feed_read,
     enforce_report_quota,
     enforce_request,
     enforce_upload_quota,
@@ -599,6 +601,14 @@ async def feed(
     non-ACTIVE item). Invalid enum → 422 (Pydantic); a valid-but-unknown category id → empty.
     §4: FAIR («вещи с историей») is held out of the default deck so it can't occupy hot slots; it
     returns on `include_worn`, on an explicit FAIR filter, or auto-blend when inventory is thin."""
+    # Гейт 25.09 (A04): потолок чтения ленты, best-effort как у `/shop/feed` — 429 долетает
+    # честно, упавший Valkey ленту не роняет (лимитер не ядро).
+    try:
+        await enforce_feed_read(redis, _settings, user_id=user.id)
+    except RateLimited:
+        raise
+    except Exception:  # noqa: BLE001 — деградация лимитера дешевле деградации ленты
+        _log.warning("feed rate-limit skipped: Valkey unavailable")
     limit = min(max(limit, 1), 50)
     if _settings.feed_live_page_size > 0:
         # План ленты 25.09 (Ф2, «Страница 10»): сервер режет страницу — следующая страница чаще

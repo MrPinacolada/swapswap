@@ -12,8 +12,15 @@
 (счётчик страниц) и `_n` (сколько карточек отдано), плюс поле на карточку «id → страница|позиция|ε|
 пропенсити|плечо|политика|холодный старт». Решение читает своё поле одним HGET. Первая страница
 (полная перезагрузка) хэш сбрасывает: счёт страниц идёт от сборки колоды. Ключ живёт
-`feed_log_meta_ttl_sec` со скользящим продлением; Valkey недоступен — лог просто пустой, лента и
+`feed_log_meta_ttl_sec` от первой страницы; Valkey недоступен — лог просто пустой, лента и
 решение не падают.
+
+Срок и объём (гейт 25.09). Срок ключа ставится ОДИН раз — от первой страницы сессии (`EXPIRE NX`),
+а не продлевается на каждой: иначе поле карточки со страницы 1 жило бы всю пагинацию и ещё
+`feed_log_meta_ttl_sec` сверху, вразрез с опубликованным «в оперативном кэше не более 2 часов»
+(потолок env — те же 2 ч). Полей карточек в хэше не больше `shop_feed_served_max`: за этим
+порогом счётчики страниц и позиций идут дальше, а поля карточек не пишутся (Valkey общий с
+брокером ARQ и в noeviction, расти на аккаунт он не должен).
 
 Приватность. В хэше нет ничего, чего нет в строке журнала, и он живёт часы. В `analytics_events`
 (псевдоним сессии, D-60) эти поля НЕ пишутся: высокоэнтропийных значений, общих для журнала с
@@ -187,9 +194,12 @@ async def record_page(
             pipe.delete(key)
         pipe.hincrby(key, _SEQ, 1)
         pipe.hincrby(key, _N, len(ids))
+        # NX: срок — от первой страницы сессии, продления нет (см. шапку). В той же транзакции,
+        # что создание ключа: сбой второй пачки не оставит хэш без срока.
+        pipe.expire(key, s.feed_log_meta_ttl_sec, nx=True)
         pipe.hget(key, _PROP)
         res = await pipe.execute()
-        page_seq, served_n, stored_prop = int(res[-3]), int(res[-2]), res[-1]
+        page_seq, served_n, stored_prop = int(res[-4]), int(res[-3]), res[-1]
         prop = explore_propensity
         if prop is None and stored_prop:
             try:
@@ -197,6 +207,7 @@ async def record_page(
             except ValueError:
                 prop = None
         start = served_n - len(ids)
+        cap = s.shop_feed_served_max
         mapping: dict[str, str] = {
             str(iid): _pack(
                 page_seq,
@@ -208,14 +219,12 @@ async def record_page(
                 cold_start_variant,
             )
             for idx, iid in enumerate(ids)
+            if start + idx < cap
         }
         if explore_propensity is not None:
             mapping[_PROP] = f"{explore_propensity:.6f}"
-        pipe = redis.pipeline(transaction=False)
         if mapping:
-            pipe.hset(key, mapping=mapping)
-        pipe.expire(key, s.feed_log_meta_ttl_sec)
-        await pipe.execute()
+            await redis.hset(key, mapping=mapping)  # type: ignore[misc]
         return page_seq
     except Exception:  # noqa: BLE001 — лог выдачи не важнее страницы
         _log.warning("feed-log: page meta write failed (user %s)", user_id)

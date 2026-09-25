@@ -802,6 +802,40 @@ async def test_serve_log_fields_are_nulled_after_14_days(sm: SM) -> None:
     assert set(ITEM_POS) >= {"page_seq", "explore_propensity", "variant", "policy_version"}
 
 
+async def test_serve_meta_ttl_runs_from_first_page_and_fields_are_capped(
+    r: Redis, engine_on: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Гейт 25.09: срок хэша меты считается от первой страницы и не продлевается следующими (иначе
+    поле страницы 1 жило бы дольше опубликованных 2 ч); полей карточек не больше потолка
+    отданного Shop, а счёт страниц и позиций за потолком продолжается."""
+    assert Settings.model_fields["feed_log_meta_ttl_sec"].metadata[-1].le == 7200
+    monkeypatch.setattr(engine_on, "shop_feed_served_max", 50)
+    uid, stream = 4242, "shop:main"
+    key = feed_log.meta_key(uid, stream)
+
+    async def page(ids: list[int], reset: bool = False) -> int | None:
+        return await feed_log.record_page(
+            r, engine_on, user_id=uid, stream=stream, ids=ids, reset=reset, variant="v2", policy="p"
+        )
+
+    assert await page(list(range(1, 11)), reset=True) == 1
+    ttl0 = await r.ttl(key)
+    assert 0 < ttl0 <= engine_on.feed_log_meta_ttl_sec
+    await r.expire(key, 100)  # «прошло время» — следующая страница срок не продлевает
+    for n in range(1, 7):
+        await page(list(range(n * 10 + 1, n * 10 + 11)))
+    assert 0 < await r.ttl(key) <= 100
+    cards = [f for f in await r.hkeys(key) if not str(f).startswith("_")]  # type: ignore[misc]
+    assert len(cards) == 50, len(cards)  # 70 отдано, полей — потолок
+    last = await feed_log.lookup(r, user_id=uid, stream=stream, item_id=50)
+    assert last is not None and last.page_seq == 5 and last.deck_position == 49
+    assert await feed_log.lookup(r, user_id=uid, stream=stream, item_id=51) is None
+    assert await page([999]) == 8  # счёт страниц за потолком идёт дальше
+    # Новая сессия (первая страница) — ключ заново и срок заново.
+    await page([1], reset=True)
+    assert await r.ttl(key) > 100
+
+
 async def test_account_deletion_forgets_serve_meta_and_taste(
     api: httpx.AsyncClient, sm: SM, r: Redis, engine_on: Settings
 ) -> None:

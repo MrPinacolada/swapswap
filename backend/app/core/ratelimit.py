@@ -232,6 +232,20 @@ async def enforce_shop_action(
     await enforce_fixed(redis, _shop_action_windows(settings, user_id, action))
 
 
+def _feed_read_windows(settings: Settings, user_id: int) -> list[Window]:
+    """Гейт 25.09 (A04): анти-DoS-потолок чтения ленты Даром, как у `feed` в Shop. Окна
+    фиксированные (`enforce_fixed`): у страницы ленты есть аналитика с псевдонимом сессии, и
+    времена запросов под ключом с `user_id` связывать с ней нельзя."""
+    return [
+        Window(f"rl:feed:min:{user_id}", settings.feed_read_rate_per_min, 60),
+        Window(f"rl:feed:day:{user_id}", settings.feed_read_rate_per_day, 86_400),
+    ]
+
+
+async def enforce_feed_read(redis: Redis, settings: Settings, *, user_id: int) -> None:
+    await enforce_fixed(redis, _feed_read_windows(settings, user_id))
+
+
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком
 # ledger tryon_credits (D-55, welcome-грант + покупки), логика — в services/billing_service.py.
 
