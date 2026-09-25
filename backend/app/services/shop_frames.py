@@ -1943,6 +1943,41 @@ async def _apply_attr_row(  # noqa: PLR0913
     counts["attrs"] += 1
 
 
+def _row_product_id(batch: ShopFrameBatch, row: dict[str, Any]) -> int | None:
+    item = (batch.items or {}).get(str(row.get("custom_id") or ""))
+    return int(item["product_id"]) if item and item.get("product_id") is not None else None
+
+
+async def _purged_products(session: AsyncSession, batch: ShopFrameBatch) -> set[int]:
+    """Позиции партии, чей магазин снесён (`ai_processing_disabled`) после отправки."""
+    ids = {
+        int(it["product_id"])
+        for it in (batch.items or {}).values()
+        if isinstance(it, dict) and it.get("product_id") is not None
+    }
+    if not ids:
+        return set()
+    rows = await session.scalars(
+        select(ShopProduct.id)
+        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+        .where(ShopProduct.id.in_(ids), ShopStore.ai_processing_disabled.is_(True))
+    )
+    return set(rows)
+
+
+def _count_usage(row: dict[str, Any], usage: dict[str, int]) -> None:
+    result = row.get("result") or {}
+    if result.get("type") != "succeeded":
+        return
+    u = (result.get("message") or {}).get("usage") or {}
+    usage["in"] += int(u.get("input_tokens") or 0)
+    usage["out"] += int(u.get("output_tokens") or 0)
+    usage["cache_read"] = usage.get("cache_read", 0) + int(u.get("cache_read_input_tokens") or 0)
+    usage["cache_write"] = usage.get("cache_write", 0) + int(
+        u.get("cache_creation_input_tokens") or 0
+    )
+
+
 async def collect_batches(
     sm: async_sessionmaker[AsyncSession],
     settings: Settings,
@@ -2013,7 +2048,14 @@ async def collect_batches(
             batch = await session.get(ShopFrameBatch, row_id, with_for_update=True)
             if batch is None or batch.status != "in_progress":
                 continue
+            blocked = await _purged_products(session, batch)
             for row in rows:
+                if _row_product_id(batch, row) in blocked:
+                    # Магазин снесён (`purge_store_derived`), пока партия считалась: его данные
+                    # обратно не пишутся (license 25.09 п. 4). Токены оплачены — в расход.
+                    _count_usage(row, usage)
+                    counts["discarded"] += 1
+                    continue
                 await _apply_row(session, settings, batch, row, counts, usage, reordered)
             # Позиции, ответ по которым не пришёл вовсе (expired без строки), вернутся в пул
             # следующим `submit` — у них нет актуального результата.

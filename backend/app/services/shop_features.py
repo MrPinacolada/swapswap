@@ -369,11 +369,21 @@ async def gc_attr_cache(session: AsyncSession, settings: Settings | None = None)
     позиция (license 25.09 п. 4). «Давно» — `SHOP_ATTR_CACHE_TTL_DAYS` с последнего
     использования: свежую запись держим, даже если позиция на время ушла из фида."""
     s = settings or get_settings()
-    cutoff = datetime.now(UTC) - timedelta(days=s.shop_attr_cache_ttl_days)
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(days=s.shop_attr_cache_ttl_days)
     referenced = exists().where(
         ShopProductFeatures.cache_key == ShopAttrCache.key,
         ShopProduct.id == ShopProductFeatures.product_id,
         ShopProduct.status.in_([ShopProductStatus.ACTIVE, ShopProductStatus.SOLD_OUT]),
+    )
+    # Срок считается с последней ССЫЛКИ, а не с последнего попадания: запись, на которую живая
+    # позиция ссылалась два месяца, после ухода позиции живёт ещё TTL (вернулась — не платим
+    # второй раз), а не удаляется тем же проходом. Отметка раз в сутки, чтобы не переписывать
+    # весь кэш каждым проходом.
+    await session.execute(
+        update(ShopAttrCache)
+        .where(ShopAttrCache.last_used_at < now - timedelta(days=1), referenced)
+        .values(last_used_at=now)
     )
     res = await session.execute(
         delete(ShopAttrCache).where(ShopAttrCache.last_used_at < cutoff, ~referenced)

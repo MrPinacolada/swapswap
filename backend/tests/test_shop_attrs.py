@@ -909,6 +909,43 @@ async def test_purge_store_wipes_derived_data_and_stops_requests(
     assert out["cache_deleted"] == 1
 
 
+async def test_purge_while_batch_in_flight_does_not_write_back(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Претензия пришла, пока партия считалась (до 24 ч): сбор после сноса не возвращает
+    магазину ни атрибутов, ни кэша, ни порядка кадров, а партия всё равно удаляется."""
+    _attrs_on(monkeypatch)
+    ids = await _seed_mixed(sm)
+    await _budget(sm, 10_000)
+    fake = DeletingBatches()
+    batch = await submit_batch(
+        sm, MemoryStorageProvider(), get_settings(), fetch=_fetch, client=fake.client()
+    )
+    assert batch is not None
+    kinds = {v.get("kind", "rank") for v in batch.items.values()}
+    assert {"attr", "rank"} <= kinds
+    async with sm() as s, s.begin():
+        await shop_features.purge_store_derived(s, "admitad_sela")
+    fake.status_payload = {
+        "processing_status": "ended",
+        "results_url": "https://api.example/results",
+    }
+    fake.result_rows = [_attr_row(f"a{ids['multi']}"), _attr_row(f"a{ids['single']}")]
+    await collect_batches(sm, get_settings(), client=fake.client())
+    assert fake.deleted == [batch.batch_id]
+    for pid in ids.values():
+        row = await _features(sm, pid)
+        assert row is None or (row.source == "feed" and row.color_primary is None)
+    async with sm() as s:
+        assert await s.scalar(select(ShopAttrCache.key).limit(1)) is None
+        stored = await s.get(ShopFrameBatch, batch.id)
+    assert stored is not None and stored.status == "ended"
+    assert stored.counts is not None and stored.counts["discarded"] == 2
+    assert stored.counts["attrs"] == 0
+    # Токены оплачены — расход суток их видит.
+    assert stored.usage is not None and stored.usage["in"] == 1800
+
+
 async def test_env_disabled_connector_is_not_sent_for_rank_or_box(
     sm: SM, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -944,6 +981,25 @@ async def test_attr_cache_gc_keeps_referenced_and_fresh(
     async with sm() as s:
         left = set(await s.scalars(select(ShopAttrCache.key)))
     assert left == {"ref", "fresh"}
+
+    # Срок — с последней ССЫЛКИ: позиция ушла из фида, но уборка видела её живой — запись
+    # переживает уход на TTL, а не удаляется следующим же проходом.
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopProduct)
+            .where(ShopProduct.id == live)
+            .values(status=ShopProductStatus.HIDDEN)
+        )
+    async with sm() as s, s.begin():
+        assert await shop_features.gc_attr_cache(s) == 0
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopAttrCache)
+            .where(ShopAttrCache.key == "ref")
+            .values(last_used_at=datetime.now(UTC) - timedelta(days=31))
+        )
+    async with sm() as s, s.begin():
+        assert await shop_features.gc_attr_cache(s) == 1
 
 
 # ── 8. Shop не зависит от Anthropic (license п. 6) ────────────────────────────────────────────
