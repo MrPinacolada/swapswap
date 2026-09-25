@@ -802,3 +802,86 @@ def test_wardrobe_palette_term_steps_aside_under_live_colour(shop_live: Settings
     old = shop_profile.terms(shop_live, prof)
     live = shop_profile.terms(shop_live, prof, live_color=True)
     assert len(old) == 1 and live == []
+
+
+# ── Ф5: мягкая квота на магазин ──────────────────────────────────────────────────────────────
+
+
+async def _love_store(sm: SM, uid: int, pids: list[int]) -> None:
+    """Сердца на товарах одного магазина — живой профиль учит магазин (и его категории)."""
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        prods = list(await s.scalars(select(ShopProduct).where(ShopProduct.id.in_(pids))))
+        for k, p in enumerate(prods):
+            s.add(
+                ShopInteraction(
+                    user_id=uid,
+                    product_id=p.id,
+                    outcome=ShopInteractionOutcome.HEART,
+                    lane="ADULT",
+                    category_key=p.category_key,
+                    group_key=dict(CATS)[str(p.category_key)],
+                    store_id=p.store_id,
+                    created_at=now - timedelta(minutes=10 - k * 0.1),
+                )
+            )
+
+
+@pytest.mark.parametrize("soft", [True, False])
+async def test_loved_store_gets_more_than_equal_share_but_not_the_page(
+    api: httpx.AsyncClient,
+    sm: SM,
+    shop_live: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    soft: bool,
+) -> None:
+    """Ф5 (приёмка плана): магазин с высоким лифтом получает больше «поровну», но не больше 40 %
+    страницы; Herfindahl по магазину в первых 20 карточках ≤ 0,5. На ярусах (флаг выкл) любимый
+    магазин упирался в «поровну»: не больше трёх карточек подряд из яруса."""
+    monkeypatch.setattr(shop_live, "shop_soft_quota", soft)
+    monkeypatch.setattr(shop_live, "shop_explore_epsilon", 0.0)
+    monkeypatch.setattr(shop_live, "profile_thompson_cap", 0.0)
+    await _catalogue(sm, stores=5, per_cat=4)
+    async with sm() as s:
+        by_store: dict[int, list[int]] = {}
+        for pid, sid in (await s.execute(select(ShopProduct.id, ShopProduct.store_id))).all():
+            by_store.setdefault(int(sid), []).append(int(pid))
+    loved = min(by_store)
+    uid = await _user(sm, "+79996660021" if soft else "+79996660022")
+    await _love_store(sm, uid, by_store[loved][:8])
+    p1 = await _page(api, uid)
+    p2 = await _page(api, uid, cursor=p1["next_cursor"])
+    first = [int(it["id"]) for it in p1["items"]]
+    twenty = first + [int(it["id"]) for it in p2["items"]]
+    store_of = {pid: sid for sid, pids in by_store.items() for pid in pids}
+    loved_on_page = sum(1 for pid in first if store_of[pid] == loved)
+    shares = Counter(store_of[pid] for pid in twenty)
+    herfindahl = sum((n / len(twenty)) ** 2 for n in shares.values())
+    if soft:
+        assert 3 <= loved_on_page <= 4, loved_on_page  # больше «поровну» (2 из 10), потолок 40 %
+        assert herfindahl <= 0.5, (herfindahl, shares)
+    else:
+        assert loved_on_page <= 3, loved_on_page
+    assert len(set(twenty)) == len(twenty)  # без дублей между страницами
+
+
+async def test_even_a_strong_store_love_is_capped_at_forty_percent(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ф5: сколько ни люби магазин, он не больше 40 % страницы — лента магазинов не превращается
+    в витрину одного бренда; остальное место — другим магазинам, а не пустота."""
+    monkeypatch.setattr(shop_live, "shop_explore_epsilon", 0.0)
+    monkeypatch.setattr(shop_live, "profile_thompson_cap", 0.0)
+    monkeypatch.setattr(shop_live, "shop_store_repeat_penalty", 0.0)  # только потолок
+    await _catalogue(sm, stores=4, per_cat=6)
+    async with sm() as s:
+        by_store: dict[int, list[int]] = {}
+        for pid, sid in (await s.execute(select(ShopProduct.id, ShopProduct.store_id))).all():
+            by_store.setdefault(int(sid), []).append(int(pid))
+    loved = min(by_store)
+    uid = await _user(sm, "+79996660023")
+    await _love_store(sm, uid, by_store[loved])
+    body = await _page(api, uid)
+    ids = [int(it["id"]) for it in body["items"]]
+    assert len(ids) == 10
+    assert sum(1 for pid in ids if pid in set(by_store[loved])) == 4

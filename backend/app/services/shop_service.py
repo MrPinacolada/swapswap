@@ -617,7 +617,11 @@ def _store_taste_subquery(
 
 
 def _score_expr(
-    s: Settings, anchor: datetime, taste_t: ColumnElement[Any] | None
+    s: Settings,
+    anchor: datetime,
+    taste_t: ColumnElement[Any] | None,
+    *,
+    w_fresh: float | None = None,
 ) -> ColumnElement[Any]:
     """Скор карточки — та же грамматика, что `feed_ranking.compute_feed_score`, но два слагаемых:
     вкус × w_taste и свежесть 2^(−age/halflife) × w_fresh (скидки магазина нет, владелец 25.09).
@@ -627,7 +631,7 @@ def _score_expr(
     age_sec = extract("epoch", literal(anchor, DateTime(timezone=True)) - ShopProduct.first_seen_at)
     age_h = age_sec / 3600.0
     fresh = func.power(2.0, -(func.greatest(age_h, 0.0) / s.shop_fresh_halflife_h))
-    intrinsic = s.shop_w_fresh * fresh
+    intrinsic = (s.shop_w_fresh if w_fresh is None else w_fresh) * fresh
     if taste_t is None:
         return intrinsic
     return s.shop_w_taste * func.coalesce(taste_t, 0.0) + intrinsic
@@ -1010,6 +1014,32 @@ async def _color_term(
     )
 
 
+def _soft_pick(rows: Sequence[Any], n: int, *, page: int, s: Settings) -> list[Any]:
+    """Ф5, мягкая квота: `n` карточек из топа по скору (`rows` — по убыванию), жадно по скору
+    минус штраф за каждую уже взятую карточку того же магазина; магазин — не больше
+    `shop_store_page_share` страницы. Кандидаты исчерпались, а место есть (весь остаток — из
+    магазинов на потолке) — добираем по скору: «не скрывать, а сортировать»."""
+    cap = max(1, int(s.shop_store_page_share * page))
+    pen = s.shop_store_repeat_penalty
+    pool = list(rows)
+    out: list[Any] = []
+    counts: dict[int, int] = {}
+    while pool and len(out) < n:
+        best_i = -1
+        best = -math.inf
+        for i, r in enumerate(pool):
+            c = counts.get(int(r.store_id), 0)
+            if c >= cap:
+                continue
+            v = float(r.score) - pen * c
+            if v > best:
+                best, best_i = v, i
+        r = pool.pop(max(best_i, 0))
+        out.append(r)
+        counts[int(r.store_id)] = counts.get(int(r.store_id), 0) + 1
+    return out
+
+
 def _spread_store_runs[T](rows: Sequence[T], run_max: int, store_of: Callable[[T], int]) -> list[T]:
     """Переставить страницу так, чтобы из одного магазина шло не больше `run_max` подряд, сохраняя
     ранговый порядок где можно.
@@ -1325,11 +1355,16 @@ async def feed(
     taste: Subquery | None = None
     store_taste: Subquery | None = None
     live_terms: LiveTerms | None = None
+    # Ф5: мягкая квота на магазин вместо ярусов — только живой профиль в режиме множества.
+    soft = s.shop_soft_quota and live and prof is not None and not keyset
     if live and prof is not None:
         # Вкус волны A (`user_category_taste` / `user_store_taste`) в скор не входит: атомик,
         # группа и магазин уже есть в живом профиле, второй раз их считать — двойной вес.
         live_terms = await _live_terms(session, prof, seed=_thompson_seed(cur, keyset=keyset))
-        score = _score_expr(s, cur.anchor, None) + live_terms.expr
+        score = (
+            _score_expr(s, cur.anchor, None, w_fresh=s.shop_live_w_fresh if soft else None)
+            + live_terms.expr
+        )
     else:
         # Прежний путь (флаг off/shadow, холдаут v1, выключен мастер-флаг): вкус по атомику из
         # ночного среза (H5). Персонализация всегда включена (владелец 23.09, D-0.49): выключателя
@@ -1361,12 +1396,20 @@ async def feed(
     live_color = live_terms is not None and s.shop_attr_features
     for term in shop_profile.terms(s, profile, live_color=live_color):
         score = score + term
-    tier = (
-        func.row_number().over(
-            partition_by=ShopProduct.store_id, order_by=(score.desc(), ShopProduct.id.desc())
+    # Ярус: номер карточки в своём магазине по скору / N. В мягкой квоте яруса нет (0) — и
+    # оконной функции по всему каталогу тоже, разводку делает `_soft_pick`.
+    tier: ColumnElement[Any] = (
+        literal(0)
+        if soft
+        else (
+            func.row_number().over(
+                partition_by=ShopProduct.store_id,
+                order_by=(score.desc(), ShopProduct.id.desc()),
+            )
+            - 1
         )
-        - 1
-    ) // s.shop_store_run_max
+        // s.shop_store_run_max
+    )
     base = (
         select(
             ShopProduct.id.label("id"),
@@ -1429,11 +1472,25 @@ async def feed(
             tuple_(cand.c.tier, -cand.c.score, -cand.c.id)
             > tuple_(literal(cur.tier), literal(-cur.score), literal(-cur.last_id))
         )
-    stmt = stmt.order_by(cand.c.tier, cand.c.score.desc(), cand.c.id.desc()).limit(ranked_limit + 1)
+    if soft:
+        # Топ по скору с запасом: разводке по магазинам есть из чего выбирать.
+        stmt = stmt.order_by(cand.c.score.desc(), cand.c.id.desc()).limit(
+            ranked_limit * s.shop_soft_candidates_mult + 1
+        )
+    else:
+        stmt = stmt.order_by(cand.c.tier, cand.c.score.desc(), cand.c.id.desc()).limit(
+            ranked_limit + 1
+        )
     rows = list((await session.execute(stmt)).all())
 
-    has_more = len(rows) > ranked_limit
-    rows = rows[:ranked_limit]
+    if soft:
+        picked = _soft_pick(rows, ranked_limit, page=limit, s=s)
+        # Не взятое не теряется: в отданное не попало, придёт следующей страницей.
+        has_more = len(rows) > len(picked)
+        rows = picked
+    else:
+        has_more = len(rows) > ranked_limit
+        rows = rows[:ranked_limit]
     explore_rows: list[Any] = []
     explore_props: dict[int, float] = {}
     if pins and rows:
