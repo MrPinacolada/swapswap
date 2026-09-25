@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -285,6 +286,8 @@ async def test_shadow_and_holdout_serve_the_old_formula(
         assert feed_log.holdout_bucket(uid) < 50
     got = [int(it["id"]) for it in (await _page(api, uid))["items"]]
     assert got == off
+    # BA-гейт волны C: страница 10 режется независимо от плеча — shadow и холдаут v1 тоже.
+    assert len((await _page(api, uid, limit=20))["items"]) == 10
     monkeypatch.setattr(shop_live, "shop_profile_v2", "on")
     monkeypatch.setattr(shop_live, "feed_holdout_pct", 0)
     live = [int(it["id"]) for it in (await _page(api, uid))["items"]]
@@ -411,6 +414,59 @@ async def test_keyset_fallback_with_live_profile_loses_nothing(
     shown = await _walk(api, uid)
     assert len(shown) == len(set(shown)), "повторы"
     assert set(shown) == set(catalogue)
+
+
+async def test_frozen_profile_does_not_depend_on_the_process_norms_cache(
+    sm: SM, r: Redis, shop_live: Settings
+) -> None:
+    """Keyset-фолбэк: страницы одной сессии попадают в разные процессы и по разные стороны
+    5-минутного кэша норм. Замороженный профиль (`until`) обязан быть одинаковым при любом
+    содержимом кэша, иначе скор плывёт между страницами и граница курсора теряет карточки.
+    Контроль: живой профиль (без `until`) от того же кэша меняется — у теста есть зубы."""
+    cat = await _catalogue(sm, stores=2, per_cat=3)
+    uid = await _user(sm, "+79996660013")
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        for k, pid in enumerate(cat[X][:3] + cat["TOPS_TSHIRTS"][:3]):
+            s.add(
+                ShopInteraction(
+                    user_id=uid,
+                    product_id=pid,
+                    outcome=ShopInteractionOutcome.HEART if k < 3 else ShopInteractionOutcome.SKIP,
+                    lane="ADULT",
+                    category_key=X if k < 3 else "TOPS_TSHIRTS",
+                    group_key="BOTTOMS" if k < 3 else "TOPS",
+                    created_at=now - timedelta(minutes=10 - k),
+                )
+            )
+    primed = feed_profile.PopStats(
+        rates={f"{feed_profile.SRC_SHOP}:ADULT": 0.9, f"{feed_profile.SRC_DAROM}:ADULT": 0.9}
+    )
+
+    async def build(*, until: datetime | None, prime: bool) -> dict[Any, float]:
+        feed_profile.reset_caches()
+        if prime:
+            feed_profile._pop_cache["pop"] = (time.monotonic(), primed)
+        async with sm() as s:
+            prof = await feed_profile.live_profile(
+                s,
+                r,
+                shop_live,
+                user_id=uid,
+                lane=TasteLane.ADULT,
+                surface="shop",
+                now=now,  # как у ленты: фолбэк считает на якорь
+                until=until,
+            )
+        assert prof.enabled
+        return dict(prof.terms)
+
+    frozen_cold = await build(until=now, prime=False)
+    frozen_warm = await build(until=now, prime=True)
+    assert frozen_cold and frozen_cold == frozen_warm
+    live_cold = await build(until=None, prime=False)
+    live_warm = await build(until=None, prime=True)
+    assert live_cold != live_warm, "нормы должны влиять на живой профиль"
 
 
 # ── Детская линия ────────────────────────────────────────────────────────────────────────────

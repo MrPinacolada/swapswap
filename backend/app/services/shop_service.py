@@ -668,6 +668,10 @@ def _explore_positions(s: Settings, limit: int) -> list[int]:
     return [p for p in range(max(step - 2, 0), limit, step) if p < limit]
 
 
+# Выбор магазинов ε-раунда: системный генератор, чтобы разведка не зависела от сида процесса.
+_RNG = secrets.SystemRandom()
+
+
 async def _explore_rows(
     session: AsyncSession,
     *,
@@ -681,13 +685,16 @@ async def _explore_rows(
     больше, и разведка сводилась бы к одному магазину.
 
     Товар берётся из категорий, которых в ранжированной странице НЕТ (это и есть исследование —
-    показать то, чего вкус сам бы не вытянул); нет таких — любой вне страницы. Один запрос на
-    раунд: в каждом магазине пула один случайный товар (`row_number` по `random()`), из них —
-    случайные k разных магазинов. Магазинов меньше слотов — следующий раунд без уже взятых.
+    показать то, чего вкус сам бы не вытянул); нет таких — любой вне страницы. Раунд — два шага:
+    магазины пула с числом товаров (`GROUP BY`, хэш-агрегат без сортировки), случайные k из них
+    в Python, затем по одному случайному товару каждого (`ORDER BY random() LIMIT 1` — top-1 без
+    полной сортировки). Окно `row_number() OVER (PARTITION BY store ORDER BY random())` по всему
+    пулу сортировало каталог целиком и на КАЖДОЙ странице (L12) стоило ~15 мс на 40 тыс. товаров
+    против ~8 мс здесь. Магазинов меньше слотов — следующий раунд без уже взятых.
 
     Второе значение — пропенсити каждого подмешанного товара для серверного лога выдачи (Ф1):
     P = (k/S)·(1/N_s) — выбран его магазин (k слотов раунда из S магазинов пула) и он сам (1 из
-    N_s товаров магазина в пуле). Считается окнами того же запроса, отдельного COUNT нет."""
+    N_s товаров магазина в пуле). S и N_s — из того же `GROUP BY`, отдельного COUNT нет."""
     if n <= 0:
         return [], {}
     rows: list[Any] = []
@@ -705,44 +712,47 @@ async def _explore_rows(
                     ShopProduct.category_key.not_in(sorted(taken_categories)),
                 )
             )
-        pool = (
-            select(
-                ShopProduct.id.label("id"),
-                ShopProduct.store_id.label("store_id"),
-                ShopProduct.category_key.label("category_key"),
-                func.count().over(partition_by=ShopProduct.store_id).label("n_s"),
-                func.row_number()
-                .over(partition_by=ShopProduct.store_id, order_by=func.random())
-                .label("rk"),
-            )
-            .select_from(ShopProduct)
-            .join(ShopStore, ShopStore.id == ShopProduct.store_id)
-            .where(*where)
-            .subquery("explore_pool")
-        )
-        k = n - len(rows)
-        got = (
-            await session.execute(
-                select(
-                    pool.c.id,
-                    pool.c.store_id,
-                    pool.c.category_key,
-                    pool.c.n_s,
-                    func.count().over().label("n_stores"),
+        sizes = {
+            int(sid): int(cnt)
+            for sid, cnt in (
+                await session.execute(
+                    select(ShopProduct.store_id, func.count())
+                    .select_from(ShopProduct)
+                    .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+                    .where(*where)
+                    .group_by(ShopProduct.store_id)
                 )
-                .where(pool.c.rk == 1)
-                .order_by(func.random())
-                .limit(k)
-            )
-        ).all()
-        if not got:
+            ).all()
+        }
+        if not sizes:
             if novel:
                 novel = False  # узкий фильтр, маленький каталог: любые вне страницы
                 continue
             break
-        for r in got:
-            stores = max(int(r.n_stores), 1)
-            props[int(r.id)] = min(k, stores) / stores / max(int(r.n_s), 1)
+        k = n - len(rows)
+        picked_stores = _RNG.sample(sorted(sizes), min(k, len(sizes)))
+        got: list[Any] = []
+        for sid in picked_stores:
+            row = (
+                await session.execute(
+                    select(
+                        ShopProduct.id.label("id"),
+                        ShopProduct.store_id.label("store_id"),
+                        ShopProduct.category_key.label("category_key"),
+                    )
+                    .select_from(ShopProduct)
+                    .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+                    .where(*where, ShopProduct.store_id == sid)
+                    .order_by(func.random())
+                    .limit(1)
+                )
+            ).first()
+            if row is None:  # каталог сменился между двумя запросами (снятие фида) — без него
+                continue
+            props[int(row.id)] = len(picked_stores) / len(sizes) / max(sizes[sid], 1)
+            got.append(row)
+        if not got:
+            break
         rows.extend(got)
     return rows, props
 

@@ -1133,14 +1133,19 @@ async def live_profile(
     → пустой профиль: `score_many` отдаёт нули, выдача та же, что без персонализации.
 
     `until` — профиль, замороженный на момент (keyset-фолбэк ленты Shop, H1: скор обязан быть
-    одинаковым на всех страницах сессии): события позже него не читаются, эфемерные уходы тоже.
+    одинаковым на всех страницах сессии): события позже него не читаются, эфемерные уходы тоже,
+    нормы — дефолтные (не кэш процесса, см. ниже).
 
     Запросов в базу два (подложка — один раз на прогон, дальше кэш процесса; события — один
     UNION ALL), в Valkey два (нормы — кэш 5 мин; счётчик уходов)."""
     if not profile_enabled(surface, s):
         return LiveProfile.empty(user_id, lane)
     at = now or datetime.now(UTC)
-    pop = await load_pop(redis)
+    # Замороженный профиль — на дефолтных нормах, а не на кэше процесса: кэш у каждого процесса
+    # свой и истекает через 5 минут, так что страницы одной keyset-сессии, попавшие в разные
+    # процессы или по разные стороны TTL, получили бы разные r_pop/dwell/COEC — скор поплыл бы,
+    # и граница курсора теряла бы карточки. Заодно фолбэк (Valkey лёг) не ждёт таймаута Valkey.
+    pop = PopStats() if until is not None else await load_pop(redis)
     groups = await category_groups(session)
     base_rows = await _baseline_for(session, user_id=user_id, lane=lane, run=pop.run)
     window = timedelta(days=s.interaction_retention_days)
