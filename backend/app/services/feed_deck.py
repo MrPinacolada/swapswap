@@ -154,8 +154,9 @@ def affinity_key(user_id: int) -> str:
 def sess_key(user_id: int) -> str:
     """Hash group_key → «score|unix_ts» — эфемерное сессионное намерение (§12.4 сигналов).
 
-    С волны C колода Даром его не пишет и не читает (сессию учит живой профиль). Остался
-    писатель ленты магазинов; его и этот ключ снимает пакет C3."""
+    С волны C его не пишет и не читает никто (C2 — колода Даром, C3 — лента магазинов): сессию
+    учит живой профиль. Ключ остался для тестов «не пишется» и для `forget` (хвост после деплоя
+    живёт не дольше TTL 30 мин)."""
     return f"feed:sess:{user_id}"
 
 
@@ -616,43 +617,6 @@ async def affinity_cached(
     except Exception:  # noqa: BLE001, S110 — запись кэша best-effort; ленту не блокирует
         pass
     return affinity
-
-
-# ── Сессионный hash ленты магазинов (§12.4, за флагом feed_sess_enabled) ────────────────────
-# Колода Даром с волны C сессию §12.4 не пишет и не читает — её заменил сессионный остаток живого
-# профиля. Ниже — только общая арифметика hash'а, которой ещё пользуется лента магазинов
-# (`shop_service.session_bump_for_product`); её снимает пакет C3.
-
-SESS_FAVORITE_DELTA = 2.0
-SESS_FAST_LEFT_DELTA = -1.0
-_SESS_CLAMP_MIN, _SESS_CLAMP_MAX = -6.0, 8.0  # клэмп [−6, +8] — §12.4
-_SESS_DECAY_HALFLIFE_MIN = 15.0  # lazy-decay 2^(−Δмин/15) — §12.4
-
-
-def _sess_decayed(value: float, then: float, now: float) -> float:
-    return float(value * 2.0 ** (-max(now - then, 0.0) / 60.0 / _SESS_DECAY_HALFLIFE_MIN))
-
-
-async def session_bump_group(
-    redis: Redis, s: Settings, *, user_id: int, group: str, delta: float
-) -> None:
-    """Hash-бамп по уже известной группе (писатель — лента магазинов). Гейт по флагу — у
-    вызывающих; исключения — тоже их (best-effort решает тот, кто знает контекст)."""
-    key = sess_key(user_id)
-    now = time.time()
-    value = 0.0
-    raw = await redis.hget(key, group)  # type: ignore[misc]
-    if raw:
-        try:
-            prev, ts = str(raw).split("|", 1)
-            value = _sess_decayed(float(prev), float(ts), now)
-        except ValueError:
-            value = 0.0  # битое поле — начинаем группу заново
-    value = min(max(value + delta, _SESS_CLAMP_MIN), _SESS_CLAMP_MAX)
-    pipe = redis.pipeline(transaction=False)
-    pipe.hset(key, group, f"{value:.4f}|{now:.3f}")
-    pipe.expire(key, s.feed_sess_ttl_sec)  # sliding 30 мин (клэмп legal-черновиком, config)
-    await pipe.execute()
 
 
 # ── Политика колоды: v1 / v2, пересортировка, shadow ────────────────────────────────────────
@@ -1697,7 +1661,7 @@ async def swipe_deck_marks(
 async def forget(redis: Redis, user_id: int) -> None:
     """Удаление аккаунта: колоды обеих линий, отданное и кэш аффинности — сразу, не по TTL
     (отданное — это какие вещи ей показывали). Best-effort."""
-    keys = [affinity_key(user_id)]
+    keys = [affinity_key(user_id), sess_key(user_id)]
     for lane in (LANE_DAROM, LANE_KIDS):
         keys += [
             deck_key(user_id, lane),
@@ -1749,7 +1713,6 @@ __all__ = [  # noqa: RUF022 — сгруппировано по слоям, не
     "affinity_by_group",
     "affinity_cached",
     "invalidate_affinity",
-    "session_bump_group",
     "build_metrics_line",
     "build_snapshot",
     "refresh_tail",
@@ -1758,6 +1721,4 @@ __all__ = [  # noqa: RUF022 — сгруппировано по слоям, не
     "swipe_deck_marks",
     "forget",
     "reset_caches",
-    "SESS_FAVORITE_DELTA",
-    "SESS_FAST_LEFT_DELTA",
 ]

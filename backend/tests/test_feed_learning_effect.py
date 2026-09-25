@@ -4,8 +4,10 @@
 
 Статус по фазам. Волна C: пакет C1 (движок) делает зелёными (1b), (3), (4), (5), (6), (7), (8),
 (10) на уровне профиля, пакет C2 (колода) — (2) и (9) на уровне колоды и (4) по ключам линий.
-xfail(strict=True) — сценарии, которым нужна чужая фаза: (1) — цвет вещей Даром (Ф3/Ф4,
-item_features). Strict: когда фаза доедет и тест позеленеет, xfail обязан сняться руками.
+xfail(strict=True) — сценарии, которым нужна чужая фаза: (1) — цвет вещей Даром в скоре (Ф4).
+Данные для него с волны C есть (Ф3: `item_features`, снимок `item_interactions.color_family`), но
+движок профиля читает их только в Ф4 («Признаки в feed_profile»). Strict: когда фаза доедет и тест
+позеленеет, xfail обязан сняться руками.
 """
 
 # ruff: noqa: F401, F811 — фикстуры `engine_on` / `r` живут в tests.feed_profile_helpers
@@ -124,7 +126,7 @@ def deck_on(monkeypatch: pytest.MonkeyPatch, engine_on: Settings) -> Settings:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="Ф3/Ф4: у вещей Даром нет признака цвета (item_features, снимок семьи цвета в журнале)",
+    reason="Ф4: движок профиля ещё не читает цвет Даром (данные Ф3 уже есть)",
 )
 async def test_1_red_generalises_to_other_categories(
     sm: SM,

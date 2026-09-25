@@ -22,7 +22,7 @@
 тест `test_migration_vocab_frozen_matches_code` ловит расхождение).
 
 Revision ID: 76484a1dc387
-Revises: 60e6fa623779
+Revises: c70f5045ac00
 Create Date: 2026-09-25
 """
 
@@ -35,7 +35,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "76484a1dc387"
-down_revision = "60e6fa623779"
+down_revision = "c70f5045ac00"
 branch_labels = None
 depends_on = None
 

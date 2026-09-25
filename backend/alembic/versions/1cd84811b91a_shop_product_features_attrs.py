@@ -6,7 +6,7 @@
 Sonnet — партия `shop_frames`). backend и worker можно выкатывать в любом порядке.
 
 Revision ID: 1cd84811b91a
-Revises: 60e6fa623779
+Revises: 76484a1dc387
 Create Date: 2026-09-25
 """
 
@@ -17,7 +17,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "1cd84811b91a"
-down_revision = "60e6fa623779"
+down_revision = "76484a1dc387"
 branch_labels = None
 depends_on = None
 

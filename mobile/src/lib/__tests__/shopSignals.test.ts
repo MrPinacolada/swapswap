@@ -73,12 +73,8 @@ describe('shopDecisionSignals', () => {
       sessionSeq: 1,
       explore: undefined,
     });
-    // `info_opened` (волна C) в схему добавляет параллельный пакет бэка. До слияния веток его в
-    // этом дереве может не быть: тогда ключ не проверяется. После слияния исключение убрать.
-    const pendingBackend = new Set(['info_opened']);
     for (const key of Object.keys(s)) {
       const re = new RegExp(`^ {4}${key}: `, 'm');
-      if (pendingBackend.has(key) && !re.test(py)) continue;
       expect(py).toMatch(re);
     }
   });
