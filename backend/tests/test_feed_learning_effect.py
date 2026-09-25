@@ -550,6 +550,39 @@ async def test_fast_skip_pushes_down_harder_than_plain_skip(
     assert fast < plain < 0
 
 
+async def test_shop_skip_after_reading_product_screen_is_not_a_fast_skip(
+    sm: SM,
+    r: Redis,
+    engine_on: Settings,
+) -> None:
+    """Гейт 25.09 (high): в Shop описание — отдельный экран, дека на паузе, и dwell его не видит.
+    Открыла товар, прочитала, скипнула с 600 мс dwell — это не быстрый скип: платье уходит вниз
+    не сильнее обычного скипа без телеметрии (при быстром скипе было −13,2 против −9,7)."""
+    assert get_settings().shop_attention is True
+    await seed_categories(sm)
+    res = []
+    for phone, tele in (
+        ("+79990004040", {}),
+        ("+79990004041", {"dwell_ms": 600, "photo_views": 1, "info_opened": True}),
+        ("+79990004042", {"dwell_ms": 600, "photo_views": 1}),
+    ):
+        uid = await user(sm, phone)
+        await _shop_base(sm, uid)
+        await shop(
+            sm,
+            uid,
+            "DRESSES_DRESSES",
+            ShopInteractionOutcome.SKIP,
+            at=now() - timedelta(minutes=2),
+            **tele,
+        )
+        res.append(score(await profile(sm, r, uid, surface="shop"), DRESS))
+    plain, read_then_skip, fast = res
+    assert read_then_skip >= plain, res
+    # Контроль: тот же скип без экрана товара — по-прежнему быстрый и сильнее обычного.
+    assert fast < plain < 0, res
+
+
 async def test_like_after_zoom_moves_more_than_blind_like(
     sm: SM,
     r: Redis,

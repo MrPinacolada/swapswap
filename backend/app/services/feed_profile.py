@@ -92,9 +92,10 @@ from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.shop import ShopProduct
 from app.models.shop_interaction import ShopInteraction
+from app.models.shop_product_features import ShopProductFeatures
 from app.models.user_feature_taste import UserFeatureTaste
 from app.models.wardrobe_item import WardrobeItem
-from app.services import shop_color_map
+from app.services import shop_features as shop_features_mod
 from app.services.shop_signal_service import out_counter_key, price_band
 
 _log = logging.getLogger(__name__)
@@ -381,6 +382,23 @@ def _quantile(xs: Sequence[float], q: float) -> float:
 _DECISION_KINDS: Final = frozenset({"FAVORITE", "SKIP", "HEART", "WARDROBE"})
 
 
+def _zoom_counts(ev: Ev, s: Settings) -> bool:
+    # Тап-бот (BA): зум при мгновенном dwell не засчитывается.
+    return bool(ev.zoomed) and (ev.dwell is None or ev.dwell >= s.attention_zoom_min_dwell_ms)
+
+
+def _info_counts(ev: Ev, s: Settings) -> bool:
+    """Второй экран засчитан. В Даром он внутри карточки и его время входит в dwell, так что
+    порог по dwell отсекает тап-бота. В Shop описание — отдельный экран, дека на это время на
+    паузе, и dwell его не видит; клиент сам ставит `info_opened` только после 1 с на экране
+    товара (`SHOP_INFO_OPENED_MIN_MS`), поэтому порог по dwell там не применяется (гейт 25.09)."""
+    if not ev.info:
+        return False
+    if ev.src == SRC_SHOP:
+        return True
+    return ev.dwell is None or ev.dwell >= s.attention_info_min_dwell_ms
+
+
 def attention(ev: Ev, ref: DwellRef, s: Settings) -> float | None:
     """a ∈ [0, 1]. Нет ни одного поля телеметрии (старый клиент) → None: внимание неизвестно,
     награда как без внимания."""
@@ -392,10 +410,9 @@ def attention(ev: Ev, ref: DwellRef, s: Settings) -> float | None:
         a += s.attention_w_dwell * ref.percentile(clipped)
     if ev.photos is not None and ev.photos >= 2:
         a += s.attention_w_photos
-    # Тап-бот (BA): зум / второй экран при мгновенном dwell не засчитываются.
-    if ev.zoomed and (ev.dwell is None or ev.dwell >= s.attention_zoom_min_dwell_ms):
+    if _zoom_counts(ev, s):
         a += s.attention_w_zoom
-    if ev.info and (ev.dwell is None or ev.dwell >= s.attention_info_min_dwell_ms):
+    if _info_counts(ev, s):
         a += s.attention_w_info
     return min(a, 1.0)
 
@@ -411,7 +428,9 @@ class RewardCtx:
 
 
 def _skip_reward(ev: Ev, lane: TasteLane, ctx: RewardCtx) -> tuple[float, float]:
-    """(w, y) скипа. Быстрый скип — только конъюнкция a < fast_a И dwell < fast_ms (BA)."""
+    """(w, y) скипа. Быстрый скип — только конъюнкция a < fast_a И dwell < fast_ms (BA), и
+    никогда при засчитанном зуме или втором экране: открыть описание и прочитать его — самый
+    внимательный скип, а не самый резкий (гейт 25.09, Shop)."""
     s = ctx.s
     if not ctx.attention_on.get(ev.src, False):
         return 1.0, 0.0
@@ -419,7 +438,13 @@ def _skip_reward(ev: Ev, lane: TasteLane, ctx: RewardCtx) -> tuple[float, float]
     a = attention(ev, ref, s) if ref is not None else None
     if a is None:
         return 1.0, 0.0
-    if a < s.attention_fast_a and ev.dwell is not None and ev.dwell < s.attention_fast_ms:
+    if (
+        a < s.attention_fast_a
+        and ev.dwell is not None
+        and ev.dwell < s.attention_fast_ms
+        and not _zoom_counts(ev, s)
+        and not _info_counts(ev, s)
+    ):
         return s.attention_fast_mult, 0.0
     return 1.0, s.attention_skip_y * a
 
@@ -1386,7 +1411,9 @@ def _session_lift(
 
 @dataclass(frozen=True, slots=True)
 class CandidateFeatures:
-    """Признаки вещи/товара для скора. `attrs` — атрибуты Ф4 (`("color1", "RED")`)."""
+    """Признаки вещи/товара для скора. `attrs` — атрибуты Ф4 (`("color1", "RED")`);
+    `attr_weight` — множитель их веса по происхождению (цвет из слова фида Shop —
+    `SHOP_COLOR_FEED_WEIGHT`, ответ нейронки — 1)."""
 
     id: int
     group: str | None
@@ -1394,6 +1421,10 @@ class CandidateFeatures:
     store: int | None = None
     price_band: int | None = None
     attrs: tuple[tuple[str, str], ...] = ()
+    attr_weight: float = 1.0
+
+    def weight_of(self, feature: str) -> float:
+        return self.attr_weight if feature in ATTR_FEATURES else 1.0
 
     def feats(self) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
@@ -1438,15 +1469,20 @@ async def darom_features(session: AsyncSession, ids: Sequence[int]) -> dict[int,
 async def shop_features(
     session: AsyncSession, ids: Sequence[int], s: Settings | None = None
 ) -> dict[int, CandidateFeatures]:
-    """Признаки товаров Shop: атомик, группа, магазин, ценовая полоса (+ цвет фида при Ф4)."""
-    out: dict[int, CandidateFeatures] = {}
+    """Признаки товаров Shop: атомик, группа, магазин, ценовая полоса (+ цвет при Ф4).
+
+    Цвет — по ЕДИНОМУ правилу `shop_features.score_color` (ответ Sonnet вытесняет фид, фид —
+    с пониженным доверием и множителем веса, порог доверия 0,5), то же, что в SQL-слагаемом
+    `shop_service._live_terms` и в снимке журнала решений. В кэше лежит сырьё правила, а не
+    итог: выключатель запасного пути читается при каждом вызове."""
+    base: dict[int, tuple[CandidateFeatures, shop_features_mod.ColorInputs]] = {}
     miss: list[int] = []
     for i in ids:
         hit = _feat_cache.get(("s", i))
         if hit is None:
             miss.append(i)
         else:
-            out[i] = hit
+            base[i] = hit
     if miss:
         rows = (
             await session.execute(
@@ -1457,29 +1493,41 @@ async def shop_features(
                     ShopProduct.store_id,
                     ShopProduct.price,
                     ShopProduct.attrs,
+                    ShopProductFeatures,
                 )
                 .outerjoin(Category, Category.key == ShopProduct.category_key)
+                .outerjoin(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
                 .where(ShopProduct.id.in_(miss))
             )
         ).all()
-        for pid, key, grp, store, price, attrs in rows:
-            color_raw = (attrs or {}).get("color")
-            fam = shop_color_map.color_family(color_raw) if isinstance(color_raw, str) else None
+        for pid, key, grp, store, price, attrs, frow in rows:
             cf = CandidateFeatures(
                 id=int(pid),
                 group=grp,
                 atom=key,
                 store=int(store),
                 price_band=price_band(price),
-                attrs=(("color1", fam),) if fam else (),
             )
-            _feat_cache.put(("s", int(pid)), cf)
-            out[int(pid)] = cf
-    if s is not None and not s.feed_attr_features:
-        out = {
-            k: CandidateFeatures(v.id, v.group, v.atom, v.store, v.price_band)
-            for k, v in out.items()
-        }
+            inp = shop_features_mod.ColorInputs.of(frow, ShopProduct(attrs=attrs or {}))
+            _feat_cache.put(("s", int(pid)), (cf, inp))
+            base[int(pid)] = (cf, inp)
+    out: dict[int, CandidateFeatures] = {}
+    attrs_on = s is None or s.feed_attr_features
+    for k, (cf, inp) in base.items():
+        got = shop_features_mod.score_color(inp, s) if attrs_on else None
+        out[k] = (
+            CandidateFeatures(
+                cf.id,
+                cf.group,
+                cf.atom,
+                cf.store,
+                cf.price_band,
+                attrs=(("color1", got[0]),),
+                attr_weight=got[1],
+            )
+            if got is not None
+            else cf
+        )
     return out
 
 
@@ -1533,7 +1581,7 @@ def score_many(
         for key in c.feats():
             w = prof.weights.get(key[0])
             if w:
-                x += w * prof.terms.get(key, 0.0)
+                x += w * c.weight_of(key[0]) * prof.terms.get(key, 0.0)
         x *= prof.trust
         if c.atom:
             x += thompson.get(c.atom, 0.0)
@@ -1547,7 +1595,7 @@ def explain(prof: LiveProfile, cand: CandidateFeatures) -> dict[str, float]:
     for key in cand.feats():
         w = prof.weights.get(key[0])
         if w:
-            out[key[0]] = prof.trust * w * prof.terms.get(key, 0.0)
+            out[key[0]] = prof.trust * w * cand.weight_of(key[0]) * prof.terms.get(key, 0.0)
     return out
 
 

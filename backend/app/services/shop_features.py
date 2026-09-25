@@ -177,6 +177,41 @@ class EffectiveColor:
     source: str
 
 
+#: Порог доверия к цвету в СКОРЕ (§12.2; тот же, что у Даром, `item_features.MIN_CONFIDENCE`).
+#: Снимок в журнал решений порог не применяет — это факт «какой цвет мы считали у товара».
+SCORE_MIN_CONFIDENCE: Final = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class ColorInputs:
+    """Сырьё правила цвета без ORM-объекта: то, что кэширует `feed_profile.shop_features`, чтобы
+    выключатель запасного пути читался при каждом скоре, а не застывал в кэше признаков.
+    `source` — None, когда строки признаков ещё нет; `feed_color` тогда — по слову фида."""
+
+    source: str | None
+    color_primary: str | None
+    color_confidence: float | None
+    feed_color: str | None
+
+    @classmethod
+    def of(cls, row: ShopProductFeatures | None, prod: ShopProduct | None) -> ColorInputs:
+        if row is not None:
+            return cls(row.source, row.color_primary, row.color_confidence, row.feed_color)
+        return cls(None, None, None, feed_values(prod)[0] if prod is not None else None)
+
+
+def _effective(inp: ColorInputs, s: Settings) -> EffectiveColor | None:
+    if inp.source == SOURCE_SONNET:
+        if not inp.color_primary:
+            return None  # Sonnet всегда вытесняет фид, даже когда цвета не разглядел
+        return EffectiveColor(inp.color_primary, inp.color_confidence, 1.0, SOURCE_SONNET)
+    if not s.shop_color_feed_fallback or not inp.feed_color:
+        return None
+    return EffectiveColor(
+        inp.feed_color, s.shop_color_feed_confidence, s.shop_color_feed_weight, SOURCE_FEED
+    )
+
+
 def effective_color(
     row: ShopProductFeatures | None,
     prod: ShopProduct | None = None,
@@ -184,19 +219,17 @@ def effective_color(
 ) -> EffectiveColor | None:
     """Цвет товара по правилу источников (см. шапку). `prod` — запасной путь, когда строки
     признаков ещё нет (карточка не пережила ни одного снятия после выката)."""
+    return _effective(ColorInputs.of(row, prod), settings or get_settings())
+
+
+def score_color(inp: ColorInputs, settings: Settings | None = None) -> tuple[str, float] | None:
+    """(семья, множитель веса) для слагаемого цвета в скоре: правило источников + порог доверия
+    `SCORE_MIN_CONFIDENCE`. Вторая половина той же формулы — `score_color_sql`."""
     s = settings or get_settings()
-    if row is not None and row.source == SOURCE_SONNET:
-        if not row.color_primary:
-            return None  # Sonnet всегда вытесняет фид, даже когда цвета не разглядел
-        return EffectiveColor(row.color_primary, row.color_confidence, 1.0, SOURCE_SONNET)
-    if not s.shop_color_feed_fallback:
+    got = _effective(inp, s)
+    if got is None or got.confidence is None or got.confidence < SCORE_MIN_CONFIDENCE:
         return None
-    family = row.feed_color if row is not None else (feed_values(prod)[0] if prod else None)
-    if not family:
-        return None
-    return EffectiveColor(
-        family, s.shop_color_feed_confidence, s.shop_color_feed_weight, SOURCE_FEED
-    )
+    return got.family, got.weight
 
 
 def effective_color_sql(settings: Settings | None = None) -> ColumnElement[Any]:

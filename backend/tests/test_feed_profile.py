@@ -137,6 +137,32 @@ def test_fast_skip_is_a_conjunction_of_low_attention_and_short_dwell() -> None:
     assert zoomed is not None and zoomed.w == pytest.approx(1.0) and zoomed.y > 0
 
 
+def test_shop_info_counts_without_dwell_gate_and_blocks_fast_skip() -> None:
+    """Гейт 25.09: в Shop время экрана товара в dwell не входит, поэтому `info_opened` там
+    засчитывается при любом dwell, и скип с прочитанным описанием не бывает быстрым. В Даром
+    порог тап-бота остаётся (там второй экран внутри карточки)."""
+    s, ref = get_settings(), _ref()
+    shop_ev = _ev(src="shop", dwell=300, info=True)
+    darom_ev = _ev(dwell=300, info=True)
+    assert feed_profile.attention(shop_ev, ref, s) == pytest.approx(
+        feed_profile.attention(_ev(src="shop", dwell=300), ref, s) + 0.15  # type: ignore[operator]
+    )
+    assert feed_profile.attention(darom_ev, ref, s) == pytest.approx(
+        feed_profile.attention(_ev(dwell=300), ref, s)
+    )
+    for dwell in (300, 600, 1000):
+        d = feed_profile.pair_decision([_ev(src="shop", dwell=dwell, info=True)], _ctx())
+        assert d is not None and d.w == pytest.approx(1.0 * get_settings().shop_action_scale)
+        assert d.y > 0
+    # Без описания — быстрый скип, как и был.
+    fast = feed_profile.pair_decision([_ev(src="shop", dwell=600)], _ctx())
+    assert fast is not None
+    assert fast.w == pytest.approx(1.5 * get_settings().shop_action_scale)
+    # Даром: засчитанный второй экран (dwell ≥ 400) тоже снимает «быстрый».
+    d = feed_profile.pair_decision([_ev(dwell=500, info=True)], _ctx())
+    assert d is not None and d.w == pytest.approx(1.0)
+
+
 def test_attention_off_gives_plain_rewards() -> None:
     skip = feed_profile.pair_decision([_ev(dwell=300)], _ctx(on=False))
     like = feed_profile.pair_decision(

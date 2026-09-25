@@ -77,6 +77,7 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     Float,
+    Select,
     String,
     all_,
     and_,
@@ -121,6 +122,7 @@ from app.models.shop import (
 )
 from app.models.shop_out_intent import ShopOutIntent, coarse_day, product_token
 from app.models.shop_out_intent import random_id as intent_random_id
+from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.schemas.shop import (
@@ -145,6 +147,7 @@ from app.services import (
     feed_log,
     feed_profile,
     shop_color_map,
+    shop_features,
     shop_frames,
     shop_profile,
     wardrobe_service,
@@ -895,22 +898,35 @@ def _thompson_seed(cur: _FeedCursor, *, keyset: bool) -> int:
     return int(hashlib.sha256(tag.encode()).hexdigest()[:12], 16)
 
 
+@dataclass(frozen=True)
+class LiveTerms:
+    """SQL-слагаемое живого профиля. `needs_features` — выражение читает `shop_product_features`,
+    и запрос должен сделать LEFT JOIN по `product_id` (только при цвете в скоре, Ф4)."""
+
+    expr: ColumnElement[Any]
+    needs_features: bool
+
+
+def join_features(stmt: Select[Any]) -> Select[Any]:
+    return stmt.outerjoin(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
+
+
 async def _live_terms(
     session: AsyncSession, prof: feed_profile.LiveProfile, *, seed: int
-) -> ColumnElement[Any]:
+) -> LiveTerms:
     """Живой профиль → SQL-слагаемое cap·tanh(x/cap) по колонкам товара — та же персональная
     часть, что `feed_profile.score_many` по `shop_features`:
 
     - атомик (`category_key`) и его группа: группа — функция атомика (`Category.group_key`), так
       что её вклад складывается в словарь атомиков, и джойн `Category` не нужен;
-    - магазин (`store_id`), ценовая полоса (CASE по `price`), цвет (`attrs->>'color'` через
-      словарь семей `shop_color_map`, при FEED_ATTR_FEATURES);
+    - магазин (`store_id`), ценовая полоса (CASE по `price`), цвет (при FEED_ATTR_FEATURES) —
+      по правилу источников `shop_features.score_color`, см. `_color_term`;
     - Thompson — по всем атомикам справочника: неизвестный атомик получает свой сэмпл широкой
       Beta, это разведка пропорционально неопределённости.
 
     Выключенный профиль → 0 (как `score_many` без профиля)."""
     if not prof.enabled:
-        return literal(0.0)
+        return LiveTerms(literal(0.0), needs_features=False)
     groups = await feed_profile.category_groups(session)
     atoms = [feed_profile.CandidateFeatures(id=i, group=None, atom=a) for i, a in enumerate(groups)]
     thompson = feed_profile.score_many(prof, atoms, seed=seed).thompson
@@ -927,18 +943,60 @@ async def _live_terms(
         _band_expr(contrib.get(feed_profile.F_PRICE, {})),
     ]
     colors = contrib.get("color1")
-    if colors:
+    color = await _color_term(session, colors) if colors else None
+    parts.append(color)
+    x: ColumnElement[Any] = literal(0.0)
+    for part in parts:
+        if part is not None:
+            x = x + part
+    return LiveTerms(prof.cap * func.tanh(x / prof.cap), needs_features=color is not None)
+
+
+async def _color_term(
+    session: AsyncSession, colors: Mapping[str, float]
+) -> ColumnElement[Any] | None:
+    """Вклад цвета — то же правило, что `shop_features.score_color` (гейт 25.09: скор читал слово
+    фида, а профиль учился на Sonnet). Над LEFT JOIN `shop_product_features`:
+
+    - строка Sonnet → `color_primary` при `color_confidence` ≥ порога, иначе 0 (Sonnet вытесняет
+      фид, даже когда цвета не разглядел);
+    - строка фида → `feed_color` × `SHOP_COLOR_FEED_WEIGHT`, если запасной путь включён и его
+      доверие проходит порог;
+    - строки нет (карточка не пережила снятия после выката) → слово фида через словарь семей, с
+      тем же множителем."""
+    s = get_settings()
+    f = ShopProductFeatures
+    sonnet = case(
+        (
+            f.color_confidence >= shop_features.SCORE_MIN_CONFIDENCE,
+            _json_lookup(colors, f.color_primary),
+        ),
+        else_=0.0,
+    )
+    feed: ColumnElement[Any] = literal(0.0)
+    no_row: ColumnElement[Any] = literal(0.0)
+    if (
+        s.shop_color_feed_fallback
+        and s.shop_color_feed_confidence >= shop_features.SCORE_MIN_CONFIDENCE
+        and s.shop_color_feed_weight > 0
+    ):
+        fw = literal(s.shop_color_feed_weight)
+        feed_part = _json_lookup(colors, f.feed_color)
+        if feed_part is not None:
+            feed = fw * feed_part
         by_raw = {
             raw: colors[fam]
             for raw in await _color_vocabulary(session)
             if (fam := shop_color_map.color_family(raw)) is not None and fam in colors
         }
-        parts.append(_json_lookup(by_raw, ShopProduct.attrs["color"].astext))
-    x: ColumnElement[Any] = literal(0.0)
-    for part in parts:
-        if part is not None:
-            x = x + part
-    return prof.cap * func.tanh(x / prof.cap)
+        raw_part = _json_lookup(by_raw, ShopProduct.attrs["color"].astext)
+        if raw_part is not None:
+            no_row = fw * raw_part
+    return case(
+        (f.source == SOURCE_SONNET, sonnet),
+        (f.product_id.is_(None), no_row),
+        else_=feed,
+    )
 
 
 def _spread_store_runs[T](rows: Sequence[T], run_max: int, store_of: Callable[[T], int]) -> list[T]:
@@ -1255,11 +1313,12 @@ async def feed(
 
     taste: Subquery | None = None
     store_taste: Subquery | None = None
+    live_terms: LiveTerms | None = None
     if live and prof is not None:
         # Вкус волны A (`user_category_taste` / `user_store_taste`) в скор не входит: атомик,
         # группа и магазин уже есть в живом профиле, второй раз их считать — двойной вес.
-        personal = await _live_terms(session, prof, seed=_thompson_seed(cur, keyset=keyset))
-        score = _score_expr(s, cur.anchor, None) + personal
+        live_terms = await _live_terms(session, prof, seed=_thompson_seed(cur, keyset=keyset))
+        score = _score_expr(s, cur.anchor, None) + live_terms.expr
     else:
         # Прежний путь (флаг off/shadow, холдаут v1, выключен мастер-флаг): вкус по атомику из
         # ночного среза (H5). Персонализация всегда включена (владелец 23.09, D-0.49): выключателя
@@ -1305,6 +1364,8 @@ async def feed(
         .select_from(ShopProduct)
         .join(ShopStore, ShopStore.id == ShopProduct.store_id)
     )
+    if live_terms is not None and live_terms.needs_features:
+        base = join_features(base)
     if taste is not None:
         base = base.outerjoin(taste, taste.c.category_key == ShopProduct.category_key)
     if store_taste is not None:

@@ -45,8 +45,9 @@ from app.models.enums import (
 )
 from app.models.shop import ShopProduct, ShopStore
 from app.models.shop_interaction import ShopInteraction
+from app.models.shop_product_features import SOURCE_SONNET, ShopProductFeatures
 from app.models.user import User
-from app.services import feed_log, feed_profile, shop_service
+from app.services import feed_log, feed_profile, shop_features, shop_service
 from tests.feed_profile_helpers import engine_on, r
 
 SM = async_sessionmaker[AsyncSession]
@@ -297,13 +298,19 @@ async def test_shadow_and_holdout_serve_the_old_formula(
 # ── SQL = движок ─────────────────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("feed_fallback", [True, False])
 async def test_sql_personal_part_equals_score_many_for_every_product(
-    sm: SM, r: Redis, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+    sm: SM, r: Redis, shop_live: Settings, monkeypatch: pytest.MonkeyPatch, feed_fallback: bool
 ) -> None:
     """Персональная часть в SQL — ровно `feed_profile.score_many` по признакам `shop_features`
     (атомик, группа, магазин, ценовая полоса, цвет), вместе с Thompson того же сида. Цвет и
-    полосы включены, чтобы проверить все таблицы."""
+    полосы включены, чтобы проверить все таблицы.
+
+    Цвет (гейт 25.09): обе стороны читают ОДНО правило источников — строка Sonnet с уверенным
+    цветом, Sonnet с неуверенным цветом, Sonnet без цвета при сказавшем фиде (Sonnet вытесняет
+    фид), строка только фида и товар вовсе без строки признаков; и при выключенном запасном пути."""
     monkeypatch.setattr(shop_live, "feed_attr_features", True)
+    monkeypatch.setattr(shop_live, "shop_color_feed_fallback", feed_fallback)
     cat = await _catalogue(sm, stores=3, per_cat=2)
     async with sm() as s, s.begin():
         prods = list(await s.scalars(select(ShopProduct).order_by(ShopProduct.id)))
@@ -312,9 +319,28 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
         for i, p in enumerate(prods):
             p.attrs = {"color": colors[i % len(colors)]} if colors[i % len(colors)] else None
             p.price = prices[i % len(prices)] or 0
+    # Строки признаков: пять видов по кругу; у пятого вида строки нет вовсе.
+    sonnet: dict[int, tuple[str | None, float | None]] = {}
+    async with sm() as s, s.begin():
+        for i, p in enumerate(prods):
+            kind = i % 5
+            if kind == 4:
+                continue
+            fam, _g, band = shop_features.feed_values(p)
+            row = ShopProductFeatures(
+                product_id=p.id, store_id=p.store_id, feed_color=fam, price_band=band
+            )
+            if kind == 0:  # Sonnet увидел другой цвет, чем в фиде, и уверен
+                row.source, row.color_primary, row.color_confidence = SOURCE_SONNET, "RED", 0.9
+            elif kind == 1:  # Sonnet неуверен — цвета в скоре нет, и фид его не заменяет
+                row.source, row.color_primary, row.color_confidence = SOURCE_SONNET, "BLACK", 0.3
+            elif kind == 2:  # Sonnet цвета не разглядел, фид говорит — всё равно без цвета
+                row.source, row.color_primary, row.color_confidence = SOURCE_SONNET, None, None
+            if row.source == SOURCE_SONNET:
+                sonnet[p.id] = (row.color_primary, row.color_confidence)
+            s.add(row)
     uid = await _user(sm, "+79996660005")
     now = datetime.now(UTC)
-    store_ids = sorted({p.store_id for p in prods})
     async with sm() as s, s.begin():
         for k, p in enumerate(prods[:10]):
             s.add(
@@ -339,8 +365,11 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
         )
         assert prof.enabled and prof.trust > 0
         seed = 424242
-        personal = await shop_service._live_terms(s, prof, seed=seed)
-        stmt = select(ShopProduct.id, personal.label("p")).select_from(ShopProduct)
+        terms = await shop_service._live_terms(s, prof, seed=seed)
+        assert terms.needs_features
+        stmt = shop_service.join_features(
+            select(ShopProduct.id, terms.expr.label("p")).select_from(ShopProduct)
+        )
         sql = {int(i): float(v) for i, v in (await s.execute(stmt)).all()}
         feats = await feed_profile.shop_features(s, list(sql), shop_live)
     want = feed_profile.score_many(prof, feats.values(), seed=seed).scores
@@ -348,7 +377,83 @@ async def test_sql_personal_part_equals_score_many_for_every_product(
     for pid, v in want.items():
         assert sql[pid] == pytest.approx(v, abs=1e-9), pid
     assert len({round(v, 6) for v in sql.values()}) > 3, "персональная часть различает товары"
-    _ = cat, store_ids
+    # Правило источников доведено до скора: Sonnet вытесняет фид (у товара «Черный» в фиде цвет
+    # в скоре — RED, вес 1), неуверенный и пустой ответ Sonnet цвета не дают, фид — с весом 0,6
+    # и только при включённом запасном пути.
+    for p in prods:
+        cf = feats[p.id]
+        if p.id in sonnet:
+            fam, conf = sonnet[p.id]
+            if fam is not None and conf is not None and conf >= 0.5:
+                assert cf.attrs == (("color1", fam),) and cf.attr_weight == 1.0
+            else:
+                assert cf.attrs == ()
+        elif shop_features.feed_values(p)[0] and feed_fallback:
+            assert cf.attrs == (("color1", shop_features.feed_values(p)[0]),)
+            assert cf.attr_weight == pytest.approx(shop_live.shop_color_feed_weight)
+        else:
+            assert cf.attrs == ()
+    _ = cat
+
+
+async def test_feed_ranks_by_sonnet_colour_not_feed_word(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Гейт 25.09: профиль учит цвет по Sonnet, значит и кандидат оценивается по Sonnet. Футболки
+    A: в фиде «Черный», Sonnet — RED; футболки B: в фиде «Красный», Sonnet — BLACK. Её вкус —
+    красное (сердца красных платьев, скипы чёрных пальто): через API страница ставит A выше B."""
+    monkeypatch.setattr(shop_live, "feed_attr_features", True)
+    monkeypatch.setattr(shop_live, "shop_explore_epsilon", 0.0)
+    monkeypatch.setattr(shop_live, "profile_thompson_cap", 0.0)
+    cat = await _catalogue(sm, stores=2, per_cat=4)
+    tees = cat["TOPS_TSHIRTS"]
+    a, b = set(tees[::2]), set(tees[1::2])
+    async with sm() as s, s.begin():
+        for p in await s.scalars(select(ShopProduct).where(ShopProduct.id.in_(tees))):
+            feed_word, sonnet = ("Черный", "RED") if p.id in a else ("Красный", "BLACK")
+            p.attrs = {"color": feed_word}
+            s.add(
+                ShopProductFeatures(
+                    product_id=p.id,
+                    store_id=p.store_id,
+                    source=SOURCE_SONNET,
+                    feed_color=shop_features.feed_values(p)[0],
+                    color_primary=sonnet,
+                    color_confidence=0.9,
+                )
+            )
+    uid = await _user(sm, "+79996660015")
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        for k, (pid, outcome, fam, key, grp) in enumerate(
+            [
+                (i, ShopInteractionOutcome.HEART, "RED", "DRESSES_DRESSES", "DRESSES")
+                for i in cat["DRESSES_DRESSES"][:4]
+            ]
+            + [
+                (i, ShopInteractionOutcome.SKIP, "BLACK", "OUTERWEAR_COATS", "OUTERWEAR")
+                for i in cat["OUTERWEAR_COATS"][:4]
+            ]
+        ):
+            s.add(
+                ShopInteraction(
+                    user_id=uid,
+                    product_id=pid,
+                    outcome=outcome,
+                    lane="ADULT",
+                    category_key=key,
+                    group_key=grp,
+                    color_family=fam,
+                    created_at=now - timedelta(minutes=5 - k * 0.1),
+                )
+            )
+    p1 = await _page(api, uid)
+    p2 = await _page(api, uid, cursor=p1["next_cursor"])
+    order = [int(it["id"]) for it in p1["items"] + p2["items"]]
+    rank = {pid: n for n, pid in enumerate(order)}
+    ra = [rank[i] for i in a if i in rank]
+    rb = [rank.get(i, len(order)) for i in b]
+    assert ra and max(ra) < min(rb), (sorted(ra), sorted(rb))
 
 
 # ── Полнота прохода ──────────────────────────────────────────────────────────────────────────
