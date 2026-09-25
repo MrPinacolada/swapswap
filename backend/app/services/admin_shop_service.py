@@ -434,7 +434,8 @@ async def revive_store_products(session: AsyncSession, store: ShopStore) -> int:
     """Магазин включили обратно: HIDDEN-карточки возвращаются в жизнь одним UPDATE.
 
     Со смапленной категорией → ACTIVE, без неё → UNMAPPED; те, кого не было в двух последних
-    снятиях, → SOLD_OUT (иначе до следующего снятия в ленте висел бы распроданный товар).
+    снятиях, и распроданные по фиду (`available = false`, M10) → SOLD_OUT (иначе до следующего
+    снятия в ленте висел бы распроданный товар).
     Карточки узлов, которые модератор пометил IGNORED, остаются HIDDEN (D-0.35), и карточки с
     записанной причиной исключения (`exclusion_reason`: бельё, носки, кривая ссылка) — тоже:
     раньше их было не отличить, и они оживали до ближайшего снятия (QA 21.09, дефект 8).
@@ -460,6 +461,12 @@ async def revive_store_products(session: AsyncSession, store: ShopStore) -> int:
             status=case(
                 (
                     ShopProduct.missing_streak >= SOLD_OUT_AFTER_MISSES,
+                    _st(ShopProductStatus.SOLD_OUT),
+                ),
+                # M10: распроданная по фиду (`available`, пишет снятие) — как в самом снятии:
+                # SOLD_OUT, если категория есть; без категории остаётся UNMAPPED (узел в очереди).
+                (
+                    ShopProduct.category_key.is_not(None) & ShopProduct.available.is_(False),
                     _st(ShopProductStatus.SOLD_OUT),
                 ),
                 (ShopProduct.category_key.is_not(None), _st(ShopProductStatus.ACTIVE)),
@@ -819,7 +826,9 @@ async def decide_category_map(
                 status=case(
                     (
                         (ShopProduct.status == ShopProductStatus.SOLD_OUT)
-                        | (ShopProduct.missing_streak >= SOLD_OUT_AFTER_MISSES),
+                        | (ShopProduct.missing_streak >= SOLD_OUT_AFTER_MISSES)
+                        # M10: UNMAPPED-карточка, распроданная по фиду, не оживает в ACTIVE.
+                        | ShopProduct.available.is_(False),
                         _st(ShopProductStatus.SOLD_OUT),
                     ),
                     else_=_st(ShopProductStatus.ACTIVE if live else ShopProductStatus.HIDDEN),

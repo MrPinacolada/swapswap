@@ -442,7 +442,12 @@ def _store_live_where() -> list[ColumnElement[bool]]:
 
 def _visible_where(position: str) -> list[ColumnElement[bool]]:
     """Товар виден в ленте позиции: ACTIVE, магазин живой (CRM + env), размещение магазина
-    подходит ленте, ветка товара (`attrs.branch`, дефолт по размещению) совпадает с лентой."""
+    подходит ленте, ветка товара (`attrs.branch`, дефолт по размещению) совпадает с лентой.
+
+    Плюс наличие по фиду (M10) и свежесть (SZ-NULL): снятие уже переводит распроданное в
+    SOLD_OUT, но ACTIVE ставят и пути CRM (решение по узлу, включение магазина) — `available`
+    здесь держит распроданное вне ленты до ближайшего снятия. Пропавшая из фида карточка уходит
+    из ленты после `shop_feed_hide_after_misses` пропусков, а не через двое суток на SOLD_OUT."""
     placements = _PLACEMENTS[position]
     branch_default = case(
         (ShopStore.placement == ShopPlacement.KIDS, literal("kids")), else_=literal("women")
@@ -450,9 +455,19 @@ def _visible_where(position: str) -> list[ColumnElement[bool]]:
     branch = func.coalesce(ShopProduct.attrs["branch"].astext, branch_default)
     return [
         ShopProduct.status == ShopProductStatus.ACTIVE,
+        *_on_sale_where(),
         *_store_live_where(),
         ShopStore.placement.in_(placements),
         branch == _BRANCH[position],
+    ]
+
+
+def _on_sale_where() -> list[ColumnElement[bool]]:
+    """В продаже по фиду (M10) и не пропала из последнего снятия (SZ-NULL). Общее у ленты и сетки
+    магазина: разъедутся — распроданное, убранное из колоды, всплывёт на экране магазина."""
+    return [
+        ShopProduct.available.is_(True),
+        ShopProduct.missing_streak < get_settings().shop_feed_hide_after_misses,
     ]
 
 
@@ -926,7 +941,10 @@ def _card(
     meta = _picture_meta(storage, prod)
     pictures = [m.url for m in meta]
     sizes_in_stock: list[str] = []
-    if prod.has_sizes:
+    # M10: снятый фидом размер лежит с `stock = 0` (колонки `available` у SKU нет), а у
+    # распроданной карточки в наличии нет ни одного размера: ни у снятой фидом
+    # (`available = false`), ни у ушедшей из фида (SOLD_OUT по пропускам, `available` там прежний).
+    if prod.has_sizes and prod.available and prod.status != ShopProductStatus.SOLD_OUT:
         seen: set[str] = set()
         for sku in skus:
             if (sku.stock is None or sku.stock > 0) and sku.size_label not in seen:
@@ -1280,7 +1298,11 @@ async def store(
     st = await session.get(ShopStore, store_id)
     if st is None or not _store_live(st):
         raise AppError("not_found", "Магазин не найден.", 404)
-    base = [ShopProduct.store_id == st.id, ShopProduct.status == ShopProductStatus.ACTIVE]
+    base = [
+        ShopProduct.store_id == st.id,
+        ShopProduct.status == ShopProductStatus.ACTIVE,
+        *_on_sale_where(),
+    ]
     count = await session.scalar(select(func.count()).select_from(ShopProduct).where(*base))
     stmt = select(ShopProduct.id).where(*base)
     if cursor:

@@ -52,6 +52,9 @@ class NormalizedSku:
     stock: int | None = None
     price: int | None = None
     out_url: str | None = None
+    # M10: размер снят с продажи по фиду (`available="false"`). Колонки в `shop_skus` нет —
+    # снятие пишет такому SKU `stock = 0`, и все читатели наличия видят «нет».
+    available: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +86,9 @@ class NormalizedProduct:
     # и атомик (если он есть в `category_key`) пришёл из слова названия — тогда AUTO-строку на
     # узел заводить нельзя, иначе соседи по узлу унаследуют чужую категорию (QA 21.09, дефект 2).
     node_category_key: str | None = None
+    # M11: прежние ключи этой же карточки — строка с таким ключом переименовывается, а не
+    # заводится новая (см. `dto.NormalizedProduct.legacy_keys`).
+    legacy_keys: Sequence[str] = ()
 
 
 @dataclass(frozen=True, slots=True)
