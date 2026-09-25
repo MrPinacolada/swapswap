@@ -168,7 +168,6 @@ async def favorite_add(
     if inserted:
         await shop_signal_service.record_decision(
             session,
-            redis,
             user_id=user.id,
             product_id=product_id,
             outcome=ShopInteractionOutcome.HEART,
@@ -193,14 +192,12 @@ async def favorite_remove(
     product_id: int,
     user: CurrentUser,
     session: SessionDep,
-    redis: RedisDep,
     body: ShopDecisionIn | None = None,
 ) -> ShopFavoriteResponse:
     n, deleted = await shop_service.favorite_remove(session, user_id=user.id, product_id=product_id)
     if deleted:
         await shop_signal_service.record_decision(
             session,
-            redis,
             user_id=user.id,
             product_id=product_id,
             outcome=ShopInteractionOutcome.UNHEART,
@@ -255,7 +252,6 @@ async def wardrobe_add(
     if created:
         await shop_signal_service.record_decision(
             session,
-            redis,
             user_id=user.id,
             product_id=product_id,
             outcome=ShopInteractionOutcome.WARDROBE,
@@ -321,13 +317,12 @@ async def skip(
 ) -> Response:
     # L9 (аудит 25.09): 429 отсюда уходит клиенту честно — `_limit` его не глотает, и скип при
     # этом не пишется ни в `shop_swipe_lefts`, ни в журнал. Повтор после Retry-After — забота
-    # клиента (идемпотентность держат upsert и `interaction_id`).
+    # клиента (идемпотентность держит upsert: повтор уже скрытого — не новое решение, строки нет).
     await _limit(redis, user.id, "skip")
     _until, fresh = await shop_service.skip(session, user_id=user.id, product_id=product_id)
     if fresh:
         await shop_signal_service.record_decision(
             session,
-            redis,
             user_id=user.id,
             product_id=product_id,
             outcome=ShopInteractionOutcome.SKIP,

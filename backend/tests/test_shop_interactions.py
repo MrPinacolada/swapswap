@@ -2,8 +2,9 @@
 
 Приёмка из плана, тестами на эффект:
 - каждое решение по карточке (сердце, снятие сердца, скип, «в гардероб») даёт ОДНУ строку с
-  позицией и вниманием; повтор идемпотентной ручки и ретрай с тем же `interaction_id` строк не
-  плодят; второй скип после истёкшего срока — второе настоящее решение;
+  позицией и вниманием; повтор идемпотентной ручки и ретрай уже применённого вызова строк не
+  плодят, а ретрай откатившегося пишет строку один раз; второй скип после истёкшего срока —
+  второе настоящее решение;
 - ухода в магазин (OUT) в таблице нет: только эфемерный счётчик Valkey без `product_id`, TTL 30 мин;
 - при выключенном `feed_signals_enabled` — ноль строк и ноль счётчиков;
 - удалённый аккаунт чистится после grace, сырьё живёт 90 дней, позиции — 14;
@@ -166,22 +167,60 @@ async def test_old_client_without_body_and_garbage_body_still_log(
     assert (garbage.dwell_ms, garbage.position, garbage.explore) == (None, 0, None)
 
 
-async def test_retry_with_same_interaction_id_is_not_a_second_decision(
+async def test_retry_of_an_applied_call_writes_nothing(
     api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None
 ) -> None:
+    """Ретрай уже применённого вызова (тот же `interaction_id`, состояние не меняется) — не
+    решение: строку не даёт сама смена состояния, дедуп в Valkey для этого не нужен."""
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995557004")
     h = _auth(uid)
     body = {"interaction_id": "same-call-0001", "position": 2}
-    await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
-    await api.delete(f"/shop/products/{ids['a1']}/favorite", headers=h)
-    # Ретрай ПЕРВОГО вызова (тот же id) после того, как состояние сменилось: вставка сердца
-    # случится, но решения это не новое — журнал его не пишет.
-    await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
+    for _ in range(3):
+        assert (
+            await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
+        ).status_code == 200
+        assert (
+            await api.post(f"/shop/products/{ids['a3']}/skip", headers=h, json=body)
+        ).status_code == 204
     assert [r.outcome for r in await _rows(sm, uid)] == [
         ShopInteractionOutcome.HEART,
-        ShopInteractionOutcome.UNHEART,
+        ShopInteractionOutcome.SKIP,
     ]
+
+
+async def test_retry_after_a_rolled_back_attempt_is_logged_once(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ревью S-LOG, 2-й проход: первая попытка упала ПОСЛЕ того, как журнал начал запись, и
+    транзакция откатилась (сердца нет). Ретрай с тем же `interaction_id` ставит сердце по-настоящему
+    — и строка HEART обязана появиться. Прежний дедуп SET NX ставил ключ до коммита и глушил её:
+    сердце в `shop_favorites` есть, в журнале — нет."""
+    from app.models.shop import ShopFavorite
+
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995557017")
+    h = _auth(uid)
+    body = {"interaction_id": "flaky-call-0001", "position": 4}
+    real_load = shop_signal_service._load
+
+    async def _boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("db hiccup mid-transaction")
+
+    monkeypatch.setattr(shop_signal_service, "_load", _boom)
+    try:
+        r = await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
+        assert r.status_code == 500
+    except RuntimeError:
+        pass  # транспорт теста пробрасывает исключение приложения — это тот же откат
+    monkeypatch.setattr(shop_signal_service, "_load", real_load)
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(ShopFavorite)) == 0
+
+    r = await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    rows = await _rows(sm, uid)
+    assert [(r.outcome, r.position) for r in rows] == [(ShopInteractionOutcome.HEART, 4)]
 
 
 async def test_wardrobe_add_logs_once(
@@ -240,8 +279,9 @@ async def test_out_bumps_an_ephemeral_counter_without_product(
     finally:
         await redis.aclose()
     assert stored == {f"ADULT|OUTERWEAR_COATS|{ids['store_a']}|": "2"}
+    # Поле — ровно (линия, атомик, магазин, семья цвета): товара в нём нет ни в какой позиции.
+    assert [len(f.split("|")) for f in stored] == [4]
     assert 0 < ttl <= get_settings().shop_out_counter_ttl_sec == 1800
-    assert str(ids["a2"]) not in key and all(str(ids["a2"]) not in f.split("|")[:2] for f in stored)
 
 
 # ── Мастер-флаг D-127 ────────────────────────────────────────────────────────────────────────
@@ -402,7 +442,7 @@ async def test_same_interaction_id_on_heart_then_unheart_is_two_decisions(
     api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None
 ) -> None:
     """Клиент может выдать один `interaction_id` на показ карточки: «сердце → снять сердце» на ней
-    же — два решения, а не ретрай. Дедуп гасит только повтор ТОГО ЖЕ исхода."""
+    же — два решения, а не ретрай. И «сердце» ещё раз после снятия — третье."""
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995557015")
     h = _auth(uid)
@@ -412,9 +452,13 @@ async def test_same_interaction_id_on_heart_then_unheart_is_two_decisions(
     ).status_code == 200
     r = await api.request("DELETE", f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
     assert r.status_code == 200
+    assert (
+        await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json=body)
+    ).status_code == 200
     assert [r.outcome for r in await _rows(sm, uid)] == [
         ShopInteractionOutcome.HEART,
         ShopInteractionOutcome.UNHEART,
+        ShopInteractionOutcome.HEART,
     ]
 
 

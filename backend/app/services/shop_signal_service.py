@@ -32,15 +32,13 @@ from app.services import shop_color_map
 
 _log = logging.getLogger(__name__)
 
-# Идемпотентность ретраев HTTP-вызова — как у Даром (SET NX EX 48h), но своё пространство ключей:
-# `interaction_id` клиенты генерируют независимо в двух лентах, и совпадение не должно гасить
-# решение соседней ленты. Исход в ключе (ревью S-LOG): клиент может выдать один id на показ
-# карточки, и тогда «сердце → снять сердце» на той же карточке — два решения, а не ретрай.
-_DEDUP_TTL_SEC = 48 * 3600
-
-
-def _dedup_key(user_id: int, outcome: ShopInteractionOutcome, interaction_id: str) -> str:
-    return f"feed:shop:sig:dedup:{user_id}:{outcome.value}:{interaction_id}"
+# Идемпотентность (ревью S-LOG, 2-й проход): строку пишет только НАСТОЯЩАЯ смена состояния —
+# вставка сердца, удаление сердца, новый скип, созданная вещь в шкафу; ретрай уже применённого
+# вызова состояния не меняет, и роутер `record_decision` не зовёт. Поэтому своего дедупа по
+# `interaction_id` (SET NX, как у Даром) здесь НЕТ, и это намеренно: ключ ставился ДО коммита
+# роутера, и если транзакция откатывалась, ретрай того же вызова менял состояние по-настоящему,
+# а строку терял — журнал расходился с `shop_favorites` / `shop_swipe_lefts`. Поле
+# `interaction_id` клиент шлёт ради общего с Даром контракта (`SignalFieldsIn`).
 
 
 def out_counter_key(user_id: int) -> str:
@@ -80,7 +78,6 @@ async def _load(
 
 async def record_decision(
     session: AsyncSession,
-    redis: Redis,
     *,
     user_id: int,
     product_id: int,
@@ -89,23 +86,11 @@ async def record_decision(
 ) -> None:
     """Одна строка `shop_interactions` на НАСТОЯЩЕЕ решение. Роутер зовёт её только на реальную
     смену состояния (вставка сердца, удаление сердца, новый скип, созданная вещь в шкафу) — повтор
-    идемпотентной ручки строк не плодит; ретрай одного вызова с тем же `interaction_id` гасит
-    дедуп. Вызывается ДО коммита роутера: строка едет тем же коммитом, что само действие."""
+    идемпотентной ручки и ретрай уже применённого вызова строк не плодят. Вызывается ДО коммита
+    роутера: строка едет тем же коммитом, что само действие, и откатывается вместе с ним."""
     if not get_settings().feed_signals_enabled:
         return  # D-127: сбор выключен — довесок принят и проигнорирован
     signals = body or ShopDecisionIn()
-    if signals.interaction_id is not None:
-        try:
-            fresh = await redis.set(
-                _dedup_key(user_id, outcome, signals.interaction_id),
-                "1",
-                ex=_DEDUP_TTL_SEC,
-                nx=True,
-            )
-            if not fresh:
-                return  # ретрай уже записанного вызова
-        except Exception:  # noqa: BLE001 — Valkey лёг: пишем без дедупа, дубль дешевле потери
-            _log.warning("shop-signals: dedup check failed, writing without dedup")
     loaded = await _load(session, product_id)
     if loaded is None:
         return  # карточку уже сняли из каталога — снимать нечего
