@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -25,6 +27,7 @@ from app.models.enums import (
     InteractionOutcome,
     ItemCondition,
     ItemStatus,
+    TasteLane,
     TasteSeason,
     WardrobeSourceType,
 )
@@ -576,15 +579,18 @@ async def test_seasonal_slice_outside_window_survives_recompute(
     """§3.2: сырьё умирает в 90 дней, сезонный вкус живёт в агрегате — пересчёт не трогает
     срезы, которых нет в текущем окне."""
     uid = await _user(sm, "+79910000121", opt_in=True)
-    other_season = (
-        TasteSeason.WINTER if datetime.now(UTC).month not in (12, 1, 2) else TasteSeason.SUMMER
-    )
+    now = datetime.now(UTC)
+    # Последний ЗАКОНЧИВШИЙСЯ заход сезона на два шага назад: не текущий и не тот, что ещё
+    # пересчитывается в дни заморозки (SEAS).
+    other_season, other_year = TasteSeason.of(now).previous(TasteSeason.year_of(now))
+    other_season, other_year = other_season.previous(other_year)
     async with sm() as s, s.begin():
         s.add(
             UserCategoryTaste(
                 user_id=uid,
                 category_key="TOPS_SWEATERS",
                 season=other_season,
+                season_year=other_year,
                 group_key="TOPS",
                 favorite_rate=0.8,
                 skip_rate=0.2,
@@ -1098,3 +1104,461 @@ async def test_store_taste_sums_by_store_and_drops_deleted(
     assert store_users == {alive}, "удаление выводит из охвата лесенок магазинов"
     assert taste[alive] == pytest.approx(0.5, abs=0.02)
     assert gone not in taste
+
+
+# ── План ленты 25.09: M16/L30 (ночная джоба), H5 (вкус долей), SEAS (сезоны), M14 (фильтр) ──
+
+
+def _lift(row: UserCategoryTaste) -> float:
+    """lift = log2((p + m)/(ê + m)) — как его берёт лента (`shop_service._lift_t`)."""
+    m = get_settings().taste_lift_m
+    return math.log2((row.p + m) / (row.e_hat + m))
+
+
+async def _taste_t(
+    sm: async_sessionmaker, uid: int, now: datetime, lane: TasteLane = TasteLane.ADULT
+) -> dict[str, float]:
+    """То, что лента Shop прибавит к скору (÷ `shop_w_taste`): T(n)·clip(lift, ±1) по атомику."""
+    from app.services import shop_service
+
+    async with sm() as s:
+        q = shop_service._taste_subquery(uid, get_settings(), now, lane=lane)
+        return {k: float(t) for k, t in (await s.execute(select(q))).all()}
+
+
+async def _shop_decisions(
+    sm: async_sessionmaker,
+    uid: int,
+    category_key: str,
+    *,
+    hearts: int = 0,
+    skips: int = 0,
+    filtered: bool | None = None,
+    branch: str | None = None,
+) -> list[int]:
+    """Товары категории: `hearts` сохранённых и `skips` скрытых этим человеком."""
+    from app.models.shop import ShopFavorite, ShopProduct, ShopSwipeLeft
+
+    ids = [await _shop_product(sm, category_key) for _ in range(hearts + skips)]
+    async with sm() as s, s.begin():
+        if branch is not None:
+            await s.execute(
+                update(ShopProduct).where(ShopProduct.id.in_(ids)).values(attrs={"branch": branch})
+            )
+        for i, pid in enumerate(ids):
+            if i < hearts:
+                s.add(ShopFavorite(user_id=uid, product_id=pid, saved_price=2990))
+            else:
+                s.add(
+                    ShopSwipeLeft(
+                        user_id=uid,
+                        product_id=pid,
+                        until=datetime.now(UTC) + timedelta(days=7),
+                        filtered=filtered,
+                    )
+                )
+    return ids
+
+
+async def test_m16_nightly_upsert_survives_5000_slices(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """M16: одним INSERT апсерт срезов падал уже на 2048 (23 колонки × 2048 > 32 767 параметров
+    asyncpg), и вместе с ним откатывался вкус по магазину. Батчи по 1000 держат 5000 срезов."""
+    uids = [await _user(sm, f"+7991000200{i}") for i in range(5)]
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                ItemInteraction(
+                    user_id=uid,
+                    item_id=None,
+                    category_key=f"CAT_{j:04d}",
+                    group_key="TOPS",
+                    outcome=InteractionOutcome.FAVORITE if j % 3 else InteractionOutcome.SKIP,
+                    created_at=now - timedelta(minutes=j % 60),
+                )
+                for uid in uids
+                for j in range(1000)
+            ]
+        )
+    async with sm() as s, s.begin():
+        written = await recompute_taste(s, settings=get_settings())
+    assert written == 5000
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 5000
+    # Повторный пересчёт идемпотентен: живой заход собирается заново, дублей нет.
+    async with sm() as s, s.begin():
+        assert await recompute_taste(s, settings=get_settings()) == 5000
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 5000
+
+
+def test_m16_batches_shrink_with_row_width() -> None:
+    """M16: 1000 строк — потолок, а не константа. Добавь в срез ещё колонок, и 1000 строк × 40
+    колонок снова вышли бы за 32 767 параметров; батч обязан сжаться по ширине строки."""
+    from app.workers.feed_signals import _batches
+
+    narrow = _batches([{"a": 1, "b": 2}] * 2500)
+    assert [len(b) for b in narrow] == [1000, 1000, 500]
+    wide = _batches([{f"c{i}": 0 for i in range(40)}] * 2000)
+    assert all(len(b) * 40 <= 32_767 for b in wide)
+    assert sum(len(b) for b in wide) == 2000
+    assert _batches([]) == []
+
+
+async def test_m16_retention_runs_even_when_recompute_crashes(
+    sm: async_sessionmaker, signals_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M16: ретеншн шёл ПОСЛЕ пересчёта той же джобы, и падение апсерта отменяло обнуление позиций
+    (14 дней) и чистку сырья (90 дней) — сроки legal. Теперь они в `finally`: джоба красная, но
+    ПД вычищены."""
+    from app.workers import feed_signals
+
+    uid = await _user(sm, "+79910002101")
+    await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=3, age_days=100)
+    await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=2, age_days=20, position=4)
+    await _raw(sm, uid, outcome=InteractionOutcome.FAVORITE, n=1, age_days=1, position=2)
+    # Падение настоящее, как на проде до правки: 1500 срезов одним INSERT (батчи выключены) —
+    # 1500 × 23 параметров > 32 767, asyncpg отказывает, транзакция пересчёта откатывается.
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                ItemInteraction(
+                    user_id=uid,
+                    item_id=None,
+                    category_key=f"CAT_{j:04d}",
+                    group_key="TOPS",
+                    outcome=InteractionOutcome.FAVORITE,
+                    created_at=now - timedelta(minutes=1),
+                )
+                for j in range(1500)
+            ]
+        )
+    monkeypatch.setattr(feed_signals, "_batches", lambda rows: [rows] if rows else [])
+    monkeypatch.setattr(feed_signals, "SessionFactory", sm)
+    with pytest.raises(Exception, match="32767"):
+        await recompute_taste_profiles({})
+
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 0
+    rows = [r for r in await _interactions(sm) if not r.category_key.startswith("CAT_")]
+    assert len(rows) == 3, "сырьё старше 90 дней снесено, несмотря на падение пересчёта"
+    assert sorted(r.position for r in rows if r.position is not None) == [2]
+    assert sum(1 for r in rows if r.position is None) == 2, "позиции старше 14 дней обнулены"
+
+    # И обратная сторона: с батчами тот же объём проходит, срезы на месте.
+    monkeypatch.undo()
+    async with sm() as s, s.begin():
+        assert await recompute_taste(s, settings=get_settings()) > 1500
+
+
+async def test_l30_missing_flag_in_worker_env_is_logged_loudly(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """L30: Coolify задаёт переменные backend и worker раздельно. Не заданный у воркера
+    `FEED_SIGNALS_ENABLED` молча равен False — ни вкуса, ни ретеншна. Такой случай — ошибка в
+    логе джобы; явно выключенный флаг — нет (это решение, а не забытая переменная)."""
+    monkeypatch.setattr("app.workers.feed_signals.SessionFactory", sm)
+    missing = get_settings().model_copy(update={"feed_signals_enabled": False})
+    missing.__pydantic_fields_set__.discard("feed_signals_enabled")
+    monkeypatch.setattr("app.workers.feed_signals.get_settings", lambda: missing)
+    with caplog.at_level(logging.ERROR, logger="app.workers.feed_signals"):
+        out = await recompute_taste_profiles({})
+    assert out == {"taste_upserted": 0, "positions_nulled": 0, "interactions_purged": 0}
+    assert any("FEED_SIGNALS_ENABLED" in r.getMessage() for r in caplog.records)
+
+    caplog.clear()
+    explicit = get_settings().model_copy(update={"feed_signals_enabled": False})
+    explicit.__pydantic_fields_set__.add("feed_signals_enabled")
+    monkeypatch.setattr("app.workers.feed_signals.get_settings", lambda: explicit)
+    with caplog.at_level(logging.ERROR, logger="app.workers.feed_signals"):
+        await recompute_taste_profiles({})
+    assert not caplog.records
+
+
+async def test_retention_runs_with_flag_off_and_reports_overdue(
+    sm: async_sessionmaker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Ревью 25.09 (L30/M16): флаг держит только пересчёт вкуса. Сырьё, записанное когда-то при
+    включённом сборе, при выключенном (или забытом у воркера) флаге всё равно уходит в срок, а
+    просрочка ретеншна попадает в лог с датой самой старой строки — это факт для D-152."""
+    uid = await _user(sm, "+79910002102")
+    await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=2, age_days=100)
+    await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=1, age_days=30, position=3)
+    await _raw(sm, uid, outcome=InteractionOutcome.FAVORITE, n=1, age_days=1, position=1)
+    monkeypatch.setattr(get_settings(), "feed_signals_enabled", False)
+    monkeypatch.setattr("app.workers.feed_signals.SessionFactory", sm)
+
+    with caplog.at_level(logging.WARNING, logger="app.workers.feed_signals"):
+        out = await recompute_taste_profiles({})
+
+    assert out["taste_upserted"] == 0, "вкус при выключенном флаге не строится"
+    assert out["interactions_purged"] == 2
+    assert out["positions_nulled"] == 1
+    rows = await _interactions(sm)
+    assert sorted(r.position for r in rows if r.position is not None) == [1]
+    overdue = [r.getMessage() for r in caplog.records if "просрочка" in r.getMessage()]
+    assert any(m.startswith("feed-signals: позиции") for m in overdue), overdue
+    assert any(m.startswith("feed-signals: сырьё") for m in overdue), overdue
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 0
+
+    # Второй прогон: просроченного больше нет — и в логе тишина (штатный хвост не шумит).
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="app.workers.feed_signals"):
+        await recompute_taste_profiles({})
+    assert not [r for r in caplog.records if "просрочка" in r.getMessage()]
+
+
+async def test_h5_six_hearts_of_thirty_at_base_rate_is_neutral(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """H5: 6 сердец из 30 показов при её обычной доле 0,2 — это НЕ нелюбовь. Сумма «+1 / −0,5»
+    давала −6 (и лента уводила от того, что она сохраняет); доля против базы даёт ≈0."""
+    uid = await _user(sm, "+79910002201")
+    await _category(sm)
+    await _shop_decisions(sm, uid, "DRESSES_DRESSES", hearts=6, skips=24)
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings(), now=now)
+    async with sm() as s:
+        row = await s.scalar(select(UserCategoryTaste).where(UserCategoryTaste.user_id == uid))
+    assert row is not None
+    assert row.taste_score == pytest.approx(-6.0, abs=0.05), "legacy-сумма та же, что до правки"
+    assert (row.p, row.e, row.n) == pytest.approx((6.0, 30.0, 30.0), abs=0.01)
+    assert row.e_hat == pytest.approx(6.0, abs=0.05), "ожидание = 30 показов × база 0,2"
+    assert abs(_lift(row)) < 0.1
+    assert abs((await _taste_t(sm, uid, now))["DRESSES_DRESSES"]) < 0.1
+
+
+async def test_h5_many_skips_are_negative_but_capped_and_unseen_is_zero(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """H5: 50 скипов категории — вкус отрицательный, но не глубже потолка (клип ±1 × доверие);
+    ни разу не показанная категория — 0 (строки нет), а не «выше пролистанной суммой»."""
+    uid = await _user(sm, "+79910002202")
+    await _category(sm)
+    await _category(sm, key="TOPS_TSHIRTS", group="TOPS")
+    await _shop_decisions(sm, uid, "TOPS_TSHIRTS", hearts=10)
+    await _shop_decisions(sm, uid, "DRESSES_DRESSES", skips=50)
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings(), now=now)
+    t = await _taste_t(sm, uid, now)
+    trust = 50 / (50 + get_settings().taste_trust_k)
+    assert -1.0 <= t["DRESSES_DRESSES"] < 0
+    assert t["DRESSES_DRESSES"] == pytest.approx(-trust, abs=0.01), "упёрлось в клип −1"
+    assert t["TOPS_TSHIRTS"] > 0.5
+    assert "BOTTOMS_JEANS" not in t
+
+
+async def test_h5_lanes_isolate_kids_shop_from_adult(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """K-LEAK в таблицах вкуса: сердца на детских товарах (ветка kids) пишут линию KIDS_SHOP — и
+    срез атомика, и вкус по магазину. Взрослая лента их не видит, детская видит."""
+    from app.models.user_store_taste import UserStoreTaste
+
+    uid = await _user(sm, "+79910002203")
+    await _category(sm, key="KIDS_TOPS", group="KIDS")
+    await _category(sm, key="TOPS_TSHIRTS", group="TOPS")
+    await _shop_decisions(sm, uid, "KIDS_TOPS", hearts=10, branch="kids")
+    await _shop_decisions(sm, uid, "TOPS_TSHIRTS", skips=10)
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings(), now=now)
+    async with sm() as s:
+        lanes = {
+            (r.category_key, r.lane) for r in (await s.scalars(select(UserCategoryTaste))).all()
+        }
+        store_lanes = {r.lane for r in (await s.scalars(select(UserStoreTaste))).all()}
+    assert lanes == {("KIDS_TOPS", TasteLane.KIDS_SHOP), ("TOPS_TSHIRTS", TasteLane.ADULT)}
+    assert store_lanes == {TasteLane.KIDS_SHOP, TasteLane.ADULT}
+    adult = await _taste_t(sm, uid, now)
+    kids = await _taste_t(sm, uid, now, TasteLane.KIDS_SHOP)
+    assert "KIDS_TOPS" not in adult and "TOPS_TSHIRTS" not in kids
+    assert "KIDS_TOPS" in kids
+
+
+async def test_m14_skips_under_active_filter_weigh_half(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """M14: под фильтром «Низ» она листает низ — лента не должна выучить «низ не нравится» так же
+    сильно, как от свободной ленты. Скип под фильтром весит `taste_filtered_skip_w` = 0,5."""
+    await _category(sm)
+    await _category(sm, key="BOTTOMS_JEANS", group="BOTTOMS")
+    free = await _user(sm, "+79910002301")
+    under_filter = await _user(sm, "+79910002302")
+    for uid, filtered in ((free, False), (under_filter, True)):
+        await _shop_decisions(sm, uid, "DRESSES_DRESSES", hearts=5)
+        await _shop_decisions(sm, uid, "BOTTOMS_JEANS", skips=20, filtered=filtered)
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings(), now=now)
+    async with sm() as s:
+        rows = {
+            r.user_id: r
+            for r in (
+                await s.scalars(
+                    select(UserCategoryTaste).where(
+                        UserCategoryTaste.category_key == "BOTTOMS_JEANS"
+                    )
+                )
+            ).all()
+        }
+    assert rows[under_filter].e == pytest.approx(rows[free].e * 0.5, rel=0.01)
+    assert rows[under_filter].n == pytest.approx(rows[free].n * 0.5, rel=0.01)
+    t_free = (await _taste_t(sm, free, now))["BOTTOMS_JEANS"]
+    t_filter = (await _taste_t(sm, under_filter, now))["BOTTOMS_JEANS"]
+    assert t_free < t_filter < 0
+
+
+def _seas_row(
+    uid: int, key: str, season: TasteSeason, year: int, p: float, e_hat: float, n: float
+) -> UserCategoryTaste:
+    return UserCategoryTaste(
+        user_id=uid,
+        category_key=key,
+        season=season,
+        season_year=year,
+        group_key=key.split("_")[0],
+        favorite_rate=0.0,
+        skip_rate=0.0,
+        zoom_rate=0.0,
+        p=p,
+        e=n,
+        e_hat=e_hat,
+        n=n,
+    )
+
+
+async def test_seas_december_first_keeps_winter_memory_and_autumn_without_cliff(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """SEAS, срок 01.12: (1) прошлогодняя зимняя память не затирается первыми днями новой зимы;
+    (2) осенний вкус в ночь на 1 декабря не падает скачком ×0,3, а гаснет плавно; (3) срез осени
+    после заморозки не подъедается ретеншном сырья (раньше — до ≈0,125); (4) заходы старше
+    прошлогоднего того же сезона удаляются как мёртвые."""
+    uid = await _user(sm, "+79910002401")
+    nov30 = datetime(2026, 11, 30, 3, 20, tzinfo=UTC)
+    dec1 = datetime(2026, 12, 1, 3, 20, tzinfo=UTC)
+    # Осень 2026 по неделям сентября–ноября: платья — 9 лайков из 12, футболки — одни скипы.
+    async with sm() as s, s.begin():
+        for i in range(12):
+            s.add(
+                ItemInteraction(
+                    user_id=uid,
+                    item_id=None,
+                    category_key="DRESSES_DRESSES",
+                    group_key="DRESSES",
+                    outcome=InteractionOutcome.FAVORITE if i % 4 else InteractionOutcome.SKIP,
+                    created_at=datetime(2026, 9, 2, tzinfo=UTC) + timedelta(days=7 * i),
+                )
+            )
+            s.add(
+                ItemInteraction(
+                    user_id=uid,
+                    item_id=None,
+                    category_key="TOPS_TSHIRTS",
+                    group_key="TOPS",
+                    outcome=InteractionOutcome.SKIP,
+                    created_at=datetime(2026, 9, 3, tzinfo=UTC) + timedelta(days=7 * i),
+                )
+            )
+        # Прошлогодняя зима: пальто любит (память, сырья давно нет) + мёртвая осень 2025.
+        s.add(_seas_row(uid, "OUTERWEAR_COATS", TasteSeason.WINTER, 2025, 8.0, 2.0, 10.0))
+        s.add(_seas_row(uid, "OUTERWEAR_COATS", TasteSeason.AUTUMN, 2025, 1.0, 0.2, 1.0))
+
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings(), now=nov30)
+    before = await _taste_t(sm, uid, nov30)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings(), now=dec1)
+    after = await _taste_t(sm, uid, dec1)
+
+    async with sm() as s:
+        rows = {
+            (r.category_key, r.season, r.season_year): r
+            for r in (await s.scalars(select(UserCategoryTaste))).all()
+        }
+    winter = rows[("OUTERWEAR_COATS", TasteSeason.WINTER, 2025)]
+    assert (winter.p, winter.e_hat, winter.n) == (8.0, 2.0, 10.0), "зимняя память цела"
+    assert ("OUTERWEAR_COATS", TasteSeason.AUTUMN, 2025) not in rows, "мёртвый срез удалён"
+    autumn = rows[("DRESSES_DRESSES", TasteSeason.AUTUMN, 2026)]
+    assert autumn.p > 0
+
+    # (2) Никакого обрыва ×0,3: осенний вкус 1 декабря почти тот же, что 30 ноября.
+    assert before["DRESSES_DRESSES"] > 0.1 and before["TOPS_TSHIRTS"] < -0.1
+    assert after["DRESSES_DRESSES"] == pytest.approx(before["DRESSES_DRESSES"], rel=0.05)
+    assert after["TOPS_TSHIRTS"] == pytest.approx(before["TOPS_TSHIRTS"], rel=0.05)
+    assert after["OUTERWEAR_COATS"] > 0.5, "в свой сезон зимняя память весит полностью"
+    assert after["OUTERWEAR_COATS"] > before["OUTERWEAR_COATS"]
+    # Через месяц осень гаснет до веса межсезонья, но не в ноль.
+    jan5 = datetime(2027, 1, 5, 3, 20, tzinfo=UTC)
+    later = await _taste_t(sm, uid, jan5)
+    assert 0 < later["DRESSES_DRESSES"] < before["DRESSES_DRESSES"] * 0.8
+
+    # (3) После заморозки осень не подъедается: к 20 января сентябрьского сырья в окне нет.
+    jan20 = datetime(2027, 1, 20, 3, 20, tzinfo=UTC)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings(), now=jan20)
+    async with sm() as s:
+        frozen = await s.scalar(
+            select(UserCategoryTaste).where(
+                UserCategoryTaste.category_key == "DRESSES_DRESSES",
+                UserCategoryTaste.season == TasteSeason.AUTUMN,
+                UserCategoryTaste.season_year == 2026,
+            )
+        )
+    assert frozen is not None
+    assert (frozen.p, frozen.e, frozen.e_hat, frozen.n) == pytest.approx(
+        (autumn.p, autumn.e, autumn.e_hat, autumn.n)
+    )
+
+
+async def test_seas_unhearted_only_signal_leaves_no_slice(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """SEAS (LOW аудита): срезы только апсертились, и снятое сердце — единственный сигнал
+    категории — оставляло плюс навсегда. Живой заход теперь собирается целиком: сигнала нет —
+    среза нет."""
+    from app.models.shop import ShopFavorite
+
+    uid = await _user(sm, "+79910002402")
+    await _category(sm)
+    (pid,) = await _shop_decisions(sm, uid, "DRESSES_DRESSES", hearts=1)
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 1
+    async with sm() as s, s.begin():
+        await s.execute(ShopFavorite.__table__.delete().where(ShopFavorite.product_id == pid))
+    async with sm() as s, s.begin():
+        await recompute_taste(s, settings=get_settings())
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 0
+
+
+async def test_seas_repeat_shop_skip_refreshes_its_time(
+    sm: async_sessionmaker, signals_on: None
+) -> None:
+    """SEAS (LOW аудита): повторный скип двигал только срок скрытия, а время отказа оставалось от
+    первого скипа — ночной вкус гасил свежий отказ как месячной давности."""
+    from app.models.shop import ShopSwipeLeft
+    from app.services import shop_service
+
+    uid = await _user(sm, "+79910002403")
+    await _category(sm)
+    pid = await _shop_product(sm)
+    old = datetime.now(UTC) - timedelta(days=40)
+    async with sm() as s, s.begin():
+        s.add(ShopSwipeLeft(user_id=uid, product_id=pid, until=old, created_at=old))
+    async with sm() as s, s.begin():
+        await shop_service.skip(s, user_id=uid, product_id=pid, filtered=True)
+    async with sm() as s:
+        row = await s.scalar(select(ShopSwipeLeft).where(ShopSwipeLeft.user_id == uid))
+    assert row is not None
+    assert row.created_at > datetime.now(UTC) - timedelta(minutes=5)
+    assert row.filtered is True

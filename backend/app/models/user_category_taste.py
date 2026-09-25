@@ -9,6 +9,23 @@
 wardrobe_items(source_type=FEED_ITEM); `taste_score` = Σ по парам weight × затухание
 2^(−age_days/30).
 
+H5 (план ленты 25.09): ранжирование читает НЕ `taste_score`, а долю «наблюдалось/ожидалось».
+Сумма «сердце +1 / скип −0,5» переворачивала вкус: 6 сердец из 30 показов давали −6, а ни разу не
+показанная категория — 0. Теперь у среза три числа с одним определением на обе ленты — каждая пара
+(человек, вещь/товар) даёт ровно одно решение со своим весом важности w и исходом y ∈ {0, 1}:
+- `p` = Σ w·y·затухание — «наблюдалось»;
+- `e` = Σ w·затухание — «показано и решено» (поэтому p ≤ e);
+- `e_hat` = Σ w·r_u·затухание — «ожидалось»: r_u — личная база источника (Даром и Shop раздельно)
+  со сглаживанием к популяционной;
+- `n` — число решений с затуханием (доверие T(n) = n/(n+5)).
+Лента берёт lift = log2((p + m)/(e_hat + m)) с клипом ±1. `taste_score` и счётчики лесенки
+пишутся по-прежнему, но ранжирование их больше не читает.
+
+Ключ среза — (user, lane, атомик, сезон, ГОД ЗАХОДА сезона) (SEAS): прошлогодняя зима — свой срез,
+новая зима его не затирает, а срез прошедшего сезона замораживается после `taste_season_freeze_days`
+и ретеншном сырья больше не подъедается. `lane` — линия профиля по вещи (ADULT / KIDS_DAROM /
+KIDS_SHOP, K-LEAK).
+
 для ВСЕХ ЖИВЫХ юзеров с сырьём (D-127, owner 2026-08-28: основание договорное, opt-in Цели 11
 снят), а крон первым шагом сносит агрегат тех, кого в охвате больше нет — выпадение из охвата =
 удаление профиля, не заморозка (§6 п.4). Мьюты (§12.5) и сессионные данные сюда НЕ попадают —
@@ -33,21 +50,29 @@ from sqlalchemy import BigInteger, DateTime, Enum, Float, ForeignKey, Integer, S
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
-from app.models.enums import TasteSeason
+from app.models.enums import TasteLane, TasteSeason
 
 
 class UserCategoryTaste(Base):
     __tablename__ = "user_category_taste"
 
-    # Композитный PK (user, category, season) — upsert-ключ пересчёта; суррогатный id не нужен,
-    # на строку никто не ссылается.
+    # Композитный PK (user, lane, category, season, season_year) — upsert-ключ пересчёта;
+    # суррогатный id не нужен, на строку никто не ссылается.
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    lane: Mapped[TasteLane] = mapped_column(
+        Enum(TasteLane, name="taste_lane", native_enum=False, length=16),
+        primary_key=True,
+        default=TasteLane.ADULT,
+        server_default=TasteLane.ADULT.value,
     )
     category_key: Mapped[str] = mapped_column(String(40), primary_key=True)
     season: Mapped[TasteSeason] = mapped_column(
         Enum(TasteSeason, name="taste_season"), primary_key=True
     )
+    # Год ЗАХОДА сезона (`TasteSeason.year_of`): зима 2026 — это декабрь 2026 и январь–февраль 2027.
+    season_year: Mapped[int] = mapped_column(Integer, primary_key=True)
     # Снимок группы атомика (для group-level backoff'а фазы 4 — редкие атомики сжимаются к
     # групповому прайору, deck-spec §12).
     group_key: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -72,6 +97,12 @@ class UserCategoryTaste(Base):
     ladder_disputed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     # Σ weight × 2^(−age_days/30) по парам лесенки — сводный вкусовой скор среза.
     taste_score: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
+
+    # H5: наблюдалось / показано / ожидалось / число решений — см. докстринг модуля.
+    p: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    e: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    e_hat: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+    n: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

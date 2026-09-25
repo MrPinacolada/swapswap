@@ -41,6 +41,7 @@ from app.schemas.shop import (
     ShopOutIn,
     ShopOutResponse,
     ShopProductDetail,
+    ShopSkipIn,
     ShopStoreRead,
     ShopWardrobeIn,
     ShopWardrobeResponse,
@@ -271,10 +272,20 @@ async def photos(
 
 @router.post("/products/{product_id}/skip", status_code=204, response_class=Response)
 async def skip(
-    product_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+    product_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    redis: RedisDep,
+    body: ShopSkipIn | None = None,
 ) -> Response:
     await _limit(redis, user.id, "skip")
-    await shop_service.skip(session, user_id=user.id, product_id=product_id)
+    # M14: тело необязательное — голый POST старых линий OTA даёт filtered = NULL (полный вес).
+    await shop_service.skip(
+        session,
+        user_id=user.id,
+        product_id=product_id,
+        filtered=body.filtered if body is not None else None,
+    )
     await session.commit()
     # §12.4: скип −1. У колоды Даром «быстрый left» классифицируется по dwell; у скипа товара
     # dwell не приходит, поэтому любой скип считается за него — слабее сердца вдвое, как и в
