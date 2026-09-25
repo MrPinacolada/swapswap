@@ -516,6 +516,13 @@ class Settings(BaseSettings):
     # presentation_quality (промпт-калибровка: 0.1-0.3 = реально плохо читаемый кадр, 0.5 =
     # норма смартфона). ≤ порога → PHOTO_UNCLEAR на каждой попытке. None (stub) — без бара.
     moderation_min_presentation_quality: float = 0.35
+    # План ленты 25.09, Ф3 «Ось kids_gender»: на кого рассчитана детская ВЕЩЬ (GIRL / BOY /
+    # UNISEX / UNCLEAR). Спрашивается только у детской одежды и обуви (атомики KIDS_* кроме
+    # игрушек, книг и аксессуаров) — им достаётся взрослый промпт с довеском про пол вещи;
+    # остальной поток идёт прежним промптом байт в байт. Выключено по умолчанию: до включения —
+    # vision-регресс (scripts/vision_regress.py) и гейты PM/BA/legal. Ось описательная: в
+    # вердикт, цену и допустимость не входит.
+    moderation_kids_gender: bool = False
     # B-53: resubmit attempts per item (was a route literal). The clarify-tap resubmit CONSUMES
     # this too — the counter doubles as an anti-injection/anti-spend rate limit (security gate).
     # PR-4 (spec §5): 2 → 3 — recoverable-реджектов стало больше (mismatch → re-pick → quality →

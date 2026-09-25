@@ -50,6 +50,7 @@ from app.models.favorite import Favorite
 from app.models.feedback import Feedback
 from app.models.feedback_reply import FeedbackReply
 from app.models.item import Item
+from app.models.item_features import ItemFeatures
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.look_item import LookItem
@@ -122,6 +123,7 @@ __all__ = [
     "InteractionOutcome",
     "Item",
     "ItemCondition",
+    "ItemFeatures",
     "ItemInteraction",
     "ItemStatus",
     "ItemType",

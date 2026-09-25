@@ -13,6 +13,10 @@
 4. **SQL-дефолты утепления**: всем wardrobe-вещам с `category_key NOT NULL` и `warmth IS NULL`
    проставляется `weather_score.default_warmth(category_key)` — Python-функция и есть источник
    правды таблицы, копий значений здесь нет (FR-1.3: живой vision-warmth сильнее, дефолт — добор).
+5. **item_features** (план ленты 25.09, Ф3): бесплатная синхронизация строк признаков из уже
+   лежащей меты тем же писателем, что у модерации (`--resync-features` — пересчитать все), и
+   строка покрытия «ACTIVE взрослая одежда с цветом» — критерий приёмки ≥ 95%. Фаза 1 пишет
+   признаки сразу после ответа модели.
 
 Запуск — руками из терминала backend-контейнера (Coolify, WORKDIR /app), env тот же, что у
 бэкенда (боевому прогону нужен живой NEURO_API_KEY):
@@ -63,17 +67,27 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import httpx
-from sqlalchemy import ColumnElement, CursorResult, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, CursorResult, exists, func, literal, or_, select, update
+from sqlalchemy import cast as cast_sql
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.egress import foreign_client
+from app.models.category import Category
 from app.models.enums import ItemStatus, WardrobeSourceType, WardrobeWarmth
 from app.models.item import Item
+from app.models.item_features import ItemFeatures
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services.account_service import owner_deleted_clause
 from app.services.category_service import ATOMIC_TO_GROUP
+from app.services.item_features import (
+    ADULT_APPAREL_GROUPS,
+    SOURCE_BACKFILL,
+    usable_color_clause,
+    write_item_features,
+)
 from app.services.moderation import (
     _ATTR_PROMPT,
     _GROUP_KEYS,
@@ -177,6 +191,12 @@ class BackfillSummary:
     # Фаза 4 — SQL-дефолты утепления по атомику.
     warmth_pending: int = 0  # строк, которым дефолт реально положен (у атомика он есть)
     warmth_updated: int = 0
+    # Фаза 5 — синхронизация item_features (план ленты 25.09, Ф3), без вызовов.
+    features_pending: int = 0  # вещей с атрибутами/размером, у которых строки признаков нет
+    features_written: int = 0
+    # Покрытие приёмки Ф3: ACTIVE взрослая одежда с цветом уверенностью ≥ 0,5.
+    coverage_total: int = 0
+    coverage_with_color: int = 0
     est_cost_usd: float = 0.0
 
 
@@ -411,6 +431,8 @@ async def _items_pass(
             # Новый dict, не мутация на месте: JSONB-колонка без MutableDict не видит in-place
             # правок, и апдейт молча бы не уехал.
             item.moderation_meta = {**live_meta, "visual_attrs": attrs or dict(_EMPTY_MARKER)}
+            # План ленты 25.09 (Ф3): та же единственная точка записи признаков, что у модерации.
+            await write_item_features(session, item, source=SOURCE_BACKFILL)
         summary.items_processed += 1
         if not attrs:
             summary.items_empty += 1
@@ -600,6 +622,59 @@ async def _warmth_defaults_pass(
             summary.warmth_updated += cast("CursorResult[Any]", res).rowcount or 0
 
 
+# ── фаза 5: синхронизация item_features ──────────────────────────────────────────────────────
+
+
+def _features_missing_filter() -> tuple[ColumnElement[bool], ...]:
+    """Вещи, у которых есть что записать (непустой блок атрибутов, пол детской вещи или размер),
+    а строки признаков нет. Строку пишет каждый вердикт, так что сюда попадают вещи, чей блок
+    появился в обход модерации (ручная правка меты, прерванный прогон) — и всё, если миграцию
+    катили на пустую таблицу. Непустой блок — не `{}`-маркер «спросили, промолчала»."""
+    has_block = func.jsonb_typeof(Item.moderation_meta["visual_attrs"]) == "object"
+    not_marker = Item.moderation_meta["visual_attrs"] != cast_sql(literal("{}"), JSONB)
+    return (
+        or_(
+            has_block & not_marker,
+            func.jsonb_typeof(Item.moderation_meta["kids_gender"]) == "string",
+            Item.size.is_not(None),
+        ),
+        ~exists().where(ItemFeatures.item_id == Item.id),
+    )
+
+
+async def _features_sync_pass(
+    sm: async_sessionmaker[AsyncSession], summary: BackfillSummary, *, resync: bool
+) -> None:
+    """Бесплатная фаза: признаки из уже лежащей меты тем же писателем, что у модерации.
+    `resync=True` пересчитывает ВСЕ вещи (после смены словаря осей или порога уверенности)."""
+    where = () if resync else _features_missing_filter()
+    async with sm() as session, session.begin():
+        items = (await session.scalars(select(Item).where(*where).order_by(Item.id))).all()
+        for item in items:
+            if await write_item_features(session, item, source=SOURCE_BACKFILL) is not None:
+                summary.features_written += 1
+
+
+async def _coverage(session: AsyncSession) -> tuple[int, int]:
+    """Критерий приёмки Ф3: доля ACTIVE взрослой одежды с цветом, которому можно верить."""
+    row = (
+        await session.execute(
+            select(
+                func.count(),
+                func.count().filter(usable_color_clause()),
+            )
+            .select_from(Item)
+            .join(Category, Category.id == Item.category_id)
+            .outerjoin(ItemFeatures, ItemFeatures.item_id == Item.id)
+            .where(
+                Item.status == ItemStatus.ACTIVE,
+                Category.group_key.in_(ADULT_APPAREL_GROUPS),
+            )
+        )
+    ).one()
+    return int(row[0]), int(row[1])
+
+
 # ── оркестратор ──────────────────────────────────────────────────────────────────────────────
 
 
@@ -613,6 +688,7 @@ async def run_backfill(
     sleep_sec: float = 0.5,
     attrs_call: NeuroCall = call_attrs_anthropic,
     detect_call: NeuroCall = call_detect_anthropic,
+    resync_features: bool = False,
 ) -> BackfillSummary:
     """Весь бэкфилл, фазы строго по порядку. `estimate=True` — только посчитать объём и цену по
     каждой фазе: ни вызовов провайдера, ни чтений S3, ни единой записи в БД."""
@@ -646,8 +722,15 @@ async def run_backfill(
             )
         ) or 0
         summary.warmth_pending = sum(cnt for _k, cnt in await _warmth_keys_pending(session))
+        summary.features_pending = (
+            await session.scalar(
+                select(func.count()).select_from(Item).where(*_features_missing_filter())
+            )
+        ) or 0
 
     if estimate:
+        async with sm() as session:
+            summary.coverage_total, summary.coverage_with_color = await _coverage(session)
         summary.est_cost_usd = (
             summary.items_candidates * _est_attrs_usd() + summary.own_candidates * _est_detect_usd()
         )
@@ -667,8 +750,18 @@ async def run_backfill(
     )
     await _feed_snapshot_pass(sm, summary)
     await _warmth_defaults_pass(sm, summary)
+    await _features_sync_pass(sm, summary, resync=resync_features)
+    async with sm() as session:
+        summary.coverage_total, summary.coverage_with_color = await _coverage(session)
     summary.est_cost_usd = calls_1 * _est_attrs_usd() + calls_2 * _est_detect_usd()
     return summary
+
+
+def _coverage_line(summary: BackfillSummary) -> str:
+    total, with_color = summary.coverage_total, summary.coverage_with_color
+    share = with_color / total if total else 1.0
+    flag = "" if share >= 0.95 else " — НИЖЕ 95% (приёмка Ф3)"
+    return f"Покрытие: ACTIVE взрослая одежда с цветом {with_color}/{total} ({share:.1%}){flag}"
 
 
 def _print_summary(summary: BackfillSummary, *, estimate: bool) -> None:
@@ -682,6 +775,8 @@ def _print_summary(summary: BackfillSummary, *, estimate: bool) -> None:
             f"(ещё {summary.own_no_consent} без согласия Цели 4 — скип)\n"
             f"Фаза 3 — FEED-копии, ждущие снапшота: {summary.feed_pending} (SQL, бесплатно)\n"
             f"Фаза 4 — утепление по дефолту атомика: {summary.warmth_pending} (SQL, бесплатно)\n"
+            f"Фаза 5 — вещи без строки item_features: {summary.features_pending} (бесплатно)\n"
+            f"{_coverage_line(summary)}\n"
             f"Итого нейро-вызовов: {neuro_calls} · ≈ ${summary.est_cost_usd:.2f}"
         )
         return
@@ -699,6 +794,9 @@ def _print_summary(summary: BackfillSummary, *, estimate: bool) -> None:
         f"Фаза 3 — FEED-снапшоты: заполнено {summary.feed_updated} (ждало {summary.feed_pending})\n"
         f"Фаза 4 — дефолты утепления: заполнено {summary.warmth_updated} "
         f"(ждало {summary.warmth_pending})\n"
+        f"Фаза 5 — item_features: записано {summary.features_written} "
+        f"(без строки было {summary.features_pending})\n"
+        f"{_coverage_line(summary)}\n"
         f"Примерная стоимость прогона ≈ ${summary.est_cost_usd:.2f} "
         f"(ошибки и хвост добьёт повторный запуск — оплаченное не повторяется)"
     )
@@ -720,6 +818,11 @@ def main() -> None:
         choices=sorted(_MODEL_IDS),
         default="sonnet",
         help="нейро-модель обеих фаз (дефолт sonnet — качество важнее цены для разового прогона)",
+    )
+    parser.add_argument(
+        "--resync-features",
+        action="store_true",
+        help="пересчитать item_features у ВСЕХ вещей (после смены словаря осей или порога)",
     )
     args = parser.parse_args()
     global _active_model  # noqa: PLW0603 — CLI-параметр процесса, читается двумя фазами
@@ -745,6 +848,7 @@ def main() -> None:
             limit=args.limit,
             estimate=args.estimate,
             sleep_sec=args.sleep,
+            resync_features=args.resync_features,
         )
     )
     _print_summary(summary, estimate=args.estimate)

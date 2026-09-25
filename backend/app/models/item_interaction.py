@@ -65,6 +65,12 @@ class ItemInteraction(Base, IdCreatedMixin):
     # (проставляет СЕРВЕР одним LPOS при ack).
     explore: Mapped[bool | None] = mapped_column(Boolean)
     deck_position: Mapped[int | None] = mapped_column(SmallInteger)
+    # План ленты 25.09 (Ф3): семья цвета вещи СНИМКОМ на момент решения — одна из 16 семей
+    # `moderation._COLORS_PRIMARY` (тот же словарь у Shop, `shop_color_map.FAMILIES`). Снимок, а не
+    # джойн на item_features: перемодерация перезаписывает признаки, а решение принималось по
+    # тому цвету, что был. NULL — у вещи нет цвета с уверенностью ≥ 0,5 (игрушка, книга, мусор,
+    # неуверенная модель) или строка до Ф3. Атрибут вещи, не человека; живёт 90 дней со строкой.
+    color_family: Mapped[str | None] = mapped_column(String(20))
 
     __table_args__ = (
         # Агрегация вкуса читает по юзеру и времени (§3.2); отдельный btree по user_id не нужен —

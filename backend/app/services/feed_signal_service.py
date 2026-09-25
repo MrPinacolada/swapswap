@@ -35,6 +35,7 @@ from app.models.item_interaction import ItemInteraction
 from app.models.user import User
 from app.schemas.swipe import SwipeSignalIn
 from app.services import feed_deck
+from app.services.item_features import color_family_of
 
 _log = logging.getLogger(__name__)
 
@@ -142,6 +143,8 @@ async def record_swipe(
     # §3 труба C: сырьё вкуса — у ВСЕХ (D-127, owner 2026-08-28: основание договорное,
     # прежний opt-in Цели 11 снят; поле User.taste_profile_opt_in мертво до уборки).
     category_key, group_key = await _category_snapshot(session, item.category_id)
+    # План ленты 25.09 (Ф3): семья цвета снимком — решение принималось по этому цвету.
+    color_family = await color_family_of(session, item.id)
     deck_position: int | None = None
     explore: bool | None = None
     if settings.feed_deck_enabled:
@@ -166,6 +169,7 @@ async def record_swipe(
             session_seq=body.session_seq,
             explore=explore,
             deck_position=deck_position,
+            color_family=color_family,
         )
     )
 
@@ -212,5 +216,6 @@ async def record_unfavorite(session: AsyncSession, *, user: User, item_id: int) 
             category_key=category_key,
             group_key=group_key,
             outcome=InteractionOutcome.UNFAVORITE,
+            color_family=await color_family_of(session, item_id),
         )
     )
