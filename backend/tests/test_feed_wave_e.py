@@ -639,7 +639,7 @@ async def test_load_decision_cursor_p95_increment(
                     cl.append(_ids(resp))
 
     res: dict[str, float] = {}
-    for mode, base in (("v1", 7000), ("E", 8000)):
+    for mode, base in (("v1", 17000), ("E", 18000)):
         on = mode == "E"
         monkeypatch.setattr(engine_on, "feed_profile_v2", "on" if on else "off")
         monkeypatch.setattr(engine_on, "feed_rerank_on_page", on)
