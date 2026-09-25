@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -23,12 +22,13 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
 from app.models.category import Category
-from app.models.enums import ItemCondition, ItemStatus
+from app.models.enums import ItemCondition, ItemStatus, PointsTxType
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.user import User
 from app.services import feed_deck
 from app.services.feed_deck import DeckCandidate
+from app.services.points_service import apply_ledger_entry, atomic
 
 # ── Хелперы (паттерн test_feed_ranking.py) ──────────────────────────────────────────────────
 
@@ -106,6 +106,13 @@ async def r() -> AsyncIterator[Redis]:
     await client.aclose()
 
 
+@pytest.fixture(autouse=True)
+def _page_20(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Тесты модуля написаны под страницу 20 (контракт до волны C): позиции ε-пинов, буфер
+    отданного, `limit=20`. Страница 10 (`feed_live_page_size`, Ф2) — в test_feed_deck_c2.py."""
+    monkeypatch.setattr(get_settings(), "feed_live_page_size", 20)
+
+
 def _deck_on(monkeypatch: pytest.MonkeyPatch, *, epsilon: float | None = None) -> None:
     monkeypatch.setattr(get_settings(), "feed_deck_enabled", True)
     if epsilon is not None:
@@ -129,19 +136,18 @@ class _DownRedis:
 
 
 def test_deck_score_formula(monkeypatch: pytest.MonkeyPatch) -> None:
-    """§3: intrinsic + w_pers·affinity + w_sess·clamp(eff/6, −0.5, 1.0). Явного минуса нет —
-    негатив только поведенческий (w_anti, фаза 4; решение владельца 2026-08-28)."""
+    """§3 (v1 — контроль холдаута): intrinsic + w_pers·affinity. Явного минуса нет — негатив
+    только поведенческий (решение владельца 2026-08-28); сессионного буста §12.4 в v1 больше нет
+    (волна C: сессию учит живой профиль)."""
     s = get_settings()
     c = DeckCandidate(id=1, feed_score=50.0, group_key="TOPS")
     base = feed_deck.deck_score(s, c, affinity={})
     assert base == pytest.approx(50.0)
     lifted = feed_deck.deck_score(s, c, affinity={"TOPS": 1.0})
     assert lifted == pytest.approx(50.0 + s.feed_w_pers)
-    # §12.4: буст клэмпится [−0.5, 1.0] от eff/6.
-    boosted = feed_deck.deck_score(s, c, affinity={}, session_boost={"TOPS": 6.0})
-    assert boosted == pytest.approx(50.0 + s.feed_w_sess)
-    negative = feed_deck.deck_score(s, c, affinity={}, session_boost={"TOPS": -60.0})
-    assert negative == pytest.approx(50.0 - 0.5 * s.feed_w_sess)
+    assert feed_deck.deck_score_v1(s, c, affinity={"TOPS": 0.5}) == pytest.approx(
+        50.0 + 0.5 * s.feed_w_pers
+    )
 
 
 def test_explore_pin_positions_match_spec(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -886,87 +892,40 @@ async def test_shadow_logs_single_metrics_line(
     assert "overlap@20=2/2 herfindahl20=0.500 fair20=0.00 deck=2" in lines[0]
 
 
-# ── Сессионный буст (feed-signals §12.4, за флагом) ────────────────────────────────────────
+# ── Сессионный буст §12.4 снят с Даром (волна C) ─────────────────────────────────────────────
 
 
-async def test_session_boost_off_by_default_no_writes(
-    api: httpx.AsyncClient,
-    sm: async_sessionmaker[AsyncSession],
-    r: Redis,
-) -> None:
-    """§12.4: дефолт OFF — свайп не оставляет ни ключа сессии, ни строк interactions
-    (мастер-флаг сигналов тоже выключен) — файрвол-тест №2 обеднённый до дефолта."""
-    owner = await _user(sm, "+79996000200")
-    viewer = await _user(sm, "+79996000201")
-    cid = await _category(sm)
-    item = await _item(sm, owner=owner, cid=cid, score=50.0)
-    assert (
-        await api.post("/swipes/right", json={"item_id": item}, headers=_auth(viewer))
-    ).status_code == 204
-    assert await r.exists(feed_deck.sess_key(viewer)) == 0
-    async with sm() as s:
-        assert (await s.execute(select(ItemInteraction))).first() is None
-
-
-async def test_session_boost_events_and_firewall(
+async def test_darom_swipes_and_request_leave_no_session_hash(
     api: httpx.AsyncClient,
     sm: async_sessionmaker[AsyncSession],
     r: Redis,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§12.4 (флаг ON): favorite +2, быстрый left −1, медленный left — не событие; в hash —
-    ТОЛЬКО group_key → счёт (файрвол №1: никакой телеметрии), счётчики не текут в
-    item_interactions (файрвол №2 — сбор сигналов выключен)."""
+    """Волна C (C2): колода Даром сессию §12.4 не пишет даже при включённом `feed_sess_enabled`
+    (флаг остался только у ленты магазинов до C3): сессию учит живой профиль по журналу. Лайк,
+    быстрый скип и заявка не оставляют `feed:sess:{uid}`."""
     monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
     owner = await _user(sm, "+79996000210")
     viewer = await _user(sm, "+79996000211")
+    async with sm() as s, s.begin():
+        u = await s.get(User, viewer)
+        assert u is not None
+        u.name = "Аня"  # заявке нужно имя в профиле
+    async with atomic(sm) as s:
+        await apply_ledger_entry(
+            s, user_id=viewer, tx_type=PointsTxType.SIGNUP_BONUS, amount=50, idempotency_key="t"
+        )
     cid = await _category(sm, key="TOPS_TSHIRTS", group="TOPS")
     a = await _item(sm, owner=owner, cid=cid, score=50.0)
     b = await _item(sm, owner=owner, cid=cid, score=40.0)
     c = await _item(sm, owner=owner, cid=cid, score=30.0)
+    h = _auth(viewer)
+    assert (await api.post("/swipes/right", json={"item_id": a}, headers=h)).status_code == 204
     assert (
-        await api.post("/swipes/right", json={"item_id": a}, headers=_auth(viewer))
+        await api.post("/swipes/left", json={"item_id": b, "dwell_ms": 300}, headers=h)
     ).status_code == 204
-    raw = await r.hgetall(feed_deck.sess_key(viewer))  # type: ignore[misc]
-    assert set(raw) == {"TOPS"}  # файрвол №1: только group_key, ни dwell, ни item_id
-    assert float(raw["TOPS"].split("|")[0]) == pytest.approx(2.0)  # favorite +2
-    # Быстрый left (<1.2с) → −1; медленный — не событие.
-    assert (
-        await api.post("/swipes/left", json={"item_id": b, "dwell_ms": 400}, headers=_auth(viewer))
-    ).status_code == 204
-    raw = await r.hgetall(feed_deck.sess_key(viewer))  # type: ignore[misc]
-    assert float(raw["TOPS"].split("|")[0]) == pytest.approx(1.0, abs=0.01)
-    assert (
-        await api.post("/swipes/left", json={"item_id": c, "dwell_ms": 5000}, headers=_auth(viewer))
-    ).status_code == 204
-    raw = await r.hgetall(feed_deck.sess_key(viewer))  # type: ignore[misc]
-    assert float(raw["TOPS"].split("|")[0]) == pytest.approx(1.0, abs=0.01)
-    assert 0 < await r.ttl(feed_deck.sess_key(viewer)) <= get_settings().feed_sess_ttl_sec
-    async with sm() as s:  # файрвол №2: счётчики сессии не пишутся в interactions
-        assert (await s.execute(select(ItemInteraction))).first() is None
-
-
-async def test_session_boost_decay_and_clamp(
-    sm: async_sessionmaker[AsyncSession], r: Redis, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """§12.4: клэмп [−6, +8] и lazy-decay 2^(−Δмин/15) на чтении."""
-    monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
-    s_cfg = get_settings()
-    owner = await _user(sm, "+79996000220")
-    viewer = await _user(sm, "+79996000221")
-    cid = await _category(sm)
-    item = await _item(sm, owner=owner, cid=cid, score=50.0)
-    async with sm() as s:
-        for _ in range(3):  # 3 × (+4) → клэмп на +8
-            await feed_deck.session_bump_for_item(
-                s, r, s_cfg, user_id=viewer, item_id=item, delta=feed_deck.SESS_REQUEST_DELTA
-            )
-    boost = await feed_deck.session_boost(r, s_cfg, user_id=viewer)
-    assert boost["TOPS"] == pytest.approx(8.0, abs=0.05)
-    # Пишем полураспад-старую метку руками: чтение обязано вернуть половину.
-    await r.hset(feed_deck.sess_key(viewer), "TOPS", f"8.0|{time.time() - 15 * 60:.3f}")  # type: ignore[misc]
-    boost = await feed_deck.session_boost(r, s_cfg, user_id=viewer)
-    assert boost["TOPS"] == pytest.approx(4.0, abs=0.05)
+    assert (await api.post(f"/items/{c}/request", headers=h)).status_code == 200
+    assert await r.exists(feed_deck.sess_key(viewer)) == 0
 
 
 # ── B-85 (хвост): колода наследует скоуп ленты ───────────────────────────────────────────────

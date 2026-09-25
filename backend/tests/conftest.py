@@ -234,6 +234,17 @@ async def _push_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _clear_feed_process_caches() -> None:
+    """Кэши процесса ленты (кандидаты колоды, признаки и подложка живого профиля) ключуются по id
+    вещей и людей, а id стартуют заново в каждом тесте — без сброса тест читал бы чужой intrinsic
+    и чужую категорию."""
+    from app.services import feed_deck, feed_profile
+
+    feed_deck.reset_caches()
+    feed_profile.reset_caches()
+
+
+@pytest.fixture(autouse=True)
 def _clear_rate_limits() -> None:
     """Rate-limit state lives in Valkey (rl:* keys). The per-test schema rebuild resets the
     user-id sequence, so ids (and thus rate-limit keys) collide across tests — clear them

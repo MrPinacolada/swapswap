@@ -90,6 +90,13 @@ async def _set_status(
         it.status = status
 
 
+@pytest.fixture(autouse=True)
+def _page_20(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Тесты модуля написаны под страницу 20 (контракт до волны C). Страница 10 — в
+    test_feed_deck_c2.py."""
+    monkeypatch.setattr(get_settings(), "feed_live_page_size", 20)
+
+
 @pytest_asyncio.fixture
 async def r() -> AsyncIterator[Redis]:
     client = Redis.from_url(get_settings().redis_url, decode_responses=True)

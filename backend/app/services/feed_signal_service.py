@@ -142,6 +142,14 @@ async def record_swipe(
     # §3 труба C: сырьё вкуса — у ВСЕХ (D-127, owner 2026-08-28: основание договорное,
     # прежний opt-in Цели 11 снят; поле User.taste_profile_opt_in мертво до уборки).
     category_key, group_key = await _category_snapshot(session, item.category_id)
+    lane = TasteLane.for_darom(group_key)
+    # Колода по линии (волна C): детскую вещь ищем сначала в детской колоде, взрослую — во
+    # взрослой; вторая — на случай детского под явным фильтром групп во взрослом режиме.
+    deck_lanes = (
+        (feed_deck.LANE_KIDS, feed_deck.LANE_DAROM)
+        if lane is TasteLane.KIDS_DAROM
+        else (feed_deck.LANE_DAROM, feed_deck.LANE_KIDS)
+    )
     deck_position: int | None = None
     explore: bool | None = None
     if settings.feed_deck_enabled:
@@ -150,20 +158,12 @@ async def record_swipe(
         # оценки сортировки и отдельно меряет ценность разведки). NULL в legacy и в shadow
         # (там юзер видел legacy-выдачу, deck-координата показа не соответствует).
         deck_position, explore = await feed_deck.swipe_deck_marks(
-            redis, user_id=user.id, item_id=item.id
+            redis, user_id=user.id, item_id=item.id, lanes=deck_lanes
         )
     # Серверный лог выдачи (Ф1, волна C): мета отданной страницы — номер страницы, пропенсити ε,
     # плечо холдаута, формула. Клиент ничего не шлёт. Карточки не из ленты (поиск, «Пропущенные»)
     # меты не имеют — поля NULL.
-    lane = TasteLane.for_darom(group_key)
-    meta = await feed_log.lookup_any(
-        redis,
-        user_id=user.id,
-        streams=(feed_deck.LANE_KIDS, feed_deck.LANE_DAROM)
-        if lane is TasteLane.KIDS_DAROM
-        else (feed_deck.LANE_DAROM, feed_deck.LANE_KIDS),
-        item_id=item.id,
-    )
+    meta = await feed_log.lookup_any(redis, user_id=user.id, streams=deck_lanes, item_id=item.id)
     session.add(
         ItemInteraction(
             user_id=user.id,
