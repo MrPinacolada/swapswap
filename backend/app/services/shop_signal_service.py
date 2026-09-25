@@ -7,7 +7,8 @@
 - `bump_out` — уход в магазин. В журнал он НЕ пишется (M-1/D-60: строка «человек + товар + точное
   время» рядом с `shop_out_clicks` восстанавливала бы связку subid → человек), а живому профилю
   отдаётся эфемерным счётчиком Valkey по (линия, атомик, магазин, семья цвета) без `product_id`,
-  с TTL `shop_out_counter_ttl_sec`. Долгая память об уходе — только `shop_out_intents`.
+  со сроком по сетке `shop_out_counter_ttl_sec` и только при `shop_out_counter_enabled` (по
+  умолчанию выключен, гейт 25.09). Долгая память об уходе — только `shop_out_intents`.
 
 Оба — ТОЛЬКО при `feed_signals_enabled` (D-127, тот же гард, что у `record_swipe`): выключен —
 довесок принят и молча проигнорирован, ни строки, ни счётчика. Действие важнее телеметрии: всё,
@@ -17,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from redis.asyncio import Redis
 from sqlalchemy import select
@@ -44,6 +46,12 @@ _log = logging.getLogger(__name__)
 def out_counter_key(user_id: int) -> str:
     """Hash эфемерных уходов человека: поле `lane|category_key|store_id|color_family` → число."""
     return f"feed:shop:out:{user_id}"
+
+
+def out_counter_expires_at(now: float, ttl: int) -> int:
+    """Конец счётчика: вторая граница сетки `ttl` после `now`, то есть через ttl..2·ttl. Любой уход
+    внутри одного окна сетки ставит одно и то же значение — время ухода из срока не читается."""
+    return (int(now) // ttl + 2) * ttl
 
 
 def lane_of(product: ShopProduct, store: ShopStore) -> str:
@@ -122,9 +130,13 @@ async def record_decision(
 async def bump_out(session: AsyncSession, redis: Redis, *, user_id: int, product_id: int) -> None:
     """Уход в магазин → +1 эфемерному счётчику (линия, атомик, магазин, семья цвета) человека.
     Без `product_id` и без строки в базе (M-1/D-60). Best-effort и после всех коммитов ухода:
-    счётчик не важнее ссылки в магазин."""
+    счётчик не важнее ссылки в магазин.
+
+    Гейт 25.09: пишется только при `shop_out_counter_enabled` (по умолчанию выключен, читатель
+    появится в Ф2b). Срок жизни — граница окна по сетке эпохи (EXPIREAT), а не TTL от последнего
+    ухода: продление на каждом уходе отдавало время ухода до миллисекунды (PTTL, AOF)."""
     s = get_settings()
-    if not s.feed_signals_enabled:
+    if not (s.feed_signals_enabled and s.shop_out_counter_enabled):
         return
     try:
         loaded = await _load(session, product_id)
@@ -142,7 +154,8 @@ async def bump_out(session: AsyncSession, redis: Redis, *, user_id: int, product
         key = out_counter_key(user_id)
         pipe = redis.pipeline(transaction=True)
         pipe.hincrby(key, field, 1)
-        pipe.expire(key, s.shop_out_counter_ttl_sec)
+        ttl = s.shop_out_counter_ttl_sec
+        pipe.expireat(key, out_counter_expires_at(time.time(), ttl))
         await pipe.execute()
     except Exception:  # noqa: BLE001 — сигнал не важнее ухода в магазин
         _log.warning("shop-signals: out counter bump failed (user %s)", user_id)

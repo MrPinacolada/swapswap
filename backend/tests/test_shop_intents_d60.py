@@ -247,3 +247,126 @@ async def test_click_and_intent_do_not_join_on_time_or_product(
     )
     assert intent.product_token != str(pid)
     assert xmins[0] != xmins[1], "клик и намерение записаны одной транзакцией"
+
+
+# ── 6. Гейт 25.09: общие значения за пределами двух таблиц ───────────────────────────────────
+
+
+async def test_skip_dwell_never_reaches_the_pseudonymous_stream(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S-LOG кладёт `dwell_ms` скипа в `shop_interactions` рядом с `user_id`. Если то же целое
+    лежит в событии с `session_id` (= `subid`), `JOIN … ON dwell_ms` даёт пару subid → человек.
+    Клиент старой линии поле ещё шлёт — ingest обязан его срезать."""
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    monkeypatch.setattr(get_settings(), "feed_signals_enabled", True)
+    uid, pid = await _seed(sm)
+    token = create_access_token(uid)
+    headers = {"Authorization": f"Bearer {token}"}
+    dwell = 3457
+
+    r = await api.post(f"/shop/products/{pid}/skip", headers=headers, json={"dwell_ms": dwell})
+    assert r.status_code == 204, r.text
+    r = await api.post(
+        "/analytics/batch",
+        headers=headers,
+        json={
+            "launch_id": "launch-d60-dwell",
+            "events": [
+                {
+                    "type": "client:shop_swipe_left",
+                    "client_event_id": "evt-d60-dwell-0001",
+                    "props": {"dwell_ms": dwell},
+                }
+            ],
+        },
+    )
+    assert r.status_code == 204, r.text
+
+    async with sm() as s:
+        journal = (await s.execute(text("SELECT user_id, dwell_ms FROM shop_interactions"))).all()
+        events = list(
+            await s.scalars(
+                select(AnalyticsEvent).where(AnalyticsEvent.event_type == "client:shop_swipe_left")
+            )
+        )
+        joined = (
+            await s.execute(
+                text(
+                    "SELECT ae.session_id, si.user_id FROM shop_interactions si "
+                    "JOIN analytics_events ae ON ae.session_id IS NOT NULL "
+                    "AND EXISTS (SELECT 1 FROM jsonb_each_text(ae.props::jsonb) kv "
+                    "WHERE kv.value = si.dwell_ms::text)"
+                )
+            )
+        ).all()
+
+    assert journal == [(uid, dwell)]  # журнал решений dwell держит — это его цель
+    assert len(events) == 1 and events[0].session_id == analytics.session_hash(token)
+    assert "dwell_ms" not in (events[0].props or {}), events[0].props
+    assert joined == []
+
+
+async def test_out_rate_limit_keeps_no_action_times(
+    api: httpx.AsyncClient, sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Скользящее окно писало ZSET со временем каждого ухода под ключом с `user_id` — рядом с
+    `shop_out_clicks.created_at` это пара subid → человек. Фиксированное окно хранит только
+    счётчик, а срок жизни ключа — граница окна по сетке, не момент ухода."""
+    from redis.asyncio import Redis
+
+    monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    uid, pid = await _seed(sm)
+    r = await api.post(
+        f"/shop/products/{pid}/out", headers={"Authorization": f"Bearer {create_access_token(uid)}"}
+    )
+    assert r.status_code == 200, r.text
+
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        keys = sorted([k async for k in redis.scan_iter(f"rl:shop:out:*{uid}*")])
+        seen = {
+            k: (await redis.type(k), await redis.get(k), await redis.expiretime(k)) for k in keys
+        }
+    finally:
+        await redis.aclose()
+
+    assert len(seen) == 2, seen  # минута и сутки
+    for key, (kind, value, expires_at) in seen.items():
+        window = 60 if ":min:" in key else 86_400
+        bucket = int(key.rsplit(":", 1)[1])
+        assert kind == "string" and value == "1", (key, kind, value)
+        assert expires_at == (bucket + 1) * window, (key, expires_at)
+
+
+async def test_fixed_window_counts_exactly_and_leaks_no_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`enforce_fixed`: пачка пропускает ровно `limit`, Retry-After — до границы окна, в Valkey
+    только счётчик. То же окно у `rl:analytics:{uid}` (батчи аналитики несут `session_id`)."""
+    import time
+
+    from redis.asyncio import Redis
+
+    from app.core import ratelimit
+
+    # Середина текущего минутного окна: стык окон тест не ловит, а граница окна (EXPIREAT) ещё
+    # впереди по часам Valkey.
+    now = (int(time.time()) // 60) * 60 + 30.25
+    monkeypatch.setattr(ratelimit, "_clock", lambda: now)
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        w = ratelimit.Window("rl:analytics:4242", 3, 60)
+        for _ in range(3):
+            await ratelimit.enforce_fixed(redis, [w])
+        with pytest.raises(ratelimit.RateLimited) as hit:
+            await ratelimit.enforce_fixed(redis, [w])
+        bucket = int(now // 60)
+        key = f"rl:analytics:4242:{bucket}"
+        assert await redis.type(key) == "string"
+        assert await redis.get(key) == "4"
+        assert await redis.expiretime(key) == (bucket + 1) * 60
+        assert await redis.exists("rl:analytics:4242") == 0
+    finally:
+        await redis.aclose()
+    assert hit.value.retry_after == int((bucket + 1) * 60 - now) + 1

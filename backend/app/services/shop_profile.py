@@ -62,7 +62,7 @@ from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
-from app.services import shop_color_map
+from app.services import shop_color_map, shop_signal_service
 
 if TYPE_CHECKING:
     from app.services.shop_service import FeedFilters, Position
@@ -399,6 +399,8 @@ async def forget(redis: Redis | None, user_id: int) -> None:
         for key in (profile_key, sizes_key, price_max_key)
     ]
     keys += [f"shop:{kind}:{user_id}" for kind in ("profile", "sizes", "price_max")]
+    # Гейт 25.09: эфемерный счётчик уходов (S-LOG) тоже предпочтения — уходит сразу, не по сроку.
+    keys.append(shop_signal_service.out_counter_key(user_id))
     try:
         await redis.delete(*keys)
     except Exception:  # noqa: BLE001 — удаление аккаунта не падает из-за кэша

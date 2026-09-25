@@ -209,8 +209,10 @@ CLIENT_EVENT_ALLOWLIST = frozenset(
         # `wardrobe_add_open` и `push_banner`). Серверная половина воронки — `shop_feed_loaded`,
         # `shop_favorite_add/remove`, `shop_out` (см. SERVER_SHOP_EVENTS ниже).
         #   client:shop_card_tap       — открытие карточки товара из колоды/сетки; props: {source}
-        #   client:shop_swipe_left     — скрытие товара (сервер видит его только строкой
-        #                                `shop_swipes_left`, событие даёт dwell); props: {dwell_ms}
+        #   client:shop_swipe_left     — скрытие товара; props: {} (гейт 25.09: `dwell_ms`
+        #                                ingest вырезает — точное значение лежит и в
+        #                                `shop_interactions` с `user_id`, совпадение связало бы
+        #                                `session_id` с человеком, D-60)
         #   client:shop_filter_applied — применение шторки фильтров; props: {categories, sizes,
         #                                price_max, stores, discount} — ЧИСЛА/булевы, не тексты
         #   client:shop_view           — показ ленты Shop/Kids; props: {position, source}

@@ -146,6 +146,44 @@ async def enforce(redis: Redis, windows: list[Window]) -> None:
     await pipe.execute()
 
 
+def _clock() -> float:
+    """Время для фиксированных окон. Отдельной функцией, чтобы тест мог прибить его к середине
+    окна: иначе пара запросов на стыке минут изредка попадала бы в два разных окна."""
+    return time.time()
+
+
+async def enforce_fixed(redis: Redis, windows: list[Window]) -> None:
+    """Фиксированные окна без времён в Valkey (гейт 25.09, класс M-1/D-60).
+
+    Скользящее окно `enforce` пишет ZSET с member/score = время действия до микросекунды. Там,
+    где у действия есть строка с псевдонимом (`shop_out_clicks.subid`, `analytics_events.
+    session_id`) и точным `created_at`, такой ZSET под ключом с `user_id` восстанавливает пару
+    псевдоним → человек одним сравнением времён, и AOF хранит это дольше окна.
+
+    Здесь ключ = `{key}:{номер окна}`, значение — только счётчик, срок жизни — граница окна по
+    сетке эпохи (EXPIREAT, а не TTL от первого действия: TTL выдал бы и время первого). Увеличение
+    и срок идут одной транзакцией (MULTI, как у `enforce_promo_attempt`), поэтому пачка
+    параллельных запросов пропускает ровно `limit`; отклонённая попытка бюджет тратит. Цена
+    фиксированного окна — до 2× лимита на стыке двух окон: для анти-DoS потолка это допустимо."""
+    now = _clock()
+    ends: list[int] = []
+    pipe = redis.pipeline(transaction=True)
+    for w in windows:
+        bucket = int(now // w.window_sec)
+        end = (bucket + 1) * w.window_sec
+        ends.append(end)
+        key = f"{w.key}:{bucket}"
+        pipe.incr(key)
+        pipe.expireat(key, end)
+    res = await pipe.execute()
+    retry_after = 0
+    for i, w in enumerate(windows):
+        if int(res[2 * i]) > w.limit:
+            retry_after = max(retry_after, max(int(ends[i] - now), 0) + 1)
+    if retry_after:
+        raise RateLimited(retry_after)
+
+
 async def enforce_request(redis: Redis, settings: Settings, *, user_id: int, ip: str) -> None:
     await enforce(redis, _request_windows(settings, user_id, ip))
 
@@ -173,7 +211,11 @@ def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[
 
     Security 24.09 (M-3): `feed` — чтение ленты, и у него свой, более щедрый потолок
     (`shop_feed_rate_*`): страница ленты дешевле записи для человека, но дорога для базы (оконная
-    функция по всему каталогу на каждой странице), а листание делает больше вызовов, чем тапы."""
+    функция по всему каталогу на каждой странице), а листание делает больше вызовов, чем тапы.
+
+    Гейт 25.09: окна фиксированные (`enforce_fixed`). `out` пишет `shop_out_clicks` с `subid`,
+    `feed` — событие `shop_feed_loaded` с `session_id`: времена действий под ключом с `user_id`
+    связали бы псевдоним с человеком."""
     if action == "feed":
         per_min, per_day = settings.shop_feed_rate_per_min, settings.shop_feed_rate_per_day
     else:
@@ -187,7 +229,7 @@ def _shop_action_windows(settings: Settings, user_id: int, action: str) -> list[
 async def enforce_shop_action(
     redis: Redis, settings: Settings, *, user_id: int, action: str
 ) -> None:
-    await enforce(redis, _shop_action_windows(settings, user_id, action))
+    await enforce_fixed(redis, _shop_action_windows(settings, user_id, action))
 
 
 # Try-on cost-guard переехал (D-57): суточный Valkey-счётчик заменён lifetime-счётчиком

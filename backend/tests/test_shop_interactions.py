@@ -26,7 +26,7 @@ from app.models.enums import ShopInteractionOutcome
 from app.models.shop import ShopProduct, ShopSwipeLeft
 from app.models.shop_interaction import ShopInteraction
 from app.models.user import User
-from app.services import shop_signal_service
+from app.services import shop_profile, shop_signal_service
 from app.services.storage import MemoryStorageProvider
 from app.workers import retention
 from tests.test_shop_api import _auth, _seed_shop, _user
@@ -259,11 +259,34 @@ def test_out_is_not_an_outcome_of_the_journal() -> None:
     assert {o.value for o in ShopInteractionOutcome} == {"HEART", "UNHEART", "SKIP", "WARDROBE"}
 
 
-async def test_out_bumps_an_ephemeral_counter_without_product(
+async def test_out_counter_is_off_by_default(
     api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None
 ) -> None:
+    """Гейт 25.09 (152-ФЗ ст. 5 ч. 5): у счётчика нет читателя до Ф2b — при включённых сигналах
+    уход всё равно не оставляет в Valkey ничего про человека."""
+    assert get_settings().shop_out_counter_enabled is False  # прод по умолчанию
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995557016")
+    r = await api.post(f"/shop/products/{ids['a2']}/out", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    redis = await _redis()
+    try:
+        assert await redis.exists(shop_signal_service.out_counter_key(uid)) == 0
+    finally:
+        await redis.aclose()
+
+
+async def test_out_bumps_an_ephemeral_counter_without_product(
+    api: httpx.AsyncClient,
+    sm: SM,
+    shop_on: None,
+    signals_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """M-1/D-60: уход не пишет ни строки в журнал решений; живому профилю достаётся счётчик по
-    (линия, атомик, магазин, семья цвета) — без `product_id`, с TTL в пределах 30 минут."""
+    (линия, атомик, магазин, семья цвета) — без `product_id`. Срок — граница сетки 30-минутных
+    окон (гейт 25.09): время ухода из него не читается."""
+    monkeypatch.setattr(get_settings(), "shop_out_counter_enabled", True)
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995557006")
     for _ in range(2):
@@ -276,12 +299,29 @@ async def test_out_bumps_an_ephemeral_counter_without_product(
         key = shop_signal_service.out_counter_key(uid)
         stored = await redis.hgetall(key)
         ttl = await redis.ttl(key)
+        expires_at = await redis.expiretime(key)
+        await shop_profile.forget(redis, uid)
+        forgotten = await redis.exists(key)
     finally:
         await redis.aclose()
     assert stored == {f"ADULT|OUTERWEAR_COATS|{ids['store_a']}|": "2"}
     # Поле — ровно (линия, атомик, магазин, семья цвета): товара в нём нет ни в какой позиции.
     assert [len(f.split("|")) for f in stored] == [4]
-    assert 0 < ttl <= get_settings().shop_out_counter_ttl_sec == 1800
+    step = get_settings().shop_out_counter_ttl_sec
+    assert step == 1800
+    assert expires_at % step == 0, expires_at
+    assert step < ttl <= 2 * step
+    # Удаление аккаунта снимает и этот ключ, не дожидаясь срока.
+    assert forgotten == 0
+
+
+def test_out_counter_expiry_does_not_encode_the_moment() -> None:
+    """Любые уходы в одном окне сетки дают один и тот же срок; следующий — на шаг дальше."""
+    a = shop_signal_service.out_counter_expires_at(1_800 * 1000 + 1, 1800)
+    b = shop_signal_service.out_counter_expires_at(1_800 * 1000 + 1799.9, 1800)
+    c = shop_signal_service.out_counter_expires_at(1_800 * 1001, 1800)
+    assert a == b == 1_800 * 1002
+    assert c == a + 1800
 
 
 # ── Мастер-флаг D-127 ────────────────────────────────────────────────────────────────────────
