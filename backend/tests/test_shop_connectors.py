@@ -2183,3 +2183,55 @@ def test_ostin_old_price_is_the_representatives() -> None:
     card = connector.normalize(group)
     assert card.price == 1999 and card.out_url == live.url
     assert card.old_price is None, "скидка распроданного цвета не рисуется на живом"
+
+
+# ── Пол детской вещи по сегменту фида (план ленты 25.09, Ф3) ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("connector", "fixture"),
+    [
+        (AdmitadOstinConnector, "ostin_offers"),
+        (AdmitadSelaConnector, "sela_offers"),
+        (AdmitadSportmasterConnector, "sport_offers"),
+    ],
+)
+def test_kids_cards_keep_the_feed_segment_as_audience(
+    connector: type[StoreConnector], fixture: str, request: pytest.FixtureRequest
+) -> None:
+    """До 25.09 коннекторы выбрасывали «Девочки / Мальчики». Теперь детская карточка несёт пол
+    вещи в `attrs.audience`, а у взрослой ключа нет вовсе — её `content_hash` не меняется, и
+    снятие не переписывает взрослый каталог."""
+    offers = request.getfixturevalue(fixture)
+    products, _ = build_products(connector(), offers)
+    kids = [p for p in products if p.attrs.branch == "kids"]
+    adult = [p for p in products if p.attrs.branch == "women"]
+    assert kids and adult
+    audiences = {p.attrs.as_dict().get("audience") for p in kids}
+    assert {"GIRL", "BOY"} <= audiences
+    assert audiences <= {"GIRL", "BOY", "UNISEX", None}
+    assert all("audience" not in p.attrs.as_dict() for p in adult)
+
+
+def test_sportmaster_both_kids_audiences_is_unisex() -> None:
+    conn = AdmitadSportmasterConnector()
+
+    def offer(pol: str) -> RawOffer:
+        return RawOffer(
+            id="1",
+            group_key=None,
+            title="Куртка",
+            price=100,
+            old_price=None,
+            pictures=[],
+            url="https://x.example/",
+            destination_url=None,
+            category_id=None,
+            category_path=(),
+            params={"Пол": [pol], "Возраст": ["Дети"]},
+        )
+
+    assert conn.audience_of(offer("Мальчики,Девочки")) == "UNISEX"
+    assert conn.audience_of(offer("Девочки")) == "GIRL"
+    assert conn.audience_of(offer("Мальчики")) == "BOY"
+    assert conn.audience_of(offer("унисекс")) is None

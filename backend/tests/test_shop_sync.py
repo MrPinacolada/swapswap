@@ -1372,3 +1372,26 @@ async def test_sizes_in_stock_follows_the_skus_on_every_sync(
     connector.adapter.catalog = [_product("g1:синий", skus=[])]
     await _run(sm, connector, 2)
     assert (await _products(sm))["g1:синий"].sizes_in_stock is None
+
+
+async def test_sync_writes_feed_features_and_updates_them_on_change(
+    sm: SM, connector: FakeConnector
+) -> None:
+    """План ленты 25.09, Ф3: снятие кладёт признаки фида (семья цвета по слову, ценовая
+    полоса) той же транзакцией и обновляет их, когда фид меняет цену."""
+    from app.models.shop_product_features import ShopProductFeatures
+
+    await _seed_categories(sm)
+    connector.adapter.catalog = [_product("g1:синий")]
+    await _run(sm, connector, 0)
+    pid = (await _products(sm))["g1:синий"].id
+    async with sm() as s:
+        row = await s.get(ShopProductFeatures, pid)
+    assert row is not None
+    assert (row.source, row.feed_color, row.price_band) == ("feed", "BLUE", 5)
+
+    connector.adapter.catalog = [_product("g1:синий", price=990)]
+    await _run(sm, connector, 1)
+    async with sm() as s:
+        row = await s.get(ShopProductFeatures, pid)
+    assert row is not None and row.price_band == 0

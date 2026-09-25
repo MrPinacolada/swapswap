@@ -372,6 +372,9 @@ def _settings(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> None:
         "shop_frames_min_confidence": 0.6,
         "shop_frames_max_attempts": 3,
         "shop_frames_image_width": 384,
+        # Атрибуты a{pid} (Ф3, 25.09) идут первыми в бюджете и заперты своими тестами
+        # (`test_shop_attrs.py`); здесь проверяются перестановка и рамки как до них.
+        "shop_attrs_enabled": False,
     }
     base.update(kw)
     for k, v in base.items():

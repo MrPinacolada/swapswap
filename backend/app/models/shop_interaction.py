@@ -82,7 +82,8 @@ class ShopInteraction(Base, IdCreatedMixin):
     # попадают, но сердце из сохранённых на перемапленной карточке возможно).
     category_key: Mapped[str | None] = mapped_column(String(40))
     group_key: Mapped[str | None] = mapped_column(String(40))
-    # Семья цвета из `attrs.color` (`shop_color_map.color_family`); NULL — слово неизвестно.
+    # Семья цвета по правилу источников `shop_features.effective_color` (Sonnet, иначе слово
+    # фида при включённом запасном пути); NULL — цвета у товара нет.
     color_family: Mapped[str | None] = mapped_column(String(24))
     # Телеметрия внимания и позиция — зеркало `SwipeSignalIn` (feed-signals §4.1/§12.1).
     dwell_ms: Mapped[int | None] = mapped_column(Integer)

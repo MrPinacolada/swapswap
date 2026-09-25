@@ -532,3 +532,39 @@ async def test_concurrent_double_skip_is_one_fresh_decision(sm: SM) -> None:
         _u2, fresh2 = await pending
         await second.commit()
     assert (fresh1, fresh2) == (True, False)
+
+
+async def test_colour_snapshot_follows_the_source_rule(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Снимок цвета в журнале — по правилу источников (план ленты 25.09, Ф3): ответ Sonnet
+    вытесняет слово фида; без Sonnet — слово фида, пока включён запасной путь; выключен — NULL."""
+    from app.services import shop_features
+
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995557020")
+    h = _auth(uid)
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopProduct)
+            .where(ShopProduct.id.in_([ids["a1"], ids["a2"], ids["a3"]]))
+            .values(attrs={"color": "Чёрный"})
+        )
+        prod = await s.get(ShopProduct, ids["a1"])
+        assert prod is not None
+        row = await shop_features.ensure_row(s, prod)
+        shop_features.apply_sonnet(
+            row,
+            {"color_primary": "BEIGE", "style_tags": []},
+            sig="x",
+            cache_key=None,
+            model="m",
+            batch_id="b",
+            version=1,
+        )
+    await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json={})
+    await api.post(f"/shop/products/{ids['a2']}/favorite", headers=h, json={})
+    monkeypatch.setattr(get_settings(), "shop_color_feed_fallback", False)
+    await api.post(f"/shop/products/{ids['a3']}/favorite", headers=h, json={})
+    rows = {r.product_id: r.color_family for r in await _rows(sm, uid)}
+    assert rows == {ids["a1"]: "BEIGE", ids["a2"]: "BLACK", ids["a3"]: None}

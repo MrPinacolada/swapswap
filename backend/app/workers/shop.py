@@ -41,7 +41,14 @@ from app.core.logging_setup import _known_secrets
 from app.core.redis import redis as core_redis
 from app.models.enums import ShopNetwork, ShopPlacement
 from app.models.shop import ShopStore
-from app.services import ops_notify, shop_frames, shop_logo, shop_media_backfill, shop_media_orphans
+from app.services import (
+    ops_notify,
+    shop_features,
+    shop_frames,
+    shop_logo,
+    shop_media_backfill,
+    shop_media_orphans,
+)
 from app.services import shop_sync_service as svc
 from app.services.shop_media import (
     DOWNLOAD_TIMEOUT_SEC,
@@ -626,4 +633,13 @@ async def shop_media_orphans_sweep(ctx: dict[str, Any]) -> dict[str, int]:
     `SHOP_MEDIA_ORPHAN_DELETE` (см. `services/shop_media_orphans`)."""
     settings = get_settings()
     storage = ctx.get("storage") or make_storage(settings)
-    return await shop_media_orphans.sweep(SessionFactory, storage, settings)
+    result = await shop_media_orphans.sweep(SessionFactory, storage, settings)
+    # Кэш атрибутов по картинке (план ленты 25.09, Ф3): записи, на которые давно не ссылается
+    # ни одна живая позиция, уходят в тот же проход (license 25.09 п. 4). Сбой уборки кэша не
+    # отменяет уборку S3.
+    try:
+        async with SessionFactory() as session, session.begin():
+            result["attr_cache_deleted"] = await shop_features.gc_attr_cache(session, settings)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("shop attr cache gc failed: %s", type(exc).__name__)
+    return result

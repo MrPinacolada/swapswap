@@ -30,6 +30,7 @@ from app.services.category_service import (
     CATEGORY_SEED,
 )
 from app.shop.dto import (
+    Audience,
     Branch,
     NetworkKey,
     NormalizedProduct,
@@ -61,6 +62,10 @@ class CategoryResolution(NamedTuple):
     group_key: str | None
     node_category_key: str | None
     ignored: bool
+
+
+#: Сегмент детской ветки фида → пол вещи (план ленты 25.09, Ф3). «Малыши» пола не говорят.
+SEGMENT_AUDIENCE: dict[str, Audience] = {"девочки": "GIRL", "мальчики": "BOY"}
 
 
 def normalize_text(text: str) -> str:
@@ -394,6 +399,12 @@ class StoreConnector:
             return None
         return self.branch_roots.get(normalize_text(raw.category_path[0]))
 
+    def audience_of(self, raw: RawOffer) -> Audience | None:
+        """Пол детской вещи по сегменту фида (план ленты 25.09, Ф3). Дефолт — не знаем; магазины,
+        у которых детская ветка делится на девочек и мальчиков, переопределяют. Зовётся только
+        для детской ветки."""
+        return None
+
     # ── 2. исключения D-0.35 ─────────────────────────────────────────────────────────────────
     def match_title(self, raw: RawOffer) -> str:
         """Название, по которому работают стоп-слова D-0.35 и уточнение атомика словом. По
@@ -603,6 +614,7 @@ class StoreConnector:
             season=head.param("Сезон"),
             colors=_unique([o.param("Цвет") or "" for o in group]),
             head_frames=head_frames(pictures, head),
+            audience=self.audience_of(head) if branch == "kids" else None,
         )
         product = NormalizedProduct(
             external_key=self.product_key(head),

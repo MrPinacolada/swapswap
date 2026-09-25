@@ -78,6 +78,7 @@ from app.models.shop import (
 )
 from app.models.shop_interaction import ShopInteraction
 from app.models.wardrobe_item import WardrobeItem
+from app.services import shop_features
 from app.shop.ports import NormalizedProduct, StoreConnector, StoreInfo
 
 _log = logging.getLogger("swap.shop.sync")
@@ -300,6 +301,9 @@ async def apply_products(
         # с тех пор как пропавшее уходит из ленты после ПЕРВОГО пропуска (SZ-NULL), такое
         # снятие иначе стёрло бы магазин из ленты на сутки. Каталог замирает до следующего.
         _log.warning("shop sync: empty snapshot for live store %s, missing not marked", store.id)
+    # Признаки фида для ленты (план ленты 25.09, Ф3): семья цвета по слову, пол детской вещи,
+    # ценовая полоса. Та же транзакция, пишутся только расхождения; Sonnet-часть не трогается.
+    await shop_features.refresh_store_feed(session, store.id)
     await _count_statuses(session, store, stats)
     stats.unmapped_nodes = _nodes_for_stats(unmapped_nodes)
     return stats

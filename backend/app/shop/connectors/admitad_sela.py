@@ -76,12 +76,13 @@ from typing import ClassVar
 
 from app.shop.connectors.admitad_love_republic import MAX_DESCRIPTION, clean_description
 from app.shop.connectors.base import (
+    SEGMENT_AUDIENCE,
     CategoryResolution,
     StoreConnector,
     kids_resolution,
     normalize_text,
 )
-from app.shop.dto import Branch, NetworkKey, Placement, RawOffer
+from app.shop.dto import Audience, Branch, NetworkKey, Placement, RawOffer
 
 # Второй сегмент детской ветки — пол или возраст; в ключ узла не входит, потому что словарь
 # один на все три (D-0.40), а «Дети / Девочки / Шорты» и «Дети / Мальчики / Шорты» — одни шорты.
@@ -244,6 +245,14 @@ class AdmitadSelaConnector(StoreConnector):
         if normalize_text(path[0]) == "дети" and rest and normalize_text(rest[0]) in _KIDS_SEGMENTS:
             rest = rest[1:]
         return rest
+
+    def audience_of(self, raw: RawOffer) -> Audience | None:
+        """Второй сегмент детской ветки: «Дети / Девочки / …» → GIRL (план ленты 25.09, Ф3).
+        До 25.09 он выбрасывался вместе с корнем (`subpath`)."""
+        path = raw.category_path
+        if len(path) < 2 or normalize_text(path[0]) != "дети":
+            return None
+        return SEGMENT_AUDIENCE.get(normalize_text(path[1]))
 
     def node_key(self, raw: RawOffer) -> str | None:
         """«шорты / джинсовые»; оффер прямо в корне («Дети / Мальчики») — None, `unmapped`."""
