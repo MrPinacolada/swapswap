@@ -452,6 +452,10 @@ evict+count+add или MULTI на ZSET. Приоритет — до роста �
 
 ## T-slog-1 · Решение по карточке теряется без ретрая на клиенте (аудит ленты 25.09, L9)
 
+> **Закрыто клиентской частью 25.09** (ветка feed-v2-mobile, слита в main): `lib/retryQueue.ts` +
+> `api/swipeQueue.ts` повторяют свайпы Даром и решения Shop при 0/408/429/5xx. Остаток — очередь
+> только в памяти и `Retry-After` не читается, см. T-20. Текст ниже — исходная постановка.
+
 Сервер свою часть держит: 429 на `POST /shop/products/{id}/skip` уходит клиенту честно с
 `Retry-After`, скип при этом не пишется ни в `shop_swipe_lefts`, ни в журнал `shop_interactions`
 (тест `test_rate_limited_skip_is_an_honest_429_and_writes_nothing`). Глотает его клиент:
