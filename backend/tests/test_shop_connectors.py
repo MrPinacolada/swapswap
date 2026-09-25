@@ -939,55 +939,71 @@ def test_ostin_fixture_end_to_end(ostin_offers: list[RawOffer]) -> None:
     assert all(p.skus == [] and p.has_sizes is False for p in products)
 
     # D-0.17 (22.09): у жакетов появился свой атомик, очередь модератора опустела.
-    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (51, 40, 0)
+    # M11 (25.09): цена больше не делит подгруппы — белые джинсы по 2999 склеились с серыми,
+    # синими и голубыми по 1999 (было 51 и 40).
+    assert (report.cards_total, report.cards_mapped, report.cards_unmapped) == (50, 39, 0)
     # Узел «Жакеты, пиджаки» был единственным немаппленным и ушёл вместе с новым атомиком.
     assert report.unmapped_nodes == {}
 
 
-def test_ostin_merges_color_variants_by_node_price_and_title(
+def test_ostin_merges_color_variants_by_node_and_title(
     ostin_offers: list[RawOffer],
 ) -> None:
-    """D-0.38: одна модель в нескольких цветах — одна карточка, но только при совпадении узла,
-    цены и названия без хвоста «, Цвет»."""
+    """D-0.38 + M11: одна модель в нескольких цветах — одна карточка при совпадении товарной
+    группы и названия без хвоста «, Цвет». Цена подгруппы больше не делит (M11): у Ostin цвета
+    одной модели стоят по-разному, и ключ, зависящий от цены, пересоздавал карточку."""
     connector = CONNECTORS["admitad_ostin"]
     products, _ = build_products(connector, ostin_offers)
-    jeans = sorted(_by_key(products, "OWDP01062BO02"), key=lambda p: p.external_key)
-    assert [(p.external_key, p.title, p.price, p.attrs.colors) for p in jeans] == [
-        ("OWDP01062BO02-01", "Широкие джинсы из плотного денима", 2999, ["Белый"]),
-        ("OWDP01062BO02-95", "Широкие джинсы Wide leg с высокой посадкой", 1999, ["Серый"]),
-        (
-            "OWDP01062BO02-98",
-            "Широкие джинсы из плотного денима",
-            1999,
-            ["Серый", "Синий", "Голубой"],
-        ),
-    ], "цена и название разводят карточки, повторный цвет в списке не двоится"
-    merged = next(p for p in jeans if p.external_key == "OWDP01062BO02-98")
-    assert merged.attrs.color == "Серый", "цвет обложки — у представителя карточки"
+    jeans = sorted(_by_key(products, "OWDP01062BO02~"), key=lambda p: p.title)
+    assert [(p.title, p.price, p.attrs.colors) for p in jeans] == [
+        ("Широкие джинсы Wide leg с высокой посадкой", 1999, ["Серый"]),
+        ("Широкие джинсы из плотного денима", 2999, ["Белый", "Серый", "Синий", "Голубой"]),
+    ], "название разводит карточки, цена нет; повторный цвет в списке не двоится"
+    merged = jeans[1]
+    assert merged.attrs.color == "Белый", "цвет обложки — у представителя (младший код цвета)"
+    assert merged.price == 2999, "цена — представителя, а не самого дешёвого цвета"
+    white = next(o for o in ostin_offers if o.attrs.get("vendor_code") == "OWDP01062BO02-01")
+    assert merged.out_url == white.url, "«В магазин» ведёт на цвет с обложки"
     assert len(merged.pictures) > 1, "в галерею идут кадры всех вариантов"
+    assert set(merged.legacy_keys) >= {"OWDP01062BO02-01", "OWDP01062BO02-98"}, (
+        "прежние ключи обеих ценовых подгрупп — чтобы снятие усыновило старые строки"
+    )
 
-    # ключ карточки — артикул представителя (наименьший код цвета), не первого в фиде
     sweater = next(p for p in products if p.title == "Джемпер с декором")
-    assert sweater.external_key == "OWNK01036AO02-14"
+    assert sweater.external_key.startswith("OWNK01036AO02~")
     assert sweater.attrs.colors == ["Красный", "Серый"]
+    assert "OWNK01036AO02-14" in sweater.legacy_keys
 
 
-def test_ostin_color_tail_and_key_survive_price_change() -> None:
+def test_ostin_key_survives_price_change_and_min_color_change() -> None:
+    """M11, критерий приёмки: смена младшего цветового артикула не создаёт новый товар, и цена
+    одного цвета тоже."""
     connector = CONNECTORS["admitad_ostin"]
     base = [
         _ostin("o1", "Свитшот оверсайз, Бежевый", vendor_code="OW01-T0", color="Бежевый"),
         _ostin("o2", "Свитшот оверсайз, Черный", vendor_code="OW01-99", color="Черный"),
     ]
-    one = connector.normalize(connector.regroup({"OW01": base})["OW01-99"])
+    groups = connector.regroup({"OW01": base})
+    assert len(groups) == 1
+    (key,) = groups
+    one = connector.normalize(groups[key])
     assert one.title == "Свитшот оверсайз", "хвост «, Цвет» снят: карточка несёт оба цвета"
     assert one.attrs.colors == ["Черный", "Бежевый"]
-    assert one.external_key == "OW01-99"
+    assert one.external_key == key and key.startswith("OW01~")
+    assert set(one.legacy_keys) == {"OW01-99", "OW01-T0"}
 
-    # цена одного варианта уехала — карточки разъехались, но ключ представителя тот же:
-    # сохранённое пользователем не превращается в «РАСПРОДАНО» от каждой скидки
+    # цена одного варианта уехала — карточка та же, цвета не разъехались
     moved = [base[0], _ostin("o2", "Свитшот оверсайз, Черный", vendor_code="OW01-99", price=499)]
-    keys = sorted(connector.regroup({"OW01": moved}))
-    assert keys == ["OW01-99", "OW01-T0"]
+    assert list(connector.regroup({"OW01": moved})) == [key]
+
+    # младший цвет (-99) ушёл из фида — ключ прежний; пришёл новый ещё младший (-01) — тоже
+    assert list(connector.regroup({"OW01": [base[0]]})) == [key]
+    newer = _ostin("o3", "Свитшот оверсайз, Белый", vendor_code="OW01-01", color="Белый")
+    assert list(connector.regroup({"OW01": [*base, newer]})) == [key]
+
+    # другое название той же базы артикула — другая карточка
+    other = _ostin("o4", "Свитшот укороченный, Черный", vendor_code="OW01-55")
+    assert len(connector.regroup({"OW01": [*base, other]})) == 2
 
     # название без цвета в параметрах не режется по запятой наугад
     assert connector.display_title(_ostin("o3", "Набор заколок, 2 шт.", vendor_code="OG1-S5")) == (
@@ -1228,6 +1244,26 @@ def test_sportmaster_fixture_end_to_end(sport_offers: list[RawOffer]) -> None:
     # очки, шарфы и перчатки. Восемь карточек фикстуры уехали из «смаплено» в «не импортируем»;
     # в ленту от Спортмастера идёт только одежда и уличная обувь.
     assert (report.cards_total, report.cards_mapped, report.cards_excluded) == (44, 24, 20)
+
+
+def test_available_false_reaches_the_skus(
+    sport_offers: list[RawOffer], admitad_offers: list[RawOffer]
+) -> None:
+    """M10: `available="false"` фида доходит до карточки и до каждого её SKU. У Спортмастера
+    остатков нет (`stock = None`), и без флага в SKU распроданное читалось «в наличии»."""
+    sport, _ = build_products(CONNECTORS["admitad_sportmaster"], sport_offers)
+    ghost = next(p for p in sport if p.title.startswith("Пуховик женский Mountain Hardwear"))
+    assert ghost.available is False
+    assert ghost.skus and all(s.available is False and s.stock is None for s in ghost.skus)
+    assert all(s.available for p in sport if p is not ghost for s in p.skus)
+
+    ff, _ = build_products(CONNECTORS["admitad_finn_flare"], admitad_offers)
+    puffer = next(p for p in ff if p.title == "Стеганый пуховик с натуральным пухом")
+    gone = [s for s in puffer.skus if not s.available]
+    assert [s.external_id for s in gone] == ["6439001421837"], "снят один размер из пяти"
+    assert puffer.available is True, "остальные размеры в продаже"
+    polo = next(p for p in ff if p.title == "Легкий джемпер-поло прямого кроя")
+    assert polo.available is False and all(not s.available for s in polo.skus)
 
 
 def test_sportmaster_branch_reads_audience_not_cut() -> None:
@@ -2128,3 +2164,22 @@ def test_sportmaster_shoe_halves_and_kids_ranges() -> None:
         ("28", "KIDS_S_28"),
         ("29", "KIDS_S_29"),
     ]
+
+
+def test_ostin_old_price_is_the_representatives() -> None:
+    """M11: цвета склеенной карточки одной цены могут нести разные `oldprice`. Перечёркнутая
+    цена — того цвета, чьи цена и ссылка на карточке (представитель в продаже), а не соседнего:
+    младший цвет распродан, его скидка к карточке отношения уже не имеет."""
+    from dataclasses import replace
+
+    connector = CONNECTORS["admitad_ostin"]
+    gone = replace(
+        _ostin("o1", "Свитшот, Бежевый", vendor_code="OW09-01", color="Бежевый", price=1999),
+        old_price=2999,
+        available=False,
+    )
+    live = _ostin("o2", "Свитшот, Черный", vendor_code="OW09-99", color="Черный", price=1999)
+    (group,) = connector.regroup({"OW09": [live, gone]}).values()
+    card = connector.normalize(group)
+    assert card.price == 1999 and card.out_url == live.url
+    assert card.old_price is None, "скидка распроданного цвета не рисуется на живом"

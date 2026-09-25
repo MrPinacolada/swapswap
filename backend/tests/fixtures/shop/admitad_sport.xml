@@ -109,7 +109,7 @@
     <param name="Сезон">Зима,Демисезон</param>
     <param name="Вид спорта">Походы</param>
    </offer>
-   <offer id="30690340299" available="true">
+   <offer id="30690340299" available="false">
     <categoryId>12971300299</categoryId>
     <currencyId>RUB</currencyId>
     <name>Пуховик женский Mountain Hardwear Ghost, Голубой</name>

@@ -25,6 +25,7 @@ from app.models.enums import (
 )
 from app.models.item import Item
 from app.models.look import Look
+from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
@@ -168,6 +169,10 @@ async def delete_account(
         # ничего не теряет по существу: агрегат по категории отстроится ночью из сырья Даром,
         # которое ретеншн держит до конца grace.
         await session.execute(delete(ShopOutIntent).where(ShopOutIntent.user_id == user_id))
+        # План ленты 25.09 (S-LOG): журнал решений Shop — туда же, сразу: recsys.md §6 и Цель 12
+        # обещают, что накопленное подстройкой магазинов уходит в момент удаления. Проход
+        # `purge_deleted_user_signals` для него — бэклог и страховка, как для намерений.
+        await session.execute(delete(ShopInteraction).where(ShopInteraction.user_id == user_id))
         await session.execute(delete(UserCategoryTaste).where(UserCategoryTaste.user_id == user_id))
         await session.execute(delete(UserStoreTaste).where(UserStoreTaste.user_id == user_id))
         # Примерочные композиты образов (§4.1) — ЛИЦО/ТЕЛО юзера на кадре: чистим сразу, как

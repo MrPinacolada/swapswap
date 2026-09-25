@@ -33,14 +33,16 @@ from app.api.wardrobe import require_wardrobe_enabled
 from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.models.enums import ItemSize
+from app.models.enums import ItemSize, ShopInteractionOutcome
 from app.schemas.shop import (
+    ShopDecisionIn,
     ShopFavoriteResponse,
     ShopFeedPage,
     ShopFilters,
     ShopOutIn,
     ShopOutResponse,
     ShopProductDetail,
+    ShopSkipIn,
     ShopStoreRead,
     ShopWardrobeIn,
     ShopWardrobeResponse,
@@ -49,6 +51,7 @@ from app.services import (
     analytics,
     feed_deck,
     shop_service,
+    shop_signal_service,
     wardrobe_service,
 )
 from app.services.shop_service import FeedFilters
@@ -101,7 +104,9 @@ async def feed(
     # работа планировщику, а шторка фильтров столько чипов не показывает физически.
     categories: Annotated[list[str] | None, Query(max_length=50)] = None,
     sizes: Annotated[list[ItemSize] | None, Query()] = None,
-    price_max: Annotated[int | None, Query(ge=0)] = None,
+    # L-1 (security 24.09 B): без верхней границы 2**70 доезжал до asyncpg (500), а шторка ещё и
+    # запоминала его в `shop:price_max:{uid}:{position}` — битый потолок ронял профиль ленты.
+    price_max: Annotated[int | None, Query(ge=0, le=10_000_000)] = None,
     stores: Annotated[list[int] | None, Query(max_length=50)] = None,
     discount: Annotated[bool, Query()] = False,
 ) -> ShopFeedPage:
@@ -125,7 +130,7 @@ async def feed(
         session_id=analytics.session_hash(token),
         redis=redis,
     )
-    if cursor is None:
+    if not cursor:
         await session.commit()  # `shop_feed_loaded` — первая страница = открытие ленты
     return page
 
@@ -148,12 +153,29 @@ async def product(
     )
 
 
+# Журнал решений (план ленты 25.09, S-LOG): сердце, снятие сердца, скип и «в гардероб» принимают
+# необязательное тело `ShopDecisionIn` — те же имена полей, что у свайпа Даром. Строка пишется
+# только на настоящую смену состояния и только при `feed_signals_enabled`, в транзакции действия.
+
+
 @router.post("/products/{product_id}/favorite", response_model=ShopFavoriteResponse)
 async def favorite_add(
-    product_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+    product_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    redis: RedisDep,
+    body: ShopDecisionIn | None = None,
 ) -> ShopFavoriteResponse:
     await _limit(redis, user.id, "favorite")
-    n = await shop_service.favorite_add(session, user_id=user.id, product_id=product_id)
+    n, inserted = await shop_service.favorite_add(session, user_id=user.id, product_id=product_id)
+    if inserted:
+        await shop_signal_service.record_decision(
+            session,
+            user_id=user.id,
+            product_id=product_id,
+            outcome=ShopInteractionOutcome.HEART,
+            body=body,
+        )
     await session.commit()
     # feed-signals §12.4 (за флагом `feed_sess_enabled`, дефолт OFF): сердце на товаре +2 → тот
     # же эфемерный буст группы, что у Даром. После коммита и best-effort внутри.
@@ -170,9 +192,20 @@ async def favorite_add(
 
 @router.delete("/products/{product_id}/favorite", response_model=ShopFavoriteResponse)
 async def favorite_remove(
-    product_id: int, user: CurrentUser, session: SessionDep
+    product_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    body: ShopDecisionIn | None = None,
 ) -> ShopFavoriteResponse:
-    n = await shop_service.favorite_remove(session, user_id=user.id, product_id=product_id)
+    n, deleted = await shop_service.favorite_remove(session, user_id=user.id, product_id=product_id)
+    if deleted:
+        await shop_signal_service.record_decision(
+            session,
+            user_id=user.id,
+            product_id=product_id,
+            outcome=ShopInteractionOutcome.UNHEART,
+            body=body,
+        )
     await session.commit()
     return ShopFavoriteResponse(unseen_count=n)
 
@@ -219,6 +252,14 @@ async def wardrobe_add(
             redis, get_settings(), user_id=user.id, paid=paid
         ),
     )
+    if created:
+        await shop_signal_service.record_decision(
+            session,
+            user_id=user.id,
+            product_id=product_id,
+            outcome=ShopInteractionOutcome.WARDROBE,
+            body=body,
+        )
     await session.commit()
     if created:
         paid = wi.shop_frame_packshot is False  # кадр на модели → пэкшот fashn будет оплачен
@@ -271,10 +312,31 @@ async def photos(
 
 @router.post("/products/{product_id}/skip", status_code=204, response_class=Response)
 async def skip(
-    product_id: int, user: CurrentUser, session: SessionDep, redis: RedisDep
+    product_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    redis: RedisDep,
+    body: ShopSkipIn | None = None,
 ) -> Response:
+    # L9 (аудит 25.09): 429 отсюда уходит клиенту честно — `_limit` его не глотает, и скип при
+    # этом не пишется ни в `shop_swipe_lefts`, ни в журнал. Повтор после Retry-After — забота
+    # клиента (идемпотентность держит upsert: повтор уже скрытого — не новое решение, строки нет).
     await _limit(redis, user.id, "skip")
-    await shop_service.skip(session, user_id=user.id, product_id=product_id)
+    # M14: тело необязательное — голый POST старых линий OTA даёт filtered = NULL (полный вес).
+    _until, fresh = await shop_service.skip(
+        session,
+        user_id=user.id,
+        product_id=product_id,
+        filtered=body.filtered if body is not None else None,
+    )
+    if fresh:
+        await shop_signal_service.record_decision(
+            session,
+            user_id=user.id,
+            product_id=product_id,
+            outcome=ShopInteractionOutcome.SKIP,
+            body=body,
+        )
     await session.commit()
     # §12.4: скип −1. У колоды Даром «быстрый left» классифицируется по dwell; у скипа товара
     # dwell не приходит, поэтому любой скип считается за него — слабее сердца вдвое, как и в
@@ -327,6 +389,9 @@ async def out(
     product = await shop_service.load_openable(session, product_id=product_id)
     await shop_service.record_out_intent(session, user_id=user.id, product=product)
     await session.commit()
+    # План ленты 25.09 (S-LOG): в журнал решений уход НЕ пишется (M-1/D-60) — живому профилю он
+    # достаётся эфемерным счётчиком без `product_id`, после всех коммитов и best-effort.
+    await shop_signal_service.bump_out(session, redis, user_id=user.id, product_id=product_id)
     return ShopOutResponse(url=url)
 
 

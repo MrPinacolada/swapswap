@@ -21,7 +21,13 @@ from app.schemas.favorite import (
     FavoriteProductRead,
     FavoritesUnseenRead,
 )
-from app.services import favorite_service, feed_signal_service, push_service, shop_service
+from app.services import (
+    favorite_service,
+    feed_deck,
+    feed_signal_service,
+    push_service,
+    shop_service,
+)
 from app.services.geo import distance_bucket, obfuscate_point
 from app.services.storage import StorageProvider
 from app.ws.manager import manager
@@ -75,9 +81,7 @@ async def favorites_unseen(user: CurrentUser, session: SessionDep) -> FavoritesU
     у них свой канал (`deal:*`)."""
     if not get_settings().shop_feed_enabled:
         return FavoritesUnseenRead(count=0)
-    return FavoritesUnseenRead(
-        count=await shop_service.unseen_count(session, user_id=user.id)
-    )
+    return FavoritesUnseenRead(count=await shop_service.unseen_count(session, user_id=user.id))
 
 
 @router.post("/seen", status_code=204, response_class=Response)
@@ -88,6 +92,7 @@ async def favorites_seen(user: CurrentUser, session: SessionDep) -> Response:
         await shop_service.mark_seen(session, user_id=user.id)
         await session.commit()
     return Response(status_code=204)
+
 
 _WATCHED_GUARD_TTL = 604_800  # 7d: «присматривается» fires once per item (the liquidity window)
 
@@ -140,6 +145,8 @@ async def add_favorite(
     if res.inserted:
         await _signal_budget_ok(redis, user.id)
     await session.commit()
+    if res.inserted:
+        await feed_deck.invalidate_affinity(redis, user.id)  # M2: лайк виден следующей колоде
     # §7: on the item's FIRST interest, break the «выложила и молчок» silence with a gentle one-shot
     # nudge to the owner. Valkey nx-guard → «разовый» (never a stuck-looking counter).
     if owner_id is not None:
@@ -168,6 +175,8 @@ async def remove_favorite(
     if removed and await _signal_budget_ok(redis, user.id):
         await feed_signal_service.record_unfavorite(session, user=user, item_id=item_id)
     await session.commit()
+    if removed:
+        await feed_deck.invalidate_affinity(redis, user.id)  # M2: снятый лайк — тоже
     return Response(status_code=204)
 
 

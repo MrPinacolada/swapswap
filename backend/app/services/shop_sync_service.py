@@ -8,11 +8,22 @@
 Жизненный цикл карточки (статусы `ShopProductStatus`):
 
 - есть в снятии, узел смаплен            → ACTIVE, `last_seen_at = now`, `missing_streak = 0`
+- есть в снятии, но распродана (M10)     → SOLD_OUT: `available="false"` у карточки или ни одного
+                                           SKU в наличии; вернулась в продажу — снова ACTIVE
 - есть в снятии, узел без решения        → UNMAPPED + узел PENDING в `shop_category_map`
 - есть в снятии, исключена (D-0.35)      → не создаётся; если уже была — HIDDEN
-- нет в снятии                           → `missing_streak += 1`; два подряд → SOLD_OUT
+- нет в снятии                           → `missing_streak += 1`: из ленты уходит сразу
+                                           (`shop_feed_hide_after_misses`, SZ-NULL), два подряд
+                                           → SOLD_OUT (сохранённое не мигает от одного сбоя)
 - вернулась после SOLD_OUT               → снова ACTIVE/UNMAPPED, streak 0
 - магазин выключен (CRM или env)         → все карточки HIDDEN, снятие не применяется
+- ключ карточки сменился (M11)           → строка со старым ключом (`legacy_keys`)
+                                           переименовывается: id, сердца, скипы, шкаф и разметка
+                                           кадров остаются при ней
+
+Наличие SKU (M10): колонки `available` в `shop_skus` нет, поэтому SKU, снятый с продажи по фиду,
+пишется с `stock = 0` — и фильтр «Мой размер», и слагаемое размера, и размеры на карточке читают
+наличие только по `stock`.
 
 Приоритет источников категории: решение модератора в карте (MANUAL / IGNORED) сильнее словаря
 коннектора, словарь сильнее AUTO-записи прошлых снятий, PENDING ничего не даёт. Решённый узел
@@ -42,9 +53,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.config import Settings
 from app.models.category import Category
@@ -54,13 +66,25 @@ from app.models.enums import (
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
+    WardrobeSourceType,
 )
-from app.models.shop import ShopCategoryMap, ShopProduct, ShopSku, ShopStore
+from app.models.shop import (
+    ShopCategoryMap,
+    ShopFavorite,
+    ShopProduct,
+    ShopSku,
+    ShopStore,
+    ShopSwipeLeft,
+)
+from app.models.shop_interaction import ShopInteraction
+from app.models.wardrobe_item import WardrobeItem
 from app.shop.ports import NormalizedProduct, StoreConnector, StoreInfo
 
 _log = logging.getLogger("swap.shop.sync")
 
 BATCH_SIZE = 500
+# Пар (карточка, SKU) в одном UPDATE обнуления остатка (`_zero_unavailable_skus`).
+_ZERO_SKUS_CHUNK = 2000
 # Два пропуска подряд → SOLD_OUT (19-feed-mapping §5 п.3).
 SOLD_OUT_AFTER_MISSES = 2
 # Сколько несматченных узлов кладём в `last_sync_stats` (остальные — в карте категорий).
@@ -99,6 +123,10 @@ class SyncStats:
     unmapped: int = 0
     hidden: int = 0
     sold_out: int = 0
+    # M11: строк, переименованных со старого ключа, и строк, слитых в них (две ценовые подгруппы
+    # старого правила стали одной карточкой).
+    rekeyed: int = 0
+    merged: int = 0
     excluded_by_reason: dict[str, int] = field(default_factory=dict)
     unmapped_nodes: list[dict[str, Any]] = field(default_factory=list)
     duration_ms: int = 0
@@ -125,6 +153,8 @@ class SyncStats:
             "unmapped": self.unmapped,
             "hidden": self.hidden,
             "sold_out": self.sold_out,
+            "rekeyed": self.rekeyed,
+            "merged": self.merged,
             "excluded_by_reason": dict(self.excluded_by_reason),
             "unmapped_nodes": list(self.unmapped_nodes),
             "duration_ms": self.duration_ms,
@@ -232,9 +262,21 @@ async def apply_products(
     unmapped_nodes: dict[str, _NodeAcc] = {}
 
     deduped = _dedupe(products, stats)
+    snapshot_keys = {p.external_key for p in deduped}
+    adopted: set[int] = set()
     for start in range(0, len(deduped), BATCH_SIZE):
         batch = deduped[start : start + BATCH_SIZE]
         existing = await _load_existing(session, store, [p.external_key for p in batch])
+        await _adopt_legacy(
+            session,
+            store,
+            batch,
+            existing,
+            snapshot_keys=snapshot_keys,
+            adopted=adopted,
+            stats=stats,
+        )
+        zero_skus: list[tuple[int, str]] = []
         for p in batch:
             await _apply_one(
                 session,
@@ -246,10 +288,18 @@ async def apply_products(
                 cat_map=cat_map,
                 unmapped_nodes=unmapped_nodes,
                 stats=stats,
+                zero_skus=zero_skus,
             )
         await session.flush()
+        await _zero_unavailable_skus(session, zero_skus)
 
-    stats.missing = await _mark_missing(session, store, now)
+    if deduped or not await _has_live(session, store):
+        stats.missing = await _mark_missing(session, store, now)
+    else:
+        # Пустое снятие при живом каталоге — это сбой выгрузки, а не распродажа всего магазина:
+        # с тех пор как пропавшее уходит из ленты после ПЕРВОГО пропуска (SZ-NULL), такое
+        # снятие иначе стёрло бы магазин из ленты на сутки. Каталог замирает до следующего.
+        _log.warning("shop sync: empty snapshot for live store %s, missing not marked", store.id)
     await _count_statuses(session, store, stats)
     stats.unmapped_nodes = _nodes_for_stats(unmapped_nodes)
     return stats
@@ -287,6 +337,179 @@ async def _load_existing(
         )
     )
     return {row.external_key: row for row in rows}
+
+
+async def _has_live(session: AsyncSession, store: ShopStore) -> bool:
+    live = await session.scalar(
+        select(
+            exists().where(
+                ShopProduct.store_id == store.id,
+                ShopProduct.status.in_([ShopProductStatus.ACTIVE, ShopProductStatus.UNMAPPED]),
+            )
+        )
+    )
+    return bool(live)
+
+
+# ── Смена ключа карточки (M11) ────────────────────────────────────────────────────────────────
+
+#: Причина исключения строки, слитой в другую при смене ключа (`merged_into:<id выжившей>`).
+MERGED_INTO_PREFIX = "merged_into:"
+
+
+async def _adopt_legacy(
+    session: AsyncSession,
+    store: ShopStore,
+    batch: Sequence[NormalizedProduct],
+    existing: dict[str, ShopProduct],
+    *,
+    snapshot_keys: set[str],
+    adopted: set[int],
+    stats: SyncStats,
+) -> None:
+    """Карточка без строки по новому ключу, но со строкой по одному из `legacy_keys` → эта строка
+    получает новый ключ и дальше обновляется как обычно. Смысл — сохранить `shop_products.id`:
+    на нём сердца, скипы, вещи шкафа и оплаченная разметка кадров (D-0.46), и ни одно из них не
+    должно превратиться в «РАСПРОДАНО» оттого, что магазин или мы поменяли правило ключа.
+
+    Старых строк на одну карточку бывает несколько (у Ostin до M11 цена делила подгруппы):
+    выживает старшая по id, остальные сливаются в неё (`_merge_into`) и гаснут. Строка, чей ключ
+    есть в текущем снятии, не усыновляется никогда — это живая карточка, а не прошлое имя."""
+    wanted: dict[str, str] = {}
+    for p in batch:
+        if p.external_key in existing:
+            continue
+        for old in getattr(p, "legacy_keys", ()) or ():
+            old = old[:120]
+            if old and old != p.external_key and old not in snapshot_keys:
+                wanted.setdefault(old, p.external_key)
+    if not wanted:
+        return
+    rows = await session.scalars(
+        select(ShopProduct)
+        .where(
+            ShopProduct.store_id == store.id,
+            ShopProduct.external_key.in_(list(wanted)),
+            # Слитая строка (`_merge_into`) отдала сердца выжившей — оживлять её под новым
+            # ключом значило бы завести карточку-двойник без единой связи.
+            or_(
+                ShopProduct.exclusion_reason.is_(None),
+                ~ShopProduct.exclusion_reason.startswith(MERGED_INTO_PREFIX),
+            ),
+        )
+        .order_by(ShopProduct.id)
+    )
+    by_new: dict[str, list[ShopProduct]] = {}
+    for row in rows:
+        if row.id not in adopted:
+            by_new.setdefault(wanted[row.external_key], []).append(row)
+    for new_key, olds in by_new.items():
+        survivor, *rest = olds
+        adopted.update(r.id for r in olds)
+        for loser in rest:
+            await _merge_into(session, loser, survivor)
+            stats.merged += 1
+        _log.info(
+            "shop sync: product %s re-keyed %s -> %s", survivor.id, survivor.external_key, new_key
+        )
+        survivor.external_key = new_key[:120]
+        existing[new_key] = survivor
+        stats.rekeyed += 1
+    await session.flush()
+
+
+async def _merge_into(session: AsyncSession, loser: ShopProduct, survivor: ShopProduct) -> None:
+    """Всё, что люди связали со строкой `loser`, переезжает на `survivor`; сама `loser` гаснет с
+    причиной (HIDDEN + `merged_into:<id>`, CRM её не оживит) и остаётся строкой — на неё ссылается
+    журнал уходов. Сердце или скип, которые у человека уже есть на выжившей, не дублируются;
+    вещь шкафа при таком конфликте остаётся на старой ссылке (две вещи — два цвета, обе его)."""
+    fav = aliased(ShopFavorite)
+    await session.execute(
+        update(ShopFavorite)
+        .where(
+            ShopFavorite.product_id == loser.id,
+            ~exists().where(fav.user_id == ShopFavorite.user_id, fav.product_id == survivor.id),
+        )
+        .values(product_id=survivor.id)
+        .execution_options(synchronize_session=False)
+    )
+    # Удаляются только дубли (сердце уже есть на выжившей), а не «всё, что осталось»: сердце,
+    # поставленное старой строке параллельно со снятием, иначе пропало бы молча.
+    await session.execute(
+        delete(ShopFavorite)
+        .where(
+            ShopFavorite.product_id == loser.id,
+            exists().where(fav.user_id == ShopFavorite.user_id, fav.product_id == survivor.id),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    left = aliased(ShopSwipeLeft)
+    await session.execute(
+        update(ShopSwipeLeft)
+        .where(
+            ShopSwipeLeft.product_id == loser.id,
+            ~exists().where(left.user_id == ShopSwipeLeft.user_id, left.product_id == survivor.id),
+        )
+        .values(product_id=survivor.id)
+        .execution_options(synchronize_session=False)
+    )
+    # Скип на обеих строках: действует более поздний срок (D-0.9), иначе слияние укоротило бы
+    # скрытие той подгруппы, что человек скрыл дольше.
+    await session.execute(
+        update(ShopSwipeLeft)
+        .where(
+            ShopSwipeLeft.product_id == survivor.id,
+            left.product_id == loser.id,
+            left.user_id == ShopSwipeLeft.user_id,
+        )
+        .values(until=func.greatest(ShopSwipeLeft.until, left.until))
+        .execution_options(synchronize_session=False)
+    )
+    await session.execute(
+        delete(ShopSwipeLeft)
+        .where(
+            ShopSwipeLeft.product_id == loser.id,
+            exists().where(left.user_id == ShopSwipeLeft.user_id, left.product_id == survivor.id),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    ward = aliased(WardrobeItem)
+    await session.execute(
+        update(WardrobeItem)
+        .where(
+            WardrobeItem.shop_product_id == loser.id,
+            ~exists().where(
+                ward.user_id == WardrobeItem.user_id,
+                ward.shop_product_id == survivor.id,
+                ward.source_type == WardrobeSourceType.SHOP_PRODUCT,
+            ),
+        )
+        .values(shop_product_id=survivor.id)
+        .execution_options(synchronize_session=False)
+    )
+    # Журнал решений (S-LOG) — факты о человеке и товаре: едут на выжившую строку вместе с
+    # сердцами и скипами, уникальности у журнала нет. Снимки категории/цвета остаются как были.
+    await session.execute(
+        update(ShopInteraction)
+        .where(ShopInteraction.product_id == loser.id)
+        .values(product_id=survivor.id)
+        .execution_options(synchronize_session=False)
+    )
+    # Обработанные кадры (превью, полоса) и разметка кадров оплачены — выжившая их наследует:
+    # `merge_pictures` ниже по снятию подберёт обработанную запись по `src`, а разметка сама
+    # погаснет, если набор кадров у карточки другой (`shop_frames`).
+    survivor_srcs = set(picture_srcs(survivor.pictures))
+    inherited = [
+        entry
+        for entry in (loser.pictures or [])
+        if _processed(entry) and picture_src(entry) not in survivor_srcs
+    ]
+    if inherited:
+        survivor.pictures = [*(survivor.pictures or []), *inherited]
+    if survivor.frame_analysis is None and loser.frame_analysis is not None:
+        survivor.frame_analysis = loser.frame_analysis
+    loser.status = ShopProductStatus.HIDDEN
+    loser.exclusion_reason = f"{MERGED_INTO_PREFIX}{survivor.id}"[:EXCLUSION_REASON_MAX]
 
 
 @dataclass(slots=True)
@@ -390,6 +613,7 @@ async def _apply_one(
     cat_map: dict[str, ShopCategoryMap],
     unmapped_nodes: dict[str, _NodeAcc],
     stats: SyncStats,
+    zero_skus: list[tuple[int, str]],
 ) -> None:
     exclusion = p.exclusion_reason
     category_key: str | None = None
@@ -421,7 +645,12 @@ async def _apply_one(
             existing.missing_streak = 0
         return
 
-    target = ShopProductStatus.ACTIVE if category_key else ShopProductStatus.UNMAPPED
+    in_stock = product_in_stock(p)
+    if category_key is None:
+        target = ShopProductStatus.UNMAPPED
+    else:
+        # M10: распроданное по фиду не в ленте, а в сохранённых — со штампом «РАСПРОДАНО».
+        target = ShopProductStatus.ACTIVE if in_stock else ShopProductStatus.SOLD_OUT
     if category_key is None and p.external_category_id:
         acc = unmapped_nodes.setdefault(
             p.external_category_id,
@@ -455,12 +684,33 @@ async def _apply_one(
     existing.last_seen_at = now
     existing.missing_streak = 0
     existing.status = target
+    existing.available = in_stock
     existing.category_key = category_key
     existing.category_from_title = from_title
     # Карточка вернулась живой — прошлая причина исключения больше не действует.
     existing.exclusion_reason = None
     if existing.content_hash == p.content_hash:
         stats.unchanged += 1
+        skus = _unique_skus(p.skus)
+        if existing.sizes_in_stock != _sizes_from((s.size, _effective_stock(s)) for s in skus):
+            # Хэш тот же, а снимок записан до M10/SZ-NULL: снятый фидом размер в нём «в наличии»,
+            # распроданная по размерам карточка лежит с NULL вместо `[]`. Снимок сверяется в
+            # памяти; SELECT и полная перезапись SKU — только при расхождении.
+            current = await session.scalars(
+                select(ShopSku).where(ShopSku.product_id == existing.id)
+            )
+            await _sync_skus(
+                session, existing, p, existing_skus={s.external_id: s for s in current}
+            )
+        else:
+            # Снятый фидом SKU, который снимок не двигает (метка не распознана, тот же размер
+            # есть в наличии другим SKU), до M10 мог остаться с `stock = NULL`: его остаток
+            # правит один UPDATE на батч (`_zero_unavailable_skus`), без SELECT на карточку.
+            zero_skus.extend(
+                (existing.id, s.external_id[:120])
+                for s in skus
+                if not getattr(s, "available", True)
+            )
         if any(media_retryable(entry) for entry in existing.pictures or []):
             # Прошлая медиа-задача не дошла (CDN лежал, картинка битая) — снятие даёт ей ещё
             # один шанс раз в сутки; обработанные элементы воркер не трогает. Кадр, не
@@ -513,8 +763,25 @@ def _assign_fields(product: ShopProduct, p: NormalizedProduct) -> None:
     product.out_url = p.out_url[:2000]
     product.destination_url = _clip(p.destination_url, 2000)
     product.erid = _clip(p.erid, 60)
-    product.available = bool(p.available)
+    # Наличие по фиду целиком: и флаг карточки, и её SKU (M10). Карточка с `available="true"`, у
+    # которой ни одного размера в наличии, распродана так же, как с `available="false"`.
+    product.available = product_in_stock(p)
     product.content_hash = p.content_hash[:64]
+
+
+def sku_in_stock(sku: Any) -> bool:
+    """SKU в наличии: не снят фидом (`available`, M10) и остаток не ноль. Неизвестный остаток
+    (`stock = None`, Спортмастер, The Cultt) — «есть»: фид остатков не даёт, но и не отрицает."""
+    if not getattr(sku, "available", True):
+        return False
+    return sku.stock is None or sku.stock > 0
+
+
+def product_in_stock(p: NormalizedProduct) -> bool:
+    """Карточка в продаже по фиду: сама не снята и, если размеры есть, хоть один в наличии."""
+    if not p.available:
+        return False
+    return not p.skus or any(sku_in_stock(s) for s in p.skus)
 
 
 async def _sync_skus(
@@ -530,10 +797,8 @@ async def _sync_skus(
     фильтр «Мой размер» и слагаемое размера разъедутся с реальными остатками."""
     keep: set[str] = set()
     kept: list[ShopSku] = []
-    for sku in p.skus:
+    for sku in _unique_skus(p.skus):
         ext = sku.external_id[:120]
-        if ext in keep:
-            continue
         keep.add(ext)
         row = existing_skus.get(ext)
         if row is None:
@@ -541,7 +806,7 @@ async def _sync_skus(
             session.add(row)
         row.size_label = sku.size_label[:40]
         row.size = sku.size
-        row.stock = sku.stock
+        row.stock = _effective_stock(sku)
         row.price = int(sku.price) if sku.price is not None else None
         row.out_url = _clip(sku.out_url, 2000)
         kept.append(row)
@@ -551,23 +816,66 @@ async def _sync_skus(
     product.sizes_in_stock = sizes_in_stock(kept)
 
 
+def _unique_skus(skus: Iterable[Any]) -> list[Any]:
+    """SKU снятия без повторов `external_id` (первый выигрывает) — так их пишет `_sync_skus`, и
+    так же обязана считать сверка снимка, иначе повтор давал бы вечное расхождение."""
+    seen: set[str] = set()
+    out: list[Any] = []
+    for sku in skus:
+        ext = sku.external_id[:120]
+        if ext not in seen:
+            seen.add(ext)
+            out.append(sku)
+    return out
+
+
+async def _zero_unavailable_skus(session: AsyncSession, pairs: Sequence[tuple[int, str]]) -> None:
+    """M10 для карточек с тем же хэшем: снятым фидом SKU — нулевой остаток, одним UPDATE на батч.
+    В установившемся режиме он не находит ни одной строки (`IS DISTINCT FROM 0`). Пары идут
+    кусками: две bind-переменные на пару, а у asyncpg потолок 32 767 на запрос."""
+    for start in range(0, len(pairs), _ZERO_SKUS_CHUNK):
+        await session.execute(
+            update(ShopSku)
+            .where(
+                tuple_(ShopSku.product_id, ShopSku.external_id).in_(
+                    list(pairs[start : start + _ZERO_SKUS_CHUNK])
+                ),
+                ShopSku.stock.is_distinct_from(0),
+            )
+            .values(stock=0)
+            .execution_options(synchronize_session=False)
+        )
+
+
 def sizes_in_stock(skus: Iterable[ShopSku]) -> list[str] | None:
     """Коды `ItemSize` размеров в наличии (`stock > 0` или остаток неизвестен), отсортированные
-    по значению; `None`, если таких нет — тот же смысл, что даёт бэкфилл миграции
-    `d9e0f1a2b3c4` (карточка без строки в `array_agg` остаётся NULL). Нераспознанные метки
-    (`size IS NULL`) не считаются: по ним нельзя ни фильтровать, ни сравнивать с человеком."""
-    codes = {
-        ItemSize(k.size).value
-        for k in skus
-        if k.size is not None and (k.stock is None or k.stock > 0)
-    }
-    return sorted(codes) or None
+    по значению. Нераспознанные метки (`size IS NULL`) не считаются: по ним нельзя ни
+    фильтровать, ни сравнивать с человеком.
+
+    SZ-NULL: два пустых ответа — разные. `None` — «про размеры данных нет» (магазин без размеров,
+    метки не распознаны); `[]` — «размеры есть, в наличии ни одного». До 25.09 оба давали NULL, и
+    по колонке нельзя было отличить «не знаем» от «всё распродано»."""
+    return _sizes_from((k.size, k.stock) for k in skus)
+
+
+def _sizes_from(pairs: Iterable[tuple[Any, int | None]]) -> list[str] | None:
+    sized = [(size, stock) for size, stock in pairs if size is not None]
+    if not sized:
+        return None
+    return sorted({ItemSize(size).value for size, stock in sized if stock is None or stock > 0})
+
+
+def _effective_stock(sku: Any) -> int | None:
+    """Остаток, который ложится в `shop_skus.stock`: колонки `available` у SKU нет, поэтому
+    снятый фидом размер пишется нулевым остатком (M10)."""
+    return sku.stock if getattr(sku, "available", True) else 0
 
 
 async def _mark_missing(session: AsyncSession, store: ShopStore, now: datetime) -> int:
     """Карточки магазина, которых не было в снятии: у всех увиденных `last_seen_at == now`,
     значит «не увидены» — это `last_seen_at < now`. Два пропуска подряд → SOLD_OUT; HIDDEN не
-    трогаем (исключённая или выключенная карточка и так не в ленте)."""
+    трогаем (исключённая или выключенная карточка и так не в ленте). Из ЛЕНТЫ карточка уходит
+    раньше — по самому `missing_streak` (`shop_service._visible_where`, SZ-NULL)."""
     bumped = await session.execute(
         update(ShopProduct)
         .where(ShopProduct.store_id == store.id, ShopProduct.last_seen_at < now)

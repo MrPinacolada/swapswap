@@ -160,10 +160,12 @@ legal-advisor) построены отдельной линией 23.09 — см
   словарю каталога, а не к каждой строке.
 - **Профиль `services/shop_profile.py`**: `ShopProfile(personalized, sizes по шкалам,
   price_lo/hi, colors, color_words, group_counts, city)`. `load()`: при выключателе — пустой без
-  единого запроса; иначе кэш `shop:profile:{uid}` (TTL `shop_profile_ttl_sec = 300`) или пять
+  единого запроса; иначе кэш `shop:profile:{uid}:{position}` (TTL `shop_profile_ttl_sec = 300`) или пять
   запросов (размеры публикаций, цены сохранённого, гардероб одним запросом «группа × цвет»,
-  словарь цветов каталога, город). `remember_filters()`: `shop:sizes:{uid}` (SET, копится) и
-  `shop:price_max:{uid}`, TTL `shop_profile_filter_memory_days = 30`; зовётся из `feed()` на
+  словарь цветов каталога, город). `remember_filters()`: `shop:sizes:{uid}:{position}` (HASH
+  шкала → последний выбор, НЕ копится; K-LEAK 25.09) и `shop:price_max:{uid}:{position}`, TTL
+  `shop_profile_filter_memory_days = 30`; первая страница без `price_max` стирает потолок сразу
+  (M14); память каждой ленты (основная / детская) своя; зовётся из `feed()` на
   первой странице при персонализации и тут же сбрасывает кэш профиля, чтобы чип сказался на
   этом же запросе. `terms()` — пять слагаемых ровно по §3а.2, веса `shop_w_size 10 / price 6 /
   color 3 / complement 4 / city 5`; `needs_category()` — ставить ли джойн `Category`.
@@ -311,10 +313,11 @@ legal-advisor) построены отдельной линией 23.09 — см
   > 0 или неизвестен; пересчитывается в `_sync_skus` при каждом снятии карточки, миграция
   заполняет из `shop_skus`; GIN-индекс. Фильтр «Мой размер» тоже переезжает на неё.
 - **Профиль `services/shop_profile.py`** — `ShopProfile` строится раз на запрос (кэш Valkey
-  `shop:profile:{uid}`, TTL `shop_profile_ttl_sec = 300`), при opt-out — `personalized = False`,
+  `shop:profile:{uid}:{position}`, TTL `shop_profile_ttl_sec = 300`), при opt-out — `personalized = False`,
   слагаемых нет:
   - `sizes` по шкалам: модальный `items.size` собственных публикаций (любой статус) + размеры
-    последнего применённого фильтра (Valkey `shop:sizes:{uid}`, TTL 30 дней, пишет `feed()` при
+    последнего применённого фильтра (Valkey `shop:sizes:{uid}:{position}`, TTL 30 дней, по шкале
+    выбор шторки вытесняет догадку; детская лента берёт размер только из своей шторки; пишет `feed()` при
     `filters.sizes`). Слагаемое `shop_w_size (10)`: по каждой шкале, где размер известен, и
     только у товаров ЭТОЙ шкалы (`sizes_in_stock && все размеры шкалы`): пересечение с моими →
     +1, нет пересечения → −1; товар без размеров или чужой шкалы → 0. Ранжируем вниз, а не
@@ -322,7 +325,8 @@ legal-advisor) построены отдельной линией 23.09 — см
     значит молча вырезать половину каталога у тех, кто публиковал чужие вещи; спрятать явно
     умеет фильтр).
   - `price_lo / price_hi`: медиана `shop_favorites.saved_price` при ≥ 3 сохранениях → коридор
-    [0.5·m, 2·m]; запомненный `price_max` фильтра (Valkey, TTL 30 дней) режет `hi` сверху.
+    [0.5·m, 2·m] (с 25.09 — только по сохранённому своей ветки, K-LEAK); запомненный `price_max`
+    фильтра (Valkey, TTL 30 дней, снятый потолок стирается сразу, M14) режет `hi` сверху.
     Слагаемое `shop_w_price (6)`: внутри +1; выше `hi` → −min((price − hi)/hi, 1); ниже `lo` → 0
     (дёшево — не повод прятать).
   - `colors`: две самые частые семьи `visual_attrs.color_primary` по вещам гардероба (свои и

@@ -397,9 +397,26 @@ async def test_seed_account_deletion_is_recorded(
     )
     assert created.status_code == 201, created.text
     seed_id = int(created.json()["id"])
+    # Security 24.09 L-3: снос посевного, как и `DELETE /users/me`, стирает память шторки Shop.
+    from redis.asyncio import Redis
 
-    r = await api.delete(f"/admin/seed-accounts/{seed_id}", headers=headers)
-    assert r.status_code == 204, r.text
+    from app.services import shop_profile
+
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await redis.set(shop_profile.price_max_key(seed_id, "kids"), "3000")
+        await redis.hset(shop_profile.sizes_key(seed_id, "main"), mapping={"APPAREL": "APPAREL_44"})
+
+        r = await api.delete(f"/admin/seed-accounts/{seed_id}", headers=headers)
+        assert r.status_code == 204, r.text
+        assert (
+            await redis.exists(
+                shop_profile.price_max_key(seed_id, "kids"), shop_profile.sizes_key(seed_id, "main")
+            )
+            == 0
+        )
+    finally:
+        await redis.aclose()
 
     rows = await _rows(sm)
     assert [x.action for x in rows] == [AdminAuditAction.SEED_ACCOUNT_DELETED]

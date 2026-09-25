@@ -32,9 +32,11 @@ from app.models.enums import (
     ReferralClaimStatus,
     ReferralStatus,
     ShopCategoryMapStatus,
+    ShopInteractionOutcome,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
+    TasteLane,
     TasteSeason,
     TelegramLinkState,
     TryonCreditType,
@@ -67,6 +69,7 @@ from app.models.shop import (
     ShopStore,
     ShopSwipeLeft,
 )
+from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
@@ -145,6 +148,8 @@ __all__ = [
     "ShopFrameBatch",
     "ShopFavorite",
     "ShopNetwork",
+    "ShopInteraction",
+    "ShopInteractionOutcome",
     "ShopOutClick",
     "ShopOutIntent",
     "ShopPlacement",
@@ -154,6 +159,7 @@ __all__ = [
     "ShopStore",
     "ShopSwipeLeft",
     "SwipeLeft",
+    "TasteLane",
     "TasteSeason",
     "TelegramLink",
     "TelegramLinkState",

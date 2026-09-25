@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import enum
-from datetime import datetime
+from datetime import UTC, datetime
 
 
 class PointsTxType(enum.StrEnum):
@@ -659,6 +659,20 @@ class InteractionOutcome(enum.StrEnum):
     UNFAVORITE = "UNFAVORITE"
 
 
+class ShopInteractionOutcome(enum.StrEnum):
+    """Решение по карточке Shop в журнале `shop_interactions` (план ленты 25.09, S-LOG).
+
+    Уход в магазин (OUT) здесь НЕ бывает и появиться не должен: он живёт только в
+    `shop_out_intents` без товара в открытом виде (M-1/D-60), а живому профилю отдаётся
+    эфемерным счётчиком Valkey без `product_id` (`shop_signal_service.bump_out`).
+    """
+
+    HEART = "HEART"
+    UNHEART = "UNHEART"
+    SKIP = "SKIP"
+    WARDROBE = "WARDROBE"
+
+
 class TasteSeason(enum.StrEnum):
     """Сезонный срез агрегата вкуса (feed-signals.md §3.2): сырьё умирает в 90 дней, сезонный
     вкус живёт в агрегате — «зимой любит шерсть» переживает legal-потолок сырья, потому что
@@ -682,6 +696,70 @@ class TasteSeason(enum.StrEnum):
         if m in (6, 7, 8):
             return cls.SUMMER
         return cls.AUTUMN
+
+    # SEAS (план ленты 25.09): срез вкуса привязан не только к сезону, но и к его «заходу» — зима
+    # 2026 это 01.12.2026–28.02.2027. Без года прошлогодняя зимняя память затиралась первыми днями
+    # новой зимы, а срез прошедшего сезона подъедался ретеншном сырья до ≈0,125 своей величины.
+
+    @classmethod
+    def year_of(cls, ts: datetime) -> int:
+        """Год ЗАХОДА сезона: январь и февраль принадлежат зиме, начавшейся в прошлом декабре."""
+        return ts.year - 1 if ts.month in (1, 2) else ts.year
+
+    def start(self, year: int) -> datetime:
+        """Начало захода сезона `year` (UTC, как и `of`)."""
+        month = {"WINTER": 12, "SPRING": 3, "SUMMER": 6, "AUTUMN": 9}[self.value]
+        return datetime(year, month, 1, tzinfo=UTC)
+
+    def end(self, year: int) -> datetime:
+        """Конец захода — начало следующего сезона."""
+        nxt, nxt_year = self.following(year)
+        return nxt.start(nxt_year)
+
+    def following(self, year: int) -> tuple[TasteSeason, int]:
+        order = (TasteSeason.WINTER, TasteSeason.SPRING, TasteSeason.SUMMER, TasteSeason.AUTUMN)
+        i = order.index(self)
+        if self is TasteSeason.AUTUMN:
+            return TasteSeason.WINTER, year
+        return order[i + 1], (year + 1 if self is TasteSeason.WINTER else year)
+
+    def previous(self, year: int) -> tuple[TasteSeason, int]:
+        order = (TasteSeason.WINTER, TasteSeason.SPRING, TasteSeason.SUMMER, TasteSeason.AUTUMN)
+        if self is TasteSeason.WINTER:
+            return TasteSeason.AUTUMN, year
+        prev = order[order.index(self) - 1]
+        return prev, (year - 1 if prev is TasteSeason.WINTER else year)
+
+
+class TasteLane(enum.StrEnum):
+    """Линия профиля вкуса (план ленты 25.09, K-LEAK/H5): выбирается ПО ВЕЩИ, а не по экрану.
+
+    ADULT — взрослое в Даром и в Shop (один профиль на обе ленты, владелец 22.09); KIDS_DAROM —
+    детское от людей (чип «Детское»); KIDS_SHOP — детское из магазинов (лента Kids). По умолчанию
+    линии раздельные в обе стороны: сердца на детском Ostin не двигают взрослую ленту мамы.
+    """
+
+    ADULT = "ADULT"
+    KIDS_DAROM = "KIDS_DAROM"
+    KIDS_SHOP = "KIDS_SHOP"
+
+    @classmethod
+    def for_darom(cls, group_key: str | None) -> TasteLane:
+        """Вещь Даром: детская группа (`Category.group_key = KIDS`) → KIDS_DAROM."""
+        return cls.KIDS_DAROM if group_key == "KIDS" else cls.ADULT
+
+    @classmethod
+    def for_shop(cls, branch: str | None, group_key: str | None = None) -> TasteLane:
+        """Товар Shop: ветка `kids` → KIDS_SHOP. Ветки нет (намерение без товара) — по группе
+        категории-снимка."""
+        if branch is not None:
+            return cls.KIDS_SHOP if branch == "kids" else cls.ADULT
+        return cls.KIDS_SHOP if group_key == "KIDS" else cls.ADULT
+
+    @classmethod
+    def for_position(cls, position: str) -> TasteLane:
+        """Лента Shop читает линию своей позиции: `kids` → KIDS_SHOP, основная → ADULT."""
+        return cls.KIDS_SHOP if position == "kids" else cls.ADULT
 
 
 class ReferralClaimStatus(enum.StrEnum):

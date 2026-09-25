@@ -13,9 +13,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.enums import ItemSize, ShopProductStatus
+from app.schemas.swipe import SignalFieldsIn, clamped_bool
 
 
 class ShopStoreBrief(BaseModel):
@@ -202,8 +203,18 @@ class ShopFilters(BaseModel):
     only: ShopFilterOnly
 
 
+class ShopFeedCard(ShopProductCard):
+    """Карточка колоды `GET /shop/feed`: та же форма + служебная пометка выдачи (S-LOG).
+
+    `explore` — карточка пришла ε-подмесом, а не по рангу. Клиент возвращает её в теле решения
+    (`ShopDecisionIn.explore`), и журнал отделяет разведку от ранжированного без пересчёта на
+    сервере. Только в ленте: в сохранённых и сетке магазина подмеса нет."""
+
+    explore: bool = False
+
+
 class ShopFeedPage(BaseModel):
-    items: list[ShopProductCard]
+    items: list[ShopFeedCard]
     # Непрозрачная строка; null = колода кончилась (→ экран «Открыть SWAP Даром», 11).
     next_cursor: str | None = None
 
@@ -218,6 +229,35 @@ class ShopOutResponse(BaseModel):
     url: str
 
 
+class ShopDecisionIn(SignalFieldsIn):
+    """Тело решения по карточке Shop: сердце, снятие сердца, скип, «в гардероб» (план ленты 25.09,
+    S-LOG). Имена и типы — ровно те, что у тела свайпа Даром (`SignalFieldsIn`): `interaction_id`,
+    `dwell_ms`, `photo_views`, `zoomed`, `position`, `session_seq`; плюс `explore` — карточка
+    пришла ε-подмесом. Всё опционально и по доктрине «клэмп, не 422»: старый клиент шлёт пустое
+    тело или не шлёт его вовсе, и действие проходит как раньше."""
+
+    explore: bool | None = None
+
+    @field_validator("explore", mode="before")
+    @classmethod
+    def _clamp_explore(cls, v: object) -> bool | None:
+        return clamped_bool(v)
+
+
+class ShopSkipIn(ShopDecisionIn):
+    """Тело скипа: сигнальный довесок решения (S-LOG) + `filtered` (M14, план ленты 25.09).
+    Необязательное: старые линии OTA шлют голый POST, и такой скип идёт во вкус с полным весом."""
+
+    # Скип сделан под активным фильтром ленты (категория, размер, цена, магазин, скидка): во вкус
+    # он идёт с весом `taste_filtered_skip_w`, а не как отказ от категории.
+    filtered: bool | None = None
+
+    @field_validator("filtered", mode="before")
+    @classmethod
+    def _clamp_filtered(cls, v: object) -> bool | None:
+        return clamped_bool(v)
+
+
 class ShopFavoriteResponse(BaseModel):
     # Сколько сохранённых ещё не просмотрено во вкладке — счётчик на сердце в баре (D-0.21).
     unseen_count: int = Field(ge=0)
@@ -227,11 +267,12 @@ class ShopFavoriteResponse(BaseModel):
 ShopWardrobeEntry = Literal["feed", "favorites", "store", "wardrobe"]
 
 
-class ShopWardrobeIn(BaseModel):
+class ShopWardrobeIn(ShopDecisionIn):
     """Тело «в гардероб» (хвост D-0.47, 23.09: «откуда нажали — лента / избранное / экран
     товара»). Своё имя и свой закрытый набор, а не `source`: тот ключ у своих вещей уже значит
     «камера / галерея / пачка» (`_ADD_SOURCES` в `api/wardrobe.py`). Тело необязательное — старый
-    клиент шлёт пустое, и тогда ключа `entry` в событии просто нет (не «всегда null»)."""
+    клиент шлёт пустое, и тогда ключа `entry` в событии просто нет (не «всегда null»). Сигнальный
+    довесок решения — от `ShopDecisionIn` (S-LOG)."""
 
     entry: ShopWardrobeEntry | None = None
 

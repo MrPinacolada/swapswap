@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.api.deps import BearerToken, CurrentUser, RedisDep, SessionDep, SessionmakerDep
 from app.core.config import get_settings
-from app.core.ratelimit import RateLimited, Window, client_ip, enforce, ip_bucket
+from app.core.ratelimit import RateLimited, Window, client_ip, enforce, enforce_fixed, ip_bucket
 from app.services import acquisition_service, analytics
 
 router = APIRouter(tags=["analytics"])
@@ -115,7 +115,9 @@ async def ingest_batch(
     redis: RedisDep,
 ) -> Response:
     # Свайпы бёрстовые, но клиент батчит (~10s + background-flush) → 60 POST/час за глаза.
-    await enforce(redis, [Window(f"rl:analytics:{user.id}", 60, 3600)])
+    # Окно фиксированное (гейт 25.09): времена батчей под ключом с `user.id` рядом с
+    # `analytics_events.created_at` связали бы `session_id` с человеком (D-60).
+    await enforce_fixed(redis, [Window(f"rl:analytics:{user.id}", 60, 3600)])
     sid = analytics.session_hash(token)
     # Платформа — только из allowlist: поле раньше не валидировалось никак, и произвольная
     # строка до 20 символов молча ложилась в props каждого события. Теперь оно же кормит
@@ -156,6 +158,11 @@ async def ingest_batch(
         }
         if platform:
             props["platform"] = platform
+        if ev.type == "client:shop_swipe_left":
+            # Гейт 25.09 (S-LOG × D-60): тот же `dwell_ms` до миллисекунды лежит в
+            # `shop_interactions` рядом с `user_id`, а здесь рядом с `session_id` = `subid`.
+            # Совпадение значений — ключ джойна псевдоним → человек. Режем при любом клиенте.
+            props.pop("dwell_ms", None)
         try:
             analytics.emit(session, ev.type, session_id=sid, props=props)
         except ValueError:
