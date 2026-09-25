@@ -39,6 +39,7 @@ from app.models.deal import Deal
 from app.models.enums import DealCancelReason, DealStatus, ItemCondition
 from app.models.favorite import Favorite
 from app.models.item import Item
+from app.services import feed_log
 
 _log = logging.getLogger(__name__)
 
@@ -533,6 +534,19 @@ class BuildResult:
     herfindahl20: float
     fair_share20: float
     build_ms: float
+    # Ф1 (серверный лог выдачи): вероятность, что вещь ε-пула встала в пин, n_pins / |пул|.
+    # Пул разведки — колода минус свежий верх по intrinsic (L10), он в пины не идёт.
+    explore_propensity: float | None = None
+
+
+@dataclass(frozen=True)
+class DeckLogCtx:
+    """Что записать в серверный лог выдачи (`feed_log`) при отдаче страницы колоды: плечо
+    холдаута, метка формулы и вариант холодного старта. Считает роутер — у него человек."""
+
+    variant: str
+    policy: str
+    cold_start_variant: str | None = None
 
 
 def build_metrics_line(
@@ -625,12 +639,14 @@ async def build_snapshot(
     except Exception:  # noqa: BLE001 — Valkey лёг: снапшота нет, честный фолбэк на legacy
         _log.warning("feed-deck: snapshot write failed (user %s) — falling back to legacy", user_id)
         return None
+    explore_pool = max(len(deck.ids) - skip_top, 1)
     result = BuildResult(
         ids=deck.ids,
         explore_ids=deck.explore_ids,
         herfindahl20=deck.herfindahl20,
         fair_share20=deck.fair_share20,
         build_ms=(time.perf_counter() - t0) * 1000.0,
+        explore_propensity=(len(deck.explore_ids) / explore_pool) if deck.explore_ids else 0.0,
     )
     if log_metrics:
         # Техметрики — из САМОЙ сборки, а не из вызывающей ветки: до 2026-09-01 строку писала
@@ -913,9 +929,13 @@ async def serve_page(
     cursor: int | None,
     limit: int,
     lane: str = LANE_DAROM,
+    log: DeckLogCtx | None = None,
 ) -> list[FeedRow] | None:
     """Страница deck-ветки по лесенке §6. None = Valkey недоступен → роутер идёт на legacy
     (ступень 5); внутри лесенки 500 не бывает.
+
+    `log` — серверный лог выдачи (Ф1, `feed_log.record_page`): номер страницы считается от сборки
+    колоды (свежая сборка сбрасывает счёт), позиция — сквозная среди отданного.
 
     H6 (аудит 2026-09-25): когда курсор в колоде не найден (ступени 3 и 4), страница идёт с
     позиции 0 колоды МИНУС отданное (`served_key`). Раньше ступень 3 искала курсор в новой
@@ -925,6 +945,7 @@ async def serve_page(
     start = 0
     exclude: set[int] = set()
     fresh_ids: list[int] | None = None  # ids только что собранной колоды (вливание не нужно)
+    built_prop: float | None = None  # пропенсити ε свежей сборки (лог выдачи)
     if cursor is None:
         # Ступень 1: полный reload → свежая колода (RENAME-swap поверх старой). Троттлинг
         # пересборок (feed_deck_min_rebuild_sec, дефолт 0 = выкл) — рычаг на refresh-спам.
@@ -946,6 +967,7 @@ async def serve_page(
             if built is None:
                 return None
             fresh_ids = built.ids
+            built_prop = built.explore_propensity
     else:
         try:
             # Ревью 2026-08-28: колода одна на юзера, а фильтры — per-запросные. Подпись скоупа
@@ -971,6 +993,7 @@ async def serve_page(
                 if built is None:
                     return None
                 fresh_ids = built.ids
+                built_prop = built.explore_propensity
             # Ступени 3 и 4 (колода жива, но курсорной вещи в ней нет): верх колоды без
             # отданного — первая карточка = лучшая из ещё не отданных, дублей нет.
             exclude = await _served_ids(redis, user_id, lane)
@@ -1007,14 +1030,22 @@ async def serve_page(
     except Exception:  # noqa: BLE001, S110 — продление TTL не важнее отдачи страницы
         pass
     rows = await _hydrate(session, scope, tail, limit)
-    await _remember_served(
-        redis,
-        s,
-        user_id=user_id,
-        lane=lane,
-        ids=[item.id for item, _n, _g in rows],
-        reset=cursor is None,
-    )
+    page_ids = [item.id for item, _n, _g in rows]
+    await _remember_served(redis, s, user_id=user_id, lane=lane, ids=page_ids, reset=cursor is None)
+    if log is not None:
+        # ε по карточке ставит свайп (SISMEMBER по ε-набору колоды) — здесь поле пустое.
+        await feed_log.record_page(
+            redis,
+            s,
+            user_id=user_id,
+            stream=lane,
+            ids=page_ids,
+            reset=built_prop is not None,
+            variant=log.variant,
+            policy=log.policy,
+            explore_propensity=built_prop,
+            cold_start_variant=log.cold_start_variant,
+        )
     return rows
 
 
@@ -1050,6 +1081,7 @@ __all__ = [  # noqa: RUF022 — сгруппировано по слоям, не
     "DeckCandidate",
     "BuiltDeck",
     "BuildResult",
+    "DeckLogCtx",
     "deck_key",
     "deck_explore_key",
     "deck_built_at_key",

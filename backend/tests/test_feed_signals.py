@@ -799,7 +799,12 @@ async def test_nightly_recompute_is_gated_by_master_flag(
 
     out = await recompute_taste_profiles({})
 
-    assert out == {"taste_upserted": 0, "positions_nulled": 0, "interactions_purged": 0}
+    assert out == {
+        "taste_upserted": 0,
+        "profile_rows": 0,
+        "positions_nulled": 0,
+        "interactions_purged": 0,
+    }
     async with sm() as s:
         assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 0
         assert await s.scalar(select(func.count()).select_from(ItemInteraction)) == 2  # сырьё цело
@@ -1266,7 +1271,12 @@ async def test_l30_missing_flag_in_worker_env_is_logged_loudly(
     monkeypatch.setattr("app.workers.feed_signals.get_settings", lambda: missing)
     with caplog.at_level(logging.ERROR, logger="app.workers.feed_signals"):
         out = await recompute_taste_profiles({})
-    assert out == {"taste_upserted": 0, "positions_nulled": 0, "interactions_purged": 0}
+    assert out == {
+        "taste_upserted": 0,
+        "profile_rows": 0,
+        "positions_nulled": 0,
+        "interactions_purged": 0,
+    }
     assert any("FEED_SIGNALS_ENABLED" in r.getMessage() for r in caplog.records)
 
     caplog.clear()

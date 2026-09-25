@@ -79,6 +79,7 @@ from app.models.user import User
 from app.models.user_block import UserBlock
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
+from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_report import UserReport
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_custom_category import WardrobeCustomCategory  # noqa: F401 — metadata
@@ -170,6 +171,7 @@ __all__ = [
     "User",
     "UserBlock",
     "UserCategoryTaste",
+    "UserFeatureTaste",
     "UserConsent",
     "UserReport",
     "UserReportReason",

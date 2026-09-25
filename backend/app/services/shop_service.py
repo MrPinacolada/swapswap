@@ -130,6 +130,7 @@ from app.schemas.shop import (
 from app.services import (
     analytics,
     feed_deck,
+    feed_log,
     shop_frames,
     shop_profile,
     wardrobe_service,
@@ -1013,6 +1014,8 @@ async def feed(
     # Valkey: множество отданного (H1), кэш профиля, память шторки. None (тесты, вызовы без
     # роутера) — keyset-фолбэк с первой страницы.
     redis: Redis | None = None,
+    # Служебный аккаунт (посевной, модератор) — вне эксперимента холдаута (серверный лог выдачи).
+    service_account: bool = False,
 ) -> ShopFeedPage:
     """Колода Shop: лучшие по `(ярус, скор, id)` минус отданное в этой сессии (H1), квота на
     магазин, минус скрытые и сохранённые; без Valkey — keyset с якорем времени в курсоре. На
@@ -1113,9 +1116,16 @@ async def feed(
     pins = _explore_positions(s, limit) if first_page else []
     ranked_limit = limit - len(pins)
 
-    stmt = select(cand.c.id, cand.c.store_id, cand.c.category_key, cand.c.score, cand.c.tier).where(
-        *outer
-    )
+    stmt = select(
+        cand.c.id,
+        cand.c.store_id,
+        cand.c.category_key,
+        cand.c.score,
+        cand.c.tier,
+        # Размер пула страницы (до LIMIT) — знаменатель пропенсити ε в логе выдачи (Ф1): окно
+        # считается по уже отобранным строкам, отдельного запроса нет.
+        func.count().over().label("pool"),
+    ).where(*outer)
     if keyset and cur.tier is not None and cur.score is not None and cur.last_id is not None:
         # Все три члена по возрастанию (`-score`, `-id`): Postgres сравнивает ROW одним оператором.
         stmt = stmt.where(
@@ -1167,6 +1177,22 @@ async def feed(
 
     if first_page:
         _log_bubble(s, user_id=user_id, position=position, rows=ordered, explore=explore_ids)
+    # Серверный лог выдачи (Ф1, волна C): страница, сквозная позиция, ε и его пропенсити, плечо,
+    # формула. Живой профиль Shop (Ф2b) переключит `live` через `feed_log.uses_live_profile`.
+    lane = TasteLane.for_position(position)
+    pool = int(rows[0].pool) if rows else 0
+    await feed_log.record_page(
+        redis,
+        s,
+        user_id=user_id,
+        stream=feed_log.shop_stream(position),
+        ids=page_ids,
+        reset=first_page,
+        variant=feed_log.variant_for(user_id, lane=lane, service=service_account, s=s),
+        policy=feed_log.policy_version(feed_log.SURFACE_SHOP, live=False, s=s),
+        explore_ids=set(explore_ids),
+        explore_propensity=(len(explore_ids) / max(pool, 1)) if first_page else None,
+    )
     h = await _hydrate(session, page_ids)
     # Курсора это не касается: запрос отдельный, по уже выбранным id, и ни `where`, ни `order_by`
     # колоды он не трогает.

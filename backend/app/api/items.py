@@ -31,7 +31,7 @@ from app.core.ratelimit import (
     enforce_upload_quota,
 )
 from app.models.category import Category
-from app.models.enums import DealStatus, ItemCondition, ItemSize, ItemStatus
+from app.models.enums import DealStatus, ItemCondition, ItemSize, ItemStatus, TasteLane
 from app.models.favorite import Favorite
 from app.models.item import Item
 from app.models.swipe_left import SwipeLeft
@@ -44,6 +44,7 @@ from app.services import (
     analytics,
     deal_service,
     feed_deck,
+    feed_log,
     feed_ranking,
     item_service,
     ops_notify,
@@ -696,6 +697,20 @@ async def feed(
         base_where.append(Item.id.notin_(shown_explore_ids))
     rows: list[Any] | None = None
     if deck_mode:
+        # Серверный лог выдачи (Ф1, волна C): плечо холдаута и метка формулы для строк решений.
+        # Колода пока отдаёт по v1 (`deck_score_v1`); пересортировка по живому профилю (Ф2)
+        # переключит `live` через `feed_log.uses_live_profile`.
+        deck_lane = feed_deck.lane_of(groups)
+        variant = feed_log.variant_for(
+            user.id,
+            lane=TasteLane.KIDS_DAROM if deck_lane == feed_deck.LANE_KIDS else TasteLane.ADULT,
+            service=bool(user.is_seed or user.is_moderator),
+            s=_settings,
+        )
+        log_ctx = feed_deck.DeckLogCtx(
+            variant=variant,
+            policy=feed_log.policy_version(feed_log.SURFACE_DAROM, live=False, s=_settings),
+        )
         # Deck-ветка (deck-spec §6): флаг выбирает read-path так же, как feed_ranking_enabled —
         # свой. None = Valkey недоступен → лесенка §6 п.5: честный фолбэк на legacy ниже.
         rows = await feed_deck.serve_page(
@@ -707,7 +722,8 @@ async def feed(
             scope=deck_scope,
             cursor=cursor,
             limit=limit,
-            lane=feed_deck.lane_of(groups),
+            lane=deck_lane,
+            log=log_ctx,
         )
     deck_served = rows is not None
     if rows is None:

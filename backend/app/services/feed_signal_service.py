@@ -29,12 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import InteractionOutcome, ItemStatus
+from app.models.enums import InteractionOutcome, ItemStatus, TasteLane
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.user import User
 from app.schemas.swipe import SwipeSignalIn
-from app.services import feed_deck
+from app.services import feed_deck, feed_log
 
 _log = logging.getLogger(__name__)
 
@@ -152,6 +152,18 @@ async def record_swipe(
         deck_position, explore = await feed_deck.swipe_deck_marks(
             redis, user_id=user.id, item_id=item.id
         )
+    # Серверный лог выдачи (Ф1, волна C): мета отданной страницы — номер страницы, пропенсити ε,
+    # плечо холдаута, формула. Клиент ничего не шлёт. Карточки не из ленты (поиск, «Пропущенные»)
+    # меты не имеют — поля NULL.
+    lane = TasteLane.for_darom(group_key)
+    meta = await feed_log.lookup_any(
+        redis,
+        user_id=user.id,
+        streams=(feed_deck.LANE_KIDS, feed_deck.LANE_DAROM)
+        if lane is TasteLane.KIDS_DAROM
+        else (feed_deck.LANE_DAROM, feed_deck.LANE_KIDS),
+        item_id=item.id,
+    )
     session.add(
         ItemInteraction(
             user_id=user.id,
@@ -162,10 +174,19 @@ async def record_swipe(
             dwell_ms=body.dwell_ms,
             photo_views=photo_views,
             zoomed=body.zoomed,
+            info_opened=body.info_opened,
             position=body.position,
             session_seq=body.session_seq,
             explore=explore,
             deck_position=deck_position,
+            lane=lane.value,
+            page_seq=meta.page_seq if meta else None,
+            # Пропенсити нужна только ε-показу (IPS); у ранжированной карточки её нет.
+            explore_propensity=meta.explore_propensity if meta and explore else None,
+            variant=meta.variant if meta else None,
+            policy_version=meta.policy_version if meta else None,
+            cold_start_variant=meta.cold_start_variant if meta else None,
+            client_version=await feed_log.client_version(session, user.id),
         )
     )
 
@@ -212,5 +233,6 @@ async def record_unfavorite(session: AsyncSession, *, user: User, item_id: int) 
             category_key=category_key,
             group_key=group_key,
             outcome=InteractionOutcome.UNFAVORITE,
+            lane=TasteLane.for_darom(group_key).value,
         )
     )
