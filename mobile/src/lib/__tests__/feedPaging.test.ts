@@ -62,4 +62,12 @@ describe('L26: конец колоды переспрашивается', () => 
     // Тихо (`true`): экран конца ленты не мигает скелетоном и не становится ошибкой (волна C).
     expect(FEED).toMatch(/if \(!exhausted\.current \|\| loadingMore\.current\) return;\s*exhausted\.current = false;\s*loadMore\(true\);/);
   });
+
+  it('упавший тихий переопрос возвращает «кончилось»: таймер спросит снова, а не замолчит навсегда', () => {
+    // Без возврата флага repollExhausted на следующем тике видит exhausted=false и выходит, а
+    // дека на экране конца сама не попросит (длина списка не меняется): конец до перезапуска.
+    const body = FEED.slice(FEED.indexOf('const loadMore = useCallback('));
+    const onError = body.slice(body.indexOf('.catch(() => {'), body.indexOf('.finally('));
+    expect(onError).toMatch(/if \(quiet\) exhausted\.current = true;/);
+  });
 });

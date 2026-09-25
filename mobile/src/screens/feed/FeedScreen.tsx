@@ -575,8 +575,13 @@ function FreeFeedScreen() {
         }
       })
       .catch(() => {
+        if (seq !== loadSeq.current) return;
+        // L26: тихий переопрос конца упал — конец ленты остаётся концом, и флаг возвращается.
+        // Иначе `repollExhausted` видел бы exhausted=false и больше не спрашивал никогда: экран
+        // конца висел бы до перезапуска, хотя новые вещи в колоду уже влились.
+        if (quiet) exhausted.current = true;
         // Потолок ожидания — таймаут `api()` (15 с): дольше скелетон на пустой деке не висит.
-        if (seq === loadSeq.current) dispatchTail({ type: 'error', quiet });
+        dispatchTail({ type: 'error', quiet });
       })
       .finally(() => {
         if (seq !== loadSeq.current) return;
