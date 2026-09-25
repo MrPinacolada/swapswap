@@ -1560,3 +1560,43 @@ async def test_kids_hearts_do_not_narrow_the_adult_corridor(
     finally:
         await redis.aclose()
     assert (await _feed_ids(api, uid))[0] == before
+
+
+async def test_account_deletion_forgets_the_shop_sheet_of_every_lane(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """Security 24.09 L-3: размеры и потолок из шторки — предпочтения человека. Удаление аккаунта
+    стирает память шторки и кэш профиля обеих лент сразу (и ключи до K-LEAK без позиции), а не
+    через 30 дней TTL; чужую память не трогает."""
+    from redis.asyncio import Redis
+
+    from app.services import shop_profile
+
+    await _flat_catalogue(sm, {"a": {"price": 1500}})
+    uid = await _user(sm, "+79995550092")
+    other = await _user(sm, "+79995550093")
+    for who in (uid, other):
+        for position in ("main", "kids"):
+            await _feed_ids(api, who, position=position, price_max=3000, sizes=["APPAREL_44"])
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await redis.set(f"shop:sizes:{uid}", "legacy")
+        mine = [
+            key(uid, position)
+            for position in ("main", "kids")
+            for key in (
+                shop_profile.profile_key,
+                shop_profile.sizes_key,
+                shop_profile.price_max_key,
+            )
+        ]
+        assert await redis.exists(*mine) == len(mine)
+
+        r = await api.delete("/users/me", headers=_auth(uid))
+        assert r.status_code == 204, r.text
+
+        assert await redis.exists(*mine, f"shop:sizes:{uid}") == 0
+        assert await redis.get(shop_profile.price_max_key(other, "kids")) == "3000"
+        assert await redis.exists(shop_profile.sizes_key(other, "main")) == 1
+    finally:
+        await redis.aclose()

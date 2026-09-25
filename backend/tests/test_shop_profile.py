@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from redis.asyncio import Redis
@@ -682,3 +682,9 @@ def test_terms_and_size_filter_never_subquery_shop_skus() -> None:
     lean = shop_profile.ShopProfile(city="Казань", price_hi=3000)
     assert len(shop_profile.terms(s, lean)) == 2
     assert shop_profile.needs_category(lean) is False
+
+
+def test_forget_covers_every_feed_position() -> None:
+    """`forget` стирает ключи по `_POSITIONS`: новая позиция ленты, не попавшая туда, пережила бы
+    удаление аккаунта на 30 дней (L-3)."""
+    assert set(shop_profile._POSITIONS) == set(get_args(Position)) == set(shop_profile._BRANCH_OF)

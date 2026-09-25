@@ -92,6 +92,8 @@ _ADULT_SCALES: tuple[SizeScale, ...] = (SizeScale.APPAREL, SizeScale.SHOE)
 # Позиция ленты → ветка товара. Зеркало `shop_service._BRANCH` (импорт оттуда — цикл); держит
 # их вместе `test_shop_profile.py::test_branch_matches_the_feed_visibility`.
 _BRANCH_OF: dict[str, str] = {"main": "women", "kids": "kids"}
+# Все позиции `shop_service.Position` — для `forget`: память каждой ленты своя, стирать все.
+_POSITIONS: tuple[Position, ...] = ("main", "kids")
 
 # Группа вещи гардероба, которая считается детской (`wardrobe_service._ALLOWED_GROUP_KEYS`), и
 # префикс детских атомиков (`category_service`, KIDS_*) — на случай вещи с атомиком без группы.
@@ -346,6 +348,25 @@ async def remember_filters(
         await pipe.execute()
     except Exception:  # noqa: BLE001 — память шторки не важнее ленты
         _log.warning("shop-profile: remember filters failed (user %s)", user_id)
+
+
+async def forget(redis: Redis | None, user_id: int) -> None:
+    """Удаление аккаунта (security 24.09 L-3): память шторки и кэш профиля ВСЕХ лент уходят
+    сразу, а не через 30 дней TTL — размеры и потолок цены это предпочтения человека. Заодно
+    ключи до K-LEAK без позиции (`shop:sizes:{uid}` и т. п.): TTL их ещё не добрал. Best-effort:
+    Valkey упал — аккаунт всё равно удалён, ключи дойдут по TTL."""
+    if redis is None:
+        return
+    keys = [
+        key(user_id, position)
+        for position in _POSITIONS
+        for key in (profile_key, sizes_key, price_max_key)
+    ]
+    keys += [f"shop:{kind}:{user_id}" for kind in ("profile", "sizes", "price_max")]
+    try:
+        await redis.delete(*keys)
+    except Exception:  # noqa: BLE001 — удаление аккаунта не падает из-за кэша
+        _log.warning("shop-profile: forget failed (user %s)", user_id)
 
 
 async def _remembered_sizes(
