@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Final
@@ -168,13 +168,16 @@ async def record_page(
     explore_ids: AbstractSet[int] | None = None,
     explore_propensity: float | None = None,
     cold_start_variant: str | None = None,
+    explore_propensity_by_id: Mapping[int, float] | None = None,
 ) -> int | None:
     """Записать мету отданной страницы. Возвращает её `page_seq` (None — Valkey недоступен).
 
     `reset` — первая страница (полная перезагрузка): счёт страниц и позиций идёт заново.
     `explore_ids` = None — лента не знает ε по карточке на отдаче (колода Даром: метку ставит
     свайп по ε-набору колоды), тогда поле ε пустое. `explore_propensity` = None на продолжении —
-    берётся сохранённое при сборке (`_prop`). Best-effort целиком."""
+    берётся сохранённое при сборке (`_prop`). `explore_propensity_by_id` — своя пропенсити у
+    подмешанной карточки (Shop выбирает ε равномерно по магазинам, и у товаров разных магазинов она
+    разная); остальным — `explore_propensity`. Best-effort целиком."""
     if redis is None or not s.feed_signals_enabled:
         return None
     key = meta_key(user_id, stream)
@@ -199,7 +202,7 @@ async def record_page(
                 page_seq,
                 start + idx,
                 None if explore_ids is None else iid in explore_ids,
-                prop,
+                (explore_propensity_by_id or {}).get(iid, prop),
                 variant,
                 policy,
                 cold_start_variant,

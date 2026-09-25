@@ -1127,16 +1127,25 @@ async def live_profile(
     lane: TasteLane,
     surface: str,
     now: datetime | None = None,
+    until: datetime | None = None,
 ) -> LiveProfile:
     """Живой профиль линии на текущий момент. Выключено (мастер-флаг D-127 или флаг ленты off)
     → пустой профиль: `score_many` отдаёт нули, выдача та же, что без персонализации.
+
+    `until` — профиль, замороженный на момент (keyset-фолбэк ленты Shop, H1: скор обязан быть
+    одинаковым на всех страницах сессии): события позже него не читаются, эфемерные уходы тоже,
+    нормы — дефолтные (не кэш процесса, см. ниже).
 
     Запросов в базу два (подложка — один раз на прогон, дальше кэш процесса; события — один
     UNION ALL), в Valkey два (нормы — кэш 5 мин; счётчик уходов)."""
     if not profile_enabled(surface, s):
         return LiveProfile.empty(user_id, lane)
     at = now or datetime.now(UTC)
-    pop = await load_pop(redis)
+    # Замороженный профиль — на дефолтных нормах, а не на кэше процесса: кэш у каждого процесса
+    # свой и истекает через 5 минут, так что страницы одной keyset-сессии, попавшие в разные
+    # процессы или по разные стороны TTL, получили бы разные r_pop/dwell/COEC — скор поплыл бы,
+    # и граница курсора теряла бы карточки. Заодно фолбэк (Valkey лёг) не ждёт таймаута Valkey.
+    pop = PopStats() if until is not None else await load_pop(redis)
     groups = await category_groups(session)
     base_rows = await _baseline_for(session, user_id=user_id, lane=lane, run=pop.run)
     window = timedelta(days=s.interaction_retention_days)
@@ -1174,7 +1183,7 @@ async def live_profile(
             sw = season_weight(feat, season, at, s)
             _merge(prof.long, feat, v, src, p * fade * sw, e * fade * sw, n * fade * sw)
     events = await load_events(
-        session, events_stmt(uids=[user_id], lanes=[lane], lo=lo, touched_since=since)
+        session, events_stmt(uids=[user_id], lanes=[lane], lo=lo, hi=until, touched_since=since)
     )
     pairs = list(group_pairs(events).values())
     if as_of is None:
@@ -1207,7 +1216,11 @@ async def live_profile(
                 )
 
     # Эфемерные уходы: в долгую шкалу (до ночи их нигде больше нет) и в сессию.
-    outs = await _out_counters(redis, user_id, lane, at) if s.shop_out_counter_enabled else []
+    outs = (
+        await _out_counters(redis, user_id, lane, at)
+        if s.shop_out_counter_enabled and until is None
+        else []
+    )
     scale = s.shop_action_scale if lane is TasteLane.ADULT else 1.0
     for ev in outs:
         pf = pair_features([ev], s)

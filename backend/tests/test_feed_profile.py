@@ -706,7 +706,8 @@ async def test_shop_decision_row_carries_the_serve_log(
     assert (row.page_seq, row.deck_position) == (1, pos)
     assert row.info_opened is False
     assert row.explore is target["explore"]
-    assert row.variant == "v2" and row.policy_version == f"shop-v1-{s.feed_policy_rev}"
+    # Shop выкатывается с живым профилем (SHOP_PROFILE_V2=on по умолчанию, Ф2b): формула v2.
+    assert row.variant == "v2" and row.policy_version == f"shop-v2-{s.feed_policy_rev}"
     assert row.price_band is not None
     if row.explore:
         assert row.explore_propensity is not None and 0 < row.explore_propensity <= 1
