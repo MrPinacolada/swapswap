@@ -35,6 +35,7 @@ from app.models.item_interaction import ItemInteraction
 from app.models.user import User
 from app.schemas.swipe import SwipeSignalIn
 from app.services import feed_deck, feed_log
+from app.services.item_features import color_family_of
 
 _log = logging.getLogger(__name__)
 
@@ -150,6 +151,8 @@ async def record_swipe(
         if lane is TasteLane.KIDS_DAROM
         else (feed_deck.LANE_DAROM, feed_deck.LANE_KIDS)
     )
+    # План ленты 25.09 (Ф3): семья цвета снимком — решение принималось по этому цвету.
+    color_family = await color_family_of(session, item.id)
     deck_position: int | None = None
     explore: bool | None = None
     if settings.feed_deck_enabled:
@@ -187,6 +190,7 @@ async def record_swipe(
             policy_version=meta.policy_version if meta else None,
             cold_start_variant=meta.cold_start_variant if meta else None,
             client_version=await feed_log.client_version(session, user.id),
+            color_family=color_family,
         )
     )
 
@@ -234,5 +238,6 @@ async def record_unfavorite(session: AsyncSession, *, user: User, item_id: int) 
             group_key=group_key,
             outcome=InteractionOutcome.UNFAVORITE,
             lane=TasteLane.for_darom(group_key).value,
+            color_family=await color_family_of(session, item_id),
         )
     )

@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.egress import foreign_client
 from app.models.enums import ItemCondition
 
@@ -104,6 +104,12 @@ _DECLARED_MATCH_VALUES: tuple[str, ...] = ("main_match", "other_match", "no_matc
 # D-104: пол вещи. KIDS — отдельное значение, а НЕ «мужское для мальчика»: детский гардероб
 # разрешён целиком, и без своего значения модель прижимала бы мальчиковую футболку к MEN.
 _TARGET_GENDERS: tuple[str, ...] = ("WOMEN", "MEN", "UNISEX", "KIDS", "UNCLEAR")
+
+# План ленты 25.09 (Ф3): на кого рассчитана ДЕТСКАЯ вещь. Отдельная ось, а не пятое значение
+# `target_gender`: та решает допустимость (мужское не пускаем), эта описательная и ничего не
+# отбивает. Спрашивается только за флагом `moderation_kids_gender` и только у детской одежды и
+# обуви (`_KIDS_GENDER_ATOMICS`).
+KIDS_GENDERS: tuple[str, ...] = ("GIRL", "BOY", "UNISEX", "UNCLEAR")
 
 # D-105: дырка бывает ЗАМЫСЛОМ. Рваные джинсы, декоративные прорези и потёртости — массовая
 # женская вещь, и без отдельного значения «по дизайну» правило «вещи с дырками не идут» вырезало
@@ -233,6 +239,10 @@ class ModerationResult:
     # до §12.2, не должны писать в JSONB блок-пустышку — по нему потом не отличить «не
     # спрашивали» от «спросили и не разглядела».
     visual_attrs: dict[str, Any] = field(default_factory=dict)
+    # План ленты 25.09 (Ф3): пол детской вещи (KIDS_GENDERS). None — ось не спрашивали (флаг
+    # выключен, не детская одежда) ИЛИ модель не разглядела; различает их ключ `kids_gender` в
+    # meta: он стоит, только когда ось спрашивали.
+    kids_gender: str | None = None
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -880,6 +890,51 @@ _KIDS_TOOL: dict[str, Any] = {
 }
 
 
+# ── План ленты 25.09 (Ф3): ось kids_gender у детской одежды и обуви ────────────────────────────
+# Детская одежда и обувь идут ВЗРОСЛЫМ промптом (D-83, owner: «одежда на том же промте»), поэтому
+# ось добавляется не в детскую ветку, а во взрослую — отдельным вариантом, который выбирается
+# только за флагом и только для `_KIDS_GENDER_ATOMICS`. Взрослый промпт и схема для всего
+# остального потока не меняются НИ НА БАЙТ (тест `test_adult_prompt_untouched_by_kids_gender`).
+#
+# Ось про ВЕЩЬ, а не про ребёнка (условие license/legal-гейтов волны C): пол считывается по
+# крою, фасону и отделке. Ребёнок в кадре — не признак; если на пол указывает только он, ответ
+# UNCLEAR. Один цвет без других признаков тоже не основание — «пусто дешевле ошибки» (§12.2).
+_KIDS_GENDER_FIELD: dict[str, Any] = {
+    "type": "string",
+    "enum": list(KIDS_GENDERS),
+    "nullable": True,
+}
+_KIDS_GENDER_PROMPT = (
+    "ПОЛ ДЕТСКОЙ ВЕЩИ. kids_gender — на кого рассчитана сама ВЕЩЬ, по её крою, фасону и "
+    "отделке: 'GIRL' — вещь для девочки (платье, юбка, сарафан, оборки и рюши, туфли с бантом); "
+    "'BOY' — вещь явно мальчикового кроя (классический мальчиковый костюм, рубашка с "
+    "бабочкой); 'UNISEX' — такое одинаково носят девочки и мальчики (однотонные футболки, "
+    "штаны, джинсы, куртки, комбинезоны, кроссовки, сапоги); 'UNCLEAR' — по кадрам не "
+    "определить. Суди только по вещи: ребёнок в кадре, его лицо и внешность — НЕ признак; если "
+    "на пол указывает только ребёнок, ставь 'UNCLEAR'. Один цвет (розовый, голубой) без других "
+    "признаков — не основание: ставь 'UNISEX' или 'UNCLEAR'. Вещь не детская — null. Ось "
+    "описательная: не двигает состояние, цену и допустимость и не может быть причиной отказа.\n"
+)
+_JSON_TAIL = "Верни СТРОГО JSON по заданной схеме."
+if not _GEMINI_PROMPT.endswith(_JSON_TAIL):  # правка хвоста взрослого промпта сломала бы срез ниже
+    raise RuntimeError("_GEMINI_PROMPT must end with _JSON_TAIL")
+# Довесок встаёт после атрибутного блока и перед «верни JSON» — тем же местом и по той же
+# причине, что `_ATTR_PROMPT`: вердиктные шаги 1–8 остаются сплошными.
+_ADULT_KIDS_GENDER_PROMPT = _GEMINI_PROMPT[: -len(_JSON_TAIL)] + _KIDS_GENDER_PROMPT + _JSON_TAIL
+# Схема — взрослая плюс одна ось ПОСЛЕДНИМ ключом (describe-first и вердиктные оси
+# фиксируются моделью раньше). Обязательна, но nullable — как оси §12.2.
+_ADULT_KIDS_GENDER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {**_GEMINI_SCHEMA["properties"], "kids_gender": dict(_KIDS_GENDER_FIELD)},
+    "required": [*_GEMINI_SCHEMA["required"], "kids_gender"],
+}
+_ADULT_KIDS_GENDER_TOOL: dict[str, Any] = {
+    "name": "report_moderation",
+    "description": "Верни вердикт модерации вещи строго по полям схемы.",
+    "input_schema": _anthropic_input_schema(_ADULT_KIDS_GENDER_SCHEMA),
+}
+
+
 @dataclass(frozen=True)
 class ModerationBranch:
     """Всё, чем детская ветка отличается от взрослой, в одном объекте. Провайдер выбирает ветку
@@ -891,6 +946,10 @@ class ModerationBranch:
     tool: dict[str, Any]  # forced anthropic tool
     item_axis: str  # имя булевой оси «это вообще предмет, который можно отдать»
     defect_flags: tuple[str, ...]
+    # План ленты 25.09 (Ф3): ветка спрашивает ось kids_gender. Имя ветки при этом остаётся
+    # «adult» — вердикт вынесен взрослым промптом, и фильтр аудита по ветке не должен терять
+    # детскую одежду; факт вопроса виден по ключу `kids_gender` в meta.
+    kids_gender: bool = False
 
 
 ADULT_BRANCH = ModerationBranch(
@@ -916,14 +975,47 @@ KIDS_BRANCH = ModerationBranch(
 # пустая.
 _KIDS_ATOMICS: frozenset[str] = frozenset({"KIDS_TOYS", "KIDS_TOYS_SETS", "KIDS_BOOKS"})
 
+# План ленты 25.09 (Ф3): детская одежда и обувь — кому задаётся ось kids_gender. Аксессуары
+# сюда не входят (у панамы и рюкзака пол вещи почти всегда UNISEX — ось стоила бы токенов и
+# ничего не давала), игрушки и книги идут своей веткой. Держать в синхроне с
+# `category_service._ATOMICS["KIDS"]` (тест `test_kids_gender_atomics_are_kids_apparel`).
+_KIDS_GENDER_ATOMICS: frozenset[str] = frozenset(
+    {
+        "KIDS_TOPS",
+        "KIDS_BOTTOMS",
+        "KIDS_DRESSES",
+        "KIDS_OUTERWEAR",
+        "KIDS_FOOTWEAR",
+        "KIDS_CLOTHING",
+    }
+)
 
-def branch_for(declared_atomic: str) -> ModerationBranch:
+ADULT_KIDS_GENDER_BRANCH = ModerationBranch(
+    name="adult",
+    prompt=_ADULT_KIDS_GENDER_PROMPT,
+    schema=_ADULT_KIDS_GENDER_SCHEMA,
+    tool=_ADULT_KIDS_GENDER_TOOL,
+    item_axis="is_clothing",
+    defect_flags=DEFECT_FLAGS,
+    kids_gender=True,
+)
+
+
+def branch_for(declared_atomic: str, *, kids_gender: bool = False) -> ModerationBranch:
     """Игрушки и книги → детский промпт; ВСЁ остальное → взрослый, байт-в-байт прежний.
+
+    `kids_gender` — флаг `moderation_kids_gender`: при нём детская одежда и обувь получают
+    взрослый промпт с довеском про пол вещи. Без флага и для любого другого атомика — прежний
+    ADULT_BRANCH тем же объектом.
 
     Fail-safe направлен в сторону взрослых правил: пустая строка, неизвестный ключ, опечатка в
     таксономии и legacy-категория дают ADULT. Ошибка в этой функции не может ОТКЛЮЧИТЬ взрослую
     проверку — максимум пропустит игрушку через неё, а это видимый реджект, а не тихая дыра."""
-    return KIDS_BRANCH if declared_atomic in _KIDS_ATOMICS else ADULT_BRANCH
+    if declared_atomic in _KIDS_ATOMICS:
+        return KIDS_BRANCH
+    if kids_gender and declared_atomic in _KIDS_GENDER_ATOMICS:
+        return ADULT_KIDS_GENDER_BRANCH
+    return ADULT_BRANCH
 
 
 _CONDITION_MAP = {
@@ -1144,6 +1236,15 @@ def _parse_gemini_payload(
     # повреждение выше. Отбитая вещь тоже была вещью: без её цвета и стиля нельзя проверить,
     # не косит ли модель систематически по какой-то оси именно там, где мы её не пустили.
     attrs = parse_visual_attrs(payload)
+    # План ленты 25.09 (Ф3): пол детской вещи — только у ветки, которая его спрашивала. Ключ в
+    # meta ставится и при None: «спросили, не разглядела» и «не спрашивали» — разные события
+    # (доля заполнения оси — критерий приёмки). Значение вне whitelist → None, как у пола D-104.
+    if br.kids_gender:
+        raw_kg = payload.get("kids_gender")
+        policy_axes["kids_gender"] = (
+            raw_kg if isinstance(raw_kg, str) and raw_kg in KIDS_GENDERS else None
+        )
+        meta["kids_gender"] = policy_axes["kids_gender"]
 
     if payload.get("prohibited") is True:
         return ModerationResult(
@@ -1315,7 +1416,7 @@ class GeminiModerationProvider:
     ) -> ModerationResult:
         if not photo_keys:
             raise UnreadablePhotosError(f"item {item_id} has no photos")
-        branch = branch_for(declared_atomic)
+        branch = branch_for(declared_atomic, kids_gender=get_settings().moderation_kids_gender)
         images = await _read_images(self._storage, photo_keys, item_id)
         body = self._build_request(images, category_key, hint_label, branch)
         url = f"{self._endpoint}/v1beta/models/{self._model_id}:generateContent"
@@ -1417,7 +1518,7 @@ class AnthropicModerationProvider:
     ) -> ModerationResult:
         if not photo_keys:
             raise UnreadablePhotosError(f"item {item_id} has no photos")
-        branch = branch_for(declared_atomic)
+        branch = branch_for(declared_atomic, kids_gender=get_settings().moderation_kids_gender)
         images = await _read_images(self._storage, photo_keys, item_id)
         body = self._build_request(images, category_key, hint_label, branch)
         url = f"{self._endpoint}/v1/messages"
