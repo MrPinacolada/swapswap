@@ -172,12 +172,21 @@ _OFF_SEASON_MONTHS: dict[str, frozenset[int]] = {
     "SWIMWEAR": frozenset({10, 11, 12, 1, 2, 3, 4}),
     "OUTERWEAR": frozenset({6, 7, 8}),
 }
+# Детское — одна группа KIDS (D-83), поэтому сезон детской верхней одежды — по атомику
+# (Ф6 плана ленты, аудит 25.09: детские пуховики летом не опускались).
+_OFF_SEASON_ATOMS: dict[str, frozenset[int]] = {
+    "KIDS_OUTERWEAR": _OFF_SEASON_MONTHS["OUTERWEAR"],
+}
 
 
-def season_penalty(s: Settings, group_key: str | None, month: int) -> float:
+def season_penalty(
+    s: Settings, group_key: str | None, month: int, category_key: str | None = None
+) -> float:
     """Штраф «сильно не сезон» — размером с полный позитивный бюджет (feed_w_season=100 ≈ сумма
     всех плюсовых термов), чтобы вещь гарантированно уехала в хвост, но осталась в ленте."""
     if group_key is not None and month in _OFF_SEASON_MONTHS.get(group_key, frozenset()):
+        return s.feed_w_season
+    if category_key is not None and month in _OFF_SEASON_ATOMS.get(category_key, frozenset()):
         return s.feed_w_season
     return 0.0
 
@@ -207,6 +216,7 @@ def compute_feed_score(
     owner_banned_until: datetime | None,
     presentation_quality: float | None = None,
     group_key: str | None = None,  # сезонность (owner 2026-07-24); None → без штрафа
+    category_key: str | None = None,  # сезон детской верхней одежды (Ф6)
     rej_baseline: float = 0.0,
     rej_impressions: int | None = None,
 ) -> float:
@@ -217,7 +227,7 @@ def compute_feed_score(
     age_h = (now - activated_at).total_seconds() / 3600.0 if activated_at else 0.0
 
     score = s.feed_w_fresh * _freshness(s, age_h)
-    score -= season_penalty(s, group_key, now.month)
+    score -= season_penalty(s, group_key, now.month, category_key)
     score += _condition_offset(s, condition)
     # Layer 2 (§3 C): photo-presentation quality (0..1 × w_photo). NULL item → 0.
     score += _photo_term(s, presentation_quality)

@@ -949,6 +949,21 @@ def test_season_penalty_off_season_to_tail() -> None:
     assert swim_jan < 0 < swim_jul  # свежая красивая вещь всё равно уезжает под ноль
 
 
+def test_kids_outerwear_goes_to_tail_in_summer() -> None:
+    """Ф6 (аудит 25.09): детское — одна группа KIDS, и сезон по группе детские пуховики не
+    ловил. Детская верхняя одежда в июле — в хвост по атомику; в январе и прочее детское — нет."""
+    s = get_settings()
+    january = datetime(2026, 1, 15, tzinfo=UTC)
+    july = datetime(2026, 7, 15, tzinfo=UTC)
+
+    def score(now: datetime, atom: str) -> float:
+        base = _base(now=now, activated_at=now, group_key="KIDS")
+        return compute_feed_score(s, **base, category_key=atom)  # type: ignore[arg-type]
+
+    assert score(july, "KIDS_OUTERWEAR") == score(july, "KIDS_TOPS") - s.feed_w_season
+    assert score(january, "KIDS_OUTERWEAR") == score(january, "KIDS_TOPS")
+
+
 async def test_healing_a_clean_catalog_fixes_nothing(sm: async_sessionmaker) -> None:
     """Второй прогон подряд обязан вернуть fixed=0: дрейфа нет, значит и писать нечего. Раньше
     ночной крон переписывал ВСЕ нетерминальные строки каждую ночь и рапортовал их числом

@@ -87,6 +87,7 @@ from app.models.deal import Deal
 from app.models.enums import (
     DealStatus,
     InteractionOutcome,
+    ItemSize,
     TasteLane,
     TasteSeason,
     WardrobeSourceType,
@@ -117,6 +118,24 @@ F_ATOM: Final = "atom"
 F_STORE: Final = "store"
 F_PRICE: Final = "price_band"
 ATTR_FEATURES: Final = ("color1", "color2", "print", "style", "silhouette")
+# Ф6: признаки детских линий — пол ребёнка и размер (рост / обувь). Не остатки к атомику: лифт
+# на каждое значение относительно базы линии.
+F_KID_GENDER: Final = "kid_gender"
+F_KID_SIZE: Final = "kid_size"
+KID_GENDERS: Final = frozenset({"GIRL", "BOY", "UNISEX"})
+
+
+def _size_ladder() -> dict[str, str]:
+    """Размер → следующий вверх в своей шкале (`KIDS_H_*` рост, `KIDS_S_*` обувь), по порядку
+    enum `ItemSize`."""
+    out: dict[str, str] = {}
+    for prefix in ("KIDS_H_", "KIDS_S_"):
+        codes = [z.value for z in ItemSize if z.value.startswith(prefix)]
+        out.update(zip(codes, codes[1:], strict=False))
+    return out
+
+
+_SIZE_UP: Final = _size_ladder()
 # Служебные строки подложки.
 F_BASE: Final = "_base"
 F_LANE: Final = "_lane"
@@ -504,16 +523,26 @@ def pair_features(
             v = extra.get(f)
             if v:
                 feats.append((f, f"{v}|{snap.cat}"))
+    if s.feed_kids_profile and lane is not TasteLane.ADULT and snap.attrs:
+        # Ф6: пол ребёнка и размер — в детских линиях, у вещи (у товара Shop размер сердца
+        # неизвестен: их в наличии много, какой взяли — не сказано).
+        for f, v in snap.attrs:
+            if f in (F_KID_GENDER, F_KID_SIZE):
+                feats.append((f, v))
     return lane, tuple(feats)
 
 
 def attrs_learning(s: Settings) -> bool:
-    """Профиль учит атрибуты, когда они в скоре хоть одной ленты (взрослая линия общая)."""
-    return s.feed_attr_features or s.shop_attr_features
+    """Профиль учит атрибуты, когда они в скоре хоть одной ленты (взрослая линия общая), и детские
+    признаки — при FEED_KIDS_PROFILE."""
+    return s.feed_attr_features or s.shop_attr_features or s.feed_kids_profile
 
 
-def _expand(feats: Iterable[tuple[str, str]], credit: float) -> list[tuple[str, str, float]]:
-    """Признаки решения с долями: соседние семьи основного цвета получают `credit` (Ф4)."""
+def _expand(
+    feats: Iterable[tuple[str, str]], credit: float, up_credit: float = 0.0
+) -> list[tuple[str, str, float]]:
+    """Признаки решения с долями: соседние семьи основного цвета получают `credit` (Ф4), размер
+    ребёнка на ступень вверх — `up_credit` (Ф6, дрейф вверх)."""
     out: list[tuple[str, str, float]] = []
     for f, v in feats:
         out.append((f, v, 1.0))
@@ -521,6 +550,8 @@ def _expand(feats: Iterable[tuple[str, str]], credit: float) -> list[tuple[str, 
             fam, sep, atom = v.partition("|")
             for nb in shop_color_map.NEIGHBORS.get(fam, ()):
                 out.append((f, f"{nb}{sep}{atom}", credit))
+        elif f == F_KID_SIZE and up_credit > 0 and v in _SIZE_UP:
+            out.append((f, _SIZE_UP[v], up_credit))
     return out
 
 
@@ -982,13 +1013,14 @@ def _add_decision(
     coec: float,
     sign: float = 1.0,
     credit: float = 0.0,
+    up_credit: float = 0.0,
 ) -> float:
     """Вклад решения в строки признаков и в базу источника. Возвращает затухание (n линии).
     `credit` — доля соседних семей основного цвета (Ф4)."""
     dec = decay(at, d.ts) * sign
     season = TasteSeason.of(d.ts)
     unit_e = d.w * dec * coec
-    for f, v, k in _expand(d.feats, credit):
+    for f, v, k in _expand(d.feats, credit, up_credit):
         cell = acc.setdefault((_stored_feature(f, d.src), v, season), [0.0, 0.0, 0.0])
         cell[0] += d.w * d.y * dec * k
         cell[1] += unit_e * k
@@ -1036,6 +1068,7 @@ def build_baseline(
                     at=as_of,
                     coec=pop.coec_factor(d.seq),
                     credit=s.profile_color_neighbor_credit,
+                    up_credit=s.profile_kids_size_up_credit,
                 )
         out[lane] = lb
     return out
@@ -1152,6 +1185,9 @@ def weights_for(lane: TasteLane, s: Settings, surface: str = "darom") -> dict[st
         }
     if s.shop_attr_features if surface == SRC_SHOP else s.feed_attr_features:
         w.update(attrs)
+    if lane is not TasteLane.ADULT and s.feed_kids_profile:
+        w[F_KID_GENDER] = s.profile_kids_w_gender
+        w[F_KID_SIZE] = s.profile_kids_w_size
     return w
 
 
@@ -1343,6 +1379,7 @@ async def live_profile(
                 at=at,
                 coec=pop.coec_factor(new.seq),
                 credit=s.profile_color_neighbor_credit,
+                up_credit=s.profile_kids_size_up_credit,
             )
         if as_of is not None:
             old = pair_decision([e for e in evs if e.ts <= as_of], ctx)
@@ -1355,6 +1392,7 @@ async def live_profile(
                     coec=pop.coec_factor(old.seq),
                     sign=-1.0,
                     credit=s.profile_color_neighbor_credit,
+                    up_credit=s.profile_kids_size_up_credit,
                 )
 
     # Эфемерные уходы: в долгую шкалу (до ночи их нигде больше нет) и в сессию.
@@ -1376,7 +1414,13 @@ async def live_profile(
         )
         new_decisions.append(d)
         prof.n_lane += _add_decision(
-            delta, prof.base, d, at=at, coec=1.0, credit=s.profile_color_neighbor_credit
+            delta,
+            prof.base,
+            d,
+            at=at,
+            coec=1.0,
+            credit=s.profile_color_neighbor_credit,
+            up_credit=s.profile_kids_size_up_credit,
         )
 
     for (f, v, season), (p, e, n) in delta.items():
@@ -1400,7 +1444,9 @@ async def live_profile(
             if d.ts < start:
                 continue
             coec = pop.coec_factor(d.seq)
-            for f, v, k in _expand(d.feats, s.profile_color_neighbor_credit):
+            for f, v, k in _expand(
+                d.feats, s.profile_color_neighbor_credit, s.profile_kids_size_up_credit
+            ):
                 # Раскладка как у долгой ячейки: [p_s, ê_s даром, ê_s shop, x_s].
                 cell = prof.sess.setdefault((f, _agg_value(f, v)), [0.0, 0.0, 0.0, 0.0])
                 cell[0] += d.w * d.y * k
@@ -1593,6 +1639,28 @@ def _attrs_of(
     return tuple(out)
 
 
+def _kid_attrs(gender: str | None, sizes: Iterable[str]) -> Attrs:
+    """Ф6: пол ребёнка (GIRL / BOY / UNISEX; UNCLEAR — не признак) и детские размеры."""
+    out: list[tuple[str, str]] = []
+    if gender in KID_GENDERS:
+        out.append((F_KID_GENDER, str(gender)))
+    out.extend((F_KID_SIZE, z) for z in sizes if z in _KID_SIZES)
+    return tuple(out)
+
+
+_KID_SIZES: Final = frozenset(z.value for z in ItemSize if z.value.startswith("KIDS_"))
+
+
+def shop_gender(
+    source: str | None, sonnet: str | None, attrs_conf: float | None, feed: str | None
+) -> str | None:
+    """Пол товара Shop — одно правило для профиля, кандидата и SQL (`shop_service._kid_terms`):
+    уверенный ответ Sonnet (не UNCLEAR), иначе сегмент фида."""
+    if source == SOURCE_SONNET and _conf_ok(attrs_conf) and sonnet in KID_GENDERS:
+        return sonnet
+    return feed if feed in KID_GENDERS else None
+
+
 async def _darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, Attrs]:
     """Атрибуты вещей Даром из `item_features` (Ф3). Кэш процесса, отрицательный тоже: у вещи без
     строки признаков атрибутов нет, спрашивать базу на каждой странице незачем."""
@@ -1617,10 +1685,14 @@ async def _darom_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, A
                     f.style_tags,
                     f.silhouette,
                     f.attrs_confidence,
+                    f.kids_gender,
+                    f.size_code,
                 ).where(f.item_id.in_(miss))
             )
         ).all()
-        got = {int(r[0]): _attrs_of(*r[1:]) for r in rows}
+        got = {
+            int(r[0]): _attrs_of(*r[1:8]) + _kid_attrs(r[8], [r[9]] if r[9] else []) for r in rows
+        }
         for i in miss:
             a = got.get(i, ())
             _feat_cache.put(("da", i), a)
@@ -1652,10 +1724,17 @@ async def _shop_attrs(session: AsyncSession, ids: Iterable[int]) -> dict[int, At
                     f.style_tags,
                     f.silhouette,
                     f.attrs_confidence,
-                ).where(f.product_id.in_(miss), f.source == SOURCE_SONNET)
+                    f.source,
+                    f.kids_gender,
+                    f.feed_gender,
+                ).where(f.product_id.in_(miss))
             )
         ).all()
-        got = {int(r[0]): _attrs_of(*r[1:]) for r in rows}
+        got = {
+            int(r[0]): (_attrs_of(*r[1:8]) if r[8] == SOURCE_SONNET else ())
+            + _kid_attrs(shop_gender(r[8], r[9], r[7], r[10]), [])
+            for r in rows
+        }
         for i in miss:
             a = got.get(i, ())
             _feat_cache.put(("sa", i), a)
@@ -1735,41 +1814,45 @@ async def shop_features(
                     ShopProduct.price,
                     ShopProduct.attrs,
                     ShopProductFeatures,
+                    ShopProduct.sizes_in_stock,
                 )
                 .outerjoin(Category, Category.key == ShopProduct.category_key)
                 .outerjoin(ShopProductFeatures, ShopProductFeatures.product_id == ShopProduct.id)
                 .where(ShopProduct.id.in_(miss))
             )
         ).all()
-        for pid, key, grp, store, price, attrs, frow in rows:
+        for pid, key, grp, store, price, attrs, frow, sizes in rows:
             cf = CandidateFeatures(
                 id=int(pid),
                 group=grp,
                 atom=key,
                 store=int(store),
                 price_band=price_band(price),
+                # Ф6: детские размеры в наличии (у товара их много — в скор идёт лучший).
+                attrs=_kid_attrs(None, sizes or ()),
             )
             inp = shop_features_mod.ColorInputs.of(frow, ShopProduct(attrs=attrs or {}))
             _feat_cache.put(("s", int(pid)), (cf, inp))
             base[int(pid)] = (cf, inp)
     out: dict[int, CandidateFeatures] = {}
     attrs_on = s is None or s.shop_attr_features
-    sonnet = await _shop_attrs(session, list(base)) if attrs_on else {}
+    extra = await _shop_attrs(session, list(base))
     for k, (cf, inp) in base.items():
         got = shop_features_mod.score_color(inp, s) if attrs_on else None
         # Цвет — по правилу источников (Sonnet вытесняет фид); остальные атрибуты — только ответ
-        # Sonnet (у фида их нет).
-        rest = tuple((f, v) for f, v in sonnet.get(k, ()) if f != "color1")
-        if got is None and not rest:
-            out[k] = cf
-            continue
+        # Sonnet (у фида их нет); пол ребёнка — Sonnet, иначе фид; размеры — из наличия.
+        rest = tuple(
+            (f, v)
+            for f, v in extra.get(k, ())
+            if f != "color1" and (attrs_on or f in (F_KID_GENDER, F_KID_SIZE))
+        )
         out[k] = CandidateFeatures(
             cf.id,
             cf.group,
             cf.atom,
             cf.store,
             cf.price_band,
-            attrs=((("color1", got[0]),) if got is not None else ()) + rest,
+            attrs=((("color1", got[0]),) if got is not None else ()) + rest + cf.attrs,
             attr_weight=got[1] if got is not None else 1.0,
         )
     return out
@@ -1821,11 +1904,7 @@ def score_many(
                 thompson[c.atom] = _thompson(prof, c.atom, rng)
     scores: dict[int, float] = {}
     for c in cands:
-        x = 0.0
-        for key in c.feats():
-            w = prof.weights.get(key[0])
-            if w:
-                x += w * c.weight_of(key[0]) * prof.terms.get(key, 0.0)
+        x = sum(_feature_parts(prof, c).values())
         x *= prof.trust
         if c.atom:
             x += thompson.get(c.atom, 0.0)
@@ -1833,14 +1912,25 @@ def score_many(
     return ScoreResult(scores=scores, thompson=thompson, seed=seed)
 
 
-def explain(prof: LiveProfile, cand: CandidateFeatures) -> dict[str, float]:
-    """Вклад каждого признака (для тестов и разбора; наружу не отдаётся)."""
+def _feature_parts(prof: LiveProfile, cand: CandidateFeatures) -> dict[str, float]:
+    """Вклад признаков кандидата до доверия T(n). Размер ребёнка у товара — лучший из размеров в
+    наличии (Ф6), остальные признаки — по одному значению."""
     out: dict[str, float] = {}
     for key in cand.feats():
         w = prof.weights.get(key[0])
-        if w:
-            out[key[0]] = prof.trust * w * cand.weight_of(key[0]) * prof.terms.get(key, 0.0)
+        if not w:
+            continue
+        v = w * cand.weight_of(key[0]) * prof.terms.get(key, 0.0)
+        if key[0] == F_KID_SIZE:
+            out[key[0]] = max(out.get(key[0], v), v)
+        else:
+            out[key[0]] = out.get(key[0], 0.0) + v
     return out
+
+
+def explain(prof: LiveProfile, cand: CandidateFeatures) -> dict[str, float]:
+    """Вклад каждого признака (для тестов и разбора; наружу не отдаётся)."""
+    return {f: prof.trust * v for f, v in _feature_parts(prof, cand).items()}
 
 
 def cold_start_label(prof: LiveProfile) -> str:
@@ -1854,6 +1944,8 @@ __all__ = [
     "POP_KEY",
     "SRC_DAROM",
     "SRC_SHOP",
+    "F_KID_GENDER",
+    "F_KID_SIZE",
     "CandidateFeatures",
     "Decision",
     "DwellRef",
@@ -1885,6 +1977,7 @@ __all__ = [
     "profile_enabled",
     "reset_caches",
     "score_many",
+    "shop_gender",
     "session_start",
     "shop_features",
     "weights_for",

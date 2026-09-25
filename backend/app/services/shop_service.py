@@ -927,14 +927,57 @@ async def _live_terms(
     parts.append(color)
     attrs = _attr_terms(contrib)
     parts.append(attrs)
+    gender = _kid_gender_term(contrib)
+    parts.append(gender)
+    parts.append(_kid_size_term(contrib))
     x: ColumnElement[Any] = literal(0.0)
     for part in parts:
         if part is not None:
             x = x + part
     return LiveTerms(
         prof.cap * func.tanh(x / prof.cap),
-        needs_features=color is not None or attrs is not None,
+        needs_features=color is not None or attrs is not None or gender is not None,
     )
+
+
+def _kid_gender_term(contrib: Mapping[str, Mapping[str, float]]) -> ColumnElement[Any] | None:
+    """Ф6: пол ребёнка — то же правило, что `feed_profile.shop_gender`: уверенный ответ Sonnet (не
+    UNCLEAR), иначе сегмент фида."""
+    table = contrib.get(feed_profile.F_KID_GENDER)
+    if not table:
+        return None
+    f = ShopProductFeatures
+    genders = sorted(feed_profile.KID_GENDERS)
+    gender = case(
+        (
+            and_(
+                f.source == SOURCE_SONNET,
+                f.attrs_confidence >= shop_features.SCORE_MIN_CONFIDENCE,
+                f.kids_gender.in_(genders),
+            ),
+            f.kids_gender,
+        ),
+        (f.feed_gender.in_(genders), f.feed_gender),
+        else_=None,
+    )
+    return _json_lookup(table, gender)
+
+
+def _kid_size_term(contrib: Mapping[str, Mapping[str, float]]) -> ColumnElement[Any] | None:
+    """Ф6: размер ребёнка — лучший вклад среди детских размеров в наличии (как
+    `feed_profile._feature_parts`): у товара их много, и сумма поднимала бы широкую сетку."""
+    table = contrib.get(feed_profile.F_KID_SIZE)
+    if not table:
+        return None
+    blob = literal(dict(table), JSONB)
+    z = func.unnest(ShopProduct.sizes_in_stock).table_valued("v").render_derived()
+    best = (
+        select(func.max(func.coalesce(cast(blob.op("->>")(z.c.v), Float), 0.0)))
+        .select_from(z)
+        .where(cast(z.c.v, String).like("KIDS\\_%"))
+        .scalar_subquery()
+    )
+    return func.coalesce(best, 0.0)
 
 
 def _attr_terms(contrib: Mapping[str, Mapping[str, float]]) -> ColumnElement[Any] | None:

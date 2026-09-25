@@ -132,6 +132,7 @@ async def rescore(
                 User.rating,
                 User.banned_until,
                 Category.group_key,  # сезонность (owner 2026-07-24)
+                Category.key.label("category_key"),  # сезон детской верхней одежды (Ф6)
             )
             .join(User, User.id == Item.owner_id)
             .join(Category, Category.id == Item.category_id)
@@ -186,6 +187,7 @@ async def rescore(
                 owner_banned_until=row.banned_until,
                 presentation_quality=row.presentation_quality,
                 group_key=row.group_key,
+                category_key=row.category_key,
                 rej_baseline=baseline,
             ),
         }

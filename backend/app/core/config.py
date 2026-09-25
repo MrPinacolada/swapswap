@@ -1262,12 +1262,22 @@ class Settings(BaseSettings):
     profile_w_print: float = 4.0
     profile_w_style: float = 5.0
     profile_w_silhouette: float = 2.0
-    # Линии KIDS — свои веса (план §Kids п.6); пол и рост придут в Ф6.
+    # Линии KIDS — свои веса (план §Kids п.6).
     profile_kids_w_group: float = 6.0
     profile_kids_w_atom: float = 15.0
     profile_kids_w_color1: float = 6.0
     profile_kids_w_color2: float = 2.0
     profile_kids_w_print: float = 6.0
+    # Ф6 (FEED_KIDS_PROFILE, по умолчанию выкл): в детских линиях — пол ребёнка и размер (рост,
+    # обувь), лифт на каждое значение: у мамы двоих детей положительны оба. Пол и рост, выведенные
+    # из поведения родителя, — производные данные о ребёнке: включать только после текстов legal
+    # (цель в pd-consent, раздел Kids в recsys, уведомление; план §Kids п.8). Размер на ступень
+    # вверх получает `profile_kids_size_up_credit` решения — «дрейф вверх»: ребёнок растёт, а
+    # размеры, из которых вырос, опускают скипы (без отдельного правила «вырос»).
+    feed_kids_profile: bool = False
+    profile_kids_w_gender: float = 12.0
+    profile_kids_w_size: float = 12.0
+    profile_kids_size_up_credit: float = Field(0.4, ge=0.0, le=1.0)
     # Ночная подложка `user_feature_taste`: водяной знак = старт джобы − lag; раз в неделю (день
     # недели, 0 = понедельник) — полный пересчёт всех живых аккаунтов вместо инкрементального.
     profile_watermark_lag_sec: int = Field(60, ge=0)
