@@ -7,19 +7,26 @@
 
 - **размер** — модальный `items.size` собственных публикаций (любой статус: снятая с ленты вещь
   всё равно была её размера) + размеры, которые она выбирала в шторке фильтров (Valkey
-  `shop:sizes:{uid}`, 30 дней). По шкалам (D-52): размер одежды ничего не говорит про обувь;
-- **ценовой коридор** — медиана `shop_favorites.saved_price` при ≥ 3 сохранениях → [0.5·m, 2·m];
-  выбранный в шторке `price_max` (Valkey `shop:price_max:{uid}`) режет потолок сверху — это
-  прямое слово человека, оно сильнее догадки по сохранённому;
+  `shop:sizes:{uid}:{position}`, 30 дней). По шкалам (D-52): размер одежды ничего не говорит про
+  обувь. Выбор в шторке ВЫТЕСНЯЕТ догадку по своей шкале, а не копится с ней (K-LEAK/M12);
+- **ценовой коридор** — медиана `shop_favorites.saved_price` товаров СВОЕЙ ветки при ≥ 3
+  сохранениях → [0.5·m, 2·m]; выбранный в шторке `price_max` (Valkey
+  `shop:price_max:{uid}:{position}`) режет потолок сверху — это прямое слово человека, оно
+  сильнее догадки по сохранённому; снятый потолок перестаёт действовать сразу (M14);
 - **цвет** — две самые частые семьи `visual_attrs.color_primary` по вещам гардероба (свои и из
   магазинов) при ≥ 5 вещах с цветом; сравнение с товаром — через `shop_color_map`;
 - **комплементарность** — счётчики вещей гардероба по `group_key` при ≥ 6 вещах: группа, где
   пусто, — вверх; группа, которой в шкафу уже вдвое больше среднего, — вниз;
 - **город** — `users.city` против `shop_stores.cities`: сеть без офлайна в её городе ниже.
 
+Профиль — ПО ПОЗИЦИИ ленты (K-LEAK, план ленты 25.09 §Kids п.0): у основной и детской ленты
+свои коридор, память шторки, кэш, размеры и палитра. Мама, сохранившая детское по 500 ₽, не
+получает взрослый коридор [250, 1000]; её чёрный шкаф не красит детскую ленту в чёрное; рост, из
+которого ребёнок вырос (отданные детские вещи), ничего не поднимает. Общий только город.
+
 Всё это РАНЖИРУЕТ, а не прячет (§3а.2 против §3): размер и цена здесь — догадки, и спрятать по
 догадке значит молча вырезать полкаталога у той, кто публиковала чужие вещи; прятать явно умеет
-фильтр. Профиль собирается раз на запрос и живёт в Valkey `shop:profile:{uid}`
+фильтр. Профиль собирается раз на запрос и живёт в Valkey `shop:profile:{uid}:{position}`
 `shop_profile_ttl_sec` секунд; при выключателе персонализации (юрист §5 п.3) — пустой профиль
 без единого запроса.
 
@@ -39,13 +46,18 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from redis.asyncio import Redis
-from sqlalchemy import Float, and_, case, cast, func, select
+from sqlalchemy import Boolean, Float, and_, case, cast, false, func, literal, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 
 from app.core.config import Settings
 from app.models.category import Category
-from app.models.enums import SIZE_SCALE_MEMBERS, ShopProductStatus, SizeScale
+from app.models.enums import (
+    SIZE_SCALE_MEMBERS,
+    ShopPlacement,
+    ShopProductStatus,
+    SizeScale,
+)
 from app.models.item import Item
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
@@ -53,7 +65,7 @@ from app.models.wardrobe_item import WardrobeItem
 from app.services import shop_color_map
 
 if TYPE_CHECKING:
-    from app.services.shop_service import FeedFilters
+    from app.services.shop_service import FeedFilters, Position
 
 _log = logging.getLogger("swap.shop.profile")
 
@@ -73,18 +85,50 @@ _SCALE_OF: dict[str, str] = {
     member.value: scale.value for scale, members in SIZE_SCALE_MEMBERS.items() for member in members
 }
 
+# K-LEAK: размер из собственных публикаций берётся только по взрослым шкалам и только для основной
+# ленты. Отданная детская вещь — это рост, из которого ребёнок УЖЕ вырос (срез M12): +1 ей значило
+# бы поднимать то, что мало. Детский размер лента Kids знает только из своей шторки.
+_ADULT_SCALES: tuple[SizeScale, ...] = (SizeScale.APPAREL, SizeScale.SHOE)
 
-def profile_key(user_id: int) -> str:
-    return f"shop:profile:{user_id}"
+# Позиция ленты → ветка товара. Зеркало `shop_service._BRANCH` (импорт оттуда — цикл); держит
+# их вместе `test_shop_profile.py::test_branch_matches_the_feed_visibility`.
+_BRANCH_OF: dict[str, str] = {"main": "women", "kids": "kids"}
+# Все позиции `shop_service.Position` — для `forget`: память каждой ленты своя, стирать все.
+_POSITIONS: tuple[Position, ...] = ("main", "kids")
+
+# Группа вещи гардероба, которая считается детской (`wardrobe_service._ALLOWED_GROUP_KEYS`), и
+# префикс детских атомиков (`category_service`, KIDS_*) — на случай вещи с атомиком без группы.
+_KIDS_GROUP = "KIDS"
+_KIDS_CATEGORY_PREFIX = "KIDS_"
 
 
-def sizes_key(user_id: int) -> str:
-    """SET кодов `ItemSize`, которые человек выбирал в шторке фильтров."""
-    return f"shop:sizes:{user_id}"
+def profile_key(user_id: int, position: Position) -> str:
+    return f"shop:profile:{user_id}:{position}"
 
 
-def price_max_key(user_id: int) -> str:
-    return f"shop:price_max:{user_id}"
+def sizes_key(user_id: int, position: Position) -> str:
+    """HASH шкала → коды `ItemSize` через запятую: последний выбор в шторке по этой шкале."""
+    return f"shop:sizes:{user_id}:{position}"
+
+
+def price_max_key(user_id: int, position: Position) -> str:
+    return f"shop:price_max:{user_id}:{position}"
+
+
+def product_branch() -> ColumnElement[str]:
+    """Ветка товара так же, как её видит лента (`shop_service._visible_where`): `attrs.branch`, а
+    без него — по размещению магазина (KIDS → kids, остальное → women)."""
+    default = case(
+        (ShopStore.placement == ShopPlacement.KIDS, literal("kids")), else_=literal("women")
+    )
+    return func.coalesce(ShopProduct.attrs["branch"].astext, default)
+
+
+def _is_kids_wardrobe() -> ColumnElement[bool]:
+    return or_(
+        WardrobeItem.group_key == _KIDS_GROUP,
+        WardrobeItem.category_key.startswith(_KIDS_CATEGORY_PREFIX, autoescape=True),
+    )
 
 
 @dataclass(frozen=True)
@@ -117,15 +161,17 @@ async def load(
     s: Settings,
     *,
     user_id: int,
+    position: Position,
 ) -> ShopProfile:
-    """Профиль на запрос: кэш Valkey → как есть; промах → пять маленьких запросов и запись в кэш.
-    Без Valkey (тесты, вызовы мимо роутера) — каждый раз заново: правильность важнее экономии.
-    Выключателя «не подстраивать» нет (владелец 23.09): профиль строится всем живым."""
-    cached = await _read_cache(redis, user_id)
+    """Профиль ленты `position` на запрос: кэш Valkey → как есть; промах → пять маленьких
+    запросов и запись в кэш. Без Valkey (тесты, вызовы мимо роутера) — каждый раз заново:
+    правильность важнее экономии. Выключателя «не подстраивать» нет (владелец 23.09): профиль
+    строится всем живым."""
+    cached = await _read_cache(redis, user_id, position)
     if cached is not None:
         return cached
-    profile = await _build(session, redis, s, user_id=user_id)
-    await _write_cache(redis, s, user_id, profile)
+    profile = await _build(session, redis, s, user_id=user_id, position=position)
+    await _write_cache(redis, s, user_id, position, profile)
     return profile
 
 
@@ -134,19 +180,21 @@ async def load_frozen(
     s: Settings,
     *,
     user_id: int,
+    position: Position,
     as_of: datetime,
 ) -> ShopProfile:
-    """Профиль «на момент якоря» для keyset-фолбэка ленты (H1): мимо кэша, и из базы берётся
-    только то, что было создано до `as_of` — публикации, сохранённое, гардероб. Сердце посреди
-    сессии двигало бы медиану коридора цены, скор плыл бы между страницами, и keyset терял бы
-    карточки; с отсечкой по времени профиль одной сессии один и тот же на каждой странице.
-    Удалённое за сессию (снятое сердце, вещь из шкафа) так не вернуть — это редкость, а цена
-    промаха — одна-две карточки в режиме, который и так аварийный.
+    """Профиль ленты `position` «на момент якоря» для keyset-фолбэка ленты (H1): мимо кэша, и из
+    базы берётся только то, что было создано до `as_of` — публикации, сохранённое, гардероб.
+    Сердце посреди сессии двигало бы медиану коридора цены, скор плыл бы между страницами, и
+    keyset терял бы карточки; с отсечкой по времени профиль одной сессии один и тот же на каждой
+    странице. Удалённое за сессию (снятое сердце, вещь из шкафа) так не вернуть — это редкость, а
+    цена промаха — одна-две карточки в режиме, который и так аварийный.
 
     Память шторки (размеры, «не дороже N») живёт в Valkey без истории, поэтому здесь её нет
     вовсе (ревью H1): фолбэк начинается как раз без Valkey, а ожившее посреди сессии хранилище с
-    чужой за это время шторкой сдвинуло бы коридор цены и увело границу keyset."""
-    return await _build(session, None, s, user_id=user_id, as_of=as_of)
+    чужой за это время шторкой сдвинуло бы коридор цены и увело границу keyset. Разделение по
+    линиям (K-LEAK) то же, что у `load`."""
+    return await _build(session, None, s, user_id=user_id, position=position, as_of=as_of)
 
 
 async def _build(
@@ -155,21 +203,30 @@ async def _build(
     s: Settings,
     *,
     user_id: int,
+    position: Position,
     as_of: datetime | None = None,
 ) -> ShopProfile:
-    sizes = await _sizes_from_items(session, user_id, as_of)
-    for code in await _remembered_sizes(redis, user_id):
-        scale = _SCALE_OF.get(code)
-        if scale is not None:
-            sizes.setdefault(scale, set()).add(code)
+    kids = position == "kids"
+    # K-LEAK: догадка по публикациям — только взрослая и только основной ленте; выбор в шторке
+    # своей ленты вытесняет её по своей шкале целиком (выбрала 46 — 44 из публикаций больше не
+    # «мой»), а не дописывается к ней.
+    sizes = {} if kids else await _sizes_from_items(session, user_id, as_of)
+    sizes.update(await _remembered_sizes(redis, user_id, position))
 
-    saved = select(ShopFavorite.saved_price).where(ShopFavorite.user_id == user_id)
+    # K-LEAK: коридор — по сохранённому СВОЕЙ ветки. Детское по 500 ₽ не сужает взрослую ленту
+    # до [250, 1000], взрослое по 5 000 не задирает детскую.
+    saved = (
+        select(ShopFavorite.saved_price)
+        .join(ShopProduct, ShopProduct.id == ShopFavorite.product_id)
+        .join(ShopStore, ShopStore.id == ShopProduct.store_id)
+        .where(ShopFavorite.user_id == user_id, product_branch() == _BRANCH_OF[position])
+    )
     if as_of is not None:
         saved = saved.where(ShopFavorite.created_at <= as_of)
     prices = [int(p) for p in await session.scalars(saved)]
-    price_lo, price_hi = _corridor(prices, await _remembered_price_max(redis, user_id))
+    price_lo, price_hi = _corridor(prices, await _remembered_price_max(redis, user_id, position))
 
-    colors, group_counts = await _wardrobe(session, user_id, as_of)
+    colors, group_counts = await _wardrobe(session, user_id, kids=kids, as_of=as_of)
     color_words: tuple[str, ...] = ()
     if colors:
         vocabulary = [
@@ -198,9 +255,9 @@ async def _build(
 async def _sizes_from_items(
     session: AsyncSession, user_id: int, as_of: datetime | None = None
 ) -> dict[str, set[str]]:
-    """Модальный размер по каждой шкале среди собственных публикаций любого статуса. Ничья —
-    меньший размер шкалы (детерминированно; какой именно — не важно, важно не прыгать между
-    запросами)."""
+    """Модальный размер по каждой ВЗРОСЛОЙ шкале среди собственных публикаций любого статуса
+    (детские — нет, см. `_ADULT_SCALES`). Ничья — меньший размер шкалы (детерминированно; какой
+    именно — не важно, важно не прыгать между запросами)."""
     where = [Item.owner_id == user_id, Item.size.isnot(None)]
     if as_of is not None:
         where.append(Item.created_at <= as_of)
@@ -209,7 +266,8 @@ async def _sizes_from_items(
     ).all()
     counts = {str(size.value): int(n) for size, n in rows if size is not None}
     out: dict[str, set[str]] = {}
-    for scale, members in SIZE_SCALE_MEMBERS.items():
+    for scale in _ADULT_SCALES:
+        members = SIZE_SCALE_MEMBERS[scale]
         best: str | None = None
         best_n = 0
         for member in members:  # порядок шкалы по возрастанию — он и решает ничью
@@ -238,12 +296,19 @@ def _corridor(prices: Sequence[int], price_max: int | None) -> tuple[int | None,
 
 
 async def _wardrobe(
-    session: AsyncSession, user_id: int, as_of: datetime | None = None
+    session: AsyncSession, user_id: int, *, kids: bool, as_of: datetime | None = None
 ) -> tuple[set[str], dict[str, int]]:
     """Один запрос на оба источника из гардероба: (группа, семья цвета, сколько). Семьи — только
-    известные нейроразметке (`shop_color_map.FAMILIES`), чужое слово в JSON не считается."""
+    известные нейроразметке (`shop_color_map.FAMILIES`), чужое слово в JSON не считается.
+
+    K-LEAK: детская лента видит только детские вещи шкафа, основная — только взрослые. Маме
+    чёрное, ребёнку яркое: пять розовых детских кофт не делают взрослую палитру розовой, а мамин
+    чёрный шкаф не красит детскую ленту."""
     color = WardrobeItem.visual_attrs["color_primary"].astext
-    where = [WardrobeItem.user_id == user_id]
+    # NULL в обеих колонках (вещь без группы и атомика) — взрослая: COALESCE, иначе NOT NULL
+    # выбросил бы её из обеих лент.
+    is_kids = func.coalesce(_is_kids_wardrobe(), false(), type_=Boolean)
+    where = [WardrobeItem.user_id == user_id, is_kids if kids else not_(is_kids)]
     if as_of is not None:
         where.append(WardrobeItem.created_at <= as_of)
     rows = (
@@ -271,50 +336,102 @@ async def _wardrobe(
 
 
 async def remember_filters(
-    redis: Redis | None, s: Settings, *, user_id: int, filters: FeedFilters
+    redis: Redis | None, s: Settings, *, user_id: int, position: Position, filters: FeedFilters
 ) -> None:
-    """Запомнить, что человек выбрал в шторке: размеры (SET, накапливаются) и `price_max`
-    (последний). Зовёт `feed()` на первой странице и только при персонализации. Кэш профиля тут
-    же сбрасывается: выбранный чип должен сказаться на следующем же запросе, а не через TTL.
+    """Запомнить, что человек выбрал в шторке ленты `position`: размеры (по шкале — последний
+    выбор, K-LEAK) и `price_max`. Зовёт `feed()` на первой странице. Кэш профиля этой ленты тут же
+    сбрасывается: выбранный чип должен сказаться на следующем же запросе, а не через TTL. Память
+    другой ленты не трогается.
+
+    M14: первая страница БЕЗ `price_max` — потолок снят, и память о нём стирается сразу, а не
+    держит ленту 30 дней штрафом за «дороже 2 000». Клиент шлёт текущую шторку с каждой первой
+    страницей, и отдельного сигнала «сняла» у него нет: отсутствие потолка и есть это слово.
+    Следствие: пока шторка мобилки живёт в `useState` экрана (shop-feed-mobile: сброс на
+    монтировании и при смене ленты, до M7), запомненный потолок держится, только пока он выбран
+    в шторке, — потерять выбор человека дешевле, чем месяц резать ленту после снятия.
+    Размеры так не стираются: снятый чип размера — «не фильтруй», а не «это не мой размер».
+
     Best-effort: Valkey упал — лента едет без памяти, не падает."""
     if redis is None:
         return
-    sizes = [z.value for z in filters.sizes]
+    by_scale: dict[str, set[str]] = {}
+    for z in filters.sizes:
+        scale = _SCALE_OF.get(z.value)
+        if scale is not None:
+            by_scale.setdefault(scale, set()).add(z.value)
     price_max = (
         filters.price_max if filters.price_max is not None and filters.price_max > 0 else None
     )
-    if not sizes and price_max is None:
-        return
     ttl = s.shop_profile_filter_memory_days * 86400
     try:
+        if not by_scale and price_max is None:
+            # Пустая шторка: кэш сбрасываем, только если потолок действительно был.
+            if await redis.delete(price_max_key(user_id, position)):
+                await redis.delete(profile_key(user_id, position))
+            return
         pipe = redis.pipeline(transaction=False)
-        if sizes:
-            pipe.sadd(sizes_key(user_id), *sizes)
-            pipe.expire(sizes_key(user_id), ttl)
+        if by_scale:
+            pipe.hset(
+                sizes_key(user_id, position),
+                mapping={scale: ",".join(sorted(codes)) for scale, codes in by_scale.items()},
+            )
+            pipe.expire(sizes_key(user_id, position), ttl)
         if price_max is not None:
-            pipe.set(price_max_key(user_id), str(price_max), ex=ttl)
-        pipe.delete(profile_key(user_id))
+            pipe.set(price_max_key(user_id, position), str(price_max), ex=ttl)
+        else:
+            pipe.delete(price_max_key(user_id, position))
+        pipe.delete(profile_key(user_id, position))
         await pipe.execute()
     except Exception:  # noqa: BLE001 — память шторки не важнее ленты
         _log.warning("shop-profile: remember filters failed (user %s)", user_id)
 
 
-async def _remembered_sizes(redis: Redis | None, user_id: int) -> set[str]:
+async def forget(redis: Redis | None, user_id: int) -> None:
+    """Удаление аккаунта (security 24.09 L-3): память шторки и кэш профиля ВСЕХ лент уходят
+    сразу, а не через 30 дней TTL — размеры и потолок цены это предпочтения человека. Заодно
+    ключи до K-LEAK без позиции (`shop:sizes:{uid}` и т. п.): TTL их ещё не добрал. Best-effort:
+    Valkey упал — аккаунт всё равно удалён, ключи дойдут по TTL."""
     if redis is None:
-        return set()
+        return
+    keys = [
+        key(user_id, position)
+        for position in _POSITIONS
+        for key in (profile_key, sizes_key, price_max_key)
+    ]
+    keys += [f"shop:{kind}:{user_id}" for kind in ("profile", "sizes", "price_max")]
     try:
-        raw = await redis.smembers(sizes_key(user_id))  # type: ignore[misc]
+        await redis.delete(*keys)
+    except Exception:  # noqa: BLE001 — удаление аккаунта не падает из-за кэша
+        _log.warning("shop-profile: forget failed (user %s)", user_id)
+
+
+async def _remembered_sizes(
+    redis: Redis | None, user_id: int, position: Position
+) -> dict[str, set[str]]:
+    """Шкала → последний выбор в шторке этой ленты. Чужой или битый код отбрасывается: поле
+    шкалы принимает только коды своей шкалы."""
+    if redis is None:
+        return {}
+    try:
+        raw = await redis.hgetall(sizes_key(user_id, position))  # type: ignore[misc]
     except Exception:  # noqa: BLE001
         _log.warning("shop-profile: Valkey read failed (user %s)", user_id)
-        return set()
-    return {str(v) for v in raw if str(v) in _SCALE_OF}
+        return {}
+    out: dict[str, set[str]] = {}
+    for scale, codes in raw.items():
+        mine = {c for c in str(codes).split(",") if _SCALE_OF.get(c) == str(scale)}
+        if mine:
+            out[str(scale)] = mine
+    return out
 
 
-async def _remembered_price_max(redis: Redis | None, user_id: int) -> int | None:
+async def _remembered_price_max(
+    redis: Redis | None, user_id: int, position: Position
+) -> int | None:
     if redis is None:
         return None
     try:
-        raw = await redis.get(price_max_key(user_id))
+        raw = await redis.get(price_max_key(user_id, position))
     except Exception:  # noqa: BLE001
         return None
     try:
@@ -365,11 +482,11 @@ def _parse(raw: str) -> ShopProfile | None:
         return None
 
 
-async def _read_cache(redis: Redis | None, user_id: int) -> ShopProfile | None:
+async def _read_cache(redis: Redis | None, user_id: int, position: Position) -> ShopProfile | None:
     if redis is None:
         return None
     try:
-        raw = await redis.get(profile_key(user_id))
+        raw = await redis.get(profile_key(user_id, position))
     except Exception:  # noqa: BLE001
         _log.warning("shop-profile: cache read failed (user %s)", user_id)
         return None
@@ -377,12 +494,12 @@ async def _read_cache(redis: Redis | None, user_id: int) -> ShopProfile | None:
 
 
 async def _write_cache(
-    redis: Redis | None, s: Settings, user_id: int, profile: ShopProfile
+    redis: Redis | None, s: Settings, user_id: int, position: Position, profile: ShopProfile
 ) -> None:
     if redis is None:
         return
     try:
-        await redis.set(profile_key(user_id), _dump(profile), ex=s.shop_profile_ttl_sec)
+        await redis.set(profile_key(user_id, position), _dump(profile), ex=s.shop_profile_ttl_sec)
     except Exception:  # noqa: BLE001
         _log.warning("shop-profile: cache write failed (user %s)", user_id)
 

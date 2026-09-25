@@ -308,7 +308,7 @@ async def test_profile_and_taste_change_between_pages_nothing_lost(
             await s.merge(UserStoreTaste(user_id=uid, store_id=st, taste_score=8.0))
             if page_no < len(decoys):
                 s.add(ShopFavorite(user_id=uid, product_id=decoys[page_no], saved_price=500))
-        await r.delete(shop_profile.profile_key(uid))
+        await r.delete(shop_profile.profile_key(uid, "main"))
 
     try:
         shown, _ = await _walk(api, uid, limit=20, keep_in_hand=5, between=between)
@@ -514,7 +514,7 @@ async def test_fallback_ignores_filter_memory_when_valkey_comes_back(sm: SM) -> 
                 break
             assert _decode(cursor).get("m") == "k"
             price_max = [1400, 4600, 1900, 3600, 2500][page_no % 5]
-            await r.set(shop_profile.price_max_key(uid), str(price_max))
+            await r.set(shop_profile.price_max_key(uid, "main"), str(price_max))
     finally:
         await r.aclose()
     _assert_complete(shown, catalogue)

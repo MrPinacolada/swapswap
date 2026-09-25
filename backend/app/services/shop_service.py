@@ -1050,13 +1050,17 @@ async def feed(
     # Фаза C (D-0.49, `shop_profile`): шторка первой страницы запоминается ДО сборки профиля —
     # выбранный чип должен сказаться на этом же запросе, а не через TTL кэша.
     if first_page:
-        await shop_profile.remember_filters(redis, s, user_id=user_id, filters=filters)
+        await shop_profile.remember_filters(
+            redis, s, user_id=user_id, position=position, filters=filters
+        )
     # Режим множества читает живой профиль: границы keyset нет, и профилю можно меняться между
     # страницами. Фолбэку нужен один и тот же скор на всех страницах — профиль на момент якоря.
     profile = (
-        await shop_profile.load_frozen(session, s, user_id=user_id, as_of=cur.anchor)
+        await shop_profile.load_frozen(
+            session, s, user_id=user_id, position=position, as_of=cur.anchor
+        )
         if keyset
-        else await shop_profile.load(session, redis, s, user_id=user_id)
+        else await shop_profile.load(session, redis, s, user_id=user_id, position=position)
     )
     for term in shop_profile.terms(s, profile):
         score = score + term

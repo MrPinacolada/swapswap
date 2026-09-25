@@ -1591,3 +1591,112 @@ async def test_my_size_filter_reads_the_materialized_column(
     uid = await _user(sm, "+79995550089")
     assert (await _feed_ids(api, uid, sizes="APPAREL_44"))[0] == [ids["col"]]
     assert (await _feed_ids(api, uid, sizes="APPAREL_50"))[0] == []
+
+
+async def test_lifted_price_ceiling_brings_dear_products_back_at_once(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M14: сняла «до 2 000» — следующая же первая страница без потолка ставит дорогое на своё
+    место, а не держит его внизу штрафом ещё 30 дней. Потолок детской ленты взрослую не режет
+    (K-LEAK)."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    # При равном скоре новые первыми: дорогое заводим последним, без штрафа оно наверху.
+    ids = await _flat_catalogue(sm, {"cheap": {"price": 1500}, "dear": {"price": 9000}})
+    uid = await _user(sm, "+79995550090")
+    assert (await _feed_ids(api, uid))[0] == [ids["dear"], ids["cheap"]]
+
+    assert (await _feed_ids(api, uid, price_max=2000))[0] == [ids["cheap"]]
+    assert (await _feed_ids(api, uid))[0] == [ids["dear"], ids["cheap"]]
+
+    # Потолок, выставленный в ленте Kids, основную ленту не штрафует.
+    await _feed_ids(api, uid, position="kids", price_max=2000)
+    assert (await _feed_ids(api, uid))[0] == [ids["dear"], ids["cheap"]]
+
+
+async def test_kids_hearts_do_not_narrow_the_adult_corridor(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """K-LEAK на эффекте: 10 детских сердец по 500 ₽ давали взрослой ленте коридор [250, 1 000] —
+    всё дороже 1 000 уходило вниз штрафом. Теперь порядок взрослой ленты не меняется."""
+    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
+    kids = {f"k{i}": {"price": 500, "attrs": {"branch": "kids"}} for i in range(10)}
+    ids = await _flat_catalogue(sm, {**kids, "cheap": {"price": 700}, "dear": {"price": 3000}})
+    uid = await _user(sm, "+79995550091")
+    before = (await _feed_ids(api, uid))[0]
+    assert before == [ids["dear"], ids["cheap"]]
+    for i in range(10):
+        r = await api.post(f"/shop/products/{ids[f'k{i}']}/favorite", headers=_auth(uid))
+        assert r.status_code == 200, r.text
+    # Сердце кэш профиля не сбрасывает (TTL 5 минут) — стираем сами, иначе вторая страница
+    # отдала бы снимок до сердец, и тест прошёл бы и на старом коде.
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        async for key in redis.scan_iter(match=f"shop:profile:{uid}*"):
+            await redis.delete(key)
+    finally:
+        await redis.aclose()
+    assert (await _feed_ids(api, uid))[0] == before
+
+
+async def test_account_deletion_forgets_the_shop_sheet_of_every_lane(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """Security 24.09 L-3: размеры и потолок из шторки — предпочтения человека. Удаление аккаунта
+    стирает память шторки и кэш профиля обеих лент сразу (и ключи до K-LEAK без позиции), а не
+    через 30 дней TTL; чужую память не трогает."""
+    from redis.asyncio import Redis
+
+    from app.services import shop_profile
+
+    await _flat_catalogue(sm, {"a": {"price": 1500}})
+    uid = await _user(sm, "+79995550092")
+    other = await _user(sm, "+79995550093")
+    for who in (uid, other):
+        for position in ("main", "kids"):
+            await _feed_ids(api, who, position=position, price_max=3000, sizes=["APPAREL_44"])
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        await redis.set(f"shop:sizes:{uid}", "legacy")
+        mine = [
+            key(uid, position)
+            for position in ("main", "kids")
+            for key in (
+                shop_profile.profile_key,
+                shop_profile.sizes_key,
+                shop_profile.price_max_key,
+            )
+        ]
+        assert await redis.exists(*mine) == len(mine)
+
+        r = await api.delete("/users/me", headers=_auth(uid))
+        assert r.status_code == 204, r.text
+
+        assert await redis.exists(*mine, f"shop:sizes:{uid}") == 0
+        assert await redis.get(shop_profile.price_max_key(other, "kids")) == "3000"
+        assert await redis.exists(shop_profile.sizes_key(other, "main")) == 1
+    finally:
+        await redis.aclose()
+
+
+async def test_absurd_price_ceiling_is_rejected_and_not_remembered(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """L-1 (security 24.09 B): потолок вне разумного — 422 от валидации, а не 500 из asyncpg, и в
+    память шторки он не попадает: иначе битое число ломало бы профиль ленты и после."""
+    from redis.asyncio import Redis
+
+    from app.services import shop_profile
+
+    await _flat_catalogue(sm, {"a": {"price": 1500}})
+    uid = await _user(sm, "+79995550094")
+    for bad in (10_000_001, 2**70):
+        r = await api.get("/shop/feed", headers=_auth(uid), params={"price_max": bad})
+        assert r.status_code == 422, r.text
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        assert await redis.exists(shop_profile.price_max_key(uid, "main")) == 0
+    finally:
+        await redis.aclose()
+    assert (await _feed_ids(api, uid, price_max=10_000_000))[0]

@@ -46,6 +46,7 @@ from app.services import (
     legal_service,
     onboarding_service,
     rating_service,
+    shop_profile,
     tg_bot_service,
     user_block_service,
     wardrobe_service,
@@ -680,8 +681,13 @@ async def telegram_unlink(user: CurrentUser, sm: SessionmakerDep) -> Response:
 
 
 @router.delete("/users/me", status_code=204, response_class=Response)
-async def delete_me(user: CurrentUser, sm: SessionmakerDep, storage: StorageDep) -> Response:
+async def delete_me(
+    user: CurrentUser, sm: SessionmakerDep, storage: StorageDep, redis: RedisDep
+) -> Response:
     """Delete the account (ст.21, D-33). Soft-delete + immediate PD minimization (incl. avatar
     object + bio, B-04); phone pseudonymized by the 30d worker. 409 if party to a live deal."""
     await account_service.delete_account(sm, user_id=user.id, storage=storage)
+    # Security 24.09 L-3: память шторки Shop и кэш профиля — после коммита удаления (409 выше
+    # сюда не доходит), best-effort.
+    await shop_profile.forget(redis, user.id)
     return Response(status_code=204)
