@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -21,12 +22,12 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.models.enums import ShopInteractionOutcome
 from app.models.shop import ShopProduct, ShopSwipeLeft
 from app.models.shop_interaction import ShopInteraction
 from app.models.user import User
-from app.services import shop_profile, shop_signal_service
+from app.services import legal_service, shop_profile, shop_signal_service
 from app.services.storage import MemoryStorageProvider
 from app.workers import retention
 from tests.test_shop_api import _auth, _seed_shop, _user
@@ -259,12 +260,61 @@ def test_out_is_not_an_outcome_of_the_journal() -> None:
     assert {o.value for o in ShopInteractionOutcome} == {"HEART", "UNHEART", "SKIP", "WARDROBE"}
 
 
-async def test_out_counter_is_off_by_default(
-    api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None
+def _legal_section(slug: str, start: str, end: str) -> str:
+    doc = legal_service.get_document(slug)
+    assert doc is not None, slug
+    head = doc.body.index(start)
+    return doc.body[head : doc.body.index(end, head)]
+
+
+def test_out_counter_on_by_default_is_described_in_goal_12() -> None:
+    """Legal-гейт 25.09 (152-ФЗ ст. 5 ч. 5, достоверность описания): счётчик включён по
+    умолчанию только потому, что Цель 12 его называет. Замок «флаг включён ⇒ текст есть»: каждое
+    место, где legal описал счётчик (pd-consent Цель 12, privacy §3.12 и §6.7б, recsys §2.2 и §5),
+    говорит про эфемерный счётчик переходов без товара, а место со сроком — тот срок, который
+    на деле даёт сетка `shop_out_counter_ttl_sec` (от одного до двух шагов после ухода)."""
+    s = Settings.model_fields
+    if not s["shop_out_counter_enabled"].default:
+        return
+    step = s["shop_out_counter_ttl_sec"].default
+    assert step == 1800
+    # Срок в тексте выводится из дефолта, а не переписывается руками: разъедутся — тест упадёт.
+    lo, hi = step // 60, 2 * step // 60
+    # И он же — фактическая жизнь ключа: от ухода до конца сетки больше шага, но не больше двух.
+    for now in (1_800 * 1000, 1_800 * 1000 + 1, 1_800 * 1000 + 1799.9):
+        life = shop_signal_service.out_counter_expires_at(now, step) - now
+        assert step < life <= 2 * step, (now, life)
+    term = re.compile(rf"(от {lo} до {hi} минут|{lo}–{hi} минут)")
+    no_product = re.compile(r"без (указания конкретного товара|идентификатора товара)")
+    counter = re.compile(r"эфемерн\w* счётчик", re.IGNORECASE)  # любой падеж: «…ным счётчиком»
+
+    sections = {
+        "pd-consent Цель 12": _legal_section("pd-consent", "### Цель 12", "### Цель 13"),
+        "privacy §3.12": _legal_section("privacy", "### 3.12.", "### 3.13."),
+        "privacy §6.7б": _legal_section("privacy", "### 6.7б.", "### 6.7в."),
+        "recsys §2.2": _legal_section("recsys", "### 2.2.", "## 3."),
+        "recsys §5": _legal_section("recsys", "## 5.", "## 6."),
+    }
+    for where, text in sections.items():
+        assert counter.search(text), where
+    for where in ("pd-consent Цель 12", "privacy §3.12", "recsys §2.2", "recsys §5"):
+        assert no_product.search(sections[where]), where
+    for where in ("pd-consent Цель 12", "privacy §6.7б", "recsys §5"):
+        assert term.search(sections[where]), where
+    # Сводка автоматического удаления (privacy §6.8) называет тот же срок.
+    assert term.search(_legal_section("privacy", "### 6.8.", "## 7.")), "privacy §6.8"
+
+
+async def test_out_counter_switched_off_writes_nothing(
+    api: httpx.AsyncClient,
+    sm: SM,
+    shop_on: None,
+    signals_on: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Гейт 25.09 (152-ФЗ ст. 5 ч. 5): у счётчика нет читателя до Ф2b — при включённых сигналах
-    уход всё равно не оставляет в Valkey ничего про человека."""
-    assert get_settings().shop_out_counter_enabled is False  # прод по умолчанию
+    """Выключатель остаётся рабочим: при `shop_out_counter_enabled = False` уход не оставляет в
+    Valkey ничего про человека."""
+    monkeypatch.setattr(get_settings(), "shop_out_counter_enabled", False)
     ids = await _seed_shop(sm)
     uid = await _user(sm, "+79995557016")
     r = await api.post(f"/shop/products/{ids['a2']}/out", headers=_auth(uid))
@@ -522,3 +572,39 @@ async def test_concurrent_double_skip_is_one_fresh_decision(sm: SM) -> None:
         _u2, fresh2 = await pending
         await second.commit()
     assert (fresh1, fresh2) == (True, False)
+
+
+async def test_colour_snapshot_follows_the_source_rule(
+    api: httpx.AsyncClient, sm: SM, shop_on: None, signals_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Снимок цвета в журнале — по правилу источников (план ленты 25.09, Ф3): ответ Sonnet
+    вытесняет слово фида; без Sonnet — слово фида, пока включён запасной путь; выключен — NULL."""
+    from app.services import shop_features
+
+    ids = await _seed_shop(sm)
+    uid = await _user(sm, "+79995557020")
+    h = _auth(uid)
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopProduct)
+            .where(ShopProduct.id.in_([ids["a1"], ids["a2"], ids["a3"]]))
+            .values(attrs={"color": "Чёрный"})
+        )
+        prod = await s.get(ShopProduct, ids["a1"])
+        assert prod is not None
+        row = await shop_features.ensure_row(s, prod)
+        shop_features.apply_sonnet(
+            row,
+            {"color_primary": "BEIGE", "style_tags": []},
+            sig="x",
+            cache_key=None,
+            model="m",
+            batch_id="b",
+            version=1,
+        )
+    await api.post(f"/shop/products/{ids['a1']}/favorite", headers=h, json={})
+    await api.post(f"/shop/products/{ids['a2']}/favorite", headers=h, json={})
+    monkeypatch.setattr(get_settings(), "shop_color_feed_fallback", False)
+    await api.post(f"/shop/products/{ids['a3']}/favorite", headers=h, json={})
+    rows = {r.product_id: r.color_family for r in await _rows(sm, uid)}
+    assert rows == {ids["a1"]: "BEIGE", ids["a2"]: "BLACK", ids["a3"]: None}

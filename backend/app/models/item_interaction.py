@@ -22,15 +22,25 @@
   (тап-бот, §4.5); отдельной колонки-метки нет, признак выводится из хранимых полей.
 
 Ретеншн (§3.3/§12.1): строка живёт 90 дней (у ушедшего аккаунта — до конца grace, см. выше);
-позиционные колонки (`position`/`session_seq` и deck-пара `explore`/`deck_position`) NULL-яются
-через 14 (legal). BRIN по created_at — это
-будущая крупнейшая таблица проекта (@10k DAU — 0.45–1.2 млн строк/день, §12.1), btree на ней
-стоил бы дороже самих строк.
+позиционные колонки (`position`/`session_seq` и deck-пара `explore`/`deck_position`, а с волны C
+и весь серверный лог выдачи — см. `POSITION_COLUMNS`) NULL-яются через 14 (legal). BRIN по
+created_at — это будущая крупнейшая таблица проекта (@10k DAU — 0.45–1.2 млн строк/день,
+§12.1), btree на ней стоил бы дороже самих строк.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, Boolean, Enum, ForeignKey, Index, Integer, SmallInteger, String
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
@@ -65,6 +75,28 @@ class ItemInteraction(Base, IdCreatedMixin):
     # (проставляет СЕРВЕР одним LPOS при ack).
     explore: Mapped[bool | None] = mapped_column(Boolean)
     deck_position: Mapped[int | None] = mapped_column(SmallInteger)
+    # Внимание (Ф2, владелец 25.09): открывала ли второй экран карточки (описание) до решения.
+    # NULL — клиент поля не прислал (старые линии OTA), это не «нет».
+    info_opened: Mapped[bool | None] = mapped_column(Boolean)
+    # Серверный лог выдачи (Ф1, `services/feed_log`): проставляет СЕРВЕР при записи решения из
+    # меты отданной страницы, клиент ничего не шлёт. page_seq — номер страницы колоды (L(k)),
+    # explore_propensity — вероятность ε-пина (IPS), lane — линия профиля по вещи, variant —
+    # плечо холдаута, policy_version — какая формула отдала страницу, client_version — версия
+    # приложения, cold_start_variant — сборка первой страницы новичка. Все — технические поля
+    # Цели 13: NULL-яются ретеншном позиций через 14 дней вместе с position/deck_position.
+    page_seq: Mapped[int | None] = mapped_column(SmallInteger)
+    explore_propensity: Mapped[float | None] = mapped_column(Float)
+    lane: Mapped[str | None] = mapped_column(String(16))
+    variant: Mapped[str | None] = mapped_column(String(8))
+    policy_version: Mapped[str | None] = mapped_column(String(24))
+    client_version: Mapped[str | None] = mapped_column(String(20))
+    cold_start_variant: Mapped[str | None] = mapped_column(String(16))
+    # План ленты 25.09 (Ф3): семья цвета вещи СНИМКОМ на момент решения — одна из 16 семей
+    # `moderation._COLORS_PRIMARY` (тот же словарь у Shop, `shop_color_map.FAMILIES`). Снимок, а не
+    # джойн на item_features: перемодерация перезаписывает признаки, а решение принималось по
+    # тому цвету, что был. NULL — у вещи нет цвета с уверенностью ≥ 0,5 (игрушка, книга, мусор,
+    # неуверенная модель) или строка до Ф3. Атрибут вещи, не человека; живёт 90 дней со строкой.
+    color_family: Mapped[str | None] = mapped_column(String(20))
 
     __table_args__ = (
         # Агрегация вкуса читает по юзеру и времени (§3.2); отдельный btree по user_id не нужен —
@@ -74,3 +106,21 @@ class ItemInteraction(Base, IdCreatedMixin):
         # append-only и станет крупнейшей (§12.1, флаг BA архитектору).
         Index("ix_item_interactions_created_brin", "created_at", postgresql_using="brin"),
     )
+
+
+#: Технические поля строки, которые живут 14 дней, а не 90 (legal, Цель 13): позиция, ε и весь
+#: серверный лог выдачи. Один список на ретеншн (`workers/feed_signals.null_stale_positions`) и
+#: на тесты, чтобы новая колонка не пережила срок молча.
+POSITION_COLUMNS: tuple[str, ...] = (
+    "position",
+    "session_seq",
+    "explore",
+    "deck_position",
+    "page_seq",
+    "explore_propensity",
+    "lane",
+    "variant",
+    "policy_version",
+    "client_version",
+    "cold_start_variant",
+)

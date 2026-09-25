@@ -3,7 +3,7 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -29,6 +29,8 @@ import { Screen } from '../../components/ui/Screen';
 import { UpdateBanner } from '../../components/ui/UpdateBanner';
 import { useTabBarInset } from '../../navigation/FloatingTabBar';
 import type { RootStackParamList, TabParamList } from '../../navigation/types';
+import { deckTailReduce } from '../../lib/deckTail';
+import { MAX_DUPLICATE_HOPS } from '../../lib/feedPaging';
 import { newInteractionId, nextFeedSessionSeq, recordPagePositions } from '../../lib/feedSignals';
 import { retryKindOf } from '../../lib/retryQueue';
 import type { FeedPosition } from '../../lib/shopFeed';
@@ -121,6 +123,13 @@ export function ShopFeedScreen() {
   const positions = useRef(new Map<number, number>());
   // S-LOG: какие карточки пришли ε-пином (пометка выдачи, в карточке её нет).
   const exploreFlags = useRef(new Map<number, boolean>());
+  // Хвост колоды (`lib/deckTail`, UX-гейт волны C): пустая дека при странице в пути — скелетон,
+  // при упавшей догрузке — «Повторить», конец ленты — только когда `next_cursor` кончился.
+  const [tail, dispatchTail] = useReducer(deckTailReduce, 'more');
+  // id карточек, уже лёгших в колоду: догрузка из одних повторов деку не сдвинет, и её
+  // prefetch-эффект сам больше не выстрелит (длина списка та же) — без этого скелетон висел бы.
+  const shownIds = useRef(new Set<number>());
+  const duplicateHops = useRef(0);
   const filtered = shopFiltersActive(filters);
 
   const load = useCallback(() => {
@@ -142,6 +151,10 @@ export function ShopFeedScreen() {
         reportShopResponse(null);
         cursor.current = page.next_cursor;
         exhausted.current = page.next_cursor == null;
+        shownIds.current = new Set(page.items.map((p) => p.id));
+        duplicateHops.current = 0;
+        dispatchTail({ type: 'reset' });
+        if (exhausted.current) dispatchTail({ type: 'page', fresh: 0, exhausted: true });
         positions.current = new Map();
         recordPagePositions(positions.current, page.items);
         exploreFlags.current = new Map(page.explore);
@@ -161,10 +174,14 @@ export function ShopFeedScreen() {
   }, [position, filters]);
   useEffect(load, [load]);
 
+  // Ссылка на свежий loadMore — для повтора изнутри его же ответа (страница из одних повторов).
+  const loadMoreRef = useRef<(() => void) | null>(null);
   const loadMore = useCallback(() => {
     if (loadingMore.current || exhausted.current || cursor.current == null) return;
     loadingMore.current = true;
+    dispatchTail({ type: 'fetch_start', quiet: false });
     const seq = loadSeq.current;
+    let hop = false;
     const pageCursor = cursor.current;
     // Свайпы, которые уже летят, доезжают до догрузки (не дольше 400 мс): страница, собранная на
     // сервере после них, их учитывает.
@@ -187,18 +204,39 @@ export function ShopFeedScreen() {
         exhausted.current = page.next_cursor == null || page.items.length === 0;
         recordPagePositions(positions.current, page.items);
         for (const [id, flag] of page.explore) exploreFlags.current.set(id, flag);
-        if (page.items.length > 0) {
+        const fresh = page.items.filter((p) => !shownIds.current.has(p.id));
+        for (const p of fresh) shownIds.current.add(p.id);
+        if (fresh.length > 0) {
+          duplicateHops.current = 0;
           setProducts((cur) => {
             const seen = new Set((cur ?? []).map((p) => p.id));
-            return [...(cur ?? []), ...page.items.filter((p) => !seen.has(p.id))];
+            return [...(cur ?? []), ...fresh.filter((p) => !seen.has(p.id))];
           });
+        } else if (!exhausted.current) {
+          if (duplicateHops.current < MAX_DUPLICATE_HOPS) {
+            duplicateHops.current += 1;
+            hop = true;
+          } else {
+            exhausted.current = true;
+          }
         }
+        dispatchTail({ type: 'page', fresh: fresh.length, exhausted: exhausted.current });
       })
-      .catch(() => undefined)
+      .catch(() => {
+        // Потолок ожидания — таймаут `api()` (15 с): дольше скелетон на пустой деке не висит.
+        if (seq === loadSeq.current) dispatchTail({ type: 'error', quiet: false });
+      })
       .finally(() => {
-        if (seq === loadSeq.current) loadingMore.current = false;
+        if (seq !== loadSeq.current) return;
+        loadingMore.current = false;
+        if (hop) loadMoreRef.current?.();
       });
   }, [position, filters]);
+  useEffect(() => {
+    loadMoreRef.current = loadMore;
+  }, [loadMore]);
+  // «Повторить» на упавшей догрузке: обёртка, чтобы событие нажатия не ушло аргументом.
+  const retryMore = useCallback(() => loadMore(), [loadMore]);
 
   // Источники чипов фильтров — по позиции; отказ тихий (шторка покажет только цену).
   useEffect(() => {
@@ -510,6 +548,8 @@ export function ShopFeedScreen() {
           onPress={onPress}
           onStorePress={onStorePress}
           onNeedMore={loadMore}
+          tail={tail}
+          onRetry={retryMore}
           paused={paused}
           endOverlay={deckEnd}
         />

@@ -29,12 +29,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.models.category import Category
 from app.models.deal import Deal
-from app.models.enums import InteractionOutcome, ItemStatus
+from app.models.enums import InteractionOutcome, ItemStatus, TasteLane
 from app.models.item import Item
 from app.models.item_interaction import ItemInteraction
 from app.models.user import User
 from app.schemas.swipe import SwipeSignalIn
-from app.services import feed_deck
+from app.services import feed_deck, feed_log
+from app.services.item_features import color_family_of
 
 _log = logging.getLogger(__name__)
 
@@ -142,6 +143,16 @@ async def record_swipe(
     # §3 труба C: сырьё вкуса — у ВСЕХ (D-127, owner 2026-08-28: основание договорное,
     # прежний opt-in Цели 11 снят; поле User.taste_profile_opt_in мертво до уборки).
     category_key, group_key = await _category_snapshot(session, item.category_id)
+    lane = TasteLane.for_darom(group_key)
+    # Колода по линии (волна C): детскую вещь ищем сначала в детской колоде, взрослую — во
+    # взрослой; вторая — на случай детского под явным фильтром групп во взрослом режиме.
+    deck_lanes = (
+        (feed_deck.LANE_KIDS, feed_deck.LANE_DAROM)
+        if lane is TasteLane.KIDS_DAROM
+        else (feed_deck.LANE_DAROM, feed_deck.LANE_KIDS)
+    )
+    # План ленты 25.09 (Ф3): семья цвета снимком — решение принималось по этому цвету.
+    color_family = await color_family_of(session, item.id)
     deck_position: int | None = None
     explore: bool | None = None
     if settings.feed_deck_enabled:
@@ -150,8 +161,12 @@ async def record_swipe(
         # оценки сортировки и отдельно меряет ценность разведки). NULL в legacy и в shadow
         # (там юзер видел legacy-выдачу, deck-координата показа не соответствует).
         deck_position, explore = await feed_deck.swipe_deck_marks(
-            redis, user_id=user.id, item_id=item.id
+            redis, user_id=user.id, item_id=item.id, lanes=deck_lanes
         )
+    # Серверный лог выдачи (Ф1, волна C): мета отданной страницы — номер страницы, пропенсити ε,
+    # плечо холдаута, формула. Клиент ничего не шлёт. Карточки не из ленты (поиск, «Пропущенные»)
+    # меты не имеют — поля NULL.
+    meta = await feed_log.lookup_any(redis, user_id=user.id, streams=deck_lanes, item_id=item.id)
     session.add(
         ItemInteraction(
             user_id=user.id,
@@ -162,10 +177,20 @@ async def record_swipe(
             dwell_ms=body.dwell_ms,
             photo_views=photo_views,
             zoomed=body.zoomed,
+            info_opened=body.info_opened,
             position=body.position,
             session_seq=body.session_seq,
             explore=explore,
             deck_position=deck_position,
+            lane=lane.value,
+            page_seq=meta.page_seq if meta else None,
+            # Пропенсити нужна только ε-показу (IPS); у ранжированной карточки её нет.
+            explore_propensity=meta.explore_propensity if meta and explore else None,
+            variant=meta.variant if meta else None,
+            policy_version=meta.policy_version if meta else None,
+            cold_start_variant=meta.cold_start_variant if meta else None,
+            client_version=await feed_log.client_version(session, user.id),
+            color_family=color_family,
         )
     )
 
@@ -212,5 +237,7 @@ async def record_unfavorite(session: AsyncSession, *, user: User, item_id: int) 
             category_key=category_key,
             group_key=group_key,
             outcome=InteractionOutcome.UNFAVORITE,
+            lane=TasteLane.for_darom(group_key).value,
+            color_family=await color_family_of(session, item_id),
         )
     )

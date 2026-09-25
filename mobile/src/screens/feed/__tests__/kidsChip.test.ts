@@ -7,6 +7,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { DECK_PREFETCH_AT } from '../../../lib/deckTail';
+
 const read = (rel: string): string => readFileSync(join(__dirname, '..', '..', '..', rel), 'utf8');
 const FEED = read('screens/feed/FeedScreen.tsx');
 const SHEET = read('components/feed/FeedFilterSheet.tsx');
@@ -65,7 +67,9 @@ describe('чип «Детское» в Даром', () => {
 });
 
 describe('PREFETCH_AT колоды Shop', () => {
+  // Порог переехал в общий `lib/deckTail` (волна C: тот же у Даром); эффект — в deckTail.test.ts.
   it('догрузка при трёх оставшихся карточках', () => {
-    expect(DECK).toMatch(/^const PREFETCH_AT = 3;$/m);
+    expect(DECK).toContain('deckNeedsMore(products.length, cursor)');
+    expect(DECK_PREFETCH_AT).toBe(3);
   });
 });

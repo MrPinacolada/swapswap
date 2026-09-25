@@ -57,7 +57,7 @@ from app.shop.connectors.base import (
     normalize_size_label,
     normalize_text,
 )
-from app.shop.dto import Branch, NetworkKey, NormalizedSku, Placement, RawOffer
+from app.shop.dto import Audience, Branch, NetworkKey, NormalizedSku, Placement, RawOffer
 
 # ── размеры ──────────────────────────────────────────────────────────────────────────────────
 
@@ -255,6 +255,19 @@ class AdmitadSportmasterConnector(StoreConnector):
         if not aud:
             return "women"  # унисекс без указания аудитории
         return "women" if aud & _WOMEN else None
+
+    def audience_of(self, raw: RawOffer) -> Audience | None:
+        """Аудитория детской карточки → пол вещи (план ленты 25.09, Ф3): только девочки — GIRL,
+        только мальчики — BOY, обе — UNISEX; без указания — не знаем. До 25.09 аудитория
+        выбрасывалась после выбора ветки."""
+        kids = audience(raw) & {"девочки", "мальчики"}
+        if kids == {"девочки", "мальчики"}:
+            return "UNISEX"
+        if kids == {"девочки"}:
+            return "GIRL"
+        if kids == {"мальчики"}:
+            return "BOY"
+        return None
 
     # ── размеры (владелец 23.09) ─────────────────────────────────────────────────────────────
     def build_skus(

@@ -1238,3 +1238,95 @@ async def test_add_remove_add_cycle_is_counted_every_time(
     assert third.status_code == 429, third.text
     assert third.json()["error"] == "wardrobe_shop_quota_exceeded"
     assert await _rows(sm, uid) == []
+
+
+# ── Цвет вещи из магазина (план ленты 25.09, Ф3: «add_shop_product пишет цвет») ─────────────
+
+
+async def test_add_writes_feed_colour_as_fallback(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+) -> None:
+    """Sonnet товар ещё не разметил: в шкаф едет одна ось цвета из слова фида с доверием
+    запасного пути; тепло — дефолтом по атомику."""
+    from sqlalchemy import update
+
+    uid = await _user(sm, "+79995559101")
+    await _category(sm)
+    store_id = await _store(sm)
+    pid = await _product(sm, mem_storage, store_id)
+    async with sm() as s, s.begin():
+        await s.execute(
+            update(ShopProduct).where(ShopProduct.id == pid).values(attrs={"color": "Чёрный"})
+        )
+    r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    (wi,) = await _rows(sm, uid)
+    assert wi.visual_attrs is not None
+    assert wi.visual_attrs["color_primary"] == "BLACK"
+    assert wi.visual_attrs["attrs_confidence"] == get_settings().shop_color_feed_confidence
+    assert wi.visual_attrs["print"] is None and wi.visual_attrs["style_tags"] == []
+    assert wi.warmth is WardrobeWarmth.MID
+
+
+async def test_add_writes_the_sonnet_block_and_warmth(
+    api: httpx.AsyncClient,
+    sm: SM,
+    mem_storage: MemoryStorageProvider,
+    shop_on: None,
+    wardrobe_on: None,
+) -> None:
+    from app.models.shop_product_features import ShopProductFeatures
+    from app.services import shop_features
+
+    uid = await _user(sm, "+79995559102")
+    await _category(sm)
+    store_id = await _store(sm)
+    pid = await _product(sm, mem_storage, store_id)
+    async with sm() as s, s.begin():
+        prod = await s.get(ShopProduct, pid)
+        assert prod is not None
+        prod.attrs = {"color": "Чёрный"}  # фид говорит «чёрный», Sonnet увидел красное
+        row = await shop_features.ensure_row(s, prod)
+        shop_features.apply_sonnet(
+            row,
+            {
+                "color_primary": "RED",
+                "color_secondary": "WHITE",
+                "color_confidence": 0.9,
+                "print": "FLORAL",
+                "fit": None,
+                "length": "MIDI",
+                "silhouette": "A_LINE",
+                "material_look": "PLAIN",
+                "style_tags": ["ROMANTIC"],
+                "attrs_confidence": 0.8,
+                "warmth": "LIGHT",
+                "kids_gender": None,
+            },
+            sig="x",
+            cache_key=None,
+            model="m",
+            batch_id="b",
+            version=1,
+        )
+    r = await api.post(f"/shop/products/{pid}/wardrobe", headers=_auth(uid))
+    assert r.status_code == 200, r.text
+    (wi,) = await _rows(sm, uid)
+    assert wi.visual_attrs == {
+        "color_primary": "RED",
+        "color_secondary": "WHITE",
+        "print": "FLORAL",
+        "fit": None,
+        "length": "MIDI",
+        "silhouette": "A_LINE",
+        "material_look": "PLAIN",
+        "style_tags": ["ROMANTIC"],
+        "attrs_confidence": 0.8,
+    }
+    assert wi.warmth is WardrobeWarmth.LIGHT
+    async with sm() as s:
+        assert (await s.get(ShopProductFeatures, pid)) is not None

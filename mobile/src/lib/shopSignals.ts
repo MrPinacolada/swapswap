@@ -19,6 +19,8 @@ export interface ShopCollectedSignals {
   dwellMs: number;
   photoViews: number;
   zoomed: boolean;
+  /** Волна C: открывала экран товара с этой карточки (дольше `SHOP_INFO_OPENED_MIN_MS`). */
+  infoOpened: boolean;
 }
 
 export function shopDecisionSignals(input: {
@@ -37,6 +39,7 @@ export function shopDecisionSignals(input: {
     dwell_ms: collected ? clampSignal(collected.dwellMs, DWELL_MS_MAX) : null,
     photo_views: collected ? clampSignal(collected.photoViews, PHOTO_VIEWS_MAX) : null,
     zoomed: collected ? collected.zoomed : null,
+    info_opened: collected ? collected.infoOpened : null,
     position: clampSignal(input.position ?? NaN, POSITION_MAX),
     session_seq: clampSignal(input.sessionSeq, SESSION_SEQ_MAX),
     ...(input.explore === undefined ? {} : { explore: input.explore }),

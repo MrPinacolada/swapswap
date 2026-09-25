@@ -67,6 +67,9 @@ def _auth(user_id: int) -> dict[str, str]:
 def shop_on(monkeypatch: pytest.MonkeyPatch) -> None:
     # Память проекта: только `monkeypatch.setattr` на синглтон, никакого `cache_clear()`.
     monkeypatch.setattr(get_settings(), "shop_feed_enabled", True)
+    # Тесты этого файла листают страницами до 20 и проверяют квоту, вкус и подмес на них; резка
+    # страницы до 10 (план ленты 25.09) проверяется отдельно в `test_shop_live_profile.py`.
+    monkeypatch.setattr(get_settings(), "shop_live_page_size", 0)
 
 
 async def _user(
@@ -1156,15 +1159,17 @@ async def test_first_page_explores_a_category_the_rank_would_never_show(
     assert cursor is not None
     page2, _ = await _feed_ids(api, uid, limit=10, cursor=cursor)
     assert set(page) & set(page2) == set(), "подмешанное на первой странице не повторяется"
-    # Пальто в ранге стоят последними; на второй странице их ещё нет — она тоже из платьев.
-    assert all(i in d_ids for i in page2)
+    # L12 (аудит 25.09): подмес на КАЖДОЙ странице. Пальто в ранге стоят последними, так что на
+    # второй странице ровно одно пальто — из ε-слота, и не то, что было на первой.
+    explored2 = [i for i in page2 if i in c_ids]
+    assert len(explored2) == 1 and explored2 != explored, (page, page2)
 
 
 async def test_feed_card_marks_the_explore_slot_for_the_decision_log(
     api: httpx.AsyncClient, sm: SM, shop_on: None
 ) -> None:
     """S-LOG: клиент возвращает `explore` в теле решения, значит карточка колоды обязана его нести.
-    Ровно ε-слот помечен, ранжированные — нет; на второй странице подмеса нет вовсе."""
+    Ровно ε-слот помечен, ранжированные — нет; на второй странице — свой ε-слот (L12)."""
     _d_ids, c_ids = await _catalogue(sm, dresses=25, coats=5)
     uid = await _user(sm, "+79995550053")
     r = await api.get("/shop/feed", headers=_auth(uid), params={"limit": 10})
@@ -1179,7 +1184,8 @@ async def test_feed_card_marks_the_explore_slot_for_the_decision_log(
         params={"limit": 10, "cursor": r.json()["next_cursor"]},
     )
     assert r2.status_code == 200, r2.text
-    assert not any(it["explore"] for it in r2.json()["items"])
+    flagged2 = {it["id"] for it in r2.json()["items"] if it["explore"] is True}
+    assert len(flagged2) == 1 and flagged2 <= set(c_ids), r2.json()["items"]
     assert shown.isdisjoint(it["id"] for it in r2.json()["items"])
 
 
@@ -1237,68 +1243,29 @@ async def test_first_page_logs_bubble_metrics(
     assert not any("пузырь" in m for m in lines)
 
 
-async def test_session_hash_is_written_but_the_shop_feed_ignores_it(
+async def test_shop_decisions_no_longer_write_the_session_hash(
     api: httpx.AsyncClient, sm: SM, shop_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """feed-signals §12.4: сердце и скип в Shop по-прежнему пишут общий hash `feed:sess:{uid}`
-    (его читает колода Даром), но лента магазинов слагаемое больше НЕ читает (H1, план 25.09):
-    живой профиль придёт в Ф2b, а плывущий между страницами скор ломал бы keyset-фолбэк.
-    Сердце на пальто не поднимает второе пальто над платьями."""
+    """Ф2b (план ленты 25.09): сессионный буст Shop удалён. Даже при включённом
+    `feed_sess_enabled` сердце и скип товара не пишут hash `feed:sess:{uid}` — сессию теперь
+    считает живой профиль по журналу решений, а hash остаётся только у колоды Даром."""
     from redis.asyncio import Redis
 
     from app.services import feed_deck
 
     monkeypatch.setattr(get_settings(), "feed_sess_enabled", True)
-    monkeypatch.setattr(get_settings(), "shop_explore_epsilon", 0.0)
-    # Платья на день свежее пальто — разрыв по свежести ≈ 0.4 балла; до H1 одного сердца (+2)
-    # хватало, чтобы пальто встало первым.
-    d_ids, c_ids = await _catalogue(sm, dresses=6, coats=2, dresses_age_days=13)
+    _d_ids, c_ids = await _catalogue(sm, dresses=3, coats=2)
     uid = await _user(sm, "+79995550055")
     redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
     try:
         await redis.delete(feed_deck.sess_key(uid))
-        before, _ = await _feed_ids(api, uid, limit=8)
-        assert all(i in d_ids for i in before[:6]), before
-
         r = await api.post(f"/shop/products/{c_ids[0]}/favorite", headers=_auth(uid))
         assert r.status_code == 200, r.text
-        stored = await redis.hgetall(feed_deck.sess_key(uid))
-        assert set(stored) == {"OUTERWEAR"}, stored
-        assert float(stored["OUTERWEAR"].split("|")[0]) == pytest.approx(
-            feed_deck.SESS_FAVORITE_DELTA
-        )
-
-        after, _ = await _feed_ids(api, uid, limit=8)
-        assert after == [i for i in before if i != c_ids[0]], (before, after)
-
         r = await api.post(f"/shop/products/{c_ids[1]}/skip", headers=_auth(uid))
-        assert r.status_code == 204
-        stored = await redis.hgetall(feed_deck.sess_key(uid))
-        assert float(stored["OUTERWEAR"].split("|")[0]) == pytest.approx(
-            feed_deck.SESS_FAVORITE_DELTA + feed_deck.SESS_FAST_LEFT_DELTA, abs=0.01
-        )
-    finally:
-        await redis.delete(feed_deck.sess_key(uid))
-        await redis.aclose()
-
-
-async def test_session_boost_is_silent_without_the_flag(
-    api: httpx.AsyncClient, sm: SM, shop_on: None
-) -> None:
-    """Флаг выключен (прод сегодня): сердце ничего не пишет в hash, лента не меняется."""
-    from redis.asyncio import Redis
-
-    from app.services import feed_deck
-
-    _d_ids, c_ids = await _catalogue(sm, dresses=3, coats=1)
-    uid = await _user(sm, "+79995550056")
-    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
-    try:
-        await redis.delete(feed_deck.sess_key(uid))
-        r = await api.post(f"/shop/products/{c_ids[0]}/favorite", headers=_auth(uid))
-        assert r.status_code == 200
+        assert r.status_code == 204, r.text
         assert await redis.exists(feed_deck.sess_key(uid)) == 0
     finally:
+        await redis.delete(feed_deck.sess_key(uid))
         await redis.aclose()
 
 

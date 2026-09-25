@@ -51,17 +51,8 @@ async def swipe_right(
     что Favorite (feed-signals §4.3); за флагом feed_signals_enabled."""
     await _enforce_signal_limit(redis, user.id)
     res = await favorite_service.add_favorite(session, user_id=user.id, item_id=body.item_id)
-    if res.inserted and _settings.feed_sess_enabled:
-        # feed-signals §12.4 (за флагом, дефолт OFF): favorite +2 → эфемерный буст группы.
-        # Только на реальную вставку — идемпотентный повтор не новое намерение.
-        await feed_deck.session_bump_for_item(
-            session,
-            redis,
-            _settings,
-            user_id=user.id,
-            item_id=body.item_id,
-            delta=feed_deck.SESS_FAVORITE_DELTA,
-        )
+    # Сессионного буста §12.4 здесь больше нет (волна C): сессию колоды учит живой профиль по
+    # строке журнала ниже (`feed_profile`, сессионный остаток), без отдельного эфемерного hash'а.
     await feed_signal_service.record_swipe(
         session,
         redis,
@@ -85,23 +76,6 @@ async def swipe_left(
 ) -> Response:
     await _enforce_signal_limit(redis, user.id)
     item, inserted = await swipe_service.skip(session, user_id=user.id, item_id=body.item_id)
-    if (
-        inserted
-        and _settings.feed_sess_enabled
-        and body.dwell_ms is not None
-        and body.dwell_ms < feed_deck.SESS_FAST_LEFT_MS
-    ):
-        # feed-signals §12.4: быстрый left (<1.2с) −1 — единственное событие буста, чью
-        # классификацию задаёт dwell (так §12.4 определяет само событие); в hash телеметрия
-        # не попадает — только group_key → счёт (файрвол §12.4).
-        await feed_deck.session_bump_for_item(
-            session,
-            redis,
-            _settings,
-            user_id=user.id,
-            item_id=body.item_id,
-            delta=feed_deck.SESS_FAST_LEFT_DELTA,
-        )
     await feed_signal_service.record_swipe(
         session,
         redis,

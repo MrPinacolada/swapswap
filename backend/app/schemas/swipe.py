@@ -77,6 +77,9 @@ class SignalFieldsIn(BaseModel):
     # момент фетча) + сквозной номер карточки в сессии (бакеты усталости COEC).
     position: int | None = Field(default=None, ge=0, le=_POSITION_MAX)
     session_seq: int | None = Field(default=None, ge=0, le=_POSITION_MAX)
+    # Внимание (план ленты 25.09, Ф2): открывала ли второй экран карточки (описание) до решения.
+    # Необязательное: старые клиенты его не шлют, это норма (NULL, а не «не открывала»).
+    info_opened: bool | None = None
 
     @field_validator("interaction_id", mode="before")
     @classmethod
@@ -101,7 +104,7 @@ class SignalFieldsIn(BaseModel):
     def _clamp_position(cls, v: object) -> int | None:
         return _clamped_int(v, _POSITION_MAX)
 
-    @field_validator("zoomed", mode="before")
+    @field_validator("zoomed", "info_opened", mode="before")
     @classmethod
     def _clamp_zoomed(cls, v: object) -> bool | None:
         return clamped_bool(v)

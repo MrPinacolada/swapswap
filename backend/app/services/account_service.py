@@ -30,6 +30,7 @@ from app.models.shop_out_intent import ShopOutIntent
 from app.models.tryon_result import TryOnResult
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
+from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_item import WardrobeItem
 from app.services import model_presets
@@ -175,6 +176,8 @@ async def delete_account(
         await session.execute(delete(ShopInteraction).where(ShopInteraction.user_id == user_id))
         await session.execute(delete(UserCategoryTaste).where(UserCategoryTaste.user_id == user_id))
         await session.execute(delete(UserStoreTaste).where(UserStoreTaste.user_id == user_id))
+        # Волна C (Ф2): подложка живого профиля — производный профиль вкуса, уходит сразу.
+        await session.execute(delete(UserFeatureTaste).where(UserFeatureTaste.user_id == user_id))
         # Примерочные композиты образов (§4.1) — ЛИЦО/ТЕЛО юзера на кадре: чистим сразу, как
         # аватар (security-review MEDIUM 2026-07-24). Ключи собираем в транзакции, файлы — после.
         tryon_keys = [

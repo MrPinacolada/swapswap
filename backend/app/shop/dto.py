@@ -12,6 +12,8 @@ from app.models.enums import ItemSize
 NetworkKey = Literal["admitad", "gdeslon"]
 Placement = Literal["main", "kids", "both"]
 Branch = Literal["women", "kids"]
+# Пол детской вещи по сегменту фида (план ленты 25.09, Ф3): «Девочки» / «Мальчики» / обе.
+Audience = Literal["GIRL", "BOY", "UNISEX"]
 
 
 @dataclass(slots=True)
@@ -84,9 +86,12 @@ class ProductAttrs:
     # переставляет кадры только внутри своего цвета, иначе первым мог бы встать другой цвет, а
     # «В магазин» открывает страницу представителя. У магазина без склейки = длине галереи.
     head_frames: int | None = None
+    # Пол детской вещи по сегменту фида (Ostin, SELA, Спортмастер); None у взрослых и там, где
+    # сегмента нет. До 25.09 коннекторы его выбрасывали.
+    audience: Audience | None = None
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "branch": self.branch,
             "color": self.color,
             "color_rgb": self.color_rgb,
@@ -95,6 +100,12 @@ class ProductAttrs:
             "colors": list(self.colors),
             "head_frames": self.head_frames,
         }
+        # Ключ только когда значение есть: словарь входит в `content_hash`, и пустой ключ у
+        # каждой карточки переписал бы весь каталог (и перепроверку кадров у CDN) одним снятием.
+        # Так меняются только детские карточки с сегментом, один раз.
+        if self.audience is not None:
+            out["audience"] = self.audience
+        return out
 
 
 @dataclass(slots=True)

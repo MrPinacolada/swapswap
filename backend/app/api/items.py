@@ -25,7 +25,9 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.ratelimit import (
+    RateLimited,
     client_ip,
+    enforce_feed_read,
     enforce_report_quota,
     enforce_request,
     enforce_upload_quota,
@@ -44,6 +46,7 @@ from app.services import (
     analytics,
     deal_service,
     feed_deck,
+    feed_log,
     feed_ranking,
     item_service,
     ops_notify,
@@ -521,18 +524,8 @@ async def request_item(
     # M2 (аудит ленты 2026-09-25): заявка входит в аффинность — следующая свежая колода видит её
     # сразу, а не через feed_pers_cache_ttl.
     await feed_deck.invalidate_affinity(redis, user.id)
-    if _settings.feed_sess_enabled:
-        # feed-signals §12.4 (за флагом, дефолт OFF): заявка — сильнейшее сессионное намерение
-        # (+4) → эфемерный буст группы в персональной колоде. Best-effort внутри.
-        async with sm() as sess_session:
-            await feed_deck.session_bump_for_item(
-                sess_session,
-                redis,
-                _settings,
-                user_id=user.id,
-                item_id=item_id,
-                delta=feed_deck.SESS_REQUEST_DELTA,
-            )
+    # Сессионного буста §12.4 здесь больше нет (волна C): заявку живой профиль берёт из самой
+    # сделки (`feed_profile.events_stmt`, шаг REQ) уже на следующей странице колоды.
     # Realtime nudge to the giver with the requester's trust-profile for the accept-card.
     await manager.send_to_user(
         view.giver_id,
@@ -608,7 +601,20 @@ async def feed(
     non-ACTIVE item). Invalid enum → 422 (Pydantic); a valid-but-unknown category id → empty.
     §4: FAIR («вещи с историей») is held out of the default deck so it can't occupy hot slots; it
     returns on `include_worn`, on an explicit FAIR filter, or auto-blend when inventory is thin."""
+    # Гейт 25.09 (A04): потолок чтения ленты, best-effort как у `/shop/feed` — 429 долетает
+    # честно, упавший Valkey ленту не роняет (лимитер не ядро).
+    try:
+        await enforce_feed_read(redis, _settings, user_id=user.id)
+    except RateLimited:
+        raise
+    except Exception:  # noqa: BLE001 — деградация лимитера дешевле деградации ленты
+        _log.warning("feed rate-limit skipped: Valkey unavailable")
     limit = min(max(limit, 1), 50)
+    if _settings.feed_live_page_size > 0:
+        # План ленты 25.09 (Ф2, «Страница 10»): сервер режет страницу — следующая страница чаще
+        # собирается по живому профилю. Клиенты 0.1.x считают ленту законченной только на
+        # пустой странице, короткая им не конец.
+        limit = min(limit, _settings.feed_live_page_size)
     # QS-L10 (B-65): cap attacker-controlled repeated filter arrays before they become SQL IN(...)
     # clauses — an unbounded ?category_ids=…×N is query-cost with no server-side ceiling.
     category_ids = (category_ids or [])[:_MAX_FILTER_VALUES] or None
@@ -696,6 +702,22 @@ async def feed(
         base_where.append(Item.id.notin_(shown_explore_ids))
     rows: list[Any] | None = None
     if deck_mode:
+        # Серверный лог выдачи (Ф1) и политика колоды (Ф2, волна C): плечо холдаута решает, по
+        # какой формуле собирается и пересортировывается колода — v1 (`deck_score_v1`, холдаут и
+        # все при FEED_PROFILE_V2≠on) или v2 (живой профиль, пересортировка хвоста на курсоре
+        # при FEED_RERANK_ON_PAGE).
+        deck_lane = feed_deck.lane_of(groups)
+        variant = feed_log.variant_for(
+            user.id,
+            lane=feed_deck.taste_lane_of(deck_lane),
+            service=bool(user.is_seed or user.is_moderator),
+            s=_settings,
+        )
+        policy = feed_deck.deck_policy(_settings, variant=variant, lane=deck_lane)
+        log_ctx = feed_deck.DeckLogCtx(
+            variant=variant,
+            policy=feed_log.policy_version(feed_log.SURFACE_DAROM, live=policy.live, s=_settings),
+        )
         # Deck-ветка (deck-spec §6): флаг выбирает read-path так же, как feed_ranking_enabled —
         # свой. None = Valkey недоступен → лесенка §6 п.5: честный фолбэк на legacy ниже.
         rows = await feed_deck.serve_page(
@@ -707,7 +729,9 @@ async def feed(
             scope=deck_scope,
             cursor=cursor,
             limit=limit,
-            lane=feed_deck.lane_of(groups),
+            lane=deck_lane,
+            log=log_ctx,
+            policy=policy,
         )
     deck_served = rows is not None
     if rows is None:
@@ -815,6 +839,8 @@ async def feed(
                 scope=deck_scope,
                 scope_sig=deck_sig,
                 log_metrics=False,
+                # Ключи колоды по линии (волна C): детский режим пишет детскую колоду.
+                lane=feed_deck.lane_of(groups),
             )
             if built is not None:
                 legacy_top = [item.id for item, _n, _g in rows[:20]]

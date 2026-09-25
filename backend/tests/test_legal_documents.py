@@ -75,3 +75,23 @@ def test_privacy_and_consent_describe_shop_feed_personalisation() -> None:
         assert "Цель 12" in doc.body, slug
         assert "Персонализация ленты магазинов" in doc.body, slug
     assert legal_service.current_consent_version() == "1.0"
+
+
+def test_darom_personalisation_is_described_before_live_profile_flags() -> None:
+    """Legal-гейт волны C (D-153/D-156): Цель 13 «Персонализация ленты «Даром»» и §2.1 recsys.md
+    обязаны лежать в коде раньше, чем `FEED_PROFILE_V2` / `FEED_ATTENTION` тронут живой трафик
+    (доки уезжают тем же деплоем, флаги включаются после). Тест держит тексты от случайного
+    отката: сессионный отклик — свёртка того же журнала, внимание названо, холдаут — с долей."""
+    for slug in ("privacy", "pd-consent"):
+        doc = legal_service.get_document(slug)
+        assert doc is not None
+        assert "Цель 13" in doc.body, slug
+        assert "Персонализация ленты «Даром»" in doc.body, slug
+        assert "открытие описания" in doc.body, slug
+    recsys = legal_service.get_document("recsys")
+    assert recsys is not None
+    assert "тот же журнал решений" in recsys.body
+    assert "Базовый вариант" in recsys.body and "0%" in recsys.body
+    assert "открытие описания" in recsys.body
+    # Договорное основание, как у Цели 12: экран согласий повторно не показывается.
+    assert legal_service.current_consent_version() == "1.0"

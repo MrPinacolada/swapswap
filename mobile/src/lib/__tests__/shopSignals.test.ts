@@ -13,7 +13,7 @@ describe('shopDecisionSignals', () => {
   it('поля и имена — ровно как у свайпа Даром, плюс explore', () => {
     const s = shopDecisionSignals({
       interactionId: 'abcdefgh-1234',
-      collected: { dwellMs: 2_345.6, photoViews: 3, zoomed: true },
+      collected: { dwellMs: 2_345.6, photoViews: 3, zoomed: true, infoOpened: true },
       position: 7,
       sessionSeq: 12,
       explore: true,
@@ -23,6 +23,7 @@ describe('shopDecisionSignals', () => {
       dwell_ms: 2_346,
       photo_views: 3,
       zoomed: true,
+      info_opened: true,
       position: 7,
       session_seq: 12,
       explore: true,
@@ -32,7 +33,7 @@ describe('shopDecisionSignals', () => {
   it('клэмпы серверных границ: dwell ≤ 120 000, кадры ≤ 20', () => {
     const s = shopDecisionSignals({
       interactionId: 'abcdefgh',
-      collected: { dwellMs: 9_999_999, photoViews: 500, zoomed: false },
+      collected: { dwellMs: 9_999_999, photoViews: 500, zoomed: false, infoOpened: false },
       position: 0,
       sessionSeq: 1,
       explore: false,
@@ -50,7 +51,13 @@ describe('shopDecisionSignals', () => {
       sessionSeq: 3,
       explore: undefined,
     });
-    expect(s).toMatchObject({ dwell_ms: null, photo_views: null, zoomed: null, position: null });
+    expect(s).toMatchObject({
+      dwell_ms: null,
+      photo_views: null,
+      zoomed: null,
+      info_opened: null,
+      position: null,
+    });
     expect('explore' in s).toBe(false);
   });
 
@@ -61,12 +68,15 @@ describe('shopDecisionSignals', () => {
     );
     const s = shopDecisionSignals({
       interactionId: 'abcdefgh',
-      collected: { dwellMs: 1, photoViews: 1, zoomed: false },
+      collected: { dwellMs: 1, photoViews: 1, zoomed: false, infoOpened: false },
       position: 1,
       sessionSeq: 1,
       explore: undefined,
     });
-    for (const key of Object.keys(s)) expect(py).toMatch(new RegExp(`^ {4}${key}: `, 'm'));
+    for (const key of Object.keys(s)) {
+      const re = new RegExp(`^ {4}${key}: `, 'm');
+      expect(py).toMatch(re);
+    }
   });
 });
 

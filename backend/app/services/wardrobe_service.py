@@ -36,7 +36,7 @@ from app.models.shop import ShopProduct
 from app.models.wardrobe_custom_category import WardrobeCustomCategory
 from app.models.wardrobe_drawer_pref import WardrobeDrawerPref
 from app.models.wardrobe_item import WardrobeItem
-from app.services import analytics, shop_frames, shop_media
+from app.services import analytics, shop_features, shop_frames, shop_media
 from app.services.images import FEED_EXTRA_FORMATS, process_image_async, process_image_full_async
 from app.services.moderation import parse_visual_attrs
 from app.services.storage import StorageProvider, storage_key
@@ -691,9 +691,10 @@ async def add_shop_product(
     карточках. Отсюда и лок ВЫШЕ идемпотентной проверки (двойной тап), и заряд квоты после всех
     отказов, и снимок названия с категорией вместо живой ссылки.
 
-    Чего здесь НЕТ по сравнению с лентой: визуальных осей (§12.2 их добывает модерация, у
-    каталога магазина такого вызова не было) и vision-тепла — `warmth` берётся дефолтом по
-    атомику, как и у импорта из ленты.
+    Визуальные оси и тепло (план ленты 25.09, Ф3) — из признаков товара: ответ Sonnet (партия
+    `shop_frames`, запрос a{pid}) даёт весь блок и тепло, иначе запасной путь — одна ось цвета
+    по слову фида с доверием запасного пути (`shop_features.wardrobe_attrs`). Нет ни того, ни
+    другого — блока нет, `warmth` дефолтом по атомику, как у импорта из ленты.
 
     `product` приходит УЖЕ проверенным (`shop_service` решает, что карточка открываема и активна):
     видимость товара — знание магазина, а не шкафа, и второй его копией здесь мы бы завели второй
@@ -757,6 +758,9 @@ async def add_shop_product(
         if product.category_key
         else None
     )
+    visual_attrs, sonnet_warmth = shop_features.wardrobe_attrs(
+        await shop_features.load_row(session, product.id), product
+    )
     wi = WardrobeItem(
         user_id=user_id,
         source_type=WardrobeSourceType.SHOP_PRODUCT,
@@ -764,7 +768,8 @@ async def add_shop_product(
         original_photo_key=key,
         group_key=group_key,
         category_key=product.category_key,
-        warmth=default_warmth(product.category_key),
+        warmth=sonnet_warmth or default_warmth(product.category_key),
+        visual_attrs=visual_attrs,
         title=product.title,
         bg_status=BgStatus.PENDING,
         # Решение о платном пэкшоте принимается ЗДЕСЬ, а исполняется воркером, поэтому факт про

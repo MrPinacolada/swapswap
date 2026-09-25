@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -516,6 +517,13 @@ class Settings(BaseSettings):
     # presentation_quality (промпт-калибровка: 0.1-0.3 = реально плохо читаемый кадр, 0.5 =
     # норма смартфона). ≤ порога → PHOTO_UNCLEAR на каждой попытке. None (stub) — без бара.
     moderation_min_presentation_quality: float = 0.35
+    # План ленты 25.09, Ф3 «Ось kids_gender»: на кого рассчитана детская ВЕЩЬ (GIRL / BOY /
+    # UNISEX / UNCLEAR). Спрашивается только у детской одежды и обуви (атомики KIDS_* кроме
+    # игрушек, книг и аксессуаров) — им достаётся взрослый промпт с довеском про пол вещи;
+    # остальной поток идёт прежним промптом байт в байт. Выключено по умолчанию: до включения —
+    # vision-регресс (scripts/vision_regress.py) и гейты PM/BA/legal. Ось описательная: в
+    # вердикт, цену и допустимость не входит.
+    moderation_kids_gender: bool = False
     # B-53: resubmit attempts per item (was a route literal). The clarify-tap resubmit CONSUMES
     # this too — the counter doubles as an anti-injection/anti-spend rate limit (security gate).
     # PR-4 (spec §5): 2 → 3 — recoverable-реджектов стало больше (mismatch → re-pick → quality →
@@ -1069,11 +1077,43 @@ class Settings(BaseSettings):
     # непросвайпнутых карточек всегда внутри последней страницы.
     feed_deck_served_keep: int = 20
     feed_deck_served_ttl_sec: int = 86_400
-    # feed-signals §12.4: сессионный буст — ЗА ФЛАГОМ, дефолт OFF (PM: включение только через
-    # A/B при ≥1k юзеров; на кластеризованной альфе буст усиливает пузырь). Вес 10 — между
-    # w_pers=12 и explore-rebate 15 (§12.4).
+    # ── Колода Даром учится на каждом курсоре (план ленты 25.09, Ф2; волна C, пакет C2) ──────
+    # Страница ленты Даром (решение владельца 25.09: 10). Сервер режет `limit` клиента до этого
+    # числа: старые линии (PREFETCH_AT=5) догружают чаще, и пересортировка хвоста доезжает до
+    # экрана через 5–14 карточек, а не через 15–34. Все линии 0.1.x считают ленту законченной
+    # только на ПУСТОЙ странице (FeedScreen: `more.length === 0` с июня), короткая страница им
+    # не конец. 0 — без обрезки.
+    feed_live_page_size: int = Field(10, ge=0, le=50)
+    # Пересортировка непоказанного хвоста колоды по живому профилю на КАЖДОМ запросе по курсору.
+    # Даром живой → по умолчанию выключено, владелец включает env. Работает только вместе с
+    # FEED_PROFILE_V2=on (выдача) или shadow (только лог rerank), и не у холдаута (v1).
+    feed_rerank_on_page: bool = False
+    # Окно жадной расстановки с квотами (план: 30–40 позиций) и сами квоты: в любых
+    # `feed_quota_block` подряд не больше `feed_quota_atom` вещей одного атомика и
+    # `feed_quota_color` одного цвета (цвет подключится в Ф4, пока у вещей Даром его нет). Квота,
+    # которую нечем выполнить (в пуле два атомика), не держит ячейку пустой — идёт лучшая вещь.
+    feed_rerank_window: int = Field(40, ge=0, le=200)
+    feed_quota_block: int = Field(10, ge=2, le=50)
+    feed_quota_atom: int = Field(3, ge=1)
+    feed_quota_color: int = Field(4, ge=1)
+    # Холодный старт (меньше 10 решений в линии): первая страница — не меньше стольких разных
+    # атомиков (MMR среди топа по скору), чтобы каждый свайп проверял новую гипотезу.
+    feed_cold_distinct_atoms: int = Field(8, ge=0, le=50)
+    # MMR на первой странице новичка после набора разных атомиков: штраф скора за каждый уже
+    # стоящий на странице тот же атомик. 20 — больше разброса Thompson-сэмпла (±5 на атомик),
+    # поэтому бедный пул (два атомика) даёт ровную страницу, а не перекос в «везучий».
+    feed_cold_mmr_penalty: float = Field(20.0, ge=0.0)
+    # Пул города больше кэпа кандидатов → при сборке добавляется срез топ-N вещей атомиков, которые
+    # профиль ставит в плюс (кэп по intrinsic остаётся, срез только добавляет). 0 — без среза.
+    feed_deck_profile_slice: int = Field(100, ge=0, le=500)
+    # Сколько ждать лок вливания/пересортировки (второе устройство на границе страницы). Не взяли —
+    # страница уходит без вливания и пересортировки, в лог — `feed-deck lock:`.
+    feed_deck_lock_wait_ms: int = Field(100, ge=0, le=1000)
+    # feed-signals §12.4: сессионный буст. С волны C hash `feed:sess:{uid}` не пишет и не читает
+    # никто: сессию Даром (C2) и Shop (C3) учит сессионный остаток живого профиля
+    # (`feed_profile`). Флаг и TTL оставлены, чтобы env старого воркера не ломал запуск и тесты
+    # проверяли, что даже при True hash не пишется; удалить вместе с ключом при уборке.
     feed_sess_enabled: bool = False
-    feed_w_sess: float = 10.0
     # Sliding-TTL сессионного hash'а. 30 мин, НЕ 45 из §12.4 (ревью 2026-08-28): legal-черновик
     # Цели 6 (feed-signals §12.7) обещает «эфемерная сессия ≤ 30 мин», и код не имеет права
     # хранить дольше публикуемого текста (152-ФЗ — достоверность описания обработки); из двух
@@ -1101,6 +1141,12 @@ class Settings(BaseSettings):
     # по всему каталогу — десяток параллельных скриптов без потолка занимал ядро Postgres.
     shop_feed_rate_per_min: int = Field(120, ge=1)
     shop_feed_rate_per_day: int = Field(5000, ge=1)
+    # Гейт 25.09 (A04): тот же потолок на чтение ленты Даром `GET /items/feed`. Волна C добавила
+    # каждой странице по курсору живой профиль (подложка + свёртка журнала), лок колоды с
+    # поллингом, LRANGE колоды и пересортировку, а страница 10 удвоила число запросов. Человеку
+    # 120 страниц в минуту (1 200 карточек) не долистать; скрипт с одним аккаунтом — останавливает.
+    feed_read_rate_per_min: int = Field(120, ge=1)
+    feed_read_rate_per_day: int = Field(5000, ge=1)
     # §3.3: сырьё item_interactions живёт 90 дней — это ЖЕ окно пересчёта агрегата вкуса (§3.2):
     # одна ручка, потому что окно пересчёта > ретеншна означало бы считать по несуществующему.
     interaction_retention_days: int = Field(90, ge=1)
@@ -1117,10 +1163,15 @@ class Settings(BaseSettings):
     # магазин, семья цвета) без `product_id`. Столько секунд счётчик живёт после последнего ухода —
     # это окно сессии, дальше уход виден профилю только ночью через `shop_out_intents`.
     shop_out_counter_ttl_sec: int = Field(1800, ge=60, le=86_400)
-    # Гейт 25.09 (152-ФЗ ст. 5 ч. 5): читателя у счётчика нет до Ф2b, а запись ПД без цели
-    # недопустима. Выключен, пока живой профиль не начнёт его читать. Из pd-consent/privacy счётчик
-    # убран вместе с выключением: включать только вместе с текстом через legal-гейт (там же AOF).
-    shop_out_counter_enabled: bool = False
+    # Гейт 25.09 (152-ФЗ ст. 5 ч. 5): записи без читателя быть не должно. Читатель появился в волне
+    # C — живой профиль (`feed_profile.live_profile`) складывает счётчик в ожидание и исход линии.
+    # Повторный гейт 25.09 держал флаг выключенным, пока Цель 12 утверждала, что отдельного
+    # хранилища для уточнения профиля нет. Legal-гейт 25.09 одобрил текст про эфемерный счётчик
+    # переходов без указания товара (30–60 мин): pd-consent Цель 12, privacy §3.12 и §6.7б, recsys
+    # §2.2 и §5 — теперь включён по умолчанию (D-156). Выключатель рабочий: env false — уход
+    # доходит до профиля только ночью через `shop_out_intents`. Замок «флаг включён ⇒ текст есть» —
+    # `test_out_counter_on_by_default_is_described_in_goal_12`.
+    shop_out_counter_enabled: bool = True
     # §3.2: Beta-прайор долей решений в агрегате вкуса (μ0.25, s4 — favorite бесплатен (D-18),
     # базовая доля правых свайпов заметно выше, чем у item-side CTR-прайоров feed_fav_*).
     taste_prior_alpha: float = 1.0
@@ -1146,6 +1197,95 @@ class Settings(BaseSettings):
     # §12.1: окно недельного COEC-baseline (favorite-rate по бакетам session_seq). ≤ TTL позиций
     # (14д) — дальше session_seq уже NULL и в знаменатель не попадает.
     coec_baseline_window_days: int = Field(7, ge=1)
+
+    # ── Живой профиль ленты (план ленты 25.09, Ф2; services/feed_profile.py) ────────────────
+    # Переключатели движка. off — профиль не считается вовсе; shadow — считается и пишется в лог,
+    # выдачу не меняет; on — выдача читает персональную часть. Даром живой → по умолчанию off,
+    # владелец включает env. Shop выкатывается уже с новым алгоритмом (решение владельца 25.09) и
+    # на проде закрыт SHOP_FEED_ENABLED, поэтому on. Мастер-флаг `feed_signals_enabled` старше
+    # обоих: выключен — профиль пустой при любом значении (D-127).
+    feed_profile_v2: Literal["off", "shadow", "on"] = "off"
+    shop_profile_v2: Literal["off", "shadow", "on"] = "on"
+    # Внимание в награде (владелец 25.09): dwell-перцентиль, листание фото, зум, второй экран.
+    # Даром — только после Цели 13 и legal approve, по умолчанию выкл; Shop покрыт Целью 12 (кроме
+    # info_opened — дополнение Цели 12 до подъёма SHOP_FEED_ENABLED) и включён.
+    feed_attention: bool = False
+    shop_attention: bool = True
+    # Ф4 (FEED_ATTR_FEATURES): цвет/принт/стиль/силуэт как остатки к атомику. Интерфейс движка
+    # готов, признаки вещей появятся с Ф3 — до того выключено.
+    feed_attr_features: bool = False
+    # Холдаут (Ф1, решение владельца 25.09: маршрутизация построена, доля 0 до волны B). Доля
+    # аккаунтов на политике v1 по hash(uid); служебные (посевные, модераторы) — вне эксперимента;
+    # в Kids холдаута нет (switchback по сессиям).
+    feed_holdout_pct: int = Field(0, ge=0, le=50)
+    # Метка набора весов в серверном логе выдачи (`policy_version`): меняется вместе с весами,
+    # чтобы анализ раз в 3 дня не смешивал разные политики.
+    feed_policy_rev: str = Field("2609", min_length=1, max_length=8)
+    # Серверный лог выдачи (Ф1): сколько живут в Valkey счётчик страниц и хэш «id → страница,
+    # позиция, ε, пропенсити». Строка решения читает их при свайпе; дольше сессии не нужно. Срок
+    # считается от первой страницы (без продления), потолок — опубликованные «не более 2 часов»
+    # (pd-consent Цель 13, privacy): env не может его превысить.
+    feed_log_meta_ttl_sec: int = Field(7200, ge=300, le=7200)
+    # Двухшкальная модель: сессия — события без разрыва ≥ gap мин; её вес λ; сила приора
+    # сессионной доли к долгой (3 решения). Окно поиска начала сессии — не глубже lookback часов.
+    profile_session_gap_min: float = Field(30.0, gt=0.0)
+    profile_session_lookback_h: float = Field(6.0, gt=0.0)
+    profile_lambda_sess: float = Field(0.75, ge=0.0)
+    profile_session_prior: float = Field(3.0, gt=0.0)
+    # Итог персональной части cap·tanh(x/cap) — ±40 (решение владельца 25.09), долгий лифт мягко
+    # насыщается long_sat·tanh(lift/long_sat).
+    profile_cap: float = Field(40.0, gt=0.0)
+    profile_long_sat: float = Field(1.5, gt=0.0)
+    # Thompson по атомику: потолок бонуса = доля от веса атомика (0,25·w_atom).
+    profile_thompson_cap: float = Field(0.25, ge=0.0, le=1.0)
+    # Действия Shop во ВЗРОСЛОМ профиле весят меньше (владелец 22.09 «с меньшим весом», 0,5).
+    shop_action_scale: float = Field(0.5, ge=0.0, le=1.0)
+    # Уход в магазин — вес стадии в живом профиле (только эфемерно, M-1/D-60).
+    profile_w_out: float = Field(4.0, ge=0.0)
+    # Веса признаков (гипотеза для PM+BA, калибруются реплеем в Ф7). Цвет 12 — решение владельца.
+    profile_w_group: float = 8.0
+    profile_w_atom: float = 20.0
+    profile_w_store: float = 6.0
+    profile_w_price_band: float = 4.0
+    profile_w_color1: float = 12.0
+    profile_w_color2: float = 3.0
+    profile_w_print: float = 4.0
+    profile_w_style: float = 5.0
+    profile_w_silhouette: float = 2.0
+    # Линии KIDS — свои веса (план §Kids п.6); пол и рост придут в Ф6.
+    profile_kids_w_group: float = 6.0
+    profile_kids_w_atom: float = 15.0
+    profile_kids_w_color1: float = 6.0
+    profile_kids_w_color2: float = 2.0
+    profile_kids_w_print: float = 6.0
+    # Ночная подложка `user_feature_taste`: водяной знак = старт джобы − lag; раз в неделю (день
+    # недели, 0 = понедельник) — полный пересчёт всех живых аккаунтов вместо инкрементального.
+    profile_watermark_lag_sec: int = Field(60, ge=0)
+    profile_full_recompute_weekday: int = Field(0, ge=0, le=6)
+    profile_batch_users: int = Field(1000, ge=1)
+    # Внимание: веса компонент a ∈ [0, 1] (dwell-перцентиль / фото ≥ 2 / зум / второй экран).
+    attention_w_dwell: float = 0.4
+    attention_w_photos: float = 0.25
+    attention_w_zoom: float = 0.2
+    attention_w_info: float = 0.15
+    # dwell сверху клипается (отложенный телефон — не интерес); перцентиль — по своим последним
+    # window решениям в линии, до min_own своих решений — смешивание с популяцией линейно.
+    attention_dwell_clip_ms: int = Field(20_000, ge=1000)
+    attention_window: int = Field(200, ge=10)
+    attention_min_own: int = Field(30, ge=1)
+    # Популяционный приор dwell, пока ночь не посчитала свой (мс).
+    attention_pop_median_ms: float = Field(2500.0, gt=0.0)
+    attention_pop_p75_ms: float = Field(5000.0, gt=0.0)
+    # Тап-бот (BA): зум и второй экран не засчитываются при dwell ниже порога.
+    attention_zoom_min_dwell_ms: int = Field(200, ge=0)
+    attention_info_min_dwell_ms: int = Field(400, ge=0)
+    # Правила награды: быстрый скип — КОНЪЮНКЦИЯ a < fast_a И dwell < fast_ms (вес ×fast_mult);
+    # остальной скип — y = skip_y·a; позитив — вес ×(1 + like_boost·a).
+    attention_fast_a: float = 0.2
+    attention_fast_ms: int = 1200
+    attention_fast_mult: float = Field(1.5, ge=1.0)
+    attention_skip_y: float = Field(0.25, ge=0.0, le=1.0)
+    attention_like_boost: float = Field(0.3, ge=0.0)
 
     # §6 off-ramp (D-51). Offer only AFTER the score-side staleness penalty has fully ramped
     # deck itself did. Cap re-asking at 2 (repeated re-offers forever ARE a verdict by attrition).
@@ -1346,6 +1486,36 @@ class Settings(BaseSettings):
     # в пул (Anthropic такие запросы не тарифицирует).
     shop_frames_abandon_after_h: int = Field(26, ge=1)
 
+    # ── Атрибуты товара от Sonnet (план ленты 25.09, Ф3; `shop_frames` запрос a{pid}) ──────
+    # Третий вид запроса в той же партии: цвет, принт, силуэт, стиль, тепло и пол детской вещи по
+    # одному кадру своего цвета. Идут ПЕРВЫМИ в дневном бюджете из CRM и только при бюджете > 0:
+    # без бюджета (env-режим `SHOP_FRAMES_ENABLED` + потолок позиций) атрибуты не отправляются
+    # вовсе — Sonnet на них запускает только владелец. ВЫКЛЮЧЕНО по умолчанию (гейт 25.09):
+    # прогон кадров живёт от бюджета из CRM независимо от `SHOP_FEED_ENABLED`, и с дефолтом
+    # true первый же деплой воркера при бюджете > 0 слал бы фото мерчантов в Anthropic до
+    # «Проверки программ» и sign-off license в D-155. Включать env у WORKER после sign-off.
+    shop_attrs_enabled: bool = False
+    # Ключи коннекторов через запятую, у которых атрибуты НЕ запрашиваются (выключатель «по
+    # магазинам», license 25.09 п. 3). Читать через `shop_attrs_disabled_store_keys`.
+    shop_attrs_disabled_stores: str = ""
+    # Потолок атрибутных запросов в одной партии (≈ 25 МБ base64 при лимите партии 256 МБ).
+    shop_attrs_max_per_batch: int = Field(400, ge=1, le=400)
+    # Очередь атрибутов по магазинам: сначала те, у кого в фиде нет цвета (SELA, Love Republic),
+    # потом склейки Ostin, потом остальные по свежести. Zarina (GdeSlon) в первую волну не входит,
+    # пока действует D-0.44 (license 25.09 п. 3).
+    shop_attrs_store_priority: str = "admitad_sela,admitad_love_republic,admitad_ostin"
+    # Запасной путь цвета (Ф3): семья из слова фида (`shop_color_map.color_family`), пока Sonnet
+    # не разметил товар. Доверие и множитель веса ниже, чем у Sonnet; ответ Sonnet всегда
+    # вытесняет фид. Выключатель читается при ЧТЕНИИ — строки признаков не переписываются.
+    # Остаётся включённым и после покрытия Sonnet > 90 % (license 25.09 п. 6: Shop не должен
+    # зависеть от внешнего провайдера).
+    shop_color_feed_fallback: bool = True
+    shop_color_feed_confidence: float = Field(0.55, ge=0.0, le=1.0)
+    shop_color_feed_weight: float = Field(0.6, ge=0.0, le=1.0)
+    # Кэш атрибутов по хэшу картинки: запись, на которую столько дней не ссылается ни одна
+    # активная или распроданная позиция, удаляется вместе с уборкой сирот S3 (license 25.09 п. 4).
+    shop_attr_cache_ttl_days: int = Field(30, ge=1)
+
     # ── Прогон «обработать все фото магазина» (D-0.48, `services/shop_media_backfill.py`) ──
     # Пейсинг идёт по ГЛУБИНЕ очереди, а не по числу заданий в минуту: `arq:queue:media` общая
     # на вырезки гардероба, примерки и кадры магазинов, и 23.09 первый прогон Спортмастера
@@ -1386,12 +1556,17 @@ class Settings(BaseSettings):
     # Монитор пузыря: Herfindahl@20 по атомику на первой странице выше порога → warning в лог
     # (метрика пишется всегда). Порог тот же, что у колоды Даром.
     shop_bubble_alert: float = Field(0.60, ge=0.0, le=1.0)
-    # Сессионный буст в ленте магазинов — ТОТ ЖЕ hash `feed:sess:{uid}` и тот же флаг
-    # `feed_sess_enabled`, что у Даром (реакция внутри сессии, без ожидания ночного пересчёта).
-    # Вес ниже, чем `feed_w_sess = 10`: действия в магазинах весят меньше (владелец 22.09).
-    # H1 (25.09): лента Shop слагаемое больше НЕ читает — сессию заменит живой профиль (Ф2b),
-    # а в keyset-фолбэке плывущий между страницами скор терял бы карточки. Вес ждёт удаления в Ф2b.
-    shop_w_sess: float = 6.0
+    # Сессионного буста (`feed:sess:{uid}`, `shop_w_sess`) у Shop больше нет (Ф2b, 25.09): сессию
+    # и долгий вкус считает живой профиль (`shop_profile_v2`), а сердце/скип товара hash Даром не
+    # пишут.
+    # Страница ленты Shop (план ленты 25.09, «Страница 10 без OTA»): сервер режет запрошенный
+    # `limit` до этого числа, чтобы следующая страница раньше учитывала свайпы этой. Клиент Shop
+    # догружает при трёх оставшихся и считает ленту законченной только по `next_cursor = null`,
+    # старые линии (просят 20, догружают при пяти) листают без «конца ленты». 0 — не резать.
+    shop_live_page_size: int = Field(10, ge=0, le=50)
+    # Ф2b: сборка живого профиля дольше этого — warning `shop-feed profile:` на любой странице
+    # (на первой строка метрики пишется всегда). Бюджет прибавки страницы по плану — 15 мс p95.
+    shop_profile_slow_ms: float = Field(50.0, gt=0.0)
     # Вкус по магазину (D-0.49 фаза B, `user_store_taste`): слагаемое
     # `shop_w_store × T(n) × clip(lift, ±1)` (H5 — то же определение, что у вкуса по атомику).
     # Вес МАЛЫЙ намеренно (§3: «квота по магазину остаётся жёстким пределом»): любимый магазин
@@ -1536,6 +1711,23 @@ class Settings(BaseSettings):
         return frozenset(
             key.strip().lower() for key in self.shop_frames_stores.split(",") if key.strip()
         )
+
+    @property
+    def shop_attrs_disabled_store_keys(self) -> frozenset[str]:
+        """`SHOP_ATTRS_DISABLED_STORES` как множество ключей коннекторов (trim + lower)."""
+        return frozenset(
+            key.strip().lower() for key in self.shop_attrs_disabled_stores.split(",") if key.strip()
+        )
+
+    @property
+    def shop_attrs_store_order(self) -> tuple[str, ...]:
+        """`SHOP_ATTRS_STORE_PRIORITY` списком в заданном порядке (trim + lower, без повторов)."""
+        out: list[str] = []
+        for key in self.shop_attrs_store_priority.split(","):
+            k = key.strip().lower()
+            if k and k not in out:
+                out.append(k)
+        return tuple(out)
 
     @property
     def neuro_is_trans_border(self) -> bool:

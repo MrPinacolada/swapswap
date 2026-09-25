@@ -50,6 +50,7 @@ from app.models.favorite import Favorite
 from app.models.feedback import Feedback
 from app.models.feedback_reply import FeedbackReply
 from app.models.item import Item
+from app.models.item_features import ItemFeatures
 from app.models.item_interaction import ItemInteraction
 from app.models.look import Look
 from app.models.look_item import LookItem
@@ -71,6 +72,7 @@ from app.models.shop import (
 )
 from app.models.shop_interaction import ShopInteraction
 from app.models.shop_out_intent import ShopOutIntent
+from app.models.shop_product_features import ShopAttrCache, ShopProductFeatures
 from app.models.swipe_left import SwipeLeft
 from app.models.telegram_link import TelegramLink, TgBonusChat
 from app.models.tryon_credit import TryonCredit
@@ -79,6 +81,7 @@ from app.models.user import User
 from app.models.user_block import UserBlock
 from app.models.user_category_taste import UserCategoryTaste
 from app.models.user_consent import UserConsent
+from app.models.user_feature_taste import UserFeatureTaste
 from app.models.user_report import UserReport
 from app.models.user_store_taste import UserStoreTaste
 from app.models.wardrobe_custom_category import WardrobeCustomCategory  # noqa: F401 — metadata
@@ -122,6 +125,7 @@ __all__ = [
     "InteractionOutcome",
     "Item",
     "ItemCondition",
+    "ItemFeatures",
     "ItemInteraction",
     "ItemStatus",
     "ItemType",
@@ -148,12 +152,14 @@ __all__ = [
     "ShopFrameBatch",
     "ShopFavorite",
     "ShopNetwork",
+    "ShopAttrCache",
     "ShopInteraction",
     "ShopInteractionOutcome",
     "ShopOutClick",
     "ShopOutIntent",
     "ShopPlacement",
     "ShopProduct",
+    "ShopProductFeatures",
     "ShopProductStatus",
     "ShopSku",
     "ShopStore",
@@ -170,6 +176,7 @@ __all__ = [
     "User",
     "UserBlock",
     "UserCategoryTaste",
+    "UserFeatureTaste",
     "UserConsent",
     "UserReport",
     "UserReportReason",

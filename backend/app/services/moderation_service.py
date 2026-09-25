@@ -47,6 +47,7 @@ from app.services.category_service import (
     ATOMIC_TO_GROUP,
     DISTINCT_ATOMIC_PAIRS,
 )
+from app.services.item_features import SOURCE_MODERATION, write_item_features
 from app.services.moderation import (
     PHOTO_ISSUES,
     REASON_TEXT,
@@ -324,8 +325,9 @@ def _audit_meta(result: ModerationResult) -> dict[str, Any]:
     # `moderation_meta`, который `_apply_verdict` мёржит поверх прошлого прохода. Это осознанный
     # дизайн, а не времянка: отдельной колонки `items.visual_attrs` НЕТ — её половину миграции
     # b7e1c4d2f905 вырезало ревью 2026-08-28 (колонка была мёртвой: без маппинга в модели, без
-    # писателя и читателя). Когда §13 заведёт реального читателя (атрибутные срезы ленты) —
-    # новая миграция + маппинг Item, а здесь добавится одна строка в `_apply_verdict`.
+    # писателя и читателя). Реальный читатель появился в плане ленты 25.09 (Ф3): таблица
+    # `item_features`, которую `_apply_verdict` пересчитывает из итоговой меты
+    # (`services/item_features.write_item_features`).
     # Пустой блок НЕ пишем: `{}` и «оси не заполнились» — разные события, а
     # проход без осей (стаб, детская ветка) прошлый блок тем самым не стирает. Это осознанно:
     # разбор по прошлым фото честнее пустоты, а у детской вещи оси всё равно никто не читает.
@@ -925,6 +927,8 @@ async def _apply_text_only_approval(
         )
         meta["attempts"] = attempts
         item.moderation_meta = meta
+        # Ф3: снимки те же, но размер мог поменяться правкой — строку признаков пересчитываем.
+        await write_item_features(session, item, source=SOURCE_MODERATION)
         # Пол и вид повреждения — атрибуты ВЕЩИ, выведенные прошлым vision-проходом. Тащим их
         # из меты, иначе быстрые проходы копились бы в воронке как строки с пустым полом и
         # доля мужских загрузок поехала бы вниз на ровном месте (D-104/D-105).
@@ -1090,6 +1094,10 @@ async def _apply_verdict(
                 for k in ("in", "out", "calls")
             }
         item.moderation_meta = meta
+        # План ленты 25.09 (Ф3): признаки вещи — тот «реальный читатель» visual_attrs, которого
+        # ждал комментарий в `_audit_meta`. Пересчёт из ИТОГОВОЙ меты (прошлый блок переживает
+        # проход без осей) в этой же транзакции: признаки не разъезжаются с вердиктом.
+        await write_item_features(session, item, source=SOURCE_MODERATION)
         # D-60: lower() — единая конвенция составных event_type (раньше NEEDS_REVIEW верхним
         # регистром коллидировал с lower-вариантом из workers/moderation.py; читать — с lower()).
         #
@@ -1442,6 +1450,7 @@ async def manual_approve(
             # каждая следующая пересдача этой вещи вечно падала бы в ручную очередь.
             "manual_takedown": False,
         }
+        await write_item_features(session, item, source=SOURCE_MODERATION)  # Ф3, см. _apply_verdict
         # D-60: терминальный вердикт ручной очереди — вещь больше не «зависает» в review для
         # аналитики. Без actor-id в props (legal-gate): аудит модератора живёт в moderation_meta.
         analytics.emit(session, "item_moderated:active", item_id=item.id, props={"manual": True})
