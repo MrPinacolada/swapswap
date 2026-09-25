@@ -441,6 +441,74 @@ async def test_withdrawn_request_is_not_a_minus_but_cancel_after_agreed_is(
     assert cancelled < 0 < withdrawn, res
 
 
+async def test_live_events_query_equals_events_stmt(sm: SM, engine_on: Settings) -> None:
+    """Волна D (задержка): живая свёртка читает события через шаблон с параметрами, собранный
+    один раз на форму. Он обязан отдавать ровно те же события, что и `events_stmt` — по всем
+    линиям, с верхней границей и без, с водяным знаком и без, и только своего человека."""
+    await seed_categories(sm)
+    uid = await user(sm, "+79990001077")
+    other = await user(sm, "+79990001078")
+    t0 = now()
+    for who in (uid, other):
+        await darom(
+            sm, who, "DRESSES_DRESSES", InteractionOutcome.FAVORITE, at=t0 - timedelta(days=3)
+        )
+        await darom(
+            sm, who, "BOTTOMS_SKIRTS", InteractionOutcome.SKIP, at=t0 - timedelta(hours=2), n=3
+        )
+        await darom(
+            sm, who, "KIDS_CLOTHES", InteractionOutcome.FAVORITE, at=t0 - timedelta(hours=1)
+        )
+        await shop(
+            sm,
+            who,
+            "DRESSES_DRESSES",
+            ShopInteractionOutcome.HEART,
+            at=t0 - timedelta(minutes=30),
+        )
+        await shop(
+            sm,
+            who,
+            "DRESSES_DRESSES",
+            ShopInteractionOutcome.SKIP,
+            at=t0 - timedelta(days=5),
+        )
+        await shop(
+            sm,
+            who,
+            "KIDS_CLOTHES",
+            ShopInteractionOutcome.SKIP,
+            at=t0 - timedelta(minutes=10),
+            lane="KIDS_SHOP",
+        )
+
+    def key(e: Ev) -> tuple[object, ...]:
+        return (e.uid, e.src, e.kind, e.pair, e.ts, e.cat, e.lane)
+
+    lo = t0 - timedelta(days=90)
+    seen = 0
+    for lane in TasteLane:
+        for hi in (None, t0 - timedelta(minutes=20)):
+            for since in (None, t0 - timedelta(hours=6)):
+                async with sm() as s:
+                    old = await feed_profile.load_events(
+                        s,
+                        feed_profile.events_stmt(
+                            uids=[uid], lanes=[lane], lo=lo, hi=hi, touched_since=since
+                        ),
+                    )
+                    new = await feed_profile.load_events(
+                        s,
+                        *feed_profile.live_events_query(
+                            user_id=uid, lane=lane, lo=lo, hi=hi, touched_since=since
+                        ),
+                    )
+                assert sorted(map(key, new)) == sorted(map(key, old)), (lane, hi, since)
+                assert all(e.uid == uid for e in new), (lane, hi, since)
+                seen += len(new)
+    assert seen > 20, seen
+
+
 async def test_live_aggregate_is_fast(sm: SM, r: Redis, engine_on: Settings) -> None:
     """Приёмка Ф2: SQL-агрегат живой свёртки ≤ 5 мс p95. Синтетика: 3 000 решений за 80 дней в
     подложке (ночь посчитана), 150 после водяного знака — обычная сессия."""

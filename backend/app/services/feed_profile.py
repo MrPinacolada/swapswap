@@ -64,10 +64,12 @@ from redis.asyncio import Redis
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    DateTime,
     Integer,
     Select,
     SmallInteger,
     String,
+    bindparam,
     cast,
     func,
     literal,
@@ -84,6 +86,7 @@ from app.models.category import Category
 from app.models.deal import Deal
 from app.models.enums import (
     DealStatus,
+    InteractionOutcome,
     TasteLane,
     TasteSeason,
     WardrobeSourceType,
@@ -173,6 +176,11 @@ class _Lru:
 
 
 _feat_cache = _Lru(_FEAT_MAX, _FEAT_TTL_SEC)
+# Подложка без id прогона (ночь ещё не шла после деплоя, норм в Valkey нет): таблица меняется
+# только ночью, так что минута кэша ничего не теряет, а на каждой странице снимает один запрос
+# (волна D, задержка). С id прогона — обычный кэш на сутки: новая ночь = новый ключ.
+_BASELINE_NORUN_TTL_SEC: Final = 60.0
+_baseline_norun_cache = _Lru(_BASELINE_MAX, _BASELINE_NORUN_TTL_SEC)
 _baseline_cache = _Lru(_BASELINE_MAX, _BASELINE_TTL_SEC)
 _pop_cache: dict[str, tuple[float, PopStats]] = {}
 _cat_cache: dict[str, tuple[float, dict[str, str]]] = {}
@@ -182,6 +190,7 @@ def reset_caches() -> None:
     """Сброс кэшей процесса (тесты: id пользователей и вещей повторяются между тестами)."""
     _feat_cache.clear()
     _baseline_cache.clear()
+    _baseline_norun_cache.clear()
     _pop_cache.clear()
     _cat_cache.clear()
 
@@ -380,6 +389,7 @@ def _quantile(xs: Sequence[float], q: float) -> float:
 
 
 _DECISION_KINDS: Final = frozenset({"FAVORITE", "SKIP", "HEART", "WARDROBE"})
+_JOURNAL_KINDS: Final = frozenset(o.value for o in InteractionOutcome)
 
 
 def _zoom_counts(ev: Ev, s: Settings) -> bool:
@@ -601,11 +611,58 @@ def events_stmt(
     считалось одинаково с ночью. Шаги сделок и шкаф берутся целиком за окно (их единицы на
     человека). Пара без событий после отметки может прийти неполной — её решения «до» и «после»
     совпадают, и дельта по ней нулевая."""
-    lanes = set(lanes)
 
     def uid_where(col: Any) -> list[Any]:
         return [col.in_(list(uids))] if uids is not None else []
 
+    return _build_events(
+        uid_where=uid_where, lanes=set(lanes), lo=lo, hi=hi, touched_since=touched_since
+    )
+
+
+# Живая свёртка на каждой странице: запрос один на форму (линия, есть ли верхняя граница и
+# водяной знак), значения — параметрами. Сборка UNION ALL из девяти SELECT стоила ~4 мс CPU на
+# каждую страницу (замер волны D, 25.09) — столько же, сколько сам запрос в базе.
+_TS = DateTime(timezone=True)
+_live_templates: dict[tuple[str, bool, bool], Select[Any]] = {}
+
+
+def live_events_query(
+    *,
+    user_id: int,
+    lane: TasteLane,
+    lo: datetime,
+    hi: datetime | None,
+    touched_since: datetime | None,
+) -> tuple[Select[Any], dict[str, Any]]:
+    """То же, что `events_stmt(uids=[user_id], lanes=[lane], ...)`, но собранное один раз."""
+    key = (lane.value, hi is not None, touched_since is not None)
+    stmt = _live_templates.get(key)
+    if stmt is None:
+        stmt = _build_events(
+            uid_where=lambda col: [col == bindparam("ev_uid")],
+            lanes={lane},
+            lo=bindparam("ev_lo", type_=_TS),
+            hi=bindparam("ev_hi", type_=_TS) if hi is not None else None,
+            touched_since=bindparam("ev_since", type_=_TS) if touched_since is not None else None,
+        )
+        _live_templates[key] = stmt
+    params: dict[str, Any] = {"ev_uid": user_id, "ev_lo": lo}
+    if hi is not None:
+        params["ev_hi"] = hi
+    if touched_since is not None:
+        params["ev_since"] = touched_since
+    return stmt, params
+
+
+def _build_events(
+    *,
+    uid_where: Callable[[Any], list[Any]],
+    lanes: set[TasteLane],
+    lo: Any,
+    hi: Any,
+    touched_since: Any,
+) -> Select[Any]:
     parts: list[Select[Any]] = []
     darom_lanes = lanes & {TasteLane.ADULT, TasteLane.KIDS_DAROM}
 
@@ -776,7 +833,7 @@ def events_stmt(
 
 
 def _darom_touched(
-    ii: type[ItemInteraction], since: datetime | None, uid_where: Callable[[Any], list[Any]]
+    ii: type[ItemInteraction], since: Any, uid_where: Callable[[Any], list[Any]]
 ) -> list[Any]:
     """Журнал Даром в живой свёртке: свежие строки + история тронутых вещей (свежий свайп,
     свежий шаг сделки, свежий шкаф)."""
@@ -830,8 +887,10 @@ def _row_to_ev(r: Any) -> Ev:
     )
 
 
-async def load_events(session: AsyncSession, stmt: Select[Any]) -> list[Ev]:
-    return [_row_to_ev(r) for r in (await session.execute(stmt)).all()]
+async def load_events(
+    session: AsyncSession, stmt: Select[Any], params: Mapping[str, Any] | None = None
+) -> list[Ev]:
+    return [_row_to_ev(r) for r in (await session.execute(stmt, dict(params or {}))).all()]
 
 
 # ── Подложка (ночь) ──────────────────────────────────────────────────────────────────────────
@@ -1005,6 +1064,9 @@ class LiveProfile:
     lift_sess: dict[tuple[str, str], float] = field(default_factory=dict)
     atom_rho: dict[str, float] = field(default_factory=dict)
     group_rho: dict[str, float] = field(default_factory=dict)
+    # Время строк журнала Даром этой линии из загруженных событий — для лога пересортировки
+    # («сколько решений с прошлого ранжирования»), без отдельного COUNT в базу.
+    darom_ts: tuple[datetime, ...] = ()
     m: float = 5.0
     cap: float = 40.0
     thompson_cap: float = 0.25
@@ -1012,6 +1074,9 @@ class LiveProfile:
     @classmethod
     def empty(cls, user_id: int, lane: TasteLane) -> LiveProfile:
         return cls(user_id=user_id, lane=lane)
+
+    def decisions_since(self, since: datetime) -> int:
+        return sum(1 for ts in self.darom_ts if ts > since)
 
     def e_hat(self, cell: Sequence[float]) -> float:
         """Ожидание ячейки: сырое по источникам × их базы r_u."""
@@ -1063,10 +1128,10 @@ async def _baseline_for(
     session: AsyncSession, *, user_id: int, lane: TasteLane, run: str | None
 ) -> list[BaselineRow]:
     key = (user_id, lane.value, run)
-    if run is not None:
-        hit = _baseline_cache.get(key)
-        if hit is not None:
-            return list(hit)
+    cache = _baseline_cache if run is not None else _baseline_norun_cache
+    hit = cache.get(key)
+    if hit is not None:
+        return list(hit)
     rows = (
         await session.execute(
             select(
@@ -1092,8 +1157,7 @@ async def _baseline_for(
         )
         for r in rows
     ]
-    if run is not None:
-        _baseline_cache.put(key, tuple(out))
+    cache.put(key, tuple(out))
     return out
 
 
@@ -1208,8 +1272,10 @@ async def live_profile(
             sw = season_weight(feat, season, at, s)
             _merge(prof.long, feat, v, src, p * fade * sw, e * fade * sw, n * fade * sw)
     events = await load_events(
-        session, events_stmt(uids=[user_id], lanes=[lane], lo=lo, hi=until, touched_since=since)
+        session,
+        *live_events_query(user_id=user_id, lane=lane, lo=lo, hi=until, touched_since=since),
     )
+    prof.darom_ts = tuple(e.ts for e in events if e.src == SRC_DAROM and e.kind in _JOURNAL_KINDS)
     pairs = list(group_pairs(events).values())
     if as_of is None:
         # Подложки ещё нет (первый день после выката, новичок): личная норма dwell — по всей
@@ -1629,6 +1695,7 @@ __all__ = [
     "dwell_ref",
     "events_stmt",
     "explain",
+    "live_events_query",
     "live_profile",
     "load_events",
     "load_pop",

@@ -399,9 +399,11 @@ async def test_rerank_learns_from_previous_page(
     r: Redis,
     deck_v2: Settings,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Страница N+1 видит решения страницы N: скипы платьев и лайки футболок на странице 1 →
     платьев на странице 2 меньше; лог rerank несёт kendall_tau, top10_changed, staleness."""
+    monkeypatch.setattr(deck_v2, "feed_rerank_tau_every", 1)
     ids = await _catalog(sm, _mixed())
     dresses = set(ids[::2])
     uid = await _viewer(sm, "+79990005003")

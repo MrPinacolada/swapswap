@@ -18,6 +18,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import random
+import statistics
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -28,7 +32,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_redis
@@ -694,3 +698,77 @@ async def test_every_page_logs_its_explore_card_with_its_own_propensity(
         cursor = body["next_cursor"]
         assert cursor
     _ = cat
+
+
+# ── Нагрузка (вручную) ───────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.skipif(not os.environ.get("FEED_BENCH"), reason="нагрузочный, запускается вручную")
+async def test_load_20_users_p95_increment(
+    api: httpx.AsyncClient, sm: SM, shop_live: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Волна D (задержка): 20 одновременных юзерок листают ленту магазинов в темпе человека
+    (как бенч колоды Даром), каталог ~12 тыс. товаров в 10 магазинах. Прибавка p95 страницы по
+    курсору с живым профилем (SHOP_PROFILE_V2=on) против формулы волны A (off) — ≤ 15 мс.
+    Запуск: `FEED_BENCH=1 uv run pytest tests/test_shop_live_profile.py -k load -s`."""
+    seen = datetime.now(UTC) - timedelta(days=1)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [Category(key=k, name=k.title(), base_price_points=9, group_key=g) for k, g in CATS]
+        )
+        stores = [
+            ShopStore(
+                connector_key=f"admitad_b{k}",
+                network=ShopNetwork.ADMITAD,
+                external_id=f"b{k}",
+                name=f"Магазин b{k}",
+                placement=ShopPlacement.MAIN,
+                ready_for_feed=True,
+            )
+            for k in range(10)
+        ]
+        s.add_all(stores)
+        await s.flush()
+        rows = [
+            {
+                "store_id": st.id,
+                "external_key": f"{st.connector_key}-{key}-{n}",
+                "title": f"{key} {n}",
+                "category_key": key,
+                "price": 990 + 97 * (n % 40),
+                "pictures": [f"https://cdn.example/{st.id}/{key}/{n}.jpg"],
+                "out_url": "https://ad.example/?subid={subid}",
+                "status": ShopProductStatus.ACTIVE,
+                "first_seen_at": seen - timedelta(hours=n % 72),
+            }
+            for st in stores
+            for key, _g in CATS
+            for n in range(300)
+        ]
+        await s.execute(insert(ShopProduct), rows)
+    rng = random.Random(7)  # noqa: S311 — темп листания, не крипто
+    users = int(os.environ.get("FEED_BENCH_USERS", "20"))
+
+    async def session_run(uid: int, lat: list[float]) -> None:
+        await asyncio.sleep(rng.uniform(0, 0.3))
+        body = await _page(api, uid)
+        for _ in range(4):
+            for it in body["items"]:
+                await asyncio.sleep(rng.uniform(0.2, 0.6))
+                await _swipe(api, uid, int(it["id"]), "favorite" if rng.random() < 0.3 else "skip")
+            t0 = time.perf_counter()
+            body = await _page(api, uid, cursor=body["next_cursor"])
+            lat.append((time.perf_counter() - t0) * 1000.0)
+
+    res: dict[str, float] = {}
+    for mode, base in (("off", 7000), ("on", 8000)):
+        monkeypatch.setattr(shop_live, "shop_profile_v2", mode)
+        shop_service.reset_live_caches()
+        feed_profile.reset_caches()
+        uids = [await _user(sm, f"+7999{base + k:07d}") for k in range(users)]
+        lat: list[float] = []
+        await asyncio.gather(*(session_run(u, lat) for u in uids))
+        res[mode] = statistics.quantiles(lat, n=20)[18]
+        print(f"shop {mode}: median={statistics.median(lat):.1f} ms")  # noqa: T201
+    print(f"shop p95 off={res['off']:.1f} ms, on={res['on']:.1f} ms")  # noqa: T201
+    assert res["on"] - res["off"] <= 15.0, res

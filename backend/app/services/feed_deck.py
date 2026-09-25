@@ -47,7 +47,6 @@ from app.models.deal import Deal
 from app.models.enums import DealCancelReason, DealStatus, ItemCondition, TasteLane
 from app.models.favorite import Favorite
 from app.models.item import Item
-from app.models.item_interaction import ItemInteraction
 from app.services import feed_log, feed_profile
 from app.services.feed_profile import CandidateFeatures, LiveProfile
 
@@ -1013,6 +1012,9 @@ class TailRefresh:
     shift: int = 0
     ids: list[int] | None = None
     conflict: bool = False  # CAS не прошёл: колоду пересобрали, позиция курсора устарела
+    # Метрики лога пересортировки — пишутся ПОСЛЕ снятия лока колоды (τ по всему хвосту стоит
+    # O(n log n), держать им лок незачем; волна D, задержка).
+    rerank_log: dict[str, Any] | None = None
 
 
 @dataclass
@@ -1058,24 +1060,6 @@ def _gone(iid: int) -> DeckCandidate:
     return DeckCandidate(id=iid, feed_score=float("-inf"), group_key=None)
 
 
-async def _staleness(session: AsyncSession, *, user_id: int, lane: str, since: datetime) -> int:
-    """Решений (строк журнала Даром этой линии) с прошлого ранжирования колоды — задержка
-    обучения, которую пересортировка снимает (план ленты, «Как мерим»)."""
-    kids = ItemInteraction.group_key == _KIDS_GROUP
-    return int(
-        await session.scalar(
-            select(func.count())
-            .select_from(ItemInteraction)
-            .where(
-                ItemInteraction.user_id == user_id,
-                ItemInteraction.created_at > since,
-                kids if lane == LANE_KIDS else ~kids,
-            )
-        )
-        or 0
-    )
-
-
 async def refresh_tail(
     session: AsyncSession,
     redis: Redis,
@@ -1109,7 +1093,7 @@ async def refresh_tail(
         )
         return TailRefresh()
     try:
-        return await _refresh_locked(
+        res = await _refresh_locked(
             session,
             redis,
             s,
@@ -1128,6 +1112,28 @@ async def refresh_tail(
             await redis.eval(_UNLOCK, 1, lock, token)  # type: ignore[misc]
         except Exception:  # noqa: BLE001, S110 — TTL лока доснимет сам
             pass
+    if res.rerank_log is not None:
+        m = res.rerank_log
+        _log.info(
+            "feed-deck rerank: user=%s lane=%s mode=%s tail=%d kendall_tau=%.3f "
+            "top10_changed=%d staleness=%d rank_ms=%.2f ms=%.2f lock_wait_ms=%.1f seed=%d",
+            user_id,
+            lane,
+            m["mode"],
+            len(m["after"]),
+            # τ — метрика анализа, не выдачи: на каждой N-й странице (по сиду), на остальных −9
+            # («не считали»), чтобы O(n log n) по хвосту не шло в каждую страницу.
+            kendall_tau(m["before"], m["after"])
+            if m["seed"] % s.feed_rerank_tau_every == 0
+            else -9.0,
+            m["top_changed"],
+            m["staleness"],
+            m["rank_ms"],
+            m["ms"],
+            waited,
+            m["seed"],
+        )
+    return res
 
 
 async def _refresh_locked(
@@ -1200,6 +1206,7 @@ async def _refresh_locked(
         _cache_put(fresh)
 
     head, tail = deck_ids[:unseen_from], deck_ids[unseen_from:]
+    rerank_log: dict[str, Any] | None = None
     if fresh or rerank:
         q = quotas_for(s, cold=False)
         ctx_ids = head[-(q.block - 1) :] if q.block > 1 else []
@@ -1232,28 +1239,26 @@ async def _refresh_locked(
                 tail = await _insert_fresh(session, redis, s, user_id, rank, tail_c, fresh, seed)
                 changed = True
             n_page = page_size(s)
-            _log.info(
-                "feed-deck rerank: user=%s lane=%s mode=%s tail=%d kendall_tau=%.3f "
-                "top10_changed=%d staleness=%d rank_ms=%.2f ms=%.2f lock_wait_ms=%.1f seed=%d",
-                user_id,
-                lane,
-                "on" if apply else "shadow",
-                len(after),
-                kendall_tau(before, after),
-                len(set(after[:n_page]) - set(before[:n_page])),
-                await _staleness(session, user_id=user_id, lane=lane, since=since),
-                rank_ms,
-                (time.perf_counter() - t0) * 1000.0,
-                lock_wait_ms,
-                seed,
-            )
+            rerank_log = {
+                "mode": "on" if apply else "shadow",
+                "before": before,
+                "after": after,
+                "top_changed": len(set(after[:n_page]) - set(before[:n_page])),
+                # Решений Даром этой линии с прошлого ранжирования: живой профиль их уже загрузил
+                # (запросом событий этой же страницы) — отдельный COUNT в базу не нужен.
+                "staleness": rank.profile.decisions_since(since),
+                "rank_ms": rank_ms,
+                "seed": seed,
+            }
         else:
             tail = await _insert_fresh(session, redis, s, user_id, rank, tail_c, fresh, seed)
             changed = True
+    if rerank_log is not None:
+        rerank_log["ms"] = (time.perf_counter() - t0) * 1000.0
     if not changed:
         # Метка сдвигается ВСЕГДА (и при пустом до-запросе) — окно не должно расти.
         await redis.set(built_key, f"{new_mark:.3f}", ex=ttl)
-        return TailRefresh(shift=shift)
+        return TailRefresh(shift=shift, rerank_log=rerank_log)
     new_ids = [*head, *tail]
     ok = await redis.eval(  # type: ignore[misc]
         _CAS_WRITE,
@@ -1277,8 +1282,8 @@ async def _refresh_locked(
             lane,
             (time.perf_counter() - t0) * 1000.0,
         )
-        return TailRefresh(conflict=True)
-    return TailRefresh(shift=shift, ids=new_ids)
+        return TailRefresh(conflict=True, rerank_log=rerank_log)
+    return TailRefresh(shift=shift, ids=new_ids, rerank_log=rerank_log)
 
 
 async def _insert_fresh(
