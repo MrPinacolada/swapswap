@@ -59,6 +59,7 @@ describe('L26: конец колоды переспрашивается', () => 
   it('проводка: таймер только на экране и при активном приложении, сразу при возвращении', () => {
     expect(FEED).toMatch(/if \(!appActive \|\| !feedFocused\) return;\s*repollExhausted\(\);\s*const timer = setInterval\(repollExhausted, EXHAUSTED_REPOLL_MS\);/);
     // Переопрос снимает «кончилось» и спрашивает тот же курсор — сервер вливает новое в колоду.
-    expect(FEED).toMatch(/if \(!exhausted\.current \|\| loadingMore\.current\) return;\s*exhausted\.current = false;\s*loadMore\(\);/);
+    // Тихо (`true`): экран конца ленты не мигает скелетоном и не становится ошибкой (волна C).
+    expect(FEED).toMatch(/if \(!exhausted\.current \|\| loadingMore\.current\) return;\s*exhausted\.current = false;\s*loadMore\(true\);/);
   });
 });

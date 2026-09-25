@@ -18,7 +18,10 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { prepareProductPhotos } from '../../api/shop';
-import { DwellClock } from '../../lib/feedSignals';
+import { deckNeedsMore, deckTailView, DECK_TAIL_COPY } from '../../lib/deckTail';
+import type { DeckTail } from '../../lib/deckTail';
+import { CardAttention, SHOP_INFO_OPENED_MIN_MS } from '../../lib/feedSignals';
+import type { CardAttentionSnapshot } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap } from '../../lib/narrowLayout';
 import { SHOP_PREFETCH_FRAMES } from '../../lib/shopCard';
@@ -26,6 +29,8 @@ import { formatRub } from '../../lib/shopScreen';
 import { color, font, radius, shadow } from '../../theme';
 import type { ShopProductCard } from '../../types/shop';
 import { prefetchImages } from '../ui/Img';
+import { Skeleton } from '../ui/Skeleton';
+import { ShopEmptyState } from './ShopEmptyState';
 import { ShopSwipeCard } from './ShopSwipeCard';
 
 /**
@@ -46,13 +51,10 @@ import { ShopSwipeCard } from './ShopSwipeCard';
 
 export type ShopSwipeDirection = 'take' | 'skip';
 
-/** S-LOG: что дека собрала по верхней карточке к моменту решения (та же тройка, что у деки
- * Даром, `feed/SwipeDeck.CardSignals`). Позицию, сессию и `explore` добирает экран. */
-export interface ShopCardSignals {
-  dwellMs: number;
-  photoViews: number;
-  zoomed: boolean;
-}
+/** S-LOG + волна C: что дека собрала по верхней карточке к моменту решения (то же, что у деки
+ * Даром, `feed/SwipeDeck.CardSignals`): время видимости, реальные смены кадра, зум и открытие
+ * экрана товара. Позицию, сессию и `explore` добирает экран. */
+export type ShopCardSignals = CardAttentionSnapshot;
 type Frame = { x: number; y: number; w: number; h: number };
 
 interface Props {
@@ -68,6 +70,10 @@ interface Props {
   onStorePress?: (product: ShopProductCard) => void;
   /** Колода близка к концу — экран догружает следующую страницу. */
   onNeedMore?: () => void;
+  /** Хвост колоды (`lib/deckTail`): пустая дека при странице в пути рисует скелетон, при упавшей
+   * догрузке — «Повторить», и только при подтверждённом конце — `endOverlay`. Без пропа — конец. */
+  tail?: DeckTail;
+  onRetry?: () => void;
   /** Что рисовать, когда карточки кончились (кадр 11). */
   endOverlay?: ReactNode;
   /** Внешняя пауза dwell-часов: фон приложения, лента не в фокусе, шторка поверх колоды. */
@@ -76,10 +82,7 @@ interface Props {
 
 const SPRING = { damping: 18, stiffness: 170, reduceMotion: ReduceMotion.System };
 const FLING_MS = 230;
-// План ленты (Ф0a, H7 + клиент ветки): догрузка при трёх оставшихся, а не при пяти. Сервер,
-// пересобирающий страницу по свежим решениям, видит больше из них: решение сказывается через
-// 3–12 карточек вместо 5–14. Страница 20, так что пустой колоды на живой сети это не даёт.
-const PREFETCH_AT = 3;
+// Порог догрузки — `deckNeedsMore` (три карточки, общий с Даром): `lib/deckTail`.
 const PREFETCH_CARDS = 3;
 const DECK_PAD_H = 12;
 const INFO_SLOP = 6;
@@ -327,6 +330,8 @@ export function ShopSwipeDeck({
   onPress,
   onStorePress,
   onNeedMore,
+  tail,
+  onRetry,
   endOverlay,
   paused,
 }: Props) {
@@ -339,28 +344,45 @@ export function ShopSwipeDeck({
   const controlsGap = deckControlsGap(winW);
 
   // Dwell верхней карточки с паузами: фон приложения / лента не в фокусе / шторка поверх.
-  // Рядом счётчик кадров и факт зума (S-LOG): запись сверяется по id, как в деке Даром.
-  const clock = useRef<{ id: number; clock: DwellClock; photoViews: number; zoomed: boolean } | null>(
-    null,
-  );
+  // Рядом счётчик кадров, факт зума (S-LOG) и открытие экрана товара (волна C): запись
+  // сверяется по id, как в деке Даром.
+  //
+  // «Описание» у товара — отдельный экран, и уход на него сам ставит деку на паузу. Поэтому часы
+  // описания от паузы не зависят (`infoFollowsPause: false`), идут с тапа до возвращения фокуса
+  // и засчитываются после `SHOP_INFO_OPENED_MIN_MS`: пуш и возврат экрана короче не бывают.
+  const clock = useRef<CardAttention | null>(null);
   const currentId = current?.id;
   const dwellPaused = paused ?? false;
   useEffect(() => {
     if (currentId != null && clock.current?.id !== currentId) {
-      clock.current = { id: currentId, clock: new DwellClock(dwellPaused), photoViews: 0, zoomed: false };
+      clock.current = new CardAttention(currentId, dwellPaused, {
+        infoFollowsPause: false,
+        infoMinMs: SHOP_INFO_OPENED_MIN_MS,
+      });
     } else {
-      clock.current?.clock.setPaused(dwellPaused);
+      clock.current?.setPaused(dwellPaused);
+      // Лента снова в фокусе — с экрана товара вернулись.
+      if (!dwellPaused) clock.current?.setInfoOpen(false);
     }
   }, [currentId, dwellPaused]);
   const onCardSignal = useCallback((kind: 'photo' | 'zoom') => {
     const rec = clock.current;
     if (!rec) return;
-    if (kind === 'photo') rec.photoViews += 1;
-    else rec.zoomed = true;
+    if (kind === 'photo') rec.notePhoto();
+    else rec.noteZoom();
   }, []);
+  // Тап по карточке уводит на экран товара: отметка открытия описания — до навигации, в ref.
+  const onCardPress = useCallback(
+    (product: ShopProductCard) => {
+      const rec = clock.current;
+      if (rec && rec.id === product.id) rec.setInfoOpen(true);
+      onPress?.(product);
+    },
+    [onPress],
+  );
 
   useEffect(() => {
-    if (onNeedMore && products.length - cursor <= PREFETCH_AT) onNeedMore();
+    if (onNeedMore && deckNeedsMore(products.length, cursor)) onNeedMore();
   }, [cursor, products.length, onNeedMore]);
 
   // Прогрев кэша: все кадры текущей и следующей, первый кадр ещё трёх.
@@ -383,10 +405,7 @@ export function ShopSwipeDeck({
         else haptics.tick();
         const rec = clock.current;
         // Промах записи (гонка ремоунта) — честное «не знаем», а не правдоподобный ноль.
-        const signals =
-          rec != null && rec.id === product.id
-            ? { dwellMs: rec.clock.elapsedMs(), photoViews: rec.photoViews, zoomed: rec.zoomed }
-            : null;
+        const signals = rec != null && rec.id === product.id ? rec.snapshot() : null;
         onSwipe?.(product, dir, signals);
       }
       dragProgress.value = 0;
@@ -396,10 +415,32 @@ export function ShopSwipeDeck({
   );
 
   if (!current) {
+    const view = deckTailView(tail);
     return (
       <View style={styles.root}>
         <View style={styles.deck}>
-          <View style={styles.cardArea}>{endOverlay}</View>
+          <View style={styles.cardArea}>
+            {view === 'loading' ? (
+              // Страница в пути: силуэт карточки, а не «ты пересмотрела всё» (UX-гейт волны C).
+              <View
+                style={styles.cardSlot}
+                accessible
+                accessibilityRole="progressbar"
+                accessibilityLabel={DECK_TAIL_COPY.loadingA11y}
+              >
+                <Skeleton width="100%" height="100%" rounded={radius.xl} />
+              </View>
+            ) : view === 'failed' && onRetry ? (
+              <ShopEmptyState
+                title={DECK_TAIL_COPY.failedTitle}
+                body={DECK_TAIL_COPY.failedBody}
+                cta={DECK_TAIL_COPY.retry}
+                onCta={onRetry}
+              />
+            ) : (
+              endOverlay
+            )}
+          </View>
         </View>
       </View>
     );
@@ -418,7 +459,7 @@ export function ShopSwipeDeck({
             product={current}
             active
             onSwiped={onSwiped}
-            onPress={onPress}
+            onPress={onCardPress}
             onStorePress={onStorePress}
             dragProgress={dragProgress}
             onSignal={onCardSignal}

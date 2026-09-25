@@ -30,7 +30,10 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { deckDwellPaused, DwellClock } from '../../lib/feedSignals';
+import { deckNeedsMore, deckTailView, DECK_TAIL_COPY } from '../../lib/deckTail';
+import type { DeckTail } from '../../lib/deckTail';
+import { CardAttention, deckDwellPaused } from '../../lib/feedSignals';
+import type { CardAttentionSnapshot } from '../../lib/feedSignals';
 import { haptics } from '../../lib/haptics';
 import { deckControlsGap, tryOnHitWidth } from '../../lib/narrowLayout';
 import { leafGestureMove } from '../delight/AutumnLeaves';
@@ -41,30 +44,33 @@ import type { FeedItem } from '../../types/item';
 import { TgNudgeCard } from '../telegram/TgNudgeCard';
 import { Button } from '../ui/Button';
 import { prefetchImages } from '../ui/Img';
+import { Skeleton } from '../ui/Skeleton';
 import { FEED_CARD_POLAROID } from '../../lib/feedCard';
 import { noteSwipe, noteTouched, shouldDemo } from '../../lib/swipeDemo';
 import { pointsLabel } from '../../lib/format';
 import { SwipeCard } from './SwipeCard';
 
-const PREFETCH_AT = 5; // pull the next page when this few cards remain
 const PREFETCH_CARDS = 3; // warm the first photo of this many upcoming cards
 
 type Direction = 'take' | 'skip';
 type Frame = { x: number; y: number; w: number; h: number };
 
 /** Сигналы, собранные ДЕКОЙ по верхней карточке (§4.1): её время видимости с паузами §4.2,
- * счётчик пролистанных фото и факт зума. Позицию/сессию/interaction_id добирает FeedScreen. */
-export interface CardSignals {
-  dwellMs: number;
-  photoViews: number;
-  zoomed: boolean;
-}
+ * счётчик пролистанных фото, факт зума и открытие второго экрана (волна C). Позицию, сессию и
+ * interaction_id добирает FeedScreen. */
+export type CardSignals = CardAttentionSnapshot;
+type CardSignalKind = 'photo' | 'zoom' | 'info_open' | 'info_close';
 
 interface Props {
   items: FeedItem[];
   onSwipe?: (item: FeedItem, dir: Direction, signals: CardSignals | null) => void;
   /** Fired as the deck nears its end so the screen can append the next cursor page. */
   onNeedMore?: () => void;
+  /** Хвост колоды (`lib/deckTail`): что рисовать, когда карточки на руках кончились. Без пропа
+   * пустая дека сразу считается концом ленты, как раньше. */
+  tail?: DeckTail;
+  /** «Повторить» на упавшей догрузке. */
+  onRetry?: () => void;
   /** #23: turns the end-of-deck dead-end into a demand→supply bridge — jumps to «Отдать». */
   onGive?: () => void;
   /** D-46: open try-on for a card's item (top-right corner tap on fit-groups). */
@@ -148,8 +154,9 @@ const Card = forwardRef<
     onTryOn?: (item: FeedItem) => void;
     /** Play-P0: открыть публичный профиль владелицы (тап по её чипу в нижнем ряду). */
     onOwnerPress?: (item: FeedItem) => void;
-    /** §4.1: сигналы вовлечения верхней карточки (пролистнула фото / зумила). */
-    onSignal?: (kind: 'photo' | 'zoom') => void;
+    /** §4.1 + волна C: сигналы вовлечения верхней карточки (пролистнула фото, зумила,
+     * открыла или закрыла второй экран). */
+    onSignal?: (kind: CardSignalKind) => void;
   }
 >(function Card(
   { item, active, onSwiped, dragProgress, returning, onTryOn, onOwnerPress, onSignal },
@@ -218,6 +225,14 @@ const Card = forwardRef<
   useEffect(() => {
     infoOpenSV.value = infoOpen;
   }, [infoOpen, infoOpenSV]);
+  // Волна C, `info_opened`: деке уходит только факт открытия и закрытия, часы и порог живут в
+  // её записи (`CardAttention`). Эффектом после коммита: слайд не ждёт ничего, запись идёт в ref.
+  const prevInfoOpen = useRef(false);
+  useEffect(() => {
+    if (infoOpen === prevInfoOpen.current) return;
+    prevInfoOpen.current = infoOpen;
+    onSignal?.(infoOpen ? 'info_open' : 'info_close');
+  }, [infoOpen, onSignal]);
   const backPillFrame = useSharedValue<Frame>({ x: 0, y: 0, w: 0, h: 0 });
   const onBackPillFrame = useCallback(
     (f: Frame) => {
@@ -531,6 +546,8 @@ export function SwipeDeck({
   items,
   onSwipe,
   onNeedMore,
+  tail,
+  onRetry,
   onGive,
   onTryOn,
   onOwnerPress,
@@ -557,54 +574,49 @@ export function SwipeDeck({
   // §4.1–4.2: сигналы верхней карточки. Часы стартуют, когда карточка становится топовой, и
   // копят время только без пауз: внешних (проп `signalsPaused` — фон/фокус/полноэкранные хосты)
   // и собственной — tg-нудж лежит поверх колоды, карточку под ним не видно.
-  const cardSignals = useRef<{
-    itemId: number;
-    clock: DwellClock;
-    photoViews: number;
-    zoomed: boolean;
-  } | null>(null);
+  const cardSignals = useRef<CardAttention | null>(null);
   // Корешок «Хочу забрать» часы НЕ останавливает (I1): фото следующей карточки под ним видно, и
   // решение по ней человек принимает, глядя на него. Почему — в `deckDwellPaused`.
   const dwellPaused = deckDwellPaused({ external: signalsPaused ?? false, tgNudge: tgNudgeUp });
   useEffect(() => onTgNudgeChange?.(tgNudgeUp), [tgNudgeUp, onTgNudgeChange]);
   const currentId = current?.id;
   useEffect(() => {
-    if (currentId != null && cardSignals.current?.itemId !== currentId) {
+    if (currentId != null && cardSignals.current?.id !== currentId) {
       // Новая топовая карточка — свежая запись (часы рождаются сразу в правильном состоянии
       // паузы: смена карточки под оверлеем не должна начать счёт).
-      cardSignals.current = {
-        itemId: currentId,
-        clock: new DwellClock(dwellPaused),
-        photoViews: 0,
-        zoomed: false,
-      };
+      cardSignals.current = new CardAttention(currentId, dwellPaused);
     } else {
-      cardSignals.current?.clock.setPaused(dwellPaused);
+      cardSignals.current?.setPaused(dwellPaused);
     }
   }, [currentId, dwellPaused]);
-  const onCardSignal = useCallback((kind: 'photo' | 'zoom') => {
+  const onCardSignal = useCallback((kind: CardSignalKind) => {
     const rec = cardSignals.current;
     if (!rec) return;
-    if (kind === 'photo') rec.photoViews += 1;
-    else rec.zoomed = true;
+    if (kind === 'photo') rec.notePhoto();
+    else if (kind === 'zoom') rec.noteZoom();
+    else rec.setInfoOpen(kind === 'info_open');
   }, []);
 
-  // Pull the next page as the deck nears its end (cursor-paginated, D-18).
+  // Pull the next page as the deck nears its end (cursor-paginated, D-18). Порог — три карточки
+  // (`deckNeedsMore`, план ленты Ф2); пустую деку в ожидании страницы рисует хвост `tail`.
   useEffect(() => {
-    if (onNeedMore && items.length - cursor <= PREFETCH_AT) onNeedMore();
+    if (onNeedMore && deckNeedsMore(items.length, cursor)) onNeedMore();
   }, [cursor, items.length, onNeedMore]);
 
   // D-60: «досмотрела деку до конца» — сигнал тонкого предложения. Один раз на опустошение
   // (ref сбрасывается, когда карточки снова появились), не на каждый ре-рендер пустого состояния.
+  // Только настоящий конец (UX-гейт волны C): пустая дека в ожидании страницы или с упавшей
+  // догрузкой — это не «каталог кончился», и смешивать их в одном событии нельзя.
+  const tailView = deckTailView(tail);
   const exhaustedTracked = useRef(false);
   useEffect(() => {
     if (current) {
       exhaustedTracked.current = false;
-    } else if (items.length > 0 && !exhaustedTracked.current) {
+    } else if (items.length > 0 && tailView === 'end' && !exhaustedTracked.current) {
       exhaustedTracked.current = true;
       track('client:deck_exhausted');
     }
-  }, [current, items.length]);
+  }, [current, items.length, tailView]);
 
   // B-14: image prefetch — Tinder-style instant loads (Image.prefetch warms the RN cache, no deps).
   // Within-card: ALL photos of the current + next card → tapping through photos is instant.
@@ -634,10 +646,7 @@ export function SwipeDeck({
         // §4.1: собранные декой сигналы карточки едут вместе с решением. Запись сверяется по
         // itemId (гонка ремоунта/сброса не должна приклеить чужие часы), промах → null-довесок.
         const rec = cardSignals.current;
-        const signals =
-          rec && rec.itemId === item.id
-            ? { dwellMs: rec.clock.elapsedMs(), photoViews: rec.photoViews, zoomed: rec.zoomed }
-            : null;
+        const signals = rec && rec.id === item.id ? rec.snapshot() : null;
         onSwipe?.(item, dir, signals); // take = «в избранное» (D-18); skip = «мимо». Fire-and-forget.
       }
       setReturning(null); // a fresh decision cancels any pending undo-entrance
@@ -663,16 +672,38 @@ export function SwipeDeck({
           {/* Тот же cardArea, что у колоды: корешок обязан показываться и над концом ленты —
               правый свайп по последней карточке ради него и досматривают до конца. */}
           <View style={styles.cardArea}>
-            <View style={styles.endOverlay}>
-              <Text style={styles.endTitle}>Ты пересмотрела всё рядом</Text>
-              <Text style={styles.endBody}>
-                Новое появляется каждый день. А пока — может, дома есть вещь, которая ищет новую
-                хозяйку?
-              </Text>
-              {onGive ? (
-                <Button label="Отдать вещь" variant="give" onPress={onGive} style={styles.endCta} />
-              ) : null}
-            </View>
+            {tailView === 'loading' ? (
+              // Следующая страница в пути: силуэт карточки на её же месте, тот же скелетон, что у
+              // первой загрузки ленты. Конец ленты тут был бы неправдой (UX-гейт волны C).
+              <View
+                style={styles.tailLoading}
+                accessible
+                accessibilityRole="progressbar"
+                accessibilityLabel={DECK_TAIL_COPY.loadingA11y}
+              >
+                <Skeleton width="100%" height="100%" rounded={radius.xl} />
+              </View>
+            ) : tailView === 'failed' ? (
+              <View style={styles.endOverlay}>
+                <Text style={styles.endTitle}>{DECK_TAIL_COPY.failedTitle}</Text>
+                <Text style={styles.endBody}>{DECK_TAIL_COPY.failedBody}</Text>
+                {onRetry ? (
+                  <Button label={DECK_TAIL_COPY.retry} onPress={onRetry} style={styles.endCta} />
+                ) : null}
+              </View>
+            ) : (
+              <View style={styles.endOverlay}>
+                {/* Без «рядом» и длинного тире: под запретом в строках приложения с 09-02. */}
+                <Text style={styles.endTitle}>Ты пересмотрела всё</Text>
+                <Text style={styles.endBody}>
+                  Новое появляется каждый день. А пока, может, дома есть вещь, которая ищет новую
+                  хозяйку?
+                </Text>
+                {onGive ? (
+                  <Button label="Отдать вещь" variant="give" onPress={onGive} style={styles.endCta} />
+                ) : null}
+              </View>
+            )}
             {claimStub}
           </View>
         </View>
@@ -816,6 +847,8 @@ const styles = StyleSheet.create({
   skipBtn: { backgroundColor: color.surface, borderWidth: 1.5, borderColor: color.line },
   takeBtn: { width: 68, height: 68, borderRadius: 34, backgroundColor: color.accent },
   pressed: { transform: [{ scale: 0.92 }] },
+  // Скелетон догрузки занимает ровно слот карточки: пришедшая страница встаёт без прыжка.
+  tailLoading: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   endOverlay: {
     position: 'absolute',
     top: 0,
