@@ -176,12 +176,14 @@ async def _walk(
     keep_in_hand: int = 0,
     swipe: Swipe | None = _alternate,
     between: Callable[[int], Any] | None = None,
+    lose: Callable[[int], bool] | None = None,
     max_pages: int = 60,
 ) -> tuple[list[int], list[str]]:
     """Листать ленту как мобилка: получить страницу, свайпнуть всё, КРОМЕ последних
     `keep_in_hand` карточек (ShopSwipeDeck догружает, когда осталось 5), запросить следующую.
-    `between(page_no)` — что меняется между страницами (профиль, вкус). Возвращает все выданные
-    id по порядку и курсоры."""
+    `between(page_no)` — что меняется между страницами (профиль, вкус). `lose(page_no)` — ответ
+    на эту страницу до мобилки не доехал (таймаут 15 с): сервер его собрал, клиент его не видел и
+    повторяет запрос с тем же курсором. Возвращает все выданные id по порядку и курсоры."""
     shown: list[int] = []
     cursors: list[str] = []
     in_hand: list[int] = []
@@ -191,6 +193,9 @@ async def _walk(
         params: dict[str, Any] = {"limit": limit}
         if cursor:
             params["cursor"] = cursor
+        if lose is not None and lose(page_no):
+            lost = await api.get("/shop/feed", headers=_auth(uid), params=params)
+            assert lost.status_code == 200, lost.text
         r = await api.get("/shop/feed", headers=_auth(uid), params=params)
         assert r.status_code == 200, r.text
         body = r.json()
@@ -322,13 +327,49 @@ async def test_served_set_lives_in_valkey_with_session_ttl(api: httpx.AsyncClien
     key = f"shop:feed:served:{uid}:main:{cur['n']}"
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)
     try:
-        assert {int(v) for v in await r.smembers(key)} == {it["id"] for it in r1["items"]}
+        # Номер страницы — скор ZSET: первая страница — 0, курсор просит следующую, p=1.
+        stored = await r.zrange(key, 0, -1, withscores=True)
+        assert {int(v): sc for v, sc in stored} == {it["id"]: 0.0 for it in r1["items"]}
+        assert cur["p"] == 1
         ttl = await r.ttl(key)
         assert 0 < ttl <= get_settings().shop_feed_served_ttl_sec
         r2 = (await api.get("/shop/feed", headers=_auth(uid), params={"limit": 5})).json()
         assert _decode(r2["next_cursor"])["n"] != cur["n"]
     finally:
         await r.aclose()
+
+
+async def test_same_cursor_twice_gives_the_same_page(api: httpx.AsyncClient, sm: SM) -> None:
+    """Мобилка повторяет `loadMore` с тем же курсором, если ответ не доехал (таймаут, обрыв).
+    Повтор обязан собрать ту же страницу: страница p исключает только отданное на страницах < p.
+    Без номера страницы в курсоре повтор отдавал бы СЛЕДУЮЩУЮ страницу, а карточки потерянного
+    ответа числились бы отданными и в сессии больше не появлялись."""
+    await _catalogue(sm, stores=2, per_store=12)
+    uid = await _user(sm, "+79995551007")
+    r1 = (await api.get("/shop/feed", headers=_auth(uid), params={"limit": 5})).json()
+    first = {it["id"] for it in r1["items"]}
+    params = {"limit": 5, "cursor": r1["next_cursor"]}
+    a = (await api.get("/shop/feed", headers=_auth(uid), params=params)).json()
+    b = (await api.get("/shop/feed", headers=_auth(uid), params=params)).json()
+    ids_a = [it["id"] for it in a["items"]]
+    assert ids_a == [it["id"] for it in b["items"]]
+    assert len(ids_a) == 5 and not first & set(ids_a)
+    assert _decode(b["next_cursor"])["p"] == 2
+
+
+@pytest.mark.parametrize("stores,per_store,limit", [(2, 12, 5), (10, 30, 20)])
+async def test_lost_responses_lose_no_cards(
+    api: httpx.AsyncClient, sm: SM, stores: int, per_store: int, limit: int
+) -> None:
+    """Каждый второй ответ теряется и запрос повторяется тем же курсором: клиент всё равно видит
+    каталог целиком и без повторов — 24/24 и 300/300."""
+    catalogue, _ = await _catalogue(sm, stores=stores, per_store=per_store)
+    uid = await _user(sm, f"+7999555103{stores % 10}")
+    shown, cursors = await _walk(
+        api, uid, limit=limit, keep_in_hand=5 if limit > 5 else 0, lose=lambda n: n % 2 == 1
+    )
+    _assert_complete(shown, catalogue)
+    assert all("m" not in _decode(c) for c in cursors)
 
 
 # ── Фолбэк: keyset с профилем, замороженным на якорь ─────────────────────────────────────────
@@ -476,11 +517,18 @@ def _bad_session_fields() -> Iterator[dict[str, Any]]:
     yield {"n": 12345678}
     yield {"m": "x"}
     yield {"m": 1}
+    yield {"n": "abcdef12", "p": 0}
+    yield {"n": "abcdef12", "p": -1}
+    yield {"n": "abcdef12", "p": "1"}
+    yield {"n": "abcdef12", "p": True}
+    yield {"n": "abcdef12", "p": 1.5}
+    yield {"n": "abcdef12", "p": 10_001}
 
 
 async def test_forged_session_fields_in_cursor_are_422(api: httpx.AsyncClient, sm: SM) -> None:
     """`n` уходит в имя ключа Valkey, а приходит от клиента: только строчный hex 8–32 знака.
-    `m` — только "k". Остальное — 422 `bad_cursor`, до Valkey и SQL ничего не доезжает."""
+    `m` — только "k", `p` — целое 1…10 000 (оно становится скором ZSET). Остальное — 422
+    `bad_cursor`, до Valkey и SQL ничего не доезжает."""
     await _catalogue(sm, stores=1, per_store=3)
     uid = await _user(sm, "+79995551022")
     base = {"a": datetime.now(UTC).isoformat(), "t": 0, "s": 1.0, "i": 1}

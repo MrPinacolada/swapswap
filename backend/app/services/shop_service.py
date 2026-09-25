@@ -13,9 +13,11 @@
 - **Пагинация по множеству отданного (H1, аудит 25.09).** Keyset по `(ярус, скор, id)` терял
   треть лучших карточек: ярус считался после исключения сохранённого и скрытого, человек за
   страницу свайпал 15 карточек, ранги магазина сдвигались, и граница курсора отсекала 4–6-е
-  места каждого магазина. Теперь id каждой отданной страницы ложатся в Valkey SET на (uid,
-  лента, якорь сессии), и страница N+1 — та же SQL-сборка с ярусами по скоупу МИНУС отданное:
-  границы нет, значит нечего терять, и профиль может меняться между страницами. Valkey лёг,
+  места каждого магазина. Теперь id каждой отданной страницы ложатся в Valkey ZSET на (uid,
+  лента, сессия) с номером страницы, и страница N+1 — та же SQL-сборка с ярусами по скоупу
+  МИНУС отданное на страницах 0…N: границы нет, значит нечего терять, и профиль может меняться
+  между страницами. Номер страницы едет в курсоре, поэтому повтор того же курсора (ответ
+  потерялся по таймауту) собирает ту же страницу, а не следующую. Valkey лёг,
   множество протухло или переросло потолок — keyset-фолбэк: ярус по скоупу БЕЗ исключений
   человека (их сдвиг и был причиной потерь; исключения — снаружи окна), профиль заморожен на
   якорь (`shop_profile.load_frozen`). Режим сессии едет в курсоре и назад не переключается:
@@ -228,6 +230,9 @@ _MAX_EXPLORE_IN_CURSOR = 20
 # Ид сессии листания в курсоре (H1): случайный hex, ключ множества отданного в Valkey. Строгий
 # формат — потому что он уходит в имя ключа, а приходит от клиента.
 _SESSION_RE = re.compile(r"[0-9a-f]{8,32}")
+# Номер страницы в сессии (H1): 50 карточек × 10 000 страниц — больше потолка множества, так что
+# честный клиент в него не упрётся, а число из курсора не уедет в Valkey-скор мусором.
+_MAX_PAGE = 10_000
 
 
 @dataclass(frozen=True)
@@ -242,6 +247,10 @@ class _FeedCursor:
     exclude: tuple[int, ...] = ()
     # H1: сессия листания — ключ множества отданного. Нет (курсор старого бэка) — keyset.
     session: str | None = None
+    # H1: номер страницы, которую этот курсор запрашивает (первая — 0). Отданное лежит в Valkey с
+    # номером страницы, и страница p исключает только страницы < p: повтор того же курсора
+    # (таймаут мобилки 15 с, ответ потерялся) собирает ту же страницу, а не следующую.
+    page: int = 0
     # H1: сессия ушла в keyset-фолбэк и назад не возвращается (в множестве не всё отданное).
     keyset: bool = False
 
@@ -262,6 +271,11 @@ class _FeedCursor:
             raw_m = data.get("m")
             if raw_m not in (None, "k"):
                 raise ValueError("bad mode")
+            raw_p = data.get("p")
+            if raw_p is not None and (
+                isinstance(raw_p, bool) or not isinstance(raw_p, int) or not 0 < raw_p <= _MAX_PAGE
+            ):
+                raise ValueError("bad page")
         except (KeyError, TypeError, ValueError) as exc:
             raise _bad_cursor() from exc
         if anchor.tzinfo is None:
@@ -278,7 +292,9 @@ class _FeedCursor:
             last_id=last_id,
             exclude=exclude,
             session=raw_n,
-            keyset=raw_m == "k" or raw_n is None,
+            page=raw_p or 0,
+            # Режим множества — только с сессией И номером страницы; без любого из них — keyset.
+            keyset=raw_m == "k" or raw_n is None or raw_p is None,
         )
 
     def encode(
@@ -303,23 +319,29 @@ class _FeedCursor:
             payload["n"] = self.session
         if keyset:
             payload["m"] = "k"
+        elif self.session is not None:
+            payload["p"] = self.page + 1
         return _encode_cursor(payload)
 
 
 def _served_key(user_id: int, position: str, session: str) -> str:
-    """H1: множество отданных id одной сессии листания. Префикс `shop:` — тот же, что у профиля
-    и лимитера Shop."""
+    """H1: отданные id одной сессии листания — ZSET «id → номер страницы». Префикс `shop:` —
+    тот же, что у профиля и лимитера Shop."""
     return f"shop:feed:served:{user_id}:{position}:{session}"
 
 
-async def _served_read(redis: Redis | None, s: Settings, key: str) -> set[int] | None:
-    """Отданное сессии или None — «множеству верить нельзя, уходим в фолбэк»: Valkey молчит,
-    ключ протух (у живой сессии он не бывает пустым: первая страница без карточек курсора не
-    даёт) или перерос потолок `shop_feed_served_max`."""
+async def _served_read(
+    redis: Redis | None, s: Settings, key: str, *, before_page: int
+) -> set[int] | None:
+    """Отданное на страницах сессии раньше `before_page` или None — «множеству верить нельзя,
+    уходим в фолбэк»: Valkey молчит, ключ протух (у живой сессии страница 0 в нём есть всегда:
+    первая страница без карточек курсора не даёт) или перерос потолок `shop_feed_served_max`.
+    Страницы ≥ `before_page` не читаются: это прошлая попытка этой же страницы, ответ которой до
+    клиента не доехал."""
     if redis is None:
         return None
     try:
-        raw = await redis.smembers(key)  # type: ignore[misc]
+        raw = await redis.zrangebyscore(key, 0, before_page - 1)
     except Exception:  # noqa: BLE001 — лента без Valkey жить обязана
         _log.warning("shop-feed: served set read failed, keyset fallback")
         return None
@@ -331,14 +353,20 @@ async def _served_read(redis: Redis | None, s: Settings, key: str) -> set[int] |
         return None
 
 
-async def _served_write(redis: Redis | None, s: Settings, key: str, ids: Sequence[int]) -> bool:
-    """Дописать страницу в отданное и продлить TTL. False — записать не вышло, и сессия дальше
-    идёт keyset'ом: иначе следующая страница повторила бы эту."""
+async def _served_write(
+    redis: Redis | None, s: Settings, key: str, *, page: int, ids: Sequence[int]
+) -> bool:
+    """Записать страницу `page` в отданное и продлить TTL. Всё, что лежало под номерами ≥ `page`
+    (прошлая попытка той же страницы, чей ответ потерялся), сначала стирается: иначе карточки
+    из недоставленного ответа числились бы отданными и в сессии больше не появились. MULTI —
+    чтобы чтение между стиранием и записью не увидело дыру. False — записать не вышло, и сессия
+    дальше идёт keyset'ом: иначе следующая страница повторила бы эту."""
     if redis is None or not ids:
         return False
     try:
-        pipe = redis.pipeline(transaction=False)
-        pipe.sadd(key, *[str(i) for i in ids])
+        pipe = redis.pipeline(transaction=True)
+        pipe.zremrangebyscore(key, page, "+inf")
+        pipe.zadd(key, {str(i): page for i in ids})
         pipe.expire(key, s.shop_feed_served_ttl_sec)
         await pipe.execute()
     except Exception:  # noqa: BLE001
@@ -923,7 +951,7 @@ async def feed(
     served_key = _served_key(user_id, position, cur.session) if cur.session else None
     served: set[int] = set()
     if not first_page and not keyset and served_key is not None:
-        got = await _served_read(redis, s, served_key)
+        got = await _served_read(redis, s, served_key, before_page=cur.page)
         if got is None:
             keyset = True
         else:
@@ -1044,7 +1072,7 @@ async def feed(
     if has_more and rows:
         if not keyset and served_key is not None:
             # Не записали отданное — следующая страница повторила бы эту: дальше keyset.
-            keyset = not await _served_write(redis, s, served_key, page_ids)
+            keyset = not await _served_write(redis, s, served_key, page=cur.page, ids=page_ids)
         last = rows[-1]  # ранжированно-последняя карточка — до перестановки; граница фолбэка
         next_cursor = cur.encode(
             tier=int(last.tier),
