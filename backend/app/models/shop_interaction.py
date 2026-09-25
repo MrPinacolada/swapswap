@@ -53,10 +53,11 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdCreatedMixin
-from app.models.enums import ShopInteractionOutcome
+from app.models.enums import ShopInteractionOutcome, TasteLane
 
-LANE_ADULT: Final = "ADULT"
-LANE_KIDS_SHOP: Final = "KIDS_SHOP"
+# Значения — из общей линии профиля (`TasteLane`, H5/K-LEAK): второй перечень линий не заводим.
+LANE_ADULT: Final = TasteLane.ADULT.value
+LANE_KIDS_SHOP: Final = TasteLane.KIDS_SHOP.value
 SHOP_LANES: Final = (LANE_ADULT, LANE_KIDS_SHOP)
 
 

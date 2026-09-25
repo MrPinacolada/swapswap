@@ -29,12 +29,14 @@ from app.models.category import Category
 from app.models.enums import (
     BgStatus,
     ItemSize,
+    ShopInteractionOutcome,
     ShopNetwork,
     ShopPlacement,
     ShopProductStatus,
     WardrobeSourceType,
 )
 from app.models.shop import ShopFavorite, ShopProduct, ShopSku, ShopStore, ShopSwipeLeft
+from app.models.shop_interaction import LANE_ADULT, ShopInteraction
 from app.models.user import User
 from app.models.wardrobe_item import WardrobeItem
 from app.services import shop_sync_service as svc
@@ -616,3 +618,33 @@ async def test_merge_keeps_the_later_skip_of_the_two(sm: SM) -> None:
     async with sm() as s:
         lefts = (await s.execute(select(ShopSwipeLeft.product_id, ShopSwipeLeft.until))).all()
     assert [(pid, until) for pid, until in lefts] == [(rows["OW04-01"].id, _at(9))]
+
+
+async def test_merge_moves_the_decision_journal_to_the_survivor(sm: SM) -> None:
+    """Журнал решений (S-LOG) едет на выжившую строку вместе с сердцами: решение по старой ценовой
+    подгруппе остаётся фактом о той же вещи, а не повисает на погашенной строке."""
+    store_id = await _seed(sm)
+    uid = await _user(sm, "+79990000112")
+    await _sync(sm, store_id, [_product("OW05-01"), _product("OW05-98")], 0)
+    rows = await _rows(sm)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                ShopInteraction(
+                    user_id=uid,
+                    product_id=rows[key].id,
+                    store_id=store_id,
+                    outcome=outcome,
+                    lane=LANE_ADULT,
+                )
+                for key, outcome in (
+                    ("OW05-01", ShopInteractionOutcome.HEART),
+                    ("OW05-98", ShopInteractionOutcome.SKIP),
+                    ("OW05-98", ShopInteractionOutcome.HEART),
+                )
+            ]
+        )
+    await _sync(sm, store_id, [_product("OW05~a", legacy=("OW05-01", "OW05-98"))], 1)
+    async with sm() as s:
+        pids = (await s.scalars(select(ShopInteraction.product_id))).all()
+    assert pids == [rows["OW05-01"].id] * 3, "строки журнала не остались на слитой строке"

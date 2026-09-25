@@ -33,7 +33,7 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.main import app
 from app.models.category import Category
-from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus, TasteSeason
+from app.models.enums import ShopNetwork, ShopPlacement, ShopProductStatus, TasteLane, TasteSeason
 from app.models.shop import ShopFavorite, ShopProduct, ShopStore
 from app.models.user import User
 from app.models.user_category_taste import UserCategoryTaste
@@ -286,26 +286,39 @@ async def test_profile_and_taste_change_between_pages_nothing_lost(
     uid = await _user(sm, "+79995551005")
     async with sm() as s:
         store_ids = [int(i) for i in await s.scalars(select(ShopStore.id))]
-    season = TasteSeason.of(datetime.now(UTC))
+    now = datetime.now(UTC)
+    season = TasteSeason.of(now)
     r = Redis.from_url(get_settings().redis_url, decode_responses=True)
 
     async def between(page_no: int) -> None:
         async with sm() as s, s.begin():
             key = "DRESSES" if page_no % 2 else "TOPS"
+            # H5: вкус читается из долей (p, ê, n), а не из `taste_score` — срез растёт с каждой
+            # страницей, чтобы lift реально сдвигал скор между страницами.
+            n = 10.0 * (page_no + 1)
             await s.merge(
                 UserCategoryTaste(
                     user_id=uid,
+                    lane=TasteLane.ADULT,
                     category_key=key,
                     season=season,
+                    season_year=TasteSeason.year_of(now),
                     group_key=key,
                     favorite_rate=0.0,
                     skip_rate=0.0,
                     zoom_rate=0.0,
-                    taste_score=12.0 * (page_no + 1),
+                    p=0.6 * n,
+                    e=n,
+                    e_hat=0.2 * n,
+                    n=n,
                 )
             )
             st = store_ids[page_no % len(store_ids)]
-            await s.merge(UserStoreTaste(user_id=uid, store_id=st, taste_score=8.0))
+            await s.merge(
+                UserStoreTaste(
+                    user_id=uid, lane=TasteLane.ADULT, store_id=st, p=5.0, e=10.0, e_hat=1.0, n=10.0
+                )
+            )
             if page_no < len(decoys):
                 s.add(ShopFavorite(user_id=uid, product_id=decoys[page_no], saved_price=500))
         await r.delete(shop_profile.profile_key(uid, "main"))

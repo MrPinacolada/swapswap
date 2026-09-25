@@ -7,7 +7,7 @@ enum нет намеренно — он живёт только в `shop_out_int
 Написана руками, не autogenerate (прецедент b4d2f0916ae7).
 
 Revision ID: d69ad52e3a4b
-Revises: 43432f3470ca
+Revises: a2cff75a5b55
 Create Date: 2026-09-25
 """
 
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "d69ad52e3a4b"
-down_revision = "43432f3470ca"
+down_revision = "a2cff75a5b55"
 branch_labels = None
 depends_on = None
 

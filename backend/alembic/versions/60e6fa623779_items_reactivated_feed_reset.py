@@ -8,7 +8,7 @@
 Обе колонки nullable без дефолта: добавление мгновенное, бэкфилл не нужен (NULL = «как раньше»).
 
 Revision ID: 60e6fa623779
-Revises: 43432f3470ca
+Revises: d69ad52e3a4b
 Create Date: 2026-09-25
 """
 
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "60e6fa623779"
-down_revision = "43432f3470ca"
+down_revision = "d69ad52e3a4b"
 branch_labels = None
 depends_on = None
 

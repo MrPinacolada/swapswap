@@ -76,6 +76,7 @@ from app.models.shop import (
     ShopStore,
     ShopSwipeLeft,
 )
+from app.models.shop_interaction import ShopInteraction
 from app.models.wardrobe_item import WardrobeItem
 from app.shop.ports import NormalizedProduct, StoreConnector, StoreInfo
 
@@ -484,6 +485,14 @@ async def _merge_into(session: AsyncSession, loser: ShopProduct, survivor: ShopP
             ),
         )
         .values(shop_product_id=survivor.id)
+        .execution_options(synchronize_session=False)
+    )
+    # Журнал решений (S-LOG) — факты о человеке и товаре: едут на выжившую строку вместе с
+    # сердцами и скипами, уникальности у журнала нет. Снимки категории/цвета остаются как были.
+    await session.execute(
+        update(ShopInteraction)
+        .where(ShopInteraction.product_id == loser.id)
+        .values(product_id=survivor.id)
         .execution_options(synchronize_session=False)
     )
     # Обработанные кадры (превью, полоса) и разметка кадров оплачены — выжившая их наследует:
