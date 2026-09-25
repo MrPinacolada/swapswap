@@ -101,7 +101,9 @@ async def feed(
     # работа планировщику, а шторка фильтров столько чипов не показывает физически.
     categories: Annotated[list[str] | None, Query(max_length=50)] = None,
     sizes: Annotated[list[ItemSize] | None, Query()] = None,
-    price_max: Annotated[int | None, Query(ge=0)] = None,
+    # L-1 (security 24.09 B): без верхней границы 2**70 доезжал до asyncpg (500), а шторка ещё и
+    # запоминала его в `shop:price_max:{uid}:{position}` — битый потолок ронял профиль ленты.
+    price_max: Annotated[int | None, Query(ge=0, le=10_000_000)] = None,
     stores: Annotated[list[int] | None, Query(max_length=50)] = None,
     discount: Annotated[bool, Query()] = False,
 ) -> ShopFeedPage:

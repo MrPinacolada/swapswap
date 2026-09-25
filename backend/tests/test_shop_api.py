@@ -1600,3 +1600,25 @@ async def test_account_deletion_forgets_the_shop_sheet_of_every_lane(
         assert await redis.exists(shop_profile.sizes_key(other, "main")) == 1
     finally:
         await redis.aclose()
+
+
+async def test_absurd_price_ceiling_is_rejected_and_not_remembered(
+    api: httpx.AsyncClient, sm: SM, shop_on: None
+) -> None:
+    """L-1 (security 24.09 B): потолок вне разумного — 422 от валидации, а не 500 из asyncpg, и в
+    память шторки он не попадает: иначе битое число ломало бы профиль ленты и после."""
+    from redis.asyncio import Redis
+
+    from app.services import shop_profile
+
+    await _flat_catalogue(sm, {"a": {"price": 1500}})
+    uid = await _user(sm, "+79995550094")
+    for bad in (10_000_001, 2**70):
+        r = await api.get("/shop/feed", headers=_auth(uid), params={"price_max": bad})
+        assert r.status_code == 422, r.text
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        assert await redis.exists(shop_profile.price_max_key(uid, "main")) == 0
+    finally:
+        await redis.aclose()
+    assert (await _feed_ids(api, uid, price_max=10_000_000))[0]

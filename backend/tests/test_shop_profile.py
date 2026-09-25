@@ -576,6 +576,30 @@ async def test_adult_life_does_not_move_the_kids_profile(sm: SM) -> None:
         await redis.aclose()
 
 
+async def test_given_away_kids_sizes_are_not_a_size_guess_anywhere(sm: SM) -> None:
+    """Срез M12 без шторки: в файрвол-тесте рост 110 из шторки вытесняет догадку по своей шкале
+    целиком, и «98 не мой рост» там прошло бы, даже если бы отданное детское считалось. Здесь
+    шторки нет: пять отданных вещей на 98 и две на детскую обувь не дают размера ни детской ленте
+    (ребёнок из них вырос), ни взрослой (это не её шкалы); взрослая догадка по публикациям жива."""
+    uid = await _user(sm, "+79995550313")
+    redis = _redis()
+    try:
+        async with sm() as s, s.begin():
+            kids_cat = Category(
+                key="KIDS_TOPS", name="Детские кофты", base_price_points=6, group_key="KIDS"
+            )
+            s.add(kids_cat)
+            await s.flush()
+            kids_cat_id = kids_cat.id
+        await _publish(sm, uid, kids_cat_id, [ItemSize.KIDS_H_98] * 5 + [ItemSize.KIDS_S_25] * 2)
+        await _publish(sm, uid, await _category(sm), [ItemSize.APPAREL_44])
+
+        assert (await _load(sm, redis, uid, "kids")).sizes == {}
+        assert (await _load(sm, redis, uid, "main")).sizes == {"APPAREL": {"APPAREL_44"}}
+    finally:
+        await redis.aclose()
+
+
 async def test_lifting_the_kids_ceiling_keeps_the_adult_one(sm: SM) -> None:
     """M14 по лентам: снятый потолок детской шторки стирает только детскую память."""
     uid = await _user(sm, "+79995550312")

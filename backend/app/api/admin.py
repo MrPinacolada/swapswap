@@ -119,6 +119,7 @@ from app.services import (
     pickup_service,
     push_service,
     seed_service,
+    shop_profile,
     user_block_service,
 )
 from app.services.admin_service import AdminDealRow
@@ -1436,7 +1437,12 @@ async def _set_seed_disabled(
 
 @router.delete("/seed-accounts/{seed_id}", status_code=204, response_class=Response)
 async def delete_seed_account(
-    seed_id: int, mod: SuperAdminUser, sm: SessionmakerDep, storage: StorageDep, request: Request
+    seed_id: int,
+    mod: SuperAdminUser,
+    sm: SessionmakerDep,
+    storage: StorageDep,
+    redis: RedisDep,
+    request: Request,
 ) -> Response:
     """Полное сворачивание. Переиспользует общий `delete_account`: он же отдаёт 409 при живой
     сделке и форсит открытые вещи в REJECTED — для удаления это верно, для паузы нет.
@@ -1446,6 +1452,8 @@ async def delete_seed_account(
     async with sm() as session:
         await seed_service.get_seed(session, seed_id)  # 404, если это не посевной аккаунт
     await account_service.delete_account(sm, user_id=seed_id, storage=storage)
+    # Security 24.09 L-3: то же, что `DELETE /users/me` — память шторки Shop не ждёт TTL.
+    await shop_profile.forget(redis, seed_id)
     # D-113: пишем ПОСЛЕ успешного удаления и своей транзакцией — `delete_account` управляет
     # сессией сам, а строка журнала не должна появиться, если удаление отвалилось на 409.
     async with sm() as session, session.begin():
