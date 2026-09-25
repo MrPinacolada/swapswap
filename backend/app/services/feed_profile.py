@@ -8,10 +8,10 @@
 
 Решение. Каждая пара (человек, вещь/товар) даёт ОДНО решение — максимальную стадию (лесенка
 `workers/feed_signals`): лайк Даром 1, заявка 3, передача 6, шкаф Даром 8 (только поверх передачи),
-отмена заявки получательницей — исход 0 с весом 2; сердце Shop 1, шкаф Shop 2; скип — показ с
-исходом 0. Снятое сердце / лайк снимает решение пары целиком. Уход в магазин (вес 4) — только
-эфемерный счётчик Valkey без product_id (M-1/D-60). Действия Shop во взрослой линии ×0,5
-(`shop_action_scale`), скип под фильтром ×0,5 (M14).
+отказ получательницы после AGREED — исход 0 с весом 2 (отзыв заявки на REQUESTED — не метка);
+сердце Shop 1, шкаф Shop 2; скип — показ с исходом 0. Снятое сердце / лайк снимает решение пары
+целиком. Уход в магазин (вес 4) — только эфемерный счётчик Valkey без product_id (M-1/D-60).
+Действия Shop во взрослой линии ×0,5 (`shop_action_scale`), скип под фильтром ×0,5 (M14).
 
 Внимание (владелец 25.09, флаги FEED_ATTENTION / SHOP_ATTENTION): a ∈ [0, 1] =
 0,4·перцентиль dwell (по её собственному распределению в линии, клип 20 с) + 0,25·[фото ≥ 2] +
@@ -134,7 +134,10 @@ _POP_TTL_SEC: Final = 300.0
 _CAT_TTL_SEC: Final = 600.0
 _FEAT_TTL_SEC: Final = 600.0
 _BASELINE_TTL_SEC: Final = 86_400.0
-_BASELINE_MAX: Final = 20_000
+# Подложка активной юзерки — до сотен строк (атомики × сезоны × Даром/Shop), ~50 КБ в процессе;
+# потолок по числу людей держит кэш в десятках МБ на воркер uvicorn. Промах стоит одного чтения
+# по префиксу PK (~1 мс), так что сессия важнее охвата.
+_BASELINE_MAX: Final = 2_000
 _FEAT_MAX: Final = 200_000
 
 
@@ -535,6 +538,11 @@ def pair_decision(evs: Sequence[Ev], ctx: RewardCtx) -> Decision | None:
     return None
 
 
+def _pair_lane(evs: Sequence[Ev], s: Settings) -> TasteLane | None:
+    pf = pair_features(evs, s)
+    return pf[0] if pf is not None else None
+
+
 def group_pairs(events: Iterable[Ev]) -> dict[tuple[str, int], list[Ev]]:
     out: dict[tuple[str, int], list[Ev]] = {}
     for e in sorted(events, key=lambda e: (e.ts, e.kind)):
@@ -649,9 +657,17 @@ def events_stmt(
                 [Deal.status == DealStatus.COMPLETED],
             ),
             (
+                # Сторно — только отказ ПОСЛЕ AGREED руками получательницы (как ночная лесенка
+                # H5, `_collect_decisions`). Отзыв заявки на REQUESTED — не метка: так же
+                # устроена «Отменить» на корешке (withdraw + повторный favorite, D-133), и
+                # отмена опечатки не должна становиться сильным минусом (вес 2, исход 0).
                 "CANCEL_RCV",
                 func.coalesce(Deal.cancelled_at, Deal.created_at),
-                [Deal.status == DealStatus.CANCELLED, Deal.cancelled_by == Deal.receiver_id],
+                [
+                    Deal.status == DealStatus.CANCELLED,
+                    Deal.cancelled_by == Deal.receiver_id,
+                    Deal.accepted_at.is_not(None),
+                ],
             ),
             ("DISPUTE", Deal.disputed_at, [Deal.disputed_at.is_not(None)]),
         ]
@@ -1157,24 +1173,35 @@ async def live_profile(
             feat, src = _split_stored(f)
             sw = season_weight(feat, season, at, s)
             _merge(prof.long, feat, v, src, p * fade * sw, e * fade * sw, n * fade * sw)
-    ctx = _lane_ctx(lane, dwell_ref(own, pop.dwell_pop(lane, s), s), s)
-
     events = await load_events(
         session, events_stmt(uids=[user_id], lanes=[lane], lo=lo, touched_since=since)
     )
+    pairs = list(group_pairs(events).values())
+    if as_of is None:
+        # Подложки ещё нет (первый день после выката, новичок): личная норма dwell — по всей
+        # загруженной истории линии, а не чистая популяция (BA: от 30 решений — только своё).
+        own = own_dwell(
+            [e for evs in pairs if _pair_lane(evs, s) is lane for e in evs],
+            s,
+        )
+    ctx = _lane_ctx(lane, dwell_ref(own, pop.dwell_pop(lane, s), s), s)
+
     # Дельта пар: новое решение минус то, что подложка по паре уже учла (решение на as_of).
+    # Линия решения — по последнему снимку пары, как у ночи (`build_baseline`); SQL-фильтр по
+    # снимку строки этого не гарантирует (категорию вещи могли сменить между свайпом и заявкой,
+    # D-107), поэтому решение чужой линии не идёт ни в плюс, ни в сторно.
     delta: dict[tuple[str, str, TasteSeason], list[float]] = {}
     new_decisions: list[Decision] = []
-    for evs in group_pairs(events).values():
+    for evs in pairs:
         new = pair_decision(evs, ctx)
-        if new is not None:
+        if new is not None and new.lane is lane:
             new_decisions.append(new)
             prof.n_lane += _add_decision(
                 delta, prof.base, new, at=at, coec=pop.coec_factor(new.seq)
             )
         if as_of is not None:
             old = pair_decision([e for e in evs if e.ts <= as_of], ctx)
-            if old is not None:
+            if old is not None and old.lane is lane:
                 prof.n_lane += _add_decision(
                     delta, prof.base, old, at=at, coec=pop.coec_factor(old.seq), sign=-1.0
                 )

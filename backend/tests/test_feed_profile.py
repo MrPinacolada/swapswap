@@ -21,8 +21,10 @@ from sqlalchemy import func, select, update
 from app.core.config import Settings, get_settings
 from app.core.security import create_access_token
 from app.models.category import Category
+from app.models.deal import Deal
 from app.models.device_token import DeviceToken
 from app.models.enums import (
+    DealStatus,
     InteractionOutcome,
     ItemCondition,
     ItemStatus,
@@ -59,6 +61,7 @@ from tests.test_shop_wardrobe import _product as _w_product
 from tests.test_shop_wardrobe import _store as _w_store
 
 LN = math.log
+H = timedelta(hours=1)
 
 
 def _auth(uid: int) -> dict[str, str]:
@@ -274,6 +277,134 @@ async def test_out_counter_feeds_the_live_profile(sm: SM, r: Redis, engine_on: S
     assert prof.lift_sess[("atom", "DRESSES_DRESSES")] > 0
     # Детская линия чужой уход не видит.
     assert score(await profile(sm, r, uid, lane=TasteLane.KIDS_SHOP, surface="shop"), KIDS) == 0.0
+
+
+# ── Пары с настоящей вещью: история до водяного знака + решение после ─────────────────────────
+
+
+async def _dress_items(sm: SM, n: int) -> tuple[int, list[int]]:
+    """Отдающая и n платьев (настоящие item_id: пара склеивает журнал, сделку и шкаф)."""
+    async with sm() as s, s.begin():
+        giver = User(phone="+79990001900", district="Москва", city="Москва")
+        s.add(giver)
+        await s.flush()
+        cat_id = await s.scalar(select(Category.id).where(Category.key == "DRESSES_DRESSES"))
+        ids = []
+        for _ in range(n):
+            it = Item(
+                owner_id=giver.id,
+                category_id=cat_id,
+                status=ItemStatus.ACTIVE,
+                condition=ItemCondition.GOOD,
+                price_points=7,
+                photos=["items/x.jpg"],
+                title="Платье",
+                district="Москва",
+            )
+            s.add(it)
+            await s.flush()
+            ids.append(it.id)
+        return giver.id, ids
+
+
+async def _deal(sm: SM, *, item_id: int, giver: int, receiver: int, **kw: object) -> None:
+    async with sm() as s, s.begin():
+        created = kw.pop("created_at", None)
+        d = Deal(item_id=item_id, giver_id=giver, receiver_id=receiver, **kw)
+        if created is not None:
+            d.created_at = created  # type: ignore[assignment]
+        s.add(d)
+
+
+async def test_unfavorite_after_night_removes_the_plus(
+    sm: SM, r: Redis, engine_on: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Лайк настоящей вещи до ночи (его строка старше сессии и в живую свёртку сама не попадает),
+    снятие после ночи: история пары подтягивается по «тронутой» вещи, плюс уходит сразу — и
+    совпадает с тем, что даст следующая ночь."""
+    monkeypatch.setattr(engine_on, "taste_base_prior_n", 0.0)
+    await seed_categories(sm)
+    _giver, items = await _dress_items(sm, 3)
+    uid = await user(sm, "+79990001901")
+    t = now() - timedelta(days=3)
+    for iid in items:
+        await darom(sm, uid, "DRESSES_DRESSES", InteractionOutcome.FAVORITE, at=t, item_id=iid)
+    await darom(sm, uid, "BOTTOMS_SKIRTS", InteractionOutcome.SKIP, at=t, n=9)
+    await darom(sm, uid, "BOTTOMS_SKIRTS", InteractionOutcome.FAVORITE, at=t, n=1)
+    await feed_signals.recompute_feature_taste(sm, r, settings=engine_on, now=now() - 2 * H)
+    feed_profile.reset_caches()
+    liked = score(await profile(sm, r, uid), DRESS)
+    assert liked > 5
+    for iid in items:
+        await darom(
+            sm, uid, "DRESSES_DRESSES", InteractionOutcome.UNFAVORITE, at=now() - H, item_id=iid
+        )
+    at = now() + timedelta(minutes=1)
+    live = await profile(sm, r, uid, at=at)
+    assert score(live, DRESS) <= 0.0
+    await feed_signals.recompute_feature_taste(sm, r, settings=engine_on, now=now())
+    feed_profile.reset_caches()
+    night = await profile(sm, r, uid, at=at)
+    assert math.isclose(score(night, DRESS), score(live, DRESS), abs_tol=1e-9)
+    assert math.isclose(night.n_lane, live.n_lane, rel_tol=1e-9)
+
+
+async def test_request_across_the_night_is_counted_once(
+    sm: SM, r: Redis, engine_on: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Лайк до ночи, «Хочу забрать» после: решение пары растёт с лайка (1) до заявки (3), лайк не
+    остаётся вторым решением. Следующая ночь даёт то же самое."""
+    monkeypatch.setattr(engine_on, "taste_base_prior_n", 0.0)
+    await seed_categories(sm)
+    giver, items = await _dress_items(sm, 1)
+    uid = await user(sm, "+79990001902")
+    t = now() - timedelta(days=3)
+    await darom(sm, uid, "DRESSES_DRESSES", InteractionOutcome.FAVORITE, at=t, item_id=items[0])
+    await darom(sm, uid, "BOTTOMS_SKIRTS", InteractionOutcome.SKIP, at=t, n=6)
+    await feed_signals.recompute_feature_taste(sm, r, settings=engine_on, now=now() - 2 * H)
+    feed_profile.reset_caches()
+    at = now() + timedelta(minutes=1)
+    before = await profile(sm, r, uid, at=at)
+    await _deal(sm, item_id=items[0], giver=giver, receiver=uid, created_at=now() - H)
+    live = await profile(sm, r, uid, at=at)
+    assert score(live, DRESS) > score(before, DRESS)
+    # Одна пара — одно решение: n линии не вырос на целое решение (лайк заменён заявкой, а не
+    # добавлен к ней); прибавка — только разница затухания между лайком 3 дня назад и заявкой.
+    assert 0.0 <= live.n_lane - before.n_lane < 0.1
+    await feed_signals.recompute_feature_taste(sm, r, settings=engine_on, now=now())
+    feed_profile.reset_caches()
+    night = await profile(sm, r, uid, at=at)
+    assert math.isclose(score(night, DRESS), score(live, DRESS), abs_tol=1e-9)
+
+
+async def test_withdrawn_request_is_not_a_minus_but_cancel_after_agreed_is(
+    sm: SM, r: Redis, engine_on: Settings
+) -> None:
+    """Отзыв заявки на REQUESTED (в том числе «Отменить» на корешке, D-133) — не метка: пара
+    остаётся на позитивной стадии. Отказ получательницы после AGREED — сторно (вес 2, исход 0)."""
+    await seed_categories(sm)
+    giver, items = await _dress_items(sm, 2)
+    res = {}
+    for phone, iid, accepted in (("+79990001903", items[0], None), ("+79990001904", items[1], 1)):
+        uid = await user(sm, phone)
+        t = now() - timedelta(days=1)
+        await darom(sm, uid, "BOTTOMS_SKIRTS", InteractionOutcome.SKIP, at=t, n=6)
+        await darom(sm, uid, "DRESSES_DRESSES", InteractionOutcome.FAVORITE, at=t, item_id=iid)
+        await _deal(
+            sm,
+            item_id=iid,
+            giver=giver,
+            receiver=uid,
+            status=DealStatus.CANCELLED,
+            cancelled_by=uid,
+            cancelled_at=now() - H,
+            accepted_at=(now() - 2 * H) if accepted else None,
+            created_at=now() - 3 * H,
+        )
+        res[phone] = score(await profile(sm, r, uid), DRESS)
+    withdrawn, cancelled = res.values()
+    assert withdrawn > 0, res
+    assert cancelled < 0 < withdrawn, res
 
 
 async def test_live_aggregate_is_fast(sm: SM, r: Redis, engine_on: Settings) -> None:
