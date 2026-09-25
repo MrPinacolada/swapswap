@@ -1583,21 +1583,27 @@ async def submit_batch(  # noqa: PLR0912, PLR0915 — три вида запро
     cache_hits = 0
     if attr_jobs:
         raws = await asyncio.gather(*(_raw(job.entry) for job in attr_jobs))
-        misses: list[tuple[_AttrJob, bytes, str]] = []
+        imgs = [
+            await asyncio.to_thread(prepare_image, raw, settings.shop_frames_image_width)
+            if raw is not None
+            else None
+            for raw in raws
+        ]
+        misses: list[tuple[_AttrJob, str, str]] = []
         async with sm() as session, session.begin():
-            for job, raw in zip(attr_jobs, raws, strict=True):
-                if raw is None:
+            for job, raw, img in zip(attr_jobs, raws, imgs, strict=True):
+                if raw is None or img is None:
+                    # Кадр не скачался или не картинка — попытка на этот набор кадров. Без неё
+                    # мёртвый кадр вечно стоял бы во главе очереди и занимал место живых.
+                    await _record_attr_failure(session, job, "frame unavailable")
                     continue
                 key = attr_cache_key(raw, job.category_key)
                 cached = await shop_features.cache_get(session, key, ATTRS_VERSION)
                 if cached is None:
-                    misses.append((job, raw, key))
+                    misses.append((job, img[0], key))
                 elif await _apply_cached_attrs(session, job, key, cached):
                     cache_hits += 1
-        for job, raw, key in misses:
-            img = await asyncio.to_thread(prepare_image, raw, settings.shop_frames_image_width)
-            if img is None:
-                continue
+        for job, image_b64, key in misses:
             cid = custom_id_for_attrs(job.product_id)
             requests.append(
                 build_attr_request(
@@ -1605,7 +1611,7 @@ async def submit_batch(  # noqa: PLR0912, PLR0915 — три вида запро
                     model=settings.shop_frames_model,
                     title=job.title,
                     category_key=job.category_key,
-                    image_b64=img[0],
+                    image_b64=image_b64,
                 )
             )
             items[cid] = {
@@ -1708,6 +1714,14 @@ async def submit_batch(  # noqa: PLR0912, PLR0915 — три вида запро
         est_usd,
     )
     return row
+
+
+async def _record_attr_failure(session: AsyncSession, job: _AttrJob, error: str) -> None:
+    prod = await session.get(ShopProduct, job.product_id, with_for_update=True)
+    if prod is None or srcs_signature(picture_srcs(prod.pictures)) != job.sig:
+        return
+    row = await shop_features.ensure_row(session, prod)
+    shop_features.record_failure(row, sig=job.sig, error=error)
 
 
 async def _apply_cached_attrs(

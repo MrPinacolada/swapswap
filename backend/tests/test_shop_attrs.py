@@ -682,6 +682,35 @@ async def test_image_cache_answers_duplicates_without_a_request(
     assert row.cache_key == f"{hashlib.sha256(_jpeg()).hexdigest()[:40]}:-"
 
 
+async def test_dead_frame_is_an_attempt_not_an_eternal_head_of_queue(
+    sm: SM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Кадр не скачивается: запроса нет, но попытка засчитана; после потолка позиция уходит из
+    очереди и не занимает место живых."""
+    _attrs_on(monkeypatch, shop_frames_max_attempts=2)
+    store = await _store(sm, "admitad_sela")
+    dead = await _prod(sm, store, "dead", ["https://cdn.example/dead.png"])
+    await _budget(sm, 10_000)
+    fake = DeletingBatches()
+    for _ in range(2):
+        assert (
+            await submit_batch(
+                sm,
+                MemoryStorageProvider(),
+                get_settings(),
+                fetch=_fetch,
+                client=fake.client(),
+                kinds={"attr"},
+            )
+            is None
+        )
+    assert fake.created == []
+    row = await _features(sm, dead)
+    assert row is not None and row.attempts == 2 and row.error == "frame unavailable"
+    async with sm() as s:
+        assert await pick_attr_candidates(s, get_settings(), 100) == []
+
+
 # ── 6. Фид и правило источников ───────────────────────────────────────────────────────────────
 
 
