@@ -1194,29 +1194,64 @@ async def test_m16_nightly_upsert_survives_5000_slices(
         assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 5000
 
 
+def test_m16_batches_shrink_with_row_width() -> None:
+    """M16: 1000 строк — потолок, а не константа. Добавь в срез ещё колонок, и 1000 строк × 40
+    колонок снова вышли бы за 32 767 параметров; батч обязан сжаться по ширине строки."""
+    from app.workers.feed_signals import _batches
+
+    narrow = _batches([{"a": 1, "b": 2}] * 2500)
+    assert [len(b) for b in narrow] == [1000, 1000, 500]
+    wide = _batches([{f"c{i}": 0 for i in range(40)}] * 2000)
+    assert all(len(b) * 40 <= 32_767 for b in wide)
+    assert sum(len(b) for b in wide) == 2000
+    assert _batches([]) == []
+
+
 async def test_m16_retention_runs_even_when_recompute_crashes(
     sm: async_sessionmaker, signals_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """M16: ретеншн шёл ПОСЛЕ пересчёта той же джобы, и падение апсерта отменяло обнуление позиций
     (14 дней) и чистку сырья (90 дней) — сроки legal. Теперь они в `finally`: джоба красная, но
     ПД вычищены."""
+    from app.workers import feed_signals
+
     uid = await _user(sm, "+79910002101")
     await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=3, age_days=100)
     await _raw(sm, uid, outcome=InteractionOutcome.SKIP, n=2, age_days=20, position=4)
     await _raw(sm, uid, outcome=InteractionOutcome.FAVORITE, n=1, age_days=1, position=2)
-
-    async def boom(*_a: object, **_k: object) -> int:
-        raise RuntimeError("asyncpg: the number of query arguments cannot exceed 32767")
-
-    monkeypatch.setattr("app.workers.feed_signals.recompute_taste", boom)
-    monkeypatch.setattr("app.workers.feed_signals.SessionFactory", sm)
-    with pytest.raises(RuntimeError, match="32767"):
+    # Падение настоящее, как на проде до правки: 1500 срезов одним INSERT (батчи выключены) —
+    # 1500 × 23 параметров > 32 767, asyncpg отказывает, транзакция пересчёта откатывается.
+    now = datetime.now(UTC)
+    async with sm() as s, s.begin():
+        s.add_all(
+            [
+                ItemInteraction(
+                    user_id=uid,
+                    item_id=None,
+                    category_key=f"CAT_{j:04d}",
+                    group_key="TOPS",
+                    outcome=InteractionOutcome.FAVORITE,
+                    created_at=now - timedelta(minutes=1),
+                )
+                for j in range(1500)
+            ]
+        )
+    monkeypatch.setattr(feed_signals, "_batches", lambda rows: [rows] if rows else [])
+    monkeypatch.setattr(feed_signals, "SessionFactory", sm)
+    with pytest.raises(Exception, match="32767"):
         await recompute_taste_profiles({})
 
-    rows = await _interactions(sm)
+    async with sm() as s:
+        assert await s.scalar(select(func.count()).select_from(UserCategoryTaste)) == 0
+    rows = [r for r in await _interactions(sm) if not r.category_key.startswith("CAT_")]
     assert len(rows) == 3, "сырьё старше 90 дней снесено, несмотря на падение пересчёта"
     assert sorted(r.position for r in rows if r.position is not None) == [2]
     assert sum(1 for r in rows if r.position is None) == 2, "позиции старше 14 дней обнулены"
+
+    # И обратная сторона: с батчами тот же объём проходит, срезы на месте.
+    monkeypatch.undo()
+    async with sm() as s, s.begin():
+        assert await recompute_taste(s, settings=get_settings()) > 1500
 
 
 async def test_l30_missing_flag_in_worker_env_is_logged_loudly(

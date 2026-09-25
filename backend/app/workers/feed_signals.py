@@ -105,8 +105,11 @@ _W_SHOP_OUT = 4.0
 _W_SHOP_SKIP_DECISION = 1.0
 _DECAY_HALFLIFE_DAYS = 30.0  # затухание 2^(−age_days/30); сырьё 90д ⇒ хвост весит 0.125·w
 # M16: строк на один INSERT. Срез вкуса — 23 колонки, asyncpg держит не больше 32 767 параметров:
-# одним INSERT джоба падала уже на 2048 срезах.
+# одним INSERT джоба падала уже на 2048 срезах. Батч дополнительно режется по ширине строки
+# (`_batches`), чтобы новые колонки не вернули падение молча: при 33+ колонках 1000 строк уже не
+# влезают.
 _UPSERT_BATCH = 1000
+_PG_MAX_PARAMS = 32_767
 
 
 def _season_of(ts: datetime) -> TasteSeason:
@@ -710,7 +713,11 @@ def _base_rates(
     return rates
 
 
-def _chunks[T](rows: list[T], size: int) -> list[list[T]]:
+def _batches(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Строки INSERT пачками по `_UPSERT_BATCH`, но не больше, чем влезает в лимит параметров."""
+    if not rows:
+        return []
+    size = max(1, min(_UPSERT_BATCH, _PG_MAX_PARAMS // max(len(r) for r in rows)))
     return [rows[i : i + size] for i in range(0, len(rows), size)]
 
 
@@ -750,7 +757,7 @@ async def _rebuild_store_taste(
         {"user_id": uid, "lane": lane, "store_id": store_id, **vals}
         for (uid, lane, store_id), vals in rows.items()
     ]
-    for chunk in _chunks(payload, _UPSERT_BATCH):
+    for chunk in _batches(payload):
         await session.execute(insert(UserStoreTaste).values(chunk))
     return len(payload)
 
@@ -877,9 +884,9 @@ async def recompute_taste(
             )
         )
     )
-    for chunk in _chunks(live_payload, _UPSERT_BATCH):
+    for chunk in _batches(live_payload):
         await session.execute(insert(UserCategoryTaste).values(chunk))
-    for chunk in _chunks(frozen_payload, _UPSERT_BATCH):
+    for chunk in _batches(frozen_payload):
         await session.execute(pg_insert(UserCategoryTaste).values(chunk).on_conflict_do_nothing())
     return len(live_payload) + len(frozen_payload)
 
